@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Воспроизводить звук затвора при успешном сохранении",
     "feedbackSoundQuickSave": "Звук быстрого сохранения",
     "feedbackSoundQuickSaveDesc": "Воспроизводить звук затвора при быстром сохранении (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "Оставьте пустым, чтобы наследовать правило автосохранения (напр. Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Как при автосохранении",
+    "saveAsFollowAutoSaveTip": "Очистить свой шаблон и снова наследовать правило имени файла автосохранения",
+    "saveAsInheritsBadge": "Наследует правило автосохранения",
+    "saveAsCustomBadge": "Отдельное правило",
+    "filenameTemplateResetTip": "Восстановить шаблон по умолчанию Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Настройка панели захвата (Порядок и видимость)",
       "subtitle": "Перетаскивайте кнопки для сортировки, скрывайте редкие функции и смотрите предпросмотр в реальном времени",

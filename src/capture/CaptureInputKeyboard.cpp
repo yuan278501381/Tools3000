@@ -66,24 +66,16 @@ bool CaptureInput::applyExplicitRegionSelection(
         return false;
     }
 
-    int originX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    int originY = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    int surfaceW = m_state->frozenScreen.empty()
-        ? GetSystemMetrics(SM_CXVIRTUALSCREEN)
-        : m_state->frozenScreen.cols;
-    int surfaceH = m_state->frozenScreen.empty()
-        ? GetSystemMetrics(SM_CYVIRTUALSCREEN)
-        : m_state->frozenScreen.rows;
-
-    RECT winRc{};
-    if (hwnd && IsWindow(hwnd) && GetWindowRect(hwnd, &winRc)) {
-        originX = winRc.left;
-        originY = winRc.top;
-        if (m_state->frozenScreen.empty()) {
-            surfaceW = (std::max)(0L, winRc.right - winRc.left);
-            surfaceH = (std::max)(0L, winRc.bottom - winRc.top);
-        }
-    }
+    const POINT org = m_state->resolveLogicalOrigin(hwnd);
+    const int originX = org.x;
+    const int originY = org.y;
+    const auto canvasSz = m_renderer->logicalCanvasSize();
+    int surfaceW = !m_state->frozenScreen.empty()
+        ? m_state->frozenScreen.cols
+        : (canvasSz.width > 0.5f ? static_cast<int>(std::lround(canvasSz.width)) : GetSystemMetrics(SM_CXVIRTUALSCREEN));
+    int surfaceH = !m_state->frozenScreen.empty()
+        ? m_state->frozenScreen.rows
+        : (canvasSz.height > 0.5f ? static_cast<int>(std::lround(canvasSz.height)) : GetSystemMetrics(SM_CYVIRTUALSCREEN));
 
     if (surfaceW < CaptureRegionHistory::kMinDimension ||
         surfaceH < CaptureRegionHistory::kMinDimension) {
@@ -189,24 +181,16 @@ bool CaptureInput::applyHistoryRegionSelection(HWND hwnd, bool stepNewer) {
         return false;
     }
 
-    int originX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    int originY = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    int surfaceW = m_state->frozenScreen.empty()
-        ? GetSystemMetrics(SM_CXVIRTUALSCREEN)
-        : m_state->frozenScreen.cols;
-    int surfaceH = m_state->frozenScreen.empty()
-        ? GetSystemMetrics(SM_CYVIRTUALSCREEN)
-        : m_state->frozenScreen.rows;
-
-    RECT winRc{};
-    if (hwnd && IsWindow(hwnd) && GetWindowRect(hwnd, &winRc)) {
-        originX = winRc.left;
-        originY = winRc.top;
-        if (m_state->frozenScreen.empty()) {
-            surfaceW = (std::max)(0L, winRc.right - winRc.left);
-            surfaceH = (std::max)(0L, winRc.bottom - winRc.top);
-        }
-    }
+    const POINT org = m_state->resolveLogicalOrigin(hwnd);
+    const int originX = org.x;
+    const int originY = org.y;
+    const auto canvasSz = m_renderer->logicalCanvasSize();
+    int surfaceW = !m_state->frozenScreen.empty()
+        ? m_state->frozenScreen.cols
+        : (canvasSz.width > 0.5f ? static_cast<int>(std::lround(canvasSz.width)) : GetSystemMetrics(SM_CXVIRTUALSCREEN));
+    int surfaceH = !m_state->frozenScreen.empty()
+        ? m_state->frozenScreen.rows
+        : (canvasSz.height > 0.5f ? static_cast<int>(std::lround(canvasSz.height)) : GetSystemMetrics(SM_CYVIRTUALSCREEN));
 
     if (surfaceW < CaptureRegionHistory::kMinDimension ||
         surfaceH < CaptureRegionHistory::kMinDimension) {
@@ -423,7 +407,9 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             POINT wheelPt = m_state->currentCursor;
             if (lParam != 0) {
                 POINT screenWheelPt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-                if (hwnd && IsWindow(hwnd)) {
+                if (m_state->hasLogicalCanvasBounds) {
+                    wheelPt = m_state->screenToLogicalPoint(screenWheelPt, hwnd);
+                } else if (hwnd && IsWindow(hwnd)) {
                     ScreenToClient(hwnd, &screenWheelPt);
                     wheelPt = screenWheelPt;
                 } else {
@@ -1316,7 +1302,11 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     SetCursorPos(screenPt.x, screenPt.y);
 
                     POINT clientPt = screenPt;
-                    ScreenToClient(hwnd, &clientPt);
+                    if (m_state->hasLogicalCanvasBounds) {
+                        clientPt = m_state->screenToLogicalPoint(screenPt, hwnd);
+                    } else {
+                        ScreenToClient(hwnd, &clientPt);
+                    }
                     const POINT prevCursor = m_state->currentCursor;
                     m_state->currentCursor = clientPt;
 
@@ -1462,7 +1452,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     if (m_state->dragging) {
                         float canvasMaxW = 0.0f, canvasMaxH = 0.0f;
                         if (m_renderer && m_renderer->getRenderTarget()) {
-                            const auto sz = m_renderer->getRenderTarget()->GetSize();
+                            const auto sz = m_renderer->logicalCanvasSize();
                             canvasMaxW = sz.width;
                             canvasMaxH = sz.height;
                         } else if (!m_state->frozenScreen.empty()) {

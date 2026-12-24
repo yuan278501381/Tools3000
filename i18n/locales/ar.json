@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "تشغيل صوت غالق الكاميرا عند حفظ التقاط الشاشة بنجاح",
     "feedbackSoundQuickSave": "صوت الحفظ السريع",
     "feedbackSoundQuickSaveDesc": "تشغيل صوت غالق الكاميرا عند الحفظ السريع (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "اتركه فارغاً لاتباع قاعدة الحفظ التلقائي (مثل Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "اتباع الحفظ التلقائي",
+    "saveAsFollowAutoSaveTip": "مسح القالب المخصص والعودة إلى اتباع قاعدة تسمية الحفظ التلقائي",
+    "saveAsInheritsBadge": "يتبع قاعدة الحفظ التلقائي",
+    "saveAsCustomBadge": "قاعدة مخصصة",
+    "filenameTemplateResetTip": "استعادة القالب الافتراضي Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "تخصيص شريط أدوات الالتقاط (الترتيب والإظهار)",
       "subtitle": "اسحب لإعادة ترتيب الأدوات وأخفِ الأزرار قليلة الاستخدام مع معاينة فورية لشريط الأدوات العائم",

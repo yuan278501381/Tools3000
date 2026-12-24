@@ -377,13 +377,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                 RGB(124, 58, 237),  RGB(225, 29, 72),   RGB(2, 132, 199),   RGB(16, 185, 129)
             };
 
-            int virX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            int virY = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            RECT winRc{};
-            if (m_hwnd && IsWindow(m_hwnd) && GetWindowRect(m_hwnd, &winRc)) {
-                virX = winRc.left;
-                virY = winRc.top;
-            }
+            const POINT virOrg = m_state->resolveLogicalOrigin(m_hwnd);
+            const int virX = virOrg.x;
+            const int virY = virOrg.y;
             POINT btnCenterScreen{};
             if (button.rect.right > button.rect.left) {
                 btnCenterScreen.x = virX + static_cast<int>((button.rect.left + button.rect.right) * 0.5f);
@@ -1963,13 +1959,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                 if (m_state->markup.elementCount() > 0) cropped = m_state->markup.getCompositeImage();
                 else { cropped = cropOffsetMarkupBase(m_state->activeBaseImage(), m_state->activeBaseOrigin(), cv::Rect(x1, y1, w, h)); capture_history_recall::resolveFullResIfUnedited(*m_state, cv::Rect(x1, y1, w, h), cropped); }
 
-                int offsetX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                int offsetY = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                RECT winRc{};
-                if (m_hwnd && IsWindow(m_hwnd) && GetWindowRect(m_hwnd, &winRc)) {
-                    offsetX = winRc.left;
-                    offsetY = winRc.top;
-                }
+                const POINT offOrg = m_state->resolveLogicalOrigin(m_hwnd);
+                const int offsetX = offOrg.x;
+                const int offsetY = offOrg.y;
                 CaptureRegion region{x1 + offsetX, y1 + offsetY, w, h};
                 if (!m_state->isLongImageMode() && !m_state->historyMode && !CaptureOverlay::instance().isEditingPinned()) {
                     CaptureRegionHistory::instance().record(RECT{
@@ -2003,13 +1995,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                 if (m_state->markup.elementCount() > 0) cropped = m_state->markup.getCompositeImage();
                 else { cropped = cropOffsetMarkupBase(m_state->activeBaseImage(), m_state->activeBaseOrigin(), cv::Rect(x1, y1, w, h)); capture_history_recall::resolveFullResIfUnedited(*m_state, cv::Rect(x1, y1, w, h), cropped); }
 
-                int offsetX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                int offsetY = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                RECT winRc{};
-                if (m_hwnd && IsWindow(m_hwnd) && GetWindowRect(m_hwnd, &winRc)) {
-                    offsetX = winRc.left;
-                    offsetY = winRc.top;
-                }
+                const POINT offOrg = m_state->resolveLogicalOrigin(m_hwnd);
+                const int offsetX = offOrg.x;
+                const int offsetY = offOrg.y;
                 CaptureRegion region{x1 + offsetX, y1 + offsetY, w, h};
                 if (!m_state->isLongImageMode() && !m_state->historyMode && !CaptureOverlay::instance().isEditingPinned()) {
                     CaptureRegionHistory::instance().record(RECT{
@@ -2059,13 +2047,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
             cv::Mat cropped;
             if (m_state->markup.elementCount() > 0) cropped = m_state->markup.getCompositeImage();
             else cropped = cleanBase;
-            int offsetX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            int offsetY = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            RECT winRc{};
-            if (m_hwnd && IsWindow(m_hwnd) && GetWindowRect(m_hwnd, &winRc)) {
-                offsetX = winRc.left;
-                offsetY = winRc.top;
-            }
+            const POINT offOrg = m_state->resolveLogicalOrigin(m_hwnd);
+            const int offsetX = offOrg.x;
+            const int offsetY = offOrg.y;
             CaptureRegion reg{x1 + offsetX, y1 + offsetY, w, h, m_state->cornerRadius};
             if (!m_state->historyMode) CaptureRegionHistory::instance().record(RECT{reg.x, reg.y, reg.x + reg.width, reg.y + reg.height});
 
@@ -2328,9 +2312,8 @@ void CaptureInput::launchScrollCaptureWithMode(ScrollMode mode, std::optional<bo
     if (!m_state) return;
     int x1 = std::min(m_state->dragStart.x, m_state->dragEnd.x), y1 = std::min(m_state->dragStart.y, m_state->dragEnd.y);
     int w = std::abs(m_state->dragEnd.x - m_state->dragStart.x), h = std::abs(m_state->dragEnd.y - m_state->dragStart.y);
-    int offsetX = GetSystemMetrics(SM_XVIRTUALSCREEN), offsetY = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    RECT winRc{};
-    if (m_hwnd && IsWindow(m_hwnd) && GetWindowRect(m_hwnd, &winRc)) { offsetX = winRc.left; offsetY = winRc.top; }
+    const POINT offOrg = m_state->resolveLogicalOrigin(m_hwnd);
+    const int offsetX = offOrg.x, offsetY = offOrg.y;
     RECT capRect = {x1 + offsetX, y1 + offsetY, x1 + offsetX + w, y1 + offsetY + h};
     if (!m_state->isLongImageMode() && !CaptureOverlay::instance().isEditingPinned()) CaptureRegionHistory::instance().record(capRect);
     ShortcutHintOverlay::instance().hide();

@@ -241,11 +241,15 @@ void CaptureRenderer::drawBeautyShellPreview(const D2D1_RECT_F& rect, CaptureSta
     const bool isMacWindow = (shellStyle == BeautyShellStyle::MacOsWindow);
 
     auto drawCapturedBitmapContent = [&]() {
+        if (!state.modelessPinEdit && !state.isLongImageMode() && !m_viewports.empty()) {
+            drawScreenSubRegion(rect, rect, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, false);
+            return;
+        }
         const float ox = state.modelessPinEdit ? static_cast<float>(state.pinEditOrigin.x) : 0.0f;
         const float oy = state.modelessPinEdit ? static_cast<float>(state.pinEditOrigin.y) : 0.0f;
         if (m_screenBitmap) {
             const auto bmpSz = m_screenBitmap->GetSize();
-            const auto rtSz = m_renderTarget->GetSize();
+            const auto rtSz = logicalCanvasSize();
             const D2D1_RECT_F dstR = state.modelessPinEdit
                 ? D2D1::RectF(ox, oy, ox + bmpSz.width, oy + bmpSz.height)
                 : (state.isLongImageMode()
@@ -255,11 +259,12 @@ void CaptureRenderer::drawBeautyShellPreview(const D2D1_RECT_F& rect, CaptureSta
         } else if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
             const D2D1_RECT_F fullSrcRect = D2D1::RectF(
                 0.0f, 0.0f, static_cast<float>(m_screenTilesW), static_cast<float>(m_screenTilesH));
+            const auto rtSz = logicalCanvasSize();
             const D2D1_RECT_F fullDstRect = state.modelessPinEdit
                 ? D2D1::RectF(ox, oy, ox + static_cast<float>(m_screenTilesW), oy + static_cast<float>(m_screenTilesH))
                 : (state.isLongImageMode()
                     ? fullSrcRect
-                    : D2D1::RectF(0.0f, 0.0f, m_renderTarget->GetSize().width, m_renderTarget->GetSize().height));
+                    : D2D1::RectF(0.0f, 0.0f, rtSz.width, rtSz.height));
             drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
                             fullDstRect, fullSrcRect, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         }

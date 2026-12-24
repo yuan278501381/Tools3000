@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Spielt einen Verschlusslaut bei erfolgreichem Speichern",
     "feedbackSoundQuickSave": "Schnellspeicher-Sound",
     "feedbackSoundQuickSaveDesc": "Spielt einen Verschlusslaut beim Schnellspeichern (Strg+Umschalt+S)",
+    "saveAsTemplatePlaceholder": "Leer lassen, um die Auto-Speichern-Regel zu übernehmen (z. B. Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Auto-Speichern folgen",
+    "saveAsFollowAutoSaveTip": "Eigene Vorlage leeren und wieder die Auto-Speichern-Namensregel übernehmen",
+    "saveAsInheritsBadge": "Übernimmt Auto-Speichern-Regel",
+    "saveAsCustomBadge": "Eigene Regel",
+    "filenameTemplateResetTip": "Standardvorlage Tools3000_{datetime} wiederherstellen",
     "toolbarCustomizer": {
       "title": "Aufnahme-Symbolleiste anpassen (Reihenfolge & Sichtbarkeit)",
       "subtitle": "Werkzeuge per Ziehen sortieren, selten genutzte Schaltflaechen ausblenden und live pruefen",

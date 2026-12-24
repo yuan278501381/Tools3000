@@ -342,6 +342,8 @@ void PinWindow::toggleFold(const POINT* triggerClientPt) {
         GetWindowRect(m_hwnd, &m_unfoldedRect);
         (void)prepareFoldPreviewCache(triggerClientPt);
         m_folded = true;
+        m_foldedMoved = false;
+        m_dragDidMoveWindow = false;
         clearTranslateBarState();
         m_bitmap.Reset();
         m_bitmapTiles.clear();
@@ -364,6 +366,8 @@ void PinWindow::toggleFold(const POINT* triggerClientPt) {
         render();
     } else {
         m_folded = false;
+        const bool wasFoldedMoved = std::exchange(m_foldedMoved, false);
+        m_dragDidMoveWindow = false;
         clearFoldPreviewCache();
         ensureImagesMaterialized();
         enforceGlobalPinMemoryBudget(this);
@@ -371,16 +375,33 @@ void PinWindow::toggleFold(const POINT* triggerClientPt) {
         GetWindowRect(m_hwnd, &curRc);
         const int w = (std::max)(1, static_cast<int>(m_origWidth * m_scale));
         const int h = (std::max)(1, static_cast<int>(m_origHeight * m_scale));
-        HMONITOR mon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
-        RECT workArea = tools3000::core::dpi::workArea(mon);
-        int posX = curRc.left;
-        int posY = curRc.top;
-        if (posX + w > workArea.right) posX = (std::max)(static_cast<int>(workArea.left), static_cast<int>(workArea.right - w));
-        if (posY + h > workArea.bottom) posY = (std::max)(static_cast<int>(workArea.top), static_cast<int>(workArea.bottom - h));
-        m_unfoldedRect = RECT{posX, posY, posX + w, posY + h};
-        SetWindowPos(m_hwnd, nullptr, posX, posY, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        const bool hasSavedUnfolded =
+            (m_unfoldedRect.right > m_unfoldedRect.left) &&
+            (m_unfoldedRect.bottom > m_unfoldedRect.top);
+        HMONITOR mon = (!wasFoldedMoved && hasSavedUnfolded)
+            ? MonitorFromRect(&m_unfoldedRect, MONITOR_DEFAULTTONEAREST)
+            : MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+        const RECT workArea = tools3000::core::dpi::workArea(mon);
+        const RECT unfoldRc = PinFoldThumbnailPolicy::computeUnfoldWindowRect(
+            curRc, m_unfoldedRect, wasFoldedMoved, SIZE{w, h}, workArea);
+        const float targetDpiScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
+        if (targetDpiScale > 0.0f && std::abs(targetDpiScale - m_dpiScale) > 0.001f) {
+            m_dpiScale = targetDpiScale;
+            m_cachedTextScale = 0.0f;
+            m_uiLeadTextFormat.Reset();
+            m_uiCenterTextFormat.Reset();
+        }
+        m_unfoldedRect = unfoldRc;
+        SetWindowPos(m_hwnd, nullptr, unfoldRc.left, unfoldRc.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        const float finalDpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
+        if (finalDpiScale > 0.0f && std::abs(finalDpiScale - m_dpiScale) > 0.001f) {
+            m_dpiScale = finalDpiScale;
+            m_cachedTextScale = 0.0f;
+            m_uiLeadTextFormat.Reset();
+            m_uiCenterTextFormat.Reset();
+        }
         updateWindowCornerRegion();
-        resizeRenderTarget(w, h);
+        resizeRenderTarget(static_cast<UINT>(w), static_cast<UINT>(h));
         syncUploadedTextureResolutionIfNeeded(w, h);
         render();
         if (isGifPlaying()) {

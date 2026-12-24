@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Memutar suara rana saat tangkapan layar berhasil disimpan",
     "feedbackSoundQuickSave": "Suara penyimpanan cepat",
     "feedbackSoundQuickSaveDesc": "Memutar suara rana saat menyimpan cepat (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "Kosongkan untuk mewarisi aturan simpan otomatis (mis. Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Ikuti Simpan Otomatis",
+    "saveAsFollowAutoSaveTip": "Hapus templat khusus dan warisi kembali aturan nama file simpan otomatis",
+    "saveAsInheritsBadge": "Mewarisi Aturan Simpan Otomatis",
+    "saveAsCustomBadge": "Aturan Khusus",
+    "filenameTemplateResetTip": "Pulihkan templat default Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Kustomisasi Bilah Alat Tangkapan (Urutan & Visibilitas)",
       "subtitle": "Seret untuk mengatur urutan alat, sembunyikan tombol jarang dipakai, dan pratinjau langsung",

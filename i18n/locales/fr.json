@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Joue un son d'obturateur lorsque la capture est enregistrée",
     "feedbackSoundQuickSave": "Son d'enregistrement rapide",
     "feedbackSoundQuickSaveDesc": "Joue un son d'obturateur lors de l'enregistrement rapide (Ctrl+Maj+S)",
+    "saveAsTemplatePlaceholder": "Laisser vide pour hériter de la règle d'enregistrement auto (ex. Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Suivre l'enregistrement auto",
+    "saveAsFollowAutoSaveTip": "Effacer le modèle personnalisé et hériter de la règle d'enregistrement automatique",
+    "saveAsInheritsBadge": "Hérite de l'enregistrement auto",
+    "saveAsCustomBadge": "Règle personnalisée",
+    "filenameTemplateResetTip": "Restaurer le modèle par défaut Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Personnaliser la barre de capture (Ordre et visibilite)",
       "subtitle": "Glissez pour reordonner les outils, masquez les boutons inutilises et previsualisez en direct",

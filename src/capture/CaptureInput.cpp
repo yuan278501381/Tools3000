@@ -801,8 +801,9 @@ void CaptureInput::adjustSelectionFromSnapshot(const RECT& startRect, HitArea ha
     }
 
     if (m_state->modelessPinEdit && !m_state->pinEditBaseImage.empty()) {
-        const float surfW = m_renderer->getRenderTarget() ? m_renderer->getRenderTarget()->GetSize().width : 1.0e6f;
-        const float surfH = m_renderer->getRenderTarget() ? m_renderer->getRenderTarget()->GetSize().height : 1.0e6f;
+        const auto surfSz = m_renderer ? m_renderer->logicalCanvasSize() : D2D1::SizeF(1.0e6f, 1.0e6f);
+        const float surfW = surfSz.width > 0.5f ? surfSz.width : 1.0e6f;
+        const float surfH = surfSz.height > 0.5f ? surfSz.height : 1.0e6f;
         if (modeless_pin_helper::adjustModelessSelection(*m_state, startRect, handle, totalDx, totalDy, surfW, surfH)) {
             if (m_state->markup.hasAnyMarkup()) {
                 rebuildMarkupBase();
@@ -820,8 +821,8 @@ void CaptureInput::adjustSelectionFromSnapshot(const RECT& startRect, HitArea ha
     if (m_state->isLongImageMode()) {
         maxW = static_cast<float>(m_state->longCanvas.docWidth);
         maxH = static_cast<float>(m_state->longCanvas.docHeight);
-    } else if (m_renderer->getRenderTarget()) {
-        auto s = m_renderer->getRenderTarget()->GetSize();
+    } else if (m_renderer && m_renderer->getRenderTarget()) {
+        auto s = m_renderer->logicalCanvasSize();
         maxW = s.width; maxH = s.height;
     }
 
@@ -858,7 +859,7 @@ void CaptureInput::enforceAspectRatioOnCurrentSelection() {
         maxW = static_cast<float>(m_state->pinEditBaseImage.cols);
         maxH = static_cast<float>(m_state->pinEditBaseImage.rows);
     } else if (m_renderer && m_renderer->getRenderTarget()) {
-        const auto s = m_renderer->getRenderTarget()->GetSize();
+        const auto s = m_renderer->logicalCanvasSize();
         maxW = s.width;
         maxH = s.height;
     }
@@ -1219,8 +1220,15 @@ void CaptureInput::syncImeCompositionWindow(HWND hwnd) const {
     const auto scrCaret = m_state->docToScreen(
         selRect.left + caretMarkupPt.x,
         selRect.top + caretMarkupPt.y);
-    cf.ptCurrentPos.x = static_cast<LONG>(std::round(scrCaret.x));
-    cf.ptCurrentPos.y = static_cast<LONG>(std::round(scrCaret.y));
+    POINT imePt{
+        static_cast<LONG>(std::round(scrCaret.x)),
+        static_cast<LONG>(std::round(scrCaret.y))
+    };
+    if (m_state->hasLogicalCanvasBounds) {
+        imePt = m_state->logicalToScreenPoint(imePt, hwnd);
+        ScreenToClient(hwnd, &imePt);
+    }
+    cf.ptCurrentPos = imePt;
     ImmSetCompositionWindow(hImc, &cf);
     ImmReleaseContext(hwnd, hImc);
 }
@@ -3043,9 +3051,8 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 }
 
 void CaptureInput::syncDpiToCurrentSelectionMonitor(HWND hwnd, bool resetToolbarAnchor) {
-    RECT winRc{};
-    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    if (hwnd && IsWindow(hwnd) && GetWindowRect(hwnd, &winRc)) { vx = winRc.left; vy = winRc.top; }
+    const POINT org = m_state->resolveLogicalOrigin(hwnd);
+    const int vx = org.x, vy = org.y;
     RECT selScreen{
         (std::min)(m_state->dragStart.x, m_state->dragEnd.x) + vx,
         (std::min)(m_state->dragStart.y, m_state->dragEnd.y) + vy,

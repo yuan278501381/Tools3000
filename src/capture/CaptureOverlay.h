@@ -5,11 +5,13 @@
 #include "capture/ScreenCapture.h"
 #include "capture/ScrollCapture.h"
 #include "capture/CaptureState.h"
+#include "capture/CaptureMultiMonitorPolicy.h"
 #include "capture/CaptureRenderer.h"
 #include "capture/CaptureInput.h"
 #include <windows.h>
 #include <atomic>
 #include <memory>
+#include <vector>
 
 namespace tools3000::capture {
 
@@ -78,6 +80,11 @@ private:
     CaptureOverlay& operator=(const CaptureOverlay&) = delete;
 
     bool createOverlayWindow(HINSTANCE hInstance, const RECT* customBounds = nullptr, bool layeredPerPixelAlpha = false);
+    void destroyAllOverlayWindows() noexcept;
+    void showOrHideSecondaryWindows(bool show) noexcept;
+    void syncSecondaryWindowsTopmost() noexcept;
+    const CaptureMonitorViewportSpec* findViewportSpecByHwnd(HWND hwnd) const noexcept;
+    bool isOwnedOverlayHwnd(HWND hwnd) const noexcept;
     void resetTransientOverlayState();
     void refreshMonitorCanvasRects();
     void loadUserMarkupPreferences(bool preserveSavedOutputFrame);
@@ -90,6 +97,9 @@ private:
     void stopFocusRetryTimer() noexcept;
 
     HWND m_hwnd = nullptr;
+    std::vector<HWND> m_secondaryHwnds;
+    std::vector<std::pair<HWND, CaptureMonitorViewportSpec>> m_viewportBindings;
+    CaptureMultiMonitorPlan m_monitorPlan;
     HWND m_prevForegroundHwnd = nullptr;
     bool m_prevForegroundWasFullscreen = false;
     int m_focusRetryCount = 0;

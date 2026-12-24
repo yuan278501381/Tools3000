@@ -22,7 +22,8 @@ pub const RUBBER_BAND_SPRING_DAMPING: f32 = 22.0;
 pub const RUBBER_BAND_MAX_DIP: f32 = 88.0;
 
 pub const FIT_SCREEN_MARGIN_RATIO: f32 = 0.94;
-pub const FIT_BOTTOM_SAFE_PAD_DIP: f32 = TOOLBAR_HEIGHT_DIP + 30.0;
+pub const FIT_BOTTOM_SAFE_PAD_DIP: f32 =
+    TOOLBAR_HEIGHT_DIP + HUD_PILL_BOTTOM_GAP_DIP + HUD_PILL_HEIGHT_DIP + 4.0;
 pub const FIT_TOP_SAFE_PAD_DIP: f32 = 26.0;
 pub const SLIDESHOW_MARGIN_RATIO: f32 = 1.00;
 
@@ -128,6 +129,28 @@ pub const CORNER_CLOSE_RADIUS_DIP: f32 = 40.0;
 
 pub const TOAST_DURATION_MS: u64 = 1600;
 
+// 全天候暗曜石微晶药丸胶囊 HUD 几何与视觉令牌（All-Weather Obsidian Scrim Pill，单一事实源）
+// 无论底层为纯白雪景、亮米色大理石、强纹理照片还是纯黑影院背景，主文字 WCAG 对比度均恒定 > 11:1
+pub const HUD_PILL_HEIGHT_DIP: f32 = 28.0;
+pub const HUD_PILL_PAD_X_DIP: f32 = 14.0;
+pub const HUD_PILL_MIN_W_DIP: f32 = 88.0;
+pub const HUD_PILL_MAX_W_DIP: f32 = 920.0;
+pub const HUD_PILL_VIEWPORT_MARGIN_X_DIP: f32 = 24.0;
+pub const HUD_PILL_BOTTOM_GAP_DIP: f32 = 8.0;
+pub const HUD_PILL_ANIM_GAP_DIP: f32 = 8.0;
+pub const HUD_PILL_MINIMAP_GAP_DIP: f32 = 12.0;
+
+pub const ZOOM_BADGE_HEIGHT_DIP: f32 = 34.0;
+pub const ZOOM_BADGE_PAD_X_DIP: f32 = 16.0;
+pub const ZOOM_BADGE_MIN_W_DIP: f32 = 80.0;
+pub const ZOOM_BADGE_MAX_W_DIP: f32 = 196.0;
+
+pub const TOAST_PILL_HEIGHT_DIP: f32 = 32.0;
+pub const TOAST_PILL_PAD_X_DIP: f32 = 16.0;
+pub const TOAST_PILL_MIN_W_DIP: f32 = 136.0;
+pub const TOAST_PILL_MAX_W_DIP: f32 = 640.0;
+pub const TOAST_PILL_TOP_DIP: f32 = 46.0;
+
 // 支持的图片扩展名清单
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "pjpeg",
@@ -162,3 +185,16 @@ pub const COLOR_PANEL_TOP_SHEEN: [f32; 4] = [1.0, 1.0, 1.0, 0.09];
 pub const COLOR_PANEL_BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.17];
 pub const COLOR_TEXT_PRIMARY: [f32; 4] = [0.96, 0.97, 0.98, 1.0];
 pub const COLOR_TEXT_SECONDARY: [f32; 4] = [0.78, 0.80, 0.84, 1.0];
+
+// 全天候暗曜石微晶药丸胶囊色板（高通透炭黑底衬 + 极克制微晶白边 + 柔和双层外投影 + 主次分层文字）
+pub const COLOR_HUD_PILL_BG: [f32; 4] = [0.055, 0.067, 0.090, 0.85];
+pub const COLOR_HUD_PILL_BG_HOVER: [f32; 4] = [0.105, 0.120, 0.155, 0.90];
+pub const COLOR_HUD_PILL_BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.14];
+pub const COLOR_HUD_PILL_BORDER_HOVER: [f32; 4] = [0.92, 0.95, 1.0, 0.36];
+pub const COLOR_HUD_PILL_SHADOW_INNER: [f32; 4] = [0.0, 0.0, 0.0, 0.18];
+pub const COLOR_HUD_PILL_SHADOW_OUTER: [f32; 4] = [0.0, 0.0, 0.0, 0.12];
+pub const COLOR_HUD_PILL_TEXT_PRIMARY: [f32; 4] = [0.973, 0.980, 0.988, 0.98];
+pub const COLOR_HUD_PILL_TEXT_META: [f32; 4] = [0.847, 0.878, 0.922, 0.90];
+pub const COLOR_HUD_PILL_TEXT_SEP: [f32; 4] = [0.729, 0.776, 0.839, 0.76];
+pub const COLOR_HUD_DRAG_HANDLE_BACKING: [f32; 4] = [0.055, 0.067, 0.090, 0.48];
+pub const COLOR_HUD_DRAG_HANDLE_CORE: [f32; 4] = [0.973, 0.980, 0.988, 0.62];

@@ -8,9 +8,11 @@
 
 use crate::constants::{
     ANIM_BAR_HEIGHT_DIP, ANIM_SCRUBBER_WIDTH_DIP, CORNER_CLOSE_RADIUS_DIP, FILMSTRIP_ITEM_GAP_DIP,
-    FILMSTRIP_ITEM_HEIGHT_DIP, FILMSTRIP_ITEM_SIZE_DIP, MINIMAP_MARGIN_DIP, MINIMAP_MAX_SIDE_DIP, PLAY_BUTTON_SIZE_DIP,
-    TOOLBAR_ACTUAL_W_DIP, TOOLBAR_BUTTON_GAP_DIP, TOOLBAR_BUTTON_H_DIP, TOOLBAR_BUTTON_W_DIP,
-    FILMSTRIP_TOP_PAD_DIP, TOOLBAR_HEIGHT_DIP,
+    FILMSTRIP_ITEM_HEIGHT_DIP, FILMSTRIP_ITEM_SIZE_DIP, FILMSTRIP_TOP_PAD_DIP,
+    HUD_PILL_ANIM_GAP_DIP, HUD_PILL_BOTTOM_GAP_DIP, HUD_PILL_HEIGHT_DIP, HUD_PILL_MAX_W_DIP,
+    HUD_PILL_MINIMAP_GAP_DIP, HUD_PILL_MIN_W_DIP, HUD_PILL_VIEWPORT_MARGIN_X_DIP,
+    MINIMAP_MARGIN_DIP, MINIMAP_MAX_SIDE_DIP, PLAY_BUTTON_SIZE_DIP, TOOLBAR_ACTUAL_W_DIP,
+    TOOLBAR_BUTTON_GAP_DIP, TOOLBAR_BUTTON_H_DIP, TOOLBAR_BUTTON_W_DIP, TOOLBAR_HEIGHT_DIP,
 };
 use crate::i18n::ViewerLanguage;
 use crate::types::{RectF, ToolbarAction};
@@ -377,9 +379,9 @@ impl ViewerUiLayout {
 
         layout.control_band_rect = RectF::new(print_left, btn_top, ocr_left + bw, btn_bottom);
 
-        // 4. 底栏正上方：动图专属轻量胶囊 + 共享微文件名/操作提示文字 (ss/statustext)
+        // 4. 底栏正上方：动图专属轻量胶囊 + 共享微文件名/操作提示胶囊安全区 (ss/statustext)
         // （幻灯片放映态全屏纯黑净空，不渲染底部栏与文件名）
-        let mut stack_top = bar_top - 6.0;
+        let mut stack_top = bar_top - HUD_PILL_BOTTOM_GAP_DIP;
 
         if input.is_animated && !input.is_slideshow {
             let ab = 24.0f32;
@@ -460,16 +462,8 @@ impl ViewerUiLayout {
                 emphasized_circle: false,
                 hint_dot: false,
             });
-            stack_top = anim_top - 5.0;
+            stack_top = anim_top - HUD_PILL_ANIM_GAP_DIP;
         }
-
-        let cap_w = (vw - 80.0).clamp(240.0, 920.0);
-        layout.caption_rect = RectF::new(
-            (vw - cap_w) * 0.5,
-            stack_top - 25.0,
-            (vw + cap_w) * 0.5,
-            stack_top,
-        );
 
         // 5. 右下角 Picasa 缩放迷你导航框（360° 全景模式下隐藏，改为右上角罗盘 HUD）
         if !input.is_panorama && input.show_minimap && input.img_eff_w > 0.0 && input.img_eff_h > 0.0 {
@@ -494,6 +488,26 @@ impl ViewerUiLayout {
             layout.minimap_rect = Some(outer);
             layout.minimap_image_rect = Some(inner);
         }
+
+        // 底部微晶文件名胶囊最大安全区：留出视口左右安全边距，且在右下角迷你导航框垂直重叠时自动对称避让
+        let cap_top = stack_top - HUD_PILL_HEIGHT_DIP;
+        let mut cap_w = (vw - HUD_PILL_VIEWPORT_MARGIN_X_DIP * 2.0)
+            .min(HUD_PILL_MAX_W_DIP)
+            .max(HUD_PILL_MIN_W_DIP.min((vw - 16.0).max(64.0)));
+        if let Some(mm) = layout.minimap_rect {
+            let overlaps_y = stack_top > mm.top && cap_top < mm.bottom;
+            if overlaps_y {
+                let safe_half = (mm.left - HUD_PILL_MINIMAP_GAP_DIP - cx)
+                    .max(HUD_PILL_MIN_W_DIP * 0.5);
+                cap_w = cap_w.min(safe_half * 2.0);
+            }
+        }
+        layout.caption_rect = RectF::new(
+            cx - cap_w * 0.5,
+            cap_top,
+            cx + cap_w * 0.5,
+            stack_top,
+        );
 
         // 6. 左上角真 EXIF 相机详情玻璃卡（适配德/俄/法/波/阿等 16 语种标签列，零截断）
         if input.show_info {
@@ -678,6 +692,111 @@ impl ViewerUiLayout {
             HitTarget::EmptyBackdrop
         }
     }
+}
+
+/// 根据文本精确测量宽度计算紧贴内容、严格居于 `bounds` 内的全天候药丸胶囊包围盒。
+/// - 水平宽度按 `ceil(measured_text_w + 1.0) + pad_x * 2` 紧贴内容，并夹紧于 `[min_w, bounds.width()]`；
+/// - 垂直高度固定为 `pill_h`，中心与 `bounds` 对齐，左右绝不越出 `bounds` 安全区。
+pub fn compute_hud_pill_rect(
+    bounds: RectF,
+    measured_text_w: f32,
+    pad_x: f32,
+    min_w: f32,
+    pill_h: f32,
+) -> RectF {
+    let max_w = bounds.width().max(1.0);
+    let eff_min_w = min_w.max(1.0).min(max_w);
+    let safe_text_w = if measured_text_w.is_finite() && measured_text_w > 0.0 {
+        // 额外预留 1.0 DIP 安全余量，防止浮点次像素舍入误触发省略号裁剪
+        (measured_text_w + 1.0).ceil()
+    } else {
+        0.0
+    };
+    let pill_w = (safe_text_w + pad_x.max(0.0) * 2.0).clamp(eff_min_w, max_w);
+    let cx = bounds.center_x();
+    let cy = bounds.center_y();
+    let half_w = pill_w * 0.5;
+    let half_h = pill_h.max(1.0) * 0.5;
+    RectF::new(
+        (cx - half_w).max(bounds.left),
+        cy - half_h,
+        (cx + half_w).min(bounds.right),
+        cy + half_h,
+    )
+}
+
+/// 超长文件名保留扩展名优雅截断（按 Unicode 标量字符数预算裁剪，保留前缀与短扩展名）
+pub fn truncate_filename_preserving_ext(name: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max_chars {
+        return name.to_string();
+    }
+    if max_chars <= 1 {
+        return "…".to_string();
+    }
+
+    // 查找最后一个 '.'，若为合法短扩展名（如 .jpg/.jpeg/.webp/.heic，1..=6 字符）则优先完整保留扩展名
+    if let Some(dot_idx) = chars.iter().rposition(|&c| c == '.') {
+        let ext_len = chars.len() - dot_idx; // 含 '.'
+        if dot_idx > 1 && (2..=7).contains(&ext_len) && max_chars > ext_len + 2 {
+            let prefix_budget = max_chars - ext_len - 1; // 预留 1 个 '…'
+            let mut out = String::with_capacity(name.len());
+            for &ch in &chars[..prefix_budget] {
+                out.push(ch);
+            }
+            out.push('…');
+            for &ch in &chars[dot_idx..] {
+                out.push(ch);
+            }
+            return out;
+        }
+    }
+
+    let mut out = String::with_capacity(name.len());
+    for &ch in &chars[..(max_chars - 1)] {
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
+/// WCAG 2.1 sRGB 单通道转线性相对亮度分量
+#[cfg(test)]
+pub fn srgb_channel_to_linear(c: f32) -> f32 {
+    let v = c.clamp(0.0, 1.0);
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// WCAG 2.1 相对亮度计算（sRGB [0..1]）
+#[cfg(test)]
+pub fn relative_luminance(rgb: [f32; 3]) -> f32 {
+    0.2126 * srgb_channel_to_linear(rgb[0])
+        + 0.7152 * srgb_channel_to_linear(rgb[1])
+        + 0.0722 * srgb_channel_to_linear(rgb[2])
+}
+
+/// Source-Over Alpha 合成到不透明底色
+#[cfg(test)]
+pub fn composite_rgba_over_rgb(fg: [f32; 4], bg: [f32; 3]) -> [f32; 3] {
+    let a = fg[3].clamp(0.0, 1.0);
+    [
+        fg[0] * a + bg[0] * (1.0 - a),
+        fg[1] * a + bg[1] * (1.0 - a),
+        fg[2] * a + bg[2] * (1.0 - a),
+    ]
+}
+
+/// WCAG 2.1 对比度比值（范围 1.0 ..= 21.0）
+#[cfg(test)]
+pub fn wcag_contrast_ratio(rgb_a: [f32; 3], rgb_b: [f32; 3]) -> f32 {
+    let la = relative_luminance(rgb_a);
+    let lb = relative_luminance(rgb_b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
 }
 
 #[cfg(test)]
@@ -987,6 +1106,151 @@ mod tests {
                 .expect("全部 16 语种均应返回打印按钮悬停提示");
             assert!(!tip.trim().is_empty());
             assert!(tip.contains("Ctrl+P"));
+        }
+    }
+
+    #[test]
+    fn hud_pill_rect_tightly_wraps_text_and_clamps_long_filenames() {
+        use crate::constants::{HUD_PILL_HEIGHT_DIP, HUD_PILL_MIN_W_DIP, HUD_PILL_PAD_X_DIP};
+
+        let bounds = RectF::new(24.0, 500.0, 516.0, 500.0 + HUD_PILL_HEIGHT_DIP);
+
+        // 1. 常规文字：紧贴测量宽 + 两侧优雅内边距 + 严格居中
+        let normal = compute_hud_pill_rect(
+            bounds,
+            260.4,
+            HUD_PILL_PAD_X_DIP,
+            HUD_PILL_MIN_W_DIP,
+            HUD_PILL_HEIGHT_DIP,
+        );
+        assert!((normal.width() - (262.0 + HUD_PILL_PAD_X_DIP * 2.0)).abs() < 0.01);
+        assert!((normal.height() - HUD_PILL_HEIGHT_DIP).abs() < 0.01);
+        assert!((normal.center_x() - bounds.center_x()).abs() < 0.01);
+        assert!(normal.left >= bounds.left && normal.right <= bounds.right);
+
+        // 2. 极短文字：不低于最小舒适胶囊宽
+        let tiny = compute_hud_pill_rect(
+            bounds,
+            18.0,
+            HUD_PILL_PAD_X_DIP,
+            HUD_PILL_MIN_W_DIP,
+            HUD_PILL_HEIGHT_DIP,
+        );
+        assert!((tiny.width() - HUD_PILL_MIN_W_DIP).abs() < 0.01);
+
+        // 3. 超长文件名：严格夹紧在视口安全区 bounds 内部，绝不溢出边界
+        let overflow = compute_hud_pill_rect(
+            bounds,
+            1850.0,
+            HUD_PILL_PAD_X_DIP,
+            HUD_PILL_MIN_W_DIP,
+            HUD_PILL_HEIGHT_DIP,
+        );
+        assert!((overflow.width() - bounds.width()).abs() < 0.01);
+        assert!((overflow.left - bounds.left).abs() < 0.01);
+        assert!((overflow.right - bounds.right).abs() < 0.01);
+    }
+
+    #[test]
+    fn caption_pill_maintains_breathing_gap_and_avoids_toolbar_anim_bar_and_minimap() {
+        for view_w in [480.0f32, 640.0, 800.0, 1280.0, 1920.0] {
+            for is_animated in [false, true] {
+                for show_minimap in [false, true] {
+                    let mut input = sample_input();
+                    input.view_w = view_w;
+                    input.view_h = 720.0;
+                    input.is_animated = is_animated;
+                    input.show_minimap = show_minimap;
+                    let layout = ViewerUiLayout::compute(&input);
+
+                    // 左右安全边距保护
+                    assert!(
+                        layout.caption_rect.left >= 8.0
+                            && layout.caption_rect.right <= view_w - 8.0,
+                        "view_w={view_w}: caption_rect 越界 {:?}",
+                        layout.caption_rect
+                    );
+                    // 与下方工具栏（或动图条）保持清晰呼吸间距，绝不重叠
+                    if let Some(anim_rc) = layout.anim_bar_rect {
+                        assert!(
+                            layout.caption_rect.bottom <= anim_rc.top - HUD_PILL_ANIM_GAP_DIP + 0.01,
+                            "胶囊底边与动图条间距不足"
+                        );
+                        assert!(
+                            anim_rc.bottom <= layout.toolbar_rect.top - HUD_PILL_BOTTOM_GAP_DIP + 0.01,
+                            "动图条底边与工具栏间距不足"
+                        );
+                    } else {
+                        assert!(
+                            layout.caption_rect.bottom
+                                <= layout.toolbar_rect.top - HUD_PILL_BOTTOM_GAP_DIP + 0.01,
+                            "胶囊底边与工具栏呼吸间距不足"
+                        );
+                    }
+                    // 若右下角迷你导航框与胶囊垂直相交，水平不得碰撞重叠
+                    if let Some(mm) = layout.minimap_rect {
+                        let overlaps_y =
+                            layout.caption_rect.bottom > mm.top && layout.caption_rect.top < mm.bottom;
+                        if overlaps_y && view_w >= 640.0 {
+                            assert!(
+                                layout.caption_rect.right <= mm.left - HUD_PILL_MINIMAP_GAP_DIP + 0.5,
+                                "view_w={view_w}: caption_rect ({:?}) 不得遮挡右下角迷你导航框 ({:?})",
+                                layout.caption_rect,
+                                mm
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_filename_truncation_preserves_extension_and_handles_cjk_safely() {
+        let name = "微信图片_2026-05-17_151018_536_超长归档备份副本.jpg";
+        let truncated = truncate_filename_preserving_ext(name, 18);
+        assert_eq!(truncated.chars().count(), 18);
+        assert!(truncated.ends_with(".jpg"), "应优先保留扩展名，实际={truncated}");
+        assert!(truncated.contains('…'), "截断后应包含标准省略号，实际={truncated}");
+
+        let no_ext = "无扩展名的超长文件标识字符串示例名称";
+        let truncated_no_ext = truncate_filename_preserving_ext(no_ext, 10);
+        assert_eq!(truncated_no_ext.chars().count(), 10);
+        assert!(truncated_no_ext.ends_with('…'));
+
+        assert_eq!(truncate_filename_preserving_ext("short.png", 20), "short.png");
+    }
+
+    #[test]
+    fn obsidian_hud_pill_palette_exceeds_wcag_aaa_on_light_and_dark_backgrounds() {
+        use crate::constants::{
+            COLOR_HUD_PILL_BG, COLOR_HUD_PILL_TEXT_META, COLOR_HUD_PILL_TEXT_PRIMARY,
+        };
+
+        let backdrops: [(&str, [f32; 3]); 5] = [
+            ("纯白雪景 (#FFFFFF)", [1.0, 1.0, 1.0]),
+            ("亮米色大理石 (#EBE4D9)", [0.922, 0.894, 0.851]),
+            ("高饱和亮黄 (#FFFA33)", [1.0, 0.98, 0.20]),
+            ("中性灰 (#808080)", [0.50, 0.50, 0.50]),
+            ("纯黑影院 (#000000)", [0.0, 0.0, 0.0]),
+        ];
+
+        for (label, bg) in backdrops {
+            let pill_surface = composite_rgba_over_rgb(COLOR_HUD_PILL_BG, bg);
+            let primary_fg = composite_rgba_over_rgb(COLOR_HUD_PILL_TEXT_PRIMARY, pill_surface);
+            let meta_fg = composite_rgba_over_rgb(COLOR_HUD_PILL_TEXT_META, pill_surface);
+
+            let primary_cr = wcag_contrast_ratio(primary_fg, pill_surface);
+            let meta_cr = wcag_contrast_ratio(meta_fg, pill_surface);
+
+            assert!(
+                primary_cr >= 11.0,
+                "{label} 背景下主文字对比度必须 >= 11.0:1，实际 {primary_cr:.2}:1"
+            );
+            assert!(
+                meta_cr >= 7.0,
+                "{label} 背景下次级元信息对比度必须满足 WCAG AAA (>= 7.0:1)，实际 {meta_cr:.2}:1"
+            );
         }
     }
 }

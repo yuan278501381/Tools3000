@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Phát âm thanh màn trập khi lưu ảnh chụp màn hình thành công",
     "feedbackSoundQuickSave": "Âm thanh lưu nhanh",
     "feedbackSoundQuickSaveDesc": "Phát âm thanh màn trập khi lưu nhanh (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "Để trống để kế thừa quy tắc tự động lưu (vd: Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Theo quy tắc tự động lưu",
+    "saveAsFollowAutoSaveTip": "Xóa mẫu riêng và kế thừa lại quy tắc đặt tên tệp tự động lưu",
+    "saveAsInheritsBadge": "Kế thừa quy tắc tự động lưu",
+    "saveAsCustomBadge": "Quy tắc riêng",
+    "filenameTemplateResetTip": "Khôi phục mẫu mặc định Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Tuy chinh thanh cong cu chup (Thu tu & Hien thi)",
       "subtitle": "Keo de sap xep nut, an cong cu it dung va xem truoc thanh noi theo thoi gian thuc",

@@ -83,7 +83,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             ensureCursorVisible();
             POINT pt{};
             GetCursorPos(&pt);
-            ScreenToClient(hwnd, &pt);
+            if (m_state->hasLogicalCanvasBounds) {
+                pt = m_state->screenToLogicalPoint(pt, hwnd);
+            } else {
+                ScreenToClient(hwnd, &pt);
+            }
             updateHoverCursor(pt);
             return TRUE;
         }
@@ -1471,8 +1475,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
         case WM_MOUSEMOVE: {
             if (!this) break;
 
-            // 高回报率鼠标严格保序合并：仅当队头鼠标消息确为 WM_MOUSEMOVE 且非画笔涂鸦/非工具栏按压态时吸收
-            if (CaptureToolbarPressState::canCoalesceMouseMove(
+            // 高回报率鼠标严格保序合并：若已由 CaptureOverlay::staticWndProc 在原触发窗口完成多屏合并与坐标归一化，
+            // 严禁在此再次对主宿主队列吸收未经平移的原生局部坐标。
+            if (!m_state->hasLogicalCanvasBounds &&
+                CaptureToolbarPressState::canCoalesceMouseMove(
                     m_state->isMarking && m_state->currentTool == MarkupTool::Pen, m_state->pressedToolbarButton.active)) {
                 MSG nextMouse{}, coalesced{};
                 for (int drained = 0; drained < 32 &&
@@ -1495,11 +1501,20 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_state->dragging ||
                 m_state->isDraggingToolbar;
             if (followCursorDpi) {
-                POINT screenPoint = m_state->currentCursor;
-                ClientToScreen(hwnd, &screenPoint);
+                POINT screenPoint = m_state->logicalToScreenPoint(m_state->currentCursor, hwnd);
                 HMONITOR hMon = MonitorFromPoint(screenPoint, MONITOR_DEFAULTTONEAREST);
                 if (hMon != m_lastDpiMonitor) {
                     m_lastDpiMonitor = hMon;
+                    MONITORINFOEXW miEx{};
+                    miEx.cbSize = sizeof(miEx);
+                    if (hMon && GetMonitorInfoW(hMon, &miEx)) {
+                        DEVMODEW dm{};
+                        dm.dmSize = sizeof(dm);
+                        if (EnumDisplaySettingsW(miEx.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+                            dm.dmDisplayFrequency >= 30u && dm.dmDisplayFrequency <= 480u) {
+                            m_renderer->setDisplayRefreshHz(dm.dmDisplayFrequency);
+                        }
+                    }
                     const float newScale = tools3000::core::WinUtils::getUiScaleForMonitor(hMon);
                     if (std::abs(newScale - m_state->dpiScale) >= 0.01f) {
                         m_state->dpiScale = newScale;
@@ -1985,7 +2000,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 ShortcutHintOverlay::instance().hide();
                 float canvasMaxW = 0.0f, canvasMaxH = 0.0f;
                 if (m_renderer && m_renderer->getRenderTarget()) {
-                    const auto sz = m_renderer->getRenderTarget()->GetSize();
+                    const auto sz = m_renderer->logicalCanvasSize();
                     canvasMaxW = sz.width;
                     canvasMaxH = sz.height;
                 } else if (!m_state->frozenScreen.empty()) {
@@ -2007,7 +2022,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_state->dragStart, m_state->currentCursor, m_state->aspectRatio, canvasMaxW, canvasMaxH);
                 }
                 m_state->lastMousePos = m_state->currentCursor;
-                m_renderer->invalidate();
+                m_renderer->invalidate(false);
             } else {
                 if ((int)m_state->state.load() == (int)OverlayState::Selecting && !m_state->dragging) {
                     if (m_state->mode == OverlayMode::RecordRegion) {
@@ -2045,7 +2060,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         }
                     }
                     if (m_state->options.autoDetectWindow) {
-                        POINT screenPt = {m_state->currentCursor.x + GetSystemMetrics(SM_XVIRTUALSCREEN), m_state->currentCursor.y + GetSystemMetrics(SM_YVIRTUALSCREEN)};
+                        POINT screenPt = m_state->logicalToScreenPoint(m_state->currentCursor, hwnd);
                         const float effScale = std::clamp(m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f, 1.0f, 5.0f);
                         const bool withinMicroJitter = isWithinDetectionSpatialDeadzone(
                             screenPt, m_lastDetectScreenPt, m_state->currentCursor,
@@ -2155,7 +2170,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_renderer->invalidate();
                     }
                 }
-                m_renderer->invalidate();        // 十字准星/动态放大镜跟随光标
+                m_renderer->invalidate(false);        // 十字准星/动态放大镜跟随光标（走刷新率步调，永不灌爆 GPU 队列）
             }
 
             m_state->lastMousePos = m_state->currentCursor;
@@ -2430,7 +2445,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             const POINT releasePt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             float canvasMaxW = 0.0f, canvasMaxH = 0.0f;
             if (m_renderer && m_renderer->getRenderTarget()) {
-                const auto sz = m_renderer->getRenderTarget()->GetSize();
+                const auto sz = m_renderer->logicalCanvasSize();
                 canvasMaxW = sz.width;
                 canvasMaxH = sz.height;
             } else if (!m_state->frozenScreen.empty()) {

@@ -54,7 +54,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
         return;
     }
 
-    rebuildCaptureToolbar(state, selectionRect, m_renderTarget->GetSize());
+    rebuildCaptureToolbar(state, selectionRect, logicalCanvasSize());
     if (state.toolbarButtons.empty()) return;
     CapturePaletteScope paletteScope(m_displayPalette.forRect(m_hwnd, state.primaryToolbarRect));
 
@@ -927,7 +927,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
         float tw = padX * 2.0f + labelW + kbdGap + kbdW;
         float th = 26.0f * scale;
 
-        auto sz = m_renderTarget->GetSize();
+        auto sz = logicalCanvasSize();
         const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, anchorRect, sz);
         D2D1_RECT_F tipRect{};
         if (state.openSubmenu != SubmenuType::None && isVerticalSideBar) {
@@ -1161,7 +1161,7 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
 
         float menuH = items.size() * itemH + (items.size() - 1) * itemGap + 2.0f * padY;
 
-        auto sz = m_renderTarget->GetSize();
+        auto sz = logicalCanvasSize();
         auto menuRect = resolveSecondaryPopupRect(
             state, ToolbarCommand::ToggleLineStyleDropdown, menuW, menuH, sz, scale);
         float menuX = menuRect.left;
@@ -1252,7 +1252,7 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
 
         float menuH = items.size() * itemH + (items.size() - 1) * itemGap + 2.0f * padY;
 
-        auto sz = m_renderTarget->GetSize();
+        auto sz = logicalCanvasSize();
         auto menuRect = resolveSecondaryPopupRect(
             state, ToolbarCommand::ToggleArrowStyleDropdown, menuW, menuH, sz, scale);
         float menuX = menuRect.left;
@@ -1348,7 +1348,7 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
 
         float menuH = items.size() * itemH + (items.size() - 1) * itemGap + 2.0f * padY;
 
-        auto sz = m_renderTarget->GetSize();
+        auto sz = logicalCanvasSize();
         auto menuRect = resolveSecondaryPopupRect(
             state,
             isStartMenu ? ToolbarCommand::ToggleStartCapDropdown : ToolbarCommand::ToggleEndCapDropdown,
@@ -1502,7 +1502,7 @@ void CaptureRenderer::drawSliderPopup(CaptureState& state) {
     const float popW = std::max({204.0f * scale, titleW + badgeW + 52.0f * scale, hintW + 28.0f * scale});
     const float popH = 72.0f * scale;
 
-    auto sz = m_renderTarget->GetSize();
+    auto sz = logicalCanvasSize();
     const float margin = 8.0f * scale;
     D2D1_RECT_F popRect{};
     if (state.sliderPopup.type == SliderPopupType::SelectionCornerRadius) {

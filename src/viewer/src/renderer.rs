@@ -3,13 +3,19 @@
 //               硬件加速矢量自绘引擎（高分屏 100%~250%+ 原生超清 · 6 大物理动效）
 // ─────────────────────────────────────────────────────────────────────────────
 
+use crate::caption_pill::{
+    draw_bottom_caption_pill, draw_obsidian_pill, draw_overlay_drag_handle_pill,
+    draw_rounded_card_shadow, draw_toast_pill, draw_zoom_badge_pill, BottomCaptionDrawContext,
+};
+#[cfg(test)]
+use crate::caption_pill::measure_text_width;
 use crate::constants::{
     CLOSE_BACKDROP_START_RATIO, CLOSE_HUD_FADEOUT_RATIO, CLOSE_IMAGE_IMPLODE_RATIO, COLOR_ACCENT,
     COLOR_BACKDROP_GLASS, COLOR_BACKDROP_LIGHT, COLOR_BACKDROP_SOLID_DARK, COLOR_BAR_BG,
-    COLOR_PANEL_BG, COLOR_PANEL_BORDER, COLOR_PANEL_TOP_SHEEN, COLOR_TEXT_PRIMARY,
-    COLOR_TEXT_SECONDARY, COLOR_WINDOWED_BG_DARK, COLOR_WINDOWED_BG_LIGHT,
-    COLOR_WINDOWED_BG_SOLID_DARK, FILMSTRIP_DIM_OPACITY, FILMSTRIP_ITEM_GAP_DIP,
-    FONT_MONO_FAMILY, FONT_UI_FAMILY,
+    COLOR_HUD_PILL_BORDER, COLOR_HUD_PILL_TEXT_META, COLOR_HUD_PILL_TEXT_SEP, COLOR_PANEL_BG,
+    COLOR_PANEL_BORDER, COLOR_PANEL_TOP_SHEEN, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY,
+    COLOR_WINDOWED_BG_DARK, COLOR_WINDOWED_BG_LIGHT, COLOR_WINDOWED_BG_SOLID_DARK,
+    FILMSTRIP_DIM_OPACITY, FILMSTRIP_ITEM_GAP_DIP, FONT_MONO_FAMILY, FONT_UI_FAMILY,
     MAX_THUMB_CACHE_ENTRIES, OPEN_START_SCALE_RATIO, PHOTO_SHADOW_AMBIENT_OFFSET_Y_DIP,
     PHOTO_SHADOW_AMBIENT_OPACITY, PHOTO_SHADOW_AMBIENT_SPREAD_DIP,
     PHOTO_SHADOW_CONTACT_OFFSET_Y_DIP, PHOTO_SHADOW_CONTACT_OPACITY,
@@ -77,7 +83,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
     DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -284,6 +291,8 @@ pub struct ViewerRenderer {
     offscreen_tex: Option<ID3D11Texture2D>,
     target_bitmap: Option<ID2D1Bitmap1>,
     brush: ID2D1SolidColorBrush,
+    pill_meta_brush: ID2D1SolidColorBrush,
+    pill_sep_brush: ID2D1SolidColorBrush,
     checker_brush: ID2D1BitmapBrush1,
     shadow_9slice: ID2D1Bitmap1,
     bar_grad_brush: Option<ID2D1LinearGradientBrush>,
@@ -543,6 +552,12 @@ impl ViewerRenderer {
             let brush = d2d_ctx
                 .CreateSolidColorBrush(&color_f(COLOR_TEXT_PRIMARY), None)
                 .map_err(|e| format!("CreateSolidColorBrush 失败: {e}"))?;
+            let pill_meta_brush = d2d_ctx
+                .CreateSolidColorBrush(&color_f(COLOR_HUD_PILL_TEXT_META), None)
+                .map_err(|e| format!("CreateSolidColorBrush(meta) 失败: {e}"))?;
+            let pill_sep_brush = d2d_ctx
+                .CreateSolidColorBrush(&color_f(COLOR_HUD_PILL_TEXT_SEP), None)
+                .map_err(|e| format!("CreateSolidColorBrush(sep) 失败: {e}"))?;
 
             let checker_brush = create_gpu_checker_brush(&d2d_ctx)?;
             let shadow_9slice = create_gaussian_shadow_9slice_bitmap(&d2d_ctx)?;
@@ -626,6 +641,7 @@ impl ViewerRenderer {
                 false,
                 loc_tag,
                 is_rtl,
+                true,
             )?;
             let fmt_ui_center = create_text_format(
                 &dwrite,
@@ -635,6 +651,7 @@ impl ViewerRenderer {
                 true,
                 loc_tag,
                 is_rtl,
+                true,
             )?;
             let fmt_status_bold = create_text_format(
                 &dwrite,
@@ -644,6 +661,7 @@ impl ViewerRenderer {
                 true,
                 loc_tag,
                 is_rtl,
+                true,
             )?;
             let fmt_status_bold_ltr = create_text_format(
                 &dwrite,
@@ -653,6 +671,7 @@ impl ViewerRenderer {
                 true,
                 loc_tag,
                 false,
+                true,
             )?;
             let fmt_mono = create_text_format(
                 &dwrite,
@@ -662,6 +681,7 @@ impl ViewerRenderer {
                 false,
                 "en-US",
                 false,
+                true,
             )?;
             let fmt_mono_center = create_text_format(
                 &dwrite,
@@ -670,6 +690,7 @@ impl ViewerRenderer {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 true,
                 "en-US",
+                false,
                 false,
             )?;
             let fmt_zoom_badge = create_text_format(
@@ -680,6 +701,7 @@ impl ViewerRenderer {
                 true,
                 "en-US",
                 false,
+                false,
             )?;
             let fmt_error_title = create_text_format(
                 &dwrite,
@@ -689,6 +711,7 @@ impl ViewerRenderer {
                 true,
                 loc_tag,
                 is_rtl,
+                true,
             )?;
             let fmt_error_detail = create_wrapped_text_format(
                 &dwrite,
@@ -706,6 +729,7 @@ impl ViewerRenderer {
                 true,
                 "en-US",
                 false,
+                false,
             )?;
             let fmt_title = create_text_format(
                 &dwrite,
@@ -715,6 +739,7 @@ impl ViewerRenderer {
                 false,
                 loc_tag,
                 false,
+                true,
             )?;
             let fmt_title_rtl = create_text_format(
                 &dwrite,
@@ -724,6 +749,7 @@ impl ViewerRenderer {
                 false,
                 loc_tag,
                 is_rtl,
+                true,
             )?;
 
             let mut renderer = Self {
@@ -740,6 +766,8 @@ impl ViewerRenderer {
                 offscreen_tex,
                 target_bitmap: None,
                 brush,
+                pill_meta_brush,
+                pill_sep_brush,
                 checker_brush,
                 shadow_9slice,
                 bar_grad_brush,
@@ -2136,54 +2164,22 @@ impl ViewerRenderer {
         self.d2d_ctx.SetTransform(&Matrix3x2::identity());
     }
 
-    /// 原版 Picasa 招牌正中央缩放倍率 / 360° 视场角圆角胶囊（如 `100%` / `FOV 75°`，停止缩放后柔和淡出）
+    #[cfg(test)]
+    pub(crate) fn caption_dwrite_handles(&self) -> (&IDWriteFactory, &IDWriteTextFormat) {
+        (&self.dwrite, &self.fmt_status_bold_ltr)
+    }
+
+    /// 原版 Picasa 招牌正中央缩放倍率 / 360° 视场角全天候暗曜石微晶药丸胶囊（停止缩放后柔和淡出）
     unsafe fn draw_zoom_badge(&self, view_w: f32, view_h: f32, label: &str, alpha: f32) {
-        let box_w = (label.chars().count() as f32 * 10.5 + 32.0).clamp(84.0, 176.0);
-        let box_h = 36.0f32;
-        let left = (view_w - box_w) * 0.5;
-        let top = (view_h - box_h) * 0.5;
-
-        // 柔和环境投影确保亮图与暗图上皆清晰浮起
-        self.brush.SetColor(&color_alpha([0.0, 0.0, 0.0, 0.34], alpha));
-        self.d2d_ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: left - 2.0,
-                    top: top + 1.0,
-                    right: left + box_w + 2.0,
-                    bottom: top + box_h + 4.0,
-                },
-                radiusX: 9.0,
-                radiusY: 9.0,
-            },
+        draw_zoom_badge_pill(
+            &self.d2d_ctx,
+            &self.dwrite,
             &self.brush,
-        );
-
-        let rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left,
-                top,
-                right: left + box_w,
-                bottom: top + box_h,
-            },
-            radiusX: 7.5,
-            radiusY: 7.5,
-        };
-        self.brush.SetColor(&color_alpha([0.23, 0.24, 0.27, 0.86], alpha));
-        self.d2d_ctx.FillRoundedRectangle(&rr, &self.brush);
-        self.brush.SetColor(&color_alpha([1.0, 1.0, 1.0, 0.18], alpha));
-        self.d2d_ctx
-            .DrawRoundedRectangle(&rr, &self.brush, 1.0, None);
-
-        let wt = to_wide(label);
-        self.brush.SetColor(&color_alpha([1.0, 1.0, 1.0, 0.98], alpha));
-        self.d2d_ctx.DrawText(
-            &wt[..wt.len() - 1],
             &self.fmt_zoom_badge,
-            &rr.rect,
-            &self.brush,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            Default::default(),
+            view_w,
+            view_h,
+            label,
+            alpha,
         );
     }
 
@@ -2195,45 +2191,7 @@ impl ViewerRenderer {
         is_hover: bool,
         alpha: f32,
     ) {
-        let radius = rc.height() * 0.5;
-        let rr = D2D1_ROUNDED_RECT {
-            rect: to_d2d_rect(rc),
-            radiusX: radius,
-            radiusY: radius,
-        };
-
-        // 柔和阴影托底，确保在强光天空/雪地全景中同样纤毫可读
-        self.brush
-            .SetColor(&color_alpha([0.0, 0.0, 0.0, 0.28], alpha));
-        self.d2d_ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: rc.left - 1.5,
-                    top: rc.top + 1.0,
-                    right: rc.right + 1.5,
-                    bottom: rc.bottom + 2.5,
-                },
-                radiusX: radius + 1.5,
-                radiusY: radius + 1.5,
-            },
-            &self.brush,
-        );
-
-        let bg = if is_hover {
-            [0.16, 0.17, 0.21, 0.90]
-        } else {
-            COLOR_PANEL_BG
-        };
-        let border = if is_hover {
-            [0.92, 0.95, 1.0, 0.44]
-        } else {
-            COLOR_PANEL_BORDER
-        };
-        self.brush.SetColor(&color_alpha(bg, alpha));
-        self.d2d_ctx.FillRoundedRectangle(&rr, &self.brush);
-        self.brush.SetColor(&color_alpha(border, alpha));
-        self.d2d_ctx
-            .DrawRoundedRectangle(&rr, &self.brush, 1.0, None);
+        draw_obsidian_pill(&self.d2d_ctx, &self.brush, rc, alpha, is_hover);
 
         // 左侧实时旋转矢量罗盘
         let cx = rc.left + 19.0;
@@ -2411,174 +2369,42 @@ impl ViewerRenderer {
         self.d2d_ctx.DrawRectangle(&vp_rc, &self.brush, 1.6, None);
     }
 
-    /// 底部正上方微文件名与按钮悬停提示共享浮标 (ss/statustext)
+    /// 底部正上方微文件名与按钮悬停提示共享全天候暗曜石微晶胶囊 (ss/statustext)
     unsafe fn draw_bottom_status_text(&self, params: &RenderFrameParams<'_>, alpha: f32) {
-        let rc = params.layout.caption_rect;
-        let tip_opt = params
+        let hovered_tip = params
             .layout
             .hovered_status_tip(params.hovered, params.lang);
-        let status_line: String = if let Some(tip) = tip_opt {
-            tip.to_string()
-        } else if let HitTarget::FilmstripItem(h_idx) = params.hovered {
-            if h_idx != params.current_index {
-                params
-                    .sibling_paths
-                    .get(h_idx)
-                    .and_then(|p| p.file_name())
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            } else {
-                self.format_default_status_text(params)
-            }
-        } else {
-            self.format_default_status_text(params)
-        };
-
-        if status_line.is_empty() {
-            return;
-        }
-        let wt = to_wide(&status_line);
-        let is_tip_active = tip_opt.is_some();
-        let status_fmt = if is_tip_active {
-            &self.fmt_status_bold
-        } else {
-            &self.fmt_status_bold_ltr
-        };
-
-        // 柔和双层微晕暗影，保障在亮白桌面/大理石照片底端依然清晰锐利可读
-        for (ox, oy, a) in [(0.0f32, 1.4f32, 0.86f32), (0.0, 0.5, 0.52)] {
-            self.brush.SetColor(&D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: a * alpha,
-            });
-            self.d2d_ctx.DrawText(
-                &wt[..wt.len() - 1],
-                status_fmt,
-                &D2D_RECT_F {
-                    left: rc.left + ox,
-                    top: rc.top + oy,
-                    right: rc.right + ox,
-                    bottom: rc.bottom + oy,
-                },
-                &self.brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                Default::default(),
-            );
-        }
-
-        let fg = if is_tip_active {
-            [0.97, 0.98, 1.0, 1.0]
-        } else {
-            [0.84, 0.86, 0.89, 0.96]
-        };
-        self.brush.SetColor(&color_alpha(fg, alpha));
-        self.d2d_ctx.DrawText(
-            &wt[..wt.len() - 1],
-            status_fmt,
-            &to_d2d_rect(rc),
-            &self.brush,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            Default::default(),
-        );
+        draw_bottom_caption_pill(&BottomCaptionDrawContext {
+            d2d_ctx: &self.d2d_ctx,
+            dwrite: &self.dwrite,
+            primary_brush: &self.brush,
+            meta_brush: &self.pill_meta_brush,
+            sep_brush: &self.pill_sep_brush,
+            fmt_tip: &self.fmt_status_bold,
+            fmt_ltr: &self.fmt_status_bold_ltr,
+            caption_bounds: params.layout.caption_rect,
+            hovered_tip,
+            hovered: params.hovered,
+            current_index: params.current_index,
+            sibling_paths: params.sibling_paths,
+            image: params.image,
+            camera: params.camera,
+            alpha,
+        });
     }
 
-    fn format_default_status_text(&self, params: &RenderFrameParams<'_>) -> String {
-        let name = params
-            .sibling_paths
-            .get(params.current_index)
-            .and_then(|p| p.file_name())
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Tools3000 Picasa Viewer".to_string());
-        let total = params.sibling_paths.len().max(1);
-        let idx = params.current_index + 1;
-
-        if let Some(img) = params.image {
-            let zoom_pct = (params.camera.zoom * 100.0).round() as i32;
-            if !params.camera.is_fit_mode {
-                if total > 1 {
-                    format!("{}   ·   {} × {}  ·  {}%  ·  {} / {}", name, img.width, img.height, zoom_pct, idx, total)
-                } else {
-                    format!("{}   ·   {} × {}  ·  {}%", name, img.width, img.height, zoom_pct)
-                }
-            } else if total > 1 {
-                format!("{}   ·   {} × {}  ·  {} / {}", name, img.width, img.height, idx, total)
-            } else {
-                format!("{}   ·   {} × {}", name, img.width, img.height)
-            }
-        } else if total > 1 {
-            format!("{}  ·  {} / {}", name, idx, total)
-        } else {
-            name
-        }
-    }
-
-    /// 浮层态顶部中央极简克制拖拽抓手：
-    /// - 静止未悬停时仅呈现 44×4 DIP 半透明磨砂指示胶囊，绝不打扰经典桌面悬浮美学；
-    /// - 鼠标悬停时舒展为清晰微晶玻璃抓手胶囊与 6 点矢量抓手，暗示可按住直接拖出为独立窗口。
+    /// 浮层态顶部中央极简克制拖拽抓手
     unsafe fn draw_overlay_drag_handle(&self, params: &RenderFrameParams<'_>, alpha: f32) {
         let Some(rc) = params.layout.top_drag_handle_rect else {
             return;
         };
-        if alpha <= 0.015 {
-            return;
-        }
-        let is_hovered = params.hovered == HitTarget::OverlayDragHandle;
-        let cx = rc.center_x();
-        let cy = rc.center_y();
-
-        if is_hovered {
-            let pill = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: rc.left + 4.0,
-                    top: rc.top + 1.0,
-                    right: rc.right - 4.0,
-                    bottom: rc.bottom - 1.0,
-                },
-                radiusX: 10.0,
-                radiusY: 10.0,
-            };
-            self.brush
-                .SetColor(&color_alpha([0.11, 0.12, 0.14, 0.84], alpha));
-            self.d2d_ctx.FillRoundedRectangle(&pill, &self.brush);
-
-            self.brush
-                .SetColor(&color_alpha([1.0, 1.0, 1.0, 0.28], alpha));
-            self.d2d_ctx
-                .DrawRoundedRectangle(&pill, &self.brush, 1.0, None);
-
-            // 居中 2x3 极简矢量圆点抓手
-            self.brush
-                .SetColor(&color_alpha([0.96, 0.97, 0.99, 0.92], alpha));
-            for row in [-2.6f32, 2.6f32] {
-                for col in [-8.0f32, 0.0f32, 8.0f32] {
-                    self.d2d_ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: p2(cx + col, cy + row),
-                            radiusX: 1.35,
-                            radiusY: 1.35,
-                        },
-                        &self.brush,
-                    );
-                }
-            }
-        } else {
-            // 静默轻盈指示条（44x4 DIP 胶囊），保持高辨识度同时零视觉干扰
-            let pill = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: cx - 22.0,
-                    top: rc.top + 5.0,
-                    right: cx + 22.0,
-                    bottom: rc.top + 9.0,
-                },
-                radiusX: 2.0,
-                radiusY: 2.0,
-            };
-            self.brush
-                .SetColor(&color_alpha([1.0, 1.0, 1.0, 0.24], alpha));
-            self.d2d_ctx.FillRoundedRectangle(&pill, &self.brush);
-        }
+        draw_overlay_drag_handle_pill(
+            &self.d2d_ctx,
+            &self.brush,
+            rc,
+            params.hovered == HitTarget::OverlayDragHandle,
+            alpha,
+        );
     }
 
     unsafe fn draw_corner_close_button(&self, params: &RenderFrameParams<'_>, alpha: f32) {
@@ -3022,6 +2848,7 @@ impl ViewerRenderer {
         let Some(img) = params.image else {
             return;
         };
+        draw_rounded_card_shadow(&self.d2d_ctx, &self.brush, bar, 8.0, alpha);
         let rr = D2D1_ROUNDED_RECT {
             rect: to_d2d_rect(bar),
             radiusX: 8.0,
@@ -3030,7 +2857,7 @@ impl ViewerRenderer {
         self.brush
             .SetColor(&color_alpha(COLOR_PANEL_BG, alpha * 0.92));
         self.d2d_ctx.FillRoundedRectangle(&rr, &self.brush);
-        self.brush.SetColor(&color_alpha(COLOR_PANEL_BORDER, alpha));
+        self.brush.SetColor(&color_alpha(COLOR_HUD_PILL_BORDER, alpha));
         self.d2d_ctx
             .DrawRoundedRectangle(&rr, &self.brush, 1.0, None);
 
@@ -3459,6 +3286,7 @@ impl ViewerRenderer {
         alpha: f32,
     ) {
         let s = lang.strings();
+        draw_rounded_card_shadow(&self.d2d_ctx, &self.brush, rc, 10.0, alpha);
         let rr = D2D1_ROUNDED_RECT {
             rect: to_d2d_rect(rc),
             radiusX: 10.0,
@@ -3571,37 +3399,13 @@ impl ViewerRenderer {
     }
 
     unsafe fn draw_toast(&self, view_w: f32, _view_h: f32, text: &str) {
-        let measured = measure_text_width(&self.dwrite, &self.fmt_ui_center, text);
-        let max_w = (view_w - 40.0).clamp(200.0, 640.0);
-        let box_w = (measured + 38.0).clamp(150.0, max_w);
-        let box_h = 32.0;
-        let left = (view_w - box_w) * 0.5;
-        let top = 46.0;
-        let rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left,
-                top,
-                right: left + box_w,
-                bottom: top + box_h,
-            },
-            radiusX: 7.0,
-            radiusY: 7.0,
-        };
-        self.brush.SetColor(&color_f([0.09, 0.095, 0.108, 0.88]));
-        self.d2d_ctx.FillRoundedRectangle(&rr, &self.brush);
-        self.brush.SetColor(&color_f([0.58, 0.60, 0.64, 0.45]));
-        self.d2d_ctx
-            .DrawRoundedRectangle(&rr, &self.brush, 1.0, None);
-
-        self.brush.SetColor(&color_f(COLOR_TEXT_PRIMARY));
-        let wt = to_wide(text);
-        self.d2d_ctx.DrawText(
-            &wt[..wt.len() - 1],
-            &self.fmt_ui_center,
-            &rr.rect,
+        draw_toast_pill(
+            &self.d2d_ctx,
+            &self.dwrite,
             &self.brush,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            Default::default(),
+            &self.fmt_ui_center,
+            view_w,
+            text,
         );
     }
 
@@ -3910,22 +3714,6 @@ fn resolve_available_font<'a>(
     fallback
 }
 
-fn measure_text_width(dwrite: &IDWriteFactory, fmt: &IDWriteTextFormat, text: &str) -> f32 {
-    unsafe {
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        if wide.is_empty() {
-            return 0.0;
-        }
-        if let Ok(layout) = dwrite.CreateTextLayout(&wide, fmt, 2000.0, 48.0) {
-            let mut metrics = Default::default();
-            if layout.GetMetrics(&mut metrics).is_ok() {
-                return metrics.widthIncludingTrailingWhitespace;
-            }
-        }
-        text.chars().count() as f32 * 8.0
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn create_text_format(
     dwrite: &IDWriteFactory,
@@ -3935,6 +3723,7 @@ fn create_text_format(
     center: bool,
     locale_tag: &str,
     rtl: bool,
+    ellipsis: bool,
 ) -> Result<IDWriteTextFormat, String> {
     unsafe {
         let wfam = to_wide(family);
@@ -3960,6 +3749,16 @@ fn create_text_format(
         });
         let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if ellipsis {
+            let trim = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            if let Ok(sign) = dwrite.CreateEllipsisTrimmingSign(&fmt) {
+                let _ = fmt.SetTrimming(&trim, &sign);
+            }
+        }
         Ok(fmt)
     }
 }

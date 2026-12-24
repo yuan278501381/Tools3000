@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "スクリーンショットの保存に成功したときのシャッター音",
     "feedbackSoundQuickSave": "クイック保存効果音",
     "feedbackSoundQuickSaveDesc": "クイック保存（Ctrl+Shift+S）時にシャッター音を再生します",
+    "saveAsTemplatePlaceholder": "空欄の場合は自動保存ルールを継承（例: Tools3000_{datetime}）",
+    "saveAsFollowAutoSave": "自動保存に従う",
+    "saveAsFollowAutoSaveTip": "カスタムテンプレートをクリアして自動保存の命名規則を継承します",
+    "saveAsInheritsBadge": "自動保存ルールを継承",
+    "saveAsCustomBadge": "独自ルール",
+    "filenameTemplateResetTip": "既定テンプレート Tools3000_{datetime} に戻す",
     "toolbarCustomizer": {
       "title": "キャプチャツールバーのカスタマイズ（並び替え・表示切替）",
       "subtitle": "ドラッグでボタンの順序を変更し、使わない項目を非表示にしてライブプレビューできます",

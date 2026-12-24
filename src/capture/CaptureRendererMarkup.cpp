@@ -998,7 +998,7 @@ void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
     const float toastW = (std::max)(textW + dotZone + padH * 2.0f, 148.0f * scale);
     const float toastH = (std::max)(textH + padV * 2.0f, 40.0f * scale);
 
-    const auto rtSize = m_renderTarget->GetSize();
+    const auto rtSize = logicalCanvasSize();
     D2D1_RECT_F monRect{}, workRect{};
     resolveMonitorBoundsInCanvas(
         static_cast<float>(state.currentCursor.x),

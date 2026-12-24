@@ -996,6 +996,7 @@ pub struct SettingsAppView {
     pub(super) history_starred_only: bool,
     pub(super) history_app_filter: String,
     pub(super) cap_tmpl_debounce_seq: u64,
+    pub(super) cap_saveas_tmpl_debounce_seq: u64,
     pub(super) ocr_status: Value,
     pub(super) inpaint_status: Value,
     pub(super) clipboard_stats: Value,
@@ -1497,6 +1498,7 @@ impl SettingsAppView {
             history_starred_only: false,
             history_app_filter: String::new(),
             cap_tmpl_debounce_seq: 0,
+            cap_saveas_tmpl_debounce_seq: 0,
             ocr_status: json!({}),
             inpaint_status: json!({}),
             clipboard_stats: json!({}),
@@ -5365,16 +5367,14 @@ impl SettingsAppView {
     ) -> Entity<InputState> {
         let ph = if def.kind == ControlKind::PathPicker {
             i18n::t_or("", "输入或浏览文件夹路径...", "Enter or browse folder path...")
+        } else if def.id == "cap-saveas-tmpl" {
+            i18n::t_or("capture.saveAsTemplatePlaceholder", "留空则自动沿用自动保存规则（如 Tools3000_{datetime}）", "Leave blank to inherit auto-save rule (e.g. Tools3000_{datetime})")
         } else {
             i18n::t_or(def.label_key, def.fallback_zh, def.fallback_en)
         };
         if let Some(existing) = self.text_inputs.get(def.id).cloned() {
             self.sync_cached_input_placeholder(def.id, &existing, ph, window, cx);
-            let prev_synced = self
-                .text_input_last_backend
-                .get(def.id)
-                .map(String::as_str)
-                .unwrap_or("");
+            let prev_synced = self.text_input_last_backend.get(def.id).map(String::as_str).unwrap_or("");
             if prev_synced != cur_val {
                 let ui_cur = existing.read(cx).value().to_string();
                 // 仅当输入框尚未被用户手改（仍等于上次同步值）时，将最新异步后端值回刷进输入框
@@ -5382,54 +5382,36 @@ impl SettingsAppView {
                     let next_s = cur_val.to_string();
                     existing.update(cx, |st, cx| st.set_value(next_s, window, cx));
                 }
-                self.text_input_last_backend
-                    .insert(def.id.to_string(), cur_val.to_string());
+                self.text_input_last_backend.insert(def.id.to_string(), cur_val.to_string());
             }
             return existing;
         }
         let lower_id = def.id.to_ascii_lowercase();
         let lower_fp = def.field_path.to_ascii_lowercase();
-        let is_secret = lower_id.contains("key") && lower_id.contains("api")
-            || lower_fp.contains("apikey")
-            || lower_fp.contains("secret")
-            || lower_fp.contains("password");
+        let is_secret = (lower_id.contains("key") && lower_id.contains("api"))
+            || lower_fp.contains("apikey") || lower_fp.contains("secret") || lower_fp.contains("password");
         let init_text = cur_val.to_string();
         let input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx)
-                .placeholder(ph.clone())
-                .default_value(init_text.clone());
-            if is_secret {
-                st = st.masked(true);
-            }
+            let mut st = InputState::new(window, cx).placeholder(ph.clone()).default_value(init_text.clone());
+            if is_secret { st = st.masked(true); }
             st
         });
         self.text_input_placeholders.insert(def.id.to_string(), ph);
         let sub = cx.subscribe_in(&input, window, move |this, state, ev: &InputEvent, _, cx| {
-            if def.id == "cap-filename-tmpl" && matches!(ev, InputEvent::Change) {
-                let next = state.read(cx).value().to_string();
-                this.cap_tmpl_debounce_seq = this.cap_tmpl_debounce_seq.wrapping_add(1);
-                let seq = this.cap_tmpl_debounce_seq;
-                let commit_val = next.clone();
+            if Self::is_capture_filename_template_setting(def.id) && matches!(ev, InputEvent::Change) {
+                let commit_val = state.read(cx).value().to_string();
+                let seq = this.bump_capture_template_debounce_seq(def.id);
                 cx.spawn(async move |weak, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(280))
-                        .await;
+                    cx.background_executor().timer(Duration::from_millis(280)).await;
                     let _ = weak.update(cx, |view, cx| {
-                        if view.cap_tmpl_debounce_seq != seq {
-                            return;
-                        }
-                        let existing = resolve_setting_display_string(&resolve_domain_value(
-                            &view.domains,
-                            def,
-                        ));
+                        if view.capture_template_debounce_seq(def.id) != seq { return; }
+                        let existing = resolve_setting_display_string(&resolve_domain_value(&view.domains, def));
                         if existing != commit_val {
-                            view.text_input_last_backend
-                                .insert(def.id.to_string(), commit_val.clone());
+                            view.text_input_last_backend.insert(def.id.to_string(), commit_val.clone());
                             view.commit_setting(def, json!(commit_val), cx);
                         }
                     });
-                })
-                .detach();
+                }).detach();
                 cx.notify();
                 return;
             }
@@ -5437,18 +5419,16 @@ impl SettingsAppView {
                 let next = state.read(cx).value().to_string();
                 let existing = resolve_setting_display_string(&resolve_domain_value(&this.domains, def));
                 if next != existing {
-                    if def.id == "cap-filename-tmpl" {
-                        this.cap_tmpl_debounce_seq = this.cap_tmpl_debounce_seq.wrapping_add(1);
+                    if Self::is_capture_filename_template_setting(def.id) {
+                        this.bump_capture_template_debounce_seq(def.id);
                     }
-                    this.text_input_last_backend
-                        .insert(def.id.to_string(), next.clone());
+                    this.text_input_last_backend.insert(def.id.to_string(), next.clone());
                     this.commit_setting(def, json!(next), cx);
                 }
             }
         });
         self._subscriptions.push(sub);
-        self.text_input_last_backend
-            .insert(def.id.to_string(), cur_val.to_string());
+        self.text_input_last_backend.insert(def.id.to_string(), cur_val.to_string());
         self.text_inputs.insert(def.id.to_string(), input.clone());
         input
     }
@@ -6048,7 +6028,7 @@ impl SettingsAppView {
                             )
                         })
                         .into_any_element()
-                } else if def.id == "cap-filename-tmpl" {
+                } else if Self::is_capture_filename_template_setting(def.id) {
                     self.render_capture_filename_template_editor(def, &cur_str, pal, window, cx)
                         .into_any_element()
                 } else {

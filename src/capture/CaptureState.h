@@ -967,6 +967,31 @@ public:
     std::vector<D2D1_RECT_F> monitorCanvasRects;
     // Effective DPI plus global automatic/manual scale, sampled alongside the canvas bounds.
     std::vector<float> monitorUiScales;
+    // 覆盖层逻辑画布在系统虚拟桌面上的原点与总尺寸（Per-Monitor 多窗口模式单一事实源）
+    POINT logicalCanvasOrigin{0, 0};
+    SIZE logicalCanvasSize{0, 0};
+    bool hasLogicalCanvasBounds = false;
+
+    POINT resolveLogicalOrigin(HWND fallbackHwnd = nullptr) const noexcept {
+        if (hasLogicalCanvasBounds) {
+            return logicalCanvasOrigin;
+        }
+        RECT winRc{};
+        if (fallbackHwnd && IsWindow(fallbackHwnd) && GetWindowRect(fallbackHwnd, &winRc)) {
+            return POINT{winRc.left, winRc.top};
+        }
+        return POINT{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
+    }
+
+    POINT logicalToScreenPoint(POINT logicalPt, HWND fallbackHwnd = nullptr) const noexcept {
+        const POINT org = resolveLogicalOrigin(fallbackHwnd);
+        return POINT{logicalPt.x + org.x, logicalPt.y + org.y};
+    }
+
+    POINT screenToLogicalPoint(POINT screenPt, HWND fallbackHwnd = nullptr) const noexcept {
+        const POINT org = resolveLogicalOrigin(fallbackHwnd);
+        return POINT{screenPt.x - org.x, screenPt.y - org.y};
+    }
     // 仅供无头自动化回归测试注入快捷键提示卡在画布坐标系中的位置（生产态恒为 false）
     bool hasOverrideShortcutHintBounds = false;
     D2D1_RECT_F overrideShortcutHintBounds{};

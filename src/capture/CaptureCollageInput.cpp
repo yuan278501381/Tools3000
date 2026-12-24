@@ -19,8 +19,8 @@ bool CaptureInput::updateCollageHoverCursor(POINT point) {
     if (m_state->collage.hit(cv::Point(point.x, point.y)) >= 0) {
         cursor = LoadCursorW(nullptr, IDC_HAND);
     } else {
-        POINT screen = point;
-        const auto monitor = m_state->monitorCanvasRects.size() > 1 && ClientToScreen(m_hwnd, &screen)
+        const POINT screen = m_state->logicalToScreenPoint(point, m_hwnd);
+        const auto monitor = m_state->monitorCanvasRects.size() > 1
             ? MonitorFromPoint(screen, MONITOR_DEFAULTTONEAREST) : nullptr;
         if (!m_collageCrosshair || monitor != m_collageCursorMonitor) {
             const float scale = monitor

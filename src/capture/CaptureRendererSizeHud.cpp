@@ -29,7 +29,7 @@ namespace tools3000::capture {
 using namespace renderer_detail;
 
 void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state) {
-    const float scale = resolveCaptureToolbarUiScale(state, resolveCaptureViewportBounds(state, rect, m_renderTarget->GetSize()));
+    const float scale = resolveCaptureToolbarUiScale(state, resolveCaptureViewportBounds(state, rect, logicalCanvasSize()));
     const bool zh = isCaptureUiChinese();
     const auto overlayState = state.state.load();
     const bool hasLockedSelection =
@@ -140,7 +140,7 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
            mainW + unitGap + unitW + totalBadgesW + chevronZone + padX);
     const float labelH = 36.0f * scale;
 
-    const auto surfaceSize = m_renderTarget->GetSize();
+    const auto surfaceSize = logicalCanvasSize();
 
     // 仅在选区已锁定（Selected/Marking）时构建工具栏几何布局并提供工具栏障碍物矩形；
     // 在初始未选区（Selecting）悬停探测窗口预览阶段不构建工具栏，也不驱赶左下角快捷键 HUD。
@@ -202,13 +202,9 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
     if (ShortcutHintOverlay::instance().isVisible()) {
         RECT hintRect = ShortcutHintOverlay::instance().getBounds();
         if (hintRect.right > hintRect.left && hintRect.bottom > hintRect.top) {
-            int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            RECT winRc{};
-            if (m_hwnd && IsWindow(m_hwnd) && GetWindowRect(m_hwnd, &winRc)) {
-                vx = winRc.left;
-                vy = winRc.top;
-            }
+            const POINT org = state.resolveLogicalOrigin(m_hwnd);
+            const int vx = org.x;
+            const int vy = org.y;
             obstacles.push_back({
                 D2D1::RectF(static_cast<float>(hintRect.left - vx), static_cast<float>(hintRect.top - vy),
                             static_cast<float>(hintRect.right - vx), static_cast<float>(hintRect.bottom - vy)),
@@ -613,8 +609,8 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
 void CaptureRenderer::drawSizeMenu(const D2D1_RECT_F& hudRect, CaptureState& state) {
     if (!state.isSizeMenuOpen || !m_renderTarget) return;
 
-    const float scale = resolveCaptureToolbarUiScale(state, resolveCaptureViewportBounds(state, hudRect, m_renderTarget->GetSize()));
-    const auto sz = m_renderTarget->GetSize();
+    const float scale = resolveCaptureToolbarUiScale(state, resolveCaptureViewportBounds(state, hudRect, logicalCanvasSize()));
+    const auto sz = logicalCanvasSize();
     const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, hudRect, sz);
     const auto lay = computeSizeMenuLayout(hudRect, sz, scale, &vp);
     const auto& menuRect = lay.menuRect;
@@ -841,7 +837,7 @@ void CaptureRenderer::drawSizeMenu(const D2D1_RECT_F& hudRect, CaptureState& sta
 void CaptureRenderer::drawAspectRatioPopup(CaptureState& state) {
     if (!state.aspectRatioPopup.visible || !m_renderTarget) return;
 
-    const auto surfaceSize = m_renderTarget->GetSize();
+    const auto surfaceSize = logicalCanvasSize();
     const D2D1_RECT_F anchor = (state.aspectRatioPopup.anchorRect.right > state.aspectRatioPopup.anchorRect.left)
         ? state.aspectRatioPopup.anchorRect
         : state.sizeHudRect;

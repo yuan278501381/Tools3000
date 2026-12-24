@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "截圖儲存成功時播放快門聲",
     "feedbackSoundQuickSave": "快速儲存音效",
     "feedbackSoundQuickSaveDesc": "快速儲存（Ctrl+Shift+S）時播放快門聲",
+    "saveAsTemplatePlaceholder": "留空則自動沿用自動儲存規則（如 Tools3000_{datetime}）",
+    "saveAsFollowAutoSave": "跟隨自動儲存",
+    "saveAsFollowAutoSaveTip": "清空獨立範本，重新沿用自動儲存檔名規則",
+    "saveAsInheritsBadge": "沿用自動儲存規則",
+    "saveAsCustomBadge": "獨立規則",
+    "filenameTemplateResetTip": "恢復預設範本 Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "截圖工具列自訂（排序與顯隱）",
       "subtitle": "拖曳調整標註與功能按鈕順序，隱藏不常用項目，即時預覽懸浮工具列效果",

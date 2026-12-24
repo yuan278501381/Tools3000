@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Reproduce un sonido de obturador al guardar la captura",
     "feedbackSoundQuickSave": "Sonido de guardado rápido",
     "feedbackSoundQuickSaveDesc": "Reproduce un sonido de obturador al guardar rápidamente (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "Déjalo vacío para heredar la regla de guardado automático (p. ej., Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Seguir guardado automático",
+    "saveAsFollowAutoSaveTip": "Borrar la plantilla personalizada y volver a heredar la regla de guardado automático",
+    "saveAsInheritsBadge": "Hereda regla de guardado automático",
+    "saveAsCustomBadge": "Regla personalizada",
+    "filenameTemplateResetTip": "Restaurar la plantilla predeterminada Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Personalizar barra de captura (Orden y visibilidad)",
       "subtitle": "Arrastra para reordenar herramientas, oculta botones poco usados y previsualiza en vivo",

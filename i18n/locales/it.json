@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Riproduce un suono di otturatore al salvataggio riuscito",
     "feedbackSoundQuickSave": "Suono di salvataggio rapido",
     "feedbackSoundQuickSaveDesc": "Riproduce un suono di otturatore durante il salvataggio rapido (Ctrl+Maiusc+S)",
+    "saveAsTemplatePlaceholder": "Lascia vuoto per ereditare la regola di salvataggio automatico (es. Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Segui salvataggio automatico",
+    "saveAsFollowAutoSaveTip": "Cancella il modello personalizzato ed eredita nuovamente la regola di salvataggio automatico",
+    "saveAsInheritsBadge": "Eredita regola salvataggio auto",
+    "saveAsCustomBadge": "Regola personalizzata",
+    "filenameTemplateResetTip": "Ripristina modello predefinito Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Personalizza barra cattura (Ordine e visibilita)",
       "subtitle": "Trascina per riordinare gli strumenti, nascondi i pulsanti rari e guarda l anteprima dal vivo",

@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "截图保存成功时播放快门声",
     "feedbackSoundQuickSave": "快速保存音效",
     "feedbackSoundQuickSaveDesc": "快速保存（Ctrl+Shift+S）时播放快门声",
+    "saveAsTemplatePlaceholder": "留空则自动沿用自动保存规则（如 Tools3000_{datetime}）",
+    "saveAsFollowAutoSave": "跟随自动保存",
+    "saveAsFollowAutoSaveTip": "清空独立模板，重新沿用自动保存文件名规则",
+    "saveAsInheritsBadge": "沿用自动保存规则",
+    "saveAsCustomBadge": "独立规则",
+    "filenameTemplateResetTip": "恢复默认模板 Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "截图工具栏自定义（排序与显隐）",
       "subtitle": "拖拽调整标注与能力按钮顺序，隐藏不常用项，实时预览悬浮工具栏效果",

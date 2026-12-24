@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Play a shutter sound when the screenshot is saved successfully",
     "feedbackSoundQuickSave": "Quick save sound",
     "feedbackSoundQuickSaveDesc": "Play a shutter sound for quick save (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "Leave blank to inherit auto-save rule (e.g. Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Follow Auto-Save",
+    "saveAsFollowAutoSaveTip": "Clear custom template and inherit the auto-save filename rule",
+    "saveAsInheritsBadge": "Inherits Auto-Save Rule",
+    "saveAsCustomBadge": "Custom Rule",
+    "filenameTemplateResetTip": "Restore default template Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Capture Toolbar Customizer (Order & Visibility)",
       "subtitle": "Drag to reorder tools, hide rarely used buttons, and preview the floating toolbar live",

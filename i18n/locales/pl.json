@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Odtwarza dźwięk migawki po udanym zapisie",
     "feedbackSoundQuickSave": "Dźwięk szybkiego zapisu",
     "feedbackSoundQuickSaveDesc": "Odtwarza dźwięk migawki podczas szybkiego zapisu (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "Pozostaw puste, aby dziedziczyć regułę autozapisu (np. Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Zgodnie z autozapisem",
+    "saveAsFollowAutoSaveTip": "Wyczyść własny szablon i ponownie dziedzicz regułę nazewnictwa autozapisu",
+    "saveAsInheritsBadge": "Dziedziczy regułę autozapisu",
+    "saveAsCustomBadge": "Własna reguła",
+    "filenameTemplateResetTip": "Przywróć domyślny szablon Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Personalizacja paska zrzutu (Kolejnosc i widocznosc)",
       "subtitle": "Przeciagaj narzedzia, ukrywaj rzadko uzywane przyciski i ogladaj podglad paska na zywo",

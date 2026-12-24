@@ -666,7 +666,27 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         }
 
         case WM_SETCURSOR: {
-            if (self && !self->m_folded) {
+            if (self) {
+                if (self->m_folded) {
+                    if (self->m_clickThrough) {
+                        break;
+                    }
+                    PinLiveTextState cursorState{};
+                    cursorState.isFolded = true;
+                    cursorState.isDragging = self->m_isDragging;
+                    switch (PinInputController::resolveCursorKind(cursorState)) {
+                        case PinCursorKind::HandButton:
+                            SetCursor(LoadCursor(nullptr, IDC_HAND));
+                            return TRUE;
+                        case PinCursorKind::TextBeam:
+                            SetCursor(LoadCursor(nullptr, IDC_IBEAM));
+                            return TRUE;
+                        case PinCursorKind::MoveWindow:
+                        default:
+                            SetCursor(LoadCursor(nullptr, IDC_SIZEALL));
+                            return TRUE;
+                    }
+                }
                 if (self->m_cropMode) {
                     SetCursor(LoadCursor(nullptr, IDC_CROSS));
                     return TRUE;
@@ -756,6 +776,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             self->m_hadSelectionOnLeftPress = false;
             self->m_leftPressMovedBeyondThreshold = false;
             self->m_leftPressStartedOnCanvas = false;
+            self->m_dragDidMoveWindow = false;
             self->m_isDragging = false;
 
             // 局部二次裁剪模式：左键拖拽框选裁剪区域
@@ -1170,10 +1191,16 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 case PinShortcutAction::Nudge: {
                     RECT rc{};
                     if (GetWindowRect(hwnd, &rc)) {
+                        if (self->m_folded) {
+                            self->cancelFoldHoverPeek();
+                        }
                         SetWindowPos(hwnd, nullptr,
                                      rc.left + decision.nudgeDx,
                                      rc.top + decision.nudgeDy,
                                      0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        if (self->m_folded && (decision.nudgeDx != 0 || decision.nudgeDy != 0)) {
+                            self->m_foldedMoved = true;
+                        }
                         PinSessionStore::instance().scheduleSave();
                     }
                     return 0;
@@ -1421,8 +1448,11 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 if (!wasHovering || self->m_hoverAlpha < 0.25f) {
                     self->m_hoverTime = nowTick;
                     // 首帧直接跳过 16ms 淡入盲窗：立即将 m_hoverAlpha 拉至 0.25 并同步呈现外置工具栏
-                    self->m_hoverAlpha = (std::max)(self->m_hoverAlpha, 0.25f);
-                    SetTimer(hwnd, 1, 16, nullptr);
+                    // 折叠态拖拽中不重启 hover 淡入定时器，防止无效重绘或浮条闪出
+                    if (!(self->m_folded && self->m_isDragging)) {
+                        self->m_hoverAlpha = (std::max)(self->m_hoverAlpha, 0.25f);
+                        SetTimer(hwnd, 1, 16, nullptr);
+                    }
                 }
                 if (!self->m_isDragging && !self->m_resizeDrag.active()) {
                     self->render();
@@ -1539,15 +1569,15 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 self->m_hadSelectionOnLeftPress = false;
                 self->m_leftPressMovedBeyondThreshold = false;
                 self->m_leftPressStartedOnCanvas = false;
+                self->m_dragDidMoveWindow = false;
                 self->m_cropDragging = false;
             }
 
-            if (leftHeld && self->m_leftPressStartedOnCanvas && !self->m_leftPressMovedBeyondThreshold) {
-                const float moveDist = std::hypot(
-                    static_cast<float>(x - self->m_pressStartClientPt.x),
-                    static_cast<float>(y - self->m_pressStartClientPt.y));
-                const float safeScale = (self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f;
-                if (moveDist >= PinInteractionConstants::kDragStartThresholdDip * safeScale) {
+            // 窗口拖拽起始阈值 (4 DIP) 与 m_leftPressStartedOnCanvas 彻底解耦：
+            // 折叠态与展开态在任意工具栏模式下均统一基于按下点测算微位移阈值，根治 Click 模式折叠拖动死锁。
+            if (leftHeld && (self->m_isDragging || self->m_leftPressStartedOnCanvas) &&
+                !self->m_leftPressMovedBeyondThreshold) {
+                if (hasExceededPinDragStartThreshold(self->m_pressStartClientPt, {x, y}, self->m_dpiScale)) {
                     self->m_leftPressMovedBeyondThreshold = true;
                 }
             }
@@ -1569,10 +1599,19 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             }
 
             if (self->m_isDragging) {
-                // Click 触发模式下：未超过拖拽阈值 (4 DIP) 前暂缓移窗，防止单击手微抖导致贴图偏位
-                if (PinWindow::configuredToolbarTriggerMode() == PinToolbarTriggerMode::Click &&
-                    !self->m_leftPressMovedBeyondThreshold) {
+                const PinWindowDragMoveInput dragMoveIn{
+                    PinWindow::configuredToolbarTriggerMode(),
+                    self->m_folded,
+                    self->m_isDragging,
+                    self->m_leftPressMovedBeyondThreshold
+                };
+                if (!shouldApplyPinWindowDragMove(dragMoveIn)) {
                     return 0;
+                }
+                self->cancelFoldHoverPeek();
+                if (self->m_folded) {
+                    KillTimer(hwnd, 1);
+                    PinFloatingBarWindow::instance().hideIfOwnedBy(hwnd);
                 }
                 if (self->m_zoomAnimating) {
                     self->stopZoomAnimation(true);
@@ -1616,6 +1655,12 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                              targetPos.x,
                              targetPos.y,
                              0, 0, SWP_NOSIZE | SWP_NOZORDER);
+                if (targetPos.x != winRc.left || targetPos.y != winRc.top) {
+                    self->m_dragDidMoveWindow = true;
+                    if (self->m_folded) {
+                        self->m_foldedMoved = true;
+                    }
+                }
                 return 0;
             }
             
@@ -2291,6 +2336,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 self->m_pressedTranslateBarBtn = PinTranslateBarButton::None;
                 self->m_isDragging = self->m_dragThresholdExceeded = self->m_pendingCtrlDragOut = false;
                 self->m_hadSelectionOnLeftPress = self->m_leftPressMovedBeyondThreshold = self->m_leftPressStartedOnCanvas = false;
+                self->m_dragDidMoveWindow = false;
                 self->m_cropDragging = self->m_isSelectingText = self->m_isSelectingReplaceText = false;
                 self->m_isDraggingReplacePos = self->m_isCharStreamSelecting = self->m_showCrossRegionRectGuide = false;
                 if (msg == WM_CANCELMODE && GetCapture() == hwnd) ReleaseCapture();
@@ -2356,11 +2402,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     const bool startedOnCanvas = std::exchange(self->m_leftPressStartedOnCanvas, false);
                     const bool hadSelOnPress = std::exchange(self->m_hadSelectionOnLeftPress, false);
                     const float safeScale = (self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f;
-                    const float releaseDist = std::hypot(
-                        static_cast<float>(upX - self->m_pressStartClientPt.x),
-                        static_cast<float>(upY - self->m_pressStartClientPt.y));
                     const bool movedBeyond = std::exchange(self->m_leftPressMovedBeyondThreshold, false) ||
-                        (releaseDist >= PinInteractionConstants::kDragStartThresholdDip * safeScale);
+                        hasExceededPinDragStartThreshold(self->m_pressStartClientPt, {upX, upY}, safeScale);
                     ReleaseCapture();
                     bool hasLiveSel = false;
                     {
@@ -2390,15 +2433,13 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
                 const int pressedBtn = self->m_pressedToolbarBtn;
                 const bool wasDragging = self->m_isDragging || self->m_dragThresholdExceeded;
+                const bool didMoveWindow = std::exchange(self->m_dragDidMoveWindow, false);
                 const bool startedOnCanvas = std::exchange(self->m_leftPressStartedOnCanvas, false);
                 const bool hadSelOnPress = std::exchange(self->m_hadSelectionOnLeftPress, false);
                 const float safeScale = (self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f;
-                const float releaseDist = std::hypot(
-                    static_cast<float>(upX - self->m_pressStartClientPt.x),
-                    static_cast<float>(upY - self->m_pressStartClientPt.y));
                 const bool movedBeyond = std::exchange(self->m_leftPressMovedBeyondThreshold, false) ||
                     self->m_dragThresholdExceeded ||
-                    (releaseDist >= PinInteractionConstants::kDragStartThresholdDip * safeScale);
+                    hasExceededPinDragStartThreshold(self->m_pressStartClientPt, {upX, upY}, safeScale);
                 self->m_pressedToolbarBtn = kPinBtnNone;
                 self->m_isDragging = false;
                 self->m_dragThresholdExceeded = false;
@@ -2440,23 +2481,31 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     } else {
                         self->render();
                     }
+                    if (didMoveWindow) {
+                        PinSessionStore::instance().scheduleSave();
+                    }
                 } else if (wasDragging) {
-                    if (triggerMode == PinToolbarTriggerMode::Hover) {
-                        // Hover 模式：拖动贴图松手后若光标仍在贴图内，立即恢复外置伴随工具栏显现，无需二次晃动鼠标
+                    bool cursorInside = false;
+                    if (!self->m_folded && triggerMode == PinToolbarTriggerMode::Hover) {
                         POINT curPt{};
                         RECT winRc{};
-                        if (GetCursorPos(&curPt) && GetWindowRect(hwnd, &winRc) && PtInRect(&winRc, curPt)) {
-                            self->m_isHovering = true;
-                            self->m_hoverAlpha = (std::max)(self->m_hoverAlpha, 0.25f);
-                            self->m_hoverTime = GetTickCount64();
-                            SetTimer(hwnd, 1, 16, nullptr);
-                            self->render();
-                        }
-                    } else {
-                        // Click / Never 模式：拖动结束绝不翻转工具栏状态或自动弹出，仅按原状态安全重绘
+                        cursorInside = GetCursorPos(&curPt) && GetWindowRect(hwnd, &winRc) && PtInRect(&winRc, curPt);
+                    }
+                    const auto releaseDec = resolvePinDragReleaseDecision(
+                        triggerMode, self->m_folded, didMoveWindow, cursorInside);
+                    if (releaseDec.shouldRestoreHoverToolbar) {
+                        // Hover 模式展开态：拖动贴图松手后若光标仍在贴图内，立即恢复外置伴随工具栏显现，无需二次晃动鼠标
+                        self->m_isHovering = true;
+                        self->m_hoverAlpha = (std::max)(self->m_hoverAlpha, 0.25f);
+                        self->m_hoverTime = GetTickCount64();
+                        SetTimer(hwnd, 1, 16, nullptr);
+                    }
+                    if (releaseDec.shouldRenderCanvas) {
                         self->render();
                     }
-                    PinSessionStore::instance().scheduleSave();
+                    if (releaseDec.shouldScheduleSessionSave) {
+                        PinSessionStore::instance().scheduleSave();
+                    }
                 }
             }
             return 0;
@@ -2468,6 +2517,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 self->m_hadSelectionOnLeftPress = false;
                 self->m_leftPressMovedBeyondThreshold = false;
                 self->m_leftPressStartedOnCanvas = false;
+                self->m_dragDidMoveWindow = false;
                 self->cancelFoldHoverPeek();
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
                     self->stopZoomAnimation(true);

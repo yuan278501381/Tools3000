@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Toca um som de obturador ao salvar a captura com sucesso",
     "feedbackSoundQuickSave": "Som de salvamento rápido",
     "feedbackSoundQuickSaveDesc": "Toca um som de obturador ao salvar rapidamente (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "Deixe em branco para herdar a regra de salvamento automático (ex.: Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Seguir salvamento automático",
+    "saveAsFollowAutoSaveTip": "Limpar modelo personalizado e voltar a herdar a regra de salvamento automático",
+    "saveAsInheritsBadge": "Herda regra de salvamento automático",
+    "saveAsCustomBadge": "Regra personalizada",
+    "filenameTemplateResetTip": "Restaurar modelo padrão Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Personalizar barra de captura (Ordem e visibilidade)",
       "subtitle": "Arraste para reordenar ferramentas, oculte botoes pouco usados e visualize ao vivo",

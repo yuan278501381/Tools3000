@@ -927,11 +927,12 @@ impl TodoAppView {
                             .ghost()
                             .w_full()
                             .text_size(fpx(TYPE_CAPTION))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(tid) = this.selected_task_id.clone() {
                                     let _ = this.store.update_task_details(&tid, None, None, Some(""), None);
                                 }
                                 this.active_popover = ActivePopover::None;
+                                this.reconcile_selected_task_context(Some(window), cx);
                                 cx.notify();
                             })),
                     ),
@@ -1274,7 +1275,7 @@ impl TodoAppView {
                                 t3k_button("assignee-save-btn", i18n::tr_zh("确定"), BTN_H_STANDARD)
                                     .primary()
                                     .px(spx(11.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         let name = this.assignee_input.read(cx).value().trim().to_string();
                                         if let Some(tid) = this.selected_task_id.clone() {
                                             let _ = this.store.set_task_assignee(&tid, &name);
@@ -1288,6 +1289,7 @@ impl TodoAppView {
                                             });
                                         }
                                         this.active_popover = ActivePopover::None;
+                                        this.reconcile_selected_task_context(Some(window), cx);
                                         cx.notify();
                                     })),
                             ),
@@ -1385,11 +1387,12 @@ impl TodoAppView {
                                 .ghost()
                                 .w_full()
                                 .text_size(fpx(TYPE_CAPTION))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(tid) = this.selected_task_id.clone() {
                                         let _ = this.store.set_task_assignee(&tid, "");
                                     }
                                     this.active_popover = ActivePopover::None;
+                                    this.reconcile_selected_task_context(Some(window), cx);
                                     cx.notify();
                                 })),
                         )
@@ -1428,7 +1431,7 @@ impl TodoAppView {
                 .cursor_pointer()
                 .bg(if active { pal.wash_strong } else { gpui_kit::transparent_black() })
                 .hover(|s| s.bg(pal.wash_strong))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(tid) = this.selected_task_id.clone() {
                         let _ = this.store.move_task_to_list(&tid, &target_id);
                         this.status_notice = Some(i18n::tr_zh_fmt_str(
@@ -1437,6 +1440,7 @@ impl TodoAppView {
                         ));
                     }
                     this.active_popover = ActivePopover::None;
+                    this.reconcile_selected_task_context(Some(window), cx);
                     cx.notify();
                 }))
                 .child(
@@ -2011,17 +2015,15 @@ impl TodoAppView {
                                     .outline()
                                     .w_full()
                                     .text_size(fpx(TYPE_CAPTION))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.flush_selected_task_drafts(Some(window), cx);
                                         let _ = this
                                             .store
                                             .delete_list_with_options(&vid_del_keep, false);
-                                        this.active_view = LIST_MY_DAY.to_string();
-                                        this.active_popover = ActivePopover::None;
-                                        this.more_menu_delete_confirm = false;
                                         this.status_notice = Some(i18n::tr_zh_str(
                                             "已删除清单，原有任务已安全保留至「收集箱」",
                                         ));
-                                        cx.notify();
+                                        this.activate_view(LIST_MY_DAY, false, Some(window), cx);
                                     })),
                                 )
                                 .when(total_tasks_in_list > 0, |c2| {
@@ -2036,17 +2038,14 @@ impl TodoAppView {
                                         )
                                         .danger()
                                         .w_full()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_click(cx.listener(move |this, _, window, cx| {
                                             let _ = this
                                                 .store
                                                 .delete_list_with_options(&vid_del_all, true);
-                                            this.active_view = LIST_MY_DAY.to_string();
-                                            this.selected_task_id = None;
-                                            this.active_popover = ActivePopover::None;
-                                            this.more_menu_delete_confirm = false;
+                                            this.close_detail_pane(false, true, Some(window), cx);
                                             this.status_notice =
                                                 Some(i18n::tr_zh_str("已删除清单及内部任务"));
-                                            cx.notify();
+                                            this.activate_view(LIST_MY_DAY, false, Some(window), cx);
                                         })),
                                     )
                                 })
@@ -2174,7 +2173,7 @@ impl TodoAppView {
                 .child(
                     item("ctx-ren", "pencil", i18n::tr_zh("重命名列表"), "F2", false).on_click(
                         cx.listener(move |this, _, window, cx| {
-                            this.active_view = lid_ren.clone();
+                            this.activate_view(lid_ren.clone(), false, Some(window), cx);
                             this.begin_rename_active_list(window, cx);
                         }),
                     ),
@@ -2187,8 +2186,8 @@ impl TodoAppView {
                         "",
                         false,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_view = lid_th.clone();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_view(lid_th.clone(), false, Some(window), cx);
                         this.active_popover = ActivePopover::ListMoreMenu;
                         this.more_menu_delete_confirm = false;
                         cx.notify();
@@ -2324,9 +2323,8 @@ impl TodoAppView {
                 .child(div().my(px(4.0)).child(flat_divider(pal)))
                 .child(
                     item("ctx-print", "printer", i18n::tr_zh("打印此列表"), "", false).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.active_view = lid_print.clone();
-                            this.active_popover = ActivePopover::None;
+                        cx.listener(move |this, _, window, cx| {
+                            this.activate_view(lid_print.clone(), false, Some(window), cx);
                             this.print_active_list(cx);
                         }),
                     ),
@@ -2339,9 +2337,8 @@ impl TodoAppView {
                         "",
                         false,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_view = lid_mail.clone();
-                        this.active_popover = ActivePopover::None;
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_view(lid_mail.clone(), false, Some(window), cx);
                         this.email_active_list(cx);
                     })),
                 )
@@ -2355,16 +2352,17 @@ impl TodoAppView {
                 )
                 .child(
                     item("ctx-dup", "copy", i18n::tr_zh("复制列表"), "", false).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             if let Ok(Some(dup)) = this.store.duplicate_list(&lid_dup) {
-                                this.active_view = dup.id;
                                 this.status_notice = Some(i18n::tr_zh_fmt_str(
                                     "已复制清单「{{name}}」",
                                     &[("name", dup.name.as_str())],
                                 ));
+                                this.activate_view(dup.id, false, Some(window), cx);
+                            } else {
+                                this.active_popover = ActivePopover::None;
+                                cx.notify();
                             }
-                            this.active_popover = ActivePopover::None;
-                            cx.notify();
                         }),
                     ),
                 )
@@ -2410,17 +2408,20 @@ impl TodoAppView {
                             .outline()
                             .w_full()
                             .text_size(fpx(TYPE_CAPTION))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.flush_selected_task_drafts(Some(window), cx);
                                 let _ = this.store.delete_list_with_options(&lid_del_keep, false);
-                                if this.active_view == lid_del_keep {
-                                    this.active_view = LIST_MY_DAY.to_string();
-                                }
-                                this.active_popover = ActivePopover::None;
-                                this.more_menu_delete_confirm = false;
                                 this.status_notice = Some(i18n::tr_zh_str(
                                     "已删除清单，任务已安全移入「收集箱」",
                                 ));
-                                cx.notify();
+                                if this.active_view == lid_del_keep {
+                                    this.activate_view(LIST_MY_DAY, false, Some(window), cx);
+                                } else {
+                                    this.active_popover = ActivePopover::None;
+                                    this.more_menu_delete_confirm = false;
+                                    this.reconcile_selected_task_context(Some(window), cx);
+                                    cx.notify();
+                                }
                             })),
                         )
                         .when(total_tasks_in_list > 0, |c| {
@@ -2435,17 +2436,19 @@ impl TodoAppView {
                                 )
                                 .danger()
                                 .w_full()
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     let _ = this.store.delete_list_with_options(&lid_del_all, true);
-                                    if this.active_view == lid_del_all {
-                                        this.active_view = LIST_MY_DAY.to_string();
-                                    }
-                                    this.selected_task_id = None;
-                                    this.active_popover = ActivePopover::None;
-                                    this.more_menu_delete_confirm = false;
                                     this.status_notice =
                                         Some(i18n::tr_zh_str("已删除清单及内部任务"));
-                                    cx.notify();
+                                    if this.active_view == lid_del_all {
+                                        this.close_detail_pane(false, true, Some(window), cx);
+                                        this.activate_view(LIST_MY_DAY, false, Some(window), cx);
+                                    } else {
+                                        this.active_popover = ActivePopover::None;
+                                        this.more_menu_delete_confirm = false;
+                                        this.reconcile_selected_task_context(Some(window), cx);
+                                        cx.notify();
+                                    }
                                 })),
                             )
                         })
@@ -2662,9 +2665,10 @@ impl TodoAppView {
                         "Ctrl+T",
                         false,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let _ = this.store.toggle_my_day(&tid_myday);
                         this.active_popover = ActivePopover::None;
+                        this.reconcile_selected_task_context(Some(window), cx);
                         cx.notify();
                     })),
                 )
@@ -2680,9 +2684,10 @@ impl TodoAppView {
                         "",
                         false,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let _ = this.store.toggle_important(&tid_imp);
                         this.active_popover = ActivePopover::None;
+                        this.reconcile_selected_task_context(Some(window), cx);
                         cx.notify();
                     })),
                 )
@@ -2698,9 +2703,10 @@ impl TodoAppView {
                         "",
                         false,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let _ = this.store.toggle_completed(&tid_done);
                         this.active_popover = ActivePopover::None;
+                        this.reconcile_selected_task_context(Some(window), cx);
                         cx.notify();
                     })),
                 )
@@ -2802,10 +2808,10 @@ impl TodoAppView {
                 .child(div().my(px(4.0)).child(flat_divider(pal)))
                 .child(
                     menu_row("tctx-del", "trash-2", i18n::tr_zh("删除任务"), "Delete", true)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             let _ = this.store.delete_task(&tid_del);
                             if this.selected_task_id.as_deref() == Some(tid_del.as_str()) {
-                                this.selected_task_id = None;
+                                this.close_detail_pane(false, true, Some(window), cx);
                             }
                             this.active_popover = ActivePopover::None;
                             this.status_notice = Some(i18n::tr_zh_str("已删除任务"));
@@ -2850,13 +2856,14 @@ impl TodoAppView {
                     gpui_kit::transparent_black()
                 })
                 .hover(|s| s.bg(pal.wash_strong))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     let _ = this.store.move_task_to_list(&tid_mv, &target_id);
                     this.status_notice = Some(i18n::tr_zh_fmt_str(
                         "已将任务移至「{{name}}」",
                         &[("name", notice_name.as_str())],
                     ));
                     this.active_popover = ActivePopover::None;
+                    this.reconcile_selected_task_context(Some(window), cx);
                     cx.notify();
                 }))
                 .child(

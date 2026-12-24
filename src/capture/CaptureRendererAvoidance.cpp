@@ -187,21 +187,26 @@ std::vector<ShortcutAvoidObstacle> collectShortcutHintAvoidObstacles(
 void CaptureRenderer::updateShortcutHintAvoidance(const CaptureState& state) {
     if (!ShortcutHintOverlay::instance().isVisible() || !m_renderTarget) return;
 
-    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    RECT winRc{};
-    if (m_hwnd && IsWindow(m_hwnd) && GetWindowRect(m_hwnd, &winRc)) {
-        vx = winRc.left;
-        vy = winRc.top;
-    }
+    const POINT org = state.resolveLogicalOrigin(m_hwnd);
     const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
-    const auto obstacles = collectShortcutHintAvoidObstacles(state, vx, vy, scale);
+    const auto obstacles = collectShortcutHintAvoidObstacles(state, org.x, org.y, scale);
+    std::vector<RECT> obstacleRects;
+    obstacleRects.reserve(obstacles.size());
+    for (const auto& obs : obstacles) {
+        obstacleRects.push_back(obs.rect);
+    }
+    if (m_hasLastShortcutAvoidRects &&
+        !multi_monitor_policy::hasMaterialAvoidanceChange(m_lastShortcutAvoidRects, obstacleRects, 2)) {
+        return;
+    }
+    m_lastShortcutAvoidRects = std::move(obstacleRects);
+    m_hasLastShortcutAvoidRects = true;
     ShortcutHintOverlay::instance().updateAvoidance(obstacles);
 }
 
 void CaptureRenderer::drawSmartAlignmentGuides(const D2D1_RECT_F& selRect, CaptureState& state) {
     if (!m_renderTarget) return;
-    auto size = m_renderTarget->GetSize();
+    auto size = logicalCanvasSize();
     float scale = (state.dpiScale > 0) ? state.dpiScale : 1.0f;
 
     ComPtr<ID2D1SolidColorBrush> guideBrush;
@@ -250,7 +255,7 @@ void CaptureRenderer::drawRecordModeDock(CaptureState& state) {
         return;
     }
 
-    const auto size = m_renderTarget->GetSize();
+    const auto size = logicalCanvasSize();
     const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
     D2D1_RECT_F monRect{}, workRect{};
     resolveMonitorBoundsInCanvas(
@@ -419,7 +424,7 @@ void CaptureRenderer::drawRecordModeDock(CaptureState& state) {
 void CaptureRenderer::drawFirstRunGuide(CaptureState& state) {
     if (!m_renderTarget || !m_infoTextFormat || state.mode != OverlayMode::Screenshot ||
         state.dragging || !state.firstRunGuide.activeInSession) { state.firstRunGuide.clearLayout(); return; }
-    const auto size = m_renderTarget->GetSize();
+    const auto size = logicalCanvasSize();
     const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
     D2D1_RECT_F monRect{}, workRect{};
     resolveMonitorBoundsInCanvas(static_cast<float>(state.currentCursor.x), static_cast<float>(state.currentCursor.y), size, monRect, workRect);

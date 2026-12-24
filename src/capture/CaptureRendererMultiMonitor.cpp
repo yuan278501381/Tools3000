@@ -1,0 +1,871 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// CaptureRendererMultiMonitor.cpp — 多屏独立不透明覆盖层渲染、按屏脏区调度与零分配热路径
+//
+// 职责:
+//   1. 为每块物理显示器维护独立无 WS_EX_LAYERED 的 DXGI Flip-Model SwapChain 与单屏尺寸纹理；
+//   2. 一次性在 GPU 上预烘焙每块物理屏的静态暗化底图 (dimmedScreenBitmap) 与放大镜像素网格纹理；
+//   3. 按「上一帧 ∪ 本帧」逻辑动态影响包络计算每块物理屏的脏区掩码，未受影响副屏 0 绘制 0 Present；
+//   4. 接入 DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT 与刷新率自适应帧步调，
+//      高回报率鼠标下永不灌爆 GPU/DWM 呈现队列；
+//   5. 提供跨视口无损子区域纹理拼接 (drawScreenSubRegion)，确保跨屏接缝放大镜/选区零黑边。
+//
+// 版权声明: Copyright (c) 2026 Yy1 (yuan278501381). All rights reserved.
+// ─────────────────────────────────────────────────────────────────────────────
+
+#include "capture/CaptureRendererInternal.h"
+#include "capture/CaptureHudPalette.h"
+#include "core/logger/Logger.h"
+#include "core/utils/DxgiMemoryTrim.h"
+#include "core/utils/SharedGpuContext.h"
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+using namespace Microsoft::WRL;
+
+namespace tools3000::capture {
+
+namespace {
+
+int64_t queryQpcNow() noexcept {
+    LARGE_INTEGER li{};
+    QueryPerformanceCounter(&li);
+    return li.QuadPart;
+}
+
+double qpcElapsedMs(int64_t startQpc, int64_t endQpc) noexcept {
+    if (startQpc <= 0 || endQpc <= startQpc) return 0.0;
+    static const double kInvFreqMs = []() noexcept {
+        LARGE_INTEGER freq{};
+        QueryPerformanceFrequency(&freq);
+        return (freq.QuadPart > 0) ? (1000.0 / static_cast<double>(freq.QuadPart)) : 0.0;
+    }();
+    return static_cast<double>(endQpc - startQpc) * kInvFreqMs;
+}
+
+uint32_t queryMonitorRefreshHz(HWND hwnd) noexcept {
+    HMONITOR hMon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
+    if (!hMon) return 60u;
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hMon, &mi)) return 60u;
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+        dm.dmDisplayFrequency >= 30u && dm.dmDisplayFrequency <= 480u) {
+        return dm.dmDisplayFrequency;
+    }
+    return 60u;
+}
+
+} // namespace
+
+D2D1_SIZE_F CaptureRenderer::logicalCanvasSize() const noexcept {
+    if (m_logicalCanvasW > 0.5f && m_logicalCanvasH > 0.5f) {
+        return D2D1::SizeF(m_logicalCanvasW, m_logicalCanvasH);
+    }
+    if (m_renderTarget) {
+        return m_renderTarget->GetSize();
+    }
+    return D2D1::SizeF(0.0f, 0.0f);
+}
+
+void CaptureRenderer::setDisplayRefreshHz(uint32_t hz) noexcept {
+    if (hz >= 30u && hz <= 480u) {
+        m_displayRefreshHz = hz;
+    }
+}
+
+void CaptureRenderer::markAllViewportsDirty() noexcept {
+    m_allViewportsDirty = true;
+    m_hasPrevFrameVisualBounds = false;
+    for (auto& vp : m_viewports) {
+        vp.dirty = true;
+    }
+}
+
+void CaptureRenderer::releaseViewportSurfaces() noexcept {
+    if (m_d2dDeviceContext) {
+        m_d2dDeviceContext->SetTarget(nullptr);
+    }
+    for (auto& vp : m_viewports) {
+        vp.dimmedScreenBitmap.Reset();
+        vp.screenBitmap.Reset();
+        vp.screenTiles.clear();
+        vp.screenTilesW = 0;
+        vp.screenTilesH = 0;
+        vp.targetBitmap.Reset();
+        vp.swapChain.Reset();
+        if (vp.frameLatencyWaitableObject) {
+            CloseHandle(vp.frameLatencyWaitableObject);
+            vp.frameLatencyWaitableObject = nullptr;
+        }
+        vp.hwnd = nullptr;
+    }
+    m_viewports.clear();
+    m_viewportSpecsCache.clear();
+    m_logicalCanvasW = 0.0f;
+    m_logicalCanvasH = 0.0f;
+    m_logicalOrigin = {0, 0};
+    m_hasPrevFrameVisualBounds = false;
+    m_prevFrameVisualBounds = {};
+    m_allViewportsDirty = true;
+    m_framePacingTimerPending = false;
+    m_lastPresentQpc = 0;
+    m_lastShortcutAvoidRects.clear();
+    m_hasLastShortcutAvoidRects = false;
+}
+
+void CaptureRenderer::createSharedHotBrushes() {
+    if (!m_renderTarget) return;
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), m_whiteBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.94f), m_blackBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeInfoBg, m_loupeInfoBgBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupePrimaryText, m_loupePrimaryTextBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeSecondaryText, m_loupeSecondaryTextBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeCrosshairBand, m_loupeCrosshairBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f), m_loupeSeamBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeKeycapBg, m_loupeKeycapBgBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeKeycapText, m_loupeKeycapTextBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.08f), m_loupeShadowOuterBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f), m_loupeShadowInnerBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.22f), m_crossShadowBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.28f), m_winOutlineShadowBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f), m_loupeTagBgBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f), m_loupeTagBorderBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.42f), m_loupeSwatchBorderBrush.ReleaseAndGetAddressOf());
+}
+
+bool CaptureRenderer::initializeViewports(
+    HWND primaryHwnd,
+    const std::vector<std::pair<HWND, CaptureMonitorViewportSpec>>& viewports,
+    const CaptureMultiMonitorPlan& plan,
+    CaptureState& state,
+    bool useLayeredPerPixelAlpha) {
+    releaseWindowResources();
+    m_hwnd = primaryHwnd;
+    m_useLayeredDcTarget = useLayeredPerPixelAlpha;
+    m_logicalOrigin = plan.virtualOrigin;
+    m_logicalCanvasW = static_cast<float>(plan.logicalCanvasSize.cx);
+    m_logicalCanvasH = static_cast<float>(plan.logicalCanvasSize.cy);
+    m_displayRefreshHz = queryMonitorRefreshHz(primaryHwnd);
+
+    if (useLayeredPerPixelAlpha || viewports.empty()) {
+        if (createRenderResources(state)) {
+            createSharedHotBrushes();
+            return true;
+        }
+        releaseWindowResources();
+        return false;
+    }
+
+    if (createMultiViewportTargets(viewports, state)) {
+        createSharedHotBrushes();
+        return true;
+    }
+
+    // 硬件 DXGI 多视口不可用（如精简虚拟驱动）时无缝回退至单窗口软件路径
+    releaseViewportSurfaces();
+    m_logicalOrigin = plan.virtualOrigin;
+    m_logicalCanvasW = static_cast<float>(plan.logicalCanvasSize.cx);
+    m_logicalCanvasH = static_cast<float>(plan.logicalCanvasSize.cy);
+    if (createRenderResources(state)) {
+        createSharedHotBrushes();
+        return true;
+    }
+    releaseWindowResources();
+    return false;
+}
+
+bool CaptureRenderer::createMultiViewportTargets(
+    const std::vector<std::pair<HWND, CaptureMonitorViewportSpec>>& viewports,
+    CaptureState& state) {
+    HRESULT hr = S_OK;
+    if (!m_d2dFactory) {
+        hr = tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf());
+        if (FAILED(hr) || !m_d2dFactory) return false;
+    }
+    if (!m_dwriteFactory) {
+        hr = DWriteCreateFactory(
+            DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(m_dwriteFactory.GetAddressOf()));
+        if (FAILED(hr) || !m_dwriteFactory) return false;
+    }
+    if (!updateDpiScale(state.dpiScale)) return false;
+
+    ComPtr<ID3D11Device> d3dDev;
+    ComPtr<ID3D11DeviceContext> d3dCtx;
+    ComPtr<ID2D1Device> d2dDev;
+    ComPtr<IDXGIFactory2> dxgiFac;
+    if (FAILED(tools3000::core::gpu::acquireSharedD2DDevice(
+            d3dDev.GetAddressOf(), d3dCtx.GetAddressOf(),
+            d2dDev.GetAddressOf(), dxgiFac.GetAddressOf())) ||
+        !d3dDev || !d2dDev || !dxgiFac) {
+        return false;
+    }
+
+    ComPtr<ID2D1DeviceContext> dc;
+    if (FAILED(d2dDev->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, dc.GetAddressOf())) || !dc) {
+        return false;
+    }
+    dc->SetDpi(96.0f, 96.0f);
+
+    std::vector<MonitorViewportSurface> created;
+    created.reserve(viewports.size());
+    std::vector<CaptureMonitorViewportSpec> specsCache;
+    specsCache.reserve(viewports.size());
+
+    for (const auto& [vpHwnd, spec] : viewports) {
+        if (!vpHwnd || !IsWindow(vpHwnd) || spec.width <= 0 || spec.height <= 0) {
+            for (auto& c : created) {
+                if (c.frameLatencyWaitableObject) CloseHandle(c.frameLatencyWaitableObject);
+            }
+            return false;
+        }
+
+        DXGI_SWAP_CHAIN_DESC1 scd{};
+        scd.Width = static_cast<UINT>(spec.width);
+        scd.Height = static_cast<UINT>(spec.height);
+        scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        scd.Stereo = FALSE;
+        scd.SampleDesc.Count = 1;
+        scd.SampleDesc.Quality = 0;
+        scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        scd.BufferCount = 2;
+        scd.Scaling = DXGI_SCALING_STRETCH;
+        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        scd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        scd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+
+        ComPtr<IDXGISwapChain1> sc;
+        hr = dxgiFac->CreateSwapChainForHwnd(d3dDev.Get(), vpHwnd, &scd, nullptr, nullptr, sc.GetAddressOf());
+        if (FAILED(hr) || !sc) {
+            scd.Flags = 0;
+            scd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+            hr = dxgiFac->CreateSwapChainForHwnd(d3dDev.Get(), vpHwnd, &scd, nullptr, nullptr, sc.GetAddressOf());
+        }
+        if (FAILED(hr) || !sc) {
+            scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+            hr = dxgiFac->CreateSwapChainForHwnd(d3dDev.Get(), vpHwnd, &scd, nullptr, nullptr, sc.GetAddressOf());
+        }
+        if (FAILED(hr) || !sc) {
+            LOG_WARN("CaptureRenderer: CreateSwapChainForHwnd failed for viewport {}x{} (hr=0x{:08X})",
+                     spec.width, spec.height, static_cast<unsigned>(hr));
+            for (auto& c : created) {
+                if (c.frameLatencyWaitableObject) CloseHandle(c.frameLatencyWaitableObject);
+            }
+            return false;
+        }
+
+        (void)dxgiFac->MakeWindowAssociation(vpHwnd, DXGI_MWA_NO_ALT_ENTER);
+
+        HANDLE waitableObj = nullptr;
+        if ((scd.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != 0) {
+            ComPtr<IDXGISwapChain2> sc2;
+            if (SUCCEEDED(sc.As(&sc2)) && sc2) {
+                (void)sc2->SetMaximumFrameLatency(1);
+                waitableObj = sc2->GetFrameLatencyWaitableObject();
+            }
+        }
+
+        ComPtr<IDXGISurface> backBuffer;
+        ComPtr<ID2D1Bitmap1> targetBmp;
+        if (FAILED(sc->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf()))) || !backBuffer ||
+            FAILED(dc->CreateBitmapFromDxgiSurface(
+                backBuffer.Get(),
+                D2D1::BitmapProperties1(
+                    D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                    96.0f, 96.0f),
+                targetBmp.GetAddressOf())) || !targetBmp) {
+            if (waitableObj) CloseHandle(waitableObj);
+            for (auto& c : created) {
+                if (c.frameLatencyWaitableObject) CloseHandle(c.frameLatencyWaitableObject);
+            }
+            return false;
+        }
+
+        MonitorViewportSurface surf{};
+        surf.hwnd = vpHwnd;
+        surf.spec = spec;
+        surf.swapChain = std::move(sc);
+        surf.frameLatencyWaitableObject = waitableObj;
+        surf.targetBitmap = std::move(targetBmp);
+        surf.hasPresentedOnce = false;
+        surf.dirty = true;
+        created.push_back(std::move(surf));
+        specsCache.push_back(spec);
+    }
+
+    if (created.empty()) return false;
+
+    // 绑定主宿主视口作为默认活跃目标，使初始化阶段的画刷/位图创建无缝复用单一 ID2D1DeviceContext
+    size_t primaryIdx = 0;
+    for (size_t i = 0; i < created.size(); ++i) {
+        if (created[i].hwnd == m_hwnd || created[i].spec.isPrimaryHost) {
+            primaryIdx = i;
+            break;
+        }
+    }
+    dc->SetTarget(created[primaryIdx].targetBitmap.Get());
+    m_d2dDeviceContext = std::move(dc);
+    m_swapChain = created[primaryIdx].swapChain;
+    m_swapChainTarget = created[primaryIdx].targetBitmap;
+    m_renderTarget = m_d2dDeviceContext;
+    m_viewports = std::move(created);
+    m_viewportSpecsCache = std::move(specsCache);
+    m_allViewportsDirty = true;
+
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.5f), m_dimBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSizeHudBg, m_infoBgBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kPrimaryText, m_infoTextBrush.ReleaseAndGetAddressOf());
+    applyThemeColors();
+    return true;
+}
+
+bool CaptureRenderer::bakeViewportDimmedBitmap(MonitorViewportSurface& vp) {
+    vp.dimmedScreenBitmap.Reset();
+    if (!m_d2dDeviceContext || !m_dimBrush || vp.spec.width <= 0 || vp.spec.height <= 0) {
+        return false;
+    }
+    if (!vp.screenBitmap && vp.screenTiles.empty()) {
+        return false;
+    }
+
+    ComPtr<ID2D1Bitmap1> dimmed;
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f);
+    if (FAILED(m_d2dDeviceContext->CreateBitmap(
+            D2D1::SizeU(static_cast<UINT32>(vp.spec.width), static_cast<UINT32>(vp.spec.height)),
+            nullptr, 0, props, dimmed.GetAddressOf())) || !dimmed) {
+        return false;
+    }
+
+    ComPtr<ID2D1Image> prevTarget;
+    m_d2dDeviceContext->GetTarget(prevTarget.GetAddressOf());
+    m_d2dDeviceContext->SetTarget(dimmed.Get());
+    m_d2dDeviceContext->BeginDraw();
+    m_d2dDeviceContext->SetTransform(D2D1::Matrix3x2F::Identity());
+    const D2D1_RECT_F fullLocal = D2D1::RectF(
+        0.0f, 0.0f, static_cast<float>(vp.spec.width), static_cast<float>(vp.spec.height));
+    if (vp.screenBitmap) {
+        m_d2dDeviceContext->DrawBitmap(vp.screenBitmap.Get(), fullLocal, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    } else if (!vp.screenTiles.empty()) {
+        drawTiledRegion(vp.screenTiles, vp.screenTilesW, vp.screenTilesH,
+                        fullLocal, fullLocal, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    }
+    m_d2dDeviceContext->FillRectangle(fullLocal, m_dimBrush.Get());
+    const HRESULT hr = m_d2dDeviceContext->EndDraw();
+    m_d2dDeviceContext->SetTarget(prevTarget.Get());
+    if (FAILED(hr)) {
+        return false;
+    }
+    vp.dimmedScreenBitmap = std::move(dimmed);
+    return true;
+}
+
+bool CaptureRenderer::uploadMultiViewportBitmaps(const cv::Mat& bgra, D2D1_ALPHA_MODE alphaMode) {
+    if (m_viewports.empty() || !m_renderTarget || bgra.empty() || bgra.channels() != 4) {
+        return false;
+    }
+    const UINT32 hwMaxSize = m_renderTarget->GetMaximumBitmapSize();
+    const UINT32 safeMaxBmp = (hwMaxSize > 0) ? (std::min)(hwMaxSize, 16384u) : 4096u;
+    const auto props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode));
+
+    for (auto& vp : m_viewports) {
+        vp.screenBitmap.Reset();
+        vp.dimmedScreenBitmap.Reset();
+        vp.screenTiles.clear();
+        vp.screenTilesW = 0;
+        vp.screenTilesH = 0;
+
+        const cv::Rect roi = cv::Rect(vp.spec.logicalOffsetX, vp.spec.logicalOffsetY, vp.spec.width, vp.spec.height) &
+                             cv::Rect(0, 0, bgra.cols, bgra.rows);
+        if (roi.width <= 0 || roi.height <= 0) {
+            return false;
+        }
+        cv::Mat slice = bgra(roi);
+        if (static_cast<UINT32>(slice.cols) <= safeMaxBmp &&
+            static_cast<UINT32>(slice.rows) <= safeMaxBmp) {
+            const HRESULT hr = m_renderTarget->CreateBitmap(
+                D2D1::SizeU(static_cast<UINT32>(slice.cols), static_cast<UINT32>(slice.rows)),
+                slice.data, static_cast<UINT32>(slice.step[0]), props, vp.screenBitmap.GetAddressOf());
+            if (FAILED(hr) || !vp.screenBitmap) {
+                vp.screenBitmap.Reset();
+                if (!rebuildBitmapTiles(slice, alphaMode, vp.screenTiles, vp.screenTilesW, vp.screenTilesH)) {
+                    return false;
+                }
+            } else {
+                vp.screenTilesW = slice.cols;
+                vp.screenTilesH = slice.rows;
+            }
+        } else {
+            if (!rebuildBitmapTiles(slice, alphaMode, vp.screenTiles, vp.screenTilesW, vp.screenTilesH)) {
+                return false;
+            }
+        }
+        (void)bakeViewportDimmedBitmap(vp);
+        vp.dirty = true;
+    }
+
+    // 单视口模式同步镜像 m_screenBitmap，确保内部既有单纹理判断无缝工作；
+    // 多视口模式下彻底释放巨型 54MB 单纹理，仅保留按物理屏裁剪的轻量化单屏纹理。
+    if (m_viewports.size() == 1) {
+        m_screenBitmap = m_viewports.front().screenBitmap;
+        m_screenTiles = m_viewports.front().screenTiles;
+        m_screenTilesW = m_viewports.front().screenTilesW;
+        m_screenTilesH = m_viewports.front().screenTilesH;
+    } else {
+        m_screenBitmap.Reset();
+        m_screenTiles.clear();
+        m_screenTilesW = bgra.cols;
+        m_screenTilesH = bgra.rows;
+    }
+
+    if (!m_useLayeredDcTarget) {
+        rebuildBlurredBackdropBitmap(bgra);
+    }
+    markAllViewportsDirty();
+    invalidate(true);
+    return true;
+}
+
+void CaptureRenderer::ensureLoupeGridBitmap(float scale) {
+    if (!m_d2dDeviceContext) return;
+    if (m_loupeGridBitmap && std::abs(m_loupeGridScale - scale) < 0.01f) return;
+
+    m_loupeGridBitmap.Reset();
+    constexpr float zoom = 8.0f;
+    constexpr int gridCountX = 27;
+    constexpr int gridCountY = 13;
+    const float wF = gridCountX * zoom * scale;
+    const float hF = gridCountY * zoom * scale;
+    const UINT32 bmpW = (std::max)(1u, static_cast<UINT32>(std::ceil(wF)));
+    const UINT32 bmpH = (std::max)(1u, static_cast<UINT32>(std::ceil(hF)));
+
+    ComPtr<ID2D1Bitmap1> gridBmp;
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f);
+    if (FAILED(m_d2dDeviceContext->CreateBitmap(D2D1::SizeU(bmpW, bmpH), nullptr, 0, props, gridBmp.GetAddressOf())) ||
+        !gridBmp) {
+        return;
+    }
+
+    ComPtr<ID2D1SolidColorBrush> gridBrush;
+    if (FAILED(m_d2dDeviceContext->CreateSolidColorBrush(
+            D2D1::ColorF(0.76f, 0.80f, 0.86f, 0.24f), gridBrush.GetAddressOf())) || !gridBrush) {
+        return;
+    }
+
+    ComPtr<ID2D1Image> prevTarget;
+    m_d2dDeviceContext->GetTarget(prevTarget.GetAddressOf());
+    m_d2dDeviceContext->SetTarget(gridBmp.Get());
+    m_d2dDeviceContext->BeginDraw();
+    m_d2dDeviceContext->SetTransform(D2D1::Matrix3x2F::Identity());
+    m_d2dDeviceContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    for (int i = 0; i <= gridCountY; ++i) {
+        const float yOff = i * zoom * scale;
+        m_d2dDeviceContext->DrawLine(D2D1::Point2F(0.0f, yOff), D2D1::Point2F(wF, yOff), gridBrush.Get(), 0.75f);
+    }
+    for (int i = 0; i <= gridCountX; ++i) {
+        const float xOff = i * zoom * scale;
+        m_d2dDeviceContext->DrawLine(D2D1::Point2F(xOff, 0.0f), D2D1::Point2F(xOff, hF), gridBrush.Get(), 0.75f);
+    }
+    const HRESULT hr = m_d2dDeviceContext->EndDraw();
+    m_d2dDeviceContext->SetTarget(prevTarget.Get());
+    if (SUCCEEDED(hr)) {
+        m_loupeGridBitmap = std::move(gridBmp);
+        m_loupeGridScale = scale;
+    }
+}
+
+void CaptureRenderer::drawViewportScreenBase(const MonitorViewportSurface* vp, bool dimmed) {
+    if (!m_renderTarget) return;
+    if (vp) {
+        const D2D1_RECT_F localFull = D2D1::RectF(
+            0.0f, 0.0f, static_cast<float>(vp->spec.width), static_cast<float>(vp->spec.height));
+        if (dimmed && vp->dimmedScreenBitmap) {
+            m_renderTarget->DrawBitmap(
+                vp->dimmedScreenBitmap.Get(), localFull, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+            return;
+        }
+        if (vp->screenBitmap) {
+            m_renderTarget->DrawBitmap(
+                vp->screenBitmap.Get(), localFull, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        } else if (!vp->screenTiles.empty() && vp->screenTilesW > 0 && vp->screenTilesH > 0) {
+            drawTiledRegion(vp->screenTiles, vp->screenTilesW, vp->screenTilesH,
+                            localFull, localFull, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        }
+        if (dimmed && m_dimBrush) {
+            m_renderTarget->FillRectangle(localFull, m_dimBrush.Get());
+        }
+        return;
+    }
+
+    const auto sz = logicalCanvasSize();
+    const D2D1_RECT_F full = D2D1::RectF(0.0f, 0.0f, sz.width, sz.height);
+    if (m_screenBitmap) {
+        m_renderTarget->DrawBitmap(m_screenBitmap.Get(), full);
+    } else if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
+        const D2D1_RECT_F fullSrc = D2D1::RectF(
+            0.0f, 0.0f, static_cast<float>(m_screenTilesW), static_cast<float>(m_screenTilesH));
+        drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
+                        full, fullSrc, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+    if (dimmed && m_dimBrush) {
+        m_renderTarget->FillRectangle(full, m_dimBrush.Get());
+    }
+}
+
+void CaptureRenderer::drawScreenSubRegion(
+    const D2D1_RECT_F& dstLogical,
+    const D2D1_RECT_F& srcLogical,
+    D2D1_BITMAP_INTERPOLATION_MODE interp,
+    bool highQualityCubic) {
+    if (!m_renderTarget) return;
+    const float srcW = srcLogical.right - srcLogical.left;
+    const float srcH = srcLogical.bottom - srcLogical.top;
+    const float dstW = dstLogical.right - dstLogical.left;
+    const float dstH = dstLogical.bottom - dstLogical.top;
+    if (srcW <= 0.001f || srcH <= 0.001f || dstW <= 0.001f || dstH <= 0.001f) return;
+
+    // 多视口跨屏无缝拼接路径（单视口与多视口均可零拷贝命中对应物理屏纹理）
+    if (!m_viewports.empty()) {
+        const float scaleX = dstW / srcW;
+        const float scaleY = dstH / srcH;
+        ComPtr<ID2D1DeviceContext> dc;
+        if (highQualityCubic) {
+            m_renderTarget.As(&dc);
+        }
+        for (const auto& vp : m_viewports) {
+            if (!vp.screenBitmap && vp.screenTiles.empty()) continue;
+            const float vx0 = static_cast<float>(vp.spec.logicalOffsetX);
+            const float vy0 = static_cast<float>(vp.spec.logicalOffsetY);
+            const float vx1 = vx0 + static_cast<float>(vp.spec.width);
+            const float vy1 = vy0 + static_cast<float>(vp.spec.height);
+
+            const float ix0 = (std::max)(srcLogical.left, vx0);
+            const float iy0 = (std::max)(srcLogical.top, vy0);
+            const float ix1 = (std::min)(srcLogical.right, vx1);
+            const float iy1 = (std::min)(srcLogical.bottom, vy1);
+            if (ix1 <= ix0 || iy1 <= iy0) continue;
+
+            const D2D1_RECT_F localSrc = D2D1::RectF(ix0 - vx0, iy0 - vy0, ix1 - vx0, iy1 - vy0);
+            const D2D1_RECT_F subDst = D2D1::RectF(
+                dstLogical.left + (ix0 - srcLogical.left) * scaleX,
+                dstLogical.top + (iy0 - srcLogical.top) * scaleY,
+                dstLogical.left + (ix1 - srcLogical.left) * scaleX,
+                dstLogical.top + (iy1 - srcLogical.top) * scaleY);
+
+            if (vp.screenBitmap) {
+                if (dc) {
+                    dc->DrawBitmap(vp.screenBitmap.Get(), &subDst, 1.0f,
+                                   D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &localSrc, nullptr);
+                } else {
+                    m_renderTarget->DrawBitmap(vp.screenBitmap.Get(), subDst, 1.0f, interp, localSrc);
+                }
+            } else {
+                drawTiledRegion(vp.screenTiles, vp.screenTilesW, vp.screenTilesH,
+                                subDst, localSrc, interp, highQualityCubic);
+            }
+        }
+        return;
+    }
+
+    if (m_screenBitmap) {
+        ComPtr<ID2D1DeviceContext> dc;
+        if (highQualityCubic && SUCCEEDED(m_renderTarget.As(&dc)) && dc) {
+            dc->DrawBitmap(m_screenBitmap.Get(), &dstLogical, 1.0f,
+                           D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &srcLogical, nullptr);
+        } else {
+            m_renderTarget->DrawBitmap(m_screenBitmap.Get(), dstLogical, 1.0f, interp, srcLogical);
+        }
+    } else if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
+        drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
+                        dstLogical, srcLogical, interp, highQualityCubic);
+    }
+}
+
+CaptureFrameVisualBounds CaptureRenderer::collectFrameVisualBounds(const CaptureState& state) const {
+    CaptureFrameVisualBounds bounds{};
+    if (state.isLongImageMode() || state.collage.active() || state.modelessPinEdit || state.historyMode) {
+        bounds.fullRedrawAllMonitors = true;
+        return bounds;
+    }
+
+    const auto st = state.state.load();
+    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const D2D1_SIZE_F canvas = logicalCanvasSize();
+
+    auto pushIfValid = [&](const D2D1_RECT_F& r, float inflate = 0.0f) {
+        if (r.right > r.left + 0.1f && r.bottom > r.top + 0.1f) {
+            bounds.activeRects.push_back(D2D1::RectF(
+                r.left - inflate, r.top - inflate, r.right + inflate, r.bottom + inflate));
+        }
+    };
+
+    const float curFx = static_cast<float>(state.currentCursor.x);
+    const float curFy = static_cast<float>(state.currentCursor.y);
+    D2D1_RECT_F curMon{}, curWork{};
+    resolveMonitorBoundsInCanvas(curFx, curFy, canvas, curMon, curWork);
+
+    if (st == OverlayState::Selecting && !state.dragging) {
+        if (state.options.showCrosshair) {
+            // 十字准星限定在当前光标所在物理屏，因此仅标脏光标所在屏，其余副屏 0 绘制 0 Present
+            pushIfValid(D2D1::RectF(curFx - 3.0f, curMon.top, curFx + 3.0f, curMon.bottom));
+            pushIfValid(D2D1::RectF(curMon.left, curFy - 3.0f, curMon.right, curFy + 3.0f));
+            pushIfValid(D2D1::RectF(curFx - 180.0f * scale, curFy - 42.0f * scale,
+                                    curFx + 180.0f * scale, curFy + 42.0f * scale));
+        }
+        pushIfValid(state.loupeHudRect, 14.0f * scale);
+        // 预测本帧放大镜矩形（即使还没渲染过也能精确标脏光标所在的物理屏）
+        const float loupeW = 216.0f * scale;
+        const float loupeH = 186.0f * scale;
+        const D2D1_RECT_F hostRect =
+            (curWork.right - curWork.left >= loupeW + 16.0f * scale &&
+             curWork.bottom - curWork.top >= loupeH + 16.0f * scale)
+            ? curWork
+            : curMon;
+        const D2D1_RECT_F localLoupe = computeSelectionLoupeRect(
+            curFx - hostRect.left, curFy - hostRect.top,
+            D2D1::SizeF((std::max)(loupeW, hostRect.right - hostRect.left),
+                        (std::max)(loupeH, hostRect.bottom - hostRect.top)),
+            scale);
+        pushIfValid(D2D1::RectF(
+            localLoupe.left + hostRect.left, localLoupe.top + hostRect.top,
+            localLoupe.right + hostRect.left, localLoupe.bottom + hostRect.top), 14.0f * scale);
+
+        if (state.animDetectedWindowRect.right > state.animDetectedWindowRect.left) {
+            pushIfValid(state.animDetectedWindowRect, 12.0f * scale);
+        } else if (state.detectedWindow.right > state.detectedWindow.left) {
+            pushIfValid(D2D1::RectF(
+                static_cast<float>(state.detectedWindow.left),
+                static_cast<float>(state.detectedWindow.top),
+                static_cast<float>(state.detectedWindow.right),
+                static_cast<float>(state.detectedWindow.bottom)), 12.0f * scale);
+        }
+        pushIfValid(state.sizeHudRect, 10.0f * scale);
+        pushIfValid(state.hierarchyBadgeRect, 10.0f * scale);
+        pushIfValid(state.recordModeDock.dockRect, 12.0f * scale);
+        pushIfValid(state.firstRunGuide.panelRect, 12.0f * scale);
+        pushIfValid(state.dropdownMenu.menuRect, 12.0f * scale);
+        pushIfValid(state.dropdownMenu.childMenuRect, 12.0f * scale);
+        pushIfValid(m_lastFloatingToastRect, 12.0f * scale);
+        return bounds;
+    }
+
+    // 拖拽框选 / 已选区 / 标注态：收集选区、美化外壳、全部悬浮面板与光标跟随器所在矩形
+    const float x1 = static_cast<float>((std::min)(state.dragStart.x, state.dragEnd.x));
+    const float y1 = static_cast<float>((std::min)(state.dragStart.y, state.dragEnd.y));
+    const float x2 = static_cast<float>((std::max)(state.dragStart.x, state.dragEnd.x));
+    const float y2 = static_cast<float>((std::max)(state.dragStart.y, state.dragEnd.y));
+    const float selPad = state.beautyShell.enabled ? (160.0f * scale) : (24.0f * scale);
+    pushIfValid(D2D1::RectF(x1, y1, x2, y2), selPad);
+    pushIfValid(state.primaryToolbarRect, 24.0f * scale);
+    pushIfValid(state.secondaryToolbarRect, 24.0f * scale);
+    pushIfValid(state.selectionSideRect, 24.0f * scale);
+    pushIfValid(state.sizeHudRect, 16.0f * scale);
+    pushIfValid(state.loupeHudRect, 16.0f * scale);
+    pushIfValid(state.qrChipRect, 16.0f * scale);
+    pushIfValid(state.qrResultPopup.panelRect, 16.0f * scale);
+    pushIfValid(state.aspectRatioPopup.panelRect, 16.0f * scale);
+    pushIfValid(state.openSubmenuRect, 20.0f * scale);
+    pushIfValid(state.stylePopover.popupRect, 20.0f * scale);
+    pushIfValid(state.sliderPopup.popupRect, 20.0f * scale);
+    pushIfValid(state.dropdownMenu.menuRect, 20.0f * scale);
+    pushIfValid(state.dropdownMenu.childMenuRect, 20.0f * scale);
+    pushIfValid(m_lastFloatingToastRect, 16.0f * scale);
+    if (state.dragging) {
+        // 拖拽过程中包含对齐中线与放大镜覆盖
+        pushIfValid(curMon);
+    } else if (state.isMarkupToolActive) {
+        const float cursorPad = (std::max)(96.0f * scale, static_cast<float>(state.dynamicMagnifierRadius) * scale + 24.0f * scale);
+        pushIfValid(D2D1::RectF(curFx - cursorPad, curFy - cursorPad, curFx + cursorPad, curFy + cursorPad));
+    }
+    return bounds;
+}
+
+HRESULT CaptureRenderer::presentViewportSwapChain(
+    MonitorViewportSurface& vp,
+    const CaptureViewportDirtyPlan& dirtyPlan) noexcept {
+    if (!vp.swapChain) return S_OK;
+    HRESULT hr = S_OK;
+    if (vp.hasPresentedOnce && !dirtyPlan.fullViewport && !dirtyPlan.presentDirtyRects.empty()) {
+        DXGI_PRESENT_PARAMETERS pp{};
+        pp.DirtyRectsCount = static_cast<UINT>(dirtyPlan.presentDirtyRects.size());
+        pp.pDirtyRects = const_cast<RECT*>(dirtyPlan.presentDirtyRects.data());
+        pp.pScrollRect = nullptr;
+        pp.pScrollOffset = nullptr;
+        hr = vp.swapChain->Present1(0, 0, &pp);
+        if (hr == DXGI_ERROR_INVALID_CALL) {
+            hr = vp.swapChain->Present(0, 0);
+        }
+    } else {
+        hr = vp.swapChain->Present(0, 0);
+    }
+    if (hr == DXGI_STATUS_OCCLUDED) {
+        hr = S_OK;
+    }
+    if (SUCCEEDED(hr)) {
+        vp.hasPresentedOnce = true;
+    }
+    return hr;
+}
+
+void CaptureRenderer::invalidate(bool urgent) {
+    m_needsRender = true;
+    if (!m_hwnd) return;
+    if (m_useLayeredDcTarget) {
+        if (!m_layeredPresentPosted) {
+            m_layeredPresentPosted = true;
+            PostMessageW(m_hwnd, kLayeredPresentMsg, 0, 0);
+        }
+        return;
+    }
+
+    if (!urgent && !m_viewports.empty()) {
+        // 刷新率自适应帧步调 + WaitableSwapChain 队列背压保护：
+        // 高回报率鼠标 (500~4000Hz) 在步调窗口内连续移动时，合并到单次短定时器呈现最新光标位置，彻底不堵 GPU 队列
+        bool hasWaitable = false;
+        bool signaled = true;
+        for (const auto& vp : m_viewports) {
+            if (vp.frameLatencyWaitableObject) {
+                hasWaitable = true;
+                if (WaitForSingleObject(vp.frameLatencyWaitableObject, 0) != WAIT_OBJECT_0) {
+                    signaled = false;
+                }
+            }
+        }
+        const double elapsedMs = (m_lastPresentQpc > 0)
+            ? qpcElapsedMs(m_lastPresentQpc, queryQpcNow())
+            : 1e6;
+        const double pacingMs = multi_monitor_policy::resolveFramePacingIntervalMs(m_displayRefreshHz);
+        if (multi_monitor_policy::shouldDeferPresentForPacing(
+                hasWaitable, signaled, elapsedMs, pacingMs, /*urgentFullSync=*/false)) {
+            if (!m_framePacingTimerPending && IsWindow(m_hwnd)) {
+                m_framePacingTimerPending = true;
+                const UINT delayMs = (std::max)(1u, static_cast<UINT>(std::ceil(pacingMs)));
+                SetTimer(m_hwnd, kFramePacingTimerId, delayMs, nullptr);
+            }
+            return;
+        }
+    }
+
+    if (m_framePacingTimerPending && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, kFramePacingTimerId);
+        m_framePacingTimerPending = false;
+    }
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void CaptureRenderer::flushPendingPacedRender(CaptureState& state) {
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, kFramePacingTimerId);
+    }
+    m_framePacingTimerPending = false;
+    if (m_needsRender && state.state.load() != OverlayState::Idle) {
+        render(state, nullptr);
+    }
+}
+
+void CaptureRenderer::renderAllDirtyViewports(CaptureState& state, HWND onlyViewportHwnd) {
+    if (m_viewports.empty() || !m_d2dDeviceContext) return;
+
+    const auto recoverFromDeviceLoss = [this](HRESULT hr) {
+        if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+            LOG_WARN("CaptureRenderer: multi-viewport device lost (hr=0x{:08X}), invalidating shared GPU device",
+                     static_cast<uint32_t>(hr));
+            tools3000::core::gpu::invalidateSharedD2DDevice();
+            m_markupCacheDirty = true;
+            m_needsRender = true;
+            markAllViewportsDirty();
+        }
+    };
+
+    applyThemeColors();
+    const FloatingGlassBar::ScopedDisplayPalette scopedPalette(&m_cachedThemePalette);
+    const FloatingGlassBar::GlassBackdropContext glassBackdropCtx{
+        m_d2dFactory.Get(),
+        m_blurredBackdropBitmap.Get(),
+        logicalCanvasSize(),
+    };
+    const FloatingGlassBar::ScopedGlassBackdrop glassBackdropScope(
+        (m_blurredBackdropBitmap && !state.isLongImageMode())
+            ? &glassBackdropCtx
+            : nullptr);
+
+    // 若指定单副屏曝光补绘（如系统 WM_PAINT），仅补画那一块物理屏；
+    // 否则按「上一帧 ∪ 本帧」视觉影响包络精确过滤脏视口，无关副屏 0 绘制 0 Present！
+    std::vector<CaptureViewportDirtyPlan> dirtyPlans;
+    CaptureFrameVisualBounds currBounds{};
+    if (onlyViewportHwnd != nullptr) {
+        dirtyPlans.resize(m_viewports.size());
+        for (size_t i = 0; i < m_viewports.size(); ++i) {
+            if (m_viewports[i].hwnd == onlyViewportHwnd) {
+                dirtyPlans[i].dirty = true;
+                dirtyPlans[i].fullViewport = true;
+                break;
+            }
+        }
+    } else {
+        currBounds = collectFrameVisualBounds(state);
+        const bool forceAll = m_allViewportsDirty || !m_hasPrevFrameVisualBounds;
+        dirtyPlans = multi_monitor_policy::computePerMonitorDirtyPlans(
+            m_viewportSpecsCache, m_prevFrameVisualBounds, currBounds, forceAll);
+        for (size_t i = 0; i < m_viewports.size(); ++i) {
+            if (m_viewports[i].dirty || !m_viewports[i].hasPresentedOnce) {
+                dirtyPlans[i].dirty = true;
+                dirtyPlans[i].fullViewport = true;
+            }
+        }
+    }
+
+    // 记录是否需要以主渲染结果更新一次快捷键避让（只需每逻辑帧同步 1 次，避免 N 块屏重复执行 N 次）
+    bool renderedAny = false;
+    m_lastFloatingToastRect = {};
+
+    for (size_t i = 0; i < m_viewports.size(); ++i) {
+        if (!dirtyPlans[i].dirty) continue;
+        auto& vp = m_viewports[i];
+        if (!vp.targetBitmap || !vp.swapChain) continue;
+
+        m_d2dDeviceContext->SetTarget(vp.targetBitmap.Get());
+        m_d2dDeviceContext->BeginDraw();
+        m_d2dDeviceContext->SetTransform(D2D1::Matrix3x2F::Identity());
+
+        // 1. 按当前模式一次性绘制本屏底图（Selecting 态直接贴 GPU 预烘焙静态暗底，0 全屏 Alpha 混合！）
+        renderLogicalScene(state, &vp);
+
+        m_d2dDeviceContext->SetTransform(D2D1::Matrix3x2F::Identity());
+        HRESULT hr = m_d2dDeviceContext->EndDraw();
+        if (SUCCEEDED(hr)) {
+            hr = presentViewportSwapChain(vp, dirtyPlans[i]);
+        }
+        if (FAILED(hr)) {
+            recoverFromDeviceLoss(hr);
+            break;
+        }
+        vp.dirty = false;
+        renderedAny = true;
+    }
+
+    if (onlyViewportHwnd == nullptr) {
+        // 渲染后二次捕获最终计算出的精确 loupeHudRect / sizeHudRect / toolbarRect，供下一帧精准脏区回清
+        m_prevFrameVisualBounds = collectFrameVisualBounds(state);
+        m_hasPrevFrameVisualBounds = true;
+        m_allViewportsDirty = false;
+        updateShortcutHintAvoidance(state);
+    }
+
+    if (renderedAny) {
+        m_lastPresentQpc = queryQpcNow();
+        m_needsRender = false;
+    }
+}
+
+} // namespace tools3000::capture

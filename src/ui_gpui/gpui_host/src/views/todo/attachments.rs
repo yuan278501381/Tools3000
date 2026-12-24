@@ -97,6 +97,15 @@ impl TodoAppView {
         match self.store.add_task(params) {
             Ok(task) => {
                 let new_tid = task.id.clone();
+                if matches!(
+                    self.active_view.as_str(),
+                    LIST_COMPLETED | LIST_ASSIGNED | LIST_ATTENTION
+                ) {
+                    self.activate_view(LIST_TASKS, false, None, cx);
+                } else if !self.search_query.trim().is_empty() {
+                    let target = self.active_view.clone();
+                    self.activate_view(target, false, None, cx);
+                }
                 self.selected_task_id = Some(new_tid.clone());
                 self.detail_sync_dirty = true;
                 self.attach_dropped_paths(&new_tid, paths, cx);

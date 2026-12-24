@@ -524,9 +524,11 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/CaptureCollageInput.cpp
     src/capture/CaptureDelayLoadHook.cpp
     src/capture/CaptureOverlay.cpp
+    src/capture/CaptureOverlayMultiMonitor.cpp
     src/capture/CaptureWorkerEntry.cpp
     src/capture/MediaProbeWorker.cpp
     src/capture/CaptureRenderer.cpp
+    src/capture/CaptureRendererMultiMonitor.cpp
     src/capture/CaptureRendererHud.cpp
     src/capture/CaptureCollageRenderer.cpp
     src/capture/CollageEditorWindow.cpp
@@ -984,7 +986,7 @@ if(BUILD_TESTING)
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
             ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS} ZXing::ZXing
         OWNED_DIRS src/capture
-        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc tests/unit/test_capture_feedback_sound.inc tests/unit/test_hud_avoidance_h1.inc tests/unit/test_scroll_capture_v2.inc tests/unit/test_beauty_shell_443.inc
+        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc tests/unit/test_capture_feedback_sound.inc tests/unit/test_hud_avoidance_h1.inc tests/unit/test_scroll_capture_v2.inc tests/unit/test_beauty_shell_443.inc tests/unit/test_pin_fold_drag.inc tests/unit/test_capture_multi_monitor.inc
         FALLBACK_DIRS src/capture src/ocr
     )
 

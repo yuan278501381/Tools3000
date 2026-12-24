@@ -342,7 +342,7 @@ void applySliderPopupPointerDragValue(CaptureState& state,
 void CaptureInput::rebuildToolbarButtons(const D2D1_RECT_F& selectionRect) {
     if (!m_renderer->getRenderTarget()) return;
     rebuildCaptureToolbar(*m_state, m_state->toolbarAnchorRect(selectionRect),
-                          m_renderer->getRenderTarget()->GetSize());
+                          m_renderer->logicalCanvasSize());
 }
 
 void CaptureInput::beginToolbarButtonPress(HWND hwnd, const ToolbarButton& button, int buttonIndex,
@@ -484,7 +484,7 @@ void CaptureInput::handleToolbarRightClick(HWND hwnd, POINT rpt) {
     if (m_state->mode != OverlayMode::Screenshot) return;
     {
         closeAllCapturePopups(*m_state, false);
-        const D2D1_SIZE_F surf = (m_renderer && m_renderer->getRenderTarget()) ? m_renderer->getRenderTarget()->GetSize() : D2D1::SizeF(1920.0f, 1080.0f);
+        const D2D1_SIZE_F surf = (m_renderer && m_renderer->getRenderTarget()) ? m_renderer->logicalCanvasSize() : D2D1::SizeF(1920.0f, 1080.0f);
         const D2D1_RECT_F vp = resolveCaptureViewportBounds(*m_state, anchorRc, surf);
         openToolbarCustomizerPopover(*m_state, anchorRc, surf, &vp);
         updateHoverCursor(rpt);
@@ -868,7 +868,7 @@ void CaptureInput::swapSelectionOrientation(HWND hwnd) {
         maxW = static_cast<float>(m_state->pinEditBaseImage.cols);
         maxH = static_cast<float>(m_state->pinEditBaseImage.rows);
     } else if (m_renderer && m_renderer->getRenderTarget()) {
-        const auto s = m_renderer->getRenderTarget()->GetSize();
+        const auto s = m_renderer->logicalCanvasSize();
         maxW = s.width;
         maxH = s.height;
     }
@@ -922,7 +922,7 @@ void CaptureInput::openOrToggleAspectRatioPopup(const D2D1_RECT_F& anchorRect) {
     m_state->aspectRatioPopup.anchorRect = anchorRect;
 
     const D2D1_SIZE_F surfaceSize = (m_renderer && m_renderer->getRenderTarget())
-        ? m_renderer->getRenderTarget()->GetSize()
+        ? m_renderer->logicalCanvasSize()
         : D2D1::SizeF(1920.0f, 1080.0f);
     const D2D1_RECT_F vp = resolveCaptureViewportBounds(*m_state, anchorRect, surfaceSize);
     const float scale = resolveCaptureToolbarUiScale(*m_state, vp);
