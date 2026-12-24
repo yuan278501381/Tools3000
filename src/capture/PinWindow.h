@@ -454,13 +454,13 @@ public:
     void focusWindowPreserveZOrder();
 
     /// 贴图阴影独立开关（#247）：与边框样式彻底解耦，支持全局配置与单张贴图即时切换
-    static void setGlobalShowShadow(bool show);
+    static void setGlobalShowShadow(bool show, bool persistToConfig = true);
     static bool globalShowShadow();
     void setShowShadow(bool show);
     bool showShadow() const;
 
     /// 贴图边框独立开关与一键「纯净无边框」（#417）：支持全局同步、单张切换与会话持久化
-    static void setGlobalShowBorder(bool show);
+    static void setGlobalShowBorder(bool show, bool persistToConfig = true);
     static void syncGlobalBorderStyle();
     static void syncGlobalVisualsFromConfig(bool syncShadow, bool syncBorder, bool syncBorderStyle);
     static bool defaultShowBorderForNewPin() noexcept;

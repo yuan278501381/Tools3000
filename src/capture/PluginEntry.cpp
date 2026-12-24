@@ -1331,8 +1331,12 @@ public:
                      hwThreads, cvThreads, cv::getNumThreads());
         }
         PinWindow::resetModuleShutdown();
-        PinWindow::setGlobalShowShadow(tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
-        PinWindow::setGlobalShowBorder(tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowBorder", true));
+        PinWindow::setGlobalShowShadow(
+            tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true),
+            /*persistToConfig=*/false);
+        PinWindow::setGlobalShowBorder(
+            tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowBorder", true),
+            /*persistToConfig=*/false);
         CaptureHistory::instance().setPersistEnabled(
             tools3000::core::ConfigManager::instance().get<bool>("/capture/persistHistory", true));
         CaptureHistory::instance().loadFromDiskIfNeeded();

@@ -789,14 +789,16 @@ bool PinWindow::globalShowShadow() {
     return tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true);
 }
 
-void PinWindow::setGlobalShowShadow(bool show) {
+void PinWindow::setGlobalShowShadow(bool show, bool persistToConfig) {
     const bool prevShadow = s_globalShowShadow.load(std::memory_order_acquire);
     const bool anyPinDiffers = std::any_of(s_instances.begin(), s_instances.end(), [show](const auto& pin) {
         return pin && pin->isAlive() && pin->m_showShadow != show;
     });
     if (prevShadow == show && globalShowShadow() == show && !anyPinDiffers) return;
     s_globalShowShadow.store(show, std::memory_order_release);
-    tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowShadow", show);
+    if (persistToConfig) {
+        tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowShadow", show);
+    }
     for (auto& pin : s_instances) {
         if (!pin || !pin->isAlive()) continue;
         pin->m_showShadow = show;
@@ -835,7 +837,7 @@ bool PinWindow::defaultShowBorderForNewPin() noexcept {
     return isPinBorderEnabled() && pinBorderStyle() != PinBorderStyle::None;
 }
 
-void PinWindow::setGlobalShowBorder(bool show) {
+void PinWindow::setGlobalShowBorder(bool show, bool persistToConfig) {
     const bool effectiveShow = show && (pinBorderStyle() != PinBorderStyle::None);
     const bool prevBorder = s_globalShowBorder.load(std::memory_order_acquire);
     const bool anyPinDiffers = std::any_of(s_instances.begin(), s_instances.end(), [effectiveShow](const auto& pin) {
@@ -843,7 +845,9 @@ void PinWindow::setGlobalShowBorder(bool show) {
     });
     if (prevBorder == show && isPinBorderEnabled() == show && !anyPinDiffers) return;
     s_globalShowBorder.store(show, std::memory_order_release);
-    tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowBorder", show);
+    if (persistToConfig) {
+        tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowBorder", show);
+    }
     for (auto& pin : s_instances) {
         if (!pin || !pin->isAlive()) continue;
         pin->m_showBorder = effectiveShow;
@@ -884,10 +888,10 @@ void PinWindow::syncGlobalBorderStyle() {
 void PinWindow::syncGlobalVisualsFromConfig(bool syncShadow, bool syncBorder, bool syncBorderStyle) {
     auto& cfg = tools3000::core::ConfigManager::instance();
     if (syncShadow) {
-        setGlobalShowShadow(cfg.get<bool>("/capture/pinShowShadow", true));
+        setGlobalShowShadow(cfg.get<bool>("/capture/pinShowShadow", true), /*persistToConfig=*/false);
     }
     if (syncBorder) {
-        setGlobalShowBorder(cfg.get<bool>("/capture/pinShowBorder", true));
+        setGlobalShowBorder(cfg.get<bool>("/capture/pinShowBorder", true), /*persistToConfig=*/false);
     }
     if (syncBorderStyle) {
         syncGlobalBorderStyle();
