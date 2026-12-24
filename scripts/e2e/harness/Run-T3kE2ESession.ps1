@@ -193,7 +193,10 @@ try {
         if ($specPassed -and -not $barrierClean) {
             $specPassed = $false
             $passedCount = 0
-            $dirtyMsg = "[FAIL] [$specId] Spec 执行后 ResetBarrier 未通过（存在滞留窗口、宿主异常或光标未恢复）。"
+            $reasonSuffix = if ($session -and -not [string]::IsNullOrWhiteSpace([string]$session.LastResetBarrierReason)) {
+                " [reason=$($session.LastResetBarrierReason)]"
+            } else { "" }
+            $dirtyMsg = "[FAIL] [$specId] Spec 执行后 ResetBarrier 未通过（存在滞留窗口、宿主异常或光标未恢复）$reasonSuffix。"
             [void]$specStderrBuf.AppendLine($dirtyMsg)
             Write-Host $dirtyMsg -ForegroundColor Red
         }

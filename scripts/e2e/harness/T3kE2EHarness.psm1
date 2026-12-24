@@ -167,12 +167,15 @@ public static class T3kE2EWin32 {
     [DllImport("user32.dll", SetLastError = true)] public static extern bool OpenClipboard(IntPtr hWndNewOwner);
     [DllImport("user32.dll", SetLastError = true)] public static extern bool CloseClipboard();
     [DllImport("user32.dll", SetLastError = true)] public static extern bool EmptyClipboard();
+    [DllImport("magnification.dll")] public static extern bool MagInitialize();
+    [DllImport("magnification.dll")] public static extern bool MagUninitialize();
     [DllImport("magnification.dll")] public static extern bool MagShowSystemCursor(bool fShowCursor);
 
     public const uint INPUT_MOUSE = 0;
     public const uint INPUT_KEYBOARD = 1;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const uint KEYEVENTF_UNICODE = 0x0004;
+    public const uint MOUSEEVENTF_MOVE = 0x0001;
     public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     public const uint MOUSEEVENTF_LEFTUP = 0x0004;
     public const uint MOUSEEVENTF_WHEEL = 0x0800;
@@ -481,10 +484,40 @@ public static class T3kE2EWin32 {
         return (ci.flags & CURSOR_SHOWING) != 0;
     }
 
+    public static void NudgeMouseForVanishWake() {
+        // 唤醒 Windows 默认开启的 SPI_SETMOUSEVANISH（"打字时隐藏指针"），净位移严格为 0px
+        int cbSize = Marshal.SizeOf(typeof(INPUT));
+        INPUT[] nudge = new INPUT[2];
+        nudge[0].type = INPUT_MOUSE;
+        nudge[0].u.mi.dx = 1;
+        nudge[0].u.mi.dy = 0;
+        nudge[0].u.mi.dwFlags = MOUSEEVENTF_MOVE;
+        nudge[1].type = INPUT_MOUSE;
+        nudge[1].u.mi.dx = -1;
+        nudge[1].u.mi.dy = 0;
+        nudge[1].u.mi.dwFlags = MOUSEEVENTF_MOVE;
+        SendInput(2, nudge, cbSize);
+    }
+
     public static bool EnsureSystemCursorVisible() {
         if (IsSystemCursorShowing()) return true;
-        try { MagShowSystemCursor(true); } catch { }
+        // 1. 先以 0 净位移相对微移唤醒 Windows "打字时隐藏指针" (SPI_SETMOUSEVANISH)
+        NudgeMouseForVanishWake();
+        Thread.Sleep(25);
+        if (IsSystemCursorShowing()) return true;
+        // 2. 兜底通过合法初始化的 Magnification API 恢复潜在的放大镜隐藏光标
+        try {
+            if (MagInitialize()) {
+                try { MagShowSystemCursor(true); } finally { MagUninitialize(); }
+            } else {
+                MagShowSystemCursor(true);
+            }
+        } catch { }
         Thread.Sleep(40);
+        if (!IsSystemCursorShowing()) {
+            NudgeMouseForVanishWake();
+            Thread.Sleep(25);
+        }
         return IsSystemCursorShowing();
     }
 
@@ -954,8 +987,9 @@ function Start-T3kSandboxHost {
         AllocatedHotkeys = $profileSpec.AllocatedHotkeys
         HotkeyIdCache    = @{}
         EnvOverrides     = $mergedEnv
-        OrigCursorPos    = $origCursor
-        State            = @{}
+        OrigCursorPos          = $origCursor
+        LastResetBarrierReason = ""
+        State                  = @{}
     }
 
     # 等待所有 Profile 预分配的全局热键在日志中完成注册，避免首个 spec 抢跑
@@ -1077,7 +1111,11 @@ function Invoke-T3kResetBarrier {
         [int]$WindowCloseTimeoutMs = 1500
     )
 
+    $Session.LastResetBarrierReason = ""
     if (-not (Test-T3kHostHealthy -Session $Session -TimeoutMs 1000)) {
+        $exited = $false
+        try { $exited = $Session.Process.HasExited } catch {}
+        $Session.LastResetBarrierReason = "host_unhealthy_before_barrier (hasExited=$exited)"
         return $false
     }
 
@@ -1137,6 +1175,7 @@ function Invoke-T3kResetBarrier {
         foreach ($cls in $script:T3kTransientClosableClasses) {
             if (([T3kE2EWin32]::FindAllWindowsByClassForPid($cls, $targetPid, $false)).Length -gt 0) {
                 $cleanWindows = $false
+                $Session.LastResetBarrierReason = "lingering_transient_window=$cls"
                 Write-Host "[WARN] [ResetBarrier] 瞬态窗口 $cls 未能在 ${WindowCloseTimeoutMs}ms 内关闭，触发宿主熔断重建。" -ForegroundColor Yellow
                 break
             }
@@ -1145,6 +1184,7 @@ function Invoke-T3kResetBarrier {
             foreach ($cls in $script:T3kPersistentEscDismissClasses) {
                 if (([T3kE2EWin32]::FindAllWindowsByClassForPid($cls, $targetPid, $true)).Length -gt 0) {
                     $cleanWindows = $false
+                    $Session.LastResetBarrierReason = "lingering_persistent_overlay=$cls"
                     Write-Host "[WARN] [ResetBarrier] 常驻浮层 $cls 未能在 ${WindowCloseTimeoutMs}ms 内退场，触发宿主熔断重建。" -ForegroundColor Yellow
                     break
                 }
@@ -1172,12 +1212,17 @@ function Invoke-T3kResetBarrier {
     $Session.State.Clear()
 
     if (-not $cursorVisible) {
+        $Session.LastResetBarrierReason = "system_cursor_hidden"
         Write-Host "[WARN] [ResetBarrier] 系统硬件光标仍处于隐藏状态，触发宿主熔断重建。" -ForegroundColor Yellow
         return $false
     }
 
     if (-not $cleanWindows) { return $false }
-    return (Test-T3kHostHealthy -Session $Session -TimeoutMs 1000)
+    $healthyAfter = Test-T3kHostHealthy -Session $Session -TimeoutMs 1000
+    if (-not $healthyAfter) {
+        $Session.LastResetBarrierReason = "host_unhealthy_after_barrier"
+    }
+    return $healthyAfter
 }
 
 function Update-T3kSessionConfig {
