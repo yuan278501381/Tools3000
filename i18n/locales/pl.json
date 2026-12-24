@@ -951,7 +951,9 @@
         "copy": "Kopiuj",
         "save": "Zapisz jako"
       }
-    }
+    },
+    "pinAutoFitOversizedTitle": "Automatycznie dopasuj zbyt duże przypięcia do ekranu",
+    "pinAutoFitOversizedDesc": "Automatycznie skaluje zbyt duże obrazy ze schowka lub plików lokalnych do 85% obszaru roboczego bieżącego monitora (zrzuty zaznaczonego obszaru pozostają 1:1, a oryginał pozostaje w 100% bezstratny)"
   },
   "history": {
     "title": "Historia zrzutów",
@@ -1356,7 +1358,9 @@
       "testingBtn": "Testowanie polaczenia i OCR...",
       "timeoutTitle": "Limit czasu zadania",
       "workflowNote": "Po wlaczeniu automatycznie laczy sie z potokiem Zrzut -> Wlasny VLM OCR -> Tlumaczenie -> Nakladka. Bez wspolrzednych wynik wyswietla sie jako zwykly tekst."
-    }
+    },
+    "contextMenuOcrImageTitle": "Menu kontekstowe obrazu: „Rozpoznaj tekst (OCR)”",
+    "contextMenuOcrImageDesc": "Dodaje rozpoznawanie tekstu OCR do menu kontekstowego plików graficznych w Eksploratorze (domyślnie wyłączone, rejestr HKCU użytkownika; przy włączeniu wielu pozycji automatycznie grupowane w podmenu Tools3000)"
   },
   "gesture": {
     "title": "Ustawienia gestów myszy",
@@ -3105,7 +3109,9 @@
     "nasWatchingCount": "Monitorowanie · {{count}} elem.",
     "nasOfflineCachedCount": "Offline · pamięć ({{count}})",
     "nasSyncedAt": "Zsynchronizowano {{time}}",
-    "nasRemoveFolderTooltip": "Usuń indeksowany folder"
+    "nasRemoveFolderTooltip": "Usuń indeksowany folder",
+    "contextMenuFolderSearchTitle": "Menu kontekstowe folderu: „Szukaj w Tools3000”",
+    "contextMenuFolderSearchDesc": "Dodaje wyszukiwanie w folderze do menu kontekstowego folderów, tła i dysków w Eksploratorze (domyślnie wyłączone, HKCU; przy włączeniu wielu pozycji grupowane w podmenu Tools3000)"
   },
   "searchPage": {
     "tabSettings": "Ustawienia i skróty",
@@ -3445,7 +3451,9 @@
     "directTypeInDialog": "Pisz bezpośrednio na liście plików w oknie, aby wyszukać",
     "directTypeInDialogDesc": "Zacznij wpisywać litery lub cyfry, gdy fokus jest na liście plików w oknie dialogowym, aby natychmiast otworzyć wyszukiwanie bez skrótu klawiszowego (automatycznie ustępuje polu nazwy pliku, paskowi adresu, zmianie nazwy F2 oraz podglądowi QuickLook pod spacją)",
     "directTypeInExplorer": "Pisz bezpośrednio w Eksploratorze Windows, aby wyszukać",
-    "directTypeInExplorerDesc": "Opcjonalnie: zacznij wpisywać litery lub cyfry na liście plików natywnego Eksploratora Windows, aby otworzyć nakładkę szybkiego skoku i przejść w miejscu w aktywnej karcie (nie wpływa na QuickLook pod spacją, zmianę nazwy F2 ani zewnętrzne menedżery plików)"
+    "directTypeInExplorerDesc": "Opcjonalnie: zacznij wpisywać litery lub cyfry na liście plików natywnego Eksploratora Windows, aby otworzyć nakładkę szybkiego skoku i przejść w miejscu w aktywnej karcie (nie wpływa na QuickLook pod spacją, zmianę nazwy F2 ani zewnętrzne menedżery plików)",
+    "contextMenuAddFavoriteTitle": "Menu kontekstowe folderu: „Dodaj do ulubionych okna dialogowego”",
+    "contextMenuAddFavoriteDesc": "Dodaje foldery do ulubionych Asystenta okien dialogowych bezpośrednio z menu kontekstowego Eksploratora (domyślnie wyłączone)"
   },
   "spotlight": {
     "title": "Prezentacja i efekty myszy",
@@ -4117,6 +4125,10 @@
     "windowModeOptionWindowed": "Niezależne okno (Zapamiętaj rozmiar i położenie)",
     "defaultWindowModeSaveFailed": "Nie udało się zapisać domyślnego trybu uruchamiania",
     "shortcutPin": "Przypnij bieżący obraz do ekranu"
+  },
+  "picasa": {
+    "contextMenuOpenImageTitle": "Menu kontekstowe obrazu: „Otwórz w Picasa Viewer”",
+    "contextMenuOpenImageDesc": "Otwiera obrazy na żądanie w Picasa Viewer z menu kontekstowego Eksploratora bez zmiany domyślnych skojarzeń plików (domyślnie wyłączone)"
   },
   "translate": {
     "groupTitle": "Kanał tłumaczenia",
@@ -6064,7 +6076,7 @@
     "schema_0343": "Pokaż przycisk Tłumacz",
     "schema_0344": "Pokaż przycisk tłumaczenia na przypiętym pasku narzędzi",
     "schema_0345": "Pin obrazu w prawym kliknięciu Eksploratora",
-    "schema_0346": "Dodaj Pin do menu obrazu w Eksploratorze",
+    "schema_0346": "Dodaje „Przypnij do ekranu” do menu kontekstowego obrazów w Eksploratorze (domyślnie wyłączone, HKCU; przy włączeniu wielu pozycji automatycznie grupowane w podmenu Tools3000)",
     "schema_0347": "Przechodzenie historii regionów",
     "schema_0348": "Klawisz do przechodzenia zapisanych regionów",
     "schema_0349": "Klawisz do przechodzenia przez zapisane regiony przechwytywania",
@@ -8131,7 +8143,7 @@
     "system_0016": "Pasek nawigacyjny w oknie otwierania/zapisywania plików, wbudowane natychmiastowe wyszukiwanie i pamięć ścieżki aplikacji",
     "system_0017": "Menu prawego przycisku myszy do szybkiego lokalizowania i odblokowywania plików lub folderów zablokowanych przez procesy",
     "system_0018": "Szybki podgląd przestrzeni (QuickLook)",
-    "system_0019": "Naciśnij spację, aby natychmiast podglądać dokumenty, kod i obrazy w Eksploratorze i menedżerach plików firm trzecich",
+    "system_0019": "Naciśnij Spację, aby natychmiast podejrzeć dokumenty, kod i obrazy w Eksploratorze, oknach otwierania/zapisywania plików oraz zewnętrznych menedżerach plików",
     "system_0020": "Bardzo szybka przeglądarka obrazów Picasa",
     "system_0021": "Klasyczne bezramkowe doświadczanie przeglądania obrazów w trybie pływającym, obsługujące 41 popularnych formatów obrazów/RAW/HDR",
     "system_0022": "Keycast",
@@ -8400,8 +8412,8 @@
     "system_0285": "Moduł \"{{name_for_toast}}\" został włączony",
     "system_0286": "Moduł \"{{name_for_toast}}\" został wyłączony",
     "system_0287": "Diagnostyka nieprawidłowości modułu: {{time}}",
-    "system_0288": "Moduł QuickLook został wyłączony, a następujące adaptery menedżerów plików firm trzecich są tymczasowo nieskuteczne; proszę najpierw włączyć moduł.",
-    "system_0289": "Adaptacja menedżera plików firm trzecich:",
+    "system_0288": "Moduł QuickLook jest wyłączony, więc poniższe adaptery i wpis menu kontekstowego są nieaktywne; najpierw włącz moduł.",
+    "system_0289": "Adaptery i podgląd w menu kontekstowym:",
     "system_0290": "Moduł QuickLook został wyłączony. Proszę włączyć moduł przed dostosowaniem adaptera.",
     "system_0291": "Proszę najpierw włączyć moduł \"Space Quick Preview (QuickLook)\"",
     "system_0292": "{{v1}} Adaptacja QuickLook: {{lbl_str}}",
@@ -10689,7 +10701,9 @@
     "hotkeyRejectBareTypingKey": "Nie można przypisać samej zwykłej klawiszy tekstowej {{key}}. Połącz ją z Ctrl / Alt / Win (lub naciśnij Shift+{{key}}, aby potwierdzić ryzykowne przypisanie)",
     "hotkeyTargetWorkspaceHub": "Centrum obszarów roboczych",
     "hotkeyTargetSameAppSwitch": "Szybkie przełączanie tej samej aplikacji",
-    "hotkeyTargetWindowKit": "Skrót zarządzania oknami"
+    "hotkeyTargetWindowKit": "Skrót zarządzania oknami",
+    "qlAdapterFileDialog": "Okna wyboru plików",
+    "qlAdapterContextMenuPreview": "Menu kontekstowe Eksploratora"
   },
   "workflows": {
     "hero_title": "Super Panel i szybkie akcje",

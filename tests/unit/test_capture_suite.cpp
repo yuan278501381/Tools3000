@@ -1645,3 +1645,4 @@ TEST(CaptureFirstRunGuideContrastTest, ActiveButtonNeverInvisibleOnLightOrDarkPa
 #include "test_pin_fold_drag.inc"
 #include "test_capture_multi_monitor.inc"
 #include "test_capture_window_frame_snap.inc"
+#include "test_pin_auto_fit.inc"

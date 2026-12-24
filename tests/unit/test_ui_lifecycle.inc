@@ -4715,7 +4715,7 @@ TEST(QuickLookIssue333DirectoryOpusTest, FastPathGuardsTextInputsAndRespectsAdap
     EXPECT_FALSE(reg.getAdapterSettings().directoryOpus);
     EXPECT_TRUE(reg.getAdapterSettings().desktop360);
 
-    reg.setAdapterSettings(QuickLookAdapterSettings{true, true, true, true, true, true});
+    reg.setAdapterSettings(QuickLookAdapterSettings{});
     EXPECT_EQ(reg.adapterMask(), QuickLookAdapterMask::kDefaultAll);
 }
 

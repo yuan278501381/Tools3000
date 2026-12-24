@@ -1,4 +1,5 @@
 #include "core/utils/FileLocksmithEngine.h"
+#include "core/utils/ShellIntegrationManager.h"
 #include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 
@@ -441,50 +442,6 @@ void scanViaSystemHandles(const std::wstring& targetPath,
     }
 }
 
-constexpr const wchar_t* kFileMenuRegKey = L"Software\\Classes\\*\\shell\\Tools3000.FileLocksmith";
-constexpr const wchar_t* kDirMenuRegKey = L"Software\\Classes\\Directory\\shell\\Tools3000.FileLocksmith";
-
-bool writeSingleShellVerb(const wchar_t* subKeyPath,
-                          bool shiftOnlyExtended,
-                          const std::wstring& exePath,
-                          const std::wstring& menuLabel) {
-    HKEY hKey = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, subKeyPath, 0, nullptr, REG_OPTION_NON_VOLATILE,
-                        KEY_SET_VALUE | KEY_CREATE_SUB_KEY, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
-        return false;
-    }
-
-    auto setSz = [](HKEY k, const wchar_t* name, const std::wstring& val) -> bool {
-        const DWORD bytes = static_cast<DWORD>((val.size() + 1) * sizeof(wchar_t));
-        return RegSetValueExW(k, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(val.c_str()), bytes) == ERROR_SUCCESS;
-    };
-
-    const std::wstring label = menuLabel.empty() ? L"Tools3000: Inspect File Locks" : menuLabel;
-    const std::wstring iconVal = L"\"" + exePath + L"\",0";
-    bool ok = setSz(hKey, L"MUIVerb", label) &&
-              setSz(hKey, L"Icon", iconVal) &&
-              setSz(hKey, L"MultiSelectModel", L"Single");
-
-    if (shiftOnlyExtended) {
-        ok = ok && setSz(hKey, L"Extended", L"");
-    } else {
-        RegDeleteValueW(hKey, L"Extended");
-    }
-
-    HKEY hCmd = nullptr;
-    if (ok && RegCreateKeyExW(hKey, L"command", 0, nullptr, REG_OPTION_NON_VOLATILE,
-                              KEY_SET_VALUE, nullptr, &hCmd, nullptr) == ERROR_SUCCESS) {
-        const std::wstring cmd = L"\"" + exePath + L"\" --unlock \"%1\"";
-        ok = setSz(hCmd, nullptr, cmd);
-        RegCloseKey(hCmd);
-    } else {
-        ok = false;
-    }
-
-    RegCloseKey(hKey);
-    return ok;
-}
-
 }  // namespace
 
 LockProcessRisk FileLocksmithEngine::classifyProcessRisk(DWORD pid, const std::wstring& exeName) noexcept {
@@ -629,36 +586,14 @@ bool FileLocksmithEngine::restartExplorerSafely(std::string& outError) {
 bool FileLocksmithEngine::syncExplorerContextMenu(bool enabled,
                                                   bool shiftOnlyExtended,
                                                   const std::wstring& exePath,
-                                                  const std::wstring& menuLabel) {
-    bool ok = true;
-    if (!enabled) {
-        const LSTATUS s1 = RegDeleteTreeW(HKEY_CURRENT_USER, kFileMenuRegKey);
-        const LSTATUS s2 = RegDeleteTreeW(HKEY_CURRENT_USER, kDirMenuRegKey);
-        ok = (s1 == ERROR_SUCCESS || s1 == ERROR_FILE_NOT_FOUND) &&
-             (s2 == ERROR_SUCCESS || s2 == ERROR_FILE_NOT_FOUND);
-    } else {
-        const std::wstring resolvedExe = exePath.empty() ? WinUtils::getExePath().wstring() : exePath;
-        if (resolvedExe.empty()) return false;
-        ok = writeSingleShellVerb(kFileMenuRegKey, shiftOnlyExtended, resolvedExe, menuLabel) &&
-             writeSingleShellVerb(kDirMenuRegKey, shiftOnlyExtended, resolvedExe, menuLabel);
-    }
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-    return ok;
+                                                  const std::wstring& /*menuLabel*/) {
+    return ShellIntegrationManager::setActionEnabled(
+        ShellContextAction::FileLocksmith, enabled, shiftOnlyExtended, exePath);
 }
 
 bool FileLocksmithEngine::isExplorerContextMenuRegistered(bool* outShiftOnly) {
-    if (outShiftOnly) *outShiftOnly = false;
-    HKEY hKey = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kFileMenuRegKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return false;
-    }
-    if (outShiftOnly) {
-        DWORD type = 0;
-        const LSTATUS st = RegQueryValueExW(hKey, L"Extended", nullptr, &type, nullptr, nullptr);
-        *outShiftOnly = (st == ERROR_SUCCESS);
-    }
-    RegCloseKey(hKey);
-    return true;
+    return ShellIntegrationManager::isActionRegisteredInRegistry(
+        ShellContextAction::FileLocksmith, outShiftOnly);
 }
 
 bool FileLocksmithEngine::launchUnlockWindowProcess(const std::wstring& targetPath, bool requestElevation) {

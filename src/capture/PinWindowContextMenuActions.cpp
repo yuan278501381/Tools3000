@@ -30,7 +30,7 @@ PinContextMenuSnapshot buildPinContextMenuSnapshot(const PinWindow* self) {
     snap.isGrayscale = self->isGrayscale();
     snap.isClickThrough = self->isClickThrough();
     snap.isAlwaysOnTop = self->isAlwaysOnTop();
-    snap.showBorder = self->showBorder() && (PinWindow::pinBorderStyle() != PinBorderStyle::None);
+    snap.showBorder = self->showBorder() && (self->effectiveBorderStyle() != PinBorderStyle::None);
     snap.showShadow = self->showShadow();
     snap.doubleClickAction = PinWindow::doubleClickActionToString(PinWindow::parseDoubleClickAction(
         tools3000::core::ConfigManager::instance().get<std::string>("/capture/pinDoubleClickAction", "edit")));
@@ -181,6 +181,7 @@ void executePinContextMenuCommand(PinWindow* self, HWND hwnd, const PinMenuComma
             }
             break;
         case PinMenuAction::ResetScale: self->resetScale(); break;
+        case PinMenuAction::FitToScreen: self->fitToCurrentMonitor(); break;
         case PinMenuAction::RotateRight90: self->rotate(PinInteractionConstants::kRotateClockwiseDeg); break;
         case PinMenuAction::RotateLeft90: self->rotate(PinInteractionConstants::kRotateCounterClockwiseDeg); break;
         case PinMenuAction::FlipHorizontal: self->flip(true); break;

@@ -1680,6 +1680,36 @@ begin
   RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Applications\Tools3000_Picasa_Viewer.exe');
 end;
 
+procedure CleanTools3000ShellMenusInHive(const RootKey: Integer; const HivePrefix: String);
+var
+  BasePrefix: String;
+begin
+  if HivePrefix <> '' then
+    BasePrefix := HivePrefix + '\'
+  else
+    BasePrefix := '';
+
+  // 与 ShellIntegrationManager::allManagedRegistryKeyPaths() 100% 同步的 18 个受管 HKCU/HKU 右键菜单键（含历史兼容键）
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\*\shell\Tools3000.Menu');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\*\shell\Tools3000.QuickLookPreview');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\*\shell\Tools3000.FileLocksmith');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\SystemFileAssociations\image\shell\Tools3000.Menu');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\SystemFileAssociations\image\shell\Tools3000.PinImage');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\SystemFileAssociations\image\shell\Tools3000.OcrImage');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\SystemFileAssociations\image\shell\Tools3000.PicasaViewer');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\SystemFileAssociations\image\shell\Tools3000PinImage');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\shell\Tools3000.Menu');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\shell\Tools3000.SearchFolder');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\shell\Tools3000.QuickLookPreview');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\shell\Tools3000.DialogAddFavorite');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\shell\Tools3000.FileLocksmith');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\Background\shell\Tools3000.Menu');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\Background\shell\Tools3000.SearchFolder');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\Background\shell\Tools3000.DialogAddFavorite');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Drive\shell\Tools3000.Menu');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Drive\shell\Tools3000.SearchFolder');
+end;
+
 procedure CleanScheduledTasksAndRegistries();
 var
   TaskService, RootFolder, ToolsFolder, Tasks, TaskItem: Variant;
@@ -1720,10 +1750,9 @@ begin
       Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn "Tools3000\Autorun for ' + InteractiveUser + '" /f', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
   end;
 
-  // 清除当前用户及多账户 UAC 场景下所有已加载用户配置单元的自启动项 (HKCU / HKU Run)、File Locksmith 右键菜单与 Picasa 看图器全部 41 格式关联
+  // 清除当前用户及多账户 UAC 场景下所有已加载用户配置单元的自启动项 (HKCU / HKU Run)、全部受管右键菜单与 Picasa 看图器全部 41 格式关联
   RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Tools3000');
-  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\*\shell\Tools3000.FileLocksmith');
-  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Directory\shell\Tools3000.FileLocksmith');
+  CleanTools3000ShellMenusInHive(HKCU, '');
   CleanPicasaAssocInHive(HKCU, '');
   if RegGetSubkeyNames(HKU, '', SubKeys) then
   begin
@@ -1733,8 +1762,7 @@ begin
          (CompareText(Copy(SubKeys[I], Length(SubKeys[I]) - 7, 8), '_Classes') = 0) then
         Continue;
       RegDeleteValue(HKU, SubKeys[I] + '\Software\Microsoft\Windows\CurrentVersion\Run', 'Tools3000');
-      RegDeleteKeyIncludingSubkeys(HKU, SubKeys[I] + '\Software\Classes\*\shell\Tools3000.FileLocksmith');
-      RegDeleteKeyIncludingSubkeys(HKU, SubKeys[I] + '\Software\Classes\Directory\shell\Tools3000.FileLocksmith');
+      CleanTools3000ShellMenusInHive(HKU, SubKeys[I]);
       CleanPicasaAssocInHive(HKU, SubKeys[I]);
     end;
   end;

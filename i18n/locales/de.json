@@ -951,7 +951,9 @@
         "copy": "Kopieren",
         "save": "Speichern unter"
       }
-    }
+    },
+    "pinAutoFitOversizedTitle": "Übergroße angeheftete Bilder automatisch an Bildschirm anpassen",
+    "pinAutoFitOversizedDesc": "Skaliert übergroße Bilder aus der Zwischenablage oder lokalen Dateien automatisch auf 85% des aktuellen Monitor-Arbeitsbereichs (Bereichs-Screenshots bleiben 1:1, das Original bleibt 100% verlustfrei)"
   },
   "history": {
     "title": "Screenshot-Verlauf",
@@ -1356,7 +1358,9 @@
       "testingBtn": "Teste Verbindung und OCR...",
       "timeoutTitle": "Anfrage-Zeitlimit",
       "workflowNote": "Nach Aktivierung automatisch in Aufnahme -> Vision-OCR -> Ubersetzung -> Overlay eingebunden. Ohne Zeilenkoordinaten erfolgt eine saubere Klartextanzeige."
-    }
+    },
+    "contextMenuOcrImageTitle": "Explorer-Bild-Kontextmenü „Text per OCR erkennen“",
+    "contextMenuOcrImageDesc": "Fügt die OCR-Texterkennung dem Bild-Kontextmenü im Explorer hinzu (standardmäßig aus, nur aktueller Benutzer HKCU; gruppiert mehrere Einträge automatisch im Tools3000-Untermenü)"
   },
   "gesture": {
     "title": "Mausgesten-Einstellungen",
@@ -3105,7 +3109,9 @@
     "nasWatchingCount": "Aktiv · {{count}} Elemente",
     "nasOfflineCachedCount": "Offline · Cache ({{count}})",
     "nasSyncedAt": "Synchronisiert {{time}}",
-    "nasRemoveFolderTooltip": "Indizierten Ordner entfernen"
+    "nasRemoveFolderTooltip": "Indizierten Ordner entfernen",
+    "contextMenuFolderSearchTitle": "Explorer-Ordner-Kontextmenü „Mit Tools3000 suchen“",
+    "contextMenuFolderSearchDesc": "Fügt die ordnerbezogene Suche dem Kontextmenü von Ordnern, Hintergrund und Laufwerken im Explorer hinzu (standardmäßig aus, HKCU; gruppiert mehrere Einträge automatisch im Tools3000-Untermenü)"
   },
   "searchPage": {
     "tabSettings": "Einstellungen & Tastenkürzel",
@@ -3445,7 +3451,9 @@
     "directTypeInDialog": "Direkteingabe in Dateiliste des Dialogs startet Suche",
     "directTypeInDialogDesc": "Beginnen Sie in der Dateiliste des Dialogs Buchstaben oder Ziffern zu tippen, um die integrierte Suche sofort ohne Tastenkürzel zu öffnen (weicht Dateinamenfeld, Adressleiste, F2-Umbenennen und QuickLook-Leertaste automatisch aus)",
     "directTypeInExplorer": "Direkteingabe im Windows Explorer startet Suche",
-    "directTypeInExplorerDesc": "Optional: Tippen Sie Buchstaben oder Ziffern in einer nativen Windows Explorer-Dateiliste, um die integrierte Schnellsuche zu öffnen und direkt im aktiven Tab zu navigieren (beeinträchtigt niemals QuickLook per Leertaste, F2-Umbenennen oder Drittanbieter-Dateimanager)"
+    "directTypeInExplorerDesc": "Optional: Tippen Sie Buchstaben oder Ziffern in einer nativen Windows Explorer-Dateiliste, um die integrierte Schnellsuche zu öffnen und direkt im aktiven Tab zu navigieren (beeinträchtigt niemals QuickLook per Leertaste, F2-Umbenennen oder Drittanbieter-Dateimanager)",
+    "contextMenuAddFavoriteTitle": "Explorer-Ordner-Kontextmenü „Zu Dialog-Favoriten hinzufügen“",
+    "contextMenuAddFavoriteDesc": "Fügt Ordner direkt über das Explorer-Kontextmenü zu den Favoriten des Dialog-Assistenten hinzu (standardmäßig aus)"
   },
   "spotlight": {
     "title": "Maus-Präsentation & Effekte",
@@ -4117,6 +4125,10 @@
     "windowModeOptionWindowed": "Bewegliches Fenster (Größe & Position merken)",
     "defaultWindowModeSaveFailed": "Standard-Startmodus konnte nicht gespeichert werden",
     "shortcutPin": "Aktuelles Bild auf Bildschirm anheften"
+  },
+  "picasa": {
+    "contextMenuOpenImageTitle": "Explorer-Bild-Kontextmenü „Mit Picasa Viewer öffnen“",
+    "contextMenuOpenImageDesc": "Öffnet Bilder bei Bedarf über das Explorer-Kontextmenü im Picasa Viewer, ohne die Standard-Dateizuordnungen zu ändern (standardmäßig aus)"
   },
   "translate": {
     "groupTitle": "Übersetzungskanal",
@@ -6064,7 +6076,7 @@
     "schema_0343": "Übersetzen-Button anzeigen",
     "schema_0344": "Übersetzen-Button in der Anheftungs-Symbolleiste anzeigen",
     "schema_0345": "Explorer-Kontextmenü für Bild anheften",
-    "schema_0346": "Pin zum Bildschirm im Explorer-Bildmenü hinzufügen",
+    "schema_0346": "Fügt „An Bildschirm anheften“ dem Bild-Kontextmenü im Explorer hinzu (standardmäßig aus, HKCU; gruppiert mehrere Einträge automatisch im Tools3000-Untermenü)",
     "schema_0347": "Region Verlauf-Cycling",
     "schema_0348": "Taste zum Durchschalten gespeicherter Regionen",
     "schema_0349": "Taste zum Durchschalten gespeicherter Aufnahmebereiche",
@@ -8131,7 +8143,7 @@
     "system_0016": "Öffnen/Speichern-Dialogfeld Sammlung Navigationsleiste, integrierte Sofortsuche und Anwendungspfad-Speicher",
     "system_0017": "Rechtsklickmenü zum schnellen Auffinden und Entsperren von Dateien oder Ordnern, die von Prozessen gesperrt wurden",
     "system_0018": "Leertaste Schnellvorschau (QuickLook)",
-    "system_0019": "Drücken Sie die Leertaste, um Dokumente, Code und Bilder in Explorer und Drittanbieter-Dateimanagern sofort anzuzeigen",
+    "system_0019": "Dokumente, Code und Bilder per Leertaste sofort im Explorer, in Datei-Dialogen und in Drittanbieter-Dateimanagern vorschauen",
     "system_0020": "Picasa extrem schneller Bildbetrachter",
     "system_0021": "Klassisches randloses schwebendes Bilderbetrachtungserlebnis, unterstützt 41 gängige/RAW/HDR Bildformate",
     "system_0022": "Keycast",
@@ -8400,8 +8412,8 @@
     "system_0285": "Das Modul \"{{name_for_toast}}\" wurde aktiviert",
     "system_0286": "Modul \"{{name_for_toast}}\" wurde deaktiviert",
     "system_0287": "Modulfehlersuche: {{time}}",
-    "system_0288": "Das QuickLook-Modul wurde deaktiviert, und die folgenden Adapter für Drittanbieter-Dateimanager sind vorübergehend nicht funktionsfähig; bitte aktivieren Sie zuerst das Modul.",
-    "system_0289": "Anpassung für Drittanbieter-Dateimanager:",
+    "system_0288": "Das QuickLook-Modul ist deaktiviert; die folgenden Adapter und der Kontextmenü-Eintrag sind daher inaktiv. Aktivieren Sie zuerst das Modul.",
+    "system_0289": "Adapter & Kontextmenü-Vorschau:",
     "system_0290": "QuickLook-Modul wurde deaktiviert. Bitte aktivieren Sie das Modul, bevor Sie den Adapter anpassen.",
     "system_0291": "Bitte aktivieren Sie zuerst das Modul \"Space Quick Preview (QuickLook)\"",
     "system_0292": "{{v1}} QuickLook Anpassung: {{lbl_str}}",
@@ -10689,7 +10701,9 @@
     "hotkeyRejectBareTypingKey": "Die normale Eingabetaste {{key}} kann nicht allein belegt werden. Kombiniere sie mit Ctrl / Alt / Win (oder drücke Shift+{{key}} zur Bestätigung einer riskanten Belegung)",
     "hotkeyTargetWorkspaceHub": "Workspace-Zentrale",
     "hotkeyTargetSameAppSwitch": "Schnellwechsel gleicher App",
-    "hotkeyTargetWindowKit": "Fensterverwaltung-Kürzel"
+    "hotkeyTargetWindowKit": "Fensterverwaltung-Kürzel",
+    "qlAdapterFileDialog": "Datei-Auswahldialoge",
+    "qlAdapterContextMenuPreview": "Explorer-Kontextmenü"
   },
   "workflows": {
     "hero_title": "Super-Panel & Schnellaktionen",

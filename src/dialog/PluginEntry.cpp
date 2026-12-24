@@ -15,6 +15,7 @@
 #include "core/hotkey/HotkeyManager.h"
 #include "core/i18n/UiI18n.h"
 #include "core/utils/OutOfProcessFileDialog.h"
+#include "core/utils/ShellIntegrationManager.h"
 #include "core/utils/WinUtils.h"
 #include "DialogEngine.h"
 #include "DialogRibbonOverlay.h"
@@ -146,7 +147,9 @@ private:
                 {"includeSystemRecent", mgr.isIncludeSystemRecentEnabled()},
                 {"ribbonPosition", mgr.getRibbonPosition()},
                 {"quickJumpHotkey", mgr.getQuickJumpHotkey()},
-                {"inlineSearchHotkey", mgr.getInlineSearchHotkey()}
+                {"inlineSearchHotkey", mgr.getInlineSearchHotkey()},
+                {"contextMenuAddFavorite", tools3000::core::ShellIntegrationManager::isActionEnabled(
+                    tools3000::core::ShellContextAction::DialogAddFavorite)}
             };
         });
 
@@ -264,6 +267,15 @@ private:
             if (params.contains("ribbonPosition") && params["ribbonPosition"].is_string()) {
                 mgr.setRibbonPosition(params["ribbonPosition"].get<std::string>());
             }
+            if (params.contains("contextMenuAddFavorite") && params["contextMenuAddFavorite"].is_boolean()) {
+                const bool wantCtx = params["contextMenuAddFavorite"].get<bool>();
+                if (!tools3000::core::ShellIntegrationManager::setActionEnabled(
+                        tools3000::core::ShellContextAction::DialogAddFavorite, wantCtx)) {
+                    LOG_WARN("DialogEnhancerPlugin: failed to update Explorer add-favorite context menu, enabled={}",
+                             wantCtx);
+                    return {{"success", false}, {"error", "failed to update Explorer context menu"}};
+                }
+            }
 
             if (hasQuickJumpHk) {
                 const std::string normalized = parsedQuickJump->isEmpty() ? std::string{} : parsedQuickJump->toString();
@@ -318,10 +330,16 @@ private:
                 params.contains("inlineSearchEnabled") || params.contains("quickJumpHotkey") ||
                 params.contains("inlineSearchHotkey")) {
                 tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", "dialogenhancer"}});
+            }
+            if (params.contains("enabled") || params.contains("quickSwitch") ||
+                params.contains("inlineSearchEnabled") || params.contains("quickJumpHotkey") ||
+                params.contains("inlineSearchHotkey") || params.contains("contextMenuAddFavorite")) {
                 tools3000::core::MessageBridge::instance().pushEvent("dialog:configChanged", {
                     {"enabled", dialogOn},
                     {"quickSwitch", mgr.isQuickSwitchEnabled()},
-                    {"inlineSearchEnabled", mgr.isInlineSearchEnabled()}
+                    {"inlineSearchEnabled", mgr.isInlineSearchEnabled()},
+                    {"contextMenuAddFavorite", tools3000::core::ShellIntegrationManager::isActionEnabled(
+                        tools3000::core::ShellContextAction::DialogAddFavorite)}
                 });
             }
             return {{"success", true}};

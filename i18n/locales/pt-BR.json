@@ -951,7 +951,9 @@
         "copy": "Copiar",
         "save": "Salvar como"
       }
-    }
+    },
+    "pinAutoFitOversizedTitle": "Ajustar automaticamente imagens fixadas grandes à tela",
+    "pinAutoFitOversizedDesc": "Redimensiona automaticamente imagens grandes da área de transferência ou de arquivos locais para caber em 85% da área útil do monitor atual (capturas de região no local permanecem em 1:1 e o original continua sem perdas)"
   },
   "history": {
     "title": "Histórico de Capturas",
@@ -1356,7 +1358,9 @@
       "testingBtn": "Testando Conexao e OCR...",
       "timeoutTitle": "Tempo Limite da Requisicao",
       "workflowNote": "Quando ativado, integra-se automaticamente ao fluxo Captura -> OCR Multimodal -> Traducao -> Sobreposicao. Se o modelo nao retornar coordenadas, exibe texto simples."
-    }
+    },
+    "contextMenuOcrImageTitle": "Menu de contexto de imagem: \"Extrair texto com OCR\"",
+    "contextMenuOcrImageDesc": "Adiciona extração de texto por OCR ao menu de clique direito de imagens no Explorador (desativado por padrão, registro HKCU por usuário, agrupa automaticamente no submenu Tools3000 quando vários itens estão ativos)"
   },
   "gesture": {
     "title": "Configurações de Gestos do Mouse",
@@ -3105,7 +3109,9 @@
     "nasWatchingCount": "Monitorando · {{count}} itens",
     "nasOfflineCachedCount": "Offline · Cache ({{count}})",
     "nasSyncedAt": "Sincronizado {{time}}",
-    "nasRemoveFolderTooltip": "Remover pasta indexada"
+    "nasRemoveFolderTooltip": "Remover pasta indexada",
+    "contextMenuFolderSearchTitle": "Menu de contexto de pasta: \"Pesquisar com Tools3000\"",
+    "contextMenuFolderSearchDesc": "Adiciona pesquisa no escopo da pasta aos menus de clique direito de pastas, fundo de diretório e unidades no Explorador (desativado por padrão, HKCU, agrupa no submenu Tools3000 quando há múltiplos itens)"
   },
   "searchPage": {
     "tabSettings": "Básico e Atalho",
@@ -3445,7 +3451,9 @@
     "directTypeInDialog": "Digitar diretamente na lista de arquivos da caixa de diálogo para buscar",
     "directTypeInDialogDesc": "Digite letras ou números com o foco na lista de arquivos da caixa de diálogo para abrir a busca integrada sem atalho (cede automaticamente ao campo de nome, barra de endereço, F2 e Espaço do QuickLook)",
     "directTypeInExplorer": "Digitar diretamente no Explorador do Windows para buscar",
-    "directTypeInExplorerDesc": "Opcional (desativado por padrão): digite letras ou números na lista de arquivos do Explorador nativo do Windows para abrir a busca rápida e navegar na aba atual (sem afetar Espaço do QuickLook, F2 ou gerenciadores de terceiros)"
+    "directTypeInExplorerDesc": "Opcional (desativado por padrão): digite letras ou números na lista de arquivos do Explorador nativo do Windows para abrir a busca rápida e navegar na aba atual (sem afetar Espaço do QuickLook, F2 ou gerenciadores de terceiros)",
+    "contextMenuAddFavoriteTitle": "Menu de contexto de pasta: \"Adicionar aos favoritos de diálogo\"",
+    "contextMenuAddFavoriteDesc": "Salva pastas nos favoritos do Assistente de Diálogos diretamente pelo menu de clique direito do Explorador (desativado por padrão)"
   },
   "spotlight": {
     "title": "Apresentação e Efeitos do Mouse",
@@ -4117,6 +4125,10 @@
     "windowModeOptionWindowed": "Janela móvel (Lembrar tamanho e posição)",
     "defaultWindowModeSaveFailed": "Falha ao salvar o modo de inicialização padrão",
     "shortcutPin": "Fixar imagem atual na tela"
+  },
+  "picasa": {
+    "contextMenuOpenImageTitle": "Menu de contexto de imagem: \"Abrir com Picasa Viewer\"",
+    "contextMenuOpenImageDesc": "Abre imagens sob demanda no Picasa Viewer pelo menu de clique direito do Explorador sem alterar as associações padrão de arquivos (desativado por padrão)"
   },
   "translate": {
     "groupTitle": "Canal de Tradução",
@@ -6064,7 +6076,7 @@
     "schema_0343": "Mostrar Botão Traduzir",
     "schema_0344": "Mostrar botão traduzir na barra de ferramentas de fixação",
     "schema_0345": "Explorador Clique Direito Fixar Imagem",
-    "schema_0346": "Adicionar Fixação à Tela no menu de imagem do Explorador",
+    "schema_0346": "Adiciona \"Fixar na tela\" ao menu de clique direito de imagens no Explorador (desativado por padrão, HKCU, agrupa automaticamente no submenu Tools3000 quando vários itens estão ativos)",
     "schema_0347": "Ciclo de Histórico de Região",
     "schema_0348": "Tecla para Ciclar Regiões Salvas",
     "schema_0349": "Tecla para percorrer regiões de captura salvas",
@@ -8131,7 +8143,7 @@
     "system_0016": "Barra de navegação da coleção de caixas de diálogo abrir/salvar, busca instantânea integrada e memória de caminho do aplicativo",
     "system_0017": "Menu de clique direito para localizar rapidamente e desbloquear arquivos ou pastas bloqueados por processos",
     "system_0018": "Pré-visualização rápida com espaço (QuickLook)",
-    "system_0019": "Pressione espaço para pré-visualizar instantaneamente documentos, código e imagens no Explorer e em gerenciadores de arquivos de terceiros",
+    "system_0019": "Pressione Espaço para visualizar instantaneamente documentos, código e imagens no Explorador, caixas de diálogo de abrir/salvar e gerenciadores de arquivos de terceiros",
     "system_0020": "Visualizador de imagens extremamente rápido Picasa",
     "system_0021": "Experiência clássica de visualização de imagens flutuantes sem borda, suportando 41 formatos de imagem comuns/RAW/HDR",
     "system_0022": "Keycast",
@@ -8400,8 +8412,8 @@
     "system_0285": "O módulo \"{{name_for_toast}}\" foi ativado",
     "system_0286": "O módulo \"{{name_for_toast}}\" foi desativado",
     "system_0287": "Diagnóstico de anomalia do módulo: {{time}}",
-    "system_0288": "O módulo QuickLook foi desativado, e os seguintes adaptadores de gerenciador de arquivos de terceiros estão temporariamente ineficazes; por favor, ative primeiro o módulo.",
-    "system_0289": "Adaptação de gerenciador de arquivos de terceiros:",
+    "system_0288": "O módulo QuickLook está desativado, portanto os adaptadores e a entrada de clique direito abaixo estão inativos; ative o módulo primeiro.",
+    "system_0289": "Adaptadores e visualização por clique direito:",
     "system_0290": "O módulo QuickLook foi desativado. Por favor, ative o módulo antes de ajustar o adaptador.",
     "system_0291": "Por favor, ative primeiro o módulo \"Visualização Rápida de Espaço (QuickLook)\"",
     "system_0292": "Adaptação {{v1}} QuickLook: {{lbl_str}}",
@@ -10689,7 +10701,9 @@
     "hotkeyRejectBareTypingKey": "Não é possível vincular a tecla de digitação {{key}} sozinha. Combine com Ctrl / Alt / Win (ou pressione Shift+{{key}} para confirmar uma vinculação de alto risco)",
     "hotkeyTargetWorkspaceHub": "Central de Espaços de Trabalho",
     "hotkeyTargetSameAppSwitch": "Alternância rápida do mesmo app",
-    "hotkeyTargetWindowKit": "Atalho de gerenciamento de janelas"
+    "hotkeyTargetWindowKit": "Atalho de gerenciamento de janelas",
+    "qlAdapterFileDialog": "Caixas de diálogo de arquivos",
+    "qlAdapterContextMenuPreview": "Menu de contexto do Explorador"
   },
   "workflows": {
     "hero_title": "Super Painel e ações rápidas",

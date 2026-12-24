@@ -1969,5 +1969,19 @@
   "Swap": "反転",
   "Swapped selection orientation": "選択範囲の縦横を入れ替えました",
   "Recording in progress — click the red Stop button or press {0}": "録画中 — 上部の赤い停止ボタンをクリックするか {0} を押して保存終了します",
-  "Recording in progress — click the red Stop button to stop and save": "録画中 — 上部の赤い停止ボタンをクリックして保存終了します"
+  "Recording in progress — click the red Stop button to stop and save": "録画中 — 上部の赤い停止ボタンをクリックして保存終了します",
+  "Fit to Screen": "画面に合わせる",
+  "Added to Dialog Favorites": "ダイアログのお気に入りに追加しました",
+  "Search with Tools3000": "Tools3000 で検索",
+  "Pin Image to Screen": "画面にピン留め",
+  "OCR Extract Text": "OCR で文字を抽出",
+  "OCR Extract Text (Tools3000)": "OCR で文字を抽出 (Tools3000)",
+  "Open with Picasa Viewer": "Picasa ビューアーで開く",
+  "Open with Picasa Viewer (Tools3000)": "Picasa ビューアーで開く (Tools3000)",
+  "QuickLook Preview": "QuickLook クイックプレビュー",
+  "QuickLook Preview (Tools3000)": "QuickLook クイックプレビュー (Tools3000)",
+  "Add to Dialog Favorites": "ダイアログのお気に入りに追加",
+  "Add to Dialog Favorites (Tools3000)": "ダイアログのお気に入りに追加 (Tools3000)",
+  "Inspect File Locks": "ファイルロックを検査・解除",
+  "Inspect File Locks (Tools3000)": "ファイルロックを検査・解除 (Tools3000)"
 }

@@ -876,7 +876,7 @@ if(BUILD_TESTING)
             ole32 oleaut32 wbemuuid shcore advapi32 shlwapi d2d1 dwrite winmm winhttp
             windowsapp dbghelp version propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
         OWNED_DIRS src/core src/common src/clipboard src/keyboard_remapper src/text_expander
-        TEST_SOURCES tests/unit/test_core.inc tests/unit/test_backup_v2.inc tests/unit/test_industry_preview.inc
+        TEST_SOURCES tests/unit/test_core.inc tests/unit/test_backup_v2.inc tests/unit/test_industry_preview.inc tests/unit/test_shell_integration_manager.inc tests/unit/test_quicklook_file_dialog.inc
         FALLBACK_DIRS src/core src/common src/ui src/clipboard src/keyboard_remapper src/gesture src/service
     )
 
@@ -986,7 +986,7 @@ if(BUILD_TESTING)
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
             ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS} ZXing::ZXing
         OWNED_DIRS src/capture
-        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc tests/unit/test_capture_feedback_sound.inc tests/unit/test_hud_avoidance_h1.inc tests/unit/test_scroll_capture_v2.inc tests/unit/test_beauty_shell_443.inc tests/unit/test_pin_fold_drag.inc tests/unit/test_capture_multi_monitor.inc tests/unit/test_capture_window_frame_snap.inc
+        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc tests/unit/test_capture_feedback_sound.inc tests/unit/test_hud_avoidance_h1.inc tests/unit/test_scroll_capture_v2.inc tests/unit/test_beauty_shell_443.inc tests/unit/test_pin_fold_drag.inc tests/unit/test_capture_multi_monitor.inc tests/unit/test_capture_window_frame_snap.inc tests/unit/test_pin_auto_fit.inc
         FALLBACK_DIRS src/capture src/ocr
     )
 

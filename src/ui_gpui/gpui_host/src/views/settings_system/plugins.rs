@@ -115,7 +115,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         related_pages: &[],
         domain: "files",
         name_zh: "空格快速预览 (QuickLook)",
-        desc_zh: "在资源管理器与第三方文件管理器中按空格瞬间预览文档、代码与图像",
+        desc_zh: "在资源管理器、文件选择对话框与第三方文件管理器中按空格瞬间预览文档、代码与图像",
         icon: "eye",
     },
     BuiltinModuleSpec {
@@ -367,14 +367,16 @@ impl SettingsAppView {
         let any_pending_restart = self.plugins_restart_required
             || all_rows.iter().any(|r| r.state == "pendingRestart");
 
-        // QuickLook 真实 6 款第三方文件管理器 / 桌面整理器适配芯片
-        let ql_adapters: [(&str, String); 6] = [
-            ("totalCommander", "Total Commander".to_string()),
-            ("coodesker", i18n::tr_zh_str("酷呆桌面 (Coodesker)")),
-            ("oneCommander", "OneCommander".to_string()),
-            ("arke", "Arke".to_string()),
-            ("directoryOpus", "Directory Opus 13".to_string()),
-            ("desktop360", i18n::t_or_str("", "360 桌面助手", "360 Desktop")),
+        // QuickLook 8 项场景适配与右键预览入口芯片（fileDialog 默认 true，contextMenuPreview 默认 false）
+        let ql_adapters: [(&str, String, bool); 8] = [
+            ("fileDialog", i18n::tr_zh_str("文件选择对话框"), true),
+            ("totalCommander", "Total Commander".to_string(), true),
+            ("coodesker", i18n::tr_zh_str("酷呆桌面 (Coodesker)"), true),
+            ("oneCommander", "OneCommander".to_string(), true),
+            ("arke", "Arke".to_string(), true),
+            ("directoryOpus", "Directory Opus 13".to_string(), true),
+            ("desktop360", i18n::t_or_str("", "360 桌面助手", "360 Desktop"), true),
+            ("contextMenuPreview", i18n::tr_zh_str("资源管理器右键菜单"), false),
         ];
 
         let mut domains: Vec<(&'static str, String)> = vec![
@@ -874,7 +876,7 @@ impl SettingsAppView {
                                             ),
                                     )
                                 })
-                                // QuickLook 真实 4 枚第三方文件管理器适配芯片（模块停用时同步灰显并附因果提示）
+                                // QuickLook 8 项场景适配与右键预览入口芯片（模块停用时同步灰显并附因果提示）
                                 .when(row.norm_id == "quick_look", |col| {
                                     col.child(
                                         v_flex()
@@ -892,7 +894,7 @@ impl SettingsAppView {
                                                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_muted)
-                                                                .child(i18n::tr_zh_str("QuickLook 模块已停用，以下第三方文件管理器适配器暂不生效；请先启用模块。")),
+                                                                .child(i18n::tr_zh_str("QuickLook 模块已停用，以下场景适配与右键预览入口暂不生效；请先启用模块。")),
                                                         ),
                                                 )
                                             })
@@ -905,14 +907,14 @@ impl SettingsAppView {
                                                         div()
                                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .text_color(pal.text_muted)
-                                                            .child(i18n::tr_zh_str("第三方文件管理器适配：")),
+                                                            .child(i18n::tr_zh_str("场景适配与右键预览：")),
                                                     )
-                                                    .children(ql_adapters.iter().map(|(k, lbl)| {
+                                                    .children(ql_adapters.iter().map(|(k, lbl, default_on)| {
                                                         let on = self
                                                             .quicklook_adapters
                                                             .get(*k)
                                                             .and_then(Value::as_bool)
-                                                            .unwrap_or(true);
+                                                            .unwrap_or(*default_on);
                                                         let k_str = (*k).to_string();
                                                         let lbl_str = lbl.clone();
                                                         crate::ui_primitives::neutral_checkbox_tile(

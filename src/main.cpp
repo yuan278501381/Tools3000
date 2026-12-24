@@ -86,6 +86,7 @@
 #include "core/stats/PerformanceMonitor.h"
 #include "core/update/UpdateChecker.h"
 #include "core/utils/ShellContextMenuService.h"
+#include "core/utils/ShellIntegrationManager.h"
 #include "core/utils/FileLocksmithEngine.h"
 #include "core/diagnostics/FeedbackDiagnosticService.h"
 #include "core/diagnostics/FeedbackHistoryRpc.h"
@@ -97,6 +98,7 @@
 #include "ui/SlintClipboardWindow.h"
 #include "ui/FileLocksmithWindow.h"
 #include "ui/QuickLookWindow.h"
+#include "ui/ShellActionCliDispatcher.h"
 #include "core/utils/OfficeAndPdfPreview.h"
 #include "ui/QuickLookPreviewHost.h"
 #include "ui/QuickTranslatePopupWindow.h"
@@ -168,6 +170,7 @@ static UINT g_wmLaunchWorkspaceRequest = 0;
 static UINT g_wmPinImageRequest = 0;
 static UINT g_wmOpenSettingsPageRequest = 0;
 static UINT g_wmOpenTodoListRequest = 0;
+static UINT g_wmShellActionRequest = 0;
 static constexpr wchar_t kLaunchWorkspaceBroadcastName[] = L"Tools3000_LaunchWorkspace_Request";
 static constexpr wchar_t kPinImageBroadcastName[] = L"Tools3000_PinImage_Request";
 static constexpr wchar_t kOpenSettingsPageBroadcastName[] = L"Tools3000_OpenSettingsPage_Request";
@@ -1371,13 +1374,22 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     const auto cliLaunchWorkspace = extractLaunchWorkspaceArg();
     const auto cliPinImage = extractCliNamedArg(L"--pin-image");
     const auto cliOcrImage = extractCliNamedArg(L"--ocr-image");
+    const auto cliShellAction = tools3000::ui::extractCliShellActionArg(extractCliNamedArg);
     const auto cliOpenSettings = extractCliNamedArg(L"--open-settings");
     const bool silentStart = hasCommandLineFlag(L"--silent") ||
                              hasCommandLineFlag(L"--autostart") ||
                              cliLaunchWorkspace.has_value() ||
                              cliPinImage.has_value() ||
-                             cliOcrImage.has_value();
+                             cliOcrImage.has_value() ||
+                             cliShellAction.has_value();
     initializeSubsystems(hwndMessage);
+    if (cliShellAction.has_value()) {
+        const std::string actionCopy = cliShellAction->first;
+        const std::wstring targetCopy = cliShellAction->second;
+        tools3000::core::MainThreadDispatcher::instance().postDeferred([actionCopy, targetCopy]() {
+            tools3000::ui::dispatchShellContextAction(actionCopy, targetCopy);
+        });
+    }
     if (cliLaunchWorkspace.has_value() && !cliLaunchWorkspace->empty()) {
         const std::string wsIdUtf8 = tools3000::core::WinUtils::wstringToUtf8(*cliLaunchWorkspace);
         tools3000::core::MainThreadDispatcher::instance().post([wsIdUtf8]() {
@@ -1627,6 +1639,25 @@ bool checkSingleInstance() {
         return false;
     }
 
+    // 若携带 --search-folder / --quicklook / --dialog-add-favorite / --picasa-open，通过受控文件信标通知已有实例
+    if (const auto cliShellForward = tools3000::ui::extractCliShellActionArg(extractCliNamedArg); cliShellForward.has_value()) {
+        const std::wstring normTarget =
+            tools3000::core::ShellIntegrationManager::normalizeShellTargetPath(cliShellForward->second);
+        if (!normTarget.empty()) {
+            (void)tools3000::core::ShellIntegrationManager::writeCliActionRequest(
+                tools3000::ui::kShellActionCliFileName, cliShellForward->first, normTarget);
+            AllowSetForegroundWindow(ASFW_ANY);
+            const UINT msgShell = RegisterWindowMessageW(tools3000::ui::kShellActionBroadcastName);
+            HWND existing = findExistingHostWindow();
+            if (existing && msgShell != 0) {
+                PostMessageW(existing, msgShell, 0, 0);
+            } else if (msgShell != 0) {
+                PostMessageW(HWND_BROADCAST, msgShell, 0, 0);
+            }
+        }
+        return false;
+    }
+
     // 若携带 --open-settings <page> 参数，通知已有实例打开设置并跳转指定页签
     if (const auto pageArg = extractCliNamedArg(L"--open-settings"); pageArg.has_value() && !pageArg->empty()) {
         const auto cfgDir = tools3000::core::WinUtils::getConfigDirectory();
@@ -1830,6 +1861,10 @@ HWND createMessageWindow(HINSTANCE hInstance) {
         g_wmOpenTodoListRequest = RegisterWindowMessageW(kOpenTodoListBroadcastName);
         if (g_wmOpenTodoListRequest != 0) {
             ChangeWindowMessageFilterEx(hwnd, g_wmOpenTodoListRequest, MSGFLT_ALLOW, nullptr);
+        }
+        g_wmShellActionRequest = RegisterWindowMessageW(tools3000::ui::kShellActionBroadcastName);
+        if (g_wmShellActionRequest != 0) {
+            ChangeWindowMessageFilterEx(hwnd, g_wmShellActionRequest, MSGFLT_ALLOW, nullptr);
         }
     }
 
@@ -5981,6 +6016,14 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                         tools3000::core::ActionPinImageFileEvent{imgPath, false, false, openOcrWorkbench});
                 }
             }
+        }
+        return 0;
+    }
+
+    if (g_wmShellActionRequest != 0 && msg == g_wmShellActionRequest) {
+        if (const auto req = tools3000::core::ShellIntegrationManager::consumeCliActionRequest(tools3000::ui::kShellActionCliFileName);
+            req.has_value()) {
+            tools3000::ui::dispatchShellContextAction(req->first, req->second);
         }
         return 0;
     }

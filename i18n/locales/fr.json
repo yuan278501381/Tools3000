@@ -951,7 +951,9 @@
         "copy": "Copier",
         "save": "Enregistrer sous"
       }
-    }
+    },
+    "pinAutoFitOversizedTitle": "Ajuster automatiquement les images épinglées trop grandes à l'écran",
+    "pinAutoFitOversizedDesc": "Redimensionne automatiquement les images volumineuses du presse-papiers ou locales à 85% de la zone de travail du moniteur actif (les captures de zone sur place restent à 1:1 et la source reste 100% sans perte)"
   },
   "history": {
     "title": "Historique des captures",
@@ -1356,7 +1358,9 @@
       "testingBtn": "Test de connexion et d'OCR en cours...",
       "timeoutTitle": "Delai d'expiration",
       "workflowNote": "Une fois active, integre automatiquement le flux Capture -> OCR Multimodal -> Traduction -> Incrustation. Sans coordonnees, le resultat passe en texte brut."
-    }
+    },
+    "contextMenuOcrImageTitle": "Menu contextuel d'image : « Extraire le texte (OCR) »",
+    "contextMenuOcrImageDesc": "Ajoute l'extraction de texte OCR au menu contextuel des images dans l'Explorateur (désactivé par défaut, HKCU par utilisateur ; regroupé automatiquement dans un sous-menu Tools3000 si plusieurs éléments sont activés)"
   },
   "gesture": {
     "title": "Paramètres des gestes de souris",
@@ -3105,7 +3109,9 @@
     "nasWatchingCount": "Surveillance · {{count}} éléments",
     "nasOfflineCachedCount": "Hors ligne · Cache ({{count}})",
     "nasSyncedAt": "Synchronisé {{time}}",
-    "nasRemoveFolderTooltip": "Supprimer le dossier indexé"
+    "nasRemoveFolderTooltip": "Supprimer le dossier indexé",
+    "contextMenuFolderSearchTitle": "Menu contextuel de dossier : « Rechercher avec Tools3000 »",
+    "contextMenuFolderSearchDesc": "Ajoute la recherche dans le dossier aux menus contextuels des dossiers, arrière-plans et lecteurs de l'Explorateur (désactivé par défaut, HKCU ; regroupé dans un sous-menu Tools3000 si plusieurs éléments sont activés)"
   },
   "searchPage": {
     "tabSettings": "Paramètres et raccourci",
@@ -3445,7 +3451,9 @@
     "directTypeInDialog": "Saisir directement dans la liste des fichiers du dialogue pour rechercher",
     "directTypeInDialogDesc": "Saisissez des lettres ou des chiffres lorsque le focus est sur la liste des fichiers pour ouvrir immédiatement la recherche intégrée sans raccourci (cède la priorité au champ de nom, à la barre d'adresse, au renommage F2 et à Espace QuickLook)",
     "directTypeInExplorer": "Saisir directement dans l'Explorateur Windows pour rechercher",
-    "directTypeInExplorerDesc": "Optionnel : saisissez des lettres ou des chiffres dans une liste de fichiers native de l'Explorateur Windows pour ouvrir la superposition de recherche rapide et naviguer sur place dans l'onglet actif (n'affecte ni Espace QuickLook, ni le renommage F2, ni les gestionnaires tiers)"
+    "directTypeInExplorerDesc": "Optionnel : saisissez des lettres ou des chiffres dans une liste de fichiers native de l'Explorateur Windows pour ouvrir la superposition de recherche rapide et naviguer sur place dans l'onglet actif (n'affecte ni Espace QuickLook, ni le renommage F2, ni les gestionnaires tiers)",
+    "contextMenuAddFavoriteTitle": "Menu contextuel de dossier : « Ajouter aux favoris de dialogue »",
+    "contextMenuAddFavoriteDesc": "Ajoute un dossier aux favoris de l'Assistant de dialogue depuis le menu contextuel de l'Explorateur (désactivé par défaut)"
   },
   "spotlight": {
     "title": "Présentation et effets souris",
@@ -4117,6 +4125,10 @@
     "windowModeOptionWindowed": "Fenêtre déplaçable (Mémoriser taille et position)",
     "defaultWindowModeSaveFailed": "Échec de l'enregistrement du mode de démarrage par défaut",
     "shortcutPin": "Épingler l'image actuelle à l'écran"
+  },
+  "picasa": {
+    "contextMenuOpenImageTitle": "Menu contextuel d'image : « Ouvrir avec Picasa Viewer »",
+    "contextMenuOpenImageDesc": "Ouvre les images à la demande dans Picasa Viewer depuis le menu contextuel de l'Explorateur sans modifier les associations de fichiers par défaut (désactivé par défaut)"
   },
   "translate": {
     "groupTitle": "Canal de traduction",
@@ -6064,7 +6076,7 @@
     "schema_0343": "Afficher le bouton Traduire",
     "schema_0344": "Afficher le bouton traduire sur la barre d'outils épinglée",
     "schema_0345": "Image Épingler au clic droit de l'Explorateur",
-    "schema_0346": "Ajouter l'épingle à l'écran au menu de l'image de l'explorateur",
+    "schema_0346": "Ajoute « Épingler à l'écran » au menu contextuel des images de l'Explorateur (désactivé par défaut, HKCU ; regroupé automatiquement dans un sous-menu Tools3000 si plusieurs éléments sont activés)",
     "schema_0347": "Historique des régions",
     "schema_0348": "Touche pour faire défiler les régions sauvegardées",
     "schema_0349": "Touche pour faire défiler les régions capturées sauvegardées",
@@ -8131,7 +8143,7 @@
     "system_0016": "Barre de navigation pour la collection des boîtes de dialogue ouvrir/enregistrer, recherche instantanée intégrée et mémorisation du chemin des applications",
     "system_0017": "Menu contextuel pour localiser rapidement et déverrouiller les fichiers ou dossiers verrouillés par des processus",
     "system_0018": "Aperçu rapide avec la touche espace (QuickLook)",
-    "system_0019": "Appuyez sur espace pour prévisualiser instantanément des documents, du code et des images dans l'Explorateur et les gestionnaires de fichiers tiers",
+    "system_0019": "Appuyez sur Espace pour prévisualiser instantanément documents, code et images dans l'Explorateur, les boîtes de dialogue de fichiers et les gestionnaires tiers",
     "system_0020": "Visionneuse d'images extrêmement rapide Picasa",
     "system_0021": "Expérience de visualisation d'images flottantes classique sans bordure, prenant en charge 41 formats d'images courants/RAW/HDR",
     "system_0022": "Keycast",
@@ -8400,8 +8412,8 @@
     "system_0285": "Le module \"{{name_for_toast}}\" a été activé",
     "system_0286": "Le module \"{{name_for_toast}}\" a été désactivé",
     "system_0287": "Diagnostic d'anomalie du module : {{time}}",
-    "system_0288": "Le module QuickLook a été désactivé, et les adaptateurs de gestionnaire de fichiers tiers suivants sont temporairement inefficaces ; veuillez d'abord activer le module.",
-    "system_0289": "Adaptation du gestionnaire de fichiers tiers :",
+    "system_0288": "Le module QuickLook est désactivé : les adaptateurs et l'entrée du menu contextuel ci-dessous sont inactifs. Veuillez d'abord activer le module.",
+    "system_0289": "Adaptateurs et aperçu contextuel :",
     "system_0290": "Le module QuickLook a été désactivé. Veuillez activer le module avant de modifier l'adaptateur.",
     "system_0291": "Veuillez d'abord activer le module \"Aperçu rapide de l'espace (QuickLook)\"",
     "system_0292": "Adaptation {{v1}} QuickLook : {{lbl_str}}",
@@ -10689,7 +10701,9 @@
     "hotkeyRejectBareTypingKey": "Impossible d'attribuer la touche de saisie {{key}} seule. Combinez-la avec Ctrl / Alt / Win (ou appuyez sur Shift+{{key}} pour confirmer un raccourci à risque)",
     "hotkeyTargetWorkspaceHub": "Centre d'espaces de travail",
     "hotkeyTargetSameAppSwitch": "Bascule rapide de la même app",
-    "hotkeyTargetWindowKit": "Raccourci de gestion des fenêtres"
+    "hotkeyTargetWindowKit": "Raccourci de gestion des fenêtres",
+    "qlAdapterFileDialog": "Boîtes de dialogue de fichiers",
+    "qlAdapterContextMenuPreview": "Menu contextuel de l'Explorateur"
   },
   "workflows": {
     "hero_title": "Super Panneau et actions rapides",

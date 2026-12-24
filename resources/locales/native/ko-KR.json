@@ -1969,5 +1969,19 @@
   "Swap": "전환",
   "Swapped selection orientation": "선택 영역의 가로/세로 방향을 전환했습니다",
   "Recording in progress — click the red Stop button or press {0}": "녹화 중 — 상단 빨간 정지 버튼을 클릭하거나 {0} 키를 눌러 저장 종료하세요",
-  "Recording in progress — click the red Stop button to stop and save": "녹화 중 — 상단 빨간 정지 버튼을 클릭해 저장 종료하세요"
+  "Recording in progress — click the red Stop button to stop and save": "녹화 중 — 상단 빨간 정지 버튼을 클릭해 저장 종료하세요",
+  "Fit to Screen": "화면에 맞추기",
+  "Added to Dialog Favorites": "대화 상자 즐겨찾기에 추가됨",
+  "Search with Tools3000": "Tools3000으로 검색",
+  "Pin Image to Screen": "화면에 이미지 고정",
+  "OCR Extract Text": "OCR 텍스트 추출",
+  "OCR Extract Text (Tools3000)": "OCR 텍스트 추출 (Tools3000)",
+  "Open with Picasa Viewer": "Picasa 뷰어로 열기",
+  "Open with Picasa Viewer (Tools3000)": "Picasa 뷰어로 열기 (Tools3000)",
+  "QuickLook Preview": "QuickLook 빠른 미리보기",
+  "QuickLook Preview (Tools3000)": "QuickLook 빠른 미리보기 (Tools3000)",
+  "Add to Dialog Favorites": "대화 상자 즐겨찾기에 추가",
+  "Add to Dialog Favorites (Tools3000)": "대화 상자 즐겨찾기에 추가 (Tools3000)",
+  "Inspect File Locks": "파일 잠금 확인 및 해제",
+  "Inspect File Locks (Tools3000)": "파일 잠금 확인 및 해제 (Tools3000)"
 }

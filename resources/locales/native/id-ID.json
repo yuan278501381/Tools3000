@@ -1969,5 +1969,19 @@
   "Swap": "Tukar",
   "Swapped selection orientation": "Orientasi pilihan ditukar",
   "Recording in progress — click the red Stop button or press {0}": "Perekaman sedang berlangsung — klik tombol Henti merah atau tekan {0}",
-  "Recording in progress — click the red Stop button to stop and save": "Perekaman sedang berlangsung — klik tombol Henti merah untuk berhenti dan menyimpan"
+  "Recording in progress — click the red Stop button to stop and save": "Perekaman sedang berlangsung — klik tombol Henti merah untuk berhenti dan menyimpan",
+  "Fit to Screen": "Sesuaikan ke Layar",
+  "Added to Dialog Favorites": "Ditambahkan ke Favorit Dialog",
+  "Search with Tools3000": "Cari dengan Tools3000",
+  "Pin Image to Screen": "Sematkan Gambar ke Layar",
+  "OCR Extract Text": "Ekstrak Teks OCR",
+  "OCR Extract Text (Tools3000)": "Ekstrak Teks OCR (Tools3000)",
+  "Open with Picasa Viewer": "Buka dengan Picasa Viewer",
+  "Open with Picasa Viewer (Tools3000)": "Buka dengan Picasa Viewer (Tools3000)",
+  "QuickLook Preview": "Pratinjau Cepat QuickLook",
+  "QuickLook Preview (Tools3000)": "Pratinjau Cepat QuickLook (Tools3000)",
+  "Add to Dialog Favorites": "Tambahkan ke Favorit Dialog",
+  "Add to Dialog Favorites (Tools3000)": "Tambahkan ke Favorit Dialog (Tools3000)",
+  "Inspect File Locks": "Periksa Kunci File",
+  "Inspect File Locks (Tools3000)": "Periksa Kunci File (Tools3000)"
 }

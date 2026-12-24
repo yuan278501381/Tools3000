@@ -1483,3 +1483,170 @@
             }
         }
     }
+
+    #[test]
+    fn v1_7_19_pin_autofit_and_per_module_context_menu_schema_contracts() {
+        // 1. 严禁在「常规设置」新增任何资源管理器右键菜单开关
+        for def in SETTINGS_SCHEMA.iter().filter(|d| d.page_id == "general") {
+            assert!(
+                !def.field_path.to_ascii_lowercase().contains("contextmenu")
+                    && !def.id.contains("-ctx-"),
+                "general page must never contain context menu setting '{}'",
+                def.id
+            );
+        }
+
+        // 2. 贴图超大原图自动适配屏幕（默认 true，紧邻 cap-pin-fold-hover-peek）
+        let autofit = find_setting_by_id("cap-pin-autofit")
+            .expect("cap-pin-autofit must exist");
+        assert_eq!(autofit.page_id, "capture");
+        assert_eq!(autofit.tab_id, "pin_region");
+        assert_eq!(autofit.level, SettingLevel::Standard);
+        assert_eq!(autofit.kind, ControlKind::Toggle);
+        assert_eq!(autofit.domain, "capture");
+        assert_eq!(autofit.field_path, "pinAutoFitOversized");
+        assert_eq!(autofit.rpc_method, "capture.updateSettings");
+        assert_eq!(autofit.label_key, "capture.pinAutoFitOversizedTitle");
+        assert_eq!(autofit.desc_key, "capture.pinAutoFitOversizedDesc");
+        assert_eq!(default_value(autofit), json!(true));
+        let (am, ap) = build_domain_update_rpc(autofit, json!(false)).unwrap();
+        assert_eq!((am.as_str(), ap), ("capture.updateSettings", json!({ "pinAutoFitOversized": false })));
+
+        let domains = HashMap::new();
+        let zh_i18n = SettingsI18n::from_tag("zh-CN");
+        let pin_res = query_settings(
+            &domains,
+            &zh_i18n,
+            &QueryFilter {
+                page_id: "capture",
+                sub_tab: "pin_region",
+                view_mode: SettingsViewMode::Standard,
+                ..Default::default()
+            },
+        );
+        let pin_ids: Vec<&str> = pin_res.ordered_visible_items.iter().map(|d| d.id).collect();
+        let peek_idx = pin_ids
+            .iter()
+            .position(|&id| id == "cap-pin-fold-hover-peek")
+            .expect("cap-pin-fold-hover-peek visible");
+        assert_eq!(pin_ids.get(peek_idx + 1), Some(&"cap-pin-autofit"));
+
+        // 3. 四大模块独立右键菜单开关（全部默认 false，归属各自模块页）
+        let ctx_specs = [
+            (
+                "ocr-ctx-image",
+                "ocr",
+                "recognize",
+                "ocr",
+                "contextMenuOcrImage",
+                "ocr.updateSettings",
+                "ocr.contextMenuOcrImageTitle",
+                "ocr.contextMenuOcrImageDesc",
+            ),
+            (
+                "srch-ctx-folder",
+                "search",
+                "general",
+                "search",
+                "contextMenuFolderSearch",
+                "search.saveSettings",
+                "search.contextMenuFolderSearchTitle",
+                "search.contextMenuFolderSearchDesc",
+            ),
+            (
+                "pic-ctx-open",
+                "picasa_viewer",
+                "",
+                "picasa",
+                "contextMenuOpenImage",
+                "picasaViewer.updateSettings",
+                "picasa.contextMenuOpenImageTitle",
+                "picasa.contextMenuOpenImageDesc",
+            ),
+            (
+                "dlg-ctx-fav",
+                "dialog_enhancer",
+                "behavior",
+                "dialog",
+                "contextMenuAddFavorite",
+                "dialog.updateConfig",
+                "dialog.contextMenuAddFavoriteTitle",
+                "dialog.contextMenuAddFavoriteDesc",
+            ),
+        ];
+
+        for (id, page, tab, dom, fp, rpc, lkey, dkey) in ctx_specs {
+            let def = find_setting_by_id(id).unwrap_or_else(|| panic!("{id} must exist"));
+            assert_eq!(def.page_id, page);
+            assert_eq!(def.tab_id, tab);
+            assert_eq!(def.level, SettingLevel::Standard);
+            assert_eq!(def.kind, ControlKind::Toggle);
+            assert_eq!(def.domain, dom);
+            assert_eq!(def.field_path, fp);
+            assert_eq!(def.rpc_method, rpc);
+            assert_eq!(def.label_key, lkey);
+            assert_eq!(def.desc_key, dkey);
+            assert_eq!(default_value(def), json!(false), "{id} must default to false");
+            let (m, p) = build_domain_update_rpc(def, json!(true)).unwrap();
+            assert_eq!(m, rpc);
+            assert_eq!(p, json!({ fp: true }));
+        }
+
+        // 4. 校验 srch-ctx-folder 紧邻 srch-auto-scope
+        let srch_res = query_settings(
+            &domains,
+            &zh_i18n,
+            &QueryFilter {
+                page_id: "search",
+                sub_tab: "general",
+                view_mode: SettingsViewMode::Standard,
+                ..Default::default()
+            },
+        );
+        let srch_ids: Vec<&str> = srch_res.ordered_visible_items.iter().map(|d| d.id).collect();
+        let auto_scope_idx = srch_ids
+            .iter()
+            .position(|&id| id == "srch-auto-scope")
+            .expect("srch-auto-scope visible");
+        assert_eq!(srch_ids.get(auto_scope_idx + 1), Some(&"srch-ctx-folder"));
+
+        // 5. 校验已有 cap-ctx-pin 保持默认 false 且位于 capture / pin_region
+        let cap_ctx_pin = find_setting_by_id("cap-ctx-pin").expect("cap-ctx-pin must exist");
+        assert_eq!((cap_ctx_pin.page_id, cap_ctx_pin.tab_id), ("capture", "pin_region"));
+        assert_eq!(default_value(cap_ctx_pin), json!(false));
+
+        // 6. 校验全部 16 语种词典完整覆盖 5 个新设置项与 QuickLook 新增 tr_zh 词条
+        let all_new_defs = [
+            autofit,
+            find_setting_by_id("ocr-ctx-image").unwrap(),
+            find_setting_by_id("srch-ctx-folder").unwrap(),
+            find_setting_by_id("pic-ctx-open").unwrap(),
+            find_setting_by_id("dlg-ctx-fav").unwrap(),
+        ];
+        for &(code, _, _) in crate::i18n::SUPPORTED_LANGUAGES {
+            let loc = SettingsI18n::from_tag(code);
+            for def in all_new_defs {
+                let lbl = loc.t(def.label_key, "");
+                let desc = loc.t(def.desc_key, "");
+                assert!(!lbl.is_empty(), "missing {} in {code}", def.label_key);
+                assert!(!desc.is_empty(), "missing {} in {code}", def.desc_key);
+                if code != "zh" && code != "zh-TW" {
+                    assert_ne!(lbl, def.fallback_zh, "{} fell back to zh in {code}", def.label_key);
+                    assert_ne!(desc, def.desc_fallback_zh, "{} fell back to zh in {code}", def.desc_key);
+                }
+            }
+            for zh_phrase in [
+                "文件选择对话框",
+                "资源管理器右键菜单",
+                "场景适配与右键预览：",
+                "QuickLook 模块已停用，以下场景适配与右键预览入口暂不生效；请先启用模块。",
+                "在资源管理器、文件选择对话框与第三方文件管理器中按空格瞬间预览文档、代码与图像",
+            ] {
+                let translated = loc.translate_zh(zh_phrase);
+                assert!(!translated.is_empty(), "empty translation for '{zh_phrase}' in {code}");
+                if code != "zh" {
+                    assert_ne!(translated, zh_phrase, "'{zh_phrase}' fell back to zh in {code}");
+                }
+            }
+        }
+    }

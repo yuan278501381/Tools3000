@@ -1969,5 +1969,19 @@
   "Swap": "Đảo",
   "Swapped selection orientation": "Đã đảo hướng vùng chọn",
   "Recording in progress — click the red Stop button or press {0}": "Đang ghi màn hình — nhấp nút Dừng màu đỏ hoặc nhấn {0}",
-  "Recording in progress — click the red Stop button to stop and save": "Đang ghi màn hình — nhấp nút Dừng màu đỏ để dừng và lưu"
+  "Recording in progress — click the red Stop button to stop and save": "Đang ghi màn hình — nhấp nút Dừng màu đỏ để dừng và lưu",
+  "Fit to Screen": "Vừa với màn hình",
+  "Added to Dialog Favorites": "Đã thêm vào mục yêu thích hộp thoại",
+  "Search with Tools3000": "Tìm kiếm bằng Tools3000",
+  "Pin Image to Screen": "Ghim ảnh lên màn hình",
+  "OCR Extract Text": "Trích xuất văn bản OCR",
+  "OCR Extract Text (Tools3000)": "Trích xuất văn bản OCR (Tools3000)",
+  "Open with Picasa Viewer": "Mở bằng Picasa Viewer",
+  "Open with Picasa Viewer (Tools3000)": "Mở bằng Picasa Viewer (Tools3000)",
+  "QuickLook Preview": "Xem nhanh QuickLook",
+  "QuickLook Preview (Tools3000)": "Xem nhanh QuickLook (Tools3000)",
+  "Add to Dialog Favorites": "Thêm vào mục yêu thích hộp thoại",
+  "Add to Dialog Favorites (Tools3000)": "Thêm vào mục yêu thích hộp thoại (Tools3000)",
+  "Inspect File Locks": "Kiểm tra khóa tệp",
+  "Inspect File Locks (Tools3000)": "Kiểm tra khóa tệp (Tools3000)"
 }

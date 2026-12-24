@@ -951,7 +951,9 @@
         "copy": "Kopyala",
         "save": "Farkli Kaydet"
       }
-    }
+    },
+    "pinAutoFitOversizedTitle": "Büyük Sabitlenmiş Görselleri Ekrana Otomatik Sığdır",
+    "pinAutoFitOversizedDesc": "Panodaki veya yerel dosyalardaki aşırı büyük görselleri geçerli monitör çalışma alanının %85'ine sığacak şekilde otomatik ölçekler (yerinde alan yakalamaları 1:1 kalır, orijinal çözünürlük %100 kayıpsız korunur)"
   },
   "history": {
     "title": "Yakalama Geçmişi",
@@ -1356,7 +1358,9 @@
       "testingBtn": "Baglanti ve OCR test ediliyor...",
       "timeoutTitle": "Istek Zaman Asimi",
       "workflowNote": "Etkinlestirildiginde Yakalama -> Ozel Gorsel OCR -> Ceviri -> Yerinde Katman hattina otomatik baglanir. Koordinat donmezse duz metin olarak gosterilir."
-    }
+    },
+    "contextMenuOcrImageTitle": "Gezgin Görsel Sağ Tık: \"OCR ile Metin Çıkar\"",
+    "contextMenuOcrImageDesc": "Windows Gezgini görsel sağ tık menüsüne OCR metin çıkarma girdisi ekler (varsayılan kapalı, yalnızca geçerli kullanıcı HKCU; birden fazla öğe etkinleştirildiğinde Tools3000 alt menüsünde gruplanır)"
   },
   "gesture": {
     "title": "Fare Hareketi Ayarları",
@@ -3105,7 +3109,9 @@
     "nasWatchingCount": "İzleniyor · {{count}} öğe",
     "nasOfflineCachedCount": "Çevrimdışı · Önbellek ({{count}})",
     "nasSyncedAt": "Eşitlendi {{time}}",
-    "nasRemoveFolderTooltip": "Dizinlenen klasörü kaldır"
+    "nasRemoveFolderTooltip": "Dizinlenen klasörü kaldır",
+    "contextMenuFolderSearchTitle": "Gezgin Klasör Sağ Tık: \"Tools3000 ile Ara\"",
+    "contextMenuFolderSearchDesc": "Gezgin klasör, arka plan ve sürücü sağ tık menülerine klasör kapsamlı arama ekler (varsayılan kapalı, HKCU; birden fazla öğe etkinleştirildiğinde Tools3000 alt menüsünde gruplanır)"
   },
   "searchPage": {
     "tabSettings": "Ayarlar ve Kısayol",
@@ -3445,7 +3451,9 @@
     "directTypeInDialog": "Aramak için iletişim kutusu dosya listesinde doğrudan yazın",
     "directTypeInDialogDesc": "Odak iletişim kutusu dosya listesindeyken kısayol olmadan satır içi aramayı hemen açmak için harf veya rakam yazmaya başlayın (dosya adı girişi, adres çubuğu, F2 yeniden adlandırma ve QuickLook Space tuşuna otomatik öncelik verir)",
     "directTypeInExplorer": "Aramak için Windows Gezgini'nde doğrudan yazın",
-    "directTypeInExplorerDesc": "İsteğe bağlı: Yerel bir Windows Gezgini dosya listesinde satır içi atlama araması katmanını açmak ve etkin sekmeyi yerinde yönlendirmek için harf veya rakam yazmaya başlayın (Space QuickLook, F2 yeniden adlandırma veya üçüncü taraf dosya yöneticilerini asla etkilemez)"
+    "directTypeInExplorerDesc": "İsteğe bağlı: Yerel bir Windows Gezgini dosya listesinde satır içi atlama araması katmanını açmak ve etkin sekmeyi yerinde yönlendirmek için harf veya rakam yazmaya başlayın (Space QuickLook, F2 yeniden adlandırma veya üçüncü taraf dosya yöneticilerini asla etkilemez)",
+    "contextMenuAddFavoriteTitle": "Gezgin Klasör Sağ Tık: \"İletişim Kutusu Favorilerine Ekle\"",
+    "contextMenuAddFavoriteDesc": "Klasörleri Gezgin sağ tık menüsünden doğrudan İletişim Kutusu Yardımcısı favorilerine ekler (varsayılan kapalı)"
   },
   "spotlight": {
     "title": "Fare Sunumu ve Efektler",
@@ -4117,6 +4125,10 @@
     "windowModeOptionWindowed": "Taşınabilir Pencere (Boyut ve Konumu Hatırla)",
     "defaultWindowModeSaveFailed": "Varsayılan başlangıç modu kaydedilemedi",
     "shortcutPin": "Mevcut görseli ekrana sabitle"
+  },
+  "picasa": {
+    "contextMenuOpenImageTitle": "Gezgin Görsel Sağ Tık: \"Picasa Viewer ile Aç\"",
+    "contextMenuOpenImageDesc": "Varsayılan dosya ilişkilendirmelerini değiştirmeden Gezgin sağ tık menüsünden görselleri isteğe bağlı olarak Picasa Viewer ile açar (varsayılan kapalı)"
   },
   "translate": {
     "groupTitle": "Çeviri Kanalı",
@@ -6064,7 +6076,7 @@
     "schema_0343": "Çevir Düğmesini Göster",
     "schema_0344": "Pin araç çubuğunda çevir düğmesini göster",
     "schema_0345": "Gezgin Sağ Tık Pin Görseli",
-    "schema_0346": "Ekrana Pin Ekle'yi gezgin görsel menüsüne ekle",
+    "schema_0346": "Gezgin görsel sağ tık menüsüne \"Ekrana Sabitle\" girdisi ekler (varsayılan kapalı, HKCU; birden fazla öğe etkinleştirildiğinde Tools3000 alt menüsünde gruplanır)",
     "schema_0347": "Bölge Geçmişi Döngüsü",
     "schema_0348": "Kaydedilen Bölgeleri Döngüleme Tuşu",
     "schema_0349": "Kaydedilen yakalama bölgeleri arasında geçiş yapmak için tuş",
@@ -8131,7 +8143,7 @@
     "system_0016": "Aç/kaydet iletişim kutusu koleksiyon gezinme çubuğu, yerleşik anlık arama ve uygulama yolu belleği",
     "system_0017": "Sağ tıklama menüsü ile işlemler tarafından kilitlenen dosya veya klasörleri hızlıca bulma ve kilidini açma",
     "system_0018": "Boşluk tuşu hızlı önizleme (QuickLook)",
-    "system_0019": "Explorer ve üçüncü taraf dosya yöneticilerinde belgeleri, kodları ve resimleri anında önizlemek için boşluk tuşuna basın",
+    "system_0019": "Gezgin, dosya aç/kaydet iletişim kutuları ve üçüncü taraf dosya yöneticilerinde Boşluk tuşuyla belge, kod ve görselleri anında önizleyin",
     "system_0020": "Picasa Son derece hızlı resim görüntüleyici",
     "system_0021": "Klasik kenarlıksız kayan resim görüntüleme deneyimi, 41 yaygın/RAW/HDR görüntü formatını destekler",
     "system_0022": "Keycast",
@@ -8400,8 +8412,8 @@
     "system_0285": "\"{{name_for_toast}}\" modülü etkinleştirildi",
     "system_0286": "\"{{name_for_toast}}\" modülü devre dışı bırakıldı",
     "system_0287": "Modül anormallik teşhisi: {{time}}",
-    "system_0288": "QuickLook modülü devre dışı bırakıldı ve aşağıdaki üçüncü taraf dosya yöneticisi adaptörleri geçici olarak işlevsiz; lütfen önce modülü etkinleştirin.",
-    "system_0289": "Üçüncü taraf dosya yöneticisi uyarlaması:",
+    "system_0288": "QuickLook modülü devre dışı olduğundan aşağıdaki bağdaştırıcılar ve sağ tık önizleme girdisi etkin değil; lütfen önce modülü etkinleştirin.",
+    "system_0289": "Bağdaştırıcılar ve Sağ Tık Önizleme:",
     "system_0290": "QuickLook modülü devre dışı bırakıldı. Adaptörü ayarlamadan önce lütfen modülü etkinleştirin.",
     "system_0291": "Lütfen önce \"Space Quick Preview (QuickLook)\" modülünü etkinleştirin",
     "system_0292": "{{v1}} QuickLook Uyarlaması: {{lbl_str}}",
@@ -10689,7 +10701,9 @@
     "hotkeyRejectBareTypingKey": "Normal yazma tuşu {{key}} tek başına atanamaz. Ctrl / Alt / Win ile birleştirin (veya yüksek riskli atamayı onaylamak için Shift+{{key}} tuşlarına basın)",
     "hotkeyTargetWorkspaceHub": "Çalışma Alanı Merkezi",
     "hotkeyTargetSameAppSwitch": "Aynı Uygulama Hızlı Geçişi",
-    "hotkeyTargetWindowKit": "Pencere Yönetimi Kısayolu"
+    "hotkeyTargetWindowKit": "Pencere Yönetimi Kısayolu",
+    "qlAdapterFileDialog": "Dosya Aç/Kaydet Pencereleri",
+    "qlAdapterContextMenuPreview": "Gezgin Sağ Tık Menüsü"
   },
   "workflows": {
     "hero_title": "Süper Panel ve Hızlı Eylemler",

@@ -951,7 +951,9 @@
         "copy": "Salin",
         "save": "Simpan Sebagai"
       }
-    }
+    },
+    "pinAutoFitOversizedTitle": "Sesuaikan Otomatis Pin Gambar Besar ke Layar",
+    "pinAutoFitOversizedDesc": "Menskalakan otomatis gambar dari papan klip atau file lokal yang melebihi area kerja monitor saat ini agar muat 85% (tangkapan area di tempat tetap 1:1, sumber resolusi penuh tetap tanpa kompresi)"
   },
   "history": {
     "title": "Riwayat Tangkapan Layar",
@@ -1356,7 +1358,9 @@
       "testingBtn": "Menguji Koneksi & OCR...",
       "timeoutTitle": "Batas Waktu Permintaan",
       "workflowNote": "Saat diaktifkan, otomatis terhubung ke alur Tangkap -> OCR Visi Kustom -> Terjemahkan -> Hamparan Di Tempat. Jika tanpa koordinat, hasil tampil sebagai teks biasa."
-    }
+    },
+    "contextMenuOcrImageTitle": "Klik Kanan Gambar Explorer \"Ekstrak Teks OCR\"",
+    "contextMenuOcrImageDesc": "Menambahkan ekstraksi teks OCR ke menu klik kanan gambar di Explorer (nonaktif secara default, HKCU per pengguna, otomatis dikelompokkan ke submenu Tools3000 bila beberapa item aktif)"
   },
   "gesture": {
     "title": "Pengaturan Gestur Tetikus",
@@ -3105,7 +3109,9 @@
     "nasWatchingCount": "Memantau · {{count}} item",
     "nasOfflineCachedCount": "Offline · Cache ({{count}})",
     "nasSyncedAt": "Disinkronkan {{time}}",
-    "nasRemoveFolderTooltip": "Hapus folder terindeks"
+    "nasRemoveFolderTooltip": "Hapus folder terindeks",
+    "contextMenuFolderSearchTitle": "Klik Kanan Folder Explorer \"Cari dengan Tools3000\"",
+    "contextMenuFolderSearchDesc": "Menambahkan pencarian lingkup folder ke menu klik kanan folder, latar belakang, dan drive di Explorer (nonaktif secara default, HKCU, otomatis dikelompokkan ke submenu Tools3000 bila beberapa item aktif)"
   },
   "searchPage": {
     "tabSettings": "Pengaturan & Pintasan",
@@ -3445,7 +3451,9 @@
     "directTypeInDialog": "Ketik langsung di daftar berkas dialog untuk mencari",
     "directTypeInDialogDesc": "Mulai ketik huruf atau angka saat fokus berada di daftar berkas dialog untuk langsung membuka pencarian sebaris tanpa tombol pintas (otomatis mengalah pada input nama berkas, bilah alamat, ganti nama F2, dan Spasi QuickLook)",
     "directTypeInExplorer": "Ketik langsung di Windows Explorer untuk mencari",
-    "directTypeInExplorerDesc": "Opsional: mulai ketik huruf atau angka di daftar berkas Windows Explorer asli untuk membuka hamparan pencarian lompat sebaris dan menavigasi tab aktif di tempat (tidak pernah memengaruhi Spasi QuickLook, ganti nama F2, atau pengelola berkas pihak ketiga)"
+    "directTypeInExplorerDesc": "Opsional: mulai ketik huruf atau angka di daftar berkas Windows Explorer asli untuk membuka hamparan pencarian lompat sebaris dan menavigasi tab aktif di tempat (tidak pernah memengaruhi Spasi QuickLook, ganti nama F2, atau pengelola berkas pihak ketiga)",
+    "contextMenuAddFavoriteTitle": "Klik Kanan Folder Explorer \"Tambahkan ke Favorit Dialog\"",
+    "contextMenuAddFavoriteDesc": "Menyimpan folder ke favorit Asisten Dialog langsung dari menu klik kanan Explorer (nonaktif secara default)"
   },
   "spotlight": {
     "title": "Presentasi & Efek Tetikus",
@@ -4117,6 +4125,10 @@
     "windowModeOptionWindowed": "Jendela Bebas (Ingat Ukuran & Posisi)",
     "defaultWindowModeSaveFailed": "Gagal menyimpan mode mulai bawaan",
     "shortcutPin": "Sematkan gambar saat ini ke layar"
+  },
+  "picasa": {
+    "contextMenuOpenImageTitle": "Klik Kanan Gambar Explorer \"Buka dengan Picasa Viewer\"",
+    "contextMenuOpenImageDesc": "Membuka gambar sesuai kebutuhan di Picasa Viewer dari menu klik kanan Explorer tanpa mengubah asosiasi file default (nonaktif secara default)"
   },
   "translate": {
     "groupTitle": "Saluran Terjemahan",
@@ -6064,7 +6076,7 @@
     "schema_0343": "Tampilkan Tombol Terjemahkan",
     "schema_0344": "Tampilkan tombol terjemahkan pada toolbar pin",
     "schema_0345": "Klik Kanan Explorer Pin Gambar",
-    "schema_0346": "Tambahkan Pin ke Layar pada menu gambar Explorer",
+    "schema_0346": "Menambahkan \"Sematkan ke Layar\" ke menu klik kanan gambar di Explorer (nonaktif secara default, HKCU, otomatis dikelompokkan ke submenu Tools3000 bila beberapa item aktif)",
     "schema_0347": "Siklus Riwayat Wilayah",
     "schema_0348": "Kunci Siklus Wilayah yang Disimpan",
     "schema_0349": "Kunci untuk beralih melalui wilayah tangkapan yang disimpan",
@@ -8131,7 +8143,7 @@
     "system_0016": "Navigasi bilah koleksi kotak dialog buka/simpan, pencarian instan bawaan, dan memori jalur aplikasi",
     "system_0017": "Menu klik kanan untuk dengan cepat menemukan dan membuka file atau folder yang dikunci oleh proses",
     "system_0018": "Pratinjau cepat ruang (QuickLook)",
-    "system_0019": "Tekan spasi untuk pratinjau instan dokumen, kode, dan gambar di Explorer dan pengelola file pihak ketiga",
+    "system_0019": "Tekan Spasi untuk mempratinjau dokumen, kode, dan gambar secara instan di Explorer, dialog buka/simpan file, dan pengelola file pihak ketiga",
     "system_0020": "Picasa Penampil gambar yang sangat cepat",
     "system_0021": "Pengalaman melihat gambar mengambang tanpa bingkai klasik, mendukung 41 format gambar umum/RAW/HDR",
     "system_0022": "Keycast",
@@ -8400,8 +8412,8 @@
     "system_0285": "Modul \"{{name_for_toast}}\" telah diaktifkan",
     "system_0286": "Modul \"{{name_for_toast}}\" telah dinonaktifkan",
     "system_0287": "Diagnosa ketidaknormalan modul: {{time}}",
-    "system_0288": "Modul QuickLook telah dinonaktifkan, dan beberapa adapter pengelola berkas pihak ketiga berikut sementara tidak efektif; harap aktifkan modul terlebih dahulu.",
-    "system_0289": "Adaptasi pengelola berkas pihak ketiga:",
+    "system_0288": "Modul QuickLook dinonaktifkan, sehingga adaptor dan entri pratinjau klik kanan di bawah ini tidak aktif; aktifkan modul terlebih dahulu.",
+    "system_0289": "Adaptor & Pratinjau Klik Kanan:",
     "system_0290": "Modul QuickLook telah dinonaktifkan. Harap aktifkan modul sebelum menyesuaikan adapter.",
     "system_0291": "Harap aktifkan modul \"Space Quick Preview (QuickLook)\" terlebih dahulu",
     "system_0292": "Adaptasi {{v1}} QuickLook: {{lbl_str}}",
@@ -10689,7 +10701,9 @@
     "hotkeyRejectBareTypingKey": "Tidak dapat mengikat tombol ketik biasa {{key}} sendirian. Gabungkan dengan Ctrl / Alt / Win (atau tekan Shift+{{key}} untuk mengonfirmasi ikatan berisiko tinggi)",
     "hotkeyTargetWorkspaceHub": "Pusat Ruang Kerja",
     "hotkeyTargetSameAppSwitch": "Pindah cepat aplikasi yang sama",
-    "hotkeyTargetWindowKit": "Pintasan manajemen jendela"
+    "hotkeyTargetWindowKit": "Pintasan manajemen jendela",
+    "qlAdapterFileDialog": "Dialog Pilih File",
+    "qlAdapterContextMenuPreview": "Menu Klik Kanan Explorer"
   },
   "workflows": {
     "hero_title": "Super Panel & Aksi Cepat",

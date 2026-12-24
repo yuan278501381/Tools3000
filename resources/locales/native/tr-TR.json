@@ -1969,5 +1969,19 @@
   "Swap": "Değiştir",
   "Swapped selection orientation": "Seçim yönü değiştirildi",
   "Recording in progress — click the red Stop button or press {0}": "Kayıt devam ediyor — kırmızı Durdur düğmesine tıklayın veya {0} tuşlarına basın",
-  "Recording in progress — click the red Stop button to stop and save": "Kayıt devam ediyor — bitirmek ve kaydetmek için kırmızı Durdur düğmesine tıklayın"
+  "Recording in progress — click the red Stop button to stop and save": "Kayıt devam ediyor — bitirmek ve kaydetmek için kırmızı Durdur düğmesine tıklayın",
+  "Fit to Screen": "Ekrana Sığdır",
+  "Added to Dialog Favorites": "İletişim Kutusu Favorilerine Eklendi",
+  "Search with Tools3000": "Tools3000 ile Ara",
+  "Pin Image to Screen": "Görseli Ekrana Sabitle",
+  "OCR Extract Text": "OCR Metin Çıkar",
+  "OCR Extract Text (Tools3000)": "OCR Metin Çıkar (Tools3000)",
+  "Open with Picasa Viewer": "Picasa Viewer ile Aç",
+  "Open with Picasa Viewer (Tools3000)": "Picasa Viewer ile Aç (Tools3000)",
+  "QuickLook Preview": "QuickLook Hızlı Önizleme",
+  "QuickLook Preview (Tools3000)": "QuickLook Hızlı Önizleme (Tools3000)",
+  "Add to Dialog Favorites": "İletişim Kutusu Favorilerine Ekle",
+  "Add to Dialog Favorites (Tools3000)": "İletişim Kutusu Favorilerine Ekle (Tools3000)",
+  "Inspect File Locks": "Dosya Kilitlerini İncele",
+  "Inspect File Locks (Tools3000)": "Dosya Kilitlerini İncele (Tools3000)"
 }

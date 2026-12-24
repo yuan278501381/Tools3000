@@ -951,7 +951,9 @@
         "copy": "Sao chep",
         "save": "Luu thanh"
       }
-    }
+    },
+    "pinAutoFitOversizedTitle": "Tự động thu gọn ảnh ghim quá khổ vừa màn hình",
+    "pinAutoFitOversizedDesc": "Tự động thu nhỏ ảnh từ bảng nhớ tạm hoặc tệp cục bộ vượt quá vùng làm việc màn hình hiện tại xuống 85% (ảnh chụp vùng ghim tại chỗ vẫn giữ 1:1, ảnh gốc 100% không mất chất lượng)"
   },
   "history": {
     "title": "Lịch sử chụp màn hình",
@@ -1356,7 +1358,9 @@
       "testingBtn": "Dang kiem tra ket noi va OCR...",
       "timeoutTitle": "Thoi gian cho yeu cau",
       "workflowNote": "Khi bat se tu dong tich hop vao quy trinh Chup -> OCR Tuy chinh -> Dich -> Dan de tai cho. Neu mo hinh khong tra toa do, ket qua hien van ban thuan."
-    }
+    },
+    "contextMenuOcrImageTitle": "Menu chuột phải ảnh Explorer: \"OCR trích xuất chữ\"",
+    "contextMenuOcrImageDesc": "Thêm mục nhận diện chữ OCR vào menu chuột phải tệp ảnh trong Explorer (mặc định tắt, đăng ký theo người dùng HKCU, tự gom vào menu con Tools3000 khi bật nhiều mục cùng loại)"
   },
   "gesture": {
     "title": "Cài đặt Cử chỉ chuột",
@@ -3105,7 +3109,9 @@
     "nasWatchingCount": "Đang theo dõi · {{count}} mục",
     "nasOfflineCachedCount": "Ngoại tuyến · Đệm ({{count}})",
     "nasSyncedAt": "Đã đồng bộ {{time}}",
-    "nasRemoveFolderTooltip": "Xóa thư mục chỉ mục"
+    "nasRemoveFolderTooltip": "Xóa thư mục chỉ mục",
+    "contextMenuFolderSearchTitle": "Menu chuột phải thư mục Explorer: \"Tìm bằng Tools3000\"",
+    "contextMenuFolderSearchDesc": "Thêm lối tắt tìm trong thư mục vào menu chuột phải thư mục, vùng trống và ổ đĩa Explorer (mặc định tắt, HKCU, tự gom vào menu con Tools3000 khi bật nhiều mục)"
   },
   "searchPage": {
     "tabSettings": "Cài đặt & Phím tắt",
@@ -3445,7 +3451,9 @@
     "directTypeInDialog": "Gõ trực tiếp trong danh sách tệp hộp thoại để tìm",
     "directTypeInDialogDesc": "Bắt đầu gõ chữ cái hoặc chữ số khi tiêu điểm ở danh sách tệp hộp thoại để mở tìm kiếm nội tuyến ngay không cần phím tắt (tự động nhường ô nhập tên tệp, thanh địa chỉ, đổi tên F2 và xem trước QuickLook bằng phím Space)",
     "directTypeInExplorer": "Gõ trực tiếp trong Windows Explorer để tìm",
-    "directTypeInExplorerDesc": "Tùy chọn bật: bắt đầu gõ chữ cái hoặc chữ số trong danh sách tệp Windows Explorer gốc để mở lớp tìm kiếm nhảy nhanh nội tuyến và điều hướng ngay tại tab đang mở (không ảnh hưởng QuickLook bằng phím Space, đổi tên F2 hoặc trình quản lý tệp bên thứ ba)"
+    "directTypeInExplorerDesc": "Tùy chọn bật: bắt đầu gõ chữ cái hoặc chữ số trong danh sách tệp Windows Explorer gốc để mở lớp tìm kiếm nhảy nhanh nội tuyến và điều hướng ngay tại tab đang mở (không ảnh hưởng QuickLook bằng phím Space, đổi tên F2 hoặc trình quản lý tệp bên thứ ba)",
+    "contextMenuAddFavoriteTitle": "Menu chuột phải thư mục Explorer: \"Thêm vào mục yêu thích hộp thoại\"",
+    "contextMenuAddFavoriteDesc": "Lưu nhanh thư mục vào danh sách yêu thích của Trợ lý Hộp thoại ngay từ menu chuột phải Explorer (mặc định tắt)"
   },
   "spotlight": {
     "title": "Hiệu ứng & Trình chiếu chuột",
@@ -4117,6 +4125,10 @@
     "windowModeOptionWindowed": "Cửa sổ kéo thả (Ghi nhớ kích thước & vị trí)",
     "defaultWindowModeSaveFailed": "Lưu chế độ khởi động mặc định thất bại",
     "shortcutPin": "Ghim ảnh hiện tại lên màn hình"
+  },
+  "picasa": {
+    "contextMenuOpenImageTitle": "Menu chuột phải ảnh Explorer: \"Mở bằng Picasa Viewer\"",
+    "contextMenuOpenImageDesc": "Mở ảnh theo nhu cầu bằng Picasa Viewer từ menu chuột phải Explorer mà không đổi ứng dụng xem ảnh mặc định của hệ thống (mặc định tắt)"
   },
   "translate": {
     "groupTitle": "Kênh dịch",
@@ -6064,7 +6076,7 @@
     "schema_0343": "Thanh công cụ di chuột hiển thị nút \"Dịch tại chỗ\"",
     "schema_0344": "Truy cập trực tiếp vào phạm vi bản đồ dịch từ thanh công cụ bản đồ",
     "schema_0345": "Nhấp chuột phải vào hình ảnh trong Explorer và nhấp vào \"Dán vào màn hình\"",
-    "schema_0346": "Nhấp chuột phải vào tệp hình ảnh trong trình quản lý tệp để ghim trực tiếp lên trên cùng",
+    "schema_0346": "Thêm mục \"Ghim lên màn hình\" vào menu chuột phải tệp ảnh Explorer (mặc định tắt, HKCU, tự gom vào menu con Tools3000 khi bật nhiều mục cùng loại)",
     "schema_0347": "Xoay vòng lựa chọn lịch sử",
     "schema_0348": "Xoay phím chọn lịch sử khi chụp ảnh màn hình",
     "schema_0349": "Ở trạng thái chụp màn hình, nhấn phím này để chuyển nhanh giữa các vùng chọn khung hình trước đó.",
@@ -8131,7 +8143,7 @@
     "system_0016": "Thanh điều hướng yêu thích trong hộp thoại mở/lưu, tìm kiếm tức thì nhúng và nhớ đường dẫn theo ứng dụng",
     "system_0017": "Định vị nhanh trong menu chuột phải và mở khóa các tệp hoặc thư mục bị khóa bởi tiến trình",
     "system_0018": "Xem trước nhanh bằng phím cách (QuickLook)",
-    "system_0019": "Trong File Explorer và trình quản lý tệp bên thứ ba, nhấn phím cách để xem trước tức thời tài liệu, mã và hình ảnh",
+    "system_0019": "Nhấn Space để xem trước tức thì tài liệu, mã nguồn và hình ảnh trong Explorer, hộp thoại chọn tệp và trình quản lý tệp bên thứ ba",
     "system_0020": "Picasa Trình Xem Ảnh Nhanh",
     "system_0021": "Trải nghiệm xem ảnh nổi không viền cổ điển, hỗ trợ 41 định dạng hình ảnh phổ biến/RAW/HDR",
     "system_0022": "Hiển thị phím (Keycast)",
@@ -8400,8 +8412,8 @@
     "system_0285": "Đã bật mô-đun „{{name_for_toast}}“",
     "system_0286": "Đã tắt mô-đun „{{name_for_toast}}“",
     "system_0287": "Chẩn đoán sự cố mô-đun: {{time}}",
-    "system_0288": "Mô-đun QuickLook đã bị tắt, các bộ điều hợp trình quản lý tệp bên thứ ba sau đây tạm thời không có hiệu lực; vui lòng bật mô-đun trước.",
-    "system_0289": "Tương thích trình quản lý tệp bên thứ ba:",
+    "system_0288": "Mô-đun QuickLook đang tắt nên các bộ tích hợp và mục xem trước chuột phải bên dưới tạm không hoạt động; vui lòng bật mô-đun trước.",
+    "system_0289": "Ngữ cảnh hỗ trợ & xem trước chuột phải:",
     "system_0290": "Mô-đun QuickLook đã bị tắt, vui lòng bật mô-đun trước khi điều chỉnh bộ điều hợp",
     "system_0291": "Vui lòng bật mô-đun „Xem trước nhanh bằng khoảng trắng (QuickLook)“ trước",
     "system_0292": "{{v1}} QuickLook thích ứng: {{lbl_str}}",
@@ -10689,7 +10701,9 @@
     "hotkeyRejectBareTypingKey": "Không thể gán riêng phím nhập liệu thông thường {{key}}. Hãy kết hợp với Ctrl / Alt / Win (hoặc nhấn Shift+{{key}} để xác nhận gán rủi ro cao)",
     "hotkeyTargetWorkspaceHub": "Trung tâm Không gian làm việc",
     "hotkeyTargetSameAppSwitch": "Chuyển nhanh cửa sổ cùng ứng dụng",
-    "hotkeyTargetWindowKit": "Phím tắt quản lý cửa sổ"
+    "hotkeyTargetWindowKit": "Phím tắt quản lý cửa sổ",
+    "qlAdapterFileDialog": "Hộp thoại chọn tệp",
+    "qlAdapterContextMenuPreview": "Menu chuột phải Explorer"
   },
   "workflows": {
     "hero_title": "Siêu Bảng điều khiển & Thao tác nhanh",

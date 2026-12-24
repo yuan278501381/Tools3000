@@ -118,6 +118,7 @@ enum class PinMenuAction {
     SetOcrScriptMode,       // param = PinOcrScriptParam (0=auto, 1=cjk, 2=japan, 3=korean, 4=cyrillic, 5=latin)
     SaveImage,
     ResetScale,
+    FitToScreen,
     RotateRight90,
     RotateLeft90,
     FlipHorizontal,

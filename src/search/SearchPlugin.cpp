@@ -11,6 +11,7 @@
 #include "core/hotkey/HotkeyConflictValidator.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/utils/ReapableThreadSlot.h"
+#include "core/utils/ShellIntegrationManager.h"
 #include "core/utils/WinUtils.h"
 #include "search/ServiceStartupPolicy.h"
 #include "search/BrowserBookmarkIndex.h"
@@ -2693,6 +2694,8 @@ public:
             bool clearQueryOnShow = cfg.get<bool>("/search/clearQueryOnShow", false);
             bool autoScopeActiveFolder = cfg.get<bool>("/search/autoScopeActiveFolder", false);
             bool explorerTypeToSearch = cfg.get<bool>("/search/explorerTypeToSearch", false);
+            bool contextMenuFolderSearch = tools3000::core::ShellIntegrationManager::isActionEnabled(
+                tools3000::core::ShellContextAction::SearchFolder);
             bool catDoc = cfg.get<bool>("/search/contentCategory_doc", true);
             bool catCode = cfg.get<bool>("/search/contentCategory_code", true);
             bool catDesign = cfg.get<bool>("/search/contentCategory_design", true);
@@ -2860,6 +2863,7 @@ public:
                 {"clearQueryOnShow", clearQueryOnShow},
                 {"autoScopeActiveFolder", autoScopeActiveFolder},
                 {"explorerTypeToSearch", explorerTypeToSearch},
+                {"contextMenuFolderSearch", contextMenuFolderSearch},
                 {"iconStyle", iconStyle},
                 {"includeBookmarks", includeBookmarks},
                 {"excludedBookmarkBrowsers", bmFilterCfg.excludedBrowsers},
@@ -3032,6 +3036,16 @@ public:
                 updatedExplorerTypeToSearch = params["explorerTypeToSearch"].get<bool>();
                 searchPatch["explorerTypeToSearch"] = updatedExplorerTypeToSearch;
                 hasExplorerTypeToSearchUpdate = true;
+            }
+            bool hasContextMenuFolderSearchUpdate = false;
+            bool updatedContextMenuFolderSearch = false;
+            const bool prevContextMenuFolderSearch =
+                tools3000::core::ShellIntegrationManager::isActionEnabled(
+                    tools3000::core::ShellContextAction::SearchFolder);
+            if (params.contains("contextMenuFolderSearch") && params["contextMenuFolderSearch"].is_boolean()) {
+                updatedContextMenuFolderSearch = params["contextMenuFolderSearch"].get<bool>();
+                searchPatch["contextMenuFolderSearch"] = updatedContextMenuFolderSearch;
+                hasContextMenuFolderSearchUpdate = true;
             }
             if (params.contains("iconStyle") && params["iconStyle"].is_string()) {
                 searchPatch["iconStyle"] = params["iconStyle"].get<std::string>();
@@ -3300,6 +3314,17 @@ public:
             if (!patch.empty() && !cfg.mergePatch(patch, "/search")) {
                 hotkeyTx.rollback();
                 return {{"success", false}, {"error", "failed to persist search settings"}};
+            }
+
+            if (hasContextMenuFolderSearchUpdate) {
+                if (!tools3000::core::ShellIntegrationManager::setActionEnabled(
+                        tools3000::core::ShellContextAction::SearchFolder,
+                        updatedContextMenuFolderSearch)) {
+                    (void)cfg.set<bool>("/search/contextMenuFolderSearch", prevContextMenuFolderSearch);
+                    LOG_WARN("SearchPlugin: failed to update Explorer folder search context menu, enabled={}",
+                             updatedContextMenuFolderSearch);
+                    return {{"success", false}, {"error", "failed to update Explorer context menu"}};
+                }
             }
 
             if (hasPortableDirsUpdate) {

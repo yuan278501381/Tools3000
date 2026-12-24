@@ -951,7 +951,9 @@
         "copy": "コピー",
         "save": "名前を付けて保存"
       }
-    }
+    },
+    "pinAutoFitOversizedTitle": "特大ピン留め画像を画面に自動フィット",
+    "pinAutoFitOversizedDesc": "クリップボードやローカル画像が画面の作業領域を超える場合、85% サイズに自動縮小して表示します（範囲キャプチャのその場ピン留めは 1:1 を維持し、元画像は 100% ロスレス保持）"
   },
   "history": {
     "title": "キャプチャ履歴",
@@ -1356,7 +1358,9 @@
       "testingBtn": "接続と認識をテスト中...",
       "timeoutTitle": "リクエスト タイムアウト",
       "workflowNote": "有効化すると「キャプチャ → カスタム VLM OCR → 翻訳 → 原位置オーバーレイ」に自動連携します。モデルが座標を返さない場合は自動でプレーンテキスト表示に切り替わります。"
-    }
+    },
+    "contextMenuOcrImageTitle": "エクスプローラー画像右クリック「OCR でテキスト抽出」",
+    "contextMenuOcrImageDesc": "画像ファイルの右クリックメニューに OCR 文字認識を追加します（既定オフ、現在ユーザー HKCU のみ登録、同種項目を複数有効化すると Tools3000 サブメニューに自動集約）"
   },
   "gesture": {
     "title": "マウスジェスチャー設定",
@@ -3105,7 +3109,9 @@
     "nasWatchingCount": "監視中・{{count}} 件",
     "nasOfflineCachedCount": "オフライン・キャッシュ ({{count}} 件)",
     "nasSyncedAt": "最終同期 {{time}}",
-    "nasRemoveFolderTooltip": "索引フォルダを削除"
+    "nasRemoveFolderTooltip": "索引フォルダを削除",
+    "contextMenuFolderSearchTitle": "エクスプローラーフォルダー右クリック「Tools3000 で検索」",
+    "contextMenuFolderSearchDesc": "フォルダー、背景、ドライブの右クリックメニューにフォルダー限定検索を追加します（既定オフ、現在ユーザー HKCU のみ登録、同種項目を複数有効化すると Tools3000 サブメニューに自動集約）"
   },
   "searchPage": {
     "tabSettings": "基本設定・ホットキー",
@@ -3445,7 +3451,9 @@
     "directTypeInDialog": "ダイアログのファイル一覧で直接入力して検索",
     "directTypeInDialogDesc": "ファイルダイアログの一覧にフォーカスがある時、英数字を直接打つだけでショートカットなしにインライン検索を開きます（ファイル名欄・アドレスバー・F2 名変更・QuickLook の Space には自動配慮）",
     "directTypeInExplorer": "Windows エクスプローラーで直接入力して検索",
-    "directTypeInExplorerDesc": "既定オフ：有効にすると標準 Windows エクスプローラーのファイル一覧で英数字を打つだけでインライン検索を開き、現在のタブのまま移動します（Space の QuickLook・F2 名変更・他社製ファイラーには無影響）"
+    "directTypeInExplorerDesc": "既定オフ：有効にすると標準 Windows エクスプローラーのファイル一覧で英数字を打つだけでインライン検索を開き、現在のタブのまま移動します（Space の QuickLook・F2 名変更・他社製ファイラーには無影響）",
+    "contextMenuAddFavoriteTitle": "エクスプローラーフォルダー右クリック「ダイアログのお気に入りに追加」",
+    "contextMenuAddFavoriteDesc": "フォルダーや背景の右クリックからダイアログ支援のお気に入りへワンクリック登録します（既定オフ、同種項目を複数有効化すると Tools3000 サブメニューに自動集約）"
   },
   "spotlight": {
     "title": "マウス演出＆ハイライト",
@@ -4117,6 +4125,10 @@
     "windowModeOptionWindowed": "独立ウィンドウ（位置とサイズを記憶）",
     "defaultWindowModeSaveFailed": "既定の起動モードの保存に失敗しました",
     "shortcutPin": "現在の画像を画面にピン留め"
+  },
+  "picasa": {
+    "contextMenuOpenImageTitle": "エクスプローラー画像右クリック「Picasa ビューアーで開く」",
+    "contextMenuOpenImageDesc": "既定の画像関連付けを変更せず、右クリックメニューから必要な時だけ Picasa ビューアーで高速表示します（既定オフ、同種項目を複数有効化すると Tools3000 サブメニューに自動集約）"
   },
   "translate": {
     "groupTitle": "翻訳チャネル",
@@ -6064,7 +6076,7 @@
     "schema_0343": "ホバーツールバーに「その場翻訳」ボタンが表示される",
     "schema_0344": "マップ ツールバーから翻訳マップ カバレッジに直接アクセス",
     "schema_0345": "エクスプローラーで画像を右クリックし、「画面に貼り付け」をクリックします。",
-    "schema_0346": "ファイルマネージャーで画像ファイルを右クリックし、上部に直接固定します",
+    "schema_0346": "画像ファイルの右クリックメニューに「画面にピン留め」を追加します（既定オフ、現在ユーザー HKCU のみ登録、同種項目を複数有効化すると Tools3000 サブメニューに自動集約）",
     "schema_0347": "履歴選択のローテーション",
     "schema_0348": "スクリーンショットを撮るときに履歴選択キーを回転させる",
     "schema_0349": "スクリーンショット モードでこのキーを押すと、前のフレーム選択領域をすばやく切り替えることができます。",
@@ -8131,7 +8143,7 @@
     "system_0016": "「開く/保存」ダイアログ ボックスのコレクション ナビゲーション バー、内蔵のインスタント検索およびアプリケーション パス メモリ",
     "system_0017": "右クリック メニューにより、プロセスによってロックされているファイルまたはフォルダをすばやく見つけてロックを解除できます",
     "system_0018": "スペースクイックプレビュー (QuickLook)",
-    "system_0019": "スペースを押すと、エクスプローラーやサードパーティのファイル マネージャーでドキュメント、コード、画像を即座にプレビューできます。",
+    "system_0019": "エクスプローラー、ファイル選択ダイアログ、サードパーティ製ファイラーで Space キーを押して文書・コード・画像を瞬時にプレビュー",
     "system_0020": "Picasa 非常に高速な画像ビューア",
     "system_0021": "41 の共通/RAW/HDR 画像フォーマットをサポートする、クラシックなボーダーレスフローティングピクチャ表示エクスペリエンス",
     "system_0022": "キーキャスト",
@@ -8400,8 +8412,8 @@
     "system_0285": "「{{name_for_toast}}」モジュールが有効になりました",
     "system_0286": "モジュール「{{name_for_toast}}」が無効になりました",
     "system_0287": "モジュール異常診断：{{time}}",
-    "system_0288": "QuickLook モジュールは無効になっており、次のサードパーティ製ファイル マネージャー アダプターは一時的に無効になります。まずモジュールを有効にしてください。",
-    "system_0289": "サードパーティのファイルマネージャーの適応:",
+    "system_0288": "QuickLook モジュールが無効なため、以下の対応アダプターおよび右クリックプレビュー項目は動作しません。先にモジュールを有効にしてください。",
+    "system_0289": "対応環境と右クリックプレビュー：",
     "system_0290": "QuickLook モジュールが無効になりました。アダプターを調整する前にモジュールを有効にしてください。",
     "system_0291": "最初に「Space Quick Preview (QuickLook)」モジュールを有効にしてください。",
     "system_0292": "{{v1}} QuickLook 適応：{{lbl_str}}",
@@ -10689,7 +10701,9 @@
     "hotkeyRejectBareTypingKey": "通常の入力キー {{key}} 単体は割り当てできません。Ctrl / Alt / Win と組み合わせるか、Shift+{{key}} を押して高リスク割り当てを確認してください",
     "hotkeyTargetWorkspaceHub": "ワークスペースハブ",
     "hotkeyTargetSameAppSwitch": "同一アプリ高速切替",
-    "hotkeyTargetWindowKit": "ウィンドウ管理ショートカット"
+    "hotkeyTargetWindowKit": "ウィンドウ管理ショートカット",
+    "qlAdapterFileDialog": "ファイル選択ダイアログ",
+    "qlAdapterContextMenuPreview": "エクスプローラー右クリックメニュー"
   },
   "workflows": {
     "hero_title": "スーパーパネル＆クイックアクション",

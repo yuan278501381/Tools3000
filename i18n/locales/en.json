@@ -951,7 +951,9 @@
         "copy": "Copy",
         "save": "Save As"
       }
-    }
+    },
+    "pinAutoFitOversizedTitle": "Auto-Fit Oversized Pins to Screen",
+    "pinAutoFitOversizedDesc": "Automatically scale oversized clipboard or local file images to fit 85% of the current monitor work area (in-place region captures stay 1:1; full-resolution source remains lossless)"
   },
   "history": {
     "title": "Capture History",
@@ -1356,7 +1358,9 @@
       "testingBtn": "Testing Vision OCR...",
       "timeoutTitle": "Request Timeout",
       "workflowNote": "Once enabled, this automatically integrates with Capture -> Custom Vision OCR -> Translate -> In-place Overlay. If the model omits bounding boxes, results degrade smoothly to plain text."
-    }
+    },
+    "contextMenuOcrImageTitle": "Explorer Image Right-Click \"OCR Extract Text\"",
+    "contextMenuOcrImageDesc": "Add OCR text extraction to Explorer image right-click menu (off by default, per-user HKCU, auto-groups into a Tools3000 submenu when multiple items are enabled)"
   },
   "gesture": {
     "title": "Mouse Gesture Settings",
@@ -3105,7 +3109,9 @@
     "nasWatchingCount": "Watching · {{count}} items",
     "nasOfflineCachedCount": "Offline · Cached ({{count}})",
     "nasSyncedAt": "Synced {{time}}",
-    "nasRemoveFolderTooltip": "Remove indexed folder"
+    "nasRemoveFolderTooltip": "Remove indexed folder",
+    "contextMenuFolderSearchTitle": "Explorer Folder Right-Click \"Search with Tools3000\"",
+    "contextMenuFolderSearchDesc": "Add folder-scoped search to Explorer folder, background, and drive right-click menus (off by default, per-user HKCU, auto-groups into a Tools3000 submenu when multiple items are enabled)"
   },
   "searchPage": {
     "tabSettings": "Settings & Hotkey",
@@ -3445,7 +3451,9 @@
     "directTypeInDialog": "Type directly in dialog file list to search",
     "directTypeInDialogDesc": "Start typing letters or digits while focus is in the dialog file list to open inline search immediately without a hotkey (automatically yields to filename input, address bar, F2 rename, and QuickLook Space)",
     "directTypeInExplorer": "Type directly in Windows Explorer to search",
-    "directTypeInExplorerDesc": "Opt-in: start typing letters or digits in a native Windows Explorer file list to open the inline jump search overlay and navigate the active tab in place (never affects Space QuickLook, F2 rename, or third-party file managers)"
+    "directTypeInExplorerDesc": "Opt-in: start typing letters or digits in a native Windows Explorer file list to open the inline jump search overlay and navigate the active tab in place (never affects Space QuickLook, F2 rename, or third-party file managers)",
+    "contextMenuAddFavoriteTitle": "Explorer Folder Right-Click \"Add to Dialog Favorites\"",
+    "contextMenuAddFavoriteDesc": "Bookmark folders into Dialog Enhancer favorites from Explorer right-click menu (off by default)"
   },
   "spotlight": {
     "title": "Mouse Presentation & FX",
@@ -4117,6 +4125,10 @@
     "windowModeOptionWindowed": "Draggable Window (Remember Size & Position)",
     "defaultWindowModeSaveFailed": "Failed to save default startup mode",
     "shortcutPin": "Pin current image to screen"
+  },
+  "picasa": {
+    "contextMenuOpenImageTitle": "Explorer Image Right-Click \"Open with Picasa Viewer\"",
+    "contextMenuOpenImageDesc": "Open images in Picasa Viewer on demand from Explorer right-click menu without changing default file associations (off by default)"
   },
   "translate": {
     "groupTitle": "Translation Channel",
@@ -6064,7 +6076,7 @@
     "schema_0343": "Show Translate Button",
     "schema_0344": "Show translate button on pin toolbar",
     "schema_0345": "Explorer Right-Click Pin Image",
-    "schema_0346": "Add Pin to Screen to Explorer image menu",
+    "schema_0346": "Add \"Pin to Screen\" to Explorer image right-click menu (off by default, per-user HKCU, auto-groups into a Tools3000 submenu when multiple items are enabled)",
     "schema_0347": "Region History Cycling",
     "schema_0348": "Cycle Saved Regions Key",
     "schema_0349": "Key to cycle through saved capture regions",
@@ -8131,7 +8143,7 @@
     "system_0016": "Open/save dialog box collection navigation bar, built-in instant search and application path memory",
     "system_0017": "Right-click menu to quickly locate and unlock files or folders locked by processes",
     "system_0018": "Space quick preview (QuickLook)",
-    "system_0019": "Press space to instantly preview documents, code, and images in Explorer and third-party file managers",
+    "system_0019": "Press Space to instantly preview documents, code, and images in Explorer, file open/save dialogs, and third-party file managers",
     "system_0020": "Picasa Extremely fast image viewer",
     "system_0021": "Classic borderless floating picture viewing experience, supporting 41 common/RAW/HDR image formats",
     "system_0022": "Keycast",
@@ -8400,8 +8412,8 @@
     "system_0285": "The \"{{name_for_toast}}\" module has been enabled",
     "system_0286": "Module \"{{name_for_toast}}\" has been disabled",
     "system_0287": "Module abnormality diagnosis: {{time}}",
-    "system_0288": "The QuickLook module has been disabled, and the following third-party file manager adapters are temporarily ineffective; please enable the module first.",
-    "system_0289": "Third-party file manager adaptation:",
+    "system_0288": "The QuickLook module is disabled, so the adapters and right-click preview entry below are inactive; please enable the module first.",
+    "system_0289": "Adapters & Right-Click Preview:",
     "system_0290": "QuickLook module has been disabled. Please enable the module before adjusting the adapter.",
     "system_0291": "Please enable the \"Space Quick Preview (QuickLook)\" module first",
     "system_0292": "{{v1}} QuickLook Adaptation: {{lbl_str}}",
@@ -10689,7 +10701,9 @@
     "hotkeyRejectBareTypingKey": "Cannot bind bare typing key {{key}} alone. Combine with Ctrl / Alt / Win (or press Shift+{{key}} to confirm a high-risk binding)",
     "hotkeyTargetWorkspaceHub": "Workspace Hub",
     "hotkeyTargetSameAppSwitch": "Same-App Quick Switch",
-    "hotkeyTargetWindowKit": "WindowKit Shortcut"
+    "hotkeyTargetWindowKit": "WindowKit Shortcut",
+    "qlAdapterFileDialog": "File Open/Save Dialogs",
+    "qlAdapterContextMenuPreview": "Explorer Right-Click Menu"
   },
   "workflows": {
     "hero_title": "Super Panel & Quick Actions",

@@ -1969,5 +1969,19 @@
   "Swap": "Inverser",
   "Swapped selection orientation": "Orientation de la sélection inversée",
   "Recording in progress — click the red Stop button or press {0}": "Enregistrement en cours — cliquez sur le bouton rouge Arrêter ou appuyez sur {0}",
-  "Recording in progress — click the red Stop button to stop and save": "Enregistrement en cours — cliquez sur le bouton rouge Arrêter pour terminer et enregistrer"
+  "Recording in progress — click the red Stop button to stop and save": "Enregistrement en cours — cliquez sur le bouton rouge Arrêter pour terminer et enregistrer",
+  "Fit to Screen": "Ajuster à l'écran",
+  "Added to Dialog Favorites": "Ajouté aux favoris des dialogues",
+  "Search with Tools3000": "Rechercher avec Tools3000",
+  "Pin Image to Screen": "Épingler l'image à l'écran",
+  "OCR Extract Text": "Extraire le texte (OCR)",
+  "OCR Extract Text (Tools3000)": "Extraire le texte OCR (Tools3000)",
+  "Open with Picasa Viewer": "Ouvrir avec Picasa Viewer",
+  "Open with Picasa Viewer (Tools3000)": "Ouvrir avec Picasa Viewer (Tools3000)",
+  "QuickLook Preview": "Aperçu rapide QuickLook",
+  "QuickLook Preview (Tools3000)": "Aperçu rapide QuickLook (Tools3000)",
+  "Add to Dialog Favorites": "Ajouter aux favoris des dialogues",
+  "Add to Dialog Favorites (Tools3000)": "Ajouter aux favoris des dialogues (Tools3000)",
+  "Inspect File Locks": "Inspecter les verrous de fichier",
+  "Inspect File Locks (Tools3000)": "Inspecter les verrous de fichier (Tools3000)"
 }

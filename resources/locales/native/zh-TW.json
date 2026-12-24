@@ -1969,5 +1969,19 @@
   "Swap": "互換",
   "Swapped selection orientation": "已互換選區橫豎方向",
   "Recording in progress — click the red Stop button or press {0}": "正在錄影中，請點擊頂部紅色停止按鈕或按 {0} 結束儲存",
-  "Recording in progress — click the red Stop button to stop and save": "正在錄影中，請點擊頂部紅色停止按鈕結束儲存"
+  "Recording in progress — click the red Stop button to stop and save": "正在錄影中，請點擊頂部紅色停止按鈕結束儲存",
+  "Fit to Screen": "適配螢幕",
+  "Added to Dialog Favorites": "已新增至對話方塊常用收藏",
+  "Search with Tools3000": "使用 Tools3000 搜尋",
+  "Pin Image to Screen": "貼圖到螢幕",
+  "OCR Extract Text": "OCR 辨識圖片文字",
+  "OCR Extract Text (Tools3000)": "OCR 辨識圖片文字 (Tools3000)",
+  "Open with Picasa Viewer": "使用 Picasa 看圖器開啟",
+  "Open with Picasa Viewer (Tools3000)": "使用 Picasa 看圖器開啟 (Tools3000)",
+  "QuickLook Preview": "QuickLook 快速預覽",
+  "QuickLook Preview (Tools3000)": "QuickLook 快速預覽 (Tools3000)",
+  "Add to Dialog Favorites": "新增至對話方塊常用收藏",
+  "Add to Dialog Favorites (Tools3000)": "新增至對話方塊常用收藏 (Tools3000)",
+  "Inspect File Locks": "檢查並解除檔案佔用",
+  "Inspect File Locks (Tools3000)": "檢查並解除檔案佔用 (Tools3000)"
 }

@@ -10,6 +10,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/text/ChineseScriptConverter.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/ShellIntegrationManager.h"
 #include "core/utils/ScreenWindowPicker.h"
 #include "core/update/UpdateChecker.h"
 #include "core/Tools3000Version.h"
@@ -1002,6 +1003,7 @@ json buildPicasaViewerStatusJson() {
         {"allAssociated", installed && registered.size() >= supportedCount},
         {"defaultZoomMode", resolvePicasaDefaultZoomMode()},
         {"defaultWindowMode", resolvePicasaDefaultWindowMode()},
+        {"contextMenuOpenImage", ShellIntegrationManager::isActionEnabled(ShellContextAction::PicasaViewer)},
     };
 }
 
@@ -1704,8 +1706,9 @@ void registerSystemHandlers(MessageBridge& bridge) {
         }
         const bool hasZoom = params.contains("defaultZoomMode") && params["defaultZoomMode"].is_string();
         const bool hasWinMode = params.contains("defaultWindowMode") && params["defaultWindowMode"].is_string();
-        if (!hasZoom && !hasWinMode) {
-            return {{"success", false}, {"error", "defaultZoomMode or defaultWindowMode is required"}};
+        const bool hasCtxMenu = params.contains("contextMenuOpenImage") && params["contextMenuOpenImage"].is_boolean();
+        if (!hasZoom && !hasWinMode && !hasCtxMenu) {
+            return {{"success", false}, {"error", "defaultZoomMode, defaultWindowMode, or contextMenuOpenImage is required"}};
         }
         bool regOk = true;
         if (hasZoom) {
@@ -1717,6 +1720,10 @@ void registerSystemHandlers(MessageBridge& bridge) {
             const std::string normalized = normalizePicasaDefaultWindowMode(params["defaultWindowMode"].get<std::string>());
             regOk = writePicasaDefaultWindowModeToRegistry(normalized) && regOk;
             ConfigManager::instance().set<std::string>("/picasa_viewer/defaultWindowMode", normalized);
+        }
+        if (hasCtxMenu) {
+            const bool wantCtx = params["contextMenuOpenImage"].get<bool>();
+            regOk = ShellIntegrationManager::setActionEnabled(ShellContextAction::PicasaViewer, wantCtx) && regOk;
         }
         const auto status = buildPicasaViewerStatusJson();
         MessageBridge::instance().pushEvent("picasa_viewer:stateChanged", status);

@@ -951,7 +951,9 @@
         "copy": "复制",
         "save": "另存为"
       }
-    }
+    },
+    "pinAutoFitOversizedTitle": "超大贴图自动适配屏幕",
+    "pinAutoFitOversizedDesc": "剪贴板或本地图片原图超出当前屏幕工作区时，自动按 85% 比例缩放展示（区域截图原地贴图仍保持 1:1，底层原图 100% 无损）"
   },
   "history": {
     "title": "截图历史",
@@ -1356,7 +1358,9 @@
       "testingBtn": "正在测试连接与识图...",
       "timeoutTitle": "请求超时时间",
       "workflowNote": "启用后将自动接入「截屏 → 自定义识图 → 翻译 → 原位贴回」全链路；若模型未返回文字坐标，将自动平滑降级为纯文本展示。"
-    }
+    },
+    "contextMenuOcrImageTitle": "资源管理器图片右键「OCR 识别图片文字」",
+    "contextMenuOcrImageDesc": "在图片文件右键菜单添加文字识别入口（默认关闭，纯当前用户注册，同类型启用多项时自动收进 Tools3000 子菜单）"
   },
   "gesture": {
     "title": "鼠标手势设置",
@@ -3105,7 +3109,9 @@
     "nasWatchingCount": "实时监听中 · {{count}} 项",
     "nasOfflineCachedCount": "离线 · 缓存可用 ({{count}} 项)",
     "nasSyncedAt": "上次同步 {{time}}",
-    "nasRemoveFolderTooltip": "删除索引目录"
+    "nasRemoveFolderTooltip": "删除索引目录",
+    "contextMenuFolderSearchTitle": "资源管理器文件夹右键「使用 Tools3000 搜索」",
+    "contextMenuFolderSearchDesc": "在文件夹、目录空白处与磁盘驱动器右键菜单中添加目录搜索入口（默认关闭，纯当前用户注册，同类型启用多项时自动收进 Tools3000 子菜单）"
   },
   "searchPage": {
     "tabSettings": "基础与热键",
@@ -3445,7 +3451,9 @@
     "directTypeInDialog": "在对话框文件列表直接打字唤起搜索",
     "directTypeInDialogDesc": "当焦点位于文件对话框的文件列表区时，直接敲击字母或数字即可免快捷键呼出内嵌搜索并带入首字符（自动避让文件名输入框、地址栏、F2 重命名与 QuickLook 空格预览）",
     "directTypeInExplorer": "在 Windows 资源管理器直接打字唤起搜索",
-    "directTypeInExplorerDesc": "默认关闭：开启后在原生 Windows 资源管理器文件列表区直接敲字母或数字，即可唤起极速跳转浮层并在当前标签页原地跳转（绝不影响空格 QuickLook、F2 重命名或第三方文件管理器）"
+    "directTypeInExplorerDesc": "默认关闭：开启后在原生 Windows 资源管理器文件列表区直接敲字母或数字，即可唤起极速跳转浮层并在当前标签页原地跳转（绝不影响空格 QuickLook、F2 重命名或第三方文件管理器）",
+    "contextMenuAddFavoriteTitle": "资源管理器文件夹右键「添加到对话框常用收藏」",
+    "contextMenuAddFavoriteDesc": "在文件夹或目录空白处右键即可一键收藏进对话框助手工作区（默认关闭，同类型启用多项时自动收进 Tools3000 子菜单）"
   },
   "spotlight": {
     "title": "鼠标演示与特效",
@@ -4117,6 +4125,10 @@
     "windowModeOptionWindowed": "独立可拖动窗口（记忆位置与尺寸）",
     "defaultWindowModeSaveFailed": "保存默认启动模式失败",
     "shortcutPin": "将当前图片贴图到屏幕 (Pin)"
+  },
+  "picasa": {
+    "contextMenuOpenImageTitle": "资源管理器图片右键「用 Picasa 看图器打开」",
+    "contextMenuOpenImageDesc": "无需接管系统默认图片关联，按需通过图片右键菜单用 Picasa 极速看图（默认关闭，同类型启用多项时自动收进 Tools3000 子菜单）"
   },
   "translate": {
     "groupTitle": "翻译通道",
@@ -6064,7 +6076,7 @@
     "schema_0343": "悬停工具栏显示「原位翻译」按钮",
     "schema_0344": "贴图工具栏直出译图覆盖入口",
     "schema_0345": "资源管理器图片右键「贴到屏幕」",
-    "schema_0346": "在文件管理器右键图片文件即可直接贴图置顶",
+    "schema_0346": "在文件管理器右键图片文件即可直接贴图置顶（默认关闭，纯当前用户注册，同类型启用多项时自动收进 Tools3000 子菜单）",
     "schema_0347": "历史选区轮换",
     "schema_0348": "截图时轮换历史选区按键",
     "schema_0349": "截图状态按下此键快速切换历次框选区域",
@@ -8131,7 +8143,7 @@
     "system_0016": "打开/保存对话框收藏导航条、内嵌即打即搜与分应用路径记忆",
     "system_0017": "右键菜单快速定位并解除被进程锁定的文件或文件夹",
     "system_0018": "空格快速预览 (QuickLook)",
-    "system_0019": "在资源管理器与第三方文件管理器中按空格瞬间预览文档、代码与图像",
+    "system_0019": "在资源管理器、文件选择对话框与第三方文件管理器中按空格瞬间预览文档、代码与图像",
     "system_0020": "Picasa 极速看图器",
     "system_0021": "经典无边框悬浮看图体验，支持 41 种常见/RAW/HDR 图像格式",
     "system_0022": "按键回显 (Keycast)",
@@ -8400,8 +8412,8 @@
     "system_0285": "已启用「{{name_for_toast}}」模块",
     "system_0286": "已停用「{{name_for_toast}}」模块",
     "system_0287": "模块异常诊断：{{time}}",
-    "system_0288": "QuickLook 模块已停用，以下第三方文件管理器适配器暂不生效；请先启用模块。",
-    "system_0289": "第三方文件管理器适配：",
+    "system_0288": "QuickLook 模块已停用，以下场景适配与右键预览入口暂不生效；请先启用模块。",
+    "system_0289": "场景适配与右键预览：",
     "system_0290": "QuickLook 模块已停用，请先启用模块后再调整适配器",
     "system_0291": "请先启用「空格快速预览 (QuickLook)」模块",
     "system_0292": "{{v1}} QuickLook 适配：{{lbl_str}}",
@@ -10689,7 +10701,9 @@
     "hotkeyRejectBareTypingKey": "不能单独绑定普通输入键 {{key}}，请搭配 Ctrl / Alt / Win（或按 Shift+{{key}} 确认高危绑定）",
     "hotkeyTargetWorkspaceHub": "工作区中枢",
     "hotkeyTargetSameAppSwitch": "同应用窗口速切",
-    "hotkeyTargetWindowKit": "窗口管理热键"
+    "hotkeyTargetWindowKit": "窗口管理热键",
+    "qlAdapterFileDialog": "文件选择对话框",
+    "qlAdapterContextMenuPreview": "资源管理器右键菜单"
   },
   "workflows": {
     "hero_title": "超级面板与快捷动作",

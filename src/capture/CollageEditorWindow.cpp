@@ -467,8 +467,7 @@ void CollageEditorWindow::actionPinToDesktop() {
     cv::Mat snapshot = composeExportImage();
     if (snapshot.empty()) return;
     close();
-    const POINT pos = PinWindow::calculateSmartSpawnPosition(snapshot.cols, snapshot.rows);
-    PinWindow::create(snapshot, pos.x, pos.y);
+    (void)PinWindow::createWithAutoFit(snapshot, PinSpawnOrigin::Collage);
 }
 
 void CollageEditorWindow::actionSaveAs() {

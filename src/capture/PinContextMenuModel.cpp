@@ -691,6 +691,12 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         reset1x.command = {PinMenuAction::ResetScale, 0};
         transformParent.submenu.push_back(std::move(reset1x));
 
+        PinMenuItem fitScreen;
+        fitScreen.icon = CaptureIconId::PropAspectRatio;
+        fitScreen.label = tools3000::core::trWCstrFor(zh, L"适配屏幕", L"Fit to Screen");
+        fitScreen.command = {PinMenuAction::FitToScreen, 0};
+        transformParent.submenu.push_back(std::move(fitScreen));
+
         transformParent.submenu.push_back(makeSeparator());
 
         PinMenuItem rotCw;

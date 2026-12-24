@@ -951,7 +951,9 @@
         "copy": "복사",
         "save": "다른 이름으로 저장"
       }
-    }
+    },
+    "pinAutoFitOversizedTitle": "초대형 고정 이미지 화면 자동 맞춤",
+    "pinAutoFitOversizedDesc": "클립보드나 로컬 원본 이미지가 현재 모니터 작업 영역을 초과하면 자동으로 85% 비율로 축소해 표시합니다(영역 캡처 제자리 고정은 1:1 유지, 원본 해상도는 100% 무손실 보존)"
   },
   "history": {
     "title": "캡처 기록",
@@ -1356,7 +1358,9 @@
       "testingBtn": "연결 및 인식 테스트 중...",
       "timeoutTitle": "요청 시간 초과",
       "workflowNote": "활성화하면 '캡처 -> 사용자 지정 OCR -> 번역 -> 제자리 오버레이' 전체 파이프라인에 자동 연동됩니다. 모델이 좌표를 반환하지 않으면 일반 텍스트 보기로 부드럽게 전환됩니다."
-    }
+    },
+    "contextMenuOcrImageTitle": "탐색기 이미지 우클릭 \"OCR 텍스트 추출\"",
+    "contextMenuOcrImageDesc": "이미지 파일 우클릭 메뉴에 OCR 텍스트 인식 항목을 추가합니다(기본 꺼짐, 현재 사용자 HKCU 등록, 같은 유형의 항목을 여러 개 켜면 Tools3000 하위 메뉴로 자동 묶임)"
   },
   "gesture": {
     "title": "마우스 제스처 설정",
@@ -3105,7 +3109,9 @@
     "nasWatchingCount": "감시 중 · {{count}}개",
     "nasOfflineCachedCount": "오프라인 · 캐시 ({{count}}개)",
     "nasSyncedAt": "마지막 동기화 {{time}}",
-    "nasRemoveFolderTooltip": "인덱싱 폴더 제거"
+    "nasRemoveFolderTooltip": "인덱싱 폴더 제거",
+    "contextMenuFolderSearchTitle": "탐색기 폴더 우클릭 \"Tools3000으로 검색\"",
+    "contextMenuFolderSearchDesc": "폴더, 폴더 배경 및 드라이브 우클릭 메뉴에 폴더 범위 검색 항목을 추가합니다(기본 꺼짐, 현재 사용자 HKCU 등록, 같은 유형의 항목을 여러 개 켜면 Tools3000 하위 메뉴로 자동 묶임)"
   },
   "searchPage": {
     "tabSettings": "기본 설정 및 단축키",
@@ -3445,7 +3451,9 @@
     "directTypeInDialog": "대화상자 파일 목록에서 바로 입력해 검색",
     "directTypeInDialogDesc": "파일 대화상자의 파일 목록에 포커스가 있을 때 영문자나 숫자를 바로 입력하면 단축키 없이 인라인 검색이 열립니다 (파일 이름 입력란, 주소 표시줄, F2 이름 바꾸기, QuickLook Space 자동 보호)",
     "directTypeInExplorer": "Windows 탐색기에서 바로 입력해 검색",
-    "directTypeInExplorerDesc": "기본 꺼짐: 켜면 기본 Windows 탐색기 파일 목록에서 영문자나 숫자를 바로 입력해 인라인 검색을 열고 현재 탭에서 즉시 이동합니다 (Space QuickLook, F2 이름 바꾸기 및 타사 파일 관리자 무영향)"
+    "directTypeInExplorerDesc": "기본 꺼짐: 켜면 기본 Windows 탐색기 파일 목록에서 영문자나 숫자를 바로 입력해 인라인 검색을 열고 현재 탭에서 즉시 이동합니다 (Space QuickLook, F2 이름 바꾸기 및 타사 파일 관리자 무영향)",
+    "contextMenuAddFavoriteTitle": "탐색기 폴더 우클릭 \"대화 상자 즐겨찾기에 추가\"",
+    "contextMenuAddFavoriteDesc": "폴더나 배경 우클릭 한 번으로 대화 상자 도우미 즐겨찾기에 바로 등록합니다(기본 꺼짐, 같은 유형의 항목을 여러 개 켜면 Tools3000 하위 메뉴로 자동 묶임)"
   },
   "spotlight": {
     "title": "마우스 효과 및 하이라이트",
@@ -4117,6 +4125,10 @@
     "windowModeOptionWindowed": "독립 창 (크기 및 위치 기억)",
     "defaultWindowModeSaveFailed": "기본 시작 모드를 저장하지 못했습니다",
     "shortcutPin": "현재 이미지를 화면에 고정"
+  },
+  "picasa": {
+    "contextMenuOpenImageTitle": "탐색기 이미지 우클릭 \"Picasa 뷰어로 열기\"",
+    "contextMenuOpenImageDesc": "기본 이미지 연결을 바꾸지 않고 필요할 때만 탐색기 우클릭 메뉴에서 Picasa 뷰어로 빠르게 엽니다(기본 꺼짐, 같은 유형의 항목을 여러 개 켜면 Tools3000 하위 메뉴로 자동 묶임)"
   },
   "translate": {
     "groupTitle": "번역 채널",
@@ -6064,7 +6076,7 @@
     "schema_0343": "마우스오버 도구 모음에 \"현장 번역\" 버튼이 표시됩니다.",
     "schema_0344": "지도 도구 모음에서 번역 지도 적용 범위에 직접 액세스",
     "schema_0345": "탐색기에서 이미지를 마우스 오른쪽 버튼으로 클릭하고 \"화면에 붙여넣기\"를 클릭합니다.",
-    "schema_0346": "파일 관리자에서 이미지 파일을 마우스 오른쪽 버튼으로 클릭하면 바로 상단에 고정됩니다.",
+    "schema_0346": "탐색기 이미지 우클릭 메뉴에 \"화면에 고정\" 항목을 추가합니다(기본 꺼짐, 현재 사용자 HKCU 등록, 같은 유형의 항목을 여러 개 켜면 Tools3000 하위 메뉴로 자동 묶임)",
     "schema_0347": "과거 선택 회전",
     "schema_0348": "스크린샷을 찍을 때 기록 선택 키 회전",
     "schema_0349": "스크린샷 상태에서 이 키를 누르면 이전 프레임 선택 영역 간에 빠르게 전환됩니다.",
@@ -8131,7 +8143,7 @@
     "system_0016": "열기/저장 대화 상자 컬렉션 탐색 모음, 내장된 즉시 검색 및 애플리케이션 경로 메모리",
     "system_0017": "프로세스에 의해 잠긴 파일이나 폴더를 빠르게 찾아 잠금을 해제하려면 마우스 오른쪽 버튼 클릭 메뉴를 사용하세요.",
     "system_0018": "공간 빠른 미리보기(QuickLook)",
-    "system_0019": "Explorer 및 타사 파일 관리자에서 문서, 코드 및 이미지를 즉시 미리 보려면 스페이스바를 누르세요.",
+    "system_0019": "탐색기, 파일 열기/저장 대화 상자 및 서드파티 파일 관리자에서 스페이스바로 문서, 코드, 이미지를 즉시 미리 보기",
     "system_0020": "Picasa 매우 빠른 이미지 뷰어",
     "system_0021": "41개의 일반/RAW/HDR 이미지 형식을 지원하는 클래식 경계선 없는 플로팅 사진 보기 경험",
     "system_0022": "키캐스트",
@@ -8400,8 +8412,8 @@
     "system_0285": "\"{{name_for_toast}}\" 모듈이 활성화되었습니다",
     "system_0286": "모듈 \"{{name_for_toast}}\"가 비활성화되었습니다",
     "system_0287": "모듈 이상 진단: {{time}}",
-    "system_0288": "QuickLook 모듈이 비활성화되었으며 다음 타사 파일 관리자 어댑터가 일시적으로 작동하지 않습니다. 먼저 모듈을 활성화하십시오.",
-    "system_0289": "타사 파일 관리자 적용:",
+    "system_0288": "QuickLook 모듈이 비활성화되어 아래 어댑터와 우클릭 미리 보기 항목이 작동하지 않습니다. 먼저 모듈을 활성화하세요.",
+    "system_0289": "지원 환경 및 우클릭 미리 보기:",
     "system_0290": "QuickLook 모듈이 비활성화되었습니다. 어댑터를 조정하기 전에 모듈을 활성화하십시오.",
     "system_0291": "먼저 \"Space Quick Preview(QuickLook)\" 모듈을 활성화하십시오.",
     "system_0292": "{{v1}} QuickLook 적응: {{lbl_str}}",
@@ -10689,7 +10701,9 @@
     "hotkeyRejectBareTypingKey": "일반 입력 키 {{key}}만 단독으로 바인딩할 수 없습니다. Ctrl / Alt / Win과 조합하거나 Shift+{{key}}를 눌러 고위험 바인딩을 확인하세요",
     "hotkeyTargetWorkspaceHub": "워크스페이스 허브",
     "hotkeyTargetSameAppSwitch": "같은 앱 빠른 전환",
-    "hotkeyTargetWindowKit": "창 관리 단축키"
+    "hotkeyTargetWindowKit": "창 관리 단축키",
+    "qlAdapterFileDialog": "파일 선택 대화 상자",
+    "qlAdapterContextMenuPreview": "탐색기 우클릭 메뉴"
   },
   "workflows": {
     "hero_title": "슈퍼 패널 및 빠른 동작",
