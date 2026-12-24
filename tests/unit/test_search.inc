@@ -8429,10 +8429,18 @@ TEST(SearchServiceExitLinkageAndIdleStopBoundsTest, StopServiceOnExitDefaultsFal
         EXPECT_NE(pluginSrc.find("(std::clamp)(minutes, 1, 1440)"), std::string::npos);
         EXPECT_NE(pluginSrc.find("stopRunningSearchServiceGracefullyForExit"), std::string::npos);
 
+        const fs::path shutdownCoordPath = repoRoot / "src" / "core" / "utils" / "ProcessShutdownCoordinator.cpp";
+        ASSERT_TRUE(fs::exists(shutdownCoordPath));
+
         std::ifstream mainIfs(mainSrcPath, std::ios::binary);
         const std::string mainSrc((std::istreambuf_iterator<char>(mainIfs)), std::istreambuf_iterator<char>());
         EXPECT_NE(mainSrc.find("stopSearchServiceOnExitIfConfigured"), std::string::npos);
-        EXPECT_NE(mainSrc.find("\"/search/stopServiceOnExit\", false"), std::string::npos);
+
+        std::ifstream shutdownIfs(shutdownCoordPath, std::ios::binary);
+        const std::string shutdownSrc((std::istreambuf_iterator<char>(shutdownIfs)), std::istreambuf_iterator<char>());
+        EXPECT_NE(shutdownSrc.find("stopSearchServiceOnExitIfConfigured"), std::string::npos);
+        EXPECT_NE(shutdownSrc.find("\"/search/stopServiceOnExit\", false"), std::string::npos);
+        EXPECT_NE(shutdownSrc.find("shouldSkipScmServiceStopOnExit"), std::string::npos);
     }
 
     // 2. 加载真实 Plugin_Search.dll 验证 getSettings/saveSettings 默认值、idleStopMinutes=1 边界与安全退出
