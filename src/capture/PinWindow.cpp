@@ -1965,15 +1965,9 @@ void PinWindow::focusWindowInternal(bool raiseZOrder) {
                 AttachThreadInput(fgTid, selfTid, FALSE);
             }
         } else if (fgTid != selfTid) {
-            // 跨进程获焦以承接悬停快捷键：严禁 BringWindowToTop，且借 WM_WINDOWPOSCHANGING 注入 SWP_NOZORDER 守住原层级
-            bool attached = false;
-            if (fgTid != 0) {
-                attached = AttachThreadInput(fgTid, selfTid, TRUE) != FALSE;
-            }
-            SetForegroundWindow(m_hwnd);
-            if (attached) {
-                AttachThreadInput(fgTid, selfTid, FALSE);
-            }
+            // #393: 非点击保序聚焦（悬停 WM_MOUSEMOVE）严禁跨进程调用 AttachThreadInput/SetForegroundWindow
+            // 抢夺外部前台应用（浏览器/IDE/编辑器）焦点，仅允许同线程贴图间无扰切换焦点。
+            return;
         }
     } else if (raiseZOrder) {
         // 关键修复：此前悬停保序 (focusWindowPreserveZOrder) 已将 fg 切为 m_hwnd 时，

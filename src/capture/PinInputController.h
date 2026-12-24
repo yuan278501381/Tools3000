@@ -466,11 +466,13 @@ public:
 
     /// 判定鼠标在贴图窗口内移动时是否应自动赋予键盘焦点
     /// 当贴图右键菜单、分组菜单、分组内联重命名或系统原生菜单处于打开态时（isTransientPopupOpen=true），
-    /// 严禁贴图悬停抢焦，避免向瞬态弹出菜单投递 WM_KILLFOCUS 导致菜单闪退。
+    /// 或当前前景焦点属于外部跨进程窗口（isForegroundSameThread=false，如用户在 IDE/浏览器工作期间仅悬停滚轮缩放贴图 #393）时，
+    /// 严禁贴图悬停抢焦，避免向瞬态弹出菜单投递 WM_KILLFOCUS 闪退或打断外部前台应用输入焦点。
     static bool shouldAutoFocusOnHover(bool isWindowFocused,
                                        bool isClickThrough,
                                        bool isOverlayVisible,
-                                       bool isTransientPopupOpen = false) noexcept;
+                                       bool isTransientPopupOpen = false,
+                                       bool isForegroundSameThread = true) noexcept;
 
     /// 判断候选矩形（附带外扩安全呼吸间距）是否与任意内容矩形发生重叠
     static bool doesRectOverlapAnyObstacle(const D2D1_RECT_F& candidate,

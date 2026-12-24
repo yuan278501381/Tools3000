@@ -1367,9 +1367,11 @@ TEST(PinWindowTest, KeyboardShortcutsRotationFlipOpacityAndFocusPolicy) {
     EXPECT_FALSE(PinInputController::applyRotation(src, backup, w, h, 45));
     EXPECT_FALSE(PinInputController::applyFlip(emptyMat, backup, true));
 
-    // 8. 悬停自动获焦策略判定（含贴图右键菜单/分组编辑/原生菜单打开时严禁抢焦防闪退）
+    // 8. 悬停自动获焦策略判定（含贴图右键菜单/分组编辑/原生菜单打开及外部跨进程前景窗时严禁抢焦防闪退/打断 #393）
     EXPECT_TRUE(PinInputController::shouldAutoFocusOnHover(false, false, false));
     EXPECT_TRUE(PinInputController::shouldAutoFocusOnHover(false, false, false, false));
+    EXPECT_TRUE(PinInputController::shouldAutoFocusOnHover(false, false, false, false, true));
+    EXPECT_FALSE(PinInputController::shouldAutoFocusOnHover(false, false, false, false, false));
     EXPECT_FALSE(PinInputController::shouldAutoFocusOnHover(true, false, false));
     EXPECT_FALSE(PinInputController::shouldAutoFocusOnHover(false, true, false));
     EXPECT_FALSE(PinInputController::shouldAutoFocusOnHover(false, false, true));

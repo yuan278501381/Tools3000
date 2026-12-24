@@ -31,6 +31,9 @@
 - **9. `KeyboardRemapper` 修饰键补回零窗口 TOCTOU 卡键自愈闭环 (`KeyboardRemapper.{h,cpp}`, `test_core.inc`)**：
   - **高隐蔽并发暗坑**：实机 E2E (`batch2`) 捕获到多步宏 (`Ctrl+Alt+Shift+F8`) 结束瞬间调用 `restoreReleasedModifiersIfPhysicallyHeld()` 时，若物理 `Shift` 恰好在读取 `kh.physicalModifierBits()` 之后、`SendInput(KEY_DOWN)` 之前松开，内核队列会按 `LSHIFT UP -> LSHIFT DOWN` 落序导致 `Shift` 永久卡死，后续 `Ctrl+Alt+F9` 动作流映射被系统误判为 `Ctrl+Alt+Shift+F9` (`Toggle Search`)。
   - **架构终局**：基于 Win32 `SendInput` 同步穿越 `WH_KEYBOARD_LL` 的队列线性化不变式，在 `restoreReleasedModifiersIfPhysicallyHeld` 的 `SendInput` 返回后立刻复核 `kh.physicalModifierBits()` 并经纯策略 `computeStuckRestoreBitsAfterSend()` 对差集位补发 `KEY_UP` 实现零窗口卡键自愈；同时移除长耗时一次性 `kActionExecMacroIndex` 与 `kActionExecWorkflowIndex` 结束后的合成修饰键回压，并补齐防回退单元测试。
+- **10. 贴图悬停严禁跨进程强抢外部前台应用焦点 (`PinInputController.{h,cpp}`, `PinWindowInput.cpp`, `PinWindow.cpp`, `test_capture.inc`)**：
+  - **根因**：`#393` 移除了 `handleMouseWheel` 的悬停抢焦，但 `WM_MOUSEMOVE` 入口仍调用 `focusWindowPreserveZOrder()` -> `AttachThreadInput + SetForegroundWindow`，在实机鼠标滑过非焦点贴图准备 `Alt+滚轮` 缩放时直接抢走外部编辑器/浏览器前景焦点；
+  - **终局**：`shouldAutoFocusOnHover` 增加 `isForegroundSameThread` 门控且 `focusWindowInternal(raiseZOrder=false)` 在 `fgTid != selfTid` 时直接返回，完整保留同线程多贴图悬停切焦保序 (`#240`) 与点击激活 (`raiseZOrder=true`)，彻底杜绝滑过贴图打断外部前台应用输入焦点。
 
 ### [2026-12-24] v1.7.19 多显示器每屏独立硬件翻转截屏 (`#484`)、贴图折叠拖拽连续性、`#483` 实时模板卡片、To Do 侧栏呼吸感与 Master-Detail 一致性、Picasa 全天候黑曜石微晶胶囊及 7 项社区领域闭环 (`feat/v1.7.19-domain-fixes-and-aspect-preset`)
 - **1. `#484` 多显示器每屏独立 DirectFlip 硬件截屏架构 (`CaptureMultiMonitorPolicy.h`, `CaptureOverlayMultiMonitor.cpp`, `CaptureRendererMultiMonitor.cpp`, `CaptureOverlay.{h,cpp}`, `CaptureRenderer*.{h,cpp}`, `CaptureInput*.cpp`, `FloatingGlassBar.h`, `test_capture_multi_monitor.inc`)**:
