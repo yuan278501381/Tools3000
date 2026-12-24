@@ -5,6 +5,7 @@
 #include "core/utils/WindowImeGuard.h"
 #include <windows.h>
 #include <opencv2/core.hpp>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -270,6 +271,13 @@ public:
 
     /// 仅当结果窗当前可见且处于等待识别状态时，更新慢路径进度提示（如进入低置信度精修），绝不覆盖已出结果
     void updateLoadingStatus(const std::string& statusText, const std::wstring& statusBadge = {});
+
+    /// 开启一次异步加载展示会话并返回单调递增令牌；用户关闭加载窗 (hide/cleanup) 或新任务覆写后旧令牌立即失效
+    uint64_t beginLoadingSession() noexcept;
+
+    /// 查询指定加载会话令牌是否仍然有效（防止用户已取消/关闭加载窗后异步 OCR 完成强行重弹窗口与滞留 GDI DIB）
+    bool isLoadingSessionActive(uint64_t token) const noexcept;
+
     void reloadTheme();
 
     const std::wstring& statusBadge() const noexcept { return m_statusBadge; }
@@ -414,6 +422,9 @@ public:
 
     /// 离屏真实 Direct2D 渲染导出为 BGRA 图像（供单测与视觉验图门禁使用）
     cv::Mat renderToBgraForTest(int width, int height);
+    bool hasAllocatedSurfaceForTest() const noexcept {
+        return m_bitmap != nullptr || m_memoryDc != nullptr || m_screenDc != nullptr;
+    }
 
 private:
     OcrResultWindow() = default;
@@ -742,6 +753,7 @@ private:
     uint64_t m_copiedTime = 0;
     bool m_copySucceeded = false;
     bool m_isLoadingState = false;
+    std::atomic<uint64_t> m_loadingSessionGeneration{0};
     float m_loadingSpinAngle = 0.0f;
     uint64_t m_loadingStartTick = 0;
     std::wstring m_statusBadge;

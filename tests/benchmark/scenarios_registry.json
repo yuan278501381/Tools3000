@@ -599,9 +599,19 @@
           "timeoutMs": 12000
         },
         {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
           "action": "post_app_msg",
           "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
         },
         {
           "action": "open_asset",
@@ -643,9 +653,19 @@
           "timeoutMs": 12000
         },
         {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
           "action": "post_app_msg",
           "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
         },
         {
           "action": "open_asset",
@@ -687,9 +707,19 @@
           "timeoutMs": 12000
         },
         {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
           "action": "post_app_msg",
           "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
         }
       ],
       "leakCheck": {
@@ -762,9 +792,19 @@
           "timeoutMs": 15000
         },
         {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
           "action": "post_app_msg",
           "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
         },
         {
           "action": "open_asset",
@@ -806,9 +846,19 @@
           "timeoutMs": 15000
         },
         {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
           "action": "post_app_msg",
           "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
         },
         {
           "action": "open_asset",
@@ -850,9 +900,19 @@
           "timeoutMs": 15000
         },
         {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
           "action": "post_app_msg",
           "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
         }
       ],
       "leakCheck": {
@@ -1308,8 +1368,15 @@
           "ms": 600
         },
         {
-          "action": "send_keys",
-          "keys": "Alt+F4"
+          "action": "post_app_msg",
+          "processName": "Tools3000_GpuiHost",
+          "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "processName": "Tools3000_GpuiHost",
+          "visible": false,
+          "timeoutMs": 4000
         },
         {
           "action": "sleep",
@@ -1318,7 +1385,7 @@
       ],
       "leakCheck": {
         "enabled": true,
-        "warmupIterations": 2,
+        "warmupIterations": 3,
         "measuredIterations": 5,
         "maxHandlesPerIter": 2.0,
         "maxEventHandlesPerIter": 1.0,

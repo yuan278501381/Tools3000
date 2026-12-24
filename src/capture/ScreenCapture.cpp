@@ -793,6 +793,9 @@ void ScreenCapture::runOcrOnCapturedImage(const CaptureRegion& region, const cv:
         }
     }
 
+    const uint64_t loadingSessionToken = (useWorkbench || showResultWindow)
+        ? tools3000::ocr::OcrResultWindow::instance().beginLoadingSession()
+        : 0;
     if (useWorkbench) {
         tools3000::ocr::OcrResultWindow::instance().showWorkbenchLoading(img, &anchorRc);
     } else if (showResultWindow) {
@@ -808,6 +811,7 @@ void ScreenCapture::runOcrOnCapturedImage(const CaptureRegion& region, const cv:
     std::string traceId = tools3000::core::TraceId::current();
     m_ocrWorker.startChained([this, img = std::move(img),
                               weakLivePin, anchorRc, presentation, usePin, useWorkbench,
+                              showResultWindow, loadingSessionToken,
                               myGen, startClipSeq, traceId]() mutable {
         if (m_ocrGeneration.load(std::memory_order_acquire) != myGen) {
             if (weakLivePin.lock()) {
@@ -885,8 +889,13 @@ void ScreenCapture::runOcrOnCapturedImage(const CaptureRegion& region, const cv:
         if (useWorkbench) {
             tools3000::core::MainThreadDispatcher::instance().post(
                 [img = std::move(img), page = std::move(page),
-                 text = std::move(displayText), source, anchorRc,
+                 text = std::move(displayText), source, anchorRc, loadingSessionToken,
                  ocrBadge = std::move(ocrBadge), ocrDetail = std::move(ocrDetail)]() mutable {
+                    if (!tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                        LOG_INFO("ScreenCapture: skipped late OCR workbench popup because loading window was dismissed (token={})",
+                                 loadingSessionToken);
+                        return;
+                    }
                     auto payload = buildOcrWorkbenchPayload(
                         img, std::move(page), {std::move(text), source},
                         std::move(ocrBadge), std::move(ocrDetail));
@@ -899,7 +908,7 @@ void ScreenCapture::runOcrOnCapturedImage(const CaptureRegion& region, const cv:
                  lines = std::move(page.lines), qrs = std::move(page.qrCodes),
                  sources = std::move(page.engineSources), elapsedMs = page.elapsedMs,
                  ocrBadge = std::move(ocrBadge), ocrDetail = std::move(ocrDetail),
-                 shouldShowPanel, text = displayText, source]() mutable {
+                 shouldShowPanel, showResultWindow, loadingSessionToken, text = displayText, source]() mutable {
                     RECT currentAnchor = anchorRc;
                     if (auto pin = weakLivePin.lock()) {
                         if (hasLiveContent) {
@@ -913,6 +922,12 @@ void ScreenCapture::runOcrOnCapturedImage(const CaptureRegion& region, const cv:
                         }
                     }
                     if (shouldShowPanel) {
+                        if (showResultWindow &&
+                            !tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                            LOG_INFO("ScreenCapture: skipped late OCR panel popup because loading window was dismissed (token={})",
+                                     loadingSessionToken);
+                            return;
+                        }
                         tools3000::ocr::OcrResultWindow::instance().showResult(
                             text, hasLiveContent ? &currentAnchor : nullptr, ocrBadge, ocrDetail, source);
                     }

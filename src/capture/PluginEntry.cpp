@@ -961,25 +961,36 @@ static void startMemoryOcrTask(
         (usePin && cfg.get<bool>("/ocr/showResultWindow", true));
 
     cv::Mat img = capturedImage.clone();
+    const uint64_t loadingSessionToken = (useWorkbench || showResultWindow)
+        ? tools3000::ocr::OcrResultWindow::instance().beginLoadingSession()
+        : 0;
     if (useWorkbench) {
         cv::Mat preview = img.clone();
-        tools3000::core::MainThreadDispatcher::instance().post([preview = std::move(preview), hasAnchor, anchorRc]() {
-            tools3000::ocr::OcrResultWindow::instance().showWorkbenchLoading(
-                preview, hasAnchor ? &anchorRc : nullptr);
-        });
+        tools3000::core::MainThreadDispatcher::instance().post(
+            [preview = std::move(preview), hasAnchor, anchorRc, loadingSessionToken]() {
+                if (!tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                    return;
+                }
+                tools3000::ocr::OcrResultWindow::instance().showWorkbenchLoading(
+                    preview, hasAnchor ? &anchorRc : nullptr);
+            });
     } else if (showResultWindow) {
-        tools3000::core::MainThreadDispatcher::instance().post([isZh, hasAnchor, anchorRc]() {
-            tools3000::ocr::OcrResultWindow::instance().showResult(
-                tools3000::core::trUtf8CstrFor(isZh, "正在识别...", "Recognizing..."),
-                hasAnchor ? &anchorRc : nullptr, {}, {}, tools3000::ocr::OcrTextSource::Loading);
-        });
+        tools3000::core::MainThreadDispatcher::instance().post(
+            [isZh, hasAnchor, anchorRc, loadingSessionToken]() {
+                if (!tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                    return;
+                }
+                tools3000::ocr::OcrResultWindow::instance().showResult(
+                    tools3000::core::trUtf8CstrFor(isZh, "正在识别...", "Recognizing..."),
+                    hasAnchor ? &anchorRc : nullptr, {}, {}, tools3000::ocr::OcrTextSource::Loading);
+            });
     } else {
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
             tools3000::core::trWCstrFor(isZh, L"正在识别...", L"Recognizing...")});
     }
 
     const DWORD startClipSeq = GetClipboardSequenceNumber();
-    g_ocrWorker.startChained([img = std::move(img), myGen, startClipSeq,
+    g_ocrWorker.startChained([img = std::move(img), myGen, startClipSeq, loadingSessionToken,
                               hasAnchor, anchorRc, presentation, useWorkbench, usePin, showResultWindow]() mutable {
         if (g_ocrTaskGeneration.load(std::memory_order_acquire) != myGen) {
             return;
@@ -1047,8 +1058,13 @@ static void startMemoryOcrTask(
             if (useWorkbench) {
                 tools3000::core::MainThreadDispatcher::instance().post(
                     [img = std::move(img), page = std::move(page), fullText = std::move(fullText), source,
-                     hasAnchor, anchorRc, resultBadge = std::move(resultBadge),
+                     hasAnchor, anchorRc, loadingSessionToken, resultBadge = std::move(resultBadge),
                      resultDetail = std::move(resultDetail)]() mutable {
+                        if (!tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                            LOG_INFO("PluginEntry: skipped late OCR workbench popup because loading window was dismissed (token={})",
+                                     loadingSessionToken);
+                            return;
+                        }
                         auto payload = buildOcrWorkbenchPayload(
                             img, std::move(page), {std::move(fullText), source},
                             std::move(resultBadge), std::move(resultDetail));
@@ -1058,7 +1074,7 @@ static void startMemoryOcrTask(
             } else if (usePin) {
                 tools3000::core::MainThreadDispatcher::instance().post(
                     [img = std::move(img), page = std::move(page), fullText = std::move(fullText), source,
-                     hasAnchor, anchorRc, resultBadge, resultDetail, showResultWindow, zh]() mutable {
+                     hasAnchor, anchorRc, loadingSessionToken, resultBadge, resultDetail, showResultWindow, zh]() mutable {
                         RECT currentAnchor = anchorRc;
                         if (!page.lines.empty() || !page.qrCodes.empty()) {
                             CaptureRegion reg{};
@@ -1076,7 +1092,8 @@ static void startMemoryOcrTask(
                                 }
                             }
                         }
-                        if (showResultWindow) {
+                        if (showResultWindow &&
+                            tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
                             tools3000::ocr::OcrResultWindow::instance().showResult(
                                 fullText.empty()
                                     ? std::string(tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized"))
@@ -3836,12 +3853,18 @@ public:
                             return;
                         }
                         if (openOcrWorkbench) {
-                            tools3000::core::MainThreadDispatcher::instance().post([imgPreview = image.clone()]() {
-                                const bool zh = tools3000::core::isUiLanguageChinese();
-                                tools3000::ocr::OcrResultWindow::instance().showWorkbenchLoading(
-                                    imgPreview, nullptr,
-                                    tools3000::core::trWCstrFor(zh, L"识别中", L"Recognizing"));
-                            });
+                            const uint64_t loadingSessionToken =
+                                tools3000::ocr::OcrResultWindow::instance().beginLoadingSession();
+                            tools3000::core::MainThreadDispatcher::instance().post(
+                                [imgPreview = image.clone(), loadingSessionToken]() {
+                                    if (!tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                                        return;
+                                    }
+                                    const bool zh = tools3000::core::isUiLanguageChinese();
+                                    tools3000::ocr::OcrResultWindow::instance().showWorkbenchLoading(
+                                        imgPreview, nullptr,
+                                        tools3000::core::trWCstrFor(zh, L"识别中", L"Recognizing"));
+                                });
                             auto page = tools3000::ocr::OcrEngine::instance().extractPage(image);
                             if (page.customVlmAttempted && !page.usedCustomVlm && !page.fallbackReason.empty()) {
                                 const bool zhNotify = isEffectiveUiChinese();
@@ -3859,7 +3882,7 @@ public:
                             auto fullText = tools3000::ocr::collectOcrPageText(page.lines, page.qrCodes);
                             const auto& ocrCfg = tools3000::core::ConfigManager::instance();
                             const bool copy = ocrCfg.get<bool>("/ocr/copyResult", true);
-                            if (copy) {
+                            if (copy && tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
                                 tools3000::ocr::copyOcrTextToClipboard(fullText.text, fullText.source, &page.lines);
                             }
                             const bool zhNow = isEffectiveUiChinese();
@@ -3869,7 +3892,12 @@ public:
                                 page.engineSources, page.elapsedMs, zhNow, badge, detail);
                             tools3000::core::MainThreadDispatcher::instance().post(
                                 [img = std::move(image), page = std::move(page), fullText = std::move(fullText),
-                                 badge = std::move(badge), detail = std::move(detail)]() mutable {
+                                 loadingSessionToken, badge = std::move(badge), detail = std::move(detail)]() mutable {
+                                    if (!tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                                        LOG_INFO("PluginEntry: skipped late file-OCR workbench popup because loading window was dismissed (token={})",
+                                                 loadingSessionToken);
+                                        return;
+                                    }
                                     auto payload = buildOcrWorkbenchPayload(
                                         img, std::move(page), std::move(fullText),
                                         std::move(badge), std::move(detail));

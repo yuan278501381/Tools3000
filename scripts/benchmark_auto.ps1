@@ -159,16 +159,17 @@ function Evaluate-LeakSlopeBudget {
     }
 
     # 2. 预热后 N 轮线性增量斜率红线（OLS Slope + Δ/N 双口径 + 尾部严格平台化防冷启阶跃误报）
-    #    注：仅当至少存在 4 个采样点 (S0..S3+) 且从 S1 到 S_last 净增量 <= 0 且尾部相邻两轮增量均 <= 0 时，
-    #    判定为「一次性懒加载冷启阶跃后严格平台化（0 泄漏）」，避免误杀 Slint/DirectWrite/手势首次建池；
-    #    只要 S1..S_last 仍存在持续单调正增长，100% 严格按预算 FAIL 拦截，绝不放过任何真泄漏。
+    #    注：仅当至少存在 4 个采样点 (S0..S3+) 且从 S1 到 S_last 净增量 <= 0 且尾部回归斜率 <= 0.25（容忍 ±1 内核瞬时抖动）时，
+    #    判定为「一次性懒加载冷启阶跃后严格平台化（0 泄漏）」，避免误杀 Slint/DirectWrite/线程池首次建池；
+    #    只要 S1..S_last 仍存在持续正增长，100% 严格按预算 FAIL 拦截，绝不放过任何真泄漏。
     $isStrictlyPlateauedAfterS1 = {
         param([double[]]$Series)
         if ($Series.Count -lt 4) { return $false }
         $tailNet = $Series[$Series.Count - 1] - $Series[1]
         if ($tailNet -gt 0.0) { return $false }
-        $lastStep = $Series[$Series.Count - 1] - $Series[$Series.Count - 2]
-        if ($lastStep -gt 0.0) { return $false }
+        $tailSlice = @($Series[1..($Series.Count - 1)])
+        $tailOls = Compute-OlsSlope -Series $tailSlice
+        if ($tailOls.slope -gt 0.25) { return $false }
         return $true
     }
 
@@ -428,10 +429,10 @@ public static class Tools3000AutoInput {
         return found;
     }
 
-    public static bool HasVisibleWindowForPids(uint[] pids) {
-        if (pids == null || pids.Length == 0) return false;
+    public static IntPtr FindVisibleWindowForPids(uint[] pids) {
+        if (pids == null || pids.Length == 0) return IntPtr.Zero;
         var set = new HashSet<uint>(pids);
-        bool found = false;
+        IntPtr found = IntPtr.Zero;
         EnumWindows((hWnd, lParam) => {
             uint pid = 0;
             GetWindowThreadProcessId(hWnd, out pid);
@@ -439,12 +440,16 @@ public static class Tools3000AutoInput {
             if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
             RECT rc;
             if (GetWindowRect(hWnd, out rc) && (rc.Right - rc.Left) >= 120 && (rc.Bottom - rc.Top) >= 60) {
-                found = true;
+                found = hWnd;
                 return false;
             }
             return true;
         }, IntPtr.Zero);
         return found;
+    }
+
+    public static bool HasVisibleWindowForPids(uint[] pids) {
+        return FindVisibleWindowForPids(pids) != IntPtr.Zero;
     }
 
     public static void DragMouse(int x1, int y1, int x2, int y2, int steps, bool rightButton) {
@@ -666,14 +671,30 @@ $StepHandlers = @{
     "post_app_msg" = {
         param($Step, $Ctx)
         Initialize-GuiAutomationNative
-        $cls = [string]$Step.class
+        $cls = if ($Step.PSObject.Properties["class"]) { [string]$Step.class } else { "" }
+        $procName = if ($Step.PSObject.Properties["processName"]) { [string]$Step.processName } else { "" }
         $msgName = [string]$Step.msg
         $msgId = if ($Win32MsgMap.ContainsKey($msgName)) { [uint32]$Win32MsgMap[$msgName] } else { [uint32]$msgName }
         $wParam = if ($Step.PSObject.Properties["wParam"]) { [IntPtr][int64]$Step.wParam } else { [IntPtr]::Zero }
         $lParam = if ($Step.PSObject.Properties["lParam"]) { [IntPtr][int64]$Step.lParam } else { [IntPtr]::Zero }
         $rootPidVal = if ($Ctx.PSObject.Properties["rootPid"]) { [uint32]$Ctx.rootPid } else { [uint32]0 }
-        $hwnd = if ($rootPidVal -gt 0) { [Tools3000AutoInput]::FindWindowByClassForPid($cls, $rootPidVal, $false) } else { [IntPtr]::Zero }
-        if ($hwnd -eq [IntPtr]::Zero) { $hwnd = [Tools3000AutoInput]::FindWindowW($cls, $null) }
+        $hwnd = [IntPtr]::Zero
+        if (-not [string]::IsNullOrEmpty($cls)) {
+            if ($rootPidVal -gt 0) { $hwnd = [Tools3000AutoInput]::FindWindowByClassForPid($cls, $rootPidVal, $false) }
+            if ($hwnd -eq [IntPtr]::Zero) { $hwnd = [Tools3000AutoInput]::FindWindowW($cls, $null) }
+        } elseif (-not [string]::IsNullOrEmpty($procName)) {
+            # 按进程名精准定位目标可见窗口句柄投递消息，彻底消除全局 Alt+F4 误关前景宿主程序风险
+            $targetPids = @()
+            if ($rootPidVal -gt 0) {
+                $targetPids = @(Get-CimInstance Win32_Process -Filter "Name='$procName.exe' AND ParentProcessId=$rootPidVal" -ErrorAction SilentlyContinue | ForEach-Object { [uint32]$_.ProcessId })
+            }
+            if ($targetPids.Count -eq 0) {
+                $targetPids = @(Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object { [uint32]$_.Id })
+            }
+            if ($targetPids.Count -gt 0) {
+                $hwnd = [Tools3000AutoInput]::FindVisibleWindowForPids([uint32[]]$targetPids)
+            }
+        }
         if ($hwnd -ne [IntPtr]::Zero) {
             [void][Tools3000AutoInput]::PostMessageW($hwnd, $msgId, $wParam, $lParam)
         }

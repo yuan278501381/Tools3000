@@ -498,4 +498,18 @@ test('8. 真实仓库 L1 静态门禁、零 Emoji 校验、PowerShell AST 与 be
   assert.equal(logicJson.graceFresh, false, '退出 200ms 内的瞬态收尾句柄应受关闭竞态宽限期保护');
   assert.equal(logicJson.graceZero, false, '尚未完成内核退出时间落盘(exitTime=0)的瞬态句柄不得误报');
   assert.equal(logicJson.graceStale, true, '退出超过宽限期(3000ms)仍未 CloseHandle 的真实僵尸句柄必须拦截');
+
+  // 6.9 防回退：禁止任何声明式基准场景发送全局 Alt+F4（容易在切焦竞态时误关前台宿主/IDE），必须使用精确窗口 WM_CLOSE
+  const regRaw = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'tests', 'benchmark', 'scenarios_registry.json'), 'utf8')
+  );
+  for (const sc of regRaw.scenarios || []) {
+    for (const step of [...(sc.setupSteps || []), ...(sc.steps || [])]) {
+      assert.notEqual(
+        String(step.keys || '').toLowerCase(),
+        'alt+f4',
+        `场景 ${sc.id} 严禁发送全局 Alt+F4，必须改用 post_app_msg + WM_CLOSE`
+      );
+    }
+  }
 });

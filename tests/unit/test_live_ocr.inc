@@ -6325,3 +6325,44 @@ TEST(OcrResultWindowImeStateTest, TracksTextInputActiveAcrossBrowseCaretFindRepl
     ASSERT_TRUE(win.commitEditTranslatedBlock("你好世界"));
     EXPECT_FALSE(win.isTextInputActive());
 }
+
+TEST(OcrResultWindowLoadingSessionTest, HideAndCleanupInvalidateInFlightLoadingTokenAndReleaseGdiSurface) {
+    using namespace tools3000::ocr;
+
+    auto& win = OcrResultWindow::instance();
+    struct CleanupGuard {
+        OcrResultWindow& w;
+        ~CleanupGuard() { w.cleanup(); }
+    } cleanupGuard{win};
+
+    // 1. 0 令牌恒为无效；开启新会话返回单调递增令牌并使旧令牌失效
+    EXPECT_FALSE(win.isLoadingSessionActive(0));
+    const uint64_t tok1 = win.beginLoadingSession();
+    ASSERT_NE(tok1, 0u);
+    EXPECT_TRUE(win.isLoadingSessionActive(tok1));
+
+    const uint64_t tok2 = win.beginLoadingSession();
+    EXPECT_GT(tok2, tok1);
+    EXPECT_FALSE(win.isLoadingSessionActive(tok1));
+    EXPECT_TRUE(win.isLoadingSessionActive(tok2));
+
+    // 2. 展示加载窗分配 GDI DIB 后，用户通过 WM_CLOSE 主动关闭 -> 令牌立即失效且 3 个 GDI 表面资源完全释放
+    cv::Mat preview(180, 320, CV_8UC3, cv::Scalar(40, 44, 52));
+    win.showWorkbenchLoading(preview);
+    ASSERT_NE(win.hwnd(), nullptr);
+    EXPECT_TRUE(win.isLoadingSessionActive(tok2));
+    EXPECT_TRUE(win.hasAllocatedSurfaceForTest());
+
+    SendMessageW(win.hwnd(), WM_CLOSE, 0, 0);
+    EXPECT_FALSE(win.isLoadingSessionActive(tok2))
+        << "Closing the OCR loading window via WM_CLOSE must invalidate in-flight loading session token";
+    EXPECT_FALSE(IsWindowVisible(win.hwnd()));
+    EXPECT_FALSE(win.hasAllocatedSurfaceForTest())
+        << "Closing OcrResultWindow must immediately release screenDc/memoryDc/DIB GDI surface";
+
+    // 3. cleanup() 同样必须使所有在途会话令牌失效
+    const uint64_t tok3 = win.beginLoadingSession();
+    EXPECT_TRUE(win.isLoadingSessionActive(tok3));
+    win.cleanup();
+    EXPECT_FALSE(win.isLoadingSessionActive(tok3));
+}

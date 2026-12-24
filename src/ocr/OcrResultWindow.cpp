@@ -113,6 +113,7 @@ void OcrResultWindow::syncImeState(bool force) noexcept {
 }
 
 void OcrResultWindow::cleanup() {
+    m_loadingSessionGeneration.fetch_add(1, std::memory_order_acq_rel);
     if (m_hwnd) {
         KillTimer(m_hwnd, FadeTimerId);
         KillTimer(m_hwnd, CopyStateTimerId);
@@ -1229,7 +1230,18 @@ void OcrResultWindow::copyLine(int lineIndex) {
     render();
 }
 
+uint64_t OcrResultWindow::beginLoadingSession() noexcept {
+    return m_loadingSessionGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+}
+
+bool OcrResultWindow::isLoadingSessionActive(uint64_t token) const noexcept {
+    return token != 0 &&
+           m_loadingSessionGeneration.load(std::memory_order_acquire) == token;
+}
+
 void OcrResultWindow::hide() {
+    // 无论窗口句柄是否已初始化，关闭/取消动作必须立即递增会话代数，阻断在途异步 OCR 完成后重新弹出已关闭窗口
+    m_loadingSessionGeneration.fetch_add(1, std::memory_order_acq_rel);
     if (!m_hwnd) return;
     if (GetCapture() == m_hwnd) ReleaseCapture();
     KillTimer(m_hwnd, FadeTimerId);
