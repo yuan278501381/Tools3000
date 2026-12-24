@@ -13733,6 +13733,22 @@ TEST(KeyboardRemapperIssue136Test, StrippedModifierTrackerPhysicalBitResolutionA
             KeyboardHook::kPhysBitLCtrl, KeyboardHook::kPhysBitLCtrl, true, KeyboardHook::kPhysBitLCtrl),
         0u);
 
+    // 3b. 补回 DOWN 后的 TOCTOU 竞态解卡策略：若补回期间部分物理键已松开（如 Shift 在宏结束毫秒间抬起），
+    //     必须精准识别出差集位图供立即补发 KEY_UP，未松开的键保持不误弹起
+    const uint8_t restoredTriad = static_cast<uint8_t>(
+        KeyboardHook::kPhysBitLCtrl | KeyboardHook::kPhysBitLAlt | KeyboardHook::kPhysBitLShift);
+    const uint8_t postWithoutShift = static_cast<uint8_t>(
+        KeyboardHook::kPhysBitLCtrl | KeyboardHook::kPhysBitLAlt);
+    EXPECT_EQ(
+        KeyboardRemapper::computeStuckRestoreBitsAfterSend(restoredTriad, postWithoutShift, true),
+        KeyboardHook::kPhysBitLShift);
+    EXPECT_EQ(
+        KeyboardRemapper::computeStuckRestoreBitsAfterSend(restoredTriad, restoredTriad, true),
+        0u);
+    EXPECT_EQ(
+        KeyboardRemapper::computeStuckRestoreBitsAfterSend(restoredTriad, 0u, false),
+        0u);
+
     // 4. 内置按键合成命令白名单完整性校验（覆盖关闭窗口/标签页/虚拟桌面/媒体音量/删除退格/快捷翻译/首尾滚动）
     EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::CloseWindow));
     EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::CloseTab));
