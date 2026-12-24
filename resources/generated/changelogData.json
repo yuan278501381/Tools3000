@@ -7,14 +7,14 @@
       "version": "1.7.19",
       "tag": "v1.7.19",
       "kind": "patch",
-      "publishedAt": "2026-12-24T15:37:32+08:00",
+      "publishedAt": "2026-12-24T16:12:22+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.19**（以已正式发布的 **v1.7.18** 为对比基线）。本次版本全面重塑了 **多显示器截屏硬件加速流畅度**、**贴图折叠智能缩略图与丝滑拖拽**、**截图选区比例快速选择**、**To Do 侧栏呼吸感与详情一致性**、**Picasa 看图器全天候黑曜石微晶文件名胶囊**，并集中修复了 **CPU 离线 OCR 无结果**、**`Win+V` 录制变 `Win+0xE8`**、**浏览器通用手势不生效**、**QuickLook 长文本折行与横滚**、**另存为自定义命名继承与实时编辑器** 及 **视频网站卡片识别闪烁** 等高频问题：",
         "counts": {
           "feature": 1,
-          "improvement": 6,
+          "improvement": 7,
           "fix": 4,
-          "total": 11
+          "total": 12
         },
         "sections": [
           {
@@ -103,6 +103,14 @@
             ]
           },
           {
+            "title": "全局热键命名空间治理：录屏 / OCR 默认键撤离浏览器与 IDE 冲突区 + 冲突预警一键换键",
+            "category": "improvement",
+            "items": [
+              "**默认录屏与 OCR 热键迁入无冲突领地**：将默认常驻全局快捷键 **「录制 / 停止」**（`Ctrl+Shift+R` -> **`Alt+Shift+R`**）与 **「截屏文字识别 OCR」**（`Ctrl+Shift+O` -> **`Alt+Shift+O`**）迁出浏览器/IDE 高频 `Ctrl+Shift+<字母>` 黄金领地，彻底避免在浏览器按 `Ctrl+Shift+R` 强制刷新（含第三方鼠标手势画「倒V」触发强制刷新）、IDE 全局替换/符号跳转、浏览器书签管理及 Picasa 看图器内逆时针旋转时被误截胡唤起录屏或 OCR；老用户已保存的自定义键位绝不静默篡改，录屏进行中提示亦动态显示真实快捷键。",
+              "**主流应用快捷键冲突预警与一键安全换键**：在「设置 -> 快捷键中心」、各子页快捷键设置行及「单热键应用避让」弹窗（新增常用浏览器一键勾选）中，对 10 组主流浏览器/IDE 高频常驻 `Ctrl+Shift+*` 组合提供温和冲突预警（自动豁免「仅会话生效」热键），并支持防二次内部碰撞的 **一键改用推荐安全键**。"
+            ]
+          },
+          {
             "title": "修复鼠标手势「浏览器通用」在 Chrome / Edge 中无法生效",
             "category": "fix",
             "attribution": {
@@ -143,9 +151,9 @@
         "summary": "Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release delivers a ground-up **Multi-Monitor Hardware-Accelerated Capture Overlay**, **Smart Folded Pin Thumbnails with Hover Quick-Peek & Smooth Dragging**, **One-Click Capture Aspect Ratio Presets**, **To Do Sidebar & Master-Detail Context Polish**, **Picasa All-Weather Obsidian Caption Pill**, and targeted fixes for **CPU Offline OCR**, **`Win+V` Shortcut Recording**, **Browser Universal Mouse Gestures**, **QuickLook Long-Line Word Wrap & Horizontal Scroll**, **Save As Live Filename Template Editor**, and **Web Video Card Detection Anti-Flicker**:",
         "counts": {
           "feature": 1,
-          "improvement": 10,
+          "improvement": 11,
           "fix": 0,
-          "total": 11
+          "total": 12
         },
         "sections": [
           {
@@ -231,6 +239,14 @@
             },
             "items": [
               "**No More `Win+0xE8` Corruption**: Hardened the low-level hotkey recorder, serializer, IPC handler, and Settings UI to filter out Windows reserved/unassigned virtual keys (`0xE8`, `0xFC`, `0xFF`, etc.) and internal menu-suppression pulses—so recording `Win+V` (or `Win+S` / `Win+Shift+S`) cleanly saves and takes over `Win+V` without popping up the Windows Clipboard panel or leaking mask keys."
+            ]
+          },
+          {
+            "title": "Global Hotkey Namespace Cleanup & Mainstream App Conflict Advisory",
+            "category": "improvement",
+            "items": [
+              "**Conflict-Free Default Hotkeys for Screen Recording & OCR**: Moved the default global shortcuts for **Record / Stop** (`Ctrl+Shift+R` -> **`Alt+Shift+R`**) and **OCR Capture** (`Ctrl+Shift+O` -> **`Alt+Shift+O`**) out of the browser/IDE `Ctrl+Shift+<letter>` zone—preventing accidental screen recording triggers when hard-reloading browsers (including third-party mouse gestures such as inverted-V), replacing across files in IDEs, opening bookmarks, jumping to symbols in VS Code, or rotating/OCR-ing inside Picasa Viewer. Existing user custom bindings are preserved untouched.",
+              "**Mainstream App Conflict Advisory & One-Click Safe Rebind**: Added an intelligent conflict advisory engine in *Settings -> Shortcuts*, individual shortcut rows, and the *Per-Shortcut App Exclusions* modal (now also including one-click browser quick-presets) for 10 common browser/IDE `Ctrl+Shift+*` chords—automatically exempting session-only shortcuts (such as `Record Pause`) and offering a collision-free one-click switch to a recommended safe shortcut."
             ]
           },
           {
