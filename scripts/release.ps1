@@ -85,7 +85,24 @@ if (-not (Test-Path -LiteralPath $VersionFile)) {
 $CurrentVersion = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
 $ReleaseDir = Join-Path $ScriptDir "release_assets"
 $StageManifestPath = Join-Path $ReleaseDir "release_stage_manifest.json"
+$ManifestSigner = Join-Path $ScriptDir "scripts\sign-release-manifest.mjs"
+$RequiresPublishedSig = (-not $LocalOnly -and -not $SkipGitHubPublish -and -not $StageOnly)
+$ChecksumSigFile = ""
 $HashTableRows = @()
+
+# 发版前置安全门禁：凡公开发布 GitHub Release 必须具备 Node.js、sign-release-manifest.mjs 以及 Ed25519 签发能力，
+# 防止在不可变 Release 锁定后缺失 SHA256SUMS.txt.sig 导致全量应用内自动更新断链。
+if ($RequiresPublishedSig) {
+    if (-not (Test-Path -LiteralPath $ManifestSigner -PathType Leaf)) {
+        throw "安全拦截：找不到官方清单签名脚本 ($ManifestSigner)，禁止发布缺少 SHA256SUMS.txt.sig 的正式版本。"
+    }
+    if (-not (Get-Command "node" -ErrorAction SilentlyContinue)) {
+        throw "安全拦截：未检测到 Node.js，无法执行 scripts/sign-release-manifest.mjs 签发与验签 SHA256SUMS.txt.sig。"
+    }
+    if (-not $Promote -and [string]::IsNullOrWhiteSpace($env:RELEASE_ED25519_PRIVATE_KEY)) {
+        throw "安全拦截：公开发布必须配置环境变量 RELEASE_ED25519_PRIVATE_KEY 以签发 SHA256SUMS.txt.sig（应用内自动更新验签必需）；若仅本地演练请使用 -LocalOnly 或 -StageOnly。"
+    }
+}
 
 if ($Promote) {
     Write-Host "[PROMOTE] 正在执行 Build-Once 密码学防篡改核验 (0 编译 · 0 重测)..." -ForegroundColor Cyan
@@ -125,8 +142,31 @@ if ($Promote) {
     $TargetSetup = Join-Path $ScriptDir ($StagedManifest.artifacts.setupExe.relativePath -replace '/', '\')
     $TargetZip = Join-Path $ScriptDir ($StagedManifest.artifacts.portableZip.relativePath -replace '/', '\')
     $ChecksumFile = Join-Path $ScriptDir ($StagedManifest.artifacts.checksums.relativePath -replace '/', '\')
+    $ChecksumSigFile = if ($StagedManifest.artifacts.PSObject.Properties["checksumsSig"] -and $StagedManifest.artifacts.checksumsSig -and -not [string]::IsNullOrWhiteSpace($StagedManifest.artifacts.checksumsSig.relativePath)) {
+        Join-Path $ScriptDir ($StagedManifest.artifacts.checksumsSig.relativePath -replace '/', '\')
+    } else {
+        "$ChecksumFile.sig"
+    }
     $ExpectedSetupExe = $TargetSetup
     $ExpectedPortableZip = $TargetZip
+
+    # 晋升前 Ed25519 清单签名门禁：在合并 main 或创建 Tag 前确保 SHA256SUMS.txt.sig 已签发并通过密码学闭环验签
+    $ChecksumDir = Split-Path -Parent $ChecksumFile
+    if ($RequiresPublishedSig) {
+        if (-not (Test-Path -LiteralPath $ChecksumSigFile -PathType Leaf)) {
+            if ([string]::IsNullOrWhiteSpace($env:RELEASE_ED25519_PRIVATE_KEY)) {
+                throw "晋升失败：暂存资产缺少 $ChecksumSigFile 且未配置 RELEASE_ED25519_PRIVATE_KEY，拒绝在无 Ed25519 签名的情况下晋升公开发布！"
+            }
+            Write-Host "[SIGN] 暂存期未预签发 .sig，正在晋升前为 SHA256SUMS.txt 补签 Ed25519 签名..." -ForegroundColor Cyan
+            & node $ManifestSigner sign --manifest $ChecksumFile --out $ChecksumSigFile
+            if ($LASTEXITCODE -ne 0) { throw "晋升前 Ed25519 清单签名失败 (exit=$LASTEXITCODE)！" }
+        }
+        & node $ManifestSigner verify --manifest $ChecksumFile --sig $ChecksumSigFile --artifacts-dir $ChecksumDir
+        if ($LASTEXITCODE -ne 0) { throw "晋升前 Ed25519 清单签名与产物哈希闭环验签失败 (exit=$LASTEXITCODE)！" }
+    } elseif ((Test-Path -LiteralPath $ChecksumSigFile -PathType Leaf) -and (Test-Path -LiteralPath $ManifestSigner -PathType Leaf) -and (Get-Command "node" -ErrorAction SilentlyContinue)) {
+        & node $ManifestSigner verify --manifest $ChecksumFile --sig $ChecksumSigFile --artifacts-dir $ChecksumDir
+        if ($LASTEXITCODE -ne 0) { throw "暂存 Ed25519 清单签名校验失败 (exit=$LASTEXITCODE)！" }
+    }
 
     # 实时复验外层安装包与全部 deploy_dist 二进制的 Authenticode 签名及 ProductVersion（绝不盲信陈旧标记）
     $SignedReleaseInputs = @(
@@ -670,7 +710,7 @@ foreach ($BuiltExe in @("deploy_dist\Tools3000.exe", "deploy_dist\Tools3000_Gpui
 & pwsh -File (Join-Path $ScriptDir "scripts\verify-version.ps1") -Tag $TargetTag -RequireBinary
 if ($LASTEXITCODE -ne 0) { throw "版本号单一事实源全链路校验 (verify-version.ps1) 失败！" }
 
-# 9. 资产归档与 SHA256 校验和生成（严格精简为规范 3 件套：带版本号安装包、便携包与 SHA256SUMS.txt）
+# 9. 资产归档、SHA256 校验和与 Ed25519 清单签名生成（规范 4 件套：带版本号安装包、便携包、SHA256SUMS.txt 与 SHA256SUMS.txt.sig）
 $ReleaseDir = Join-Path $ScriptDir "release_assets"
 Remove-ProjectArtifactDirectorySafely -ProjectRoot $ScriptDir -RelativePath "release_assets"
 New-Item -ItemType Directory -Path $ReleaseDir | Out-Null
@@ -697,8 +737,29 @@ Get-ChildItem -Path $ReleaseDir -File | Where-Object { $_.Name -like "Tools3000-
     $HashTableRows += "| ``$($_.Name)`` | ``$Hash`` | [VirusTotal 查验](https://www.virustotal.com/gui/file/$Hash) |"
 }
 $ChecksumFile = "$ReleaseDir\SHA256SUMS.txt"
-$Checksums | Out-File -FilePath $ChecksumFile -Encoding utf8
-Write-Host "[OK] 发布资产 3 件套已就绪并生成 SHA256 校验和" -ForegroundColor Green
+$ChecksumContent = ($Checksums -join "`n") + "`n"
+[System.IO.File]::WriteAllText($ChecksumFile, $ChecksumContent, [System.Text.Encoding]::ASCII)
+
+$ChecksumSigFile = "$ReleaseDir\SHA256SUMS.txt.sig"
+$ChecksumSigRelPath = ""
+if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_ED25519_PRIVATE_KEY)) {
+    if (-not (Test-Path -LiteralPath $ManifestSigner -PathType Leaf)) {
+        throw "找不到官方清单签名脚本: $ManifestSigner"
+    }
+    if (-not (Get-Command "node" -ErrorAction SilentlyContinue)) {
+        throw "未检测到 Node.js，无法执行 scripts/sign-release-manifest.mjs"
+    }
+    & node $ManifestSigner sign --manifest $ChecksumFile --out $ChecksumSigFile
+    if ($LASTEXITCODE -ne 0) { throw "Ed25519 清单签名失败 (exit=$LASTEXITCODE)！" }
+    & node $ManifestSigner verify --manifest $ChecksumFile --sig $ChecksumSigFile --artifacts-dir $ReleaseDir
+    if ($LASTEXITCODE -ne 0) { throw "Ed25519 清单签名与产物哈希闭环验签失败 (exit=$LASTEXITCODE)！" }
+    $ChecksumSigRelPath = "release_assets/SHA256SUMS.txt.sig"
+    Write-Host "[OK] 发布资产 4 件套已就绪并通过 Ed25519 清单签名与 SHA-256 闭环验签" -ForegroundColor Green
+} elseif ($RequiresPublishedSig) {
+    throw "安全拦截：缺少环境变量 RELEASE_ED25519_PRIVATE_KEY，无法生成 SHA256SUMS.txt.sig，拒绝公开发布！"
+} else {
+    Write-Host "[WARN] 未配置 RELEASE_ED25519_PRIVATE_KEY，已跳过 SHA256SUMS.txt.sig 生成（仅允许 -StageOnly / -LocalOnly / -SkipGitHubPublish 本地预演；正式公开发布时将强制拦截）" -ForegroundColor Yellow
+}
 
 # 签发密码学暂存凭证 release_stage_manifest.json（供 -Promote 零重编 10 秒晋升验真）
 $StagedHeadCommit = (git rev-parse HEAD).Trim()
@@ -714,6 +775,7 @@ $null = Write-ReleaseStageManifest `
     -SetupExeRelPath "release_assets/Tools3000-$TargetTag-Setup.exe" `
     -PortableZipRelPath "release_assets/Tools3000-$TargetTag-win-x64-portable.zip" `
     -ChecksumsRelPath "release_assets/SHA256SUMS.txt" `
+    -ChecksumSigRelPath $ChecksumSigRelPath `
     -BinaryRelPaths @("deploy_dist/Tools3000.exe", "deploy_dist/Tools3000_GpuiHost.exe", "deploy_dist/Tools3000_Service.exe", "deploy_dist/Tools3000Core.dll", "deploy_dist/Tools3000_Picasa_Viewer.exe", "deploy_dist/Tools3000_WindowKit.exe", "deploy_dist/Tools3000_ClipboardUi.dll") `
     -IsPreRelease $IsPreRelease
 Write-Host "[OK] 已签发密码学暂存凭证: release_assets\release_stage_manifest.json (tree=$($StagedTreeHash.Substring(0,12)))" -ForegroundColor Green
@@ -822,7 +884,13 @@ if (-not $LocalOnly) {
 
 # 11. GitHub Release 官方发布 — 强制三步草稿原子流 (draft=true -> 上传逐字节验真 -> PATCH draft=false)
 if (-not $LocalOnly -and -not $SkipGitHubPublish) {
-    Write-Host "[GITHUB] 以不可变三步草稿原子流发布官方 GitHub Release ($TargetTag)..." -ForegroundColor Cyan
+    if ([string]::IsNullOrWhiteSpace($ChecksumSigFile) -or -not (Test-Path -LiteralPath $ChecksumSigFile -PathType Leaf)) {
+        throw "发布前终审失败：缺少官方 Ed25519 签名文件 ($ChecksumSigFile)，禁止发布残缺的不可变 GitHub Release！"
+    }
+    & node $ManifestSigner verify --manifest $ChecksumFile --sig $ChecksumSigFile --artifacts-dir (Split-Path -Parent $ChecksumFile)
+    if ($LASTEXITCODE -ne 0) { throw "发布前终审失败：SHA256SUMS.txt.sig 验签未通过 (exit=$LASTEXITCODE)！" }
+
+    Write-Host "[GITHUB] 以不可变三步草稿原子流发布官方 GitHub Release ($TargetTag, 4 件套含 SHA256SUMS.txt.sig)..." -ForegroundColor Cyan
     $ActualTitle = if (-not [string]::IsNullOrWhiteSpace($ReleaseTitle)) {
         $ReleaseTitle
     } else {
@@ -837,7 +905,8 @@ if (-not $LocalOnly -and -not $SkipGitHubPublish) {
             "--notes-file", $NotesFile,
             "--asset", $TargetSetup,
             "--asset", $TargetZip,
-            "--asset", $ChecksumFile
+            "--asset", $ChecksumFile,
+            "--asset", $ChecksumSigFile
         )
         if ($IsPreRelease) {
             $PublishNodeArgs += @("--prerelease", "--no-latest")
@@ -855,12 +924,12 @@ if (-not $LocalOnly -and -not $SkipGitHubPublish) {
             throw "GitHub Release $TargetTag 已存在；正式发布资产不可覆盖。"
         }
         if ($IsPreRelease) {
-            gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile --draft --prerelease --title $ActualTitle --notes-file $NotesFile
+            gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile $ChecksumSigFile --draft --prerelease --title $ActualTitle --notes-file $NotesFile
             if ($LASTEXITCODE -ne 0) { throw "创建草稿 GitHub Pre-release 失败！" }
             gh release edit $TargetTag --draft=false --prerelease
             if ($LASTEXITCODE -ne 0) { throw "将草稿 GitHub Pre-release 切换为公开测试版失败！" }
         } else {
-            gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile --draft --title $ActualTitle --notes-file $NotesFile
+            gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile $ChecksumSigFile --draft --title $ActualTitle --notes-file $NotesFile
             if ($LASTEXITCODE -ne 0) { throw "创建草稿 GitHub Release 失败！" }
             gh release edit $TargetTag --draft=false --latest
             if ($LASTEXITCODE -ne 0) { throw "将草稿 GitHub Release 切换为正式版失败！" }
@@ -877,7 +946,8 @@ if (-not $LocalOnly -and -not $SkipGitHubPublish) {
             "--tag", $TargetTag,
             "--asset", $TargetSetup,
             "--asset", $TargetZip,
-            "--asset", $ChecksumFile
+            "--asset", $ChecksumFile,
+            "--asset", $ChecksumSigFile
         )
         & node @R2UploadArgs
         if ($LASTEXITCODE -ne 0) {

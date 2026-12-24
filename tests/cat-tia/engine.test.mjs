@@ -410,11 +410,13 @@ test('8. ReleasePromotion.ps1 密码学暂存凭证 Fail-Closed 防篡改与分�
     const setupRel = 'release_assets/Tools3000-v1.6.22-Setup.exe';
     const zipRel = 'release_assets/Tools3000-v1.6.22-win-x64-portable.zip';
     const sumsRel = 'release_assets/SHA256SUMS.txt';
+    const sigRel = 'release_assets/SHA256SUMS.txt.sig';
     const binRel = 'deploy_dist/Tools3000.exe';
     const manifestRel = 'release_assets/release_stage_manifest.json';
 
     writeFile(path.join(tmp, setupRel), 'FAKE-SIGNED-SETUP-PAYLOAD-1.6.22');
     writeFile(path.join(tmp, zipRel), 'FAKE-SIGNED-PORTABLE-PAYLOAD-1.6.22');
+    writeFile(path.join(tmp, sigRel), 'tools3000-ed25519-v1 t3k-rel-2026 AAAA\n');
     writeFile(path.join(tmp, binRel), 'FAKE-MAIN-EXE-PAYLOAD-1.6.22');
 
     const psCode = `
@@ -424,12 +426,14 @@ test('8. ReleasePromotion.ps1 密码学暂存凭证 Fail-Closed 防篡改与分�
       $setupAbs = Join-Path $root "${setupRel}"
       $zipAbs = Join-Path $root "${zipRel}"
       $sumsAbs = Join-Path $root "${sumsRel}"
+      $sigAbs = Join-Path $root "${sigRel}"
       $manifestAbs = Join-Path $root "${manifestRel}"
 
       $hSetup = Get-FileSha256Lower -FilePath $setupAbs
       $hZip = Get-FileSha256Lower -FilePath $zipAbs
       @("$hSetup  Tools3000-v1.6.22-Setup.exe", "$hZip  Tools3000-v1.6.22-win-x64-portable.zip") | Out-File -FilePath $sumsAbs -Encoding utf8
 
+      # 0. 无 .sig 的旧凭证：默认兼容，但启用 -RequireChecksumSig 时必须 Fail-Closed 拒绝
       $null = Write-ReleaseStageManifest \`
         -ProjectRoot $root \`
         -ManifestPath $manifestAbs \`
@@ -442,12 +446,32 @@ test('8. ReleasePromotion.ps1 密码学暂存凭证 Fail-Closed 防篡改与分�
         -PortableZipRelPath '${zipRel}' \`
         -ChecksumsRelPath '${sumsRel}' \`
         -BinaryRelPaths @('${binRel}')
+      $missingSigReject = Test-ReleaseStageManifest -ProjectRoot $root -ManifestPath $manifestAbs \`
+        -CurrentHeadCommit 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \`
+        -CurrentTreeHash 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \`
+        -CurrentVersion '1.6.22' -MainIsAncestorOfHead $true -RequireChecksumSig $true
+      if ($missingSigReject.Valid) { throw "Expected missing checksumsSig rejection when RequireChecksumSig=true" }
+
+      # 完整 4 件套凭证（含 SHA256SUMS.txt.sig）
+      $null = Write-ReleaseStageManifest \`
+        -ProjectRoot $root \`
+        -ManifestPath $manifestAbs \`
+        -TargetVersion '1.6.22' \`
+        -TargetTag 'v1.6.22' \`
+        -SourceBranch 'feat/demo' \`
+        -HeadCommit 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \`
+        -CodeTreeHash 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \`
+        -SetupExeRelPath '${setupRel}' \`
+        -PortableZipRelPath '${zipRel}' \`
+        -ChecksumsRelPath '${sumsRel}' \`
+        -ChecksumSigRelPath '${sigRel}' \`
+        -BinaryRelPaths @('${binRel}')
 
       $ok = Test-ReleaseStageManifest -ProjectRoot $root -ManifestPath $manifestAbs \`
         -CurrentHeadCommit 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \`
         -CurrentTreeHash 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \`
-        -CurrentVersion '1.6.22' -MainIsAncestorOfHead $true
-      if (-not $ok.Valid) { throw "Expected valid manifest, got: $($ok.Reason)" }
+        -CurrentVersion '1.6.22' -MainIsAncestorOfHead $true -RequireChecksumSig $true
+      if (-not $ok.Valid) { throw "Expected valid 4-asset manifest, got: $($ok.Reason)" }
 
       # 1. 源码树变动 1 位必须拒绝
       $badTree = Test-ReleaseStageManifest -ProjectRoot $root -ManifestPath $manifestAbs \`
@@ -470,7 +494,16 @@ test('8. ReleasePromotion.ps1 密码学暂存凭证 Fail-Closed 防篡改与分�
         -CurrentVersion '1.6.23' -MainIsAncestorOfHead $true
       if ($badVer.Valid) { throw "Expected version mismatch rejection" }
 
-      # 4. 篡改安装包 1 个字节必须拒绝
+      # 4. 篡改签名文件 1 个字节必须拒绝
+      [System.IO.File]::WriteAllText($sigAbs, 'tools3000-ed25519-v1 t3k-rel-2026 AAAB' + "\`n", [System.Text.Encoding]::UTF8)
+      $badSigHash = Test-ReleaseStageManifest -ProjectRoot $root -ManifestPath $manifestAbs \`
+        -CurrentHeadCommit 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \`
+        -CurrentTreeHash 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \`
+        -CurrentVersion '1.6.22' -MainIsAncestorOfHead $true -RequireChecksumSig $true
+      if ($badSigHash.Valid) { throw "Expected 1-byte checksumsSig tamper rejection" }
+      [System.IO.File]::WriteAllText($sigAbs, 'tools3000-ed25519-v1 t3k-rel-2026 AAAA' + "\`n", [System.Text.Encoding]::UTF8)
+
+      # 5. 篡改安装包 1 个字节必须拒绝
       [System.IO.File]::WriteAllText($setupAbs, 'FAKE-SIGNED-SETUP-PAYLOAD-1.6.2X', [System.Text.Encoding]::UTF8)
       $badHash = Test-ReleaseStageManifest -ProjectRoot $root -ManifestPath $manifestAbs \`
         -CurrentHeadCommit 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \`

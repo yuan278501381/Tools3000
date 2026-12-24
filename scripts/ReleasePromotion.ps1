@@ -255,6 +255,7 @@ function Write-ReleaseStageManifest {
         [Parameter(Mandatory = $true)][string]$SetupExeRelPath,
         [Parameter(Mandatory = $true)][string]$PortableZipRelPath,
         [Parameter(Mandatory = $true)][string]$ChecksumsRelPath,
+        [string]$ChecksumSigRelPath = "",
         [Parameter(Mandatory = $true)][string[]]$BinaryRelPaths,
         [bool]$IsPreRelease = $false
     )
@@ -309,6 +310,9 @@ function Write-ReleaseStageManifest {
         }
         binaries        = $binaries
     }
+    if (-not [string]::IsNullOrWhiteSpace($ChecksumSigRelPath)) {
+        $manifest.artifacts["checksumsSig"] = (& $makeFileEntry $ChecksumSigRelPath $false)
+    }
 
     $manifestDir = Split-Path -Parent $ManifestPath
     if (-not (Test-Path -LiteralPath $manifestDir)) {
@@ -329,7 +333,8 @@ function Test-ReleaseStageManifest {
         [Parameter(Mandatory = $true)][string]$CurrentHeadCommit,
         [Parameter(Mandatory = $true)][string]$CurrentTreeHash,
         [Parameter(Mandatory = $true)][string]$CurrentVersion,
-        [Parameter(Mandatory = $true)][bool]$MainIsAncestorOfHead
+        [Parameter(Mandatory = $true)][bool]$MainIsAncestorOfHead,
+        [bool]$RequireChecksumSig = $false
     )
 
     $fail = {
@@ -382,8 +387,13 @@ function Test-ReleaseStageManifest {
         return (& $fail "暂存发布凭证未包含完整的签名、实机冒烟与 E2E 门禁通过标记，禁止晋升")
     }
 
-    # 校验全部发布资产 3 件套的物理存在、字节大小与 SHA-256
-    foreach ($slotName in @("setupExe", "portableZip", "checksums")) {
+    # 校验全部发布资产（安装包、便携包、SHA256SUMS.txt 以及可选/必需的 SHA256SUMS.txt.sig）的物理存在、字节大小与 SHA-256
+    $artifactSlots = @("setupExe", "portableZip", "checksums")
+    $hasChecksumSigSlot = ($null -ne $manifest.artifacts) -and ($null -ne $manifest.artifacts.PSObject.Properties["checksumsSig"]) -and ($null -ne $manifest.artifacts.checksumsSig)
+    if ($hasChecksumSigSlot -or $RequireChecksumSig) {
+        $artifactSlots += "checksumsSig"
+    }
+    foreach ($slotName in $artifactSlots) {
         $entry = $manifest.artifacts.$slotName
         if ($null -eq $entry -or [string]::IsNullOrWhiteSpace($entry.relativePath)) {
             return (& $fail "暂存发布凭证缺少必需资产声明: artifacts.$slotName")
