@@ -11320,5 +11320,20 @@
     "luaTimeoutErr": "Lua スクリプトがタイムアウトしました（5秒保護で中断）",
     "luaSampleMdList": "Markdown 番号付きリスト",
     "shapeZ": "Z 字形"
+  },
+  "hotkeys": {
+    "appConflictBadge": "主要アプリと競合しやすい",
+    "switchToRecommended": "{{combo}} に変更",
+    "advisoryModalTitle": "主要アプリのショートカット競合アドバイス",
+    "advisoryCtrlShiftR": "ブラウザのスーパーリロード（外部マウスジェスチャー含む）、IDE の一括置換、ビューアーの左回転と競合しやすいキーです",
+    "advisoryCtrlShiftO": "ブラウザのブックマークマネージャ、VS Code のシンボル移動、ビューアーの OCR と競合しやすいキーです",
+    "advisoryCtrlShiftP": "VS Code / Cursor / DevTools のコマンドパレットおよびシステム印刷ダイアログと競合しやすいキーです",
+    "advisoryCtrlShiftT": "ブラウザの「閉じたタブを再度開く」ショートカットと競合しやすいキーです",
+    "advisoryCtrlShiftN": "ブラウザのシークレットウィンドウおよびエクスプローラーの「新しいフォルダー」と競合しやすいキーです",
+    "advisoryCtrlShiftI": "ブラウザおよび Electron アプリの開発者ツール（DevTools）と競合しやすいキーです",
+    "advisoryCtrlShiftS": "ブラウザのウェブキャプチャやエディター/デザインツールの「名前を付けて保存」と競合しやすいキーです",
+    "advisoryCtrlShiftF": "VS Code / JetBrains のプロジェクト全体検索と競合しやすいキーです",
+    "advisoryCtrlShiftC": "ブラウザの要素検証およびターミナルのコピーと競合しやすいキーです",
+    "advisoryCtrlShiftV": "システム共通の「プレーンテキストとして貼り付け」と競合しやすいキーです"
   }
 }

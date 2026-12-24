@@ -559,9 +559,11 @@ void startRecordingForRegion(const CaptureRegion& rawRegion, const RecordSetupOp
             SetWindowPos(indHwnd, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
         }
-        const bool isZh = tools3000::core::isUiLanguageChinese();
-        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            tools3000::core::trWCstrFor(isZh, L"正在录屏中，请点击顶部红色停止按钮或按 Ctrl+Shift+R 结束保存", L"Recording in progress — click the red Stop button or press Ctrl+Shift+R")});
+        const std::string stopKey = tools3000::core::HotkeyManager::instance().resolveHotkeyDisplayString("Record", "Alt+Shift+R");
+        const std::wstring toastMsg = stopKey.empty()
+            ? tools3000::core::trW(L"正在录屏中，请点击顶部红色停止按钮结束保存", L"Recording in progress — click the red Stop button to stop and save")
+            : tools3000::core::trFmtW(L"正在录屏中，请点击顶部红色停止按钮或按 {0} 结束保存", L"Recording in progress — click the red Stop button or press {0}", {tools3000::core::WinUtils::utf8ToWstring(stopKey)});
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{toastMsg});
         return;
     }
 
@@ -1743,7 +1745,7 @@ public:
                 tools3000::capture::ScreenCapture::instance().startCapture(opts);
             });
         }
-        hotkeys.registerHotkey("Record", configuredHotkey("Record", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Shift, 'R'}), []() {
+        hotkeys.registerHotkey("Record", configuredHotkey("Record", {tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, 'R'}), []() {
             toggleRecording(isModifierChordFullscreenAllowedForHotkey("Record"));
         });
         hotkeys.registerHotkey("Quick Fullscreen Record", configuredHotkey("Quick Fullscreen Record", {}), []() {
@@ -1757,7 +1759,7 @@ public:
             ScreenRecorder::instance().requestSnapshot();
         });
         hotkeys.setHotkeyScope("Record Snapshot", "recording");
-        hotkeys.registerHotkey("OCR", configuredHotkey("OCR", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Shift, 'O'}), []() {
+        hotkeys.registerHotkey("OCR", configuredHotkey("OCR", {tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, 'O'}), []() {
             triggerOcrCapture(std::nullopt, isModifierChordFullscreenAllowedForHotkey("OCR"));
         });
         hotkeys.registerHotkey("Pin Toggle", configuredHotkey("Pin Toggle", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, 'X'}), []() {

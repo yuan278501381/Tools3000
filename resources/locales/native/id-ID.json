@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "Gagal menginisialisasi encoder perekaman. Ganti format atau coba lagi",
   "Recording Format": "Format Perekaman",
   "Recording Frame Rate": "Laju Bingkai Perekaman",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "Perekaman sedang berlangsung — klik tombol Henti merah atau tekan Ctrl+Shift+R",
   "Recording Not Exported": "Rekaman Belum Diekspor",
   "Recording Paste Queue": "Merekam Antrean Tempel",
   "Recording paused": "Perekaman dijeda",
@@ -1968,5 +1967,7 @@
   "Aspect Ratio": "Rasio Aspek",
   "Ratio": "Rasio",
   "Swap": "Tukar",
-  "Swapped selection orientation": "Orientasi pilihan ditukar"
+  "Swapped selection orientation": "Orientasi pilihan ditukar",
+  "Recording in progress — click the red Stop button or press {0}": "Perekaman sedang berlangsung — klik tombol Henti merah atau tekan {0}",
+  "Recording in progress — click the red Stop button to stop and save": "Perekaman sedang berlangsung — klik tombol Henti merah untuk berhenti dan menyimpan"
 }

@@ -37,15 +37,19 @@ Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release de
 8. **Reliable `Win+V` Shortcut Recording & Reserved-Key Guard (`#482` — thanks `@LiangDongXing-cn`)**
    - **No More `Win+0xE8` Corruption**: Hardened the low-level hotkey recorder, serializer, IPC handler, and Settings UI to filter out Windows reserved/unassigned virtual keys (`0xE8`, `0xFC`, `0xFF`, etc.) and internal menu-suppression pulses—so recording `Win+V` (or `Win+S` / `Win+Shift+S`) cleanly saves and takes over `Win+V` without popping up the Windows Clipboard panel or leaking mask keys.
 
-9. **Browser Universal Mouse Gesture Profile Fix (`#481`)**
+9. **Global Hotkey Namespace Cleanup & Mainstream App Conflict Advisory**
+   - **Conflict-Free Default Hotkeys for Screen Recording & OCR**: Moved the default global shortcuts for **Record / Stop** (`Ctrl+Shift+R` -> **`Alt+Shift+R`**) and **OCR Capture** (`Ctrl+Shift+O` -> **`Alt+Shift+O`**) out of the browser/IDE `Ctrl+Shift+<letter>` zone—preventing accidental screen recording triggers when hard-reloading browsers (including third-party mouse gestures such as inverted-V), replacing across files in IDEs, opening bookmarks, jumping to symbols in VS Code, or rotating/OCR-ing inside Picasa Viewer. Existing user custom bindings are preserved untouched.
+   - **Mainstream App Conflict Advisory & One-Click Safe Rebind**: Added an intelligent conflict advisory engine in *Settings -> Shortcuts*, individual shortcut rows, and the *Per-Shortcut App Exclusions* modal (now also including one-click browser quick-presets) for 10 common browser/IDE `Ctrl+Shift+*` chords—automatically exempting session-only shortcuts (such as `Record Pause`) and offering a collision-free one-click switch to a recommended safe shortcut.
+
+10. **Browser Universal Mouse Gesture Profile Fix (`#481`)**
    - **Automatic Routing Across 22 Mainstream Browsers**: Fixed an issue where rules configured under *Mouse Gesture -> Browser Universal* did not activate in Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Arc, 360/QQ/Quark, and other mainstream browsers.
    - **Deterministic Priority & Safe Migration**: Explicit per-app disable rules and dedicated single-browser profiles continue to take precedence over *Browser Universal*, while legacy out-of-the-box `D-R = Paste` overrides are cleanly retired so existing users keep their global `D-R` (Close Tab) workflow intact.
 
-10. **QuickLook Long-Line Word Wrap & Five-Way Horizontal Scrolling (`#479` — thanks `@17351590701`)**
+11. **QuickLook Long-Line Word Wrap & Five-Way Horizontal Scrolling (`#479` — thanks `@17351590701`)**
     - **Working Soft Word Wrap & Plain-Text Default**: Fixed an issue where clicking **Word Wrap** on long-line `.txt` files had no effect and truncated lines. Plain text, logs, and Markdown files (`.txt`, `.log`, `.md`) now open with Word Wrap enabled by default, using lossless soft-wrapping with aligned line numbers, preserved syntax/`Ctrl+F` highlighting across wrapped segments, and viewport virtualization up to 200,000 visual rows.
     - **Smooth Horizontal Scrolling When Unwrapped**: Turning off Word Wrap now unlocks full horizontal scrolling via a persistent horizontal scrollbar, `Shift + Mouse Wheel`, touchpad horizontal gestures, `Left/Right` arrow keys, and click-and-drag panning.
 
-11. **Web Video Card Element Detection Anti-Flicker (`#476` — thanks `@0o-0`)**
+12. **Web Video Card Element Detection Anti-Flicker (`#476` — thanks `@0o-0`)**
     - **Three-Layer Stability Filter**: Added a 4 DIP in-box spatial deadzone, frozen-screen quantized point-hit LRU cache, and 150ms nested-layer hysteresis filter to eliminate rapid highlight box flickering over nested video cards on sites like iQiyi, Youku, and Bilibili—while keeping zero-delay switching to sibling cards or via `Tab`/scroll-wheel hierarchy cycling.
 
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.19-Setup.exe` / `Tools3000-v1.7.19-win-x64-portable.zip`, or run `scoop update tools3000`.
@@ -85,15 +89,19 @@ Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release de
 ### 8. 修复 `Win+V` 快捷键录制存成 `Win+0xE8` 导致接管半失效（`#482` 感谢 `@LiangDongXing-cn`）
 - **全链路屏蔽保留虚键与内部掩码**：在底层键盘钩子录制态、快捷键解析序列化、IPC 落盘与设置页录制器建立 4 重防线，彻底拦截 Windows 未分配保留虚键（`0xE8`、`0xFC`、`0xFF` 等）及内部开始菜单抑制脉冲；现录制 `Win+V`（及 `Win+S`、`Win+Shift+S`）不会误弹系统面板、不会写入 `0xE8` 脏值，且保存后稳定接管。
 
-### 9. 修复鼠标手势「浏览器通用」在 Chrome / Edge 中无法生效（`#481`）
+### 9. 全局热键命名空间治理：录屏 / OCR 默认键撤离浏览器与 IDE 冲突区 + 冲突预警一键换键
+- **默认录屏与 OCR 热键迁入无冲突领地**：将默认常驻全局快捷键 **「录制 / 停止」**（`Ctrl+Shift+R` -> **`Alt+Shift+R`**）与 **「截屏文字识别 OCR」**（`Ctrl+Shift+O` -> **`Alt+Shift+O`**）迁出浏览器/IDE 高频 `Ctrl+Shift+<字母>` 黄金领地，彻底避免在浏览器按 `Ctrl+Shift+R` 强制刷新（含第三方鼠标手势画「倒V」触发强制刷新）、IDE 全局替换/符号跳转、浏览器书签管理及 Picasa 看图器内逆时针旋转时被误截胡唤起录屏或 OCR；老用户已保存的自定义键位绝不静默篡改，录屏进行中提示亦动态显示真实快捷键。
+- **主流应用快捷键冲突预警与一键安全换键**：在「设置 -> 快捷键中心」、各子页快捷键设置行及「单热键应用避让」弹窗（新增常用浏览器一键勾选）中，对 10 组主流浏览器/IDE 高频常驻 `Ctrl+Shift+*` 组合提供温和冲突预警（自动豁免「仅会话生效」热键），并支持防二次内部碰撞的 **一键改用推荐安全键**。
+
+### 10. 修复鼠标手势「浏览器通用」在 Chrome / Edge 中无法生效（`#481`）
 - **打通 22 款主流浏览器自动路由**：修复「鼠标手势 -> 浏览器通用」配置集缺少进程匹配路由导致单独设置（如中键单击关闭标签页）在 Chrome、Edge、Firefox 等浏览器不生效的问题，完整覆盖 Chrome / Edge / Firefox / Brave / Opera / Vivaldi / Arc / Zen / 360 / QQ / 夸克等 22 款主流浏览器。
 - **严格分层优先级与习惯保护**：用户单独为某款浏览器设置的「禁用/免打扰」或「单应用专属规则」始终优先于「浏览器通用」；同时自动清理旧出厂残留的 `D-R = 粘贴` 覆写，保护老用户在浏览器内继续沿用全局 `D-R` 关闭标签页习惯。
 
-### 10. 修复 QuickLook 空格预览长行 TXT 自动换行失效与无法横向滚动（`#479` 感谢 `@17351590701`）
+### 11. 修复 QuickLook 空格预览长行 TXT 自动换行失效与无法横向滚动（`#479` 感谢 `@17351590701`）
 - **真软折行引擎与纯文本默认折行**：彻底修复超长文本行点击「自动换行」无响应及右侧内容截断的问题；`.txt`、`.log`、`.md` 等纯文本与文档文件首次空格预览默认开启自动换行，支持行号对齐、跨折行边界无损词法与 `Ctrl+F` 搜索高亮，以及最高 20 万视觉行流畅虚拟滚动。
 - **关闭折行后五通道丝滑横滚**：关闭自动换行查看代码或日志时，完整支持 **底部水平滚动条拖拽**、**`Shift + 鼠标滚轮`**、**触控板横向滑动**、**键盘左右方向键** 以及 **正文左键拖拽平移**，切换折行时自动锚定当前阅读行不跳位。
 
-### 11. 修复截图识别爱奇艺 / 优酷 / B站等网页视频卡片时高频闪烁（`#476` 感谢 `@0o-0`）
+### 12. 修复截图识别爱奇艺 / 优酷 / B站等网页视频卡片时高频闪烁（`#476` 感谢 `@0o-0`）
 - **三层智能抗抖稳定器**：在截图智能元素识别链路中引入 4 DIP 框内空间死区、冻屏会话 `4x4 px` 量化点命中 LRU 缓存以及 150ms 多层级迟滞抗抖状态机，彻底消除鼠标轻微移动时在视频卡片容器、封面图与悬浮遮罩之间来回跳闪的问题；滑向相邻兄弟卡片或按 `Tab`/滚轮切换父子层级依然保持零延迟瞬切。
 
 ---

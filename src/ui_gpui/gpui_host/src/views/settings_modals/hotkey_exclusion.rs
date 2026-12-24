@@ -154,6 +154,7 @@ impl SettingsAppView {
         let hk_for_pick = hotkey_name.clone();
         let hk_for_fs = hotkey_name.clone();
         let hk_for_side = hotkey_name.clone();
+        let hk_for_adv = hotkey_name.clone();
         let apps_for_add = apps.clone();
         let disp_for_pick = disp_name.clone();
         let user_fs_exempt = self.is_hotkey_user_fullscreen_exempt(&hotkey_name);
@@ -173,11 +174,23 @@ impl SettingsAppView {
             .trim()
             .to_string();
         let sided_suggestion = super::super::sided_space_hotkey_suggestion(&cur_shortcut);
+        let app_advisory = tools3000_settings_model::detect_mainstream_app_conflict(
+            &cur_shortcut,
+            self.is_hotkey_session_only(&hotkey_name),
+        );
+        let app_recommended = app_advisory.and_then(|_| {
+            let occupied = self.collect_occupied_hotkey_strings(&hotkey_name);
+            tools3000_settings_model::recommend_safe_hotkey_for_conflict(
+                &hotkey_name,
+                &cur_shortcut,
+                &occupied,
+            )
+        });
 
-        // 精选常用游戏 / IDE / 设计软件一键芯片
+        // 精选常用浏览器 / 开发工具 / 设计建模 / 热门游戏一键芯片
         let quick_presets: Vec<_> = COMMON_APP_PRESETS
             .iter()
-            .filter(|p| matches!(p.category, "开发工具" | "设计建模" | "热门游戏"))
+            .filter(|p| matches!(p.category, "浏览器" | "开发工具" | "设计建模" | "热门游戏"))
             .collect();
 
         v_flex()
@@ -415,6 +428,78 @@ impl SettingsAppView {
                                             ),
                                     ),
                             )
+                            // 主流应用黄金快捷键冲突预警与一键安全换键建议
+                            .when_some(app_advisory, |col, adv| {
+                                let detail = i18n::t_str(adv.detail_key);
+                                let rec_opt = app_recommended.clone();
+                                col.child(
+                                    elevated_card(pal)
+                                        .p(px(12.0))
+                                        .child(
+                                            h_dir()
+                                                .w_full()
+                                                .items_center()
+                                                .justify_between()
+                                                .flex_wrap()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w(px(180.0))
+                                                        .items_start_dir()
+                                                        .gap(px(2.5))
+                                                        .child(
+                                                            h_dir()
+                                                                .gap(px(6.0))
+                                                                .items_center()
+                                                                .child(
+                                                                    lucide_svg("triangle-alert", 13.5)
+                                                                        .flex_shrink_0()
+                                                                        .text_color(pal.warning),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                                        .text_color(pal.text_primary)
+                                                                        .child(i18n::t_str("hotkeys.advisoryModalTitle")),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .whitespace_normal()
+                                                                .text_start_dir()
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.warning)
+                                                                .child(detail),
+                                                        ),
+                                                )
+                                                .when_some(rec_opt, |row_el, rec_combo| {
+                                                    let btn_lbl = i18n::t_str("hotkeys.switchToRecommended")
+                                                        .replace("{{combo}}", &rec_combo);
+                                                    let apply_combo = rec_combo.clone();
+                                                    row_el.child(
+                                                        std_button(
+                                                            "hk-excl-adv-btn",
+                                                            btn_lbl,
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .outline()
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.apply_hotkey_binding(
+                                                                &hk_for_adv,
+                                                                &apply_combo,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                    )
+                                                }),
+                                        ),
+                                )
+                            })
                             // 未限定左右侧别的 Alt+Space / Ctrl+Space 一键切左侧修饰键提示（#316）
                             .when_some(sided_suggestion, |col, (target_combo, lbl_zh, lbl_en)| {
                                 col.child(

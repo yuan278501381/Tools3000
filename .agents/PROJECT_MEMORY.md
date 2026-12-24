@@ -20,7 +20,10 @@
   - `DEFAULT_SIDEBAR_WIDTH_DIP` 由 `236` 扩至 `280px`（下限 `252px`），通过 `layout_version = 2` 无感平滑升级老用户旧宽配置；新增 `selection_state.rs` 单一事实源（`plan_view_switch_selection` / `reconcile_selected_task_for_context` / `activate_view` / `flush_selected_task_drafts`），任何左侧视图切换或任务离队事件先冲刷未保存草稿再原子清空选中并收起右栏，配套 6 组矩阵单测；`todo/mod.rs` 严守 `5050` 行棘轮（`5047L`）。
 - **5. Picasa 看图器全天候黑曜石微晶胶囊 (`src/viewer/src/{caption_pill,constants,ui_layout,renderer,main}.rs`)**:
   - 抽出独立 `caption_pill.rs`（使 `renderer.rs` 降至 `5079L <= 5450L` 棘轮），将裸白文件名+双黑影重构为高对比度深色微晶玻璃胶囊（统一缩放徽章/Toast/拖拽手柄/罗盘 HUD）及保后缀二分截断，纯白/纯黑照片均实测 `>11:1` 对比度并配 2 组 GPU 离屏回归单测。
-- **6. 社区 7 项领域问题同期闭环 (`#471`, `#476`, `#477`, `#478`, `#479`, `#481`, `#482`)**:
+- **6. 全局热键命名空间治理与主流应用冲突预警引擎 (`HotkeyPolicy.h`, `CaptureBindings.cpp`, `PluginEntry.cpp`, `ShortcutHintOverlay.cpp`, `settings_model/src/{hotkey_advisory,catalog}.rs`, `settings_system/hotkeys.rs`, `settings_modals/{hotkey_exclusion,onboarding}.rs`, 16+14 套多语言词典)**:
+  - **根因实证**：第三方鼠标手势在浏览器画「倒V」发送浏览器强制刷新 `Ctrl+Shift+R`，被 Windows `RegisterHotKey` 上默认常驻的 Tools3000 `Record = Ctrl+Shift+R` 无差别截胡（包含物理按键与 `SendInput` 注入键），同时波及全浏览器强制刷新、JetBrains 全局替换、VS Code 重构与自家 Picasa 逆时针旋转；`OCR = Ctrl+Shift+O` 亦与浏览器书签/VS Code 跳转符号冲突。
+  - **架构终局**：① 默认键撤离 `Ctrl+Shift+<字母>` 前台应用领地，`Record` 迁至 `Alt+Shift+R`、`OCR` 迁至 `Alt+Shift+O`（老用户显式已落盘自定义键保持不篡改，录屏停止 Toast 改为动态读取当前真实绑定消除硬编码）；② 新增 `hotkey_advisory.rs`（与 C++ `isMainstreamAppConflictChord` 1:1 对齐）建立 10 组主流浏览器/IDE 冲突知识库，自动豁免 `session_only / WhileRecording` 会话热键，并通过 `recommend_safe_hotkey_for_conflict` 避开已占用键提供全站一键安全换键，单热键避让弹窗同步补齐常用浏览器一键预设，且以单测永久锁死出厂截图热键零落入主流冲突区。
+- **7. 社区 7 项领域问题同期闭环 (`#471`, `#476`, `#477`, `#478`, `#479`, `#481`, `#482`)**:
   - 含 `#477` WinML CPU 会话提前关闭导致 0 区域静默失败根治与 OpenCV DNN 自动兜底、`#482` `Win+V` 录制屏蔽 `0xE8` 保留虚键与掩码脉冲、`#481` 22 款主流浏览器通用手势自动路由与安全迁移、`#479` QuickLook 软折行引擎与 5 通道横滚、`#478` 双入口 11 档选区比例预设弹窗、`#476` 网页视频卡片 3 层抗抖稳定器。
 
 ### [2026-12-24] v1.7.18 主进程零 CLR/Shell 扩展与句柄卫生治理、L1/L2 OCP 资源门禁与自动基准引擎，以及 #473/#474/#475 领域闭环 (`feat/shell-worker-and-crash-recovery`)

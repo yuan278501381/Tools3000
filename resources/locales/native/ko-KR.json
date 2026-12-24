@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "녹화 인코더 초기화에 실패했습니다. 형식을 변경하거나 다시 시도하세요",
   "Recording Format": "녹화 형식 설정",
   "Recording Frame Rate": "녹화 프레임 설정",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "화면 녹화 중입니다. 상단 빨간 중지 버튼을 클릭하거나 Ctrl+Shift+R로 저장하세요",
   "Recording Not Exported": "녹화가 아직 내보내기되지 않음",
   "Recording Paste Queue": "붙여넣기 큐 기록 중",
   "Recording paused": "화면 녹화가 일시 정지되었습니다",
@@ -1968,5 +1967,7 @@
   "Aspect Ratio": "종횡비",
   "Ratio": "비율",
   "Swap": "전환",
-  "Swapped selection orientation": "선택 영역의 가로/세로 방향을 전환했습니다"
+  "Swapped selection orientation": "선택 영역의 가로/세로 방향을 전환했습니다",
+  "Recording in progress — click the red Stop button or press {0}": "녹화 중 — 상단 빨간 정지 버튼을 클릭하거나 {0} 키를 눌러 저장 종료하세요",
+  "Recording in progress — click the red Stop button to stop and save": "녹화 중 — 상단 빨간 정지 버튼을 클릭해 저장 종료하세요"
 }

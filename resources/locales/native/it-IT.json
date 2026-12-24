@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "Inizializzazione del codificatore di registrazione non riuscita. Cambia formato o riprova",
   "Recording Format": "Formato registrazione",
   "Recording Frame Rate": "Frequenza fotogrammi",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "Registrazione in corso — fai clic sul pulsante rosso Interrompi o premi Ctrl+Shift+R",
   "Recording Not Exported": "Registrazione non esportata",
   "Recording Paste Queue": "Registrazione coda di incolla",
   "Recording paused": "Registrazione in pausa",
@@ -1968,5 +1967,7 @@
   "Aspect Ratio": "Proporzioni",
   "Ratio": "Rapporto",
   "Swap": "Inverti",
-  "Swapped selection orientation": "Orientamento della selezione invertito"
+  "Swapped selection orientation": "Orientamento della selezione invertito",
+  "Recording in progress — click the red Stop button or press {0}": "Registrazione in corso — fai clic sul pulsante rosso Stop o premi {0}",
+  "Recording in progress — click the red Stop button to stop and save": "Registrazione in corso — fai clic sul pulsante rosso Stop per terminare e salvare"
 }

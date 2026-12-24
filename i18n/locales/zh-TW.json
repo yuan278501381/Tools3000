@@ -11320,5 +11320,20 @@
     "luaTimeoutErr": "Lua 腳本執行逾時（已觸發 5 秒沙箱保護中斷）",
     "luaSampleMdList": "Markdown 清單編號",
     "shapeZ": "Z 字形"
+  },
+  "hotkeys": {
+    "appConflictBadge": "易與常用軟體衝突",
+    "switchToRecommended": "改用 {{combo}}",
+    "advisoryModalTitle": "主流應用程式快速鍵衝突建議",
+    "advisoryCtrlShiftR": "易與瀏覽器強制重新整理（含第三方滑鼠手勢「倒V」）、IDE 全域取代及看圖器逆時針旋轉衝突",
+    "advisoryCtrlShiftO": "易與瀏覽器書籤管理員、VS Code 符號跳轉及看圖器辨識文字衝突",
+    "advisoryCtrlShiftP": "易與 VS Code / Cursor / 瀏覽器開發人員工具命令選擇區及系統列印對話方塊衝突",
+    "advisoryCtrlShiftT": "易與主流瀏覽器「重新開啟已關閉的分頁」高頻快速鍵衝突",
+    "advisoryCtrlShiftN": "易與瀏覽器無痕/隱私視窗及檔案總管「新增資料夾」衝突",
+    "advisoryCtrlShiftI": "易與主流瀏覽器及 Electron 應用程式開發人員工具（DevTools）衝突",
+    "advisoryCtrlShiftS": "易與瀏覽器網頁擷取及編輯器/設計軟體「另存新檔」衝突",
+    "advisoryCtrlShiftF": "易與 VS Code / JetBrains 等編輯器「全域專案搜尋」衝突",
+    "advisoryCtrlShiftC": "易與瀏覽器元素檢查及終端機「複製選取文字」衝突",
+    "advisoryCtrlShiftV": "易與全系統通用的「貼上為純文字」快速鍵衝突"
   }
 }

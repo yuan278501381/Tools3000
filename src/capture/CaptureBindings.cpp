@@ -51,7 +51,7 @@ constexpr Command items[] = {
     {Scroll,"long.save",L"另存为",L"Save as","Ctrl+S","/capture/keys/longSave"},
     {Scroll,"long.copy",L"复制",L"Copy","Ctrl+C","/capture/keys/longCopy"},
     {Scroll,"long.done",L"完成",L"Done","Enter","/capture/keys/longDone"},
-    {Record,"Record",L"录制 / 停止",L"Record / stop","Ctrl+Shift+R","/hotkeys/Record"},
+    {Record,"Record",L"录制 / 停止",L"Record / stop","Alt+Shift+R","/hotkeys/Record"},
     {Record,"Quick Fullscreen Record",L"全屏录制",L"Fullscreen","","/hotkeys/Quick Fullscreen Record"},
     {Record,"Record Pause",L"暂停 / 继续",L"Pause / resume","Ctrl+Shift+P","/hotkeys/Record Pause"},
     {Record,"Record Snapshot",L"录制时截图",L"Snapshot","Ctrl+Shift+S","/hotkeys/Record Snapshot"},

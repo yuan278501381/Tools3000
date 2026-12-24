@@ -11320,5 +11320,20 @@
     "luaTimeoutErr": "Lua 스크립트 실행 시간이 초과되었습니다 (5초 샌드박스 보호 중단)",
     "luaSampleMdList": "Markdown 번호 목록",
     "shapeZ": "Z 모양"
+  },
+  "hotkeys": {
+    "appConflictBadge": "주요 앱 단축키와 충돌 가능",
+    "switchToRecommended": "{{combo}} 사용",
+    "advisoryModalTitle": "주요 앱 단축키 충돌 안내",
+    "advisoryCtrlShiftR": "브라우저 강력 새로고침(외부 마우스 제스처 포함), IDE 전체 바꾸기, 뷰어 반시계 회전과 충돌할 수 있습니다",
+    "advisoryCtrlShiftO": "브라우저 북마크 관리자, VS Code 기호로 이동, 뷰어 OCR과 충돌할 수 있습니다",
+    "advisoryCtrlShiftP": "VS Code / Cursor / DevTools 명령 팔레트 및 시스템 인쇄 대화상자와 충돌할 수 있습니다",
+    "advisoryCtrlShiftT": "브라우저의 닫은 탭 다시 열기 단축키와 충돌할 수 있습니다",
+    "advisoryCtrlShiftN": "브라우저 시크릿 창 및 파일 탐색기 새 폴더 단축키와 충돌할 수 있습니다",
+    "advisoryCtrlShiftI": "브라우저 및 Electron 앱 개발자 도구(DevTools)와 충돌할 수 있습니다",
+    "advisoryCtrlShiftS": "브라우저 웹 캡처 및 편집기/디자인 앱의 다른 이름으로 저장과 충돌할 수 있습니다",
+    "advisoryCtrlShiftF": "VS Code / JetBrains 전체 파일 검색과 충돌할 수 있습니다",
+    "advisoryCtrlShiftC": "브라우저 요소 검사 및 터미널 복사와 충돌할 수 있습니다",
+    "advisoryCtrlShiftV": "시스템 공통 서식 없이 붙여넣기 단축키와 충돌할 수 있습니다"
   }
 }

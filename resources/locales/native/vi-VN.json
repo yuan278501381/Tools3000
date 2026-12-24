@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "Không thể khởi tạo bộ mã hóa quay màn hình. Vui lòng đổi định dạng hoặc thử lại",
   "Recording Format": "Định dạng quay màn hình",
   "Recording Frame Rate": "Tốc độ khung hình quay",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "Đang quay màn hình — nhấp nút Dừng màu đỏ hoặc nhấn Ctrl+Shift+R",
   "Recording Not Exported": "Chưa xuất bản quay màn hình",
   "Recording Paste Queue": "Đang ghi hàng đợi dán",
   "Recording paused": "Đã tạm dừng quay",
@@ -1968,5 +1967,7 @@
   "Aspect Ratio": "Tỷ lệ",
   "Ratio": "Tỷ lệ",
   "Swap": "Đảo",
-  "Swapped selection orientation": "Đã đảo hướng vùng chọn"
+  "Swapped selection orientation": "Đã đảo hướng vùng chọn",
+  "Recording in progress — click the red Stop button or press {0}": "Đang ghi màn hình — nhấp nút Dừng màu đỏ hoặc nhấn {0}",
+  "Recording in progress — click the red Stop button to stop and save": "Đang ghi màn hình — nhấp nút Dừng màu đỏ để dừng và lưu"
 }

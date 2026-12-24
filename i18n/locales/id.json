@@ -11320,5 +11320,20 @@
     "luaTimeoutErr": "Waktu eksekusi skrip Lua habis (dihentikan pelindung 5 dtk)",
     "luaSampleMdList": "Daftar bernomor Markdown",
     "shapeZ": "Bentuk Z"
+  },
+  "hotkeys": {
+    "appConflictBadge": "Bentrok dengan aplikasi umum",
+    "switchToRecommended": "Gunakan {{combo}}",
+    "advisoryModalTitle": "Saran Bentrok Pintasan Aplikasi Umum",
+    "advisoryCtrlShiftR": "Bentrok dengan muat ulang paksa browser (termasuk gestur mouse pihak ketiga), ganti di semua file IDE, dan putar berlawanan arah di penampil gambar",
+    "advisoryCtrlShiftO": "Bentrok dengan pengelola markah browser, Go to Symbol di VS Code, dan OCR penampil gambar",
+    "advisoryCtrlShiftP": "Bentrok dengan Command Palette VS Code / Cursor / DevTools dan dialog cetak sistem",
+    "advisoryCtrlShiftT": "Bentrok dengan pintasan Buka Kembali Tab Tertutup di browser",
+    "advisoryCtrlShiftN": "Bentrok dengan jendela penyamaran browser dan Folder Baru di File Explorer",
+    "advisoryCtrlShiftI": "Bentrok dengan Developer Tools (DevTools) di browser dan aplikasi Electron",
+    "advisoryCtrlShiftS": "Bentrok dengan tangkapan web browser dan Simpan Sebagai di editor",
+    "advisoryCtrlShiftF": "Bentrok dengan pencarian global di semua file pada VS Code dan JetBrains",
+    "advisoryCtrlShiftC": "Bentrok dengan Periksa Elemen di browser dan Salin di terminal",
+    "advisoryCtrlShiftV": "Bentrok dengan pintasan universal Tempel sebagai Teks Biasa"
   }
 }

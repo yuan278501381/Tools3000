@@ -11320,5 +11320,20 @@
     "luaTimeoutErr": "El script Lua agotó el tiempo (interrumpido por la protección de 5 s)",
     "luaSampleMdList": "Lista numerada Markdown",
     "shapeZ": "Forma Z"
+  },
+  "hotkeys": {
+    "appConflictBadge": "Solapamiento con apps comunes",
+    "switchToRecommended": "Usar {{combo}}",
+    "advisoryModalTitle": "Aviso de solapamiento con atajos de apps comunes",
+    "advisoryCtrlShiftR": "Coincide con la recarga forzada del navegador (incluidos gestos de ratón externos), reemplazo en archivos de IDE y giro antihorario del visor",
+    "advisoryCtrlShiftO": "Coincide con el administrador de marcadores del navegador, Ir al símbolo en VS Code y OCR del visor",
+    "advisoryCtrlShiftP": "Coincide con la paleta de comandos de VS Code / Cursor / DevTools y el diálogo de impresión del sistema",
+    "advisoryCtrlShiftT": "Coincide con el atajo Reabrir pestaña cerrada de los navegadores",
+    "advisoryCtrlShiftN": "Coincide con la ventana de incógnito del navegador y Nueva carpeta en el Explorador",
+    "advisoryCtrlShiftI": "Coincide con las herramientas de desarrollo (DevTools) de navegadores y apps Electron",
+    "advisoryCtrlShiftS": "Coincide con la captura web del navegador y Guardar como en editores",
+    "advisoryCtrlShiftF": "Coincide con la búsqueda global en archivos de VS Code y JetBrains",
+    "advisoryCtrlShiftC": "Coincide con Inspeccionar elemento en el navegador y Copiar en la terminal",
+    "advisoryCtrlShiftV": "Coincide con el atajo universal Pegar como texto sin formato"
   }
 }

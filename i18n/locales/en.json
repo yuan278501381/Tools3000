@@ -11320,5 +11320,20 @@
     "luaTimeoutErr": "Lua script timed out (interrupted by 5s sandbox guard)",
     "luaSampleMdList": "Markdown Numbered List",
     "shapeZ": "Z Shape"
+  },
+  "hotkeys": {
+    "appConflictBadge": "App Shortcut Overlap",
+    "switchToRecommended": "Use {{combo}}",
+    "advisoryModalTitle": "Mainstream App Shortcut Overlap Advisory",
+    "advisoryCtrlShiftR": "Overlaps with browser hard reload (including third-party mouse gestures), IDE replace-in-files, and viewer rotate CCW",
+    "advisoryCtrlShiftO": "Overlaps with browser bookmarks manager, VS Code Go to Symbol, and viewer OCR",
+    "advisoryCtrlShiftP": "Overlaps with VS Code / Cursor / DevTools Command Palette and system print dialog",
+    "advisoryCtrlShiftT": "Overlaps with browser Reopen Closed Tab shortcut",
+    "advisoryCtrlShiftN": "Overlaps with browser Incognito/Private window and File Explorer New Folder",
+    "advisoryCtrlShiftI": "Overlaps with browser and Electron Developer Tools (DevTools)",
+    "advisoryCtrlShiftS": "Overlaps with browser web capture and editor/design Save As",
+    "advisoryCtrlShiftF": "Overlaps with VS Code / JetBrains global Find in Files",
+    "advisoryCtrlShiftC": "Overlaps with browser Inspect Element and terminal Copy",
+    "advisoryCtrlShiftV": "Overlaps with the universal Paste as Plain Text shortcut"
   }
 }

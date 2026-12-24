@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "فشل تهيئة مشفّر التسجيل. يرجى تغيير الصيغة أو المحاولة مجدداً",
   "Recording Format": "تنسيق التسجيل",
   "Recording Frame Rate": "معدل إطارات التسجيل",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "التسجيل جارٍ — انقر على زر الإيقاف الأحمر أو اضغط Ctrl+Shift+R",
   "Recording Not Exported": "لم يتم تصدير التسجيل",
   "Recording Paste Queue": "جارٍ تسجيل قائمة اللصق",
   "Recording paused": "تم إيقاف التسجيل مؤقتًا",
@@ -1968,5 +1967,7 @@
   "Aspect Ratio": "نسبة الأبعاد",
   "Ratio": "النسبة",
   "Swap": "تبديل",
-  "Swapped selection orientation": "تم تبديل اتجاه التحديد"
+  "Swapped selection orientation": "تم تبديل اتجاه التحديد",
+  "Recording in progress — click the red Stop button or press {0}": "التسجيل جارٍ — انقر على زر الإيقاف الأحمر أو اضغط {0}",
+  "Recording in progress — click the red Stop button to stop and save": "التسجيل جارٍ — انقر على زر الإيقاف الأحمر للإنهاء والحفظ"
 }

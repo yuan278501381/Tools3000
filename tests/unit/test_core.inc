@@ -14104,8 +14104,30 @@ TEST(HotkeySafetyGuardTest, ClassifySafetyLevelsRebindGuardAndHookHardening) {
     // Safe（常规安全组合与双击修饰键）
     for (const char* safe : {
              "Ctrl+Shift+R", "Alt+Space", "F1", "F3", "Ctrl+Alt+Win+Right",
-             "Double+Ctrl", "Ctrl+G", "Ctrl+Shift+P", "Alt+Shift+D"}) {
+             "Double+Ctrl", "Ctrl+G", "Ctrl+Shift+P", "Alt+Shift+D",
+             "Alt+Shift+R", "Alt+Shift+O"}) {
         expectLevel(safe, HotkeySafetyLevel::Safe);
+    }
+
+    // 主流高频前台应用黄金和弦冲突预警判定（1:1 对齐前端 hotkey_advisory SSOT）
+    for (const char* overlap : {
+             "Ctrl+Shift+R", "Ctrl+Shift+O", "Ctrl+Shift+P", "Ctrl+Shift+T",
+             "Ctrl+Shift+N", "Ctrl+Shift+I", "Ctrl+Shift+S", "Ctrl+Shift+F",
+             "Ctrl+Shift+C", "Ctrl+Shift+V"}) {
+        const auto parsed = HotkeyDef::fromString(overlap);
+        ASSERT_TRUE(parsed.has_value()) << overlap;
+        EXPECT_TRUE(isMainstreamAppConflictChord(
+            static_cast<UINT>(parsed->modifiers), parsed->virtualKey, parsed->isDoubleTap()))
+            << overlap;
+    }
+    for (const char* nonOverlap : {
+             "Alt+Shift+R", "Alt+Shift+O", "Alt+Shift+T", "Alt+Shift+D",
+             "Ctrl+Alt+R", "Ctrl+Alt+D", "F1", "F3", "Alt+Space", "Double+Ctrl"}) {
+        const auto parsed = HotkeyDef::fromString(nonOverlap);
+        ASSERT_TRUE(parsed.has_value()) << nonOverlap;
+        EXPECT_FALSE(isMainstreamAppConflictChord(
+            static_cast<UINT>(parsed->modifiers), parsed->virtualKey, parsed->isDoubleTap()))
+            << nonOverlap;
     }
 
     // 2. 静音系统声音 / 静音麦克风纳入 WhileRecording 作用域

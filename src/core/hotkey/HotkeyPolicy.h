@@ -328,6 +328,40 @@ inline bool isEditorCommandPaletteChord(UINT modifiers, UINT virtualKey) noexcep
     return chord == (MOD_CONTROL | MOD_SHIFT) && virtualKey == 'P';
 }
 
+/// 纯函数：判定全局常驻快捷键是否落入「主流高频前台应用（浏览器/IDE/系统）」的黄金快捷键领地。
+/// 对标前端 `settings_model::hotkey_advisory` 单一事实源：
+/// - Ctrl+Shift+R：全浏览器强制刷新（含第三方鼠标手势「倒V」）、JetBrains 全局替换、VS Code 重构、Picasa 逆时针旋转；
+/// - Ctrl+Shift+O：Chrome/Edge 书签管理器、VS Code 跳转符号、Picasa 识图；
+/// - Ctrl+Shift+P/T/N/I/S/F/C/V：命令面板、恢复标签、无痕窗、开发者工具、另存/截网页、全局搜索、元素审查、纯文本粘贴。
+/// 注：仅用于非会话期常驻热键的温和冲突预警与出厂默认值防回退门禁，绝不强制阻断用户显式绑定。
+inline constexpr bool isMainstreamAppConflictChord(
+    UINT modifiers,
+    UINT virtualKey,
+    bool isDoubleTap = false) noexcept {
+    if (isDoubleTap || virtualKey == 0) {
+        return false;
+    }
+    const UINT chord = modifiers & ~(static_cast<UINT>(MOD_NOREPEAT));
+    if (chord != (MOD_CONTROL | MOD_SHIFT)) {
+        return false;
+    }
+    switch (virtualKey) {
+        case 'R':
+        case 'O':
+        case 'P':
+        case 'T':
+        case 'N':
+        case 'I':
+        case 'S':
+        case 'F':
+        case 'C':
+        case 'V':
+            return true;
+        default:
+            return false;
+    }
+}
+
 /// 有绑定且本应占用系统热键，但 RegisterHotKey 失败，才算外部冲突。
 /// 会话外主动卸下的热键不是冲突。
 inline bool hotkeyLooksExternallyConflicted(bool hasKey, bool armed, bool registered) noexcept {

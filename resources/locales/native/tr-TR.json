@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "Kayıt kodlayıcısı başlatılamadı. Lütfen biçimi değiştirin veya tekrar deneyin",
   "Recording Format": "Kayıt Biçimi",
   "Recording Frame Rate": "Kayıt Kare Hızı",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "Kayıt sürüyor — kırmızı Durdur düğmesine tıklayın veya Ctrl+Shift+R tuşlarına basın",
   "Recording Not Exported": "Kayıt Dışa Aktarılmadı",
   "Recording Paste Queue": "Yapıştırma Kuyruğu Kaydediliyor",
   "Recording paused": "Kayıt duraklatıldı",
@@ -1968,5 +1967,7 @@
   "Aspect Ratio": "En Boy Oranı",
   "Ratio": "Oran",
   "Swap": "Değiştir",
-  "Swapped selection orientation": "Seçim yönü değiştirildi"
+  "Swapped selection orientation": "Seçim yönü değiştirildi",
+  "Recording in progress — click the red Stop button or press {0}": "Kayıt devam ediyor — kırmızı Durdur düğmesine tıklayın veya {0} tuşlarına basın",
+  "Recording in progress — click the red Stop button to stop and save": "Kayıt devam ediyor — bitirmek ve kaydetmek için kırmızı Durdur düğmesine tıklayın"
 }

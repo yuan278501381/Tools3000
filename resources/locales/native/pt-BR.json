@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "Falha ao inicializar o codificador de gravação. Altere o formato ou tente novamente",
   "Recording Format": "Formato de gravação",
   "Recording Frame Rate": "Taxa de quadros",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "Gravação em andamento — clique no botão vermelho Parar ou pressione Ctrl+Shift+R",
   "Recording Not Exported": "Gravação não exportada",
   "Recording Paste Queue": "Gravando fila de colagem",
   "Recording paused": "Gravação pausada",
@@ -1968,5 +1967,7 @@
   "Aspect Ratio": "Proporção",
   "Ratio": "Proporção",
   "Swap": "Inverter",
-  "Swapped selection orientation": "Orientação da seleção invertida"
+  "Swapped selection orientation": "Orientação da seleção invertida",
+  "Recording in progress — click the red Stop button or press {0}": "Gravação em andamento — clique no botão vermelho Parar ou pressione {0}",
+  "Recording in progress — click the red Stop button to stop and save": "Gravação em andamento — clique no botão vermelho Parar para encerrar e salvar"
 }

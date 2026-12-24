@@ -11320,5 +11320,20 @@
     "luaTimeoutErr": "Zeitüberschreitung im Lua-Skript (durch 5s-Sandbox beendet)",
     "luaSampleMdList": "Markdown-Liste nummerieren",
     "shapeZ": "Z-Form"
+  },
+  "hotkeys": {
+    "appConflictBadge": "Konflikt mit häufigen Apps",
+    "switchToRecommended": "{{combo}} nutzen",
+    "advisoryModalTitle": "Hinweis auf Tastenkürzel-Konflikt mit häufigen Apps",
+    "advisoryCtrlShiftR": "Überschneidet sich mit dem Browser-Neuladen ohne Cache (inkl. externer Mausgesten), IDE-Dateiersetzung und Linksdrehung im Bildbetrachter",
+    "advisoryCtrlShiftO": "Überschneidet sich mit dem Browser-Lesezeichen-Manager, VS Code Gehe zu Symbol und Betrachter-OCR",
+    "advisoryCtrlShiftP": "Überschneidet sich mit der Befehlspalette in VS Code / Cursor / DevTools und dem System-Druckdialog",
+    "advisoryCtrlShiftT": "Überschneidet sich mit dem Browser-Kürzel zum Wiederherstellen geschlossener Tabs",
+    "advisoryCtrlShiftN": "Überschneidet sich mit dem Inkognito-Fenster im Browser und Neuer Ordner im Explorer",
+    "advisoryCtrlShiftI": "Überschneidet sich mit den Entwicklertools (DevTools) in Browsern und Electron-Apps",
+    "advisoryCtrlShiftS": "Überschneidet sich mit Web-Aufnahme im Browser und Speichern unter in Editoren",
+    "advisoryCtrlShiftF": "Überschneidet sich mit der globalen Dateisuche in VS Code und JetBrains",
+    "advisoryCtrlShiftC": "Überschneidet sich mit Element untersuchen im Browser und Kopieren im Terminal",
+    "advisoryCtrlShiftV": "Überschneidet sich mit dem universellen Kürzel Als unformatierten Text einfügen"
   }
 }

@@ -391,7 +391,7 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
                     ? (context == ShortcutHintContext::RecordingPaused ? L"继续录制" : L"暂停录制")
                     : (context == ShortcutHintContext::RecordingPaused ? L"Resume" : L"Pause")});
             }
-            if (const auto stop = configuredShortcut("Record", L"Ctrl+Shift+R"); !stop.empty()) {
+            if (const auto stop = configuredShortcut("Record", L"Alt+Shift+R"); !stop.empty()) {
                 items.push_back({stop, tools3000::core::trWCstrFor(zh, L"停止并保存", L"Stop and save")});
             }
             if (const auto mute = configuredShortcut("Mute Microphone", L""); !mute.empty()) {

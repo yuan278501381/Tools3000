@@ -11320,5 +11320,20 @@
     "luaTimeoutErr": "Lua 脚本执行超时（已触发 5 秒沙箱保护中断）",
     "luaSampleMdList": "Markdown 列表编号",
     "shapeZ": "Z 字形"
+  },
+  "hotkeys": {
+    "appConflictBadge": "易与常用软件冲突",
+    "switchToRecommended": "改用 {{combo}}",
+    "advisoryModalTitle": "主流应用快捷键冲突建议",
+    "advisoryCtrlShiftR": "易与浏览器强制刷新（含第三方鼠标手势「倒V」）、IDE 全局替换及看图器逆时针旋转冲突",
+    "advisoryCtrlShiftO": "易与浏览器书签管理器、VS Code 符号跳转及看图器识图冲突",
+    "advisoryCtrlShiftP": "易与 VS Code / Cursor / 浏览器开发者工具命令面板及系统打印对话框冲突",
+    "advisoryCtrlShiftT": "易与主流浏览器「恢复关闭的标签页」高频快捷键冲突",
+    "advisoryCtrlShiftN": "易与浏览器无痕/隐私窗口及资源管理器「新建文件夹」冲突",
+    "advisoryCtrlShiftI": "易与主流浏览器及 Electron 应用开发者工具（DevTools）冲突",
+    "advisoryCtrlShiftS": "易与浏览器网页捕获及编辑器/设计软件「另存为」冲突",
+    "advisoryCtrlShiftF": "易与 VS Code / JetBrains 等编辑器「全局项目搜索」冲突",
+    "advisoryCtrlShiftC": "易与浏览器元素审查及终端「复制选中文本」冲突",
+    "advisoryCtrlShiftV": "易与全系统通用的「粘贴为纯文本」快捷键冲突"
   }
 }
