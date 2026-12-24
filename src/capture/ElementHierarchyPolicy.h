@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string_view>
 #include <vector>
 
@@ -90,6 +91,10 @@ inline constexpr float kStandardInlineTextMaxWidthDip = 140.0f;
 inline constexpr float kStandardInlineTextMaxHeightDip = 40.0f;
 inline constexpr float kStandardMicroIconMaxSideDip = 52.0f;
 inline constexpr float kStandardMinLeafAreaDip2 = 2016.0f; // 56 x 36 DIP
+
+// #488 窗口外缘磁性整窗带与 Win11 极薄边框外扩宽容吸附常量（逻辑 DIP，按显示器物理 DPI 缩放）
+inline constexpr float kWindowFrameEdgeMagnetDip = 10.0f;
+inline constexpr float kWindowFrameOuterSlopDip = 4.0f;
 
 enum class ElementDetectGranularity : uint8_t {
     Standard = 0, // 标准区块（默认）：跳过过小碎控件，优先停在语义卡片/图片/输入框/内容面板/列表项
@@ -427,10 +432,33 @@ struct UiaPathNodePolicyDecision {
            dh < kHierarchySignificantEdgeExpandPx;
 }
 
+/// #488 判断候选是否属于与 WindowFrame 近似重合时应让位给 WindowFrame 的通用铺满容器包装层
+/// （如 Win11 资源管理器 CabinetWClass 的 UIA Window/Pane 根容器、全铺宿主子窗或极薄边框 WindowClient）。
+[[nodiscard]] inline bool isWindowFrameSubordinateContainer(const DetectedElementCandidate& c) noexcept {
+    if (c.kind == DetectedCandidateKind::WindowClient) {
+        return true;
+    }
+    if ((c.kind == DetectedCandidateKind::UiaElement ||
+         c.kind == DetectedCandidateKind::Win32Child) &&
+        c.isContainerFallback) {
+        return true;
+    }
+    return false;
+}
+
 /// 判定在一次重合合并中，cand 是否应替换已保留项 kept
 [[nodiscard]] inline bool shouldReplaceMergedCandidate(
     const DetectedElementCandidate& kept,
     const DetectedElementCandidate& cand) noexcept {
+    // #488 保护顶层 WindowFrame 身份：铺满整窗的通用容器/客户区与 WindowFrame 近似重合合并时，
+    // 必须保留 WindowFrame（保住 DWM 精确外框、Win11 圆角偏好与边缘磁性整窗吸附能力）；
+    // 具体非容器交互叶控件（isContainerFallback == false，如按钮）仍按语义权重正常胜出。
+    if (cand.kind == DetectedCandidateKind::WindowFrame && isWindowFrameSubordinateContainer(kept)) {
+        return true;
+    }
+    if (kept.kind == DetectedCandidateKind::WindowFrame && isWindowFrameSubordinateContainer(cand)) {
+        return false;
+    }
     if (cand.zPriority != kept.zPriority) {
         return cand.zPriority > kept.zPriority;
     }
@@ -677,6 +705,245 @@ struct DirectProbeSummary {
         return static_cast<int>(i);
     }
     return (fallbackStructuralIdx >= 0) ? fallbackStructuralIdx : 0;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// #488 窗口外缘磁性整窗带 (Edge Magnet Band) 与 Win11 极薄边框外扩宽容吸附 (SSOT)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 按显示器物理 DPI 缩放逻辑 DIP 带宽为物理像素（dip <= 0 返回 0，否则 >= 1px）
+[[nodiscard]] inline int scaleWindowFrameBandPx(float dip, float dpiScale = 1.0f) noexcept {
+    if (dip <= 0.0f) {
+        return 0;
+    }
+    const float scale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 5.0f);
+    return (std::max)(1, static_cast<int>(std::lround(dip * scale)));
+}
+
+/// 计算局部像素坐标 pt 到半开矩形 [left, right) x [top, bottom) 的切比雪夫外部距离
+/// （点在矩形内返回 0；无效空矩形返回 INT_MAX）
+[[nodiscard]] inline int distanceOutsideHierarchyRectPx(const RECT& rc, POINT pt) noexcept {
+    if (hierarchyRectWidth(rc) <= 0 || hierarchyRectHeight(rc) <= 0) {
+        return (std::numeric_limits<int>::max)();
+    }
+    const int dx = (pt.x < rc.left) ? static_cast<int>(rc.left - pt.x)
+                 : (pt.x >= rc.right ? static_cast<int>(pt.x - (rc.right - 1)) : 0);
+    const int dy = (pt.y < rc.top) ? static_cast<int>(rc.top - pt.y)
+                 : (pt.y >= rc.bottom ? static_cast<int>(pt.y - (rc.bottom - 1)) : 0);
+    return (std::max)(dx, dy);
+}
+
+/// #488 机制 A：判定局部像素坐标 cursorLocalPt 是否位于顶层窗口 WindowFrame
+/// 四条外边内侧 <= edgeMagnetDip 的环形磁性整窗带内（半开区间 [left, right) x [top, bottom)，四边严格对称）。
+[[nodiscard]] inline bool isPointInWindowFrameEdgeBand(
+    const RECT& frameRect,
+    POINT cursorLocalPt,
+    float dpiScale = 1.0f,
+    float edgeMagnetDip = kWindowFrameEdgeMagnetDip) noexcept {
+    if (hierarchyRectWidth(frameRect) <= 0 || hierarchyRectHeight(frameRect) <= 0) {
+        return false;
+    }
+    if (cursorLocalPt.x < frameRect.left || cursorLocalPt.x >= frameRect.right ||
+        cursorLocalPt.y < frameRect.top || cursorLocalPt.y >= frameRect.bottom) {
+        return false;
+    }
+    const int bandPx = scaleWindowFrameBandPx(edgeMagnetDip, dpiScale);
+    if (bandPx <= 0) {
+        return false;
+    }
+    const int distLeft = static_cast<int>(cursorLocalPt.x - frameRect.left);
+    const int distRight = static_cast<int>((frameRect.right - 1) - cursorLocalPt.x);
+    const int distTop = static_cast<int>(cursorLocalPt.y - frameRect.top);
+    const int distBottom = static_cast<int>((frameRect.bottom - 1) - cursorLocalPt.y);
+    const int minEdgeDist = (std::min)((std::min)(distLeft, distRight), (std::min)(distTop, distBottom));
+    return minEdgeDist <= bandPx;
+}
+
+/// #488 机制 B：判定局部像素坐标 cursorLocalPt 是否位于 WindowFrame 精确外框外侧、
+/// 且落于外扩 outerSlopDip（按显示器物理 DPI 缩放）的细窄阴影宽容吸附带内。
+[[nodiscard]] inline bool isPointInWindowFrameOuterSlop(
+    const RECT& frameRect,
+    POINT cursorLocalPt,
+    float dpiScale = 1.0f,
+    float outerSlopDip = kWindowFrameOuterSlopDip) noexcept {
+    const int slopPx = scaleWindowFrameBandPx(outerSlopDip, dpiScale);
+    if (slopPx <= 0) {
+        return false;
+    }
+    const int dist = distanceOutsideHierarchyRectPx(frameRect, cursorLocalPt);
+    return dist > 0 && dist <= slopPx;
+}
+
+/// #488 机制 B 窗口资格判定：排除桌面与任务栏，仅普通顶层应用窗口参与 4 DIP 外扩阴影吸附。
+[[nodiscard]] inline bool isEligibleForWindowFrameOuterSlop(
+    bool isTaskbar,
+    std::wstring_view className) noexcept {
+    if (isTaskbar) {
+        return false;
+    }
+    return className != L"Shell_TrayWnd" &&
+           className != L"Shell_SecondaryTrayWnd" &&
+           className != L"Progman" &&
+           className != L"WorkerW";
+}
+
+/// 查找候选栈中首个 WindowFrame 索引（不存在返回 -1）
+[[nodiscard]] inline int findWindowFrameCandidateIndex(
+    const std::vector<DetectedElementCandidate>& candidates) noexcept {
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (candidates[i].kind == DetectedCandidateKind::WindowFrame) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+/// 查找候选栈中首个 WindowClient 索引（不存在返回 -1）
+[[nodiscard]] inline int findWindowClientCandidateIndex(
+    const std::vector<DetectedElementCandidate>& candidates) noexcept {
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (candidates[i].kind == DetectedCandidateKind::WindowClient) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+/// #488 判定局部像素坐标 cursorLocalPt 是否落在 WindowFrame 与 WindowClient 之间的标题栏/边框非客户区间隙
+[[nodiscard]] inline bool isPointInWindowNonClientGap(
+    const RECT& frameRect,
+    const RECT& clientRect,
+    POINT cursorLocalPt) noexcept {
+    if (hierarchyRectWidth(frameRect) <= 0 || hierarchyRectHeight(frameRect) <= 0 ||
+        hierarchyRectWidth(clientRect) <= 0 || hierarchyRectHeight(clientRect) <= 0) {
+        return false;
+    }
+    const bool inFrame =
+        cursorLocalPt.x >= frameRect.left && cursorLocalPt.x < frameRect.right &&
+        cursorLocalPt.y >= frameRect.top && cursorLocalPt.y < frameRect.bottom;
+    if (!inFrame) {
+        return false;
+    }
+    const bool inClient =
+        cursorLocalPt.x >= clientRect.left && cursorLocalPt.x < clientRect.right &&
+        cursorLocalPt.y >= clientRect.top && cursorLocalPt.y < clientRect.bottom;
+    return !inClient;
+}
+
+/// #488 判定在标准区块 (Standard) 模式下，默认初始吸附层是否应优先锁定顶层窗口外框 WindowFrame：
+///   - Fine（精细控件）模式恒返回 false，完整保留最细叶控件优先直选；
+///   - Standard 模式且候选栈包含 WindowFrame 时，满足以下任一即返回 true：
+///     1. 光标位于 WindowFrame 四条外边内侧 <= 10 DIP 环形磁性整窗带内；
+///     2. 光标位于 WindowFrame 外侧 1..4 DIP 阴影宽容吸附带内；
+///     3. 光标位于 WindowFrame 与 WindowClient 之间的标题栏/边框非客户区间隙；
+///     4. 光标位于 WindowFrame 内且常规标准模式首命中项仅为标题栏控件自身 (kTitleBar)。
+[[nodiscard]] inline bool shouldPreferWindowFrameByDefault(
+    const std::vector<DetectedElementCandidate>& candidates,
+    ElementDetectGranularity granularity,
+    POINT cursorLocalPt,
+    float dpiScale = 1.0f,
+    const RECT* optionalWindowClientRect = nullptr) noexcept {
+    if (candidates.empty() || granularity != ElementDetectGranularity::Standard) {
+        return false;
+    }
+    const int frameIdx = findWindowFrameCandidateIndex(candidates);
+    if (frameIdx < 0) {
+        return false;
+    }
+    const RECT& frameRect = candidates[static_cast<std::size_t>(frameIdx)].rect;
+    if (isPointInWindowFrameEdgeBand(frameRect, cursorLocalPt, dpiScale)) {
+        return true;
+    }
+    if (isPointInWindowFrameOuterSlop(frameRect, cursorLocalPt, dpiScale)) {
+        return true;
+    }
+    if (optionalWindowClientRect != nullptr &&
+        isPointInWindowNonClientGap(frameRect, *optionalWindowClientRect, cursorLocalPt)) {
+        return true;
+    }
+    const int clientIdx = findWindowClientCandidateIndex(candidates);
+    if (clientIdx >= 0 &&
+        isPointInWindowNonClientGap(
+            frameRect,
+            candidates[static_cast<std::size_t>(clientIdx)].rect,
+            cursorLocalPt)) {
+        return true;
+    }
+    const bool inFrame =
+        cursorLocalPt.x >= frameRect.left && cursorLocalPt.x < frameRect.right &&
+        cursorLocalPt.y >= frameRect.top && cursorLocalPt.y < frameRect.bottom;
+    if (inFrame) {
+        const int baseIdx = resolveDefaultHierarchyIndex(candidates, granularity, dpiScale);
+        if (baseIdx == frameIdx) {
+            return true;
+        }
+        if (baseIdx >= 0 && static_cast<std::size_t>(baseIdx) < candidates.size()) {
+            const auto& baseCand = candidates[static_cast<std::size_t>(baseIdx)];
+            if (baseCand.kind == DetectedCandidateKind::UiaElement &&
+                baseCand.uiaControlType == uia_control_type::kTitleBar) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// #488 带光标局部坐标的默认初始层级索引解析（完整候选栈仍原样保留，滚轮向下/Shift+Tab 可逐层下钻）
+[[nodiscard]] inline int resolveDefaultHierarchyIndex(
+    const std::vector<DetectedElementCandidate>& candidates,
+    ElementDetectGranularity granularity,
+    float dpiScale,
+    POINT cursorLocalPt,
+    const RECT* optionalWindowClientRect = nullptr) noexcept {
+    if (candidates.empty() || granularity == ElementDetectGranularity::Fine) {
+        return 0;
+    }
+    if (shouldPreferWindowFrameByDefault(
+            candidates, granularity, cursorLocalPt, dpiScale, optionalWindowClientRect)) {
+        const int frameIdx = findWindowFrameCandidateIndex(candidates);
+        if (frameIdx >= 0) {
+            return frameIdx;
+        }
+    }
+    return resolveDefaultHierarchyIndex(candidates, granularity, dpiScale);
+}
+
+/// #488 单次默认层级解析快照：统一产出最终默认索引、整窗外缘磁吸态与窗外阴影宽容命中态 (SSOT)
+struct ResolvedHierarchyTarget {
+    int index = 0;
+    bool preferWindowFrame = false;
+    bool hitViaOuterSlop = false;
+};
+
+[[nodiscard]] inline ResolvedHierarchyTarget resolveHierarchySelectionTarget(
+    const std::vector<DetectedElementCandidate>& candidates,
+    ElementDetectGranularity granularity,
+    float dpiScale,
+    POINT cursorLocalPt,
+    const RECT* optionalWindowClientRect = nullptr) noexcept {
+    ResolvedHierarchyTarget out{};
+    if (candidates.empty()) {
+        return out;
+    }
+    const int frameIdx = findWindowFrameCandidateIndex(candidates);
+    if (frameIdx >= 0) {
+        out.hitViaOuterSlop = isPointInWindowFrameOuterSlop(
+            candidates[static_cast<std::size_t>(frameIdx)].rect,
+            cursorLocalPt,
+            dpiScale);
+    }
+    if (granularity == ElementDetectGranularity::Fine) {
+        out.index = 0;
+        return out;
+    }
+    out.preferWindowFrame = shouldPreferWindowFrameByDefault(
+        candidates, granularity, cursorLocalPt, dpiScale, optionalWindowClientRect);
+    if (out.preferWindowFrame && frameIdx >= 0) {
+        out.index = frameIdx;
+        return out;
+    }
+    out.index = resolveDefaultHierarchyIndex(candidates, granularity, dpiScale);
+    return out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

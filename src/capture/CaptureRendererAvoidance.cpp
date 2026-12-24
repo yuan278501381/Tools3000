@@ -429,7 +429,9 @@ void CaptureRenderer::drawFirstRunGuide(CaptureState& state) {
     D2D1_RECT_F monRect{}, workRect{};
     resolveMonitorBoundsInCanvas(static_cast<float>(state.currentCursor.x), static_cast<float>(state.currentCursor.y), size, monRect, workRect);
     const D2D1_RECT_F hostRect = (workRect.right - workRect.left > 240.0f * scale) ? workRect : monRect;
-    const D2D1_COLOR_F accent = m_borderBrush ? m_borderBrush->GetColor() : D2D1::ColorF(0.23f, 0.51f, 0.96f, 0.96f);
+    const D2D1_COLOR_F accent = (m_themeColorsInitialized && m_cachedThemePalette.accent.a > 0.05f)
+        ? m_cachedThemePalette.accent
+        : D2D1::ColorF(0.231f, 0.510f, 0.965f, 0.96f);
     drawCaptureFirstRunGuideD2D(
         m_renderTarget.Get(), m_infoTextFormat.Get(),
         [this](const std::wstring& txt) { return measureText(txt, m_infoTextFormat.Get()).width; },

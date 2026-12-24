@@ -70,6 +70,7 @@ const tools3000::test_harness::ScopedShutdownHookRegistrar kRegisterOcrShutdown(
 } // namespace
 
 #include "test_live_ocr.inc"
+#include "test_ocr_homoglyph.inc"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 领域六（@ShineLinQ 反馈）：翻译/OCR 结果窗位置偏移根治 + 跨屏相对比例位置记忆回归单测

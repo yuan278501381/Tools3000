@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <dxgi.h>
+#include "ui/SelectionTranslatePolicy.h"
 
 TEST(KeyboardPipelineTest, FiltersSystemMenuAndHelpMessages) {
     using tools3000::ui::KeyboardPipeline;
@@ -4954,4 +4955,396 @@ TEST(QuickLookIssue333Desktop360Test, WhitelistFastPathListViewReaderAndCandidat
     ASSERT_TRUE(getResp.contains("adapters"));
     EXPECT_TRUE(getResp["adapters"].value("directoryOpus", false));
     EXPECT_FALSE(getResp["adapters"].value("desktop360", true));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #487: 划词翻译浮标四层零剪贴板污染真实文本选区门控单测 (SelectionTranslatePolicyTest)
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(SelectionTranslatePolicyTest, RejectsNonClientAreasAndTitleBarInteractions) {
+    using tools3000::ui::SelectionGateInput;
+    using tools3000::ui::SelectionGateRejectReason;
+    using tools3000::ui::SelectionTranslatePolicy;
+    using tools3000::ui::SelectionTriggerKind;
+    using tools3000::ui::TextSelectionProbeState;
+
+    const int32_t nonClientCodes[] = {
+        SelectionTranslatePolicy::kHtError,
+        SelectionTranslatePolicy::kHtNowhere,
+        SelectionTranslatePolicy::kHtCaption,
+        SelectionTranslatePolicy::kHtSysMenu,
+        SelectionTranslatePolicy::kHtGrowBox,
+        SelectionTranslatePolicy::kHtMenu,
+        SelectionTranslatePolicy::kHtHScroll,
+        SelectionTranslatePolicy::kHtVScroll,
+        SelectionTranslatePolicy::kHtMinButton,
+        SelectionTranslatePolicy::kHtMaxButton,
+        SelectionTranslatePolicy::kHtLeft,
+        SelectionTranslatePolicy::kHtRight,
+        SelectionTranslatePolicy::kHtTop,
+        SelectionTranslatePolicy::kHtTopLeft,
+        SelectionTranslatePolicy::kHtTopRight,
+        SelectionTranslatePolicy::kHtBottom,
+        SelectionTranslatePolicy::kHtBottomLeft,
+        SelectionTranslatePolicy::kHtBottomRight,
+        SelectionTranslatePolicy::kHtBorder,
+        SelectionTranslatePolicy::kHtClose,
+        SelectionTranslatePolicy::kHtHelp,
+    };
+
+    for (const int32_t code : nonClientCodes) {
+        EXPECT_TRUE(SelectionTranslatePolicy::isNonClientHitTest(code)) << "code=" << code;
+
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::DoubleClick;
+        in.hasNcHitTest = true;
+        in.ncHitTestCode = code;
+        in.isIBeamCursor = true;
+        // 即使旧焦点仍残留 TextPattern 选区，标题栏/边框/滚动条等非客户区也必须无条件拦截
+        in.textProbeState = TextSelectionProbeState::SupportedWithNonEmptySelection;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_FALSE(dec.allow) << "code=" << code;
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::NonClientArea) << "code=" << code;
+    }
+
+    EXPECT_FALSE(SelectionTranslatePolicy::isNonClientHitTest(SelectionTranslatePolicy::kHtClient));
+    EXPECT_FALSE(SelectionTranslatePolicy::isNonClientHitTest(SelectionTranslatePolicy::kHtTransparent));
+}
+
+TEST(SelectionTranslatePolicyTest, BlocksFileManagerFolderDoubleClickAndListSelectionButAllowsEditRename) {
+    using tools3000::ui::SelectionGateInput;
+    using tools3000::ui::SelectionGateRejectReason;
+    using tools3000::ui::SelectionTranslatePolicy;
+    using tools3000::ui::SelectionTriggerKind;
+    using tools3000::ui::TextSelectionProbeState;
+
+    // 1. 资源管理器 (CabinetWClass + DirectUIHWND) 双击打开文件夹 -> 硬拦截
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::DoubleClick;
+        in.hasNcHitTest = true;
+        in.ncHitTestCode = SelectionTranslatePolicy::kHtClient;
+        in.rootWindowClass = L"CabinetWClass";
+        in.pointWindowClass = L"DirectUIHWND";
+        in.focusControlClass = L"DirectUIHWND";
+        in.isIBeamCursor = true;  // 即使光标异常报告为 I-Beam 也不允许放行
+        in.textProbeState = TextSelectionProbeState::Unavailable;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_FALSE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::FileManagerNonEditSurface);
+    }
+
+    // 2. 文件对话框 (#32770) 与经典列表/树控件 (SysListView32 / SysTreeView32 / ItemsView / ShellTabWindowClass)
+    const std::wstring_view fileListClasses[] = {
+        L"SysListView32",
+        L"SysTreeView32",
+        L"ItemsView",
+        L"ShellTabWindowClass",
+    };
+    for (size_t i = 0; i < std::size(fileListClasses); ++i) {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::Drag;
+        in.dragDx = 90;
+        in.dragDy = 12;
+        in.rootWindowClass = L"#32770";
+        in.pointWindowClass = fileListClasses[i];
+        in.focusControlClass = fileListClasses[i];
+        in.textProbeState = TextSelectionProbeState::Unavailable;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_FALSE(dec.allow) << "fileListIndex=" << i;
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::FileManagerNonEditSurface)
+            << "fileListIndex=" << i;
+    }
+
+    // 3. 普通业务软件中内嵌的 SysTreeView32 侧边树双击 -> 拦截
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::DoubleClick;
+        in.rootWindowClass = L"CustomAppMainWindow";
+        in.pointWindowClass = L"SysTreeView32";
+        in.focusControlClass = L"SysTreeView32";
+        in.isIBeamCursor = true;
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_FALSE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::FileManagerNonEditSurface);
+    }
+
+    // 4. 资源管理器重命名 Edit 框内真实选词 (EM_GETSEL 有选区) -> 精准放行
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::DoubleClick;
+        in.hasNcHitTest = true;
+        in.ncHitTestCode = SelectionTranslatePolicy::kHtClient;
+        in.rootWindowClass = L"CabinetWClass";
+        in.pointWindowClass = L"DirectUIHWND";  // 拖选/双击松手时即便略微越出 Edit 边框仍以真实焦点 Edit 为准
+        in.focusControlClass = L"Edit";
+        in.isNativeEditControl = true;
+        in.nativeEditProbeSucceeded = true;
+        in.nativeEditHasSelection = true;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_TRUE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::Allowed);
+    }
+
+    // 5. Win11 资源管理器 XAML 地址栏/重命名框 (UIA Edit + TextPattern 非空选区) -> 精准放行
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::Drag;
+        in.dragDx = 80;
+        in.dragDy = 2;
+        in.rootWindowClass = L"CabinetWClass";
+        in.pointWindowClass = L"Windows.UI.Input.InputSite.WindowClass";
+        in.uiaControlTypeId = SelectionTranslatePolicy::kUiaEditControlTypeId;
+        in.textProbeState = TextSelectionProbeState::SupportedWithNonEmptySelection;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_TRUE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::Allowed);
+    }
+
+    // 6. 资源管理器重命名 Edit 框内但无选区 (EM_GETSEL start == end) -> 拦截
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::DoubleClick;
+        in.rootWindowClass = L"CabinetWClass";
+        in.pointWindowClass = L"Edit";
+        in.focusControlClass = L"Edit";
+        in.isNativeEditControl = true;
+        in.nativeEditProbeSucceeded = true;
+        in.nativeEditHasSelection = false;
+        in.textProbeState = TextSelectionProbeState::SupportedButEmpty;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_FALSE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::FileManagerNonEditSurface);
+    }
+}
+
+TEST(SelectionTranslatePolicyTest, EnforcesTextPatternAndNativeEditSelectionGroundTruth) {
+    using tools3000::ui::SelectionGateInput;
+    using tools3000::ui::SelectionGateRejectReason;
+    using tools3000::ui::SelectionTranslatePolicy;
+    using tools3000::ui::SelectionTriggerKind;
+    using tools3000::ui::TextSelectionProbeState;
+
+    // 1. 扫描版 PDF / 网页空白处双击：TextPattern 支持但选区为空 -> 100% 硬拦截（即使带 I-Beam）
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::DoubleClick;
+        in.rootWindowClass = L"Chrome_WidgetWin_1";
+        in.pointWindowClass = L"Chrome_RenderWidgetHostHWND";
+        in.textProbeState = TextSelectionProbeState::SupportedButEmpty;
+        in.isIBeamCursor = true;
+        in.uiaControlTypeId = SelectionTranslatePolicy::kUiaDocumentControlTypeId;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_FALSE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::TextPatternEmptySelection);
+    }
+
+    // 2. 文字版 PDF / 浏览器 / Word / VS Code 真实非空 TextPattern 拖选 -> 放行
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::Drag;
+        in.dragDx = 140;
+        in.dragDy = 4;
+        in.rootWindowClass = L"Chrome_WidgetWin_1";
+        in.pointWindowClass = L"Chrome_RenderWidgetHostHWND";
+        in.textProbeState = TextSelectionProbeState::SupportedWithNonEmptySelection;
+        in.isIBeamCursor = false;  // 松手瞬间光标已离开文本区仍应放行
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_TRUE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::Allowed);
+    }
+
+    // 3. 普通应用原生 Edit 框：EM_GETSEL 无选区硬拦截，有选区放行
+    {
+        SelectionGateInput emptyEdit{};
+        emptyEdit.triggerKind = SelectionTriggerKind::DoubleClick;
+        emptyEdit.rootWindowClass = L"Notepad";
+        emptyEdit.focusControlClass = L"Edit";
+        emptyEdit.isNativeEditControl = true;
+        emptyEdit.nativeEditProbeSucceeded = true;
+        emptyEdit.nativeEditHasSelection = false;
+        emptyEdit.isIBeamCursor = true;
+
+        const auto decEmpty = SelectionTranslatePolicy::evaluate(emptyEdit);
+        EXPECT_FALSE(decEmpty.allow);
+        EXPECT_EQ(decEmpty.reason, SelectionGateRejectReason::NativeEditEmptySelection);
+
+        SelectionGateInput selectedEdit = emptyEdit;
+        selectedEdit.nativeEditHasSelection = true;
+        const auto decSelected = SelectionTranslatePolicy::evaluate(selectedEdit);
+        EXPECT_TRUE(decSelected.allow);
+        EXPECT_EQ(decSelected.reason, SelectionGateRejectReason::Allowed);
+    }
+
+    // 4. 选区有效文本净化：过滤纯空白、零宽字符与嵌入图片对象占位符 (U+FFFC)
+    EXPECT_FALSE(SelectionTranslatePolicy::hasMeaningfulSelectionText(L""));
+    EXPECT_FALSE(SelectionTranslatePolicy::hasMeaningfulSelectionText(L"   \t\r\n\u00A0\u3000"));
+    EXPECT_FALSE(SelectionTranslatePolicy::hasMeaningfulSelectionText(L"\u200B\u200D\uFEFF"));
+    EXPECT_FALSE(SelectionTranslatePolicy::hasMeaningfulSelectionText(L"\uFFFC"));
+    EXPECT_TRUE(SelectionTranslatePolicy::hasMeaningfulSelectionText(L"  hello  "));
+    EXPECT_TRUE(SelectionTranslatePolicy::hasMeaningfulSelectionText(L"\uFFFC测试"));
+}
+
+TEST(SelectionTranslatePolicyTest, AppliesConservativeCursorAndDragHeuristicsWhenTextPatternUnavailable) {
+    using tools3000::ui::SelectionGateInput;
+    using tools3000::ui::SelectionGateRejectReason;
+    using tools3000::ui::SelectionTranslatePolicy;
+    using tools3000::ui::SelectionTriggerKind;
+    using tools3000::ui::TextSelectionProbeState;
+
+    // 1. 无 TextPattern + 箭头/手形光标双击（如扫描版 PDF、自绘空白区）-> 拦截
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::DoubleClick;
+        in.rootWindowClass = L"SUMATRA_PDF_FRAME";
+        in.textProbeState = TextSelectionProbeState::Unavailable;
+        in.isIBeamCursor = false;
+        in.isArrowOrHandCursor = true;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_FALSE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::DoubleClickWithoutIBeam);
+    }
+
+    // 2. 无 TextPattern + 正常 I-Beam 工字光标双击（如 SumatraPDF 文字层、自绘编辑器）-> 放行
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::DoubleClick;
+        in.rootWindowClass = L"SUMATRA_PDF_FRAME";
+        in.textProbeState = TextSelectionProbeState::Unavailable;
+        in.isIBeamCursor = true;
+        in.uiaHitNonTextInteractiveControl = false;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_TRUE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::Allowed);
+    }
+
+    // 3. 无 TextPattern + 命中图片/按钮等非文本交互控件 -> 拦截
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::DoubleClick;
+        in.rootWindowClass = L"CustomViewer";
+        in.textProbeState = TextSelectionProbeState::Unavailable;
+        in.isIBeamCursor = true;
+        in.uiaControlTypeId = SelectionTranslatePolicy::kUiaImageControlTypeId;
+        in.uiaHitNonTextInteractiveControl = true;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_FALSE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::DoubleClickWithoutIBeam);
+    }
+
+    // 4. 无 TextPattern + 近垂直滚动条/列表拖拽 (|dx| < 6 && |dy| > 40) -> 拦截
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::Drag;
+        in.dragDx = 2;
+        in.dragDy = 120;
+        in.textProbeState = TextSelectionProbeState::Unavailable;
+        in.isIBeamCursor = true;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_FALSE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::DragVerticalScrollbarOrList);
+    }
+
+    // 5. 无 TextPattern + 跨大半屏窗口/画布拖拽 -> 拦截
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::Drag;
+        in.dragDx = 1400;
+        in.dragDy = 24;
+        in.monitorWidthPx = 1920;
+        in.monitorHeightPx = 1080;
+        in.textProbeState = TextSelectionProbeState::Unavailable;
+        in.isIBeamCursor = true;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_FALSE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::DragExcessiveSpan);
+    }
+
+    // 6. 无 TextPattern + 无 I-Beam 且无文本语义控件的画布拖拽 -> 拦截
+    {
+        SelectionGateInput in{};
+        in.triggerKind = SelectionTriggerKind::Drag;
+        in.dragDx = 180;
+        in.dragDy = 18;
+        in.textProbeState = TextSelectionProbeState::Unavailable;
+        in.isIBeamCursor = false;
+        in.uiaControlTypeId = 0;
+
+        const auto dec = SelectionTranslatePolicy::evaluate(in);
+        EXPECT_FALSE(dec.allow);
+        EXPECT_EQ(dec.reason, SelectionGateRejectReason::DragWithoutTextCue);
+    }
+
+    // 7. 无 TextPattern + 正常水平划词拖拽（带 I-Beam 或文本语义 ControlType）-> 放行
+    {
+        SelectionGateInput byCursor{};
+        byCursor.triggerKind = SelectionTriggerKind::Drag;
+        byCursor.dragDx = 110;
+        byCursor.dragDy = 6;
+        byCursor.textProbeState = TextSelectionProbeState::Unavailable;
+        byCursor.isIBeamCursor = true;
+        EXPECT_TRUE(SelectionTranslatePolicy::evaluate(byCursor).allow);
+
+        SelectionGateInput byControlType{};
+        byControlType.triggerKind = SelectionTriggerKind::Drag;
+        byControlType.dragDx = 110;
+        byControlType.dragDy = 6;
+        byControlType.textProbeState = TextSelectionProbeState::Unavailable;
+        byControlType.isIBeamCursor = false;
+        byControlType.uiaControlTypeId = SelectionTranslatePolicy::kUiaTextControlTypeId;
+        EXPECT_TRUE(SelectionTranslatePolicy::evaluate(byControlType).allow);
+    }
+}
+
+TEST(SelectionTranslatePolicyTest, DetectsForegroundAndTitleDriftDuringConfirmDelay) {
+    using tools3000::ui::SelectionContextSnapshot;
+    using tools3000::ui::SelectionTranslatePolicy;
+
+    const SelectionContextSnapshot before{
+        0x1001u,
+        SelectionTranslatePolicy::hashTitle(L"Documents - File Explorer"),
+        0x2001u,
+    };
+
+    // 1. 窗口与标题未变 -> 未漂移（同窗子焦点小幅变动不误判）
+    const SelectionContextSnapshot stable{
+        0x1001u,
+        SelectionTranslatePolicy::hashTitle(L"Documents - File Explorer"),
+        0x2002u,
+    };
+    EXPECT_FALSE(SelectionTranslatePolicy::hasContextDrifted(before, stable));
+
+    // 2. 双击打开文件夹进入子目录（同窗口但标题变化）-> 立刻识别漂移并取消弹标
+    const SelectionContextSnapshot titleChanged{
+        0x1001u,
+        SelectionTranslatePolicy::hashTitle(L"SubFolder - File Explorer"),
+        0x2001u,
+    };
+    EXPECT_TRUE(SelectionTranslatePolicy::hasContextDrifted(before, titleChanged));
+
+    // 3. 双击弹出新窗口或切前台 -> 立刻识别漂移并取消弹标
+    const SelectionContextSnapshot fgChanged{
+        0x9999u,
+        SelectionTranslatePolicy::hashTitle(L"Documents - File Explorer"),
+        0x2001u,
+    };
+    EXPECT_TRUE(SelectionTranslatePolicy::hasContextDrifted(before, fgChanged));
+
+    // 4. 任一快照句柄为空（窗口已销毁或无前台窗）-> 判定漂移取消
+    const SelectionContextSnapshot emptySnap{};
+    EXPECT_TRUE(SelectionTranslatePolicy::hasContextDrifted(before, emptySnap));
+    EXPECT_TRUE(SelectionTranslatePolicy::hasContextDrifted(emptySnap, before));
 }
