@@ -28,7 +28,11 @@ Welcome to **Tools3000 v1.7.20** (compared against **v1.7.19**). This cloud-veri
    - **Cleaner, Single-Screen Feedback Layout**: Consolidated the Feedback header into a single compact bar, removed the redundant banner stepper, collapsed the submission channel selector into one crisp toggle (defaulting to one-click zero-login relay with automatic progress tracking), and tucked optional reproduction steps & contact fields into a clean expandable row so the description and media tray stay immediately visible without scrolling.
    - **Attach Your Own Short Screen Recordings (`.mp4` / `.webm` / `.gif` / Animated `.webp`)**: In addition to up to 5 screenshots, you can now attach 1 short screen recording (`<= 5 MB`, total media `<= 8 MB`) via file picker, drag-and-drop, or `Ctrl+V` clipboard file paste—with animated GIF/WebP playing inline in GitHub Issues and MP4/WebM served with `Range` seeking via a zero-tracking watch page.
 
-6. **Process-Wide Clipboard Concurrency Stability Fix**
+6. **Floating Dropdown Menu Overhaul (Settings & Translator)**
+   - **Zero Layout Shift & Zero Sliced Rows**: Moved all long option selectors in Settings (Interface Language, UI Scale, OCR Language, Translation Languages, Search Default Category) onto a true top-level floating layer anchored to the trigger button—eliminating the awkward blank row expansion, keeping sibling rows stationary, snapping panel height to exact whole rows across 100%–200% DPI so the bottom item is never cut in half, and adding an always-visible slim scrollbar whenever the list overflows.
+   - **Smart Upward Auto-Flip, Auto-Center & Full Keyboard Navigation**: Dropdowns automatically flip upward when opened near the bottom edge, center the active selection immediately on open, dismiss on any outside click, and support `Up` / `Down` / `Home` / `End` / `Enter` / `Space` / `Esc` navigation (with matching whole-row snapping and always-visible scrollbar applied to the standalone Translator language selector as well).
+
+7. **Process-Wide Clipboard Concurrency Stability Fix**
    - **Eliminated Rare Crash on Rapid Copy -> `F3` Pin Paste**: Serialized all same-process Windows clipboard access across background clipboard history ingestion and foreground Pin Paste / capture / OCR operations via a unified process-wide RAII clipboard session guard, preventing a rare Win32 `0xC0000005` crash when pasting large 4K clipboard bitmaps immediately after copying.
 
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.20-Setup.exe` / `Tools3000-v1.7.20-win-x64-portable.zip`, or run `scoop update tools3000`.
@@ -60,7 +64,11 @@ Welcome to **Tools3000 v1.7.20** (compared against **v1.7.19**). This cloud-veri
 - **首屏 0 滚动清爽减负**：将顶栏精简为单排（「标题 + 紧凑本地脱敏胶囊 + 提交新反馈 / 我的反馈切换」），彻底删除冗余蓝底步骤条；把提交方式两张大卡收拢为一行紧凑双选条（默认推荐「免登录一键直提」），并将「复现步骤与联系方式」默认折叠为一行可展开项，释放充裕空间完整呈现核心说明与媒体附件托盘；同步为「我的反馈」补齐语义状态色条、维护者回复摘要微卡与加载防重动效。
 - **无缝贴入自录短片（`.mp4` / `.webm` / `.gif` / 动图 `.webp`）**：除最多 5 张截图外，现支持通过 **选择文件**、**直接拖入** 或 **剪贴板复制文件后 `Ctrl+V` 粘贴** 附加 1 段自录复现短片（单文件 `<= 5 MB`，总附件 `<= 8 MB`）；边缘网关已同步支持 GIF / 动图 WebP 在 Issue 内原位自动播放，以及 MP4 / WebM 零追踪原生在线播放页与进度条拖动。
 
-### 6. 全进程剪贴板并发稳定性加固（消除高频复制大图后立刻按 `F3` 贴图偶发闪退）
+### 6. 全站下拉选择框顶层悬浮架构重塑（设置中心 & 独立翻译窗）
+- **彻底消除展开留白、挤偏行高与底行文字腰斩**：将设置中心所有多选项下拉框（界面显示语言、全局缩放比例、OCR 识别语言、目标/次要翻译语言、全局搜索默认分类等）全面升级为真正的窗口顶层悬浮菜单——展开时不再把当前设置行撑出大片空白或把下方选项挤走；严格按整数行高自适应计算面板高度，在 100%–200% 任意高分屏缩放下彻底告别最后一行文字被裁成半截的现象，超出可见行数时直接显示常驻纤细滚动条并留出安全间距，不再出现「看不出还能往下滚」的困惑。
+- **智能边界翻转、选中居中与全键盘导航**：靠近窗口底边展开时自动优雅向上翻转且永不遮挡标题栏；打开即自动将当前选中项滚动至居中位置，点击菜单外部任意区域一键收起，并完整支持 `↑` / `↓` / `Home` / `End` / `Enter` / `Space` / `Esc` 全键盘选择；独立翻译窗口的语种下拉框亦同步升级整行高度对齐、打开居中与常驻滚动条。
+
+### 7. 全进程剪贴板并发稳定性加固（消除高频复制大图后立刻按 `F3` 贴图偶发闪退）
 - **根治 Win32 同进程多线程 `OpenClipboard(NULL)` 释放竞争**：将剪贴板历史后台采集、截图/贴图读取、OCR 与各原生模块的系统剪贴板访问 100% 收口至统一的进程级 RAII 互斥会话，彻底消除复制 4K 超大图后瞬间触发 `F3` 贴图可能引发的 `0xC0000005` 闪退风险。
 
 ---

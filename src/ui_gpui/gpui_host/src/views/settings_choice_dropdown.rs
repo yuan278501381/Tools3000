@@ -1,9 +1,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// settings_choice_dropdown.rs — 设置中心 >=7 项紧凑单行下拉器、分组依赖横幅规划与高级页搜索穿透
+// settings_choice_dropdown.rs — 设置中心 >=7 项顶层浮层下拉器 (Portal)、分组依赖横幅与高级页穿透
 //
 // 职责：
-//   1. 为 ControlKind::Choice（choices.len() >= 7）提供单行紧凑下拉触发按钮与就地滚动展开面板
-//      （彻底消灭 OCR 18 语种、翻译 16 语种、全局搜索 12 分类等芯片墙，同时 100% 免疫卡片裁切）；
+//   1. 为 ControlKind::Choice（choices.len() >= 7）提供单行紧凑下拉触发按钮 + 窗口根级顶层浮层
+//      菜单（Portal Overlay），彻底消灭旧版文档流展开导致的大片留白、行高暴涨与半行腰斩；
+//      支持精确整行对齐、底边自动向上翻转、常驻纤细滚动条、选中项居中及全键盘导航；
 //   2. 计算每张分组卡片内共享同一 DepUnmetBehavior::Disable 原因的连续子组，统一收敛为顶部
 //      单条柔和 `dependent_group_banner`（消灭 25+ 个重复「需先启用 XXX」灰色胶囊）；
 //   3. 为 `Ctrl+K` 全局搜索提供「性能与内存 (`performance`)」高级页面直达穿透卡片。
@@ -12,36 +13,45 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    canvas, div, point, px, AnyElement, ClickEvent, Context, Div, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use serde_json::{json, Value};
 use tools3000_settings_model::{
     evaluate_dependency, evaluate_dependency_hints, find_page_by_id, find_setting_by_id,
-    is_setting_locked, page_search_aliases, ControlKind, DepCondition, DependencyEval, SettingDef,
+    is_setting_locked, page_search_aliases, resolve_domain_value, ControlKind, DepCondition,
+    DependencyEval, SettingDef,
 };
 
 use crate::assets_icons::lucide_svg;
-use crate::i18n::{self, h_dir, RtlStyledExt};
+use crate::floating_dropdown::{
+    compute_dropdown_ensure_visible_offset, compute_dropdown_scroll_offset,
+    compute_floating_dropdown_layout, render_floating_menu_scroll_body, FloatingDropdownInput,
+    FloatingDropdownLayout, DEFAULT_MAX_VISIBLE_ROWS,
+};
+use crate::i18n::{self, h_dir, is_rtl, RtlStyledExt};
 use crate::theme_bridge::GpuiPalette;
 use crate::typography::{fpx, scale_dim, spx, TYPE_BODY, TYPE_CAPTION};
 use crate::ui_primitives::{
-    compute_popover_list_height, dependent_group_banner, elevated_card, floating_shadows,
-    micro_tag, section_heading, segmented_item, segmented_track, BTN_H_COMPACT, BTN_H_STANDARD,
-    R_CARD, R_CONTROL,
+    dependent_group_banner, elevated_card, floating_shadows, micro_tag, section_heading,
+    segmented_item, segmented_track, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL,
+    STATUSBAR_H, TITLEBAR_H,
 };
 
 use super::{selectable_chip, std_button, SettingsAppView};
 
-/// 触发单行紧凑下拉选择器的最小选项数量阈值（2~4 分段器 / 5~6 芯片组 / >=7 单行下拉器）
+/// 触发单行紧凑下拉选择器的最小选项数量阈值（2~4 分段器 / 5~6 芯片组 / >=7 顶层浮层下拉器）
 pub(super) const CHOICE_DROPDOWN_THRESHOLD: usize = 7;
-/// 下拉选项列表最大滚动高度 (DIP)
-pub(super) const CHOICE_DROPDOWN_MAX_H: f32 = 260.0;
+/// 下拉选项列表最大整行可见条数（杜绝半行文字腰斩）
+pub(super) const CHOICE_DROPDOWN_MAX_VISIBLE_ROWS: usize = DEFAULT_MAX_VISIBLE_ROWS;
+const CHOICE_DROPDOWN_ROW_BASE_H: f32 = 30.0;
+const CHOICE_DROPDOWN_ROW_GAP: f32 = 2.0;
+const CHOICE_DROPDOWN_PAD_Y_EACH: f32 = 4.0;
+const CHOICE_DROPDOWN_BORDER_Y: f32 = 2.0;
 const OPEN_CHOICE_DROPDOWN_KEY: &str = "_open_choice_dropdown";
 
 /// 分组内连续禁用子组顶部柔和引导横幅规划规格
@@ -160,6 +170,14 @@ pub(super) fn matches_performance_search_query(query: &str) -> bool {
     q.split_whitespace().all(|tok| hay.contains(tok))
 }
 
+fn choice_value_to_string(val: &Value) -> String {
+    val.as_str()
+        .map(|s| s.to_string())
+        .or_else(|| val.as_i64().map(|n| n.to_string()))
+        .or_else(|| val.as_f64().map(|f| format!("{f}")))
+        .unwrap_or_default()
+}
+
 fn choice_value_matches(cur_s: &str, opt_val: &str) -> bool {
     cur_s.eq_ignore_ascii_case(opt_val)
         || cur_s
@@ -177,27 +195,212 @@ impl SettingsAppView {
             .filter(|s| !s.is_empty())
     }
 
+    pub(super) fn should_intercept_choice_dropdown_key(&self, key: &str) -> bool {
+        self.active_modal.is_none()
+            && !self.gesture_editor_open
+            && !self.wf_create_open
+            && self.active_topbar_popover.is_none()
+            && self.open_choice_dropdown_id().is_some()
+            && matches!(
+                key.to_ascii_lowercase().as_str(),
+                "escape"
+                    | "up"
+                    | "arrowup"
+                    | "down"
+                    | "arrowdown"
+                    | "home"
+                    | "end"
+                    | "enter"
+                    | "space"
+                    | " "
+            )
+    }
+
+    pub(super) fn compute_choice_dropdown_layout(
+        &self,
+        def: &'static SettingDef,
+        viewport_w: f32,
+        viewport_h: f32,
+    ) -> FloatingDropdownLayout {
+        let row_h = scale_dim(CHOICE_DROPDOWN_ROW_BASE_H).round();
+        let min_w = scale_dim(228.0);
+        let max_w = scale_dim(330.0);
+        let (tx, ty, tw, th) = self
+            .choice_dropdown_anchors
+            .borrow()
+            .get(def.id)
+            .map(|b| {
+                (
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                )
+            })
+            .unwrap_or_else(|| {
+                let fallback_w = scale_dim(260.0).min((viewport_w - 32.0).max(160.0));
+                (
+                    ((viewport_w - fallback_w) * 0.5).max(12.0),
+                    scale_dim(TITLEBAR_H) + 84.0,
+                    fallback_w,
+                    scale_dim(BTN_H_STANDARD),
+                )
+            });
+
+        compute_floating_dropdown_layout(&FloatingDropdownInput {
+            trigger_x: tx,
+            trigger_y: ty,
+            trigger_w: tw,
+            trigger_h: th,
+            viewport_w,
+            viewport_h,
+            top_safe_inset: scale_dim(TITLEBAR_H) + 6.0,
+            bottom_safe_inset: scale_dim(STATUSBAR_H) + 8.0,
+            edge_margin: 8.0,
+            trigger_gap: 4.0,
+            min_panel_w: min_w,
+            max_panel_w: max_w,
+            item_count: def.choices.len(),
+            row_h,
+            row_gap: CHOICE_DROPDOWN_ROW_GAP,
+            list_pad_y: CHOICE_DROPDOWN_PAD_Y_EACH * 2.0,
+            border_y: CHOICE_DROPDOWN_BORDER_Y,
+            max_visible_rows: CHOICE_DROPDOWN_MAX_VISIBLE_ROWS,
+            rtl: is_rtl(),
+        })
+    }
+
     pub(super) fn toggle_choice_dropdown(
         &mut self,
         setting_id: &'static str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.open_choice_dropdown_id() == Some(setting_id) {
-            self.ui_strings.remove(OPEN_CHOICE_DROPDOWN_KEY);
-        } else {
-            self.ui_strings
-                .insert(OPEN_CHOICE_DROPDOWN_KEY.to_string(), setting_id.to_string());
+            self.close_choice_dropdown(cx);
+            return;
         }
+        self.active_topbar_popover = None;
+        self.ui_strings
+            .insert(OPEN_CHOICE_DROPDOWN_KEY.to_string(), setting_id.to_string());
+
+        if let Some(def) = find_setting_by_id(setting_id) {
+            let cur_s = choice_value_to_string(&resolve_domain_value(&self.domains, def));
+            let selected_idx = def
+                .choices
+                .iter()
+                .position(|opt| choice_value_matches(&cur_s, opt.value))
+                .unwrap_or(0);
+            self.choice_dropdown_highlight_idx = Some(selected_idx);
+
+            let vp = window.viewport_size();
+            let layout =
+                self.compute_choice_dropdown_layout(def, f32::from(vp.width), f32::from(vp.height));
+            let row_h = scale_dim(CHOICE_DROPDOWN_ROW_BASE_H).round();
+            let offset_y = compute_dropdown_scroll_offset(
+                selected_idx,
+                def.choices.len(),
+                row_h,
+                CHOICE_DROPDOWN_ROW_GAP,
+                CHOICE_DROPDOWN_PAD_Y_EACH * 2.0,
+                layout.list_h,
+            );
+            self.choice_dropdown_scroll_handle
+                .set_offset(point(px(0.0), px(offset_y)));
+        } else {
+            self.choice_dropdown_highlight_idx = None;
+            self.choice_dropdown_scroll_handle
+                .set_offset(point(px(0.0), px(0.0)));
+        }
+        window.focus(&self.root_focus_handle, cx);
         cx.notify();
     }
 
     pub(super) fn close_choice_dropdown(&mut self, cx: &mut Context<Self>) {
-        if self.ui_strings.remove(OPEN_CHOICE_DROPDOWN_KEY).is_some() {
+        let removed = self.ui_strings.remove(OPEN_CHOICE_DROPDOWN_KEY).is_some();
+        let cleared_hl = self.choice_dropdown_highlight_idx.take().is_some();
+        if removed || cleared_hl {
             cx.notify();
         }
     }
 
-    /// 统一渲染 ControlKind::Choice（2~4 分段器 / 5~6 芯片组 / >=7 紧凑单行下拉器 + 可选展开列表）
+    /// 顶层浮层下拉框键盘全链路导航（Escape / 上下方向键 / Home / End / Enter / Space）
+    pub(super) fn handle_choice_dropdown_key_down(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(open_id) = self.open_choice_dropdown_id().map(str::to_string) else {
+            return false;
+        };
+        let Some(def) = find_setting_by_id(&open_id) else {
+            self.close_choice_dropdown(cx);
+            return true;
+        };
+        let count = def.choices.len();
+        if count == 0 {
+            self.close_choice_dropdown(cx);
+            return true;
+        }
+        let low = key.to_ascii_lowercase();
+        if low == "escape" {
+            self.close_choice_dropdown(cx);
+            return true;
+        }
+
+        let cur_s = choice_value_to_string(&resolve_domain_value(&self.domains, def));
+        let active_idx = def
+            .choices
+            .iter()
+            .position(|opt| choice_value_matches(&cur_s, opt.value))
+            .unwrap_or(0);
+        let cur_hl = self
+            .choice_dropdown_highlight_idx
+            .unwrap_or(active_idx)
+            .min(count - 1);
+
+        let next_hl = match low.as_str() {
+            "down" | "arrowdown" => Some((cur_hl + 1) % count),
+            "up" | "arrowup" => Some((cur_hl + count - 1) % count),
+            "home" => Some(0),
+            "end" => Some(count - 1),
+            "enter" | "space" | " " => {
+                if let Some(opt) = def.choices.get(cur_hl) {
+                    let next_val = opt.value;
+                    self.commit_setting(def, json!(next_val), cx);
+                }
+                self.close_choice_dropdown(cx);
+                return true;
+            }
+            _ => None,
+        };
+
+        if let Some(target_idx) = next_hl {
+            self.choice_dropdown_highlight_idx = Some(target_idx);
+            let vp = window.viewport_size();
+            let layout =
+                self.compute_choice_dropdown_layout(def, f32::from(vp.width), f32::from(vp.height));
+            let row_h = scale_dim(CHOICE_DROPDOWN_ROW_BASE_H).round();
+            let cur_off_y = f32::from(self.choice_dropdown_scroll_handle.offset().y);
+            let next_off_y = compute_dropdown_ensure_visible_offset(
+                cur_off_y,
+                target_idx,
+                count,
+                row_h,
+                CHOICE_DROPDOWN_ROW_GAP,
+                CHOICE_DROPDOWN_PAD_Y_EACH * 2.0,
+                layout.list_h,
+            );
+            self.choice_dropdown_scroll_handle
+                .set_offset(point(px(0.0), px(next_off_y)));
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// 统一渲染 ControlKind::Choice（2~4 分段器 / 5~6 芯片组 / >=7 紧凑单行触发按钮，展开面板挂载于窗口根级 Portal）
     pub(super) fn render_choice_control(
         &self,
         def: &'static SettingDef,
@@ -209,27 +412,10 @@ impl SettingsAppView {
         is_narrow: bool,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
-    ) -> (AnyElement, Option<AnyElement>) {
-        let cur_s = val
-            .as_str()
-            .map(|s| s.to_string())
-            .or_else(|| val.as_i64().map(|n| n.to_string()))
-            .or_else(|| val.as_f64().map(|f| format!("{f}")))
-            .unwrap_or_default();
+    ) -> AnyElement {
+        let cur_s = choice_value_to_string(val);
         if choice_use_dropdown {
-            let panel = if choice_dropdown_open {
-                Some(self.render_choice_dropdown_panel(
-                    def,
-                    &cur_s,
-                    choice_labels,
-                    is_narrow,
-                    pal,
-                    cx,
-                ))
-            } else {
-                None
-            };
-            let trigger = self.render_choice_dropdown_trigger(
+            self.render_choice_dropdown_trigger(
                 def,
                 &cur_s,
                 choice_labels,
@@ -237,10 +423,9 @@ impl SettingsAppView {
                 is_narrow,
                 pal,
                 cx,
-            );
-            (trigger, panel)
+            )
         } else if def.choices.len() <= 4 {
-            let el = segmented_track(pal)
+            segmented_track(pal)
                 .flex_wrap()
                 .when(!choice_use_inline_segmented || is_narrow, |el| el.max_w_full())
                 .children(def.choices.iter().enumerate().map(|(idx, opt)| {
@@ -263,10 +448,9 @@ impl SettingsAppView {
                         this.commit_setting(def, json!(next_val), cx);
                     }))
                 }))
-                .into_any_element();
-            (el, None)
+                .into_any_element()
         } else {
-            let el = h_dir()
+            h_dir()
                 .w_full()
                 .gap(px(6.0))
                 .flex_wrap()
@@ -290,8 +474,7 @@ impl SettingsAppView {
                         this.commit_setting(def, json!(next_val), cx);
                     }))
                 }))
-                .into_any_element();
-            (el, None)
+                .into_any_element()
         }
     }
 
@@ -420,7 +603,7 @@ impl SettingsAppView {
         rendered_section_cards
     }
 
-    /// 渲染 `choices.len() >= 7` 的紧凑单行下拉触发按钮（对齐右栏，显示当前选中标签 + 旋转箭头）
+    /// 渲染 `choices.len() >= 7` 的紧凑单行下拉触发按钮（附带零开销 `canvas` 精确捕获窗口坐标锚点）
     pub(super) fn render_choice_dropdown_trigger(
         &self,
         def: &'static SettingDef,
@@ -443,9 +626,11 @@ impl SettingsAppView {
             })
             .unwrap_or_else(|| SharedString::from(cur_s.to_string()));
         let setting_id = def.id;
+        let anchors = self.choice_dropdown_anchors.clone();
 
         h_dir()
             .id(SharedString::from(format!("ch-dd-trig-{setting_id}")))
+            .relative()
             .h(spx(BTN_H_STANDARD))
             .when(!is_narrow, |d| d.min_w(spx(188.0)).max_w(spx(280.0)))
             .when(is_narrow, |d| d.w_full())
@@ -462,10 +647,19 @@ impl SettingsAppView {
                 d.hover(move |s| s.bg(pal.surface_elevated).border_color(pal.border_strong))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.active_topbar_popover = None;
-                this.toggle_choice_dropdown(setting_id, cx);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_choice_dropdown(setting_id, window, cx);
             }))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        anchors.borrow_mut().insert(setting_id, bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(
                 div()
                     .flex_1()
@@ -488,38 +682,50 @@ impl SettingsAppView {
             .into_any_element()
     }
 
-    /// 渲染点击触发按钮后在行下方就地展开的滚动选项面板（`max_h(px(260.0))`，实体不透明防透字，免疫卡片裁切）
-    pub(super) fn render_choice_dropdown_panel(
+    /// 窗口根级顶层浮层下拉菜单（Portal Overlay）：
+    /// - 全屏透明 `.occlude()` 外点关闭遮罩（左/右键关闭，拦截滚轮防止穿透滚动底页）；
+    /// - 100% 不透明实体浮卡按触发按钮真实 `Bounds` 智能向下/向上翻转并严格按整数行高对齐；
+    /// - 超出视口行数时显示常驻纤细垂直滚动条 + 14px 尾侧安全沟槽，彻底根治大片留白、行高跳动与半行裁切。
+    pub(super) fn render_choice_dropdown_overlay(
         &self,
-        def: &'static SettingDef,
-        cur_s: &str,
-        choice_labels: &[SharedString],
-        is_narrow: bool,
         pal: GpuiPalette,
+        viewport_w: f32,
+        viewport_h: f32,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let row_h = scale_dim(30.0);
-        let list_h = compute_popover_list_height(
-            def.choices.len(),
-            row_h,
-            2.0,
-            10.0,
-            CHOICE_DROPDOWN_MAX_H,
-        );
-        let items_col = v_flex()
-            .w_full()
-            .p(px(4.0))
-            .gap(px(2.0))
-            .children(def.choices.iter().enumerate().map(|(idx, opt)| {
-                let active = choice_value_matches(cur_s, opt.value);
+    ) -> Option<AnyElement> {
+        if self.active_modal.is_some()
+            || self.gesture_editor_open
+            || self.wf_create_open
+            || self.active_topbar_popover.is_some()
+        {
+            return None;
+        }
+        let open_id = self.open_choice_dropdown_id()?;
+        let def = find_setting_by_id(open_id)?;
+        if def.choices.is_empty() {
+            return None;
+        }
+        let val = resolve_domain_value(&self.domains, def);
+        let cur_s = choice_value_to_string(&val);
+        let layout = self.compute_choice_dropdown_layout(def, viewport_w, viewport_h);
+        let row_h = scale_dim(CHOICE_DROPDOWN_ROW_BASE_H).round();
+        let hl_idx = self.choice_dropdown_highlight_idx;
+        let rtl = is_rtl();
+
+        let items: Vec<AnyElement> = def
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(idx, opt)| {
+                let active = choice_value_matches(&cur_s, opt.value);
+                let highlighted = !active && hl_idx == Some(idx);
                 let next_val = opt.value;
-                let opt_label = choice_labels.get(idx).cloned().unwrap_or_else(|| {
-                    i18n::t_or(opt.label_key, opt.fallback_zh, opt.fallback_en)
-                });
+                let opt_label = i18n::t_or(opt.label_key, opt.fallback_zh, opt.fallback_en);
                 h_dir()
                     .id(SharedString::from(format!("ch-dd-opt-{}-{idx}", def.id)))
                     .w_full()
                     .min_w_0()
+                    .flex_shrink_0()
                     .h(px(row_h))
                     .px(spx(9.0))
                     .gap(spx(8.0))
@@ -532,7 +738,12 @@ impl SettingsAppView {
                             .border_1()
                             .border_color(pal.accent_border)
                     })
-                    .when(!active, |el| {
+                    .when(highlighted, |el| {
+                        el.bg(pal.wash_strong)
+                            .border_1()
+                            .border_color(pal.border_subtle)
+                    })
+                    .when(!active && !highlighted, |el| {
                         el.border_1()
                             .border_color(gpui_kit::transparent_black())
                             .hover(move |s| s.bg(pal.wash))
@@ -567,13 +778,30 @@ impl SettingsAppView {
                                 .text_color(pal.accent_text),
                         )
                     })
-            }));
+                    .into_any_element()
+            })
+            .collect();
+
+        let scroll_body = render_floating_menu_scroll_body(
+            SharedString::from(format!("ch-dd-scroll-{}", def.id)),
+            SharedString::from(format!("ch-dd-sb-{}", def.id)),
+            &self.choice_dropdown_scroll_handle,
+            layout.list_h,
+            layout.scrollable,
+            4.0,
+            CHOICE_DROPDOWN_PAD_Y_EACH,
+            CHOICE_DROPDOWN_ROW_GAP,
+            rtl,
+            items,
+        );
 
         let panel = div()
             .id(SharedString::from(format!("ch-dd-panel-{}", def.id)))
-            .when(!is_narrow, |d| d.w(spx(280.0)))
-            .when(is_narrow, |d| d.w_full())
-            .max_w_full()
+            .absolute()
+            .left(px(layout.x))
+            .top(px(layout.y))
+            .w(px(layout.width))
+            .h(px(layout.panel_h))
             .rounded(spx(R_CARD))
             .bg(pal.popover_bg)
             .border_1()
@@ -582,22 +810,31 @@ impl SettingsAppView {
             .overflow_hidden()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .w_full()
-                    .h(px(list_h))
-                    .max_h(px(CHOICE_DROPDOWN_MAX_H))
-                    .overflow_y_scrollbar()
-                    .child(items_col),
-            );
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(scroll_body);
 
-        h_dir()
-            .w_full()
-            .min_w_0()
-            .pt(px(6.0))
-            .when(!is_narrow, |d| d.justify_end())
-            .child(panel)
-            .into_any_element()
+        Some(
+            div()
+                .id("choice-dd-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_choice_dropdown(cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_choice_dropdown(cx);
+                    }),
+                )
+                .child(panel)
+                .into_any_element(),
+        )
     }
 
     /// 根据 `DepGroupBannerSpec` 构造带可选一键开启回调的 `dependent_group_banner`
@@ -734,11 +971,34 @@ mod tests {
     #[test]
     fn choice_dropdown_threshold_catches_large_option_sets_and_preserves_small_ones() {
         assert_eq!(CHOICE_DROPDOWN_THRESHOLD, 7);
-        assert!(find_setting_by_id("ocr-win-lang").unwrap().choices.len() >= CHOICE_DROPDOWN_THRESHOLD);
-        assert!(find_setting_by_id("tr-target").unwrap().choices.len() >= CHOICE_DROPDOWN_THRESHOLD);
-        assert!(find_setting_by_id("tr-secondary").unwrap().choices.len() >= CHOICE_DROPDOWN_THRESHOLD);
-        assert!(find_setting_by_id("srch-def-cat").unwrap().choices.len() >= CHOICE_DROPDOWN_THRESHOLD);
-        assert!(find_setting_by_id("gen-language").unwrap().choices.len() >= CHOICE_DROPDOWN_THRESHOLD);
+        assert_eq!(CHOICE_DROPDOWN_MAX_VISIBLE_ROWS, 8);
+        for id in ["ocr-win-lang", "tr-target", "tr-secondary", "srch-def-cat", "gen-language"] {
+            let def = find_setting_by_id(id).unwrap();
+            assert!(def.choices.len() >= CHOICE_DROPDOWN_THRESHOLD, "{id} should use dropdown");
+            let lay = compute_floating_dropdown_layout(&FloatingDropdownInput {
+                trigger_x: 780.0,
+                trigger_y: 220.0,
+                trigger_w: 220.0,
+                trigger_h: 32.0,
+                viewport_w: 1120.0,
+                viewport_h: 820.0,
+                top_safe_inset: 42.0,
+                bottom_safe_inset: 34.0,
+                edge_margin: 8.0,
+                trigger_gap: 4.0,
+                min_panel_w: 228.0,
+                max_panel_w: 330.0,
+                item_count: def.choices.len(),
+                row_h: CHOICE_DROPDOWN_ROW_BASE_H,
+                row_gap: CHOICE_DROPDOWN_ROW_GAP,
+                list_pad_y: CHOICE_DROPDOWN_PAD_Y_EACH * 2.0,
+                border_y: CHOICE_DROPDOWN_BORDER_Y,
+                max_visible_rows: CHOICE_DROPDOWN_MAX_VISIBLE_ROWS,
+                rtl: false,
+            });
+            assert_eq!(lay.visible_rows, def.choices.len().min(CHOICE_DROPDOWN_MAX_VISIBLE_ROWS));
+            assert_eq!(lay.scrollable, def.choices.len() > CHOICE_DROPDOWN_MAX_VISIBLE_ROWS);
+        }
         // 5~6 项仍保持芯片组，不进入下拉器
         assert!(find_setting_by_id("tr-prompt-preset").unwrap().choices.len() < CHOICE_DROPDOWN_THRESHOLD);
         assert!(find_setting_by_id("gen-log-level").unwrap().choices.len() < CHOICE_DROPDOWN_THRESHOLD);

@@ -24,10 +24,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{v_flex, Disableable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rgb, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window,
+    div, point, px, rgb, AnyElement, AppContext as _, ClipboardItem, Context, Div, Entity,
+    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
@@ -44,7 +44,7 @@ use crate::typography::{
     TypographyExt, LH_CAPTION, TYPE_BODY, TYPE_CAPTION, TYPE_DISPLAY, TYPE_SUBHEAD,
 };
 use crate::ui_primitives::{
-    compute_popover_list_height, elevated_card, flat_divider, floating_shadows,
+    elevated_card, flat_divider, floating_shadows,
     opaque_popover_shell, pill_shadows, segmented_item, segmented_track, t3k_btn_icon, t3k_button,
     t3k_input, t3k_textarea, titlebar_clickable, titlebar_safe_content_row, tools3000_brand_logo,
     BTN_H_COMPACT, BTN_H_STANDARD, R_CHIP, R_CONTROL, R_OVERLAY, TITLEBAR_H,
@@ -682,6 +682,7 @@ pub struct TranslatorAppView {
     settings_loaded: bool,
     pending_auto_translate_after_settings: bool,
     lang_dropdown: Option<LangDropdownTarget>,
+    lang_dropdown_scroll_handle: ScrollHandle,
 
     // 输入与翻译请求状态
     source_input: Entity<TextareaState>,
@@ -877,6 +878,7 @@ impl TranslatorAppView {
             settings_loaded: !is_ipc_connected(),
             pending_auto_translate_after_settings: false,
             lang_dropdown: None,
+            lang_dropdown_scroll_handle: ScrollHandle::new(),
             source_input,
             drawer_filter_input,
             source_text_cache: String::new(),
@@ -2144,13 +2146,7 @@ impl TranslatorAppView {
                             .gap(px(6.0))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.lang_dropdown =
-                                    if this.lang_dropdown == Some(LangDropdownTarget::Source) {
-                                        None
-                                    } else {
-                                        Some(LangDropdownTarget::Source)
-                                    };
-                                cx.notify();
+                                this.toggle_lang_dropdown(LangDropdownTarget::Source, cx);
                             }))
                             .child(
                                 h_dir()
@@ -2220,13 +2216,7 @@ impl TranslatorAppView {
                             .gap(px(6.0))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.lang_dropdown =
-                                    if this.lang_dropdown == Some(LangDropdownTarget::Target) {
-                                        None
-                                    } else {
-                                        Some(LangDropdownTarget::Target)
-                                    };
-                                cx.notify();
+                                this.toggle_lang_dropdown(LangDropdownTarget::Target, cx);
                             }))
                             .child(
                                 div()
@@ -2336,6 +2326,36 @@ impl TranslatorAppView {
             )
     }
 
+    fn toggle_lang_dropdown(&mut self, target: LangDropdownTarget, cx: &mut Context<Self>) {
+        if self.lang_dropdown == Some(target) {
+            self.lang_dropdown = None;
+            cx.notify();
+            return;
+        }
+        self.lang_dropdown = Some(target);
+        let is_src = target == LangDropdownTarget::Source;
+        let current = if is_src { self.source_lang.as_str() } else { self.target_lang.as_str() };
+        let options: Vec<&LangOptionSpec> = SOURCE_LANG_OPTIONS
+            .iter()
+            .filter(|opt| is_src || opt.code != "auto")
+            .collect();
+        let selected_idx = options
+            .iter()
+            .position(|opt| current.eq_ignore_ascii_case(opt.code))
+            .unwrap_or(0);
+        let (_, body_h, _, _) = compute_lang_dropdown_heights(options.len());
+        let off_y = crate::floating_dropdown::compute_dropdown_scroll_offset(
+            selected_idx,
+            options.len(),
+            29.0,
+            2.0,
+            10.0,
+            body_h,
+        );
+        self.lang_dropdown_scroll_handle.set_offset(point(px(0.0), px(off_y)));
+        cx.notify();
+    }
+
     fn render_lang_dropdown_popover(
         &self,
         target: LangDropdownTarget,
@@ -2354,13 +2374,72 @@ impl TranslatorAppView {
             .collect();
         let rtl = is_rtl();
         let align_right = compute_lang_dropdown_align_right(target, rtl);
-        let (panel_h, body_h) = compute_lang_dropdown_heights(options.len());
+        let (panel_h, body_h, _, scrollable) = compute_lang_dropdown_heights(options.len());
+        let items: Vec<AnyElement> = options
+            .into_iter()
+            .map(|opt| {
+                let selected = current.eq_ignore_ascii_case(opt.code);
+                let code = opt.code;
+                h_dir()
+                    .id(SharedString::from(format!("tr-lang-opt-{code}")))
+                    .w_full()
+                    .flex_shrink_0()
+                    .h(px(29.0))
+                    .px(px(9.0))
+                    .rounded(px(R_CONTROL))
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .bg(if selected {
+                        pal.accent_soft
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .hover(|s| s.bg(pal.wash_strong))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_src {
+                            this.source_lang = code.to_string();
+                        } else {
+                            this.target_lang = code.to_string();
+                        }
+                        this.lang_dropdown = None;
+                        if !this.source_text_cache.trim().is_empty() {
+                            this.trigger_translate_now(cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_size(crate::typography::fpx(TYPE_BODY))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if selected {
+                                pal.accent_text
+                            } else {
+                                pal.text_primary
+                            })
+                            .child(i18n::t_or("", opt.label_zh, opt.label_en)),
+                    )
+                    .when(selected, |row| {
+                        row.child(lucide_svg("check", 13.0).flex_shrink_0().text_color(pal.accent_text))
+                    })
+                    .into_any_element()
+            })
+            .collect();
 
         div()
             .id("tr-lang-dropdown-backdrop")
             .absolute()
             .inset_0()
             .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -2376,87 +2455,24 @@ impl TranslatorAppView {
                 }),
             )
             .child(
-                // 外层绝对定位实底壳与内层定高 overflow_y_scrollbar 严格物理分层：
-                // 杜绝 gpui-component 滚动包装吞掉 .right() 坐标飞至窗口左侧及半透透字重影
                 opaque_popover_shell("tr-lang-dropdown-panel", pal)
                     .top(px(46.0))
                     .when(!align_right, |el| el.left(px(14.0)))
                     .when(align_right, |el| el.right(px(14.0)))
                     .w(px(236.0))
                     .h(px(panel_h))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(body_h))
-                            .overflow_y_scrollbar()
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .p(px(5.0))
-                                    .pr(px(12.0))
-                                    .gap(px(2.0))
-                                    .children(options.into_iter().map(|opt| {
-                                        let selected = current.eq_ignore_ascii_case(opt.code);
-                                        let code = opt.code;
-                                        h_dir()
-                                            .id(SharedString::from(format!("tr-lang-opt-{code}")))
-                                            .w_full()
-                                            .h(px(29.0))
-                                            .px(px(9.0))
-                                            .rounded(px(R_CONTROL))
-                                            .items_center()
-                                            .justify_between()
-                                            .cursor_pointer()
-                                            .bg(if selected {
-                                                pal.accent_soft
-                                            } else {
-                                                gpui_kit::transparent_black()
-                                            })
-                                            .hover(|s| s.bg(pal.wash_strong))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if is_src {
-                                                    this.source_lang = code.to_string();
-                                                } else {
-                                                    this.target_lang = code.to_string();
-                                                }
-                                                this.lang_dropdown = None;
-                                                if !this.source_text_cache.trim().is_empty() {
-                                                    this.trigger_translate_now(cx);
-                                                } else {
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .flex_1()
-                                                    .truncate()
-                                                    .text_size(crate::typography::fpx(TYPE_BODY))
-                                                    .font_weight(if selected {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::MEDIUM
-                                                    })
-                                                    .text_color(if selected {
-                                                        pal.accent_text
-                                                    } else {
-                                                        pal.text_primary
-                                                    })
-                                                    .child(i18n::t_or(
-                                                        "",
-                                                        opt.label_zh,
-                                                        opt.label_en,
-                                                    )),
-                                            )
-                                            .when(selected, |row| {
-                                                row.child(
-                                                    lucide_svg("check", 13.0)
-                                                        .text_color(pal.accent_text),
-                                                )
-                                            })
-                                    })),
-                            ),
-                    ),
+                    .child(crate::floating_dropdown::render_floating_menu_scroll_body(
+                        "tr-lang-dropdown-scroll",
+                        "tr-lang-dropdown-sb",
+                        &self.lang_dropdown_scroll_handle,
+                        body_h,
+                        scrollable,
+                        5.0,
+                        5.0,
+                        2.0,
+                        rtl,
+                        items,
+                    )),
             )
     }
 
@@ -4044,14 +4060,19 @@ mod tests {
         assert!(compute_lang_dropdown_align_right(LangDropdownTarget::Source, true));
         assert!(!compute_lang_dropdown_align_right(LangDropdownTarget::Target, true));
 
-        // 选项较少时高度紧凑贴合内容，选项多时封顶 300px 且内层滚动画布留出 2px 边框余量
-        let (small_panel_h, small_body_h) = compute_lang_dropdown_heights(3);
+        // 选项较少时高度紧凑贴合内容，选项多时严格整行对齐 9 行（289px <= 300px，零半行裁切）且常驻滚动条
+        let (small_panel_h, small_body_h, small_rows, small_scroll) = compute_lang_dropdown_heights(3);
+        assert_eq!(small_rows, 3);
+        assert!(!small_scroll);
         assert!((small_panel_h - (3.0 * 29.0 + 2.0 * 2.0 + 10.0 + 2.0)).abs() < 0.01);
         assert!((small_body_h - (small_panel_h - 2.0)).abs() < 0.01);
 
-        let (full_panel_h, full_body_h) = compute_lang_dropdown_heights(SOURCE_LANG_OPTIONS.len());
-        assert!((full_panel_h - 300.0).abs() < 0.01);
-        assert!((full_body_h - 298.0).abs() < 0.01);
+        let (full_panel_h, full_body_h, full_rows, full_scroll) =
+            compute_lang_dropdown_heights(SOURCE_LANG_OPTIONS.len());
+        assert_eq!(full_rows, 9);
+        assert!(full_scroll);
+        assert!((full_panel_h - (9.0 * 29.0 + 8.0 * 2.0 + 10.0 + 2.0)).abs() < 0.01);
+        assert!((full_body_h - (full_panel_h - 2.0)).abs() < 0.01);
 
         // 全深浅主题下 popover_bg 强制 100% 不透明，杜绝半透浮层背后透字重影
         for dark in [false, true] {
@@ -4070,8 +4091,6 @@ fn compute_lang_dropdown_align_right(target: LangDropdownTarget, rtl: bool) -> b
     (is_src && rtl) || (!is_src && !rtl)
 }
 
-fn compute_lang_dropdown_heights(option_count: usize) -> (f32, f32) {
-    let panel_h = compute_popover_list_height(option_count, 29.0, 2.0, 10.0, 300.0);
-    let body_h = (panel_h - 2.0).max(60.0);
-    (panel_h, body_h)
+fn compute_lang_dropdown_heights(option_count: usize) -> (f32, f32, usize, bool) {
+    crate::floating_dropdown::snap_popover_list_height(option_count, 29.0, 2.0, 10.0, 2.0, 9)
 }

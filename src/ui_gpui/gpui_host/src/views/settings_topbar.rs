@@ -521,6 +521,7 @@ impl SettingsAppView {
                         .tooltip(move |w, cx| Tooltip::new(lang_trigger_tip.clone()).build(w, cx)),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.close_choice_dropdown(cx);
                     let next = if this.active_topbar_popover == Some(TopBarPopover::Lang) {
                         None
                     } else {
@@ -601,6 +602,7 @@ impl SettingsAppView {
                         .tooltip(move |w, cx| Tooltip::new(theme_trigger_tip.clone()).build(w, cx)),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.close_choice_dropdown(cx);
                     this.active_topbar_popover =
                         if this.active_topbar_popover == Some(TopBarPopover::Theme) {
                             None
@@ -920,6 +922,7 @@ impl SettingsAppView {
         let scroll_max_h = (max_card_h - 2.0).max(200.0);
         let auto_lang_label = i18n::t_or("general.languageAuto", "跟随系统语言", "Follow System");
         let mut inner = v_flex()
+            .id("topbar-lang-popover-scroll")
             .w_full()
             .max_h(px(scroll_max_h))
             .overflow_y_scrollbar()

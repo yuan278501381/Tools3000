@@ -1031,6 +1031,9 @@ pub struct SettingsAppView {
     lazy_input_subs: HashMap<LazyInputSlot, Subscription>,
     main_scroll_handle: ScrollHandle,
     pub(super) whats_new_scroll: ScrollHandle,
+    pub(super) choice_dropdown_anchors: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    pub(super) choice_dropdown_scroll_handle: ScrollHandle,
+    pub(super) choice_dropdown_highlight_idx: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1085,7 +1088,7 @@ impl SettingsAppView {
                 && (key.eq_ignore_ascii_case("b") || key.eq_ignore_ascii_case("k")))
                 || is_ui_scale_shortcut
                 || key.eq_ignore_ascii_case("escape");
-            let (is_recording, should_handle, feedback_form_active) = weak_self
+            let (is_recording, should_handle, feedback_form_active, choice_dd_key) = weak_self
                 .upgrade()
                 .map(|ent| {
                     let s = ent.read(cx);
@@ -1096,9 +1099,16 @@ impl SettingsAppView {
                         && matches!(s.active_modal, Some(ActiveModal::Feedback))
                         && s.feedback_result.is_none()
                         && !s.ui_flags.get("fb_preview_open").copied().unwrap_or(false);
-                    (rec, rec || modal_esc || is_global_shortcut, fb_form)
+                    let dd_active = !rec && s.should_intercept_choice_dropdown_key(key);
+                    (rec, rec || modal_esc || is_global_shortcut, fb_form, dd_active)
                 })
-                .unwrap_or((false, false, false));
+                .unwrap_or((false, false, false, false));
+
+            if choice_dd_key {
+                let _ = weak_self.update(cx, |this, cx| { this.handle_choice_dropdown_key_down(key, window, cx); });
+                cx.stop_propagation();
+                return;
+            }
 
             // 反馈弹窗表单态单点 Ctrl+V 快捷贴图：
             // 1) 剪贴板有纯文本时完全放行给输入框，绝不劫持文字粘贴；
@@ -1541,6 +1551,9 @@ impl SettingsAppView {
             lazy_input_subs: HashMap::new(),
             main_scroll_handle: ScrollHandle::new(),
             whats_new_scroll: ScrollHandle::new(),
+            choice_dropdown_anchors: std::rc::Rc::new(std::cell::RefCell::new(HashMap::new())),
+            choice_dropdown_scroll_handle: ScrollHandle::new(),
+            choice_dropdown_highlight_idx: None,
             _subscriptions: subs,
         };
         view.refresh_todo_local_state();
@@ -1948,6 +1961,7 @@ impl SettingsAppView {
 
     pub fn navigate(&mut self, page: &str, sub_tab: Option<String>, cx: &mut Context<Self>) {
         self.cancel_all_input_recordings(cx);
+        self.close_choice_dropdown(cx);
         let prev_page = self.active_page.clone();
         let target = if find_page_by_id(page).is_some() { page } else { "general" };
         if prev_page != target {
@@ -5191,8 +5205,7 @@ impl SettingsAppView {
             cx.notify();
             return;
         }
-        if self.open_choice_dropdown_id().is_some() && key == "escape" {
-            self.close_choice_dropdown(cx);
+        if self.handle_choice_dropdown_key_down(key, window, cx) {
             return;
         }
         // 1.52 翻译页内「添加翻译服务」分组面板打开时按 Esc 关闭
@@ -5802,7 +5815,6 @@ impl SettingsAppView {
                 && !choice_use_dropdown)
             || matches!(def.kind, ControlKind::PathPicker | ControlKind::ColorPicker)
             || (def.kind == ControlKind::TextInput && !is_inline_hk);
-        let mut choice_dropdown_panel: Option<AnyElement> = None;
 
         let control_el = match def.kind {
             ControlKind::Toggle => {
@@ -5938,21 +5950,10 @@ impl SettingsAppView {
                     )
                     .into_any_element()
             }
-            ControlKind::Choice => {
-                let (el, panel) = self.render_choice_control(
-                    def,
-                    &val,
-                    &choice_labels,
-                    choice_use_dropdown,
-                    choice_dropdown_open,
-                    choice_use_inline_segmented,
-                    is_narrow,
-                    pal,
-                    cx,
-                );
-                choice_dropdown_panel = panel;
-                el
-            }
+            ControlKind::Choice => self.render_choice_control(
+                def, &val, &choice_labels, choice_use_dropdown, choice_dropdown_open,
+                choice_use_inline_segmented, is_narrow, pal, cx,
+            ),
             ControlKind::TextInput => {
                 let cur_str = resolve_setting_display_string(&val);
                 if is_inline_hk {
@@ -6542,9 +6543,7 @@ impl SettingsAppView {
                     .child(wrapped_control),
             )
         };
-        shell
-            .when_some(choice_dropdown_panel, |col, panel| col.child(panel))
-            .into_any_element()
+        shell.into_any_element()
     }
 
     // ── Linear × macOS × Arke 静谧精致导航侧栏（232px 展开态 / 52px 紧凑图标导轨，全面支持 RTL 镜像） ──
@@ -7891,6 +7890,11 @@ impl Render for SettingsAppView {
                     None
                 },
                 |root, pop_el| root.child(pop_el),
+            )
+            // 4.5 设置项 >=7 项顶层浮层下拉菜单 Portal（0 布局抖动 / 0 裁切 / 常驻纤细滚动条）
+            .when_some(
+                self.render_choice_dropdown_overlay(pal, f32::from(viewport_w), f32::from(viewport_h), cx),
+                |root, dd_el| root.child(dd_el),
             )
             // 5. 手势规则新建 / 编辑居中悬浮模态窗（独立于列表滚动条，随时点击即在屏幕正中呈现）
             .when_some(
