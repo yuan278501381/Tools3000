@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "Adicionar aos favoritos de diálogo",
   "Add to Dialog Favorites (Tools3000)": "Adicionar aos favoritos de diálogo (Tools3000)",
   "Inspect File Locks": "Inspecionar bloqueios de arquivo",
-  "Inspect File Locks (Tools3000)": "Inspecionar bloqueios de arquivo (Tools3000)"
+  "Inspect File Locks (Tools3000)": "Inspecionar bloqueios de arquivo (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "Marca d’água global de capturas: ATIVADA (para todas as próximas capturas)",
+  "Global Screenshot Watermark: OFF": "Marca d’água global de capturas: DESATIVADA"
 }

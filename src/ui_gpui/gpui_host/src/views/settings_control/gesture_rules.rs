@@ -2708,7 +2708,7 @@ impl SettingsAppView {
                                 let show_detail_text = !adet.is_empty() && adet != aname;
                                 let exec_content_el: AnyElement =
                                     if atype == 0 && !adet.is_empty() && adet != i18n::tr_zh_str("未配置按键") {
-                                        kbd_combo_compact(&adet, pal).into_any_element()
+                                        kbd_combo(&adet, pal).into_any_element()
                                     } else {
                                         h_dir()
                                             .min_w_0()
@@ -3038,13 +3038,14 @@ impl SettingsAppView {
                                                     .flex_1()
                                                     .min_w_0()
                                                     .overflow_hidden()
-                                                    .gap(px(4.0))
+                                                    .gap(px(2.0))
                                                     .child(title_badges_row)
                                                     .child(
                                                         h_dir()
                                                             .w_full()
                                                             .min_w_0()
                                                             .overflow_hidden()
+                                                            .py(px(3.5))
                                                             .gap(px(8.0))
                                                             .items_center()
                                                             .child(exec_content_el)
@@ -3079,6 +3080,7 @@ impl SettingsAppView {
                                                 h_dir()
                                                     .when(use_wide_5col, |d| d.w(col_exec_w).flex_shrink_0().overflow_hidden())
                                                     .min_w_0()
+                                                    .py(px(3.5))
                                                     .gap(px(6.0))
                                                     .items_center()
                                                     .child(exec_content_el),

@@ -1761,14 +1761,14 @@ impl SettingsAppView {
                                         .text_color(pal.text_muted)
                                         .child(i18n::tr_zh_fmt_str("当前屏幕贴图 {{total_pins}} 张（未分组 {{ungrouped}}）·", &[("total_pins", &format!("{}", total_pins)), ("ungrouped", &format!("{}", ungrouped))])),
                                             )
-                                            .child(kbd_cap("Ctrl+1~9", pal))
+                                            .child(kbd_combo("Ctrl+1~9", pal))
                                             .child(
                                                 div()
                                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("分配分组 ·")),
                                             )
-                                            .child(kbd_cap("Alt+1~9", pal))
+                                            .child(kbd_combo("Alt+1~9", pal))
                                             .child(
                                                 div()
                                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
@@ -2165,7 +2165,7 @@ impl SettingsAppView {
                                                     }),
                                             )
                                             .when(gid <= 9, |r| {
-                                                r.child(kbd_cap(format!("Ctrl+{gid}"), pal))
+                                                r.child(kbd_combo(&format!("Ctrl+{gid}"), pal))
                                             })
                                             .child(inline_code_pill(color_hex_str.clone(), pal)),
                                     )

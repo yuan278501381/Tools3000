@@ -50,11 +50,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SIZE_MINIMIZED, SM_CXCURSOR, SM_REMOTESESSION, SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
     WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED,
-    WM_DWMCOMPOSITIONCHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR,
-    WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVING, WM_NCACTIVATE,
-    WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCPAINT, WM_SETCURSOR, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_BORDER,
+    WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVING,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_QUERYENDSESSION, WM_SETCURSOR,
+    WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_BORDER,
     WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_SYSMENU,
 };
@@ -105,6 +105,16 @@ static GROUP_NAV_SEQ: AtomicU64 = AtomicU64::new(0);
 static GROUP_NAV_HANDLED_SEQ: AtomicU64 = AtomicU64::new(0);
 static CLIP_SUPPRESS_DEACTIVATE_NOTIFY: AtomicBool = AtomicBool::new(false);
 static UNDO_TOAST_ACTIVE: AtomicBool = AtomicBool::new(false);
+static CLIP_OS_SHUTDOWN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+pub fn is_os_shutdown_in_progress() -> bool {
+    CLIP_OS_SHUTDOWN_IN_PROGRESS.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(crate) fn set_os_shutdown_in_progress_for_test(active: bool) {
+    CLIP_OS_SHUTDOWN_IN_PROGRESS.store(active, Ordering::Release);
+}
 
 pub fn set_undo_toast_active(active: bool) {
     UNDO_TOAST_ACTIVE.store(active, Ordering::Release);
@@ -171,6 +181,7 @@ impl SubclassVisualState {
 pub type HostWindowEventSink = Rc<dyn Fn(&str) + 'static>;
 pub type NativeDragTriggerSink = Rc<dyn Fn(HWND, u64, bool) + 'static>;
 pub type CloseRequestSink = Rc<dyn Fn() + 'static>;
+pub type EndSessionSink = Rc<dyn Fn(bool) + 'static>;
 pub type EscapeFallbackSink = Rc<dyn Fn() + 'static>;
 pub type LocalStateSink = Rc<dyn Fn(LocalWin32Event) + 'static>;
 
@@ -184,6 +195,8 @@ thread_local! {
     static NATIVE_DRAG_TRIGGER_SINK: RefCell<Option<NativeDragTriggerSink>> =
         RefCell::new(None);
     static CLOSE_REQUEST_SINK: RefCell<Option<CloseRequestSink>> =
+        RefCell::new(None);
+    static END_SESSION_SINK: RefCell<Option<EndSessionSink>> =
         RefCell::new(None);
     static ESCAPE_FALLBACK_SINK: RefCell<Option<EscapeFallbackSink>> =
         RefCell::new(None);
@@ -231,6 +244,12 @@ pub fn set_native_drag_trigger_sink(sink: Option<NativeDragTriggerSink>) {
 
 pub fn set_close_request_sink(sink: Option<CloseRequestSink>) {
     CLOSE_REQUEST_SINK.with(|cell| {
+        *cell.borrow_mut() = sink;
+    });
+}
+
+pub fn set_end_session_sink(sink: Option<EndSessionSink>) {
+    END_SESSION_SINK.with(|cell| {
         *cell.borrow_mut() = sink;
     });
 }
@@ -310,6 +329,7 @@ pub fn cleanup_thread_local_resources() {
     set_host_event_sink(None);
     set_native_drag_trigger_sink(None);
     set_close_request_sink(None);
+    set_end_session_sink(None);
     set_escape_fallback_sink(None);
     set_local_state_sink(None);
     CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
@@ -1665,7 +1685,41 @@ unsafe fn clip_subclass_proc_inner(
                 }
             }
         }
+        WM_QUERYENDSESSION => {
+            // 0ms 放行系统关机/注销，绝不透传给 winit 触发 on_close_requested -> KeepWindowShown 拦死关机
+            CLIP_OS_SHUTDOWN_IN_PROGRESS.store(true, Ordering::Release);
+            return LRESULT(1);
+        }
+        WM_ENDSESSION => {
+            let ending = wparam.0 != 0;
+            CLIP_OS_SHUTDOWN_IN_PROGRESS.store(ending, Ordering::Release);
+            if ending {
+                force_hide_hwnd(hwnd, false);
+                let cb = END_SESSION_SINK.with(|c| c.borrow().clone());
+                if let Some(f) = cb {
+                    f(true);
+                } else {
+                    emit_host_event(r#"{"action":"osEndSession","ending":true}"#);
+                }
+            } else {
+                let cb = END_SESSION_SINK.with(|c| c.borrow().clone());
+                if let Some(f) = cb {
+                    f(false);
+                }
+            }
+            return LRESULT(0);
+        }
         WM_CLOSE => {
+            if CLIP_OS_SHUTDOWN_IN_PROGRESS.load(Ordering::Acquire) {
+                force_hide_hwnd(hwnd, false);
+                let cb = END_SESSION_SINK.with(|c| c.borrow().clone());
+                if let Some(f) = cb {
+                    f(true);
+                } else {
+                    emit_host_event(r#"{"action":"osEndSession","ending":true}"#);
+                }
+                return LRESULT(0);
+            }
             // Alt+F4 / 鼠标手势 ↓← / 外部 WM_CLOSE 绝不销毁热窗，瞬间隐藏并回告宿主
             let cb = CLOSE_REQUEST_SINK.with(|c| c.borrow().clone());
             if let Some(f) = cb {

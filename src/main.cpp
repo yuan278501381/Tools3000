@@ -60,6 +60,7 @@
 #include "core/utils/TraceId.h"
 #include "core/utils/WinCallbackGuard.h"
 #include "core/utils/SharedGpuContext.h"
+#include "core/utils/ProcessShutdownCoordinator.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/QuickLookSelectionProvider.h"
 #include "core/utils/QuickLookCompatPipeServer.h"
@@ -1128,6 +1129,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
 
     // 显式声明全局 Application User Model ID (AUMID)，确保 Windows 10/11 任务栏与快捷方式精准绑定
     SetCurrentProcessExplicitAppUserModelID(L"Yy1.Tools3000");
+    // 声明主控宿主关机层级 (0x280, SHUTDOWN_NORETRY)：晚于子 UI 进程 (0x300) 收到系统关机广播，绝不重复重试阻塞
+    tools3000::core::ProcessShutdownCoordinator::applyProcessShutdownPriority(
+        tools3000::core::ProcessShutdownCoordinator::kHostShutdownLevel);
 
     // 同步桌面与开始菜单快捷方式 AUMID 属性，消除旧版快捷方式与图标缓存断层
     tools3000::core::WinUtils::syncApplicationShortcuts();
@@ -5475,73 +5479,9 @@ void initializeSubsystems(HWND hwnd) {
     tools3000::core::WinUtils::scheduleQuietIdleTrim(5500);
 }
 
-/// 仅当用户显式开启 /search/stopServiceOnExit 时，在主程序退出收尾阶段平滑停止正在运行的
-/// Tools3000_SearchService Windows 服务（有限短超时防卡死退出；未开启或服务未运行时严格 0 唤醒、0 触碰）。
-void stopSearchServiceOnExitIfConfigured() {
-    if (!tools3000::core::ConfigManager::instance().get<bool>("/search/stopServiceOnExit", false)) {
-        return;
-    }
-
-    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-    if (!scm) {
-        return;
-    }
-    struct ScmCloser {
-        SC_HANDLE h = nullptr;
-        ~ScmCloser() {
-            if (h) CloseServiceHandle(h);
-        }
-    } scmGuard{scm};
-
-    SC_HANDLE svc = OpenServiceW(scm, L"Tools3000_SearchService", SERVICE_QUERY_STATUS | SERVICE_STOP);
-    if (!svc) {
-        return;
-    }
-    ScmCloser svcGuard{svc};
-
-    SERVICE_STATUS_PROCESS ssp{};
-    DWORD bytesNeeded = 0;
-    if (!QueryServiceStatusEx(
-            svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &bytesNeeded)) {
-        return;
-    }
-    if (ssp.dwCurrentState != SERVICE_RUNNING && ssp.dwCurrentState != SERVICE_START_PENDING) {
-        return;
-    }
-
-    SERVICE_STATUS stopStatus{};
-    if (!ControlService(svc, SERVICE_CONTROL_STOP, &stopStatus)) {
-        const DWORD err = GetLastError();
-        if (err != ERROR_SERVICE_NOT_ACTIVE) {
-            LOG_WARN("Main: failed to request stop for Tools3000_SearchService on exit (err={})", err);
-        }
-        return;
-    }
-
-    constexpr DWORD kMaxWaitMs = 1500;
-    constexpr DWORD kPollStepMs = 75;
-    bool stopped = (stopStatus.dwCurrentState == SERVICE_STOPPED);
-    for (DWORD waited = 0; !stopped && waited < kMaxWaitMs; waited += kPollStepMs) {
-        Sleep(kPollStepMs);
-        SERVICE_STATUS_PROCESS pollSsp{};
-        DWORD pollBytes = 0;
-        if (!QueryServiceStatusEx(
-                svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&pollSsp), sizeof(pollSsp), &pollBytes)) {
-            break;
-        }
-        if (pollSsp.dwCurrentState == SERVICE_STOPPED) {
-            stopped = true;
-            break;
-        }
-    }
-    if (stopped) {
-        LOG_INFO("Main: Tools3000_SearchService stopped gracefully on app exit");
-    } else {
-        LOG_WARN("Main: timed out waiting for Tools3000_SearchService to stop on exit, proceeding with shutdown");
-    }
-}
-
 void shutdownSubsystems() {
+    const bool osShutdown =
+        tools3000::core::ProcessShutdownCoordinator::instance().isOsShutdownInProgress();
     tools3000::core::ConfigDomainSyncBridge::instance().stop();
     tools3000::core::WinUtils::setQuietIdleTrimTrigger(nullptr);
     if (g_hostThemeSubId != 0) {
@@ -5593,7 +5533,7 @@ void shutdownSubsystems() {
     tools3000::ui::CinemaZoomEngine::instance().shutdown();
     tools3000::core::LuaEngine::instance().shutdown();
     tools3000::core::PluginManager::instance().shutdownPlugins();
-    stopSearchServiceOnExitIfConfigured();
+    tools3000::core::ProcessShutdownCoordinator::stopSearchServiceOnExitIfConfigured(osShutdown);
     tools3000::core::HotkeyManager::instance().shutdown();
     tools3000::core::BuiltinCommandBus::instance().clearHandlers();
     tools3000::core::MonitorBrightnessController::instance().shutdown();
@@ -5611,7 +5551,9 @@ void shutdownSubsystems() {
     tools3000::core::RemoteMasterEngine::instance().shutdown();
     tools3000::core::WinUtils::emergencyFlushInputState();
     tools3000::core::StatsManager::instance().shutdown();
-    tools3000::core::backup::ConfigBackupService::instance().runAutoBackupOnExitIfEnabled();
+    if (!tools3000::core::ProcessShutdownCoordinator::shouldSkipCloudBackupOnExit(osShutdown)) {
+        tools3000::core::backup::ConfigBackupService::instance().runAutoBackupOnExitIfEnabled();
+    }
     tools3000::core::PerformanceMonitor::instance().stop();
     tools3000::core::MainThreadDispatcher::instance().shutdown();
     tools3000::core::ConfigManager::instance().shutdown();
@@ -5721,27 +5663,10 @@ static bool isAnyHostSurfaceActive() noexcept {
 }
 
 static void cleanupQuietIdleWorkingSet(HWND hwnd) {
-    // 若用户当前正在使用设置页、搜索窗、剪贴板或 QuickLook 等任一可见界面，
+    // 若用户当前正在使用设置页、搜索窗、剪贴板、QuickLook、截图/录屏浮层或正按住鼠标键，
     // 直接跳过本次工作集修剪，待全部界面真正隐藏后由 60s 水位守卫自然完成低内存回收。
+    (void)hwnd;
     if (isAnyHostSurfaceActive()) {
-        return;
-    }
-    // 活跃交互守卫：若截图/录屏选区遮罩可见、聚光灯活跃或鼠标键按下，顺延至静默期再回收。
-    const bool mousePressed =
-        ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
-        ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) ||
-        ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0) ||
-        ((GetAsyncKeyState(VK_XBUTTON1) & 0x8000) != 0) ||
-        ((GetAsyncKeyState(VK_XBUTTON2) & 0x8000) != 0);
-    const bool overlayBusy =
-        tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() ||
-        tools3000::core::KeyboardHook::instance().isRecordingMode() ||
-        tools3000::ui::SpotlightOverlay::instance().isActive() ||
-        tools3000::ui::ScreenAnnotatorOverlay::instance().isActive();
-    if (mousePressed || overlayBusy) {
-        if (hwnd && IsWindow(hwnd)) {
-            SetTimer(hwnd, TIMER_ID_QUIET_IDLE_CLEANUP, 3000, nullptr);
-        }
         return;
     }
 
@@ -5831,6 +5756,15 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (msg == WM_TIMER) {
+        if (tools3000::core::ProcessShutdownCoordinator::instance().isOsShutdownInProgress() &&
+            (wParam == tools3000::tray::TrayIcon::TIMER_ID_TRAY_RETRY ||
+             wParam == TIMER_ID_PERIODIC_UPDATE_CHECK ||
+             wParam == TIMER_ID_UPDATE_DOWNLOAD_RETRY ||
+             wParam == TIMER_ID_FULLSCREEN_GUARD ||
+             wParam == TIMER_ID_QUIET_IDLE_CLEANUP)) {
+            KillTimer(hwnd, wParam);
+            return 0;
+        }
         if (wParam == TIMER_ID_PERFORMANCE_BASELINE) {
             KillTimer(hwnd, TIMER_ID_PERFORMANCE_BASELINE);
             if (auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance(); gpui.isConnected()) {
@@ -6161,6 +6095,50 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                      tools3000::core::UpdateChecker::ResumeCheckDelayMs, nullptr);
         }
         return TRUE;
+    }
+
+    if (msg == WM_QUERYENDSESSION) {
+        tools3000::core::ProcessShutdownCoordinator::instance().onQueryEndSession();
+        tools3000::ui::NativeUiHostClient::gpuiInstance().setAutoRestartEnabled(false);
+        LOG_INFO("收到系统关机询问 (WM_QUERYENDSESSION, lParam=0x{:X})，放行并暂停子进程自动重启", static_cast<uint64_t>(lParam));
+        return TRUE;
+    }
+
+    if (msg == WM_ENDSESSION) {
+        const bool ending = (wParam != FALSE);
+        const DWORD flags = static_cast<DWORD>(lParam);
+        auto& coord = tools3000::core::ProcessShutdownCoordinator::instance();
+        coord.onEndSession(ending, flags);
+        if (!ending) {
+            tools3000::ui::NativeUiHostClient::gpuiInstance().setAutoRestartEnabled(true);
+            LOG_INFO("系统关机已取消 (WM_ENDSESSION=FALSE)，恢复子进程守护");
+            return 0;
+        }
+        LOG_INFO("收到系统确认关机 (WM_ENDSESSION=TRUE, flags=0x{:X})，启动极速关机快车道", flags);
+        tools3000::core::FastShutdownCallbacks cbs;
+        cbs.detachHooksAndShell = [hwnd]() {
+            EndMenu();
+            tools3000::core::KeyboardHook::instance().fastDetachForOsShutdown();
+            tools3000::core::MouseHook::instance().fastDetachForOsShutdown();
+            if (g_fullscreenWinEventHook) { UnhookWinEvent(g_fullscreenWinEventHook); g_fullscreenWinEventHook = nullptr; }
+            if (g_fullscreenMoveSizeHook) { UnhookWinEvent(g_fullscreenMoveSizeHook); g_fullscreenMoveSizeHook = nullptr; }
+            tools3000::core::HotkeyManager::instance().shutdown();
+            tools3000::tray::TrayIcon::instance().fastDestroyForOsShutdown();
+            KillTimer(hwnd, TIMER_ID_FULLSCREEN_GUARD);
+            KillTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK);
+            KillTimer(hwnd, TIMER_ID_UPDATE_DOWNLOAD_RETRY);
+            KillTimer(hwnd, tools3000::tray::TrayIcon::TIMER_ID_TRAY_RETRY);
+        };
+        cbs.flushLocalState = []() {
+            (void)tools3000::core::ConfigManager::instance().flush();
+            tools3000::core::StatsManager::instance().flushForShutdown();
+        };
+        cbs.finalizeCleanMarkerAndLogs = []() {
+            tools3000::core::CrashSessionTracker::markCleanShutdownIfArmed();
+            tools3000::core::Logger::flush();
+        };
+        coord.executeFastShutdown(cbs);
+        return 0;
     }
 
     if (msg == WM_CLOSE || msg == WM_DESTROY) {

@@ -250,21 +250,6 @@ pub fn resolve_config_path_with_roots_ex(
     None
 }
 
-pub fn resolve_config_path_with_roots(
-    override_cfg: Option<&str>,
-    override_data_root: Option<&str>,
-    exe_dir: Option<&Path>,
-    local_app_data: Option<&str>,
-) -> Option<PathBuf> {
-    resolve_config_path_with_roots_ex(
-        override_cfg,
-        override_data_root,
-        exe_dir,
-        None,
-        local_app_data,
-    )
-}
-
 pub fn resolve_config_path() -> Option<PathBuf> {
     let override_cfg = env::var("TOOLS3000_CONFIG_PATH").ok();
     let override_root = env::var("TOOLS3000_DATA_ROOT").ok();
@@ -448,10 +433,11 @@ mod tests {
         fs::create_dir_all(std_cfg.parent().unwrap()).unwrap();
         fs::write(&std_cfg, r#"{"search":{"externalApiEnabled":true}}"#).unwrap();
 
-        let resolved = resolve_config_path_with_roots(
+        let resolved = resolve_config_path_with_roots_ex(
             None,
             None,
             Some(&base.join("ProgramFiles")),
+            None,
             Some(lad.to_str().unwrap()),
         )
         .unwrap();
@@ -462,10 +448,11 @@ mod tests {
         let port_cfg = exe_dir.join("data").join("config").join("config.json");
         fs::create_dir_all(port_cfg.parent().unwrap()).unwrap();
         fs::write(&port_cfg, r#"{"search":{"externalApiEnabled":true}}"#).unwrap();
-        let resolved_port = resolve_config_path_with_roots(
+        let resolved_port = resolve_config_path_with_roots_ex(
             None,
             None,
             Some(&exe_dir),
+            None,
             Some(lad.to_str().unwrap()),
         )
         .unwrap();

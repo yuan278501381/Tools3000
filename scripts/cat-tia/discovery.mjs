@@ -497,6 +497,14 @@ export function discoverStaticGateUnits(projectRoot) {
       path.join(projectRoot, 'scripts', 'benchmark_auto.ps1'),
     ].filter((p) => fs.existsSync(p)),
     'check-portable-paths.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
+    'check-settings-contract.mjs': () => [
+      path.join(projectRoot, 'src', 'ui_shared', 'settings_model', 'src', 'schema.rs'),
+      path.join(projectRoot, 'src', 'core', 'config', 'ConfigDomainSyncBridge.cpp'),
+      path.join(projectRoot, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_domain_sync.rs'),
+      path.join(projectRoot, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_view.rs'),
+      ...cppSourceFiles,
+      ...rustSourceFiles,
+    ].filter((p) => fs.existsSync(p)),
     'check-asset-boundaries.mjs': () => [
       path.join(projectRoot, 'README.md'),
       path.join(projectRoot, '.github', 'workflows', 'pages.yml'),

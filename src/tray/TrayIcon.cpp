@@ -521,6 +521,15 @@ void TrayIcon::destroy() {
     LOG_INFO("系统托盘图标已销毁");
 }
 
+void TrayIcon::fastDestroyForOsShutdown() noexcept {
+    EndMenu();
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, TIMER_ID_TRAY_RETRY);
+    }
+    Shell_NotifyIconW(NIM_DELETE, &m_nid);
+    m_created.store(false, std::memory_order_release);
+}
+
 void TrayIcon::showNotification(const std::wstring& title, const std::wstring& message,
                                  DWORD iconType, UINT timeoutMs) {
     if (tools3000::core::MainThreadDispatcher::instance().isInitialized() &&

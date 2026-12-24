@@ -66,6 +66,9 @@ public:
     /// 关闭日志系统（刷写缓冲区）
     static void shutdown();
 
+    /// 极速同步刷写当前日志缓冲区与底层文件槽（供系统关机快车道使用，不销毁 logger）
+    static void flush();
+
     /// 获取底层 spdlog logger 实例（线程安全按值返回强引用，杜绝与 shutdown 并发竞态）
     static std::shared_ptr<spdlog::logger> instance();
 

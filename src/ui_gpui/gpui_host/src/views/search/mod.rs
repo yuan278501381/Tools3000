@@ -158,9 +158,10 @@ pub(in self) use crate::typography::{
 };
 pub(in self) use crate::ui_primitives::{
     clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows, kbd_cap_compact,
-    kbd_combo_compact, menu_shortcut_hint, svg_squircle, t3k_btn_icon,
-    t3k_button, t3k_input, t3k_input_bare, t3k_textarea, titlebar_clickable, tools3000_brand_logo,
-    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY, TITLEBAR_H,
+    kbd_combo_compact, menu_shortcut_hint, svg_squircle, t3k_btn_icon, t3k_button, t3k_input,
+    t3k_input_bare, t3k_textarea, titlebar_clickable, titlebar_safe_content_row,
+    tools3000_brand_logo, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
+    TITLEBAR_H,
 };
 pub(in self) use crate::window_shell::{
     find_own_window_by_title, hide_own_window_by_title, is_foreground_exempt_from_search_blur,

@@ -2385,6 +2385,18 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 自定义数据目录当前不可用，已临时回退至默认目录: configured={}, active={}",
             "[{}] Configured custom data directory is unavailable; temporarily falling back to default directory: configured={}, active={}"
         }},
+        {"收到系统关机询问 (WM_QUERYENDSESSION, lParam=0x{:X})，放行并暂停子进程自动重启", {
+            "[{}] 收到系统关机询问 (WM_QUERYENDSESSION, lParam=0x{:X})，放行并暂停子进程自动重启",
+            "[{}] Received OS shutdown query (WM_QUERYENDSESSION, lParam=0x{:X}); allowing shutdown and pausing child process auto-restart"
+        }},
+        {"系统关机已取消 (WM_ENDSESSION=FALSE)，恢复子进程守护", {
+            "[{}] 系统关机已取消 (WM_ENDSESSION=FALSE)，恢复子进程守护",
+            "[{}] OS shutdown cancelled (WM_ENDSESSION=FALSE); resuming child process supervision"
+        }},
+        {"收到系统确认关机 (WM_ENDSESSION=TRUE, flags=0x{:X})，启动极速关机快车道", {
+            "[{}] 收到系统确认关机 (WM_ENDSESSION=TRUE, flags=0x{:X})，启动极速关机快车道",
+            "[{}] Received OS shutdown confirmation (WM_ENDSESSION=TRUE, flags=0x{:X}); entering fast-shutdown lane"
+        }},
     };
     return catalog;
 }

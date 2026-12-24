@@ -96,6 +96,13 @@ Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release de
 24. **Instant Real-Time In-App Feedback Progress Refresh (`#497`)**
     - **Bypass Stale Edge Cache on Manual Refresh**: Clicking **Refresh Progress** inside *Feedback -> My Feedback* now requests a live refresh (`fresh=1` / `no-cache`) and verifies snapshot freshness—automatically falling back to direct GitHub public API lookup if a stale edge cache is encountered—so new maintainer replies and closed (`not_planned` / `completed`) status updates appear immediately with clear sync feedback.
 
+25. **Instant Windows Shutdown & Sign-Out Reliability Across All Processes (`#498`)**
+    - **Two-Stage OS Shutdown Handshake & Sub-300ms Fast-Shutdown Lane**: Added full `WM_QUERYENDSESSION` / `WM_ENDSESSION` handling and deterministic shutdown priority ordering across the host, GPUI UI host, Slint clipboard panel, WindowKit, Picasa Viewer, and Search Service—immediately detaching low-level keyboard/mouse hooks without thread-join stalls, flushing local configuration, stats, and pin sessions atomically, skipping slow network cloud backup and SCM waits during OS shutdown (while keeping manual tray exit unchanged), and marking clean shutdown so Windows never hangs on a black screen during shutdown or restart.
+
+26. **Full-Site Window Right/Bottom Edge Clipping & Titlebar Overflow Fix (Win11 & Windows Server / RDP)**
+    - **Automatic SwapChain Re-Sync & Drift-Free Window Geometry**: Eliminated an issue where restoring from minimize, reconnecting over Windows Server RDP, or reopening remembered windows could leave the right/bottom edge and Close button (`×`) clipped or cause windows to grow slightly on reopen. All 5 primary windows (*Settings*, *Search*, *To Do*, *QuickLook*, *Translator*) now automatically reconcile their hardware swapchains with the true client area, unify outer/client window placement coordinates across 100%–200% DPI, enforce safe titlebar width budgets so native window controls are never pushed off-screen, and feature crisp, unclipped 3D keycap rendering across shortcut and gesture tables.
+    - **Accurate Global Search (`Ctrl+K`) & Modified-Only Settings Hydration**: Searching settings globally (e.g., *Watermark*) or toggling *Modified Only* now lazily loads every matching domain's live state on demand (without waking the Search Service), ensuring switches always reflect true backend values and stay live-synced.
+
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.19-Setup.exe` / `Tools3000-v1.7.19-win-x64-portable.zip`, or run `scoop update tools3000`.
 
 ---
@@ -192,6 +199,13 @@ Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release de
 
 ### 24. 修复「我的反馈 -> 刷新进度」受边缘缓存影响延迟同步（`#497`）
 - **手动刷新 0 秒实时拉取**：点击「我的反馈」中的 **「刷新进度」** 现自动携带实时绕缓存标识（`&fresh=1` / `no-cache`）并校验响应时间戳新鲜度，遇边缘旧缓存自动无缝直连 GitHub 获取实时状态，使作者最新回复与「未计划 / 已修复」关闭状态立即可见，并附带清晰的同步完成提示。
+
+### 25. 全进程 Windows 关机/注销零阻塞快车道（`#498`）
+- **两阶段关机握手与 <300ms 极速退场**：为 Tools3000 主控进程、GPUI 界面宿主、Slint 历史剪贴板、WindowKit、Picasa 看图器与搜索服务全面补齐 `WM_QUERYENDSESSION` / `WM_ENDSESSION` 协同协议与分层关机次序——收到系统关机/注销通知时毫秒放行、零阻塞原子摘除全局底层键鼠钩子、同步完成本地配置/统计/贴图会话落盘并标记干净退场，同时自动跳过易在断网期卡死的退出联网云备份与 SCM 轮询（用户手动点托盘退出保持原云备份行为不变），彻底杜绝系统关机黑屏卡死。
+
+### 26. 全站五大窗口右底裁切根治、顶栏防挤出与全局设置搜索实时对齐（Win11 & Windows Server / RDP）
+- **彻底解决窗口右侧关闭按钮显示不全与重开偏移**：针对窗口最小化恢复、Windows Server 远程桌面 (RDP) 重连或反复关窗重开后出现的右侧/底部画面裁切（关闭按钮仅显示一半、滚动条被切）及窗体悄悄变大的问题，在底层实现硬件交换链尺寸自动追平、100%～200% DPI 外框/客户区统一落位坐标，并为设置中心、全局搜索、To Do、QuickLook 与独立翻译工作台全部 5 个主窗统一顶栏安全宽度预算与窄窗自适应收折，从数学上杜绝原生三键被挤出屏幕；同时统一手势规则表与各键帽区域的 3D 拟物键帽质感、消除底部键壁裁切。
+- **全局设置搜索 (`Ctrl+K`) 与「仅看已修改」真实状态实时同步**：在设置中心全局搜索任意项（如「水印」）或开启「仅看已修改」时自动按需拉取真实后端配置（严守搜索服务按需启动绝不误唤醒），补齐前后端配置同步前缀、修复点击波纹与演播室主题强调色联动，确保每一个开关状态与实际运行行为 100% 一致。
 
 ---
 

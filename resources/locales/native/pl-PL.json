@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "Dodaj do ulubionych okien dialogowych",
   "Add to Dialog Favorites (Tools3000)": "Dodaj do ulubionych okien dialogowych (Tools3000)",
   "Inspect File Locks": "Sprawdź blokady pliku",
-  "Inspect File Locks (Tools3000)": "Sprawdź blokady pliku (Tools3000)"
+  "Inspect File Locks (Tools3000)": "Sprawdź blokady pliku (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "Globalny znak wodny zrzutów: WŁ. (dla wszystkich kolejnych zrzutów)",
+  "Global Screenshot Watermark: OFF": "Globalny znak wodny zrzutów: WYŁ."
 }

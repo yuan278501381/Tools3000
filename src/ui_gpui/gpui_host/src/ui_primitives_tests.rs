@@ -335,3 +335,32 @@ fn collapsible_section_and_dependent_group_banner_primitives_build_cleanly() {
         );
     }
 }
+
+#[test]
+fn titlebar_safe_content_max_w_strictly_reserves_left_padding_and_native_window_controls() {
+    assert_eq!(TITLEBAR_LEFT_PAD_PX, 12.0);
+    assert_eq!(TITLEBAR_WIN_CONTROLS_W_PX, 102.0);
+
+    for vp_w in [640.0_f32, 820.0, 1024.0, 1280.0, 1920.0] {
+        let max_w = compute_titlebar_safe_content_max_w(vp_w);
+        assert!(
+            max_w >= 160.0,
+            "vp_w={vp_w}: max_w={max_w} must stay above 160px floor"
+        );
+        assert!(
+            TITLEBAR_LEFT_PAD_PX + max_w + TITLEBAR_WIN_CONTROLS_W_PX <= vp_w,
+            "vp_w={vp_w}: 12 + {max_w} + 102 = {} exceeds viewport width",
+            TITLEBAR_LEFT_PAD_PX + max_w + TITLEBAR_WIN_CONTROLS_W_PX
+        );
+        // 精确预留 2px 亚像素抗漂移余量
+        assert_eq!(
+            max_w,
+            vp_w - TITLEBAR_LEFT_PAD_PX - TITLEBAR_WIN_CONTROLS_W_PX - 2.0
+        );
+    }
+
+    // 极端窄窗保底不坍塌为 0 或负数
+    assert_eq!(compute_titlebar_safe_content_max_w(200.0), 160.0);
+    assert_eq!(compute_titlebar_safe_content_max_w(0.0), 160.0);
+    let _row = titlebar_safe_content_row(px(1024.0));
+}

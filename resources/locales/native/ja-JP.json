@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "ダイアログのお気に入りに追加",
   "Add to Dialog Favorites (Tools3000)": "ダイアログのお気に入りに追加 (Tools3000)",
   "Inspect File Locks": "ファイルロックを検査・解除",
-  "Inspect File Locks (Tools3000)": "ファイルロックを検査・解除 (Tools3000)"
+  "Inspect File Locks (Tools3000)": "ファイルロックを検査・解除 (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "グローバルスクリーンショット透かし: オン（今後のすべてのスクリーンショットに適用）",
+  "Global Screenshot Watermark: OFF": "グローバルスクリーンショット透かし: オフ"
 }

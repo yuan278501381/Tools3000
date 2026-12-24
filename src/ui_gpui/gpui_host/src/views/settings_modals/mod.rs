@@ -128,7 +128,6 @@ pub(in crate::views::settings_view) enum ModalSizeTier {
     Standard,
     Rich,
     Onboarding,
-    GestureEditor,
 }
 
 /// 根据视口尺寸与全幅展开态计算弹窗宽高：
@@ -169,10 +168,6 @@ pub(in crate::views::settings_view) fn resolve_modal_bounds(
         ModalSizeTier::Onboarding => (
             (vp_w * 0.68).clamp(740.0, 960.0),
             (vp_h * 0.78).clamp(540.0, 720.0),
-        ),
-        ModalSizeTier::GestureEditor => (
-            (vp_w * 0.76).clamp(760.0, 1140.0),
-            (vp_h * 0.86).clamp(560.0, 920.0),
         ),
     };
     (target_w.min(safe_w), target_h.min(safe_h))
@@ -756,8 +751,6 @@ mod tests {
         // 3456×2160 高分屏不再缩成 740px 小豆腐块
         let (rw, rh) = resolve_modal_bounds(ModalSizeTier::Rich, 2304.0, 1440.0, false);
         assert_eq!((rw, rh), (1180.0, 900.0));
-        let (gw, gh) = resolve_modal_bounds(ModalSizeTier::GestureEditor, 2304.0, 1440.0, false);
-        assert!(gw >= 960.0 && gh >= 800.0);
         // 一键展开全幅铺满 94%×92%（安全留边 32px）
         let (ew, eh) = resolve_modal_bounds(ModalSizeTier::Rich, 1920.0, 1080.0, true);
         assert!((ew - 1804.8).abs() < 1.0 && (eh - 993.6).abs() < 1.0);

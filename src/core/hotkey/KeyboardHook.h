@@ -26,6 +26,8 @@ public:
 
     bool install();
     void uninstall();
+    /// OS 关机快车道专用：零锁、零 3000ms 线程 join 阻塞，原子脱钩并投递 WM_QUIT
+    void fastDetachForOsShutdown() noexcept;
     bool isInstalled() const;
 
     /// WH_KEYBOARD_LL 自愈判定结果（强证据 vs 结构健康分治 SSOT）

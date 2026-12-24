@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "Aggiungi ai preferiti dei dialoghi",
   "Add to Dialog Favorites (Tools3000)": "Aggiungi ai preferiti dei dialoghi (Tools3000)",
   "Inspect File Locks": "Ispeziona blocchi file",
-  "Inspect File Locks (Tools3000)": "Ispeziona blocchi file (Tools3000)"
+  "Inspect File Locks (Tools3000)": "Ispeziona blocchi file (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "Filigrana globale degli screenshot: ATTIVA (per tutti gli screenshot futuri)",
+  "Global Screenshot Watermark: OFF": "Filigrana globale degli screenshot: DISATTIVA"
 }

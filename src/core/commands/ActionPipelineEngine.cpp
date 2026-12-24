@@ -814,7 +814,7 @@ void ActionPipelineEngine::registerDefaultSteps() {
         }
         auto& svc = translate::TranslationService::instance();
         const auto settings = svc.loadSettings();
-        const std::string uiLang = ConfigManager::instance().get<std::string>("/general/language", "zh");
+        const std::string uiLang = ConfigManager::instance().get<std::string>("/general/language", "auto");
         const bool hasExplicitWorkflowTarget = (!wf.targetLang.empty() && wf.targetLang != "auto");
 
         translate::TranslationBatchRequest req;

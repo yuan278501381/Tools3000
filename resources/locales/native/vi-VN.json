@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "Thêm vào mục yêu thích hộp thoại",
   "Add to Dialog Favorites (Tools3000)": "Thêm vào mục yêu thích hộp thoại (Tools3000)",
   "Inspect File Locks": "Kiểm tra khóa tệp",
-  "Inspect File Locks (Tools3000)": "Kiểm tra khóa tệp (Tools3000)"
+  "Inspect File Locks (Tools3000)": "Kiểm tra khóa tệp (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "Hình mờ ảnh chụp màn hình toàn cục: BẬT (áp dụng cho mọi ảnh chụp sau này)",
+  "Global Screenshot Watermark: OFF": "Hình mờ ảnh chụp màn hình toàn cục: TẮT"
 }

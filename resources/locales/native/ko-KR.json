@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "대화 상자 즐겨찾기에 추가",
   "Add to Dialog Favorites (Tools3000)": "대화 상자 즐겨찾기에 추가 (Tools3000)",
   "Inspect File Locks": "파일 잠금 확인 및 해제",
-  "Inspect File Locks (Tools3000)": "파일 잠금 확인 및 해제 (Tools3000)"
+  "Inspect File Locks (Tools3000)": "파일 잠금 확인 및 해제 (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "전역 스크린샷 워터마크: 켜짐 (이후 모든 스크린샷에 적용)",
+  "Global Screenshot Watermark: OFF": "전역 스크린샷 워터마크: 꺼짐"
 }

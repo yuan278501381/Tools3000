@@ -398,17 +398,25 @@ pub(crate) unsafe fn query_maximized_bounds_for_monitor(
     Some((monitor, work, target_client, is_primary))
 }
 
+/// 按指定 DPI 查询标准可调窗口 (`WS_THICKFRAME`) 单边非客户区缩放边框物理像素厚度 `(frame_x, frame_y)`。
+/// 单一事实源：供最大化外框收敛、外框↔客户区坐标系换算共用，彻底消除 100%/125%/150%/200% DPI 边框偏差。
+pub fn resize_frame_thickness_for_dpi(dpi: u32) -> (i32, i32) {
+    let eff_dpi = if dpi < 96 { 96 } else { dpi };
+    unsafe {
+        let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, eff_dpi);
+        let fx = GetSystemMetricsForDpi(SM_CXSIZEFRAME, eff_dpi) + pad;
+        let fy = GetSystemMetricsForDpi(SM_CYSIZEFRAME, eff_dpi) + pad;
+        (fx.max(0), fy.max(0))
+    }
+}
+
 pub(crate) unsafe fn window_resize_frame_thickness(hwnd: HWND) -> (i32, i32) {
     let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     if (style & (WS_THICKFRAME.0 as isize)) == 0 {
         return (0, 0);
     }
     let dpi = GetDpiForWindow(hwnd);
-    let eff_dpi = if dpi == 0 { 96 } else { dpi };
-    let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, eff_dpi);
-    let fx = GetSystemMetricsForDpi(SM_CXSIZEFRAME, eff_dpi) + pad;
-    let fy = GetSystemMetricsForDpi(SM_CYSIZEFRAME, eff_dpi) + pad;
-    (fx.max(0), fy.max(0))
+    resize_frame_thickness_for_dpi(if dpi == 0 { 96 } else { dpi })
 }
 
 pub(crate) unsafe fn is_immersive_color_set_lparam(lparam: LPARAM) -> bool {

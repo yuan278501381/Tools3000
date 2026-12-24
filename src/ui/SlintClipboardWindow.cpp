@@ -18,6 +18,7 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/ProcessShutdownCoordinator.h"
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
@@ -1322,6 +1323,9 @@ void SlintClipboardWindow::toggle(HINSTANCE hInstance) {
 }
 
 void SlintClipboardWindow::show(HINSTANCE /*hInstance*/) {
+    if (tools3000::core::ProcessShutdownCoordinator::instance().isOsShutdownInProgress()) {
+        return;
+    }
     tools3000::clipboard::ClipboardManager::instance().syncSystemClipboardIfNeeded();
 
     const HWND fg = GetForegroundWindow();
@@ -2023,6 +2027,18 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         const uint64_t reqEpoch = msg.value("showEpoch", static_cast<uint64_t>(0));
         if (!ClipboardPopupPolicy::isPopupActionEpochFresh(reqEpoch, m_showEpoch.load(std::memory_order_acquire))) return;
         hide();
+        return;
+    }
+    if (action == "osEndSession") {
+        if (msg.value("ending", false)) {
+            m_visible.store(false, std::memory_order_release);
+            m_pendingShowAfterLoad.store(false, std::memory_order_release);
+            const HWND prev = m_hwnd.exchange(nullptr, std::memory_order_acq_rel);
+            if (prev && tools3000::clipboard::ClipboardManager::activeClipboardPopupHwnd() == prev) {
+                tools3000::clipboard::ClipboardManager::setActiveClipboardPopupHwnd(nullptr);
+            }
+            m_runtimeInitialized = false;
+        }
         return;
     }
     if (action == "setWindowPinned") { setPinned(msg.value("pinned", !m_pinned)); return; }

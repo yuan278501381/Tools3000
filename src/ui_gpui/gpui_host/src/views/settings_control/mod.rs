@@ -68,7 +68,8 @@ pub(in self) use crate::typography::TypographyExt;
 pub(in self) use crate::ui_primitives::{
     aluminum_monitor_mockup, app_icon_badge, calm_dot_badge, compute_monitor_mockup_size,
     elevated_card, entity_chip_remove_btn, flat_divider, floating_shadows,
-    format_monitor_aspect_badge, get_cached_process_icon, kbd_cap, kbd_combo, kbd_combo_compact,
+    format_monitor_aspect_badge, get_cached_process_icon, hotkey_empty_prompt,
+    hotkey_recorder_slot, hotkey_recording_prompt, kbd_cap, kbd_combo, kbd_combo_compact,
     micro_tag, notice_banner, pulsing_status_pill, removable_entity_chip,
     removable_entity_chip_custom_icon, segmented_item, segmented_track, status_pill, t3k_btn_icon,
     t3k_input, t3k_textarea, truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
@@ -145,8 +146,8 @@ fn ctrl_flat_trash_button(
         .child(lucide_svg("trash-2", 13.5).text_color(pal.text_muted))
 }
 
-/// 独立微晶可点击快捷预设胶囊：为每个预设单键 / 组合键提供明确视觉边界与悬停高亮，
-/// 彻底消除多组快捷键平铺粘连成一条长串的问题
+/// 轻盈透明托盘式可点击快捷预设：静息态零“框套框”冗余边界，让 3D PBT 实体键帽成为唯一视觉主角，
+/// 悬停时柔和浮现微晶高亮框并留足四周呼吸缓冲，彻底防止底部 3D 键壁与柔影被裁切
 fn clickable_kbd_preset_pill(
     id: SharedString,
     combo_or_key: &str,
@@ -154,15 +155,15 @@ fn clickable_kbd_preset_pill(
     pal: GpuiPalette,
 ) -> Stateful<Div> {
     let hover_bg = pal.accent_soft;
-    let hover_border = pal.accent;
+    let hover_border = pal.accent_border;
     div()
         .id(id)
-        .px(px(6.5))
-        .py(px(3.5))
+        .px(px(5.0))
+        .py(px(4.0))
         .rounded(px(8.0))
-        .bg(pal.surface_bg)
+        .bg(hsla(0.0, 0.0, 0.0, 0.0))
         .border_1()
-        .border_color(pal.border_subtle)
+        .border_color(hsla(0.0, 0.0, 0.0, 0.0))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg).border_color(hover_border))
         .child(if single_cap {

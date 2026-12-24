@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "Zu Dialog-Favoriten hinzufügen",
   "Add to Dialog Favorites (Tools3000)": "Zu Dialog-Favoriten hinzufügen (Tools3000)",
   "Inspect File Locks": "Dateisperren prüfen",
-  "Inspect File Locks (Tools3000)": "Dateisperren prüfen (Tools3000)"
+  "Inspect File Locks (Tools3000)": "Dateisperren prüfen (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "Globales Screenshot-Wasserzeichen: EIN (für alle künftigen Screenshots)",
+  "Global Screenshot Watermark: OFF": "Globales Screenshot-Wasserzeichen: AUS"
 }

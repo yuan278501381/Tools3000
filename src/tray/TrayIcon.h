@@ -67,6 +67,9 @@ public:
     /// 销毁托盘图标
     void destroy();
 
+    /// OS 关机快车道专用：零 EventBus 等待极速撤销托盘图标与菜单
+    void fastDestroyForOsShutdown() noexcept;
+
     /// 显示气泡通知
     void showNotification(const std::wstring& title, const std::wstring& message,
                           DWORD iconType = NIIF_INFO, UINT timeoutMs = 3000);

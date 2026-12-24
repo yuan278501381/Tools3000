@@ -926,7 +926,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
             }
 
-            const bool spaceHeld = (GetKeyState(VK_SPACE) & 0x8000) != 0;
+            const bool spaceHeld = !isAutomatedTestProcessMode() && ((GetKeyState(VK_SPACE) & 0x8000) != 0);
             PinLiveTextState pressState;
             pressState.isFolded = self->m_folded;
             pressState.altHeld = alt && (liveEnabled || self->m_textSelectionMode || ocrReady);
@@ -948,7 +948,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             }
 
             // Ctrl + 鼠标左键拖拽贴图画布：超过 6px 阈值时触发原生 OLE 文件拖出（不移动窗口）
-            const bool ctrlHeld = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool ctrlHeld = (wParam & MK_CONTROL) != 0;
             if (!self->m_folded && ctrlHeld && !alt && hitBtn == kPinBtnNone) {
                 self->m_pendingCtrlDragOut = true;
                 SetCapture(hwnd);

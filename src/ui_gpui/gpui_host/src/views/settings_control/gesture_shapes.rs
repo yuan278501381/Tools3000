@@ -1509,6 +1509,7 @@ impl SettingsAppView {
                 .children(inherited_filtered.iter().enumerate().map(|(idx, gm)| {
                     let code = gm.get("gestureCode").and_then(Value::as_str).unwrap_or("").to_string();
                     let action_val = gm.get("action").cloned().unwrap_or_else(|| json!({}));
+                    let atype = action_val.get("type").and_then(Value::as_i64).unwrap_or(-1);
                     let (aname, abdg, adet) = format_gesture_action_summary(&action_val, &self.domains);
                     let (pfx, pretty_track) = self.format_gesture_code_pretty_with_shapes(&code);
                     let track_badge = compact_gesture_badge(&pfx, &pretty_track);
@@ -1517,7 +1518,13 @@ impl SettingsAppView {
                     let prof_blk = prof_name_owned.clone();
                     let maps_blk = app_maps_base.clone();
                     let trigs_blk = trigs_base.clone();
-                    let detail_text = if !adet.is_empty() && adet != aname { adet } else { abdg };
+                    let is_hotkey_action =
+                        atype == 0 && !adet.is_empty() && adet != i18n::tr_zh_str("未配置按键");
+                    let detail_text = if !adet.is_empty() && adet != aname {
+                        adet.clone()
+                    } else {
+                        abdg
+                    };
 
                     h_dir()
                         .id(SharedString::from(format!("gst-inh-row-{idx}")))
@@ -1580,7 +1587,15 @@ impl SettingsAppView {
                                             AppRuleInheritanceState::InheritedFromGlobal,
                                             pal,
                                         ))
-                                        .when(!detail_text.is_empty(), |r| {
+                                        .when(is_hotkey_action, |r| {
+                                            r.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .py(px(2.0))
+                                                    .child(kbd_combo(&adet, pal)),
+                                            )
+                                        })
+                                        .when(!is_hotkey_action && !detail_text.is_empty(), |r| {
                                             r.child(
                                                 div()
                                                     .flex_1()

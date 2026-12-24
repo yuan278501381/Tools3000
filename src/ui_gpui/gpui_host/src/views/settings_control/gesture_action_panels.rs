@@ -8,7 +8,7 @@
 use super::*;
 
 impl SettingsAppView {
-    /// 焦点 ② · 快捷键面板
+    /// 焦点 ② · 快捷键面板（机械内凹 3D PBT 拟物录键槽 + 一键清空 + 轻盈手动微调输入框）
     pub(super) fn render_action_hotkey_panel(
         &self,
         inp: &GestureEditorInputs,
@@ -16,35 +16,71 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let hk_rec = self.inline_hotkey_target.as_deref() == Some("gst-hotkey");
+        let cur_ks = inp.keystroke.read(cx).value().trim().to_string();
         let quick_ks = ["Alt+Left", "Alt+Right", "Ctrl+W", "Ctrl+Shift+T", "Ctrl+T", "Ctrl+C", "Ctrl+V", "Win+D", "Win+Tab", "Alt+F4"];
         let ks_in_quick = inp.keystroke.clone();
+        let ks_in_clear = inp.keystroke.clone();
 
         v_flex().w_full().gap(px(8.0))
             .child(
-                h_dir().gap(px(8.0)).items_center()
-                    .child(div().flex_1().min_w_0().child(t3k_input(&inp.keystroke, BTN_H_STANDARD).cleanable(true)))
+                h_dir().w_full().gap(px(8.0)).items_center().flex_wrap()
                     .child(
                         div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
-                            std_button(
-                                "gst-rec-hk",
-                                if hk_rec { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制按键") },
-                                BTN_H_STANDARD,
-                            )
-                            .when(hk_rec, |b| b.primary())
-                            .when(!hk_rec, |b| b.outline())
-                            .icon(t3k_btn_icon("keyboard"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
-                                    this.cancel_hotkey_recording(cx);
+                            hotkey_recorder_slot("gst-rec-hk", hk_rec, false, pal)
+                                .min_w(spx(156.0))
+                                .tooltip(|w, cx| {
+                                    Tooltip::new(i18n::t_or(
+                                        "",
+                                        "点击录制快捷键（Esc 取消）",
+                                        "Click to record shortcut (Esc to cancel)",
+                                    ))
+                                    .build(w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
+                                        this.cancel_hotkey_recording(cx);
+                                    } else {
+                                        this.begin_inline_hotkey_recording("gst-hotkey", true, cx);
+                                    }
+                                }))
+                                .child(if hk_rec {
+                                    hotkey_recording_prompt(i18n::tr_zh_str("请按键... (Esc取消)"), pal)
+                                        .into_any_element()
+                                } else if cur_ks.is_empty() {
+                                    hotkey_empty_prompt(i18n::tr_zh_str("未绑定 · 点击录制"), pal)
+                                        .into_any_element()
                                 } else {
-                                    this.begin_inline_hotkey_recording("gst-hotkey", true, cx);
-                                }
-                            })),
+                                    kbd_combo(&cur_ks, pal).into_any_element()
+                                }),
                         ),
+                    )
+                    .when(!cur_ks.is_empty(), |row| {
+                        row.child(
+                            div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
+                                ctrl_flat_trash_button(
+                                    "gst-clr-hk",
+                                    i18n::tr_zh_str("清空快捷键"),
+                                    pal,
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
+                                        this.cancel_hotkey_recording(cx);
+                                    }
+                                    ks_in_clear.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                                    cx.notify();
+                                })),
+                            ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.0))
+                            .child(t3k_input(&inp.keystroke, BTN_H_STANDARD).cleanable(true)),
                     ),
             )
             .child(
-                h_dir().gap(px(6.0)).flex_wrap().children(quick_ks.into_iter().enumerate().map(|(ki, k)| {
+                h_dir().gap(px(4.0)).flex_wrap().children(quick_ks.into_iter().enumerate().map(|(ki, k)| {
                     let ksin = ks_in_quick.clone();
                     clickable_kbd_preset_pill(SharedString::from(format!("gst-qks-{ki}")), k, false, pal)
                         .on_click(cx.listener(move |_, _, window, cx| {

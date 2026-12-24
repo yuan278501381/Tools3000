@@ -62,7 +62,7 @@ pub(in self) use crate::typography::TypographyExt;
 pub(in self) use crate::ui_primitives::{
     app_icon_badge, collapsible_section_card, collapsible_section_header, elevated_card,
     entity_chip_remove_btn, find_offline_pack_spec, flat_divider,
-    get_cached_process_icon, gradient_hero_card, kbd_cap, kbd_combo,
+    get_cached_process_icon, gradient_hero_card, kbd_combo,
     kbd_combo_compact, micro_tag, notice_banner, offline_model_manifest_panel, pill_shadows,
     pulsing_status_pill, removable_entity_chip_custom_icon, removable_entity_chip_with_icon,
     section_heading, segmented_item, segmented_track, status_pill, t3k_btn_icon, t3k_input,

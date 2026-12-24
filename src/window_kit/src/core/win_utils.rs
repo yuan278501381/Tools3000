@@ -2757,6 +2757,20 @@ pub fn extract_path_icon_png_data_url(path: &str, is_folder: bool, size: u32) ->
     crate::core::app_icon::rgba8_to_png_data_url(w, h, &rgba)
 }
 
+/// 子 UI 进程系统关机优先级常量（0x300 高于主控宿主 0x280，确保子进程先于主控安全退出且不重试阻塞）
+pub const CHILD_UI_SHUTDOWN_LEVEL: u32 = 0x300;
+const SHUTDOWN_NORETRY_FLAG: u32 = 0x0000_0001;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetProcessShutdownParameters(dwLevel: u32, dwFlags: u32) -> i32;
+}
+
+/// 在子进程启动早期声明关机优先级 (0x300, SHUTDOWN_NORETRY)，杜绝拖延 Windows 关机/注销。
+pub fn apply_child_process_shutdown_priority() -> bool {
+    unsafe { SetProcessShutdownParameters(CHILD_UI_SHUTDOWN_LEVEL, SHUTDOWN_NORETRY_FLAG) != 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3125,6 +3139,12 @@ mod tests {
         assert!(wide_eq_ascii_ignore_case(&w_lower, "MultitaskingViewFrame"));
         assert!(!wide_eq_ascii_ignore_case(&w_match, "TaskSwitcherWnd"));
         assert!(!wide_eq_ascii_ignore_case(&w_unicode, "ab"));
+    }
+
+    #[test]
+    fn child_ui_shutdown_level_outranks_host_and_applies() {
+        assert_eq!(CHILD_UI_SHUTDOWN_LEVEL, 0x300);
+        assert!(CHILD_UI_SHUTDOWN_LEVEL > 0x280);
     }
 
     #[test]

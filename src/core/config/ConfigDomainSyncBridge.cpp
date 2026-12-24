@@ -17,8 +17,8 @@ struct DomainPrefixMapping {
     std::string_view domain;
 };
 
-// 全仓 23 个设置同步领域前缀映射单一事实源（含历史/大小写别名收敛）
-constexpr std::array<DomainPrefixMapping, 26> kDomainPrefixTable = {{
+// 全仓 25 个设置同步领域前缀映射单一事实源（含历史/大小写/子模块别名收敛）
+constexpr std::array<DomainPrefixMapping, 32> kDomainPrefixTable = {{
     {"capture",          "capture"},
     {"screenshot",       "capture"},
     {"recording",        "recording"},
@@ -31,12 +31,14 @@ constexpr std::array<DomainPrefixMapping, 26> kDomainPrefixTable = {{
     {"spotlight",        "spotlight"},
     {"screenAnnotator",  "screenAnnotator"},
     {"picasa",           "picasa"},
+    {"picasa_viewer",    "picasa"},
     {"quickLook",        "quicklook"},
     {"quicklook",        "quicklook"},
     {"hotkeys",          "hotkeys"},
     {"general",          "general"},
     {"fileLocksmith",    "file_locksmith"},
     {"keyboardRemapper", "keyboard_remapper"},
+    {"capsLayer",        "keyboard_remapper"},
     {"mouseRemapper",    "mouse_remapper"},
     {"windowManager",    "window_manager"},
     {"textExpander",     "text_expander"},
@@ -44,7 +46,11 @@ constexpr std::array<DomainPrefixMapping, 26> kDomainPrefixTable = {{
     {"hotCorner",        "hotcorner"},
     {"hotcorner",        "hotcorner"},
     {"remote",           "remote"},
+    {"remote_boost",     "remote"},
     {"plugins",          "plugins"},
+    {"backup",           "backup"},
+    {"workflows",        "workflows"},
+    {"superPanel",       "workflows"},
 }};
 
 bool isIgnoredInternalPrefix(std::string_view firstSegment, std::string_view normalized) noexcept {

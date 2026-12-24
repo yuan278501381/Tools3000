@@ -22,7 +22,7 @@ TEST(ConfigDomainSyncTest, MapsAll23DomainsAliasesAndIgnoresInternalPaths) {
     // 1. 通配符直通
     EXPECT_EQ(ConfigDomainSyncBridge::mapConfigKeyToSyncDomain("*"), "*");
 
-    // 2. 全 23 个配置领域 + 历史/大小写别名 + 有无前导斜杠
+    // 2. 全 25 个配置领域 + 历史/大小写/子模块别名 + 有无前导斜杠
     const std::pair<const char*, const char*> kExpectedMappings[] = {
         {"/capture/afterSelectionAction", "capture"},
         {"capture/pinDoubleClickAction", "capture"},
@@ -39,6 +39,8 @@ TEST(ConfigDomainSyncTest, MapsAll23DomainsAliasesAndIgnoresInternalPaths) {
         {"/spotlight/dimOpacity", "spotlight"},
         {"/screenAnnotator/strokeWidth", "screenAnnotator"},
         {"/picasa/contextMenuOpenImage", "picasa"},
+        {"/picasa_viewer/smoothZoom", "picasa"},
+        {"picasa_viewer/enabled", "picasa"},
         {"/quickLook/contextMenuPreview", "quicklook"},
         {"/quicklook/autoHide", "quicklook"},
         {"quickLook/enabled", "quicklook"},
@@ -46,6 +48,8 @@ TEST(ConfigDomainSyncTest, MapsAll23DomainsAliasesAndIgnoresInternalPaths) {
         {"/general/language", "general"},
         {"/fileLocksmith/contextMenu", "file_locksmith"},
         {"/keyboardRemapper/rules", "keyboard_remapper"},
+        {"/capsLayer/enabled", "keyboard_remapper"},
+        {"capsLayer/mappings", "keyboard_remapper"},
         {"/mouseRemapper/rules", "mouse_remapper"},
         {"/windowManager/enabled", "window_manager"},
         {"/textExpander/snippets", "text_expander"},
@@ -54,7 +58,15 @@ TEST(ConfigDomainSyncTest, MapsAll23DomainsAliasesAndIgnoresInternalPaths) {
         {"/hotcorner/bottomRight", "hotcorner"},
         {"hotCorner/delayMs", "hotcorner"},
         {"/remote/port", "remote"},
+        {"/remote_boost/quality", "remote"},
+        {"remote_boost/enabled", "remote"},
         {"/plugins/enabledList", "plugins"},
+        {"/backup/enabled", "backup"},
+        {"backup/autoBackupOnExit", "backup"},
+        {"/workflows/items", "workflows"},
+        {"workflows/enabled", "workflows"},
+        {"/superPanel/hiddenBuiltinIds", "workflows"},
+        {"superPanel/hiddenBuiltinIds", "workflows"},
     };
     for (const auto& [key, expectedDomain] : kExpectedMappings) {
         EXPECT_EQ(ConfigDomainSyncBridge::mapConfigKeyToSyncDomain(key), expectedDomain)

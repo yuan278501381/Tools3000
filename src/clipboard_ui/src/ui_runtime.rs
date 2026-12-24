@@ -3227,9 +3227,15 @@ fn ensure_window_created_and_styled(
     }
     wire_window_callbacks(&win);
 
-    // 拦截 OS 级关闭请求：执行 0ms 本地隐藏并回告宿主，绝不销毁热窗
+    // 拦截 OS 级关闭请求：常规热窗执行 0ms 本地隐藏，系统关机态直接放行并退出事件循环绝不拦死
     let win_weak_close = win.as_weak();
     win.window().on_close_requested(move || {
+        if win32_host::is_os_shutdown_in_progress()
+            || RUNTIME_SHUTTING_DOWN.load(Ordering::Acquire)
+        {
+            let _ = slint::quit_event_loop();
+            return CloseRequestResponse::HideWindow;
+        }
         if let Some(w) = win_weak_close.upgrade() {
             perform_local_hide(&w, true);
         }
@@ -3489,6 +3495,22 @@ fn ensure_slint_thread() -> bool {
                 } else {
                     let epoch = CURRENT_SHOW_EPOCH.load(Ordering::Acquire);
                     emit_host_action(json!({"action": "hideWindow", "showEpoch": epoch}));
+                }
+            })));
+            win32_host::set_end_session_sink(Some(Rc::new(|ending| {
+                if ending {
+                    RUNTIME_SHUTTING_DOWN.store(true, Ordering::Release);
+                    RUNTIME_VISIBLE.store(false, Ordering::Release);
+                    emit_host_action(json!({"action": "osEndSession", "ending": true}));
+                    if let Some(w) = clone_window() {
+                        let _ = w.hide();
+                    }
+                    UI_STATE.with(|c| {
+                        if let Ok(mut b) = c.try_borrow_mut() {
+                            *b = None;
+                        }
+                    });
+                    let _ = slint::quit_event_loop();
                 }
             })));
             win32_host::set_escape_fallback_sink(Some(Rc::new(|| {

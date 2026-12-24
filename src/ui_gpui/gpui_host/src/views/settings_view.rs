@@ -66,7 +66,7 @@ use crate::ui_primitives::{
     kbd_combo,
     kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows,
     segmented_track, t3k_btn_icon, t3k_button, t3k_input, t3k_input_bare,
-    T3kButton,
+    titlebar_safe_content_row, T3kButton,
     TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL, TAB_H_STANDARD,
     TITLEBAR_H,
 };
@@ -1890,8 +1890,11 @@ impl SettingsAppView {
     }
 
     pub fn refresh_current_page_on_reopen(&mut self, cx: &mut Context<Self>) {
+        self.clear_domain_hydration_flags();
         let cur = self.active_page.clone();
         self.fetch_domain_for_page(&cur, cx);
+        let searching = !self.search_query.trim().is_empty();
+        self.ensure_domains_hydrated_for_global_query(searching, self.modified_only, cx);
         self.prefetch_process_icons_for_current_state(cx);
         cx.notify();
     }
@@ -2416,6 +2419,7 @@ impl SettingsAppView {
 
     fn reload_all_domains_for_config_changed(&mut self, cx: &mut Context<Self>) {
         self.domains.clear();
+        self.clear_domain_hydration_flags();
         let cur_page = self.active_page.clone();
         if cur_page != "general" {
             self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
@@ -2425,6 +2429,8 @@ impl SettingsAppView {
         self.fetch_rpc_into("_hotkeys", "hotkey.getAll", json!({}), cx);
         self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
         self.fetch_domain_for_page(&cur_page, cx);
+        let searching = !self.search_query.trim().is_empty();
+        self.ensure_domains_hydrated_for_global_query(searching, self.modified_only, cx);
     }
 
     // ── 本地 TodoStore 实时状态刷新与快速录入 ──────────────────────────────
@@ -6949,6 +6955,7 @@ impl Render for SettingsAppView {
         let viewport_h = window.viewport_size().height;
         let collapsed = self.sidebar_user_collapsed.unwrap_or(viewport_w < px(900.0));
         let is_narrow = viewport_w < px(980.0);
+        let is_compact_titlebar = f32::from(viewport_w) < 960.0;
 
         let rtl = is_rtl();
         let pal = crate::window_shell::palette_for_main_window(self.dark, &self.accent, window);
@@ -6966,8 +6973,9 @@ impl Render for SettingsAppView {
                             && (t.id != "syntax" || self.active_sub_tab == "syntax")))
             })
             .collect();
-        let cur_sub_tab = if page_tabs.is_empty() { "" } else { self.active_sub_tab.as_str() };
         let searching = !self.search_query.trim().is_empty();
+        self.ensure_domains_hydrated_for_global_query(searching, self.modified_only, cx);
+        let cur_sub_tab = if page_tabs.is_empty() { "" } else { self.active_sub_tab.as_str() };
         self.sticky.sync_scope(
             &self.active_page,
             cur_sub_tab,
@@ -7384,11 +7392,19 @@ impl Render for SettingsAppView {
                 &[("query", self.search_query.trim())],
             )
         };
-        let page_subtitle_header = i18n::t_or(
-            page_meta.subtitle_key,
-            page_meta.sub_fallback_zh,
-            page_meta.sub_fallback_en,
-        );
+        let page_subtitle_header = if !searching {
+            i18n::t_or(
+                page_meta.subtitle_key,
+                page_meta.sub_fallback_zh,
+                page_meta.sub_fallback_en,
+            )
+        } else {
+            i18n::t_or(
+                "",
+                "跨全部功能模块实时检索设置项，结果同步真实后端状态",
+                "Live search across all modules synced with real backend state",
+            )
+        };
         let modified_filter_label = if modified_count > 0 {
             let cnt_s = modified_count.to_string();
             fmt_bilingual(
@@ -7442,21 +7458,28 @@ impl Render for SettingsAppView {
             .on_mouse_down(gpui_kit::MouseButton::Navigate(gpui_kit::NavigationDirection::Back), cx.listener(|this, ev, _, cx| this.handle_inline_mouse_shortcut_down(ev, cx)))
             .on_mouse_down(gpui_kit::MouseButton::Navigate(gpui_kit::NavigationDirection::Forward), cx.listener(|this, ev, _, cx| this.handle_inline_mouse_shortcut_down(ev, cx)))
             .on_key_down(cx.listener(Self::handle_key_down))
-            // 1. 极净 36px 外框一体顶栏（全面支持 RTL 逻辑镜像：品牌与快捷区随语种自动对调）
+            // 1. 极净 36px 外框一体顶栏（统一防溢出安全预算 + 窄窗紧凑收窄，绝不挤压原生三键，全面支持 RTL）
             .child(
                 TitleBar::new()
                     .h(crate::typography::spx(TITLEBAR_H))
                     .bg(pal.titlebar_bg)
                     .border_0()
                     .child(
-                        h_dir()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
+                        titlebar_safe_content_row(viewport_w)
+                            .gap(px(if is_compact_titlebar { 6.0 } else { 8.0 }))
                             .when(!rtl, |d| d.pr(px(8.0)))
                             .when(rtl, |d| d.pl(px(8.0)))
-                            .child(self.render_titlebar_brand_and_sidebar_toggle(pal, collapsed, cx))
-                            .child(self.render_titlebar_quick_actions(pal, cx)),
+                            .child(self.render_titlebar_brand_and_sidebar_toggle(
+                                pal,
+                                collapsed,
+                                is_compact_titlebar,
+                                cx,
+                            ))
+                            .child(self.render_titlebar_quick_actions(
+                                pal,
+                                is_compact_titlebar,
+                                cx,
+                            )),
                     ),
             )
             // 2. 主工作区：[Sidebar | MainContent] 按 h_dir() 自动镜像，RTL 下侧栏居右、主内容区居左

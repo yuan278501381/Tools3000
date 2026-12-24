@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "Добавить в избранное диалогов",
   "Add to Dialog Favorites (Tools3000)": "Добавить в избранное диалогов (Tools3000)",
   "Inspect File Locks": "Проверить блокировки файлов",
-  "Inspect File Locks (Tools3000)": "Проверить блокировки файлов (Tools3000)"
+  "Inspect File Locks (Tools3000)": "Проверить блокировки файлов (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "Глобальный водяной знак скриншотов: ВКЛ (для всех последующих снимков)",
+  "Global Screenshot Watermark: OFF": "Глобальный водяной знак скриншотов: ВЫКЛ"
 }

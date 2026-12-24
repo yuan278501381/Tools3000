@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "新增至對話方塊常用收藏",
   "Add to Dialog Favorites (Tools3000)": "新增至對話方塊常用收藏 (Tools3000)",
   "Inspect File Locks": "檢查並解除檔案佔用",
-  "Inspect File Locks (Tools3000)": "檢查並解除檔案佔用 (Tools3000)"
+  "Inspect File Locks (Tools3000)": "檢查並解除檔案佔用 (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "全域截圖浮水印已開啟（對後續所有截圖生效）",
+  "Global Screenshot Watermark: OFF": "全域截圖浮水印已關閉"
 }

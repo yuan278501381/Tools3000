@@ -1169,6 +1169,13 @@ pub fn kbd_cap_compact(text: impl Into<String>, pal: GpuiPalette) -> Div {
                 spread_radius: px(0.0),
                 inset: false,
             },
+            BoxShadow {
+                color: tok.ambient_shadow,
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(3.5),
+                spread_radius: px(-0.8),
+                inset: false,
+            },
         ])
         .child(render_keycap_glyph(
             &label,
@@ -1191,7 +1198,7 @@ pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
             .whitespace_nowrap()
             .child(i18n::t_or("hotkey.unbound", "未绑定", "Unbound"));
     }
-    let mut row = h_flex().gap(spx(4.0)).items_center().flex_shrink_0();
+    let mut row = h_flex().py(px(1.5)).gap(spx(4.0)).items_center().flex_shrink_0();
     for (idx, part) in parts.into_iter().enumerate() {
         if idx > 0 {
             row = row.child(
@@ -1214,7 +1221,7 @@ pub fn kbd_combo_compact(combo: &str, pal: GpuiPalette) -> Div {
     if parts.is_empty() {
         return div();
     }
-    let mut row = h_flex().gap(spx(3.0)).items_center().flex_shrink_0();
+    let mut row = h_flex().py(px(1.5)).gap(spx(3.0)).items_center().flex_shrink_0();
     for (idx, part) in parts.into_iter().enumerate() {
         if idx > 0 {
             row = row.child(
@@ -1672,6 +1679,34 @@ pub fn titlebar_clickable<E: InteractiveElement>(el: E) -> E {
             window.prevent_default();
             cx.stop_propagation();
         })
+}
+
+/// gpui-component `TitleBar` 在 Windows 上的起始内边距（`TITLE_BAR_LEFT_PADDING = 12px`）
+pub const TITLEBAR_LEFT_PAD_PX: f32 = 12.0;
+/// gpui-component `TitleBar` 末端原生最小化/最大化/关闭三键总宽（`3 * 34px`）
+pub const TITLEBAR_WIN_CONTROLS_W_PX: f32 = 102.0;
+
+/// 纯函数：计算 `TitleBar::new().child(...)` 内容行的绝对安全最大宽度（逻辑像素），
+/// 从数学上保证 `TITLEBAR_LEFT_PAD_PX + max_w + TITLEBAR_WIN_CONTROLS_W_PX <= viewport_w`
+/// （预留 2px 亚像素抗漂移余量，极窄场景保底 160px），
+/// 彻底封死 gpui-component 内部 `#bar` (`flex_shrink_0`) 将右侧 `[-][□][×]` 挤出视口！
+#[inline]
+pub fn compute_titlebar_safe_content_max_w(viewport_w: f32) -> f32 {
+    (viewport_w - TITLEBAR_LEFT_PAD_PX - TITLEBAR_WIN_CONTROLS_W_PX - 2.0).max(160.0)
+}
+
+/// 全站 5 大 GPUI 主窗 `TitleBar` 统一防溢出安全内容行原语：
+/// 显式绑定 `w_full() + max_w(compute_titlebar_safe_content_max_w(viewport_w)) + min_w_0() + overflow_hidden()`，
+/// 杜绝窄窗、WinServer 1024px、高缩放倍率或德/俄/法长语种顶栏把原生关闭按钮挤出半截。
+pub fn titlebar_safe_content_row(viewport_w: Pixels) -> Div {
+    let safe_max_w = compute_titlebar_safe_content_max_w(f32::from(viewport_w));
+    h_dir()
+        .w_full()
+        .max_w(px(safe_max_w))
+        .min_w_0()
+        .overflow_hidden()
+        .items_center()
+        .justify_between()
 }
 
 /// 中性灰白分段项（激活态纯白/微抬面 + 极轻 1px 贴地影，内置防标题栏 HTCAPTION 吞噬保护）

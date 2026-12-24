@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "Ajouter aux favoris des dialogues",
   "Add to Dialog Favorites (Tools3000)": "Ajouter aux favoris des dialogues (Tools3000)",
   "Inspect File Locks": "Inspecter les verrous de fichier",
-  "Inspect File Locks (Tools3000)": "Inspecter les verrous de fichier (Tools3000)"
+  "Inspect File Locks (Tools3000)": "Inspecter les verrous de fichier (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "Filigrane global des captures : ACTIVÉ (pour toutes les futures captures)",
+  "Global Screenshot Watermark: OFF": "Filigrane global des captures : DÉSACTIVÉ"
 }

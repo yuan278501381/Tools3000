@@ -90,9 +90,9 @@ CaptureOptions loadDefaultCaptureOptionsFromConfig() {
     else if (fmt == "webp") opts.format = ImageFormat::WebP;
     else if (fmt == "bmp") opts.format = ImageFormat::BMP;
     else opts.format = ImageFormat::PNG;
-    opts.quality = std::clamp(cfg.get<int>("/capture/quality", 95), 1, 100);
+    opts.quality = std::clamp(cfg.get<int>("/capture/quality", 90), 1, 100);
     opts.copyToClipboard = cfg.get<bool>("/capture/copyToClipboard", true);
-    opts.saveToFile = cfg.get<bool>("/capture/saveToFile", false);
+    opts.saveToFile = cfg.get<bool>("/capture/saveToFile", true);
     opts.savePath.clear(); // 留空以触发文件名模板引擎按实际来源窗口实时求值
     opts.showCrosshair = cfg.get<bool>("/capture/showCrosshair", false);
     opts.autoDetectWindow = cfg.get<bool>("/capture/autoDetectWindow", true);

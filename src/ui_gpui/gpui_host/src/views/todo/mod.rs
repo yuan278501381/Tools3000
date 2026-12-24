@@ -68,8 +68,8 @@ use crate::ui_primitives::{
     animated_page_enter, card_shadows, desktop_status_bar, elevated_card, flat_divider,
     floating_shadows, fpx, kbd_cap_compact, kbd_combo_compact, lh_subhead_px, mono_nav_icon,
     pill_shadows, scale_dim, spx, t3k_btn_icon, t3k_button, t3k_input_bare, titlebar_clickable,
-    tools3000_brand_logo, truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
-    R_CONTROL, TYPE_CAPTION, TYPE_SUBHEAD,
+    titlebar_safe_content_row, tools3000_brand_logo, truncated_text_with_tooltip, BTN_H_COMPACT,
+    BTN_H_STANDARD, R_CARD, R_CONTROL, TYPE_CAPTION, TYPE_SUBHEAD,
 };
 use crate::window_shell::{
     enter_compact_topmost_window, exit_compact_topmost_window, find_own_window_by_title,
@@ -4623,18 +4623,18 @@ impl Render for TodoAppView {
             .child(
                 v_flex()
                     .size_full()
-                    // 1. 36px 无缝顶栏
+                    // 1. 36px 无缝顶栏（统一防溢出安全预算，画中画窄窗也绝不挤压原生三键）
                     .child(
                         TitleBar::new().child(
-                            h_dir()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
+                            titlebar_safe_content_row(window.viewport_size().width)
                                 .gap(px(8.0))
-                                .pr(px(8.0))
+                                .when(!is_rtl(), |d| d.pr(px(8.0)))
+                                .when(is_rtl(), |d| d.pl(px(8.0)))
                                 .child(
                                     h_dir()
+                                        .flex_1()
                                         .min_w_0()
+                                        .overflow_hidden()
                                         .gap(px(8.0))
                                         .items_center()
                                         .child(tools3000_brand_logo(17.0))

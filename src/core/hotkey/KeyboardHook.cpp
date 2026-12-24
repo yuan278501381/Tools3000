@@ -679,9 +679,11 @@ void KeyboardHook::resetPhysicalModifierStateForTesting() noexcept {
 }
 
 bool KeyboardHook::install() {
+    if (isInstalled()) {
+        return true;
+    }
     std::lock_guard lifecycleLock(m_lifecycleMutex);
     if (isInstalled()) {
-        LOG_DEBUG("Hook already installed");
         return true;
     }
 
@@ -775,6 +777,18 @@ void KeyboardHook::inputThreadWorker(HANDLE readyEvent) {
 
 void KeyboardHook::uninstall() {
     uninstallInternal(/*clearDesiredInstalled=*/true);
+}
+
+void KeyboardHook::fastDetachForOsShutdown() noexcept {
+    m_desiredInstalled.store(false, std::memory_order_release);
+    m_paused.store(true, std::memory_order_release);
+    if (HHOOK h = m_hookHandle.exchange(nullptr, std::memory_order_acq_rel)) {
+        UnhookWindowsHookEx(h);
+    }
+    const DWORD tid = m_threadId.exchange(0, std::memory_order_acq_rel);
+    if (tid != 0) {
+        PostThreadMessageW(tid, WM_QUIT, 0, 0);
+    }
 }
 
 void KeyboardHook::uninstallInternal(bool clearDesiredInstalled) {

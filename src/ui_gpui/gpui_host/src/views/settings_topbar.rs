@@ -244,11 +244,12 @@ fn solid_popover_tokens(pal: GpuiPalette) -> SolidPopoverTokens {
 }
 
 impl SettingsAppView {
-    /// 顶栏逻辑首端：绝对纯净官方品牌区 + 方案 B（对齐侧栏边界线的收起/展开按钮，支持 RTL 逻辑镜像）
+    /// 顶栏逻辑首端：绝对纯净官方品牌区 + 方案 B（对齐侧栏边界线的收起/展开按钮，支持 RTL 逻辑镜像与窄窗平滑收窄）
     pub(super) fn render_titlebar_brand_and_sidebar_toggle(
         &self,
         pal: GpuiPalette,
         collapsed: bool,
+        is_compact_titlebar: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let rtl = is_rtl();
@@ -305,13 +306,16 @@ impl SettingsAppView {
             i18n::t_or("", "标准", "Standard")
         };
 
-        // Calm Technology 瑞士微盾胶囊：中性微灰底 + 炭黑文字 + 仅盾牌图标带语义色，告别顶栏刺眼大蓝框
+        // Calm Technology 瑞士微盾胶囊：宽窗展示微盾+文字，紧凑宽下折叠文字仅保留语义微盾图标 + Tooltip
         let priv_badge = h_dir()
             .id("titlebar-priv-badge")
-            .px(spx(6.5))
-            .py(spx(1.5))
+            .when(is_compact_titlebar, |el| {
+                el.size(spx(20.0)).justify_center()
+            })
+            .when(!is_compact_titlebar, |el| {
+                el.px(spx(6.5)).py(spx(1.5)).gap(spx(4.0))
+            })
             .rounded(px(99.0))
-            .gap(spx(4.0))
             .items_center()
             .flex_shrink_0()
             .bg(pal.control_track)
@@ -323,27 +327,32 @@ impl SettingsAppView {
             } else {
                 pal.text_muted
             }))
-            .child(
-                div()
-                    .text_size(fpx(TYPE_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .whitespace_nowrap()
-                    .text_color(if elevated {
-                        pal.text_secondary
-                    } else {
-                        pal.text_muted
-                    })
-                    .child(priv_label),
-            );
+            .when(!is_compact_titlebar, |el| {
+                el.child(
+                    div()
+                        .text_size(fpx(TYPE_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_nowrap()
+                        .text_color(if elevated {
+                            pal.text_secondary
+                        } else {
+                            pal.text_muted
+                        })
+                        .child(priv_label),
+                )
+            });
 
         let brand_cluster = h_dir()
-            .gap(spx(7.5))
+            .min_w_0()
+            .overflow_hidden()
+            .gap(spx(if is_compact_titlebar { 6.0 } else { 7.5 }))
             .items_center()
-            .flex_shrink_0()
             // 无框大气官方红 T 矢量 Logo（与托盘、搜索、待办顶栏完全统一）+ 权限胶囊紧跟标题
             .child(tools3000_brand_logo(19.0))
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_size(fpx(TYPE_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .whitespace_nowrap()
@@ -352,19 +361,19 @@ impl SettingsAppView {
             )
             .child(priv_badge);
 
-        if collapsed {
-            // 收起态：保留 Logo + Tools3000 + 权限徽标稳坐逻辑首端，留舒展呼吸间距放置展开按钮
+        if collapsed || is_compact_titlebar {
+            // 收起态或窄窗紧凑态：不硬锁 230px，允许品牌区平滑收窄绝不撑爆顶栏
             h_dir()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
-                .flex_shrink_0()
-                .gap(spx(10.0))
+                .gap(spx(if is_compact_titlebar { 6.0 } else { 10.0 }))
                 .child(brand_cluster)
                 .child(toggle_btn)
         } else {
-            // 展开态（方案 B）：最小宽度对齐下方 248px 侧栏边界线，并在长语种权限词下自然弹性扩展避免重叠
+            // 宽窗展开态（方案 B）：对齐下方 248px 侧栏边界线，同时保留 min_w_0 防极端缩放撑破
             h_dir()
                 .min_w(spx(230.0))
-                .flex_shrink_0()
                 .gap(spx(10.0))
                 .items_center()
                 .justify_between()
@@ -377,6 +386,7 @@ impl SettingsAppView {
     pub(super) fn render_titlebar_quick_actions(
         &self,
         pal: GpuiPalette,
+        is_compact_titlebar: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let view_modes: [(SettingsViewMode, SharedString); 3] = [
@@ -437,14 +447,21 @@ impl SettingsAppView {
             )
         };
 
+        let seg_pad_x = if is_compact_titlebar { 7.0 } else { 9.0 };
+        let pill_pad_x = if is_compact_titlebar { 6.5 } else { 9.0 };
+        let pill_gap = if is_compact_titlebar { 4.0 } else { 5.5 };
+        let lang_text_max_w = if is_compact_titlebar { 88.0 } else { 136.0 };
+        let theme_text_max_w = if is_compact_titlebar { 76.0 } else { 120.0 };
+
         h_dir()
-            .gap(px(5.0))
+            .min_w_0()
+            .overflow_hidden()
+            .gap(px(if is_compact_titlebar { 3.5 } else { 5.0 }))
             .items_center()
-            .flex_shrink_0()
             // 1. 视图模式中性灰白分段器（简洁 | 标准 | 高级）
             .child(
-                titlebar_clickable(segmented_track(pal)).children(view_modes.into_iter().map(
-                    |(vm, lbl)| {
+                titlebar_clickable(segmented_track(pal).flex_shrink_0()).children(
+                    view_modes.into_iter().map(|(vm, lbl)| {
                         let active = self.view_mode == vm;
                         let next_vm = vm;
                         let tip = vm_tip.clone();
@@ -455,33 +472,33 @@ impl SettingsAppView {
                             22.0,
                             pal,
                         )
-                        .px(px(9.0))
+                        .px(px(seg_pad_x))
                         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_view_mode(next_vm, true, cx);
                         }))
-                    },
-                )),
+                    }),
+                ),
             )
             // 极淡 1px 竖分隔线：将视图模式与外观/语言全局快捷胶囊拉开舒适节奏
             .child(
                 div()
                     .w(px(1.0))
                     .h(px(14.0))
-                    .mx(px(3.0))
+                    .mx(px(if is_compact_titlebar { 1.5 } else { 3.0 }))
                     .flex_shrink_0()
                     .bg(pal.divider),
             )
-            // 2. 多语言微晶触发胶囊（1:1 复刻 WebView2 TitleBar：图标 + 完整母语名 + 下拉旋转箭头）
+            // 2. 多语言微晶触发胶囊（图标 + 母语名截断保护 + 下拉旋转箭头）
             .child(
                 titlebar_clickable(
                     h_dir()
                         .id("top-lang-trigger")
+                        .min_w_0()
                         .h(spx(BTN_H_COMPACT))
-                        .px(spx(9.0))
-                        .flex_shrink_0()
+                        .px(spx(pill_pad_x))
                         .rounded(spx(R_CONTROL))
-                        .gap(spx(5.5))
+                        .gap(spx(pill_gap))
                         .items_center()
                         .cursor_pointer()
                         .border_1()
@@ -516,14 +533,19 @@ impl SettingsAppView {
                     cx.notify();
                 }))
                 .child(
-                    lucide_svg("globe", scale_dim(13.0)).text_color(if lang_open {
-                        pal.accent_text
-                    } else {
-                        pal.text_muted
-                    }),
+                    lucide_svg("globe", scale_dim(13.0))
+                        .flex_shrink_0()
+                        .text_color(if lang_open {
+                            pal.accent_text
+                        } else {
+                            pal.text_muted
+                        }),
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .max_w(spx(lang_text_max_w))
+                        .truncate()
                         .text_size(fpx(TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .whitespace_nowrap()
@@ -543,19 +565,20 @@ impl SettingsAppView {
                         if lang_open { "chevron-up" } else { "chevron-down" },
                         scale_dim(11.5),
                     )
+                    .flex_shrink_0()
                     .text_color(if lang_open { pal.accent_text } else { pal.text_muted }),
                 ),
             )
-            // 3. 外观与材质微晶触发胶囊（图标 + 强调色宝石预览圆点 + 模式标签 + 下拉旋转箭头）
+            // 3. 外观与材质微晶触发胶囊（图标 + 强调色宝石预览圆点 + 模式标签截断保护 + 下拉旋转箭头）
             .child(
                 titlebar_clickable(
                     h_dir()
                         .id("top-theme-trigger")
+                        .min_w_0()
                         .h(spx(BTN_H_COMPACT))
-                        .px(spx(9.0))
-                        .flex_shrink_0()
+                        .px(spx(pill_pad_x))
                         .rounded(spx(R_CONTROL))
-                        .gap(spx(5.5))
+                        .gap(spx(pill_gap))
                         .items_center()
                         .cursor_pointer()
                         .border_1()
@@ -587,11 +610,13 @@ impl SettingsAppView {
                     cx.notify();
                 }))
                 .child(
-                    lucide_svg(theme_icon, scale_dim(13.0)).text_color(if theme_open {
-                        pal.accent_text
-                    } else {
-                        pal.text_muted
-                    }),
+                    lucide_svg(theme_icon, scale_dim(13.0))
+                        .flex_shrink_0()
+                        .text_color(if theme_open {
+                            pal.accent_text
+                        } else {
+                            pal.text_muted
+                        }),
                 )
                 // 强调色宝石预览小圆点（1:1 对标 WebView2 TitleBar.tsx:488 + Per-Monitor ICC 校准）
                 .child(
@@ -609,6 +634,9 @@ impl SettingsAppView {
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .max_w(spx(theme_text_max_w))
+                        .truncate()
                         .text_size(fpx(TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .whitespace_nowrap()
@@ -619,6 +647,7 @@ impl SettingsAppView {
                         if theme_open { "chevron-up" } else { "chevron-down" },
                         scale_dim(11.5),
                     )
+                    .flex_shrink_0()
                     .text_color(if theme_open { pal.accent_text } else { pal.text_muted }),
                 ),
             )

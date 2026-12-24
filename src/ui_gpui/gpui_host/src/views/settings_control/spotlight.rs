@@ -1398,12 +1398,7 @@ impl SettingsAppView {
                                 h_dir()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .child(if annotator_shortcut.is_empty() {
-                                        kbd_cap(i18n::t_or_str("hotkey.unbound", "未绑定", "Unbound"), pal)
-                                            .into_any_element()
-                                    } else {
-                                        kbd_combo_compact(&annotator_shortcut, pal).into_any_element()
-                                    })
+                                    .child(kbd_combo(&annotator_shortcut, pal))
                                     .child(
                                         div()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))

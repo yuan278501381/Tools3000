@@ -35,6 +35,9 @@ public:
     void initialize();
     void shutdown();
 
+    /// OS 关机快车道专用：零 join 同步合并当前未落盘原子统计并原子写入 stats.json
+    void flushForShutdown();
+
     // 记录事件
     void recordKey(int virtualKey);
     void recordLeftClick();

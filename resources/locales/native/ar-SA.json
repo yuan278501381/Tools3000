@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "إضافة إلى مفضلة مربع الحوار",
   "Add to Dialog Favorites (Tools3000)": "إضافة إلى مفضلة مربع الحوار (Tools3000)",
   "Inspect File Locks": "فحص أقفال الملفات",
-  "Inspect File Locks (Tools3000)": "فحص أقفال الملفات (Tools3000)"
+  "Inspect File Locks (Tools3000)": "فحص أقفال الملفات (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "العلامة المائية العامة للقطات الشاشة: مفعّلة (لجميع اللقطات اللاحقة)",
+  "Global Screenshot Watermark: OFF": "العلامة المائية العامة للقطات الشاشة: موقفة"
 }

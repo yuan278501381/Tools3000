@@ -1986,5 +1986,7 @@
   "Add to Dialog Favorites": "İletişim Kutusu Favorilerine Ekle",
   "Add to Dialog Favorites (Tools3000)": "İletişim Kutusu Favorilerine Ekle (Tools3000)",
   "Inspect File Locks": "Dosya Kilitlerini İncele",
-  "Inspect File Locks (Tools3000)": "Dosya Kilitlerini İncele (Tools3000)"
+  "Inspect File Locks (Tools3000)": "Dosya Kilitlerini İncele (Tools3000)",
+  "Global Screenshot Watermark: ON (all future screenshots)": "Genel Ekran Görüntüsü Filigranı: AÇIK (sonraki tüm ekran görüntüleri için)",
+  "Global Screenshot Watermark: OFF": "Genel Ekran Görüntüsü Filigranı: KAPALI"
 }

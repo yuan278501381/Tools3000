@@ -1365,11 +1365,11 @@ impl SettingsAppView {
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("支持参数占位符：")),
                                     )
-                                    .child(kbd_cap("{path}", pal))
+                                    .child(code_badge("{path}", pal))
                                     .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(i18n::tr_zh_str("完整路径")))
-                                    .child(kbd_cap("{dir}", pal))
+                                    .child(code_badge("{dir}", pal))
                                     .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(i18n::tr_zh_str("父目录")))
-                                    .child(kbd_cap("{name}", pal))
+                                    .child(code_badge("{name}", pal))
                                     .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(i18n::tr_zh_str("文件名"))),
                             )
                             .child(

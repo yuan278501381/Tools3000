@@ -137,6 +137,23 @@ void Logger::shutdown() {
     }
 }
 
+void Logger::flush() {
+    auto activeLogger = s_logger.load(std::memory_order_acquire);
+    if (activeLogger) {
+        try {
+            activeLogger->flush();
+        } catch (...) {
+        }
+    }
+    auto fileSink = s_universalFileSink.load(std::memory_order_acquire);
+    if (fileSink) {
+        try {
+            fileSink->flush();
+        } catch (...) {
+        }
+    }
+}
+
 std::shared_ptr<spdlog::logger> Logger::instance() {
     return s_logger.load(std::memory_order_acquire);
 }

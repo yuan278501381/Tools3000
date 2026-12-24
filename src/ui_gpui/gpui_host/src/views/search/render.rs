@@ -37,11 +37,15 @@ impl Render for SearchAppView {
                 .text_color(pal.text_primary)
                 .on_key_down(cx.listener(Self::handle_key_down))
                 .child(TitleBar::new().h(spx(TITLEBAR_H)).child(
-                    h_dir()
-                        .items_center()
+                    titlebar_safe_content_row(window.viewport_size().width)
                         .px(spx(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(i18n::t_str("search.batchTitle")),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(i18n::t_str("search.batchTitle")),
+                        ),
                 ))
                 .child(self.render_batch(batch, pal, cx));
         }
@@ -365,13 +369,11 @@ impl Render for SearchAppView {
                 }),
             )
             .on_key_down(cx.listener(Self::handle_key_down))
-            // 1. 极简可拖动顶栏（随全局 UI 缩放同比延展，保持绝佳呼吸留白）
+            // 1. 极简可拖动顶栏（统一防溢出安全预算，绝不挤压原生三键）
             .child(
                 TitleBar::new().h(spx(TITLEBAR_H)).child(
-                    h_dir()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
+                    titlebar_safe_content_row(window.viewport_size().width)
+                        .gap(spx(6.0))
                         .when(!rtl, |d| d.pr(spx(8.0)))
                         .when(rtl, |d| d.pl(spx(8.0)))
                         .child(
@@ -384,7 +386,8 @@ impl Render for SearchAppView {
                                 .child(tools3000_brand_logo(17.0))
                                 .child(
                                     div()
-                                        .flex_shrink_0()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(fpx(TYPE_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)

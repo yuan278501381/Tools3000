@@ -286,23 +286,6 @@ pub fn resolve_todo_data_dir_with_roots_ex(
     env::temp_dir().join("Tools3000").join("todo")
 }
 
-pub fn resolve_todo_data_dir_with_roots(
-    explicit_dir: Option<&str>,
-    env_todo_dir: Option<&str>,
-    env_data_root: Option<&str>,
-    exe_dir: Option<&Path>,
-    local_app_data: Option<&str>,
-) -> PathBuf {
-    resolve_todo_data_dir_with_roots_ex(
-        explicit_dir,
-        env_todo_dir,
-        env_data_root,
-        exe_dir,
-        None,
-        local_app_data,
-    )
-}
-
 pub fn resolve_todo_data_dir(explicit_dir: Option<&str>) -> PathBuf {
     let env_todo = env::var("TOOLS3000_TODO_DIR").ok();
     let env_root = env::var("TOOLS3000_DATA_ROOT").ok();

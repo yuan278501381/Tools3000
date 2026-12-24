@@ -1043,8 +1043,8 @@ impl SettingsAppView {
                                                 .when(is_sel, |b| b.child(lucide_svg("check", 11.0).text_color(rgb(0xFFFFFF)))),
                                         )
                                         .child(match active_tab {
-                                            "caps" => kbd_combo_compact(&format!("Caps+{trig}"), pal),
-                                            "shortcut" => kbd_combo_compact(&trig, pal),
+                                            "caps" => kbd_combo(&format!("Caps+{trig}"), pal),
+                                            "shortcut" => kbd_combo(&trig, pal),
                                             _ => kbd_cap(trig, pal),
                                         })
                                         .child(lucide_svg(icon_chevron_forward(), 12.0).text_color(pal.text_muted))
