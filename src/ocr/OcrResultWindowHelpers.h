@@ -89,16 +89,18 @@ inline int classifyWordChar(wchar_t ch) noexcept {
 }
 
 inline std::wstring readClipboardWideText(HWND owner) {
-    if (!OpenClipboard(owner)) return {};
     std::wstring out;
-    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
-    if (hData) {
-        if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
-            out.assign(ptr);
-            GlobalUnlock(hData);
+    {
+        tools3000::core::ScopedClipboardSession clipSession;
+        if (!clipSession.open(owner, 4, 5)) return {};
+        HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+        if (hData) {
+            if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
+                out.assign(ptr);
+                GlobalUnlock(hData);
+            }
         }
     }
-    CloseClipboard();
     std::wstring clean;
     clean.reserve(out.size());
     for (size_t i = 0; i < out.size(); ++i) {

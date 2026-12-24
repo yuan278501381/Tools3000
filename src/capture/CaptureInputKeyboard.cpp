@@ -2076,16 +2076,18 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
 
                     if (ctrl && (wParam == 'V' || wParam == 'v')) {
                         std::wstring clipWstr;
-                        if (OpenClipboard(nullptr)) {
-                            if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
-                                if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
-                                    if (const wchar_t* pText = static_cast<const wchar_t*>(GlobalLock(hData))) {
-                                        clipWstr = pText;
-                                        GlobalUnlock(hData);
+                        {
+                            tools3000::core::ScopedClipboardSession clipSession;
+                            if (clipSession.open(nullptr, 4, 5)) {
+                                if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+                                    if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
+                                        if (const wchar_t* pText = static_cast<const wchar_t*>(GlobalLock(hData))) {
+                                            clipWstr = pText;
+                                            GlobalUnlock(hData);
+                                        }
                                     }
                                 }
                             }
-                            CloseClipboard();
                         }
                         if (!clipWstr.empty()) {
                             (void)insertTextIntoActiveTextEditor(hwnd, clipWstr);

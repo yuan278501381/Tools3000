@@ -1058,31 +1058,21 @@ struct ClipboardOwnerScope {
 };
 
 struct ScopedClipboardLock {
+    tools3000::core::ScopedClipboardSession session;
     bool opened = false;
     DWORD lastError = 0;
 
     ScopedClipboardLock() = default;
 
     bool open(HWND owner, int maxAttempts = 6, DWORD retryDelayMs = 12) {
-        for (int attempt = 0; attempt < maxAttempts; ++attempt) {
-            if (OpenClipboard(owner) != FALSE) {
-                opened = true;
-                lastError = 0;
-                return true;
-            }
-            lastError = GetLastError();
-            if (attempt + 1 < maxAttempts) {
-                Sleep(retryDelayMs);
-            }
-        }
-        return false;
+        opened = session.open(owner, maxAttempts, retryDelayMs);
+        lastError = session.lastError();
+        return opened;
     }
 
     void close() noexcept {
-        if (opened) {
-            CloseClipboard();
-            opened = false;
-        }
+        session.close();
+        opened = false;
     }
 
     ~ScopedClipboardLock() { close(); }
@@ -1943,28 +1933,10 @@ ClipboardImageAttachment FeedbackDiagnosticService::readClipboardImageAsDataUri(
     ClipboardImageAttachment result;
     const size_t effectiveLimit = (maxImageBytes > 0) ? maxImageBytes : kMaxScreenshotAttachmentBytes;
 
-    bool opened = false;
-    for (int attempt = 0; attempt < 5; ++attempt) {
-        if (OpenClipboard(nullptr)) {
-            opened = true;
-            break;
-        }
-        Sleep(15);
-    }
-    if (!opened) {
+    tools3000::core::ScopedClipboardSession clipGuard;
+    if (!clipGuard.open(nullptr, 5, 15)) {
         return result;
     }
-
-    struct ClipboardGuard {
-        bool active = true;
-        void close() noexcept {
-            if (active) {
-                CloseClipboard();
-                active = false;
-            }
-        }
-        ~ClipboardGuard() { close(); }
-    } clipGuard;
 
     // 路径 1：剪贴板包含在资源管理器中复制的图片文件 (CF_HDROP)
     if (IsClipboardFormatAvailable(CF_HDROP)) {

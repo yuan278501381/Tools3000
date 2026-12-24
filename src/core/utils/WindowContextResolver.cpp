@@ -763,16 +763,18 @@ WindowContextInfo resolveWindowContext(HWND targetHwnd) {
 
 std::string readClipboardPlainTextSnapshot(size_t maxChars) {
     if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return {};
-    if (!OpenClipboard(nullptr)) return {};
     std::wstring outW;
-    if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
-        if (const auto* raw = static_cast<const wchar_t*>(GlobalLock(hData))) {
-            const size_t len = wcsnlen(raw, maxChars);
-            outW.assign(raw, len);
-            GlobalUnlock(hData);
+    {
+        ScopedClipboardSession clipSession;
+        if (!clipSession.open(nullptr, 4, 5)) return {};
+        if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
+            if (const auto* raw = static_cast<const wchar_t*>(GlobalLock(hData))) {
+                const size_t len = wcsnlen(raw, maxChars);
+                outW.assign(raw, len);
+                GlobalUnlock(hData);
+            }
         }
     }
-    CloseClipboard();
     return WinUtils::wstringToUtf8(outW);
 }
 

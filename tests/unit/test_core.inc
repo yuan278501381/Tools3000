@@ -2852,6 +2852,77 @@ TEST(Tools3000CoreWinUtilsCoverageTest, StringAndMemoryConversion) {
     WinUtils::trimWorkingSet();
 }
 
+TEST(Tools3000CoreWinUtilsCoverageTest, ProcessClipboardGuardAndSessionSerializeThreads) {
+    using namespace tools3000::core;
+
+    // 1. 同线程可重入 + 跨线程非阻塞 try_lock(0) 严格互斥
+    {
+        ProcessClipboardGuard outer;
+        ASSERT_TRUE(outer.ownsLock());
+
+        ProcessClipboardGuard nested(0);
+        EXPECT_TRUE(nested.ownsLock());
+
+        std::atomic<bool> workerAcquired{true};
+        std::thread t([&]() {
+            ProcessClipboardGuard probe(0);
+            workerAcquired.store(probe.ownsLock(), std::memory_order_release);
+        });
+        t.join();
+        EXPECT_FALSE(workerAcquired.load(std::memory_order_acquire));
+    }
+
+    // 2. 释放后跨线程可立即获取
+    {
+        std::atomic<bool> workerAcquired{false};
+        std::thread t([&]() {
+            ProcessClipboardGuard probe(0);
+            workerAcquired.store(probe.ownsLock(), std::memory_order_release);
+        });
+        t.join();
+        EXPECT_TRUE(workerAcquired.load(std::memory_order_acquire));
+    }
+
+    // 3. 多线程并发 ScopedClipboardSession 严密串行化：任何时刻至多 1 个线程进入系统剪贴板临界区
+    constexpr int kWorkers = 4;
+    constexpr int kIterations = 25;
+    std::atomic<int> inCritical{0};
+    std::atomic<int> maxConcurrent{0};
+    std::atomic<int> successOpens{0};
+    std::atomic<bool> startGate{false};
+
+    std::vector<std::thread> threads;
+    threads.reserve(kWorkers);
+    for (int i = 0; i < kWorkers; ++i) {
+        threads.emplace_back([&]() {
+            while (!startGate.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            for (int iter = 0; iter < kIterations; ++iter) {
+                ScopedClipboardSession session;
+                if (session.open(nullptr, 6, 4)) {
+                    const int cur = inCritical.fetch_add(1, std::memory_order_acq_rel) + 1;
+                    int prevMax = maxConcurrent.load(std::memory_order_relaxed);
+                    while (cur > prevMax &&
+                           !maxConcurrent.compare_exchange_weak(prevMax, cur, std::memory_order_relaxed)) {
+                    }
+                    (void)EnumClipboardFormats(0);
+                    std::this_thread::yield();
+                    inCritical.fetch_sub(1, std::memory_order_acq_rel);
+                    successOpens.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+    startGate.store(true, std::memory_order_release);
+    for (auto& t : threads) {
+        if (t.joinable()) t.join();
+    }
+
+    EXPECT_GT(successOpens.load(), 0);
+    EXPECT_LE(maxConcurrent.load(), 1);
+}
+
 TEST(Tools3000CorePipelineAndEventTest, KeyboardFilterAndEventBus) {
     using namespace tools3000::core;
     using namespace tools3000::ui;

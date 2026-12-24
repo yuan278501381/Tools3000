@@ -537,21 +537,20 @@ bool ClipboardUtils::copyImageToClipboard(const cv::Mat& image,
         return false;
     }
 
-    // 3. 剪贴板锁定：针对系统剪贴板监听器 (如 Win+V 剪贴板历史、微信、Office) 瞬时占用的有界退避重试；
+    // 3. 剪贴板锁定：先经由 ProcessClipboardGuard 串行化同进程多线程访问，再针对外部进程瞬时占用做有界退避重试；
     //    若指定宿主 HWND 在后半程持续竞争失败，穿插使用 nullptr 兜底绑定当前任务，拉满 100% 写入成功率。
     //    整个持锁区仅做 O(1) 指针移交 SetClipboardData，绝不做任何大内存拷贝或编码解码。
-    bool opened = false;
+    tools3000::core::ScopedClipboardSession clipSession;
     for (int retry = 0; retry < 24; ++retry) {
         HWND attemptOwner = (safeOwner && (retry < 18 || (retry % 2 == 0))) ? safeOwner : nullptr;
-        if (OpenClipboard(attemptOwner)) {
-            opened = true;
+        if (clipSession.open(attemptOwner, 1, 0)) {
             break;
         }
         Sleep(8 + retry * 5);
     }
 
-    if (!opened) {
-        const DWORD lastErr = GetLastError();
+    if (!clipSession.isOpen()) {
+        const DWORD lastErr = clipSession.lastError();
         LOG_WARN("ClipboardUtils: failed to open clipboard after 24 retries, error={}, {}",
                  lastErr, describeClipboardOwnerForLog());
         return false;
@@ -568,10 +567,11 @@ bool ClipboardUtils::copyImageToClipboard(const cv::Mat& image,
     {
         const auto lockStart = std::chrono::steady_clock::now();
         struct ClipboardGuard {
+            tools3000::core::ScopedClipboardSession& session;
             ~ClipboardGuard() {
-                CloseClipboard();
+                session.close();
             }
-        } clipGuard;
+        } clipGuard{clipSession};
 
         if (!EmptyClipboard()) {
             const DWORD lastErr = GetLastError();
@@ -898,21 +898,8 @@ cv::Mat decodeImageWithWic(const std::wstring& filePath) {
     return result;
 }
 
-bool openClipboardWithRetry(int maxRetries) noexcept {
-    for (int retry = 0; retry < maxRetries; ++retry) {
-        if (OpenClipboard(nullptr)) {
-            SetLastError(0);
-            const UINT probeFmt = EnumClipboardFormats(0);
-            if (probeFmt == 0 && GetLastError() == ERROR_CLIPBOARD_NOT_OPEN) {
-                CloseClipboard();
-                Sleep(10);
-                continue;
-            }
-            return true;
-        }
-        Sleep(5);
-    }
-    return false;
+bool openClipboardSessionWithRetry(tools3000::core::ScopedClipboardSession& session, int maxRetries) noexcept {
+    return session.open(nullptr, maxRetries, 5, /*processLockTimeoutMs=*/-1, /*verifyEnumOpen=*/true);
 }
 
 std::vector<std::wstring> extractDropPathsFromOpenClipboard() {
@@ -986,13 +973,13 @@ ClipboardContentProbe ClipboardUtils::inspectClipboardContent() {
     ClipboardContentProbe probe;
     std::vector<std::wstring> dropPaths;
 
-    if (!openClipboardWithRetry(40)) {
-        return probe;
-    }
     {
-        struct ClipboardGuard {
-            ~ClipboardGuard() { CloseClipboard(); }
-        } guard;
+        tools3000::core::ScopedClipboardSession clipSession;
+        if (!openClipboardSessionWithRetry(clipSession, 40)) {
+            LOG_WARN("ClipboardUtils: failed to open clipboard for inspect after 40 retries, error={}, {}",
+                     clipSession.lastError(), describeClipboardOwnerForLog());
+            return probe;
+        }
 
         const UINT formatPinMeta = RegisterClipboardFormatW(L"Tools3000_PinMetadata");
         const UINT formatPng = RegisterClipboardFormatW(L"PNG");
@@ -1046,21 +1033,20 @@ std::vector<cv::Mat> ClipboardUtils::readImagesFromClipboard(Tools3000PinMetadat
         return results;
     }
 
-    if (!openClipboardWithRetry(25)) {
-        return results;
-    }
-
-    // 仅在系统剪贴板锁内做极速原始内存拷贝，将所有 PNG 解码与色彩空间转换（cv::imdecode / cv::cvtColor）
-    // 全部后置到 CloseClipboard() 锁外执行，避免阻塞前台应用 Ctrl+V。
+    // 仅在进程级剪贴板互斥 + 系统剪贴板锁内做极速原始内存拷贝，将所有 PNG 解码与色彩空间转换（cv::imdecode / cv::cvtColor）
+    // 全部后置到 clipSession.close() 锁外执行，避免阻塞前台应用 Ctrl+V 与同进程多线程 CloseClipboard UAF。
     std::vector<uint8_t> rawPngBytes;
     cv::Mat rawDib5Bgra;
     bool dib5HasNonZeroAlpha = false;
     cv::Mat rawBitmapBgra;
     std::vector<std::wstring> dropPaths;
     {
-        struct ClipboardGuard {
-            ~ClipboardGuard() { CloseClipboard(); }
-        } guard;
+        tools3000::core::ScopedClipboardSession clipSession;
+        if (!openClipboardSessionWithRetry(clipSession, 40)) {
+            LOG_WARN("ClipboardUtils: failed to open clipboard for image read after 40 retries, error={}, {}",
+                     clipSession.lastError(), describeClipboardOwnerForLog());
+            return results;
+        }
 
         if (outMeta) {
             *outMeta = Tools3000PinMetadata{};
@@ -1115,14 +1101,25 @@ std::vector<cv::Mat> ClipboardUtils::readImagesFromClipboard(Tools3000PinMetadat
                         const uint64_t pixelBytes64 = (w64 > 0 && h64 > 0 && stride64 <= kMaxReadDibBytes / static_cast<uint64_t>(h64))
                             ? (stride64 * static_cast<uint64_t>(h64))
                             : 0ULL;
+                        const bool validHeader =
+                            p5->bV5Size >= sizeof(BITMAPINFOHEADER) &&
+                            p5->bV5Size <= totalSize &&
+                            (p5->bV5Compression == BI_RGB || p5->bV5Compression == BI_BITFIELDS);
                         size_t headerOffset = p5->bV5Size;
-                        if (p5->bV5Compression == BI_BITFIELDS &&
+                        if (validHeader &&
+                            p5->bV5Compression == BI_BITFIELDS &&
                             p5->bV5Size == sizeof(BITMAPINFOHEADER) &&
                             pixelBytes64 > 0 &&
                             totalSize >= headerOffset + 12 + static_cast<size_t>(pixelBytes64)) {
                             headerOffset += 12;
                         }
-                        if (pixelBytes64 > 0 && p5->bV5BitCount == 32 &&
+                        if (validHeader && p5->bV5ClrUsed > 0 && p5->bV5ClrUsed <= 256) {
+                            const size_t clrBytes = static_cast<size_t>(p5->bV5ClrUsed) * sizeof(RGBQUAD);
+                            if (totalSize >= headerOffset + clrBytes + static_cast<size_t>(pixelBytes64)) {
+                                headerOffset += clrBytes;
+                            }
+                        }
+                        if (validHeader && pixelBytes64 > 0 && p5->bV5BitCount == 32 &&
                             headerOffset <= totalSize &&
                             static_cast<size_t>(pixelBytes64) <= totalSize - headerOffset) {
                             try {

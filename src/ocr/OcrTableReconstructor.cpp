@@ -764,15 +764,8 @@ bool OcrTableReconstructor::copyTableToClipboard(const OcrTableGrid& grid, HWND 
 
     const UINT cfHtmlFormat = RegisterClipboardFormatW(L"HTML Format");
 
-    bool opened = false;
-    for (int retry = 0; retry < 15; ++retry) {
-        if (OpenClipboard(owner)) {
-            opened = true;
-            break;
-        }
-        Sleep(8);
-    }
-    if (!opened) {
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(owner, 15, 8)) {
         LOG_WARN("OcrTableReconstructor: failed to open clipboard for table write");
         return false;
     }
@@ -817,7 +810,7 @@ bool OcrTableReconstructor::copyTableToClipboard(const OcrTableGrid& grid, HWND 
         }
     }
 
-    CloseClipboard();
+    clipSession.close();
     return wroteAny;
 }
 

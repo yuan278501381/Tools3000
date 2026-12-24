@@ -2933,22 +2933,24 @@ std::shared_ptr<PinWindow> PinWindow::createFromClipboard() {
     // 优先检测剪贴板 CF_HDROP 中的多帧动画 GIF 文件，直接以循环动图贴图呈现
     if (probe.hasImageDropFiles) {
         std::wstring droppedGifPath;
-        if (::OpenClipboard(nullptr)) {
-            if (HANDLE hDropHandle = ::GetClipboardData(CF_HDROP)) {
-                auto hDrop = static_cast<HDROP>(hDropHandle);
-                const UINT cnt = ::DragQueryFileW(hDrop, 0xFFFFFFFFu, nullptr, 0);
-                for (UINT i = 0; i < cnt && i < 16u; ++i) {
-                    const UINT len = ::DragQueryFileW(hDrop, i, nullptr, 0);
-                    if (len == 0 || len > 32767u) continue;
-                    std::wstring p(len, L'\0');
-                    if (::DragQueryFileW(hDrop, i, p.data(), len + 1) > 0 &&
-                        PinGifDecoder::hasGifExtension(p)) {
-                        droppedGifPath = std::move(p);
-                        break;
+        {
+            tools3000::core::ScopedClipboardSession clipSession;
+            if (clipSession.open(nullptr, 3, 8)) {
+                if (HANDLE hDropHandle = ::GetClipboardData(CF_HDROP)) {
+                    auto hDrop = static_cast<HDROP>(hDropHandle);
+                    const UINT cnt = ::DragQueryFileW(hDrop, 0xFFFFFFFFu, nullptr, 0);
+                    for (UINT i = 0; i < cnt && i < 16u; ++i) {
+                        const UINT len = ::DragQueryFileW(hDrop, i, nullptr, 0);
+                        if (len == 0 || len > 32767u) continue;
+                        std::wstring p(len, L'\0');
+                        if (::DragQueryFileW(hDrop, i, p.data(), len + 1) > 0 &&
+                            PinGifDecoder::hasGifExtension(p)) {
+                            droppedGifPath = std::move(p);
+                            break;
+                        }
                     }
                 }
             }
-            ::CloseClipboard();
         }
         if (!droppedGifPath.empty() && PinGifDecoder::isAnimatedGifFile(droppedGifPath)) {
             if (auto gifPin = createFromGifFile(droppedGifPath)) {

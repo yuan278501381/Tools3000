@@ -676,6 +676,55 @@ function checkRule5GpuiOverlaySafety(rsFiles, violations) {
   return { scannedGpuiFiles };
 }
 
+/**
+ * 规则 6：Win32 进程级剪贴板互斥防 UAF 门禁
+ *   同进程多线程裸调 OpenClipboard(...) 会被 Windows 内核同时放行并在 CloseClipboard() 时
+ *   跨线程释放另一线程 GetClipboardData() 持有的 HGLOBAL（0xC0000005 UAF）。
+ *   全仓 C++ 源码仅允许在 src/core/utils/WinUtils.cpp (ScopedClipboardSession::open) 中调用 OpenClipboard。
+ */
+function checkRule6ProcessClipboardSafety(cppFiles, violations) {
+  let scannedClipboardFiles = 0;
+  const openClipCallRe = /\bOpenClipboard\s*\(/;
+  for (const absPath of cppFiles) {
+    const rel = path.relative(REPO_ROOT, absPath).replace(/\\/g, '/');
+    if (rel === 'src/core/utils/WinUtils.cpp') continue;
+    scannedClipboardFiles += 1;
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    let inBlockComment = false;
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      let line = lines[idx];
+      let cleaned = '';
+      let i = 0;
+      while (i < line.length) {
+        if (inBlockComment) {
+          const endIdx = line.indexOf('*/', i);
+          if (endIdx < 0) {
+            i = line.length;
+          } else {
+            inBlockComment = false;
+            i = endIdx + 2;
+          }
+        } else if (line[i] === '/' && line[i + 1] === '/') {
+          break;
+        } else if (line[i] === '/' && line[i + 1] === '*') {
+          inBlockComment = true;
+          i += 2;
+        } else {
+          cleaned += line[i];
+          i += 1;
+        }
+      }
+      if (openClipCallRe.test(cleaned)) {
+        violations.push(
+          `[规则6:进程级剪贴板互斥] ${rel}:${idx + 1} 禁止直接调用裸 OpenClipboard(...)，请统一改用 tools3000::core::ScopedClipboardSession 杜绝同进程多线程 CloseClipboard UAF`
+        );
+      }
+    }
+  }
+  return { scannedClipboardFiles };
+}
+
 function main() {
   const startMs = Date.now();
   const cppFiles = walkFiles(SRC_ROOT, (_, name) => /\.(cpp|h|hpp)$/i.test(name));
@@ -689,6 +738,7 @@ function main() {
   const r3 = checkRule3RustSharedBoundaries(violations);
   const r4 = checkRule4LineRatchet(allSourceFiles, violations);
   const r5 = checkRule5GpuiOverlaySafety(rsFiles, violations);
+  const r6 = checkRule6ProcessClipboardSafety(cppFiles, violations);
 
   const elapsedMs = Date.now() - startMs;
 
@@ -706,7 +756,8 @@ function main() {
       `plugins=${r2.scannedPluginFiles}文件(${r2.allowedCrossEdges}既有契约/0越权), ` +
       `ui_shared=${r3.scannedTomls}Manifest/${r3.scannedRsFiles}源码(0反向), ` +
       `ratchet=${r4.checkedFiles}源文件(${r4.strictSplitVerified}/${STRICT_SPLIT_FILES.size}拆分核心<=2200L), ` +
-      `gpui_overlay=${r5.scannedGpuiFiles}文件(0绝对定位滚条同链)`
+      `gpui_overlay=${r5.scannedGpuiFiles}文件(0绝对定位滚条同链), ` +
+      `clipboard_ssot=${r6.scannedClipboardFiles}文件(0裸OpenClipboard)`
   );
 }
 

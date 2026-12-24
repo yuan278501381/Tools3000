@@ -55,15 +55,8 @@ constexpr DWORD kRemapperClipboardRetryDelayMs = 10;
 /// 捕获常见剪贴板数据格式快照（仅保存可通过 GlobalLock 复制的全局内存格式，用于多行文本无损粘贴）
 inline bool captureClipboardSnapshot(std::vector<RemapperClipboardSlot>& outSlots) noexcept {
     outSlots.clear();
-    bool opened = false;
-    for (int attempt = 0; attempt < kRemapperClipboardReadRetries; ++attempt) {
-        if (OpenClipboard(nullptr)) {
-            opened = true;
-            break;
-        }
-        Sleep(kRemapperClipboardRetryDelayMs);
-    }
-    if (!opened) {
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, kRemapperClipboardReadRetries, kRemapperClipboardRetryDelayMs)) {
         return false;
     }
     size_t totalBytes = 0;
@@ -90,7 +83,6 @@ inline bool captureClipboardSnapshot(std::vector<RemapperClipboardSlot>& outSlot
             outSlots.push_back(std::move(slot));
         }
     }
-    CloseClipboard();
     return true;
 }
 
@@ -103,32 +95,29 @@ inline bool writeUtf16ToClipboardWithRetry(const std::wstring& wtext) noexcept {
         ~OwnerGuard() { if (hwnd) DestroyWindow(hwnd); }
     } ownerGuard{owner};
 
-    for (int attempt = 0; attempt < kRemapperClipboardWriteRetries; ++attempt) {
-        if (OpenClipboard(owner)) {
-            bool ok = false;
-            if (EmptyClipboard()) {
-                const SIZE_T bytes = (wtext.size() + 1) * sizeof(wchar_t);
-                HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-                if (hMem) {
-                    if (void* dst = GlobalLock(hMem)) {
-                        std::memcpy(dst, wtext.c_str(), bytes);
-                        GlobalUnlock(hMem);
-                        if (SetClipboardData(CF_UNICODETEXT, hMem)) {
-                            ok = true;
-                        } else {
-                            GlobalFree(hMem);
-                        }
-                    } else {
-                        GlobalFree(hMem);
-                    }
-                }
-            }
-            CloseClipboard();
-            if (ok) return true;
-        }
-        Sleep(kRemapperClipboardRetryDelayMs);
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(owner, kRemapperClipboardWriteRetries, kRemapperClipboardRetryDelayMs)) {
+        return false;
     }
-    return false;
+    bool ok = false;
+    if (EmptyClipboard()) {
+        const SIZE_T bytes = (wtext.size() + 1) * sizeof(wchar_t);
+        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (hMem) {
+            if (void* dst = GlobalLock(hMem)) {
+                std::memcpy(dst, wtext.c_str(), bytes);
+                GlobalUnlock(hMem);
+                if (SetClipboardData(CF_UNICODETEXT, hMem)) {
+                    ok = true;
+                } else {
+                    GlobalFree(hMem);
+                }
+            } else {
+                GlobalFree(hMem);
+            }
+        }
+    }
+    return ok;
 }
 
 inline void restoreClipboardSnapshot(const std::vector<RemapperClipboardSlot>& slots) noexcept {
@@ -140,28 +129,25 @@ inline void restoreClipboardSnapshot(const std::vector<RemapperClipboardSlot>& s
         ~OwnerGuard() { if (hwnd) DestroyWindow(hwnd); }
     } ownerGuard{owner};
 
-    for (int attempt = 0; attempt < kRemapperClipboardWriteRetries; ++attempt) {
-        if (OpenClipboard(owner)) {
-            if (EmptyClipboard()) {
-                for (const auto& slot : slots) {
-                    if (slot.bytes.empty()) continue;
-                    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, slot.bytes.size());
-                    if (!hMem) continue;
-                    if (void* dst = GlobalLock(hMem)) {
-                        std::memcpy(dst, slot.bytes.data(), slot.bytes.size());
-                        GlobalUnlock(hMem);
-                        if (!SetClipboardData(slot.format, hMem)) {
-                            GlobalFree(hMem);
-                        }
-                    } else {
-                        GlobalFree(hMem);
-                    }
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(owner, kRemapperClipboardWriteRetries, kRemapperClipboardRetryDelayMs)) {
+        return;
+    }
+    if (EmptyClipboard()) {
+        for (const auto& slot : slots) {
+            if (slot.bytes.empty()) continue;
+            HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, slot.bytes.size());
+            if (!hMem) continue;
+            if (void* dst = GlobalLock(hMem)) {
+                std::memcpy(dst, slot.bytes.data(), slot.bytes.size());
+                GlobalUnlock(hMem);
+                if (!SetClipboardData(slot.format, hMem)) {
+                    GlobalFree(hMem);
                 }
+            } else {
+                GlobalFree(hMem);
             }
-            CloseClipboard();
-            return;
         }
-        Sleep(kRemapperClipboardRetryDelayMs);
     }
 }
 

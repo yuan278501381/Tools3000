@@ -464,14 +464,16 @@ public:
 
         if (ctrlDown && (vk == 'V' || vk == 'v')) {
             std::wstring clipRaw;
-            if (OpenClipboard(hwnd)) {
-                if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
-                    if (const auto* wptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
-                        clipRaw = wptr;
-                        GlobalUnlock(hData);
+            {
+                tools3000::core::ScopedClipboardSession clipSession;
+                if (clipSession.open(hwnd, 4, 5)) {
+                    if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
+                        if (const auto* wptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
+                            clipRaw = wptr;
+                            GlobalUnlock(hData);
+                        }
                     }
                 }
-                CloseClipboard();
             }
             std::wstring sanitized = sanitizePastedSingleLine(clipRaw, sanitizeFilename);
             if (!sanitized.empty()) {

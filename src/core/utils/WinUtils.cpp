@@ -24,6 +24,7 @@
 #include <cctype>
 #include <cwctype>
 #include <chrono>
+#include <mutex>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -109,6 +110,164 @@ constexpr int kClipboardOpenWriteMaxRetries = 20;
 constexpr int kClipboardOpenReadMaxRetries = 16;
 constexpr DWORD kClipboardOpenRetryDelayMs = 10;
 
+namespace {
+
+std::recursive_timed_mutex& processClipboardMutex() noexcept {
+    static auto* mtx = new std::recursive_timed_mutex();
+    return *mtx;
+}
+
+}  // namespace
+
+ProcessClipboardGuard::ProcessClipboardGuard() noexcept {
+    try {
+        processClipboardMutex().lock();
+        m_locked = true;
+    } catch (...) {
+        m_locked = false;
+    }
+}
+
+ProcessClipboardGuard::ProcessClipboardGuard(int timeoutMs) noexcept {
+    try {
+        if (timeoutMs <= 0) {
+            m_locked = processClipboardMutex().try_lock();
+        } else {
+            m_locked = processClipboardMutex().try_lock_for(std::chrono::milliseconds(timeoutMs));
+        }
+    } catch (...) {
+        m_locked = false;
+    }
+}
+
+ProcessClipboardGuard::~ProcessClipboardGuard() noexcept {
+    unlock();
+}
+
+ProcessClipboardGuard::ProcessClipboardGuard(ProcessClipboardGuard&& other) noexcept
+    : m_locked(other.m_locked) {
+    other.m_locked = false;
+}
+
+ProcessClipboardGuard& ProcessClipboardGuard::operator=(ProcessClipboardGuard&& other) noexcept {
+    if (this != &other) {
+        unlock();
+        m_locked = other.m_locked;
+        other.m_locked = false;
+    }
+    return *this;
+}
+
+bool ProcessClipboardGuard::ownsLock() const noexcept {
+    return m_locked;
+}
+
+ProcessClipboardGuard::operator bool() const noexcept {
+    return m_locked;
+}
+
+void ProcessClipboardGuard::unlock() noexcept {
+    if (m_locked) {
+        m_locked = false;
+        processClipboardMutex().unlock();
+    }
+}
+
+ProcessClipboardGuard::ProcessClipboardGuard(DeferredTag) noexcept
+    : m_locked(false) {}
+
+ScopedClipboardSession::ScopedClipboardSession() noexcept
+    : m_procGuard(ProcessClipboardGuard::DeferredTag{}) {}
+
+ScopedClipboardSession::~ScopedClipboardSession() noexcept {
+    close();
+}
+
+ScopedClipboardSession::ScopedClipboardSession(ScopedClipboardSession&& other) noexcept
+    : m_procGuard(std::move(other.m_procGuard)),
+      m_osOpened(other.m_osOpened),
+      m_lastError(other.m_lastError) {
+    other.m_osOpened = false;
+    other.m_lastError = 0;
+}
+
+ScopedClipboardSession& ScopedClipboardSession::operator=(ScopedClipboardSession&& other) noexcept {
+    if (this != &other) {
+        close();
+        m_procGuard = std::move(other.m_procGuard);
+        m_osOpened = other.m_osOpened;
+        m_lastError = other.m_lastError;
+        other.m_osOpened = false;
+        other.m_lastError = 0;
+    }
+    return *this;
+}
+
+bool ScopedClipboardSession::open(HWND ownerHwnd,
+                                  int maxAttempts,
+                                  DWORD retryDelayMs,
+                                  int processLockTimeoutMs,
+                                  bool verifyEnumOpen) noexcept {
+    close();
+    const int attempts = (std::max)(1, maxAttempts);
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+        ProcessClipboardGuard guard = (processLockTimeoutMs < 0)
+            ? ProcessClipboardGuard()
+            : ProcessClipboardGuard(processLockTimeoutMs);
+        if (guard.ownsLock()) {
+            if (::OpenClipboard(ownerHwnd) != FALSE) {
+                if (verifyEnumOpen) {
+                    ::SetLastError(0);
+                    const UINT probeFmt = ::EnumClipboardFormats(0);
+                    if (probeFmt == 0 && ::GetLastError() == ERROR_CLIPBOARD_NOT_OPEN) {
+                        ::CloseClipboard();
+                        guard.unlock();
+                        m_lastError = ERROR_CLIPBOARD_NOT_OPEN;
+                        if (attempt + 1 < attempts && retryDelayMs > 0) {
+                            ::Sleep(retryDelayMs);
+                        }
+                        continue;
+                    }
+                }
+                m_procGuard = std::move(guard);
+                m_osOpened = true;
+                m_lastError = 0;
+                return true;
+            }
+            m_lastError = ::GetLastError();
+        } else {
+            m_lastError = ERROR_BUSY;
+            if (processLockTimeoutMs == 0) {
+                return false;
+            }
+        }
+        if (attempt + 1 < attempts && retryDelayMs > 0) {
+            ::Sleep(retryDelayMs);
+        }
+    }
+    return false;
+}
+
+void ScopedClipboardSession::close() noexcept {
+    if (m_osOpened) {
+        ::CloseClipboard();
+        m_osOpened = false;
+    }
+    m_procGuard.unlock();
+}
+
+bool ScopedClipboardSession::isOpen() const noexcept {
+    return m_osOpened;
+}
+
+ScopedClipboardSession::operator bool() const noexcept {
+    return m_osOpened;
+}
+
+DWORD ScopedClipboardSession::lastError() const noexcept {
+    return m_lastError;
+}
+
 bool WinUtils::copyToClipboard(const std::wstring& wtext, HWND owner) {
     if (wtext.empty()) return false;
 
@@ -130,18 +289,8 @@ bool WinUtils::copyToClipboard(const std::wstring& wtext, HWND owner) {
     } temporaryOwnerGuard{temporaryOwner};
 
     // 剪贴板可能被其他进程瞬时独占（如剪贴板管理器、Windows 剪贴板历史、Office、RDP），进行有界重试
-    bool opened = false;
-    for (int retry = 0; retry < kClipboardOpenWriteMaxRetries; ++retry) {
-        if (OpenClipboard(owner)) {
-            opened = true;
-            break;
-        }
-        Sleep(kClipboardOpenRetryDelayMs);
-    }
-    if (!opened) return false;
-    struct ClipboardGuard {
-        ~ClipboardGuard() { CloseClipboard(); }
-    } clipboardGuard;
+    ScopedClipboardSession clipSession;
+    if (!clipSession.open(owner, kClipboardOpenWriteMaxRetries, kClipboardOpenRetryDelayMs)) return false;
 
     if (!EmptyClipboard()) return false;
     const size_t byteCount = (wtext.length() + 1) * sizeof(wchar_t);
@@ -168,25 +317,20 @@ bool WinUtils::copyToClipboard(const std::string& text, HWND owner) {
 }
 
 std::string WinUtils::getClipboardText() {
-    for (int retry = 0; retry < kClipboardOpenReadMaxRetries; ++retry) {
-        if (OpenClipboard(nullptr)) {
-            struct ClipboardGuard {
-                ~ClipboardGuard() { CloseClipboard(); }
-            } guard;
-            HANDLE hData = GetClipboardData(CF_UNICODETEXT);
-            if (hData) {
-                const SIZE_T maxChars = GlobalSize(hData) / sizeof(wchar_t);
-                auto* pszText = (maxChars > 0) ? static_cast<const wchar_t*>(GlobalLock(hData)) : nullptr;
-                if (pszText) {
-                    const size_t safeLen = wcsnlen(pszText, maxChars);
-                    std::wstring safeWide(pszText, safeLen);
-                    GlobalUnlock(hData);
-                    return wstringToUtf8(safeWide);
-                }
-            }
-            return {};
+    ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, kClipboardOpenReadMaxRetries, kClipboardOpenRetryDelayMs)) {
+        return {};
+    }
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    if (hData) {
+        const SIZE_T maxChars = GlobalSize(hData) / sizeof(wchar_t);
+        auto* pszText = (maxChars > 0) ? static_cast<const wchar_t*>(GlobalLock(hData)) : nullptr;
+        if (pszText) {
+            const size_t safeLen = wcsnlen(pszText, maxChars);
+            std::wstring safeWide(pszText, safeLen);
+            GlobalUnlock(hData);
+            return wstringToUtf8(safeWide);
         }
-        Sleep(kClipboardOpenRetryDelayMs);
     }
     return {};
 }
@@ -230,21 +374,11 @@ bool WinUtils::copyFileToClipboard(const std::wstring& filePath, HWND owner) {
         ~TemporaryOwnerGuard() { if (hwnd) DestroyWindow(hwnd); }
     } temporaryOwnerGuard{temporaryOwner};
 
-    bool opened = false;
-    for (int retry = 0; retry < kClipboardOpenWriteMaxRetries; ++retry) {
-        if (OpenClipboard(owner)) {
-            opened = true;
-            break;
-        }
-        Sleep(kClipboardOpenRetryDelayMs);
-    }
-    if (!opened) {
+    ScopedClipboardSession clipSession;
+    if (!clipSession.open(owner, kClipboardOpenWriteMaxRetries, kClipboardOpenRetryDelayMs)) {
         GlobalFree(hGlobal);
         return false;
     }
-    struct ClipboardGuard {
-        ~ClipboardGuard() { CloseClipboard(); }
-    } clipboardGuard;
 
     if (!EmptyClipboard()) {
         GlobalFree(hGlobal);
@@ -370,23 +504,13 @@ bool WinUtils::copyGifToClipboard(const std::wstring& filePath, HWND owner) {
         ~TemporaryOwnerGuard() { if (hwnd) DestroyWindow(hwnd); }
     } temporaryOwnerGuard{temporaryOwner};
 
-    bool opened = false;
-    for (int retry = 0; retry < kClipboardOpenWriteMaxRetries; ++retry) {
-        if (OpenClipboard(owner)) {
-            opened = true;
-            break;
-        }
-        Sleep(kClipboardOpenRetryDelayMs);
-    }
-    if (!opened) {
+    ScopedClipboardSession clipSession;
+    if (!clipSession.open(owner, kClipboardOpenWriteMaxRetries, kClipboardOpenRetryDelayMs)) {
         if (hDropGlobal) GlobalFree(hDropGlobal);
         if (hGifGlobal) GlobalFree(hGifGlobal);
         if (hDibGlobal) GlobalFree(hDibGlobal);
         return false;
     }
-    struct ClipboardGuard {
-        ~ClipboardGuard() { CloseClipboard(); }
-    } clipboardGuard;
 
     if (!EmptyClipboard()) {
         if (hDropGlobal) GlobalFree(hDropGlobal);
@@ -1108,14 +1232,6 @@ bool isSafeSelectionClipboardFormat(UINT fmt) noexcept {
     return true;
 }
 
-bool openSelectionClipboardWithRetry(int attempts = 10) noexcept {
-    for (int i = 0; i < attempts; ++i) {
-        if (OpenClipboard(nullptr)) return true;
-        Sleep(8);
-    }
-    return false;
-}
-
 void attachSelectionSilentClipboardMarkers() noexcept {
     if (const UINT f1 = cfSelectionExcludeMonitor()) {
         if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
@@ -1155,7 +1271,8 @@ void attachSelectionSilentClipboardMarkers() noexcept {
 
 std::vector<SelectionClipboardSlot> snapshotClipboardForSelection() noexcept {
     std::vector<SelectionClipboardSlot> slots;
-    if (!openSelectionClipboardWithRetry(8)) return slots;
+    ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, 8, 8)) return slots;
     constexpr size_t kMaxFormatBytes = 8u * 1024u * 1024u;
     UINT fmt = 0;
     while ((fmt = EnumClipboardFormats(fmt)) != 0) {
@@ -1176,12 +1293,12 @@ std::vector<SelectionClipboardSlot> snapshotClipboardForSelection() noexcept {
             GlobalUnlock(h);
         }
     }
-    CloseClipboard();
     return slots;
 }
 
 void restoreClipboardAfterSelection(const std::vector<SelectionClipboardSlot>& slots) noexcept {
-    if (!openSelectionClipboardWithRetry(10)) return;
+    ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, 10, 8)) return;
     EmptyClipboard();
     for (const auto& slot : slots) {
         if (slot.data.empty()) continue;
@@ -1198,7 +1315,6 @@ void restoreClipboardAfterSelection(const std::vector<SelectionClipboardSlot>& s
         }
     }
     attachSelectionSilentClipboardMarkers();
-    CloseClipboard();
 }
 
 std::string tryCaptureSelectedTextViaUia() noexcept {

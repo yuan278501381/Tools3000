@@ -73,8 +73,9 @@ void handleFallbackCommand(UINT cmd, const std::wstring& path, HWND owner) {
             WinUtils::revealItemInFolder(path);
             break;
         }
-        case CMD_FALLBACK_COPY_PATH:
-            if (OpenClipboard(safeOwner)) {
+        case CMD_FALLBACK_COPY_PATH: {
+            ScopedClipboardSession clipSession;
+            if (clipSession.open(safeOwner, 6, 8)) {
                 if (EmptyClipboard()) {
                     const size_t bytes = (path.size() + 1) * sizeof(wchar_t);
                     if (HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
@@ -89,9 +90,9 @@ void handleFallbackCommand(UINT cmd, const std::wstring& path, HWND owner) {
                         }
                     }
                 }
-                CloseClipboard();
             }
             break;
+        }
         case CMD_FALLBACK_PROPERTIES: {
             (void)WinUtils::showFileProperties(path);
             break;
