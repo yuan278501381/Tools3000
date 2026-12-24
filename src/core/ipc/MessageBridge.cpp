@@ -60,6 +60,8 @@ size_t resolveBridgeMessageSizeLimit(std::string_view messageJson) noexcept {
                 if (endQuote != std::string_view::npos) {
                     const std::string_view method = head.substr(pos, endQuote - pos);
                     if (method == "feedback.submit" || method == "feedback.preview" ||
+                        method == "feedback.pickImageFiles" || method == "feedback.pickMediaFiles" ||
+                        method == "feedback.readClipboardImage" ||
                         method == "i18n.exportLanguagePack" || method == "i18n.importLanguagePack") {
                         return MaxFeedbackBridgeMessageBytes;
                     }
@@ -583,6 +585,9 @@ std::chrono::steady_clock::duration asyncJobTimeoutForMethod(std::string_view me
         method == "search.browseExcludeDirectory" ||
         method == "search.browseLocalLaunchTarget" ||
         method == "system.browseFileLocksmithTarget" ||
+        method == "feedback.pickImageFiles" ||
+        method == "feedback.pickMediaFiles" ||
+        method == "feedback.submit" ||
         method == "app.exportLogs" ||
         method == "capture.saveHistoryItemAs" ||
         method == "system.pickForegroundWindow" ||

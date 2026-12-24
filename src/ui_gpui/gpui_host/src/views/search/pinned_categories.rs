@@ -17,6 +17,82 @@ use crate::ui_primitives::TYPE_SUBHEAD;
 pub(super) const PINNED_CATEGORIES_MAX: usize = 24;
 pub(super) const UNCATEGORIZED_FILTER_ID: &str = "__uncategorized__";
 const CATEGORY_DRAG_THRESHOLD_PX: f32 = 6.0;
+const EXTERNAL_DROP_DEDUP_WINDOW_MS: u64 = 160;
+const PINNED_HIGHLIGHT_DURATION_MS: u64 = 2200;
+
+/// 外部文件拖拽悬停全窗状态（Capture 阶段捕获，绕过 GPUI 0.3.16 `last_input_modality == Keyboard` 导致
+/// `.drag_over`/`.on_drop` 哑火的缺陷，同时驱动全窗高亮与分类胶囊直拖归类）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingExternalDropState {
+    pub paths: Vec<PathBuf>,
+    /// 当光标悬停在某个具体分类胶囊上时记录目标分类 ID（`Some("")` 表示「未分类」，`Some(cid)` 表示对应分类）
+    pub hover_category_id: Option<String>,
+}
+
+/// 原子防重闸门：防止同一次拖放释放瞬间被多层路由（如 OLE + Capture 兜底或 UIPI 竞态）重复消费
+#[derive(Debug, Default)]
+pub(super) struct ExternalDropDedupGate {
+    last_fingerprint: Option<(Vec<String>, Instant)>,
+}
+
+impl ExternalDropDedupGate {
+    /// 返回 `true` 表示放行消费；若在去重窗口内收到完全相同的规范化路径集合则返回 `false`
+    pub(super) fn try_accept(&mut self, paths: &[PathBuf], now: Instant) -> bool {
+        let mut fp: Vec<String> = paths
+            .iter()
+            .map(|p| super::pinned_items::normalize_pinned_target_key(&p.to_string_lossy()))
+            .collect();
+        fp.sort();
+        if let Some((ref prev_fp, prev_at)) = self.last_fingerprint {
+            if prev_fp == &fp
+                && now.saturating_duration_since(prev_at)
+                    < Duration::from_millis(EXTERNAL_DROP_DEDUP_WINDOW_MS)
+            {
+                return false;
+            }
+        }
+        self.last_fingerprint = Some((fp, now));
+        true
+    }
+}
+
+/// 全窗外部拖放落点路由决策（单一事实源纯函数，便于单测全分支覆盖）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ExternalDropRoute {
+    /// 添加/编辑本地启动项弹窗正处于打开态：优先将拖入目标填入弹窗表单
+    FillEditorModal,
+    /// 直接固定到启动页快速启动区（携带归属分类 ID，空串表示未分类）
+    PinToQuickLaunch { category_id: String },
+}
+
+/// 纯策略路由函数：根据弹窗状态、显式胶囊落点、悬停胶囊与当前激活分类确定外部文件落点
+pub(super) fn resolve_external_drop_route(
+    editor_modal_open: bool,
+    explicit_category_id: Option<&str>,
+    hover_category_id: Option<&str>,
+    active_category_id: &str,
+) -> ExternalDropRoute {
+    if editor_modal_open {
+        return ExternalDropRoute::FillEditorModal;
+    }
+    let chosen = explicit_category_id.or(hover_category_id).unwrap_or(active_category_id);
+    let category_id = if chosen.is_empty() || chosen == UNCATEGORIZED_FILTER_ID {
+        String::new()
+    } else {
+        chosen.to_string()
+    };
+    ExternalDropRoute::PinToQuickLaunch { category_id }
+}
+
+/// 本次外部拖入解析与入库统计
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct DropIngestStats {
+    pub added: usize,
+    pub moved_existing: usize,
+    pub skipped_existing: usize,
+    pub skipped_limit: usize,
+    pub skipped_invalid: usize,
+}
 
 pub(super) const CATEGORY_COLOR_PALETTE: [&str; 8] = [
     "#3B82F6", // 蓝
@@ -263,26 +339,118 @@ pub(super) fn filter_and_sort_pinned_items(
     list.into_iter().map(|(_, item)| item).collect()
 }
 
-/// 纯函数：根据本次拖入新增与已存在跳过的数量生成启动页反馈提示（零裸中文）
+/// 纯函数：根据本次拖入统计生成明确清晰的底栏反馈提示（覆盖全分支，绝不静默返回空）
 pub(super) fn format_dropped_pinned_notice(
-    added: usize,
-    skipped_existing: usize,
-) -> Option<String> {
-    if added > 0 {
-        let cnt = added.to_string();
-        Some(i18n::tr_zh_fmt_str(
-            "已拖入并固定 {{count}} 个项目到启动页",
-            &[("count", cnt.as_str())],
-        ))
-    } else if skipped_existing > 0 {
-        Some(i18n::t_or_str(
+    stats: DropIngestStats,
+    category_name: Option<&str>,
+    in_search_view: bool,
+) -> String {
+    let added_s = stats.added.to_string();
+    let existing_s = stats.skipped_existing.to_string();
+    let limit_s = stats.skipped_limit.to_string();
+    let moved_s = stats.moved_existing.to_string();
+    let max_s = super::pinned_items::PINNED_ITEMS_MAX.to_string();
+
+    if stats.added > 0 {
+        let mut msg = if stats.skipped_existing > 0 && stats.skipped_limit > 0 {
+            i18n::t_or_str(
+                "",
+                "已固定 {{added}} 项到快速启动（{{existing}} 项已存在，{{limit}} 项超上限）",
+                "Pinned {{added}} item(s) ({{existing}} already existed, {{limit}} over limit)",
+            )
+            .replace("{{added}}", added_s.as_str())
+            .replace("{{existing}}", existing_s.as_str())
+            .replace("{{limit}}", limit_s.as_str())
+        } else if stats.skipped_existing > 0 {
+            i18n::t_or_str(
+                "",
+                "已新增固定 {{added}} 项到快速启动，{{existing}} 项已存在",
+                "Pinned {{added}} new item(s) to Quick Launch ({{existing}} already existed)",
+            )
+            .replace("{{added}}", added_s.as_str())
+            .replace("{{existing}}", existing_s.as_str())
+        } else if stats.skipped_limit > 0 {
+            i18n::t_or_str(
+                "",
+                "已新增固定 {{added}} 项，其余 {{limit}} 项因达到上限（{{max}}）未添加",
+                "Pinned {{added}} item(s); {{limit}} skipped (Quick Launch limit {{max}} reached)",
+            )
+            .replace("{{added}}", added_s.as_str())
+            .replace("{{limit}}", limit_s.as_str())
+            .replace("{{max}}", max_s.as_str())
+        } else if let Some(cat) = category_name.filter(|s| !s.is_empty()) {
+            i18n::t_or_str(
+                "",
+                "已拖入并固定 {{count}} 个项目到分类「{{category}}」",
+                "Pinned {{count}} dropped item(s) to \"{{category}}\"",
+            )
+            .replace("{{count}}", added_s.as_str())
+            .replace("{{category}}", cat)
+        } else {
+            i18n::tr_zh_fmt_str(
+                "已拖入并固定 {{count}} 个项目到启动页",
+                &[("count", added_s.as_str())],
+            )
+        };
+        if in_search_view {
+            let suffix = i18n::t_or_str(
+                "",
+                "（清空搜索即可查看快速启动）",
+                " (clear query to view Quick Launch)",
+            );
+            msg.push_str(&suffix);
+        }
+        return msg;
+    }
+
+    if stats.moved_existing > 0 {
+        if let Some(cat) = category_name.filter(|s| !s.is_empty()) {
+            return i18n::t_or_str(
+                "",
+                "所拖入的 {{count}} 个已有项目已归入分类「{{category}}」",
+                "Moved {{count}} existing item(s) into \"{{category}}\"",
+            )
+            .replace("{{count}}", moved_s.as_str())
+            .replace("{{category}}", cat);
+        }
+        return i18n::t_or_str(
+            "",
+            "所拖入的 {{count}} 个已有项目已归入「未分类」",
+            "Moved {{count}} existing item(s) to Uncategorized",
+        )
+        .replace("{{count}}", moved_s.as_str());
+    }
+
+    if stats.skipped_limit > 0 {
+        return i18n::t_or_str(
+            "",
+            "快速启动已达上限（最多 {{max}} 项），未能添加拖入项目",
+            "Quick Launch reached its limit (max {{max}} items); dropped items were not added",
+        )
+        .replace("{{max}}", max_s.as_str());
+    }
+
+    if stats.skipped_existing > 0 {
+        return i18n::t_or_str(
             "",
             "所拖入项目已在快速启动中",
             "Dropped items are already pinned in Quick Launch",
-        ))
-    } else {
-        None
+        );
     }
+
+    if stats.skipped_invalid > 0 {
+        return i18n::t_or_str(
+            "",
+            "拖入路径无效，未能添加到快速启动",
+            "Dropped path is invalid and could not be pinned",
+        );
+    }
+
+    i18n::t_or_str(
+        "",
+        "未检测到可固定的本地文件或文件夹",
+        "No local files or folders detected to pin",
+    )
 }
 
 impl SearchAppView {
@@ -517,46 +685,308 @@ impl SearchAppView {
         }
     }
 
-    /// 外部从资源管理器拖入 .exe / .lnk / 文件夹到启动页常用固定区
-    pub(super) fn ingest_dropped_pinned_paths(
+    /// 取消可能残留的内部拖拽状态，避免与外部文件拖入（ExternalPaths）状态机互掐
+    pub(super) fn cancel_internal_pinned_drags(&mut self) {
+        self.pinned_item_card_drag = None;
+        self.pinned_category_drag = None;
+        self.home_section_drag = None;
+    }
+
+    /// 外部文件拖拽进入/滑过搜索窗（路径未变化时的零分配快路径：仅清理残留内部拖拽并重置本帧分类悬停）
+    pub(super) fn handle_external_drag_move_keep_paths(
         &mut self,
-        paths: &[std::path::PathBuf],
+        hover_category_override: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let had_internal_drag = self.pinned_item_card_drag.is_some()
+            || self.pinned_category_drag.is_some()
+            || self.home_section_drag.is_some();
+        if had_internal_drag {
+            self.cancel_internal_pinned_drags();
+        }
+        let mut changed = had_internal_drag;
+        if let Some(ref mut state) = self.pending_external_drop {
+            if state.hover_category_id != hover_category_override {
+                state.hover_category_id = hover_category_override;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// 外部文件拖拽进入/滑过搜索窗（Capture 阶段驱动，绕过 GPUI 0.3.16 键盘模态盲区）
+    pub(super) fn handle_external_drag_move(
+        &mut self,
+        paths: &[PathBuf],
+        hover_category_override: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if paths.is_empty() {
             return;
         }
-        let target_cat = if self.active_pinned_category_id.is_empty()
-            || self.active_pinned_category_id == UNCATEGORIZED_FILTER_ID
-        {
-            String::new()
-        } else {
-            self.active_pinned_category_id.clone()
+        let had_internal_drag = self.pinned_item_card_drag.is_some()
+            || self.pinned_category_drag.is_some()
+            || self.home_section_drag.is_some();
+        if had_internal_drag {
+            self.cancel_internal_pinned_drags();
+        }
+        let mut changed = had_internal_drag;
+        match &mut self.pending_external_drop {
+            Some(state) => {
+                if state.paths.as_slice() != paths {
+                    state.paths = paths.to_vec();
+                    changed = true;
+                }
+                if state.hover_category_id != hover_category_override {
+                    state.hover_category_id = hover_category_override;
+                    changed = true;
+                }
+            }
+            None => {
+                self.pending_external_drop = Some(PendingExternalDropState {
+                    paths: paths.to_vec(),
+                    hover_category_id: hover_category_override,
+                });
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// 更新当前悬停的具体分类胶囊（在根容器 `on_drag_move` 清零后由命中的分类胶囊覆盖）
+    pub(super) fn set_external_drag_hover_category(
+        &mut self,
+        category_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pinned_item_editor_modal.is_some() {
+            return;
+        }
+        if let Some(ref mut state) = self.pending_external_drop {
+            if state.hover_category_id.as_deref() != Some(category_id.as_str()) {
+                state.hover_category_id = Some(category_id);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn clear_pending_external_drop(&mut self, cx: &mut Context<Self>) {
+        if self.pending_external_drop.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 原子一次性消费外部文件拖入（兼容标准 `.on_drop` 与 GPUI 0.3.16 键盘态/`occlude` `on_mouse_up_out` 兜底）
+    pub(super) fn consume_external_file_drop(
+        &mut self,
+        fallback_paths: Option<&[PathBuf]>,
+        explicit_category_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let pending = self.pending_external_drop.take();
+        let hover_category_id = pending.as_ref().and_then(|s| s.hover_category_id.clone());
+        let paths: Vec<PathBuf> = match fallback_paths.filter(|p| !p.is_empty()) {
+            Some(p) => p.to_vec(),
+            None => pending.map(|s| s.paths).unwrap_or_default(),
         };
-        let mut added = 0usize;
-        let mut skipped_existing = 0usize;
+        if paths.is_empty() {
+            cx.notify();
+            return false;
+        }
+        if !self.external_drop_dedup.try_accept(&paths, Instant::now()) {
+            cx.notify();
+            return false;
+        }
+        self.handle_external_file_drop(&paths, explicit_category_id, hover_category_id, window, cx);
+        true
+    }
+
+    /// 全窗外部文件拖放单一事实源路由（原生 OLE `.on_drop`、键盘态兜底与管理员 UIPI 桥 100% 共享）
+    pub(super) fn handle_external_file_drop(
+        &mut self,
+        paths: &[PathBuf],
+        explicit_category_id: Option<String>,
+        hover_category_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_internal_pinned_drags();
+        self.pending_external_drop = None;
+        match resolve_external_drop_route(
+            self.pinned_item_editor_modal.is_some(),
+            explicit_category_id.as_deref(),
+            hover_category_id.as_deref(),
+            &self.active_pinned_category_id,
+        ) {
+            ExternalDropRoute::FillEditorModal => {
+                self.fill_pinned_item_editor_from_dropped_paths(paths, window, cx);
+            }
+            ExternalDropRoute::PinToQuickLaunch { category_id } => {
+                let explicit_cat = explicit_category_id.or(hover_category_id).is_some();
+                self.ingest_dropped_pinned_paths_into_category(
+                    paths,
+                    Some(category_id),
+                    explicit_cat,
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn fill_pinned_item_editor_from_dropped_paths(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = paths.iter().find_map(|p| {
+            let s = super::pinned_items::sanitize_dropped_target_path(&p.to_string_lossy());
+            (!s.is_empty()).then_some(s)
+        }) else {
+            self.action_notice = Some(format_dropped_pinned_notice(
+                DropIngestStats {
+                    skipped_invalid: paths.len().max(1),
+                    ..Default::default()
+                },
+                None,
+                false,
+            ));
+            cx.notify();
+            return;
+        };
+        let is_dir = std::path::Path::new(&first).is_dir();
+        let kind = infer_pinned_item_kind(&first, is_dir);
+        let title = derive_pinned_title_from_target(&first);
+        self.pitem_target_input
+            .update(cx, |s, cx| s.set_value(first.clone(), window, cx));
+        let empty_title = self.pitem_title_input.read(cx).value().trim().is_empty();
+        if empty_title && !title.is_empty() {
+            self.pitem_title_input
+                .update(cx, |s, cx| s.set_value(title.clone(), window, cx));
+        }
+        if let Some(ref mut modal) = self.pinned_item_editor_modal {
+            modal.is_directory = is_dir;
+            modal.kind = kind;
+        }
+        self.action_notice = Some(
+            i18n::t_or_str(
+                "",
+                "已填入拖入目标：{{name}}",
+                "Filled dropped target: {{name}}",
+            )
+            .replace("{{name}}", if title.is_empty() { first.as_str() } else { title.as_str() }),
+        );
+        cx.notify();
+    }
+
+    fn flash_highlight_pinned_items(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.highlighted_pinned_item_ids.clear();
+        for id in ids {
+            self.highlighted_pinned_item_ids.insert(id);
+        }
+        let until = Instant::now() + Duration::from_millis(PINNED_HIGHLIGHT_DURATION_MS);
+        self.highlighted_pinned_until = Some(until);
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(PINNED_HIGHLIGHT_DURATION_MS + 60))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this
+                    .highlighted_pinned_until
+                    .is_some_and(|t| Instant::now() >= t)
+                {
+                    this.highlighted_pinned_item_ids.clear();
+                    this.highlighted_pinned_until = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 外部从资源管理器拖入 .exe / .lnk / 文件夹到启动页常用固定区
+    #[allow(dead_code)]
+    pub(super) fn ingest_dropped_pinned_paths(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        self.ingest_dropped_pinned_paths_into_category(paths, None, false, cx);
+    }
+
+    pub(super) fn ingest_dropped_pinned_paths_into_category(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        target_category_override: Option<String>,
+        explicit_category_drop: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let target_cat = match target_category_override {
+            Some(c) if c == UNCATEGORIZED_FILTER_ID => String::new(),
+            Some(c) => c,
+            None => {
+                if self.active_pinned_category_id.is_empty()
+                    || self.active_pinned_category_id == UNCATEGORIZED_FILTER_ID
+                {
+                    String::new()
+                } else {
+                    self.active_pinned_category_id.clone()
+                }
+            }
+        };
+
+        let mut stats = DropIngestStats::default();
+        let mut highlight_ids: Vec<String> = Vec::new();
+        let mut mutated = false;
         let base_ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(1);
 
         for (offset, p) in paths.iter().enumerate() {
-            if self.settings.pinned_items.len() >= super::pinned_items::PINNED_ITEMS_MAX {
-                break;
-            }
-            let target = p.to_string_lossy().trim().to_string();
+            let target = super::pinned_items::sanitize_dropped_target_path(&p.to_string_lossy());
             if target.is_empty() {
+                stats.skipped_invalid += 1;
                 continue;
             }
-            if self.find_pinned_item_by_target(&target).is_some() {
-                skipped_existing += 1;
+            let norm_key = super::pinned_items::normalize_pinned_target_key(&target);
+            if let Some(pos) = self.settings.pinned_items.iter().position(|item| {
+                super::pinned_items::normalize_pinned_target_key(&item.target) == norm_key
+            }) {
+                let item_id = self.settings.pinned_items[pos].id.clone();
+                highlight_ids.push(item_id);
+                if !self.settings.pinned_items[pos].show_on_home {
+                    self.settings.pinned_items[pos].show_on_home = true;
+                    mutated = true;
+                }
+                if explicit_category_drop && self.settings.pinned_items[pos].category_id != target_cat {
+                    self.settings.pinned_items[pos].category_id = target_cat.clone();
+                    stats.moved_existing += 1;
+                    mutated = true;
+                } else {
+                    stats.skipped_existing += 1;
+                }
                 continue;
             }
-            let is_dir = p.is_dir();
+            if self.settings.pinned_items.len() >= super::pinned_items::PINNED_ITEMS_MAX {
+                stats.skipped_limit += 1;
+                continue;
+            }
+            let is_dir = std::path::Path::new(&target).is_dir();
             let kind = infer_pinned_item_kind(&target, is_dir);
             let title = derive_pinned_title_from_target(&target);
+            let id = format!("pitem_{}_{}", base_ts, offset);
+            highlight_ids.push(id.clone());
             self.settings.pinned_items.push(PinnedLaunchItem {
-                id: format!("pitem_{}_{}", base_ts, offset),
+                id,
                 kind,
                 title,
                 target,
@@ -569,21 +999,164 @@ impl SearchAppView {
                 launch_count: 0,
                 last_launched_at: 0,
             });
-            added += 1;
+            stats.added += 1;
+            mutated = true;
         }
-        if let Some(notice) = format_dropped_pinned_notice(added, skipped_existing) {
-            if added > 0 {
-                if !self.settings.show_pinned_items_on_empty {
-                    self.settings.show_pinned_items_on_empty = true;
-                    self.save_settings_patch(
-                        json!({ "uiPreferences": { "showPinnedItemsOnEmpty": true } }),
-                    );
-                }
-                self.persist_pinned_items(cx);
+
+        if mutated {
+            if !self.settings.show_pinned_items_on_empty {
+                self.settings.show_pinned_items_on_empty = true;
+                self.save_settings_patch(
+                    json!({ "uiPreferences": { "showPinnedItemsOnEmpty": true } }),
+                );
             }
-            self.action_notice = Some(notice);
-            cx.notify();
+            self.persist_pinned_items(cx);
         }
+
+        // 若拖入的是已有项但当前过滤分类看不到它，自动切到「全部」确保高亮卡片可见
+        if !highlight_ids.is_empty() && !self.active_pinned_category_id.is_empty() {
+            let visible_now = filter_and_sort_pinned_items(
+                &self.settings.pinned_items,
+                &self.settings.pinned_categories,
+                &self.active_pinned_category_id,
+                &self.settings.pinned_sort_mode,
+            );
+            let any_visible = visible_now
+                .iter()
+                .any(|it| highlight_ids.iter().any(|hid| hid == &it.id));
+            if !any_visible {
+                self.active_pinned_category_id.clear();
+            }
+        }
+        self.flash_highlight_pinned_items(highlight_ids, cx);
+
+        let target_cat_name = if target_cat.is_empty() {
+            None
+        } else {
+            self.settings
+                .pinned_categories
+                .iter()
+                .find(|c| c.id == target_cat)
+                .map(|c| c.name.clone())
+        };
+        let in_search_view = !self.query.trim().is_empty()
+            || self.folder_scope.is_some()
+            || self.settings.empty_query_show_all;
+        self.action_notice = Some(format_dropped_pinned_notice(
+            stats,
+            if explicit_category_drop || !target_cat.is_empty() {
+                target_cat_name.as_deref()
+            } else {
+                None
+            },
+            in_search_view,
+        ));
+        cx.notify();
+    }
+
+    /// 全窗外部文件拖入高亮光环与底部克制微晶引导胶囊（零 `.occlude()`，不拦截任何鼠标/Drop 命中）
+    pub(super) fn render_external_file_drop_overlay(
+        &self,
+        pal: GpuiPalette,
+    ) -> Option<gpui_kit::AnyElement> {
+        let state = self.pending_external_drop.as_ref()?;
+        let count = state.paths.len().max(1);
+        let cnt_s = count.to_string();
+
+        let (icon_name, hint_text) = if self.pinned_item_editor_modal.is_some() {
+            (
+                "file-input",
+                i18n::t_or_str("", "松手即可填入目标路径", "Release to fill target path"),
+            )
+        } else {
+            let route = resolve_external_drop_route(
+                false,
+                None,
+                state.hover_category_id.as_deref(),
+                &self.active_pinned_category_id,
+            );
+            let target_cat_id = match route {
+                ExternalDropRoute::PinToQuickLaunch { category_id } => category_id,
+                ExternalDropRoute::FillEditorModal => String::new(),
+            };
+            if state.hover_category_id.as_deref() == Some("") {
+                (
+                    "folder-input",
+                    i18n::t_or_str(
+                        "",
+                        "松手固定 {{count}} 项到「未分类」",
+                        "Release to pin {{count}} item(s) to Uncategorized",
+                    )
+                    .replace("{{count}}", cnt_s.as_str()),
+                )
+            } else if let Some(cat) = self
+                .settings
+                .pinned_categories
+                .iter()
+                .find(|c| c.id == target_cat_id)
+            {
+                (
+                    "folder-input",
+                    i18n::t_or_str(
+                        "",
+                        "松手固定 {{count}} 项到分类「{{category}}」",
+                        "Release to pin {{count}} item(s) into \"{{category}}\"",
+                    )
+                    .replace("{{count}}", cnt_s.as_str())
+                    .replace("{{category}}", cat.name.as_str()),
+                )
+            } else {
+                (
+                    "pin",
+                    i18n::t_or_str(
+                        "",
+                        "松手固定 {{count}} 项到快速启动",
+                        "Release to pin {{count}} item(s) to Quick Launch",
+                    )
+                    .replace("{{count}}", cnt_s.as_str()),
+                )
+            }
+        };
+
+        let tint_bg = if pal.dark {
+            hex_alpha(0x3B82F6, 0x14)
+        } else {
+            hex_alpha(0x3B82F6, 0x0E)
+        };
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(tint_bg)
+                .border_2()
+                .border_color(pal.accent)
+                .flex()
+                .items_end()
+                .justify_center()
+                .pb(spx(38.0))
+                .child(
+                    h_dir()
+                        .h(spx(34.0))
+                        .px(spx(14.0))
+                        .gap(spx(7.5))
+                        .items_center()
+                        .rounded(px(99.0))
+                        .bg(pal.popover_bg)
+                        .border_1()
+                        .border_color(pal.accent)
+                        .shadow(floating_shadows(pal.dark))
+                        .child(lucide_svg(icon_name, scale_dim(14.0)).text_color(pal.accent_text))
+                        .child(
+                            div()
+                                .text_size(fpx(TYPE_CAPTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_primary)
+                                .child(hint_text),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn handle_pinned_category_drag_move(
@@ -591,6 +1164,12 @@ impl SearchAppView {
         ev: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_external_drop.is_some() {
+            if self.pinned_category_drag.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
         if self.pinned_category_drag.is_none() {
             return;
         }
@@ -667,9 +1246,15 @@ impl SearchAppView {
             .filter(|d| d.active)
             .and_then(|d| d.drop_category_id.as_deref());
         let cat_drag = self.pinned_category_drag.as_ref().filter(|d| d.active);
+        let ext_drop_cat = self
+            .pending_external_drop
+            .as_ref()
+            .filter(|_| self.pinned_item_editor_modal.is_none())
+            .and_then(|d| d.hover_category_id.as_deref());
 
         let all_selected = self.active_pinned_category_id.is_empty();
-        let all_drop_hot = card_drag_active && card_drop_cat == Some("");
+        let all_drop_hot = (card_drag_active && card_drop_cat == Some(""))
+            || ext_drop_cat == Some("");
 
         let mut bar = h_dir()
             .w_full()
@@ -697,11 +1282,33 @@ impl SearchAppView {
                         pal.border_hairline
                     })
                     .hover(|s| s.bg(pal.wash_strong))
+                    .drag_over::<gpui_kit::ExternalPaths>(move |s, _, _, _| {
+                        s.bg(pal.accent_soft).border_color(pal.accent)
+                    })
+                    .on_drag_move::<gpui_kit::ExternalPaths>(cx.listener(
+                        |this, ev: &gpui_kit::DragMoveEvent<gpui_kit::ExternalPaths>, _, cx| {
+                            if ev.bounds.contains(&ev.event.position) {
+                                this.set_external_drag_hover_category(String::new(), cx);
+                            }
+                        },
+                    ))
+                    .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                        this.consume_external_file_drop(
+                            Some(paths.paths()),
+                            Some(String::new()),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.active_pinned_category_id.clear();
                         cx.notify();
                     }))
                     .on_mouse_move(cx.listener(|this, _, _, cx| {
+                        if cx.has_active_drag() || this.pending_external_drop.is_some() {
+                            return;
+                        }
                         if let Some(ref mut d) = this.pinned_item_card_drag {
                             if d.active && d.drop_category_id.as_deref() != Some("") {
                                 d.drop_category_id = Some(String::new());
@@ -737,13 +1344,15 @@ impl SearchAppView {
             );
 
         for (idx, cat) in self.settings.pinned_categories.iter().enumerate() {
-            let cid = cat.id.clone();
+            let cid_ext_move = cat.id.clone();
+            let cid_ext_drop = cat.id.clone();
             let cid_click = cat.id.clone();
             let cid_hover = cat.id.clone();
             let cid_drag = cat.id.clone();
             let cat_ctx = cat.clone();
             let selected = self.active_pinned_category_id == cat.id;
-            let drop_hot = card_drag_active && card_drop_cat == Some(cat.id.as_str());
+            let drop_hot = (card_drag_active && card_drop_cat == Some(cat.id.as_str()))
+                || ext_drop_cat == Some(cat.id.as_str());
             let is_dragging_cat = cat_drag.is_some_and(|d| d.category_id == cat.id);
             let is_cat_drop_target =
                 cat_drag.is_some_and(|d| d.hover_idx == idx && d.category_id != cat.id);
@@ -779,6 +1388,27 @@ impl SearchAppView {
                     })
                     .when(is_dragging_cat, |el| el.opacity(0.4))
                     .when(!is_dragging_cat, |el| el.hover(|s| s.bg(pal.wash_strong)))
+                    .drag_over::<gpui_kit::ExternalPaths>(move |s, _, _, _| {
+                        s.bg(pal.accent_soft).border_color(pal.accent)
+                    })
+                    .on_drag_move::<gpui_kit::ExternalPaths>(cx.listener(
+                        move |this, ev: &gpui_kit::DragMoveEvent<gpui_kit::ExternalPaths>, _, cx| {
+                            if ev.bounds.contains(&ev.event.position) {
+                                this.set_external_drag_hover_category(cid_ext_move.clone(), cx);
+                            }
+                        },
+                    ))
+                    .on_drop(cx.listener(
+                        move |this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                            this.consume_external_file_drop(
+                                Some(paths.paths()),
+                                Some(cid_ext_drop.clone()),
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        },
+                    ))
                     .tooltip(|w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(i18n::tr_zh(
                             "左键拖拽调序 · 拖入卡片归类 · 右键编辑",
@@ -788,6 +1418,9 @@ impl SearchAppView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            if cx.has_active_drag() || this.pending_external_drop.is_some() {
+                                return;
+                            }
                             this.pinned_category_drag = Some(PinnedCategoryDrag::start(
                                 cid_drag.clone(),
                                 idx,
@@ -798,6 +1431,9 @@ impl SearchAppView {
                         }),
                     )
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if cx.has_active_drag() || this.pending_external_drop.is_some() {
+                            return;
+                        }
                         if let Some(ref mut d) = this.pinned_item_card_drag {
                             if d.active && d.drop_category_id.as_deref() != Some(cid_hover.as_str())
                             {
@@ -871,12 +1507,12 @@ impl SearchAppView {
                             .child(cnt.to_string()),
                     ),
             );
-            let _ = cid;
         }
 
         if uncategorized_cnt > 0 {
             let uncat_sel = self.active_pinned_category_id == UNCATEGORIZED_FILTER_ID;
-            let uncat_drop = card_drag_active && card_drop_cat == Some("");
+            let uncat_drop = (card_drag_active && card_drop_cat == Some(""))
+                || ext_drop_cat == Some("");
             bar = bar.child(
                 h_dir()
                     .id("pcat-tab-uncategorized")
@@ -898,11 +1534,33 @@ impl SearchAppView {
                         pal.border_hairline
                     })
                     .hover(|s| s.bg(pal.wash_strong))
+                    .drag_over::<gpui_kit::ExternalPaths>(move |s, _, _, _| {
+                        s.bg(pal.accent_soft).border_color(pal.accent)
+                    })
+                    .on_drag_move::<gpui_kit::ExternalPaths>(cx.listener(
+                        |this, ev: &gpui_kit::DragMoveEvent<gpui_kit::ExternalPaths>, _, cx| {
+                            if ev.bounds.contains(&ev.event.position) {
+                                this.set_external_drag_hover_category(String::new(), cx);
+                            }
+                        },
+                    ))
+                    .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                        this.consume_external_file_drop(
+                            Some(paths.paths()),
+                            Some(String::new()),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.active_pinned_category_id = UNCATEGORIZED_FILTER_ID.to_string();
                         cx.notify();
                     }))
                     .on_mouse_move(cx.listener(|this, _, _, cx| {
+                        if cx.has_active_drag() || this.pending_external_drop.is_some() {
+                            return;
+                        }
                         if let Some(ref mut d) = this.pinned_item_card_drag {
                             if d.active && d.drop_category_id.as_deref() != Some("") {
                                 d.drop_category_id = Some(String::new());
@@ -1391,18 +2049,174 @@ mod tests {
     }
 
     #[test]
-    fn dropped_pinned_notice_gives_gentle_feedback_when_all_items_already_exist() {
-        assert_eq!(format_dropped_pinned_notice(0, 0), None);
-        let added_notice = format_dropped_pinned_notice(2, 1)
-            .expect("should produce added notice when at least one item added");
-        assert!(added_notice.contains('2'));
+    fn dropped_pinned_notice_covers_all_branches_and_never_silent() {
+        // 1. 纯新增
+        let added_only = format_dropped_pinned_notice(
+            DropIngestStats {
+                added: 2,
+                ..Default::default()
+            },
+            None,
+            false,
+        );
+        assert!(added_only.contains('2'), "added_only: {added_only}");
 
-        let dup_notice = format_dropped_pinned_notice(0, 3)
-            .expect("should produce duplicate feedback when all dropped items exist");
+        // 2. 纯新增 + 归入指定分类 + 非空搜索视图指引
+        let added_cat_search = format_dropped_pinned_notice(
+            DropIngestStats {
+                added: 1,
+                ..Default::default()
+            },
+            Some("开发工具"),
+            true,
+        );
+        assert!(added_cat_search.contains('1') && added_cat_search.contains("开发工具"));
+        assert!(
+            added_cat_search.contains("清空搜索") || added_cat_search.contains("clear query"),
+            "missing search-view guidance: {added_cat_search}"
+        );
+
+        // 3. 部分新增 + 部分已存在
+        let partial_dup = format_dropped_pinned_notice(
+            DropIngestStats {
+                added: 2,
+                skipped_existing: 1,
+                ..Default::default()
+            },
+            None,
+            false,
+        );
+        assert!(partial_dup.contains('2') && partial_dup.contains('1'));
+        assert!(
+            partial_dup.contains("已存在") || partial_dup.contains("already existed"),
+            "unexpected partial dup notice: {partial_dup}"
+        );
+
+        // 4. 部分新增 + 触达上限
+        let partial_limit = format_dropped_pinned_notice(
+            DropIngestStats {
+                added: 1,
+                skipped_limit: 3,
+                ..Default::default()
+            },
+            None,
+            false,
+        );
+        assert!(partial_limit.contains('1') && partial_limit.contains('3'));
+        assert!(
+            partial_limit.contains("上限") || partial_limit.contains("limit"),
+            "unexpected partial limit notice: {partial_limit}"
+        );
+
+        // 5. 全部已存在
+        let dup_notice = format_dropped_pinned_notice(
+            DropIngestStats {
+                skipped_existing: 3,
+                ..Default::default()
+            },
+            None,
+            false,
+        );
         assert!(
             dup_notice.contains("已在快速启动中")
                 || dup_notice.contains("already pinned in Quick Launch"),
             "unexpected duplicate notice: {dup_notice}"
         );
+
+        // 6. 已有项直拖归类移动
+        let moved_notice = format_dropped_pinned_notice(
+            DropIngestStats {
+                moved_existing: 2,
+                ..Default::default()
+            },
+            Some("办公"),
+            false,
+        );
+        assert!(moved_notice.contains('2') && moved_notice.contains("办公"));
+
+        // 7. 达到 PINNED_ITEMS_MAX 上限
+        let limit_notice = format_dropped_pinned_notice(
+            DropIngestStats {
+                skipped_limit: 1,
+                ..Default::default()
+            },
+            None,
+            false,
+        );
+        assert!(
+            limit_notice.contains("上限") || limit_notice.contains("limit"),
+            "unexpected limit notice: {limit_notice}"
+        );
+
+        // 8. 无效空路径 & 全零输入（绝不返回空串）
+        let invalid_notice = format_dropped_pinned_notice(
+            DropIngestStats {
+                skipped_invalid: 2,
+                ..Default::default()
+            },
+            None,
+            false,
+        );
+        assert!(
+            invalid_notice.contains("无效") || invalid_notice.contains("invalid"),
+            "unexpected invalid notice: {invalid_notice}"
+        );
+
+        let empty_notice = format_dropped_pinned_notice(DropIngestStats::default(), None, false);
+        assert!(!empty_notice.trim().is_empty());
+    }
+
+    #[test]
+    fn external_drop_route_and_dedup_gate_prevent_duplicates_and_prioritize_modal() {
+        // 1. 添加/编辑弹窗打开时优先回填弹窗，忽略分类胶囊
+        assert_eq!(
+            resolve_external_drop_route(true, Some("cat_dev"), Some("cat_work"), "cat_other"),
+            ExternalDropRoute::FillEditorModal
+        );
+
+        // 2. 显式分类胶囊落点 > 悬停分类胶囊 > 当前激活分类
+        assert_eq!(
+            resolve_external_drop_route(false, Some("cat_explicit"), Some("cat_hover"), "cat_active"),
+            ExternalDropRoute::PinToQuickLaunch {
+                category_id: "cat_explicit".into()
+            }
+        );
+        assert_eq!(
+            resolve_external_drop_route(false, None, Some("cat_hover"), "cat_active"),
+            ExternalDropRoute::PinToQuickLaunch {
+                category_id: "cat_hover".into()
+            }
+        );
+        assert_eq!(
+            resolve_external_drop_route(false, None, None, "cat_active"),
+            ExternalDropRoute::PinToQuickLaunch {
+                category_id: "cat_active".into()
+            }
+        );
+        // 未分类过滤令牌归一化为空串
+        assert_eq!(
+            resolve_external_drop_route(false, None, None, UNCATEGORIZED_FILTER_ID),
+            ExternalDropRoute::PinToQuickLaunch {
+                category_id: String::new()
+            }
+        );
+        assert_eq!(
+            resolve_external_drop_route(false, Some(""), Some("cat_hover"), "cat_active"),
+            ExternalDropRoute::PinToQuickLaunch {
+                category_id: String::new()
+            }
+        );
+
+        // 3. 原子防重闸门：窗口期内相同路径（即便大小写/斜杠/引号不同）只放行 1 次
+        let mut gate = ExternalDropDedupGate::default();
+        let t0 = Instant::now();
+        let p1 = vec![PathBuf::from("D:\\Tools\\App.exe")];
+        let p1_dup = vec![PathBuf::from("\"d:/tools/app.exe\"")];
+        let p2 = vec![PathBuf::from("D:\\Tools\\Other.exe")];
+
+        assert!(gate.try_accept(&p1, t0));
+        assert!(!gate.try_accept(&p1_dup, t0 + Duration::from_millis(20)));
+        assert!(gate.try_accept(&p2, t0 + Duration::from_millis(30)));
+        assert!(gate.try_accept(&p1, t0 + Duration::from_millis(200)));
     }
 }

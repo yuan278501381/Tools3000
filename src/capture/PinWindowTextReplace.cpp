@@ -396,28 +396,30 @@ bool PinWindow::handleTextReplaceKeyDown(WPARAM vk, bool ctrl, bool shift, bool 
         return true;
     }
     if (ctrl && vk == 'V') {
-        if (OpenClipboard(m_hwnd)) {
-            if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
-                if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
-                    std::wstring clip;
-                    for (size_t i = 0; ptr[i] != L'\0' && clip.size() < 160; ++i) {
-                        if (ptr[i] >= 0x20) clip.push_back(ptr[i]);
-                    }
-                    GlobalUnlock(hData);
-                    if (!clip.empty()) {
-                        const size_t s0 = (std::min)(el.textCaret, el.textSelAnchor);
-                        const size_t s1 = (std::max)(el.textCaret, el.textSelAnchor);
-                        w.erase(s0, s1 - s0);
-                        w.insert(s0, clip);
-                        el.textCaret = s0 + clip.size();
-                        el.textSelAnchor = el.textCaret;
-                        el.text = tools3000::core::WinUtils::wstringToUtf8(w);
-                        el.textLastCaretTick = GetTickCount();
-                        recompositeMarkupPreservingOcr();
+        std::wstring clip;
+        {
+            tools3000::core::ScopedClipboardSession clipSession;
+            if (clipSession.open(m_hwnd, 4, 5)) {
+                if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
+                    if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
+                        for (size_t i = 0; ptr[i] != L'\0' && clip.size() < 160; ++i) {
+                            if (ptr[i] >= 0x20) clip.push_back(ptr[i]);
+                        }
+                        GlobalUnlock(hData);
                     }
                 }
             }
-            CloseClipboard();
+        }
+        if (!clip.empty()) {
+            const size_t s0 = (std::min)(el.textCaret, el.textSelAnchor);
+            const size_t s1 = (std::max)(el.textCaret, el.textSelAnchor);
+            w.erase(s0, s1 - s0);
+            w.insert(s0, clip);
+            el.textCaret = s0 + clip.size();
+            el.textSelAnchor = el.textCaret;
+            el.text = tools3000::core::WinUtils::wstringToUtf8(w);
+            el.textLastCaretTick = GetTickCount();
+            recompositeMarkupPreservingOcr();
         }
         return true;
     }

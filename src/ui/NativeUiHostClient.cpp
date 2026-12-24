@@ -7,7 +7,9 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
+#include "core/hotkey/MouseHook.h"
 #include "core/ipc/MessageBridge.h"
+#include "core/ipc/WindowKitController.h"
 #include "core/logger/Logger.h"
 #include "core/utils/ProcessShutdownCoordinator.h"
 #include "core/utils/WinUtils.h"
@@ -324,10 +326,12 @@ std::wstring quoteCommandArg(const std::wstring& s) {
     return out;
 }
 
-/// 宿主断连或会话清理时兜底解除热键暂停与原生录键态，防止设置窗异常关闭后全系统热键永久锁死。
+/// 宿主断连或会话清理时兜底解除热键暂停、原生录键态与鼠标/窗口管理录制静默态，防止设置窗异常关闭后输入钩子永久锁死。
 void restoreHotkeysAfterUiHostDisconnect(bool allowSyncPauseReset) noexcept {
     try {
         tools3000::core::KeyboardHook::instance().setNativeCaptureActive(false);
+        tools3000::core::MouseHook::instance().setPaused(false);
+        tools3000::core::WindowKitController::instance().setRecordingMuted(false);
         if (tools3000::core::HotkeyManager::instance().isPaused()) {
             auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
             if (!allowSyncPauseReset && dispatcher.isInitialized()) {

@@ -243,15 +243,8 @@ bool copyMatAsDibAndPngToClipboard(const cv::Mat& src, HWND owner) {
     }
 
     const UINT cfPng = RegisterClipboardFormatW(L"PNG");
-    bool opened = false;
-    for (int retry = 0; retry < 15; ++retry) {
-        if (OpenClipboard(owner)) {
-            opened = true;
-            break;
-        }
-        Sleep(8);
-    }
-    if (!opened) return false;
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(owner, 15, 8)) return false;
 
     EmptyClipboard();
     bool wroteAny = false;
@@ -300,20 +293,21 @@ bool copyMatAsDibAndPngToClipboard(const cv::Mat& src, HWND owner) {
         }
     }
 
-    CloseClipboard();
     return wroteAny;
 }
 
 std::wstring readClipboardWideForInline(HWND owner) {
-    if (!OpenClipboard(owner)) return {};
     std::wstring out;
-    if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
-        if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
-            out.assign(ptr);
-            GlobalUnlock(hData);
+    {
+        tools3000::core::ScopedClipboardSession clipSession;
+        if (!clipSession.open(owner, 4, 5)) return {};
+        if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
+            if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
+                out.assign(ptr);
+                GlobalUnlock(hData);
+            }
         }
     }
-    CloseClipboard();
     std::wstring clean;
     clean.reserve(out.size());
     for (wchar_t c : out) {

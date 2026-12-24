@@ -111,14 +111,14 @@ pwsh scripts/test.ps1 -Mode release       # L2 发版权威门禁（全仓逻辑
 pwsh scripts/test.ps1 -Mode full-nocache  # L3 全量冷复验（忽略缓存，跑满全部测试）
 ```
 
-### Build-Once 两阶段零重编发版流水线 (`scripts/release.ps1`)
+### 本地试跑 + GitHub Actions 官方云发版流水线 (`scripts/release.ps1` + `.github/workflows/release.yml`)
 
 ```powershell
 # 阶段一：在当前短期专题分支按目标版本号单次构建、签名、安全扫描与全量门禁，并装机实测（不触碰 main / Tag / GitHub）
 pwsh scripts/release.ps1 -StageOnly -Install
 
-# 阶段二：本机实测确认无误后，7 重密码学验真 0 编译/0 重测，约 10~15 秒直接晋升正式发布并清理已合并分支
-pwsh scripts/release.ps1 -Promote
+# 阶段二：本机实测确认无误后，合入 main、清理短分支并触发 GitHub Actions 云发版（产出 4 件套含 Ed25519 .sig 与 SLSA 溯源证明）
+pwsh scripts/release.ps1 -CloudRelease
 
 # 如需发布 GitHub Pre-release 尝鲜测试版（不合入 main、不更新稳定直链与 Scoop/Winget）
 pwsh scripts/release.ps1 -PreRelease

@@ -2852,6 +2852,77 @@ TEST(Tools3000CoreWinUtilsCoverageTest, StringAndMemoryConversion) {
     WinUtils::trimWorkingSet();
 }
 
+TEST(Tools3000CoreWinUtilsCoverageTest, ProcessClipboardGuardAndSessionSerializeThreads) {
+    using namespace tools3000::core;
+
+    // 1. 同线程可重入 + 跨线程非阻塞 try_lock(0) 严格互斥
+    {
+        ProcessClipboardGuard outer;
+        ASSERT_TRUE(outer.ownsLock());
+
+        ProcessClipboardGuard nested(0);
+        EXPECT_TRUE(nested.ownsLock());
+
+        std::atomic<bool> workerAcquired{true};
+        std::thread t([&]() {
+            ProcessClipboardGuard probe(0);
+            workerAcquired.store(probe.ownsLock(), std::memory_order_release);
+        });
+        t.join();
+        EXPECT_FALSE(workerAcquired.load(std::memory_order_acquire));
+    }
+
+    // 2. 释放后跨线程可立即获取
+    {
+        std::atomic<bool> workerAcquired{false};
+        std::thread t([&]() {
+            ProcessClipboardGuard probe(0);
+            workerAcquired.store(probe.ownsLock(), std::memory_order_release);
+        });
+        t.join();
+        EXPECT_TRUE(workerAcquired.load(std::memory_order_acquire));
+    }
+
+    // 3. 多线程并发 ScopedClipboardSession 严密串行化：任何时刻至多 1 个线程进入系统剪贴板临界区
+    constexpr int kWorkers = 4;
+    constexpr int kIterations = 25;
+    std::atomic<int> inCritical{0};
+    std::atomic<int> maxConcurrent{0};
+    std::atomic<int> successOpens{0};
+    std::atomic<bool> startGate{false};
+
+    std::vector<std::thread> threads;
+    threads.reserve(kWorkers);
+    for (int i = 0; i < kWorkers; ++i) {
+        threads.emplace_back([&]() {
+            while (!startGate.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            for (int iter = 0; iter < kIterations; ++iter) {
+                ScopedClipboardSession session;
+                if (session.open(nullptr, 6, 4)) {
+                    const int cur = inCritical.fetch_add(1, std::memory_order_acq_rel) + 1;
+                    int prevMax = maxConcurrent.load(std::memory_order_relaxed);
+                    while (cur > prevMax &&
+                           !maxConcurrent.compare_exchange_weak(prevMax, cur, std::memory_order_relaxed)) {
+                    }
+                    (void)EnumClipboardFormats(0);
+                    std::this_thread::yield();
+                    inCritical.fetch_sub(1, std::memory_order_acq_rel);
+                    successOpens.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+    startGate.store(true, std::memory_order_release);
+    for (auto& t : threads) {
+        if (t.joinable()) t.join();
+    }
+
+    EXPECT_GT(successOpens.load(), 0);
+    EXPECT_LE(maxConcurrent.load(), 1);
+}
+
 TEST(Tools3000CorePipelineAndEventTest, KeyboardFilterAndEventBus) {
     using namespace tools3000::core;
     using namespace tools3000::ui;
@@ -13662,6 +13733,22 @@ TEST(KeyboardRemapperIssue136Test, StrippedModifierTrackerPhysicalBitResolutionA
             KeyboardHook::kPhysBitLCtrl, KeyboardHook::kPhysBitLCtrl, true, KeyboardHook::kPhysBitLCtrl),
         0u);
 
+    // 3b. 补回 DOWN 后的 TOCTOU 竞态解卡策略：若补回期间部分物理键已松开（如 Shift 在宏结束毫秒间抬起），
+    //     必须精准识别出差集位图供立即补发 KEY_UP，未松开的键保持不误弹起
+    const uint8_t restoredTriad = static_cast<uint8_t>(
+        KeyboardHook::kPhysBitLCtrl | KeyboardHook::kPhysBitLAlt | KeyboardHook::kPhysBitLShift);
+    const uint8_t postWithoutShift = static_cast<uint8_t>(
+        KeyboardHook::kPhysBitLCtrl | KeyboardHook::kPhysBitLAlt);
+    EXPECT_EQ(
+        KeyboardRemapper::computeStuckRestoreBitsAfterSend(restoredTriad, postWithoutShift, true),
+        KeyboardHook::kPhysBitLShift);
+    EXPECT_EQ(
+        KeyboardRemapper::computeStuckRestoreBitsAfterSend(restoredTriad, restoredTriad, true),
+        0u);
+    EXPECT_EQ(
+        KeyboardRemapper::computeStuckRestoreBitsAfterSend(restoredTriad, 0u, false),
+        0u);
+
     // 4. 内置按键合成命令白名单完整性校验（覆盖关闭窗口/标签页/虚拟桌面/媒体音量/删除退格/快捷翻译/首尾滚动）
     EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::CloseWindow));
     EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::CloseTab));
@@ -21524,6 +21611,117 @@ TEST(HotkeyReservedVkAndMaskGuardTest, NativeCaptureFilters0xE8MaskCapturesWinVA
     ASSERT_TRUE(hook.injectTestKeyEvent(VK_LWIN, 0, true));
     pumpMsgs();
     EXPECT_EQ(winVHits.load(), 1);
+}
+
+TEST(SilentMouseRecordingGuardTest, HotkeySetPausedSyncsMouseHookAndWindowKitRecordingMute) {
+    using tools3000::core::HotkeyManager;
+    using tools3000::core::KeyboardHook;
+    using tools3000::core::MessageBridge;
+    using tools3000::core::MouseHook;
+    using tools3000::core::WindowKitController;
+
+    auto& bridge = MessageBridge::instance();
+    auto& hm = HotkeyManager::instance();
+    auto& kh = KeyboardHook::instance();
+    auto& mh = MouseHook::instance();
+    auto& wk = WindowKitController::instance();
+
+    const bool prevHkPaused = hm.isPaused();
+    const bool prevMousePaused = mh.isPaused();
+    const uint32_t prevWkFlags = wk.getMutedFlags();
+
+    struct RestoreGuard {
+        HotkeyManager& hm;
+        KeyboardHook& kh;
+        MouseHook& mh;
+        WindowKitController& wk;
+        bool prevHkPaused;
+        bool prevMousePaused;
+        uint32_t prevWkFlags;
+        ~RestoreGuard() {
+            mh.setRegionDragInterceptor(nullptr);
+            mh.setMouseRemapInterceptor(nullptr);
+            mh.setInterceptor(nullptr);
+            mh.setPaused(prevMousePaused);
+            kh.setNativeCaptureActive(false);
+            hm.setPaused(prevHkPaused);
+            wk.syncMutedFlags((prevWkFlags & 0x01u) != 0, (prevWkFlags & 0x02u) != 0);
+            wk.setRecordingMuted((prevWkFlags & 0x04u) != 0);
+        }
+    } guard{hm, kh, mh, wk, prevHkPaused, prevMousePaused, prevWkFlags};
+
+    bridge.registerBuiltinHandlers();
+    wk.syncMutedFlags(false, false);
+    wk.setRecordingMuted(false);
+
+    std::atomic<int> regionDragHits{0};
+    std::atomic<int> mouseRemapHits{0};
+    std::atomic<int> gestureHits{0};
+    mh.setRegionDragInterceptor([&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        regionDragHits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    });
+    mh.setMouseRemapInterceptor([&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        mouseRemapHits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    });
+    mh.setInterceptor([&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        gestureHits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    });
+
+    MSLLHOOKSTRUCT rightDown{};
+    rightDown.pt = {320, 240};
+
+    // 1. 显式开启 pauseMouseHooks=true（拖框/热键静默录制态）：MouseHook 放行、WindowKit bit 2 置位
+    const auto respPause = nlohmann::json::parse(bridge.handleMessage(
+        R"({"id":901,"method":"hotkey.setPaused","params":{"paused":true,"nativeCapture":false,"pauseMouseHooks":true}})"));
+    EXPECT_TRUE(respPause["result"].value("success", false));
+    EXPECT_TRUE(respPause["result"].value("paused", false));
+    EXPECT_FALSE(respPause["result"].value("nativeCapture", true));
+    EXPECT_TRUE(respPause["result"].value("pauseMouseHooks", false));
+    EXPECT_TRUE(hm.isPaused());
+    EXPECT_TRUE(mh.isPaused());
+    EXPECT_EQ(wk.getMutedFlags() & 0x04u, 0x04u);
+
+    // 静默态下鼠标按下事件 100% 纯放行（不吞事件、不触发拖框/鼠标映射/手势拦截器）
+    EXPECT_FALSE(mh.injectRawEventForTesting(HC_ACTION, WM_RBUTTONDOWN, rightDown));
+    EXPECT_EQ(regionDragHits.load(), 0);
+    EXPECT_EQ(mouseRemapHits.load(), 0);
+    EXPECT_EQ(gestureHits.load(), 0);
+
+    // 2. WindowKit 录制静音位 (bit 2) 与全屏 (bit 0) / 远控 (bit 1) 完全正交互不踩踏
+    wk.syncMutedFlags(true, false);
+    EXPECT_EQ(wk.getMutedFlags(), 0x05u);
+    wk.setRemoteMuted(true);
+    EXPECT_EQ(wk.getMutedFlags(), 0x07u);
+    wk.syncMutedFlags(false, false);
+    EXPECT_EQ(wk.getMutedFlags(), 0x04u);
+
+    // 3. 显式 pauseMouseHooks=false 时仅暂停键盘热键、保持鼠标拦截活跃
+    const auto respKbdOnly = nlohmann::json::parse(bridge.handleMessage(
+        R"({"id":902,"method":"hotkey.setPaused","params":{"paused":true,"nativeCapture":true,"pauseMouseHooks":false}})"));
+    EXPECT_TRUE(respKbdOnly["result"].value("paused", false));
+    EXPECT_FALSE(respKbdOnly["result"].value("pauseMouseHooks", true));
+    EXPECT_FALSE(mh.isPaused());
+    EXPECT_EQ(wk.getMutedFlags() & 0x04u, 0u);
+    EXPECT_TRUE(mh.injectRawEventForTesting(HC_ACTION, WM_RBUTTONDOWN, rightDown));
+    EXPECT_EQ(regionDragHits.load(), 1);
+
+    // 4. 缺省 pauseMouseHooks 时自动跟随 paused（老调用方兼容 + 退出时自动恢复零锁死）
+    const auto respDefaultOn = nlohmann::json::parse(bridge.handleMessage(
+        R"({"id":903,"method":"hotkey.setPaused","params":{"paused":true,"nativeCapture":true}})"));
+    EXPECT_TRUE(respDefaultOn["result"].value("pauseMouseHooks", false));
+    EXPECT_TRUE(mh.isPaused());
+    EXPECT_EQ(wk.getMutedFlags() & 0x04u, 0x04u);
+
+    const auto respResume = nlohmann::json::parse(bridge.handleMessage(
+        R"({"id":904,"method":"hotkey.setPaused","params":{"paused":false,"nativeCapture":false}})"));
+    EXPECT_FALSE(respResume["result"].value("paused", true));
+    EXPECT_FALSE(respResume["result"].value("pauseMouseHooks", true));
+    EXPECT_FALSE(hm.isPaused());
+    EXPECT_FALSE(mh.isPaused());
+    EXPECT_EQ(wk.getMutedFlags() & 0x04u, 0u);
 }
 
 

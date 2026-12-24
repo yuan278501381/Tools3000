@@ -195,8 +195,9 @@ bool writePlainUtf16ToClipboardBypass(const std::wstring& wtext) {
     auto& mgr = tools3000::clipboard::ClipboardManager::instance();
     mgr.beginInternalClipboardBypass();
     bool ok = false;
-    for (int attempt = 0; attempt < 5; ++attempt) {
-        if (OpenClipboard(nullptr)) {
+    {
+        tools3000::core::ScopedClipboardSession clipSession;
+        if (clipSession.open(nullptr, 5, 10)) {
             EmptyClipboard();
             const size_t bytes = (wtext.size() + 1) * sizeof(wchar_t);
             HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -209,10 +210,7 @@ bool writePlainUtf16ToClipboardBypass(const std::wstring& wtext) {
                 }
                 if (!ok) GlobalFree(hMem);
             }
-            CloseClipboard();
-            break;
         }
-        Sleep(10);
     }
     mgr.endInternalClipboardBypass(GetClipboardSequenceNumber());
     return ok;

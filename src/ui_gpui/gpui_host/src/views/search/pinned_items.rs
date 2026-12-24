@@ -13,9 +13,9 @@
 use super::*;
 use super::query_pipeline::resolve_icon_request_fields;
 use super::search_overlays::parse_browsed_folder_path;
-use crate::ui_primitives::{pill_shadows, TYPE_SUBHEAD};
+use crate::ui_primitives::pill_shadows;
 
-fn switch_pill(checked: bool, pal: GpuiPalette) -> impl IntoElement {
+pub(super) fn switch_pill(checked: bool, pal: GpuiPalette) -> impl IntoElement {
     h_dir()
         .flex_shrink_0()
         .w(spx(30.0))
@@ -59,14 +59,72 @@ pub(super) fn normalize_home_section_order(raw: &[String]) -> Vec<String> {
     out
 }
 
-/// 归一化目标路径去重键（与 C++ `SearchPinnedItems.h` 100% 一致）
+/// 清洗拖入或手填的目标路径（去除首尾空白与引号、统一 Windows 分隔符、剥离多余尾随反斜杠）
+pub(super) fn sanitize_dropped_target_path(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        let next = s
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| s.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .map(str::trim);
+        match next {
+            Some(unwrapped) if unwrapped.len() != s.len() => s = unwrapped,
+            _ => break,
+        }
+    }
+    // 兼容仅单侧残留引号的畸形输入
+    s = s.trim_matches(['"', '\'']).trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let low = s.to_ascii_lowercase();
+    let is_uri = low.contains("://") || low.starts_with("shell:");
+    if is_uri {
+        return s.to_string();
+    }
+    let replaced = s.replace('/', "\\");
+    let is_unc = replaced.starts_with("\\\\");
+    let mut out = String::with_capacity(replaced.len());
+    let mut prev_slash = false;
+    for (idx, ch) in replaced.chars().enumerate() {
+        if ch == '\\' {
+            if is_unc && idx < 2 {
+                out.push('\\');
+                prev_slash = true;
+            } else if !prev_slash {
+                out.push('\\');
+                prev_slash = true;
+            }
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    // 盘符根目录如 `C:\` 保留单个反斜杠；其余普通目录去掉多余尾随反斜杠（`D:\Tools\` -> `D:\Tools`）
+    while out.len() > 3 && out.ends_with('\\') {
+        out.pop();
+    }
+    // 仅剩 `\\` 等纯分隔符视为无效路径
+    if out.chars().all(|c| c == '\\') {
+        return String::new();
+    }
+    out
+}
+
+/// 归一化目标路径去重键（去除首尾引号、统一分隔符、去除多余尾随反斜杠、Windows 大小写不敏感）
 pub(super) fn normalize_pinned_target_key(raw: &str) -> String {
-    let mut out = raw.trim().to_ascii_lowercase();
+    let sanitized = sanitize_dropped_target_path(raw);
+    if sanitized.is_empty() {
+        return String::new();
+    }
+    let mut out = sanitized.to_ascii_lowercase();
     let is_uri = out.contains("://") || out.starts_with("shell:");
     if !is_uri {
-        out = out.replace('/', "\\");
-        while out.len() > 3 && out.ends_with('\\') {
-            out.pop();
+        // 统一盘符根 `c:` 与 `c:\` 的等价性
+        let bytes = out.as_bytes();
+        if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            out.push('\\');
         }
     }
     out
@@ -976,6 +1034,12 @@ impl SearchAppView {
         ev: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_external_drop.is_some() {
+            if self.pinned_item_card_drag.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
         if self.pinned_item_card_drag.is_none() {
             return;
         }
@@ -1292,6 +1356,8 @@ impl SearchAppView {
             .map(|d| d.hover_idx);
         let native_icons = self.settings.icon_style == "native";
 
+        let external_drag_over = self.pending_external_drop.is_some()
+            && self.pinned_item_editor_modal.is_none();
         let drop_hl_bg = pal.accent_soft;
         let drop_hl_border = pal.accent;
         v_flex()
@@ -1299,13 +1365,15 @@ impl SearchAppView {
             .gap(spx(8.0))
             .rounded(spx(R_CARD))
             .border_1()
-            .border_color(gpui_kit::transparent_black())
+            .border_color(if external_drag_over {
+                drop_hl_border
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .when(external_drag_over, |s| s.bg(drop_hl_bg))
             .drag_over::<gpui_kit::ExternalPaths>(move |s, _, _, _| {
                 s.bg(drop_hl_bg).border_color(drop_hl_border)
             })
-            .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
-                this.ingest_dropped_pinned_paths(paths.paths(), cx);
-            }))
             .child(
                 h_dir()
                     .items_center()
@@ -1457,21 +1525,36 @@ impl SearchAppView {
                     .px(spx(12.0))
                     .py(spx(10.0))
                     .rounded(spx(R_CARD))
-                    .bg(pal.surface_elevated)
+                    .bg(if external_drag_over {
+                        pal.accent_soft
+                    } else {
+                        pal.surface_elevated
+                    })
                     .border_1()
-                    .border_color(pal.border_hairline)
+                    .border_color(if external_drag_over {
+                        pal.accent
+                    } else {
+                        pal.border_hairline
+                    })
                     .gap(spx(8.0))
                     .items_center()
                     .child(
-                        lucide_svg("pin", scale_dim(14.0))
-                            .text_color(pal.text_muted),
+                        lucide_svg("pin", scale_dim(14.0)).text_color(if external_drag_over {
+                            pal.accent_text
+                        } else {
+                            pal.text_muted
+                        }),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_size(fpx(TYPE_CAPTION))
-                            .text_color(pal.text_secondary)
+                            .text_color(if external_drag_over {
+                                pal.accent_text
+                            } else {
+                                pal.text_secondary
+                            })
                             .text_start_dir()
                             .child(i18n::tr_zh(
                                 "暂无启动项 — 可直接拖入软件、快捷方式、文件或文件夹，在搜索结果右键「固定到启动页」，或点击右上角手动添加并设置直达关键词",
@@ -1491,6 +1574,7 @@ impl SearchAppView {
                         let is_dragging_self = drag_src_id == Some(item.id.as_str());
                         let is_drop_target =
                             drag_hover_idx == Some(idx) && !is_dragging_self && active_card_drag.is_some();
+                        let is_flash_highlighted = self.highlighted_pinned_item_ids.contains(&item.id);
 
                         let rt = if item.kind == "folder" {
                             "file"
@@ -1533,13 +1617,13 @@ impl SearchAppView {
                             .px(spx(9.5))
                             .gap(spx(8.5))
                             .rounded(spx(R_CARD))
-                            .bg(if is_drop_target {
+                            .bg(if is_drop_target || is_flash_highlighted {
                                 pal.accent_soft
                             } else {
                                 pal.surface_bg
                             })
                             .border_1()
-                            .border_color(if is_drop_target {
+                            .border_color(if is_drop_target || is_flash_highlighted {
                                 pal.accent
                             } else if item.missing {
                                 pal.warning
@@ -1559,6 +1643,9 @@ impl SearchAppView {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    if cx.has_active_drag() || this.pending_external_drop.is_some() {
+                                        return;
+                                    }
                                     this.pinned_item_card_drag = Some(PinnedItemCardDrag::start(
                                         drag_id.clone(),
                                         drag_title.clone(),
@@ -1570,6 +1657,9 @@ impl SearchAppView {
                                 }),
                             )
                             .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                if cx.has_active_drag() || this.pending_external_drop.is_some() {
+                                    return;
+                                }
                                 if let Some(ref mut d) = this.pinned_item_card_drag {
                                     if d.active && (d.hover_idx != idx || d.drop_category_id.is_some()) {
                                         d.hover_idx = idx;
@@ -1686,9 +1776,17 @@ impl SearchAppView {
                             .px(spx(11.0))
                             .gap(spx(7.0))
                             .rounded(spx(R_CARD))
-                            .bg(gpui_kit::transparent_black())
+                            .bg(if external_drag_over {
+                                pal.accent_soft
+                            } else {
+                                gpui_kit::transparent_black()
+                            })
                             .border_1()
-                            .border_color(pal.border_subtle)
+                            .border_color(if external_drag_over {
+                                pal.accent
+                            } else {
+                                pal.border_subtle
+                            })
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
@@ -1699,13 +1797,21 @@ impl SearchAppView {
                             .child(
                                 lucide_svg("plus", scale_dim(13.5))
                                     .flex_shrink_0()
-                                    .text_color(pal.text_muted),
+                                    .text_color(if external_drag_over {
+                                        pal.accent_text
+                                    } else {
+                                        pal.text_muted
+                                    }),
                             )
                             .child(
                                 div()
                                     .text_size(fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_muted)
+                                    .text_color(if external_drag_over {
+                                        pal.accent_text
+                                    } else {
+                                        pal.text_muted
+                                    })
                                     .child(i18n::tr_zh("拖入程序 / 快捷方式")),
                             ),
                     )
@@ -1944,471 +2050,6 @@ impl SearchAppView {
                     ),
             )
     }
-
-    // ── 4. 新建 / 编辑「本地启动与关键词」模态窗 ─────────────────────────────
-
-    pub(super) fn render_pinned_item_editor_modal(
-        &self,
-        modal: &PinnedItemEditorModalState,
-        pal: GpuiPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let is_edit = modal.editing_id.is_some();
-        let show_on_home = modal.show_on_home;
-
-        let modern_field_box = |p: GpuiPalette| {
-            h_dir()
-                .w_full()
-                .h(spx(34.0))
-                .px(spx(10.0))
-                .rounded(px(8.0))
-                .bg(p.surface_elevated)
-                .border_1()
-                .border_color(p.border_subtle)
-                .items_center()
-                .gap(px(6.0))
-        };
-
-        div()
-            .id("pitem-editor-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(hex_alpha(
-                if pal.dark { 0x000000 } else { 0x0F172A },
-                if pal.dark { 0x73 } else { 0x38 },
-            ))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.pinned_item_editor_modal = None;
-                    cx.notify();
-                }),
-            )
-            .child(
-                v_flex()
-                    .id("pitem-editor-card")
-                    .w(px(504.0))
-                    .max_w(px(540.0))
-                    .rounded(px(14.0))
-                    .bg(pal.popover_bg)
-                    .border_1()
-                    .border_color(pal.overlay_border)
-                    .shadow(floating_shadows(pal.dark))
-                    .overflow_hidden()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| {
-                        if let Some(first) = paths.paths().first() {
-                            let target = first.to_string_lossy().trim().to_string();
-                            if !target.is_empty() {
-                                let title = super::pinned_categories::derive_pinned_title_from_target(&target);
-                                this.pitem_target_input.update(cx, |s, cx| s.set_value(target, window, cx));
-                                let empty_title = this.pitem_title_input.read(cx).value().trim().is_empty();
-                                if empty_title {
-                                    this.pitem_title_input.update(cx, |s, cx| s.set_value(title, window, cx));
-                                }
-                                cx.notify();
-                            }
-                        }
-                    }))
-                    // 1. 高定 Header（柔光图标徽章 + 主副标题 + 规范关闭钮）
-                    .child(
-                        h_dir()
-                            .w_full()
-                            .px(px(18.0))
-                            .py(px(14.0))
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .child(
-                                h_dir()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(10.0))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .size(px(32.0))
-                                            .flex_shrink_0()
-                                            .rounded(px(9.0))
-                                            .bg(pal.accent_soft)
-                                            .border_1()
-                                            .border_color(hex_alpha(0x3B82F6, if pal.dark { 0x45 } else { 0x2E }))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(lucide_svg("pin", 15.5).text_color(pal.accent_text)),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(1.5))
-                                            .child(
-                                                div()
-                                                    .text_size(fpx(TYPE_SUBHEAD))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_primary)
-                                                    .child(if is_edit {
-                                                        i18n::tr_zh("编辑快速启动项与直达关键词")
-                                                    } else {
-                                                        i18n::tr_zh("添加本地启动项")
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(fpx(TYPE_CAPTION))
-                                                    .text_color(pal.text_muted)
-                                                    .child(i18n::tr_zh("支持直接拖入 .exe / .lnk / 文件夹，或点击浏览选择")),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("pitem-editor-close")
-                                    .size(px(28.0))
-                                    .flex_shrink_0()
-                                    .rounded(px(8.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(pal.wash_strong))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pinned_item_editor_modal = None;
-                                        cx.notify();
-                                    }))
-                                    .child(lucide_svg("x", 14.0).text_color(pal.text_secondary)),
-                            ),
-                    )
-                    .child(flat_divider(pal))
-                    // 2. 主体表单区（现代 8px 微圆角矩形输入槽 + 双列紧凑栅格）
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .px(px(18.0))
-                            .py(px(14.0))
-                            .gap(px(12.0))
-                            // 目标路径 + 浏览
-                            .child(
-                                v_flex()
-                                    .gap(px(5.0))
-                                    .child(
-                                        div()
-                                            .text_size(fpx(TYPE_CAPTION))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_secondary)
-                                            .child(i18n::tr_zh("目标程序、快捷方式 (.lnk) 或文件夹")),
-                                    )
-                                    .child(
-                                        h_dir()
-                                            .w_full()
-                                            .gap(px(8.0))
-                                            .items_center()
-                                            .child(
-                                                modern_field_box(pal)
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .child(
-                                                        lucide_svg("file-code", 13.5)
-                                                            .flex_shrink_0()
-                                                            .text_color(pal.text_muted),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .child(t3k_input_bare(&self.pitem_target_input)),
-                                                    ),
-                                            )
-                                            .child(
-                                                h_dir()
-                                                    .id("pitem-editor-browse")
-                                                    .h(spx(34.0))
-                                                    .px(px(12.0))
-                                                    .gap(px(5.0))
-                                                    .flex_shrink_0()
-                                                    .rounded(px(8.0))
-                                                    .bg(pal.surface_elevated)
-                                                    .border_1()
-                                                    .border_color(pal.border_subtle)
-                                                    .items_center()
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(pal.wash_strong).border_color(pal.accent))
-                                                    .text_size(fpx(TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_primary)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.browse_local_launch_target(None, cx);
-                                                    }))
-                                                    .child(lucide_svg("folder-open", 13.0).text_color(pal.text_secondary))
-                                                    .child(i18n::tr_zh("浏览...")),
-                                            ),
-                                    ),
-                            )
-                            // 显示名称
-                            .child(
-                                v_flex()
-                                    .gap(px(5.0))
-                                    .child(
-                                        div()
-                                            .text_size(fpx(TYPE_CAPTION))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_secondary)
-                                            .child(i18n::tr_zh("显示名称（留空自动取文件名）")),
-                                    )
-                                    .child(
-                                        modern_field_box(pal).child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(t3k_input_bare(&self.pitem_title_input)),
-                                        ),
-                                    ),
-                            )
-                            // 双列紧凑栅格：自定义直达关键词 + 启动参数
-                            .child(
-                                h_dir()
-                                    .w_full()
-                                    .gap(px(10.0))
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(5.0))
-                                            .child(
-                                                div()
-                                                    .text_size(fpx(TYPE_CAPTION))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_secondary)
-                                                    .child(i18n::tr_zh("直达关键词（可选，逗号分隔）")),
-                                            )
-                                            .child(
-                                                modern_field_box(pal).child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .child(t3k_input_bare(&self.pitem_keywords_input)),
-                                                ),
-                                            ),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(5.0))
-                                            .child(
-                                                div()
-                                                    .text_size(fpx(TYPE_CAPTION))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_secondary)
-                                                    .child(i18n::tr_zh("启动参数（可选）")),
-                                            )
-                                            .child(
-                                                modern_field_box(pal).child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .child(t3k_input_bare(&self.pitem_args_input)),
-                                                ),
-                                            ),
-                                    ),
-                            )
-                            // 所属分类
-                            .when(!self.settings.pinned_categories.is_empty(), |col| {
-                                let sel_cat = modal.category_id.clone();
-                                col.child(
-                                    v_flex()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .text_size(fpx(TYPE_CAPTION))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_secondary)
-                                                .child(i18n::tr_zh("所属分类")),
-                                        )
-                                        .child(
-                                            h_dir()
-                                                .flex_wrap()
-                                                .gap(px(6.0))
-                                                .child({
-                                                    let picked = sel_cat.is_empty();
-                                                    div()
-                                                        .id("pitem-ed-cat-none")
-                                                        .px(px(10.0))
-                                                        .py(px(4.5))
-                                                        .rounded(px(8.0))
-                                                        .cursor_pointer()
-                                                        .bg(if picked {
-                                                            pal.accent_soft
-                                                        } else {
-                                                            pal.surface_elevated
-                                                        })
-                                                        .border_1()
-                                                        .border_color(if picked {
-                                                            pal.accent
-                                                        } else {
-                                                            pal.border_subtle
-                                                        })
-                                                        .text_size(fpx(TYPE_CAPTION))
-                                                        .font_weight(if picked { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                                        .text_color(if picked {
-                                                            pal.accent_text
-                                                        } else {
-                                                            pal.text_secondary
-                                                        })
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            if let Some(ref mut m) = this.pinned_item_editor_modal {
-                                                                m.category_id.clear();
-                                                                cx.notify();
-                                                            }
-                                                        }))
-                                                        .child(i18n::tr_zh("未分类"))
-                                                })
-                                                .children(self.settings.pinned_categories.iter().enumerate().map(
-                                                    |(ci, cat)| {
-                                                        let cid = cat.id.clone();
-                                                        let picked = sel_cat == cat.id;
-                                                        let dot_c = super::pinned_categories::parse_hex_color_u32(&cat.color)
-                                                            .map(|c| hex_alpha(c, 0xFF))
-                                                            .unwrap_or(pal.accent);
-                                                        h_dir()
-                                                            .id(SharedString::from(format!("pitem-ed-cat-{ci}")))
-                                                            .px(px(10.0))
-                                                            .py(px(4.5))
-                                                            .gap(px(5.5))
-                                                            .items_center()
-                                                            .rounded(px(8.0))
-                                                            .cursor_pointer()
-                                                            .bg(if picked {
-                                                                pal.accent_soft
-                                                            } else {
-                                                                pal.surface_elevated
-                                                            })
-                                                            .border_1()
-                                                            .border_color(if picked {
-                                                                pal.accent
-                                                            } else {
-                                                                pal.border_subtle
-                                                            })
-                                                            .text_size(fpx(TYPE_CAPTION))
-                                                            .font_weight(if picked { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                                            .text_color(if picked {
-                                                                pal.accent_text
-                                                            } else {
-                                                                pal.text_primary
-                                                            })
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                if let Some(ref mut m) = this.pinned_item_editor_modal {
-                                                                    m.category_id = cid.clone();
-                                                                    cx.notify();
-                                                                }
-                                                            }))
-                                                            .child(div().size(px(7.0)).rounded(px(99.0)).bg(dot_c))
-                                                            .child(cat.name.clone())
-                                                    },
-                                                )),
-                                        ),
-                                )
-                            })
-                            // 在启动页显示开关（独立微晶浅底行）
-                            .child(
-                                h_dir()
-                                    .id("pitem-editor-show-home")
-                                    .w_full()
-                                    .px(px(12.0))
-                                    .py(px(9.0))
-                                    .rounded(px(9.0))
-                                    .bg(pal.surface_elevated)
-                                    .border_1()
-                                    .border_color(pal.border_hairline)
-                                    .items_center()
-                                    .justify_between()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(pal.wash))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(ref mut m) = this.pinned_item_editor_modal {
-                                            m.show_on_home = !m.show_on_home;
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_size(fpx(TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_primary)
-                                            .child(i18n::tr_zh("在快捷启动页中显示此卡片")),
-                                    )
-                                    .child(switch_pill(show_on_home, pal)),
-                            ),
-                    )
-                    .child(flat_divider(pal))
-                    // 3. 规范微灰 Footer 托盘（显式圆角贴合外层 14px 卡片内壁防直角穿帮）
-                    .child(
-                        h_dir()
-                            .w_full()
-                            .px(px(18.0))
-                            .py(px(12.0))
-                            .bg(pal.surface_elevated)
-                            .rounded_b(px(13.0))
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(fpx(TYPE_CAPTION))
-                                    .text_color(pal.text_muted)
-                                    .child(i18n::tr_zh("输入直达关键词时自动置顶第 1 位")),
-                            )
-                            .child(
-                                h_dir()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .id("pitem-editor-cancel")
-                                            .h(px(32.0))
-                                            .px(px(14.0))
-                                            .rounded(px(8.0))
-                                            .bg(pal.surface_bg)
-                                            .border_1()
-                                            .border_color(pal.border_subtle)
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(pal.wash_strong))
-                                            .text_size(fpx(TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_secondary)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.pinned_item_editor_modal = None;
-                                                cx.notify();
-                                            }))
-                                            .child(i18n::t("common.cancel")),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("pitem-editor-save")
-                                            .h(px(32.0))
-                                            .px(px(18.0))
-                                            .rounded(px(8.0))
-                                            .bg(pal.accent)
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .text_size(fpx(TYPE_CAPTION))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(gpui_kit::white())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.save_pinned_item_editor(cx);
-                                            }))
-                                            .child(i18n::tr_zh("保存")),
-                                    ),
-                            ),
-                    ),
-            )
-    }
 }
 
 #[cfg(test)]
@@ -2471,4 +2112,36 @@ mod tests {
         assert_eq!(parsed[0].keywords, vec!["edit", "ep"]);
         assert!(parsed[0].show_on_home);
     }
+
+    #[test]
+    fn sanitize_and_normalize_pinned_target_key_handles_quotes_slashes_and_case() {
+        assert_eq!(
+            sanitize_dropped_target_path("  \"D:/Tools/MyApp/\"  "),
+            "D:\\Tools\\MyApp"
+        );
+        assert_eq!(
+            sanitize_dropped_target_path("'C:\\\\Users\\\\Demo\\\\App.lnk'"),
+            "C:\\Users\\Demo\\App.lnk"
+        );
+        assert_eq!(sanitize_dropped_target_path("C:\\\\\\"), "C:\\");
+        assert_eq!(
+            sanitize_dropped_target_path("\\\\nas\\share\\docs\\"),
+            "\\\\nas\\share\\docs"
+        );
+        assert_eq!(sanitize_dropped_target_path("   \"\"   "), "");
+
+        // 大小写、正反斜杠、首尾引号、尾随反斜杠归一化完全一致
+        let k1 = normalize_pinned_target_key("D:\\Work\\Project");
+        let k2 = normalize_pinned_target_key("d:/work/project/");
+        let k3 = normalize_pinned_target_key("\"D:\\Work\\Project\\\\\"");
+        assert_eq!(k1, k2);
+        assert_eq!(k2, k3);
+
+        // 盘符根等价性
+        assert_eq!(
+            normalize_pinned_target_key("C:"),
+            normalize_pinned_target_key("c:\\")
+        );
+    }
 }
+

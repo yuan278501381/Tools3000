@@ -520,7 +520,8 @@ nlohmann::json saveClipboardToTodoAttachment(const std::filesystem::path& attach
         return res;
     };
 
-    if (!OpenClipboard(nullptr)) {
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, 5, 8)) {
         return finish({{"success", false}, {"error", "clipboard_busy"}});
     }
 
@@ -542,7 +543,7 @@ nlohmann::json saveClipboardToTodoAttachment(const std::filesystem::path& attach
                 }
             }
         }
-        CloseClipboard();
+        clipSession.close();
         if (!files.empty()) {
             return finish({{"success", true}, {"kind", "files"}, {"paths", files}});
         }
@@ -554,7 +555,7 @@ nlohmann::json saveClipboardToTodoAttachment(const std::filesystem::path& attach
         HBITMAP hBmp = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
         const auto targetPath = attachmentsDir / (L"clip_" + std::to_wstring(currentEpochMs()) + L".png");
         const bool saved = saveHbitmapAsPngWic(hBmp, targetPath);
-        CloseClipboard();
+        clipSession.close();
         if (saved) {
             return finish({
                 {"success", true},
@@ -565,7 +566,7 @@ nlohmann::json saveClipboardToTodoAttachment(const std::filesystem::path& attach
         return finish({{"success", false}, {"error", "clipboard_image_encode_failed"}});
     }
 
-    CloseClipboard();
+    clipSession.close();
     return finish({{"success", false}, {"error", "clipboard_has_no_file_or_image"}});
 }
 

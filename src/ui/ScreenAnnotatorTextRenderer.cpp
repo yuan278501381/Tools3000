@@ -37,7 +37,8 @@ inline bool isShiftPressedNow() noexcept { return (GetKeyState(VK_SHIFT) & 0x800
 
 bool readClipboardUnicodeText(HWND owner, std::wstring& outText) {
     outText.clear();
-    if (!OpenClipboard(owner)) return false;
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(owner, 4, 5)) return false;
     bool ok = false;
     if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
         if (const auto* raw = static_cast<const wchar_t*>(GlobalLock(hData))) {
@@ -46,17 +47,16 @@ bool readClipboardUnicodeText(HWND owner, std::wstring& outText) {
             ok = true;
         }
     }
-    CloseClipboard();
     return ok;
 }
 
 bool writeClipboardUnicodeText(HWND owner, const std::wstring& text) {
-    if (!OpenClipboard(owner)) return false;
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(owner, 6, 8)) return false;
     EmptyClipboard();
     const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
     if (!hMem) {
-        CloseClipboard();
         return false;
     }
     if (auto* dst = static_cast<wchar_t*>(GlobalLock(hMem))) {
@@ -65,10 +65,8 @@ bool writeClipboardUnicodeText(HWND owner, const std::wstring& text) {
     }
     if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
         GlobalFree(hMem);
-        CloseClipboard();
         return false;
     }
-    CloseClipboard();
     return true;
 }
 

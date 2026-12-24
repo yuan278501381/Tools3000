@@ -36,11 +36,11 @@ impl SettingsAppView {
                                     ))
                                     .build(w, cx)
                                 })
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     if this.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
                                         this.cancel_hotkey_recording(cx);
                                     } else {
-                                        this.begin_inline_hotkey_recording("gst-hotkey", true, cx);
+                                        this.begin_inline_hotkey_recording("gst-hotkey", true, window, cx);
                                     }
                                 }))
                                 .child(if hk_rec {

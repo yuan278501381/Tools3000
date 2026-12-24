@@ -22,6 +22,8 @@ function Invoke-T3kE2ESpec {
 
     try {
         Write-Host "[1/4] 校验初始硬件系统光标状态 CURSOR_SHOWING=true 并锚定屏幕中心..."
+        [T3kE2EWin32]::NudgeMouseForVanishWake()
+        Start-Sleep -Milliseconds 25
         Assert-T3kCondition -Condition ([T3kE2EWin32]::IsSystemCursorShowing()) -Message "测试前置条件失败：系统硬件光标在启动前已不可见！"
         [void][T3kE2EWin32]::SetCursorPos($centerX, $centerY)
         Start-Sleep -Milliseconds 60

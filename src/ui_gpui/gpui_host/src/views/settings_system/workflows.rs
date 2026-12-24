@@ -787,12 +787,11 @@ impl SettingsAppView {
                                                         ))
                                                         .build(w, cx)
                                                     })
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.ui_strings.remove("wf_recording_drag_id");
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
                                                         if super_panel_rec {
                                                             this.cancel_hotkey_recording(cx);
                                                         } else {
-                                                            this.begin_hotkey_recording("Super Panel".into(), cx);
+                                                            this.begin_hotkey_recording("Super Panel".into(), window, cx);
                                                         }
                                                     }))
                                                     .child(if super_panel_rec {
@@ -1373,21 +1372,6 @@ impl SettingsAppView {
                             None
                         };
                         let has_drag_conflict = drag_conflict.is_some();
-                        let mouse_drag_badge: Option<String> =
-                            if is_region_capture && !drag_label.is_empty() {
-                                let tmpl = i18n::t_or_str(
-                                    "workflows.card_drag_trigger_badge",
-                                    "透明直框 · {{trigger}}",
-                                    "Transparent Drag · {{trigger}}",
-                                );
-                                Some(tools3000_settings_model::i18n::format_interpolated(
-                                    &tmpl,
-                                    &[("trigger", drag_label.as_str())],
-                                    is_rtl(),
-                                ))
-                            } else {
-                                None
-                            };
                         let is_sandbox_active = sandbox_wf_id == id;
 
                         // 行内专属热键状态（内置单源预设对齐全局热键一览，其余走 workflow:<id>）
@@ -1571,9 +1555,11 @@ impl SettingsAppView {
                         });
 
                         let id_more_toggle = id.clone();
-                        let row_more_open = is_drag_recording
-                            || self.ui_strings.get("wf_expanded_actions_id").map(String::as_str)
-                                == Some(id.as_str());
+                        let row_more_open = self
+                            .ui_strings
+                            .get("wf_expanded_actions_id")
+                            .map(String::as_str)
+                            == Some(id.as_str());
 
                         v_flex()
                             .w_full()
@@ -1640,48 +1626,6 @@ impl SettingsAppView {
                                                             .child(scene_label),
                                                     ),
                                             )
-                                            // 修饰键 + 鼠标透明直框触发轻胶囊（与场景胶囊保持同一套静谧圆角语言，冲突时柔和警示）
-                                            .when_some(mouse_drag_badge, |row, drag_lbl| {
-                                                row.child(
-                                                    h_dir()
-                                                        .flex_shrink_0()
-                                                        .h(crate::typography::spx(20.0))
-                                                        .gap(px(4.5))
-                                                        .items_center()
-                                                        .px(px(8.5))
-                                                        .rounded(px(999.0))
-                                                        .bg(pal.surface_elevated)
-                                                        .border_1()
-                                                        .border_color(if has_drag_conflict {
-                                                            pal.warning
-                                                        } else {
-                                                            pal.border_hairline
-                                                        })
-                                                        .child(
-                                                            lucide_svg("crosshair", 11.5)
-                                                                .flex_shrink_0()
-                                                                .text_color(if has_drag_conflict {
-                                                                    pal.warning
-                                                                } else {
-                                                                    pal.accent_text
-                                                                }),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(crate::typography::fpx(
-                                                                    crate::typography::TYPE_CAPTION,
-                                                                ))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .whitespace_nowrap()
-                                                                .text_color(if has_drag_conflict {
-                                                                    pal.warning
-                                                                } else {
-                                                                    pal.text_secondary
-                                                                })
-                                                                .child(drag_lbl),
-                                                        ),
-                                                )
-                                            })
                                             // 克制无框圆角弱元标记（避免与相邻胶囊边框硬碰硬）
                                             .child(
                                                 h_dir()
@@ -1735,10 +1679,11 @@ impl SettingsAppView {
                                     })
                                     .child(flow_el),
                             )
-                            // 右侧主控件区（严格收敛为最多 3 个主控件：热键胶囊 + 启用开关 + 更多操作折叠按钮）
+                            // 右侧主控件区（热键胶囊 + 框选直框「设拖框」槽[仅框选类] + 启用开关 + 更多操作折叠按钮）
                             .child(
                                 h_dir()
                                     .flex_shrink_0()
+                                    .flex_wrap()
                                     .gap(px(8.0))
                                     .items_center()
                                     // 1. 专属快捷键录键胶囊
@@ -1755,13 +1700,12 @@ impl SettingsAppView {
                                                     pal,
                                                 )
                                                 .tooltip(move |w, cx| Tooltip::new(hk_tip.clone()).build(w, cx))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.ui_strings.remove("wf_recording_drag_id");
+                                                .on_click(cx.listener(move |this, _, window, cx| {
                                                     if let Some(hk_name) = linked_hk_name {
                                                         if row_hk_rec {
                                                             this.cancel_hotkey_recording(cx);
                                                         } else {
-                                                            this.begin_hotkey_recording(hk_name.into(), cx);
+                                                            this.begin_hotkey_recording(hk_name.into(), window, cx);
                                                         }
                                                     } else if row_hk_rec {
                                                         this.cancel_hotkey_recording(cx);
@@ -1769,6 +1713,7 @@ impl SettingsAppView {
                                                         this.begin_inline_hotkey_recording(
                                                             target_rec.clone(),
                                                             false,
+                                                            window,
                                                             cx,
                                                         );
                                                     }
@@ -1810,6 +1755,8 @@ impl SettingsAppView {
                                                 }),
                                             ),
                                     )
+                                    // 1.5 框选动作流直达「设拖框」录制槽（与「设热键」并排常驻主操作区，不藏进 ···）
+                                    .when_some(drag_slot_el, |row, slot| row.child(slot))
                                     // 2. 启停开关
                                     .child(
                                         Switch::new(SharedString::from(format!("wf-sw-{idx}")))
@@ -1968,8 +1915,6 @@ impl SettingsAppView {
                                                 btn.outline()
                                             }
                                         })
-                                        // 框选动作流：交互式「设拖框触发」录制槽
-                                        .when_some(drag_slot_el, |ops, slot| ops.child(slot))
                                         // 鼠标手势直达绑定
                                         .child(
                                             std_button(

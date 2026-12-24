@@ -223,7 +223,9 @@ impl SettingsAppView {
         self.wf_create_open = false;
         self.ui_strings.remove("wf_editing_id");
         self.ui_flags.insert("wf_duplicating_preset".into(), false);
+        self.ui_flags.insert("wf_editor_drag_hovered".into(), false);
         self.reset_workflow_modal_open_state();
+        self.sync_recording_pause_state();
         if let Some(inp) = self.try_lazy_input(LazyInputSlot::WfName).cloned() {
             inp.update(cx, |s, cx| s.set_value("", window, cx));
         }
@@ -732,8 +734,15 @@ impl SettingsAppView {
                             }),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        let next_open = !advanced_open;
                         this.ui_flags
-                            .insert(WF_MODAL_FLAG_ADVANCED_OPEN.into(), !advanced_open);
+                            .insert(WF_MODAL_FLAG_ADVANCED_OPEN.into(), next_open);
+                        if !next_open {
+                            this.ui_flags.insert("wf_editor_drag_hovered".into(), false);
+                        } else {
+                            this.window_active = true;
+                        }
+                        this.sync_recording_pause_state();
                         cx.notify();
                     })),
             )

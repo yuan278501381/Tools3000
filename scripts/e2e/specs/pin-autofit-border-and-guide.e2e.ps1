@@ -28,9 +28,23 @@ function Invoke-T3kE2ESpec {
     Write-Host "[OK] 截屏覆盖层已就绪 (${ovW}x${ovH})，发送 Esc 退出..."
 
     Start-Sleep -Milliseconds 120
+    $preEscLogLen = (Read-T3kLogText -Session $Session).Length
     Send-T3kKeyChord -Key 0x1B -Session $Session
     $ovGone = Wait-T3kWindowGone -Session $Session -ClassName "Tools3000_CaptureOverlay" -TimeoutMs 4000
     Assert-T3kCondition -Condition $ovGone -Message "按 Esc 后 Tools3000_CaptureOverlay 未能洁净关闭！"
+    # 确定性屏障：等待主线程完成 CaptureModal 全局热键解挂后再发 Pin Paste，消除高负载下窗口先隐、热键后恢复的竞态
+    $hkRestored = $false
+    $restoreDeadline = [Environment]::TickCount64 + 3000
+    while ([Environment]::TickCount64 -lt $restoreDeadline) {
+        $curLog = Read-T3kLogText -Session $Session
+        $deltaLog = if ($curLog.Length -gt $preEscLogLen) { $curLog.Substring($preEscLogLen) } else { "" }
+        if ($deltaLog -match 'Global hotkeys restored after closing capture overlay') {
+            $hkRestored = $true
+            break
+        }
+        Start-Sleep -Milliseconds 30
+    }
+    Assert-T3kCondition -Condition $hkRestored -Message "关闭截屏覆盖层后未在 3s 内恢复全局热键（CaptureModal 解挂超时）！"
 
     Write-Host "[2/4] 向系统剪贴板写入超大 3840x2160 (4K) 位图并触发 F3 (Pin Paste)..."
     $workRc = [T3kE2EWin32]::GetMonitorWorkAreaAtCursor()
@@ -44,8 +58,16 @@ function Invoke-T3kE2ESpec {
     Set-T3kClipboardBitmap -Width 3840 -Height 2160
     Start-Sleep -Milliseconds 80
 
+    $prePinLogLen = (Read-T3kLogText -Session $Session).Length
     [void](Invoke-T3kHotkeyByLogName -Session $Session -HotkeyName "Pin Paste")
     $pinHwnd = Wait-T3kWindow -Session $Session -ClassName "Tools3000_PinWindow" -TimeoutMs 5000
+    if ($pinHwnd -eq [IntPtr]::Zero) {
+        $hasExited = $Session.Process.HasExited
+        $exitCode = if ($hasExited) { "0x{0:X8}" -f ($Session.Process.ExitCode -band 0xFFFFFFFF) } else { "running" }
+        $tailLog = Read-T3kLogText -Session $Session
+        $pinDelta = if ($tailLog.Length -gt $prePinLogLen) { $tailLog.Substring($prePinLogLen) } else { $tailLog }
+        Write-Host "[DIAG] hasExited=$hasExited exitCode=$exitCode | Pin Paste 后沙箱日志增量:`n$pinDelta"
+    }
     Assert-T3kCondition -Condition ($pinHwnd -ne [IntPtr]::Zero) -Message "向剪贴板写入 3840x2160 位图后触发 Pin Paste，Tools3000_PinWindow 未出现！"
     Start-Sleep -Milliseconds 160
 

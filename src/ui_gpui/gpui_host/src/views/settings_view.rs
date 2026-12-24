@@ -29,7 +29,7 @@ use gpui_kit::component::{h_flex, v_flex, Sizable as _, Size, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, hsla, point, px, AnyElement, AppContext as _, Bounds, ClipboardItem,
-    Context, Div, ElementId, Entity, Focusable as _, FontWeight, InteractiveElement as _,
+    Context, Div, ElementId, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, PathBuilder, Pixels, Render, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -92,7 +92,11 @@ pub use self::settings_hotkey::{
     is_valid_recorded_hotkey_combo, parse_recorded_hotkey_ex, HotkeySafetyTier,
     RecordedHotkeyOutcome,
 };
-use self::settings_hotkey::inline_hotkey_allows_system_combos;
+use self::settings_hotkey::{
+    advance_double_modifier_tap, compute_recording_pause_state,
+    inline_hotkey_allows_system_combos, inline_hotkey_supports_double_modifier_tap,
+    RecordingPauseState,
+};
 #[path = "gesture_studio.rs"]
 pub(super) mod gesture_studio;
 #[path = "settings_system/mod.rs"]
@@ -1019,12 +1023,24 @@ pub struct SettingsAppView {
     pub(super) privacy_ping_preview: Value,
 
     // ── 顶部常驻搜索框 + 子页面/弹窗按需懒创建输入控件池 ──
+    pub(super) root_focus_handle: FocusHandle,
+    pub(super) window_active: bool,
+    last_sent_recording_pause: RecordingPauseState,
     pub(super) search_input: Entity<InputState>,
     pub(super) lazy_inputs: HashMap<LazyInputSlot, Entity<InputState>>,
     lazy_input_subs: HashMap<LazyInputSlot, Subscription>,
     main_scroll_handle: ScrollHandle,
     pub(super) whats_new_scroll: ScrollHandle,
+    pub(super) choice_dropdown_anchors: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    pub(super) choice_dropdown_scroll_handle: ScrollHandle,
+    pub(super) choice_dropdown_highlight_idx: Option<usize>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl gpui_kit::Focusable for SettingsAppView {
+    fn focus_handle(&self, _cx: &gpui_kit::App) -> FocusHandle {
+        self.root_focus_handle.clone()
+    }
 }
 
 impl SettingsAppView {
@@ -1037,6 +1053,7 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let root_focus_handle = cx.focus_handle();
         let search_ph = i18n::t_or(
             "sidebar.searchPlaceholder",
             "搜索设置或快捷键...",
@@ -1071,7 +1088,7 @@ impl SettingsAppView {
                 && (key.eq_ignore_ascii_case("b") || key.eq_ignore_ascii_case("k")))
                 || is_ui_scale_shortcut
                 || key.eq_ignore_ascii_case("escape");
-            let (is_recording, should_handle, feedback_form_active) = weak_self
+            let (is_recording, should_handle, feedback_form_active, choice_dd_key) = weak_self
                 .upgrade()
                 .map(|ent| {
                     let s = ent.read(cx);
@@ -1082,9 +1099,16 @@ impl SettingsAppView {
                         && matches!(s.active_modal, Some(ActiveModal::Feedback))
                         && s.feedback_result.is_none()
                         && !s.ui_flags.get("fb_preview_open").copied().unwrap_or(false);
-                    (rec, rec || modal_esc || is_global_shortcut, fb_form)
+                    let dd_active = !rec && s.should_intercept_choice_dropdown_key(key);
+                    (rec, rec || modal_esc || is_global_shortcut, fb_form, dd_active)
                 })
-                .unwrap_or((false, false, false));
+                .unwrap_or((false, false, false, false));
+
+            if choice_dd_key {
+                let _ = weak_self.update(cx, |this, cx| { this.handle_choice_dropdown_key_down(key, window, cx); });
+                cx.stop_propagation();
+                return;
+            }
 
             // 反馈弹窗表单态单点 Ctrl+V 快捷贴图：
             // 1) 剪贴板有纯文本时完全放行给输入框，绝不劫持文字粘贴；
@@ -1136,6 +1160,8 @@ impl SettingsAppView {
 
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                this.window_active = true;
+                this.sync_recording_pause_state();
                 let color_changed =
                     crate::window_shell::sync_color_profile_for_window_title("Tools3000 设置中心");
                 let scale_changed =
@@ -1153,7 +1179,8 @@ impl SettingsAppView {
                     );
                 }
             } else {
-                this.cancel_hotkey_recording(cx);
+                this.window_active = false;
+                this.cancel_all_input_recordings(cx);
                 crate::window_shell::save_settings_window_placement("Tools3000 设置中心");
             }
         }));
@@ -1166,7 +1193,8 @@ impl SettingsAppView {
             if !is_ipc_connected() {
                 if weak_close
                     .update(cx, |this, cx| {
-                        this.cancel_hotkey_recording(cx);
+                        this.window_active = false;
+                        this.cancel_all_input_recordings(cx);
                     })
                     .is_err()
                 {}
@@ -1181,7 +1209,7 @@ impl SettingsAppView {
             call_rpc_fire_and_forget(
                 "settings",
                 "hotkey.setPaused",
-                json!({ "paused": false, "nativeCapture": false }),
+                RecordingPauseState::default().to_rpc_params(),
             );
             true
         });
@@ -1515,11 +1543,17 @@ impl SettingsAppView {
             system_info: json!({}),
             update_state: json!({}),
             privacy_ping_preview: json!({}),
+            root_focus_handle,
+            window_active: true,
+            last_sent_recording_pause: RecordingPauseState::default(),
             search_input,
             lazy_inputs: HashMap::new(),
             lazy_input_subs: HashMap::new(),
             main_scroll_handle: ScrollHandle::new(),
             whats_new_scroll: ScrollHandle::new(),
+            choice_dropdown_anchors: std::rc::Rc::new(std::cell::RefCell::new(HashMap::new())),
+            choice_dropdown_scroll_handle: ScrollHandle::new(),
+            choice_dropdown_highlight_idx: None,
             _subscriptions: subs,
         };
         view.refresh_todo_local_state();
@@ -1666,6 +1700,7 @@ impl SettingsAppView {
             || self.ui_flags.get("gst_screen_recording").copied().unwrap_or(false)
             || self.recording_hotkey.is_some()
             || self.inline_hotkey_target.is_some()
+            || self.is_workflow_drag_recording()
             || self.active_modal.is_some()
             || self.gesture_editor_open
             || self.wf_create_open
@@ -1867,7 +1902,8 @@ impl SettingsAppView {
     }
 
     pub fn hide_self(&mut self, cx: &mut Context<Self>) {
-        self.cancel_hotkey_recording(cx);
+        self.window_active = false;
+        self.cancel_all_input_recordings(cx);
         self.active_modal = None;
         self.active_topbar_popover = None;
         crate::window_shell::save_settings_window_placement("Tools3000 设置中心");
@@ -1924,9 +1960,8 @@ impl SettingsAppView {
     }
 
     pub fn navigate(&mut self, page: &str, sub_tab: Option<String>, cx: &mut Context<Self>) {
-        if self.recording_hotkey.is_some() || self.inline_hotkey_target.is_some() {
-            self.cancel_hotkey_recording(cx);
-        }
+        self.cancel_all_input_recordings(cx);
+        self.close_choice_dropdown(cx);
         let prev_page = self.active_page.clone();
         let target = if find_page_by_id(page).is_some() { page } else { "general" };
         if prev_page != target {
@@ -2744,36 +2779,6 @@ impl SettingsAppView {
         }
 
         self.request_process_icons_for(names, cx);
-    }
-
-    /// 反馈弹窗表单态单点 Ctrl+V 贴图执行器（由顶层 intercept_keystrokes 在确认无纯文本后调用）
-    fn trigger_feedback_clipboard_image_paste(&mut self, cx: &mut Context<Self>) {
-        let cur_count = count_feedback_screenshots_from_strings(&self.ui_strings);
-        if cur_count >= 5 {
-            self.toast_text = Some((
-                i18n::t_or_str(
-                    "",
-                    "已附满 5 张截图，请先移除不需要的图片后再添加",
-                    "Maximum of 5 screenshots reached; remove one before adding another",
-                ),
-                true,
-            ));
-            cx.notify();
-            return;
-        }
-        if !is_ipc_connected() {
-            self.toast_text = Some((
-                i18n::t_or_str(
-                    "",
-                    "独立预览模式无法读取系统剪贴板图片",
-                    "Cannot read system clipboard image in standalone preview mode",
-                ),
-                true,
-            ));
-            cx.notify();
-            return;
-        }
-        self.fetch_rpc_into("__fb_clip_img", "feedback.readClipboardImage", json!({}), cx);
     }
 
     // ── 异步 IPC 数据拉取与回包消费 ────────────────────────────────────────
@@ -4437,6 +4442,9 @@ impl SettingsAppView {
     }
 
     pub(super) fn cancel_hotkey_recording_from_outside_mouse_down(&mut self, cx: &mut Context<Self>) {
+        if self.is_workflow_drag_recording() {
+            self.cancel_workflow_drag_recording(cx);
+        }
         if let Some(active_tag) = self
             .recording_hotkey
             .as_ref()
@@ -4450,20 +4458,110 @@ impl SettingsAppView {
         }
     }
 
-    pub(super) fn begin_hotkey_recording(&mut self, hotkey_name: String, cx: &mut Context<Self>) {
+    pub(super) fn is_workflow_drag_recording(&self) -> bool {
+        self.ui_strings
+            .get("wf_recording_drag_id")
+            .is_some_and(|s| !s.is_empty())
+    }
+
+    pub(super) fn is_workflow_editor_drag_zone_active(&self) -> bool {
+        if !self.wf_create_open || self.active_page != "workflows" {
+            return false;
+        }
+        let draft_input = self
+            .ui_strings
+            .get("wf_draft_input")
+            .map(String::as_str)
+            .unwrap_or(self.wf_new_input)
+            .trim();
+        if draft_input != "region_capture" {
+            return false;
+        }
+        self.ui_flags
+            .get("wf_advanced_open")
+            .copied()
+            .unwrap_or(false)
+            || self
+                .ui_flags
+                .get("wf_editor_drag_hovered")
+                .copied()
+                .unwrap_or(false)
+    }
+
+    /// 幂等同步全局静默录制状态到 C++ 后端（同时管控键盘热键、原生录键、鼠标手势/拖框/改键与 WindowKit Alt-Drag）
+    pub(super) fn sync_recording_pause_state(&mut self) {
+        let desired = compute_recording_pause_state(
+            self.window_active,
+            self.recording_hotkey.as_deref(),
+            self.inline_hotkey_target.as_deref(),
+            self.is_workflow_drag_recording(),
+            self.is_workflow_editor_drag_zone_active(),
+        );
+        if desired == self.last_sent_recording_pause {
+            return;
+        }
+        self.last_sent_recording_pause = desired;
+        if is_ipc_connected() {
+            call_rpc_fire_and_forget("settings", "hotkey.setPaused", desired.to_rpc_params());
+        }
+    }
+
+    /// 进入动作流卡片行内拖框录制态（强制聚焦根容器支持 Esc 取消，并同步静默后端鼠标钩子与 WindowKit）
+    pub(super) fn begin_workflow_drag_recording(
+        &mut self,
+        wf_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.recording_hotkey = None;
+        self.inline_hotkey_target = None;
+        self.inline_hotkey_allow_single = false;
+        self.last_mod_tap = None;
+        self.mouse_down_cancelled_recording = None;
+        self.window_active = true;
+        self.ui_strings.insert("wf_recording_drag_id".into(), wf_id);
+        window.focus(&self.root_focus_handle, cx);
+        self.sync_recording_pause_state();
+        cx.notify();
+    }
+
+    /// 退出动作流卡片行内拖框录制态并幂等恢复后端鼠标钩子
+    pub(super) fn cancel_workflow_drag_recording(&mut self, cx: &mut Context<Self>) {
+        let had = self.ui_strings.remove("wf_recording_drag_id").is_some();
+        self.sync_recording_pause_state();
+        if had {
+            cx.notify();
+        }
+    }
+
+    /// 切页 / 失焦 / 隐藏 / 关闭时一次性清理全部快捷键与拖框录制态，并保证后端 100% 幂等恢复
+    pub(super) fn cancel_all_input_recordings(&mut self, cx: &mut Context<Self>) {
+        let had_drag = self.ui_strings.remove("wf_recording_drag_id").is_some();
+        self.ui_flags.insert("wf_editor_drag_hovered".into(), false);
+        self.cancel_hotkey_recording(cx);
+        self.sync_recording_pause_state();
+        if had_drag {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn begin_hotkey_recording(
+        &mut self,
+        hotkey_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.consume_matching_mouse_down_cancel(&format!("global:{hotkey_name}")) {
             return;
         }
+        self.ui_strings.remove("wf_recording_drag_id");
         self.inline_hotkey_target = None;
+        self.inline_hotkey_allow_single = false;
         self.last_mod_tap = None;
+        self.window_active = true;
         self.recording_hotkey = Some(hotkey_name.clone());
-        if is_ipc_connected() {
-            call_rpc_fire_and_forget(
-                "settings",
-                "hotkey.setPaused",
-                json!({ "paused": true, "nativeCapture": true, "allowSystemCombos": false }),
-            );
-        }
+        window.focus(&self.root_focus_handle, cx);
+        self.sync_recording_pause_state();
         let disp = resolve_hotkey_display_name_i18n(&hotkey_name, &i18n::current_settings_i18n());
         self.toast_text = Some((
             fmt_bilingual(
@@ -4476,33 +4574,34 @@ impl SettingsAppView {
         cx.notify();
     }
 
-    /// 通用内联录键器入口（供截图内 5 键、手势热键、触发角、改键、对话框、远控与搜索预览统一调用）
+    /// 通用内联录键器入口（供动作流、窗口管理、截图内 5 键、手势热键、触发角、改键、对话框、远控与搜索预览统一调用）
     pub(super) fn begin_inline_hotkey_recording(
         &mut self,
         target: impl Into<String>,
         allow_single_key: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let t = target.into();
         if self.consume_matching_mouse_down_cancel(&format!("inline:{t}")) {
             return;
         }
+        self.ui_strings.remove("wf_recording_drag_id");
         self.recording_hotkey = None;
         self.last_mod_tap = None;
-        let allow_system_combos = inline_hotkey_allows_system_combos(&t);
         let allow_mouse = pages_media::capture_toolbar::inline_hotkey_allows_mouse_button(&t);
+        let supports_double_mod =
+            inline_hotkey_supports_double_modifier_tap(&t, allow_single_key);
+        self.window_active = true;
         self.inline_hotkey_target = Some(t);
         self.inline_hotkey_allow_single = allow_single_key;
-        if is_ipc_connected() {
-            call_rpc_fire_and_forget(
-                "settings",
-                "hotkey.setPaused",
-                json!({ "paused": true, "nativeCapture": true, "allowSystemCombos": allow_system_combos }),
-            );
-        }
+        window.focus(&self.root_focus_handle, cx);
+        self.sync_recording_pause_state();
         self.toast_text = Some((
             if allow_mouse {
                 i18n::t_or_str("", "正在录制快捷键，请按下键盘按键、鼠标中键或侧键（Backspace 清空 · Esc 取消）", "Recording shortcut: press key, middle click, or mouse X1/X2 (Backspace to clear · Esc to cancel)")
+            } else if supports_double_mod {
+                i18n::t_or_str("", "正在录制快捷键，请按下目标组合键或双击 Ctrl/Alt/Shift（Backspace 清空 · Esc 取消）", "Recording shortcut: press target combo or double-tap Ctrl/Alt/Shift (Backspace to clear · Esc to cancel)")
             } else {
                 i18n::t_or_str("", "正在录制快捷键，请按下目标按键组合（Backspace 清空 · Esc 取消）", "Recording shortcut: press target key combo (Backspace to clear · Esc to cancel)")
             },
@@ -4563,13 +4662,7 @@ impl SettingsAppView {
         self.inline_hotkey_allow_single = false;
         self.last_mod_tap = None;
         self.mouse_down_cancelled_recording = None;
-        if is_ipc_connected() {
-            call_rpc_fire_and_forget(
-                "settings",
-                "hotkey.setPaused",
-                json!({ "paused": false, "nativeCapture": false }),
-            );
-        }
+        self.sync_recording_pause_state();
         if !combo.is_empty() && !is_valid_recorded_hotkey_combo(combo) {
             cx.notify();
             return;
@@ -4740,14 +4833,8 @@ impl SettingsAppView {
         let had = self.recording_hotkey.take().is_some() || self.inline_hotkey_target.take().is_some();
         self.last_mod_tap = None;
         self.inline_hotkey_allow_single = false;
+        self.sync_recording_pause_state();
         if had {
-            if is_ipc_connected() {
-                call_rpc_fire_and_forget(
-                    "settings",
-                    "hotkey.setPaused",
-                    json!({ "paused": false, "nativeCapture": false }),
-                );
-            }
             self.toast_text = Some((
                 i18n::t_or_str("", "已取消快捷键录制", "Cancelled shortcut recording"),
                 false,
@@ -4766,13 +4853,7 @@ impl SettingsAppView {
         self.last_mod_tap = None;
         self.mouse_down_cancelled_recording = None;
         let disp = resolve_hotkey_display_name_i18n(hotkey_name, &i18n::current_settings_i18n());
-        if is_ipc_connected() {
-            call_rpc_fire_and_forget(
-                "settings",
-                "hotkey.setPaused",
-                json!({ "paused": false, "nativeCapture": false }),
-            );
-        }
+        self.sync_recording_pause_state();
 
         // 全局热键高危键分级拦截：非法保留虚键 (如 0xE8/0xFF) 与 HardBlocked 直接拒绝；DangerousCommon 弹二次确认框
         if !combo.is_empty() {
@@ -5010,14 +5091,13 @@ impl SettingsAppView {
                 return;
             }
             if let Some(mod_name) = detect_solo_modifier(ev) {
-                let now = std::time::Instant::now();
-                if let Some((prev_mod, prev_at)) = self.last_mod_tap {
-                    if prev_mod == mod_name && now.duration_since(prev_at) <= Duration::from_millis(450) {
-                        self.apply_hotkey_binding(&hk_name, &format!("Double+{mod_name}"), cx);
-                        return;
-                    }
+                let (double_combo, next_pending) =
+                    advance_double_modifier_tap(self.last_mod_tap, mod_name, std::time::Instant::now());
+                self.last_mod_tap = next_pending;
+                if let Some(combo) = double_combo {
+                    self.apply_hotkey_binding(&hk_name, &combo, cx);
+                    return;
                 }
-                self.last_mod_tap = Some((mod_name, now));
                 self.toast_text = Some((
                     fmt_bilingual(
                         "再按一次 {{mod}} 即可录制为 Double+{{mod}}，或直接配合其他键按下",
@@ -5061,6 +5141,30 @@ impl SettingsAppView {
                 self.finish_inline_hotkey_recording(&target, "", cx);
                 return;
             }
+            if inline_hotkey_supports_double_modifier_tap(&target, self.inline_hotkey_allow_single) {
+                if let Some(mod_name) = detect_solo_modifier(ev) {
+                    let (double_combo, next_pending) = advance_double_modifier_tap(
+                        self.last_mod_tap,
+                        mod_name,
+                        std::time::Instant::now(),
+                    );
+                    self.last_mod_tap = next_pending;
+                    if let Some(combo) = double_combo {
+                        self.finish_inline_hotkey_recording(&target, &combo, cx);
+                        return;
+                    }
+                    self.toast_text = Some((
+                        fmt_bilingual(
+                            "再按一次 {{mod}} 即可录制为 Double+{{mod}}，或直接配合其他键按下",
+                            "Press {{mod}} again to bind Double+{{mod}}, or press another key together",
+                            &[("mod", mod_name)],
+                        ),
+                        false,
+                    ));
+                    cx.notify();
+                    return;
+                }
+            }
             match parse_recorded_hotkey_ex(ev, self.inline_hotkey_allow_single) {
                 RecordedHotkeyOutcome::Combo(combo) => {
                     if combo == "Win" && !inline_hotkey_allows_system_combos(&target) {
@@ -5083,6 +5187,11 @@ impl SettingsAppView {
             }
             return;
         }
+        // 1.2 动作流卡片行内拖框录制态按 Esc 立即取消并恢复后端鼠标钩子
+        if key == "escape" && self.is_workflow_drag_recording() {
+            self.cancel_workflow_drag_recording(cx);
+            return;
+        }
         // 在按键统计页按下任意键（含 CapsLock/NumLock/ScrollLock）时即时同步锁定灯
         if self.active_page == "stats" && is_ipc_connected() {
             let low = key.to_ascii_lowercase();
@@ -5096,8 +5205,7 @@ impl SettingsAppView {
             cx.notify();
             return;
         }
-        if self.open_choice_dropdown_id().is_some() && key == "escape" {
-            self.close_choice_dropdown(cx);
+        if self.handle_choice_dropdown_key_down(key, window, cx) {
             return;
         }
         // 1.52 翻译页内「添加翻译服务」分组面板打开时按 Esc 关闭
@@ -5707,7 +5815,6 @@ impl SettingsAppView {
                 && !choice_use_dropdown)
             || matches!(def.kind, ControlKind::PathPicker | ControlKind::ColorPicker)
             || (def.kind == ControlKind::TextInput && !is_inline_hk);
-        let mut choice_dropdown_panel: Option<AnyElement> = None;
 
         let control_el = match def.kind {
             ControlKind::Toggle => {
@@ -5843,21 +5950,10 @@ impl SettingsAppView {
                     )
                     .into_any_element()
             }
-            ControlKind::Choice => {
-                let (el, panel) = self.render_choice_control(
-                    def,
-                    &val,
-                    &choice_labels,
-                    choice_use_dropdown,
-                    choice_dropdown_open,
-                    choice_use_inline_segmented,
-                    is_narrow,
-                    pal,
-                    cx,
-                );
-                choice_dropdown_panel = panel;
-                el
-            }
+            ControlKind::Choice => self.render_choice_control(
+                def, &val, &choice_labels, choice_use_dropdown, choice_dropdown_open,
+                choice_use_inline_segmented, is_narrow, pal, cx,
+            ),
             ControlKind::TextInput => {
                 let cur_str = resolve_setting_display_string(&val);
                 if is_inline_hk {
@@ -5890,13 +5986,14 @@ impl SettingsAppView {
                                         pal,
                                     )
                                     .tooltip(move |w, cx| Tooltip::new(inline_slot_tip.clone()).build(w, cx))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         if is_rec_inline {
                                             this.cancel_hotkey_recording(cx);
                                         } else {
                                             this.begin_inline_hotkey_recording(
                                                 tk.clone(),
                                                 allow_single,
+                                                window,
                                                 cx,
                                             );
                                         }
@@ -6446,9 +6543,7 @@ impl SettingsAppView {
                     .child(wrapped_control),
             )
         };
-        shell
-            .when_some(choice_dropdown_panel, |col, panel| col.child(panel))
-            .into_any_element()
+        shell.into_any_element()
     }
 
     // ── Linear × macOS × Arke 静谧精致导航侧栏（232px 展开态 / 52px 紧凑图标导轨，全面支持 RTL 镜像） ──
@@ -7444,8 +7539,11 @@ impl Render for SettingsAppView {
             &[("mb", ram_val_s.as_str())],
         );
 
+        self.sync_recording_pause_state();
+
         v_flex()
             .id("settings-root-container")
+            .track_focus(&self.root_focus_handle)
             .size_full()
             .relative()
             .bg(pal.window_bg)
@@ -7792,6 +7890,11 @@ impl Render for SettingsAppView {
                     None
                 },
                 |root, pop_el| root.child(pop_el),
+            )
+            // 4.5 设置项 >=7 项顶层浮层下拉菜单 Portal（0 布局抖动 / 0 裁切 / 常驻纤细滚动条）
+            .when_some(
+                self.render_choice_dropdown_overlay(pal, f32::from(viewport_w), f32::from(viewport_h), cx),
+                |root, dd_el| root.child(dd_el),
             )
             // 5. 手势规则新建 / 编辑居中悬浮模态窗（独立于列表滚动条，随时点击即在屏幕正中呈现）
             .when_some(

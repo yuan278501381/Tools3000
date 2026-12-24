@@ -16,6 +16,7 @@
 
 mod assets_icons;
 mod color_management;
+mod floating_dropdown;
 mod host_router;
 mod i18n;
 mod ipc_errors;

@@ -187,7 +187,7 @@ MouseHook::~MouseHook() {
 }
 
 bool MouseHook::isPaused() const {
-    return m_paused.load(std::memory_order_relaxed);
+    return m_paused.load(std::memory_order_acquire);
 }
 
 bool MouseHook::isInstalled() const {
@@ -377,7 +377,7 @@ void MouseHook::fastDetachForOsShutdown() noexcept {
 }
 
 void MouseHook::setPaused(bool paused) {
-    m_paused.store(paused, std::memory_order_relaxed);
+    m_paused.store(paused, std::memory_order_release);
 }
 
 void MouseHook::setFullscreenSuspended(bool suspended) {
@@ -655,8 +655,8 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
         }
     }
 
-    if (!self.m_paused.load(std::memory_order_relaxed) &&
-        !self.m_fullscreenSuspended.load(std::memory_order_relaxed)) {
+    if (!self.m_paused.load(std::memory_order_acquire) &&
+        !self.m_fullscreenSuspended.load(std::memory_order_acquire)) {
         struct ActiveHookCallGuard {
             std::atomic<uint32_t>& counter;
             explicit ActiveHookCallGuard(std::atomic<uint32_t>& c) noexcept : counter(c) {

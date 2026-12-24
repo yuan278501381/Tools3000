@@ -518,6 +518,7 @@ impl SettingsAppView {
     ) {
         let norm = normalize_mouse_drag_trigger(next_trigger);
         self.ui_strings.remove("wf_recording_drag_id");
+        self.sync_recording_pause_state();
 
         if self.workflows_catalog.is_empty() {
             self.workflows_catalog = fallback_builtin_workflows();
@@ -851,23 +852,31 @@ impl SettingsAppView {
         let norm_drag = normalize_mouse_drag_trigger(draft_mouse_drag);
         let conflict =
             detect_windowkit_alt_drag_conflict(&norm_drag, self.domains.get("window_manager"));
-        let capture_zone = self.render_interactive_drag_capture_zone(
-            "wf-editor-drag-capture",
-            &norm_drag,
-            |this, captured, _, cx| {
-                let lbl = format_mouse_drag_trigger_label(&captured);
-                this.ui_strings.insert("wf_draft_mouse_drag".into(), captured);
-                let tmpl = i18n::t_or_str(
-                    "workflows.drag_editor_captured_toast",
-                    "已录制草稿拖框触发：{{trigger}}",
-                    "Recorded draft drag trigger: {{trigger}}",
-                );
-                this.toast_text = Some((fmt_tpl(&tmpl, &[("trigger", lbl.as_str())]), false));
-                cx.notify();
-            },
-            pal,
-            cx,
-        );
+        let capture_zone = self
+            .render_interactive_drag_capture_zone(
+                "wf-editor-drag-capture",
+                &norm_drag,
+                |this, captured, _, cx| {
+                    let lbl = format_mouse_drag_trigger_label(&captured);
+                    this.ui_strings.insert("wf_draft_mouse_drag".into(), captured);
+                    let tmpl = i18n::t_or_str(
+                        "workflows.drag_editor_captured_toast",
+                        "已录制草稿拖框触发：{{trigger}}",
+                        "Recorded draft drag trigger: {{trigger}}",
+                    );
+                    this.toast_text = Some((fmt_tpl(&tmpl, &[("trigger", lbl.as_str())]), false));
+                    cx.notify();
+                },
+                pal,
+                cx,
+            )
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                this.ui_flags.insert("wf_editor_drag_hovered".into(), *hovered);
+                if *hovered {
+                    this.window_active = true;
+                }
+                this.sync_recording_pause_state();
+            }));
         let conflict_el = conflict.as_ref().map(|info| {
             let suggested = info.suggested_trigger;
             self.render_drag_conflict_banner(
@@ -1034,19 +1043,16 @@ impl SettingsAppView {
                             slot.border_color(pal.warning)
                         })
                         .tooltip(move |w, cx| Tooltip::new(drag_tip.clone()).build(w, cx))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             if is_drag_recording {
-                                this.ui_strings.remove("wf_recording_drag_id");
+                                this.cancel_workflow_drag_recording(cx);
                             } else {
-                                if this.recording_hotkey.is_some()
-                                    || this.inline_hotkey_target.is_some()
-                                {
-                                    this.cancel_hotkey_recording(cx);
-                                }
-                                this.ui_strings
-                                    .insert("wf_recording_drag_id".into(), id_rec_toggle.clone());
+                                this.begin_workflow_drag_recording(
+                                    id_rec_toggle.clone(),
+                                    window,
+                                    cx,
+                                );
                             }
-                            cx.notify();
                         }))
                         .child(if is_drag_recording {
                             h_dir()
@@ -1187,6 +1193,9 @@ impl SettingsAppView {
             .border_1()
             .border_color(pal.accent_border)
             .gap(px(8.5))
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(capture_zone)
             .child(
                 h_dir()
@@ -1265,8 +1274,7 @@ impl SettingsAppView {
                                 .ghost()
                                 .icon(t3k_btn_icon("x"))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ui_strings.remove("wf_recording_drag_id");
-                                    cx.notify();
+                                    this.cancel_workflow_drag_recording(cx);
                                 })),
                             ),
                     ),

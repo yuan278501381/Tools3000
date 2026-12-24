@@ -17,9 +17,17 @@
 #include "capture/PinFloatingBarWindow.h"
 #include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinZoomStage.h"
+#include "core/config/ConfigManager.h"
 #include "core/i18n/UiI18n.h"
+#include "core/utils/DpiUtils.h"
 
 namespace tools3000::capture {
+
+PinZoomAnchorMode PinWindow::configuredZoomAnchorMode() noexcept {
+    return PinZoomPolicy::parsePinZoomAnchorMode(
+        tools3000::core::ConfigManager::instance().get<std::string>(
+            "/capture/pinZoomAnchorMode", "cursor"));
+}
 
 void PinWindow::releaseZoomStage() noexcept {
     if (m_hwnd && IsWindow(m_hwnd)) {
@@ -264,6 +272,8 @@ void PinWindow::handleZoomWheel(int delta, POINT cursorScreenPt, bool hasCursorP
         return;
     }
 
+    const PinZoomAnchorMode anchorMode = configuredZoomAnchorMode();
+
     // 精细微调轨（Alt + 滚轮 ±1%）：零舞台原地直通落位，不隐藏边框/阴影/备注条，无阻尼发肉与黑白闪切 (#393)
     if (PinZoomPolicy::shouldUseDirectFineZoomPath(fineMode)) {
         if (m_zoomAnimating || m_zoomStageActive) {
@@ -286,7 +296,8 @@ void PinWindow::handleZoomWheel(int delta, POINT cursorScreenPt, bool hasCursorP
             static_cast<double>(cursorScreenPt.x),
             static_cast<double>(cursorScreenPt.y),
             hasCursorPt,
-            nowTick);
+            nowTick,
+            anchorMode);
 
         m_dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
         m_zoomFineMode = true;
@@ -357,30 +368,32 @@ void PinWindow::handleZoomWheel(int delta, POINT cursorScreenPt, bool hasCursorP
         curH = std::clamp(static_cast<double>(m_origHeight) * m_zoomCurScale, 1.0, kMaxSafeWindowDim);
     }
 
-    // 锚点零漂移与零跳变规则：
-    // - 原地快速连滚（光标移动 <= 1px）：保持原有浮点 (anchorX, anchorY, relX, relY) 0.000px 漂移；
-    // - 滚轮中途光标移至新点：由当前浮点矩形反算新 (relX, relY)，确保画面 0.000px 零跳变。
+    // 锚点零漂移与零跳变规则（统一受 /capture/pinZoomAnchorMode 驱动）：
+    // - 同模式下原地连滚（Cursor 模式光标位移 <= 1px；Center/TopLeft 模式全程锁定同一浮点锚点）：0.000px 零漂移；
+    // - 光标移至新点或运行期切换锚点模式：由当前高精度浮点矩形反算新 (relX, relY)，确保画面 0.000px 零跳变。
+    const bool sameAnchorMode = (m_zoomAnchorMode == anchorMode);
     const bool keepExistingAnchor =
-        m_zoomAnimating && hasCursorPt &&
-        std::abs(static_cast<double>(cursorScreenPt.x) - m_zoomAnchorX) <= 1.0 &&
-        std::abs(static_cast<double>(cursorScreenPt.y) - m_zoomAnchorY) <= 1.0;
+        m_zoomAnimating && sameAnchorMode &&
+        (anchorMode != PinZoomAnchorMode::Cursor ||
+         (hasCursorPt &&
+          std::abs(static_cast<double>(cursorScreenPt.x) - m_zoomAnchorX) <= 1.0 &&
+          std::abs(static_cast<double>(cursorScreenPt.y) - m_zoomAnchorY) <= 1.0));
 
     if (!keepExistingAnchor) {
-        const double cx = static_cast<double>(cursorScreenPt.x);
-        const double cy = static_cast<double>(cursorScreenPt.y);
-        if (hasCursorPt &&
-            cx >= curLeft && cx <= curLeft + curW &&
-            cy >= curTop && cy <= curTop + curH) {
-            m_zoomAnchorX = cx;
-            m_zoomAnchorY = cy;
-            m_zoomAnchorRelX = (cx - curLeft) / curW;
-            m_zoomAnchorRelY = (cy - curTop) / curH;
-        } else {
-            m_zoomAnchorX = curLeft + curW * 0.5;
-            m_zoomAnchorY = curTop + curH * 0.5;
-            m_zoomAnchorRelX = 0.5;
-            m_zoomAnchorRelY = 0.5;
-        }
+        const auto resolved = PinZoomPolicy::computeZoomAnchorForMode(
+            anchorMode,
+            curLeft,
+            curTop,
+            curW,
+            curH,
+            static_cast<double>(cursorScreenPt.x),
+            static_cast<double>(cursorScreenPt.y),
+            hasCursorPt);
+        m_zoomAnchorX = resolved.anchorX;
+        m_zoomAnchorY = resolved.anchorY;
+        m_zoomAnchorRelX = resolved.relX;
+        m_zoomAnchorRelY = resolved.relY;
+        m_zoomAnchorMode = anchorMode;
     }
 
     m_zoomTargetScale = newTarget;
@@ -706,7 +719,7 @@ void PinWindow::stepZoomAnimation() {
         /*finalFrame=*/false);
 }
 
-void PinWindow::setScale(float scale, bool fineMode) {
+void PinWindow::setScale(float scale, bool fineMode, bool preserveOrigin) {
     stopZoomAnimation(false);
     m_directZoomAnchor.reset();
     const float clamped = std::clamp(scale, static_cast<float>(PinZoomPolicy::kMinScale), static_cast<float>(PinZoomPolicy::kMaxScale));
@@ -719,14 +732,59 @@ void PinWindow::setScale(float scale, bool fineMode) {
         if (m_folded) {
             return;
         }
-        int w = (std::max)(1, static_cast<int>(std::llround(static_cast<double>(m_origWidth) * m_scale)));
-        int h = (std::max)(1, static_cast<int>(std::llround(static_cast<double>(m_origHeight) * m_scale)));
-        SetWindowPos(m_hwnd, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        const int w = (std::max)(1, static_cast<int>(std::llround(static_cast<double>(m_origWidth) * m_scale)));
+        const int h = (std::max)(1, static_cast<int>(std::llround(static_cast<double>(m_origHeight) * m_scale)));
+        const bool isVisible = IsWindowVisible(m_hwnd) != FALSE;
+
+        RECT curRc{};
+        const bool haveRect = GetWindowRect(m_hwnd, &curRc) != FALSE;
+        UINT swpFlags = SWP_NOZORDER | SWP_NOACTIVATE;
+        int targetLeft = 0;
+        int targetTop = 0;
+
+        if (!isVisible || preserveOrigin || !haveRect) {
+            swpFlags |= SWP_NOMOVE;
+        } else {
+            const PinZoomAnchorMode anchorMode = configuredZoomAnchorMode();
+            POINT cursorPt{};
+            const bool hasCursorPt =
+                (anchorMode == PinZoomAnchorMode::Cursor) &&
+                (GetCursorPos(&cursorPt) != FALSE);
+            HMONITOR mon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+            const RECT workRc = tools3000::core::dpi::workArea(mon);
+            const PinZoomPolicy::PinDirectZoomRect workRect{
+                workRc.left, workRc.top, workRc.right - workRc.left, workRc.bottom - workRc.top};
+            const PinZoomPolicy::PinDirectZoomRect curWinRect{
+                curRc.left, curRc.top, curRc.right - curRc.left, curRc.bottom - curRc.top};
+            const PinZoomPolicy::PinScaledOrigin origin = PinZoomPolicy::computeScaledWindowOriginForMode(
+                anchorMode,
+                curWinRect,
+                w,
+                h,
+                static_cast<double>(cursorPt.x),
+                static_cast<double>(cursorPt.y),
+                hasCursorPt,
+                &workRect);
+            targetLeft = origin.left;
+            targetTop = origin.top;
+            if (targetLeft == curRc.left && targetTop == curRc.top) {
+                swpFlags |= SWP_NOMOVE;
+            }
+        }
+
+        SetWindowPos(m_hwnd, nullptr, targetLeft, targetTop, w, h, swpFlags);
+        if ((swpFlags & SWP_NOMOVE) == 0) {
+            m_zoomCurLeft = static_cast<double>(targetLeft);
+            m_zoomCurTop = static_cast<double>(targetTop);
+        } else if (haveRect) {
+            m_zoomCurLeft = static_cast<double>(curRc.left);
+            m_zoomCurTop = static_cast<double>(curRc.top);
+        }
         updateWindowCornerRegion();
 
         resizeRenderTarget(w, h);
         syncUploadedTextureResolutionIfNeeded(w, h);
-        if (changed && IsWindowVisible(m_hwnd)) {
+        if (changed && isVisible) {
             const wchar_t* finePrefix = tools3000::core::trWCstrFor(tools3000::core::isUiLanguageChinese(), L"微调", L"Fine");
             showTransientHudBadge(
                 PinZoomPolicy::formatPinZoomHudText(m_scale, m_origWidth, m_origHeight, fineMode, static_cast<float>(w), m_dpiScale, finePrefix),

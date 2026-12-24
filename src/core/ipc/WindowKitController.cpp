@@ -2408,32 +2408,32 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
     return {{"success", true}, {"action", actionName}};
 }
 
-void WindowKitController::syncMutedFlags(bool fullscreenMuted, bool remoteMuted) {
-    const uint32_t newFlags = (fullscreenMuted ? 0x01u : 0u) | (remoteMuted ? 0x02u : 0u);
-    const uint32_t prev = m_mutedFlags.exchange(newFlags, std::memory_order_acq_rel);
-    if (prev == newFlags) return;
-    if (!m_shouldRun.load(std::memory_order_acquire)) return;
-
-    std::lock_guard lock(m_mutex);
-    if (isProcessAliveLocked()) {
-        postControlMessageLocked(kWindowKitMsgSetMutedFlags, static_cast<WPARAM>(newFlags), 0);
-    }
-}
-
-void WindowKitController::setRemoteMuted(bool remoteMuted) {
+void WindowKitController::updateMutedFlagBits(uint32_t clearMask, uint32_t setMask) {
     uint32_t cur = m_mutedFlags.load(std::memory_order_acquire);
     uint32_t next = 0;
     do {
-        next = remoteMuted ? (cur | 0x02u) : (cur & ~0x02u);
+        next = (cur & ~clearMask) | setMask;
         if (next == cur) return;
-    } while (!m_mutedFlags.compare_exchange_weak(cur, next, std::memory_order_acq_rel, std::memory_order_acquire));
+    } while (!m_mutedFlags.compare_exchange_weak(
+        cur, next, std::memory_order_acq_rel, std::memory_order_acquire));
 
     if (!m_shouldRun.load(std::memory_order_acquire)) return;
-
     std::lock_guard lock(m_mutex);
     if (isProcessAliveLocked()) {
         postControlMessageLocked(kWindowKitMsgSetMutedFlags, static_cast<WPARAM>(next), 0);
     }
+}
+
+void WindowKitController::syncMutedFlags(bool fullscreenMuted, bool remoteMuted) {
+    updateMutedFlagBits(0x03u, (fullscreenMuted ? 0x01u : 0u) | (remoteMuted ? 0x02u : 0u));
+}
+
+void WindowKitController::setRemoteMuted(bool remoteMuted) {
+    updateMutedFlagBits(0x02u, remoteMuted ? 0x02u : 0u);
+}
+
+void WindowKitController::setRecordingMuted(bool recordingMuted) {
+    updateMutedFlagBits(0x04u, recordingMuted ? 0x04u : 0u);
 }
 
 uint32_t WindowKitController::getMutedFlags() const noexcept {

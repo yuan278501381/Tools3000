@@ -1433,6 +1433,16 @@ uint8_t KeyboardRemapper::resolvePhysicalModBitsToRestore(
         releasedPhysBits & hookPhysBitsNow & static_cast<uint8_t>(~activeStrippedPhysBits));
 }
 
+uint8_t KeyboardRemapper::computeStuckRestoreBitsAfterSend(
+    uint8_t restoredPhysBits,
+    uint8_t hookPhysBitsPost,
+    bool hookPhysicalTrackingActive) noexcept {
+    if (!hookPhysicalTrackingActive || restoredPhysBits == 0) {
+        return 0;
+    }
+    return static_cast<uint8_t>(restoredPhysBits & static_cast<uint8_t>(~hookPhysBitsPost));
+}
+
 std::vector<uint32_t> KeyboardRemapper::expandPhysicalModBitsToVks(uint8_t physBits) {
     std::vector<uint32_t> vks;
     vks.reserve(4);
@@ -1593,6 +1603,25 @@ void KeyboardRemapper::restoreReleasedModifiersIfPhysicallyHeld(uint8_t released
         const uint8_t restoredModMask = tools3000::core::KeyboardHook::collapsePhysicalModBits(restoreBits);
         appendRestoreSuppressionPulses(restoreSeq, restoredModMask);
         SendInput(static_cast<UINT>(restoreSeq.size()), restoreSeq.data(), sizeof(INPUT));
+
+        // 零窗口 TOCTOU 卡键自愈闭环：
+        // Win32 SendInput 会按系统输入队列顺序同步穿越 WH_KEYBOARD_LL 后才返回；
+        // 若物理键在读取 physAfter 至 SendInput(KEY_DOWN) 之间刚好松开，其 KEY_UP 必已在本次返回前清除
+        // kh.physicalModifierBits() 对应位，此处立刻补发 KEY_UP 物理杜绝 Shift/Ctrl/Alt/Win 永久卡死。
+        const uint8_t physPost = kh.physicalModifierBits();
+        const bool trackingPost = kh.isInstalled() || (physPost != 0);
+        const uint8_t stuckBits = computeStuckRestoreBitsAfterSend(restoreBits, physPost, trackingPost);
+        if (stuckBits != 0) {
+            const std::vector<uint32_t> stuckVks = expandPhysicalModBitsToVks(stuckBits);
+            std::vector<INPUT> unwindSeq;
+            unwindSeq.reserve(stuckVks.size());
+            for (uint32_t mv : stuckVks) {
+                unwindSeq.push_back(makeKeyboardInput(mv, true));
+            }
+            if (!unwindSeq.empty()) {
+                SendInput(static_cast<UINT>(unwindSeq.size()), unwindSeq.data(), sizeof(INPUT));
+            }
+        }
     } catch (...) {
     }
 }
@@ -1938,22 +1967,17 @@ void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept
             }
 
             executeMacroSequenceNoThrow(task.macro, task.generation);
-
-            if (releaseBits != 0) {
-                restoreReleasedModifiersIfPhysicallyHeld(releaseBits);
-            }
             return;
         }
 
         if (task.kind == kActionExecWorkflowIndex) {
             emitModifierSuppressionPulses(task.sourceMods);
-            uint8_t releaseBits = 0;
             if (task.sourceMods != 0) {
                 const uint8_t rawReleaseBits = resolvePhysicalModBitsToRelease(
                     task.sourceMods,
                     kh.physicalModifierBits(),
                     queryAsyncPhysicalModBits());
-                releaseBits = static_cast<uint8_t>(
+                const uint8_t releaseBits = static_cast<uint8_t>(
                     rawReleaseBits & static_cast<uint8_t>(~m_strippedTracker.activePhysBits()));
                 if (releaseBits != 0) {
                     const uint8_t relModMask = tools3000::core::KeyboardHook::collapsePhysicalModBits(releaseBits);
@@ -1976,10 +2000,6 @@ void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept
             ctx.preferForegroundWindow = true;
             tools3000::core::BuiltinCommandBus::instance().execute(
                 tools3000::core::BuiltinCommand::ExecuteWorkflow, ctx);
-
-            if (releaseBits != 0) {
-                restoreReleasedModifiersIfPhysicallyHeld(releaseBits);
-            }
             return;
         }
 

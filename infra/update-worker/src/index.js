@@ -1870,14 +1870,17 @@ export const FEEDBACK_POW_MAX_SKEW_SEC = 900;
 export const FEEDBACK_POW_NONCE_TTL_SEC = 1800;
 export const FEEDBACK_RATE_LIMIT_HOUR_DEFAULT = 30;
 export const FEEDBACK_RATE_LIMIT_DAY_DEFAULT = 150;
-export const FEEDBACK_MAX_BODY_BYTES = 9 * 1024 * 1024;
+export const FEEDBACK_MAX_BODY_BYTES = 12 * 1024 * 1024;
 export const FEEDBACK_MAX_TITLE_CHARS = 200;
 export const FEEDBACK_MAX_DESC_CHARS = 5000;
 export const FEEDBACK_MAX_STEPS_CHARS = 2500;
 export const FEEDBACK_MAX_CONTACT_CHARS = 200;
 export const FEEDBACK_MAX_SCREENSHOTS = 5;
-export const FEEDBACK_MAX_SINGLE_IMAGE_BYTES = Math.floor(2.5 * 1024 * 1024);
-export const FEEDBACK_MAX_TOTAL_IMAGE_BYTES = 6 * 1024 * 1024;
+export const FEEDBACK_MAX_CLIPS = 1;
+export const FEEDBACK_MAX_SINGLE_IMAGE_BYTES = 5 * 1024 * 1024;
+export const FEEDBACK_MAX_SINGLE_CLIP_BYTES = 5 * 1024 * 1024;
+export const FEEDBACK_MAX_TOTAL_IMAGE_BYTES = 8 * 1024 * 1024;
+export const FEEDBACK_MAX_TOTAL_MEDIA_BYTES = 8 * 1024 * 1024;
 export const FEEDBACK_ASSET_CHUNK_CHARS = 512 * 1024;
 export const FEEDBACK_ASSET_TTL_SEC = 90 * 24 * 3600;
 export const FEEDBACK_MAX_ISSUE_BODY_CHARS = 62000;
@@ -1885,7 +1888,15 @@ export const FEEDBACK_MAX_ISSUE_BODY_CHARS = 62000;
 const FEEDBACK_CHALLENGE_RE = /^t3k-(\d{10,12})$/;
 const FEEDBACK_NONCE_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const FEEDBACK_ASSET_ID_RE = /^[a-f0-9]{32}$/;
-const FEEDBACK_DATA_URI_RE = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/i;
+const FEEDBACK_DATA_URI_RE = /^data:(image\/(?:png|jpeg|webp|gif)|video\/(?:mp4|webm));base64,([A-Za-z0-9+/=\s]+)$/i;
+export const ALLOWED_FEEDBACK_MEDIA_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'video/mp4',
+  'video/webm',
+]);
 
 const FEEDBACK_TYPE_META = Object.freeze({
   bug: { tag: 'Bug Report', label: 'bug' },
@@ -1942,6 +1953,45 @@ export function decodeBase64Strict(rawB64) {
   }
 }
 
+export function isAnimatedWebpBytes(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 30) return false;
+  if (
+    bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46 ||
+    bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50
+  ) {
+    return false;
+  }
+  // VP8X extended header: chunk FourCC "VP8X" at offset 12..16, flags byte at offset 20 (bit 1 = Animation)
+  if (
+    bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x58 &&
+    (bytes[20] & 0x02) !== 0
+  ) {
+    return true;
+  }
+  // Scan early chunks for explicit "ANIM" FourCC
+  let offset = 12;
+  const scanLimit = Math.min(bytes.length - 8, 4096);
+  while (offset <= scanLimit) {
+    if (
+      bytes[offset] === 0x41 && bytes[offset + 1] === 0x4E &&
+      bytes[offset + 2] === 0x49 && bytes[offset + 3] === 0x4D
+    ) {
+      return true;
+    }
+    const chunkSize = (
+      bytes[offset + 4] |
+      (bytes[offset + 5] << 8) |
+      (bytes[offset + 6] << 16) |
+      (bytes[offset + 7] << 24)
+    ) >>> 0;
+    const padded = chunkSize + (chunkSize & 1);
+    const next = offset + 8 + padded;
+    if (next <= offset) break;
+    offset = next;
+  }
+  return false;
+}
+
 export function matchesImageMagicBytes(mimeType, bytes) {
   if (!(bytes instanceof Uint8Array)) return false;
   if (mimeType === 'image/png') {
@@ -1958,7 +2008,102 @@ export function matchesImageMagicBytes(mimeType, bytes) {
       bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
       bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
   }
+  if (mimeType === 'image/gif') {
+    return bytes.length >= 6 &&
+      bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
+      (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61;
+  }
+  if (mimeType === 'video/mp4') {
+    if (bytes.length < 12) return false;
+    // ISO BMFF ftyp box: [4-byte big-endian size]["ftyp"][4-byte major brand]
+    if (bytes[4] !== 0x66 || bytes[5] !== 0x74 || bytes[6] !== 0x79 || bytes[7] !== 0x70) {
+      return false;
+    }
+    const boxSize = (
+      (bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]
+    ) >>> 0;
+    if (boxSize === 1) {
+      return bytes.length >= 16;
+    }
+    return boxSize === 0 || (boxSize >= 8 && boxSize <= bytes.length);
+  }
+  if (mimeType === 'video/webm') {
+    // EBML header magic bytes: 1A 45 DF A3
+    return bytes.length >= 4 &&
+      bytes[0] === 0x1A && bytes[1] === 0x45 && bytes[2] === 0xDF && bytes[3] === 0xA3;
+  }
   return false;
+}
+
+export const matchesMediaMagicBytes = matchesImageMagicBytes;
+
+export function isFeedbackVideoMime(mimeType) {
+  return mimeType === 'video/mp4' || mimeType === 'video/webm';
+}
+
+export function feedbackMediaExtensionForMime(mimeType) {
+  switch (String(mimeType || '').toLowerCase()) {
+    case 'image/png': return 'png';
+    case 'image/jpeg': return 'jpg';
+    case 'image/webp': return 'webp';
+    case 'image/gif': return 'gif';
+    case 'video/mp4': return 'mp4';
+    case 'video/webm': return 'webm';
+    default: return 'bin';
+  }
+}
+
+/**
+ * 解析 RFC 9110 单区间 HTTP Range 请求头（如 `bytes=0-1023`、`bytes=512-`、`bytes=-512`）。
+ * 多区间请求返回 `{ mode: 'ignore' }` 交由服务端回退 200 全量；单区间越界返回 `{ mode: 'unsatisfiable' }` -> 416。
+ */
+export function parseSingleByteRange(rangeHeader, totalLength) {
+  if (typeof rangeHeader !== 'string' || !rangeHeader.trim()) {
+    return { mode: 'none' };
+  }
+  const trimmed = rangeHeader.trim();
+  if (!trimmed.toLowerCase().startsWith('bytes=')) {
+    return { mode: 'ignore' };
+  }
+  const spec = trimmed.slice(6).trim();
+  if (!spec || spec.includes(',')) {
+    return { mode: 'ignore' };
+  }
+  const m = /^(\d*)-(\d*)$/.exec(spec);
+  if (!m) {
+    return { mode: 'ignore' };
+  }
+  const [, startStr, endStr] = m;
+  if (!startStr && !endStr) {
+    return { mode: 'unsatisfiable' };
+  }
+  if (!Number.isFinite(totalLength) || totalLength <= 0) {
+    return { mode: 'unsatisfiable' };
+  }
+
+  let start = 0;
+  let end = totalLength - 1;
+  if (!startStr) {
+    const suffixLen = Number.parseInt(endStr, 10);
+    if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+      return { mode: 'unsatisfiable' };
+    }
+    start = Math.max(0, totalLength - suffixLen);
+    end = totalLength - 1;
+  } else {
+    start = Number.parseInt(startStr, 10);
+    if (!Number.isFinite(start) || start < 0 || start >= totalLength) {
+      return { mode: 'unsatisfiable' };
+    }
+    if (endStr) {
+      const parsedEnd = Number.parseInt(endStr, 10);
+      if (!Number.isFinite(parsedEnd) || parsedEnd < start) {
+        return { mode: 'unsatisfiable' };
+      }
+      end = Math.min(parsedEnd, totalLength - 1);
+    }
+  }
+  return { mode: 'partial', start, end };
 }
 
 /**
@@ -2050,29 +2195,39 @@ function validateAndNormalizeFeedbackPayload(rawBodyObj) {
     return { ok: false, status: 400, error: 'invalid_contact' };
   }
 
-  let screenshotInputs = [];
+  let mediaInputs = [];
+  if (rawBodyObj.attachments !== undefined && rawBodyObj.attachments !== null) {
+    if (!Array.isArray(rawBodyObj.attachments)) {
+      return { ok: false, status: 400, error: 'invalid_screenshots' };
+    }
+    mediaInputs.push(...rawBodyObj.attachments);
+  }
   if (rawBodyObj.screenshots !== undefined && rawBodyObj.screenshots !== null) {
     if (!Array.isArray(rawBodyObj.screenshots)) {
       return { ok: false, status: 400, error: 'invalid_screenshots' };
     }
-    screenshotInputs = rawBodyObj.screenshots;
+    if (mediaInputs.length === 0) {
+      mediaInputs.push(...rawBodyObj.screenshots);
+    }
   }
   if (
-    screenshotInputs.length === 0 &&
+    mediaInputs.length === 0 &&
     typeof rawBodyObj.screenshotDataUri === 'string' &&
     rawBodyObj.screenshotDataUri.trim().length > 0
   ) {
-    screenshotInputs = [{ name: 'screenshot', dataUri: rawBodyObj.screenshotDataUri.trim() }];
+    mediaInputs = [{ name: 'screenshot', dataUri: rawBodyObj.screenshotDataUri.trim() }];
   }
 
-  if (screenshotInputs.length > FEEDBACK_MAX_SCREENSHOTS) {
+  if (mediaInputs.length > FEEDBACK_MAX_SCREENSHOTS + FEEDBACK_MAX_CLIPS) {
     return { ok: false, status: 400, error: 'too_many_screenshots' };
   }
 
   const validatedScreenshots = [];
-  let totalImageBytes = 0;
-  for (let i = 0; i < screenshotInputs.length; i++) {
-    const item = screenshotInputs[i];
+  let totalMediaBytes = 0;
+  let imageCount = 0;
+  let clipCount = 0;
+  for (let i = 0; i < mediaInputs.length; i++) {
+    const item = mediaInputs[i];
     const dataUri = typeof item === 'string'
       ? item.trim()
       : (item && typeof item === 'object' && typeof item.dataUri === 'string' ? item.dataUri.trim() : '');
@@ -2085,21 +2240,46 @@ function validateAndNormalizeFeedbackPayload(rawBodyObj) {
     if (!decoded || decoded.bytes.length === 0) {
       return { ok: false, status: 400, error: 'invalid_screenshot_base64' };
     }
-    if (decoded.bytes.length > FEEDBACK_MAX_SINGLE_IMAGE_BYTES) {
+    const explicitKind = (item && typeof item === 'object' && typeof item.kind === 'string')
+      ? item.kind.trim().toLowerCase()
+      : '';
+    const isClip = isFeedbackVideoMime(mimeType) ||
+      mimeType === 'image/gif' ||
+      explicitKind === 'clip' ||
+      (mimeType === 'image/webp' && isAnimatedWebpBytes(decoded.bytes));
+    const kind = isClip ? 'clip' : 'image';
+    if (isClip) {
+      clipCount += 1;
+      if (clipCount > FEEDBACK_MAX_CLIPS) {
+        return { ok: false, status: 400, error: 'too_many_clips' };
+      }
+    } else {
+      imageCount += 1;
+      if (imageCount > FEEDBACK_MAX_SCREENSHOTS) {
+        return { ok: false, status: 400, error: 'too_many_screenshots' };
+      }
+    }
+    const singleLimit = isClip ? FEEDBACK_MAX_SINGLE_CLIP_BYTES : FEEDBACK_MAX_SINGLE_IMAGE_BYTES;
+    if (decoded.bytes.length > singleLimit) {
       return { ok: false, status: 400, error: 'screenshot_too_large' };
     }
-    totalImageBytes += decoded.bytes.length;
-    if (totalImageBytes > FEEDBACK_MAX_TOTAL_IMAGE_BYTES) {
+    totalMediaBytes += decoded.bytes.length;
+    if (totalMediaBytes > FEEDBACK_MAX_TOTAL_MEDIA_BYTES) {
       return { ok: false, status: 400, error: 'screenshots_total_too_large' };
     }
     if (!matchesImageMagicBytes(mimeType, decoded.bytes)) {
       return { ok: false, status: 400, error: 'invalid_screenshot_magic' };
     }
-    const fallbackName = `screenshot_${i + 1}`;
+    const fallbackName = isClip ? `clip_${clipCount}.${feedbackMediaExtensionForMime(mimeType)}` : `screenshot_${imageCount}`;
     const rawName = (item && typeof item === 'object') ? (item.name || item.originalName || fallbackName) : fallbackName;
+    const rawDuration = (item && typeof item === 'object' && Number.isFinite(Number(item.durationSec)))
+      ? Math.max(0, Math.min(60, Number(item.durationSec)))
+      : 0;
     validatedScreenshots.push({
       name: sanitizeFeedbackLabelName(redactFeedbackTextServerFallback(String(rawName)), fallbackName),
       mimeType,
+      kind,
+      durationSec: rawDuration,
       byteSize: decoded.bytes.length,
       cleanB64: decoded.cleanB64,
     });
@@ -2208,13 +2388,48 @@ export function buildFeedbackIssueMarkdown(normalized, hostedAssets = [], hosted
   }
 
   if (hostedAssets.length > 0) {
-    parts.push(`### Screenshots (${hostedAssets.length})`);
-    for (let i = 0; i < hostedAssets.length; i++) {
-      const asset = hostedAssets[i];
-      const alt = `screenshot_${i + 1}`;
-      parts.push(`![${alt}](${asset.url})`);
-      parts.push(`<sub>${asset.name} (${formatAssetByteSize(asset.byteSize)})</sub>`);
-      parts.push('');
+    const staticImages = [];
+    const clips = [];
+    for (const asset of hostedAssets) {
+      const mime = String(asset.mimeType || '').toLowerCase();
+      const isClip = asset.kind === 'clip' || isFeedbackVideoMime(mime) || mime === 'image/gif';
+      if (isClip) {
+        clips.push(asset);
+      } else {
+        staticImages.push(asset);
+      }
+    }
+
+    if (staticImages.length > 0) {
+      parts.push(`### Screenshots (${staticImages.length})`);
+      for (let i = 0; i < staticImages.length; i++) {
+        const asset = staticImages[i];
+        const alt = `screenshot_${i + 1}`;
+        parts.push(`![${alt}](${asset.url})`);
+        parts.push(`<sub>${asset.name} (${formatAssetByteSize(asset.byteSize)})</sub>`);
+        parts.push('');
+      }
+    }
+
+    if (clips.length > 0) {
+      parts.push('### Screen Recording / 复现短录屏');
+      for (const asset of clips) {
+        const mime = String(asset.mimeType || '').toLowerCase();
+        const durTag = asset.durationSec > 0 ? ` · ${asset.durationSec.toFixed(1)}s` : '';
+        const sizeStr = formatAssetByteSize(asset.byteSize);
+        if (isFeedbackVideoMime(mime)) {
+          const watchUrl = asset.watchUrl || asset.url.replace('/v1/feedback/asset/', '/v1/feedback/watch/');
+          parts.push(
+            `**Screen Recording / 复现短录屏**: [点击观看短录屏 (${asset.name} · ${sizeStr}${durTag})](${watchUrl}) | [下载原视频](${asset.url}?download=1)`
+          );
+          parts.push('');
+        } else {
+          // image/gif 与动图 image/webp 直接输出标准 Markdown 图片语法，在 GitHub Issue 原位自动循环播放
+          parts.push(`![clip](${asset.url})`);
+          parts.push(`<sub>${asset.name} (${sizeStr}${durTag} · 90 天有效)</sub>`);
+          parts.push('');
+        }
+      }
     }
   }
 
@@ -2387,9 +2602,12 @@ async function storeFeedbackAssetsInD1(db, screenshots, nowSec, publicOrigin) {
       assetId,
       name: shot.name,
       mimeType: shot.mimeType,
+      kind: shot.kind || (isFeedbackVideoMime(shot.mimeType) || shot.mimeType === 'image/gif' ? 'clip' : 'image'),
+      durationSec: Number(shot.durationSec) || 0,
       byteSize: shot.byteSize,
       chunkCount: chunks.length,
       url: `${publicOrigin}/v1/feedback/asset/${assetId}`,
+      watchUrl: `${publicOrigin}/v1/feedback/watch/${assetId}`,
     });
   }
 
@@ -2582,16 +2800,23 @@ async function handleFeedbackSubmit(request, env, ctx) {
   const owner = env.GITHUB_OWNER || DEFAULT_OWNER;
   const repo = env.GITHUB_REPO || DEFAULT_REPO;
 
+  const attachedClipsCount = hostedAssets.filter((a) => a.kind === 'clip').length;
+  const attachedImagesCount = hostedAssets.length - attachedClipsCount;
+
   if (isDryRun && !githubToken) {
     const simulatedNumber = 99999;
-    return jsonResponse({
+    const dryBody = {
       ok: true,
       dryRun: true,
       trackingId: `#${simulatedNumber}`,
       issueNumber: simulatedNumber,
       issueUrl: `https://github.com/${owner}/${repo}/issues/${simulatedNumber}`,
-      attachedScreenshots: hostedAssets.length,
-    }, 201);
+      attachedScreenshots: attachedImagesCount,
+    };
+    if (attachedClipsCount > 0) {
+      dryBody.attachedClips = attachedClipsCount;
+    }
+    return jsonResponse(dryBody, 201);
   }
 
   let ghResp = null;
@@ -2640,13 +2865,17 @@ async function handleFeedbackSubmit(request, env, ctx) {
     ? created.html_url
     : `https://github.com/${owner}/${repo}/issues/${issueNumber}`;
 
-  return jsonResponse({
+  const respPayload = {
     ok: true,
     trackingId: `#${issueNumber}`,
     issueNumber,
     issueUrl,
-    attachedScreenshots: hostedAssets.length,
-  }, 201);
+    attachedScreenshots: attachedImagesCount,
+  };
+  if (attachedClipsCount > 0) {
+    respPayload.attachedClips = attachedClipsCount;
+  }
+  return jsonResponse(respPayload, 201);
 }
 
 async function handleFeedbackAssetGet(request, pathname, env, ctx) {
@@ -2711,22 +2940,261 @@ async function handleFeedbackAssetGet(request, pathname, env, ctx) {
 
   const url = new URL(request.url);
   const mimeType = meta.mime_type || 'application/octet-stream';
+  const totalBytes = decoded.bytes.byteLength;
   const headers = {
     'content-type': mimeType,
-    'content-length': String(decoded.bytes.byteLength),
+    'accept-ranges': 'bytes',
     'cache-control': 'public, max-age=86400, immutable',
     'x-content-type-options': 'nosniff',
     'content-security-policy': "default-src 'none'",
     'x-tools3000-zero-pii': 'true',
   };
-  if (mimeType.startsWith('text/plain') && url.searchParams.get('download') === '1') {
-    headers['content-disposition'] = 'attachment; filename="tools3000_diagnostics.log"';
+  if (url.searchParams.get('download') === '1') {
+    if (mimeType.startsWith('text/plain')) {
+      headers['content-disposition'] = 'attachment; filename="tools3000_diagnostics.log"';
+    } else {
+      const ext = feedbackMediaExtensionForMime(mimeType);
+      headers['content-disposition'] = `attachment; filename="tools3000_feedback_${assetId.slice(0, 12)}.${ext}"`;
+    }
   }
 
+  const rangeCheck = parseSingleByteRange(request.headers.get('range') || '', totalBytes);
+  if (rangeCheck.mode === 'unsatisfiable') {
+    return new Response(null, {
+      status: 416,
+      headers: {
+        ...headers,
+        'content-range': `bytes */${totalBytes}`,
+      },
+    });
+  }
+
+  if (rangeCheck.mode === 'partial') {
+    const slice = decoded.bytes.subarray(rangeCheck.start, rangeCheck.end + 1);
+    headers['content-range'] = `bytes ${rangeCheck.start}-${rangeCheck.end}/${totalBytes}`;
+    headers['content-length'] = String(slice.byteLength);
+    if (request.method === 'HEAD') {
+      return new Response(null, { status: 206, headers });
+    }
+    return new Response(slice, { status: 206, headers });
+  }
+
+  headers['content-length'] = String(totalBytes);
   if (request.method === 'HEAD') {
     return new Response(null, { status: 200, headers });
   }
   return new Response(decoded.bytes, { status: 200, headers });
+}
+
+/**
+ * 极简零追踪 HTML5 短录屏安全播放页（/v1/feedback/watch/:id）。
+ * 严苛 CSP 锁死外域资源与脚本，自动适配系统深浅色，支持视频 Range 拖动与原始下载。
+ */
+export function renderFeedbackWatchHtml(assetId, mimeType, byteSize) {
+  const safeId = escapeHtml(assetId);
+  const safeMime = String(mimeType || '').toLowerCase();
+  const extLabel = feedbackMediaExtensionForMime(safeMime).toUpperCase();
+  const sizeLabel = formatAssetByteSize(Number(byteSize) || 0);
+  const assetPath = `/v1/feedback/asset/${safeId}`;
+  const downloadPath = `${assetPath}?download=1`;
+  const isVideo = isFeedbackVideoMime(safeMime);
+
+  const mediaTag = isVideo
+    ? `<video controls playsinline preload="metadata" src="${assetPath}"></video>`
+    : `<img src="${assetPath}" alt="Tools3000 feedback media">`;
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Tools3000 Screen Recording (${escapeHtml(extLabel)} · ${escapeHtml(sizeLabel)})</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f8fa;
+    --card: #ffffff;
+    --border: rgba(15, 23, 42, 0.12);
+    --text: #0f172a;
+    --muted: #475569;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --stage: #0b0f19;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b0f17;
+      --card: #131924;
+      --border: rgba(248, 250, 252, 0.12);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --stage: #05070c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  main {
+    width: min(960px, 100%);
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 14px;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #ffffff;
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .btn:hover { background: var(--accent-hover); }
+  .stage {
+    width: 100%;
+    background: var(--stage);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border);
+  }
+  video, img {
+    display: block;
+    max-width: 100%;
+    max-height: 74vh;
+    width: auto;
+    height: auto;
+  }
+  footer {
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="meta">
+      <h1>Tools3000 Screen Recording</h1>
+      <span class="badge">${escapeHtml(extLabel)}</span>
+      <span class="badge">${escapeHtml(sizeLabel)}</span>
+    </div>
+    <a class="btn" href="${downloadPath}" download referrerpolicy="no-referrer">Download / 下载原文件</a>
+  </header>
+  <div class="stage">${mediaTag}</div>
+  <footer>
+    <span>Zero-tracking isolated media viewer · 零追踪隔离播放页</span>
+    <span>Auto-expires after 90 days · 90 天后自动清理</span>
+  </footer>
+</main>
+</body>
+</html>`;
+}
+
+async function handleFeedbackWatchGet(request, pathname, env, ctx) {
+  const assetId = pathname.slice('/v1/feedback/watch/'.length);
+  if (!FEEDBACK_ASSET_ID_RE.test(assetId)) {
+    return jsonResponse({ ok: false, error: 'asset_not_found' }, 404);
+  }
+  if (!env.STATS_DB) {
+    return jsonResponse({ ok: false, error: 'storage_unavailable' }, 503);
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  let meta = null;
+  try {
+    meta = await env.STATS_DB
+      .prepare('SELECT asset_id, mime_type, byte_size, chunk_count, expires_at FROM feedback_assets WHERE asset_id = ?1')
+      .bind(assetId)
+      .first();
+  } catch {
+    return jsonResponse({ ok: false, error: 'storage_error' }, 503);
+  }
+
+  if (!meta) {
+    return jsonResponse({ ok: false, error: 'asset_not_found' }, 404);
+  }
+  if (Number(meta.expires_at || 0) <= nowSec) {
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(cleanupFeedbackAssetsByIds(env.STATS_DB, [assetId]).catch(() => undefined));
+    }
+    return jsonResponse({ ok: false, error: 'asset_not_found' }, 404);
+  }
+
+  const mimeType = String(meta.mime_type || '').toLowerCase();
+  if (!ALLOWED_FEEDBACK_MEDIA_MIMES.has(mimeType)) {
+    return jsonResponse({ ok: false, error: 'asset_not_found' }, 404);
+  }
+
+  const html = renderFeedbackWatchHtml(assetId, mimeType, Number(meta.byte_size || 0));
+  const headers = {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'public, max-age=3600',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'x-robots-tag': 'noindex, nofollow',
+    'content-security-policy': "default-src 'none'; media-src 'self'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    'x-tools3000-zero-pii': 'true',
+  };
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: 200, headers });
+  }
+  return new Response(html, { status: 200, headers });
 }
 
 export const FEEDBACK_STATUS_MAX_IDS = 20;
@@ -3139,6 +3607,13 @@ export default {
         return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
       }
       return await handleFeedbackAssetGet(request, pathname, env, ctx);
+    }
+
+    if (pathname.startsWith('/v1/feedback/watch/')) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
+      }
+      return await handleFeedbackWatchGet(request, pathname, env, ctx);
     }
 
     if (pathname === '/v1/admin/refresh-release') {

@@ -131,11 +131,11 @@ trigger: always_on
    - **唯一常驻主干 `main`**：全仓永久仅保留 `main` 作为唯一常驻主干分支（天然对接社区 PR、Dependabot 与 CI/CD，杜绝双主干漂移）；
    - **一题一短分支（严禁复用已合入旧分支）**：开启新需求、缺陷修复或专项优化前，必须基于最新 `origin/main` 切出语义化短期分支，统一使用前缀 `feat/<topic>`、`fix/<topic>`、`perf/<topic>`、`refactor/<topic>`、`docs/<topic>`、`chore/<topic>`；**绝对严禁继续往已合入 `main` 的旧功能分支（如历史 `feature/*`）里堆叠无关提交**；
    - **合入即清理 & 保留清晰圆环**：合并进 `main` 时采用非快进合并（`git merge --no-ff <branch>`）保留自文档化的双父节点圆环（`merge(fix/...)` / `merge(feat/...)`），合并发版完成后立即安全删除本地与远端已合并的短期分支（`git branch -d` + `git push origin --delete`），确保分支列表永久极简；**严禁对已发布公网 Tag 的 `main` 历史执行强推重写**。
-3. **Build-Once 暂存预发与零重编晋升发版总控 (`scripts/release.ps1`, 唯一权威发版铁律)**：
-   - **本地发版试跑 -> 晋升发版两阶段铁律（严禁二次重编）**：
-     - 凡用户要求「本地发版试试 / 本地先试跑再发布」，**绝对严禁**先裸跑 `deploy.ps1` 挂在旧版本号上打包试跑导致后续正式发版被迫二次编译；
-     - 正确唯一流程：① 在当前短期专题分支先补齐双语用户向 `docs/RELEASE_NOTES_vX.Y.Z.md` 并完成规范提交；② 运行 **`pwsh scripts/release.ps1 -StageOnly`**（需同步装本机时加 `-Install`），在当前分支直接按目标版本号完成**唯一一次**编译、签名、Defender 扫描、无缓存冒烟与全量 E2E，并落盘密码学暂存凭证 `release_assets/release_stage_manifest.json`（全程不触碰 `main`/Tag/GitHub，返工支持零跳号 Re-Stage）；③ 用户本地实测确认无误后，直接运行 **`pwsh scripts/release.ps1 -Promote`**，7 重密码学验真后 **0 编译、0 重测、0 重打包**，10~15 秒直接完成 `--no-ff` 合入 `main` -> 幂等回写 SHA-256 -> Scoop/Winget 清单同步与 `winget validate` -> Tag/Push -> 三步草稿不可变 GitHub Release 原子发布 -> 自动清理已合并短期分支并停留干净 `main`。
-   - **一次性直发模式**：仅在用户明确要求直接跳过本地试跑、一步正式发版时，才直接执行 `pwsh scripts/release.ps1`（支持 `-Bump Minor/Major`、`-Version X.Y.Z`、`-NextFeatureBranch <name>`、`-KeepSourceBranch`）。
+3. **本地试跑 + GitHub Actions 官方云发版唯一铁律 (Cloud-Only Production Release, 2026-12-25 确立)**：
+   - **已彻底移除本地 `-Promote` 晋升逻辑，严禁从本机直接发布 Stable 正式版**：本机环境不持有云端 Ed25519 私钥，本地直发/晋升缺失 `SHA256SUMS.txt.sig` 与 SLSA Build Provenance，会导致存量标准安装版用户应用内更新触发 `signatureInvalid` 熔断；`scripts/release.ps1` 已代码级硬拦截本地直发 Stable 正式版。
+   - **唯一合法两阶段发版流程**：
+     1. **阶段一 · 本地试跑验证**：在当前短期语义分支补齐双语用户向 `docs/RELEASE_NOTES_vX.Y.Z.md` 并完成规范提交，运行 **`pwsh scripts/release.ps1 -StageOnly -Install`** 完成本地编译、签名、Defender 扫描、无缓存冒烟与全量 E2E 并静默安装到本机供实测（全程不触碰 `main` / Tag / GitHub，返工支持零跳号 Re-Stage）；
+     2. **阶段二 · 官方云发版（唯一正式发布通道）**：用户本机实测确认无误后，执行 **`pwsh scripts/release.ps1 -CloudRelease`**（或手动 `--no-ff` 合入 `main` 推送 `origin/main` 清理短分支后执行 `gh workflow run release.yml --ref main -f version=<X.Y.Z> -f arch=x64 -f signing_policy=github-attestation -f publish_release=true`），由 `.github/workflows/release.yml` 在官方托管云环境透明构建并原子签发 **4 件套**（`Setup.exe` / `Portable.zip` / `SHA256SUMS.txt` / **`SHA256SUMS.txt.sig`**）、**SLSA Build Provenance**、Scoop/Winget 清单回写、Git Tag 与不可变 GitHub Release。
 4. **发行版说明用户向基线与社区/Issue 反馈署名规范 (User-Facing Release Notes & Community Attribution)**：
    - **锚定上一个已发布的 GitHub Release**：编写或更新 `docs/RELEASE_NOTES_v*.md` 时，必须以 **上一个正式发布的 GitHub Release**（通过 `gh release list` 核实）为变更对比基线，绝不以上一个本地 Git 提交为基线，严禁把未发布过的新功能写成「修复」或暴露中间开发迭代细节；
    - **纯用户向文档风格**：发版说明必须完全面向终端用户撰写，聚焦真实可感知的新功能、痛点解决、使用入口与升级方式，不堆砌底层代码类名/实现细节，且 100% 严禁原生 Unicode Emoji；

@@ -530,32 +530,26 @@ void rgbToHslInt(int r, int g, int b, int& outH, int& outS, int& outL) noexcept 
 /// 读取剪贴板 CF_HDROP 中存在的多帧动画 GIF 路径（短暂持锁即释放，WIC 检查在锁外执行）
 std::vector<std::wstring> readClipboardAnimatedGifPaths() {
     std::vector<std::wstring> rawDropPaths;
-    bool opened = false;
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        if (::OpenClipboard(nullptr)) {
-            opened = true;
-            break;
-        }
-        ::Sleep(8);
-    }
-    if (opened) {
-        if (HANDLE hDropHandle = ::GetClipboardData(CF_HDROP)) {
-            auto hDrop = static_cast<HDROP>(hDropHandle);
-            const UINT count = ::DragQueryFileW(hDrop, 0xFFFFFFFFu, nullptr, 0);
-            constexpr UINT kMaxInspect = 16;
-            const UINT limit = (std::min)(count, kMaxInspect);
-            for (UINT i = 0; i < limit; ++i) {
-                const UINT chars = ::DragQueryFileW(hDrop, i, nullptr, 0);
-                if (chars == 0 || chars > 32767) continue;
-                std::wstring path(chars, L'\0');
-                if (::DragQueryFileW(hDrop, i, path.data(), chars + 1) > 0) {
-                    if (PinGifDecoder::hasGifExtension(path)) {
-                        rawDropPaths.push_back(std::move(path));
+    {
+        tools3000::core::ScopedClipboardSession clipSession;
+        if (clipSession.open(nullptr, 3, 8)) {
+            if (HANDLE hDropHandle = ::GetClipboardData(CF_HDROP)) {
+                auto hDrop = static_cast<HDROP>(hDropHandle);
+                const UINT count = ::DragQueryFileW(hDrop, 0xFFFFFFFFu, nullptr, 0);
+                constexpr UINT kMaxInspect = 16;
+                const UINT limit = (std::min)(count, kMaxInspect);
+                for (UINT i = 0; i < limit; ++i) {
+                    const UINT chars = ::DragQueryFileW(hDrop, i, nullptr, 0);
+                    if (chars == 0 || chars > 32767) continue;
+                    std::wstring path(chars, L'\0');
+                    if (::DragQueryFileW(hDrop, i, path.data(), chars + 1) > 0) {
+                        if (PinGifDecoder::hasGifExtension(path)) {
+                            rawDropPaths.push_back(std::move(path));
+                        }
                     }
                 }
             }
         }
-        ::CloseClipboard();
     }
 
     std::vector<std::wstring> animatedPaths;

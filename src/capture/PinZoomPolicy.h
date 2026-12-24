@@ -58,6 +58,30 @@ inline constexpr float kFineOpacityStep = 0.01f;
 inline constexpr float kHudFullDetailMinWidthDip = 188.0f;
 inline constexpr float kHudPrefixMinWidthDip = 96.0f;
 
+/// 贴图缩放与折叠收起锚点模式（唯一配置键 /capture/pinZoomAnchorMode，默认值 "cursor"）
+enum class PinZoomAnchorMode : uint8_t {
+    Cursor = 0,   ///< 跟随光标位置（默认）：光标在图内锚定光标，图外优雅退化至贴图几何中心
+    Center = 1,   ///< 贴图中心：始终以贴图几何中心对称缩放与原地收起
+    TopLeft = 2,  ///< 左上角：始终锁定贴图左上角坐标不漂移
+};
+
+/// 将配置字符串解析为锚点模式枚举（空串或非法值统一回退为默认 Cursor）
+[[nodiscard]] constexpr PinZoomAnchorMode parsePinZoomAnchorMode(std::string_view value) noexcept {
+    if (value == "center") return PinZoomAnchorMode::Center;
+    if (value == "top_left") return PinZoomAnchorMode::TopLeft;
+    return PinZoomAnchorMode::Cursor;
+}
+
+/// 将锚点模式枚举序列化为持久化配置字符串（SSOT）
+[[nodiscard]] constexpr const char* pinZoomAnchorModeToString(PinZoomAnchorMode mode) noexcept {
+    switch (mode) {
+        case PinZoomAnchorMode::Center: return "center";
+        case PinZoomAnchorMode::TopLeft: return "top_left";
+        case PinZoomAnchorMode::Cursor:
+        default: return "cursor";
+    }
+}
+
 struct PinWheelModifiers {
     bool ctrl = false;
     bool shift = false;
@@ -186,12 +210,114 @@ struct PinResolvedAnchor {
     bool reusedSession = false;
 };
 
-/// 直通微调浮点光标锚点会话：
-/// 400ms 内、光标移动 <= 2px 且窗口未被拖拽/外部移动期间，持续复用原始浮点 (anchorX, anchorY, relX, relY)，
-/// 消除连续 1% 缩放因整型坐标逐帧取整累积引发的像素漂移。
+struct PinScaledOrigin {
+    int left = 0;
+    int top = 0;
+};
+
+/// 根据锚点模式与当前窗口浮点矩形、光标位置，计算缩放锚点 (anchorX, anchorY, relX, relY)：
+/// - Cursor：若 hasCursorPt 且光标落在 [curLeft, curLeft + curW] x [curTop, curTop + curH] 内，
+///           以光标为锚点；否则优雅退化为贴图几何中心；
+/// - Center：始终返回贴图几何中心 (curLeft + curW*0.5, curTop + curH*0.5, 0.5, 0.5)；
+/// - TopLeft：始终返回左上角 (curLeft, curTop, 0.0, 0.0)。
+[[nodiscard]] constexpr PinResolvedAnchor computeZoomAnchorForMode(
+    PinZoomAnchorMode mode,
+    double curLeft,
+    double curTop,
+    double curW,
+    double curH,
+    double cursorX,
+    double cursorY,
+    bool hasCursorPt) noexcept {
+    const double safeW = (curW > 1.0) ? curW : 1.0;
+    const double safeH = (curH > 1.0) ? curH : 1.0;
+    switch (mode) {
+        case PinZoomAnchorMode::TopLeft:
+            return PinResolvedAnchor{curLeft, curTop, 0.0, 0.0, false};
+        case PinZoomAnchorMode::Center:
+            return PinResolvedAnchor{
+                curLeft + safeW * 0.5,
+                curTop + safeH * 0.5,
+                0.5,
+                0.5,
+                false};
+        case PinZoomAnchorMode::Cursor:
+        default:
+            if (hasCursorPt &&
+                cursorX >= curLeft && cursorX <= curLeft + safeW &&
+                cursorY >= curTop && cursorY <= curTop + safeH) {
+                return PinResolvedAnchor{
+                    cursorX,
+                    cursorY,
+                    (cursorX - curLeft) / safeW,
+                    (cursorY - curTop) / safeH,
+                    false};
+            }
+            return PinResolvedAnchor{
+                curLeft + safeW * 0.5,
+                curTop + safeH * 0.5,
+                0.5,
+                0.5,
+                false};
+    }
+}
+
+/// 计算单步离散缩放（setScale：快捷键 +/-/0、右键比例、中键复位等）的新窗口左上角坐标，
+/// 并依据可选显示器工作区安全钳制，防止放大或复位飞出屏幕外（兼容多屏负坐标与超大缩放）。
+[[nodiscard]] inline PinScaledOrigin computeScaledWindowOriginForMode(
+    PinZoomAnchorMode mode,
+    const PinDirectZoomRect& currentWinRect,
+    int newWidth,
+    int newHeight,
+    double cursorX,
+    double cursorY,
+    bool hasCursorPt,
+    const PinDirectZoomRect* workArea = nullptr) noexcept {
+    const int safeNewW = (std::max)(1, newWidth);
+    const int safeNewH = (std::max)(1, newHeight);
+    const double curLeft = static_cast<double>(currentWinRect.left);
+    const double curTop = static_cast<double>(currentWinRect.top);
+    const double curW = (std::max)(1.0, static_cast<double>(currentWinRect.width));
+    const double curH = (std::max)(1.0, static_cast<double>(currentWinRect.height));
+
+    const PinResolvedAnchor anchor = computeZoomAnchorForMode(
+        mode, curLeft, curTop, curW, curH, cursorX, cursorY, hasCursorPt);
+
+    int newLeft = static_cast<int>(std::llround(anchor.anchorX - static_cast<double>(safeNewW) * anchor.relX));
+    int newTop = static_cast<int>(std::llround(anchor.anchorY - static_cast<double>(safeNewH) * anchor.relY));
+
+    if (workArea != nullptr && workArea->width > 0 && workArea->height > 0) {
+        const int workLeft = workArea->left;
+        const int workTop = workArea->top;
+        const int workRight = workArea->left + workArea->width;
+        const int workBottom = workArea->top + workArea->height;
+
+        if (workArea->width >= safeNewW) {
+            newLeft = std::clamp(newLeft, workLeft, workRight - safeNewW);
+        } else {
+            // 放大后宽于当前屏幕：保持锚点静止不跳动，仅防止整窗飞出可视工作区外
+            const int minVisX = (std::min)(64, (std::max)(1, workArea->width / 4));
+            newLeft = std::clamp(newLeft, workLeft + minVisX - safeNewW, workRight - minVisX);
+        }
+
+        if (workArea->height >= safeNewH) {
+            newTop = std::clamp(newTop, workTop, workBottom - safeNewH);
+        } else {
+            const int minVisY = (std::min)(64, (std::max)(1, workArea->height / 4));
+            newTop = std::clamp(newTop, workTop + minVisY - safeNewH, workBottom - minVisY);
+        }
+    }
+
+    return PinScaledOrigin{newLeft, newTop};
+}
+
+/// 直通微调浮点锚点会话：
+/// 400ms 内、同锚点模式且窗口未被拖拽/外部移动期间（Cursor 模式下光标移动 <= 2px），
+/// 持续复用原始浮点 (anchorX, anchorY, relX, relY)，消除连续 1% 缩放因整型坐标逐帧取整累积引发的像素漂移。
 struct PinZoomAnchorSession {
     bool active = false;
     uint64_t lastTickMs = 0;
+    PinZoomAnchorMode lastMode = PinZoomAnchorMode::Cursor;
     double anchorX = 0.0;
     double anchorY = 0.0;
     double relX = 0.5;
@@ -210,14 +336,16 @@ struct PinZoomAnchorSession {
         double cursorX,
         double cursorY,
         bool hasCursorPt,
-        uint64_t nowTickMs) noexcept {
+        uint64_t nowTickMs,
+        PinZoomAnchorMode mode = PinZoomAnchorMode::Cursor) noexcept {
         const double curLeft = static_cast<double>(currentWinRect.left);
         const double curTop = static_cast<double>(currentWinRect.top);
         const double curW = (std::max)(1.0, static_cast<double>(currentWinRect.width));
         const double curH = (std::max)(1.0, static_cast<double>(currentWinRect.height));
 
+        const bool sameMode = (lastMode == mode);
         const bool withinTime =
-            active && (nowTickMs >= lastTickMs) && ((nowTickMs - lastTickMs) <= kDirectAnchorSessionMs);
+            active && sameMode && (nowTickMs >= lastTickMs) && ((nowTickMs - lastTickMs) <= kDirectAnchorSessionMs);
         const bool rectUnchanged =
             !hasLastAppliedRect ||
             (currentWinRect.left == lastAppliedRect.left &&
@@ -225,6 +353,7 @@ struct PinZoomAnchorSession {
              currentWinRect.width == lastAppliedRect.width &&
              currentWinRect.height == lastAppliedRect.height);
         const bool cursorStable =
+            (mode != PinZoomAnchorMode::Cursor) ||
             !hasCursorPt ||
             (std::abs(cursorX - anchorX) <= kDirectAnchorMoveTolerancePx &&
              std::abs(cursorY - anchorY) <= kDirectAnchorMoveTolerancePx);
@@ -234,19 +363,13 @@ struct PinZoomAnchorSession {
             return PinResolvedAnchor{anchorX, anchorY, relX, relY, true};
         }
 
-        if (hasCursorPt &&
-            cursorX >= curLeft && cursorX <= curLeft + curW &&
-            cursorY >= curTop && cursorY <= curTop + curH) {
-            anchorX = cursorX;
-            anchorY = cursorY;
-            relX = (cursorX - curLeft) / curW;
-            relY = (cursorY - curTop) / curH;
-        } else {
-            anchorX = curLeft + curW * 0.5;
-            anchorY = curTop + curH * 0.5;
-            relX = 0.5;
-            relY = 0.5;
-        }
+        const PinResolvedAnchor fresh = computeZoomAnchorForMode(
+            mode, curLeft, curTop, curW, curH, cursorX, cursorY, hasCursorPt);
+        anchorX = fresh.anchorX;
+        anchorY = fresh.anchorY;
+        relX = fresh.relX;
+        relY = fresh.relY;
+        lastMode = mode;
         active = true;
         lastTickMs = nowTickMs;
         hasLastAppliedRect = false;
@@ -426,6 +549,12 @@ struct PinZoomStepResult {
 }
 
 } // namespace PinZoomPolicy
+
+using PinZoomPolicy::PinZoomAnchorMode;
+using PinZoomPolicy::parsePinZoomAnchorMode;
+using PinZoomPolicy::pinZoomAnchorModeToString;
+using PinZoomPolicy::computeZoomAnchorForMode;
+using PinZoomPolicy::computeScaledWindowOriginForMode;
 
 } // namespace tools3000::capture
 

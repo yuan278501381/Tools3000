@@ -227,6 +227,12 @@ public:
         bool hookPhysicalTrackingActive,
         uint8_t activeStrippedPhysBits = 0) noexcept;
 
+    /// 纯策略：在 SendInput 补回修饰键 DOWN 返回后复核最新物理真态，计算需立即补发 KEY_UP 解卡的竞态修饰键位图
+    static uint8_t computeStuckRestoreBitsAfterSend(
+        uint8_t restoredPhysBits,
+        uint8_t hookPhysBitsPost,
+        bool hookPhysicalTrackingActive) noexcept;
+
     /// 纯策略：将 8 位物理修饰键位图展开为确定性顺序的左/右虚拟键码列表 (VK_LCONTROL..VK_RWIN)
     static std::vector<uint32_t> expandPhysicalModBitsToVks(uint8_t physBits);
 

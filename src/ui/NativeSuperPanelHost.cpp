@@ -142,15 +142,8 @@ std::string trimWhitespaceSimple(std::string_view s) {
 bool saveClipboardDibToTempBmp(std::filesystem::path& outPath) noexcept {
     constexpr int kDibClipboardOpenRetries = 12;
     constexpr DWORD kDibClipboardRetryDelayMs = 10;
-    bool opened = false;
-    for (int attempt = 0; attempt < kDibClipboardOpenRetries; ++attempt) {
-        if (OpenClipboard(nullptr)) {
-            opened = true;
-            break;
-        }
-        Sleep(kDibClipboardRetryDelayMs);
-    }
-    if (!opened) return false;
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, kDibClipboardOpenRetries, kDibClipboardRetryDelayMs)) return false;
     bool ok = false;
     if (HANDLE hDib = GetClipboardData(CF_DIB)) {
         const SIZE_T dibSize = GlobalSize(hDib);
@@ -190,7 +183,7 @@ bool saveClipboardDibToTempBmp(std::filesystem::path& outPath) noexcept {
             }
         }
     }
-    CloseClipboard();
+    clipSession.close();
     if (!ok && !outPath.empty()) {
         std::error_code ec;
         std::filesystem::remove(outPath, ec);

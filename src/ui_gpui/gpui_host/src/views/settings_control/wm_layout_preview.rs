@@ -1017,16 +1017,32 @@ impl SettingsAppView {
                     );
                 }
             }
-            let panel = v_flex()
+            let need_scroll = panel_children.len() > 8;
+            let list_body = v_flex()
                 .w_full()
                 .min_w_0()
                 .p(px(8.0))
                 .gap(px(4.0))
+                .children(panel_children);
+            let panel_shell = div()
+                .w_full()
+                .min_w_0()
                 .rounded(px(R_CONTROL))
                 .bg(pal.popover_bg)
                 .border_1()
                 .border_color(pal.border_strong)
-                .children(panel_children);
+                .overflow_hidden();
+            let panel = if need_scroll {
+                panel_shell.h(px(260.0)).child(
+                    div()
+                        .id("wm-wheel-layouts-scroll")
+                        .size_full()
+                        .overflow_y_scrollbar()
+                        .child(list_body),
+                )
+            } else {
+                panel_shell.child(list_body)
+            };
             col = col.child(panel);
         }
         col.into_any_element()

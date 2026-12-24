@@ -1488,11 +1488,15 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                         transientPopupOpen = true;
                     }
                 }
+                const HWND curFg = GetForegroundWindow();
+                const bool isForegroundSameThread =
+                    curFg && (GetWindowThreadProcessId(curFg, nullptr) == GetCurrentThreadId());
                 if (PinInputController::shouldAutoFocusOnHover(
                         isActuallyFocused, self->m_clickThrough,
                         CaptureOverlay::instance().isOverlayVisible(),
-                        transientPopupOpen)) {
-                    // #240: 悬停仅同步键盘焦点以响应快捷键，严禁改写贴图 Z-Order 导致并排/叠放贴图层级错乱
+                        transientPopupOpen,
+                        isForegroundSameThread)) {
+                    // #240 + #393: 仅在同线程多贴图间悬停无扰切换焦点保序，严禁悬停强抢外部应用前景焦点
                     self->focusWindowPreserveZOrder();
                 }
             }
@@ -2613,7 +2617,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 if (effectiveMid == PinWindow::MiddleClickAction::Close) {
                     self->close();
                 } else if (effectiveMid == PinWindow::MiddleClickAction::Fold) {
-                    self->toggleFold();
+                    const POINT midClientPt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                    self->toggleFold(self->m_folded ? nullptr : &midClientPt);
                 } else {
                     self->focusWindow();
                     self->resetScale();

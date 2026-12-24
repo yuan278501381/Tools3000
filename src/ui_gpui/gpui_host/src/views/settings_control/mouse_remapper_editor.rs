@@ -1112,14 +1112,14 @@ impl SettingsAppView {
                                                 .when(rec_mr_combo, |b| b.primary())
                                                 .when(!rec_mr_combo, |b| b.outline())
                                                 .icon(t3k_btn_icon("keyboard"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                .on_click(cx.listener(|this, _, window, cx| {
                                                     if this.inline_hotkey_target.as_deref()
                                                         == Some("mr-combo")
                                                     {
                                                         this.cancel_hotkey_recording(cx);
                                                     } else {
                                                         this.begin_inline_hotkey_recording(
-                                                            "mr-combo", true, cx,
+                                                            "mr-combo", true, window, cx,
                                                         );
                                                     }
                                                 })),

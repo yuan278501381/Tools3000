@@ -306,16 +306,6 @@ struct PrivateClipboardFormats {
 
 std::atomic<uint64_t> g_textExpanderClipboardNonce{0};
 
-bool openClipboardWithRetry(int maxAttempts = 12, DWORD retryDelayMs = 10) noexcept {
-    for (int i = 0; i < maxAttempts; ++i) {
-        if (OpenClipboard(nullptr) != FALSE) {
-            return true;
-        }
-        Sleep(retryDelayMs);
-    }
-    return false;
-}
-
 bool setClipboardBytesFormat(UINT format, const void* data, size_t size) noexcept {
     if (format == 0 || !data || size == 0) return false;
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, size);
@@ -1800,14 +1790,11 @@ bool TextExpanderManager::isSafeRestorableClipboardFormat(
 
 TextExpanderManager::ClipboardSnapshot TextExpanderManager::captureClipboardSnapshot() {
     ClipboardSnapshot snap{};
-    if (!openClipboardWithRetry(12, 10)) {
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, 12, 10)) {
         LOG_WARN("TextExpander: failed to open clipboard for snapshot capture");
         return snap;
     }
-
-    struct ClipCloser {
-        ~ClipCloser() { CloseClipboard(); }
-    } closer;
 
     const auto& fmt = PrivateClipboardFormats::get();
     const int totalFormats = CountClipboardFormats();
@@ -1887,13 +1874,10 @@ TextExpanderManager::ClipboardSnapshot TextExpanderManager::captureClipboardSnap
 }
 
 bool TextExpanderManager::writeExpansionToClipboardWithNonce(const std::wstring& text, uint64_t nonce) {
-    if (!openClipboardWithRetry(15, 10)) {
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, 15, 10)) {
         return false;
     }
-
-    struct ClipCloser {
-        ~ClipCloser() { CloseClipboard(); }
-    } closer;
 
     if (EmptyClipboard() == FALSE) {
         return false;
@@ -1925,16 +1909,13 @@ bool TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(
     }
 
     // 稳健重试预算（最多 25 次 * 15ms = 375ms），防止目标软件刚完成 Ctrl+V 短暂持锁导致静默放弃还原
-    if (!openClipboardWithRetry(25, 15)) {
-        LOG_WARN("TextExpander: failed to reopen clipboard for lossless snapshot restore");
-        return false;
-    }
-
     bool restored = false;
     {
-        struct ClipCloser {
-            ~ClipCloser() { CloseClipboard(); }
-        } closer;
+        tools3000::core::ScopedClipboardSession clipSession;
+        if (!clipSession.open(nullptr, 25, 15)) {
+            LOG_WARN("TextExpander: failed to reopen clipboard for lossless snapshot restore");
+            return false;
+        }
 
         const auto& fmt = PrivateClipboardFormats::get();
         if (!clipboardNonceMatchesLocked(fmt.textExpanderNonce, expectedNonce)) {

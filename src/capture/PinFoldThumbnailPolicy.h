@@ -15,6 +15,8 @@
 #endif
 #include <windows.h>
 
+#include "capture/PinZoomPolicy.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -125,36 +127,76 @@ struct PinFoldThumbnailPolicy {
         return (std::max)(4, static_cast<int>(std::lround(kThumbCornerRadiusDip * safeScale)));
     }
 
-    /// 计算缩略块收起时的屏幕左上角锚点：
-    /// - 双击触发：以双击落点为中心原地收起，并钳制在原展开矩形与当前显示器工作区内；
-    /// - 非双击触发（M / 右键 / 工具栏 / 会话恢复）：保持原图左上角锚点并钳制在工作区内。
+    /// 计算缩略块收起时的屏幕左上角锚点（与缩放共享同一 PinZoomAnchorMode 偏好 SSOT）：
+    /// - Cursor（默认）：优先使用触发点/实时屏幕光标相对客户区坐标；若落在展开贴图矩形内则以光标为中心原地收起，
+    ///   并钳制在原展开矩形与当前显示器工作区内（保证缩成缩略图后鼠标仍停在缩略图上，无需移鼠即可拖动或双击展开）；
+    ///   若未提供光标或光标落在贴图矩形外，则优雅退化为以贴图几何中心收起；
+    /// - Center：始终以展开贴图几何中心收起并钳制在工作区内；
+    /// - TopLeft：始终保持展开贴图左上角 (unfoldedRect.left, unfoldedRect.top) 收起并钳制在工作区内。
     static POINT computeFoldWindowOrigin(
         const RECT& unfoldedRect,
         SIZE foldSize,
         const POINT* triggerClientPt,
-        const RECT& workArea) noexcept {
+        const RECT& workArea,
+        PinZoomAnchorMode mode = PinZoomAnchorMode::Cursor) noexcept {
+        const int unfoldedW = (std::max)(0, static_cast<int>(unfoldedRect.right - unfoldedRect.left));
+        const int unfoldedH = (std::max)(0, static_cast<int>(unfoldedRect.bottom - unfoldedRect.top));
         int posX = unfoldedRect.left;
         int posY = unfoldedRect.top;
-        if (triggerClientPt != nullptr) {
-            const int clickScreenX = unfoldedRect.left + triggerClientPt->x;
-            const int clickScreenY = unfoldedRect.top + triggerClientPt->y;
-            posX = clickScreenX - foldSize.cx / 2;
-            posY = clickScreenY - foldSize.cy / 2;
-            const int unfoldedW = unfoldedRect.right - unfoldedRect.left;
-            const int unfoldedH = unfoldedRect.bottom - unfoldedRect.top;
+
+        auto centerInUnfolded = [&]() noexcept {
+            const int centerX = static_cast<int>(unfoldedRect.left) + unfoldedW / 2;
+            const int centerY = static_cast<int>(unfoldedRect.top) + unfoldedH / 2;
+            posX = centerX - foldSize.cx / 2;
+            posY = centerY - foldSize.cy / 2;
             if (unfoldedW >= foldSize.cx) {
                 posX = std::clamp(posX, static_cast<int>(unfoldedRect.left),
                                   static_cast<int>(unfoldedRect.right - foldSize.cx));
-            } else {
-                posX = unfoldedRect.left;
             }
             if (unfoldedH >= foldSize.cy) {
                 posY = std::clamp(posY, static_cast<int>(unfoldedRect.top),
                                   static_cast<int>(unfoldedRect.bottom - foldSize.cy));
-            } else {
+            }
+        };
+
+        switch (mode) {
+            case PinZoomAnchorMode::TopLeft:
+                posX = unfoldedRect.left;
                 posY = unfoldedRect.top;
+                break;
+            case PinZoomAnchorMode::Center:
+                centerInUnfolded();
+                break;
+            case PinZoomAnchorMode::Cursor:
+            default: {
+                const bool cursorInside =
+                    (triggerClientPt != nullptr) &&
+                    (triggerClientPt->x >= 0) && (triggerClientPt->x <= unfoldedW) &&
+                    (triggerClientPt->y >= 0) && (triggerClientPt->y <= unfoldedH);
+                if (cursorInside) {
+                    const int clickScreenX = unfoldedRect.left + triggerClientPt->x;
+                    const int clickScreenY = unfoldedRect.top + triggerClientPt->y;
+                    posX = clickScreenX - foldSize.cx / 2;
+                    posY = clickScreenY - foldSize.cy / 2;
+                    if (unfoldedW >= foldSize.cx) {
+                        posX = std::clamp(posX, static_cast<int>(unfoldedRect.left),
+                                          static_cast<int>(unfoldedRect.right - foldSize.cx));
+                    } else {
+                        posX = static_cast<int>(unfoldedRect.left) + unfoldedW / 2 - foldSize.cx / 2;
+                    }
+                    if (unfoldedH >= foldSize.cy) {
+                        posY = std::clamp(posY, static_cast<int>(unfoldedRect.top),
+                                          static_cast<int>(unfoldedRect.bottom - foldSize.cy));
+                    } else {
+                        posY = static_cast<int>(unfoldedRect.top) + unfoldedH / 2 - foldSize.cy / 2;
+                    }
+                } else {
+                    centerInUnfolded();
+                }
+                break;
             }
         }
+
         const int workW = workArea.right - workArea.left;
         const int workH = workArea.bottom - workArea.top;
         if (workW >= foldSize.cx && workH >= foldSize.cy) {

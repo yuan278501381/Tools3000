@@ -91,6 +91,7 @@
 #include "core/utils/FileLocksmithEngine.h"
 #include "core/diagnostics/FeedbackDiagnosticService.h"
 #include "core/diagnostics/FeedbackHistoryRpc.h"
+#include "core/diagnostics/FeedbackMediaRpc.h"
 #include "core/utils/SessionIsolation.h"
 #include "core/ipc/AutoStartPolicy.h"
 #include "tray/TrayIcon.h"
@@ -850,11 +851,11 @@ MultiImagePickOutcome pickFeedbackImageFilesOutOfProcess(size_t maxCount) {
     MultiImagePickOutcome outcome{};
     const bool isZh = tools3000::core::isUiLanguageChinese();
     const std::wstring title = isZh
-        ? L"选择要附加的截图文件（最多 5 张）"
-        : L"Select Screenshot Images (Up to 5)";
+        ? L"选择图片或短录屏附件"
+        : L"Select Images or Short Video Clip";
     const std::wstring filterLabel = isZh
-        ? L"图片文件 (*.png;*.jpg;*.jpeg;*.webp)"
-        : L"Image Files (*.png;*.jpg;*.jpeg;*.webp)";
+        ? L"图片与短录屏 (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.mp4;*.webm)"
+        : L"Images & Short Clips (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.mp4;*.webm)";
 
     const std::filesystem::path exePath = tools3000::core::WinUtils::getExePath();
     const std::wstring exeNameLower = tools3000::core::WinUtils::toLower(exePath.filename().wstring());
@@ -881,7 +882,7 @@ MultiImagePickOutcome pickFeedbackImageFilesOutOfProcess(size_t maxCount) {
         const nlohmann::json jobJson = {
             {"title", tools3000::core::WinUtils::wstringToUtf8(title)},
             {"filterLabel", tools3000::core::WinUtils::wstringToUtf8(filterLabel)},
-            {"filterPattern", "*.png;*.jpg;*.jpeg;*.webp"},
+            {"filterPattern", "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.mp4;*.webm"},
             {"maxCount", maxCount},
             {"resultPath", tools3000::core::WinUtils::pathToUtf8(resPath)}
         };
@@ -933,7 +934,7 @@ MultiImagePickOutcome pickFeedbackImageFilesOutOfProcess(size_t maxCount) {
     tools3000::core::FileDialogRequest fallbackReq{};
     fallbackReq.mode = tools3000::core::FileDialogMode::OpenFile;
     fallbackReq.title = title;
-    fallbackReq.filters = {{filterLabel, L"*.png;*.jpg;*.jpeg;*.webp"}};
+    fallbackReq.filters = {{filterLabel, L"*.png;*.jpg;*.jpeg;*.webp;*.gif;*.mp4;*.webm"}};
     const auto fallbackRes = tools3000::core::OutOfProcessFileDialog::show(fallbackReq);
     outcome.accepted = fallbackRes.accepted && !fallbackRes.selectedPath.empty();
     outcome.cancelled = fallbackRes.cancelled || !outcome.accepted;
@@ -3278,179 +3279,12 @@ void initializeSubsystems(HWND hwnd) {
         return {{"success", true}, {"path", tools3000::core::WinUtils::pathToUtf8(dlgRes.selectedPath)}};
     });
 
-    // 方案 C 双轨应用内问题反馈与 10 维隐私脱敏诊断通道（全异步执行，绝不阻塞 UI 消息泵）
-    auto populateFeedbackScreenshots = [](const nlohmann::json& params,
-                                          tools3000::core::FeedbackSubmissionInput& in) {
-        if (!params.is_object() || !params.contains("screenshots") || !params["screenshots"].is_array()) {
-            return;
-        }
-        for (const auto& item : params["screenshots"]) {
-            if (in.screenshots.size() >= tools3000::core::FeedbackDiagnosticService::kMaxScreenshotAttachments) {
-                break;
-            }
-            if (!item.is_object()) continue;
-            tools3000::core::FeedbackScreenshotAttachment att{};
-            att.name = jsonStringOr(item, "name");
-            if (att.name.empty()) att.name = jsonStringOr(item, "fileName");
-            att.dataUri = jsonStringOr(item, "dataUri");
-            if (item.contains("size") && item["size"].is_number_unsigned()) {
-                att.byteSize = item["size"].get<size_t>();
-            }
-            if (!att.dataUri.empty()) {
-                in.screenshots.push_back(std::move(att));
-            }
-        }
-    };
-
-    tools3000::core::MessageBridge::instance().markMethodAsync("feedback.preview");
-    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.preview", [populateFeedbackScreenshots](const nlohmann::json& params) -> nlohmann::json {
-        tools3000::core::FeedbackSubmissionInput in;
-        in.feedbackType = jsonStringOr(params, "feedbackType", "bug");
-        in.title = jsonStringOr(params, "title");
-        in.description = jsonStringOr(params, "description");
-        in.stepsToReproduce = jsonStringOr(params, "stepsToReproduce");
-        in.contact = jsonStringOr(params, "contact");
-        in.includeLogs = params.value("includeLogs", true);
-        in.submitChannel = jsonStringOr(params, "submitChannel", "github");
-        in.screenshotPath = jsonStringOr(params, "screenshotPath");
-        in.screenshotDataUri = jsonStringOr(params, "screenshotDataUri");
-        populateFeedbackScreenshots(params, in);
-        const auto preview = tools3000::core::FeedbackDiagnosticService::buildDiagnosticPreview(
-            in, tools3000::core::FeedbackDiagnosticService::kDefaultLogLines);
-        return {
-            {"ok", true},
-            {"environment", preview.environment},
-            {"redactedMainLog", preview.redactedMainLog},
-            {"redactedServiceLog", preview.redactedServiceLog},
-            {"redactedWindowKitLog", preview.redactedWindowKitLog},
-            {"redactedLatestCrash", preview.redactedLatestCrash},
-            {"markdownReport", preview.markdownReport},
-            {"githubIssueUrl", preview.githubIssueUrl},
-            {"totalRedactions", preview.totalRedactions},
-            {"relayConfigured", preview.relayConfigured},
-            {"relayEndpoint", preview.relayEndpoint},
-            {"bundleRequired", preview.bundleRequired}
-        };
-    });
-    tools3000::core::MessageBridge::instance().markMethodAsync("feedback.readClipboardImage");
-    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.readClipboardImage", [](const nlohmann::json&) -> nlohmann::json {
-        const auto att = tools3000::core::FeedbackDiagnosticService::readClipboardImageAsDataUri();
-        return {
-            {"ok", att.ok},
-            {"tooLarge", att.tooLarge},
-            {"dataUri", att.dataUri},
-            {"fileName", att.fileName},
-            {"byteSize", att.byteSize}
-        };
-    });
-    tools3000::core::MessageBridge::instance().markMethodAsync("feedback.pickImageFiles");
-    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.pickImageFiles", [](const nlohmann::json& params) -> nlohmann::json {
-        const size_t maxCount = std::clamp<size_t>(
-            params.is_object() ? params.value("maxCount", tools3000::core::FeedbackDiagnosticService::kMaxScreenshotAttachments)
-                               : tools3000::core::FeedbackDiagnosticService::kMaxScreenshotAttachments,
-            1u,
-            tools3000::core::FeedbackDiagnosticService::kMaxScreenshotAttachments);
-        const auto pickRes = pickFeedbackImageFilesOutOfProcess(maxCount);
-        if (!pickRes.accepted || pickRes.paths.empty()) {
-            return {
-                {"ok", true},
-                {"cancelled", true},
-                {"files", nlohmann::json::array()},
-                {"skippedOversized", 0},
-                {"skippedUnsupported", 0}
-            };
-        }
-        size_t skippedOversized = 0;
-        size_t skippedUnsupported = 0;
-        const auto attachments = tools3000::core::FeedbackDiagnosticService::loadImageFilesAsAttachments(
-            pickRes.paths,
-            maxCount,
-            tools3000::core::FeedbackDiagnosticService::kMaxScreenshotAttachmentBytes,
-            &skippedOversized,
-            &skippedUnsupported);
-        nlohmann::json filesArr = nlohmann::json::array();
-        for (const auto& att : attachments) {
-            filesArr.push_back({
-                {"name", att.name},
-                {"size", att.byteSize},
-                {"dataUri", att.dataUri}
-            });
-        }
-        return {
-            {"ok", true},
-            {"cancelled", false},
-            {"files", std::move(filesArr)},
-            {"skippedOversized", skippedOversized},
-            {"skippedUnsupported", skippedUnsupported}
-        };
-    });
-    tools3000::core::MessageBridge::instance().markMethodAsync("feedback.submit");
-    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.submit", [populateFeedbackScreenshots](const nlohmann::json& params) -> nlohmann::json {
-        if (tools3000::core::Logger::instance()) {
-            tools3000::core::Logger::instance()->flush();
-        }
-        tools3000::core::FeedbackSubmissionInput in;
-        in.feedbackType = jsonStringOr(params, "feedbackType", "bug");
-        in.title = jsonStringOr(params, "title");
-        in.description = jsonStringOr(params, "description");
-        in.stepsToReproduce = jsonStringOr(params, "stepsToReproduce");
-        in.contact = jsonStringOr(params, "contact");
-        in.includeLogs = params.value("includeLogs", true);
-        in.submitChannel = jsonStringOr(params, "submitChannel", "github");
-        in.screenshotPath = jsonStringOr(params, "screenshotPath");
-        in.screenshotDataUri = jsonStringOr(params, "screenshotDataUri");
-        populateFeedbackScreenshots(params, in);
-        const auto res = tools3000::core::FeedbackDiagnosticService::submitFeedback(in);
-        return {
-            {"ok", res.ok},
-            {"mode", res.mode},
-            {"requestedChannel", res.requestedChannel},
-            {"relayFallbackReason", res.relayFallbackReason},
-            {"bundleRequired", res.bundleRequired},
-            {"trackingId", res.trackingId},
-            {"issueNumber", res.issueNumber},
-            {"issueUrl", res.issueUrl},
-            {"exportedBundlePath", res.exportedBundlePath},
-            {"exportedScreenshotPath", res.exportedScreenshotPath},
-            {"exportedScreenshotPaths", res.exportedScreenshotPaths},
-            {"copiedToClipboard", res.copiedToClipboard},
-            {"markdownReport", res.markdownReport},
-            {"errorMessage", res.errorMessage},
-            {"totalRedactions", res.totalRedactions}
-        };
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.revealBundle", [](const nlohmann::json& params) -> nlohmann::json {
-        const std::string pathUtf8 = jsonStringOr(params, "path");
-        if (pathUtf8.empty()) return {{"success", false}};
-        const bool ok = tools3000::core::WinUtils::openFolderAndSelectItem(
-            tools3000::core::WinUtils::utf8ToWstring(pathUtf8));
-        return {{"success", ok}};
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.copyBundleFiles", [](const nlohmann::json& params) -> nlohmann::json {
-        const std::string bundleUtf8 = jsonStringOr(params, "bundlePath");
-        const std::string shotUtf8 = jsonStringOr(params, "screenshotPath");
-        if (bundleUtf8.empty() && shotUtf8.empty()) return {{"success", false}};
-        const bool ok = tools3000::core::FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(
-            bundleUtf8.empty() ? std::filesystem::path{} : tools3000::core::WinUtils::utf8ToPath(bundleUtf8),
-            shotUtf8.empty() ? std::filesystem::path{} : tools3000::core::WinUtils::utf8ToPath(shotUtf8));
-        return {{"success", ok}};
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.openExternalUrl", [](const nlohmann::json& params) -> nlohmann::json {
-        const std::string url = jsonStringOr(params, "url");
-        const std::string urlLower = tools3000::core::WinUtils::toLower(url);
-        if (urlLower.rfind("https://github.com/yuan278501381/tools3000/", 0) != 0) {
-            return {{"success", false}, {"error", "untrusted_url"}};
-        }
-        // 打开预填 GitHub Issue 页面前自动重刷单个 .zip 诊断包到剪贴板（截图已内置于 .zip），
-        // 避免同时粘贴图片与 .zip 触发 GitHub Markdown 吞行导致 .zip 附件失效 404
-        const std::string bundleUtf8 = jsonStringOr(params, "bundlePath");
-        if (!bundleUtf8.empty()) {
-            (void)tools3000::core::FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(
-                tools3000::core::WinUtils::utf8ToPath(bundleUtf8), {});
-        }
-        tools3000::core::WinUtils::openUrl(tools3000::core::WinUtils::utf8ToWstring(url));
-        return {{"success", true}};
-    });
+    // 方案 C/4A 双轨应用内问题反馈、多媒体附件（截图 + 短录屏）与 10 维隐私脱敏诊断通道
+    tools3000::core::registerFeedbackMediaRpcHandlers(
+        [](size_t maxCount) -> tools3000::core::FeedbackMediaPickResult {
+            const auto picked = pickFeedbackImageFilesOutOfProcess(maxCount);
+            return {picked.accepted, picked.cancelled, picked.paths};
+        });
     tools3000::core::registerFeedbackHistoryRpcHandlers();
     tools3000::ui::registerDataDirMigrationRpcHandlers(hwnd, TIMER_ID_EXIT_FOR_UPDATE);
 

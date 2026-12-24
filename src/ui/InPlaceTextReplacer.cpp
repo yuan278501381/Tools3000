@@ -220,16 +220,9 @@ bool isSafeSnapshotFormat(UINT fmt) noexcept {
     return true;
 }
 
-bool openClipboardWithRetry(int attempts = 10) noexcept {
-    for (int i = 0; i < attempts; ++i) {
-        if (OpenClipboard(nullptr)) return true;
-        Sleep(10);
-    }
-    return false;
-}
-
 std::wstring readClipboardUnicodeTextNow() noexcept {
-    if (!openClipboardWithRetry(8)) return {};
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, 8, 10)) return {};
     std::wstring result;
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (h) {
@@ -238,7 +231,6 @@ std::wstring readClipboardUnicodeTextNow() noexcept {
             GlobalUnlock(h);
         }
     }
-    CloseClipboard();
     return result;
 }
 
@@ -485,7 +477,8 @@ InPlaceReplaceOutcome InPlaceTextReplacer::decideReplaceOutcome(
 
 std::vector<ClipboardFormatBlob> InPlaceTextReplacer::snapshotClipboardLocked() noexcept {
     std::vector<ClipboardFormatBlob> blobs;
-    if (!openClipboardWithRetry(8)) return blobs;
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, 8, 10)) return blobs;
 
     constexpr size_t kMaxSingleFormatBytes = 8u * 1024u * 1024u;
     UINT fmt = 0;
@@ -504,12 +497,12 @@ std::vector<ClipboardFormatBlob> InPlaceTextReplacer::snapshotClipboardLocked() 
         GlobalUnlock(h);
         blobs.push_back(std::move(blob));
     }
-    CloseClipboard();
     return blobs;
 }
 
 void InPlaceTextReplacer::restoreClipboardSnapshot(const std::vector<ClipboardFormatBlob>& snapshot) noexcept {
-    if (!openClipboardWithRetry(10)) return;
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, 10, 10)) return;
     EmptyClipboard();
     for (const auto& blob : snapshot) {
         if (blob.bytes.empty()) continue;
@@ -525,16 +518,15 @@ void InPlaceTextReplacer::restoreClipboardSnapshot(const std::vector<ClipboardFo
             GlobalFree(h);
         }
     }
-    CloseClipboard();
 }
 
 bool InPlaceTextReplacer::writeTextToClipboardSilently(const std::wstring& wideText) noexcept {
-    if (!openClipboardWithRetry(10)) return false;
+    tools3000::core::ScopedClipboardSession clipSession;
+    if (!clipSession.open(nullptr, 10, 10)) return false;
     EmptyClipboard();
     const size_t bytes = (wideText.size() + 1) * sizeof(wchar_t);
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes);
     if (!h) {
-        CloseClipboard();
         return false;
     }
     if (void* ptr = GlobalLock(h)) {
@@ -542,16 +534,13 @@ bool InPlaceTextReplacer::writeTextToClipboardSilently(const std::wstring& wideT
         GlobalUnlock(h);
         if (!SetClipboardData(CF_UNICODETEXT, h)) {
             GlobalFree(h);
-            CloseClipboard();
             return false;
         }
     } else {
         GlobalFree(h);
-        CloseClipboard();
         return false;
     }
     attachSilentClipboardMarkers();
-    CloseClipboard();
     return true;
 }
 

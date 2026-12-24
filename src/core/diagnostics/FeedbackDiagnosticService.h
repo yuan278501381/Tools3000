@@ -33,9 +33,11 @@ struct RedactionReport {
 };
 
 struct FeedbackScreenshotAttachment {
-    std::string name;               ///< 原始文件名（如 "crash.png"，脱敏后写入诊断报告）
-    std::string dataUri;            ///< "data:image/png;base64,..." / jpeg / webp
-    size_t byteSize = 0;            ///< 图片原始字节体积（可选）
+    std::string name;               ///< 原始文件名（如 "crash.png" 或 "repro.gif"，脱敏后写入诊断报告）
+    std::string dataUri;            ///< "data:image/...;base64,..." 或 "data:video/...;base64,..."
+    size_t byteSize = 0;            ///< 附件原始字节体积（可选）
+    std::string kind;               ///< "image" | "clip"（留空时按 MIME 自动推断）
+    double durationSec = 0.0;       ///< 短录屏时长（秒，可选）
 };
 
 struct FeedbackSubmissionInput {
@@ -73,6 +75,8 @@ struct ClipboardImageAttachment {
     std::string dataUri;
     std::string fileName;
     size_t byteSize = 0;
+    std::string kind;               ///< "image" | "clip"
+    std::string mimeType;           ///< e.g. "image/png", "image/gif", "video/mp4", "video/webm"
 };
 
 struct FeedbackSubmitOutcome {
@@ -97,14 +101,18 @@ class TOOLS3000CORE_API FeedbackDiagnosticService {
 public:
     static constexpr const char* kDefaultFeedbackRelayEndpoint = "https://api.tools3000.org/v1/feedback";
     static constexpr size_t kDefaultLogLines = 1000;
-    static constexpr size_t kMaxScreenshotAttachmentBytes = 6u * 1024u * 1024u;
+    static constexpr size_t kMaxScreenshotAttachmentBytes = 5u * 1024u * 1024u;
+    static constexpr size_t kMaxClipAttachmentBytes = 5u * 1024u * 1024u;
     static constexpr size_t kMaxScreenshotAttachments = 5u;
-    static constexpr size_t kMaxTotalScreenshotBytes = 20u * 1024u * 1024u;
+    static constexpr size_t kMaxClipAttachments = 1u;
+    static constexpr size_t kMaxMediaAttachments = kMaxScreenshotAttachments + kMaxClipAttachments;
+    static constexpr size_t kMaxTotalScreenshotBytes = 8u * 1024u * 1024u;
+    static constexpr size_t kMaxTotalMediaBytes = 8u * 1024u * 1024u;
 
-    /// 从磁盘图片文件列表安全读取并编码为多图附件（仅放行 .png/.jpg/.jpeg/.webp，单张 <= 6MB，最多 5 张）
+    /// 从磁盘媒体文件列表安全读取并编码为附件（支持 .png/.jpg/.jpeg/.webp/.gif/.mp4/.webm，单文件 <= 5MB，最多 5 图 + 1 短录屏）
     static std::vector<FeedbackScreenshotAttachment> loadImageFilesAsAttachments(
         const std::vector<std::filesystem::path>& filePaths,
-        size_t maxCount = kMaxScreenshotAttachments,
+        size_t maxCount = kMaxMediaAttachments,
         size_t maxPerFileBytes = kMaxScreenshotAttachmentBytes,
         size_t* outSkippedOversized = nullptr,
         size_t* outSkippedUnsupported = nullptr);

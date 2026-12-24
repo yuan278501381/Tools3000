@@ -20,7 +20,7 @@ impl SettingsAppView {
         if paths.is_empty() {
             return;
         }
-        // 1. 优先路由至打开中的反馈弹窗截图区
+        // 1. 优先路由至打开中的反馈弹窗多媒体托盘（支持截图与 GIF/WebP/MP4/WebM 短录屏）
         if matches!(self.active_modal, Some(ActiveModal::Feedback)) {
             self.handle_feedback_dropped_paths(paths, cx);
             return;

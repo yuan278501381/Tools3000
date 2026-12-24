@@ -616,11 +616,11 @@ impl SettingsAppView {
                                                         .tooltip(|w, cx| {
                                                             Tooltip::new(i18n::tr_zh_str("点击录制或修改全局快捷键")).build(w, cx)
                                                         })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
                                                             if is_recording {
                                                                 this.cancel_hotkey_recording(cx);
                                                             } else {
-                                                                this.begin_hotkey_recording(rec_name.clone(), cx);
+                                                                this.begin_hotkey_recording(rec_name.clone(), window, cx);
                                                             }
                                                         }))
                                                         .child(if is_recording {
@@ -932,11 +932,11 @@ impl SettingsAppView {
                                             ))
                                             .build(w, cx)
                                         })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_click(cx.listener(move |this, _, window, cx| {
                                             if is_rec {
                                                 this.cancel_hotkey_recording(cx);
                                             } else {
-                                                this.begin_inline_hotkey_recording(target_key.clone(), true, cx);
+                                                this.begin_inline_hotkey_recording(target_key.clone(), true, window, cx);
                                             }
                                         }))
                                         .child(if is_rec {
@@ -1124,11 +1124,11 @@ impl SettingsAppView {
                                         .tooltip(|w, cx| {
                                             Tooltip::new(i18n::tr_zh_str("点击录制快速预览快捷键")).build(w, cx)
                                         })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_click(cx.listener(move |this, _, window, cx| {
                                             if srch_recording {
                                                 this.cancel_hotkey_recording(cx);
                                             } else {
-                                                this.begin_inline_hotkey_recording(srch_target.clone(), true, cx);
+                                                this.begin_inline_hotkey_recording(srch_target.clone(), true, window, cx);
                                             }
                                         }))
                                         .child(if srch_recording {
@@ -1402,11 +1402,11 @@ impl SettingsAppView {
                                         pal,
                                     )
                                     .tooltip(move |w, cx| Tooltip::new(hk_slot_tip.clone()).build(w, cx))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         if is_rec {
                                             this.cancel_hotkey_recording(cx);
                                         } else {
-                                            this.begin_hotkey_recording(hk_start.clone(), cx);
+                                            this.begin_hotkey_recording(hk_start.clone(), window, cx);
                                         }
                                     }))
                                     .child(if is_rec {

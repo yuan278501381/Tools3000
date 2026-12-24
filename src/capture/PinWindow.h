@@ -161,6 +161,16 @@ public:
     static PinFoldThumbnailMode configuredFoldThumbnailMode() noexcept;
     static bool isFoldHoverPeekEnabled() noexcept;
 
+    static constexpr PinZoomAnchorMode parseZoomAnchorMode(std::string_view value) noexcept {
+        return PinZoomPolicy::parsePinZoomAnchorMode(value);
+    }
+
+    static constexpr const char* zoomAnchorModeToString(PinZoomAnchorMode mode) noexcept {
+        return PinZoomPolicy::pinZoomAnchorModeToString(mode);
+    }
+
+    static PinZoomAnchorMode configuredZoomAnchorMode() noexcept;
+
     /// 决策双击空白处后的实际行为（处于折叠态时优先展开，原位改字编辑中绝不误关或折叠）
     static constexpr DoubleClickAction resolveEffectiveDoubleClickAction(
         DoubleClickAction configured,
@@ -186,8 +196,8 @@ public:
     /// 设置透明度 (0.0~1.0；fineMode=true 时 HUD 展示精细微调标识)
     void setOpacity(float opacity, bool fineMode = false);
 
-    /// 设置缩放比例 (fineMode=true 时 HUD 展示精细微调标识)
-    void setScale(float scale, bool fineMode = false);
+    /// 设置缩放比例 (fineMode=true 时 HUD 展示精细微调标识；preserveOrigin=true 时锁定原左上角坐标用于历史/会话精确恢复)
+    void setScale(float scale, bool fineMode = false, bool preserveOrigin = false);
 
     /// 旋转贴图（90, 180, 270 度）
     void rotate(int angleDeg);
@@ -733,6 +743,7 @@ private:
     double m_zoomAnchorY = 0.0;
     double m_zoomAnchorRelX = 0.5;
     double m_zoomAnchorRelY = 0.5;
+    PinZoomAnchorMode m_zoomAnchorMode = PinZoomAnchorMode::Cursor;
     int64_t m_zoomLastQpc = 0;
     uint64_t m_displayImageGeneration = 0;
     std::unique_ptr<PinZoomStage> m_zoomStage;

@@ -506,8 +506,10 @@ bool PinInputController::shouldShowHoverToolbar(float windowWidth,
 bool PinInputController::shouldAutoFocusOnHover(bool isWindowFocused,
                                                 bool isClickThrough,
                                                 bool isOverlayVisible,
-                                                bool isTransientPopupOpen) noexcept {
-    return !isWindowFocused && !isClickThrough && !isOverlayVisible && !isTransientPopupOpen;
+                                                bool isTransientPopupOpen,
+                                                bool isForegroundSameThread) noexcept {
+    return !isWindowFocused && !isClickThrough && !isOverlayVisible && !isTransientPopupOpen &&
+           isForegroundSameThread;
 }
 
 PinCursorKind PinInputController::resolveCursorKind(const PinLiveTextState& state) noexcept {

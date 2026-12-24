@@ -1393,13 +1393,15 @@ bool QuickLookWindow::copyImageToClipboard(const std::wstring& filePath, const s
                                         std::memcpy(reinterpret_cast<uint8_t*>(ptr) + sizeof(BITMAPINFOHEADER),
                                                     pixels.data(), imgBytes);
                                         GlobalUnlock(hMem);
-                                        if (OpenClipboard(nullptr)) {
-                                            EmptyClipboard();
-                                            if (SetClipboardData(CF_DIB, hMem) != nullptr) {
-                                                copied = true;
-                                                hMem = nullptr;
+                                        {
+                                            tools3000::core::ScopedClipboardSession clipSession;
+                                            if (clipSession.open(nullptr, 8, 8)) {
+                                                EmptyClipboard();
+                                                if (SetClipboardData(CF_DIB, hMem) != nullptr) {
+                                                    copied = true;
+                                                    hMem = nullptr;
+                                                }
                                             }
-                                            CloseClipboard();
                                         }
                                     }
                                     if (hMem) GlobalFree(hMem);

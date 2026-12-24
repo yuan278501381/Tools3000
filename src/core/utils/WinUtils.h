@@ -739,6 +739,64 @@ public:
     static bool previousSessionEndedUncleanly() noexcept;
 };
 
+/// 进程级剪贴板互斥守卫（跨所有 DLL 与线程的唯一事实源）
+///
+/// Win32 内核在同进程多线程并发调用 OpenClipboard(nullptr) 时不会互相阻塞，双方均会返回 TRUE；
+/// 先完成的一方调用 CloseClipboard() 会立刻关闭整个进程的剪贴板并使另一方持有的 GetClipboardData HGLOBAL
+/// 失效/释放，引发 0xC0000005 UAF。本守卫为严格叶子锁：持锁期间严禁等待条件变量或获取上层业务锁。
+class TOOLS3000CORE_API ProcessClipboardGuard {
+public:
+    /// 阻塞等待同进程其他线程退出剪贴板临界区（同线程可安全重入）
+    ProcessClipboardGuard() noexcept;
+    /// 限时尝试获取（timeoutMs == 0 表示纯非阻塞 try_lock，供 UI 线程零卡顿探测）
+    explicit ProcessClipboardGuard(int timeoutMs) noexcept;
+    ~ProcessClipboardGuard() noexcept;
+
+    ProcessClipboardGuard(const ProcessClipboardGuard&) = delete;
+    ProcessClipboardGuard& operator=(const ProcessClipboardGuard&) = delete;
+    ProcessClipboardGuard(ProcessClipboardGuard&& other) noexcept;
+    ProcessClipboardGuard& operator=(ProcessClipboardGuard&& other) noexcept;
+
+    [[nodiscard]] bool ownsLock() const noexcept;
+    explicit operator bool() const noexcept;
+    void unlock() noexcept;
+
+private:
+    struct DeferredTag {};
+    explicit ProcessClipboardGuard(DeferredTag) noexcept;
+    friend class ScopedClipboardSession;
+    bool m_locked = false;
+};
+
+/// 进程级互斥 + Win32 OpenClipboard/CloseClipboard 一体化 RAII 会话
+/// 成员析构顺序物理保证 CloseClipboard() 严格先于进程互斥锁释放，且重试退避期间不占用进程内剪贴板锁。
+class TOOLS3000CORE_API ScopedClipboardSession {
+public:
+    ScopedClipboardSession() noexcept;
+    ~ScopedClipboardSession() noexcept;
+
+    ScopedClipboardSession(const ScopedClipboardSession&) = delete;
+    ScopedClipboardSession& operator=(const ScopedClipboardSession&) = delete;
+    ScopedClipboardSession(ScopedClipboardSession&& other) noexcept;
+    ScopedClipboardSession& operator=(ScopedClipboardSession&& other) noexcept;
+
+    bool open(HWND ownerHwnd = nullptr,
+              int maxAttempts = 1,
+              DWORD retryDelayMs = 5,
+              int processLockTimeoutMs = -1,
+              bool verifyEnumOpen = false) noexcept;
+
+    void close() noexcept;
+    [[nodiscard]] bool isOpen() const noexcept;
+    explicit operator bool() const noexcept;
+    [[nodiscard]] DWORD lastError() const noexcept;
+
+private:
+    ProcessClipboardGuard m_procGuard;
+    bool m_osOpened = false;
+    DWORD m_lastError = 0;
+};
+
 /// 栈上 RAII 后台低 I/O 优先级守卫（支持安全嵌套，不导出非模板符号以遵守 DLL 边界规范）
 class ScopedBackgroundIoPriority {
 public:
