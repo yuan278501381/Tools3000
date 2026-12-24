@@ -7,6 +7,7 @@
 
 #include "ocr/OcrEngine.h"
 #include "ocr/DeepOcrEngine.h"
+#include "ocr/OcrHomoglyphCorrector.h"
 #include "core/config/ConfigManager.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
@@ -1576,13 +1577,9 @@ bool runWinOcrOnPreparedMat(
     outBorderPad = plan.borderPad;
     outScaleFactor = plan.scaleFactor;
 
-    cv::Mat prepared = srcImg;
-    if (plan.borderPad > 0) {
-        cv::copyMakeBorder(
-            srcImg, prepared,
-            plan.borderPad, plan.borderPad, plan.borderPad, plan.borderPad,
-            cv::BORDER_REPLICATE);
-    }
+    cv::Mat prepared = (plan.borderPad > 0)
+        ? padImageForWindowsOcr(srcImg, plan.borderPad)
+        : srcImg;
     if (plan.targetWidth > 0 && plan.targetHeight > 0 &&
         (plan.targetWidth != prepared.cols || plan.targetHeight != prepared.rows)) {
         const int interp = (plan.targetWidth < prepared.cols || plan.targetHeight < prepared.rows)
@@ -1747,10 +1744,13 @@ WindowsOcrScalePlan OcrEngine::planWindowsOcrScaling(int srcWidth, int srcHeight
 
     const int maxPreparedSide = (std::max)(preparedW, preparedH);
     if (maxPreparedSide < 1280) {
-        // 小尺寸选区（弹窗/徽章/局部表格）：适度放大至最高 2.0x（上限 2560px）并温和锐化
+        // 小尺寸选区（弹窗/徽章/局部表格）：适度放大至最高 2.0x（上限 2560px）并温和锐化；
+        // 超矮单行小字条（如 Excel 单元格 380x36 px）放宽至 2.5x~3.0x，拉开细宋体 '-' 与 '_' 的纵坐标像素差
         const int smallUpscaleCap = (std::min)(safeMaxDim, 2560);
         const float maxAllowedScale = static_cast<float>(smallUpscaleCap) / static_cast<float>((std::max)(1, maxPreparedSide));
-        const float desiredScale = (std::min)(2.0f, std::floor(maxAllowedScale * 10.0f) * 0.1f);
+        const bool isNarrowSingleLine = (srcHeight <= 56 && srcWidth >= 80);
+        const float targetScaleCap = isNarrowSingleLine ? (srcHeight <= 44 ? 3.0f : 2.5f) : 2.0f;
+        const float desiredScale = (std::min)(targetScaleCap, std::floor(maxAllowedScale * 10.0f) * 0.1f);
         if (desiredScale >= 1.35f) {
             const int upW = (std::min)(smallUpscaleCap, (std::max)(1, static_cast<int>(std::round(static_cast<float>(preparedW) * desiredScale))));
             const int upH = (std::min)(smallUpscaleCap, (std::max)(1, static_cast<int>(std::round(static_cast<float>(preparedH) * desiredScale))));
@@ -1758,8 +1758,8 @@ WindowsOcrScalePlan OcrEngine::planWindowsOcrScaling(int srcWidth, int srcHeight
             plan.targetHeight = upH;
             plan.scaleFactor = static_cast<float>(upW) / static_cast<float>(preparedW);
             plan.applyUnsharpMask = true;
-            plan.unsharpSigma = 0.85;
-            plan.unsharpAmount = 0.24;
+            plan.unsharpSigma = isNarrowSingleLine ? 0.90 : 0.85;
+            plan.unsharpAmount = isNarrowSingleLine ? 0.22 : 0.24;
         }
     } else if (maxPreparedSide <= 2800 && safeMaxDim >= 3840) {
         // 中大宽屏桌面/ERP 小字表单（如 1920x1080 ~ 2560x1440）：
@@ -3344,6 +3344,12 @@ std::vector<OcrResult> OcrEngine::extractWithWindowsOcr(const cv::Mat& image) {
 
         results = assembleLinesWithXYCut(
             std::move(chosenTokens), chosenScale, chosenPad, image.cols, image.rows, image);
+        const auto homoglyphStats = correctLinesAsciiHomoglyphs(results, image);
+        if (homoglyphStats.totalCorrected() > 0) {
+            LOG_DEBUG("OcrHomoglyphCorrector: windows_ocr lines={} hyphen={} underscore={} punct={}",
+                      results.size(), homoglyphStats.dashToHyphenCount,
+                      homoglyphStats.dashToUnderscoreCount, homoglyphStats.punctNormalizedCount);
+        }
 
         LOG_INFO("OCR 完成, 识别行数: {}", results.size());
     } catch (winrt::hresult_error const& e) {
@@ -3478,6 +3484,7 @@ std::vector<OcrResult> OcrEngine::extractText(const cv::Mat& image, const std::s
                      enginePref, DeepOcrEngine::instance().installedEngineGeneration(), activeBackend, image.cols, image.rows);
         }
         if (!deepResults.empty() || (enginePref == "ppocr_v4" && !deepFailed)) {
+            (void)correctLinesAsciiHomoglyphs(deepResults, image);
             const auto runStats = DeepOcrEngine::instance().lastRunStats();
             const long long wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - tStart).count();
@@ -3664,6 +3671,7 @@ OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string
                      enginePref, DeepOcrEngine::instance().installedEngineGeneration(), activeBackend, image.cols, image.rows);
         }
         if (!page.lines.empty() || (enginePref == "ppocr_v4" && !deepFailed)) {
+            (void)correctLinesAsciiHomoglyphs(page.lines, image);
             const auto runStats = DeepOcrEngine::instance().lastRunStats();
             const long long wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - tStart).count();

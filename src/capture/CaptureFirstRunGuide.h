@@ -355,6 +355,63 @@ struct FirstRunGuideClickOutcome {
     return out;
 }
 
+/// #489 纯数学 WCAG 2.1 相对亮度与对比度计算（防任何浅色/纯白强调色导致「白底白字」隐身）
+struct FirstRunGuideActiveColors {
+    D2D1_COLOR_F fill{};
+    D2D1_COLOR_F text{};
+};
+
+[[nodiscard]] inline float srgbChannelToLinear(float c) noexcept {
+    const float v = std::clamp(c, 0.0f, 1.0f);
+    return (v <= 0.03928f) ? (v / 12.92f) : std::pow((v + 0.055f) / 1.055f, 2.4f);
+}
+
+[[nodiscard]] inline float computeWcagRelativeLuminance(const D2D1_COLOR_F& c) noexcept {
+    return 0.2126f * srgbChannelToLinear(c.r)
+         + 0.7152f * srgbChannelToLinear(c.g)
+         + 0.0722f * srgbChannelToLinear(c.b);
+}
+
+[[nodiscard]] inline float computeWcagContrastRatio(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept {
+    const float la = computeWcagRelativeLuminance(a);
+    const float lb = computeWcagRelativeLuminance(b);
+    const float hi = (std::max)(la, lb);
+    const float lo = (std::min)(la, lb);
+    return (hi + 0.05f) / (lo + 0.05f);
+}
+
+/// 解析顶部微引导胶囊激活态按钮的安全填充色与高对比度前景色：
+///   1. 若传入强调色缺失、接近纯白/纯灰低饱和度导致在浅色胶囊底板上失去区分度，回退至深海蓝主题色；
+///   2. 按 WCAG 2.1 对比度在纯白与深墨色间自动择优，保障浅黄/薄荷/极光青等亮强调色同样清晰锐利。
+[[nodiscard]] inline FirstRunGuideActiveColors resolveFirstRunGuideActiveButtonColors(
+    bool isDark,
+    D2D1_COLOR_F rawAccent) noexcept {
+    const D2D1_COLOR_F kFallbackAccent = D2D1::ColorF(0.231f, 0.510f, 0.965f, 0.96f);
+    const D2D1_COLOR_F kLightText = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f);
+    const D2D1_COLOR_F kDarkText  = D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.98f);
+
+    D2D1_COLOR_F fill = rawAccent;
+    const float maxCh = (std::max)({fill.r, fill.g, fill.b});
+    const float minCh = (std::min)({fill.r, fill.g, fill.b});
+    const float chroma = maxCh - minCh;
+    const float lum = computeWcagRelativeLuminance(fill);
+
+    const bool invalidAlpha = (fill.a <= 0.05f);
+    const bool invisibleOnLightPanel = (!isDark && lum > 0.85f && chroma < 0.10f);
+    const bool invisibleOnDarkPanel  = (isDark && lum < 0.04f && chroma < 0.06f);
+    if (invalidAlpha || invisibleOnLightPanel || invisibleOnDarkPanel) {
+        fill = kFallbackAccent;
+    }
+    fill.a = 0.94f;
+
+    const float fillLum = computeWcagRelativeLuminance(fill);
+    // 遵循现代 Fluent / Material 强调色按钮排版准则：饱和度正常的深中色品牌强调色（含默认 #3B82F6 深海蓝、
+    // 薄荷绿、经典魅紫、暮霞珊瑚）使用锐利纯白字；高亮度浅色自定义强调色（相对亮度 > 0.48，如亮黄/极浅青）
+    // 自动切换深墨文字，彻底消灭任何主题下的「浅底白字」隐身。
+    const D2D1_COLOR_F text = (fillLum <= 0.48f) ? kLightText : kDarkText;
+    return FirstRunGuideActiveColors{fill, text};
+}
+
 /// Direct2D 渲染顶部中央微晶毛玻璃引导胶囊（纯矢量零 Emoji，自适应深浅主题与动态强调色）
 inline void drawCaptureFirstRunGuideD2D(
     ID2D1RenderTarget* rt,
@@ -391,32 +448,32 @@ inline void drawCaptureFirstRunGuideD2D(
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBrush, bgBrush, borderBrush, dividerBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> activeBg, hoverBg, dismissBg, labelBrush, textNorm, textActive;
 
-    rt->CreateSolidColorBrush(D2D1::ColorF(0.02f, 0.04f, 0.09f, isDark ? 0.38f : 0.16f), shadowBrush.GetAddressOf());
+    const FirstRunGuideActiveColors activeColors = resolveFirstRunGuideActiveButtonColors(isDark, accentColor);
+
+    rt->CreateSolidColorBrush(D2D1::ColorF(0.02f, 0.04f, 0.09f, isDark ? 0.38f : 0.16f), shadowBrush.ReleaseAndGetAddressOf());
     rt->CreateSolidColorBrush(
         isDark ? D2D1::ColorF(0.09f, 0.11f, 0.16f, 0.92f) : D2D1::ColorF(0.99f, 0.99f, 1.0f, 0.95f),
-        bgBrush.GetAddressOf());
+        bgBrush.ReleaseAndGetAddressOf());
     rt->CreateSolidColorBrush(
         isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.15f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.13f),
-        borderBrush.GetAddressOf());
+        borderBrush.ReleaseAndGetAddressOf());
     rt->CreateSolidColorBrush(
         isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.12f),
-        dividerBrush.GetAddressOf());
-    D2D1_COLOR_F accentFill = accentColor;
-    accentFill.a = 0.94f;
-    rt->CreateSolidColorBrush(accentFill, activeBg.GetAddressOf());
+        dividerBrush.ReleaseAndGetAddressOf());
+    rt->CreateSolidColorBrush(activeColors.fill, activeBg.ReleaseAndGetAddressOf());
     rt->CreateSolidColorBrush(
         isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.11f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.07f),
-        hoverBg.GetAddressOf());
+        hoverBg.ReleaseAndGetAddressOf());
     rt->CreateSolidColorBrush(
         isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.05f),
-        dismissBg.GetAddressOf());
+        dismissBg.ReleaseAndGetAddressOf());
     rt->CreateSolidColorBrush(
         isDark ? D2D1::ColorF(0.68f, 0.74f, 0.84f, 0.92f) : D2D1::ColorF(0.35f, 0.41f, 0.51f, 0.92f),
-        labelBrush.GetAddressOf());
+        labelBrush.ReleaseAndGetAddressOf());
     rt->CreateSolidColorBrush(
         isDark ? D2D1::ColorF(0.91f, 0.94f, 0.98f, 0.96f) : D2D1::ColorF(0.09f, 0.13f, 0.21f, 0.96f),
-        textNorm.GetAddressOf());
-    rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f), textActive.GetAddressOf());
+        textNorm.ReleaseAndGetAddressOf());
+    rt->CreateSolidColorBrush(activeColors.text, textActive.ReleaseAndGetAddressOf());
 
     if (shadowBrush) {
         D2D1_RECT_F sh = state.panelRect;

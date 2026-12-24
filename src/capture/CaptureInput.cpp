@@ -2652,6 +2652,22 @@ void CaptureInput::handleCoarseDetectDeferTimer(HWND hwnd) {
     flushPendingCoarseDetection(hwnd, /*requirePointMatch=*/false, POINT{0, 0});
 }
 
+namespace {
+[[nodiscard]] ResolvedHierarchyTarget resolveCaptureHierarchyTarget(
+    const CaptureState& state, HWND hwnd, POINT screenPt,
+    const std::vector<DetectedElementCandidate>& candidates,
+    POINT* outLocalPt = nullptr, float* outDpi = nullptr) noexcept {
+    const bool hasPt = (screenPt.x != INT_MIN && screenPt.y != INT_MIN);
+    const POINT localPt = hasPt ? state.screenToLogicalPoint(screenPt, hwnd) : state.currentCursor;
+    const float dpi = hasPt ? tools3000::core::dpi::scaleAtPoint(screenPt)
+                            : std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    if (outLocalPt) *outLocalPt = localPt;
+    if (outDpi) *outDpi = dpi;
+    return resolveHierarchySelectionTarget(
+        candidates, parseElementDetectGranularity(state.options.elementDetectGranularity), dpi, localPt);
+}
+} // namespace
+
 void CaptureInput::applyDetectedCandidates(
     const std::vector<DetectedElementCandidate>& candidates,
     bool animate,
@@ -2672,8 +2688,8 @@ void CaptureInput::applyDetectedCandidates(
         m_state->detectedWindowHierarchyDescriptions.push_back(cand.description);
         m_state->detectedWindowHierarchyRadii.push_back(cand.cornerRadius);
     }
-    const int defaultIdx = resolveDefaultHierarchyIndex(
-        candidates, parseElementDetectGranularity(m_state->options.elementDetectGranularity), m_state->dpiScale);
+    const auto resolved = resolveCaptureHierarchyTarget(*m_state, hwnd, m_lastDetectScreenPt, candidates);
+    const int defaultIdx = resolved.index;
     m_state->detectedWindowHierarchyIndex = defaultIdx;
     m_state->detectedWindowHierarchyUserLocked = false;
     m_state->detectedWindowHierarchyLockAnchorScreenPt = {INT_MIN, INT_MIN};
@@ -2689,7 +2705,7 @@ void CaptureInput::applyDetectedCandidates(
     m_state->detectedWindowCornerRadius = m_state->detectedWindowHierarchyRadii[defaultIdx];
     m_oscillationFilter.recordCommit(
         reinterpret_cast<std::uintptr_t>(m_lastDetectedTopHwnd),
-        nextRect, m_lastDetectScreenPt, steadyClockNowMs(), /*resetHistory=*/false);
+        nextRect, m_lastDetectScreenPt, steadyClockNowMs(), false, resolved.preferWindowFrame);
 
     const D2D1_RECT_F targetF = D2D1::RectF(
         static_cast<float>(nextRect.left),
@@ -2740,15 +2756,17 @@ bool CaptureInput::shouldHoldForAntiOscillation(
     HWND topHwnd, POINT screenPt,
     const std::vector<DetectedElementCandidate>& candidates, double nowMs) const noexcept {
     if (!m_state || candidates.empty()) return false;
-    const int idx = resolveDefaultHierarchyIndex(
-        candidates, parseElementDetectGranularity(m_state->options.elementDetectGranularity), m_state->dpiScale);
+    POINT localCursorPt{}; float detectDpi = 1.0f;
+    const auto resolved = resolveCaptureHierarchyTarget(
+        *m_state, m_hwnd, screenPt, candidates, &localCursorPt, &detectDpi);
     OscillationFilterInput in{};
     in.topHwndKey = reinterpret_cast<std::uintptr_t>(topHwnd);
-    in.candidateRect = candidates[static_cast<std::size_t>(idx)].rect;
-    in.cursorClientPt = m_state->currentCursor;
+    in.candidateRect = candidates[static_cast<std::size_t>(resolved.index)].rect;
+    in.cursorClientPt = localCursorPt;
     in.cursorScreenPt = screenPt;
-    in.dpiScale = m_state->dpiScale;
+    in.dpiScale = detectDpi;
     in.nowMs = nowMs;
+    in.isWindowFrameEdgeSnap = resolved.preferWindowFrame;
     return m_oscillationFilter.evaluate(in) == OscillationFilterDecision::HoldCurrent;
 }
 
@@ -2758,7 +2776,6 @@ void CaptureInput::updateWindowDetectionAtCursor(HWND hwnd, POINT screenPt, bool
     auto syncCandidates = m_elementDetector.querySync(screenPt, &topHwnd);
     const double nowMs = steadyClockNowMs();
     const bool sameTopWindow = (topHwnd != nullptr && topHwnd == m_lastDetectedTopHwnd);
-    const auto granularity = parseElementDetectGranularity(m_state->options.elementDetectGranularity);
 
     // 第 2 层 (#476)：冻屏会话量化点命中 LRU 缓存 — 命中即 0ms 复用，彻底消除后台 live DOM 反复查询闪烁
     std::vector<DetectedElementCandidate> cachedCandidates;
@@ -2768,9 +2785,10 @@ void CaptureInput::updateWindowDetectionAtCursor(HWND hwnd, POINT screenPt, bool
         cancelPendingCoarseDetection(hwnd);
         m_lastDetectedTopHwnd = topHwnd;
         m_lastDetectScreenPt = screenPt;
-        const std::size_t defIdx = static_cast<std::size_t>(resolveDefaultHierarchyIndex(cachedCandidates, granularity, m_state->dpiScale));
+        const auto resolved = resolveCaptureHierarchyTarget(*m_state, hwnd, screenPt, cachedCandidates);
+        const std::size_t defIdx = static_cast<std::size_t>(resolved.index);
         if (shouldHoldForAntiOscillation(topHwnd, screenPt, cachedCandidates, nowMs)) return;
-        if (decideRefinedCandidateCommit(sameTopWindow, m_state->detectedWindow, cachedCandidates, defIdx) == RefinedCandidateDecision::DeferExpansionDwell) {
+        if (decideRefinedCandidateCommit(sameTopWindow, m_state->detectedWindow, cachedCandidates, defIdx, resolved.preferWindowFrame) == RefinedCandidateDecision::DeferExpansionDwell) {
             scheduleDeferredExpansion(hwnd, cachedCandidates);
             return;
         }
@@ -2784,6 +2802,8 @@ void CaptureInput::updateWindowDetectionAtCursor(HWND hwnd, POINT screenPt, bool
         (m_state->detectedWindow.right > m_state->detectedWindow.left &&
          m_state->detectedWindow.bottom > m_state->detectedWindow.top);
     const bool syncOnlyCoarseWindow = isCoarseWindowOnlyCandidates(syncCandidates);
+    const auto syncResolved = resolveCaptureHierarchyTarget(*m_state, hwnd, screenPt, syncCandidates);
+    const bool hitViaOuterSlop = (topHwnd != nullptr && syncResolved.hitViaOuterSlop);
 
     CursorDetectionContext ctx{};
     ctx.allowAsyncRefine = allowAsyncRefine;
@@ -2794,11 +2814,13 @@ void CaptureInput::updateWindowDetectionAtCursor(HWND hwnd, POINT screenPt, bool
     ctx.hasAsyncRefinedActive = m_hasAsyncRefinedActive;
     ctx.syncOnlyCoarseWindow = syncOnlyCoarseWindow;
 
-    const CursorDetectionAction action = decideCursorDetectionTransition(ctx);
+    const CursorDetectionAction action = (syncResolved.preferWindowFrame || hitViaOuterSlop)
+        ? CursorDetectionAction::ApplySyncImmediately
+        : decideCursorDetectionTransition(ctx);
 
     if (!sameTopWindow) {
         cancelPendingExpansionDwell(hwnd);
-        m_awaitingCrossWindowFirstAsync = (allowAsyncRefine && hwnd != nullptr && topHwnd != nullptr);
+        m_awaitingCrossWindowFirstAsync = (allowAsyncRefine && hwnd != nullptr && topHwnd != nullptr && !hitViaOuterSlop);
     }
 
     m_lastDetectedTopHwnd = topHwnd;
@@ -2806,9 +2828,9 @@ void CaptureInput::updateWindowDetectionAtCursor(HWND hwnd, POINT screenPt, bool
 
     if (action == CursorDetectionAction::ApplySyncImmediately) {
         cancelPendingCoarseDetection(hwnd);
-        const std::size_t syncDefIdx = static_cast<std::size_t>(resolveDefaultHierarchyIndex(syncCandidates, granularity, m_state->dpiScale));
+        const std::size_t syncDefIdx = static_cast<std::size_t>(syncResolved.index);
         if (!shouldHoldForAntiOscillation(topHwnd, screenPt, syncCandidates, nowMs)) {
-            if (decideRefinedCandidateCommit(sameTopWindow, m_state->detectedWindow, syncCandidates, syncDefIdx) == RefinedCandidateDecision::DeferExpansionDwell) {
+            if (decideRefinedCandidateCommit(sameTopWindow, m_state->detectedWindow, syncCandidates, syncDefIdx, syncResolved.preferWindowFrame || hitViaOuterSlop) == RefinedCandidateDecision::DeferExpansionDwell) {
                 scheduleDeferredExpansion(hwnd, syncCandidates);
             } else {
                 cancelPendingExpansionDwell(hwnd);
@@ -2827,7 +2849,7 @@ void CaptureInput::updateWindowDetectionAtCursor(HWND hwnd, POINT screenPt, bool
         cancelPendingCoarseDetection(hwnd);
         scheduleDeferredExpansion(hwnd, syncCandidates, kAsyncRefineAwaitFallbackMs);
     }
-    if (allowAsyncRefine && hwnd && topHwnd) {
+    if (allowAsyncRefine && hwnd && topHwnd && !hitViaOuterSlop) {
         m_elementDetector.requestAsyncRefine(hwnd, screenPt, topHwnd, syncCandidates);
     }
 }
@@ -2845,17 +2867,18 @@ void CaptureInput::handleAsyncElementRefined(HWND hwnd) {
 
     const double nowMs = steadyClockNowMs();
     const bool sameTopWindow = !isCrossWindowFirstAsync;
+    const auto resolved = resolveCaptureHierarchyTarget(*m_state, hwnd, result.queryScreenPt, result.candidates);
     if (sameTopWindow && shouldHoldForAntiOscillation(m_lastDetectedTopHwnd, result.queryScreenPt, result.candidates, nowMs)) {
         return;
     }
-    const std::size_t defIdx = static_cast<std::size_t>(resolveDefaultHierarchyIndex(
-        result.candidates, parseElementDetectGranularity(m_state->options.elementDetectGranularity), m_state->dpiScale));
-    if (decideRefinedCandidateCommit(sameTopWindow, m_state->detectedWindow, result.candidates, defIdx) == RefinedCandidateDecision::DeferExpansionDwell) {
+    const std::size_t defIdx = static_cast<std::size_t>(resolved.index);
+    if (decideRefinedCandidateCommit(sameTopWindow, m_state->detectedWindow, result.candidates, defIdx, resolved.preferWindowFrame) == RefinedCandidateDecision::DeferExpansionDwell) {
         scheduleDeferredExpansion(hwnd, result.candidates);
         return;
     }
 
     cancelPendingExpansionDwell(hwnd);
+    m_lastDetectScreenPt = result.queryScreenPt;
     m_hasAsyncRefinedActive = !result.candidates.empty() &&
         (result.candidates[defIdx].kind == DetectedCandidateKind::UiaElement ||
          result.candidates[defIdx].kind == DetectedCandidateKind::VisionRegion);

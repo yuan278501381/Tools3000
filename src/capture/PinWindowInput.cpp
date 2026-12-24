@@ -1351,10 +1351,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                         self->render();
                         return 0;
                     }
-                    if (escAct == PinEscapeAction::DismissClickToolbar) {
-                        self->dismissClickToolbar(/*triggerRender=*/true);
-                        return 0;
-                    }
                     self->close();
                     return 0;
                 }

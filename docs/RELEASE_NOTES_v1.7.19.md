@@ -14,7 +14,7 @@ Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release de
 
 2. **Smart Folded Pin Thumbnails, Hover Quick-Peek & Seamless Dragging (`#471`)**
    - **Content-Aware Adaptive Thumbnail**: Folded desktop pins now default to **Smart Full Thumbnail (Recommended)**—automatically framing full images cleanly with adaptive card proportions, trimming excessive solid/transparent margins, or centering salient regions on ultra-tall/ultra-wide captures without hiding what each pin is. You can switch anytime between **Smart Full Thumbnail**, **Full Image (No Crop)**, and **Corner Crop (Snipaste Style)** under *Settings -> Screen Capture -> Pin Live Text & Behavior*.
-   - **Click-Through Hover Quick-Peek & Reliable Dragging**: Hovering briefly (~0.35s) over any folded pin floats a crisp, click-through full-image preview card beside it without stealing focus; dragging folded pins now works seamlessly across all toolbar trigger modes (`Hover`, `Click`, `Never`) with clear move cursor affordance, zero-drift unfold when untouched, and automatic screen-bound clamping after moving.
+   - **Click-Through Hover Quick-Peek, Reliable Dragging & Single-`Esc` Direct Close**: Hovering briefly (~0.35s) over any folded pin floats a crisp, click-through full-image preview card beside it without stealing focus; dragging folded pins now works seamlessly across all toolbar trigger modes (`Hover`, `Click`, `Never`) with clear move cursor affordance, zero-drift unfold when untouched, and automatic screen-bound clamping after moving. In `Click` toolbar mode, pressing `Esc` after clicking a pin now closes it directly in one press (matching `Hover` mode; only true modal sub-states like text selection consume `Esc`).
 
 3. **One-Click Capture Aspect Ratio Presets (`#478`)**
    - **Dual Quick-Pick Entries**: Both the selection top **Size Pill** (via a clickable ratio badge) and a customizable **Aspect Ratio** button on the capture toolbar now open a shared frosted-glass **Aspect Ratio Preset Popover** with **11 presets** (`Free`, `1:1`, `4:3`, `3:2`, `16:9`, `16:10`, `21:9`, `1.618:1`, `9:16`, `3:4`, `2:3`) plus one-click **Swap Orientation**—immediately reshaping active selections around their center within screen bounds.
@@ -49,8 +49,18 @@ Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release de
     - **Working Soft Word Wrap & Plain-Text Default**: Fixed an issue where clicking **Word Wrap** on long-line `.txt` files had no effect and truncated lines. Plain text, logs, and Markdown files (`.txt`, `.log`, `.md`) now open with Word Wrap enabled by default, using lossless soft-wrapping with aligned line numbers, preserved syntax/`Ctrl+F` highlighting across wrapped segments, and viewport virtualization up to 200,000 visual rows.
     - **Smooth Horizontal Scrolling When Unwrapped**: Turning off Word Wrap now unlocks full horizontal scrolling via a persistent horizontal scrollbar, `Shift + Mouse Wheel`, touchpad horizontal gestures, `Left/Right` arrow keys, and click-and-drag panning.
 
-12. **Web Video Card Element Detection Anti-Flicker (`#476` — thanks `@0o-0`)**
-    - **Three-Layer Stability Filter**: Added a 4 DIP in-box spatial deadzone, frozen-screen quantized point-hit LRU cache, and 150ms nested-layer hysteresis filter to eliminate rapid highlight box flickering over nested video cards on sites like iQiyi, Youku, and Bilibili—while keeping zero-delay switching to sibling cards or via `Tab`/scroll-wheel hierarchy cycling.
+12. **Web Video Card Element Detection Anti-Flicker & Easy Full-Window Edge Snap (`#476` — thanks `@0o-0`; `#488`)**
+    - **Three-Layer Stability Filter (`#476`)**: Added a 4 DIP in-box spatial deadzone, frozen-screen quantized point-hit LRU cache, and 150ms nested-layer hysteresis filter to eliminate rapid highlight box flickering over nested video cards on sites like iQiyi, Youku, and Bilibili—while keeping zero-delay switching to sibling cards or via `Tab`/scroll-wheel hierarchy cycling.
+    - **Window-Frame Edge Magnet Band & Thin-Border Outer Slop (`#488`)**: Added a 10 DIP inner edge magnet band (plus 4 DIP outer shadow slop) and preserved the true `WindowFrame` anchor against full-bleed XAML bridges so hovering along the outer rim of modern Windows 11 File Explorer (`CabinetWClass`) and frameless apps reliably snaps to the full outer window frame in **Standard** mode.
+
+13. **Capture First-Run Top Guide Contrast Fix (`#489` — thanks `@ChangJumJum`)**
+    - **Adaptive Theme Accent & WCAG Text Contrast**: Fixed an issue where active buttons on the top first-run capture guide rendered as invisible white-on-white in Light theme (caused by sampling the white selection border brush instead of the cached UI accent color), and added WCAG 2.1 luminance-adaptive foreground selection so labels stay sharp under any accent color.
+
+14. **Zero-False-Positive Selection Translate Icon Gate (`#487`)**
+    - **Four-Layer Zero-Clipboard Real Text Selection Probe**: Rebuilt the floating selection-translate icon trigger to verify real non-empty text selection via non-blocking `WM_NCHITTEST`, file-manager list exclusions, `EM_GETSEL` / UI Automation `TextPattern::GetSelection()`, `IDC_IBEAM` cursor heuristics, and a 110ms window/title drift guard—eliminating spurious popups when double-clicking folders, scanned PDFs, or blank canvas areas.
+
+15. **OCR ASCII Code Homoglyph Correction & Narrow-Line Preprocessing (`#491` — thanks `@Yafine`)**
+    - **Ink-Baseline `-` vs `_` Restoration & Border-Safe Padding**: Added a context-anchored homoglyph corrector for ASCII alphanumeric identifiers (such as `F-PYFZ01C24_4` misread by Windows OCR as `F一PYFZ01C24—4`) that uses source-image ink baseline geometry (with gridline subtraction) to distinguish `-` from `_` and normalizes digit-flanked fullwidth punctuation with zero false positives on natural Chinese text, paired with interior-color constant padding and up to 3.0x upscaling for ultra-narrow single-line table captures.
 
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.19-Setup.exe` / `Tools3000-v1.7.19-win-x64-portable.zip`, or run `scoop update tools3000`.
 
@@ -66,7 +76,7 @@ Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release de
 
 ### 2. 贴图折叠内容感知智能缩略图、悬停轻预览与折叠态丝滑拖拽（`#471`）
 - **智能完整缩略（默认推荐）**：贴图折叠后不再只裁切局部一角导致多张贴图难以分辨，默认升级为自适应比例圆角卡片，常规图完整清晰展示并自动裁去大面积纯色/透明留白，超长图/超宽图自动聚焦主体内容；亦可在「设置 -> 截图与贴图 -> 贴图选字与交互」随时切换为 **完整原图（零裁切）** 或 **局部一角（Snipaste 风格）**。
-- **悬停轻预览与全模式折叠拖拽**：鼠标停留在折叠缩略图上片刻（约 0.35 秒）即在旁侧浮出不抢焦点、可点透的高清完整预览卡片；同时彻底打通折叠态在「鼠标滑过 / 单击显示 / 不显示」全部工具栏触发模式下的拖拽移动体验，补充四向移动光标提示、未移动原位零漂移展开与跨屏移动后四边防越界展开。
+- **悬停轻预览、全模式折叠拖拽与单击模式一次 `Esc` 直关**：鼠标停留在折叠缩略图上片刻（约 0.35 秒）即在旁侧浮出不抢焦点、可点透的高清完整预览卡片；彻底打通折叠态在「鼠标滑过 / 单击显示 / 不显示」全部工具栏触发模式下的拖拽移动体验，补充四向移动光标提示、未移动原位零漂移展开与跨屏移动后四边防越界展开；同时优化「单击显示工具栏」模式下非模态工具栏不再拦截 `Esc`，选中贴图后按 1 下 `Esc` 即可直接关闭（仅选字高亮/选字模式等真模态消耗首击 `Esc`）。
 
 ### 3. 截图选区比例预设快速选择（`#478`）
 - **尺寸胶囊 + 主工具栏双入口一键直选**：点击选区顶部尺寸胶囊右侧的「比例」微晶角标，或点击截图主工具栏新增的「选区比例」按钮（支持在工具栏自定义中自由排序/显隐），即可弹出原生微晶玻璃 **11 档比例预设气泡**（`自由比例`、`1:1`、`4:3`、`3:2`、`16:9`、`16:10`、`21:9`、`1.618:1`、`9:16`、`3:4`、`2:3`）及 **一键横竖互换**，选中后立即以选区中心锚定重算并在屏幕边界内自动防越界。
@@ -101,8 +111,19 @@ Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release de
 - **真软折行引擎与纯文本默认折行**：彻底修复超长文本行点击「自动换行」无响应及右侧内容截断的问题；`.txt`、`.log`、`.md` 等纯文本与文档文件首次空格预览默认开启自动换行，支持行号对齐、跨折行边界无损词法与 `Ctrl+F` 搜索高亮，以及最高 20 万视觉行流畅虚拟滚动。
 - **关闭折行后五通道丝滑横滚**：关闭自动换行查看代码或日志时，完整支持 **底部水平滚动条拖拽**、**`Shift + 鼠标滚轮`**、**触控板横向滑动**、**键盘左右方向键** 以及 **正文左键拖拽平移**，切换折行时自动锚定当前阅读行不跳位。
 
-### 12. 修复截图识别爱奇艺 / 优酷 / B站等网页视频卡片时高频闪烁（`#476` 感谢 `@0o-0`）
-- **三层智能抗抖稳定器**：在截图智能元素识别链路中引入 4 DIP 框内空间死区、冻屏会话 `4x4 px` 量化点命中 LRU 缓存以及 150ms 多层级迟滞抗抖状态机，彻底消除鼠标轻微移动时在视频卡片容器、封面图与悬浮遮罩之间来回跳闪的问题；滑向相邻兄弟卡片或按 `Tab`/滚轮切换父子层级依然保持零延迟瞬切。
+### 12. 截图网页视频卡片抗闪烁与现代窗口外缘整窗磁性吸附（`#476` 感谢 `@0o-0`；`#488`）
+- **三层智能抗抖稳定器（`#476`）**：在截图智能元素识别链路中引入 4 DIP 框内空间死区、冻屏会话 `4x4 px` 量化点命中 LRU 缓存以及 150ms 多层级迟滞抗抖状态机，彻底消除鼠标轻微移动时在视频卡片容器、封面图与悬浮遮罩之间来回跳闪的问题；滑向相邻兄弟卡片或按 `Tab`/滚轮切换父子层级依然保持零延迟瞬切。
+- **窗口外缘 10 DIP 磁性整窗带与极薄边框 4 DIP 外扩宽容（`#488`）**：修复在「标准区块」模式下对 Win11 资源管理器等现代铺满容器窗口难以选中最外层整窗框的问题；保护真实 `WindowFrame` 锚点不被 XAML 桥接容器吞噬，光标贴近窗口四边外缘或略微偏出 1~4 DIP 阴影带时即零延迟稳稳吸附最外层整窗，同时保留滚轮下钻子控件与「精细控件」模式隔离。
+
+### 13. 修复浅色主题下截图顶部微引导胶囊按钮「白底白字」看不见文字（`#489` 感谢 `@ChangJumJum`）
+- **主题强调色解耦与 WCAG 自适应文字对比度**：修复首次按 `F1` 截图顶部引导胶囊误取纯白选区边框画刷导致两个选中按钮在浅色主题下白底白字隐身的问题，改用缓存主题强调色并引入 WCAG 2.1 相对亮度前景色自适应防线，确保任意主题色下文字均锐利清晰。
+
+### 14. 重塑「划词自动浮现小翻译图标」为四层零剪贴板污染真实选区门控（`#487`）
+- **彻底消灭双击文件夹与扫描版 PDF 误弹**：废除盲目响应左键双击/拖拽弹窗逻辑，建立非阻塞 `WM_NCHITTEST` 非客户区过滤、文件管理器列表区排除、`EM_GETSEL` / UI Automation `TextPattern::GetSelection()` 零剪贴板污染真选区探针、`IDC_IBEAM` 工字光标启发式以及 110ms 切窗/标题漂移消抖四层门控，双击打开文件夹、双击扫描版 PDF 图片或拖拽滚动条均不再误弹无效图标。
+
+### 15. 系统 OCR 编码串符号同形纠偏与超窄单行小字预处理增强（`#491` 感谢 `@Yafine`）
+- **原图墨迹基线实证精准区分 `-` 与 `_`**：针对 Windows 系统 OCR 将 Excel 小字编码串中的 `-` 误识为汉字 `一`、`_` 误识为中文破折号 `—`（如 `F-PYFZ01C24_4` 误识为 `F一PYFZ01C24—4`），新增基于原图像素墨迹纵坐标与表格边框线剥离的物理实证纠偏引擎，同步规范纯数字夹击的全角句号/冒号/逗号，并对正常中文自然语言保持 100% 零误杀。
+- **窄行底色留白防边框拉伸**：将超窄表格单行截图留白由 `BORDER_REPLICATE` 升级为自适应内部纯底色 `BORDER_CONSTANT` 并放宽超矮小字条上采样至 2.5x~3.0x，防止单元格 1px 底边框被拉伸干扰识别。
 
 ---
 

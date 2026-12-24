@@ -1521,10 +1521,11 @@ TEST(PinToolbarTriggerModeTest, PolicyParsingVisibilityClickReleaseAndEscapeHier
         EXPECT_EQ(resolvePinCanvasClickRelease(neverMode), PinCanvasClickReleaseAction::None);
     }
 
-    // 4. Esc 分层收起优先级：选区 > 选字模式 > Click 工具栏 > 关闭贴图
+    // 4. Esc 分层收起优先级：仅真模态子状态（选区高亮 > 选字模式）消耗 Esc；
+    //    非模态 Click 工具栏绝不拦截 Esc，保障「选中贴图 -> 1 下 Esc 立即关闭」与 Hover 模式一致
     EXPECT_EQ(resolvePinEscapeAction(true, true, true), PinEscapeAction::ClearTextSelection);
     EXPECT_EQ(resolvePinEscapeAction(false, true, true), PinEscapeAction::ExitTextSelectionMode);
-    EXPECT_EQ(resolvePinEscapeAction(false, false, true), PinEscapeAction::DismissClickToolbar);
+    EXPECT_EQ(resolvePinEscapeAction(false, false, true), PinEscapeAction::ClosePin);
     EXPECT_EQ(resolvePinEscapeAction(false, false, false), PinEscapeAction::ClosePin);
 
     // 5. 外置工具栏按钮点击后自动收起策略：一次性离开动作收起，可连点动作保持展开
@@ -1612,5 +1613,35 @@ TEST(PinToolbarTriggerModeTest, ConfigDefaultAndFloatingBarStickyContract) {
     }
 }
 
+#include "capture/CaptureFirstRunGuide.h"
+
+TEST(CaptureFirstRunGuideContrastTest, ActiveButtonNeverInvisibleOnLightOrDarkPanels) {
+    using namespace tools3000::capture;
+
+    const D2D1_COLOR_F lightPanelBg = D2D1::ColorF(0.99f, 0.99f, 1.0f, 0.95f);
+    const D2D1_COLOR_F darkPanelBg  = D2D1::ColorF(0.09f, 0.11f, 0.16f, 0.92f);
+
+    // 1. 复现 #489：误传纯白选区框色 (1,1,1) 时，浅色胶囊必须自动回退至可读强调色且与底板/文字均具备清晰对比度
+    const auto pureWhiteOnLight = resolveFirstRunGuideActiveButtonColors(false, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+    EXPECT_GE(computeWcagContrastRatio(pureWhiteOnLight.fill, pureWhiteOnLight.text), 3.5f);
+    EXPECT_GE(computeWcagContrastRatio(pureWhiteOnLight.fill, lightPanelBg), 3.0f);
+
+    // 2. 深色胶囊误传纯黑或零透明强调色同样自动回退可读色
+    const auto zeroAlphaOnDark = resolveFirstRunGuideActiveButtonColors(true, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    EXPECT_GE(computeWcagContrastRatio(zeroAlphaOnDark.fill, zeroAlphaOnDark.text), 3.5f);
+    EXPECT_GE(computeWcagContrastRatio(zeroAlphaOnDark.fill, darkPanelBg), 3.0f);
+
+    // 3. 亮色自定义强调色（如曜石金 #F59E0B / 亮柠檬黄 #FDE047）自动择优切换深墨文字，杜绝浅底白字
+    const auto brightYellow = resolveFirstRunGuideActiveButtonColors(false, D2D1::ColorF(0.992f, 0.878f, 0.278f, 1.0f));
+    EXPECT_LT(computeWcagRelativeLuminance(brightYellow.text), 0.1f);
+    EXPECT_GE(computeWcagContrastRatio(brightYellow.fill, brightYellow.text), 10.0f);
+
+    // 4. 标准深海蓝主题色在深浅模式下均使用纯白文字且清晰可读
+    const auto standardBlue = resolveFirstRunGuideActiveButtonColors(false, D2D1::ColorF(0.231f, 0.510f, 0.965f, 1.0f));
+    EXPECT_GT(computeWcagRelativeLuminance(standardBlue.text), 0.9f);
+    EXPECT_GE(computeWcagContrastRatio(standardBlue.fill, standardBlue.text), 3.5f);
+}
+
 #include "test_pin_fold_drag.inc"
 #include "test_capture_multi_monitor.inc"
+#include "test_capture_window_frame_snap.inc"

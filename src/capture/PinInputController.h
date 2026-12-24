@@ -309,7 +309,11 @@ inline constexpr PinDragReleaseDecision resolvePinDragReleaseDecision(
     return out;
 }
 
-/// 贴图 Esc 分层退出决策（优先清文字选区 -> 退出选字态 -> 收起 Click 外置工具栏 -> 关闭贴图）
+/// 贴图 Esc 分层退出决策：
+///   - 只有真正的模态子状态（文字选区高亮、选字模式）才消耗第 1 下 Esc；
+///   - Click 模式下单击弹出的常规浮动工具栏属于「非模态伴生操作条」（与 Hover 模式下工具栏显示时按 Esc 直接关闭一致），
+///     绝不劫持全局关闭键 Esc，避免「点击选中贴图 -> 按 Esc 关闭」被迫连按两次 Esc；
+///     用户收起工具栏仍可通过再点一次贴图画布或点击外部失焦完成。
 enum class PinEscapeAction : uint8_t {
     ClearTextSelection = 0,
     ExitTextSelectionMode = 1,
@@ -320,10 +324,9 @@ enum class PinEscapeAction : uint8_t {
 inline constexpr PinEscapeAction resolvePinEscapeAction(
     bool hasSelectedText,
     bool isTextSelectionMode,
-    bool isClickToolbarPinned) noexcept {
+    bool /*isClickToolbarPinned*/) noexcept {
     if (hasSelectedText) return PinEscapeAction::ClearTextSelection;
     if (isTextSelectionMode) return PinEscapeAction::ExitTextSelectionMode;
-    if (isClickToolbarPinned) return PinEscapeAction::DismissClickToolbar;
     return PinEscapeAction::ClosePin;
 }
 

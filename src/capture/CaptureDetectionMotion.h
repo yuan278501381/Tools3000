@@ -16,6 +16,7 @@
 #ifndef TOOLS3000_CAPTURE_CAPTUREDETECTIONMOTION_H
 #define TOOLS3000_CAPTURE_CAPTUREDETECTIONMOTION_H
 
+#include "capture/ElementHierarchyPolicy.h"
 #include "capture/WindowElementDetector.h"
 #include <d2d1.h>
 #include <algorithm>
@@ -246,8 +247,9 @@ struct CursorVelocityTracker {
     bool sameTopWindow,
     const RECT& currentRect,
     const std::vector<DetectedElementCandidate>& nextCandidates,
-    std::size_t selectedIndex = 0) noexcept {
-    if (!sameTopWindow || nextCandidates.empty()) {
+    std::size_t selectedIndex = 0,
+    bool bypassExpansionDwell = false) noexcept {
+    if (bypassExpansionDwell || !sameTopWindow || nextCandidates.empty()) {
         return RefinedCandidateDecision::ApplyImmediately;
     }
     if (currentRect.right <= currentRect.left || currentRect.bottom <= currentRect.top) {
@@ -429,7 +431,8 @@ struct CursorVelocityTracker {
     POINT currentClientPt,
     const RECT& activeDetectedRect,
     bool hasDetectedHierarchy,
-    float dpiScale) noexcept {
+    float dpiScale,
+    const RECT* windowFrameRect = nullptr) noexcept {
     if (!hasDetectedHierarchy ||
         lastProbedScreenPt.x == INT_MIN || lastProbedScreenPt.y == INT_MIN) {
         return false;
@@ -440,6 +443,21 @@ struct CursorVelocityTracker {
     }
     if (PtInRect(&activeDetectedRect, currentClientPt) == FALSE) {
         return false;
+    }
+    // #488 若提供顶层窗口外框，当光标从窗口内部跨入（或跨出）10 DIP 边缘磁性带时
+    // 立即解除 4 DIP 框内死区，防止缓慢贴边时卡在内部大面板上迟迟不切整窗框。
+    if (windowFrameRect != nullptr &&
+        hierarchyRectWidth(*windowFrameRect) > 0 &&
+        hierarchyRectHeight(*windowFrameRect) > 0) {
+        const POINT lastClientPt{
+            currentClientPt.x - (currentScreenPt.x - lastProbedScreenPt.x),
+            currentClientPt.y - (currentScreenPt.y - lastProbedScreenPt.y)
+        };
+        const bool wasInEdgeBand = isPointInWindowFrameEdgeBand(*windowFrameRect, lastClientPt, dpiScale);
+        const bool nowInEdgeBand = isPointInWindowFrameEdgeBand(*windowFrameRect, currentClientPt, dpiScale);
+        if (wasInEdgeBand != nowInEdgeBand) {
+            return false;
+        }
     }
     const float scale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 5.0f);
     const double deadzonePx = static_cast<double>(kSpatialDeadzoneDip * scale);
@@ -505,11 +523,12 @@ struct OscillationFilterInput {
     float dpiScale = 1.0f;
     double nowMs = 0.0;
     bool isUserHierarchySwitch = false;
+    bool isWindowFrameEdgeSnap = false; // #488 光标落入窗口外缘磁性整窗带/阴影宽容带，0 延迟瞬切整窗框
 };
 
 /// 第 3 层 (#476)：多层级边界迟滞抗抖状态机（零 Win32 全局依赖，100% 确定性可单测）
 /// 专治爱奇艺/优酷/B站等视频卡片内嵌套容器（卡片/封面/悬浮遮罩/角标）之间的 A->B->A 高频闪烁；
-/// 移向独立兄弟卡片、移出当前框或用户主动按 Tab/滚轮切换层级时 0ms 瞬切，绝不黏滞。
+/// 移向独立兄弟卡片、移出当前框、贴近窗口外缘磁性整窗带或用户主动按 Tab/滚轮切换层级时 0ms 瞬切，绝不黏滞。
 struct DetectionOscillationFilter {
     bool hasCurrent = false;
     RECT currentRect{};
@@ -518,6 +537,7 @@ struct DetectionOscillationFilter {
     double lastSwitchMs = 0.0;
     POINT lastSwitchScreenPt{INT_MIN, INT_MIN};
     std::uintptr_t lastTopHwndKey = 0;
+    bool lastCommitWasWindowFrameEdgeSnap = false;
 
     void reset() noexcept {
         hasCurrent = false;
@@ -527,11 +547,17 @@ struct DetectionOscillationFilter {
         lastSwitchMs = 0.0;
         lastSwitchScreenPt = {INT_MIN, INT_MIN};
         lastTopHwndKey = 0;
+        lastCommitWasWindowFrameEdgeSnap = false;
     }
 
     [[nodiscard]] OscillationFilterDecision evaluate(const OscillationFilterInput& in) const noexcept {
         using namespace oscillation_detail;
-        if (in.isUserHierarchySwitch || !hasCurrent) {
+        // #488 进入窗口外缘磁性整窗带（或从边缘整窗磁吸平稳移回窗口内部区块）时 0 延迟瞬切，
+        // 避免内部大面板与 WindowFrame 的高 IoU (>0.85) 或 150ms 嵌套保护窗吞掉/卡死整窗切换。
+        if (in.isUserHierarchySwitch ||
+            in.isWindowFrameEdgeSnap ||
+            (lastCommitWasWindowFrameEdgeSnap && !in.isWindowFrameEdgeSnap) ||
+            !hasCurrent) {
             return OscillationFilterDecision::Accept;
         }
         if (rectArea64(currentRect) <= 0 || rectArea64(in.candidateRect) <= 0) {
@@ -601,7 +627,8 @@ struct DetectionOscillationFilter {
                       const RECT& committedRect,
                       POINT screenPt,
                       double nowMs,
-                      bool resetHistory = false) noexcept {
+                      bool resetHistory = false,
+                      bool isWindowFrameEdgeSnap = false) noexcept {
         using namespace oscillation_detail;
         if (resetHistory || !hasCurrent || topHwndKey != lastTopHwndKey) {
             hasPrev = false;
@@ -615,6 +642,7 @@ struct DetectionOscillationFilter {
         lastTopHwndKey = topHwndKey;
         lastSwitchMs = nowMs;
         lastSwitchScreenPt = screenPt;
+        lastCommitWasWindowFrameEdgeSnap = isWindowFrameEdgeSnap;
     }
 };
 
