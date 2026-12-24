@@ -3,6 +3,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
+use crate::ui_primitives::collapsible_section_card;
+use tools3000_settings_model::SettingsViewMode;
 
 /// 远程控制默认 18 项常见客户端进程兜底名单
 pub(super) const DEFAULT_REMOTE_PROCESSES: &[&str] = &[
@@ -178,6 +180,12 @@ impl SettingsAppView {
         }
         let builtin_total = builtin_procs.len() + builtin_classes.len();
         let builtin_expanded = *self.ui_flags.get("rem_builtin_expanded").unwrap_or(&false);
+        let custom_adapt_total = custom_procs.len() + custom_classes.len();
+        let custom_adapt_expanded = self
+            .ui_flags
+            .get("rem_custom_adapt_exp")
+            .copied()
+            .unwrap_or(matches!(self.view_mode, SettingsViewMode::Advanced));
 
         let procs_for_add = target_procs.clone();
         let procs_for_del_builtin = target_procs.clone();
@@ -248,18 +256,17 @@ impl SettingsAppView {
                                             }),
                                     )
                                     .child(
-                                        truncated_text_with_tooltip(
-                                            "rem-session-desc",
-                                            if ime_sanitized {
+                                        div()
+                                            .w_full()
+                                            .whitespace_normal()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(if ime_sanitized {
                                                 i18n::tr_zh_str("当前已自动切换本机为纯英文键盘布局，防止本机中文输入法抢夺远端快捷键与键位")
                                             } else {
                                                 i18n::tr_zh_str("切入任意受管远控窗口后将自动激活热键直通隧道，并在切回本地时自动净化输入法状态")
-                                            },
-                                            12.0,
-                                            FontWeight::MEDIUM,
-                                            pal.text_muted,
-                                        )
-                                        .w_full(),
+                                            }),
                                     ),
                             )
                             .child(
@@ -403,14 +410,17 @@ impl SettingsAppView {
                                             .child(i18n::tr_zh_str("远控目标快速采集与内置支持清单")),
                                     )
                                     .child(
-                                        truncated_text_with_tooltip(
-                                            "rem-dual-pick-desc",
-                                            i18n::tr_zh_str("使用屏幕准星点击任意远控画布窗口，一次性双采进程名与 Win32 窗口类名并自动写入受管白名单"),
-                                            12.0,
-                                            FontWeight::MEDIUM,
-                                            pal.text_muted,
-                                        )
-                                        .w_full(),
+                                        div()
+                                            .w_full()
+                                            .whitespace_normal()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "使用屏幕准星点击任意远控画布窗口，自动采集进程名与窗口类名写入白名单",
+                                                "Click any remote desktop canvas with the crosshair to capture process & window class",
+                                            )),
                                     ),
                             )
                             .child(
@@ -689,384 +699,396 @@ impl SettingsAppView {
                         )
                     }),
             )
-            // 3. 用户自定义远控客户端进程白名单（始终直显 + 自动补全 .exe + 二次确认恢复默认）
-            .child(
-                elevated_card(pal)
-                    .p(px(16.0))
-                    .gap(px(12.0))
-                    .child(
-                        h_dir()
+            // 3. 可折叠「自定义远控适配」（默认折叠，仅高级/手动展开可见，合并自定义进程与窗口类名）
+            .child({
+                let adapt_body: Option<AnyElement> = if custom_adapt_expanded {
+                    Some(
+                        v_flex()
                             .w_full()
                             .min_w_0()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
+                            .p(px(16.0))
+                            .gap(px(14.0))
+                            // 3.1 自定义远控客户端进程
                             .child(
                                 v_flex()
-                                    .flex_1()
+                                    .w_full()
                                     .min_w_0()
-                                    .gap(px(2.0))
+                                    .gap(px(10.0))
                                     .child(
                                         h_dir()
-                                            .gap(px(8.0))
+                                            .w_full()
+                                            .min_w_0()
                                             .items_center()
+                                            .justify_between()
                                             .flex_wrap()
+                                            .gap(px(8.0))
                                             .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(i18n::tr_zh_fmt_str("自定义远控客户端进程 ({{count}})", &[("count", &format!("{}", custom_procs.len()))])),
+                                                h_dir()
+                                                    .gap(px(8.0))
+                                                    .items_center()
+                                                    .flex_wrap()
+                                                    .child(
+                                                        div()
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .child(i18n::tr_zh_fmt_str("自定义远控客户端进程 ({{count}})", &[("count", &format!("{}", custom_procs.len()))])),
+                                                    )
+                                                    .child(micro_tag(
+                                                        i18n::tr_zh_fmt_str("总生效 {{count}} 项", &[("count", &format!("{}", target_procs.len()))]),
+                                                        false,
+                                                        pal,
+                                                    )),
                                             )
-                                            .child(micro_tag(
-                                                i18n::tr_zh_fmt_str("总生效 {{count}} 项", &[("count", &format!("{}", target_procs.len()))]),
-                                                false,
-                                                pal,
-                                            )),
+                                            .child(
+                                                std_button("rem-reset-procs", i18n::tr_zh_str("恢复 18 项默认进程"), BTN_H_COMPACT)
+                                                    .flex_shrink_0()
+                                                    .outline()
+                                                    .icon(t3k_btn_icon("rotate-ccw"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        let defs: Vec<String> = DEFAULT_REMOTE_PROCESSES
+                                                            .iter()
+                                                            .map(|s| (*s).to_string())
+                                                            .collect();
+                                                        this.open_confirm_modal(
+                                                            i18n::tr_zh_str("确认恢复默认远控进程名单"),
+                                                            i18n::tr_zh_str("将把受管远控客户端进程重置为内置 18 款默认名单，您手动添加的自定义进程将被移除。确定继续？"),
+                                                            i18n::tr_zh_str("确认恢复"),
+                                                            true,
+                                                            "remote.updateSettings",
+                                                            json!({ "targetProcesses": defs }),
+                                                            i18n::tr_zh_str("已恢复 18 项默认远控客户端进程名单"),
+                                                            "remote_boost",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
                                     )
                                     .child(
-                                        truncated_text_with_tooltip(
-                                            "rem-proc-sub",
-                                            i18n::tr_zh_str("在此追加额外远控软件进程（自动补全 .exe 后缀，如 moonlight -> moonlight.exe）"),
-                                            12.0,
-                                            FontWeight::MEDIUM,
-                                            pal.text_muted,
-                                        )
-                                        .w_full(),
-                                    ),
-                            )
-                            .child(
-                                std_button("rem-reset-procs", i18n::tr_zh_str("恢复 18 项默认进程"), BTN_H_COMPACT)
-                                    .flex_shrink_0()
-                                    .outline()
-                                    .icon(t3k_btn_icon("rotate-ccw"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let defs: Vec<String> = DEFAULT_REMOTE_PROCESSES
-                                            .iter()
-                                            .map(|s| (*s).to_string())
-                                            .collect();
-                                        this.open_confirm_modal(
-                                            i18n::tr_zh_str("确认恢复默认远控进程名单"),
-                                            i18n::tr_zh_str("将把受管远控客户端进程重置为内置 18 款默认名单，您手动添加的自定义进程将被移除。确定继续？"),
-                                            i18n::tr_zh_str("确认恢复"),
-                                            true,
-                                            "remote.updateSettings",
-                                            json!({ "targetProcesses": defs }),
-                                            i18n::tr_zh_str("已恢复 18 项默认远控客户端进程名单"),
-                                            "remote_boost",
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .flex()
-                            .when(is_narrow, |d| d.flex_col())
-                            .when(!is_narrow, |d| d.flex_row_dir().items_center())
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::RemoteProc), BTN_H_STANDARD).cleanable(true)),
-                            )
-                            .child(
-                                std_button("rem-add-proc", i18n::tr_zh_str("添加远控进程"), BTN_H_STANDARD)
-                                    .flex_shrink_0()
-                                    .primary()
-                                    .icon(t3k_btn_icon("plus"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let norm = normalize_remote_process_name(
-                                            &this.lazy_input(super::LazyInputSlot::RemoteProc).read(cx).value(),
-                                        );
-                                        if norm.is_empty() {
-                                            this.toast_text = Some((
-                                                i18n::tr_zh_str("请输入远控客户端进程名（如 moonlight 或 RustDesk.exe）"),
-                                                true,
-                                            ));
-                                            cx.notify();
-                                            return;
-                                        }
-                                        let mut next = procs_for_add.clone();
-                                        if next.iter().any(|x| x.eq_ignore_ascii_case(&norm)) {
-                                            this.toast_text =
-                                                Some((i18n::tr_zh_fmt_str("进程 {{norm}} 已在受管名单中", &[("norm", &format!("{}", norm))]), false));
-                                            cx.notify();
-                                            return;
-                                        }
-                                        next.push(norm.clone());
-                                        this.lazy_input(super::LazyInputSlot::RemoteProc)
-                                            .update(cx, |s, cx| s.set_value("", window, cx));
-                                        let dom = this
-                                            .domains
-                                            .entry("remote".into())
-                                            .or_insert_with(|| json!({}));
-                                        write_dotted_value(dom, "targetProcesses", json!(next));
-                                        this.invoke_host_action_and_refresh(
-                                            "remote.updateSettings",
-                                            json!({ "targetProcesses": next }),
-                                            i18n::tr_zh_fmt_str("已添加远控进程：{{norm}}", &[("norm", &format!("{}", norm))]),
-                                            "remote_boost",
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    )
-                    .when(!custom_procs.is_empty(), |card| {
-                        card.child(flat_divider(pal)).child(
-                            h_dir()
-                                .w_full()
-                                .min_w_0()
-                                .gap(px(7.0))
-                                .flex_wrap()
-                                .children(custom_procs.into_iter().enumerate().map(|(i, proc_name)| {
-                                    let p_rm = proc_name.clone();
-                                    let list_now = procs_for_del_custom.clone();
-                                    h_dir()
-                                        .max_w(px(280.0))
-                                        .min_w_0()
-                                        .when(is_rtl(), |d| d.pl(px(4.0)).pr(px(9.0)))
-                                        .when(!is_rtl(), |d| d.pl(px(9.0)).pr(px(4.0)))
-                                        .h(px(28.0))
-                                        .gap(px(5.0))
-                                        .items_center()
-                                        .rounded(px(R_CONTROL))
-                                        .bg(pal.accent_soft)
-                                        .border_1()
-                                        .border_color(pal.accent_border)
-                                        .child(app_icon_badge(
-                                            get_cached_process_icon(&proc_name),
-                                            "monitor",
-                                            16.0,
-                                            pal.accent_text,
-                                        ))
-                                        .child(truncated_text_with_tooltip(
-                                            SharedString::from(format!("rem-cproc-lbl-{i}")),
-                                            proc_name,
-                                            12.2,
-                                            FontWeight::SEMIBOLD,
-                                            pal.accent_text,
-                                        ))
-                                        .child(
-                                            icon_button(
-                                                SharedString::from(format!("rem-proc-del-{i}")),
-                                                "x",
-                                                i18n::tr_zh_str("移除此自定义进程"),
-                                                20.0,
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .flex()
+                                            .when(is_narrow, |d| d.flex_col())
+                                            .when(!is_narrow, |d| d.flex_row_dir().items_center())
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(t3k_input(self.lazy_input(super::LazyInputSlot::RemoteProc), BTN_H_STANDARD).cleanable(true)),
                                             )
-                                            .flex_shrink_0()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut next = list_now.clone();
-                                                next.retain(|x| !x.eq_ignore_ascii_case(&p_rm));
-                                                let dom = this
-                                                    .domains
-                                                    .entry("remote".into())
-                                                    .or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, "targetProcesses", json!(next));
-                                                this.invoke_host_action_and_refresh(
-                                                    "remote.updateSettings",
-                                                    json!({ "targetProcesses": next }),
-                                                    i18n::tr_zh_fmt_str("已移除远控进程：{{p_rm}}", &[("p_rm", &format!("{}", p_rm))]),
-                                                    "remote_boost",
-                                                    cx,
-                                                );
-                                            })),
+                                            .child(
+                                                std_button("rem-add-proc", i18n::tr_zh_str("添加远控进程"), BTN_H_STANDARD)
+                                                    .flex_shrink_0()
+                                                    .primary()
+                                                    .icon(t3k_btn_icon("plus"))
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        let norm = normalize_remote_process_name(
+                                                            &this.lazy_input(super::LazyInputSlot::RemoteProc).read(cx).value(),
+                                                        );
+                                                        if norm.is_empty() {
+                                                            this.toast_text = Some((
+                                                                i18n::tr_zh_str("请输入远控客户端进程名（如 moonlight 或 RustDesk.exe）"),
+                                                                true,
+                                                            ));
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        let mut next = procs_for_add.clone();
+                                                        if next.iter().any(|x| x.eq_ignore_ascii_case(&norm)) {
+                                                            this.toast_text = Some((
+                                                                i18n::tr_zh_fmt_str("进程 {{norm}} 已在受管名单中", &[("norm", &format!("{}", norm))]),
+                                                                false,
+                                                            ));
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        next.push(norm.clone());
+                                                        this.lazy_input(super::LazyInputSlot::RemoteProc)
+                                                            .update(cx, |s, cx| s.set_value("", window, cx));
+                                                        let dom = this
+                                                            .domains
+                                                            .entry("remote".into())
+                                                            .or_insert_with(|| json!({}));
+                                                        write_dotted_value(dom, "targetProcesses", json!(next));
+                                                        this.invoke_host_action_and_refresh(
+                                                            "remote.updateSettings",
+                                                            json!({ "targetProcesses": next }),
+                                                            i18n::tr_zh_fmt_str("已添加远控进程：{{norm}}", &[("norm", &format!("{}", norm))]),
+                                                            "remote_boost",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    )
+                                    .when(!custom_procs.is_empty(), |card| {
+                                        card.child(
+                                            h_dir()
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap(px(7.0))
+                                                .flex_wrap()
+                                                .children(custom_procs.into_iter().enumerate().map(|(i, proc_name)| {
+                                                    let p_rm = proc_name.clone();
+                                                    let list_now = procs_for_del_custom.clone();
+                                                    h_dir()
+                                                        .max_w(px(280.0))
+                                                        .min_w_0()
+                                                        .when(is_rtl(), |d| d.pl(px(4.0)).pr(px(9.0)))
+                                                        .when(!is_rtl(), |d| d.pl(px(9.0)).pr(px(4.0)))
+                                                        .h(px(28.0))
+                                                        .gap(px(5.0))
+                                                        .items_center()
+                                                        .rounded(px(R_CONTROL))
+                                                        .bg(pal.accent_soft)
+                                                        .border_1()
+                                                        .border_color(pal.accent_border)
+                                                        .child(app_icon_badge(
+                                                            get_cached_process_icon(&proc_name),
+                                                            "monitor",
+                                                            16.0,
+                                                            pal.accent_text,
+                                                        ))
+                                                        .child(truncated_text_with_tooltip(
+                                                            SharedString::from(format!("rem-cproc-lbl-{i}")),
+                                                            proc_name,
+                                                            12.2,
+                                                            FontWeight::SEMIBOLD,
+                                                            pal.accent_text,
+                                                        ))
+                                                        .child(
+                                                            icon_button(
+                                                                SharedString::from(format!("rem-proc-del-{i}")),
+                                                                "x",
+                                                                i18n::tr_zh_str("移除此自定义进程"),
+                                                                20.0,
+                                                            )
+                                                            .flex_shrink_0()
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                let mut next = list_now.clone();
+                                                                next.retain(|x| !x.eq_ignore_ascii_case(&p_rm));
+                                                                let dom = this
+                                                                    .domains
+                                                                    .entry("remote".into())
+                                                                    .or_insert_with(|| json!({}));
+                                                                write_dotted_value(dom, "targetProcesses", json!(next));
+                                                                this.invoke_host_action_and_refresh(
+                                                                    "remote.updateSettings",
+                                                                    json!({ "targetProcesses": next }),
+                                                                    i18n::tr_zh_fmt_str("已移除远控进程：{{p_rm}}", &[("p_rm", &format!("{}", p_rm))]),
+                                                                    "remote_boost",
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                        )
+                                                })),
                                         )
-                                })),
-                        )
-                    }),
-            )
-            // 4. 用户自定义受管远程窗口类名白名单（始终直显 + 11.8px 等宽徽章 + 二次确认恢复默认）
-            .child(
-                elevated_card(pal)
-                    .p(px(16.0))
-                    .gap(px(12.0))
-                    .child(
-                        h_dir()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
+                                    }),
+                            )
+                            .child(flat_divider(pal))
+                            // 3.2 自定义受管远程窗口类名
                             .child(
                                 v_flex()
-                                    .flex_1()
+                                    .w_full()
                                     .min_w_0()
-                                    .gap(px(2.0))
+                                    .gap(px(10.0))
                                     .child(
                                         h_dir()
-                                            .gap(px(8.0))
+                                            .w_full()
+                                            .min_w_0()
                                             .items_center()
+                                            .justify_between()
                                             .flex_wrap()
+                                            .gap(px(8.0))
                                             .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(i18n::tr_zh_fmt_str("自定义远控窗口类名 ({{count}})", &[("count", &format!("{}", custom_classes.len()))])),
+                                                h_dir()
+                                                    .gap(px(8.0))
+                                                    .items_center()
+                                                    .flex_wrap()
+                                                    .child(
+                                                        div()
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .child(i18n::tr_zh_fmt_str("自定义远控窗口类名 ({{count}})", &[("count", &format!("{}", custom_classes.len()))])),
+                                                    )
+                                                    .child(micro_tag(
+                                                        i18n::tr_zh_fmt_str("总生效 {{count}} 项", &[("count", &format!("{}", target_classes.len()))]),
+                                                        false,
+                                                        pal,
+                                                    )),
                                             )
-                                            .child(micro_tag(
-                                                i18n::tr_zh_fmt_str("总生效 {{count}} 项", &[("count", &format!("{}", target_classes.len()))]),
-                                                false,
-                                                pal,
-                                            )),
+                                            .child(
+                                                std_button("rem-reset-classes", i18n::tr_zh_str("恢复 10 项默认类名"), BTN_H_COMPACT)
+                                                    .flex_shrink_0()
+                                                    .outline()
+                                                    .icon(t3k_btn_icon("rotate-ccw"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        let defs: Vec<String> = DEFAULT_REMOTE_CLASSES
+                                                            .iter()
+                                                            .map(|s| (*s).to_string())
+                                                            .collect();
+                                                        this.open_confirm_modal(
+                                                            i18n::tr_zh_str("确认恢复默认远控窗口类名"),
+                                                            i18n::tr_zh_str("将把受管远程窗口类名重置为内置 10 项默认列表，您手动添加的自定义类名将被移除。确定继续？"),
+                                                            i18n::tr_zh_str("确认恢复"),
+                                                            true,
+                                                            "remote.updateSettings",
+                                                            json!({ "targetClasses": defs }),
+                                                            i18n::tr_zh_str("已恢复 10 项默认远程窗口类名"),
+                                                            "remote_boost",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
                                     )
                                     .child(
-                                        truncated_text_with_tooltip(
-                                            "rem-cls-sub",
-                                            i18n::tr_zh_str("通过 Win32 窗口类名精确识别远控画布窗口，避免误伤普通设置页；推荐使用上方「屏幕准星双采」自动填入"),
-                                            12.0,
-                                            FontWeight::MEDIUM,
-                                            pal.text_muted,
-                                        )
-                                        .w_full(),
-                                    ),
-                            )
-                            .child(
-                                std_button("rem-reset-classes", i18n::tr_zh_str("恢复 10 项默认类名"), BTN_H_COMPACT)
-                                    .flex_shrink_0()
-                                    .outline()
-                                    .icon(t3k_btn_icon("rotate-ccw"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let defs: Vec<String> = DEFAULT_REMOTE_CLASSES
-                                            .iter()
-                                            .map(|s| (*s).to_string())
-                                            .collect();
-                                        this.open_confirm_modal(
-                                            i18n::tr_zh_str("确认恢复默认远控窗口类名"),
-                                            i18n::tr_zh_str("将把受管远程窗口类名重置为内置 10 项默认列表，您手动添加的自定义类名将被移除。确定继续？"),
-                                            i18n::tr_zh_str("确认恢复"),
-                                            true,
-                                            "remote.updateSettings",
-                                            json!({ "targetClasses": defs }),
-                                            i18n::tr_zh_str("已恢复 10 项默认远程窗口类名"),
-                                            "remote_boost",
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .flex()
-                            .when(is_narrow, |d| d.flex_col())
-                            .when(!is_narrow, |d| d.flex_row_dir().items_center())
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(t3k_input(&cls_inp, BTN_H_STANDARD).cleanable(true)),
-                            )
-                            .child(
-                                std_button("rem-add-cls", i18n::tr_zh_str("添加窗口类名"), BTN_H_STANDARD)
-                                    .flex_shrink_0()
-                                    .outline()
-                                    .icon(t3k_btn_icon("plus"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let raw_c = cls_inp_for_add.read(cx).value().trim().to_string();
-                                        if raw_c.is_empty() {
-                                            this.toast_text = Some((
-                                                i18n::tr_zh_str("请输入要添加的 Win32 窗口类名（如 TSSHELLWND）"),
-                                                true,
-                                            ));
-                                            cx.notify();
-                                            return;
-                                        }
-                                        let mut next = classes_for_add.clone();
-                                        if next.iter().any(|x| x.eq_ignore_ascii_case(&raw_c)) {
-                                            this.toast_text =
-                                                Some((i18n::tr_zh_fmt_str("窗口类名 {{raw_c}} 已存在", &[("raw_c", &format!("{}", raw_c))]), false));
-                                            cx.notify();
-                                            return;
-                                        }
-                                        next.push(raw_c.clone());
-                                        cls_inp_for_add
-                                            .update(cx, |s, cx| s.set_value("", window, cx));
-                                        let dom = this
-                                            .domains
-                                            .entry("remote".into())
-                                            .or_insert_with(|| json!({}));
-                                        write_dotted_value(dom, "targetClasses", json!(next));
-                                        this.invoke_host_action_and_refresh(
-                                            "remote.updateSettings",
-                                            json!({ "targetClasses": next }),
-                                            i18n::tr_zh_fmt_str("已添加受管窗口类名：{{raw_c}}", &[("raw_c", &format!("{}", raw_c))]),
-                                            "remote_boost",
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    )
-                    .when(!custom_classes.is_empty(), |card| {
-                        card.child(flat_divider(pal)).child(
-                            h_dir()
-                                .w_full()
-                                .min_w_0()
-                                .gap(px(7.0))
-                                .flex_wrap()
-                                .children(custom_classes.into_iter().enumerate().map(|(i, cls_name)| {
-                                    let c_rm = cls_name.clone();
-                                    let list_now = classes_for_del_custom.clone();
-                                    h_dir()
-                                        .max_w(px(280.0))
-                                        .min_w_0()
-                                        .when(is_rtl(), |d| d.pl(px(4.0)).pr(px(6.0)))
-                                        .when(!is_rtl(), |d| d.pl(px(6.0)).pr(px(4.0)))
-                                        .h(px(28.0))
-                                        .gap(px(5.0))
-                                        .items_center()
-                                        .rounded(px(R_CONTROL))
-                                        .bg(pal.accent_soft)
-                                        .border_1()
-                                        .border_color(pal.accent_border)
-                                        .child(
-                                            truncated_text_with_tooltip(
-                                                SharedString::from(format!("rem-ccls-lbl-{i}")),
-                                                cls_name,
-                                                11.8,
-                                                FontWeight::SEMIBOLD,
-                                                pal.accent_text,
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .flex()
+                                            .when(is_narrow, |d| d.flex_col())
+                                            .when(!is_narrow, |d| d.flex_row_dir().items_center())
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(t3k_input(&cls_inp, BTN_H_STANDARD).cleanable(true)),
                                             )
-                                            .px(px(6.0))
-                                            .py(px(1.5))
-                                            .rounded(px(R_CHIP))
-                                            .bg(pal.surface_bg)
-                                            .font_family(cached_mono_font_family()),
+                                            .child(
+                                                std_button("rem-add-cls", i18n::tr_zh_str("添加窗口类名"), BTN_H_STANDARD)
+                                                    .flex_shrink_0()
+                                                    .outline()
+                                                    .icon(t3k_btn_icon("plus"))
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        let raw_c = cls_inp_for_add.read(cx).value().trim().to_string();
+                                                        if raw_c.is_empty() {
+                                                            this.toast_text = Some((
+                                                                i18n::tr_zh_str("请输入要添加的 Win32 窗口类名（如 TSSHELLWND）"),
+                                                                true,
+                                                            ));
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        let mut next = classes_for_add.clone();
+                                                        if next.iter().any(|x| x.eq_ignore_ascii_case(&raw_c)) {
+                                                            this.toast_text =
+                                                                Some((i18n::tr_zh_fmt_str("窗口类名 {{raw_c}} 已存在", &[("raw_c", &format!("{}", raw_c))]), false));
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        next.push(raw_c.clone());
+                                                        cls_inp_for_add
+                                                            .update(cx, |s, cx| s.set_value("", window, cx));
+                                                        let dom = this
+                                                            .domains
+                                                            .entry("remote".into())
+                                                            .or_insert_with(|| json!({}));
+                                                        write_dotted_value(dom, "targetClasses", json!(next));
+                                                        this.invoke_host_action_and_refresh(
+                                                            "remote.updateSettings",
+                                                            json!({ "targetClasses": next }),
+                                                            i18n::tr_zh_fmt_str("已添加受管窗口类名：{{raw_c}}", &[("raw_c", &format!("{}", raw_c))]),
+                                                            "remote_boost",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    )
+                                    .when(!custom_classes.is_empty(), |card| {
+                                        card.child(
+                                            h_dir()
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap(px(7.0))
+                                                .flex_wrap()
+                                                .children(custom_classes.into_iter().enumerate().map(|(i, cls_name)| {
+                                                    let c_rm = cls_name.clone();
+                                                    let list_now = classes_for_del_custom.clone();
+                                                    h_dir()
+                                                        .max_w(px(280.0))
+                                                        .min_w_0()
+                                                        .when(is_rtl(), |d| d.pl(px(4.0)).pr(px(6.0)))
+                                                        .when(!is_rtl(), |d| d.pl(px(6.0)).pr(px(4.0)))
+                                                        .h(px(28.0))
+                                                        .gap(px(5.0))
+                                                        .items_center()
+                                                        .rounded(px(R_CONTROL))
+                                                        .bg(pal.accent_soft)
+                                                        .border_1()
+                                                        .border_color(pal.accent_border)
+                                                        .child(
+                                                            truncated_text_with_tooltip(
+                                                                SharedString::from(format!("rem-ccls-lbl-{i}")),
+                                                                cls_name,
+                                                                11.8,
+                                                                FontWeight::SEMIBOLD,
+                                                                pal.accent_text,
+                                                            )
+                                                            .px(px(6.0))
+                                                            .py(px(1.5))
+                                                            .rounded(px(R_CHIP))
+                                                            .bg(pal.surface_bg)
+                                                            .font_family(cached_mono_font_family()),
+                                                        )
+                                                        .child(
+                                                            icon_button(
+                                                                SharedString::from(format!("rem-cls-del-{i}")),
+                                                                "x",
+                                                                i18n::tr_zh_str("移除此自定义窗口类名"),
+                                                                20.0,
+                                                            )
+                                                            .flex_shrink_0()
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                let mut next = list_now.clone();
+                                                                next.retain(|x| !x.eq_ignore_ascii_case(&c_rm));
+                                                                let dom = this
+                                                                    .domains
+                                                                    .entry("remote".into())
+                                                                    .or_insert_with(|| json!({}));
+                                                                write_dotted_value(dom, "targetClasses", json!(next));
+                                                                this.invoke_host_action_and_refresh(
+                                                                    "remote.updateSettings",
+                                                                    json!({ "targetClasses": next }),
+                                                                    i18n::tr_zh_fmt_str("已移除受管窗口类名：{{c_rm}}", &[("c_rm", &format!("{}", c_rm))]),
+                                                                    "remote_boost",
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                        )
+                                                })),
                                         )
-                                        .child(
-                                            icon_button(
-                                                SharedString::from(format!("rem-cls-del-{i}")),
-                                                "x",
-                                                i18n::tr_zh_str("移除此自定义窗口类名"),
-                                                20.0,
-                                            )
-                                            .flex_shrink_0()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut next = list_now.clone();
-                                                next.retain(|x| !x.eq_ignore_ascii_case(&c_rm));
-                                                let dom = this
-                                                    .domains
-                                                    .entry("remote".into())
-                                                    .or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, "targetClasses", json!(next));
-                                                this.invoke_host_action_and_refresh(
-                                                    "remote.updateSettings",
-                                                    json!({ "targetClasses": next }),
-                                                    i18n::tr_zh_fmt_str("已移除受管窗口类名：{{c_rm}}", &[("c_rm", &format!("{}", c_rm))]),
-                                                    "remote_boost",
-                                                    cx,
-                                                );
-                                            })),
-                                        )
-                                })),
-                        )
+                                    }),
+                            )
+                            .into_any_element(),
+                    )
+                } else {
+                    None
+                };
+
+                collapsible_section_card(
+                    "rem-custom-adapt-toggle",
+                    "sliders-horizontal",
+                    i18n::t_or("", "自定义远控适配", "Custom Remote App Overrides"),
+                    Some(i18n::t_or(
+                        "",
+                        "追加非内置远控软件进程名或 Win32 窗口类名（内置 28 款已开箱支持）",
+                        "Add extra remote desktop processes or Win32 window classes beyond the 28 built-in apps",
+                    )),
+                    Some(SharedString::from(fmt_bilingual(
+                        "自定义 {{count}} 项",
+                        "{{count}} custom",
+                        &[("count", &custom_adapt_total.to_string())],
+                    ))),
+                    custom_adapt_expanded,
+                    pal,
+                    cx.listener(move |this, _, _, cx| {
+                        this.ui_flags
+                            .insert("rem_custom_adapt_exp".into(), !custom_adapt_expanded);
+                        cx.notify();
                     }),
-            )
+                    adapt_body,
+                )
+            })
     }
 }

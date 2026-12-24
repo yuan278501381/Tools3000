@@ -497,6 +497,14 @@ export function discoverStaticGateUnits(projectRoot) {
       path.join(projectRoot, 'scripts', 'benchmark_auto.ps1'),
     ].filter((p) => fs.existsSync(p)),
     'check-portable-paths.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
+    'check-settings-contract.mjs': () => [
+      path.join(projectRoot, 'src', 'ui_shared', 'settings_model', 'src', 'schema.rs'),
+      path.join(projectRoot, 'src', 'core', 'config', 'ConfigDomainSyncBridge.cpp'),
+      path.join(projectRoot, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_domain_sync.rs'),
+      path.join(projectRoot, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_view.rs'),
+      ...cppSourceFiles,
+      ...rustSourceFiles,
+    ].filter((p) => fs.existsSync(p)),
     'check-asset-boundaries.mjs': () => [
       path.join(projectRoot, 'README.md'),
       path.join(projectRoot, '.github', 'workflows', 'pages.yml'),
@@ -551,8 +559,12 @@ export function parseE2eHeaderMetadata(scriptPath) {
     }
   }
   if (!meta.id) return null;
+  const session = (meta.session || 'isolated').toLowerCase();
+  const configProfile = (meta.profile || meta.session || 'default').toLowerCase();
   return {
     id: meta.id,
+    session,
+    configProfile,
     tier: meta.tier || 'release',
     order: Number.isFinite(Number(meta.order)) ? Number(meta.order) : 100,
     depends: meta.depends ? meta.depends.split(',').map((s) => s.trim()).filter(Boolean) : [],
@@ -564,7 +576,7 @@ export function parseE2eHeaderMetadata(scriptPath) {
 }
 
 /**
- * 4. 自发现 E2E 脚本（扫描 scripts/ 与 scripts/e2e/ 下含 `# @t3k-e2e-id:` 的脚本）
+ * 4. 自发现 E2E 脚本（扫描 scripts/、scripts/e2e/ 以及递归扫描 scripts/e2e/specs/ 下含 `# @t3k-e2e-id:` 的脚本）
  */
 export function discoverE2eUnits(projectRoot, { arch = 'x64', config = 'Release' } = {}, caseMap) {
   const buildDirName = arch === 'x64' ? 'build' : `build-${arch}`;
@@ -582,29 +594,57 @@ export function discoverE2eUnits(projectRoot, { arch = 'x64', config = 'Release'
     path.join(projectRoot, 'scripts'),
     path.join(projectRoot, 'scripts', 'e2e'),
   ];
-  const ps1Files = [];
+  const ps1Set = new Set();
   for (const dir of candidateDirs) {
     if (!fs.existsSync(dir)) continue;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (entry.isFile() && entry.name.toLowerCase().endsWith('.ps1')) {
-        ps1Files.push(path.join(dir, entry.name));
+        ps1Set.add(path.resolve(dir, entry.name));
       }
     }
   }
+
+  const specsDir = path.join(projectRoot, 'scripts', 'e2e', 'specs');
+  if (fs.existsSync(specsDir)) {
+    for (const f of walkFiles(specsDir, { extensions: new Set(['.ps1']) })) {
+      ps1Set.add(path.resolve(f));
+    }
+  }
+
+  const ps1Files = [...ps1Set].sort();
 
   const rootFiles = GLOBAL_CPP_ROOT_FILES
     .map((r) => path.join(projectRoot, r))
     .filter((p) => fs.existsSync(p));
   const hygieneAuditHelper = path.join(projectRoot, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1');
+  const sharedHarnessFiles = [
+    path.join(projectRoot, 'scripts', 'e2e', 'harness', 'T3kE2EHarness.psm1'),
+    path.join(projectRoot, 'scripts', 'e2e', 'harness', 'Run-T3kE2ESession.ps1'),
+  ];
 
   const units = [];
-  for (const scriptAbs of ps1Files.sort()) {
+  const seenE2eIds = new Map();
+  for (const scriptAbs of ps1Files) {
     const meta = parseE2eHeaderMetadata(scriptAbs);
     if (!meta) continue;
+
+    const existingOwner = seenE2eIds.get(meta.id);
+    if (existingOwner) {
+      throw new Error(
+        `[ERROR] [CAT-TIA] 检测到重复的 @t3k-e2e-id "${meta.id}": ` +
+        `${toPosixRel(projectRoot, existingOwner)} 与 ${toPosixRel(projectRoot, scriptAbs)}`
+      );
+    }
+    seenE2eIds.set(meta.id, scriptAbs);
 
     const inputSet = new Set([scriptAbs, ...rootFiles]);
     if (fs.existsSync(hygieneAuditHelper)) {
       inputSet.add(hygieneAuditHelper);
+    }
+    if (meta.session !== 'isolated') {
+      for (const hf of sharedHarnessFiles) {
+        inputSet.add(hf);
+      }
     }
 
     // 根据 @t3k-e2e-depends 自动收集目标 .tlog 与对应源码
@@ -655,6 +695,8 @@ export function discoverE2eUnits(projectRoot, { arch = 'x64', config = 'Release'
       id: `e2e:${meta.id}`,
       kind: 'e2e',
       e2eId: meta.id,
+      e2eSession: meta.session,
+      e2eProfile: meta.configProfile,
       scriptAbs,
       description: meta.description,
       e2eTier: meta.tier,

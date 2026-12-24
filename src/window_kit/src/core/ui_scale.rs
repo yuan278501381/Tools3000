@@ -345,11 +345,11 @@ mod tests {
 
     #[test]
     fn loads_ui_scale_from_sibling_main_config_json() {
-        let nonce = SystemTime::now()
+        let dir_suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("t3k_wk_uiscale_test_{nonce}"));
+        let dir = std::env::temp_dir().join(format!("t3k_wk_uiscale_test_{dir_suffix}"));
         fs::create_dir_all(&dir).unwrap();
         let main_cfg = dir.join("config.json");
         let runtime_cfg = dir.join("window_kit_runtime.json");

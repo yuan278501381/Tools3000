@@ -779,7 +779,7 @@ pub fn mono_nav_icon(lucide_name: &str, active: bool, pal: GpuiPalette, size_px:
             lucide_svg(lucide_name, scale_dim(size_px)).text_color(if active {
                 pal.accent_text
             } else {
-                pal.text_secondary
+                pal.text_muted
             }),
         )
 }
@@ -1169,6 +1169,13 @@ pub fn kbd_cap_compact(text: impl Into<String>, pal: GpuiPalette) -> Div {
                 spread_radius: px(0.0),
                 inset: false,
             },
+            BoxShadow {
+                color: tok.ambient_shadow,
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(3.5),
+                spread_radius: px(-0.8),
+                inset: false,
+            },
         ])
         .child(render_keycap_glyph(
             &label,
@@ -1191,7 +1198,7 @@ pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
             .whitespace_nowrap()
             .child(i18n::t_or("hotkey.unbound", "未绑定", "Unbound"));
     }
-    let mut row = h_flex().gap(spx(4.0)).items_center().flex_shrink_0();
+    let mut row = h_flex().py(px(1.5)).gap(spx(4.0)).items_center().flex_shrink_0();
     for (idx, part) in parts.into_iter().enumerate() {
         if idx > 0 {
             row = row.child(
@@ -1214,7 +1221,7 @@ pub fn kbd_combo_compact(combo: &str, pal: GpuiPalette) -> Div {
     if parts.is_empty() {
         return div();
     }
-    let mut row = h_flex().gap(spx(3.0)).items_center().flex_shrink_0();
+    let mut row = h_flex().py(px(1.5)).gap(spx(3.0)).items_center().flex_shrink_0();
     for (idx, part) in parts.into_iter().enumerate() {
         if idx > 0 {
             row = row.child(
@@ -1672,6 +1679,34 @@ pub fn titlebar_clickable<E: InteractiveElement>(el: E) -> E {
             window.prevent_default();
             cx.stop_propagation();
         })
+}
+
+/// gpui-component `TitleBar` 在 Windows 上的起始内边距（`TITLE_BAR_LEFT_PADDING = 12px`）
+pub const TITLEBAR_LEFT_PAD_PX: f32 = 12.0;
+/// gpui-component `TitleBar` 末端原生最小化/最大化/关闭三键总宽（`3 * 34px`）
+pub const TITLEBAR_WIN_CONTROLS_W_PX: f32 = 102.0;
+
+/// 纯函数：计算 `TitleBar::new().child(...)` 内容行的绝对安全最大宽度（逻辑像素），
+/// 从数学上保证 `TITLEBAR_LEFT_PAD_PX + max_w + TITLEBAR_WIN_CONTROLS_W_PX <= viewport_w`
+/// （预留 2px 亚像素抗漂移余量，极窄场景保底 160px），
+/// 彻底封死 gpui-component 内部 `#bar` (`flex_shrink_0`) 将右侧 `[-][□][×]` 挤出视口！
+#[inline]
+pub fn compute_titlebar_safe_content_max_w(viewport_w: f32) -> f32 {
+    (viewport_w - TITLEBAR_LEFT_PAD_PX - TITLEBAR_WIN_CONTROLS_W_PX - 2.0).max(160.0)
+}
+
+/// 全站 5 大 GPUI 主窗 `TitleBar` 统一防溢出安全内容行原语：
+/// 显式绑定 `w_full() + max_w(compute_titlebar_safe_content_max_w(viewport_w)) + min_w_0() + overflow_hidden()`，
+/// 杜绝窄窗、WinServer 1024px、高缩放倍率或德/俄/法长语种顶栏把原生关闭按钮挤出半截。
+pub fn titlebar_safe_content_row(viewport_w: Pixels) -> Div {
+    let safe_max_w = compute_titlebar_safe_content_max_w(f32::from(viewport_w));
+    h_dir()
+        .w_full()
+        .max_w(px(safe_max_w))
+        .min_w_0()
+        .overflow_hidden()
+        .items_center()
+        .justify_between()
 }
 
 /// 中性灰白分段项（激活态纯白/微抬面 + 极轻 1px 贴地影，内置防标题栏 HTCAPTION 吞噬保护）
@@ -3604,292 +3639,206 @@ pub fn inset_nav_row(
         )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// 通用可折叠卡片头部原语（纯净通用层，零业务反向依赖，供全站各子页面复用）：
+/// - 展示 Lucide 矢量图标 + 清晰主标题 + 可选副标题 + 可选计数摘要胶囊（如 `10 项` / `22 项`） + 展开/收起箭头；
+/// - 返回 `Stateful<Div>`，调用方直接链式 `.on_click(...)` 驱动自身 `ui_flags` 折叠/展开态。
+pub fn collapsible_section_header(
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    count_badge: Option<SharedString>,
+    expanded: bool,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let sub = subtitle.filter(|s| !s.trim().is_empty());
+    let badge = count_badge.filter(|s| !s.trim().is_empty());
+    h_dir()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .min_h(spx(44.0))
+        .px(spx(16.0))
+        .py(spx(10.0))
+        .gap(spx(10.0))
+        .items_center()
+        .justify_between()
+        .cursor_pointer()
+        .hover(move |s| s.bg(pal.wash))
+        .child(
+            h_dir()
+                .flex_1()
+                .min_w_0()
+                .gap(spx(10.0))
+                .items_center()
+                .child(
+                    div()
+                        .size(spx(26.0))
+                        .flex_shrink_0()
+                        .rounded(spx(R_CONTROL))
+                        .bg(if expanded { pal.accent_soft } else { pal.control_track })
+                        .border_1()
+                        .border_color(if expanded { pal.accent_border } else { pal.border_hairline })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            lucide_svg(icon_name, scale_dim(13.5)).text_color(if expanded {
+                                pal.accent_text
+                            } else {
+                                pal.text_secondary
+                            }),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_start_dir()
+                        .gap(spx(1.5))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_start_dir()
+                                .text_size(fpx(TYPE_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_primary)
+                                .child(title.into()),
+                        )
+                        .when_some(sub, |col, s| {
+                            col.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_start_dir()
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .line_height(lh_caption_px())
+                                    .text_color(pal.text_muted)
+                                    .child(s),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            h_dir()
+                .flex_shrink_0()
+                .gap(spx(8.0))
+                .items_center()
+                .when_some(badge, |row, b| {
+                    row.child(
+                        div()
+                            .px(spx(8.0))
+                            .py(spx(2.0))
+                            .rounded(px(999.0))
+                            .bg(pal.control_track)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .text_size(fpx(TYPE_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .tabular_nums()
+                            .whitespace_nowrap()
+                            .text_color(pal.text_secondary)
+                            .child(b),
+                    )
+                })
+                .child(
+                    lucide_svg(
+                        if expanded { "chevron-up" } else { "chevron-down" },
+                        scale_dim(14.0),
+                    )
+                    .flex_shrink_0()
+                    .text_color(pal.text_muted),
+                ),
+        )
+}
 
-    #[test]
-    fn keycap_visual_maps_all_physical_keyboard_symbols_and_abbreviations() {
-        assert_eq!(resolve_keycap_visual("Win"), KeycapVisual::Icon("key-win"));
-        assert_eq!(resolve_keycap_visual("Super"), KeycapVisual::Icon("key-win"));
-        assert_eq!(resolve_keycap_visual("MediaPrev"), KeycapVisual::Icon("skip-back"));
-        assert_eq!(resolve_keycap_visual("MediaNext"), KeycapVisual::Icon("skip-forward"));
-        assert_eq!(resolve_keycap_visual("PlayPause"), KeycapVisual::Icon("key-play-pause"));
-        assert_eq!(resolve_keycap_visual("MediaStop"), KeycapVisual::Icon("key-stop"));
-        assert_eq!(resolve_keycap_visual("VolumeMute"), KeycapVisual::Icon("volume-x"));
-        assert_eq!(resolve_keycap_visual("VolumeDown"), KeycapVisual::Icon("volume-1"));
-        assert_eq!(resolve_keycap_visual("VolumeUp"), KeycapVisual::Icon("volume-2"));
-        assert_eq!(resolve_keycap_visual("Backspace"), KeycapVisual::Icon("key-backspace"));
-        assert_eq!(resolve_keycap_visual("Bksp"), KeycapVisual::Icon("key-backspace"));
-        assert_eq!(resolve_keycap_visual("Up"), KeycapVisual::Icon("arrow-up"));
-        assert_eq!(resolve_keycap_visual("Down"), KeycapVisual::Icon("arrow-down"));
-        assert_eq!(resolve_keycap_visual("Left"), KeycapVisual::Icon("arrow-left"));
-        assert_eq!(resolve_keycap_visual("Right"), KeycapVisual::Icon("arrow-right"));
-        assert_eq!(resolve_keycap_visual("Escape"), KeycapVisual::Text("Esc"));
-        assert_eq!(resolve_keycap_visual("Delete"), KeycapVisual::Text("Del"));
-        assert_eq!(resolve_keycap_visual("Insert"), KeycapVisual::Text("Ins"));
-        assert_eq!(resolve_keycap_visual("PageUp"), KeycapVisual::Text("PgUp"));
-        assert_eq!(resolve_keycap_visual("PageDown"), KeycapVisual::Text("PgDn"));
-        assert_eq!(resolve_keycap_visual("PrintScreen"), KeycapVisual::Text("PrtSc"));
-        assert_eq!(resolve_keycap_visual("Double"), KeycapVisual::Text("双击"));
-        assert_eq!(resolve_keycap_visual("F1"), KeycapVisual::Verbatim);
-        assert_eq!(format_display_keycap_combo("Ctrl+Shift+Escape"), "Ctrl + Shift + Esc");
-        assert_eq!(format_display_keycap_combo("Ctrl+Alt+Bksp"), "Ctrl + Alt + ⌫");
-        assert_eq!(format_display_keycap_combo("Alt+Left"), "Alt + ←");
-    }
+/// 通用可折叠分区卡片原语（纯净通用层，零业务反向依赖，供全站各子页面复用）：
+/// - 统一封装 `elevated_card(pal)` + `collapsible_section_header(...)` + 展开态 `flat_divider` + 子内容；
+/// - 折叠态仅渲染单行标题栏与计数摘要，调用方在折叠时可直接传 `body = None` 实现零子树构建开销。
+pub fn collapsible_section_card(
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    count_badge: Option<SharedString>,
+    expanded: bool,
+    pal: GpuiPalette,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    body: Option<AnyElement>,
+) -> Div {
+    let header = collapsible_section_header(id, icon_name, title, subtitle, count_badge, expanded, pal)
+        .on_click(on_toggle);
+    elevated_card(pal)
+        .child(header)
+        .when(expanded, |card| {
+            card.when_some(body, |c, content| c.child(flat_divider(pal)).child(content))
+        })
+}
 
-    #[test]
-    fn monitor_mockup_preserves_real_physical_aspect_ratios_across_displays() {
-        // 16:10 笔电屏 (3456x2160) -> 精确 1.60 比例
-        let (w1, h1) = compute_monitor_mockup_size(3456, 2160, 480.0, 275.0);
-        assert_eq!((w1, h1), (440.0, 275.0));
-        assert_eq!(format_monitor_aspect_badge(3456, 2160), "16:10");
-
-        // 16:9 标准屏 (2560x1440) -> 精确 1.778 比例
-        let (w2, h2) = compute_monitor_mockup_size(2560, 1440, 480.0, 275.0);
-        assert_eq!((w2, h2), (480.0, 270.0));
-        assert_eq!(format_monitor_aspect_badge(2560, 1440), "16:9");
-
-        // 21:9 带鱼屏 (3440x1440) -> 更宽更扁
-        let (w3, h3) = compute_monitor_mockup_size(3440, 1440, 500.0, 275.0);
-        assert_eq!(w3, 500.0);
-        assert!((205.0..=215.0).contains(&h3));
-        assert_eq!(format_monitor_aspect_badge(3440, 1440), "21:9");
-
-        // 9:16 竖屏副屏 (1080x1920) -> 真正竖起来
-        let (w4, h4) = compute_monitor_mockup_size(1080, 1920, 480.0, 275.0);
-        assert_eq!(h4, 275.0);
-        assert!((150.0..=160.0).contains(&w4));
-        assert_eq!(format_monitor_aspect_badge(1080, 1920), "9:16 竖屏");
-    }
-
-    #[test]
-    fn truncated_text_width_estimator_distinguishes_short_and_overflowing_cells() {
-        assert!(!is_text_likely_truncated("main.rs", 120.0, 12.5));
-        assert!(is_text_likely_truncated(
-            "C:\\Users\\Developer\\Projects\\Tools3000\\src\\ui_gpui\\gpui_host\\src\\views\\search_table.rs",
-            220.0,
-            12.5
-        ));
-        assert!(is_text_likely_truncated("全局快速搜索与智能排序配置说明", 140.0, 13.0));
-        assert!(!is_text_likely_truncated("全局搜索", 140.0, 13.0));
-        assert!(!is_text_likely_truncated("   ", 20.0, 12.0));
-    }
-
-    #[test]
-    fn studio_alabaster_and_obsidian_palette_have_airy_card_shadows_and_layered_surfaces() {
-        assert!(!card_shadows(false).is_empty());
-        assert!(!card_shadows(true).is_empty());
-        let solid_mat = crate::theme_bridge::find_material_spec_by_id("solid").material;
-        let light = GpuiPalette::build_palette(false, "blue", solid_mat, false);
-        let dark = GpuiPalette::build_palette(true, "blue", solid_mat, false);
-        assert!(!light.dark && dark.dark);
-        assert_ne!(light.window_bg, light.paper_bg);
-        assert_ne!(dark.window_bg, dark.paper_bg);
-        assert_eq!(light.accent_hex, 0x2563EB);
-        assert_eq!(dark.accent_hex, 0x3B82F6);
-        assert_eq!(format_display_keycap_combo("Alt+Space"), "Alt + Space");
-        assert_eq!(format_display_keycap_combo("Win+Shift+~"), "Win + Shift + ~");
-        assert_eq!(format_display_keycap_combo(" F1 "), "F1");
-        assert_eq!(format_display_keycap_combo("  "), "");
-        assert_eq!(split_hotkey_tokens("Alt+Shift+Space"), vec!["Alt", "Shift", "Space"]);
-        assert_eq!(split_hotkey_tokens("Ctrl++"), vec!["Ctrl", "+"]);
-        assert_eq!(split_hotkey_tokens("+"), vec!["+"]);
-        assert_eq!(split_hotkey_tokens("  "), Vec::<&str>::new());
-        assert!(!cached_mono_font_family().is_empty());
-    }
-
-    #[test]
-    fn closing_motto_rule_gradient_has_visible_peak_and_consistent_hue() {
-        let mica_mat = crate::theme_bridge::find_material_spec_by_id("mica").material;
-        for accent in ["blue", "amber", "emerald", "violet", "rose"] {
-            for dark in [false, true] {
-                let pal = GpuiPalette::build_palette(dark, accent, mica_mat, true);
-                let peak = closing_motto_rule_peak_color(pal);
-                // 严禁退回低对比度 accent_soft (alpha ~0.08 隐形线)，确保 1px 细线在深浅色下均温润清晰
-                assert!(
-                    peak.a >= 0.36 && peak.a <= 0.52,
-                    "accent={accent} dark={dark} alpha={}",
-                    peak.a
-                );
-                assert!(peak.s >= 0.14 && peak.s <= 0.52);
-            }
-        }
-    }
-
-    #[test]
-    fn material_preview_swatch_renders_all_registered_presets_without_panic() {
-        for spec in crate::theme_bridge::MATERIAL_PRESETS {
-            for dark in [false, true] {
-                let pal = GpuiPalette::build_palette(dark, "blue", spec.material, true);
-                let _std_swatch = material_preview_swatch(spec, dark, pal);
-                let _mini_swatch = material_preview_swatch_sized(spec, dark, 18.0, 4.5, pal);
-                let _shadows = card_shadows_for_palette(pal);
-            }
-        }
-    }
-
-    #[test]
-    fn app_icon_lru_cache_normalizes_process_names_and_enforces_128_bound() {
-        // 最小合法 1x1 透明 PNG
-        const PNG_1X1_URI: &str =
-            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
-        clear_app_icon_cache();
-
-        // 非法或空输入安全返回 None
-        assert!(decode_or_get_cached_app_icon("", PNG_1X1_URI).is_none());
-        assert!(decode_or_get_cached_app_icon("k1", "").is_none());
-        assert!(decode_or_get_cached_app_icon("k1", "data:image/png;base64,!!!").is_none());
-
-        // 进程名大小写与路径规范化共享缓存
-        cache_process_icon_uri("C:\\Program Files\\VSCode\\Code.EXE", PNG_1X1_URI);
-        let hit_a = get_cached_process_icon("code.exe").expect("cached lowercase match");
-        let hit_b = get_cached_process_icon("  CODE.exe ").expect("cached trimmed uppercase match");
-        assert!(Arc::ptr_eq(&hit_a, &hit_b));
-
-        // 填满 128 项并验证真正 LRU 淘汰最冷条目、保留近期热点条目
-        clear_app_icon_cache();
-        for idx in 0..APP_ICON_CACHE_MAX_ENTRIES {
-            let k = format!("slot-{idx}");
-            assert!(decode_or_get_cached_app_icon(&k, PNG_1X1_URI).is_some());
-        }
-        // 刷新 slot-0 使其成为最新热点，此时 slot-1 成为最冷项
-        assert!(decode_or_get_cached_app_icon("slot-0", PNG_1X1_URI).is_some());
-        // 插入第 129 项：应淘汰 slot-1，保留 slot-0
-        assert!(decode_or_get_cached_app_icon("slot-overflow", PNG_1X1_URI).is_some());
-        {
-            let guard = app_icon_cache().lock().unwrap();
-            assert_eq!(guard.entries.len(), APP_ICON_CACHE_MAX_ENTRIES);
-            assert!(guard.entries.contains_key("slot-0"));
-            assert!(guard.entries.contains_key("slot-overflow"));
-            assert!(!guard.entries.contains_key("slot-1"));
-        }
-
-        // 清空释放
-        clear_app_icon_cache();
-        assert!(get_cached_process_icon("code.exe").is_none());
-    }
-
-    #[test]
-    fn offline_model_manifest_parser_and_size_formatter_handle_real_backend_payload() {
-        let raw = serde_json::json!({
-            "targetDir": "C:\\Users\\Demo\\AppData\\Local\\Tools3000\\models\\ocr",
-            "packs": [
-                {
-                    "packId": "server_enhance",
-                    "packTitle": "PP-OCRv6 Server High-Precision",
-                    "targetDir": "C:\\Users\\Demo\\AppData\\Local\\Tools3000\\models\\ocr",
-                    "installed": false,
-                    "files": [
-                        {
-                            "fileName": "ch_PP-OCRv5_rec_server_infer.onnx",
-                            "expectedBytes": 76_650_000_u64,
-                            "minBytes": 50_000_000_u64,
-                            "installed": false,
-                            "urls": [
-                                {
-                                    "label": "ModelScope CN",
-                                    "host": "modelscope.cn",
-                                    "url": "https://modelscope.cn/models/example/server.onnx"
-                                },
-                                {
-                                    "label": "HF-Mirror CN",
-                                    "host": "hf-mirror.com",
-                                    "url": "https://hf-mirror.com/example/server.onnx"
-                                }
-                            ]
-                        }
-                    ]
-                }
-            ]
+/// 依赖前置父开关未开启时的分组顶部柔和引导横幅（纯净通用层，零业务反向依赖）：
+/// - 彻底取代在每个受禁用子行上逐行重复贴 `需先启用 XXX` 灰色胶囊；
+/// - 极度克制中性沉降微灰底 + 柔和信息图标 + 单行清晰文案，支持可选右侧一键开启按钮。
+pub fn dependent_group_banner(
+    id: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+    action_label: Option<SharedString>,
+    show_top_divider: bool,
+    pal: GpuiPalette,
+    on_action: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+) -> Div {
+    let id_str: SharedString = id.into();
+    let act_btn = action_label
+        .filter(|s| !s.trim().is_empty())
+        .zip(on_action)
+        .map(|(lbl, cb)| {
+            t3k_button(SharedString::from(format!("{id_str}-action")), lbl, BTN_H_COMPACT)
+                .outline()
+                .px(spx(10.0))
+                .on_click(move |ev, window, cx| cb(ev, window, cx))
         });
 
-        let pack = find_offline_pack_spec(&raw, "server_enhance").expect("server_enhance pack");
-        assert_eq!(pack.files.len(), 1);
-        assert_eq!(pack.files[0].file_name, "ch_PP-OCRv5_rec_server_infer.onnx");
-        assert_eq!(pack.files[0].urls.len(), 2);
-        assert_eq!(pack.files[0].urls[0].label, "ModelScope CN");
-        assert_eq!(format_expected_model_size(76_650_000), "~73.1 MB");
-        assert_eq!(format_expected_model_size(524_288), "~512 KB");
-        assert_eq!(format_expected_model_size(0), "体积未知");
-
-        let all_urls = collect_offline_pack_urls_text(&pack);
-        assert!(all_urls.contains("ch_PP-OCRv5_rec_server_infer.onnx"));
-        assert!(all_urls.contains("https://modelscope.cn/models/example/server.onnx"));
-        assert!(all_urls.contains("https://hf-mirror.com/example/server.onnx"));
-    }
-
-    #[test]
-    fn microcrystal_button_metrics_and_shadow_stacks_meet_design_floors() {
-        assert!(BTN_H_STANDARD >= 32.0, "standard button height must be >= 32px");
-        assert!(BTN_H_COMPACT >= 28.0, "compact button height must be >= 28px");
-        assert!(BTN_H_STANDARD > BTN_H_COMPACT);
-        assert!(BTN_RADIUS_PX >= 8.0);
-        // 标准/紧凑按钮图标黄金比例（19*0.75 = 14.25px, 18*0.75 = 13.5px），且内文显式锁定 fpx(TYPE_BODY)
-        assert!((BTN_SIZE_TOKEN_PX * 0.75 - 14.25).abs() < 0.01);
-        assert!((BTN_SIZE_TOKEN_COMPACT_PX * 0.75 - 13.5).abs() < 0.01);
-        assert!(BTN_ICON_GAP_STANDARD_PX >= 5.0 && BTN_ICON_GAP_STANDARD_PX < 7.0);
-        assert!(BTN_ICON_GAP_COMPACT_PX >= 4.5 && BTN_ICON_GAP_COMPACT_PX <= BTN_ICON_GAP_STANDARD_PX);
-        let prim_src = include_str!("ui_primitives.rs");
-        assert!(prim_src.contains(".text_size(fpx(TYPE_BODY))"));
-        assert!(prim_src.contains("gpui_kit::Styled::h(input, spx(height))"));
-        assert!(prim_src.contains("gpui_kit::Styled::h_full(input)"));
-        assert!(prim_src.contains("pub fn t3k_textarea("));
-        assert!(prim_src.contains(".py(px(0.0))"));
-        assert!(prim_src.contains(".line_height(gpui_kit::relative(1.25))"));
-        assert!(prim_src.contains("resolved_text_size"));
-
-        for dark in [false, true] {
-            let surf = button_surface_shadows(dark);
-            assert_eq!(surf.len(), 2);
-            assert!(!surf[0].inset, "outer contact shadow must not be inset");
-            assert!(surf[1].inset, "inner top highlight bevel must be inset");
-
-            let prim = button_primary_shadows(dark, hsla(217.0 / 360.0, 0.85, 0.54, 1.0));
-            assert_eq!(prim.len(), 3);
-            assert!(!prim[0].inset);
-            assert!(!prim[1].inset);
-            assert!(prim[2].inset);
-
-            let sem = button_semantic_shadows(dark);
-            assert_eq!(sem.len(), 2);
-            assert!(!sem[0].inset);
-            assert!(sem[1].inset);
-        }
-    }
-
-    #[test]
-    fn hotkey_exclusion_tooltip_formats_empty_short_and_truncated_lists() {
-        assert!(HOTKEY_EXCLUSION_RAIL_WIDTH_PX >= 36.0);
-        let empty = format_hotkey_exclusion_tooltip(&[]);
-        assert!(!empty.is_empty());
-
-        let one = format_hotkey_exclusion_tooltip(&["antigravity.exe".to_string()]);
-        assert!(one.contains("1"));
-        assert!(one.contains("antigravity.exe"));
-        assert!(!one.contains("..."));
-
-        let many = format_hotkey_exclusion_tooltip(&[
-            "a.exe".to_string(),
-            "b.exe".to_string(),
-            "c.exe".to_string(),
-            "d.exe".to_string(),
-        ]);
-        assert!(many.contains("4"));
-        assert!(many.contains("a.exe, b.exe, c.exe ..."));
-        assert!(!many.contains("d.exe"));
-    }
-
-    #[test]
-    fn resolve_keycap_visual_distinguishes_sided_modifiers() {
-        assert_eq!(resolve_keycap_visual("LAlt"), KeycapVisual::Text("LAlt"));
-        assert_eq!(resolve_keycap_visual("ralt"), KeycapVisual::Text("RAlt"));
-        assert_eq!(resolve_keycap_visual("LCtrl"), KeycapVisual::Text("LCtrl"));
-        assert_eq!(resolve_keycap_visual("RCtrl"), KeycapVisual::Text("RCtrl"));
-        assert_eq!(resolve_keycap_visual("LShift"), KeycapVisual::Text("LShift"));
-        assert_eq!(resolve_keycap_visual("RShift"), KeycapVisual::Text("RShift"));
-        assert_eq!(resolve_keycap_visual("LWin"), KeycapVisual::Text("LWin"));
-        assert_eq!(resolve_keycap_visual("RWin"), KeycapVisual::Text("RWin"));
-        assert_eq!(resolve_keycap_visual("Win"), KeycapVisual::Icon("key-win"));
-    }
+    h_dir()
+        .w_full()
+        .min_w_0()
+        .px(spx(16.0))
+        .py(spx(8.5))
+        .gap(spx(10.0))
+        .items_center()
+        .justify_between()
+        .bg(pal.surface_elevated)
+        .when(show_top_divider, |el| {
+            el.border_t_1().border_color(pal.divider)
+        })
+        .child(
+            h_dir()
+                .flex_1()
+                .min_w_0()
+                .gap(spx(8.0))
+                .items_center()
+                .child(
+                    lucide_svg("info", scale_dim(13.5))
+                        .flex_shrink_0()
+                        .text_color(pal.text_muted),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_start_dir()
+                        .text_size(fpx(TYPE_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .line_height(lh_caption_px())
+                        .text_color(pal.text_secondary)
+                        .child(message.into()),
+                ),
+        )
+        .when_some(act_btn, |row, btn| row.child(btn))
 }
+
+#[cfg(test)]
+#[path = "ui_primitives_tests.rs"]
+mod tests;

@@ -274,11 +274,13 @@ impl SettingsAppView {
                                     .child(i18n::tr_zh_fmt_str("已自动探测到 {{count}} 个本机 Microsoft To Do 客户端数据文件", &[("count", &format!("{}", self.todo_detected_ms_dbs.len()))])),
                             )
                             .children(self.todo_detected_ms_dbs.iter().enumerate().map(|(idx, db)| {
-                                let db_path_label = format!(
-                                    "{} · {}",
-                                    format_bytes_human(db.size_bytes),
-                                    db.path.display()
+                                let size_str = format_bytes_human(db.size_bytes);
+                                let db_short_label = fmt_bilingual(
+                                    "Microsoft To Do 本机数据库 · {{size}}",
+                                    "Microsoft To Do Local DB · {{size}}",
+                                    &[("size", size_str.as_str())],
                                 );
+                                let db_full_path_tip = SharedString::from(format!("{}", db.path.display()));
                                 h_dir()
                                     .w_full()
                                     .min_w_0()
@@ -307,14 +309,19 @@ impl SettingsAppView {
                                                 .w_full(),
                                             )
                                             .child(
-                                                truncated_text_with_tooltip(
-                                                    SharedString::from(format!("todo-ms-path-{idx}")),
-                                                    db_path_label,
-                                                    11.8,
-                                                    FontWeight::MEDIUM,
-                                                    pal.text_muted,
-                                                )
-                                                .w_full(),
+                                                div()
+                                                    .id(SharedString::from(format!("todo-ms-path-{idx}")))
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .tabular_nums()
+                                                    .text_color(pal.text_muted)
+                                                    .tooltip(move |w, cx| {
+                                                        Tooltip::new(db_full_path_tip.clone()).build(w, cx)
+                                                    })
+                                                    .child(db_short_label),
                                             ),
                                     )
                                     .child(

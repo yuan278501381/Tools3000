@@ -46,12 +46,12 @@ pub(in self) use crate::theme_bridge::{
     normalize_accent_id, GpuiPalette, ACCENT_PRESETS, MATERIAL_PRESETS,
 };
 pub(in self) use crate::ui_primitives::{
-    app_icon_badge, closing_motto_banner, elevated_card, flat_divider, get_cached_process_icon,
-    gradient_hero_card, hotkey_empty_prompt, hotkey_exclusion_trigger, hotkey_recorder_slot,
-    hotkey_recording_prompt, inset_nav_row, kbd_cap,
-    kbd_combo, material_preview_swatch, notice_banner, section_heading, segmented_item,
-    segmented_track, status_pill, t3k_btn_icon, t3k_input, t3k_textarea,
-    tools3000_brand_logo_framed,
+    app_icon_badge, closing_motto_banner, code_badge, collapsible_section_card,
+    collapsible_section_header, elevated_card, flat_divider, format_hotkey_exclusion_tooltip,
+    get_cached_process_icon, gradient_hero_card, hotkey_empty_prompt, hotkey_exclusion_trigger,
+    hotkey_recorder_slot, hotkey_recording_prompt, inset_nav_row, kbd_combo,
+    material_preview_swatch, notice_banner, section_heading, segmented_item, segmented_track,
+    status_pill, t3k_btn_icon, t3k_input, t3k_textarea, tools3000_brand_logo_framed,
     truncated_text_with_tooltip, TypographyExt, BTN_H_COMPACT, BTN_H_STANDARD,
     HOTKEY_EXCLUSION_RAIL_WIDTH_PX, R_CARD, R_CHIP, R_CONTROL,
 };

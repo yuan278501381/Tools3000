@@ -306,7 +306,21 @@ fn run_offscreen_ui_dump(
     Ok(())
 }
 
+/// 子 UI 进程系统关机优先级常量（0x300 高于主控宿主 0x280，带 SHUTDOWN_NORETRY）
+const CHILD_UI_SHUTDOWN_LEVEL: u32 = 0x300;
+const SHUTDOWN_NORETRY_FLAG: u32 = 0x0000_0001;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetProcessShutdownParameters(dwLevel: u32, dwFlags: u32) -> i32;
+}
+
+fn apply_child_process_shutdown_priority() -> bool {
+    unsafe { SetProcessShutdownParameters(CHILD_UI_SHUTDOWN_LEVEL, SHUTDOWN_NORETRY_FLAG) != 0 }
+}
+
 fn main() {
+    let _ = apply_child_process_shutdown_priority();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     let mut lang_override: Option<ViewerLanguage> = None;

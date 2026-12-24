@@ -1279,125 +1279,31 @@ impl SettingsAppView {
                             }),
                     ),
             )
-            // ── 顶层 3：「全链路自动内存治理策略（22 项）」默认优雅折叠披露栏 ──
+            // ── 顶层 3：「全链路自动内存治理策略（22 项）」默认折叠披露栏（复用 Wave 1 统一折叠原语，0 描述截断） ──
             .child(
                 elevated_card(pal).child(
-                    h_dir()
-                        .id("perf-matrix-toggle")
-                        .w_full()
-                        .min_w_0()
-                        .min_h(px(48.0))
-                        .px(px(14.0))
-                        .py(px(10.0))
-                        .gap(px(12.0))
-                        .items_center()
-                        .justify_between()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(pal.wash))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let cur = this.ui_flags.get("perf_matrix_open").copied().unwrap_or(false);
-                            this.ui_flags.insert("perf_matrix_open".into(), !cur);
-                            cx.notify();
-                        }))
-                        .child(
-                            h_dir()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(10.0))
-                                .items_center()
-                                .child(
-                                    div()
-                                        .size(px(28.0))
-                                        .flex_shrink_0()
-                                        .rounded(px(7.0))
-                                        .bg(pal.surface_elevated)
-                                        .border_1()
-                                        .border_color(pal.border_hairline)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(lucide_svg("layers", 14.0).text_color(pal.text_secondary)),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_start_dir()
-                                        .gap(px(2.0))
-                                        .child(
-                                            h_dir()
-                                                .gap(px(8.0))
-                                                .items_center()
-                                                .flex_wrap()
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(pal.text_primary)
-                                                        .child(i18n::t_or("", "全链路自动内存治理策略", "Full-Stack Memory Governance Policies")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .px(px(8.5))
-                                                        .py(px(1.5))
-                                                        .rounded(px(999.0))
-                                                        .bg(pal.control_track)
-                                                        .border_1()
-                                                        .border_color(pal.border_hairline)
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .tabular_nums()
-                                                        .whitespace_nowrap()
-                                                        .text_color(pal.text_secondary)
-                                                        .child(fmt_bilingual(
-                                                            "{{count}} 项 · 6 大层级",
-                                                            "{{count}} items · 6 layers",
-                                                            &[("count", &policies.len().to_string())],
-                                                        )),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_start_dir()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(pal.text_muted)
-                                                .child(i18n::t_or(
-                                                    "",
-                                                    "按需冷启、峰值预算封顶与冷路径自动回收明细，支持按机制筛选并直达设置",
-                                                    "On-demand cold start, peak caps & idle reclaim details with direct setting links",
-                                                )),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            h_dir()
-                                .flex_shrink_0()
-                                .gap(px(4.5))
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .whitespace_nowrap()
-                                        .text_color(pal.text_secondary)
-                                        .child(if matrix_open {
-                                            i18n::t_or("", "收起详情", "Collapse")
-                                        } else {
-                                            i18n::t_or("", "展开详情", "Expand")
-                                        }),
-                                )
-                                .child(
-                                    lucide_svg(
-                                        if matrix_open { "chevron-up" } else { "chevron-down" },
-                                        14.0,
-                                    )
-                                    .text_color(pal.text_muted),
-                                ),
-                        ),
+                    collapsible_section_header(
+                        "perf-matrix-toggle",
+                        "layers",
+                        i18n::t_or("", "全链路自动内存治理策略", "Full-Stack Memory Governance Policies"),
+                        Some(i18n::t_or(
+                            "",
+                            "按需冷启、峰值预算封顶与冷路径自动回收明细，支持按机制筛选并直达设置",
+                            "On-demand cold start, peak caps & idle reclaim details with direct setting links",
+                        )),
+                        Some(SharedString::from(fmt_bilingual(
+                            "{{count}} 项 · 6 大层级",
+                            "{{count}} items · 6 layers",
+                            &[("count", &policies.len().to_string())],
+                        ))),
+                        matrix_open,
+                        pal,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let cur = this.ui_flags.get("perf_matrix_open").copied().unwrap_or(false);
+                        this.ui_flags.insert("perf_matrix_open".into(), !cur);
+                        cx.notify();
+                    })),
                 ),
             );
 
@@ -1509,14 +1415,16 @@ impl SettingsAppView {
                                             .child(status_pill(m_col, m_lbl, pal)),
                                     )
                                     .child(
-                                        truncated_text_with_tooltip(
-                                            SharedString::from(format!("perf-pol-desc-{layer_id}-{idx}")),
-                                            item.desc.clone(),
-                                            crate::typography::TYPE_CAPTION,
-                                            FontWeight::MEDIUM,
-                                            pal.text_muted,
-                                        )
-                                        .w_full(),
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .text_start_dir()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .line_height(crate::typography::lh_caption_px())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(item.desc.clone()),
                                     ),
                             )
                             .child(

@@ -9,6 +9,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/ThemeUtils.h"
 #include "core/utils/UiThreadJoin.h"
 #include "core/utils/WinUtils.h"
 
@@ -1092,14 +1093,20 @@ void StudioVideoCompositor::drawClickRippleEffect(
     }
 
     auto& cfg = tools3000::core::ConfigManager::instance();
-    std::string colHex = rippleRight
+    const std::string colHex = rippleRight
         ? cfg.get<std::string>("/spotlight/rightClickColor", "#fb7185")
         : cfg.get<std::string>("/spotlight/leftClickColor", "auto");
+    cv::Scalar baseBgr;
     if (colHex == "auto" || colHex.empty()) {
-        colHex = cfg.get<std::string>("/general/accentColor", "#38bdf8");
+        const auto accent = tools3000::core::NativeThemePalette::getEffectiveAccentColorRGB();
+        baseBgr = cv::Scalar(
+            std::clamp(std::round(accent.b * 255.0f), 0.0f, 255.0f),
+            std::clamp(std::round(accent.g * 255.0f), 0.0f, 255.0f),
+            std::clamp(std::round(accent.r * 255.0f), 0.0f, 255.0f));
+    } else {
+        baseBgr = parseHexBgrScalar(
+            colHex, rippleRight ? cv::Scalar(133, 113, 251) : cv::Scalar(248, 189, 56));
     }
-    const cv::Scalar baseBgr = parseHexBgrScalar(
-        colHex, rippleRight ? cv::Scalar(133, 113, 251) : cv::Scalar(248, 189, 56));
     const float accentB = static_cast<float>(baseBgr[0]);
     const float accentG = static_cast<float>(baseBgr[1]);
     const float accentR = static_cast<float>(baseBgr[2]);

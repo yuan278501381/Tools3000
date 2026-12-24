@@ -67,9 +67,10 @@ void PinWindow::renderCurrentZoomStageFrame() {
     m_dpiScale = frame.dpiScale;
     frame.focused = m_focused;
     frame.clickThrough = m_clickThrough;
+    const PinBorderStyle effBorderStyle = effectiveBorderStyle();
     frame.showBorder = m_showBorder &&
-        pinBorderStyle() != PinBorderStyle::None &&
-        pinBorderStyle() != PinBorderStyle::ShadowOnly;
+        effBorderStyle != PinBorderStyle::None &&
+        effBorderStyle != PinBorderStyle::ShadowOnly;
     frame.showShadow = m_showShadow;
     frame.groupId = m_groupId;
     frame.ownerHwnd = m_hwnd;
@@ -202,9 +203,10 @@ bool PinWindow::startOrUpdateZoomStage(const RECT& currentPinRect, double initia
     firstFrame.dpiScale = hudDpi;
     firstFrame.focused = m_focused;
     firstFrame.clickThrough = m_clickThrough;
+    const PinBorderStyle effBorderStyle = effectiveBorderStyle();
     firstFrame.showBorder = m_showBorder &&
-        pinBorderStyle() != PinBorderStyle::None &&
-        pinBorderStyle() != PinBorderStyle::ShadowOnly;
+        effBorderStyle != PinBorderStyle::None &&
+        effBorderStyle != PinBorderStyle::ShadowOnly;
     firstFrame.showShadow = m_showShadow;
     firstFrame.groupId = m_groupId;
     firstFrame.ownerHwnd = m_hwnd;

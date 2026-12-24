@@ -442,10 +442,63 @@ std::wstring resolveServiceDbPath() {
     return L"";
 }
 
+constexpr DWORD kServiceShutdownHardTimeoutMs = 6000;
+std::atomic_flag g_ShutdownHardWatchdogArmed = ATOMIC_FLAG_INIT;
+std::atomic<HANDLE> g_ShutdownWatchdogCancelEvent{nullptr};
+
+/// 为 Windows 关机/注销/SCM SERVICE_CONTROL_SHUTDOWN 挂载独立 6000ms 硬超时熔断看门狗
+/// （严格小于 SCM 20s 关机死线，确保磁盘繁忙或线程卡滞时搜索服务绝不拖死系统关机）。
+void armServiceShutdownHardWatchdog(const char* triggerReason) noexcept {
+    if (g_ShutdownHardWatchdogArmed.test_and_set(std::memory_order_acq_rel)) {
+        return;
+    }
+    HANDLE cancelEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_ShutdownWatchdogCancelEvent.store(cancelEv, std::memory_order_release);
+    try {
+        std::thread([cancelEv, triggerReason]() {
+            DWORD waitRes = WAIT_TIMEOUT;
+            if (cancelEv) {
+                waitRes = WaitForSingleObject(cancelEv, kServiceShutdownHardTimeoutMs);
+            } else {
+                Sleep(kServiceShutdownHardTimeoutMs);
+            }
+            if (waitRes == WAIT_TIMEOUT) {
+                try {
+                    spdlog::error(
+                        "Search service shutdown hard watchdog expired after {}ms (trigger={}); forcing TerminateProcess.",
+                        kServiceShutdownHardTimeoutMs,
+                        triggerReason ? triggerReason : "unknown");
+                    if (auto lg = spdlog::default_logger()) {
+                        lg->flush();
+                    }
+                } catch (...) {
+                }
+                TerminateProcess(GetCurrentProcess(), 0);
+            }
+            if (cancelEv) {
+                CloseHandle(cancelEv);
+            }
+        }).detach();
+    } catch (...) {
+        if (cancelEv) {
+            g_ShutdownWatchdogCancelEvent.store(nullptr, std::memory_order_release);
+            CloseHandle(cancelEv);
+        }
+    }
+}
+
+void disarmServiceShutdownHardWatchdog() noexcept {
+    if (HANDLE ev = g_ShutdownWatchdogCancelEvent.exchange(nullptr, std::memory_order_acq_rel)) {
+        SetEvent(ev);
+    }
+}
+
 BOOL WINAPI StandaloneConsoleCtrlHandler(DWORD ctrlType) {
     switch (ctrlType) {
         case CTRL_SHUTDOWN_EVENT:
         case CTRL_LOGOFF_EVENT:
+            armServiceShutdownHardWatchdog("ConsoleCtrlShutdown");
+            [[fallthrough]];
         case CTRL_CLOSE_EVENT:
         case CTRL_C_EVENT:
         case CTRL_BREAK_EVENT:
@@ -797,21 +850,15 @@ LRESULT CALLBACK HotplugSinkWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     constexpr UINT_PTR kDebounceTimerId = 1;
     switch (msg) {
         case WM_QUERYENDSESSION:
-            if (!g_RunningAsWindowsService.load(std::memory_order_acquire)) {
-                ShutdownBlockReasonCreate(hwnd, L"Saving Tools3000 search index cache...");
-            }
+            // 0ms 立即放行系统关机/注销，严禁注册 ShutdownBlockReasonCreate 阻塞系统关机界面
             return TRUE;
         case WM_ENDSESSION:
             if (wParam != FALSE) {
+                armServiceShutdownHardWatchdog("WM_ENDSESSION");
                 spdlog::info("Service hotplug window received WM_ENDSESSION (lParam=0x{:X}); flushing search index snapshot.",
                              static_cast<uint64_t>(lParam));
                 flushHistoryAndSaveSnapshotIfNeeded(false);
-                if (!g_RunningAsWindowsService.load(std::memory_order_acquire)) {
-                    ShutdownBlockReasonDestroy(hwnd);
-                }
                 RequestServiceShutdown();
-            } else if (!g_RunningAsWindowsService.load(std::memory_order_acquire)) {
-                ShutdownBlockReasonDestroy(hwnd);
             }
             return 0;
         case WM_DEVICECHANGE: {
@@ -840,9 +887,6 @@ LRESULT CALLBACK HotplugSinkWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
-            if (!g_RunningAsWindowsService.load(std::memory_order_acquire)) {
-                ShutdownBlockReasonDestroy(hwnd);
-            }
             PostQuitMessage(0);
             return 0;
         default:
@@ -4131,6 +4175,9 @@ DWORD WINAPI ServiceCtrlHandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpE
         return NO_ERROR;
     }
     if (tools3000::service::lifecycle::shouldStopOnServiceControl(dwControl)) {
+        if (dwControl == SERVICE_CONTROL_SHUTDOWN || dwControl == SERVICE_CONTROL_PRESHUTDOWN) {
+            armServiceShutdownHardWatchdog("SERVICE_CONTROL_SHUTDOWN");
+        }
         spdlog::info("Service stop control received (ctrlCode={}).", dwControl);
         if (beginServiceStopPending(4) && g_ServiceStopEvent != INVALID_HANDLE_VALUE && g_ServiceStopEvent != nullptr) {
             SetEvent(g_ServiceStopEvent);
@@ -4243,6 +4290,7 @@ void WINAPI ServiceMain(DWORD argc, LPTSTR *argv) {
         SetServiceStatus(g_StatusHandle, &g_ServiceStatus);
     }
     spdlog::info("Service stopped successfully.");
+    disarmServiceShutdownHardWatchdog();
 }
 
 // 索引持有 USN 日志游标与内存索引，多开会导致重复扫描和不一致。互斥量在进程
@@ -4348,6 +4396,7 @@ int main(int argc, char** argv) {
             if (wideArgv) LocalFree(wideArgv);
             if (!configured) return 1;
             spdlog::info("Running in standalone background mode (per-user named pipe server).");
+            SetProcessShutdownParameters(0x200, SHUTDOWN_NORETRY);
             g_ShutdownSnapshotFlushed.store(false, std::memory_order_release);
             SetConsoleCtrlHandler(StandaloneConsoleCtrlHandler, TRUE);
             g_ServiceStopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
@@ -4356,6 +4405,7 @@ int main(int argc, char** argv) {
             SetConsoleCtrlHandler(StandaloneConsoleCtrlHandler, FALSE);
             CloseHandle(g_ServiceStopEvent);
             g_ServiceStopEvent = INVALID_HANDLE_VALUE;
+            disarmServiceShutdownHardWatchdog();
             return 0;
         }
         spdlog::error("StartServiceCtrlDispatcher failed: {}.", err);

@@ -26,7 +26,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgb, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
@@ -45,8 +46,8 @@ use crate::typography::{
 use crate::ui_primitives::{
     compute_popover_list_height, elevated_card, flat_divider, floating_shadows,
     opaque_popover_shell, pill_shadows, segmented_item, segmented_track, t3k_btn_icon, t3k_button,
-    t3k_input, t3k_textarea, titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT,
-    BTN_H_STANDARD, R_CHIP, R_CONTROL, R_OVERLAY, TITLEBAR_H,
+    t3k_input, t3k_textarea, titlebar_clickable, titlebar_safe_content_row, tools3000_brand_logo,
+    BTN_H_COMPACT, BTN_H_STANDARD, R_CHIP, R_CONTROL, R_OVERLAY, TITLEBAR_H,
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, save_translator_window_placement,
@@ -1799,6 +1800,7 @@ impl TranslatorAppView {
     fn render_titlebar(
         &self,
         pal: GpuiPalette,
+        vp_w: Pixels,
         compact_titlebar: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1837,10 +1839,7 @@ impl TranslatorAppView {
             .bg(pal.titlebar_bg)
             .border_0()
             .child(
-                h_dir()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
+                titlebar_safe_content_row(vp_w)
                     .gap(px(8.0))
                     .when(!rtl, |d| d.pr(px(6.0)))
                     .when(rtl, |d| d.pl(px(6.0)))
@@ -1855,7 +1854,8 @@ impl TranslatorAppView {
                             .child(tools3000_brand_logo(17.0))
                             .child(
                                 div()
-                                    .flex_shrink_0()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(crate::typography::fpx(TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
@@ -3849,7 +3849,7 @@ impl Render for TranslatorAppView {
             .text_color(pal.text_primary)
             .overflow_hidden()
             // 1. 自定义无边框玻璃标题栏
-            .child(self.render_titlebar(pal, compact_titlebar, cx))
+            .child(self.render_titlebar(pal, vp_w, compact_titlebar, cx))
             // 2. 主体容器（左侧翻译工作区 + 右侧可展开历史/生词抽屉；RTL 自动镜像）
             .child(
                 h_dir()

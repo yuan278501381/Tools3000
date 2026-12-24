@@ -51,8 +51,9 @@ inline constexpr UINT kCrossWindowCoarseDeferMs = 14u;
 
 // 第 1 层：非对称缝隙扩张滞后 (Asymmetric Expansion Dwell / Gap-Bridge Hysteresis) 常量
 inline constexpr UINT kExpansionDwellMs = 45u;                // 鼠标停留在缝隙/空白处满 45ms 即顺滑扩张至外层容器
-inline constexpr UINT kAsyncRefineAwaitFallbackMs = 55u;      // 同窗等待异步 UIA 精化的最大兜底宽限（防止卡死旧框）
-inline constexpr UINT kExpansionDwellRecheckMs = 20u;         // 到期时若鼠标仍处于高速扫过，短步进 20ms 复检
+inline constexpr UINT kAsyncRefineAwaitFallbackMs = 260u;     // 同窗等待异步 UIA 精化的兜底宽限（远高于 55ms UIA 预算，消除竞态闪整窗）
+inline constexpr UINT kAsyncRefineInFlightMaxWaitMs = 350u;   // UIA 在途期间推迟粗框回退的最大宽限上限（防极端卡死旧框）
+inline constexpr UINT kExpansionDwellRecheckMs = 20u;         // 到期时若鼠标仍处于高速扫过或在途，短步进 20ms 复检
 inline constexpr double kExpansionAreaRatioThreshold = 2.6;   // 新框面积 >= 旧框 2.6 倍视为大幅扩张
 inline constexpr int64_t kExpansionMinTargetAreaPx2 = 19200;  // 160x120，小于此面积的小控件正常切换永不滞后
 inline constexpr double kExpansionContainmentThreshold = 0.68;// 旧框 >= 68% 面积落在新框内部 -> 子元素跌回父容器
@@ -119,13 +120,12 @@ struct CursorDetectionContext {
         !ctx.hasActiveVisualRect || !ctx.syncOnlyCoarseWindow) {
         return CursorDetectionAction::ApplySyncImmediately;
     }
-    if (ctx.sameTopWindow && ctx.hasAsyncRefinedActive) {
+    // 同一顶层窗口启用异步 UIA 精化且同步仅返回粗框时（典型如 Chrome/Electron）：
+    // 无论上次是否曾发生粗框兜底，均绝不 0ms 瞬闪整窗粗框覆盖现有活跃框，而是保持现有框等待异步 UIA 返回。
+    if (ctx.sameTopWindow) {
         return CursorDetectionAction::KeepActiveAwaitAsync;
     }
-    if (!ctx.sameTopWindow) {
-        return CursorDetectionAction::DeferCrossWindowCoarse;
-    }
-    return CursorDetectionAction::ApplySyncImmediately;
+    return CursorDetectionAction::DeferCrossWindowCoarse;
 }
 
 /// 轻量纯值光标速率追踪器（外部提供单调毫秒时钟，无 Win32 全局依赖，100% 确定性可单测）
@@ -272,16 +272,50 @@ struct CursorVelocityTracker {
     return RefinedCandidateDecision::ApplyImmediately;
 }
 
-/// 缝隙扩张滞后定时器到期仲裁：停留满 135ms 且光标已停稳或减速至瞄准速率以下时允许平滑展开。
+/// 缝隙扩张滞后定时器到期仲裁：停留满 requiredDwellMs 且光标已停稳或减速至瞄准速率以下时允许平滑展开。
 [[nodiscard]] inline bool shouldCommitDeferredExpansion(
     double nowMs,
     double dwellStartedMs,
-    const CursorVelocityTracker& tracker) noexcept {
-    if (nowMs - dwellStartedMs < static_cast<double>(kExpansionDwellMs)) {
+    const CursorVelocityTracker& tracker,
+    UINT requiredDwellMs = kExpansionDwellMs) noexcept {
+    if (nowMs - dwellStartedMs < static_cast<double>(requiredDwellMs)) {
         return false;
     }
     return tracker.idleDurationMs(nowMs) >= kDwellIdleCommitMs ||
            tracker.decayedSpeed(nowMs) <= kDwellCommitMaxSpeedPxPerSec;
+}
+
+/// 判定扩张滞后定时器到期时，是否因同窗异步 UIA 仍在途而暂缓粗框整窗回退（最高宽限 350ms）
+[[nodiscard]] inline bool shouldDeferCoarseFallbackWhileAsyncInFlight(
+    uint64_t pendingAsyncRefineGen,
+    bool hasAsyncRefinedActive,
+    const std::vector<DetectedElementCandidate>& pendingCandidates,
+    double nowMs,
+    double dwellStartedMs) noexcept {
+    if (pendingAsyncRefineGen == 0 || !hasAsyncRefinedActive) {
+        return false;
+    }
+    if (!isCoarseWindowOnlyCandidates(pendingCandidates)) {
+        return false;
+    }
+    return (nowMs - dwellStartedMs) < static_cast<double>(kAsyncRefineInFlightMaxWaitMs);
+}
+
+/// 判定部分超时 DFS 返回的半成品大幅扩张结果是否应被忽略，以保持当前稳定的精细框
+[[nodiscard]] inline bool shouldIgnorePartialTimeoutExpansion(
+    bool isPartialTimeout,
+    bool sameTopWindow,
+    bool hasAsyncRefinedActive,
+    bool preferWindowFrame,
+    const RECT& currentRect,
+    const std::vector<DetectedElementCandidate>& candidates,
+    std::size_t selectedIndex = 0) noexcept {
+    if (!isPartialTimeout || !sameTopWindow || !hasAsyncRefinedActive ||
+        preferWindowFrame || candidates.empty()) {
+        return false;
+    }
+    const std::size_t idx = (selectedIndex < candidates.size()) ? selectedIndex : 0;
+    return isSignificantExpansionFallback(currentRect, candidates[idx]);
 }
 
 [[nodiscard]] inline float computeClampedQpcDtSeconds(
@@ -432,7 +466,8 @@ struct CursorVelocityTracker {
     const RECT& activeDetectedRect,
     bool hasDetectedHierarchy,
     float dpiScale,
-    const RECT* windowFrameRect = nullptr) noexcept {
+    const RECT* windowFrameRect = nullptr,
+    bool wasWindowFrameEdgeSnapped = false) noexcept {
     if (!hasDetectedHierarchy ||
         lastProbedScreenPt.x == INT_MIN || lastProbedScreenPt.y == INT_MIN) {
         return false;
@@ -444,8 +479,8 @@ struct CursorVelocityTracker {
     if (PtInRect(&activeDetectedRect, currentClientPt) == FALSE) {
         return false;
     }
-    // #488 若提供顶层窗口外框，当光标从窗口内部跨入（或跨出）10 DIP 边缘磁性带时
-    // 立即解除 4 DIP 框内死区，防止缓慢贴边时卡在内部大面板上迟迟不切整窗框。
+    // #488 若提供顶层窗口外框，当光标跨入 10 DIP 进入带（或跨出 16 DIP 退出迟滞带）时
+    // 立即解除 4 DIP 框内死区，防止缓慢贴边时卡在内部大面板上迟迟不切整窗框，同时避免 10 DIP 临界抖动。
     if (windowFrameRect != nullptr &&
         hierarchyRectWidth(*windowFrameRect) > 0 &&
         hierarchyRectHeight(*windowFrameRect) > 0) {
@@ -453,8 +488,9 @@ struct CursorVelocityTracker {
             currentClientPt.x - (currentScreenPt.x - lastProbedScreenPt.x),
             currentClientPt.y - (currentScreenPt.y - lastProbedScreenPt.y)
         };
-        const bool wasInEdgeBand = isPointInWindowFrameEdgeBand(*windowFrameRect, lastClientPt, dpiScale);
-        const bool nowInEdgeBand = isPointInWindowFrameEdgeBand(*windowFrameRect, currentClientPt, dpiScale);
+        const float effectiveEdgeDip = resolveWindowFrameEdgeMagnetDip(wasWindowFrameEdgeSnapped);
+        const bool wasInEdgeBand = isPointInWindowFrameEdgeBand(*windowFrameRect, lastClientPt, dpiScale, effectiveEdgeDip);
+        const bool nowInEdgeBand = isPointInWindowFrameEdgeBand(*windowFrameRect, currentClientPt, dpiScale, effectiveEdgeDip);
         if (wasInEdgeBand != nowInEdgeBand) {
             return false;
         }

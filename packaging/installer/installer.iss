@@ -1680,6 +1680,36 @@ begin
   RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Applications\Tools3000_Picasa_Viewer.exe');
 end;
 
+procedure CleanTools3000ShellMenusInHive(const RootKey: Integer; const HivePrefix: String);
+var
+  BasePrefix: String;
+begin
+  if HivePrefix <> '' then
+    BasePrefix := HivePrefix + '\'
+  else
+    BasePrefix := '';
+
+  // 与 ShellIntegrationManager::allManagedRegistryKeyPaths() 100% 同步的 18 个受管 HKCU/HKU 右键菜单键（含历史兼容键）
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\*\shell\Tools3000.Menu');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\*\shell\Tools3000.QuickLookPreview');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\*\shell\Tools3000.FileLocksmith');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\SystemFileAssociations\image\shell\Tools3000.Menu');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\SystemFileAssociations\image\shell\Tools3000.PinImage');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\SystemFileAssociations\image\shell\Tools3000.OcrImage');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\SystemFileAssociations\image\shell\Tools3000.PicasaViewer');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\SystemFileAssociations\image\shell\Tools3000PinImage');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\shell\Tools3000.Menu');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\shell\Tools3000.SearchFolder');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\shell\Tools3000.QuickLookPreview');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\shell\Tools3000.DialogAddFavorite');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\shell\Tools3000.FileLocksmith');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\Background\shell\Tools3000.Menu');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\Background\shell\Tools3000.SearchFolder');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Directory\Background\shell\Tools3000.DialogAddFavorite');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Drive\shell\Tools3000.Menu');
+  RegDeleteKeyIncludingSubkeys(RootKey, BasePrefix + 'Software\Classes\Drive\shell\Tools3000.SearchFolder');
+end;
+
 procedure CleanScheduledTasksAndRegistries();
 var
   TaskService, RootFolder, ToolsFolder, Tasks, TaskItem: Variant;
@@ -1720,10 +1750,9 @@ begin
       Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn "Tools3000\Autorun for ' + InteractiveUser + '" /f', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
   end;
 
-  // 清除当前用户及多账户 UAC 场景下所有已加载用户配置单元的自启动项 (HKCU / HKU Run)、File Locksmith 右键菜单与 Picasa 看图器全部 41 格式关联
+  // 清除当前用户及多账户 UAC 场景下所有已加载用户配置单元的自启动项 (HKCU / HKU Run)、全部受管右键菜单与 Picasa 看图器全部 41 格式关联
   RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Tools3000');
-  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\*\shell\Tools3000.FileLocksmith');
-  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Directory\shell\Tools3000.FileLocksmith');
+  CleanTools3000ShellMenusInHive(HKCU, '');
   CleanPicasaAssocInHive(HKCU, '');
   if RegGetSubkeyNames(HKU, '', SubKeys) then
   begin
@@ -1733,8 +1762,7 @@ begin
          (CompareText(Copy(SubKeys[I], Length(SubKeys[I]) - 7, 8), '_Classes') = 0) then
         Continue;
       RegDeleteValue(HKU, SubKeys[I] + '\Software\Microsoft\Windows\CurrentVersion\Run', 'Tools3000');
-      RegDeleteKeyIncludingSubkeys(HKU, SubKeys[I] + '\Software\Classes\*\shell\Tools3000.FileLocksmith');
-      RegDeleteKeyIncludingSubkeys(HKU, SubKeys[I] + '\Software\Classes\Directory\shell\Tools3000.FileLocksmith');
+      CleanTools3000ShellMenusInHive(HKU, SubKeys[I]);
       CleanPicasaAssocInHive(HKU, SubKeys[I]);
     end;
   end;
@@ -3732,9 +3760,20 @@ end;
 
 function FindExistingUserConfigPath(): String;
 var
-  InteractiveUser, UsersRoot, Candidate: String;
+  InteractiveUser, UsersRoot, Candidate, CustomDir: String;
 begin
   Result := '';
+
+  // 优先检测 HKCU 自定义数据目录中的已有配置（升级安装严格保留 DataDir 注册表指针与用户模块开关）
+  if RegQueryStringValue(HKCU, 'Software\Tools3000', 'DataDir', CustomDir) then
+  begin
+    CustomDir := RemoveBackslashUnlessRoot(Trim(CustomDir));
+    if (Length(CustomDir) > 3) and (Pos('\\', CustomDir) <> 1) then
+    begin
+      Candidate := CustomDir + '\config\config.json';
+      if FileExists(Candidate) then begin Result := Candidate; Exit; end;
+    end;
+  end;
 
   // 跨账户 UAC 提权时优先定位原交互桌面用户的 config.json（同时兼容 Local\config\config.json 与 Roaming\config.json）
   InteractiveUser := GetInteractiveUserHint();
@@ -4145,6 +4184,156 @@ begin
   end;
 end;
 
+function IsUnderOrEqualDirPath(const CandidateLower, BaseLower: String): Boolean;
+begin
+  Result := False;
+  if (BaseLower = '') or (Length(CandidateLower) < Length(BaseLower)) then Exit;
+  if Copy(CandidateLower, 1, Length(BaseLower)) <> BaseLower then Exit;
+  Result := (Length(CandidateLower) = Length(BaseLower)) or (CandidateLower[Length(BaseLower) + 1] = '\');
+end;
+
+function IsSafeCustomDataDirPath(const RawDir: String): Boolean;
+var
+  CleanDir, LowerDir, WinDir, PfDir, Pf32Dir, CommonAppDir, AppDir, UserHome, InteractiveUser: String;
+begin
+  Result := False;
+  CleanDir := RemoveBackslashUnlessRoot(Trim(RawDir));
+  if Length(CleanDir) <= 3 then Exit;
+  if (Pos('\\', CleanDir) = 1) or (Pos('//', CleanDir) = 1) then Exit;
+  if (CleanDir[2] <> ':') or ((CleanDir[3] <> '\') and (CleanDir[3] <> '/')) then Exit;
+
+  LowerDir := Lowercase(CleanDir);
+  StringChangeEx(LowerDir, '/', '\', True);
+
+  WinDir := Lowercase(RemoveBackslashUnlessRoot(ExpandConstant('{win}')));
+  PfDir := Lowercase(RemoveBackslashUnlessRoot(ExpandConstant('{autopf}')));
+  Pf32Dir := Lowercase(RemoveBackslashUnlessRoot(ExpandConstant('{commonpf32}')));
+  CommonAppDir := Lowercase(RemoveBackslashUnlessRoot(ExpandConstant('{commonappdata}')));
+  AppDir := Lowercase(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
+
+  if IsUnderOrEqualDirPath(LowerDir, WinDir) then Exit;
+  if IsUnderOrEqualDirPath(LowerDir, PfDir) then Exit;
+  if (Pf32Dir <> '') and IsUnderOrEqualDirPath(LowerDir, Pf32Dir) then Exit;
+  if IsUnderOrEqualDirPath(LowerDir, CommonAppDir) then Exit;
+  if (AppDir <> '') and IsUnderOrEqualDirPath(LowerDir, AppDir) then Exit;
+
+  UserHome := Lowercase(ExtractFileDrive(ExpandConstant('{win}')) + '\Users\' + GetUserNameString());
+  if LowerDir = UserHome then Exit;
+  InteractiveUser := GetInteractiveUserHint();
+  if InteractiveUser <> '' then
+  begin
+    UserHome := Lowercase(ExtractFileDrive(ExpandConstant('{win}')) + '\Users\' + InteractiveUser);
+    if LowerDir = UserHome then Exit;
+  end;
+
+  Result := True;
+end;
+
+procedure CleanWhitelistedCustomDataDir(const RawCustomDir: String);
+var
+  CustomDir: String;
+begin
+  if not IsSafeCustomDataDirPath(RawCustomDir) then
+  begin
+    Log('CleanWhitelistedCustomDataDir: Skipped unsafe custom data dir -> ' + RawCustomDir);
+    Exit;
+  end;
+  CustomDir := RemoveBackslashUnlessRoot(Trim(RawCustomDir));
+  if not DirExists(CustomDir) then Exit;
+
+  if DeleteSettingsHistory then
+  begin
+    DelTree(CustomDir + '\config', True, True, True);
+    DelTree(CustomDir + '\stats', True, True, True);
+    DelTree(CustomDir + '\clipboard', True, True, True);
+    DelTree(CustomDir + '\todo', True, True, True);
+    DelTree(CustomDir + '\pins', True, True, True);
+    DelTree(CustomDir + '\gestures', True, True, True);
+    DelTree(CustomDir + '\translate', True, True, True);
+    DelTree(CustomDir + '\ocr', True, True, True);
+    DelTree(CustomDir + '\models', True, True, True);
+    DelTree(CustomDir + '\backups', True, True, True);
+    DelTree(CustomDir + '\exports', True, True, True);
+    DelTree(CustomDir + '\search', True, True, True);
+    DelTree(CustomDir + '\plugins', True, True, True);
+    DelTree(CustomDir + '\history', True, True, True);
+    DelTree(CustomDir + '\thumbnails', True, True, True);
+    DelTree(CustomDir + '\studio', True, True, True);
+    DelTree(CustomDir + '\data', True, True, True);
+    DelTree(CustomDir + '\locales', True, True, True);
+    DelTree(CustomDir + '\updates', True, True, True);
+    DelTree(CustomDir + '\feedback', True, True, True);
+    DelTree(CustomDir + '\folder_indexes', True, True, True);
+    DelTree(CustomDir + '\studio_recovery', True, True, True);
+    DeleteFile(CustomDir + '\feedback_history.json');
+    DeleteFile(CustomDir + '\search_history.json');
+    DeleteFile(CustomDir + '\run_history.json');
+    DeleteFile(CustomDir + '\todo_layout.json');
+    DeleteFile(CustomDir + '\config.json');
+    DeleteFile(CustomDir + '\config.json.bak');
+    DeleteFile(CustomDir + '\launcher_frecency.json');
+    DeleteFile(CustomDir + '\Run History.csv');
+    DeleteFile(CustomDir + '\Search History.csv');
+  end;
+  if DeleteDiagnostics then
+  begin
+    DelTree(CustomDir + '\logs', True, True, True);
+    DelTree(CustomDir + '\crashdumps', True, True, True);
+    DelTree(CustomDir + '\crashes', True, True, True);
+  end;
+  if DeleteCachesIndexes then
+  begin
+    DelTree(CustomDir + '\cache', True, True, True);
+    DelTree(CustomDir + '\temp', True, True, True);
+    DelTree(CustomDir + '\webview2_data', True, True, True);
+    DeleteFile(CustomDir + '\Tools3000.db');
+    DeleteFile(CustomDir + '\Tools3000.db.delta');
+  end;
+  if DeleteCaptures then
+  begin
+    DelTree(CustomDir + '\Screenshots', True, True, True);
+    DelTree(CustomDir + '\Recordings', True, True, True);
+  end;
+  // 仅当自定义数据目录已完全清空时才移除空目录本身，绝对保护用户无关文件
+  RemoveDir(CustomDir);
+  Log('CleanWhitelistedCustomDataDir: Whitelisted cleanup finished for ' + CustomDir);
+end;
+
+procedure CleanCustomDataDirPointerInHive(const RootKey: Integer; const BasePrefix: String);
+var
+  RegKeyPath, CustomDir: String;
+begin
+  RegKeyPath := BasePrefix + 'Software\Tools3000';
+  if RegQueryStringValue(RootKey, RegKeyPath, 'DataDir', CustomDir) then
+  begin
+    if Trim(CustomDir) <> '' then
+      CleanWhitelistedCustomDataDir(CustomDir);
+    if DeleteSettingsHistory then
+    begin
+      RegDeleteValue(RootKey, RegKeyPath, 'DataDir');
+      RegDeleteKeyIfEmpty(RootKey, RegKeyPath);
+    end;
+  end;
+end;
+
+procedure CleanCustomDataDirInAllUserHives();
+var
+  SubKeys: TArrayOfString;
+  I: Integer;
+begin
+  CleanCustomDataDirPointerInHive(HKCU, '');
+  if RegGetSubkeyNames(HKU, '', SubKeys) then
+  begin
+    for I := 0 to GetArrayLength(SubKeys) - 1 do
+    begin
+      if (Length(SubKeys[I]) > 8) and
+         (CompareText(Copy(SubKeys[I], Length(SubKeys[I]) - 7, 8), '_Classes') = 0) then
+        Continue;
+      CleanCustomDataDirPointerInHive(HKU, SubKeys[I] + '\');
+    end;
+  end;
+end;
+
 procedure DeleteSelectedPersonalData();
 var
   LocalRoot, RoamingRoot, CommonRoot, InteractiveUser, UsersRoot, OrigLocalRoot, OrigRoamingRoot: String;
@@ -4164,6 +4353,8 @@ begin
       OrigRoamingRoot := UsersRoot + '\Roaming\Tools3000';
     end;
   end;
+
+  CleanCustomDataDirInAllUserHives();
 
   if DeleteSettingsHistory and DeleteDiagnostics and DeleteCachesIndexes and DeleteCaptures then
   begin

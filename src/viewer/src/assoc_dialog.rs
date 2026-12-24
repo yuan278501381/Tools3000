@@ -83,8 +83,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, HCURSOR, HICON,
     ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON, LR_DEFAULTCOLOR, MSG, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_RESTORE, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETCURSOR, WM_SETICON, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
+    WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_QUERYENDSESSION, WM_SETCURSOR, WM_SETICON, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
     WS_OVERLAPPED, WS_SYSMENU,
 };
 
@@ -2229,6 +2229,13 @@ unsafe extern "system" fn assoc_wnd_proc(
                     }
                 }
                 let _ = EndPaint(hwnd, &ps);
+                return LRESULT(0);
+            }
+            WM_QUERYENDSESSION => return LRESULT(1),
+            WM_ENDSESSION => {
+                if wparam.0 != 0 {
+                    st.done = true;
+                }
                 return LRESULT(0);
             }
             WM_CLOSE | WM_DESTROY => {

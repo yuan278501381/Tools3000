@@ -1,0 +1,1455 @@
+﻿# -----------------------------------------------------------------------------
+# T3kE2EHarness.psm1 — Tools3000 共享会话 E2E 自动化底座模块 (SSOT)
+#
+# 核心架构职责:
+#   1. 单次编译共享 Win32 P/Invoke 引擎 (T3kE2EWin32)，原生兼容 x64 / ARM64 64-bit ABI；
+#   2. 托管隔离沙箱宿主进程生命周期 (Start-T3kSandboxHost / Stop-T3kSandboxHost)；
+#   3. 提供 <100ms 瞬态窗口清扫与状态复位屏障 (Invoke-T3kResetBarrier)，配合故障隔离熔断；
+#   4. 封装零样板 E2E 常用交互与断言原语，让新增任意业务域 E2E 仅需 30~80 行纯声明脚本。
+#
+# Copyright (c) 2026 Yy1 (yuan278501381). All rights reserved.
+# -----------------------------------------------------------------------------
+
+Set-StrictMode -Version Latest
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+if (-not ("T3kE2EWin32" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class T3kE2EWin32 {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEINPUT {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KEYBDINPUT {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct HARDWAREINPUT {
+        public uint uMsg;
+        public ushort wParamL;
+        public ushort wParamH;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct INPUT_UNION {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public HARDWAREINPUT hi;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct INPUT {
+        public uint type;
+        public INPUT_UNION u;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GUITHREADINFO {
+        public uint cbSize;
+        public uint flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public RECT rcCaret;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CURSORINFO {
+        public uint cbSize;
+        public uint flags;
+        public IntPtr hCursor;
+        public POINT ptScreenPos;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MONITORINFO {
+        public uint cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct PROCESSENTRY32W {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hParent, EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
+    [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO pci);
+    [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")]
+    public static extern IntPtr SendMessageGetText(IntPtr hWnd, uint msg, IntPtr wp, StringBuilder lp);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SendMessageTimeoutW(
+        IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam,
+        uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+    [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr hWnd, out uint pdwAffinity);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
+    [DllImport("user32.dll", SetLastError = true)] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int max);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+    [DllImport("user32.dll")] public static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint vk);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool CloseClipboard();
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool EmptyClipboard();
+    [DllImport("magnification.dll")] public static extern bool MagShowSystemCursor(bool fShowCursor);
+
+    public const uint INPUT_MOUSE = 0;
+    public const uint INPUT_KEYBOARD = 1;
+    public const uint KEYEVENTF_KEYUP = 0x0002;
+    public const uint KEYEVENTF_UNICODE = 0x0004;
+    public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    public const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    public const uint MOUSEEVENTF_WHEEL = 0x0800;
+
+    public const uint WM_NULL = 0x0000;
+    public const uint WM_GETTEXT = 0x000D;
+    public const uint WM_CLOSE = 0x0010;
+    public const uint WM_KEYDOWN = 0x0100;
+    public const uint WM_KEYUP = 0x0101;
+    public const uint WM_MOUSEMOVE = 0x0200;
+    public const uint WM_LBUTTONDOWN = 0x0201;
+    public const uint WM_LBUTTONUP = 0x0202;
+    public const uint WM_HOTKEY = 0x0312;
+    public const uint WM_ACCESSIBILITY_INVOKE_TOOLBAR = 0x804A;
+    public const uint WM_TOOLS3000_TEST_INJECT_KEY = 0x80BE;
+
+    public const int MK_LBUTTON = 0x0001;
+    public const uint SMTO_ABORTIFHUNG = 0x0002;
+    public const uint GW_HWNDNEXT = 2;
+    public const uint CURSOR_SHOWING = 0x00000001;
+    public const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+    public const uint GUI_INMENUMODE = 0x00000004;
+    public const uint TH32CS_SNAPPROCESS = 0x00000002;
+    public static readonly IntPtr TEST_EXTRA_INFO = (IntPtr)0x54455354;
+
+    public static uint[] GetDescendantPids(uint rootPid) {
+        var result = new List<uint>();
+        if (rootPid == 0) return result.ToArray();
+        IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return result.ToArray();
+        try {
+            var pairs = new List<KeyValuePair<uint, uint>>();
+            var pe = new PROCESSENTRY32W();
+            pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(snap, ref pe)) {
+                do {
+                    pairs.Add(new KeyValuePair<uint, uint>(pe.th32ProcessID, pe.th32ParentProcessID));
+                } while (Process32NextW(snap, ref pe));
+            }
+            var visited = new HashSet<uint>();
+            visited.Add(rootPid);
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                foreach (var kv in pairs) {
+                    if (kv.Key != 0 && !visited.Contains(kv.Key) && visited.Contains(kv.Value)) {
+                        visited.Add(kv.Key);
+                        result.Add(kv.Key);
+                        changed = true;
+                    }
+                }
+            }
+        } finally {
+            CloseHandle(snap);
+        }
+        return result.ToArray();
+    }
+
+    public static IntPtr MakeLParam(int x, int y) {
+        return (IntPtr)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
+    }
+
+    public static string GetClassNameSafe(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return "";
+        var sb = new StringBuilder(256);
+        int len = GetClassNameW(hWnd, sb, sb.Capacity);
+        return len > 0 ? sb.ToString(0, len) : "";
+    }
+
+    public static IntPtr FindWindowByClassForPid(string className, uint pid, bool requireVisible) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, lp) => {
+            uint p = 0;
+            GetWindowThreadProcessId(h, out p);
+            if (p != pid) return true;
+            if (requireVisible && !IsWindowVisible(h)) return true;
+            if (GetClassNameSafe(h) == className) {
+                found = h;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static IntPtr[] FindAllWindowsByClassForPid(string className, uint pid, bool requireVisible) {
+        var list = new List<IntPtr>();
+        EnumWindows((h, lp) => {
+            uint p = 0;
+            GetWindowThreadProcessId(h, out p);
+            if (p != pid) return true;
+            if (requireVisible && !IsWindowVisible(h)) return true;
+            if (string.IsNullOrEmpty(className) || GetClassNameSafe(h) == className) {
+                list.Add(h);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return list.ToArray();
+    }
+
+    public static IntPtr FindMessageWindowForPid(uint pid) {
+        IntPtr exact = FindWindowByClassForPid("Tools3000_MessageWindow", pid, false);
+        if (exact != IntPtr.Zero) return exact;
+        IntPtr fallback = IntPtr.Zero;
+        EnumWindows((h, lp) => {
+            uint p = 0;
+            GetWindowThreadProcessId(h, out p);
+            if (p != pid) return true;
+            if (GetClassNameSafe(h).IndexOf("MessageWindow", StringComparison.OrdinalIgnoreCase) >= 0) {
+                fallback = h;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return fallback;
+    }
+
+    public static bool PingWindowResponsive(IntPtr hWnd, uint timeoutMs) {
+        if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return false;
+        UIntPtr result;
+        IntPtr ret = SendMessageTimeoutW(hWnd, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, timeoutMs, out result);
+        return ret != IntPtr.Zero;
+    }
+
+    public static bool IsWindowAboveInZOrder(IntPtr upperHwnd, IntPtr lowerHwnd) {
+        if (upperHwnd == IntPtr.Zero || lowerHwnd == IntPtr.Zero || upperHwnd == lowerHwnd) return false;
+        IntPtr cur = upperHwnd;
+        int guard = 0;
+        while (cur != IntPtr.Zero && guard < 4096) {
+            cur = GetWindow(cur, GW_HWNDNEXT);
+            if (cur == lowerHwnd) return true;
+            guard++;
+        }
+        return false;
+    }
+
+    public static RECT GetMonitorWorkAreaAtCursor() {
+        POINT pt;
+        if (!GetCursorPos(out pt)) {
+            pt.X = 0;
+            pt.Y = 0;
+        }
+        return GetMonitorWorkAreaAtPoint(pt.X, pt.Y);
+    }
+
+    public static RECT GetMonitorWorkAreaAtPoint(int x, int y) {
+        POINT pt = new POINT { X = x, Y = y };
+        IntPtr mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        var mi = new MONITORINFO();
+        mi.cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFO));
+        if (mon != IntPtr.Zero && GetMonitorInfoW(mon, ref mi)) {
+            return mi.rcWork;
+        }
+        return new RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1040 };
+    }
+
+    public static string ReadFirstEditChildText(IntPtr parentHwnd) {
+        string text = "";
+        EnumChildWindows(parentHwnd, (h, lp) => {
+            if (string.Equals(GetClassNameSafe(h), "Edit", StringComparison.OrdinalIgnoreCase)) {
+                var sb = new StringBuilder(1024);
+                SendMessageGetText(h, WM_GETTEXT, (IntPtr)sb.Capacity, sb);
+                text = sb.ToString();
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return text;
+    }
+
+    public static string DescribeThreadFocus(IntPtr hwnd) {
+        uint pid;
+        uint tid = GetWindowThreadProcessId(hwnd, out pid);
+        var gti = new GUITHREADINFO();
+        gti.cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(tid, ref gti)) return "GetGUIThreadInfo=false";
+        string clsFocus = GetClassNameSafe(gti.hwndFocus);
+        string clsActive = GetClassNameSafe(gti.hwndActive);
+        return string.Format(
+            "tid={0} active=0x{1:X}({2}) focus=0x{3:X}({4}) caret=0x{5:X} focusEnabled={6}",
+            tid, gti.hwndActive.ToInt64(), clsActive, gti.hwndFocus.ToInt64(), clsFocus,
+            gti.hwndCaret.ToInt64(), gti.hwndFocus != IntPtr.Zero && IsWindowEnabled(gti.hwndFocus));
+    }
+
+    public static bool HasActiveMenuOwner(IntPtr hwnd) {
+        uint pid = 0;
+        uint tid = GetWindowThreadProcessId(hwnd, out pid);
+        var gti = new GUITHREADINFO();
+        gti.cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(tid, ref gti)) return false;
+        return gti.hwndMenuOwner != IntPtr.Zero || (gti.flags & GUI_INMENUMODE) != 0;
+    }
+
+    public static void DragClientMouse(IntPtr hwnd, int x1, int y1, int x2, int y2, int steps) {
+        int safeSteps = Math.Max(1, steps);
+        PostMessageW(hwnd, WM_MOUSEMOVE, IntPtr.Zero, MakeLParam(x1, y1));
+        Thread.Sleep(25);
+        PostMessageW(hwnd, WM_LBUTTONDOWN, (IntPtr)MK_LBUTTON, MakeLParam(x1, y1));
+        Thread.Sleep(35);
+        for (int i = 1; i <= safeSteps; i++) {
+            int cx = x1 + ((x2 - x1) * i) / safeSteps;
+            int cy = y1 + ((y2 - y1) * i) / safeSteps;
+            PostMessageW(hwnd, WM_MOUSEMOVE, (IntPtr)MK_LBUTTON, MakeLParam(cx, cy));
+            Thread.Sleep(12);
+        }
+        PostMessageW(hwnd, WM_LBUTTONUP, IntPtr.Zero, MakeLParam(x2, y2));
+        Thread.Sleep(60);
+    }
+
+    public static void ClickScreen(int x, int y) {
+        SetCursorPos(x, y);
+        Thread.Sleep(55);
+        int cbSize = Marshal.SizeOf(typeof(INPUT));
+        INPUT[] down = new INPUT[1];
+        down[0].type = INPUT_MOUSE;
+        down[0].u.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        SendInput(1, down, cbSize);
+        Thread.Sleep(28);
+        INPUT[] up = new INPUT[1];
+        up[0].type = INPUT_MOUSE;
+        up[0].u.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        SendInput(1, up, cbSize);
+        Thread.Sleep(65);
+    }
+
+    public static void SendMouseWheel(int delta) {
+        INPUT[] inp = new INPUT[1];
+        inp[0].type = INPUT_MOUSE;
+        inp[0].u.mi.mouseData = unchecked((uint)delta);
+        inp[0].u.mi.dwFlags = MOUSEEVENTF_WHEEL;
+        SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    public static void SetVirtualKeyState(ushort vk, ushort scanCode, bool down) {
+        INPUT[] inp = new INPUT[1];
+        inp[0].type = INPUT_KEYBOARD;
+        inp[0].u.ki.wVk = vk;
+        inp[0].u.ki.wScan = scanCode;
+        inp[0].u.ki.dwFlags = down ? 0u : KEYEVENTF_KEYUP;
+        SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    private static void EmitKeyStep(IntPtr fallbackMsgWnd, ushort vk, bool isKeyUp) {
+        INPUT[] inp = new INPUT[1];
+        inp[0].type = INPUT_KEYBOARD;
+        inp[0].u.ki.wVk = vk;
+        inp[0].u.ki.dwFlags = isKeyUp ? KEYEVENTF_KEYUP : 0u;
+        inp[0].u.ki.dwExtraInfo = TEST_EXTRA_INFO;
+        uint sent = SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+        if (sent == 0 && fallbackMsgWnd != IntPtr.Zero) {
+            int wp = ((isKeyUp ? 1 : 0) << 16) | (vk & 0xFFFF);
+            SendMessageW(fallbackMsgWnd, WM_TOOLS3000_TEST_INJECT_KEY, (IntPtr)wp, IntPtr.Zero);
+        }
+    }
+
+    public static void TapVirtualKey(ushort vk, IntPtr fallbackMsgWnd) {
+        EmitKeyStep(fallbackMsgWnd, vk, false);
+        Thread.Sleep(18);
+        EmitKeyStep(fallbackMsgWnd, vk, true);
+        Thread.Sleep(24);
+    }
+
+    public static void SendKeyChord(ushort[] modifiers, ushort key, IntPtr fallbackMsgWnd) {
+        if (modifiers != null) {
+            for (int i = 0; i < modifiers.Length; i++) {
+                EmitKeyStep(fallbackMsgWnd, modifiers[i], false);
+                Thread.Sleep(15);
+            }
+        }
+        EmitKeyStep(fallbackMsgWnd, key, false);
+        Thread.Sleep(24);
+        EmitKeyStep(fallbackMsgWnd, key, true);
+        Thread.Sleep(15);
+        if (modifiers != null) {
+            for (int i = modifiers.Length - 1; i >= 0; i--) {
+                EmitKeyStep(fallbackMsgWnd, modifiers[i], true);
+                Thread.Sleep(12);
+            }
+        }
+        Thread.Sleep(20);
+    }
+
+    public static uint TypeUnicodeString(string text) {
+        uint totalSent = 0;
+        int cbSize = Marshal.SizeOf(typeof(INPUT));
+        foreach (char ch in text) {
+            INPUT[] pair = new INPUT[2];
+            pair[0].type = INPUT_KEYBOARD;
+            pair[0].u.ki.wVk = 0;
+            pair[0].u.ki.wScan = (ushort)ch;
+            pair[0].u.ki.dwFlags = KEYEVENTF_UNICODE;
+            pair[1].type = INPUT_KEYBOARD;
+            pair[1].u.ki.wVk = 0;
+            pair[1].u.ki.wScan = (ushort)ch;
+            pair[1].u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            totalSent += SendInput(2, pair, cbSize);
+            Thread.Sleep(18);
+        }
+        return totalSent;
+    }
+
+    public static bool IsSystemCursorShowing() {
+        var ci = new CURSORINFO();
+        ci.cbSize = (uint)Marshal.SizeOf(typeof(CURSORINFO));
+        if (!GetCursorInfo(ref ci)) return false;
+        return (ci.flags & CURSOR_SHOWING) != 0;
+    }
+
+    public static bool EnsureSystemCursorVisible() {
+        if (IsSystemCursorShowing()) return true;
+        try { MagShowSystemCursor(true); } catch { }
+        Thread.Sleep(40);
+        return IsSystemCursorShowing();
+    }
+
+    public static bool ClearClipboardSafe(int retries) {
+        int attempts = Math.Max(1, retries);
+        for (int i = 0; i < attempts; i++) {
+            if (OpenClipboard(IntPtr.Zero)) {
+                try {
+                    EmptyClipboard();
+                    return true;
+                } finally {
+                    CloseClipboard();
+                }
+            }
+            Thread.Sleep(20);
+        }
+        return false;
+    }
+
+    public static void ReleaseStuckModifiers() {
+        ushort[] mods = new ushort[] { 0xA4, 0xA5, 0xA2, 0xA3, 0xA0, 0xA1 };
+        foreach (ushort vk in mods) {
+            if ((GetAsyncKeyState(vk) & 0x8000) != 0) {
+                SetVirtualKeyState(vk, 0, false);
+            }
+        }
+    }
+}
+"@
+}
+
+try { [void][T3kE2EWin32]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
+
+# -----------------------------------------------------------------------------
+# 常量表 (SSOT): 瞬态可关闭窗口类 vs 常驻复用浮层窗口类
+# -----------------------------------------------------------------------------
+$script:T3kTransientClosableClasses = @(
+    "Tools3000_CaptureOverlay",
+    "Tools3000_PinWindow",
+    "Tools3000_PinNotePopup",
+    "Tools3000_PinNoteCaptionWindow",
+    "Tools3000_PinNoteCaption",
+    "Tools3000_PinFloatingBarWindow",
+    "Tools3000_PinFloatingBar",
+    "Tools3000_PinContextMenuRoot",
+    "Tools3000_PinContextMenuSub",
+    "Tools3000_PinZoomStage",
+    "Tools3000_OcrResult",
+    "Tools3000_OcrResultWindow",
+    "Tools3000_StudioPreviewWindow",
+    "Tools3000_RecordingCountdown",
+    "Tools3000_RecordingIndicator",
+    "Tools3000_ScrollCaptureOverlay",
+    "Tools3000_ScrollCaptureControlBar",
+    "Tools3000_ScrollCaptureDock",
+    "Tools3000_ScrollStatusBanner",
+    "Tools3000_CollageEditor",
+    "Tools3000_ToastOverlay",
+    "Tools3000_QuickTranslatePopup",
+    "Tools3000_PasteQueueOverlay"
+)
+
+# 严禁对常驻复用单例浮层发 WM_CLOSE，仅在可见时按 Esc 退场或等待自动淡出
+$script:T3kPersistentEscDismissClasses = @(
+    "Tools3000_SpotlightOverlay",
+    "Tools3000_ScreenAnnotatorOverlay"
+)
+
+$script:T3kPersistentAutoFadeClasses = @(
+    "Tools3000_KeycastOverlay"
+)
+
+$script:T3kSandboxSequence = 0
+
+function Resolve-T3kProjectRoot {
+    param([string]$HintPath = "")
+    if (-not [string]::IsNullOrWhiteSpace($HintPath) -and (Test-Path -LiteralPath $HintPath)) {
+        return (Resolve-Path -LiteralPath $HintPath).Path
+    }
+    # 当前模块位于 scripts/e2e/harness/T3kE2EHarness.psm1 -> 上溯 3 层到达仓库根目录
+    return (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..\..\..")).Path
+}
+
+function ConvertTo-T3kDeepHashtable {
+    param([object]$InputObject)
+    if ($null -eq $InputObject) { return $null }
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        $ht = @{}
+        foreach ($k in $InputObject.Keys) {
+            $ht[$k] = ConvertTo-T3kDeepHashtable -InputObject $InputObject[$k]
+        }
+        return $ht
+    }
+    if ($InputObject -is [System.Management.Automation.PSCustomObject]) {
+        $ht = @{}
+        foreach ($prop in $InputObject.PSObject.Properties) {
+            $ht[$prop.Name] = ConvertTo-T3kDeepHashtable -InputObject $prop.Value
+        }
+        return $ht
+    }
+    if ($InputObject -is [System.Collections.IEnumerable] -and -not ($InputObject -is [string])) {
+        $arr = @()
+        foreach ($item in $InputObject) {
+            $arr += ,(ConvertTo-T3kDeepHashtable -InputObject $item)
+        }
+        return $arr
+    }
+    return $InputObject
+}
+
+function Merge-T3kHashtable {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Base,
+        [Parameter(Mandatory = $true)][hashtable]$Patch
+    )
+    $merged = ConvertTo-T3kDeepHashtable -InputObject $Base
+    foreach ($key in $Patch.Keys) {
+        $pVal = $Patch[$key]
+        if ($merged.ContainsKey($key) -and ($merged[$key] -is [hashtable]) -and ($pVal -is [hashtable])) {
+            $merged[$key] = Merge-T3kHashtable -Base $merged[$key] -Patch $pVal
+        } else {
+            $merged[$key] = ConvertTo-T3kDeepHashtable -InputObject $pVal
+        }
+    }
+    return $merged
+}
+
+function Get-T3kFreeHotkey {
+    <#
+    .SYNOPSIS
+        探测并返回当前桌面未被占用的安全全局热键文本（支持排除已分配组合）。
+    #>
+    [CmdletBinding()]
+    param(
+        [string[]]$ExcludeTexts = @(),
+        [int]$ProbeAtomId = 0x7390
+    )
+    $excludeSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($e in $ExcludeTexts) {
+        if (-not [string]::IsNullOrWhiteSpace($e)) { [void]$excludeSet.Add($e) }
+    }
+
+    # Ctrl+Alt+Shift+F6..F10, F13..F22 (MOD_ALT|MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT)
+    $mods = [uint32](0x0001 -bor 0x0002 -bor 0x0004 -bor 0x4000)
+    $candidates = @(
+        @{ Text = "Ctrl+Alt+Shift+F9";  Vk = [uint32]0x78 },
+        @{ Text = "Ctrl+Alt+Shift+F8";  Vk = [uint32]0x77 },
+        @{ Text = "Ctrl+Alt+Shift+F7";  Vk = [uint32]0x76 },
+        @{ Text = "Ctrl+Alt+Shift+F6";  Vk = [uint32]0x75 },
+        @{ Text = "Ctrl+Alt+Shift+F10"; Vk = [uint32]0x79 },
+        @{ Text = "Ctrl+Alt+Shift+F22"; Vk = [uint32]0x85 },
+        @{ Text = "Ctrl+Alt+Shift+F21"; Vk = [uint32]0x84 },
+        @{ Text = "Ctrl+Alt+Shift+F20"; Vk = [uint32]0x83 },
+        @{ Text = "Ctrl+Alt+Shift+F19"; Vk = [uint32]0x82 },
+        @{ Text = "Ctrl+Alt+Shift+F18"; Vk = [uint32]0x81 },
+        @{ Text = "Ctrl+Alt+Shift+F17"; Vk = [uint32]0x80 },
+        @{ Text = "Ctrl+Alt+Shift+F16"; Vk = [uint32]0x7F }
+    )
+
+    foreach ($cand in $candidates) {
+        if ($excludeSet.Contains($cand.Text)) { continue }
+        if ([T3kE2EWin32]::RegisterHotKey([IntPtr]::Zero, $ProbeAtomId, $mods, $cand.Vk)) {
+            [void][T3kE2EWin32]::UnregisterHotKey([IntPtr]::Zero, $ProbeAtomId)
+            return $cand.Text
+        }
+    }
+    throw "[ERROR] 无法分配空闲全局测试热键（全部候选键已被占用）。"
+}
+
+function New-T3kE2ESessionProfileConfig {
+    <#
+    .SYNOPSIS
+        按领域 Session Profile 生成安全、零污染的沙箱 config.json 配置与环境变量覆写包。
+    #>
+    [CmdletBinding()]
+    param(
+        [ValidateSet("capture-studio", "input-control", "search-workspace", "default")]
+        [string]$Profile = "default",
+        [string]$RecordingsDir = "",
+        [hashtable]$ConfigPatch = $null
+    )
+
+    $allocated = @{}
+    $usedTexts = New-Object 'System.Collections.Generic.List[string]'
+
+    $allocKey = {
+        param([string]$LogicalName, [int]$ProbeId)
+        $txt = Get-T3kFreeHotkey -ExcludeTexts $usedTexts.ToArray() -ProbeAtomId $ProbeId
+        $usedTexts.Add($txt) | Out-Null
+        $allocated[$LogicalName] = $txt
+        return $txt
+    }
+
+    $envOverrides = @{}
+    $cfg = @{
+        general = @{
+            runAsAdmin = $false
+            logLevel   = "debug"
+        }
+        plugins = @{
+            capture      = @{ enabled = $true }
+            gesture      = @{ enabled = $false }
+            keycast      = @{ enabled = $false }
+            remote_boost = @{ enabled = $false }
+            remote       = @{ enabled = $false }
+        }
+        hotkeys = @{}
+    }
+
+    switch ($Profile.ToLowerInvariant()) {
+        "capture-studio" {
+            $cfg.hotkeys["Screenshot"] = & $allocKey "Screenshot" 0x7391
+            $cfg.hotkeys["Pin Paste"]  = & $allocKey "Pin Paste"  0x7392
+            $cfg.hotkeys["Record"]     = & $allocKey "Record"     0x7393
+            $cfg.capture = @{
+                autoBypassFullscreen = $false
+                autoDetectWindow     = $false
+                beautyShellEnabled   = $false
+                pinAlwaysOnTop       = $true
+                pinShowShadow        = $true
+                pinAutoFitOversized  = $true
+                pinBorderStyle       = "soft_glow"
+            }
+            if (-not [string]::IsNullOrWhiteSpace($RecordingsDir)) {
+                $cfg.recording = @{
+                    includeKeycast       = $false
+                    format               = "mp4_h264"
+                    fps                  = 30
+                    countdownSeconds     = 0
+                    saveDirectory        = $RecordingsDir
+                    studioMode           = $false
+                    autoBypassFullscreen = $false
+                }
+            }
+        }
+        "input-control" {
+            $cfg.plugins.capture.enabled = $true
+            $cfg.plugins.keycast.enabled = $true
+            $cfg.hotkeys["Record"]           = & $allocKey "Record"           0x7394
+            $cfg.hotkeys["Toggle Spotlight"] = & $allocKey "Toggle Spotlight" 0x7395
+            $cfg.capture = @{
+                autoBypassFullscreen = $false
+                autoDetectWindow     = $false
+            }
+            $cfg.recording = @{
+                includeKeycast       = $true
+                format               = "mp4_h264"
+                fps                  = 30
+                countdownSeconds     = 0
+                saveDirectory        = $RecordingsDir
+                studioMode           = $false
+                autoBypassFullscreen = $false
+            }
+            $cfg.keycast = @{
+                enabled              = $true
+                showKeyboard         = $true
+                filterMode           = "smart_shortcuts"
+                autoBypassFullscreen = $false
+            }
+            $cfg.spotlight = @{
+                enabled              = $true
+                triggerDoubleCtrl    = $true
+                doubleCtrlMode       = "cinema_zoom_ring"
+                zoomLevel            = 2.0
+                zoomFollowCursor     = $true
+                zoomWheelAdjust      = $true
+                autoBypassFullscreen = $false
+            }
+            $envOverrides["TOOLS3000_ALLOW_INJECTED_KEYBOARD"] = "1"
+            $envOverrides["TOOLS3000_ALLOW_INJECTED_MOUSE"]    = "1"
+        }
+        "search-workspace" {
+            $cfg.plugins.capture.enabled = $false
+            $cfg.plugins.keycast.enabled = $false
+            $cfg.hotkeys["Toggle Search"] = & $allocKey "Toggle Search" 0x7396
+        }
+        default {
+            $cfg.hotkeys["Screenshot"] = & $allocKey "Screenshot" 0x7397
+            $cfg.capture = @{
+                autoBypassFullscreen = $false
+                autoDetectWindow     = $false
+            }
+        }
+    }
+
+    if ($ConfigPatch) {
+        $cfg = Merge-T3kHashtable -Base $cfg -Patch $ConfigPatch
+    }
+
+    return [pscustomobject]@{
+        Profile          = $Profile.ToLowerInvariant()
+        Config           = $cfg
+        AllocatedHotkeys = $allocated
+        EnvOverrides     = $envOverrides
+    }
+}
+
+function Read-T3kLogText {
+    <#
+    .SYNOPSIS
+        以读写共享模式安全读取当前会话日志全文，绝不锁住主程序写句柄。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Session
+    )
+    $path = $Session.LogFile
+    if ([string]::IsNullOrWhiteSpace($path) -or -not (Test-Path -LiteralPath $path)) { return "" }
+    try {
+        $fs = [System.IO.FileStream]::new(
+            $path,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read,
+            [System.IO.FileShare]::ReadWrite
+        )
+        $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
+        try {
+            return $sr.ReadToEnd()
+        } finally {
+            $sr.Dispose()
+            $fs.Dispose()
+        }
+    } catch {
+        return ""
+    }
+}
+
+function Test-T3kHostHealthy {
+    <#
+    .SYNOPSIS
+        校验宿主进程存活且 Tools3000_MessageWindow 在 1000ms 内响应 WM_NULL。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Session,
+        [int]$TimeoutMs = 1000
+    )
+    if ($null -eq $Session -or $null -eq $Session.Process) { return $false }
+    try {
+        if ($Session.Process.HasExited) { return $false }
+    } catch {
+        return $false
+    }
+
+    $msgHwnd = $Session.MessageHwnd
+    if ($msgHwnd -eq [IntPtr]::Zero -or -not [T3kE2EWin32]::IsWindow($msgHwnd)) {
+        $msgHwnd = [T3kE2EWin32]::FindMessageWindowForPid([uint32]$Session.RootPid)
+        $Session.MessageHwnd = $msgHwnd
+    }
+    if ($msgHwnd -eq [IntPtr]::Zero) { return $false }
+    return [T3kE2EWin32]::PingWindowResponsive($msgHwnd, [uint32]$TimeoutMs)
+}
+
+function Start-T3kSandboxHost {
+    <#
+    .SYNOPSIS
+        在完全隔离的便携沙箱目录中启动 Tools3000.exe，等待消息窗口就绪并返回会话上下文。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$ExePath,
+        [string]$SessionName = "default",
+        [string]$Profile = "",
+        [string]$ProjectRoot = "",
+        [hashtable]$ConfigPatch = $null,
+        [hashtable]$EnvOverrides = $null,
+        [int]$StartupTimeoutMs = 12000
+    )
+
+    $resolvedExe = (Resolve-Path -LiteralPath $ExePath).Path
+    $binDir = Split-Path -Parent $resolvedExe
+    $repoRoot = Resolve-T3kProjectRoot -HintPath $ProjectRoot
+    $effectiveProfile = if ([string]::IsNullOrWhiteSpace($Profile)) { $SessionName } else { $Profile }
+    if ($effectiveProfile -notin @("capture-studio", "input-control", "search-workspace", "default")) {
+        $effectiveProfile = "default"
+    }
+
+    $script:T3kSandboxSequence++
+    $safeSessionTag = ($SessionName -replace '[^a-zA-Z0-9_-]', '_')
+    $sandboxRoot = Join-Path $repoRoot ("build\e2e-session-{0}-{1}-{2}" -f $safeSessionTag, $PID, $script:T3kSandboxSequence)
+    $localAppData = Join-Path $sandboxRoot "LocalAppData"
+    $roamingAppData = Join-Path $sandboxRoot "RoamingAppData"
+    $dataDir = Join-Path $sandboxRoot "Tools3000Data"
+    $configDir = Join-Path $dataDir "config"
+    $logDir = Join-Path $dataDir "logs"
+    $recordingsDir = Join-Path $sandboxRoot "Recordings"
+    $configPath = Join-Path $configDir "config.json"
+    $logFile = Join-Path $logDir "tools3000.log"
+
+    New-Item -ItemType Directory -Path $localAppData, $roamingAppData, $dataDir, $configDir, $logDir, $recordingsDir -Force | Out-Null
+
+    $profileSpec = New-T3kE2ESessionProfileConfig -Profile $effectiveProfile -RecordingsDir $recordingsDir -ConfigPatch $ConfigPatch
+    $jsonText = $profileSpec.Config | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText($configPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
+
+    $mergedEnv = @{}
+    foreach ($k in $profileSpec.EnvOverrides.Keys) { $mergedEnv[$k] = $profileSpec.EnvOverrides[$k] }
+    if ($EnvOverrides) {
+        foreach ($k in $EnvOverrides.Keys) { $mergedEnv[$k] = $EnvOverrides[$k] }
+    }
+
+    $origCursor = [System.Windows.Forms.Cursor]::Position
+
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $resolvedExe
+    $psi.WorkingDirectory = $binDir
+    $psi.UseShellExecute = $false
+    $psi.Arguments = "--silent --no-elevate --force-portable-search-service --lifecycle-test-instance"
+    $psi.EnvironmentVariables["LOCALAPPDATA"] = $localAppData
+    $psi.EnvironmentVariables["APPDATA"] = $roamingAppData
+    $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $dataDir
+    $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $dataDir
+    $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
+    $psi.EnvironmentVariables["TOOLS3000_SKIP_AUTOSTART"] = "1"
+    $psi.EnvironmentVariables["TOOLS3000_DISABLE_UPDATE_CHECK"] = "1"
+    foreach ($ek in $mergedEnv.Keys) {
+        $psi.EnvironmentVariables[$ek] = [string]$mergedEnv[$ek]
+    }
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($null -eq $proc -or $proc.HasExited) {
+        Remove-Item -LiteralPath $sandboxRoot -Recurse -Force -ErrorAction SilentlyContinue
+        throw "[ERROR] 沙箱宿主启动失败: $resolvedExe"
+    }
+
+    $rootPid = [uint32]$proc.Id
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $msgHwnd = [IntPtr]::Zero
+    while ($sw.ElapsedMilliseconds -lt $StartupTimeoutMs) {
+        if ($proc.HasExited) {
+            $exitCode = $proc.ExitCode
+            Remove-Item -LiteralPath $sandboxRoot -Recurse -Force -ErrorAction SilentlyContinue
+            throw "[ERROR] 沙箱宿主在启动握手阶段提前退出 (PID=$rootPid, ExitCode=$exitCode)"
+        }
+        $cand = [T3kE2EWin32]::FindMessageWindowForPid($rootPid)
+        if ($cand -ne [IntPtr]::Zero -and [T3kE2EWin32]::PingWindowResponsive($cand, 500)) {
+            $msgHwnd = $cand
+            break
+        }
+        Start-Sleep -Milliseconds 50
+    }
+
+    if ($msgHwnd -eq [IntPtr]::Zero) {
+        try { $proc.Kill($true) } catch {}
+        try { [void]$proc.WaitForExit(3000) } catch {}
+        Remove-Item -LiteralPath $sandboxRoot -Recurse -Force -ErrorAction SilentlyContinue
+        throw "[ERROR] 等待沙箱宿主 Tools3000_MessageWindow 响应超时 (${StartupTimeoutMs}ms, PID=$rootPid)"
+    }
+
+    $session = [pscustomobject]@{
+        ExePath          = $resolvedExe
+        BinDir           = $binDir
+        ProjectRoot      = $repoRoot
+        Process          = $proc
+        RootPid          = $rootPid
+        MessageHwnd      = $msgHwnd
+        SandboxRoot      = $sandboxRoot
+        LocalAppData     = $localAppData
+        RoamingAppData   = $roamingAppData
+        DataDir          = $dataDir
+        ConfigPath       = $configPath
+        LogDir           = $logDir
+        LogFile          = $logFile
+        RecordingsDir    = $recordingsDir
+        SessionName      = $SessionName
+        Profile          = $effectiveProfile
+        AllocatedHotkeys = $profileSpec.AllocatedHotkeys
+        HotkeyIdCache    = @{}
+        EnvOverrides     = $mergedEnv
+        OrigCursorPos    = $origCursor
+        State            = @{}
+    }
+
+    # 等待所有 Profile 预分配的全局热键在日志中完成注册，避免首个 spec 抢跑
+    if ($profileSpec.AllocatedHotkeys.Count -gt 0) {
+        $hkDeadline = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($hkDeadline.ElapsedMilliseconds -lt 6000) {
+            if ($proc.HasExited) {
+                Stop-T3kSandboxHost -Session $session
+                throw "[ERROR] 沙箱宿主在等待热键注册阶段异常退出 (PID=$rootPid)"
+            }
+            $allReady = $true
+            foreach ($hkName in $profileSpec.AllocatedHotkeys.Keys) {
+                $id = Get-T3kHotkeyIdByLogName -Session $session -HotkeyName $hkName -TimeoutMs 0 -NoThrow
+                if ($id -lt 0) { $allReady = $false; break }
+            }
+            if ($allReady) { break }
+            Start-Sleep -Milliseconds 60
+        }
+    }
+
+    Write-Host ("[INFO] [Harness/{0}] 沙箱宿主已就绪 (PID={1}, Profile={2}, Boot={3}ms)" -f $SessionName, $rootPid, $effectiveProfile, [int]$sw.ElapsedMilliseconds) -ForegroundColor Gray
+    return $session
+}
+
+function Stop-T3kSandboxHost {
+    <#
+    .SYNOPSIS
+        优雅关闭沙箱宿主（兜底恢复光标与杀进程树）并清理临时沙箱目录。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Session,
+        [switch]$KeepSandboxDir
+    )
+    if ($null -eq $Session) { return }
+
+    try { [T3kE2EWin32]::ReleaseStuckModifiers() } catch {}
+    try { [void][T3kE2EWin32]::EnsureSystemCursorVisible() } catch {}
+    try {
+        if ($Session.OrigCursorPos) {
+            [void][T3kE2EWin32]::SetCursorPos($Session.OrigCursorPos.X, $Session.OrigCursorPos.Y)
+        }
+    } catch {}
+
+    $rootPid = [uint32]$Session.RootPid
+    $knownDescendants = New-Object 'System.Collections.Generic.HashSet[uint32]'
+    try {
+        foreach ($dp in [T3kE2EWin32]::GetDescendantPids($rootPid)) { [void]$knownDescendants.Add($dp) }
+    } catch {}
+
+    $proc = $Session.Process
+    if ($proc -and -not $proc.HasExited) {
+        try {
+            $msgHwnd = $Session.MessageHwnd
+            if ($msgHwnd -eq [IntPtr]::Zero -or -not [T3kE2EWin32]::IsWindow($msgHwnd)) {
+                $msgHwnd = [T3kE2EWin32]::FindMessageWindowForPid($rootPid)
+            }
+            if ($msgHwnd -ne [IntPtr]::Zero) {
+                [void][T3kE2EWin32]::PostMessageW($msgHwnd, [T3kE2EWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+                [void]$proc.WaitForExit(3500)
+            }
+        } catch {}
+
+        try {
+            foreach ($dp in [T3kE2EWin32]::GetDescendantPids($rootPid)) { [void]$knownDescendants.Add($dp) }
+        } catch {}
+
+        if (-not $proc.HasExited) {
+            try { $proc.Kill($true) } catch {
+                try { $proc.Kill() } catch {}
+            }
+            try { [void]$proc.WaitForExit(3000) } catch {}
+        }
+    }
+
+    # 等待并清扫所有已登记的子孙进程（例如异步退出的 Tools3000_GpuiHost.exe / --worker=*），杜绝孤儿残留
+    if ($knownDescendants.Count -gt 0) {
+        $waitChildSw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($waitChildSw.ElapsedMilliseconds -lt 1500) {
+            $anyAlive = $false
+            foreach ($cpid in $knownDescendants) {
+                $cp = Get-Process -Id ([int]$cpid) -ErrorAction SilentlyContinue
+                if ($cp -and -not $cp.HasExited) { $anyAlive = $true; break }
+            }
+            if (-not $anyAlive) { break }
+            Start-Sleep -Milliseconds 50
+        }
+        foreach ($cpid in $knownDescendants) {
+            $cp = Get-Process -Id ([int]$cpid) -ErrorAction SilentlyContinue
+            if ($cp -and -not $cp.HasExited) {
+                try { $cp.Kill($true) } catch { try { $cp.Kill() } catch {} }
+                try { [void]$cp.WaitForExit(1500) } catch {}
+            }
+        }
+    }
+
+    if (-not $KeepSandboxDir -and -not [string]::IsNullOrWhiteSpace($Session.SandboxRoot) -and (Test-Path -LiteralPath $Session.SandboxRoot)) {
+        for ($retry = 0; $retry -lt 5; $retry++) {
+            try {
+                Remove-Item -LiteralPath $Session.SandboxRoot -Recurse -Force -ErrorAction Stop
+                break
+            } catch {
+                Start-Sleep -Milliseconds 120
+            }
+        }
+    }
+}
+
+function Invoke-T3kResetBarrier {
+    <#
+    .SYNOPSIS
+        高速 (<100ms 常规路径) 会话内重置屏障：关闭瞬态窗口、退场可见常驻浮层、
+        释放卡键、兜底恢复系统光标、清空剪贴板并验活宿主进程。
+        返回 $true 表示会话洁净可复用，$false 表示需要熔断重启宿主。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Session,
+        [int]$WindowCloseTimeoutMs = 1500
+    )
+
+    if (-not (Test-T3kHostHealthy -Session $Session -TimeoutMs 1000)) {
+        return $false
+    }
+
+    $targetPid = [uint32]$Session.RootPid
+
+    # 1. 先检查并退场处于可见状态的常驻复用浮层（如 SpotlightOverlay / ScreenAnnotatorOverlay）
+    $hadPersistentEscOverlay = $false
+    foreach ($cls in $script:T3kPersistentEscDismissClasses) {
+        $vis = [T3kE2EWin32]::FindAllWindowsByClassForPid($cls, $targetPid, $true)
+        if ($vis.Length -gt 0) {
+            $hadPersistentEscOverlay = $true
+            break
+        }
+    }
+    if ($hadPersistentEscOverlay) {
+        [T3kE2EWin32]::TapVirtualKey(0x1B, $Session.MessageHwnd) # VK_ESCAPE
+    }
+
+    # 2. 对所有仍存活的瞬态窗口广播 WM_CLOSE
+    $hadTransient = $false
+    foreach ($cls in $script:T3kTransientClosableClasses) {
+        $hwnds = [T3kE2EWin32]::FindAllWindowsByClassForPid($cls, $targetPid, $false)
+        foreach ($h in $hwnds) {
+            if ([T3kE2EWin32]::IsWindow($h)) {
+                $hadTransient = $true
+                [void][T3kE2EWin32]::PostMessageW($h, [T3kE2EWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+            }
+        }
+    }
+
+    # 3. 轮询等待瞬态窗口全部销毁且常驻 Esc 浮层隐藏（无窗口时 0ms 零等待直通）
+    $cleanWindows = $true
+    if ($hadTransient -or $hadPersistentEscOverlay) {
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($sw.ElapsedMilliseconds -lt $WindowCloseTimeoutMs) {
+            $anyLeft = $false
+            foreach ($cls in $script:T3kTransientClosableClasses) {
+                $rem = [T3kE2EWin32]::FindAllWindowsByClassForPid($cls, $targetPid, $false)
+                if ($rem.Length -gt 0) {
+                    $anyLeft = $true
+                    break
+                }
+            }
+            if (-not $anyLeft) {
+                foreach ($cls in $script:T3kPersistentEscDismissClasses) {
+                    $remVis = [T3kE2EWin32]::FindAllWindowsByClassForPid($cls, $targetPid, $true)
+                    if ($remVis.Length -gt 0) {
+                        $anyLeft = $true
+                        break
+                    }
+                }
+            }
+            if (-not $anyLeft) { break }
+            Start-Sleep -Milliseconds 25
+        }
+
+        foreach ($cls in $script:T3kTransientClosableClasses) {
+            if (([T3kE2EWin32]::FindAllWindowsByClassForPid($cls, $targetPid, $false)).Length -gt 0) {
+                $cleanWindows = $false
+                Write-Host "[WARN] [ResetBarrier] 瞬态窗口 $cls 未能在 ${WindowCloseTimeoutMs}ms 内关闭，触发宿主熔断重建。" -ForegroundColor Yellow
+                break
+            }
+        }
+        if ($cleanWindows) {
+            foreach ($cls in $script:T3kPersistentEscDismissClasses) {
+                if (([T3kE2EWin32]::FindAllWindowsByClassForPid($cls, $targetPid, $true)).Length -gt 0) {
+                    $cleanWindows = $false
+                    Write-Host "[WARN] [ResetBarrier] 常驻浮层 $cls 未能在 ${WindowCloseTimeoutMs}ms 内退场，触发宿主熔断重建。" -ForegroundColor Yellow
+                    break
+                }
+            }
+        }
+    }
+
+    # 若按键回显浮层正在淡出，等待其自然隐藏避免污染下一个用例（无可见则 0ms 跳过）
+    if ($cleanWindows) {
+        foreach ($cls in $script:T3kPersistentAutoFadeClasses) {
+            if (([T3kE2EWin32]::FindAllWindowsByClassForPid($cls, $targetPid, $true)).Length -gt 0) {
+                $fadeSw = [System.Diagnostics.Stopwatch]::StartNew()
+                while ($fadeSw.ElapsedMilliseconds -lt 2800) {
+                    if (([T3kE2EWin32]::FindAllWindowsByClassForPid($cls, $targetPid, $true)).Length -eq 0) { break }
+                    Start-Sleep -Milliseconds 40
+                }
+            }
+        }
+    }
+
+    # 4. 释放潜在卡住的修饰键、确保系统硬件光标可见、安全清空剪贴板、复位 State
+    [T3kE2EWin32]::ReleaseStuckModifiers()
+    $cursorVisible = [T3kE2EWin32]::EnsureSystemCursorVisible()
+    [void][T3kE2EWin32]::ClearClipboardSafe(5)
+    $Session.State.Clear()
+
+    if (-not $cursorVisible) {
+        Write-Host "[WARN] [ResetBarrier] 系统硬件光标仍处于隐藏状态，触发宿主熔断重建。" -ForegroundColor Yellow
+        return $false
+    }
+
+    if (-not $cleanWindows) { return $false }
+    return (Test-T3kHostHealthy -Session $Session -TimeoutMs 1000)
+}
+
+function Update-T3kSessionConfig {
+    <#
+    .SYNOPSIS
+        将配置补丁深合并写入沙箱 config.json (UTF-8 无 BOM)；按需支持 -RestartHost 完整冷重载。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Session,
+        [Parameter(Mandatory = $true)][hashtable]$Patch,
+        [switch]$RestartHost
+    )
+
+    $existing = @{}
+    if (Test-Path -LiteralPath $Session.ConfigPath) {
+        $raw = [System.IO.File]::ReadAllText($Session.ConfigPath, [System.Text.Encoding]::UTF8)
+        if (-not [string]::IsNullOrWhiteSpace($raw)) {
+            $parsed = $raw | ConvertFrom-Json
+            $existing = ConvertTo-T3kDeepHashtable -InputObject $parsed
+        }
+    }
+
+    $merged = Merge-T3kHashtable -Base $existing -Patch $Patch
+    $jsonOut = $merged | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText($Session.ConfigPath, $jsonOut, [System.Text.UTF8Encoding]::new($false))
+
+    if ($RestartHost) {
+        Stop-T3kSandboxHost -Session $Session -KeepSandboxDir
+
+        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = $Session.ExePath
+        $psi.WorkingDirectory = $Session.BinDir
+        $psi.UseShellExecute = $false
+        $psi.Arguments = "--silent --no-elevate --force-portable-search-service --lifecycle-test-instance"
+        $psi.EnvironmentVariables["LOCALAPPDATA"] = $Session.LocalAppData
+        $psi.EnvironmentVariables["APPDATA"] = $Session.RoamingAppData
+        $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $Session.DataDir
+        $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $Session.DataDir
+        $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
+        $psi.EnvironmentVariables["TOOLS3000_SKIP_AUTOSTART"] = "1"
+        $psi.EnvironmentVariables["TOOLS3000_DISABLE_UPDATE_CHECK"] = "1"
+        foreach ($ek in $Session.EnvOverrides.Keys) {
+            $psi.EnvironmentVariables[$ek] = [string]$Session.EnvOverrides[$ek]
+        }
+
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        if ($null -eq $proc -or $proc.HasExited) {
+            throw "[ERROR] Update-T3kSessionConfig -RestartHost 启动失败。"
+        }
+        $Session.Process = $proc
+        $Session.RootPid = [uint32]$proc.Id
+        $Session.MessageHwnd = [IntPtr]::Zero
+        $Session.HotkeyIdCache.Clear()
+
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($sw.ElapsedMilliseconds -lt 10000) {
+            if ($proc.HasExited) {
+                throw "[ERROR] 重启宿主在握手阶段异常退出 (ExitCode=$($proc.ExitCode))"
+            }
+            $cand = [T3kE2EWin32]::FindMessageWindowForPid([uint32]$proc.Id)
+            if ($cand -ne [IntPtr]::Zero -and [T3kE2EWin32]::PingWindowResponsive($cand, 500)) {
+                $Session.MessageHwnd = $cand
+                break
+            }
+            Start-Sleep -Milliseconds 50
+        }
+        if ($Session.MessageHwnd -eq [IntPtr]::Zero) {
+            throw "[ERROR] Update-T3kSessionConfig -RestartHost 等待消息窗口超时。"
+        }
+    }
+}
+
+function Find-T3kWindowsByClass {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Session,
+        [Parameter(Mandatory = $true)][string]$ClassName,
+        [bool]$RequireVisible = $true
+    )
+    return @([T3kE2EWin32]::FindAllWindowsByClassForPid($ClassName, [uint32]$Session.RootPid, $RequireVisible))
+}
+
+function Wait-T3kWindow {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Session,
+        [Parameter(Mandatory = $true)][string]$ClassName,
+        [int]$TimeoutMs = 4500,
+        [bool]$RequireVisible = $true,
+        [int]$PollIntervalMs = 35
+    )
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $targetPid = [uint32]$Session.RootPid
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $h = [T3kE2EWin32]::FindWindowByClassForPid($ClassName, $targetPid, $RequireVisible)
+        if ($h -ne [IntPtr]::Zero) { return $h }
+        Start-Sleep -Milliseconds $PollIntervalMs
+    }
+    return [IntPtr]::Zero
+}
+
+function Wait-T3kWindowGone {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Session,
+        [Parameter(Mandatory = $true)][string]$ClassName,
+        [int]$TimeoutMs = 4000,
+        [bool]$RequireVisible = $true,
+        [int]$PollIntervalMs = 35
+    )
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $targetPid = [uint32]$Session.RootPid
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $h = [T3kE2EWin32]::FindWindowByClassForPid($ClassName, $targetPid, $RequireVisible)
+        if ($h -eq [IntPtr]::Zero) { return $true }
+        Start-Sleep -Milliseconds $PollIntervalMs
+    }
+    return $false
+}
+
+function Get-T3kHotkeyIdByLogName {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Session,
+        [Parameter(Mandatory = $true)][string]$HotkeyName,
+        [int]$TimeoutMs = 6000,
+        [switch]$NoThrow
+    )
+
+    if ($Session.HotkeyIdCache.ContainsKey($HotkeyName)) {
+        return [int]$Session.HotkeyIdCache[$HotkeyName]
+    }
+
+    $escaped = [regex]::Escape($HotkeyName)
+    $pattern = "name=$escaped,\s*def=.*\bid=(\d+)"
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $txt = Read-T3kLogText -Session $Session
+        $matches = [regex]::Matches($txt, $pattern)
+        if ($matches.Count -gt 0) {
+            $id = [int]$matches[$matches.Count - 1].Groups[1].Value
+            $Session.HotkeyIdCache[$HotkeyName] = $id
+            return $id
+        }
+        if ($TimeoutMs -le 0) { break }
+        Start-Sleep -Milliseconds 80
+    } while ($sw.ElapsedMilliseconds -lt $TimeoutMs)
+
+    if ($NoThrow) { return -1 }
+    throw "[ERROR] 未在会话日志中找到热键 '$HotkeyName' 的注册 ID (Timeout=${TimeoutMs}ms)。"
+}
+
+function Invoke-T3kHotkeyByLogName {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Session,
+        [Parameter(Mandatory = $true)][string]$HotkeyName,
+        [int]$TimeoutMs = 6000
+    )
+    $hkId = Get-T3kHotkeyIdByLogName -Session $Session -HotkeyName $HotkeyName -TimeoutMs $TimeoutMs
+    if ($Session.MessageHwnd -eq [IntPtr]::Zero -or -not [T3kE2EWin32]::IsWindow($Session.MessageHwnd)) {
+        $Session.MessageHwnd = [T3kE2EWin32]::FindMessageWindowForPid([uint32]$Session.RootPid)
+    }
+    if ($Session.MessageHwnd -eq [IntPtr]::Zero) {
+        throw "[ERROR] 宿主 Tools3000_MessageWindow 无效，无法触发热键 '$HotkeyName'。"
+    }
+    [void][T3kE2EWin32]::PostMessageW($Session.MessageHwnd, [T3kE2EWin32]::WM_HOTKEY, [IntPtr]$hkId, [IntPtr]::Zero)
+    return $hkId
+}
+
+function Send-T3kKeyChord {
+    [CmdletBinding()]
+    param(
+        [uint16[]]$Modifiers = @(),
+        [Parameter(Mandatory = $true)][uint16]$Key,
+        [psobject]$Session = $null
+    )
+    $fallback = if ($Session -and $Session.MessageHwnd) { $Session.MessageHwnd } else { [IntPtr]::Zero }
+    if ($Modifiers.Count -eq 0) {
+        [T3kE2EWin32]::TapVirtualKey($Key, $fallback)
+    } else {
+        [T3kE2EWin32]::SendKeyChord($Modifiers, $Key, $fallback)
+    }
+}
+
+function Send-T3kMouseDrag {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][IntPtr]$Hwnd,
+        [Parameter(Mandatory = $true)][int]$X1,
+        [Parameter(Mandatory = $true)][int]$Y1,
+        [Parameter(Mandatory = $true)][int]$X2,
+        [Parameter(Mandatory = $true)][int]$Y2,
+        [int]$Steps = 10
+    )
+    [T3kE2EWin32]::DragClientMouse($Hwnd, $X1, $Y1, $X2, $Y2, $Steps)
+}
+
+function Set-T3kClipboardBitmap {
+    <#
+    .SYNOPSIS
+        生成指定像素尺寸的真实位图并安全写入 Windows 系统剪贴板（带重试防瞬时锁争抢）。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][int]$Width,
+        [Parameter(Mandatory = $true)][int]$Height,
+        [int]$Retries = 6
+    )
+
+    $bmp = New-Object System.Drawing.Bitmap($Width, $Height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    try {
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            $g.Clear([System.Drawing.Color]::FromArgb(255, 24, 34, 52))
+            $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 59, 130, 246), 8)
+            try {
+                $g.DrawRectangle($pen, 16, 16, $Width - 32, $Height - 32)
+                $g.DrawLine($pen, 0, 0, $Width, $Height)
+            } finally {
+                $pen.Dispose()
+            }
+        } finally {
+            $g.Dispose()
+        }
+
+        $written = $false
+        for ($attempt = 1; $attempt -le $Retries; $attempt++) {
+            try {
+                [System.Windows.Forms.Clipboard]::SetImage($bmp)
+                $written = $true
+                break
+            } catch {
+                Start-Sleep -Milliseconds 60
+            }
+        }
+        if (-not $written) {
+            throw "[ERROR] 无法向系统剪贴板写入 ${Width}x${Height} 测试位图（剪贴板可能被外部进程持续锁定）。"
+        }
+    } finally {
+        $bmp.Dispose()
+    }
+}
+
+function Assert-T3kCondition {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][bool]$Condition,
+        [Parameter(Mandatory = $true)][string]$Message
+    )
+    if (-not $Condition) {
+        throw "[FAIL] $Message"
+    }
+}
+
+Export-ModuleMember -Function @(
+    'Get-T3kFreeHotkey',
+    'New-T3kE2ESessionProfileConfig',
+    'Start-T3kSandboxHost',
+    'Stop-T3kSandboxHost',
+    'Test-T3kHostHealthy',
+    'Invoke-T3kResetBarrier',
+    'Update-T3kSessionConfig',
+    'Read-T3kLogText',
+    'Find-T3kWindowsByClass',
+    'Wait-T3kWindow',
+    'Wait-T3kWindowGone',
+    'Get-T3kHotkeyIdByLogName',
+    'Invoke-T3kHotkeyByLogName',
+    'Send-T3kKeyChord',
+    'Send-T3kMouseDrag',
+    'Set-T3kClipboardBitmap',
+    'Assert-T3kCondition'
+)

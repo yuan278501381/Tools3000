@@ -305,6 +305,24 @@ struct ClipboardPopupPolicy {
         return true;
     }
 
+    /// 判定在剪贴板中执行「贴图到屏幕」后是否应自动关闭剪贴板面板 (#472)：
+    /// - 面板已置顶 (windowPinned) 时恒定保持打开；
+    /// - 附带自动 OCR 或原位翻译 (autoOcr || autoTranslate) 时需展示结果工作台，自动收起未置顶面板防遮挡；
+    /// - 纯贴图（图片 / 文本 / 色卡）严格遵循独立配置 hideOnPin。
+    static constexpr bool shouldHideClipboardAfterPin(
+        bool hideOnPin,
+        bool windowPinned,
+        bool autoOcr,
+        bool autoTranslate) noexcept {
+        if (windowPinned) {
+            return false;
+        }
+        if (autoOcr || autoTranslate) {
+            return true;
+        }
+        return hideOnPin;
+    }
+
     /// 判定全局鼠标窗外点击事件是否应触发失焦自动隐藏检查（#117 双保险核心策略）：
     /// - 窗口不可见、非鼠标按键按下或点击落在面板自身矩形内：直接忽略；
     /// - 处于无焦点打开态 (!focusActivated)：立即触发失焦隐藏判定；

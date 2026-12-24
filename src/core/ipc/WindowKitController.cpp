@@ -14,6 +14,7 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/OutOfProcessFileDialog.h"
+#include "core/utils/ProcessShutdownCoordinator.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
 
@@ -1431,6 +1432,9 @@ bool WindowKitController::postControlMessageLocked(UINT msg, WPARAM wp, LPARAM l
 }
 
 bool WindowKitController::launchManagedProcessLocked(const std::string& traceId) {
+    if (ProcessShutdownCoordinator::instance().isOsShutdownInProgress()) {
+        return false;
+    }
     if (isProcessAliveLocked()) {
         return true;
     }
@@ -1623,6 +1627,18 @@ void WindowKitController::watchdogLoop() {
         if (!processExited) {
             continue;
         }
+        if (ProcessShutdownCoordinator::instance().isOsShutdownInProgress()) {
+            LOG_INFO("[WindowKit] Managed process exited during OS shutdown; suppressing crash recovery");
+            if (ProcessShutdownCoordinator::instance().state() == ShutdownState::FastShutdownExecuting) {
+                break;
+            }
+            std::unique_lock cvLock(m_watchdogCvMutex);
+            m_watchdogCv.wait_for(cvLock, std::chrono::milliseconds(200), [this]() {
+                return !m_watchdogRunning.load(std::memory_order_acquire) ||
+                       !ProcessShutdownCoordinator::instance().isOsShutdownInProgress();
+            });
+            continue;
+        }
 
         bool shouldRestart = false;
         int backoffMs = 1000;
@@ -1699,6 +1715,12 @@ void WindowKitController::watchdogLoop() {
         if (!m_watchdogRunning.load(std::memory_order_acquire) ||
             m_shuttingDown.load(std::memory_order_acquire)) {
             break;
+        }
+        if (ProcessShutdownCoordinator::instance().isOsShutdownInProgress()) {
+            if (ProcessShutdownCoordinator::instance().state() == ShutdownState::FastShutdownExecuting) {
+                break;
+            }
+            continue;
         }
 
         {

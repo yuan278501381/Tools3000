@@ -1658,6 +1658,17 @@ impl SearchAppView {
                 }
             }
         }
+        // 若当前选中分类已被用户隐藏，自动安全回退到「全部」
+        if self.category != "all"
+            && self
+                .settings
+                .hidden_categories
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(self.category))
+        {
+            self.category = "all";
+            self.content_sub_scope = None;
+        }
     }
 
     pub(super) fn fetch_pinned_state(&mut self, cx: &mut Context<Self>) {
@@ -2212,6 +2223,7 @@ impl SearchAppView {
             "caseSensitive": self.settings.case_sensitive,
             "excludeHidden": self.settings.exclude_hidden,
             "excludeSystem": self.settings.exclude_system,
+            "excludeSystemMetadata": self.settings.exclude_system_metadata,
             "rankingProfile": self.settings.ranking_profile,
             "resultTypeOrder": self.settings.result_type_order,
             "disabledResultTypes": self.settings.disabled_result_types,

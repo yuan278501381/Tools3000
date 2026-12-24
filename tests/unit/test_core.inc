@@ -17733,6 +17733,101 @@ TEST(FeedbackHistoryStoreTest, PersistenceCooldownUnreadTrackingAndRpcContract) 
     EXPECT_EQ(rpcClearAll["unreadCount"].get<int>(), 0);
 }
 
+TEST(FeedbackHistoryStoreTest, ForcedRefreshFreshQueryAndStaleCheckedAtGuard) {
+    using namespace tools3000::core;
+
+    // 1. URL 构造：非 force 不带 fresh，force=true 追加 &fresh=1
+    EXPECT_EQ(
+        FeedbackHistoryStore::buildGatewayStatusUrl(
+            FeedbackHistoryStore::kDefaultStatusEndpoint, {497, 498}, false),
+        "https://api.tools3000.org/v1/feedback/status?ids=497,498");
+    EXPECT_EQ(
+        FeedbackHistoryStore::buildGatewayStatusUrl(
+            FeedbackHistoryStore::kDefaultStatusEndpoint, {497}, true),
+        "https://api.tools3000.org/v1/feedback/status?ids=497&fresh=1");
+    EXPECT_TRUE(FeedbackHistoryStore::buildGatewayStatusUrl("", {497}, true).empty());
+    EXPECT_TRUE(FeedbackHistoryStore::buildGatewayStatusUrl(
+        FeedbackHistoryStore::kDefaultStatusEndpoint, {}, true).empty());
+
+    // 2. ISO-8601 UTC 时间解析（支持毫秒与时区偏移，拒绝非法日期）
+    int64_t baseEpoch = 0;
+    ASSERT_TRUE(FeedbackHistoryStore::parseUtcIso8601EpochSeconds("2026-12-24T13:39:14Z", baseEpoch));
+    int64_t millisEpoch = 0;
+    ASSERT_TRUE(FeedbackHistoryStore::parseUtcIso8601EpochSeconds("2026-12-24T13:39:14.876Z", millisEpoch));
+    EXPECT_EQ(millisEpoch, baseEpoch);
+    int64_t offsetEpoch = 0;
+    ASSERT_TRUE(FeedbackHistoryStore::parseUtcIso8601EpochSeconds("2026-12-24T21:39:14+08:00", offsetEpoch));
+    EXPECT_EQ(offsetEpoch, baseEpoch);
+    int64_t invalidEpoch = 0;
+    EXPECT_FALSE(FeedbackHistoryStore::parseUtcIso8601EpochSeconds("", invalidEpoch));
+    EXPECT_FALSE(FeedbackHistoryStore::parseUtcIso8601EpochSeconds("2026-02-31T00:00:00Z", invalidEpoch));
+    EXPECT_FALSE(FeedbackHistoryStore::parseUtcIso8601EpochSeconds("not-a-timestamp", invalidEpoch));
+
+    // 3. 15 秒过旧边界判定（Issue #497 防回退）
+    const int64_t nowEpoch = baseEpoch + 120;  // 距 checkedAt 已过去 120 秒
+    EXPECT_TRUE(FeedbackHistoryStore::isGatewaySnapshotStaleForForcedRefresh(
+        "2026-12-24T13:39:14.123Z", nowEpoch));
+    EXPECT_TRUE(FeedbackHistoryStore::isGatewaySnapshotStaleForForcedRefresh(
+        "2026-12-24T13:39:14Z", baseEpoch + 16));
+    EXPECT_FALSE(FeedbackHistoryStore::isGatewaySnapshotStaleForForcedRefresh(
+        "2026-12-24T13:39:14Z", baseEpoch + 15));
+    EXPECT_FALSE(FeedbackHistoryStore::isGatewaySnapshotStaleForForcedRefresh(
+        "2026-12-24T13:39:14Z", baseEpoch - 2));  // 客户端时钟略慢时不误判
+    EXPECT_TRUE(FeedbackHistoryStore::isGatewaySnapshotStaleForForcedRefresh("", nowEpoch));
+    EXPECT_TRUE(FeedbackHistoryStore::isGatewaySnapshotStaleForForcedRefresh("bad", nowEpoch));
+
+    // 4. 网关响应解析契约：force=false 允许 120s 边缘缓存；force=true 拒绝 >15s 旧缓存以触发 GitHub 直连降级
+    const std::string staleBody = R"({
+        "ok": true,
+        "checkedAt": "2026-12-24T13:39:14.000Z",
+        "items": {
+            "497": {
+                "issueNumber": 497,
+                "state": "open",
+                "stateReason": "",
+                "title": "Issue 497",
+                "commentsCount": 0
+            }
+        }
+    })";
+    const auto passiveParsed = FeedbackHistoryStore::parseGatewayResponsePayload(staleBody, false, nowEpoch);
+    EXPECT_TRUE(passiveParsed.ok);
+    ASSERT_EQ(passiveParsed.updates.count(497), 1u);
+    EXPECT_EQ(passiveParsed.updates.at(497).state, "open");
+
+    const auto forcedStale = FeedbackHistoryStore::parseGatewayResponsePayload(staleBody, true, nowEpoch);
+    EXPECT_FALSE(forcedStale.ok);
+    EXPECT_EQ(forcedStale.errorMessage, "gateway_stale_cache");
+
+    // 5. force=true 下新鲜快照（<=15s）正常放行，正确同步 not_planned 与维护者回复
+    const std::string freshBody = R"({
+        "ok": true,
+        "checkedAt": "2026-12-24T13:41:10.500Z",
+        "items": {
+            "497": {
+                "issueNumber": 497,
+                "state": "closed",
+                "stateReason": "not_planned",
+                "title": "Issue 497",
+                "commentsCount": 1,
+                "updatedAt": "2026-12-24T13:40:50Z",
+                "latestReplyAuthor": "yuan278501381",
+                "latestReplyIsMaintainer": true,
+                "latestReplyBody": "该需求暂不纳入当前版本计划",
+                "latestReplyAt": "2026-12-24T13:40:45Z"
+            }
+        }
+    })";
+    const auto forcedFresh = FeedbackHistoryStore::parseGatewayResponsePayload(freshBody, true, nowEpoch);
+    EXPECT_TRUE(forcedFresh.ok);
+    ASSERT_EQ(forcedFresh.updates.count(497), 1u);
+    EXPECT_EQ(forcedFresh.updates.at(497).state, "closed");
+    EXPECT_EQ(forcedFresh.updates.at(497).stateReason, "not_planned");
+    EXPECT_EQ(forcedFresh.updates.at(497).commentsCount, 1);
+    EXPECT_TRUE(forcedFresh.updates.at(497).latestReplyIsMaintainer);
+    EXPECT_NE(forcedFresh.updates.at(497).latestReplyBody.find("暂不纳入"), std::string::npos);
+}
+
 TEST(TranslationProfileStoreTest, Issue382SingleEnabledProfileNeverRevivesDisabledEdgeOrGoogle) {
     using namespace tools3000::core;
     using namespace tools3000::core::translate;

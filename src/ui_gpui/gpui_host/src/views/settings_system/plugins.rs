@@ -48,7 +48,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
     BuiltinModuleSpec {
         id: "gesture",
         page_id: Some("gesture"),
-        related_pages: &[("hotcorner", "屏幕触发角")],
+        related_pages: &[("hotcorner", "触发角与贴边")],
         domain: "input",
         name_zh: "鼠标手势与触发角",
         desc_zh: "分应用作用域手势、17 鼠标滚轮摇杆触发器与屏幕四角快捷触发",
@@ -59,7 +59,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         page_id: Some("text_expander"),
         related_pages: &[],
         domain: "input",
-        name_zh: "快捷短语展开",
+        name_zh: "快捷短语",
         desc_zh: "自定义缩写自动展开、15 枚动态宏模板与密码管理器安全避让",
         icon: "text-cursor-input",
     },
@@ -77,8 +77,8 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         page_id: Some("keyboard_remapper"),
         related_pages: &[],
         domain: "input",
-        name_zh: "键盘映射与超键层",
-        desc_zh: "分应用单键/组合键映射与 CapsLock 人体工学导航层",
+        name_zh: "键鼠映射",
+        desc_zh: "分应用键盘改键、鼠标按键/侧键映射、CapsLock 超键层与多步宏",
         icon: "keyboard-remap",
     },
     // 域 3：全盘检索与文件增强
@@ -87,7 +87,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         page_id: Some("search"),
         related_pages: &[],
         domain: "files",
-        name_zh: "全局快速搜索",
+        name_zh: "全局搜索",
         desc_zh: "NTFS MFT 全盘检索、正文搜索、拼音匹配与按需启停内存治理",
         icon: "search",
     },
@@ -96,7 +96,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         page_id: Some("dialog_enhancer"),
         related_pages: &[],
         domain: "files",
-        name_zh: "文件对话框助手",
+        name_zh: "对话框助手",
         desc_zh: "打开/保存对话框收藏导航条、内嵌即打即搜与分应用路径记忆",
         icon: "folder-symlink",
     },
@@ -115,7 +115,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         related_pages: &[],
         domain: "files",
         name_zh: "空格快速预览 (QuickLook)",
-        desc_zh: "在资源管理器与第三方文件管理器中按空格瞬间预览文档、代码与图像",
+        desc_zh: "在资源管理器、文件选择对话框与第三方文件管理器中按空格瞬间预览文档、代码与图像",
         icon: "eye",
     },
     BuiltinModuleSpec {
@@ -123,7 +123,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         page_id: Some("picasa_viewer"),
         related_pages: &[],
         domain: "files",
-        name_zh: "Picasa 极速看图器",
+        name_zh: "Picasa 看图器",
         desc_zh: "经典无边框悬浮看图体验，支持 41 种常见/RAW/HDR 图像格式",
         icon: "image",
     },
@@ -367,14 +367,16 @@ impl SettingsAppView {
         let any_pending_restart = self.plugins_restart_required
             || all_rows.iter().any(|r| r.state == "pendingRestart");
 
-        // QuickLook 真实 6 款第三方文件管理器 / 桌面整理器适配芯片
-        let ql_adapters: [(&str, String); 6] = [
-            ("totalCommander", "Total Commander".to_string()),
-            ("coodesker", i18n::tr_zh_str("酷呆桌面 (Coodesker)")),
-            ("oneCommander", "OneCommander".to_string()),
-            ("arke", "Arke".to_string()),
-            ("directoryOpus", "Directory Opus 13".to_string()),
-            ("desktop360", i18n::t_or_str("", "360 桌面助手", "360 Desktop")),
+        // QuickLook 8 项场景适配与右键预览入口芯片（fileDialog 默认 true，contextMenuPreview 默认 false）
+        let ql_adapters: [(&str, String, bool); 8] = [
+            ("fileDialog", i18n::tr_zh_str("文件选择对话框"), true),
+            ("totalCommander", "Total Commander".to_string(), true),
+            ("coodesker", i18n::tr_zh_str("酷呆桌面 (Coodesker)"), true),
+            ("oneCommander", "OneCommander".to_string(), true),
+            ("arke", "Arke".to_string(), true),
+            ("directoryOpus", "Directory Opus 13".to_string(), true),
+            ("desktop360", i18n::t_or_str("", "360 桌面助手", "360 Desktop"), true),
+            ("contextMenuPreview", i18n::tr_zh_str("资源管理器右键菜单"), false),
         ];
 
         let mut domains: Vec<(&'static str, String)> = vec![
@@ -508,7 +510,21 @@ impl SettingsAppView {
                 )
             });
 
-        let show_tech_meta = !matches!(self.view_mode, SettingsViewMode::Simple);
+        let show_tech_meta = matches!(self.view_mode, SettingsViewMode::Advanced);
+        let ql_adapters_open = self
+            .ui_flags
+            .get("plg_ql_adapters_open")
+            .copied()
+            .unwrap_or(false);
+        let ql_enabled_cnt = ql_adapters
+            .iter()
+            .filter(|(k, _, default_on)| {
+                self.quicklook_adapters
+                    .get(*k)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(*default_on)
+            })
+            .count();
 
         let mut matched_any = false;
         for (dom_id, dom_title) in domains {
@@ -528,6 +544,9 @@ impl SettingsAppView {
                         || r.desc.to_ascii_lowercase().contains(&query)
                         || r.norm_id.to_ascii_lowercase().contains(&query)
                         || r.rpc_id.to_ascii_lowercase().contains(&query)
+                        || tools3000_settings_model::page_search_aliases(&r.norm_id)
+                            .to_ascii_lowercase()
+                            .contains(&query)
                         || r.file_name.to_ascii_lowercase().contains(&query)
                         || r.permissions
                             .iter()
@@ -874,14 +893,84 @@ impl SettingsAppView {
                                             ),
                                     )
                                 })
-                                // QuickLook 真实 4 枚第三方文件管理器适配芯片（模块停用时同步灰显并附因果提示）
+                                // QuickLook 场景适配与右键预览入口芯片（默认折叠为单行摘要条，按需点击展开）
                                 .when(row.norm_id == "quick_look", |col| {
+                                    let count_lbl = fmt_bilingual(
+                                        "{{enabled}}/{{total}} 已启用",
+                                        "{{enabled}}/{{total}} active",
+                                        &[
+                                            ("enabled", &ql_enabled_cnt.to_string()),
+                                            ("total", &ql_adapters.len().to_string()),
+                                        ],
+                                    );
                                     col.child(
                                         v_flex()
                                             .when(is_rtl(), |d| d.pr(px(42.0)))
                                             .when(!is_rtl(), |d| d.pl(px(42.0)))
                                             .gap(px(6.0))
-                                            .when(!row_enabled, |box_c| {
+                                            .child(
+                                                h_dir()
+                                                    .id("ql-adapters-toggle")
+                                                    .px(px(10.0))
+                                                    .py(px(6.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .bg(pal.surface_elevated)
+                                                    .border_1()
+                                                    .border_color(if ql_adapters_open {
+                                                        pal.accent_border
+                                                    } else {
+                                                        pal.border_hairline
+                                                    })
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(px(8.0))
+                                                    .cursor_pointer()
+                                                    .hover(move |s| s.bg(pal.wash).border_color(pal.border_strong))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        let cur = this
+                                                            .ui_flags
+                                                            .get("plg_ql_adapters_open")
+                                                            .copied()
+                                                            .unwrap_or(false);
+                                                        this.ui_flags.insert("plg_ql_adapters_open".into(), !cur);
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        h_dir()
+                                                            .gap(px(6.5))
+                                                            .items_center()
+                                                            .child(lucide_svg("sliders-horizontal", 13.0).text_color(pal.text_secondary))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(pal.text_primary)
+                                                                    .child(fmt_bilingual(
+                                                                        "支持场景与适配 ({{total}})",
+                                                                        "Supported Adapters ({{total}})",
+                                                                        &[("total", &ql_adapters.len().to_string())],
+                                                                    )),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        h_dir()
+                                                            .gap(px(6.0))
+                                                            .items_center()
+                                                            .child(status_pill(
+                                                                if row_enabled { pal.text_secondary } else { pal.text_muted },
+                                                                count_lbl,
+                                                                pal,
+                                                            ))
+                                                            .child(
+                                                                lucide_svg(
+                                                                    if ql_adapters_open { "chevron-up" } else { "chevron-down" },
+                                                                    13.5,
+                                                                )
+                                                                .text_color(pal.text_muted),
+                                                            ),
+                                                    ),
+                                            )
+                                            .when(ql_adapters_open && !row_enabled, |box_c| {
                                                 box_c.child(
                                                     h_dir()
                                                         .gap(px(6.0))
@@ -892,70 +981,66 @@ impl SettingsAppView {
                                                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_muted)
-                                                                .child(i18n::tr_zh_str("QuickLook 模块已停用，以下第三方文件管理器适配器暂不生效；请先启用模块。")),
+                                                                .child(i18n::tr_zh_str("QuickLook 模块已停用，以下场景适配与右键预览入口暂不生效；请先启用模块。")),
                                                         ),
                                                 )
                                             })
-                                            .child(
-                                                h_dir()
-                                                    .gap(px(6.0))
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                            .text_color(pal.text_muted)
-                                                            .child(i18n::tr_zh_str("第三方文件管理器适配：")),
-                                                    )
-                                                    .children(ql_adapters.iter().map(|(k, lbl)| {
-                                                        let on = self
-                                                            .quicklook_adapters
-                                                            .get(*k)
-                                                            .and_then(Value::as_bool)
-                                                            .unwrap_or(true);
-                                                        let k_str = (*k).to_string();
-                                                        let lbl_str = lbl.clone();
-                                                        crate::ui_primitives::neutral_checkbox_tile(
-                                                            SharedString::from(format!("ql-ad-{k}")),
-                                                            SharedString::from(lbl.clone()),
-                                                            row_enabled && on,
-                                                            !row_enabled,
-                                                            pal,
-                                                        )
-                                                        .when(!row_enabled, |el| {
-                                                            el.tooltip(|w, cx| {
-                                                                    Tooltip::new(
-                                                                        i18n::tr_zh_str("QuickLook 模块已停用，请先启用模块后再调整适配器"),
-                                                                    )
-                                                                    .build(w, cx)
-                                                                })
-                                                        })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            if !row_enabled {
-                                                                this.toast_text = Some((
-                                                                    i18n::tr_zh_str("请先启用「空格快速预览 (QuickLook)」模块"),
-                                                                    true,
-                                                                ));
-                                                                cx.notify();
-                                                                return;
-                                                            }
-                                                            let next_val = !on;
-                                                            if let Some(obj) = this.quicklook_adapters.as_object_mut() {
-                                                                obj.insert(k_str.clone(), json!(next_val));
-                                                            } else {
-                                                                this.quicklook_adapters =
-                                                                    json!({ k_str.clone(): next_val });
-                                                            }
-                                                            this.invoke_host_action_and_refresh(
-                                                                "quicklook.updateSettings",
-                                                                json!({ "adapters": { k_str.clone(): next_val } }),
-                                                                i18n::tr_zh_fmt_str("{{v1}} QuickLook 适配：{{lbl_str}}", &[("v1", &format!("{}", if next_val { i18n::tr_zh_str("已启用") } else { i18n::tr_zh_str("已关闭") })), ("lbl_str", &format!("{}", lbl_str))]),
-                                                                "plugins",
-                                                                cx,
-                                                            );
-                                                        }))
-                                                    })),
-                                            ),
+                                            .when(ql_adapters_open, |box_c| {
+                                                box_c.child(
+                                                    h_dir()
+                                                        .gap(px(6.0))
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .children(ql_adapters.iter().map(|(k, lbl, default_on)| {
+                                                            let on = self
+                                                                .quicklook_adapters
+                                                                .get(*k)
+                                                                .and_then(Value::as_bool)
+                                                                .unwrap_or(*default_on);
+                                                            let k_str = (*k).to_string();
+                                                            let lbl_str = lbl.clone();
+                                                            crate::ui_primitives::neutral_checkbox_tile(
+                                                                SharedString::from(format!("ql-ad-{k}")),
+                                                                SharedString::from(lbl.clone()),
+                                                                row_enabled && on,
+                                                                !row_enabled,
+                                                                pal,
+                                                            )
+                                                            .when(!row_enabled, |el| {
+                                                                el.tooltip(|w, cx| {
+                                                                        Tooltip::new(
+                                                                            i18n::tr_zh_str("QuickLook 模块已停用，请先启用模块后再调整适配器"),
+                                                                        )
+                                                                        .build(w, cx)
+                                                                    })
+                                                            })
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                if !row_enabled {
+                                                                    this.toast_text = Some((
+                                                                        i18n::tr_zh_str("请先启用「空格快速预览 (QuickLook)」模块"),
+                                                                        true,
+                                                                    ));
+                                                                    cx.notify();
+                                                                    return;
+                                                                }
+                                                                let next_val = !on;
+                                                                if let Some(obj) = this.quicklook_adapters.as_object_mut() {
+                                                                    obj.insert(k_str.clone(), json!(next_val));
+                                                                } else {
+                                                                    this.quicklook_adapters =
+                                                                        json!({ k_str.clone(): next_val });
+                                                                }
+                                                                this.invoke_host_action_and_refresh(
+                                                                    "quicklook.updateSettings",
+                                                                    json!({ "adapters": { k_str.clone(): next_val } }),
+                                                                    i18n::tr_zh_fmt_str("{{v1}} QuickLook 适配：{{lbl_str}}", &[("v1", &format!("{}", if next_val { i18n::tr_zh_str("已启用") } else { i18n::tr_zh_str("已关闭") })), ("lbl_str", &format!("{}", lbl_str))]),
+                                                                    "plugins",
+                                                                    cx,
+                                                                );
+                                                            }))
+                                                        })),
+                                                )
+                                            }),
                                     )
                                 })
                                 // 可折叠技术元数据与权限抽屉（Simple 模式默认隐藏）

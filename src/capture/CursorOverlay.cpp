@@ -3,6 +3,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/ThemeUtils.h"
 
 #include <algorithm>
 #include <cmath>
@@ -436,14 +437,16 @@ CursorOverlay::Patch CursorOverlay::apply(CaptureFrameView& frame,
                 }
             };
             auto& cfg = tools3000::core::ConfigManager::instance();
-            std::string colHex = ripple.isRight
+            const std::string colHex = ripple.isRight
                 ? cfg.get<std::string>("/spotlight/rightClickColor", "#fb7185")
                 : cfg.get<std::string>("/spotlight/leftClickColor", "auto");
-            if (colHex == "auto" || colHex.empty()) {
-                colHex = cfg.get<std::string>("/general/accentColor", "#38bdf8");
-            }
             std::uint8_t ringR = 56, ringG = 189, ringB = 248;
-            if (ripple.isRight) {
+            if (colHex == "auto" || colHex.empty()) {
+                const auto accent = tools3000::core::NativeThemePalette::getEffectiveAccentColorRGB();
+                ringR = static_cast<std::uint8_t>(std::clamp(std::lround(accent.r * 255.0f), 0L, 255L));
+                ringG = static_cast<std::uint8_t>(std::clamp(std::lround(accent.g * 255.0f), 0L, 255L));
+                ringB = static_cast<std::uint8_t>(std::clamp(std::lround(accent.b * 255.0f), 0L, 255L));
+            } else if (ripple.isRight) {
                 parseHexRgb(colHex, 251, 113, 133, ringR, ringG, ringB);
             } else {
                 parseHexRgb(colHex, 56, 189, 248, ringR, ringG, ringB);

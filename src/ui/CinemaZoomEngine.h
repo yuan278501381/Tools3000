@@ -103,8 +103,20 @@ public:
     /// 当前是否处于放大态且允许拦截 Ctrl+滚轮（钩子热路径单次原子读，<1ns）
     bool isWheelAdjustActive() const noexcept;
 
-    /// 绑定放大完全退出到 1.0x 后的回调（用于同步收起伴随光环）
+    /// Track 1: OS 原生 MagSetInputTransform 是否已激活（单次原子读）
+    bool isNativeInputTransformActive() const noexcept;
+
+    /// Track 2: 零 UIAccess 同步虚拟光标模式是否激活（放大激活且硬件系统光标已隐藏）
+    bool isVirtualCursorSyncActive() const noexcept;
+
+    /// 当前实时生效的放大倍率（1ns 无锁原子读，非放大态恒为 1.0f）
+    float currentVisibleZoom() const noexcept;
+
+    /// 绑定放大完全退出到 1.0x 后的回调（用于同步收起伴随光环与虚拟光标）
     void setOnSessionEndedCallback(std::function<void()> cb);
+
+    /// 绑定放大倍率或虚拟光标隐藏状态变更时的极速唤醒回调（用于实时刷新虚拟光标层）
+    void setOnTransformUpdatedCallback(std::function<void()> cb);
 
     /// 显示器分辨率/DPI 变更、锁屏、休眠或退出时的紧急硬复位
     void handleSystemInterruption(const char* reason);
@@ -142,6 +154,10 @@ private:
     std::atomic<bool> m_isSettled{false};
     std::atomic<bool> m_cursorMovedWake{false};
     std::atomic<bool> m_followCursorPaused{false};
+    std::atomic<bool> m_inputTransformActive{false};
+    std::atomic<bool> m_inputTransformAccessDenied{false};
+    std::atomic<bool> m_systemCursorHidden{false};
+    std::atomic<float> m_currentVisibleZoom{1.0f};
     std::atomic<uint8_t> m_phase{static_cast<uint8_t>(Phase::Idle)};
 
     mutable std::mutex m_viewportMutex;
@@ -155,17 +171,24 @@ private:
     POINT m_anchorPt{0, 0};
 
     std::function<void()> m_onSessionEnded;
+    std::function<void()> m_onTransformUpdated;
     std::mutex m_callbackMutex;
 
     // Magnification.dll 动态函数指针（按需加载，不硬链接导入表）
     using MagInitializeFn = BOOL(WINAPI*)();
     using MagUninitializeFn = BOOL(WINAPI*)();
     using MagSetFullscreenTransformFn = BOOL(WINAPI*)(float, int, int);
+    using MagSetInputTransformFn = BOOL(WINAPI*)(BOOL, const LPRECT, const LPRECT);
+    using MagShowSystemCursorFn = BOOL(WINAPI*)(BOOL);
+    using MagSetFullscreenUseBitmapSmoothingFn = BOOL(WINAPI*)(BOOL);
 
     HMODULE m_magModule = nullptr;
     MagInitializeFn m_magInitialize = nullptr;
     MagUninitializeFn m_magUninitialize = nullptr;
     MagSetFullscreenTransformFn m_magSetFullscreenTransform = nullptr;
+    MagSetInputTransformFn m_magSetInputTransform = nullptr;
+    MagShowSystemCursorFn m_magShowSystemCursor = nullptr;
+    MagSetFullscreenUseBitmapSmoothingFn m_magSetFullscreenUseBitmapSmoothing = nullptr;
     bool m_magLoadAttempted = false;
 };
 

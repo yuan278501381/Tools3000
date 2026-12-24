@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/utils/QuickLookSelectionProvider.h"
+#include "core/utils/QuickLookDialogPolicy.h"
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/utils/ArkeIntegrationClient.h"
@@ -34,6 +35,7 @@ constexpr const char* kCfgAdapterOneCommander = "/quickLook/adapters/oneCommande
 constexpr const char* kCfgAdapterArke = "/quickLook/adapters/arke";
 constexpr const char* kCfgAdapterDirectoryOpus = "/quickLook/adapters/directoryOpus";
 constexpr const char* kCfgAdapterDesktop360 = "/quickLook/adapters/desktop360";
+constexpr const char* kCfgAdapterFileDialog = "/quickLook/adapters/fileDialog";
 
 struct ScopedStaComGuard {
     HRESULT hr = E_FAIL;
@@ -616,6 +618,415 @@ public:
 
     std::optional<std::wstring> resolveSelectedFile(HWND) const override {
         return WinUtils::getSelectedExplorerFile();
+    }
+};
+
+// ── Provider 1.5: Windows #32770 标准文件对话框 (打开/保存/选择文件夹) ───────
+
+std::wstring readWindowTextBoundedW(HWND hwnd, size_t maxChars, UINT timeoutMs) {
+    if (!hwnd || !IsWindow(hwnd) || maxChars < 2) return {};
+    std::wstring buf(maxChars, L'\0');
+    DWORD_PTR copied = 0;
+    if (!SendMessageTimeoutW(
+            hwnd,
+            WM_GETTEXT,
+            static_cast<WPARAM>(maxChars),
+            reinterpret_cast<LPARAM>(buf.data()),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            timeoutMs,
+            &copied)) {
+        return {};
+    }
+    if (copied == 0) return {};
+    const size_t len = (std::min)(static_cast<size_t>(copied), maxChars - 1);
+    buf.resize(wcsnlen(buf.c_str(), len));
+    return buf;
+}
+
+bool isVisibleNonEmptyRectDialog(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindowVisible(hwnd)) return false;
+    RECT rc{};
+    return GetWindowRect(hwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top;
+}
+
+bool isDirectBreadcrumbParentDialog(HWND hwnd) noexcept {
+    HWND parent = hwnd ? GetParent(hwnd) : nullptr;
+    return parent && getClassNameW(parent) == L"Breadcrumb Parent";
+}
+
+bool hasAddressBandAncestorDialog(HWND hwnd, HWND stopRoot) noexcept {
+    HWND cur = hwnd ? GetParent(hwnd) : nullptr;
+    for (int depth = 0; depth < 5 && cur && cur != stopRoot && IsWindow(cur); ++depth) {
+        const std::wstring cls = getClassNameW(cur);
+        if (cls == L"Address Band Root" ||
+            cls == L"Breadcrumb Parent" ||
+            cls == L"ReBarWindow32") {
+            return true;
+        }
+        cur = GetParent(cur);
+    }
+    return false;
+}
+
+HWND findChildEditBoundedDialog(HWND container) noexcept {
+    if (!container || !IsWindow(container)) return nullptr;
+    if (equalsInsensitiveW(getClassNameW(container), L"Edit")) {
+        return container;
+    }
+    struct EditSearchCtx {
+        HWND found = nullptr;
+        int visited = 0;
+    } ctx{};
+    EnumChildWindows(
+        container,
+        [](HWND child, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<EditSearchCtx*>(lp);
+            if (++c->visited > 16) return FALSE;
+            if (equalsInsensitiveW(getClassNameW(child), L"Edit")) {
+                c->found = child;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+    return ctx.found;
+}
+
+struct FileDialogControlRefs {
+    HWND directBreadcrumbToolbar = nullptr;
+    HWND hiddenBreadcrumbToolbar = nullptr;
+    std::vector<HWND> fallbackAddressToolbars;
+    HWND addressEdit41477 = nullptr;
+    HWND fileNameCombo1148 = nullptr;
+    HWND fileNameEdit1152 = nullptr;
+    HWND legacyLookInCombo1137 = nullptr;
+};
+
+FileDialogControlRefs scanFileDialogControlsBounded(HWND fgRoot) {
+    FileDialogControlRefs refs{};
+    if (!fgRoot || !IsWindow(fgRoot)) return refs;
+
+    refs.fileNameCombo1148 = GetDlgItem(fgRoot, 1148);
+    refs.fileNameEdit1152 = GetDlgItem(fgRoot, 1152);
+    refs.legacyLookInCombo1137 = GetDlgItem(fgRoot, 1137);
+
+    struct ScanCtx {
+        HWND root = nullptr;
+        FileDialogControlRefs* refs = nullptr;
+        int visited = 0;
+    } ctx{fgRoot, &refs, 0};
+
+    EnumChildWindows(
+        fgRoot,
+        [](HWND child, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<ScanCtx*>(lp);
+            if (++c->visited > 256) return FALSE;
+            const std::wstring cls = getClassNameW(child);
+            if (cls.empty()) return TRUE;
+
+            if (cls == L"ToolbarWindow32") {
+                if (isDirectBreadcrumbParentDialog(child)) {
+                    if (isVisibleNonEmptyRectDialog(child)) {
+                        if (!c->refs->directBreadcrumbToolbar) {
+                            c->refs->directBreadcrumbToolbar = child;
+                        }
+                    } else if (!c->refs->hiddenBreadcrumbToolbar) {
+                        c->refs->hiddenBreadcrumbToolbar = child;
+                    }
+                } else if (c->refs->fallbackAddressToolbars.size() < 6 &&
+                           isVisibleNonEmptyRectDialog(child) &&
+                           hasAddressBandAncestorDialog(child, c->root)) {
+                    c->refs->fallbackAddressToolbars.push_back(child);
+                }
+                return TRUE;
+            }
+
+            const int ctrlId = GetDlgCtrlID(child);
+            if (ctrlId == 41477 && equalsInsensitiveW(cls, L"Edit")) {
+                if (!c->refs->addressEdit41477 || IsWindowVisible(child)) {
+                    c->refs->addressEdit41477 = child;
+                }
+            } else if (ctrlId == 1148 && !c->refs->fileNameCombo1148 &&
+                       (equalsInsensitiveW(cls, L"ComboBoxEx32") ||
+                        equalsInsensitiveW(cls, L"ComboBox") ||
+                        equalsInsensitiveW(cls, L"Edit"))) {
+                c->refs->fileNameCombo1148 = child;
+            } else if (ctrlId == 1152 && !c->refs->fileNameEdit1152 &&
+                       equalsInsensitiveW(cls, L"Edit")) {
+                c->refs->fileNameEdit1152 = child;
+            } else if (ctrlId == 1137 && !c->refs->legacyLookInCombo1137 &&
+                       (equalsInsensitiveW(cls, L"ComboBoxEx32") ||
+                        equalsInsensitiveW(cls, L"ComboBox"))) {
+                c->refs->legacyLookInCombo1137 = child;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+
+    return refs;
+}
+
+std::wstring resolveDialogDirFromText(std::wstring_view rawText) {
+    const DialogBreadcrumbDirResult parsed = parseDialogBreadcrumbDirectory(rawText);
+    if (!parsed.absoluteDir.empty() && pathExistsFast(parsed.absoluteDir)) {
+        return parsed.absoluteDir;
+    }
+    if (!parsed.specialFolderName.empty()) {
+        const std::wstring knownDir =
+            QuickLookSelectionRegistry::resolveDialogKnownFolderDirectory(parsed.specialFolderName);
+        if (!knownDir.empty() && pathExistsFast(knownDir)) {
+            return knownDir;
+        }
+    }
+    return {};
+}
+
+std::wstring resolveFileDialogCurrentDirectory(const FileDialogControlRefs& refs) {
+    // 1. 最高优先级：Breadcrumb Parent 下的标准面包屑 ToolbarWindow32
+    if (refs.directBreadcrumbToolbar) {
+        const std::wstring text = readWindowTextBoundedW(refs.directBreadcrumbToolbar, 1024, 120);
+        if (auto dir = resolveDialogDirFromText(text); !dir.empty()) {
+            return dir;
+        }
+    }
+
+    // 2. 兜底：Address Band Root / ReBarWindow32 下的可见 ToolbarWindow32（优先绝对路径，其次 KnownFolder）
+    std::wstring fallbackSpecialName;
+    for (HWND tb : refs.fallbackAddressToolbars) {
+        const std::wstring text = readWindowTextBoundedW(tb, 1024, 120);
+        const DialogBreadcrumbDirResult parsed = parseDialogBreadcrumbDirectory(text);
+        if (!parsed.absoluteDir.empty() && pathExistsFast(parsed.absoluteDir)) {
+            return parsed.absoluteDir;
+        }
+        if (fallbackSpecialName.empty() && !parsed.specialFolderName.empty()) {
+            fallbackSpecialName = parsed.specialFolderName;
+        }
+    }
+    if (!fallbackSpecialName.empty()) {
+        const std::wstring knownDir =
+            QuickLookSelectionRegistry::resolveDialogKnownFolderDirectory(fallbackSpecialName);
+        if (!knownDir.empty() && pathExistsFast(knownDir)) {
+            return knownDir;
+        }
+    }
+
+    // 3. 兜底：隐藏面包屑 Toolbar / 地址栏 Edit 41477 / 经典 GetOpenFileName 查找范围下拉框 1137
+    if (refs.hiddenBreadcrumbToolbar) {
+        const std::wstring text = readWindowTextBoundedW(refs.hiddenBreadcrumbToolbar, 1024, 120);
+        if (auto dir = resolveDialogDirFromText(text); !dir.empty()) {
+            return dir;
+        }
+    }
+    if (refs.addressEdit41477) {
+        const std::wstring text = readWindowTextBoundedW(refs.addressEdit41477, 1024, 120);
+        if (auto dir = resolveDialogDirFromText(text); !dir.empty()) {
+            return dir;
+        }
+    }
+    if (refs.legacyLookInCombo1137) {
+        const std::wstring text = readWindowTextBoundedW(refs.legacyLookInCombo1137, 512, 80);
+        if (auto dir = resolveDialogDirFromText(text); !dir.empty()) {
+            return dir;
+        }
+    }
+    return {};
+}
+
+std::wstring readFileDialogFileNameEditCandidate(const FileDialogControlRefs& refs) {
+    if (refs.fileNameCombo1148 && IsWindow(refs.fileNameCombo1148)) {
+        HWND targetEdit = findChildEditBoundedDialog(refs.fileNameCombo1148);
+        if (!targetEdit) {
+            targetEdit = refs.fileNameCombo1148;
+        }
+        const std::wstring raw = readWindowTextBoundedW(targetEdit, 1024, 80);
+        const std::wstring parsed = parseDialogFileNameEditCandidate(raw);
+        if (!parsed.empty()) {
+            return parsed;
+        }
+    }
+    if (refs.fileNameEdit1152 && IsWindow(refs.fileNameEdit1152)) {
+        const std::wstring raw = readWindowTextBoundedW(refs.fileNameEdit1152, 1024, 80);
+        const std::wstring parsed = parseDialogFileNameEditCandidate(raw);
+        if (!parsed.empty()) {
+            return parsed;
+        }
+    }
+    return {};
+}
+
+class FileDialogQuickLookProvider final : public IQuickLookSelectionProvider {
+public:
+    const char* id() const noexcept override { return "file_dialog"; }
+    bool isEnabled(uint32_t mask) const noexcept override {
+        return (mask & QuickLookAdapterMask::kFileDialog) != 0;
+    }
+
+    bool canHandleFast(
+        HWND fgRoot,
+        std::wstring_view rootClass,
+        std::wstring_view,
+        HWND focusHwnd,
+        std::wstring_view focusClass,
+        bool hasCaret,
+        bool inMenuMode) const noexcept override {
+        if (rootClass != L"#32770" || hasCaret || inMenuMode || !focusHwnd || focusClass.empty()) {
+            return false;
+        }
+        // 微秒级收集 focusHwnd 向上最多 6 层父窗口类名（零 COM / 零 UIA / 零阻塞 IPC）
+        std::array<std::wstring, 6> ancestorBufs;
+        std::array<std::wstring_view, 6> ancestorViews;
+        size_t ancestorCount = 0;
+        HWND cur = GetParent(focusHwnd);
+        while (ancestorCount < ancestorBufs.size() && cur && cur != fgRoot && IsWindow(cur)) {
+            ancestorBufs[ancestorCount] = getClassNameW(cur);
+            if (!ancestorBufs[ancestorCount].empty()) {
+                ancestorViews[ancestorCount] = ancestorBufs[ancestorCount];
+                ++ancestorCount;
+            }
+            cur = GetParent(cur);
+        }
+        if (!evaluateFileDialogFastPath(
+                rootClass,
+                focusClass,
+                ancestorViews.data(),
+                ancestorCount,
+                hasCaret,
+                inMenuMode)) {
+            return false;
+        }
+        if (hasVisibleDirectEditChildFast(focusHwnd)) {
+            return false;
+        }
+        return true;
+    }
+
+    std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
+        auto res = resolveSelectedFileEx(fgRoot);
+        if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
+            return res.filePath;
+        }
+        return std::nullopt;
+    }
+
+    QuickLookResolveResult resolveSelectedFileEx(HWND fgRoot) const override {
+        QuickLookResolveResult out{};
+        if (!fgRoot || !IsWindow(fgRoot)) return out;
+
+        // 1. 单点局部 UIA 焦点探测 (< 2ms)：若处于可编辑文本控件（如 F2 内联重命名），立刻归还空格输入
+        const FocusedUiaSnapshot uia = queryFocusedUiaElementSnapshot(/*expandItemCandidates=*/true);
+        if (uia.isEditableTextInput) {
+            out.status = QuickLookResolveStatus::TextInputFocused;
+            return out;
+        }
+
+        // 2. 获取当前焦点控件句柄与类名
+        HWND focusHwnd = nullptr;
+        const DWORD fgTid = GetWindowThreadProcessId(fgRoot, nullptr);
+        GUITHREADINFO gti{};
+        gti.cbSize = sizeof(gti);
+        if (fgTid != 0 && GetGUIThreadInfo(fgTid, &gti) && gti.hwndFocus) {
+            focusHwnd = gti.hwndFocus;
+        } else {
+            GUITHREADINFO globalGti{};
+            globalGti.cbSize = sizeof(globalGti);
+            if (GetGUIThreadInfo(0, &globalGti) && globalGti.hwndFocus) {
+                focusHwnd = globalGti.hwndFocus;
+            }
+        }
+        const std::wstring focusClass = focusHwnd ? getClassNameW(focusHwnd) : std::wstring{};
+
+        // 3. 获取焦点选中项名称：SysListView32 优先有界直读，DirectUIHWND 优先单点 UIA 焦点
+        std::wstring focusedItemName;
+        if (focusHwnd && equalsInsensitiveW(focusClass, L"SysListView32")) {
+            focusedItemName = QuickLookSelectionRegistry::readListViewFocusedTextBounded(focusHwnd);
+        } else if (focusHwnd && equalsInsensitiveW(focusClass, L"SHELLDLL_DefView")) {
+            if (HWND lv = findVisibleListViewChildBounded(focusHwnd, 8)) {
+                focusedItemName = QuickLookSelectionRegistry::readListViewFocusedTextBounded(lv);
+            }
+        }
+
+        const bool uiaFocusedContainer =
+            (uia.controlType == UIA_ListControlTypeId ||
+             uia.controlType == UIA_DataGridControlTypeId ||
+             uia.controlType == UIA_TreeControlTypeId);
+        if (focusedItemName.empty() && !uiaFocusedContainer && !uia.name.empty()) {
+            focusedItemName = uia.name;
+        }
+
+        // 4. 单次有界扫描 #32770 控件，读取底部文件名编辑框候选
+        const FileDialogControlRefs refs = scanFileDialogControlsBounded(fgRoot);
+        const std::wstring editCandidate = readFileDialogFileNameEditCandidate(refs);
+
+        // 5. 若 editCandidate 本身是已存在的绝对路径且与焦点项一致（或焦点项为空）直接采用
+        if (!editCandidate.empty() &&
+            isAbsoluteDialogPath(editCandidate) &&
+            pathExistsFast(editCandidate) &&
+            doesAbsolutePathMatchFocusedItem(editCandidate, focusedItemName)) {
+            out.status = QuickLookResolveStatus::MatchedFile;
+            out.filePath = editCandidate;
+            return out;
+        }
+
+        // 6. 解析 #32770 当前真实磁盘目录
+        const std::wstring currentDir = resolveFileDialogCurrentDirectory(refs);
+        if (currentDir.empty() || !pathExistsFast(currentDir)) {
+            for (const auto& raw : uia.candidateLabels) {
+                if (auto direct = extractExistingFilePathFromRawText(raw); direct.has_value()) {
+                    out.status = QuickLookResolveStatus::MatchedFile;
+                    out.filePath = std::move(*direct);
+                    return out;
+                }
+            }
+            return out;
+        }
+
+        const std::vector<std::wstring> candidateDirs{currentDir};
+        auto tryResolveName = [&](std::wstring_view rawFocused) -> std::optional<std::wstring> {
+            const std::wstring bestName = selectBestDialogItemName(rawFocused, editCandidate);
+            if (!bestName.empty()) {
+                if (auto hit = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(bestName, candidateDirs);
+                    hit.has_value()) {
+                    return hit;
+                }
+                // 若 bestName 为编辑框追加扩展名变体但磁盘无该文件（例如另存为框残留 photo.png 而焦点在 photo 文件夹），
+                // 精准回退原始焦点项名
+                if (!rawFocused.empty() && !equalsInsensitiveW(bestName, rawFocused)) {
+                    if (auto hitFocus = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(
+                            rawFocused, candidateDirs);
+                        hitFocus.has_value()) {
+                        return hitFocus;
+                    }
+                }
+            }
+            return std::nullopt;
+        };
+
+        if (auto hit = tryResolveName(focusedItemName); hit.has_value()) {
+            out.status = QuickLookResolveStatus::MatchedFile;
+            out.filePath = std::move(*hit);
+            return out;
+        }
+
+        // 7. 兜底遍历 UIA 候选标签（严禁以非法列文本反向触发 editCandidate 污染）
+        for (const auto& rawLabel : uia.candidateLabels) {
+            if (rawLabel.empty()) continue;
+            if (uiaFocusedContainer && rawLabel == uia.name) continue;
+            if (rawLabel == focusedItemName) continue;
+            if (auto direct = extractExistingFilePathFromRawText(rawLabel); direct.has_value()) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = std::move(*direct);
+                return out;
+            }
+            const std::wstring cleanLabel = detail::sanitizeAndTrimDialogText(rawLabel);
+            if (!detail::isValidSingleItemName(cleanLabel)) continue;
+            if (auto hit = tryResolveName(cleanLabel); hit.has_value()) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = std::move(*hit);
+                return out;
+            }
+        }
+
+        return out;
     }
 };
 
@@ -1328,6 +1739,7 @@ QuickLookSelectionRegistry::QuickLookSelectionRegistry() {
     m_providers.push_back(std::make_shared<CoodeskerQuickLookProvider>());
     m_providers.push_back(std::make_shared<Desktop360QuickLookProvider>());
     m_providers.push_back(std::make_shared<ExplorerDesktopQuickLookProvider>());
+    m_providers.push_back(std::make_shared<FileDialogQuickLookProvider>());
     m_providers.push_back(std::make_shared<DirectoryOpusQuickLookProvider>());
     m_providers.push_back(std::make_shared<TotalCommanderQuickLookProvider>());
     m_providers.push_back(std::make_shared<OneCommanderQuickLookProvider>());
@@ -1349,6 +1761,7 @@ void QuickLookSelectionRegistry::reloadFromConfig() {
     s.arke = cfg.get<bool>(kCfgAdapterArke, true);
     s.directoryOpus = cfg.get<bool>(kCfgAdapterDirectoryOpus, true);
     s.desktop360 = cfg.get<bool>(kCfgAdapterDesktop360, true);
+    s.fileDialog = cfg.get<bool>(kCfgAdapterFileDialog, true);
     setAdapterSettings(s);
 }
 
@@ -1360,6 +1773,7 @@ void QuickLookSelectionRegistry::setAdapterSettings(const QuickLookAdapterSettin
     if (settings.arke) mask |= QuickLookAdapterMask::kArke;
     if (settings.directoryOpus) mask |= QuickLookAdapterMask::kDirectoryOpus;
     if (settings.desktop360) mask |= QuickLookAdapterMask::kDesktop360;
+    if (settings.fileDialog) mask |= QuickLookAdapterMask::kFileDialog;
     m_adapterMask.store(mask, std::memory_order_release);
 }
 
@@ -1372,6 +1786,7 @@ QuickLookAdapterSettings QuickLookSelectionRegistry::getAdapterSettings() const 
     s.arke = (mask & QuickLookAdapterMask::kArke) != 0;
     s.directoryOpus = (mask & QuickLookAdapterMask::kDirectoryOpus) != 0;
     s.desktop360 = (mask & QuickLookAdapterMask::kDesktop360) != 0;
+    s.fileDialog = (mask & QuickLookAdapterMask::kFileDialog) != 0;
     return s;
 }
 
@@ -1814,6 +2229,72 @@ std::optional<std::wstring> QuickLookSelectionRegistry::resolveItemInCandidateDi
     }
 
     return std::nullopt;
+}
+
+std::wstring QuickLookSelectionRegistry::resolveDialogKnownFolderDirectory(std::wstring_view specialFolderName) {
+    const std::wstring target = detail::sanitizeAndTrimDialogText(specialFolderName);
+    if (target.empty()) {
+        return {};
+    }
+
+    struct KnownFolderSpec {
+        const KNOWNFOLDERID* id;
+        DialogKnownFolderKind kind;
+    };
+    static constexpr KnownFolderSpec kSpecs[] = {
+        {&FOLDERID_Desktop,   DialogKnownFolderKind::Desktop},
+        {&FOLDERID_Documents, DialogKnownFolderKind::Documents},
+        {&FOLDERID_Downloads, DialogKnownFolderKind::Downloads},
+        {&FOLDERID_Pictures,  DialogKnownFolderKind::Pictures},
+        {&FOLDERID_Music,     DialogKnownFolderKind::Music},
+        {&FOLDERID_Videos,    DialogKnownFolderKind::Videos},
+        {&FOLDERID_Profile,   DialogKnownFolderKind::Profile},
+    };
+
+    ScopedStaComGuard com;
+
+    // 轨 1：遍历 Windows KnownFolder 并通过 SHGetFileInfoW(SHGFI_DISPLAYNAME) 匹配当前 OS 语言真实显示名
+    for (const auto& spec : kSpecs) {
+        const std::wstring path = getKnownFolderW(*spec.id);
+        if (path.empty() || !pathExistsFast(path)) continue;
+
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderIDList(*spec.id, 0, nullptr, &pidl)) && pidl) {
+            PWSTR dispName = nullptr;
+            const HRESULT hrName = SHGetNameFromIDList(pidl, SIGDN_NORMALDISPLAY, &dispName);
+            CoTaskMemFree(pidl);
+            if (SUCCEEDED(hrName) && dispName) {
+                const bool matched = (dispName[0] != L'\0') && equalsInsensitiveW(dispName, target);
+                CoTaskMemFree(dispName);
+                if (matched) {
+                    return path;
+                }
+            }
+        }
+
+        const size_t slash = path.find_last_of(L"\\/");
+        const std::wstring_view leaf =
+            (slash != std::wstring::npos) ? std::wstring_view(path).substr(slash + 1) : std::wstring_view(path);
+        if (!leaf.empty() && equalsInsensitiveW(leaf, target)) {
+            return path;
+        }
+    }
+
+    // 轨 2：常见中英文别名兜底（保障跨语种或无桌面 desktop.ini 时同样精准解析）
+    const DialogKnownFolderKind aliasKind = matchDialogKnownFolderAlias(target);
+    if (aliasKind != DialogKnownFolderKind::None) {
+        for (const auto& spec : kSpecs) {
+            if (spec.kind == aliasKind) {
+                const std::wstring path = getKnownFolderW(*spec.id);
+                if (!path.empty() && pathExistsFast(path)) {
+                    return path;
+                }
+                break;
+            }
+        }
+    }
+
+    return {};
 }
 
 bool QuickLookSelectionRegistry::canHandleForegroundFast() const noexcept {

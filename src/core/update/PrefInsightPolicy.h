@@ -341,7 +341,7 @@ inline PrefInsightSnapshot collectLocalPrefInsightSnapshot(const ConfigManager& 
 
     // 5. tm: 翻译引擎模式（优先读取生效的多槽位 activeProfile，否则按顶层 /translate/provider + baseUrl 判定）
     constexpr const char* kDefaultFreeIndexTranslateUrl = "https://index-translate.bilibili.com/v1";
-    std::string effectiveProvider = cfg.get<std::string>("/translate/provider", "openai_compatible");
+    std::string effectiveProvider = cfg.get<std::string>("/translate/provider", "openai");
     std::string effectiveBaseUrl = cfg.get<std::string>("/translate/openaiBaseUrl", kDefaultFreeIndexTranslateUrl);
     if (detail::trimLowerAsciiPref(effectiveProvider) == "claude") {
         effectiveBaseUrl = cfg.get<std::string>("/translate/claudeBaseUrl", "");

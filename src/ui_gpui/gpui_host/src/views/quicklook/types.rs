@@ -817,10 +817,11 @@ pub fn compute_quicklook_window_size_dip(
     (w.round(), h.round())
 }
 
-/// gpui-component `TitleBar` 在 Windows 上的左侧内边距（`TITLE_BAR_LEFT_PADDING = 12px`）
-pub const QUICKLOOK_TITLEBAR_LEFT_PAD_PX: f32 = 12.0;
-/// gpui-component `TitleBar` 右侧原生最小化/最大化/关闭三键总宽（`3 * 34px`）
-pub const QUICKLOOK_TITLEBAR_NATIVE_CONTROLS_W_PX: f32 = 102.0;
+/// gpui-component `TitleBar` 在 Windows 上的左侧内边距（单一事实源对齐 `ui_primitives::TITLEBAR_LEFT_PAD_PX`）
+pub const QUICKLOOK_TITLEBAR_LEFT_PAD_PX: f32 = crate::ui_primitives::TITLEBAR_LEFT_PAD_PX;
+/// gpui-component `TitleBar` 右侧原生最小化/最大化/关闭三键总宽（单一事实源对齐 `ui_primitives::TITLEBAR_WIN_CONTROLS_W_PX`）
+pub const QUICKLOOK_TITLEBAR_NATIVE_CONTROLS_W_PX: f32 =
+    crate::ui_primitives::TITLEBAR_WIN_CONTROLS_W_PX;
 /// 顶栏主容器尾边距与左右两组间距
 pub const QUICKLOOK_TITLEBAR_END_PAD_PX: f32 = 8.0;
 pub const QUICKLOOK_TITLEBAR_OUTER_GAP_PX: f32 = 8.0;
@@ -866,12 +867,8 @@ pub fn compute_quicklook_titlebar_layout(input: QuickLookTitlebarInput) -> Quick
     let vp_w = input.viewport_w.max(360.0);
     let ts = input.ui_scale.clamp(0.85, 1.50);
 
-    // 预留 2px 亚像素抗漂移余量，锁死外层 h_dir() 宽度，阻断 TitleBar 内部 flex_shrink_0 的 #bar 挤压原生三键
-    let bar_content_max_w = (vp_w
-        - QUICKLOOK_TITLEBAR_LEFT_PAD_PX
-        - QUICKLOOK_TITLEBAR_NATIVE_CONTROLS_W_PX
-        - 2.0)
-        .max(180.0);
+    // 复用全站单一事实源安全预算：预留 2px 亚像素抗漂移余量，锁死外层 h_dir() 宽度，阻断 TitleBar 内部 #bar 挤压原生三键
+    let bar_content_max_w = crate::ui_primitives::compute_titlebar_safe_content_max_w(vp_w);
     let inner_avail_w = (bar_content_max_w
         - QUICKLOOK_TITLEBAR_END_PAD_PX
         - QUICKLOOK_TITLEBAR_OUTER_GAP_PX)

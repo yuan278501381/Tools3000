@@ -93,8 +93,15 @@ inline constexpr float kStandardMicroIconMaxSideDip = 52.0f;
 inline constexpr float kStandardMinLeafAreaDip2 = 2016.0f; // 56 x 36 DIP
 
 // #488 窗口外缘磁性整窗带与 Win11 极薄边框外扩宽容吸附常量（逻辑 DIP，按显示器物理 DPI 缩放）
+// 施密特触发器迟滞带：进入整窗磁吸使用 10 DIP，保持/退出整窗磁吸放宽至 16 DIP（6 DIP 迟滞防边界抖动）
 inline constexpr float kWindowFrameEdgeMagnetDip = 10.0f;
+inline constexpr float kWindowFrameEdgeMagnetExitDip = 16.0f;
 inline constexpr float kWindowFrameOuterSlopDip = 4.0f;
+
+[[nodiscard]] inline constexpr float resolveWindowFrameEdgeMagnetDip(
+    bool wasWindowFrameEdgeSnapped) noexcept {
+    return wasWindowFrameEdgeSnapped ? kWindowFrameEdgeMagnetExitDip : kWindowFrameEdgeMagnetDip;
+}
 
 enum class ElementDetectGranularity : uint8_t {
     Standard = 0, // 标准区块（默认）：跳过过小碎控件，优先停在语义卡片/图片/输入框/内容面板/列表项
@@ -842,7 +849,8 @@ struct DirectProbeSummary {
     ElementDetectGranularity granularity,
     POINT cursorLocalPt,
     float dpiScale = 1.0f,
-    const RECT* optionalWindowClientRect = nullptr) noexcept {
+    const RECT* optionalWindowClientRect = nullptr,
+    bool wasWindowFrameEdgeSnapped = false) noexcept {
     if (candidates.empty() || granularity != ElementDetectGranularity::Standard) {
         return false;
     }
@@ -851,7 +859,8 @@ struct DirectProbeSummary {
         return false;
     }
     const RECT& frameRect = candidates[static_cast<std::size_t>(frameIdx)].rect;
-    if (isPointInWindowFrameEdgeBand(frameRect, cursorLocalPt, dpiScale)) {
+    const float effectiveEdgeMagnetDip = resolveWindowFrameEdgeMagnetDip(wasWindowFrameEdgeSnapped);
+    if (isPointInWindowFrameEdgeBand(frameRect, cursorLocalPt, dpiScale, effectiveEdgeMagnetDip)) {
         return true;
     }
     if (isPointInWindowFrameOuterSlop(frameRect, cursorLocalPt, dpiScale)) {
@@ -873,14 +882,17 @@ struct DirectProbeSummary {
         cursorLocalPt.x >= frameRect.left && cursorLocalPt.x < frameRect.right &&
         cursorLocalPt.y >= frameRect.top && cursorLocalPt.y < frameRect.bottom;
     if (inFrame) {
+        // 仅当实际命中标题栏控件 (kTitleBar)（含因高度 < 32 DIP 被标准模式跳过而上浮至 WindowFrame 的
+        // 细长标题栏）时才启用整窗优先；严禁把“同步粗框仅含 WindowFrame 导致 baseIdx == frameIdx”
+        // 误判为窗口外缘磁吸，否则会在 Chrome / Electron 窗口内部击穿防抖与异步等待导致标准区块频闪。
         const int baseIdx = resolveDefaultHierarchyIndex(candidates, granularity, dpiScale);
-        if (baseIdx == frameIdx) {
-            return true;
-        }
-        if (baseIdx >= 0 && static_cast<std::size_t>(baseIdx) < candidates.size()) {
-            const auto& baseCand = candidates[static_cast<std::size_t>(baseIdx)];
-            if (baseCand.kind == DetectedCandidateKind::UiaElement &&
-                baseCand.uiaControlType == uia_control_type::kTitleBar) {
+        const int scanLimit = (baseIdx >= 0 && static_cast<std::size_t>(baseIdx) < candidates.size())
+            ? baseIdx
+            : -1;
+        for (int i = 0; i <= scanLimit; ++i) {
+            const auto& cand = candidates[static_cast<std::size_t>(i)];
+            if (cand.kind == DetectedCandidateKind::UiaElement &&
+                cand.uiaControlType == uia_control_type::kTitleBar) {
                 return true;
             }
         }
@@ -894,12 +906,14 @@ struct DirectProbeSummary {
     ElementDetectGranularity granularity,
     float dpiScale,
     POINT cursorLocalPt,
-    const RECT* optionalWindowClientRect = nullptr) noexcept {
+    const RECT* optionalWindowClientRect = nullptr,
+    bool wasWindowFrameEdgeSnapped = false) noexcept {
     if (candidates.empty() || granularity == ElementDetectGranularity::Fine) {
         return 0;
     }
     if (shouldPreferWindowFrameByDefault(
-            candidates, granularity, cursorLocalPt, dpiScale, optionalWindowClientRect)) {
+            candidates, granularity, cursorLocalPt, dpiScale,
+            optionalWindowClientRect, wasWindowFrameEdgeSnapped)) {
         const int frameIdx = findWindowFrameCandidateIndex(candidates);
         if (frameIdx >= 0) {
             return frameIdx;
@@ -920,7 +934,8 @@ struct ResolvedHierarchyTarget {
     ElementDetectGranularity granularity,
     float dpiScale,
     POINT cursorLocalPt,
-    const RECT* optionalWindowClientRect = nullptr) noexcept {
+    const RECT* optionalWindowClientRect = nullptr,
+    bool wasWindowFrameEdgeSnapped = false) noexcept {
     ResolvedHierarchyTarget out{};
     if (candidates.empty()) {
         return out;
@@ -937,7 +952,8 @@ struct ResolvedHierarchyTarget {
         return out;
     }
     out.preferWindowFrame = shouldPreferWindowFrameByDefault(
-        candidates, granularity, cursorLocalPt, dpiScale, optionalWindowClientRect);
+        candidates, granularity, cursorLocalPt, dpiScale,
+        optionalWindowClientRect, wasWindowFrameEdgeSnapped);
     if (out.preferWindowFrame && frameIdx >= 0) {
         out.index = frameIdx;
         return out;

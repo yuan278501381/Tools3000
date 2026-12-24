@@ -8429,10 +8429,18 @@ TEST(SearchServiceExitLinkageAndIdleStopBoundsTest, StopServiceOnExitDefaultsFal
         EXPECT_NE(pluginSrc.find("(std::clamp)(minutes, 1, 1440)"), std::string::npos);
         EXPECT_NE(pluginSrc.find("stopRunningSearchServiceGracefullyForExit"), std::string::npos);
 
+        const fs::path shutdownCoordPath = repoRoot / "src" / "core" / "utils" / "ProcessShutdownCoordinator.cpp";
+        ASSERT_TRUE(fs::exists(shutdownCoordPath));
+
         std::ifstream mainIfs(mainSrcPath, std::ios::binary);
         const std::string mainSrc((std::istreambuf_iterator<char>(mainIfs)), std::istreambuf_iterator<char>());
         EXPECT_NE(mainSrc.find("stopSearchServiceOnExitIfConfigured"), std::string::npos);
-        EXPECT_NE(mainSrc.find("\"/search/stopServiceOnExit\", false"), std::string::npos);
+
+        std::ifstream shutdownIfs(shutdownCoordPath, std::ios::binary);
+        const std::string shutdownSrc((std::istreambuf_iterator<char>(shutdownIfs)), std::istreambuf_iterator<char>());
+        EXPECT_NE(shutdownSrc.find("stopSearchServiceOnExitIfConfigured"), std::string::npos);
+        EXPECT_NE(shutdownSrc.find("\"/search/stopServiceOnExit\", false"), std::string::npos);
+        EXPECT_NE(shutdownSrc.find("shouldSkipScmServiceStopOnExit"), std::string::npos);
     }
 
     // 2. 加载真实 Plugin_Search.dll 验证 getSettings/saveSettings 默认值、idleStopMinutes=1 边界与安全退出
@@ -11150,6 +11158,234 @@ TEST(ContentPlanCacheUsnProtectionTest, PreservesActiveProgressivePlanAcrossRout
     store.clearAllForTrim();
     EXPECT_EQ(store.cachedPlanCount(), 0u);
     EXPECT_TRUE(store.lookupAnchorScannedPaths(planId3, sig).empty());
+}
+
+TEST(SearchPluginMetadataAndUiPrefsTest, DefaultFiltersDollarNtfsMetadataAndPersistsNewUiPreferences) {
+    std::array<wchar_t, 32768> executablePath{};
+    const DWORD length = GetModuleFileNameW(nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    std::filesystem::path pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Search.dll";
+    if (!std::filesystem::exists(pluginDllPath)) {
+        pluginDllPath = executableDir / L"plugins" / L"Plugin_Search.dll";
+    }
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_SearchMetaPrefs_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "search_meta_prefs_test.json"));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (hMod == nullptr) {
+        cfg.shutdown();
+        std::filesystem::remove_all(tempCfgDir, ec);
+    }
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    using ResolveExcludesFunc = std::size_t (*)(const char*, const char*, char*, std::size_t);
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    const auto resolveExcludes =
+        reinterpret_cast<ResolveExcludesFunc>(GetProcAddress(hMod, "Tools3000Search_ResolveEffectiveExcludesForTest"));
+    ASSERT_NE(createPlugin, nullptr);
+    ASSERT_NE(resolveExcludes, nullptr);
+
+    tools3000::core::IPlugin* searchPlugin = createPlugin();
+    ASSERT_NE(searchPlugin, nullptr);
+
+    struct CleanupGuard {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        std::filesystem::path tempDir;
+        ~CleanupGuard() {
+            if (plugin) plugin->shutdown();
+            tools3000::core::ConfigManager::instance().clearCallbacks();
+            if (mod) FreeLibrary(mod);
+            tools3000::core::ConfigManager::instance().reset();
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(tempDir, cleanupEc);
+        }
+    } guard{hMod, searchPlugin, tempCfgDir};
+
+    ASSERT_TRUE(searchPlugin->initialize());
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    const auto callSync = [&](const char* method, const nlohmann::json& params) -> nlohmann::json {
+        nlohmann::json req = {{"id", 951}, {"method", method}, {"params", params}};
+        const std::string rawResp = bridge.handleMessage(req.dump());
+        return nlohmann::json::parse(rawResp).value("result", nlohmann::json::object());
+    };
+
+    // 1. 全新安装默认配置：emptyQueryMode="quick_launch"（0ms 秒开）、excludeSystemMetadata=true、stylePresetChosen=false、hiddenCategories=[]
+    const auto fresh = callSync("search.getSettings", nlohmann::json::object());
+    EXPECT_TRUE(fresh.value("excludeSystemMetadata", false));
+    ASSERT_TRUE(fresh.contains("uiPreferences") && fresh["uiPreferences"].is_object());
+    EXPECT_TRUE(fresh["uiPreferences"].value("excludeSystemMetadata", false));
+    EXPECT_EQ(fresh["uiPreferences"].value("emptyQueryMode", ""), "quick_launch");
+    EXPECT_FALSE(fresh["uiPreferences"].value("emptyQueryShowAll", true));
+    EXPECT_FALSE(fresh["uiPreferences"].value("stylePresetChosen", true));
+    EXPECT_EQ(fresh["uiPreferences"].value("hiddenCategories", nlohmann::json::array()), nlohmann::json::array());
+
+    // 2. 老用户升级兼容：已落盘 emptyQueryShowAll=true / emptyQueryMode="all_files" / "recent" 绝不被篡改
+    ASSERT_TRUE(cfg.mergePatch({{"search", {{"uiPreferences", {{"emptyQueryShowAll", true}}}}}}, "/search"));
+    const auto legacyAll = callSync("search.getSettings", nlohmann::json::object());
+    EXPECT_EQ(legacyAll["uiPreferences"].value("emptyQueryMode", ""), "all_files");
+    EXPECT_TRUE(legacyAll["uiPreferences"].value("emptyQueryShowAll", false));
+
+    ASSERT_TRUE(cfg.mergePatch({{"search", {{"uiPreferences", {{"emptyQueryMode", "recent"}}}}}}, "/search"));
+    const auto legacyRecent = callSync("search.getSettings", nlohmann::json::object());
+    EXPECT_EQ(legacyRecent["uiPreferences"].value("emptyQueryMode", ""), "recent");
+    EXPECT_FALSE(legacyRecent["uiPreferences"].value("emptyQueryShowAll", true));
+
+    // 3. 新字段持久化 + 规范化（hiddenCategories 永不包含 "all" 且去重小写；rankingProfile 短别名 "files"/"launcher" 生效）
+    const auto saveRes = callSync("search.saveSettings", {
+        {"excludeSystemMetadata", false},
+        {"rankingProfile", "files"},
+        {"uiPreferences", {
+            {"hiddenCategories", nlohmann::json::array({"code", "AUDIO", "all", "code", "archive"})},
+            {"stylePresetChosen", true},
+            {"emptyQueryMode", "all_files"}
+        }}
+    });
+    EXPECT_TRUE(saveRes.value("success", false));
+    const auto saved = callSync("search.getSettings", nlohmann::json::object());
+    EXPECT_FALSE(saved.value("excludeSystemMetadata", true));
+    EXPECT_EQ(saved.value("rankingProfile", ""), "files_first");
+    EXPECT_FALSE(saved["uiPreferences"].value("excludeSystemMetadata", true));
+    EXPECT_TRUE(saved["uiPreferences"].value("stylePresetChosen", false));
+    EXPECT_EQ(saved["uiPreferences"].value("emptyQueryMode", ""), "all_files");
+    EXPECT_TRUE(saved["uiPreferences"].value("emptyQueryShowAll", false));
+    EXPECT_EQ(saved["uiPreferences"].value("hiddenCategories", nlohmann::json::array()),
+              nlohmann::json::array({"code", "audio", "archive"}));
+
+    // 恢复 excludeSystemMetadata=true 以验证默认过滤行为
+    ASSERT_TRUE(callSync("search.saveSettings", {{"excludeSystemMetadata", true}}).value("success", false));
+
+    // 4. 真实 MftParser 端到端校验 $* NTFS 元数据默认屏蔽 + 显式搜 $Txf 仍可搜到 + 关闭开关后可浏览
+    auto resolveExcludePatterns = [&](const nlohmann::json& params, const std::string& q) -> std::vector<std::wstring> {
+        std::array<char, 8192> buf{};
+        const std::string dumpedParams = params.dump();
+        (void)resolveExcludes(dumpedParams.c_str(), q.c_str(), buf.data(), buf.size());
+        const auto arr = nlohmann::json::parse(buf.data());
+        std::vector<std::wstring> out;
+        for (const auto& item : arr) {
+            if (item.is_string()) {
+                out.push_back(tools3000::core::WinUtils::utf8ToWstring(item.get<std::string>()));
+            }
+        }
+        return out;
+    };
+
+    auto parser = std::make_shared<MftParser>();
+    ASSERT_TRUE(parser->Initialize('C'));
+    const DWORD realSerial = parser->getVolumeSerialNumber();
+    std::vector<FileRecordInit> records;
+    auto pushRec = [&](uint64_t frn, uint64_t parent, const wchar_t* name, bool isDir) {
+        FileRecordInit r{};
+        r.fileReferenceNumber = frn;
+        r.parentFileReferenceNumber = parent;
+        r.fileName = name;
+        r.isDirectory = isDir;
+        r.fileAttributes = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
+        r.fileSize = isDir ? 0ULL : 1024ULL;
+        records.push_back(std::move(r));
+    };
+    pushRec(10, 0, L"$Extend", true);
+    pushRec(11, 10, L"$RmMetadata", true);
+    pushRec(12, 11, L"$TxfLog", true);
+    pushRec(13, 12, L"$TxfLog.blf", false);
+    pushRec(14, 11, L"$Txf", true);
+    pushRec(15, 11, L"$Tops", false);
+    pushRec(16, 0, L"$MFT", false);
+    pushRec(17, 0, L"$Recycle.Bin", true);
+    pushRec(18, 0, L"$CustomNtfsMeta.bin", false);
+    pushRec(20, 0, L"Work", true);
+    pushRec(21, 20, L"Report.docx", false);
+    pushRec(22, 20, L"App$1.class", false);
+    pushRec(23, 20, L"app.log", false);
+    ASSERT_TRUE(parser->importSnapshot(std::move(records), 500, realSerial));
+
+    auto fetchAllEmptyBrowseNames = [&](const SearchExcludeOptions& opts) -> std::unordered_set<std::wstring> {
+        auto& vpStore = tools3000::service::viewport::ViewportSessionStore::instance();
+        vpStore.clearAll();
+        MftParser::DirectVolumeChunkTable tbl;
+        EXPECT_TRUE(parser->BuildDirectChunkTable(opts, {}, tbl));
+        std::vector<std::shared_ptr<MftParser>> vols = {parser};
+        std::vector<MftParser::DirectVolumeChunkTable> tables = {tbl};
+        const uint64_t sid = vpStore.storeDirectChunkedSession(
+            L"S-1-5-21-meta-test", true, false, 1, vols, opts, std::move(tables));
+        auto page = vpStore.fetchPage(sid, 0, 128, L"S-1-5-21-meta-test", nullptr, false);
+        std::unordered_set<std::wstring> out;
+        for (const auto& h : page.items) out.insert(h.fileName);
+        vpStore.clearAll();
+        return out;
+    };
+
+    // 4a. 空查询浏览「全部文件」（默认 excludeSystemMetadata=true）：
+    // 屏蔽全部 $* NTFS 元数据目录与文件，保留用户正常文件与含 $ 非首字符类名
+    {
+        SearchExcludeOptions opts{};
+        opts.patterns = resolveExcludePatterns(nlohmann::json::object(), "");
+        const auto names = fetchAllEmptyBrowseNames(opts);
+        EXPECT_TRUE(names.contains(L"Work"));
+        EXPECT_TRUE(names.contains(L"Report.docx"));
+        EXPECT_TRUE(names.contains(L"App$1.class"));
+        EXPECT_TRUE(names.contains(L"app.log"));
+        EXPECT_FALSE(names.contains(L"$Extend"));
+        EXPECT_FALSE(names.contains(L"$RmMetadata"));
+        EXPECT_FALSE(names.contains(L"$TxfLog"));
+        EXPECT_FALSE(names.contains(L"$TxfLog.blf"));
+        EXPECT_FALSE(names.contains(L"$Txf"));
+        EXPECT_FALSE(names.contains(L"$Tops"));
+        EXPECT_FALSE(names.contains(L"$MFT"));
+        EXPECT_FALSE(names.contains(L"$Recycle.Bin"));
+        EXPECT_FALSE(names.contains(L"$CustomNtfsMeta.bin"));
+    }
+
+    // 4b. 常规词 "log" 查询：仍过滤 $TxfLog.blf，只返回用户自己的 app.log
+    {
+        SearchExcludeOptions opts{};
+        opts.patterns = resolveExcludePatterns(nlohmann::json::object(), "log");
+        const auto hits = parser->Search(L"log", 100, opts);
+        std::unordered_set<std::wstring> names;
+        for (const auto& h : hits) names.insert(h.fileName);
+        EXPECT_TRUE(names.contains(L"app.log"));
+        EXPECT_FALSE(names.contains(L"$TxfLog"));
+        EXPECT_FALSE(names.contains(L"$TxfLog.blf"));
+    }
+
+    // 4c. 显式查询 "$Txf"：用户明确查找 NTFS 元数据时放行，仍可精准搜到 $Txf 与 $TxfLog.blf
+    {
+        SearchExcludeOptions opts{};
+        opts.patterns = resolveExcludePatterns(nlohmann::json::object(), "$Txf");
+        const auto hits = parser->Search(L"$Txf", 100, opts);
+        std::unordered_set<std::wstring> names;
+        for (const auto& h : hits) names.insert(h.fileName);
+        EXPECT_TRUE(names.contains(L"$Txf"));
+        EXPECT_TRUE(names.contains(L"$TxfLog"));
+        EXPECT_TRUE(names.contains(L"$TxfLog.blf"));
+    }
+
+    // 4d. 显式关闭 excludeSystemMetadata=false：空查询可完整列出 NTFS 元数据
+    {
+        SearchExcludeOptions opts{};
+        opts.patterns = resolveExcludePatterns({{"excludeSystemMetadata", false}}, "");
+        const auto names = fetchAllEmptyBrowseNames(opts);
+        EXPECT_TRUE(names.contains(L"$RmMetadata"));
+        EXPECT_TRUE(names.contains(L"$TxfLog.blf"));
+        EXPECT_TRUE(names.contains(L"$MFT"));
+    }
 }
 
 

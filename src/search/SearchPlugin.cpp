@@ -11,6 +11,7 @@
 #include "core/hotkey/HotkeyConflictValidator.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/utils/ReapableThreadSlot.h"
+#include "core/utils/ShellIntegrationManager.h"
 #include "core/utils/WinUtils.h"
 #include "search/ServiceStartupPolicy.h"
 #include "search/BrowserBookmarkIndex.h"
@@ -1042,6 +1043,151 @@ using tools3000::search::getCustomContentExtsFromConfig;
 using tools3000::search::getDisabledContentExtsFromConfig;
 using tools3000::search::getDialogPriorityPathsFromConfig;
 
+static std::vector<std::string> normalizeHiddenCategoriesJson(const nlohmann::json& raw) {
+    std::vector<std::string> out;
+    if (!raw.is_array()) return out;
+    std::unordered_set<std::string> seen;
+    for (const auto& item : raw) {
+        if (!item.is_string() || out.size() >= 32) continue;
+        std::string s = item.get<std::string>();
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+        s = tools3000::core::WinUtils::toLower(s);
+        if (s.empty() || s == "all") continue;
+        if (seen.insert(s).second) out.push_back(std::move(s));
+    }
+    return out;
+}
+
+static std::string normalizeEmptyQueryModeStr(std::string_view raw) {
+    std::string s = tools3000::core::WinUtils::toLower(std::string(raw));
+    if (s == "quick_launch" || s == "all_files" || s == "recent") return s;
+    return {};
+}
+
+static bool readExcludeSystemMetadataFromConfig() {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    if (cfg.has("/search/excludeSystemMetadata")) {
+        return cfg.get<bool>("/search/excludeSystemMetadata", true);
+    }
+    const auto uiPrefs = cfg.get<nlohmann::json>("/search/uiPreferences", nlohmann::json::object());
+    if (uiPrefs.is_object() && uiPrefs.contains("excludeSystemMetadata") &&
+        uiPrefs["excludeSystemMetadata"].is_boolean()) {
+        return uiPrefs["excludeSystemMetadata"].get<bool>();
+    }
+    return true;
+}
+
+static bool queryRequestsDollarMetadata(std::string_view query) noexcept {
+    size_t i = 0;
+    const size_t n = query.size();
+    while (i < n) {
+        while (i < n && (std::isspace(static_cast<unsigned char>(query[i])) || query[i] == '|')) ++i;
+        if (i >= n) break;
+        const size_t start = i;
+        bool inQuotes = false;
+        while (i < n) {
+            if (query[i] == '"') { inQuotes = !inQuotes; ++i; continue; }
+            if (!inQuotes && (std::isspace(static_cast<unsigned char>(query[i])) || query[i] == '|')) break;
+            ++i;
+        }
+        std::string_view tok = query.substr(start, i - start);
+        if (tok.empty() || tok.front() == '!') continue;
+        while (tok.size() >= 2 && tok.front() == '"' && tok.back() == '"') {
+            tok.remove_prefix(1);
+            tok.remove_suffix(1);
+        }
+        while (!tok.empty()) {
+            const size_t colon = tok.find(':');
+            if (colon == std::string_view::npos || colon == 0) break;
+            // 保留盘符前缀（如 C:\$Extend），仅剥离修饰符前缀（如 folder:$RmMetadata / file:$Txf）
+            if (colon == 1 && std::isalpha(static_cast<unsigned char>(tok[0])) &&
+                (tok.size() == 2 || tok[2] == '\\' || tok[2] == '/')) {
+                break;
+            }
+            tok.remove_prefix(colon + 1);
+            while (!tok.empty() && tok.front() == '"') tok.remove_prefix(1);
+        }
+        if (tok.empty()) continue;
+        if (tok.front() == '$' || tok.find("\\$") != std::string_view::npos ||
+            tok.find("/$") != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static std::vector<std::string> buildEffectiveSearchExcludes(
+    const nlohmann::json& req, const std::string& query) {
+    std::vector<std::string> merged;
+    std::unordered_set<std::string> seenLower;
+    const auto appendExclude = [&](const std::string& rawItem) {
+        const std::string expanded = expandClientUserEnvUtf8(
+            rawItem, tools3000::service::search_limits::MaxExcludeUtf8Bytes);
+        if (expanded.empty() || expanded.size() > tools3000::service::search_limits::MaxExcludeUtf8Bytes) return;
+        std::string key = expanded;
+        std::replace(key.begin(), key.end(), '/', '\\');
+        while (key.size() > 3 && key.back() == '\\') key.pop_back();
+        std::transform(key.begin(), key.end(), key.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (seenLower.insert(key).second &&
+            merged.size() < tools3000::service::search_limits::MaxExcludeItems) {
+            merged.push_back(expanded);
+        }
+    };
+    if (req.contains("excludes") && req["excludes"].is_array()) {
+        for (const auto& exItem : req["excludes"]) {
+            if (exItem.is_string()) appendExclude(exItem.get<std::string>());
+        }
+    }
+    for (const auto& customPath : getCustomExcludedPathsFromConfig()) appendExclude(customPath);
+    for (const auto& fileRule : getCustomExcludedFilePatternsFromConfig()) {
+        appendExclude(encodeFileExclusionRuleForMatcher(fileRule));
+    }
+    const bool excludeSysMeta =
+        (req.contains("excludeSystemMetadata") && req["excludeSystemMetadata"].is_boolean())
+            ? req["excludeSystemMetadata"].get<bool>()
+            : readExcludeSystemMetadataFromConfig();
+    if (excludeSysMeta && !queryRequestsDollarMetadata(query)) {
+        // 默认屏蔽 $* NTFS 系统元数据文件与元数据目录（显式搜 $Txf / $RmMetadata 时自动放行）
+        static constexpr std::array<const char*, 24> kNtfsSystemMetadataExcludes = {
+            "$*", "$RmMetadata", "$TxfLog", "$Txf", "$Tops", "$Extend",
+            "$MFT", "$MFTMirr", "$LogFile", "$Volume", "$AttrDef", "$Bitmap",
+            "$Boot", "$BadClus", "$Secure", "$UpCase", "$UsnJrnl", "$Quota",
+            "$ObjId", "$Reparse", "$Recycle.Bin", "$WinREAgent", "$SysReset", "$GetCurrent"
+        };
+        for (const char* pat : kNtfsSystemMetadataExcludes) appendExclude(pat);
+    }
+    return merged;
+}
+
+static void applySearchQueryConfigDefaults(nlohmann::json& req) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    if (!req.contains("pinyinEnabled") || !req["pinyinEnabled"].is_boolean()) {
+        req["pinyinEnabled"] = tools3000::search::resolveEffectivePinyinEnabled(cfg);
+    }
+    if (!req.contains("matchPath") || !req["matchPath"].is_boolean()) {
+        req["matchPath"] = cfg.get<bool>("/search/matchPath", false);
+    }
+    if (!req.contains("caseSensitive") || !req["caseSensitive"].is_boolean()) {
+        req["caseSensitive"] = cfg.get<bool>("/search/caseSensitive", false);
+    }
+    if (!req.contains("excludeHidden") || !req["excludeHidden"].is_boolean()) {
+        req["excludeHidden"] = cfg.get<bool>("/search/excludeHidden", false);
+    }
+    if (!req.contains("excludeSystem") || !req["excludeSystem"].is_boolean()) {
+        req["excludeSystem"] = cfg.get<bool>("/search/excludeSystem", false);
+    }
+}
+
+static tools3000::search::RankingProfile parseRankingProfileWithAliases(std::string_view raw) noexcept {
+    const std::string low = tools3000::core::WinUtils::toLower(std::string(raw));
+    if (low == "files") return tools3000::search::RankingProfile::FilesFirst;
+    if (low == "launcher") return tools3000::search::RankingProfile::BalancedFrecency;
+    if (low == "knowledge") return tools3000::search::RankingProfile::LauncherFirst;
+    return tools3000::search::parseRankingProfile(raw);
+}
+
 /// 单一事实源：融合进程内离线应用 / 系统命令 / 工作区 / 浏览器书签与可选服务端文件列表。
 static std::vector<std::string> normalizeStringListJson(const nlohmann::json& raw, size_t maxItems = 64) {
     std::vector<std::string> out;
@@ -1069,6 +1215,70 @@ static tools3000::search::BookmarkFilterConfig readBookmarkFilterFromConfig() {
     filter.excludedFolders = normalizeStringListJson(
         cfg.get<nlohmann::json>("/search/excludedBookmarkFolders", nlohmann::json::array()), 64);
     return filter;
+}
+
+static std::optional<nlohmann::json> tryRunExplicitOfflineQuery(
+    const std::string& query, const nlohmann::json& params, size_t offlineLimit, bool allowEmpty) {
+    if (query.empty() && !allowEmpty) return std::nullopt;
+    const auto bmParsed = tools3000::search::BrowserBookmarkIndex::parseBookmarkQuery(query);
+    if (bmParsed.isExplicitBookmarkQuery) {
+        const auto bmFilter = readBookmarkFilterFromConfig();
+        auto bmResults = tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
+            bmParsed.cleanQuery, offlineLimit, 1, &bmFilter);
+        tools3000::search::LauncherFrecencyStore::instance().applyToResults(bmResults);
+        if (bmResults.is_array() && bmResults.size() > 1) {
+            std::stable_sort(bmResults.begin(), bmResults.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
+                const double fa = a.value("frecencyScore", 0.0), fb = b.value("frecencyScore", 0.0);
+                return fa != fb ? (fa > fb) : (a.value("matchRank", 0) > b.value("matchRank", 0));
+            });
+        }
+        return bmResults;
+    }
+    const auto cmdParsed = tools3000::search::SystemCommandCatalog::parseCommandQuery(query);
+    if (cmdParsed.isExplicitCommandQuery) {
+        const size_t cmdLimit = (std::min<size_t>)(200u, (std::max<size_t>)(offlineLimit, 50u));
+        auto cmdResults = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
+            cmdParsed.cleanQuery, cmdLimit, /*allowEmptyQuery=*/true,
+            isPreferChineseLanguageFromConfig(), cmdParsed.settingsOnly);
+        tools3000::search::LauncherFrecencyStore::instance().applyToResults(cmdResults);
+        tools3000::search::FusionOptions opts;
+        opts.profile = tools3000::search::RankingProfile::LauncherFirst;
+        opts.maxTotalResults = cmdLimit;
+        return tools3000::search::fuseSearchResults(
+            nlohmann::json::array(), nlohmann::json::array(), cmdResults, nlohmann::json::array(), opts);
+    }
+    const auto appParsed = tools3000::search::InstalledAppIndex::parseAppQuery(query);
+    if (appParsed.isExplicitAppQuery) {
+        auto appResults = tools3000::search::InstalledAppIndex::instance().searchLocalApps(
+            appParsed.cleanQuery, offlineLimit, /*allowEmptyQuery=*/true);
+        nlohmann::json cmdResults = appParsed.cleanQuery.empty()
+            ? nlohmann::json::array()
+            : tools3000::search::SystemCommandCatalog::searchCommandsToJson(
+                  appParsed.cleanQuery, 12u, /*allowEmptyQuery=*/false, isPreferChineseLanguageFromConfig());
+        auto& frecencyStore = tools3000::search::LauncherFrecencyStore::instance();
+        frecencyStore.applyToResults(appResults);
+        frecencyStore.applyToResults(cmdResults);
+        tools3000::search::FusionOptions opts;
+        opts.profile = tools3000::search::RankingProfile::LauncherFirst;
+        opts.maxTotalResults = offlineLimit;
+        return tools3000::search::fuseSearchResults(
+            nlohmann::json::array(), appResults, cmdResults, nlohmann::json::array(), opts);
+    }
+    const bool hasFolderScope = params.contains("folderScope") && params["folderScope"].is_string() &&
+        !params["folderScope"].get_ref<const std::string&>().empty();
+    const auto scParsed = tools3000::search::InstalledAppIndex::parseShortcutQuery(query);
+    if (scParsed.isExplicitShortcutQuery && !hasFolderScope && (g_searchPipe.empty() || !isAnySearchPipeReady(1))) {
+        auto scResults = tools3000::search::InstalledAppIndex::instance().searchLocalShortcuts(
+            scParsed.cleanQuery, offlineLimit, /*allowEmptyQuery=*/true);
+        tools3000::search::LauncherFrecencyStore::instance().applyToResults(scResults);
+        tools3000::search::FusionOptions opts;
+        opts.profile = tools3000::search::RankingProfile::LauncherFirst;
+        opts.maxTotalResults = offlineLimit;
+        return tools3000::search::fuseSearchResults(
+            nlohmann::json::array(), nlohmann::json::array(), nlohmann::json::array(),
+            nlohmann::json::array(), opts, scResults);
+    }
+    return std::nullopt;
 }
 
 static std::vector<std::string> readResultTypeOrderFromConfig() {
@@ -1724,86 +1934,11 @@ public:
                 ? (std::min<uint64_t>)(params["limit"].get<uint64_t>(), 200u)
                 : 80u;
             const size_t safeOfflineLimit = static_cast<size_t>(offlineLimit == 0 ? 80u : offlineLimit);
-
-            // ── 1. 浏览器书签离线直搜 (`b:` / `bm:` 前缀，0ms 响应，绝不拉起全盘索引服务；`b:\` / `b:/` 严格放行盘符) ──
-            const auto bmParsed = tools3000::search::BrowserBookmarkIndex::parseBookmarkQuery(query);
-            if (bmParsed.isExplicitBookmarkQuery) {
+            {
                 const auto t0 = std::chrono::steady_clock::now();
-                const auto bmFilter = readBookmarkFilterFromConfig();
-                auto bmResults = tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
-                    bmParsed.cleanQuery, safeOfflineLimit, 1, &bmFilter);
-                tools3000::search::LauncherFrecencyStore::instance().applyToResults(bmResults);
-                if (bmResults.is_array() && bmResults.size() > 1) {
-                    std::stable_sort(bmResults.begin(), bmResults.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
-                        const double fa = a.value("frecencyScore", 0.0);
-                        const double fb = b.value("frecencyScore", 0.0);
-                        if (fa != fb) return fa > fb;
-                        return a.value("matchRank", 0) > b.value("matchRank", 0);
-                    });
+                if (auto offlineHits = tryRunExplicitOfflineQuery(query, params, safeOfflineLimit, true)) {
+                    return makeOfflineResponse(std::move(*offlineHits), t0);
                 }
-                return makeOfflineResponse(std::move(bmResults), t0);
-            }
-
-            // ── 2. 极客系统命令 & Windows 10/11 系统设置离线直搜 (`cmd:` / `set:` / `setting:` / `settings:` 前缀，0ms 响应，绝不拉起全盘索引服务) ──
-            const auto cmdParsed = tools3000::search::SystemCommandCatalog::parseCommandQuery(query);
-            if (cmdParsed.isExplicitCommandQuery) {
-                const auto t0 = std::chrono::steady_clock::now();
-                const size_t explicitCmdLimit = (std::min<size_t>)(
-                    200u, (std::max<size_t>)(safeOfflineLimit, 50u));
-                auto cmdResults = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
-                    cmdParsed.cleanQuery, explicitCmdLimit, /*allowEmptyQuery=*/true,
-                    isPreferChineseLanguageFromConfig(), cmdParsed.settingsOnly);
-                tools3000::search::LauncherFrecencyStore::instance().applyToResults(cmdResults);
-                tools3000::search::FusionOptions opts;
-                opts.profile = tools3000::search::RankingProfile::LauncherFirst;
-                opts.maxTotalResults = explicitCmdLimit;
-                auto sorted = tools3000::search::fuseSearchResults(
-                    nlohmann::json::array(), nlohmann::json::array(), cmdResults, nlohmann::json::array(), opts);
-                return makeOfflineResponse(std::move(sorted), t0);
-            }
-
-            // ── 3. 本地应用离线直搜 (`app:` 前缀，0ms 响应，绝不拉起全盘索引服务) ──
-            // 有查询词时同步混排系统命令，使「应用」分类与工具提示语义 100% 一致
-            const auto appParsed = tools3000::search::InstalledAppIndex::parseAppQuery(query);
-            if (appParsed.isExplicitAppQuery) {
-                const auto t0 = std::chrono::steady_clock::now();
-                auto appResults = tools3000::search::InstalledAppIndex::instance().searchLocalApps(
-                    appParsed.cleanQuery, safeOfflineLimit, /*allowEmptyQuery=*/true);
-                nlohmann::json cmdResults = nlohmann::json::array();
-                if (!appParsed.cleanQuery.empty()) {
-                    cmdResults = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
-                        appParsed.cleanQuery, 12u, /*allowEmptyQuery=*/false,
-                        isPreferChineseLanguageFromConfig());
-                }
-                auto& frecencyStore = tools3000::search::LauncherFrecencyStore::instance();
-                frecencyStore.applyToResults(appResults);
-                frecencyStore.applyToResults(cmdResults);
-                tools3000::search::FusionOptions opts;
-                opts.profile = tools3000::search::RankingProfile::LauncherFirst;
-                opts.maxTotalResults = safeOfflineLimit;
-                auto sorted = tools3000::search::fuseSearchResults(
-                    nlohmann::json::array(), appResults, cmdResults, nlohmann::json::array(), opts);
-                return makeOfflineResponse(std::move(sorted), t0);
-            }
-
-            // ── 4. 本地快捷方式离线直搜 (`lnk:` / `shortcut:` / `shortcuts:` / `快捷方式:`)：服务离线时 0 唤醒直接返回桌面 + 自定义目录多级快捷方式 ──
-            const bool reqHasFolderScope = params.contains("folderScope") &&
-                params["folderScope"].is_string() &&
-                !params["folderScope"].get_ref<const std::string&>().empty();
-            const auto scParsed = tools3000::search::InstalledAppIndex::parseShortcutQuery(query);
-            if (scParsed.isExplicitShortcutQuery && !reqHasFolderScope &&
-                (g_searchPipe.empty() || !isAnySearchPipeReady(1))) {
-                const auto t0 = std::chrono::steady_clock::now();
-                auto scResults = tools3000::search::InstalledAppIndex::instance().searchLocalShortcuts(
-                    scParsed.cleanQuery, safeOfflineLimit, /*allowEmptyQuery=*/true);
-                tools3000::search::LauncherFrecencyStore::instance().applyToResults(scResults);
-                tools3000::search::FusionOptions opts;
-                opts.profile = tools3000::search::RankingProfile::LauncherFirst;
-                opts.maxTotalResults = safeOfflineLimit;
-                auto sorted = tools3000::search::fuseSearchResults(
-                    nlohmann::json::array(), nlohmann::json::array(), nlohmann::json::array(),
-                    nlohmann::json::array(), opts, scResults);
-                return makeOfflineResponse(std::move(sorted), t0);
             }
 
             // Expand desktop user environment variables (`%APPDATA%`, `%LOCALAPPDATA%`,
@@ -1821,63 +1956,10 @@ public:
             }
 
             nlohmann::json normalized = params;
-            {
-                std::vector<std::string> mergedExcludes;
-                std::unordered_set<std::string> seenLowerEx;
-                const auto appendExclude = [&](const std::string& rawItem) {
-                    const std::string expanded = expandClientUserEnvUtf8(
-                        rawItem,
-                        tools3000::service::search_limits::MaxExcludeUtf8Bytes);
-                    if (expanded.empty() ||
-                        expanded.size() > tools3000::service::search_limits::MaxExcludeUtf8Bytes) {
-                        return;
-                    }
-                    std::string key = expanded;
-                    std::replace(key.begin(), key.end(), '/', '\\');
-                    while (key.size() > 3 && key.back() == '\\') key.pop_back();
-                    std::transform(key.begin(), key.end(), key.begin(),
-                                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                    if (seenLowerEx.insert(key).second &&
-                        mergedExcludes.size() < tools3000::service::search_limits::MaxExcludeItems) {
-                        mergedExcludes.push_back(expanded);
-                    }
-                };
-                if (normalized.contains("excludes") && normalized["excludes"].is_array()) {
-                    for (const auto& exItem : normalized["excludes"]) {
-                        if (exItem.is_string()) {
-                            appendExclude(exItem.get<std::string>());
-                        }
-                    }
-                }
-                // 服务端兜底合并全局持久化自定义排除文件夹与排除文件类型，确保所有入口（搜索框/全文搜索/外部 API）全域屏蔽一致
-                for (const auto& customPath : getCustomExcludedPathsFromConfig()) {
-                    appendExclude(customPath);
-                }
-                for (const auto& fileRule : getCustomExcludedFilePatternsFromConfig()) {
-                    appendExclude(encodeFileExclusionRuleForMatcher(fileRule));
-                }
-                if (!mergedExcludes.empty()) {
-                    normalized["excludes"] = std::move(mergedExcludes);
-                }
+            if (auto mergedExcludes = buildEffectiveSearchExcludes(normalized, query); !mergedExcludes.empty()) {
+                normalized["excludes"] = std::move(mergedExcludes);
             }
-            {
-                auto& cfg = tools3000::core::ConfigManager::instance();
-                if (!normalized.contains("pinyinEnabled") || !normalized["pinyinEnabled"].is_boolean()) {
-                    normalized["pinyinEnabled"] = tools3000::search::resolveEffectivePinyinEnabled(cfg);
-                }
-                if (!normalized.contains("matchPath") || !normalized["matchPath"].is_boolean()) {
-                    normalized["matchPath"] = cfg.get<bool>("/search/matchPath", false);
-                }
-                if (!normalized.contains("caseSensitive") || !normalized["caseSensitive"].is_boolean()) {
-                    normalized["caseSensitive"] = cfg.get<bool>("/search/caseSensitive", false);
-                }
-                if (!normalized.contains("excludeHidden") || !normalized["excludeHidden"].is_boolean()) {
-                    normalized["excludeHidden"] = cfg.get<bool>("/search/excludeHidden", false);
-                }
-                if (!normalized.contains("excludeSystem") || !normalized["excludeSystem"].is_boolean()) {
-                    normalized["excludeSystem"] = cfg.get<bool>("/search/excludeSystem", false);
-                }
-            }
+            applySearchQueryConfigDefaults(normalized);
 
             // 合并前端局部自定义/禁用后缀与 ConfigManager 中的内容格式偏好
             {
@@ -2100,80 +2182,10 @@ public:
             };
 
             if (!query.empty()) {
-                const auto bmParsed = tools3000::search::BrowserBookmarkIndex::parseBookmarkQuery(query);
-                if (bmParsed.isExplicitBookmarkQuery) {
-                    const auto t0 = std::chrono::steady_clock::now();
-                    const auto bmFilter = readBookmarkFilterFromConfig();
-                    auto bmResults = tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
-                        bmParsed.cleanQuery, 200u, 1, &bmFilter);
-                    tools3000::search::LauncherFrecencyStore::instance().applyToResults(bmResults);
-                    if (bmResults.is_array() && bmResults.size() > 1) {
-                        std::stable_sort(bmResults.begin(), bmResults.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
-                            const double fa = a.value("frecencyScore", 0.0);
-                            const double fb = b.value("frecencyScore", 0.0);
-                            if (fa != fb) return fa > fb;
-                            return a.value("matchRank", 0) > b.value("matchRank", 0);
-                        });
-                    }
-                    return makeOfflineViewportResp(std::move(bmResults), t0);
+                const auto t0 = std::chrono::steady_clock::now();
+                if (auto offlineHits = tryRunExplicitOfflineQuery(query, params, 200u, false)) {
+                    return makeOfflineViewportResp(std::move(*offlineHits), t0);
                 }
-
-                const auto cmdParsed = tools3000::search::SystemCommandCatalog::parseCommandQuery(query);
-                if (cmdParsed.isExplicitCommandQuery) {
-                    const auto t0 = std::chrono::steady_clock::now();
-                    auto cmdResults = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
-                        cmdParsed.cleanQuery, 200u, /*allowEmptyQuery=*/true,
-                        isPreferChineseLanguageFromConfig(), cmdParsed.settingsOnly);
-                    tools3000::search::LauncherFrecencyStore::instance().applyToResults(cmdResults);
-                    tools3000::search::FusionOptions opts;
-                    opts.profile = tools3000::search::RankingProfile::LauncherFirst;
-                    opts.maxTotalResults = 200u;
-                    auto sorted = tools3000::search::fuseSearchResults(
-                        nlohmann::json::array(), nlohmann::json::array(), cmdResults, nlohmann::json::array(), opts);
-                    return makeOfflineViewportResp(std::move(sorted), t0);
-                }
-
-                const auto appParsed = tools3000::search::InstalledAppIndex::parseAppQuery(query);
-                if (appParsed.isExplicitAppQuery) {
-                    const auto t0 = std::chrono::steady_clock::now();
-                    auto appResults = tools3000::search::InstalledAppIndex::instance().searchLocalApps(
-                        appParsed.cleanQuery, 200u, /*allowEmptyQuery=*/true);
-                    nlohmann::json cmdResults = nlohmann::json::array();
-                    if (!appParsed.cleanQuery.empty()) {
-                        cmdResults = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
-                            appParsed.cleanQuery, 12u, /*allowEmptyQuery=*/false,
-                            isPreferChineseLanguageFromConfig());
-                    }
-                    auto& frecencyStore = tools3000::search::LauncherFrecencyStore::instance();
-                    frecencyStore.applyToResults(appResults);
-                    frecencyStore.applyToResults(cmdResults);
-                    tools3000::search::FusionOptions opts;
-                    opts.profile = tools3000::search::RankingProfile::LauncherFirst;
-                    opts.maxTotalResults = 200u;
-                    auto sorted = tools3000::search::fuseSearchResults(
-                        nlohmann::json::array(), appResults, cmdResults, nlohmann::json::array(), opts);
-                    return makeOfflineViewportResp(std::move(sorted), t0);
-                }
-
-                const bool vpHasFolderScope = params.contains("folderScope") &&
-                    params["folderScope"].is_string() &&
-                    !params["folderScope"].get_ref<const std::string&>().empty();
-                const auto scParsed = tools3000::search::InstalledAppIndex::parseShortcutQuery(query);
-                if (scParsed.isExplicitShortcutQuery && !vpHasFolderScope &&
-                    (g_searchPipe.empty() || !isAnySearchPipeReady(1))) {
-                    const auto t0 = std::chrono::steady_clock::now();
-                    auto scResults = tools3000::search::InstalledAppIndex::instance().searchLocalShortcuts(
-                        scParsed.cleanQuery, 200u, /*allowEmptyQuery=*/true);
-                    tools3000::search::LauncherFrecencyStore::instance().applyToResults(scResults);
-                    tools3000::search::FusionOptions opts;
-                    opts.profile = tools3000::search::RankingProfile::LauncherFirst;
-                    opts.maxTotalResults = 200u;
-                    auto sorted = tools3000::search::fuseSearchResults(
-                        nlohmann::json::array(), nlohmann::json::array(), nlohmann::json::array(),
-                        nlohmann::json::array(), opts, scResults);
-                    return makeOfflineViewportResp(std::move(sorted), t0);
-                }
-
                 query = expandClientUserEnvUtf8(query, tools3000::service::search_limits::MaxQueryUtf8Bytes);
             }
 
@@ -2186,55 +2198,12 @@ public:
             nlohmann::json req = params;
             req["action"] = "openViewport";
             req["query"] = query;
-            {
-                std::vector<std::string> mergedExcludes;
-                std::unordered_set<std::string> seenLowerEx;
-                const auto appendExclude = [&](const std::string& rawItem) {
-                    const std::string expanded = expandClientUserEnvUtf8(
-                        rawItem, tools3000::service::search_limits::MaxExcludeUtf8Bytes);
-                    if (expanded.empty() || expanded.size() > tools3000::service::search_limits::MaxExcludeUtf8Bytes) return;
-                    std::string key = expanded;
-                    std::replace(key.begin(), key.end(), '/', '\\');
-                    while (key.size() > 3 && key.back() == '\\') key.pop_back();
-                    std::transform(key.begin(), key.end(), key.begin(),
-                                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                    if (seenLowerEx.insert(key).second &&
-                        mergedExcludes.size() < tools3000::service::search_limits::MaxExcludeItems) {
-                        mergedExcludes.push_back(expanded);
-                    }
-                };
-                if (req.contains("excludes") && req["excludes"].is_array()) {
-                    for (const auto& exItem : req["excludes"]) {
-                        if (exItem.is_string()) appendExclude(exItem.get<std::string>());
-                    }
-                }
-                for (const auto& customPath : getCustomExcludedPathsFromConfig()) {
-                    appendExclude(customPath);
-                }
-                for (const auto& fileRule : getCustomExcludedFilePatternsFromConfig()) {
-                    appendExclude(encodeFileExclusionRuleForMatcher(fileRule));
-                }
-                if (!mergedExcludes.empty()) {
-                    req["excludes"] = std::move(mergedExcludes);
-                }
+            if (auto mergedExcludes = buildEffectiveSearchExcludes(req, query); !mergedExcludes.empty()) {
+                req["excludes"] = std::move(mergedExcludes);
             }
+            applySearchQueryConfigDefaults(req);
             {
                 auto& cfg = tools3000::core::ConfigManager::instance();
-                if (!req.contains("pinyinEnabled") || !req["pinyinEnabled"].is_boolean()) {
-                    req["pinyinEnabled"] = tools3000::search::resolveEffectivePinyinEnabled(cfg);
-                }
-                if (!req.contains("matchPath") || !req["matchPath"].is_boolean()) {
-                    req["matchPath"] = cfg.get<bool>("/search/matchPath", false);
-                }
-                if (!req.contains("caseSensitive") || !req["caseSensitive"].is_boolean()) {
-                    req["caseSensitive"] = cfg.get<bool>("/search/caseSensitive", false);
-                }
-                if (!req.contains("excludeHidden") || !req["excludeHidden"].is_boolean()) {
-                    req["excludeHidden"] = cfg.get<bool>("/search/excludeHidden", false);
-                }
-                if (!req.contains("excludeSystem") || !req["excludeSystem"].is_boolean()) {
-                    req["excludeSystem"] = cfg.get<bool>("/search/excludeSystem", false);
-                }
                 const auto vpFilterOpts = tools3000::search::resolveViewportFilterOptions(
                     req,
                     readDisabledResultTypesFromConfig(),
@@ -2687,12 +2656,15 @@ public:
             std::string excludePatterns = cfg.get<std::string>("/search/excludePatterns", "$Recycle.Bin,System Volume Information,node_modules,.git,__pycache__");
             bool excludeHidden = cfg.get<bool>("/search/excludeHidden", false);
             bool excludeSystem = cfg.get<bool>("/search/excludeSystem", false);
+            bool excludeSystemMetadata = readExcludeSystemMetadataFromConfig();
             bool autoBypassFullscreen = cfg.get<bool>("/search/autoBypassFullscreen", true);
             bool hideOnBlur = cfg.get<bool>("/search/hideOnBlur", false);
             bool hideOnOpen = cfg.get<bool>("/search/hideOnOpen", false);
             bool clearQueryOnShow = cfg.get<bool>("/search/clearQueryOnShow", false);
             bool autoScopeActiveFolder = cfg.get<bool>("/search/autoScopeActiveFolder", false);
             bool explorerTypeToSearch = cfg.get<bool>("/search/explorerTypeToSearch", false);
+            bool contextMenuFolderSearch = tools3000::core::ShellIntegrationManager::isActionEnabled(
+                tools3000::core::ShellContextAction::SearchFolder);
             bool catDoc = cfg.get<bool>("/search/contentCategory_doc", true);
             bool catCode = cfg.get<bool>("/search/contentCategory_code", true);
             bool catDesign = cfg.get<bool>("/search/contentCategory_design", true);
@@ -2786,6 +2758,38 @@ public:
                     uiPreferences["showPinnedItemsOnEmpty"].is_boolean()
                 ? uiPreferences["showPinnedItemsOnEmpty"].get<bool>()
                 : true;
+            const auto hiddenCategories = uiPreferences.contains("hiddenCategories")
+                ? normalizeHiddenCategoriesJson(uiPreferences["hiddenCategories"])
+                : normalizeHiddenCategoriesJson(cfg.get<nlohmann::json>("/search/hiddenCategories", nlohmann::json::array()));
+            const bool stylePresetChosen = uiPreferences.contains("stylePresetChosen") &&
+                    uiPreferences["stylePresetChosen"].is_boolean()
+                ? uiPreferences["stylePresetChosen"].get<bool>()
+                : false;
+
+            // 全新安装默认 "quick_launch"（0ms 秒开契合 DEMAND_START）；老用户已落盘的 emptyQueryMode/emptyQueryShowAll/showAllOnEmpty 保持不篡改
+            std::string emptyQueryMode;
+            if (uiPreferences.contains("emptyQueryMode") && uiPreferences["emptyQueryMode"].is_string()) {
+                emptyQueryMode = normalizeEmptyQueryModeStr(uiPreferences["emptyQueryMode"].get<std::string>());
+            }
+            if (emptyQueryMode.empty() && cfg.has("/search/emptyQueryMode")) {
+                emptyQueryMode = normalizeEmptyQueryModeStr(cfg.get<std::string>("/search/emptyQueryMode", ""));
+            }
+            bool emptyQueryShowAll = false;
+            if (!emptyQueryMode.empty()) {
+                emptyQueryShowAll = (emptyQueryMode == "all_files");
+            } else if (uiPreferences.contains("emptyQueryShowAll") && uiPreferences["emptyQueryShowAll"].is_boolean()) {
+                emptyQueryShowAll = uiPreferences["emptyQueryShowAll"].get<bool>();
+                emptyQueryMode = emptyQueryShowAll ? "all_files" : "quick_launch";
+            } else if (uiPreferences.contains("showAllOnEmpty") && uiPreferences["showAllOnEmpty"].is_boolean()) {
+                emptyQueryShowAll = uiPreferences["showAllOnEmpty"].get<bool>();
+                emptyQueryMode = emptyQueryShowAll ? "all_files" : "quick_launch";
+            } else if (cfg.has("/search/showAllOnEmpty")) {
+                emptyQueryShowAll = cfg.get<bool>("/search/showAllOnEmpty", false);
+                emptyQueryMode = emptyQueryShowAll ? "all_files" : "quick_launch";
+            } else {
+                emptyQueryMode = "quick_launch";
+                emptyQueryShowAll = false;
+            }
 
             if (!uiPreferences.contains("searchMode")) {
                 uiPreferences["searchMode"] = defaultSearchMode;
@@ -2795,7 +2799,12 @@ public:
             }
             uiPreferences["maxResultLimit"] = maxResults;
             uiPreferences["excludeHidden"] = excludeHidden;
+            uiPreferences["excludeSystemMetadata"] = excludeSystemMetadata;
             uiPreferences["excludeGitAndModules"] = excludeGitAndModules;
+            uiPreferences["hiddenCategories"] = hiddenCategories;
+            uiPreferences["stylePresetChosen"] = stylePresetChosen;
+            uiPreferences["emptyQueryMode"] = emptyQueryMode;
+            uiPreferences["emptyQueryShowAll"] = emptyQueryShowAll;
             uiPreferences["pinnedSearches"] = pinnedSearches;
             uiPreferences["pinnedItems"] = pinnedItems;
             uiPreferences["pinnedCategories"] = pinnedCategories;
@@ -2848,6 +2857,7 @@ public:
                 {"customExcludedFilePatterns", customExcludedFilePatterns},
                 {"excludeHidden", excludeHidden},
                 {"excludeSystem", excludeSystem},
+                {"excludeSystemMetadata", excludeSystemMetadata},
                 {"excludeGitAndModules", excludeGitAndModules},
                 {"pinnedSearches", std::move(pinnedSearches)},
                 {"pinnedItems", std::move(pinnedItems)},
@@ -2860,6 +2870,7 @@ public:
                 {"clearQueryOnShow", clearQueryOnShow},
                 {"autoScopeActiveFolder", autoScopeActiveFolder},
                 {"explorerTypeToSearch", explorerTypeToSearch},
+                {"contextMenuFolderSearch", contextMenuFolderSearch},
                 {"iconStyle", iconStyle},
                 {"includeBookmarks", includeBookmarks},
                 {"excludedBookmarkBrowsers", bmFilterCfg.excludedBrowsers},
@@ -2966,6 +2977,11 @@ public:
             if (params.contains("excludeSystem") && params["excludeSystem"].is_boolean()) {
                 searchPatch["excludeSystem"] = params["excludeSystem"].get<bool>();
             }
+            if (params.contains("excludeSystemMetadata") && params["excludeSystemMetadata"].is_boolean()) {
+                const bool exSysMeta = params["excludeSystemMetadata"].get<bool>();
+                searchPatch["excludeSystemMetadata"] = exSysMeta;
+                uiPrefPatch["excludeSystemMetadata"] = exSysMeta;
+            }
             if (params.contains("excludeGitAndModules") && params["excludeGitAndModules"].is_boolean()) {
                 const bool exGit = params["excludeGitAndModules"].get<bool>();
                 searchPatch["excludeGitAndModules"] = exGit;
@@ -3033,6 +3049,16 @@ public:
                 searchPatch["explorerTypeToSearch"] = updatedExplorerTypeToSearch;
                 hasExplorerTypeToSearchUpdate = true;
             }
+            bool hasContextMenuFolderSearchUpdate = false;
+            bool updatedContextMenuFolderSearch = false;
+            const bool prevContextMenuFolderSearch =
+                tools3000::core::ShellIntegrationManager::isActionEnabled(
+                    tools3000::core::ShellContextAction::SearchFolder);
+            if (params.contains("contextMenuFolderSearch") && params["contextMenuFolderSearch"].is_boolean()) {
+                updatedContextMenuFolderSearch = params["contextMenuFolderSearch"].get<bool>();
+                searchPatch["contextMenuFolderSearch"] = updatedContextMenuFolderSearch;
+                hasContextMenuFolderSearchUpdate = true;
+            }
             if (params.contains("iconStyle") && params["iconStyle"].is_string()) {
                 searchPatch["iconStyle"] = params["iconStyle"].get<std::string>();
             }
@@ -3050,7 +3076,7 @@ public:
             const bool hasExplicitResultTypeOrder =
                 params.contains("resultTypeOrder") && params["resultTypeOrder"].is_array();
             if (params.contains("rankingProfile") && params["rankingProfile"].is_string()) {
-                const auto parsedProfile = tools3000::search::parseRankingProfile(
+                const auto parsedProfile = parseRankingProfileWithAliases(
                     params["rankingProfile"].get<std::string>());
                 searchPatch["rankingProfile"] = tools3000::search::rankingProfileToString(parsedProfile);
                 if (!hasExplicitResultTypeOrder) {
@@ -3233,6 +3259,31 @@ public:
                     searchPatch["excludeHidden"] = exHidden;
                     uiPrefPatch["excludeHidden"] = exHidden;
                 }
+                if (!params.contains("excludeSystemMetadata") &&
+                    incomingUi.contains("excludeSystemMetadata") && incomingUi["excludeSystemMetadata"].is_boolean()) {
+                    const bool exSysMeta = incomingUi["excludeSystemMetadata"].get<bool>();
+                    searchPatch["excludeSystemMetadata"] = exSysMeta;
+                    uiPrefPatch["excludeSystemMetadata"] = exSysMeta;
+                }
+                if (incomingUi.contains("hiddenCategories") && incomingUi["hiddenCategories"].is_array()) {
+                    uiPrefPatch["hiddenCategories"] = normalizeHiddenCategoriesJson(incomingUi["hiddenCategories"]);
+                }
+                if (incomingUi.contains("stylePresetChosen") && incomingUi["stylePresetChosen"].is_boolean()) {
+                    uiPrefPatch["stylePresetChosen"] = incomingUi["stylePresetChosen"].get<bool>();
+                }
+                if (incomingUi.contains("emptyQueryMode") && incomingUi["emptyQueryMode"].is_string()) {
+                    const std::string normMode = normalizeEmptyQueryModeStr(incomingUi["emptyQueryMode"].get<std::string>());
+                    if (!normMode.empty()) {
+                        uiPrefPatch["emptyQueryMode"] = normMode;
+                        if (!incomingUi.contains("emptyQueryShowAll")) {
+                            uiPrefPatch["emptyQueryShowAll"] = (normMode == "all_files");
+                        }
+                    }
+                } else if (incomingUi.contains("emptyQueryShowAll") && incomingUi["emptyQueryShowAll"].is_boolean()) {
+                    const bool showAll = incomingUi["emptyQueryShowAll"].get<bool>();
+                    uiPrefPatch["emptyQueryShowAll"] = showAll;
+                    uiPrefPatch["emptyQueryMode"] = showAll ? "all_files" : "quick_launch";
+                }
                 if (!params.contains("excludeGitAndModules") &&
                     incomingUi.contains("excludeGitAndModules") && incomingUi["excludeGitAndModules"].is_boolean()) {
                     const bool exGit = incomingUi["excludeGitAndModules"].get<bool>();
@@ -3300,6 +3351,17 @@ public:
             if (!patch.empty() && !cfg.mergePatch(patch, "/search")) {
                 hotkeyTx.rollback();
                 return {{"success", false}, {"error", "failed to persist search settings"}};
+            }
+
+            if (hasContextMenuFolderSearchUpdate) {
+                if (!tools3000::core::ShellIntegrationManager::setActionEnabled(
+                        tools3000::core::ShellContextAction::SearchFolder,
+                        updatedContextMenuFolderSearch)) {
+                    (void)cfg.set<bool>("/search/contextMenuFolderSearch", prevContextMenuFolderSearch);
+                    LOG_WARN("SearchPlugin: failed to update Explorer folder search context menu, enabled={}",
+                             updatedContextMenuFolderSearch);
+                    return {{"success", false}, {"error", "failed to update Explorer context menu"}};
+                }
             }
 
             if (hasPortableDirsUpdate) {
@@ -3651,4 +3713,20 @@ extern "C" __declspec(dllexport) tools3000::core::IPlugin* CreatePlugin() {
 
 extern "C" __declspec(dllexport) std::uint32_t GetPluginAbiVersion() {
     return tools3000::core::CurrentPluginAbiVersion;
+}
+
+extern "C" __declspec(dllexport) std::size_t Tools3000Search_ResolveEffectiveExcludesForTest(
+    const char* paramsJson, const char* queryUtf8, char* outBuf, std::size_t outBufSize) {
+    nlohmann::json params = nlohmann::json::object();
+    if (paramsJson != nullptr && paramsJson[0] != '\0') {
+        try { params = nlohmann::json::parse(paramsJson); } catch (...) {}
+    }
+    const std::string query = (queryUtf8 != nullptr) ? std::string(queryUtf8) : std::string{};
+    const std::string dumped = nlohmann::json(buildEffectiveSearchExcludes(params, query)).dump();
+    if (outBuf != nullptr && outBufSize > 0) {
+        const std::size_t n = (std::min)(dumped.size(), outBufSize - 1);
+        std::memcpy(outBuf, dumped.data(), n);
+        outBuf[n] = '\0';
+    }
+    return dumped.size();
 }

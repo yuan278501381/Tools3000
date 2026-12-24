@@ -1064,11 +1064,18 @@ impl SettingsAppView {
                             .child(section_heading(i18n::tr_zh_str("离线 AI 模型仓库（全本地推理，零数据上传）"), pal).text_start_dir())
                             .when(!ocr_model_dir.is_empty(), |r| {
                                 let dir_open = ocr_model_dir.clone();
+                                let dir_tip = fmt_bilingual(
+                                    "打开离线模型目录：{{dir}}",
+                                    "Open offline models folder: {{dir}}",
+                                    &[("dir", ocr_model_dir.as_str())],
+                                );
                                 r.child(
                                     std_button("ocr-open-model-dir", i18n::tr_zh_str("打开模型目录"), BTN_H_COMPACT)
-                                        .ghost()
+                                        .outline()
+                                        .px(crate::typography::spx(10.0))
                                         .flex_shrink_0()
                                         .icon(t3k_btn_icon("folder-open"))
+                                        .tooltip(dir_tip)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.invoke_host_action(
                                                 "system.openFolder",
@@ -1088,16 +1095,18 @@ impl SettingsAppView {
                                 .px(px(2.0))
                                 .gap(px(5.0))
                                 .items_center()
-                                .child(lucide_svg("folder", 12.5).text_color(pal.text_muted))
+                                .child(lucide_svg("folder", 12.5).flex_shrink_0().text_color(pal.text_muted))
                                 .child(
-                                    truncated_text_with_tooltip(
-                                        "ocr-model-dir-path",
-                                        i18n::tr_zh_fmt_str("本地存储目录：{{ocr_model_dir}}", &[("ocr_model_dir", &format!("{}", ocr_model_dir))]),
-                                        11.8,
-                                        FontWeight::MEDIUM,
-                                        pal.text_muted,
-                                    )
-                                    .flex_1(),
+                                    div()
+                                        .max_w(px(520.0))
+                                        .min_w_0()
+                                        .child(truncated_text_with_tooltip(
+                                            "ocr-model-dir-path",
+                                            i18n::tr_zh_fmt_str("本地存储目录：{{ocr_model_dir}}", &[("ocr_model_dir", &format!("{}", ocr_model_dir))]),
+                                            11.8,
+                                            FontWeight::MEDIUM,
+                                            pal.text_muted,
+                                        )),
                                 ),
                         )
                     })

@@ -4,6 +4,19 @@
 
 use super::*;
 
+/// 精简规则列表中的冗长描述文本，避免与左侧手势轨迹/动作名称重复导致行行 `...` 截断
+fn condense_gesture_rule_desc(raw_desc: &str, action_name: &str) -> String {
+    let t = raw_desc.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case(action_name.trim()) { return String::new(); }
+    let prefixes = [
+        i18n::t_or_str("", "按住右键向上滚动滚轮", "Hold right button and scroll up to "),
+        i18n::t_or_str("", "按住右键向下滚动滚轮", "Hold right button and scroll down to "),
+        i18n::t_or_str("", "按住右键", "Hold right button to "),
+    ];
+    let s = prefixes.iter().find_map(|p| t.strip_prefix(p.as_str())).unwrap_or(t).trim();
+    if s.is_empty() || s.eq_ignore_ascii_case(action_name.trim()) { String::new() } else { s.to_string() }
+}
+
 impl SettingsAppView {
     /// 鼠标手势 Tab 1「手势规则」世界级 Master-Detail 工作台：
     /// 左侧作用目标树（全局 / 免打扰禁用 / 指定应用 / 特殊区域）+ 右侧一体化目标头栏、紧凑触发药丸条与列对齐手势表
@@ -289,9 +302,9 @@ impl SettingsAppView {
         let cat_specs: [(&'static str, String); 9] = [
             ("all", i18n::tr_zh_str("全部")),
             ("right", i18n::tr_zh_str("右键")),
-            ("shape", i18n::tr_zh_str("自由形状")),
+            ("shape", i18n::t_or_str("", "形状", "Shapes")),
             ("rocker", i18n::t_or_str("gesture.category.rocker", "摇杆", "Rocker")),
-            ("suffix", i18n::t_or_str("gesture.category.suffix", "末端组合", "Suffix Combo")),
+            ("suffix", i18n::t_or_str("", "组合", "Combos")),
             ("middle", i18n::tr_zh_str("中键")),
             ("xbutton", i18n::tr_zh_str("侧键")),
             ("edge", i18n::tr_zh_str("边缘")),
@@ -2089,11 +2102,11 @@ impl SettingsAppView {
                 let use_wide_5col = table_mode == GestureTableLayoutMode::WideFiveCol;
                 let use_medium_2row = table_mode == GestureTableLayoutMode::MediumStackedContent;
                 let use_narrow_card = table_mode == GestureTableLayoutMode::NarrowCard;
-                let col_track_w = crate::typography::spx(if use_wide_5col { 158.0 } else { 146.0 });
-                let col_exec_w = crate::typography::spx(186.0);
-                let col_sw_w = crate::typography::spx(56.0);
-                let col_ops_w = crate::typography::spx(104.0);
-                let col_right_combined_w = crate::typography::spx(152.0);
+                let col_track_w = crate::typography::spx(if use_wide_5col { 138.0 } else { 130.0 });
+                let col_exec_w = crate::typography::spx(150.0);
+                let col_sw_w = crate::typography::spx(48.0);
+                let col_ops_w = crate::typography::spx(94.0);
+                let col_right_combined_w = crate::typography::spx(142.0);
 
                 let app_inherit_toolbar_el =
                     self.render_app_inheritance_toolbar(&active_profile_name, inherit_summary, pal, cx);
@@ -2133,6 +2146,7 @@ impl SettingsAppView {
                                         24.0,
                                         pal,
                                     )
+                                    .px(px(8.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.gesture_filter_cat = next_cat;
                                         cx.notify();
@@ -2651,12 +2665,13 @@ impl SettingsAppView {
                                 let action_val = m.get("action").cloned().unwrap_or_else(|| json!({}));
                                 let atype = action_val.get("type").and_then(Value::as_i64).unwrap_or(-1);
                                 let (aname, abdg, adet) = format_gesture_action_summary(&action_val, &self.domains);
-                                let adesc = localize_gesture_preset_text(
+                                let adesc_raw = localize_gesture_preset_text(
                                     action_val
                                         .get("description")
                                         .and_then(Value::as_str)
                                         .unwrap_or(""),
                                 );
+                                let adesc = condense_gesture_rule_desc(&adesc_raw, &aname);
                                 let (pfx, pretty_track) = self.format_gesture_code_pretty_with_shapes(&code);
                                 let track_badge = compact_gesture_badge(&pfx, &pretty_track);
                                 let row_is_rocker = is_rocker_gesture_code(&code);
@@ -2693,7 +2708,7 @@ impl SettingsAppView {
                                 let show_detail_text = !adet.is_empty() && adet != aname;
                                 let exec_content_el: AnyElement =
                                     if atype == 0 && !adet.is_empty() && adet != i18n::tr_zh_str("未配置按键") {
-                                        kbd_combo_compact(&adet, pal).into_any_element()
+                                        kbd_combo(&adet, pal).into_any_element()
                                     } else {
                                         h_dir()
                                             .min_w_0()
@@ -3023,27 +3038,20 @@ impl SettingsAppView {
                                                     .flex_1()
                                                     .min_w_0()
                                                     .overflow_hidden()
-                                                    .gap(px(4.0))
+                                                    .gap(px(2.0))
                                                     .child(title_badges_row)
                                                     .child(
                                                         h_dir()
                                                             .w_full()
                                                             .min_w_0()
                                                             .overflow_hidden()
+                                                            .py(px(3.5))
                                                             .gap(px(8.0))
                                                             .items_center()
                                                             .child(exec_content_el)
-                                                            .when(!adesc.is_empty(), |r| {
-                                                                r.child(
-                                                                    div()
-                                                                        .flex_1()
-                                                                        .min_w_0()
-                                                                        .truncate()
-                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                                        .text_color(pal.text_muted)
-                                                                        .child(adesc),
-                                                                )
-                                                            }),
+                                                    .when(!adesc.is_empty(), |r| {
+                                                        r.child(truncated_text_with_tooltip(SharedString::from(format!("gst-desc-m-{orig_idx}")), adesc.clone(), crate::typography::TYPE_CAPTION, FontWeight::MEDIUM, pal.text_muted).flex_1())
+                                                    }),
                                                     ),
                                             )
                                             .child(
@@ -3065,21 +3073,14 @@ impl SettingsAppView {
                                                     .gap(px(2.0))
                                                     .child(title_badges_row)
                                                     .when(!adesc.is_empty(), |col| {
-                                                        col.child(
-                                                            div()
-                                                                .w_full()
-                                                                .min_w_0()
-                                                                .truncate()
-                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                                .text_color(pal.text_muted)
-                                                                .child(adesc),
-                                                        )
+                                                        col.child(truncated_text_with_tooltip(SharedString::from(format!("gst-desc-w-{orig_idx}")), adesc.clone(), crate::typography::TYPE_CAPTION, FontWeight::MEDIUM, pal.text_muted).w_full())
                                                     }),
                                             )
                                             .child(
                                                 h_dir()
                                                     .when(use_wide_5col, |d| d.w(col_exec_w).flex_shrink_0().overflow_hidden())
                                                     .min_w_0()
+                                                    .py(px(3.5))
                                                     .gap(px(6.0))
                                                     .items_center()
                                                     .child(exec_content_el),

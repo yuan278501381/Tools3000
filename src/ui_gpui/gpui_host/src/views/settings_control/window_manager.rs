@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
+use crate::ui_primitives::collapsible_section_card;
 use crate::views::settings_view::SnapZoneRect;
 use super::wm_layout_preview::{
     add_free_preview_zone, delete_preview_zone, largest_preview_zone_index,
@@ -2347,133 +2348,133 @@ impl SettingsAppView {
         let snap_excl_add = snap_excluded_apps.clone();
         let snap_excl_all = snap_excluded_apps.clone();
         let snap_excl_inp_save = wm_snap_excl_inp.clone();
+        let snap_cnt = snap_excluded_apps.len();
+        let snap_exp = *self.ui_flags.get("wm_snap_excl_exp").unwrap_or(&false);
 
-        Some(
-            elevated_card(pal)
-                .p(px(16.0))
-                .gap(px(10.0))
-                .child(
-                    h_dir()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(1.5))
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(i18n::tr_zh_fmt_str(
-                                            "SnapZones 排除应用名单 ({{count}})",
-                                            &[("count", &format!("{}", snap_excluded_apps.len()))],
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .child(i18n::tr_zh_str("拖动名单中软件的窗口时绝不弹出磁吸分屏热区")),
-                                ),
-                        )
-                        .child(
-                            std_button("wm-snap-excl-pick", i18n::tr_zh_str("从屏幕抓取 / 选择应用"), BTN_H_COMPACT)
-                                .flex_shrink_0()
-                                .outline()
-                                .icon(t3k_btn_icon("crosshair"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_window_picker_modal(
-                                        "wm_snap_excl",
-                                        i18n::tr_zh_str("选择 SnapZones 排除应用"),
-                                        cx,
-                                    );
-                                })),
-                        ),
-                )
-                .child(
-                    h_dir()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().flex_1().min_w_0().child(t3k_input(&wm_snap_excl_inp, BTN_H_STANDARD).cleanable(true)))
-                        .child(
-                            std_button("wm-snap-excl-add", i18n::tr_zh_str("添加排除"), BTN_H_STANDARD)
-                                .flex_shrink_0()
-                                .outline()
-                                .icon(t3k_btn_icon("plus"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let norm = normalize_exe_name(&snap_excl_inp_save.read(cx).value());
-                                    if norm.is_empty() {
-                                        this.toast_text = Some((i18n::tr_zh_str("请输入要排除的进程名（如 photoshop.exe）"), true));
-                                        cx.notify();
-                                        return;
-                                    }
-                                    let mut next = snap_excl_add.clone();
-                                    if !next.iter().any(|x| x.eq_ignore_ascii_case(&norm)) {
-                                        next.push(norm);
-                                    }
-                                    snap_excl_inp_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                    let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                    write_dotted_value(dom, "settings.snapZones.excludedApps", json!(next));
-                                    this.invoke_host_action_and_refresh(
-                                        "windowManager.updateSettings",
-                                        json!({ "settings": { "snapZones": { "excludedApps": next } } }),
-                                        i18n::tr_zh_str("已更新 SnapZones 排除应用名单"),
-                                        "window_manager",
-                                        cx,
-                                    );
-                                })),
-                        ),
-                )
-                .when(!snap_excluded_apps.is_empty(), |card| {
-                    card.child(flat_divider(pal)).child(
+        let body: Option<AnyElement> = if snap_exp {
+            Some(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .p(px(16.0))
+                    .gap(px(10.0))
+                    .child(
                         h_dir()
                             .w_full()
                             .min_w_0()
+                            .items_center()
                             .flex_wrap()
-                            .gap(px(6.0))
-                            .children(snap_excluded_apps.into_iter().enumerate().map(|(i, app)| {
-                                let app_rm = app.clone();
-                                let list_now = snap_excl_all.clone();
-                                let rm_tip = SharedString::from(i18n::tr_zh_str("移除排除应用"));
-                                let rm_btn = entity_chip_remove_btn(
-                                    SharedString::from(format!("wm-snap-excl-del-{i}")),
-                                    pal,
-                                )
-                                .tooltip(move |w, cx| Tooltip::new(rm_tip.clone()).build(w, cx))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let mut next = list_now.clone();
-                                    next.retain(|x| !x.eq_ignore_ascii_case(&app_rm));
-                                    let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                    write_dotted_value(dom, "settings.snapZones.excludedApps", json!(next));
-                                    this.invoke_host_action_and_refresh(
-                                        "windowManager.updateSettings",
-                                        json!({ "settings": { "snapZones": { "excludedApps": next } } }),
-                                        i18n::tr_zh_str("已从 SnapZones 排除名单移除该应用"),
-                                        "window_manager",
-                                        cx,
-                                    );
-                                }));
-                                let icon_el = app_icon_badge(
-                                    get_cached_process_icon(&app),
-                                    "shield",
-                                    16.0,
-                                    pal.text_muted,
-                                );
-                                removable_entity_chip_custom_icon(
-                                    icon_el, app, true, 220.0, pal, rm_btn,
-                                )
-                            })),
+                            .gap(px(8.0))
+                            .child(div().flex_1().min_w(px(180.0)).child(t3k_input(&wm_snap_excl_inp, BTN_H_STANDARD).cleanable(true)))
+                            .child(
+                                std_button("wm-snap-excl-add", i18n::tr_zh_str("添加排除"), BTN_H_STANDARD)
+                                    .flex_shrink_0()
+                                    .outline()
+                                    .icon(t3k_btn_icon("plus"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let norm = normalize_exe_name(&snap_excl_inp_save.read(cx).value());
+                                        if norm.is_empty() {
+                                            this.toast_text = Some((i18n::tr_zh_str("请输入要排除的进程名（如 photoshop.exe）"), true));
+                                            cx.notify();
+                                            return;
+                                        }
+                                        let mut next = snap_excl_add.clone();
+                                        if !next.iter().any(|x| x.eq_ignore_ascii_case(&norm)) {
+                                            next.push(norm);
+                                        }
+                                        snap_excl_inp_save.update(cx, |s, cx| s.set_value("", window, cx));
+                                        let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
+                                        write_dotted_value(dom, "settings.snapZones.excludedApps", json!(next));
+                                        this.invoke_host_action_and_refresh(
+                                            "windowManager.updateSettings",
+                                            json!({ "settings": { "snapZones": { "excludedApps": next } } }),
+                                            i18n::tr_zh_str("已更新 SnapZones 排除应用名单"),
+                                            "window_manager",
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                std_button("wm-snap-excl-pick", i18n::tr_zh_str("从屏幕抓取 / 选择应用"), BTN_H_STANDARD)
+                                    .flex_shrink_0()
+                                    .outline()
+                                    .icon(t3k_btn_icon("crosshair"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_window_picker_modal(
+                                            "wm_snap_excl",
+                                            i18n::tr_zh_str("选择 SnapZones 排除应用"),
+                                            cx,
+                                        );
+                                    })),
+                            ),
                     )
-                })
-                .into_any_element(),
+                    .when(!snap_excluded_apps.is_empty(), |card| {
+                        card.child(flat_divider(pal)).child(
+                            h_dir()
+                                .w_full()
+                                .min_w_0()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .children(snap_excluded_apps.into_iter().enumerate().map(|(i, app)| {
+                                    let app_rm = app.clone();
+                                    let list_now = snap_excl_all.clone();
+                                    let rm_tip = SharedString::from(i18n::tr_zh_str("移除排除应用"));
+                                    let rm_btn = entity_chip_remove_btn(
+                                        SharedString::from(format!("wm-snap-excl-del-{i}")),
+                                        pal,
+                                    )
+                                    .tooltip(move |w, cx| Tooltip::new(rm_tip.clone()).build(w, cx))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut next = list_now.clone();
+                                        next.retain(|x| !x.eq_ignore_ascii_case(&app_rm));
+                                        let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
+                                        write_dotted_value(dom, "settings.snapZones.excludedApps", json!(next));
+                                        this.invoke_host_action_and_refresh(
+                                            "windowManager.updateSettings",
+                                            json!({ "settings": { "snapZones": { "excludedApps": next } } }),
+                                            i18n::tr_zh_str("已从 SnapZones 排除名单移除该应用"),
+                                            "window_manager",
+                                            cx,
+                                        );
+                                    }));
+                                    let icon_el = app_icon_badge(
+                                        get_cached_process_icon(&app),
+                                        "shield",
+                                        16.0,
+                                        pal.text_muted,
+                                    );
+                                    removable_entity_chip_custom_icon(
+                                        icon_el, app, true, 220.0, pal, rm_btn,
+                                    )
+                                })),
+                        )
+                    })
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        Some(
+            collapsible_section_card(
+                "wm-snap-excl-toggle",
+                "shield",
+                i18n::tr_zh_fmt_str("SnapZones 排除应用名单 ({{count}})", &[("count", &snap_cnt.to_string())]),
+                Some(SharedString::from(i18n::tr_zh_str("拖动名单中软件的窗口时绝不弹出磁吸分屏热区"))),
+                Some(SharedString::from(fmt_bilingual(
+                    "{{count}} 项",
+                    "{{count}} items",
+                    &[("count", &snap_cnt.to_string())],
+                ))),
+                snap_exp,
+                pal,
+                cx.listener(move |this, _, _, cx| {
+                    this.ui_flags.insert("wm_snap_excl_exp".into(), !snap_exp);
+                    cx.notify();
+                }),
+                body,
+            )
+            .into_any_element(),
         )
     }
 

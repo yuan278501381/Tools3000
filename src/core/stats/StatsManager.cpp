@@ -223,6 +223,13 @@ void StatsManager::shutdown() {
     LOG_INFO("按键统计管理器已关闭");
 }
 
+void StatsManager::flushForShutdown() {
+    if (!m_initialized.load(std::memory_order_acquire)) {
+        return;
+    }
+    flushPending(true);
+}
+
 void StatsManager::loadFromFile() {
     m_todayStats = DailyStats();
     m_featureUsageByMonth.clear();

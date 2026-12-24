@@ -82,10 +82,11 @@ public:
     /// 是否处于活跃/显示状态
     bool isActive() const;
 
-    /// 聚光灯主暗角/聚焦光环自身是否正在展示（不含独立水波纹/轨迹粒子），供热键双向切换使用
+    /// 聚光灯主暗角/聚焦光环自身是否正在展示（不含独立水波纹/轨迹粒子与纯电影放大虚拟光标），供热键双向切换使用
     bool isSpotlightShowing() const {
         std::lock_guard lock(m_mutex);
-        return m_animState == AnimState::FadeIn || m_animState == AnimState::Holding;
+        return !m_cinemaZoomCursorOnly &&
+               (m_animState == AnimState::FadeIn || m_animState == AnimState::Holding);
     }
 
     /// 标记聚光灯触发热键已由全局 HotkeyManager 单一事实源接管（1ns 无锁原子位，供键盘钩子热路径读取）
@@ -211,6 +212,10 @@ public:
         std::vector<TrailParticle> trail;
         ViewportBounds bounds;
         bool ringOnlyMode = false;
+        bool cinemaZoomCursorOnly = false;
+        bool renderVirtualCursor = false;
+        float cinemaZoomLevel = 1.0f;
+        HCURSOR virtualCursorHandle = nullptr;
     };
 
     void renderSnapshot(const RenderSnapshot& snapshot);
@@ -241,6 +246,30 @@ private:
     void refreshCachedAccentColor() const noexcept;
     ID2D1SolidColorBrush* acquireSolidBrush(const D2D1_COLOR_F& color) noexcept;
     void ensureSphereGradientBrushesLocked(const D2D1_COLOR_F& baseColor) noexcept;
+    bool ensureVirtualCursorBitmapLocked(ID2D1DeviceContext* ctx, HCURSOR hCursor) noexcept;
+    void drawFallbackVectorCursorLocked(
+        ID2D1DeviceContext* ctx, float hotLocalX, float hotLocalY, float dpiScale, float zoom) noexcept;
+    void drawVirtualCursorLocked(ID2D1DeviceContext* ctx, const RenderSnapshot& snapshot) noexcept;
+
+    struct VirtualCursorCache {
+        HCURSOR cursorHandle = nullptr;
+        uint32_t systemDpi = 96;
+        int width = 0;
+        int height = 0;
+        float hotspotX = 0.0f;
+        float hotspotY = 0.0f;
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+
+        void reset() noexcept {
+            cursorHandle = nullptr;
+            systemDpi = 96;
+            width = 0;
+            height = 0;
+            hotspotX = 0.0f;
+            hotspotY = 0.0f;
+            bitmap.Reset();
+        }
+    };
 
     std::atomic<bool> m_needMouseMove{false};
     std::atomic_flag m_rawMovePushSpin = ATOMIC_FLAG_INIT;
@@ -254,6 +283,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_reusableSolidBrush;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> m_cachedSphereBrush;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> m_cachedBounceBrush;
+    VirtualCursorCache m_virtualCursorCache;
     uint32_t m_cachedGradientRgb = 0xFFFFFFFFu;
     mutable ViewportBounds m_stickyLocalViewport{};
 
@@ -269,6 +299,10 @@ private:
     float m_scalePulse = 1.0f;          // 物理弹性回弹缩放因子
     float m_reticleAngle = 0.0f;        // 战术准星旋转角度
     bool m_ringOnlyMode = false;        // 电影放大伴随光环模式（无全屏暗角，仅局部柔光引导环）
+    bool m_cinemaZoomCursorOnly = false; // 电影放大纯虚拟光标同步模式（无暗角无光环，仅同步硬件光标位置）
+    HCURSOR m_lastRenderedCursorHandle = nullptr;
+    float m_lastRenderedZoom = 1.0f;
+    bool m_lastRenderedVirtualCursor = false;
 
     // 双击 Ctrl 工业级状态机 (Down ➔ Up ➔ Down 严格闭环，杜绝 Auto-Repeat 连发与长按误触)
     enum class CtrlDoubleTapState {

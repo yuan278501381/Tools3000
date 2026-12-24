@@ -620,7 +620,7 @@ void CaptureOverlay::startSelection(
     const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
     const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
     if (options.autoDetectWindow) {
-        m_input.beginDetectionSession(vx, vy, vw, vh, &m_state.frozenScreen);
+        m_input.beginDetectionSession(vx, vy, vw, vh, &m_state.frozenScreen, m_secondaryHwnds);
         m_input.updateWindowDetectionAtCursor(m_hwnd, cursorScreen, /*allowAsyncRefine=*/true);
     } else {
         m_input.endDetectionSession();
@@ -1088,9 +1088,9 @@ bool CaptureOverlay::startEditHistoryImage(
         else if (fmt == "webp") opts.format = ImageFormat::WebP;
         else if (fmt == "bmp") opts.format = ImageFormat::BMP;
         else opts.format = ImageFormat::PNG;
-        opts.quality = std::clamp(cfg.get<int>("/capture/quality", 95), 1, 100);
+        opts.quality = std::clamp(cfg.get<int>("/capture/quality", 90), 1, 100);
         opts.copyToClipboard = cfg.get<bool>("/capture/copyToClipboard", true);
-        opts.saveToFile = cfg.get<bool>("/capture/saveToFile", false);
+        opts.saveToFile = cfg.get<bool>("/capture/saveToFile", true);
         opts.savePath.clear();
         opts.autoDetectWindow = false;
         opts.showShortcutHints = cfg.get<bool>("/capture/showShortcutHints", true);

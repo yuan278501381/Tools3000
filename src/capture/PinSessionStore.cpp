@@ -10,6 +10,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
+#include "core/utils/ProcessShutdownCoordinator.h"
 #include "core/utils/WinUtils.h"
 
 #include <nlohmann/json.hpp>
@@ -879,6 +880,9 @@ PinSessionStore::PinSessionStore(std::filesystem::path customSessionDir, bool by
 }
 
 PinSessionStore::~PinSessionStore() {
+    if (this == &instance()) {
+        tools3000::core::ProcessShutdownCoordinator::instance().unregisterFastFlushCallback("PinSessionStore");
+    }
     if (!m_coord) return;
     m_coord->shuttingDown.store(true, std::memory_order_release);
     m_coord->epoch.fetch_add(1, std::memory_order_acq_rel);
@@ -1530,6 +1534,10 @@ void PinSessionStore::initialize(PinSessionHooks hooks) {
         std::lock_guard<std::mutex> qlock(m_coord->queueMutex);
         m_coord->pendingWrite.reset();
     }
+    if (this == &instance()) {
+        tools3000::core::ProcessShutdownCoordinator::instance().registerFastFlushCallback(
+            "PinSessionStore", []() { PinSessionStore::instance().flushSyncAndBeginShutdown(); });
+    }
 }
 
 std::optional<std::pair<std::string, uint32_t>> PinSessionStore::lookupCachedPersistedMedia(
@@ -1717,6 +1725,9 @@ bool PinSessionStore::startAsyncRestoreIfEnabled(bool previousSessionUnclean) {
 }
 
 void PinSessionStore::flushSyncAndBeginShutdown() {
+    if (this == &instance()) {
+        tools3000::core::ProcessShutdownCoordinator::instance().unregisterFastFlushCallback("PinSessionStore");
+    }
     if (!m_coord) return;
 
     // 1. 第一时间拉起 shuttingDown 守卫并递增 epoch，立即阻断后续 closeAll()/异步任务反写覆盖

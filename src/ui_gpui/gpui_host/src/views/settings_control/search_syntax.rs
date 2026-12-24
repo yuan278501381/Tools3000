@@ -6,6 +6,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
+use crate::ui_primitives::collapsible_section_card;
+use tools3000_settings_model::SettingsViewMode;
 
 impl SettingsAppView {
     pub(super) fn render_search_syntax_tab(
@@ -57,124 +59,134 @@ impl SettingsAppView {
             ("\\".to_string(), "regex:v1\\.2\\.0", i18n::tr_zh_str("转义正则特殊元字符（如 \\. 匹配真实小数点）")),
         ];
 
+        let is_adv = matches!(self.view_mode, SettingsViewMode::Advanced);
+        let ops_exp = self.ui_flags.get("srch_syn_exp_ops").copied().unwrap_or(true);
+        let flt_exp = self.ui_flags.get("srch_syn_exp_flt").copied().unwrap_or(is_adv);
+        let rgx_exp = self.ui_flags.get("srch_syn_exp_rgx").copied().unwrap_or(is_adv);
+
         let render_syntax_table = |id_pfx: &'static str,
+                                   flag_key: &'static str,
+                                   icon_name: &'static str,
                                    title: String,
                                    subtitle: String,
+                                   expanded: bool,
                                    rows: &[(String, &'static str, String)],
                                    cx: &mut Context<Self>| {
-            elevated_card(pal)
-                .overflow_hidden()
-                .child(
-                    h_dir()
-                        .px(px(16.0))
-                        .py(px(11.0))
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(1.5))
+            let count_badge = SharedString::from(i18n::tr_zh_fmt_str(
+                "{{count}} 条",
+                &[("count", &rows.len().to_string())],
+            ));
+            let body: Option<AnyElement> = if expanded {
+                Some(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .children(rows.iter().enumerate().map(|(i, (syn, example, desc))| {
+                            let ex_cp = (*example).to_string();
+                            h_dir()
+                                .w_full()
+                                .px(px(16.0))
+                                .py(px(9.0))
+                                .when(i > 0, |r| r.border_t_1().border_color(pal.divider))
+                                .hover(move |s| s.bg(pal.wash))
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(10.0))
                                 .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(title),
+                                    h_dir()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(kbd_cap(syn.as_str(), pal))
+                                        .child(micro_tag(ltr_isolate(example).to_string(), true, pal)),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .text_color(pal.text_muted)
-                                        .child(subtitle),
-                                ),
-                        )
-                        .child(micro_tag(
-                            i18n::tr_zh_fmt_str("{{count}} 条", &[("count", &rows.len().to_string())]),
-                            false,
-                            pal,
-                        )),
-                )
-                .children(rows.iter().enumerate().map(|(i, (syn, example, desc))| {
-                    let ex_cp = (*example).to_string();
-                    h_dir()
-                        .w_full()
-                        .px(px(16.0))
-                        .py(px(9.0))
-                        .border_t_1()
-                        .border_color(pal.divider)
-                        .hover(move |s| s.bg(pal.wash))
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(px(10.0))
-                        .child(
-                            h_dir()
-                                .gap(px(8.0))
-                                .items_center()
-                                .flex_wrap()
-                                .child(kbd_cap(syn.as_str(), pal))
-                                .child(micro_tag(ltr_isolate(example).to_string(), true, pal)),
-                        )
-                        .child(
-                            h_dir()
-                                .flex_1()
-                                .min_w_0()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .items_center()
-                                .child(
-                                    div()
+                                    h_dir()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_end_dir()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(desc.clone()),
+                                        .justify_end()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_end_dir()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child(desc.clone()),
+                                        )
+                                        .child(
+                                            icon_button(
+                                                SharedString::from(format!("srch-syn-cp-{id_pfx}-{i}")),
+                                                "copy",
+                                                i18n::tr_zh_str("复制示例语法"),
+                                                24.0,
+                                            )
+                                            .flex_shrink_0()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "system.copyText",
+                                                    json!({ "text": ex_cp }),
+                                                    i18n::tr_zh_fmt_str("已复制搜索示例：{{value}}", &[("value", &ex_cp)]),
+                                                    cx,
+                                                );
+                                            })),
+                                        ),
                                 )
-                                .child(
-                                    icon_button(
-                                        SharedString::from(format!("srch-syn-cp-{id_pfx}-{i}")),
-                                        "copy",
-                                        i18n::tr_zh_str("复制示例语法"),
-                                        24.0,
-                                    )
-                                    .flex_shrink_0()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.invoke_host_action(
-                                            "system.copyText",
-                                            json!({ "text": ex_cp }),
-                                            i18n::tr_zh_fmt_str("已复制搜索示例：{{value}}", &[("value", &ex_cp)]),
-                                            cx,
-                                        );
-                                    })),
-                                ),
-                        )
-                }))
+                        }))
+                        .into_any_element(),
+                )
+            } else {
+                None
+            };
+            collapsible_section_card(
+                SharedString::from(format!("srch-syn-sec-{id_pfx}")),
+                icon_name,
+                title,
+                Some(SharedString::from(subtitle)),
+                Some(count_badge),
+                expanded,
+                pal,
+                cx.listener(move |this, _, _, cx| {
+                    this.ui_flags.insert(flag_key.to_string(), !expanded);
+                    cx.notify();
+                }),
+                body,
+            )
         };
 
         v_flex()
             .gap(px(14.0))
             .child(render_syntax_table(
                 "ops",
+                "srch_syn_exp_ops",
+                "search",
                 i18n::tr_zh_str("表 1 · 逻辑运算符与路径通配符"),
                 i18n::tr_zh_str("自由组合与、或、非、精确短语与跨目录拼音通配"),
+                ops_exp,
                 &ops_rows,
                 cx,
             ))
             .child(render_syntax_table(
                 "flt",
+                "srch_syn_exp_flt",
+                "sliders-horizontal",
                 i18n::tr_zh_str("表 2 · 专业过滤器、作用域与内置指令前缀"),
                 i18n::tr_zh_str("支持扩展名、类型、路径、全文穿透、大小写、拼音、书签、应用/系统指令、体积与修改日期"),
+                flt_exp,
                 &filter_rows,
                 cx,
             ))
             .child(render_syntax_table(
                 "rgx",
+                "srch_syn_exp_rgx",
+                "code",
                 i18n::tr_zh_str("表 3 · 正则表达式速查手册 (搭配 regex: 前缀)"),
                 i18n::tr_zh_str("在搜索框中输入 regex:<模式> 即可使用完整正则语法精准定位文件"),
+                rgx_exp,
                 &regex_rows,
                 cx,
             ))

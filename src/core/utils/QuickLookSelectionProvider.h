@@ -37,8 +37,10 @@ struct QuickLookAdapterMask {
     static constexpr uint32_t kArke           = 1u << 3;
     static constexpr uint32_t kDirectoryOpus  = 1u << 4;
     static constexpr uint32_t kDesktop360     = 1u << 5;
+    static constexpr uint32_t kFileDialog     = 1u << 6;
     static constexpr uint32_t kDefaultAll     =
-        kTotalCommander | kCoodesker | kOneCommander | kArke | kDirectoryOpus | kDesktop360;
+        kTotalCommander | kCoodesker | kOneCommander | kArke |
+        kDirectoryOpus | kDesktop360 | kFileDialog;
 };
 
 struct QuickLookAdapterSettings {
@@ -48,6 +50,7 @@ struct QuickLookAdapterSettings {
     bool arke = true;
     bool directoryOpus = true;
     bool desktop360 = true;
+    bool fileDialog = true;
 
     constexpr QuickLookAdapterSettings() noexcept = default;
     constexpr QuickLookAdapterSettings(
@@ -56,13 +59,15 @@ struct QuickLookAdapterSettings {
         bool oc,
         bool ak,
         bool dopus = false,
-        bool d360 = false) noexcept
+        bool d360 = false,
+        bool fd = false) noexcept
         : totalCommander(tc),
           coodesker(cd),
           oneCommander(oc),
           arke(ak),
           directoryOpus(dopus),
-          desktop360(d360) {}
+          desktop360(d360),
+          fileDialog(fd) {}
 };
 
 enum class QuickLookResolveStatus : uint8_t {
@@ -190,6 +195,9 @@ public:
     static std::optional<std::wstring> resolveItemInCandidateDirectories(
         std::wstring_view itemName,
         const std::vector<std::wstring>& candidateDirs);
+
+    /// 解析 Windows 文件对话框面包屑中的系统特殊目录显示名（支持全语言 SHGFI_DISPLAYNAME 与中英文别名兜底）
+    static std::wstring resolveDialogKnownFolderDirectory(std::wstring_view specialFolderName);
 
 private:
     QuickLookSelectionRegistry();

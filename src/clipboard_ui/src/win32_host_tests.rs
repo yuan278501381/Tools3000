@@ -529,3 +529,34 @@ fn win32_shortcut_resolver_maps_alt_arrow_and_alt_home_for_pin_reorder_without_b
     assert_eq!(resolve_win32_shortcut_command(0x28, false, false, false, false), None);
     assert_eq!(resolve_win32_shortcut_command(0x24, false, false, false, false), None);
 }
+
+#[test]
+fn os_shutdown_messages_bypass_keep_window_shown_and_quit_event_loop() {
+    // 1. OS 关机状态标志可正常切换与复位
+    set_os_shutdown_in_progress_for_test(false);
+    assert!(!is_os_shutdown_in_progress());
+    set_os_shutdown_in_progress_for_test(true);
+    assert!(is_os_shutdown_in_progress());
+    set_os_shutdown_in_progress_for_test(false);
+
+    // 2. 回归契约核验：子类钩子与 Slint 关闭回调必须完整处理 WM_QUERYENDSESSION / WM_ENDSESSION
+    let host_src = include_str!("win32_host.rs");
+    assert!(
+        host_src.contains("WM_QUERYENDSESSION =>"),
+        "clip_subclass_proc must explicitly allow WM_QUERYENDSESSION with LRESULT(1)"
+    );
+    assert!(
+        host_src.contains("WM_ENDSESSION =>"),
+        "clip_subclass_proc must explicitly handle WM_ENDSESSION to exit on OS shutdown"
+    );
+
+    let runtime_src = include_str!("ui_runtime.rs");
+    assert!(
+        runtime_src.contains("win32_host::is_os_shutdown_in_progress()"),
+        "on_close_requested must check is_os_shutdown_in_progress so OS shutdown is never blocked by KeepWindowShown"
+    );
+    assert!(
+        runtime_src.contains("win32_host::set_end_session_sink("),
+        "Slint runtime must register end_session_sink to call slint::quit_event_loop on WM_ENDSESSION(TRUE)"
+    );
+}

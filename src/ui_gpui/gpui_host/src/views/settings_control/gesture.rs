@@ -2,7 +2,10 @@
 // settings_control/gesture.rs — 鼠标手势主工作台（页签路由 / 外观轨迹预览 / 防误触与避让）
 // ─────────────────────────────────────────────────────────────────────────────
 
+use super::super::gesture_studio::paint_gesture_desktop_stage_canvas;
 use super::*;
+use crate::ui_primitives::collapsible_section_card;
+use tools3000_settings_model::SettingsViewMode;
 
 impl SettingsAppView {
     /// 鼠标手势 Tab 3「防误触与兼容」专属补充卡片：VM/RDP 环境提示 + 内置 33 款 CAD/EDA/3D 右键避让名单
@@ -193,11 +196,8 @@ impl SettingsAppView {
             } else {
                 parse_hex_color(raw_color).unwrap_or(pal.accent_hex)
             };
-            let stroke_col = calibrated_rgb(custom_stroke_hex);
-            let stroke_glow = hex_alpha(custom_stroke_hex, 0x38);
-            let stroke_h = (trail_w * 1.35).clamp(2.0, 14.0);
 
-            // 初始化/校准沙盒背景与目标规则集
+            // 初始化/校准微缩桌面舞台的明暗底纹与目标规则集
             if !self.ui_flags.contains_key("gst_sandbox_bg_touched") {
                 self.gesture_sandbox.dark_bg = pal.dark;
             }
@@ -215,6 +215,7 @@ impl SettingsAppView {
             if !sandbox_profiles.iter().any(|n| n == &self.gesture_sandbox.profile_name) {
                 self.gesture_sandbox.profile_name = "default".to_string();
             }
+            let practice_mode = *self.ui_flags.get("gst_stage_practice").unwrap_or(&false);
             let sb_dark = self.gesture_sandbox.dark_bg;
             let sb_use_adaptive = color_mode == "auto" || custom_follows_theme;
             let sb_eff_hex = if sb_use_adaptive {
@@ -227,14 +228,14 @@ impl SettingsAppView {
                 custom_stroke_hex
             };
             let sb_stroke_col = calibrated_rgb(sb_eff_hex);
-            let sb_glow_col = hex_alpha(sb_eff_hex, 0x38);
+            let sb_glow_col = hex_alpha(sb_eff_hex, 0x3A);
             let sb_outline_col = gpui_kit::Hsla::from(rgb(if sb_dark { 0x0B0C0Fu32 } else { 0xFFFFFFu32 }));
             let sb_style = SandboxTrailStyle {
                 show_trail: trail_vis,
                 stroke_color: sb_stroke_col,
                 outline_color: sb_outline_col,
                 glow_color: sb_glow_col,
-                stroke_width: (trail_w * 1.15).clamp(1.6, 12.0),
+                stroke_width: (trail_w * 1.20).clamp(1.8, 12.0),
                 outline_width: outline_w,
                 dark_bg: sb_dark,
             };
@@ -254,281 +255,222 @@ impl SettingsAppView {
                 _ => i18n::t_or_str("", "浮标：底部经典", "HUD: Bottom"),
             };
 
+            // 9 方向黄金九宫格单行简洁短语（0 孤字换行）
             let guide_items: [(&'static str, String, String); 9] = [
-                ("U", i18n::tr_zh_str("向上"), i18n::tr_zh_str("最大化 / 还原当前窗口")),
-                ("D", i18n::tr_zh_str("向下"), i18n::tr_zh_str("最小化当前窗口")),
-                ("L", i18n::tr_zh_str("向左"), i18n::tr_zh_str("浏览器后退 / 上一页")),
-                ("R", i18n::tr_zh_str("向右"), i18n::tr_zh_str("浏览器前进 / 下一页")),
-                ("UL", i18n::tr_zh_str("左上"), i18n::tr_zh_str("切换到左侧标签页")),
-                ("UR", i18n::tr_zh_str("右上"), i18n::tr_zh_str("新建标签页 / 打开搜索")),
-                ("DL", i18n::tr_zh_str("左下"), i18n::tr_zh_str("恢复刚关闭的标签页")),
-                ("DR", i18n::tr_zh_str("右下"), i18n::tr_zh_str("呼出区域截图或译图")),
-                ("D-R", i18n::tr_zh_str("下折右"), i18n::tr_zh_str("经典关闭当前标签页")),
+                ("U", i18n::tr_zh_str("向上"), i18n::t_or_str("", "最大化 / 还原", "Maximize / Restore")),
+                ("D", i18n::tr_zh_str("向下"), i18n::t_or_str("", "最小化窗口", "Minimize Window")),
+                ("L", i18n::tr_zh_str("向左"), i18n::t_or_str("", "浏览器后退", "Browser Back")),
+                ("R", i18n::tr_zh_str("向右"), i18n::t_or_str("", "浏览器前进", "Browser Forward")),
+                ("UL", i18n::tr_zh_str("左上"), i18n::t_or_str("", "切换左侧标签", "Previous Tab")),
+                ("UR", i18n::tr_zh_str("右上"), i18n::t_or_str("", "新建标签页", "New Tab")),
+                ("DL", i18n::tr_zh_str("左下"), i18n::t_or_str("", "恢复关闭标签", "Reopen Closed Tab")),
+                ("DR", i18n::tr_zh_str("右下"), i18n::t_or_str("", "区域截图", "Region Capture")),
+                ("D-R", i18n::tr_zh_str("下折右"), i18n::t_or_str("", "关闭当前标签", "Close Current Tab")),
             ];
+
+            let guide_expanded = self
+                .ui_flags
+                .get("gst_guide_expanded")
+                .copied()
+                .unwrap_or(matches!(self.view_mode, SettingsViewMode::Advanced));
+            let guide_body: Option<AnyElement> = if guide_expanded {
+                let cols_per_row = if is_narrow { 1usize } else { 3usize };
+                let rows: Vec<AnyElement> = guide_items
+                    .chunks(cols_per_row)
+                    .enumerate()
+                    .map(|(row_idx, chunk)| {
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(8.0))
+                            .children(chunk.iter().enumerate().map(|(ci, (code_tok, title, hint))| {
+                                let gi = row_idx * cols_per_row + ci;
+                                let hover_key = format!("guide:{gi}");
+                                let is_hovered = self
+                                    .ui_strings
+                                    .get("_gst_hover_guide")
+                                    .map(|s| s == &hover_key)
+                                    .unwrap_or(false);
+                                let hk_enter = hover_key.clone();
+                                h_dir()
+                                    .id(SharedString::from(format!("gst-guide-card-{gi}")))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(10.0))
+                                    .py(px(8.0))
+                                    .rounded(px(9.0))
+                                    .bg(if is_hovered { pal.accent_soft } else { pal.surface_elevated })
+                                    .border_1()
+                                    .border_color(if is_hovered {
+                                        pal.accent_border
+                                    } else {
+                                        pal.border_hairline
+                                    })
+                                    .gap(px(10.0))
+                                    .items_center()
+                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                        if *hovered {
+                                            this.ui_strings.insert("_gst_hover_guide".into(), hk_enter.clone());
+                                            cx.notify();
+                                        } else if this.ui_strings.get("_gst_hover_guide").map(String::as_str) == Some(hk_enter.as_str()) {
+                                            this.ui_strings.remove("_gst_hover_guide");
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(render_gesture_stroke_preview(
+                                        SharedString::from(format!("gst-guide-anim-{gi}")),
+                                        code_tok,
+                                        GesturePreviewOptions {
+                                            width: 36.0,
+                                            height: 36.0,
+                                            animate: is_hovered,
+                                            dimmed: false,
+                                            highlighted: is_hovered,
+                                            show_studio_grid: false,
+                                        },
+                                        pal,
+                                    ))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_start_dir()
+                                            .gap(px(1.5))
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_start_dir()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(if is_hovered { pal.accent_text } else { pal.text_primary })
+                                                    .child(title.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_start_dir()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_muted)
+                                                    .child(hint.clone()),
+                                            ),
+                                    )
+                            }))
+                            .into_any_element()
+                    })
+                    .collect();
+
+                Some(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .p(px(14.0))
+                        .gap(px(8.0))
+                        .children(rows)
+                        .into_any_element(),
+                )
+            } else {
+                None
+            };
+
+            let stage_bg = if sb_dark {
+                gpui_kit::linear_gradient(
+                    135.0,
+                    gpui_kit::linear_color_stop(rgb(0x111520), 0.0),
+                    gpui_kit::linear_color_stop(rgb(0x181D2B), 1.0),
+                )
+            } else {
+                gpui_kit::linear_gradient(
+                    135.0,
+                    gpui_kit::linear_color_stop(rgb(0xEEF2F8), 0.0),
+                    gpui_kit::linear_color_stop(rgb(0xE6ECF5), 1.0),
+                )
+            };
+            let stage_muted_fg = if sb_dark {
+                hex_alpha(0xF8FAFC, 0xA6)
+            } else {
+                hex_alpha(0x0F172A, 0x8C)
+            };
+            let glass_hud_bg = if sb_dark {
+                hex_alpha(0x141824, 0xEA)
+            } else {
+                hex_alpha(0x151924, 0xE6)
+            };
+
+            let finish_sandbox_stroke =
+                move |this: &mut SettingsAppView, cx: &mut Context<SettingsAppView>| {
+                    if !this.gesture_sandbox.drawing {
+                        return;
+                    }
+                    this.gesture_sandbox.drawing = false;
+                    let code = recognize_sandbox_stroke(
+                        &this.gesture_sandbox.points,
+                        min_seg_dist,
+                    );
+                    this.gesture_sandbox.live_code = code.clone();
+                    if code.is_empty() {
+                        this.gesture_sandbox.result = None;
+                        cx.notify();
+                        return;
+                    }
+                    let prof = this.gesture_sandbox.profile_name.clone();
+                    let local_hit = lookup_local_gesture_match(
+                        &this.gesture_profiles,
+                        &this.domains,
+                        &prof,
+                        &code,
+                    );
+                    this.gesture_sandbox.result = Some(local_hit);
+                    if is_ipc_connected() {
+                        let dirty = this.async_dirty.clone();
+                        call_rpc(
+                            "settings",
+                            "gesture.testRecognize",
+                            json!({
+                                "code": code,
+                                "profileId": prof,
+                            }),
+                            move |v| {
+                                push_control_async("gst_sandbox_recognize", v, &dirty);
+                            },
+                        );
+                        this.notify_async_dirty();
+                    }
+                    cx.notify();
+                };
 
             return v_flex()
                 .gap(px(14.0))
-                // 1. 实时轨迹预览舞台
-                .child(
-                    elevated_card(pal)
-                        .p(px(16.0))
-                        .gap(px(12.0))
-                        .child(
-                            h_dir()
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .child(
-                                    v_flex()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(i18n::tr_zh_str("实时手势轨迹视觉预览画布")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .text_color(pal.text_muted)
-                                                .child(i18n::tr_zh_str("下方调整配色模式、线条粗细、外描边或动作提示开关时，预览舞台即时联动反馈")),
-                                        ),
-                                )
-                                .child(
-                                    h_dir()
-                                        .gap(px(6.0))
-                                        .child(micro_tag(
-                                            if color_mode == "auto" {
-                                                i18n::tr_zh_str("自适应高对比")
-                                            } else {
-                                                i18n::tr_zh_fmt_str("自定义 {{raw_color}}", &[("raw_color", &format!("{}", raw_color))])
-                                            },
-                                            true,
-                                            pal,
-                                        ))
-                                        .child(micro_tag(
-                                            i18n::tr_zh_fmt_str("线宽 {{trail_w}}px · 描边 {{outline_w}}px", &[("trail_w", &format!("{:.1}", trail_w)), ("outline_w", &format!("{:.1}", outline_w))]),
-                                            false,
-                                            pal,
-                                        ))
-                                        .when(show_hint, |r| r.child(micro_tag(hud_pos_label.clone(), false, pal))),
-                                ),
-                        )
-                        // 深浅双背景对比画布
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .when(is_narrow, |d| d.flex_col())
-                                .when(!is_narrow, |d| d.flex_row_dir())
-                                .gap(px(10.0))
-                                .children([
-                                    (false, i18n::tr_zh_str("浅色窗口背景效果"), 0xF4F4F6u32, 0x18181Bu32, 0xFFFFFFu32),
-                                    (true, i18n::tr_zh_str("深色窗口背景效果"), 0x16171Bu32, 0xF4F4F6u32, 0x0B0C0Fu32),
-                                ].into_iter().map(|(is_dark_bg, caption, bg_hex, fg_hex, outline_hex)| {
-                                    let use_theme_adaptive =
-                                        color_mode == "auto" || custom_follows_theme;
-                                    let eff_hex = if use_theme_adaptive {
-                                        if is_dark_bg {
-                                            accent_spec.dark_text_hex
-                                        } else {
-                                            accent_spec.hex
-                                        }
-                                    } else {
-                                        custom_stroke_hex
-                                    };
-                                    let eff_stroke = if use_theme_adaptive {
-                                        calibrated_rgb(eff_hex)
-                                    } else {
-                                        stroke_col
-                                    };
-                                    let eff_glow = if use_theme_adaptive {
-                                        hex_alpha(eff_hex, 0x38)
-                                    } else {
-                                        stroke_glow
-                                    };
-                                    let ring_col = gpui_kit::Hsla::from(rgb(outline_hex));
-
-                                    div()
-                                        .relative()
-                                        .flex_1()
-                                        .h(px(164.0))
-                                        .rounded(px(R_CARD))
-                                        .bg(rgb(bg_hex))
-                                        .border_1()
-                                        .border_color(pal.border_subtle)
-                                        .overflow_hidden()
-                                        .p(px(12.0))
-                                        // 角落标签
-                                        .child(
-                                            div()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(hex_alpha(fg_hex, 0x99))
-                                                .child(caption),
-                                        )
-                                        // 模拟 L 形手势折线轨迹 (↓ →)
-                                        .when(trail_vis, |stage| {
-                                            let bar_pad = (outline_w * 0.9).max(0.0);
-                                            stage
-                                                // 起点光晕与圆点
-                                                .child(
-                                                    div()
-                                                        .absolute()
-                                                        .left(px(58.0 - 5.0))
-                                                        .top(px(36.0 - 5.0))
-                                                        .size(px(10.0 + stroke_h * 0.6))
-                                                        .rounded(px(99.0))
-                                                        .bg(eff_glow),
-                                                )
-                                                // 竖向段 (↓)
-                                                .child(
-                                                    div()
-                                                        .absolute()
-                                                        .left(px(58.0 - bar_pad))
-                                                        .top(px(40.0 - bar_pad))
-                                                        .w(px(stroke_h + bar_pad * 2.0))
-                                                        .h(px(74.0 + bar_pad * 2.0))
-                                                        .rounded(px(99.0))
-                                                        .when(outline_w > 0.1, |el| el.bg(ring_col))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .child(
-                                                            div()
-                                                                .w(px(stroke_h))
-                                                                .h(px(74.0))
-                                                                .rounded(px(99.0))
-                                                                .bg(eff_stroke),
-                                                        ),
-                                                )
-                                                // 横向段 (→)
-                                                .child(
-                                                    div()
-                                                        .absolute()
-                                                        .left(px(58.0 - bar_pad))
-                                                        .top(px(114.0 - stroke_h - bar_pad))
-                                                        .w(px(126.0 + bar_pad * 2.0))
-                                                        .h(px(stroke_h + bar_pad * 2.0))
-                                                        .rounded(px(99.0))
-                                                        .when(outline_w > 0.1, |el| el.bg(ring_col))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .child(
-                                                            div()
-                                                                .w(px(126.0))
-                                                                .h(px(stroke_h))
-                                                                .rounded(px(99.0))
-                                                                .bg(eff_stroke),
-                                                        ),
-                                                )
-                                                // 终点方向光点
-                                                .child(
-                                                    div()
-                                                        .absolute()
-                                                        .left(px(178.0))
-                                                        .top(px(114.0 - stroke_h - 4.0))
-                                                        .size(px(stroke_h + 8.0))
-                                                        .rounded(px(99.0))
-                                                        .bg(eff_glow)
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .child(
-                                                            div()
-                                                                .size(px((stroke_h * 0.85).max(5.0)))
-                                                                .rounded(px(99.0))
-                                                                .bg(eff_stroke),
-                                                        ),
-                                                )
-                                        })
-                                        .when(!trail_vis, |stage| {
-                                            stage.child(
-                                                div()
-                                                    .absolute()
-                                                    .left(px(16.0))
-                                                    .bottom(px(14.0))
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .text_color(hex_alpha(fg_hex, 0x88))
-                                                    .child(i18n::tr_zh_str("轨迹绘制已隐藏（静默隐形手势模式）")),
-                                            )
-                                        })
-                                        // 动作提示 HUD 胶囊（随 hudPosition 实时预览停靠位置）
-                                        .when(show_hint, |stage| {
-                                            let hud_pill = h_dir()
-                                                .px(px(10.0))
-                                                .py(px(5.5))
-                                                .rounded(px(R_CONTROL))
-                                                .bg(if is_dark_bg { rgb(0x26282F) } else { rgb(0x1E2026) })
-                                                .border_1()
-                                                .border_color(hsla(0.0, 0.0, 1.0, 0.14))
-                                                .shadow(floating_shadows(true))
-                                                .gap(px(6.0))
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .text_color(eff_stroke)
-                                                        .child(ltr_isolate("↓ →")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(0xF8FAFC))
-                                                        .child(i18n::tr_zh_str("关闭当前标签页")),
-                                                );
-                                            match hud_pos.as_str() {
-                                                "center" => stage.child(
-                                                    div()
-                                                        .absolute()
-                                                        .inset_0()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .child(hud_pill),
-                                                ),
-                                                "cursor" => stage.child(
-                                                    hud_pill.absolute().left(px(154.0)).top(px(68.0)),
-                                                ),
-                                                _ => stage.child(
-                                                    div()
-                                                        .absolute()
-                                                        .left_0()
-                                                        .right_0()
-                                                        .bottom(px(12.0))
-                                                        .flex()
-                                                        .justify_center()
-                                                        .child(hud_pill),
-                                                ),
-                                            }
-                                        })
-                                })),
-                        ),
-                )
-                // 1.5 交互式「手势练习与命中试画沙盒」（按住左键或右键自由试画，即时调用 gesture.testRecognize 验真）
+                // 1. 合二为一：现代「微缩桌面双态预览与试画舞台」
                 .child(
                     elevated_card(pal)
                         .p(px(16.0))
                         .gap(px(11.0))
                         .child(
                             h_dir()
+                                .w_full()
+                                .min_w_0()
                                 .items_center()
                                 .justify_between()
                                 .flex_wrap()
                                 .gap(px(8.0))
                                 .child(
                                     v_flex()
+                                        .flex_1()
+                                        .min_w(px(220.0))
+                                        .items_start_dir()
                                         .gap(px(2.0))
                                         .child(
                                             h_dir()
                                                 .gap(px(7.0))
                                                 .items_center()
                                                 .child(
-                                                    lucide_svg("sparkles", 15.0)
+                                                    lucide_svg("sparkles", 14.5)
+                                                        .flex_shrink_0()
                                                         .text_color(pal.accent_text),
                                                 )
                                                 .child(
@@ -536,38 +478,82 @@ impl SettingsAppView {
                                                         .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_primary)
-                                                        .child(i18n::t_or_str(
+                                                        .child(i18n::t_or(
                                                             "",
-                                                            "手势练习与命中试画沙盒",
-                                                            "Gesture Practice & Recognition Sandbox",
+                                                            "微缩桌面预览与试画舞台",
+                                                            "Mini-Desktop Preview & Practice Stage",
                                                         )),
                                                 ),
                                         )
                                         .child(
                                             div()
+                                                .w_full()
+                                                .text_start_dir()
+                                                .whitespace_normal()
                                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
-                                                .child(i18n::t_or_str(
-                                                    "",
-                                                    "在下方画布内按住左键或右键自由划出轨迹（支持 8 方向与多段拐点），松手即验真命中动作",
-                                                    "Hold left or right mouse button below to draw freely (8 directions & multi-segment turns) and test matched actions",
-                                                )),
+                                                .child(if practice_mode {
+                                                    i18n::t_or(
+                                                        "",
+                                                        "按住左键或右键在微缩桌面上自由划出轨迹，松手即验真命中动作",
+                                                        "Hold left or right mouse button on the mini-desktop to draw freely and verify matched actions",
+                                                    )
+                                                } else {
+                                                    i18n::t_or(
+                                                        "",
+                                                        "调节下方配色、线宽或浮标位置即时联动；切至「动手试画」即可同台验真",
+                                                        "Live-reflects color, width, and HUD settings below; switch to Practice to draw on the same stage",
+                                                    )
+                                                }),
                                         ),
                                 )
                                 .child(
                                     h_dir()
-                                        .gap(px(6.0))
+                                        .flex_shrink_0()
+                                        .gap(px(8.0))
                                         .items_center()
                                         .flex_wrap()
+                                        // 优雅双模切换：效果预览 / 动手试画
+                                        .child(
+                                            segmented_track(pal)
+                                                .child(
+                                                    segmented_item(
+                                                        "gst-stage-mode-preview",
+                                                        i18n::t_or_str("", "效果预览", "Preview"),
+                                                        !practice_mode,
+                                                        24.0,
+                                                        pal,
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.ui_flags.insert("gst_stage_practice".into(), false);
+                                                        this.gesture_sandbox.drawing = false;
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    segmented_item(
+                                                        "gst-stage-mode-practice",
+                                                        i18n::t_or_str("", "动手试画", "Practice"),
+                                                        practice_mode,
+                                                        24.0,
+                                                        pal,
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.ui_flags.insert("gst_stage_practice".into(), true);
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                        )
+                                        // 浅色/深色桌面底纹切换
                                         .child(
                                             segmented_track(pal)
                                                 .child(
                                                     segmented_item(
                                                         "gst-sb-bg-light",
-                                                        i18n::t_or_str("", "浅底", "Light"),
+                                                        i18n::t_or_str("", "浅色桌面", "Light Desktop"),
                                                         !sb_dark,
-                                                        22.0,
+                                                        24.0,
                                                         pal,
                                                     )
                                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -579,9 +565,9 @@ impl SettingsAppView {
                                                 .child(
                                                     segmented_item(
                                                         "gst-sb-bg-dark",
-                                                        i18n::t_or_str("", "深底", "Dark"),
+                                                        i18n::t_or_str("", "深色桌面", "Dark Desktop"),
                                                         sb_dark,
-                                                        22.0,
+                                                        24.0,
                                                         pal,
                                                     )
                                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -591,7 +577,7 @@ impl SettingsAppView {
                                                     })),
                                                 ),
                                         )
-                                        .when(!sb_points_snap.is_empty() || sb_result.is_some(), |r| {
+                                        .when(practice_mode && (!sb_points_snap.is_empty() || sb_result.is_some()), |r| {
                                             r.child(
                                                 std_button(
                                                     "gst-sb-clear",
@@ -611,8 +597,8 @@ impl SettingsAppView {
                                         }),
                                 ),
                         )
-                        // 试画测试的目标规则集切换条（当存在多个配置集时呈现）
-                        .when(sandbox_profiles.len() > 1, |card| {
+                        // 试画模式下存在多规则集时，展示轻量目标规则集切换条
+                        .when(practice_mode && sandbox_profiles.len() > 1, |card| {
                             card.child(
                                 h_dir()
                                     .gap(px(6.0))
@@ -666,65 +652,15 @@ impl SettingsAppView {
                                     })),
                             )
                         })
-                        // 交互式自由绘制画布（支持左键与右键直接划手势）
-                        .child({
-                            let finish_sandbox_stroke =
-                                move |this: &mut SettingsAppView, cx: &mut Context<SettingsAppView>| {
-                                    if !this.gesture_sandbox.drawing {
-                                        return;
-                                    }
-                                    this.gesture_sandbox.drawing = false;
-                                    let code = recognize_sandbox_stroke(
-                                        &this.gesture_sandbox.points,
-                                        min_seg_dist,
-                                    );
-                                    this.gesture_sandbox.live_code = code.clone();
-                                    if code.is_empty() {
-                                        this.gesture_sandbox.result = None;
-                                        cx.notify();
-                                        return;
-                                    }
-                                    let prof = this.gesture_sandbox.profile_name.clone();
-                                    let local_hit = lookup_local_gesture_match(
-                                        &this.gesture_profiles,
-                                        &this.domains,
-                                        &prof,
-                                        &code,
-                                    );
-                                    this.gesture_sandbox.result = Some(local_hit);
-                                    if is_ipc_connected() {
-                                        let dirty = this.async_dirty.clone();
-                                        call_rpc(
-                                            "settings",
-                                            "gesture.testRecognize",
-                                            json!({
-                                                "code": code,
-                                                "profileId": prof,
-                                            }),
-                                            move |v| {
-                                                push_control_async("gst_sandbox_recognize", v, &dirty);
-                                            },
-                                        );
-                                        this.notify_async_dirty();
-                                    }
-                                    cx.notify();
-                                };
-
-                            let sb_canvas_bg = if sb_dark { rgb(0x14161B) } else { rgb(0xF6F7FA) };
-                            let sb_muted_fg = if sb_dark {
-                                hex_alpha(0xF8FAFC, 0x88)
-                            } else {
-                                hex_alpha(0x18181B, 0x7A)
-                            };
-                            let sb_hud_bg = if sb_dark { rgb(0x23262F) } else { rgb(0x1B1D24) };
-
+                        // 统一微缩桌面画布（预览态呈现真实桌面 + 示范轨迹 + 毛玻璃 HUD；任意键按下即无缝进入试画！）
+                        .child(
                             div()
                                 .id("gst-practice-sandbox-canvas")
                                 .relative()
                                 .w_full()
-                                .h(px(216.0))
+                                .h(px(236.0))
                                 .rounded(px(R_CARD))
-                                .bg(sb_canvas_bg)
+                                .bg(stage_bg)
                                 .border_1()
                                 .border_color(if sb_is_drawing {
                                     pal.accent
@@ -739,6 +675,7 @@ impl SettingsAppView {
                                         cx.stop_propagation();
                                         let (ox, oy) = sb_origin_for_down_l.get();
                                         let rel = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
+                                        this.ui_flags.insert("gst_stage_practice".into(), true);
                                         this.gesture_sandbox.drawing = true;
                                         this.gesture_sandbox.points.clear();
                                         this.gesture_sandbox.points.push(rel);
@@ -753,6 +690,7 @@ impl SettingsAppView {
                                         cx.stop_propagation();
                                         let (ox, oy) = sb_origin_for_down_r.get();
                                         let rel = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
+                                        this.ui_flags.insert("gst_stage_practice".into(), true);
                                         this.gesture_sandbox.drawing = true;
                                         this.gesture_sandbox.points.clear();
                                         this.gesture_sandbox.points.push(rel);
@@ -807,59 +745,138 @@ impl SettingsAppView {
                                         finish_sandbox_stroke(this, cx);
                                     }),
                                 )
-                                // 底层 GPU 自由绘制画布
-                                .child(paint_sandbox_trail_canvas(
-                                    sb_points_snap.clone(),
-                                    sb_style,
-                                    sb_origin_for_paint,
-                                    pal,
-                                ))
-                                // 初始空白温和引导提示
-                                .when(!sb_is_drawing && sb_points_snap.is_empty() && sb_result.is_none(), |stage| {
+                                // 底层微缩桌面 + 抗锯齿圆帽轨迹 GPU 画布
+                                .child(if practice_mode {
+                                    paint_sandbox_trail_canvas(
+                                        sb_points_snap.clone(),
+                                        sb_style,
+                                        sb_origin_for_paint,
+                                        pal,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    paint_gesture_desktop_stage_canvas(
+                                        Vec::new(),
+                                        true,
+                                        sb_style,
+                                        sb_origin_for_paint,
+                                        pal,
+                                    )
+                                    .into_any_element()
+                                })
+                                // 隐形手势模式柔和角标提醒
+                                .when(!trail_vis, |stage| {
                                     stage.child(
-                                        v_flex()
+                                        div()
                                             .absolute()
-                                            .inset_0()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap(px(6.0))
-                                            .child(
-                                                lucide_svg("mouse", 20.0).text_color(sb_muted_fg),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(sb_muted_fg)
-                                                    .child(i18n::t_or_str(
-                                                        "",
-                                                        "按住左键或右键在此区域自由划出手势",
-                                                        "Hold left or right mouse button and draw a gesture here",
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(sb_muted_fg)
-                                                    .child(i18n::t_or_str(
-                                                        "",
-                                                        "松手即识别方向轨迹并测试当前规则集命中的动作",
-                                                        "Release to recognize the stroke and test matched actions",
-                                                    )),
-                                            ),
+                                            .left(px(12.0))
+                                            .top(px(10.0))
+                                            .px(px(9.0))
+                                            .py(px(3.5))
+                                            .rounded(px(999.0))
+                                            .bg(glass_hud_bg)
+                                            .border_1()
+                                            .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(0xE2E8F0))
+                                            .child(i18n::t_or(
+                                                "",
+                                                "隐形手势模式（已隐藏轨迹绘制）",
+                                                "Stealth gesture mode (trail hidden)",
+                                            )),
                                     )
                                 })
-                                // 绘制中实时方向浮标（同步按 hudPosition 定位）
-                                .when(sb_is_drawing && show_hint && !sb_live_code.is_empty(), |stage| {
+                                // 效果预览态：毛玻璃高对比动作浮标（随 hudPosition 实时预览停靠位）
+                                .when(!practice_mode && show_hint, |stage| {
+                                    let demo_hud = h_dir()
+                                        .px(px(11.0))
+                                        .py(px(5.5))
+                                        .rounded(px(8.0))
+                                        .bg(glass_hud_bg)
+                                        .border_1()
+                                        .border_color(hsla(0.0, 0.0, 1.0, 0.16))
+                                        .shadow(floating_shadows(true))
+                                        .gap(px(7.0))
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(sb_stroke_col)
+                                                .child(ltr_isolate("↓ →")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(0xF8FAFC))
+                                                .child(i18n::t_or("", "关闭当前标签", "Close Current Tab")),
+                                        );
+                                    match hud_pos.as_str() {
+                                        "center" => stage.child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(demo_hud),
+                                        ),
+                                        "cursor" => stage.child(
+                                            demo_hud.absolute().left(px(330.0)).top(px(114.0)),
+                                        ),
+                                        _ => stage.child(
+                                            div()
+                                                .absolute()
+                                                .left_0()
+                                                .right_0()
+                                                .bottom(px(22.0))
+                                                .flex()
+                                                .justify_center()
+                                                .child(demo_hud),
+                                        ),
+                                    }
+                                })
+                                // 试画态：初始空白温和引导提示
+                                .when(
+                                    practice_mode
+                                        && !sb_is_drawing
+                                        && sb_points_snap.is_empty()
+                                        && sb_result.is_none(),
+                                    |stage| {
+                                        stage.child(
+                                            v_flex()
+                                                .absolute()
+                                                .inset_0()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap(px(5.0))
+                                                .child(lucide_svg("mouse", 19.0).text_color(stage_muted_fg))
+                                                .child(
+                                                    div()
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(stage_muted_fg)
+                                                        .child(i18n::t_or_str(
+                                                            "",
+                                                            "按住左键或右键在此区域自由划出手势",
+                                                            "Hold left or right mouse button and draw a gesture here",
+                                                        )),
+                                                ),
+                                        )
+                                    },
+                                )
+                                // 试画态：绘制中实时方向浮标（按 hudPosition 定位）
+                                .when(practice_mode && sb_is_drawing && show_hint && !sb_live_code.is_empty(), |stage| {
                                     let (_, pretty_live) = format_gesture_code_pretty(&sb_live_code);
                                     let live_pill = h_dir()
                                         .px(px(11.0))
                                         .py(px(5.0))
-                                        .rounded(px(R_CONTROL))
-                                        .bg(sb_hud_bg)
+                                        .rounded(px(8.0))
+                                        .bg(glass_hud_bg)
                                         .border_1()
-                                        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+                                        .border_color(hsla(0.0, 0.0, 1.0, 0.16))
                                         .shadow(floating_shadows(true))
                                         .gap(px(6.0))
                                         .items_center()
@@ -893,7 +910,7 @@ impl SettingsAppView {
                                                 live_pill
                                                     .absolute()
                                                     .left(px((lx + 16.0).clamp(12.0, 420.0)))
-                                                    .top(px((ly - 34.0).clamp(10.0, 168.0))),
+                                                    .top(px((ly - 34.0).clamp(10.0, 178.0))),
                                             )
                                         }
                                         _ => stage.child(
@@ -901,15 +918,15 @@ impl SettingsAppView {
                                                 .absolute()
                                                 .left_0()
                                                 .right_0()
-                                                .bottom(px(12.0))
+                                                .bottom(px(22.0))
                                                 .flex()
                                                 .justify_center()
                                                 .child(live_pill),
                                         ),
                                     }
                                 })
-                                // 松手后画布内精致命中结果卡片（未命中一键直达新建手势编辑器）
-                                .when_some(sb_result.filter(|_| !sb_is_drawing), |stage, res| {
+                                // 试画态：松手后毛玻璃命中结果卡片（未命中一键直达新建手势编辑器）
+                                .when_some(sb_result.filter(|_| practice_mode && !sb_is_drawing), |stage, res| {
                                     let (_, pretty_arrows) = format_gesture_code_pretty(&res.code);
                                     let prof_disp = gesture_profile_display_name(&res.profile_name);
                                     let create_code = res.code.clone();
@@ -919,7 +936,7 @@ impl SettingsAppView {
                                             .absolute()
                                             .left(px(12.0))
                                             .right(px(12.0))
-                                            .bottom(px(12.0))
+                                            .bottom(px(20.0))
                                             .flex()
                                             .justify_center()
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -928,7 +945,7 @@ impl SettingsAppView {
                                                 h_dir()
                                                     .max_w_full()
                                                     .px(px(12.0))
-                                                    .py(px(8.0))
+                                                    .py(px(7.0))
                                                     .rounded(px(10.0))
                                                     .bg(pal.overlay_bg)
                                                     .border_1()
@@ -1010,102 +1027,62 @@ impl SettingsAppView {
                                                     }),
                                             ),
                                     )
-                                })
-                        }),
-                )
-                // 2. 9 方向手势交互式教学指南卡片
-                .child(
-                    elevated_card(pal)
-                        .p(px(16.0))
-                        .gap(px(12.0))
-                        .child(
-                            v_flex()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(i18n::tr_zh_str("9 方向基础手势与组合折线速查指南")),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .text_color(pal.text_muted)
-                                        .child(i18n::tr_zh_str("按住触发键（默认右键）自然划出以下基础方向或折线组合，松开即毫秒触发；支持 8 方向与最多 8 段折线")),
-                                ),
+                                }),
                         )
+                        // 舞台底栏精简参数摘要
                         .child(
                             h_dir()
-                                .gap(px(8.0))
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(6.0))
                                 .flex_wrap()
-                                .children(guide_items.iter().enumerate().map(|(gi, (code_tok, title, hint))| {
-                                    let hover_key = format!("guide:{gi}");
-                                    let is_hovered = self
-                                        .ui_strings
-                                        .get("_gst_hover_guide")
-                                        .map(|s| s == &hover_key)
-                                        .unwrap_or(false);
-                                    let hk_enter = hover_key.clone();
-                                    h_dir()
-                                        .id(SharedString::from(format!("gst-guide-card-{gi}")))
-                                        .min_w(px(214.0))
-                                        .max_w(px(320.0))
-                                        .flex_1()
-                                        .p(px(10.0))
-                                        .rounded(px(9.0))
-                                        .bg(pal.surface_elevated)
-                                        .border_1()
-                                        .border_color(if is_hovered {
-                                            pal.accent_border
-                                        } else {
-                                            pal.border_hairline
-                                        })
-                                        .gap(px(10.0))
-                                        .items_center()
-                                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                            if *hovered {
-                                                this.ui_strings.insert("_gst_hover_guide".into(), hk_enter.clone());
-                                                cx.notify();
-                                            } else if this.ui_strings.get("_gst_hover_guide").map(String::as_str) == Some(hk_enter.as_str()) {
-                                                this.ui_strings.remove("_gst_hover_guide");
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(render_gesture_stroke_preview(
-                                            SharedString::from(format!("gst-guide-anim-{gi}")),
-                                            code_tok,
-                                            GesturePreviewOptions {
-                                                width: 70.0,
-                                                height: 38.0,
-                                                animate: is_hovered,
-                                                dimmed: false,
-                                                highlighted: is_hovered,
-                                                show_studio_grid: false,
-                                            },
-                                            pal,
-                                        ))
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap(px(2.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(pal.text_primary)
-                                                        .child(title.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .text_color(pal.text_muted)
-                                                        .child(hint.clone()),
-                                                ),
+                                .items_center()
+                                .child(micro_tag(
+                                    if color_mode == "auto" {
+                                        i18n::tr_zh_str("自适应高对比")
+                                    } else {
+                                        i18n::tr_zh_fmt_str(
+                                            "自定义 {{raw_color}}",
+                                            &[("raw_color", &format!("{}", raw_color))],
                                         )
-                                })),
+                                    },
+                                    true,
+                                    pal,
+                                ))
+                                .child(micro_tag(
+                                    i18n::tr_zh_fmt_str(
+                                        "线宽 {{trail_w}}px · 描边 {{outline_w}}px",
+                                        &[
+                                            ("trail_w", &format!("{:.1}", trail_w)),
+                                            ("outline_w", &format!("{:.1}", outline_w)),
+                                        ],
+                                    ),
+                                    false,
+                                    pal,
+                                ))
+                                .when(show_hint, |r| r.child(micro_tag(hud_pos_label.clone(), false, pal))),
                         ),
                 )
+                // 2. 严格 3×3 黄金九宫格基础手势速查指南（Simple/Standard 默认收折，释放首屏给轨迹外观调节）
+                .child(collapsible_section_card(
+                    "gst-guide-section-toggle",
+                    "compass",
+                    i18n::t_or("", "基础手势速查指南", "Quick Gesture Reference"),
+                    Some(i18n::t_or(
+                        "",
+                        "按住触发键（默认右键）划出方向或折线组合，悬停卡片查看轨迹动效",
+                        "Hold the trigger button (default right-click) and draw any direction; hover a card to preview",
+                    )),
+                    Some(i18n::t_or("", "9 项", "9 items")),
+                    guide_expanded,
+                    pal,
+                    cx.listener(move |this, _, _, cx| {
+                        this.ui_flags
+                            .insert("gst_guide_expanded".into(), !guide_expanded);
+                        cx.notify();
+                    }),
+                    guide_body,
+                ))
                 .into_any_element();
         }
 

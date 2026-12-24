@@ -416,7 +416,8 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
                                              std::vector<MarkupElement> markupElements,
                                              bool autoStartLiveOcr,
                                              std::vector<PinOcrBlock> precomputedTextBlocks,
-                                             float initialScale) {
+                                             float initialScale,
+                                             bool activateOnShow) {
     if (image.empty()) return nullptr;
 
     auto pin = std::shared_ptr<PinWindow>(new PinWindow());
@@ -490,10 +491,12 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
         pin->m_ocrReady = true;
     }
 
-    ShowWindow(pin->m_hwnd, SW_SHOW);
+    ShowWindow(pin->m_hwnd, activateOnShow ? SW_SHOW : SW_SHOWNOACTIVATE);
     s_instances.push_back(pin);
     s_allHidden = false;
-    pin->focusWindow();
+    if (activateOnShow) {
+        pin->focusWindow();
+    }
     pin->render();
     syncPinZOrderPool(pin->m_hwnd);
     refreshGroupBar();
@@ -847,7 +850,7 @@ void PinWindow::setGlobalShowBorder(bool show, bool persistToConfig) {
     const bool effectiveShow = show && (pinBorderStyle() != PinBorderStyle::None);
     const bool prevBorder = s_globalShowBorder.load(std::memory_order_acquire);
     const bool anyPinDiffers = std::any_of(s_instances.begin(), s_instances.end(), [effectiveShow](const auto& pin) {
-        return pin && pin->isAlive() && pin->m_showBorder != effectiveShow;
+        return pin && pin->isAlive() && (pin->m_showBorder != effectiveShow || pin->m_forceBorderOverride);
     });
     if (prevBorder == show && isPinBorderEnabled() == show && !anyPinDiffers) return;
     s_globalShowBorder.store(show, std::memory_order_release);
@@ -856,6 +859,7 @@ void PinWindow::setGlobalShowBorder(bool show, bool persistToConfig) {
     }
     for (auto& pin : s_instances) {
         if (!pin || !pin->isAlive()) continue;
+        pin->m_forceBorderOverride = false;
         pin->m_showBorder = effectiveShow;
         if (pin->m_hwnd && IsWindow(pin->m_hwnd) && IsWindowVisible(pin->m_hwnd)) {
             if (pin->m_zoomStageActive && pin->m_zoomStage && pin->m_zoomStage->isActive()) {
@@ -876,6 +880,7 @@ void PinWindow::syncGlobalBorderStyle() {
     const bool effectiveShow = isPinBorderEnabled() && (style != PinBorderStyle::None);
     for (auto& pin : s_instances) {
         if (!pin || !pin->isAlive()) continue;
+        pin->m_forceBorderOverride = false;
         pin->m_showBorder = effectiveShow;
         if (pin->m_hwnd && IsWindow(pin->m_hwnd) && IsWindowVisible(pin->m_hwnd)) {
             if (pin->m_zoomStageActive && pin->m_zoomStage && pin->m_zoomStage->isActive()) {
@@ -905,8 +910,16 @@ void PinWindow::syncGlobalVisualsFromConfig(bool syncShadow, bool syncBorder, bo
     refreshAllVisualsAndGroupBar();
 }
 
+PinBorderStyle PinWindow::effectiveBorderStyle() const noexcept {
+    return resolveEffectivePinBorderStyle(pinBorderStyle(), m_showBorder, m_forceBorderOverride);
+}
+
 void PinWindow::setShowBorder(bool show) {
-    if (m_showBorder == show) return;
+    const bool prevForce = m_forceBorderOverride;
+    if (!show) {
+        m_forceBorderOverride = false;
+    }
+    if (m_showBorder == show && prevForce == m_forceBorderOverride) return;
     m_showBorder = show;
     if (m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd)) {
         if (m_zoomStageActive && m_zoomStage && m_zoomStage->isActive()) {
@@ -920,17 +933,27 @@ void PinWindow::setShowBorder(bool show) {
 }
 
 bool PinWindow::isBorderlessPureMode() const noexcept {
-    return PinBorderVisualFlags{m_showBorder, m_showShadow}.isBorderlessPure(pinBorderStyle());
+    return PinBorderVisualFlags{m_showBorder, m_showShadow}.isBorderlessPure(effectiveBorderStyle());
 }
 
 bool PinWindow::toggleBorderlessPureMode(bool showFeedback) {
-    const PinBorderStyle style = pinBorderStyle();
-    const PinBorderVisualFlags next = togglePinBorderlessPureState(
-        PinBorderVisualFlags{m_showBorder, m_showShadow},
-        style,
-        isPinBorderEnabled(),
-        globalShowShadow());
-    const bool changed = (m_showBorder != next.showBorder) || (m_showShadow != next.showShadow);
+    const PinBorderStyle currentStyle = effectiveBorderStyle();
+    const PinBorderStyle globalStyle = pinBorderStyle();
+    const bool wasPure = PinBorderVisualFlags{m_showBorder, m_showShadow}.isBorderlessPure(currentStyle);
+    const PinBorderVisualFlags next = wasPure
+        ? togglePinBorderlessPureState(
+              PinBorderVisualFlags{m_showBorder, m_showShadow},
+              globalStyle,
+              isPinBorderEnabled(),
+              globalShowShadow())
+        : PinBorderVisualFlags{false, false};
+    const bool prevForce = m_forceBorderOverride;
+    if (!wasPure) {
+        m_forceBorderOverride = false;
+    }
+    const bool changed = (m_showBorder != next.showBorder) ||
+                         (m_showShadow != next.showShadow) ||
+                         (prevForce != m_forceBorderOverride);
     m_showBorder = next.showBorder;
     m_showShadow = next.showShadow;
     if (changed && m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd)) {
@@ -944,7 +967,7 @@ bool PinWindow::toggleBorderlessPureMode(bool showFeedback) {
     if (changed) {
         PinSessionStore::instance().scheduleSave();
     }
-    const bool nowPure = next.isBorderlessPure(style);
+    const bool nowPure = PinBorderVisualFlags{m_showBorder, m_showShadow}.isBorderlessPure(effectiveBorderStyle());
     if (showFeedback) {
         const bool isZh = tools3000::core::isUiLanguageChinese();
         const std::wstring msg = nowPure
@@ -966,22 +989,36 @@ bool PinWindow::toggleBorderlessPureMode(bool showFeedback) {
 }
 
 void PinWindow::toggleSingleBorderWithFeedback() {
-    const bool currentlyShowing = m_showBorder && (pinBorderStyle() != PinBorderStyle::None);
+    const bool currentlyShowing = m_showBorder && (effectiveBorderStyle() != PinBorderStyle::None);
     const bool wantShow = !currentlyShowing;
-    if (wantShow && pinBorderStyle() == PinBorderStyle::None) {
-        const bool zh = tools3000::core::isUiLanguageChinese();
-        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            tools3000::core::trWCstrFor(
-                zh,
-                L"当前全局边框风格为「无边框」，请在设置中切换风格后开启边框",
-                L"Global border style is set to \"None\". Switch style in Settings to show borders.")});
+    if (wantShow) {
+        if (pinBorderStyle() == PinBorderStyle::None) {
+            m_forceBorderOverride = true;
+        }
+        if (m_showBorder) {
+            if (m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd)) {
+                if (m_zoomStageActive && m_zoomStage && m_zoomStage->isActive()) {
+                    renderCurrentZoomStageFrame();
+                } else {
+                    render();
+                }
+                syncPinZOrderPool();
+            }
+            PinSessionStore::instance().scheduleSave();
+        } else {
+            setShowBorder(true);
+        }
+        LOG_INFO("PinWindow: enabled single pin border (forceOverride={})",
+                 m_forceBorderOverride ? "true" : "false");
         return;
     }
-    setShowBorder(wantShow);
+    m_forceBorderOverride = false;
+    setShowBorder(false);
+    LOG_INFO("PinWindow: disabled single pin border");
 }
 
 bool PinWindow::shouldHideBorderChromeOnBlur() const noexcept {
-    const PinBorderStyle style = pinBorderStyle();
+    const PinBorderStyle style = effectiveBorderStyle();
     const bool borderStrokeVisible =
         m_showBorder && style != PinBorderStyle::None && style != PinBorderStyle::ShadowOnly;
     return !borderStrokeVisible && !m_showShadow && !m_clickThrough;
@@ -2045,6 +2082,18 @@ void PinWindow::showTransientHudBadge(std::wstring text, uint32_t durationMs, bo
     }
 }
 
+void PinWindow::showAutoFitHudBadge() {
+    if (!m_hwnd || !IsWindow(m_hwnd) || m_folded) return;
+    const float curW = static_cast<float>(
+        (std::max)(1, static_cast<int>(std::lround(static_cast<double>(m_origWidth) * m_scale))));
+    showTransientHudBadge(
+        PinZoomPolicy::formatPinZoomHudText(
+            m_scale, m_origWidth, m_origHeight, /*fineMode=*/false, curW, m_dpiScale, L""),
+        1400u,
+        /*triggerInvalidate=*/false);
+    render();
+}
+
 std::wstring PinWindow::activeHudBadgeText() const {
     if (m_hudBadgeText.empty() || GetTickCount64() >= m_hudBadgeUntilTick) {
         return {};
@@ -2484,8 +2533,149 @@ void PinWindow::toggleGrayscale() {
     PinSessionStore::instance().scheduleSave();
 }
 
+bool PinWindow::isPinAutoFitOversizedEnabled() noexcept {
+    return tools3000::core::ConfigManager::instance().get<bool>("/capture/pinAutoFitOversized", true);
+}
+
+PinAutoFitResult PinWindow::resolveAutoFitForMonitor(
+    int imgW, int imgH, const POINT* refPt, PinSpawnOrigin origin) {
+    POINT pt{};
+    if (refPt) {
+        pt = *refPt;
+    } else {
+        GetCursorPos(&pt);
+    }
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    const RECT work = tools3000::core::dpi::workArea(mon);
+    const int workW = static_cast<int>(work.right - work.left);
+    const int workH = static_cast<int>(work.bottom - work.top);
+    const float dpiScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
+    return computePinInitialScale(
+        imgW, imgH, workW, workH, dpiScale, origin, isPinAutoFitOversizedEnabled());
+}
+
+std::shared_ptr<PinWindow> PinWindow::createWithAutoFit(
+    const cv::Mat& image,
+    PinSpawnOrigin origin,
+    const POINT* refPt,
+    const CaptureRegion* preferredRegion,
+    int padX,
+    int padY,
+    const RECT* avoidRect,
+    int cascadeIndex,
+    bool activateOnShow) {
+    if (image.empty()) return nullptr;
+    POINT cursorPt{};
+    if (refPt) {
+        cursorPt = *refPt;
+    } else {
+        GetCursorPos(&cursorPt);
+    }
+    const bool hasAvoidRect =
+        avoidRect && (avoidRect->right > avoidRect->left) && (avoidRect->bottom > avoidRect->top);
+    POINT monitorRefPt = cursorPt;
+    if (hasAvoidRect) {
+        monitorRefPt = POINT{
+            (avoidRect->left + avoidRect->right) / 2,
+            (avoidRect->top + avoidRect->bottom) / 2
+        };
+    } else if (preferredRegion && preferredRegion->width > 0 && preferredRegion->height > 0) {
+        monitorRefPt = POINT{
+            preferredRegion->x + preferredRegion->width / 2,
+            preferredRegion->y + preferredRegion->height / 2
+        };
+    }
+    const PinAutoFitResult fit = resolveAutoFitForMonitor(
+        image.cols, image.rows, &monitorRefPt, origin);
+    const CaptureRegion* effectiveRegion = fit.fitted ? nullptr : preferredRegion;
+    const int effectivePadX = fit.fitted ? 0 : padX;
+    const int effectivePadY = fit.fitted ? 0 : padY;
+    POINT spawnPos{};
+    if (hasAvoidRect || cascadeIndex >= 0) {
+        HMONITOR mon = hasAvoidRect
+            ? MonitorFromRect(avoidRect, MONITOR_DEFAULTTONEAREST)
+            : MonitorFromPoint(monitorRefPt, MONITOR_DEFAULTTONEAREST);
+        const RECT work = tools3000::core::dpi::workArea(mon);
+        const float dpiScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
+        const RECT safeAvoid = hasAvoidRect ? *avoidRect : RECT{0, 0, 0, 0};
+        spawnPos = computeCascadedPinOrigin(
+            fit.targetWidth, fit.targetHeight, work, safeAvoid, cascadeIndex, dpiScale);
+    } else {
+        spawnPos = calculateSmartSpawnPosition(
+            fit.targetWidth, fit.targetHeight, &cursorPt, effectiveRegion, effectivePadX, effectivePadY);
+    }
+    auto pin = create(
+        image, spawnPos.x, spawnPos.y,
+        /*cardCornerRadius=*/0.0f, /*sourceText=*/{},
+        /*cleanBaseImage=*/{}, /*markupElements=*/{},
+        /*autoStartLiveOcr=*/true, /*precomputedTextBlocks=*/{},
+        fit.scale, activateOnShow);
+    if (pin && fit.fitted) {
+        pin->showAutoFitHudBadge();
+        LOG_INFO("PinWindow: auto-fitted oversized pin ({}x{} -> {}x{}, scale={:.3f})",
+                 image.cols, image.rows, fit.targetWidth, fit.targetHeight, fit.scale);
+    }
+    return pin;
+}
+
 void PinWindow::resetScale() {
     setScale(1.0f);
+}
+
+void PinWindow::fitToCurrentMonitor() {
+    if (!m_hwnd || !IsWindow(m_hwnd) || m_origWidth <= 0 || m_origHeight <= 0) {
+        return;
+    }
+    if (m_folded) {
+        toggleFold();
+    }
+    stopZoomAnimation(false);
+    m_directZoomAnchor.reset();
+
+    HMONITOR mon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+    const RECT work = tools3000::core::dpi::workArea(mon);
+    const int workW = static_cast<int>(work.right - work.left);
+    const int workH = static_cast<int>(work.bottom - work.top);
+    const float targetScale = computeFitToWorkAreaScale(m_origWidth, m_origHeight, workW, workH);
+    const int newW = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(m_origWidth) * targetScale)));
+    const int newH = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(m_origHeight) * targetScale)));
+
+    RECT curRc{};
+    GetWindowRect(m_hwnd, &curRc);
+    const int centerX = (curRc.left + curRc.right) / 2;
+    const int centerY = (curRc.top + curRc.bottom) / 2;
+    int newLeft = centerX - newW / 2;
+    int newTop = centerY - newH / 2;
+    if (newW >= workW) {
+        newLeft = static_cast<int>(work.left);
+    } else {
+        newLeft = std::clamp(newLeft, static_cast<int>(work.left), static_cast<int>(work.right) - newW);
+    }
+    if (newH >= workH) {
+        newTop = static_cast<int>(work.top);
+    } else {
+        newTop = std::clamp(newTop, static_cast<int>(work.top), static_cast<int>(work.bottom) - newH);
+    }
+
+    m_scale = targetScale;
+    m_zoomCurScale = static_cast<double>(targetScale);
+    m_zoomTargetScale = static_cast<double>(targetScale);
+    m_zoomFineMode = false;
+    m_dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
+
+    SetWindowPos(m_hwnd, nullptr, newLeft, newTop, newW, newH, SWP_NOZORDER | SWP_NOACTIVATE);
+    updateWindowCornerRegion();
+    resizeRenderTarget(static_cast<UINT>(newW), static_cast<UINT>(newH));
+    syncUploadedTextureResolutionIfNeeded(newW, newH);
+    showTransientHudBadge(
+        PinZoomPolicy::formatPinZoomHudText(
+            m_scale, m_origWidth, m_origHeight, /*fineMode=*/false, static_cast<float>(newW), m_dpiScale, L""),
+        1000u,
+        /*triggerInvalidate=*/false);
+    render();
+    PinSessionStore::instance().scheduleSave();
+    LOG_INFO("PinWindow: fit to current monitor ({}x{} -> {}x{}, scale={:.3f})",
+             m_origWidth, m_origHeight, newW, newH, targetScale);
 }
 
 POINT PinWindow::calculateMagneticSnap(HWND currentHwnd, POINT targetPos, int curW, int curH) {
@@ -2623,14 +2813,21 @@ POINT PinWindow::calculateSmartSpawnPosition(int imageWidth, int imageHeight, co
     return spawnPos;
 }
 
-std::shared_ptr<PinWindow> PinWindow::createFromText(const std::wstring& text) {
+std::shared_ptr<PinWindow> PinWindow::createFromText(const std::wstring& text,
+                                                     const RECT* avoidRect,
+                                                     int cascadeIndex,
+                                                     bool activateOnShow) {
     if (text.empty()) return nullptr;
     const size_t firstNonWs = text.find_first_not_of(L" \t\r\n");
     if (firstNonWs == std::wstring::npos) return nullptr;
 
+    const bool hasAvoidRect =
+        avoidRect && (avoidRect->right > avoidRect->left) && (avoidRect->bottom > avoidRect->top);
     POINT pt{};
     GetCursorPos(&pt);
-    HMONITOR curMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    HMONITOR curMon = hasAvoidRect
+        ? MonitorFromRect(avoidRect, MONITOR_DEFAULTTONEAREST)
+        : MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     const float monScale = std::clamp(tools3000::core::WinUtils::getUiScaleForMonitor(curMon), 1.0f, 3.5f);
 
     cv::Mat img;
@@ -2661,26 +2858,40 @@ std::shared_ptr<PinWindow> PinWindow::createFromText(const std::wstring& text) {
     }
     if (img.empty()) return nullptr;
 
-    PinSpawnInput spawnIn;
-    spawnIn.imageWidth = img.cols;
-    spawnIn.imageHeight = img.rows;
-    spawnIn.cursor = pt;
-    spawnIn.workArea = tools3000::core::dpi::workArea(curMon);
-    spawnIn.virtualScreen = RECT{
-        GetSystemMetrics(SM_XVIRTUALSCREEN),
-        GetSystemMetrics(SM_YVIRTUALSCREEN),
-        GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
-        GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)
-    };
-    spawnIn.stackVerticallyOnIntersect = true;
-    spawnIn.stackGap = tools3000::core::dpi::scaleMetric(8, monScale);
-    for (const auto& pin : s_instances) {
-        if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindowVisible(pin->m_hwnd)) continue;
-        RECT rc{};
-        GetWindowRect(pin->m_hwnd, &rc);
-        spawnIn.existingPins.push_back(rc);
+    const POINT fitRefPt = hasAvoidRect
+        ? POINT{(avoidRect->left + avoidRect->right) / 2, (avoidRect->top + avoidRect->bottom) / 2}
+        : pt;
+    const PinAutoFitResult fit = resolveAutoFitForMonitor(
+        img.cols, img.rows, &fitRefPt, PinSpawnOrigin::TextCard);
+
+    POINT spawnPos{};
+    if (hasAvoidRect || cascadeIndex >= 0) {
+        const RECT safeAvoid = hasAvoidRect ? *avoidRect : RECT{0, 0, 0, 0};
+        spawnPos = computeCascadedPinOrigin(
+            fit.targetWidth, fit.targetHeight,
+            tools3000::core::dpi::workArea(curMon), safeAvoid, cascadeIndex, monScale);
+    } else {
+        PinSpawnInput spawnIn;
+        spawnIn.imageWidth = fit.targetWidth;
+        spawnIn.imageHeight = fit.targetHeight;
+        spawnIn.cursor = pt;
+        spawnIn.workArea = tools3000::core::dpi::workArea(curMon);
+        spawnIn.virtualScreen = RECT{
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)
+        };
+        spawnIn.stackVerticallyOnIntersect = true;
+        spawnIn.stackGap = tools3000::core::dpi::scaleMetric(8, monScale);
+        for (const auto& pin : s_instances) {
+            if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindowVisible(pin->m_hwnd)) continue;
+            RECT rc{};
+            GetWindowRect(pin->m_hwnd, &rc);
+            spawnIn.existingPins.push_back(rc);
+        }
+        spawnPos = PinSpawnCalculator::calculate(spawnIn);
     }
-    const POINT spawnPos = PinSpawnCalculator::calculate(spawnIn);
 
     std::vector<PinOcrBlock> preBlocks;
     preBlocks.reserve(cardTextBlocks.size());
@@ -2696,8 +2907,12 @@ std::shared_ptr<PinWindow> PinWindow::createFromText(const std::wstring& text) {
 
     LOG_INFO_L("文本贴图：{}x{} @ ({},{})", "Text pin: {}x{} @ ({},{})",
                img.cols, img.rows, spawnPos.x, spawnPos.y);
-    return create(img, spawnPos.x, spawnPos.y, cardCornerRadius, std::move(cardSourceText),
-                  {}, {}, true, std::move(preBlocks));
+    auto pin = create(img, spawnPos.x, spawnPos.y, cardCornerRadius, std::move(cardSourceText),
+                      {}, {}, true, std::move(preBlocks), fit.scale, activateOnShow);
+    if (pin && fit.fitted) {
+        pin->showAutoFitHudBadge();
+    }
+    return pin;
 }
 
 std::shared_ptr<PinWindow> PinWindow::createFromClipboard() {
@@ -2764,10 +2979,7 @@ std::shared_ptr<PinWindow> PinWindow::createFromClipboard() {
         reg.cornerRadius = meta.cornerRadius;
         pReg = &reg;
     }
-    const POINT spawnPos = calculateSmartSpawnPosition(img.cols, img.rows, &pt, pReg, meta.padX, meta.padY);
-
-    LOG_INFO("剪贴板贴图：{}x{} @ ({},{})", img.cols, img.rows, spawnPos.x, spawnPos.y);
-    return create(img, spawnPos.x, spawnPos.y, 0.0f, {}, {}, {}, true, {});
+    return createWithAutoFit(img, PinSpawnOrigin::ClipboardImage, &pt, pReg, meta.padX, meta.padY);
 }
 
 std::shared_ptr<PinWindow> PinWindow::pasteNextHistoryOrClipboard() {
@@ -2852,15 +3064,33 @@ std::shared_ptr<PinWindow> PinWindow::pasteNextHistoryOrClipboard() {
     }
 
     if (!d.candidate.gifFilePath.empty() && PinGifDecoder::isAnimatedGifFile(d.candidate.gifFilePath)) {
-        auto gifPin = createFromGifFile(d.candidate.gifFilePath, d.spawnPos.x, d.spawnPos.y);
+        auto gifPin = createFromGifFile(d.candidate.gifFilePath);
         if (gifPin) {
             return gifPin;
         }
     }
 
-    auto pin = create(d.candidate.image, d.spawnPos.x, d.spawnPos.y,
+    const PinSpawnOrigin origin = d.candidate.isGeneratedCard
+        ? PinSpawnOrigin::TextCard
+        : (d.candidate.isFromClipboard ? PinSpawnOrigin::ClipboardImage : PinSpawnOrigin::CaptureHistory);
+    POINT cursorPt{};
+    GetCursorPos(&cursorPt);
+    const PinAutoFitResult fit = resolveAutoFitForMonitor(
+        d.candidate.image.cols, d.candidate.image.rows, &cursorPt, origin);
+    POINT finalSpawnPos = d.spawnPos;
+    if (fit.fitted) {
+        finalSpawnPos = calculateSmartSpawnPosition(fit.targetWidth, fit.targetHeight, &cursorPt);
+    }
+
+    auto pin = create(d.candidate.image, finalSpawnPos.x, finalSpawnPos.y,
                       d.candidate.cardCornerRadius, d.candidate.sourceText,
-                      {}, {}, true, std::move(preBlocks));
+                      {}, {}, true, std::move(preBlocks), fit.scale);
+    if (pin && fit.fitted) {
+        pin->showAutoFitHudBadge();
+        LOG_INFO("PinWindow: auto-fitted pasted pin ({}x{} -> {}x{}, scale={:.3f})",
+                 d.candidate.image.cols, d.candidate.image.rows,
+                 fit.targetWidth, fit.targetHeight, fit.scale);
+    }
 
     if (d.totalCount > 1 && d.targetIndex > 0) {
         const std::wstring idxStr = std::to_wstring(d.targetIndex + 1);
@@ -3075,8 +3305,14 @@ std::shared_ptr<PinWindow> PinWindow::undoLastClosed() {
     if (restored->showShadow() != snap.showShadow) {
         restored->setShowShadow(snap.showShadow);
     }
+    if (snap.showBorder && pinBorderStyle() == PinBorderStyle::None) {
+        restored->m_forceBorderOverride = true;
+    }
     if (restored->showBorder() != snap.showBorder) {
         restored->setShowBorder(snap.showBorder);
+    } else if (restored->m_forceBorderOverride) {
+        restored->render();
+        syncPinZOrderPool();
     }
 
     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
@@ -3095,8 +3331,13 @@ std::shared_ptr<PinWindow> PinWindow::createFromGifFile(const std::wstring& gifP
 
     auto anim = std::move(*decodedOpt);
     POINT spawnPos{x, y};
+    PinAutoFitResult fit{1.0f, false, anim.canvasWidth, anim.canvasHeight};
     if (x == INT_MIN || y == INT_MIN) {
-        spawnPos = calculateSmartSpawnPosition(anim.canvasWidth, anim.canvasHeight);
+        POINT cursorPt{};
+        GetCursorPos(&cursorPt);
+        fit = resolveAutoFitForMonitor(
+            anim.canvasWidth, anim.canvasHeight, &cursorPt, PinSpawnOrigin::GifAnimation);
+        spawnPos = calculateSmartSpawnPosition(fit.targetWidth, fit.targetHeight, &cursorPt);
     }
 
     auto pin = create(
@@ -3107,9 +3348,14 @@ std::shared_ptr<PinWindow> PinWindow::createFromGifFile(const std::wstring& gifP
         /*sourceText=*/{},
         /*cleanBaseImage=*/{},
         /*markupElements=*/{},
-        /*autoStartLiveOcr=*/false);
+        /*autoStartLiveOcr=*/false,
+        /*precomputedTextBlocks=*/{},
+        fit.scale);
     if (!pin) {
         return nullptr;
+    }
+    if (fit.fitted) {
+        pin->showAutoFitHudBadge();
     }
 
     pin->m_gifFrames = std::move(anim.frames);

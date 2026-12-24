@@ -185,7 +185,7 @@ pub(super) fn copy_single_rule_to_list(
     dest_rules: &[Value],
     source_rule: &Value,
     id_prefix: &str,
-    nonce: u128,
+    id_suffix: u64,
 ) -> Result<Vec<Value>, String> {
     let trig = rule_trigger_key(source_rule);
     if trig.is_empty() { return Err(String::new()); }
@@ -194,7 +194,7 @@ pub(super) fn copy_single_rule_to_list(
     }
     let mut cloned = source_rule.clone();
     if let Some(obj) = cloned.as_object_mut() {
-        obj.insert("id".into(), json!(format!("{id_prefix}-cp-{nonce}")));
+        obj.insert("id".into(), json!(format!("{id_prefix}-cp-{id_suffix}")));
     }
     let mut next = dest_rules.to_vec();
     next.push(cloned);
@@ -206,7 +206,7 @@ pub(super) fn merge_rules_skip_conflicts(
     dest_rules: &[Value],
     incoming_rules: &[Value],
     id_prefix: &str,
-    nonce: u128,
+    id_suffix: u64,
 ) -> (Vec<Value>, usize, usize) {
     let mut next = dest_rules.to_vec();
     let (mut imported, mut skipped) = (0usize, 0usize);
@@ -219,7 +219,7 @@ pub(super) fn merge_rules_skip_conflicts(
         }
         let mut cloned = rule.clone();
         if let Some(obj) = cloned.as_object_mut() {
-            obj.insert("id".into(), json!(format!("{id_prefix}-imp-{nonce}-{idx}")));
+            obj.insert("id".into(), json!(format!("{id_prefix}-imp-{id_suffix}-{idx}")));
         }
         next.push(cloned);
         imported += 1;
@@ -232,13 +232,13 @@ pub(super) fn clone_all_scope_rules_for_new_profile(
     source_key: &[Value],
     source_sc: &[Value],
     source_caps: &[Value],
-    nonce: u128,
+    id_suffix: u64,
 ) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
     let clone_list = |src: &[Value], prefix: &str| -> Vec<Value> {
         src.iter().enumerate().map(|(i, rule)| {
             let mut c = rule.clone();
             if let Some(obj) = c.as_object_mut() {
-                obj.insert("id".into(), json!(format!("{prefix}-dup-{nonce}-{i}")));
+                obj.insert("id".into(), json!(format!("{prefix}-dup-{id_suffix}-{i}")));
             }
             c
         }).collect()
@@ -265,8 +265,23 @@ pub(super) fn scope_display_label(scope_idx: usize, profs: &[Value]) -> String {
     if cnt > 1 { format!("{name} · {cnt}") } else { name }
 }
 
-fn current_unix_ms() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+/// 严格单调递增的 UI 规则唯一 ID 后缀发号器（防同毫秒碰撞与系统时钟回拨，非密码学用途）
+fn next_rule_id_suffix() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_ID: AtomicU64 = AtomicU64::new(0);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(1);
+    let mut prev = LAST_ID.load(Ordering::Relaxed);
+    loop {
+        let candidate = if now_ms > prev { now_ms } else { prev.saturating_add(1) };
+        match LAST_ID.compare_exchange_weak(prev, candidate, Ordering::SeqCst, Ordering::Relaxed) {
+            Ok(_) => return candidate,
+            Err(actual) => prev = actual,
+        }
+    }
 }
 
 fn profile_total_rule_count(p: &Value) -> usize {
@@ -853,21 +868,21 @@ impl SettingsAppView {
                                         }
                                     };
 
-                                    let nonce = current_unix_ms();
+                                    let id_suffix = next_rule_id_suffix();
                                     let (key_rules, sc_rules, caps_rules) = if chosen_copy == "global" {
-                                        clone_all_scope_rules_for_new_profile(&g_key_cp, &g_sc_cp, &g_caps_cp, nonce)
+                                        clone_all_scope_rules_for_new_profile(&g_key_cp, &g_sc_cp, &g_caps_cp, id_suffix)
                                     } else if let Some(src_p) = chosen_copy.strip_prefix("prof:").and_then(|s| s.parse::<usize>().ok()).and_then(|i| profs_add.get(i)) {
                                         let sk = src_p.get("keyRules").and_then(Value::as_array).cloned().unwrap_or_default();
                                         let ss = src_p.get("shortcutRules").and_then(Value::as_array).cloned().unwrap_or_default();
                                         let sc = src_p.get("capsRules").and_then(Value::as_array).cloned().unwrap_or_default();
-                                        clone_all_scope_rules_for_new_profile(&sk, &ss, &sc, nonce)
+                                        clone_all_scope_rules_for_new_profile(&sk, &ss, &sc, id_suffix)
                                     } else {
                                         (Vec::new(), Vec::new(), Vec::new())
                                     };
                                     let copied_total = key_rules.len() + sc_rules.len() + caps_rules.len();
                                     let primary_proc = procs[0].clone();
                                     next.push(json!({
-                                        "id": format!("app_{}_{nonce}", primary_proc.replace('.', "_")),
+                                        "id": format!("app_{}_{id_suffix}", primary_proc.replace('.', "_")),
                                         "name": disp_name,
                                         "processName": primary_proc,
                                         "processNames": procs,
@@ -1028,8 +1043,8 @@ impl SettingsAppView {
                                                 .when(is_sel, |b| b.child(lucide_svg("check", 11.0).text_color(rgb(0xFFFFFF)))),
                                         )
                                         .child(match active_tab {
-                                            "caps" => kbd_combo_compact(&format!("Caps+{trig}"), pal),
-                                            "shortcut" => kbd_combo_compact(&trig, pal),
+                                            "caps" => kbd_combo(&format!("Caps+{trig}"), pal),
+                                            "shortcut" => kbd_combo(&trig, pal),
                                             _ => kbd_cap(trig, pal),
                                         })
                                         .child(lucide_svg(icon_chevron_forward(), 12.0).text_color(pal.text_muted))
@@ -1049,7 +1064,7 @@ impl SettingsAppView {
                                     .primary().disabled(chosen_cnt == 0).icon(t3k_btn_icon("check"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let picked: Vec<Value> = src_rules_imp.iter().enumerate().filter(|(i, _)| selected_imp.contains(i)).map(|(_, r)| r.clone()).collect();
-                                        let (merged, imported, skipped) = merge_rules_skip_conflicts(&active_rules_imp, &picked, active_tab, current_unix_ms());
+                                        let (merged, imported, skipped) = merge_rules_skip_conflicts(&active_rules_imp, &picked, active_tab, next_rule_id_suffix());
                                         if imported == 0 {
                                             this.toast_text = Some((i18n::t_or_str("", "未导入新规则（所选触发键均已存在）", "No new rules imported (all triggers already exist)"), false));
                                             cx.notify();
@@ -1118,7 +1133,7 @@ impl SettingsAppView {
                     selectable_chip(SharedString::from(format!("rm-cp-dest-{row_key_owned}-{dest_idx}")), chip_lbl, false, pal)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let dest_rules = scope_rules_for_tab(dest_idx, active_tab, &g_k, &g_s, &g_c, &profs_c);
-                            match copy_single_rule_to_list(&dest_rules, &r_src, active_tab, current_unix_ms()) {
+                            match copy_single_rule_to_list(&dest_rules, &r_src, active_tab, next_rule_id_suffix()) {
                                 Ok(next_rules) => {
                                     let trig_s = rule_trigger_key(&r_src);
                                     this.ui_strings.remove(UI_STR_COPY_RULE_KEY);
@@ -1233,5 +1248,10 @@ mod keyboard_remapper_groups_tests {
         assert_ne!(ck[0]["id"], dest[0]["id"]);
         assert_ne!(cs[0]["id"], incoming_batch[1]["id"]);
         assert_ne!(cc[0]["id"], incoming_batch[2]["id"]);
+
+        let s1 = next_rule_id_suffix();
+        let s2 = next_rule_id_suffix();
+        let s3 = next_rule_id_suffix();
+        assert!(s1 > 0 && s2 > s1 && s3 > s2, "rule ID suffixes must be strictly monotonic");
     }
 }

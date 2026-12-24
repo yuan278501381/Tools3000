@@ -878,7 +878,7 @@ mod tests {
         assert!(todo_mod_src.contains("let single_line_row = !show_meta && !task.title.contains('\\n');"));
         assert!(detail_src.contains(".id(\"todo-detail-scroll-body\")"));
         assert!(settings_view_src.contains(".id(SharedString::from(format!(\"rail-{}\", page.id))).relative().size(px(32.0)).flex_shrink_0()"));
-        assert!(settings_view_src.contains(".id(SharedString::from(format!(\"nav-{}\", page.id)))\n                                    .relative()\n                                    .h(spx(34.0))\n                                    .flex_shrink_0()"));
+        assert!(settings_view_src.contains(".id(SharedString::from(format!(\"nav-{}\", page.id)))\n                                    .relative()\n                                    .h(spx(35.0))\n                                    .flex_shrink_0()"));
 
         // 2. To Do 全域清零裸 Button::new，统一收敛至 t3k_button
         for (name, src) in [

@@ -787,179 +787,13 @@ impl SearchAppView {
             )
     }
 
-    /// 识别当前搜索启动页偏好档位（"pinned" | "all_files" | "recent"）
-    pub(super) fn current_search_home_mode_key(&self) -> &'static str {
-        if self.settings.empty_query_show_all {
-            "all_files"
-        } else if self.settings.show_history_on_empty
-            && self
-                .settings
-                .home_section_order
-                .first()
-                .map(String::as_str)
-                == Some("recentHistory")
-        {
-            "recent"
-        } else {
-            "pinned"
-        }
-    }
-
-    /// 搜索首页微引导：所见即所得实时切换启动页偏好并同步后端 `search.updateSettings`
-    pub(super) fn apply_search_home_mode_preference(
-        &mut self,
-        mode: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let ui_patch = match mode {
-            "all_files" => {
-                self.settings.empty_query_show_all = true;
-                self.local_empty_query_override = Some((true, Instant::now()));
-                json!({
-                    "emptyQueryShowAll": true,
-                })
-            }
-            "recent" => {
-                let order = vec![
-                    "recentHistory".to_string(),
-                    "pinnedItems".to_string(),
-                    "pinnedSearches".to_string(),
-                ];
-                self.settings.empty_query_show_all = false;
-                self.local_empty_query_override = Some((false, Instant::now()));
-                self.settings.show_pinned_items_on_empty = true;
-                self.settings.show_pinned_on_empty = false;
-                self.settings.show_history_on_empty = true;
-                self.settings.home_section_order = order.clone();
-                json!({
-                    "emptyQueryShowAll": false,
-                    "showPinnedItemsOnEmpty": true,
-                    "showPinnedOnEmpty": false,
-                    "showHistoryOnEmpty": true,
-                    "homeSectionOrder": order,
-                })
-            }
-            _ => {
-                let order = vec![
-                    "pinnedItems".to_string(),
-                    "pinnedSearches".to_string(),
-                    "recentHistory".to_string(),
-                ];
-                self.settings.empty_query_show_all = false;
-                self.local_empty_query_override = Some((false, Instant::now()));
-                self.settings.show_pinned_items_on_empty = true;
-                self.settings.show_pinned_on_empty = true;
-                self.settings.show_history_on_empty = false;
-                self.settings.home_section_order = order.clone();
-                json!({
-                    "emptyQueryShowAll": false,
-                    "showPinnedItemsOnEmpty": true,
-                    "showPinnedOnEmpty": true,
-                    "showHistoryOnEmpty": false,
-                    "homeSectionOrder": order,
-                })
-            }
-        };
-
-        if is_ipc_connected() {
-            call_rpc_fire_and_forget(
-                "search",
-                "search.updateSettings",
-                json!({ "uiPreferences": ui_patch }),
-            );
-        }
-
-        if self.settings.empty_query_show_all {
-            if is_ipc_connected() {
-                request_search_service_warmup();
-            }
-            self.trigger_search(cx);
-        } else if self.query.trim().is_empty() && self.folder_scope.is_none() {
-            self.query_seq = self.query_seq.wrapping_add(1);
-            self.close_active_viewport_session();
-            self.results.clear();
-            self.elapsed_ms = 0;
-            self.searching = false;
-            self.service_initializing = false;
-            self.error_banner = None;
-            self.selected_idx = None;
-            self.vscroll_row_pos = 0.0;
-            self.var_vscroll_px = 0.0;
-        }
-        // 严守零抢焦：切换后焦点保持在搜索输入框，随时可直接敲键秒搜
-        self.query_input.update(cx, |st, cx| st.focus(window, cx));
-        cx.notify();
-    }
-
-    /// 点击微引导右侧「知道了」：立即隐藏并持久化 `dismissed: true` 永不再弹
-    pub(super) fn dismiss_search_home_mode_guide(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.search_home_guide_visible = false;
-        self.micro_guides
-            .mark_dismissed(crate::views::micro_guide::TIP_SEARCH_HOME_MODE);
-        crate::views::micro_guide::persist_micro_guide_tip(
-            "search",
-            crate::views::micro_guide::TIP_SEARCH_HOME_MODE,
-            &self.micro_guides,
-        );
-        self.query_input.update(cx, |st, cx| st.focus(window, cx));
-        cx.notify();
-    }
-
-    /// 首批标杆上下文微引导：搜索启动页偏好实时预览切换条（零抢焦、所见即所得）
+    /// 搜索首页顶部「温和二选一」风格卡（委托至 prefs_tabs 统一渲染，零重复引导）
     pub(super) fn render_search_home_mode_guide_bar(
         &self,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
-        if !self.search_home_guide_visible {
-            return None;
-        }
-        let active_mode = self.current_search_home_mode_key();
-        let modes: [(&'static str, &'static str); 3] = [
-            ("pinned", "快捷启动页"),
-            ("all_files", "全部文件"),
-            ("recent", "最近搜索"),
-        ];
-        let actions: Vec<gpui_kit::AnyElement> = modes
-            .into_iter()
-            .map(|(mode_id, label_zh)| {
-                crate::views::micro_guide::micro_guide_choice_button(
-                    SharedString::from(format!("mg-search-home-{mode_id}")),
-                    i18n::tr_zh(label_zh),
-                    active_mode == mode_id,
-                    pal,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.apply_search_home_mode_preference(mode_id, window, cx);
-                }))
-                .into_any_element()
-            })
-            .collect();
-        let dismiss = crate::views::micro_guide::micro_guide_dismiss_button(
-            "mg-search-home-dismiss",
-            pal,
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.dismiss_search_home_mode_guide(window, cx);
-        }))
-        .into_any_element();
-
-        Some(
-            crate::views::micro_guide::render_micro_guide_bar(
-                "mg-search-home-bar",
-                "sparkles",
-                i18n::tr_zh("首次使用 · 选择搜索启动页偏好"),
-                actions,
-                dismiss,
-                pal,
-            )
-            .into_any_element(),
-        )
+        self.render_first_run_style_preset_card(pal, cx)
     }
 
     /// 空态首页 3 件套（消灭左右空框，单栏全宽舒展：固定常用搜索 + 最近历史气泡 + 就绪与 6 枚语法芯片）
@@ -1849,13 +1683,13 @@ impl SearchAppView {
                             )
                         })
                     })
-                    // 8. 图片贴图到屏幕
+                    // 8. 图片屏幕贴图
                     .when(is_img, |col| {
                         col.child(
                             menu_row(
                                 "ctx-pin-img",
                                 "pin",
-                                i18n::tr_zh("图片贴图到屏幕"),
+                                i18n::tr_zh("图片屏幕贴图"),
                                 "Ctrl+T",
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2409,7 +2243,7 @@ impl SearchAppView {
                                 })
                                 .when(is_image_file, |col| {
                                     col.child(
-                                        t3k_button("insp-pin-image", i18n::tr_zh("一键贴图到桌面"), BTN_H_COMPACT)
+                                        t3k_button("insp-pin-image", i18n::tr_zh("一键屏幕贴图"), BTN_H_COMPACT)
                                             .outline()
                                             .w_full()
                                             .text_size(fpx(TYPE_CAPTION))

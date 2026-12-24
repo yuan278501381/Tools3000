@@ -15,7 +15,7 @@ pub(super) const SPOTLIGHT_RIPPLE_GALLERY: &[(&str, &str, &str, &str)] = &[
     ("supernova", "超新星爆发", "高亮脉冲能量环疾速扩散", "zap"),
     ("emp_discharge", "电磁电弧放电", "高频折线电脉冲微放电", "cpu"),
     ("ink_droplet", "宣纸墨滴晕染", "中式淡雅水墨渐散涟漪", "palette"),
-    ("hexagon_lock", "六边形蜂巢锁定", "几何六边形科技框微缩锁定", "boxes"),
+    ("hexagon_lock", "六边形蜂巢锁定", "几何六边形微缩锁定", "boxes"),
     ("bubble_pop", "微气泡轻破", "多枚轻盈微泡上浮轻破", "layers"),
     ("mac_zoom", "弹性柔光圈", "阻尼弹跳光圈流畅回弹", "eye"),
 ];
@@ -124,19 +124,19 @@ impl SettingsAppView {
             (
                 "spotlight",
                 i18n::tr_zh_str("聚光灯暗角聚焦"),
-                i18n::tr_zh_str("四周柔暗聚焦光标高亮圈，适合大屏汇报与教学指引"),
+                i18n::t_or_str("", "四周柔暗聚焦光标，适合汇报演示", "Dims surroundings to highlight cursor for presentations"),
                 "sun",
             ),
             (
                 "cinema_zoom",
                 i18n::tr_zh_str("电影级平滑放大"),
-                i18n::tr_zh_str("无级硬件抗锯齿放大光标周边画面，支持滚轮微调倍率"),
+                i18n::t_or_str("", "硬件抗锯齿无级放大，支持滚轮调倍", "Smooth hardware zoom with scroll wheel adjustment"),
                 "eye",
             ),
             (
                 "cinema_zoom_ring",
                 i18n::tr_zh_str("放大镜 + 炫彩光环"),
-                i18n::tr_zh_str("同步开启平滑画面放大与动态聚光光环，双重视觉突出"),
+                i18n::t_or_str("", "画面放大叠加动态光环，双重聚焦", "Combines smooth zoom with an animated focus ring"),
                 "sparkles",
             ),
         ];
@@ -145,31 +145,395 @@ impl SettingsAppView {
             (
                 "inward_gravity",
                 i18n::tr_zh_str("向心引力超聚焦"),
-                i18n::tr_zh_str("外围光环疾速向光标中心坍缩锁定，聚焦感极强"),
+                i18n::t_or_str("", "外围光环向光标坍缩，聚焦感强", "Outer ring collapses inward to lock onto cursor"),
                 "compass",
             ),
             (
                 "tactical_sonar",
                 i18n::tr_zh_str("科技声纳探测"),
-                i18n::tr_zh_str("多频脉冲声纳波纹精准扫描光标坐标位置"),
+                i18n::t_or_str("", "多频脉冲声纳波纹精准扫描定位", "Multi-pulse sonar rings sweep and locate cursor"),
                 "scan-text",
             ),
             (
                 "aurora_ripple",
                 i18n::tr_zh_str("极简极光涟漪"),
-                i18n::tr_zh_str("柔和微晶渐变光环优雅呼吸扩散，演示无压迫感"),
+                i18n::t_or_str("", "微晶渐变光环柔和呼吸扩散", "Soft gradient halo gently breathes outward"),
                 "layers",
             ),
         ];
 
+        // 按 Wave 1 注册的 3 个清爽子页签路由分发（focus / annotator / mouse_fx）
+        match self.active_sub_tab.as_str() {
+            "annotator" => {
+                return v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(14.0))
+                    .child(self.render_screen_annotator_card(pal, cx));
+            }
+            "mouse_fx" => {
+                return v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(14.0))
+                    // 10 款点击水波纹样式可视化卡片网格（配色 Schema 紧跟其后）
+                    .child(
+                        elevated_card(pal)
+                            .p(px(16.0))
+                            .gap(px(12.0))
+                            .child(
+                                h_dir()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(i18n::tr_zh_str("点击水波纹视觉样式库 (10 款 Direct2D 特效)")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .whitespace_normal()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_muted)
+                                                    .child(if ripple_enabled {
+                                                        i18n::tr_zh_str("支持左右中三键独立着色，点击下方任意卡片即刻切换样式")
+                                                    } else {
+                                                        i18n::tr_zh_str("开启右侧开关后展开全部 10 款点击水波纹样式，支持左右中三键独立着色")
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        h_dir()
+                                            .flex_shrink_0()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .child(status_pill(
+                                                if ripple_enabled { pal.success } else { pal.text_muted },
+                                                if ripple_enabled { i18n::tr_zh_str("水波纹已开启") } else { i18n::tr_zh_str("水波纹未开启") },
+                                                pal,
+                                            ))
+                                            .child(
+                                                Switch::new("spot-quick-ripple-sw")
+                                                    .checked(ripple_enabled)
+                                                    .on_click(cx.listener(move |this, next: &bool, _, cx| {
+                                                        let dom = this
+                                                            .domains
+                                                            .entry("spotlight".into())
+                                                            .or_insert_with(|| json!({}));
+                                                        write_dotted_value(dom, "clickRippleEnabled", json!(*next));
+                                                        this.invoke_host_action_and_refresh(
+                                                            "spotlight.updateSettings",
+                                                            json!({ "clickRippleEnabled": *next }),
+                                                            if *next {
+                                                                i18n::tr_zh_str("已开启鼠标点击水波纹特效")
+                                                            } else {
+                                                                i18n::tr_zh_str("已关闭鼠标点击水波纹特效")
+                                                            },
+                                                            "spotlight",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            .when(ripple_enabled, |card| {
+                                card.child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap(px(8.0))
+                                        .flex_wrap()
+                                        .children(SPOTLIGHT_RIPPLE_GALLERY.iter().map(|(rid, title, desc, icon)| {
+                                            let active = cur_ripple == *rid;
+                                            let title_i = i18n::tr_zh_str(title);
+                                            let title_toast = title_i.clone();
+                                            let desc_i = if *rid == "hexagon_lock" {
+                                                i18n::t_or_str("", "几何六边形微缩锁定", "Geometric hexagon micro-lock")
+                                            } else {
+                                                i18n::tr_zh_str(desc)
+                                            };
+                                            div()
+                                                .id(SharedString::from(format!("spot-ripple-card-{rid}")))
+                                                .flex_1()
+                                                .min_w(px(164.0))
+                                                .p(px(10.0))
+                                                .rounded(px(R_CONTROL))
+                                                .cursor_pointer()
+                                                .bg(if active { pal.accent_soft } else { pal.surface_elevated })
+                                                .border(px(if active { 1.5 } else { 1.0 }))
+                                                .border_color(if active { pal.accent } else { pal.border_hairline })
+                                                .hover(move |s| s.border_color(pal.accent_border))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let dom = this
+                                                        .domains
+                                                        .entry("spotlight".into())
+                                                        .or_insert_with(|| json!({}));
+                                                    write_dotted_value(dom, "clickRippleStyle", json!(rid));
+                                                    this.invoke_host_action(
+                                                        "spotlight.updateSettings",
+                                                        json!({ "clickRippleStyle": rid }),
+                                                        i18n::tr_zh_fmt_str("已切换点击水波纹样式：{{name}}", &[("name", &title_toast)]),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    v_flex()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .gap(px(4.0))
+                                                        .child(
+                                                            h_dir()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .gap(px(4.0))
+                                                                .child(
+                                                                    h_dir()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .gap(px(6.0))
+                                                                        .items_center()
+                                                                        .child(
+                                                                            lucide_svg(icon, 13.5)
+                                                                                .flex_shrink_0()
+                                                                                .text_color(if active {
+                                                                                    pal.accent_text
+                                                                                } else {
+                                                                                    pal.text_secondary
+                                                                                }),
+                                                                        )
+                                                                        .child(
+                                                                            truncated_text_with_tooltip(
+                                                                                SharedString::from(format!("spot-ripple-ttl-{rid}")),
+                                                                                title_i,
+                                                                                12.4,
+                                                                                FontWeight::SEMIBOLD,
+                                                                                if active {
+                                                                                    pal.accent_text
+                                                                                } else {
+                                                                                    pal.text_primary
+                                                                                },
+                                                                            )
+                                                                            .flex_1(),
+                                                                        ),
+                                                                )
+                                                                .when(active, |r| {
+                                                                    r.child(
+                                                                        lucide_svg("check", 12.5)
+                                                                            .flex_shrink_0()
+                                                                            .text_color(pal.accent_text),
+                                                                    )
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_muted)
+                                                                .child(desc_i),
+                                                        ),
+                                                )
+                                        })),
+                                )
+                            }),
+                    )
+                    // 9 款鼠标流光轨迹样式可视化卡片网格
+                    .child(
+                        elevated_card(pal)
+                            .p(px(16.0))
+                            .gap(px(12.0))
+                            .child(
+                                h_dir()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(i18n::tr_zh_str("鼠标流光轨迹视觉样式库 (9 款高帧率尾迹)")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .whitespace_normal()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_muted)
+                                                    .child(if trail_enabled {
+                                                        i18n::tr_zh_str("微视口局部追踪绘制，支持幻彩光谱或主题强调色自动适配")
+                                                    } else {
+                                                        i18n::tr_zh_str("开启右侧开关后展开全部 9 款高帧率流光轨迹样式，零全屏开销")
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        h_dir()
+                                            .flex_shrink_0()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .child(status_pill(
+                                                if trail_enabled { pal.success } else { pal.text_muted },
+                                                if trail_enabled { i18n::tr_zh_str("流光轨迹已开启") } else { i18n::tr_zh_str("流光轨迹未开启") },
+                                                pal,
+                                            ))
+                                            .child(
+                                                Switch::new("spot-quick-trail-sw")
+                                                    .checked(trail_enabled)
+                                                    .on_click(cx.listener(move |this, next: &bool, _, cx| {
+                                                        let dom = this
+                                                            .domains
+                                                            .entry("spotlight".into())
+                                                            .or_insert_with(|| json!({}));
+                                                        write_dotted_value(dom, "mouseTrailEnabled", json!(*next));
+                                                        this.invoke_host_action_and_refresh(
+                                                            "spotlight.updateSettings",
+                                                            json!({ "mouseTrailEnabled": *next }),
+                                                            if *next {
+                                                                i18n::tr_zh_str("已开启鼠标移动流光轨迹")
+                                                            } else {
+                                                                i18n::tr_zh_str("已关闭鼠标移动流光轨迹")
+                                                            },
+                                                            "spotlight",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            .when(trail_enabled, |card| {
+                                card.child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap(px(8.0))
+                                        .flex_wrap()
+                                        .children(SPOTLIGHT_TRAIL_GALLERY.iter().map(|(tid, title, desc, icon)| {
+                                            let active = cur_trail == *tid;
+                                            let title_i = i18n::tr_zh_str(title);
+                                            let title_toast = title_i.clone();
+                                            let desc_i = i18n::tr_zh_str(desc);
+                                            div()
+                                                .id(SharedString::from(format!("spot-trail-card-{tid}")))
+                                                .flex_1()
+                                                .min_w(px(164.0))
+                                                .p(px(10.0))
+                                                .rounded(px(R_CONTROL))
+                                                .cursor_pointer()
+                                                .bg(if active { pal.accent_soft } else { pal.surface_elevated })
+                                                .border(px(if active { 1.5 } else { 1.0 }))
+                                                .border_color(if active { pal.accent } else { pal.border_hairline })
+                                                .hover(move |s| s.border_color(pal.accent_border))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let dom = this
+                                                        .domains
+                                                        .entry("spotlight".into())
+                                                        .or_insert_with(|| json!({}));
+                                                    write_dotted_value(dom, "mouseTrailStyle", json!(tid));
+                                                    this.invoke_host_action(
+                                                        "spotlight.updateSettings",
+                                                        json!({ "mouseTrailStyle": tid }),
+                                                        i18n::tr_zh_fmt_str("已切换鼠标流光轨迹样式：{{name}}", &[("name", &title_toast)]),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    v_flex()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .gap(px(4.0))
+                                                        .child(
+                                                            h_dir()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .gap(px(4.0))
+                                                                .child(
+                                                                    h_dir()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .gap(px(6.0))
+                                                                        .items_center()
+                                                                        .child(
+                                                                            lucide_svg(icon, 13.5)
+                                                                                .flex_shrink_0()
+                                                                                .text_color(if active {
+                                                                                    pal.accent_text
+                                                                                } else {
+                                                                                    pal.text_secondary
+                                                                                }),
+                                                                        )
+                                                                        .child(
+                                                                            truncated_text_with_tooltip(
+                                                                                SharedString::from(format!("spot-trail-ttl-{tid}")),
+                                                                                title_i,
+                                                                                12.4,
+                                                                                FontWeight::SEMIBOLD,
+                                                                                if active {
+                                                                                    pal.accent_text
+                                                                                } else {
+                                                                                    pal.text_primary
+                                                                                },
+                                                                            )
+                                                                            .flex_1(),
+                                                                        ),
+                                                                )
+                                                                .when(active, |r| {
+                                                                    r.child(
+                                                                        lucide_svg("check", 12.5)
+                                                                            .flex_shrink_0()
+                                                                            .text_color(pal.accent_text),
+                                                                    )
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_muted)
+                                                                .child(desc_i),
+                                                        ),
+                                                )
+                                        })),
+                                )
+                            }),
+                    );
+            }
+            _ => {}
+        }
+
+        // Tab 1 (`focus`): 紧凑即时预览条 + 视觉形态与聚焦动效画廊（下方衔接聚光灯与电影放大参数）
         v_flex()
             .w_full()
             .min_w_0()
             .gap(px(14.0))
-            // 1. 顶部实时控制栏（立即体验 / 关闭预览 / 恢复默认）
+            // 1. 顶部紧凑实时控制栏（立即体验 / 关闭预览 / 恢复默认）
             .child(
                 elevated_card(pal)
-                    .p(px(16.0))
+                    .px(px(16.0))
+                    .py(px(12.0))
                     .child(
                         h_dir()
                             .w_full()
@@ -187,17 +551,24 @@ impl SettingsAppView {
                                         div()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_str("聚光灯与鼠标演示特效即时预览台")),
+                                            .child(i18n::t_or(
+                                                "",
+                                                "聚光灯与电影放大即时预览",
+                                                "Spotlight & CinemaZoom Live Preview",
+                                            )),
                                     )
                                     .child(
-                                        truncated_text_with_tooltip(
-                                            "spot-hero-sub",
-                                            i18n::tr_zh_str("局部最小包围盒渲染，彻底避让 Windows 专注助手免打扰；点击下方任意形态或动效卡立即在桌面预览"),
-                                            12.0,
-                                            FontWeight::MEDIUM,
-                                            pal.text_muted,
-                                        )
-                                        .w_full(),
+                                        div()
+                                            .w_full()
+                                            .whitespace_normal()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "点击下方任意形态或动效卡立即在桌面预览，自动避让系统专注助手",
+                                                "Click any mode or animation below to preview on desktop while avoiding Focus Assist",
+                                            )),
                                     ),
                             )
                             .child(
@@ -251,9 +622,7 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 1.5 屏幕画图与实时标注高定控制台（对标 ZoomIt + Epic Pen）
-            .child(self.render_screen_annotator_card(pal, cx))
-            // 2. 视觉精选画廊 A：3 呼出形态 + 3 聚焦动效（点击即保存并自动桌面预览）
+            // 2. 视觉精选画廊：3 呼出形态 + 3 聚焦动效（点击即保存并自动桌面预览）
             .child(
                 elevated_card(pal)
                     .p(px(16.0))
@@ -450,348 +819,6 @@ impl SettingsAppView {
                             })),
                     ),
             )
-            // 3. 10 款点击水波纹样式可视化卡片网格（开关关闭时默认折叠隐藏网格，开启瞬间展开）
-            .child(
-                elevated_card(pal)
-                    .p(px(16.0))
-                    .gap(px(12.0))
-                    .child(
-                        h_dir()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_str("点击水波纹视觉样式库 (10 款 Direct2D 特效)")),
-                                    )
-                                    .child(
-                                        truncated_text_with_tooltip(
-                                            "spot-ripple-sub",
-                                            if ripple_enabled {
-                                                i18n::tr_zh_str("支持左右中三键独立着色，点击下方任意卡片即刻切换样式")
-                                            } else {
-                                                i18n::tr_zh_str("开启右侧开关后展开全部 10 款点击水波纹样式，支持左右中三键独立着色")
-                                            },
-                                            12.0,
-                                            FontWeight::MEDIUM,
-                                            pal.text_muted,
-                                        )
-                                        .w_full(),
-                                    ),
-                            )
-                            .child(
-                                h_dir()
-                                    .flex_shrink_0()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(status_pill(
-                                        if ripple_enabled { pal.success } else { pal.text_muted },
-                                        if ripple_enabled { i18n::tr_zh_str("水波纹已开启") } else { i18n::tr_zh_str("水波纹未开启") },
-                                        pal,
-                                    ))
-                                    .child(
-                                        Switch::new("spot-quick-ripple-sw")
-                                            .checked(ripple_enabled)
-                                            .on_click(cx.listener(move |this, next: &bool, _, cx| {
-                                                let dom = this
-                                                    .domains
-                                                    .entry("spotlight".into())
-                                                    .or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, "clickRippleEnabled", json!(*next));
-                                                this.invoke_host_action_and_refresh(
-                                                    "spotlight.updateSettings",
-                                                    json!({ "clickRippleEnabled": *next }),
-                                                    if *next {
-                                                        i18n::tr_zh_str("已开启鼠标点击水波纹特效")
-                                                    } else {
-                                                        i18n::tr_zh_str("已关闭鼠标点击水波纹特效")
-                                                    },
-                                                    "spotlight",
-                                                    cx,
-                                                );
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .when(ripple_enabled, |card| {
-                        card.child(
-                            h_dir()
-                                .w_full()
-                                .min_w_0()
-                                .gap(px(8.0))
-                                .flex_wrap()
-                                .children(SPOTLIGHT_RIPPLE_GALLERY.iter().map(|(rid, title, desc, icon)| {
-                                    let active = cur_ripple == *rid;
-                                    let title_i = i18n::tr_zh_str(title);
-                                    let title_toast = title_i.clone();
-                                    let desc_i = i18n::tr_zh_str(desc);
-                                    div()
-                                        .id(SharedString::from(format!("spot-ripple-card-{rid}")))
-                                        .flex_1()
-                                        .min_w(px(156.0))
-                                        .p(px(10.0))
-                                        .rounded(px(R_CONTROL))
-                                        .cursor_pointer()
-                                        .bg(if active { pal.accent_soft } else { pal.surface_elevated })
-                                        .border(px(if active { 1.5 } else { 1.0 }))
-                                        .border_color(if active { pal.accent } else { pal.border_hairline })
-                                        .hover(move |s| s.border_color(pal.accent_border))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let dom = this
-                                                .domains
-                                                .entry("spotlight".into())
-                                                .or_insert_with(|| json!({}));
-                                            write_dotted_value(dom, "clickRippleStyle", json!(rid));
-                                            this.invoke_host_action(
-                                                "spotlight.updateSettings",
-                                                json!({ "clickRippleStyle": rid }),
-                                                i18n::tr_zh_fmt_str("已切换点击水波纹样式：{{name}}", &[("name", &title_toast)]),
-                                                cx,
-                                            );
-                                        }))
-                                        .child(
-                                            v_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .gap(px(4.0))
-                                                .child(
-                                                    h_dir()
-                                                        .w_full()
-                                                        .min_w_0()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap(px(4.0))
-                                                        .child(
-                                                            h_dir()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .gap(px(6.0))
-                                                                .items_center()
-                                                                .child(
-                                                                    lucide_svg(icon, 13.5)
-                                                                        .flex_shrink_0()
-                                                                        .text_color(if active {
-                                                                            pal.accent_text
-                                                                        } else {
-                                                                            pal.text_secondary
-                                                                        }),
-                                                                )
-                                                                .child(
-                                                                    truncated_text_with_tooltip(
-                                                                        SharedString::from(format!("spot-ripple-ttl-{rid}")),
-                                                                        title_i,
-                                                                        12.4,
-                                                                        FontWeight::SEMIBOLD,
-                                                                        if active {
-                                                                            pal.accent_text
-                                                                        } else {
-                                                                            pal.text_primary
-                                                                        },
-                                                                    )
-                                                                    .flex_1(),
-                                                                ),
-                                                        )
-                                                        .when(active, |r| {
-                                                            r.child(
-                                                                lucide_svg("check", 12.5)
-                                                                    .flex_shrink_0()
-                                                                    .text_color(pal.accent_text),
-                                                            )
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_muted)
-                                                        .child(desc_i),
-                                                ),
-                                        )
-                                })),
-                        )
-                    }),
-            )
-            // 4. 9 款鼠标流光轨迹样式可视化卡片网格（开关关闭时默认折叠隐藏网格，开启瞬间展开）
-            .child(
-                elevated_card(pal)
-                    .p(px(16.0))
-                    .gap(px(12.0))
-                    .child(
-                        h_dir()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_str("鼠标流光轨迹视觉样式库 (9 款高帧率尾迹)")),
-                                    )
-                                    .child(
-                                        truncated_text_with_tooltip(
-                                            "spot-trail-sub",
-                                            if trail_enabled {
-                                                i18n::tr_zh_str("微视口局部追踪绘制，支持幻彩光谱或主题强调色自动适配")
-                                            } else {
-                                                i18n::tr_zh_str("开启右侧开关后展开全部 9 款高帧率流光轨迹样式，零全屏开销")
-                                            },
-                                            12.0,
-                                            FontWeight::MEDIUM,
-                                            pal.text_muted,
-                                        )
-                                        .w_full(),
-                                    ),
-                            )
-                            .child(
-                                h_dir()
-                                    .flex_shrink_0()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(status_pill(
-                                        if trail_enabled { pal.success } else { pal.text_muted },
-                                        if trail_enabled { i18n::tr_zh_str("流光轨迹已开启") } else { i18n::tr_zh_str("流光轨迹未开启") },
-                                        pal,
-                                    ))
-                                    .child(
-                                        Switch::new("spot-quick-trail-sw")
-                                            .checked(trail_enabled)
-                                            .on_click(cx.listener(move |this, next: &bool, _, cx| {
-                                                let dom = this
-                                                    .domains
-                                                    .entry("spotlight".into())
-                                                    .or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, "mouseTrailEnabled", json!(*next));
-                                                this.invoke_host_action_and_refresh(
-                                                    "spotlight.updateSettings",
-                                                    json!({ "mouseTrailEnabled": *next }),
-                                                    if *next {
-                                                        i18n::tr_zh_str("已开启鼠标移动流光轨迹")
-                                                    } else {
-                                                        i18n::tr_zh_str("已关闭鼠标移动流光轨迹")
-                                                    },
-                                                    "spotlight",
-                                                    cx,
-                                                );
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .when(trail_enabled, |card| {
-                        card.child(
-                            h_dir()
-                                .w_full()
-                                .min_w_0()
-                                .gap(px(8.0))
-                                .flex_wrap()
-                                .children(SPOTLIGHT_TRAIL_GALLERY.iter().map(|(tid, title, desc, icon)| {
-                                    let active = cur_trail == *tid;
-                                    let title_i = i18n::tr_zh_str(title);
-                                    let title_toast = title_i.clone();
-                                    let desc_i = i18n::tr_zh_str(desc);
-                                    div()
-                                        .id(SharedString::from(format!("spot-trail-card-{tid}")))
-                                        .flex_1()
-                                        .min_w(px(156.0))
-                                        .p(px(10.0))
-                                        .rounded(px(R_CONTROL))
-                                        .cursor_pointer()
-                                        .bg(if active { pal.accent_soft } else { pal.surface_elevated })
-                                        .border(px(if active { 1.5 } else { 1.0 }))
-                                        .border_color(if active { pal.accent } else { pal.border_hairline })
-                                        .hover(move |s| s.border_color(pal.accent_border))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let dom = this
-                                                .domains
-                                                .entry("spotlight".into())
-                                                .or_insert_with(|| json!({}));
-                                            write_dotted_value(dom, "mouseTrailStyle", json!(tid));
-                                            this.invoke_host_action(
-                                                "spotlight.updateSettings",
-                                                json!({ "mouseTrailStyle": tid }),
-                                                i18n::tr_zh_fmt_str("已切换鼠标流光轨迹样式：{{name}}", &[("name", &title_toast)]),
-                                                cx,
-                                            );
-                                        }))
-                                        .child(
-                                            v_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .gap(px(4.0))
-                                                .child(
-                                                    h_dir()
-                                                        .w_full()
-                                                        .min_w_0()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap(px(4.0))
-                                                        .child(
-                                                            h_dir()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .gap(px(6.0))
-                                                                .items_center()
-                                                                .child(
-                                                                    lucide_svg(icon, 13.5)
-                                                                        .flex_shrink_0()
-                                                                        .text_color(if active {
-                                                                            pal.accent_text
-                                                                        } else {
-                                                                            pal.text_secondary
-                                                                        }),
-                                                                )
-                                                                .child(
-                                                                    truncated_text_with_tooltip(
-                                                                        SharedString::from(format!("spot-trail-ttl-{tid}")),
-                                                                        title_i,
-                                                                        12.4,
-                                                                        FontWeight::SEMIBOLD,
-                                                                        if active {
-                                                                            pal.accent_text
-                                                                        } else {
-                                                                            pal.text_primary
-                                                                        },
-                                                                    )
-                                                                    .flex_1(),
-                                                                ),
-                                                        )
-                                                        .when(active, |r| {
-                                                            r.child(
-                                                                lucide_svg("check", 12.5)
-                                                                    .flex_shrink_0()
-                                                                    .text_color(pal.accent_text),
-                                                            )
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_muted)
-                                                        .child(desc_i),
-                                                ),
-                                        )
-                                })),
-                        )
-                    }),
-            )
     }
 
     /// 屏幕画图与实时标注高定卡片（支持画笔/荧光笔/箭头/几何/数位板压感与鼠标穿透演示）
@@ -902,14 +929,17 @@ impl SettingsAppView {
                                             )),
                                     )
                                     .child(
-                                        truncated_text_with_tooltip(
-                                            "annotator-card-sub",
-                                            i18n::tr_zh_str("多显示器硬件抗锯齿矢量画板，支持荧光笔、箭头、数位板压感与 Tab 一键鼠标穿透演示，100% 兼容截图与录屏"),
-                                            12.0,
-                                            FontWeight::MEDIUM,
-                                            pal.text_muted,
-                                        )
-                                        .w_full(),
+                                        div()
+                                            .w_full()
+                                            .whitespace_normal()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "硬件抗锯齿屏幕画板，支持压感笔锋、荧光笔与 Tab 一键穿透演示",
+                                                "Hardware-antialiased screen annotator with pen pressure, highlighter, and Tab click-through",
+                                            )),
                                     ),
                             ),
                     )
@@ -1368,12 +1398,7 @@ impl SettingsAppView {
                                 h_dir()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .child(if annotator_shortcut.is_empty() {
-                                        kbd_cap(i18n::t_or_str("hotkey.unbound", "未绑定", "Unbound"), pal)
-                                            .into_any_element()
-                                    } else {
-                                        kbd_combo_compact(&annotator_shortcut, pal).into_any_element()
-                                    })
+                                    .child(kbd_combo(&annotator_shortcut, pal))
                                     .child(
                                         div()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))

@@ -396,28 +396,6 @@ pub(super) fn sync_state_meta(state: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// 生成单条同步覆盖细项徽章（纯矢量图标 + 清晰中文，通过 i18n::tr_zh_str 自动翻 16 语种）
-fn sync_coverage_chip(icon: &'static str, label_zh: &'static str, pal: GpuiPalette) -> Div {
-    h_dir()
-        .px(px(9.0))
-        .py(px(2.5))
-        .rounded(px(999.0))
-        .bg(pal.surface_bg)
-        .border_1()
-        .border_color(pal.border_hairline)
-        .items_center()
-        .gap(px(5.0))
-        .child(lucide_svg(icon, 11.5).flex_shrink_0().text_color(pal.accent_text))
-        .child(
-            div()
-                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
-                .whitespace_nowrap()
-                .text_color(pal.text_secondary)
-                .child(i18n::tr_zh_str(label_zh)),
-        )
-}
-
 impl SettingsAppView {
     /// 统一读取后端已缓存的云备份设置对象（单一事实源：`ui_values["backup_meta"]`）
     pub(in crate::views::settings_view) fn backup_settings_cached(&self) -> Option<&Value> {
@@ -819,33 +797,29 @@ impl SettingsAppView {
             .gap(px(8.0))
             .pt(px(4.0))
             .child(flat_divider(pal))
-            // 细项透明化预览（响应 Issue #94：让用户清晰确认手势、默认尺寸、划词搜索引擎等全覆盖）
+            // 细项透明化单行文字摘要（替换 8 枚伪装成按钮的只读灰胶囊）
             .child(
-                v_flex()
+                h_dir()
                     .w_full()
-                    .gap(px(5.0))
+                    .min_w_0()
+                    .gap(px(6.5))
+                    .items_center()
+                    .child(lucide_svg("layers", 13.0).flex_shrink_0().text_color(pal.text_muted))
                     .child(
                         div()
-                            .w_full()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
                             .text_start_dir()
                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text_secondary)
-                            .child(i18n::tr_zh_str("「基础设置」跨设备同步涵盖以下详细配置：")),
-                    )
-                    .child(
-                        h_dir()
-                            .w_full()
-                            .flex_wrap()
-                            .gap(px(5.0))
-                            .child(sync_coverage_chip("sliders-horizontal", "外观与偏好", pal))
-                            .child(sync_coverage_chip("mouse-pointer-click", "鼠标手势与多应用规则", pal))
-                            .child(sync_coverage_chip("maximize-2", "默认窗口尺寸与贴图缩放", pal))
-                            .child(sync_coverage_chip("search", "划词与快捷搜索引擎", pal))
-                            .child(sync_coverage_chip("zap", "动作流与超级面板", pal))
-                            .child(sync_coverage_chip("text-cursor-input", "文本扩展短语库", pal))
-                            .child(sync_coverage_chip("book-open", "翻译历史与生词本", pal))
-                            .child(sync_coverage_chip("layout-grid", "WindowKit 分屏与规则", pal)),
+                            .line_height(crate::typography::lh_caption_px())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_muted)
+                            .child(i18n::t_or(
+                                "",
+                                "「基础设置」涵盖外观与偏好、鼠标手势、默认窗口尺寸、搜索引擎、动作流、短语库、翻译历史与分屏规则等 8 项配置",
+                                "Core Settings covers 8 config areas: appearance, gestures, window sizes, search engines, workflows, phrases, translations & window layouts",
+                            )),
                     ),
             )
             // 跨机安全与向后/向前兼容策略开关
@@ -1018,39 +992,17 @@ impl SettingsAppView {
                             ),
                     )
                     .child(
-                        h_dir()
-                            .gap(px(6.0))
-                            .flex_wrap()
-                            .child(
-                                std_button("bak-manual-sync-btn", i18n::tr_zh_str("立即手动同步"), BTN_H_STANDARD)
-                                    .primary()
-                                    .icon(t3k_btn_icon("refresh-cw"))
-                                    .disabled(self.backup_sync_busy || !self.has_any_backup_scope_selected())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.trigger_manual_sync("auto", window, cx);
-                                    })),
-                            )
-                            .child(
-                                std_button("bak-pull-latest-btn", i18n::tr_zh_str("拉取云端最新"), BTN_H_STANDARD)
-                                    .outline()
-                                    .icon(t3k_btn_icon("download"))
-                                    .disabled(self.backup_sync_busy || !self.has_any_backup_scope_selected())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.trigger_manual_sync("pull_latest", window, cx);
-                                    })),
-                            )
-                            .child(
-                                std_button("bak-check-sync-btn", i18n::tr_zh_str("检查状态"), BTN_H_STANDARD)
-                                    .ghost()
-                                    .icon(t3k_btn_icon("activity"))
-                                    .disabled(self.backup_sync_busy)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.backup_sync_busy = true;
-                                        let payload = this.build_backup_payload(cx);
-                                        this.fetch_rpc_into("_backup_sync_status", "backup.checkSyncStatus", payload, cx);
-                                        cx.notify();
-                                    })),
-                            ),
+                        std_button("bak-check-sync-btn", i18n::tr_zh_str("检查状态"), BTN_H_COMPACT)
+                            .ghost()
+                            .flex_shrink_0()
+                            .icon(t3k_btn_icon("activity"))
+                            .disabled(self.backup_sync_busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.backup_sync_busy = true;
+                                let payload = this.build_backup_payload(cx);
+                                this.fetch_rpc_into("_backup_sync_status", "backup.checkSyncStatus", payload, cx);
+                                cx.notify();
+                            })),
                     ),
             )
             .when(is_conflict, |col| {

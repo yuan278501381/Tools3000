@@ -8,6 +8,7 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/ShellIntegrationManager.h"
 #include "core/config/ConfigManager.h"
 #include "core/config/MicroGuideState.h"
 #include "core/hotkey/HotkeyManager.h"
@@ -1884,6 +1885,7 @@ public:
                 {"pinToolbarTriggerMode", pinToolbarTriggerModeToString(PinWindow::configuredToolbarTriggerMode())},
                 {"pinShowBorder", config.get<bool>("/capture/pinShowBorder", true)},
                 {"pinShowShadow", config.get<bool>("/capture/pinShowShadow", true)},
+                {"pinAutoFitOversized", config.get<bool>("/capture/pinAutoFitOversized", true)},
                 {"restorePinsOnStartup", config.get<bool>("/capture/restorePinsOnStartup", true)},
                 {"persistHistory", config.get<bool>("/capture/persistHistory", true)},
                 {"pinBorderStyle", pinBorderStyleToString(parsePinBorderStyle(
@@ -2064,7 +2066,7 @@ public:
                     "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled", "beautyShellMinimalShadow", "beautyShellMinimalBorder", "copyColorAutoExit", "doubleClickCopyWhileMarking",
                     "watermarkEnabled", "showSizePosition", "showSizeUnit", "scrollAutoStart",
                     "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
-                    "pinShowBorder", "pinShowShadow", "restorePinsOnStartup", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage", "pinFoldHoverPeek"
+                    "pinShowBorder", "pinShowShadow", "pinAutoFitOversized", "restorePinsOnStartup", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage", "pinFoldHoverPeek"
                 };
                 // 截图流程音效开关（贴图/复制/保存/快速保存），键名取自原生单一事实源
                 const std::string capturePrefix = "/capture/";
@@ -2700,7 +2702,8 @@ public:
                 {"customVlmFallbackLocal", vlmOwn.fallbackLocal},
                 {"customVlmReuseTranslateCreds", vlmOwn.reuseTranslateCreds},
                 {"customVlmTimeoutMs", vlmOwn.timeoutMs},
-                {"customVlmConfigured", tools3000::ocr::OcrEngine::isCustomVlmConfigReady(vlmEffective)}
+                {"customVlmConfigured", tools3000::ocr::OcrEngine::isCustomVlmConfigReady(vlmEffective)},
+                {"contextMenuOcrImage", tools3000::core::ShellIntegrationManager::isActionRegisteredInRegistry(tools3000::core::ShellContextAction::OcrImage)}
             };
         });
 
@@ -2833,6 +2836,11 @@ public:
                     if (sm != "auto" && sm != "cjk" && sm != "japan" && sm != "korean" && sm != "cyrillic" && sm != "latin" && sm != "arabic" && sm != "thai")
                         return {{"success", false}, {"error", "unsupported OCR scriptMode: " + sm}};
                     normalized["scriptMode"] = sm;
+                } else if (key == "contextMenuOcrImage") {
+                    if (!value.is_boolean()) return {{"success", false}, {"error", "invalid boolean OCR setting: contextMenuOcrImage"}};
+                    if (!tools3000::core::ShellIntegrationManager::setActionEnabled(tools3000::core::ShellContextAction::OcrImage, value.get<bool>()))
+                        return {{"success", false}, {"error", "failed to sync OCR explorer context menu"}};
+                    normalized[key] = value;
                 } else {
                     return {{"success", false}, {"error", "unsupported OCR setting: " + key}};
                 }
@@ -3799,10 +3807,7 @@ public:
                 cv::Mat image;
                 if (PinImageContextMenu::loadImageFileAsBgra(filePath, image) && !image.empty()) {
                     return callOnUiThread([img = std::move(image), autoOcr, autoTranslate]() -> nlohmann::json {
-                        POINT pt;
-                        GetCursorPos(&pt);
-                        POINT spawnPos = tools3000::capture::PinWindow::calculateSmartSpawnPosition(img.cols, img.rows, &pt);
-                        const auto pin = tools3000::capture::PinWindow::create(img, spawnPos.x, spawnPos.y);
+                        const auto pin = tools3000::capture::PinWindow::createWithAutoFit(img, tools3000::capture::PinSpawnOrigin::ImageFile);
                         if (pin) {
                             if (autoTranslate) {
                                 pin->translateInPlace(false, false);
@@ -3825,8 +3830,9 @@ public:
                 if (ev.text.empty()) return;
                 const std::wstring textW = tools3000::core::WinUtils::utf8ToWstring(ev.text);
                 if (textW.empty()) return;
-                auto runPin = [textW, clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.initialNoteUtf8]() {
-                    auto pin = tools3000::capture::PinWindow::createFromText(textW);
+                auto runPin = [textW, clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.initialNoteUtf8, keepFocus = ev.preserveCallerFocus, avoid = ev.avoidRect]() {
+                    const int slot = keepFocus ? tools3000::capture::clipboardPinCascadeTracker().nextSlot(GetTickCount64()) : -1;
+                    auto pin = tools3000::capture::PinWindow::createFromText(textW, keepFocus ? &avoid : nullptr, slot, !keepFocus);
                     if (!pin) {
                         const bool isZh = tools3000::core::isUiLanguageChinese();
                         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
@@ -3850,7 +3856,7 @@ public:
             [](const tools3000::core::ActionPinImageFileEvent& ev) {
                 if (ev.path.empty()) return;
                 std::thread([path = ev.path, autoOcr = ev.autoOcr, autoTranslate = ev.autoTranslate,
-                             openOcrWorkbench = ev.openOcrWorkbench,
+                             openOcrWorkbench = ev.openOcrWorkbench, keepFocus = ev.preserveCallerFocus, avoid = ev.avoidRect,
                              clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.initialNoteUtf8]() {
                     try {
                         const auto filePath = std::filesystem::path(tools3000::core::WinUtils::utf8ToWstring(path));
@@ -3915,12 +3921,9 @@ public:
                             return;
                         }
                         tools3000::core::MainThreadDispatcher::instance().post(
-                            [img = std::move(image), autoOcr, autoTranslate, clipId, hash, note]() {
-                                POINT pt{};
-                                GetCursorPos(&pt);
-                                POINT spawnPos = tools3000::capture::PinWindow::calculateSmartSpawnPosition(
-                                    img.cols, img.rows, &pt);
-                                const auto pin = tools3000::capture::PinWindow::create(img, spawnPos.x, spawnPos.y);
+                            [img = std::move(image), autoOcr, autoTranslate, clipId, hash, note, keepFocus, avoid]() {
+                                const int slot = keepFocus ? tools3000::capture::clipboardPinCascadeTracker().nextSlot(GetTickCount64()) : -1;
+                                const auto pin = tools3000::capture::PinWindow::createWithAutoFit(img, tools3000::capture::PinSpawnOrigin::ImageFile, nullptr, nullptr, 0, 0, keepFocus ? &avoid : nullptr, slot, !keepFocus);
                                 if (pin) {
                                     if (clipId > 0 || !hash.empty() || !note.empty()) {
                                         pin->setNoteOrigin(clipId, hash, note, /*broadcastSync=*/false);
@@ -4661,12 +4664,9 @@ public:
                 return {{"success", false}, {"error", "history entry not found"}};
             }
             return callOnUiThread([entry]() -> nlohmann::json {
-                POINT cursor{};
-                GetCursorPos(&cursor);
                 const auto& reg = entry->region;
-                const tools3000::capture::CaptureRegion* pReg = (reg.width > 0 && reg.height > 0) ? &reg : nullptr;
-                POINT spawnPos = tools3000::capture::PinWindow::calculateSmartSpawnPosition(entry->image.cols, entry->image.rows, &cursor, pReg);
-                const auto pin = tools3000::capture::PinWindow::create(entry->image, spawnPos.x, spawnPos.y);
+                const auto pin = tools3000::capture::PinWindow::createWithAutoFit(
+                    entry->image, tools3000::capture::PinSpawnOrigin::CaptureHistory, nullptr, (reg.width > 0 && reg.height > 0) ? &reg : nullptr);
                 return {{"success", static_cast<bool>(pin)}};
             });
         });

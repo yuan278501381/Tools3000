@@ -1,5 +1,6 @@
 #include "ui/SpotlightOverlay.h"
 #include "ui/CinemaZoomEngine.h"
+#include "ui/CinemaZoomInputPolicy.h"
 #include "core/logger/Logger.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/MouseHook.h"
@@ -74,6 +75,7 @@ void SpotlightOverlay::onRecreateDeviceResources() {
     m_reusableSolidBrush.Reset();
     m_cachedSphereBrush.Reset();
     m_cachedBounceBrush.Reset();
+    m_virtualCursorCache.reset();
     m_cachedGradientRgb = 0xFFFFFFFFu;
     if (m_d2dContext) {
         (void)m_d2dContext->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), m_reusableSolidBrush.GetAddressOf());
@@ -84,6 +86,7 @@ void SpotlightOverlay::onReleaseDeviceResources() {
     m_reusableSolidBrush.Reset();
     m_cachedSphereBrush.Reset();
     m_cachedBounceBrush.Reset();
+    m_virtualCursorCache.reset();
     m_cachedGradientRgb = 0xFFFFFFFFu;
 }
 
@@ -278,6 +281,9 @@ bool SpotlightOverlay::initialize(HINSTANCE hInstance) {
     CinemaZoomEngine::instance().setOnSessionEndedCallback([this]() {
         onCinemaZoomEnded();
     });
+    CinemaZoomEngine::instance().setOnTransformUpdatedCallback([this]() {
+        wakeRenderThread();
+    });
     {
         std::lock_guard lock(m_mutex);
         updateNeedMouseMoveLocked();
@@ -289,6 +295,7 @@ bool SpotlightOverlay::initialize(HINSTANCE hInstance) {
 }
 
 void SpotlightOverlay::shutdown() {
+    CinemaZoomEngine::instance().setOnTransformUpdatedCallback(nullptr);
     CinemaZoomEngine::instance().setOnSessionEndedCallback(nullptr);
     CinemaZoomEngine::instance().shutdown();
     tools3000::core::MouseStreamCore::instance().setWakeEvent(nullptr);
@@ -343,11 +350,13 @@ bool SpotlightOverlay::isFullscreenBypassActiveFast() noexcept {
 }
 
 void SpotlightOverlay::updateNeedMouseMoveLocked() {
-    bool need = m_settings.enabled && (
+    const bool virtualCursorActive = CinemaZoomEngine::instance().isVirtualCursorSyncActive();
+    bool need = (m_settings.enabled && (
         m_settings.mouseTrailEnabled ||
         m_settings.triggerShakeMouse ||
-        m_animState != AnimState::Idle
-    );
+        m_animState != AnimState::Idle ||
+        m_cinemaZoomCursorOnly
+    )) || virtualCursorActive;
     m_needMouseMove.store(need, std::memory_order_release);
     if (need && !m_streamSubscribed) {
         tools3000::core::MouseStreamCore::instance().acquireSubscriber();
@@ -377,21 +386,41 @@ void SpotlightOverlay::updateSettings(const SpotlightSettings& settings) {
         if (!m_settings.enabled) {
             m_animState = AnimState::Idle;
             m_ringOnlyMode = false;
+            m_cinemaZoomCursorOnly = false;
             m_currentAlpha = 0.0f;
             m_ripples.clear();
             m_trail.clear();
             shouldDismissZoom = true;
             hideNow();
         } else {
+            const bool zoomActive = CinemaZoomEngine::instance().isActive();
             if (m_settings.doubleCtrlMode == "spotlight") {
                 shouldDismissZoom = true;
-                if (m_ringOnlyMode) {
+                if (m_ringOnlyMode || m_cinemaZoomCursorOnly) {
                     m_ringOnlyMode = false;
+                    m_cinemaZoomCursorOnly = false;
                     m_animState = AnimState::Idle;
                 }
             } else if (m_settings.doubleCtrlMode == "cinema_zoom" && m_ringOnlyMode) {
                 m_ringOnlyMode = false;
-                m_animState = AnimState::Idle;
+                if (zoomActive) {
+                    m_cinemaZoomCursorOnly = true;
+                    m_animState = AnimState::Holding;
+                    m_currentAlpha = 1.0f;
+                    m_lastRenderedPos = POINT{-9999, -9999};
+                    wakeRenderThread();
+                } else {
+                    m_cinemaZoomCursorOnly = false;
+                    m_animState = AnimState::Idle;
+                }
+            } else if (m_settings.doubleCtrlMode == "cinema_zoom_ring" && m_cinemaZoomCursorOnly && zoomActive) {
+                m_cinemaZoomCursorOnly = false;
+                m_ringOnlyMode = true;
+                m_animState = AnimState::FadeIn;
+                m_animStartTime = std::chrono::steady_clock::now();
+                m_currentAlpha = 0.05f;
+                m_lastRenderedPos = POINT{-9999, -9999};
+                wakeRenderThread();
             }
             if (!m_settings.clickRippleEnabled) {
                 m_ripples.clear();
@@ -399,7 +428,7 @@ void SpotlightOverlay::updateSettings(const SpotlightSettings& settings) {
             if (!m_settings.mouseTrailEnabled) {
                 m_trail.clear();
             }
-            if (m_animState == AnimState::Idle && m_ripples.empty() && m_trail.empty()) {
+            if (m_animState == AnimState::Idle && !zoomActive && m_ripples.empty() && m_trail.empty()) {
                 hideNow();
             }
         }
@@ -462,6 +491,11 @@ void SpotlightOverlay::resetDefaults() {
     updateSettings(def);
     std::lock_guard lock(m_mutex);
     m_animState = AnimState::Idle;
+    m_ringOnlyMode = false;
+    m_cinemaZoomCursorOnly = false;
+    m_lastRenderedCursorHandle = nullptr;
+    m_lastRenderedZoom = 1.0f;
+    m_lastRenderedVirtualCursor = false;
     m_currentAlpha = 0.0f;
     m_ripples.clear();
     m_trail.clear();
@@ -486,16 +520,18 @@ bool SpotlightOverlay::isActive() const {
 
 bool SpotlightOverlay::needsContinuousAnimation() const {
     if (m_hideRequested.load(std::memory_order_relaxed)) return true;
+    if (CinemaZoomEngine::instance().isVirtualCursorSyncActive()) return true;
     std::lock_guard lock(m_mutex);
     if (!m_ripples.empty() || !m_trail.empty()) return true;
     if (!tools3000::core::MouseStreamCore::instance().empty()) return true;
     if (m_animState == AnimState::FadeIn || m_animState == AnimState::FadeOut) return true;
     if (m_animState == AnimState::Holding) {
-        if (m_settings.spotlightAnimStyle == "tactical_sonar" ||
-            m_settings.spotlightAnimStyle == "aurora_ripple") {
+        if (!m_ringOnlyMode && !m_cinemaZoomCursorOnly &&
+            (m_settings.spotlightAnimStyle == "tactical_sonar" ||
+             m_settings.spotlightAnimStyle == "aurora_ripple")) {
             return true;
         }
-        if (m_settings.holdDurationMs > 0 && !m_ctrlIsPhysicallyDown && !m_ringOnlyMode) {
+        if (m_settings.holdDurationMs > 0 && !m_ctrlIsPhysicallyDown && !m_ringOnlyMode && !m_cinemaZoomCursorOnly) {
             return true;
         }
         if (m_targetPos.x != m_lastRenderedPos.x || m_targetPos.y != m_lastRenderedPos.y) {
@@ -600,7 +636,10 @@ SpotlightOverlay::FourRectClipLayout SpotlightOverlay::computeFourRectClipGeomet
 SpotlightOverlay::ViewportBounds SpotlightOverlay::calculateViewportBoundsLocked() const {
     const_cast<SpotlightOverlay*>(this)->drainRawMovesLocked();
 
-    if (m_animState != AnimState::Idle && !m_ringOnlyMode) {
+    const bool virtualCursorActive = CinemaZoomEngine::instance().isVirtualCursorSyncActive();
+    const bool cinemaZoomOverlayMode = m_ringOnlyMode || m_cinemaZoomCursorOnly;
+
+    if (m_animState != AnimState::Idle && !cinemaZoomOverlayMode) {
         m_stickyLocalViewport = {};
         // 聚光灯全屏暗角模式：物理尺寸微调避让 1 像素，打破 Explorer 全屏独占判定
         auto fb = tools3000::core::MouseViewportManager::computeFullscreenAvoidanceBounds();
@@ -615,21 +654,35 @@ SpotlightOverlay::ViewportBounds SpotlightOverlay::calculateViewportBoundsLocked
         return {fb.x, fb.y, fb.width, fb.height, true};
     }
 
-    if (m_animState == AnimState::Idle && m_ripples.empty() && m_trail.empty()) {
+    const bool hasSpotlightVisual = (m_animState != AnimState::Idle && !m_cinemaZoomCursorOnly);
+    if (!hasSpotlightVisual && !virtualCursorActive && m_ripples.empty() && m_trail.empty()) {
         m_stickyLocalViewport = {};
         return {0, 0, 0, 0, false};
     }
 
     // 局部自适应动态包围盒 (Dynamic Union Bounding Box) + 空间滞回前瞻复用 (Spatial Hysteresis)
     int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
+    const float curZoom = (std::max)(1.0f, CinemaZoomEngine::instance().currentVisibleZoom());
     if (m_animState != AnimState::Idle && m_ringOnlyMode) {
         const float ringScale = std::clamp(
             tools3000::core::MouseViewportManager::getDpiScaleForPoint(m_targetPos), 1.0f, 3.0f);
-        const int r = static_cast<int>(std::ceil(38.0f * ringScale));
+        const float ringZoomScale = CinemaZoomInputPolicy::computeZoomCompensatedRingScale(curZoom);
+        const int r = static_cast<int>(std::ceil(38.0f * ringScale * ringZoomScale)) + 10;
         minX = (std::min)(minX, static_cast<int>(m_targetPos.x - r));
         minY = (std::min)(minY, static_cast<int>(m_targetPos.y - r));
         maxX = (std::max)(maxX, static_cast<int>(m_targetPos.x + r));
         maxY = (std::max)(maxY, static_cast<int>(m_targetPos.y + r));
+    }
+    if (virtualCursorActive) {
+        const float cursorDpiScale = std::clamp(
+            tools3000::core::MouseViewportManager::getDpiScaleForPoint(m_targetPos), 1.0f, 3.0f);
+        const int cursorHalf = (std::max)(
+            48,
+            static_cast<int>(std::ceil((64.0f * cursorDpiScale) / curZoom)) + 16);
+        minX = (std::min)(minX, static_cast<int>(m_targetPos.x - cursorHalf));
+        minY = (std::min)(minY, static_cast<int>(m_targetPos.y - cursorHalf));
+        maxX = (std::max)(maxX, static_cast<int>(m_targetPos.x + cursorHalf));
+        maxY = (std::max)(maxY, static_cast<int>(m_targetPos.y + cursorHalf));
     }
     for (const auto& rip : m_ripples) {
         const float ripScale = std::clamp(
@@ -656,9 +709,15 @@ SpotlightOverlay::ViewportBounds SpotlightOverlay::calculateViewportBoundsLocked
     const bool spansMultiMonitor =
         (minX < mon.left || maxX > mon.right || minY < mon.top || maxY > mon.bottom);
     RECT safeBounds = spansMultiMonitor ? virt : mon;
-    // 物理缩减 4px 确保局部视口绝不触发 Focus Assist 全屏匹配
-    safeBounds.right = (std::max)(safeBounds.left + 256, safeBounds.right - 4);
-    safeBounds.bottom = (std::max)(safeBounds.top + 256, safeBounds.bottom - 4);
+    // 局部虚拟光标尺寸远小于全屏，允许贴齐显示器物理边界（保障屏幕最右下角任务栏/关闭按钮处不裁切光标）；
+    // 仅当内容跨度接近全屏时缩减 4px，严格杜绝触发 Focus Assist 全屏独占判定。
+    const bool allowEdgeFlush = virtualCursorActive &&
+        ((maxX - minX) + 200 < static_cast<int>(safeBounds.right - safeBounds.left)) &&
+        ((maxY - minY) + 200 < static_cast<int>(safeBounds.bottom - safeBounds.top));
+    if (!allowEdgeFlush) {
+        safeBounds.right = (std::max)(safeBounds.left + 256, safeBounds.right - 4);
+        safeBounds.bottom = (std::max)(safeBounds.top + 256, safeBounds.bottom - 4);
+    }
     const int maxTex = maxTextureDimension();
     if (safeBounds.right - safeBounds.left > maxTex) {
         safeBounds.right = safeBounds.left + maxTex;
@@ -668,8 +727,9 @@ SpotlightOverlay::ViewportBounds SpotlightOverlay::calculateViewportBoundsLocked
     }
 
     // 仅原地点击水波纹不移动，采用极致紧致微视口（0 前瞻膨胀，省 90% 填充面积且严格 <= 300px）；
-    // 连续鼠标轨迹与放大伴随光环采用 80px 前瞻空间滞回，消灭连续移动期间的逐帧 SetWindowPos 与表面重建。
-    const bool hasMovingVisual = !m_trail.empty() || (m_animState != AnimState::Idle && m_ringOnlyMode);
+    // 连续鼠标轨迹、放大伴随光环与同步虚拟光标采用 80px 前瞻空间滞回，消灭连续移动期间的逐帧 SetWindowPos 与表面重建。
+    const bool hasMovingVisual =
+        !m_trail.empty() || virtualCursorActive || (m_animState != AnimState::Idle && cinemaZoomOverlayMode);
     const int lookaheadPx = hasMovingVisual ? 80 : 0;
     const int minDimPx = hasMovingVisual ? 224 : 64;
     const int quantizePx = hasMovingVisual ? 64 : 16;
@@ -692,10 +752,14 @@ void SpotlightOverlay::hideNow() {
             m_hasDcompSurface.load(std::memory_order_acquire);
         m_animState = AnimState::Idle;
         m_ringOnlyMode = false;
+        m_cinemaZoomCursorOnly = false;
         m_currentAlpha = 0.0f;
         m_focusProgress = 0.0f;
         m_scalePulse = 1.0f;
         m_lastRenderedPos = {-9999, -9999};
+        m_lastRenderedCursorHandle = nullptr;
+        m_lastRenderedZoom = 1.0f;
+        m_lastRenderedVirtualCursor = false;
         m_stickyLocalViewport = {};
         m_ripples.clear();
         m_trail.clear();

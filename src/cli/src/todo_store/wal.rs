@@ -241,11 +241,12 @@ fn restore_snapshot_from_backup_best_effort(data_dir: &Path, bak_path: &Path, sn
 // 数据目录解析与跨进程独占锁
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub fn resolve_todo_data_dir_with_roots(
+pub fn resolve_todo_data_dir_with_roots_ex(
     explicit_dir: Option<&str>,
     env_todo_dir: Option<&str>,
     env_data_root: Option<&str>,
     exe_dir: Option<&Path>,
+    custom_data_dir: Option<&str>,
     local_app_data: Option<&str>,
 ) -> PathBuf {
     if let Some(raw) = explicit_dir.map(str::trim).filter(|s| !s.is_empty()) {
@@ -261,21 +262,23 @@ pub fn resolve_todo_data_dir_with_roots(
             return todo_dir;
         }
     }
+    // 便携模式探测：命中即 100% 忽略 HKCU 自定义目录指针与 %LOCALAPPDATA%
     if let Some(dir) = exe_dir {
         for portable_root in [".tools3000", "data", "portable_data"] {
             let root_dir = dir.join(portable_root);
             if root_dir.is_dir() {
-                let todo_dir = root_dir.join("todo");
-                if todo_dir.is_dir()
-                    || (dir.join("portable.flag").is_file() && !dir.join("unins000.exe").exists())
-                {
-                    return todo_dir;
-                }
+                return root_dir.join("todo");
             }
         }
         if dir.join("portable.flag").is_file() && !dir.join("unins000.exe").exists() {
             return dir.join("data").join("todo");
         }
+    }
+    // 安装版自定义数据目录指针（HKCU\Software\Tools3000\DataDir）
+    if let Some(custom_dir) =
+        custom_data_dir.and_then(crate::config::validate_existing_custom_data_dir)
+    {
+        return custom_dir.join("todo");
     }
     if let Some(lad) = local_app_data.map(str::trim).filter(|s| !s.is_empty()) {
         return PathBuf::from(lad).join("Tools3000").join("todo");
@@ -288,12 +291,15 @@ pub fn resolve_todo_data_dir(explicit_dir: Option<&str>) -> PathBuf {
     let env_root = env::var("TOOLS3000_DATA_ROOT").ok();
     let exe_path = env::current_exe().ok();
     let exe_dir = exe_path.as_deref().and_then(|p| p.parent());
+    let custom_data_dir = crate::config::read_hkcu_custom_data_dir()
+        .map(|p| p.to_string_lossy().into_owned());
     let local_app_data = env::var("LOCALAPPDATA").ok();
-    resolve_todo_data_dir_with_roots(
+    resolve_todo_data_dir_with_roots_ex(
         explicit_dir,
         env_todo.as_deref(),
         env_root.as_deref(),
         exe_dir,
+        custom_data_dir.as_deref(),
         local_app_data.as_deref(),
     )
 }
@@ -837,5 +843,92 @@ mod wal_hardening_tests {
         assert_eq!(parse_lock_token(&content), Some("other-live-process-token"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_todo_data_dir_hkcu_priority_and_invalid_or_offline_fallback() {
+        let base = temp_wal_dir("hkcu_priority");
+        let env_root = base.join("env_root");
+        let portable_exe = base.join("portable_bin");
+        let installed_exe = base.join("installed_bin");
+        let custom_dir = base.join("custom_hkcu_root");
+        let lad = base.join("LocalAppData");
+
+        fs::create_dir_all(&env_root).unwrap();
+        fs::create_dir_all(portable_exe.join("data")).unwrap();
+        fs::create_dir_all(&installed_exe).unwrap();
+        fs::create_dir_all(&custom_dir).unwrap();
+        fs::create_dir_all(&lad).unwrap();
+
+        // 1. TOOLS3000_DATA_ROOT > portable > HKCU > %LOCALAPPDATA%\Tools3000
+        assert_eq!(
+            resolve_todo_data_dir_with_roots_ex(
+                None,
+                None,
+                Some(env_root.to_str().unwrap()),
+                Some(&portable_exe),
+                Some(custom_dir.to_str().unwrap()),
+                Some(lad.to_str().unwrap()),
+            ),
+            env_root.join("todo")
+        );
+
+        // 2. 便携模式 100% 忽略 HKCU 自定义目录指针（即便便携 todo 子目录尚未创建）
+        assert_eq!(
+            resolve_todo_data_dir_with_roots_ex(
+                None,
+                None,
+                None,
+                Some(&portable_exe),
+                Some(custom_dir.to_str().unwrap()),
+                Some(lad.to_str().unwrap()),
+            ),
+            portable_exe.join("data").join("todo")
+        );
+
+        // 3. 标准安装模式下，存在的 HKCU 自定义目录生效
+        assert_eq!(
+            resolve_todo_data_dir_with_roots_ex(
+                None,
+                None,
+                None,
+                Some(&installed_exe),
+                Some(custom_dir.to_str().unwrap()),
+                Some(lad.to_str().unwrap()),
+            ),
+            custom_dir.join("todo")
+        );
+
+        // 4. UNC / 相对路径 / 盘符根目录 / 离线盘符安全回退至 %LOCALAPPDATA%\Tools3000\todo
+        let offline_drive = ('Q'..='Z')
+            .rev()
+            .find(|l| !PathBuf::from(format!("{l}:\\")).exists())
+            .unwrap_or('Z');
+        let offline_dir = format!("{offline_drive}:\\Tools3000Data");
+        let expected_std = lad.join("Tools3000").join("todo");
+        for bad in [
+            "",
+            "relative\\path",
+            "D:\\",
+            "\\\\server\\share\\Tools3000Data",
+            "//server/share/Tools3000Data",
+            "C:\\Tools3000\\..\\bad",
+            offline_dir.as_str(),
+        ] {
+            assert_eq!(
+                resolve_todo_data_dir_with_roots_ex(
+                    None,
+                    None,
+                    None,
+                    Some(&installed_exe),
+                    Some(bad),
+                    Some(lad.to_str().unwrap()),
+                ),
+                expected_std,
+                "invalid/offline custom path {bad:?} must fall back cleanly"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

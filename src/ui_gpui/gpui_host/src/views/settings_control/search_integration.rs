@@ -8,6 +8,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
+use crate::ui_primitives::dependent_group_banner;
+use tools3000_settings_model::SettingsViewMode;
 
 impl SettingsAppView {
     pub(super) fn render_search_integration_tab(
@@ -38,22 +40,28 @@ impl SettingsAppView {
             window,
             cx,
         );
-        let backend_allowed = self
-            .domains
-            .get("search")
+        let search_dom = self.domains.get("search");
+        let ext_api_enabled = search_dom
+            .and_then(|v| v.get("externalApiEnabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let ev_compat_enabled = search_dom
+            .and_then(|v| v.get("everythingIpcCompat"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let backend_allowed = search_dom
             .and_then(|v| v.get("externalApiAllowedRoots"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let backend_excl = self
-            .domains
-            .get("search")
+        let backend_excl = search_dom
             .and_then(|v| v.get("externalApiExcludePaths"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
         let allowed_roots = parse_multi_windows_paths(&backend_allowed);
         let excl_paths = parse_multi_windows_paths(&backend_excl);
+        let is_advanced = matches!(self.view_mode, SettingsViewMode::Advanced);
 
         let ipc_obj = self.search_service_status.get("everythingIpc");
         let ipc_enabled = ipc_obj
@@ -142,8 +150,162 @@ impl SettingsAppView {
 
         v_flex()
             .gap(px(14.0))
-            // 1. CLI / MCP 接入工作台 + 3 预设 Tab + 零信任安全护栏
+            // 0. 顶部总开关控制卡（彻底反转因果倒置：先开总开关，下方 JSON 代码块、白名单与 IPC 状态按需展开）
             .child(
+                elevated_card(pal)
+                    .overflow_hidden()
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(16.0))
+                            .py(px(12.0))
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_start_dir()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_start_dir()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "开启外部 CLI 与 MCP 本地管道",
+                                                "Enable External CLI & MCP Pipe",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_start_dir()
+                                            .whitespace_normal()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "允许命令行工具与 AI 编程助手只读检索本机文件索引",
+                                                "Allow CLI tools and AI coding assistants read-only access to local file index",
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("srch-top-ext-api-sw")
+                                    .checked(ext_api_enabled)
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        let dom = this.domains.entry("search".into()).or_insert_with(|| json!({}));
+                                        write_dotted_value(dom, "externalApiEnabled", json!(*checked));
+                                        this.invoke_host_action_and_refresh(
+                                            "search.saveSettings",
+                                            json!({ "externalApiEnabled": *checked }),
+                                            if *checked {
+                                                i18n::t_or_str("", "已开启外部 CLI 与 MCP 本地管道", "Enabled external CLI & MCP local pipe")
+                                            } else {
+                                                i18n::t_or_str("", "已关闭外部 CLI 与 MCP 本地管道", "Disabled external CLI & MCP local pipe")
+                                            },
+                                            "search",
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(16.0))
+                            .py(px(12.0))
+                            .border_t_1()
+                            .border_color(pal.divider)
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_start_dir()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_start_dir()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "兼容 Everything 1.4 IPC 查询桥",
+                                                "Everything 1.4 IPC Compatibility Bridge",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_start_dir()
+                                            .whitespace_normal()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "让 Total Commander、Listary 等工具透明接入 Tools3000 索引",
+                                                "Let tools supporting Everything IPC query Tools3000 seamlessly",
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("srch-top-ev-compat-sw")
+                                    .checked(ev_compat_enabled)
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        let dom = this.domains.entry("search".into()).or_insert_with(|| json!({}));
+                                        write_dotted_value(dom, "everythingIpcCompat", json!(*checked));
+                                        this.invoke_host_action_and_refresh(
+                                            "search.saveSettings",
+                                            json!({ "everythingIpcCompat": *checked }),
+                                            if *checked {
+                                                i18n::t_or_str("", "已开启 Everything 1.4 IPC 兼容桥", "Enabled Everything 1.4 IPC bridge")
+                                            } else {
+                                                i18n::t_or_str("", "已关闭 Everything 1.4 IPC 兼容桥", "Disabled Everything 1.4 IPC bridge")
+                                            },
+                                            "search",
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    )
+                    .when(!ext_api_enabled && !ev_compat_enabled, |card| {
+                        card.child(dependent_group_banner(
+                            "srch-integ-closed-hint",
+                            if is_advanced {
+                                i18n::t_or(
+                                    "",
+                                    "开启上方任一开关后，将自动展开对应的接入配置与目录权限管理",
+                                    "Enable either switch above to reveal setup snippets and directory access rules",
+                                )
+                            } else {
+                                i18n::t_or(
+                                    "",
+                                    "开启上方任一开关后，将自动展开对应的接入配置与目录权限管理（日常使用无需开启）",
+                                    "Enable either switch above to reveal setup snippets and directory access rules (optional for daily use)",
+                                )
+                            },
+                            None,
+                            true,
+                            pal,
+                            None,
+                        ))
+                    }),
+            )
+            // 1. CLI / MCP 接入工作台 + 3 预设 Tab + 零信任安全护栏（仅总开关开启时展开）
+            .when(ext_api_enabled, |root| {
+                root.child(
                 elevated_card(pal)
                     .p(px(16.0))
                     .gap(px(12.0))
@@ -194,7 +356,11 @@ impl SettingsAppView {
                         "shield",
                         pal.success,
                         i18n::tr_zh_str("零信任本地只读安全护栏已永久锁定"),
-                        i18n::tr_zh_str("外部 CLI / MCP 通道仅开放只读检索能力、严格遵守 DEMAND_START 按需启动绝不偷跑，且在底层永久硬拦截 .ssh / .aws / .env / 私钥与各类敏感凭据目录。"),
+                        i18n::t_or_str(
+                            "",
+                            "外部 CLI / MCP 通道仅开放只读检索能力、严格按需启动绝不偷跑，且在底层永久硬拦截 .ssh / .aws / .env / 私钥与各类敏感凭据目录。",
+                            "External CLI / MCP is strictly read-only and on-demand, permanently blocking .ssh, .aws, .env, private keys, and sensitive credential folders.",
+                        ),
                         pal,
                     ))
                     // 3 预设切换分段器
@@ -892,8 +1058,10 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 3. Everything 1.4 IPC 3 态实时状态卡（冲突避让 / 活跃 + 查询计数 / 待机）
-            .child(
+            })
+            // 3. Everything 1.4 IPC 3 态实时状态卡（仅兼容桥开关开启或底层已活跃时展开）
+            .when(ev_compat_enabled || ipc_enabled || ipc_active, |root| {
+                root.child(
                 elevated_card(pal)
                     .p(px(16.0))
                     .gap(px(10.0))
@@ -927,7 +1095,7 @@ impl SettingsAppView {
                                         status_pill(pal.warning, i18n::tr_zh_str("冲突自动避让"), pal)
                                     } else if ipc_active {
                                         pulsing_status_pill("srch-ev-ipc-dot", pal.success, i18n::tr_zh_str("IPC 桥接活跃"), pal)
-                                    } else if ipc_enabled {
+                                    } else if ipc_enabled || ev_compat_enabled {
                                         status_pill(pal.accent, i18n::tr_zh_str("已开启 · 等待唤醒"), pal)
                                     } else {
                                         status_pill(pal.text_muted, i18n::tr_zh_str("IPC 桥未开启"), pal)
@@ -948,7 +1116,8 @@ impl SettingsAppView {
                             pal,
                         ))
                     }),
-            )
+                )
+            })
             .into_any_element()
     }
 }

@@ -40,7 +40,7 @@ pub const HOTKEY_DOMAIN_SPECS: &[HotkeyDomainSpec] = &[
     HotkeyDomainSpec { id: HotkeyDomainId::PasteQueue, title_zh: "粘贴队列（顺序接力）", title_en: "Paste Queue", icon: "clipboard" },
     HotkeyDomainSpec { id: HotkeyDomainId::PinOcr, title_zh: "贴图、OCR 与翻译", title_en: "Pin, OCR & Translation", icon: "scan-text" },
     HotkeyDomainSpec { id: HotkeyDomainId::Recording, title_zh: "屏幕录制与音频场控", title_en: "Recording & Audio Control", icon: "video" },
-    HotkeyDomainSpec { id: HotkeyDomainId::Dialog, title_zh: "文件对话框助手", title_en: "File Dialog Enhancer", icon: "folder-open" },
+    HotkeyDomainSpec { id: HotkeyDomainId::Dialog, title_zh: "对话框助手", title_en: "Dialog Enhancer", icon: "folder-open" },
     HotkeyDomainSpec { id: HotkeyDomainId::WindowManager, title_zh: "窗口管理 (WindowKit)", title_en: "Window Manager", icon: "layout-grid" },
     HotkeyDomainSpec { id: HotkeyDomainId::Input, title_zh: "输入与手势控制", title_en: "Input & Gesture Control", icon: "mouse" },
 ];
@@ -67,7 +67,7 @@ pub const HOTKEY_CATALOG: &[HotkeyCatalogEntry] = &[
     HotkeyCatalogEntry { raw_name: "Quick Translate Capture", label_zh: "快速框选并立即翻译", label_en: "Quick Region Translate Capture", domain: HotkeyDomainId::Core, rank: 17, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Delayed Capture", label_zh: "延时截图（倒计时截右键菜单）", label_en: "Delayed Capture (Countdown)", domain: HotkeyDomainId::Core, rank: 18, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Toggle Clipboard", label_zh: "呼出历史剪贴板", label_en: "Toggle Clipboard History", domain: HotkeyDomainId::Core, rank: 15, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Toggle Search", label_zh: "全局快速搜索", label_en: "Toggle Instant Search", domain: HotkeyDomainId::Core, rank: 16, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Toggle Search", label_zh: "全局搜索", label_en: "Toggle Instant Search", domain: HotkeyDomainId::Core, rank: 16, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Search In Current Folder", label_zh: "在当前文件夹中搜索", label_en: "Search In Current Folder", domain: HotkeyDomainId::Core, rank: 17, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Super Panel", label_zh: "呼出超级动作面板", label_en: "Open Super Panel", domain: HotkeyDomainId::Core, rank: 18, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Open To Do", label_zh: "打开待办清单 (To Do)", label_en: "Open To Do", domain: HotkeyDomainId::Core, rank: 19, supports_app_exclusion: true },

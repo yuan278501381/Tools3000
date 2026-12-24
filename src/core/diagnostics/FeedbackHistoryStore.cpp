@@ -368,28 +368,24 @@ bool isMaintainerAssociation(const std::string& assoc, const std::string& author
 }
 
 FeedbackHistoryStore::RemoteFetchResult fetchViaGateway(const std::string& statusEndpoint,
-                                                        const std::vector<int>& issueNumbers) {
+                                                        const std::vector<int>& issueNumbers,
+                                                        bool force) {
     FeedbackHistoryStore::RemoteFetchResult res;
     res.source = "gateway";
-    if (statusEndpoint.empty() || issueNumbers.empty()) {
+    const std::string url = FeedbackHistoryStore::buildGatewayStatusUrl(statusEndpoint, issueNumbers, force);
+    if (url.empty()) {
         res.errorMessage = "gateway_not_configured";
         return res;
     }
 
-    std::vector<int> batch = issueNumbers;
-    if (batch.size() > FeedbackHistoryStore::kMaxGatewayBatchIds) {
-        batch.resize(FeedbackHistoryStore::kMaxGatewayBatchIds);
-    }
-    std::ostringstream url;
-    url << statusEndpoint << "?ids=";
-    for (size_t i = 0; i < batch.size(); ++i) {
-        if (i > 0) url << ',';
-        url << batch[i];
+    std::wstring headers = L"Accept: application/json\r\n";
+    if (force) {
+        headers += L"Cache-Control: no-cache\r\n";
     }
 
     std::string body;
     DWORD statusCode = 0;
-    const bool ok = httpGetUtf8(url.str(), L"Accept: application/json\r\n", body, statusCode);
+    const bool ok = httpGetUtf8(url, headers, body, statusCode);
     if (!ok) {
         res.errorMessage = (statusCode == 0)
             ? "gateway_unreachable"
@@ -397,38 +393,11 @@ FeedbackHistoryStore::RemoteFetchResult fetchViaGateway(const std::string& statu
         return res;
     }
 
-    const json parsed = json::parse(body, nullptr, false);
-    if (!parsed.is_object() || !parsed.value("ok", false) ||
-        !parsed.contains("items") || !parsed["items"].is_object()) {
-        res.errorMessage = "gateway_invalid_payload";
-        return res;
-    }
-
-    for (const auto& [key, val] : parsed["items"].items()) {
-        if (!val.is_object()) continue;
-        const int num = val.value("issueNumber", 0);
-        if (num <= 0 || num > kMaxIssueNumber) continue;
-
-        RemoteFeedbackStatusUpdate upd;
-        upd.issueNumber = num;
-        upd.state = normalizeIssueState(val.value("state", "open"));
-        upd.stateReason = val.value("stateReason", std::string{});
-        upd.title = WinUtils::sanitizeUtf8(val.value("title", std::string{}));
-        upd.issueUrl = buildCanonicalIssueUrl(num, val.value("issueUrl", std::string{}));
-        upd.commentsCount = (std::max)(0, val.value("commentsCount", 0));
-        upd.updatedAt = val.value("updatedAt", std::string{});
-        upd.latestReplyAuthor = WinUtils::sanitizeUtf8(val.value("latestReplyAuthor", std::string{}));
-        upd.latestReplyIsMaintainer = val.value("latestReplyIsMaintainer", false);
-        upd.latestReplyBody = FeedbackHistoryStore::summarizeReplyBody(
-            val.value("latestReplyBody", std::string{}));
-        upd.latestReplyAt = val.value("latestReplyAt", std::string{});
-        res.updates[num] = std::move(upd);
-    }
-    res.ok = true;
-    return res;
+    return FeedbackHistoryStore::parseGatewayResponsePayload(body, force, currentEpochSeconds());
 }
 
-FeedbackHistoryStore::RemoteFetchResult fetchViaDirectGitHub(const std::vector<int>& issueNumbers) {
+FeedbackHistoryStore::RemoteFetchResult fetchViaDirectGitHub(const std::vector<int>& issueNumbers,
+                                                             bool force = false) {
     FeedbackHistoryStore::RemoteFetchResult res;
     res.source = "github";
     if (issueNumbers.empty()) {
@@ -436,9 +405,12 @@ FeedbackHistoryStore::RemoteFetchResult fetchViaDirectGitHub(const std::vector<i
         return res;
     }
 
-    const std::wstring ghHeaders =
+    std::wstring ghHeaders =
         L"Accept: application/vnd.github+json\r\n"
         L"X-GitHub-Api-Version: 2022-11-28\r\n";
+    if (force) {
+        ghHeaders += L"Cache-Control: no-cache\r\n";
+    }
 
     const size_t limit = (std::min)(issueNumbers.size(), FeedbackHistoryStore::kMaxDirectGitHubFallbackIds);
     size_t succeeded = 0;
@@ -546,17 +518,18 @@ FeedbackHistoryStore::RemoteFetchResult fetchViaDirectGitHub(const std::vector<i
     return res;
 }
 
-FeedbackHistoryStore::RemoteFetchResult fetchStatusesDualInsurance(const std::vector<int>& issueNumbers) {
+FeedbackHistoryStore::RemoteFetchResult fetchStatusesDualInsurance(const std::vector<int>& issueNumbers,
+                                                                   bool force) {
     const std::string statusEndpoint = resolveStatusEndpointUrl();
     if (!statusEndpoint.empty()) {
-        auto gw = fetchViaGateway(statusEndpoint, issueNumbers);
+        auto gw = fetchViaGateway(statusEndpoint, issueNumbers, force);
         if (gw.ok) {
             return gw;
         }
-        LOG_DEBUG("FeedbackHistoryStore: gateway fetch fallback triggered ({}), falling back to GitHub public API",
-                  gw.errorMessage);
+        LOG_DEBUG("FeedbackHistoryStore: gateway fetch fallback triggered (force={}, reason={}), falling back to GitHub public API",
+                  force ? "true" : "false", gw.errorMessage);
     }
-    return fetchViaDirectGitHub(issueNumbers);
+    return fetchViaDirectGitHub(issueNumbers, force);
 }
 
 }  // namespace
@@ -666,6 +639,181 @@ std::string FeedbackHistoryStore::summarizeReplyBody(const std::string& rawBody,
         return WinUtils::truncateUtf8Head(compact, limit - 3u) + "...";
     }
     return compact;
+}
+
+std::string FeedbackHistoryStore::buildGatewayStatusUrl(const std::string& statusEndpoint,
+                                                        const std::vector<int>& issueNumbers,
+                                                        bool force) {
+    const std::string base = trimAscii(statusEndpoint);
+    if (base.empty() || issueNumbers.empty()) {
+        return {};
+    }
+
+    std::vector<int> batch;
+    batch.reserve((std::min)(issueNumbers.size(), kMaxGatewayBatchIds));
+    for (int id : issueNumbers) {
+        if (id > 0 && id <= kMaxIssueNumber) {
+            batch.push_back(id);
+            if (batch.size() >= kMaxGatewayBatchIds) {
+                break;
+            }
+        }
+    }
+    if (batch.empty()) {
+        return {};
+    }
+
+    std::ostringstream url;
+    url << base << ((base.find('?') == std::string::npos) ? "?ids=" : "&ids=");
+    for (size_t i = 0; i < batch.size(); ++i) {
+        if (i > 0) url << ',';
+        url << batch[i];
+    }
+    if (force) {
+        url << "&fresh=1";
+    }
+    return url.str();
+}
+
+bool FeedbackHistoryStore::parseUtcIso8601EpochSeconds(const std::string& isoUtc, int64_t& outEpochSec) {
+    outEpochSec = 0;
+    const std::string s = trimAscii(isoUtc);
+    if (s.size() < 20u) {
+        return false;
+    }
+
+    auto parseDigits = [&](size_t pos, size_t len, int& outVal) -> bool {
+        if (pos + len > s.size()) return false;
+        int val = 0;
+        for (size_t i = 0; i < len; ++i) {
+            const char ch = s[pos + i];
+            if (ch < '0' || ch > '9') return false;
+            val = val * 10 + (ch - '0');
+        }
+        outVal = val;
+        return true;
+    };
+
+    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+    if (s[4] != '-' || s[7] != '-' || (s[10] != 'T' && s[10] != 't') || s[13] != ':' || s[16] != ':') {
+        return false;
+    }
+    if (!parseDigits(0, 4, year) || !parseDigits(5, 2, month) || !parseDigits(8, 2, day) ||
+        !parseDigits(11, 2, hour) || !parseDigits(14, 2, minute) || !parseDigits(17, 2, second)) {
+        return false;
+    }
+    if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 ||
+        hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) {
+        return false;
+    }
+
+    size_t pos = 19u;
+    if (pos < s.size() && s[pos] == '.') {
+        ++pos;
+        const size_t fracStart = pos;
+        while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+            ++pos;
+        }
+        if (pos == fracStart) {
+            return false;
+        }
+    }
+
+    int64_t tzOffsetSec = 0;
+    if (pos == s.size() - 1u && (s[pos] == 'Z' || s[pos] == 'z')) {
+        tzOffsetSec = 0;
+    } else if (pos + 6u == s.size() && (s[pos] == '+' || s[pos] == '-') && s[pos + 3u] == ':') {
+        int tzHour = 0, tzMin = 0;
+        if (!parseDigits(pos + 1u, 2, tzHour) || !parseDigits(pos + 4u, 2, tzMin) ||
+            tzHour < 0 || tzHour > 23 || tzMin < 0 || tzMin > 59) {
+            return false;
+        }
+        const int64_t absOffset = static_cast<int64_t>(tzHour) * 3600 + static_cast<int64_t>(tzMin) * 60;
+        tzOffsetSec = (s[pos] == '+') ? absOffset : -absOffset;
+    } else {
+        return false;
+    }
+
+    tm utcTm{};
+    utcTm.tm_year = year - 1900;
+    utcTm.tm_mon = month - 1;
+    utcTm.tm_mday = day;
+    utcTm.tm_hour = hour;
+    utcTm.tm_min = minute;
+    utcTm.tm_sec = (second == 60) ? 59 : second;
+    utcTm.tm_isdst = 0;
+
+    tm normalizedTm = utcTm;
+    const __time64_t epoch = _mkgmtime64(&normalizedTm);
+    if (epoch < 0 ||
+        normalizedTm.tm_year != utcTm.tm_year ||
+        normalizedTm.tm_mon != utcTm.tm_mon ||
+        normalizedTm.tm_mday != utcTm.tm_mday) {
+        return false;
+    }
+
+    outEpochSec = static_cast<int64_t>(epoch) - tzOffsetSec;
+    return outEpochSec >= 0;
+}
+
+bool FeedbackHistoryStore::isGatewaySnapshotStaleForForcedRefresh(const std::string& checkedAtIso,
+                                                                  int64_t nowEpochSec,
+                                                                  int64_t maxAgeSeconds) {
+    int64_t checkedEpochSec = 0;
+    if (!parseUtcIso8601EpochSeconds(checkedAtIso, checkedEpochSec)) {
+        return true;
+    }
+    const int64_t effectiveNow = (nowEpochSec > 0) ? nowEpochSec : currentEpochSeconds();
+    const int64_t effectiveMaxAge = (std::max<int64_t>)(0, maxAgeSeconds);
+    return (effectiveNow - checkedEpochSec) > effectiveMaxAge;
+}
+
+FeedbackHistoryStore::RemoteFetchResult FeedbackHistoryStore::parseGatewayResponsePayload(
+    const std::string& body,
+    bool force,
+    int64_t nowEpochSec) {
+    RemoteFetchResult res;
+    res.source = "gateway";
+
+    const json parsed = json::parse(body, nullptr, false);
+    if (!parsed.is_object() || !parsed.value("ok", false) ||
+        !parsed.contains("items") || !parsed["items"].is_object()) {
+        res.errorMessage = "gateway_invalid_payload";
+        return res;
+    }
+
+    if (force) {
+        const std::string checkedAt =
+            (parsed.contains("checkedAt") && parsed["checkedAt"].is_string())
+                ? parsed["checkedAt"].get<std::string>()
+                : std::string{};
+        if (isGatewaySnapshotStaleForForcedRefresh(checkedAt, nowEpochSec)) {
+            res.errorMessage = "gateway_stale_cache";
+            return res;
+        }
+    }
+
+    for (const auto& [key, val] : parsed["items"].items()) {
+        if (!val.is_object()) continue;
+        const int num = val.value("issueNumber", 0);
+        if (num <= 0 || num > kMaxIssueNumber) continue;
+
+        RemoteFeedbackStatusUpdate upd;
+        upd.issueNumber = num;
+        upd.state = normalizeIssueState(val.value("state", "open"));
+        upd.stateReason = val.value("stateReason", std::string{});
+        upd.title = WinUtils::sanitizeUtf8(val.value("title", std::string{}));
+        upd.issueUrl = buildCanonicalIssueUrl(num, val.value("issueUrl", std::string{}));
+        upd.commentsCount = (std::max)(0, val.value("commentsCount", 0));
+        upd.updatedAt = val.value("updatedAt", std::string{});
+        upd.latestReplyAuthor = WinUtils::sanitizeUtf8(val.value("latestReplyAuthor", std::string{}));
+        upd.latestReplyIsMaintainer = val.value("latestReplyIsMaintainer", false);
+        upd.latestReplyBody = summarizeReplyBody(val.value("latestReplyBody", std::string{}));
+        upd.latestReplyAt = val.value("latestReplyAt", std::string{});
+        res.updates[num] = std::move(upd);
+    }
+    res.ok = true;
+    return res;
 }
 
 bool FeedbackHistoryStore::recordSubmitted(int issueNumber,
@@ -784,7 +932,7 @@ FeedbackHistorySnapshot FeedbackHistoryStore::refreshStatuses(bool force) {
 
     const RemoteFetchResult fetched = customFetcher
         ? customFetcher(idsToFetch)
-        : fetchStatusesDualInsurance(idsToFetch);
+        : fetchStatusesDualInsurance(idsToFetch, force);
 
     auto& g = storeGlobals();
     std::lock_guard<std::mutex> lock(g.mutex);

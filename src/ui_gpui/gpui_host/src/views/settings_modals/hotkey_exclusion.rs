@@ -196,12 +196,15 @@ impl SettingsAppView {
         v_flex()
             .w_full()
             .h_full()
-            .p(px(18.0))
-            .gap(px(12.0))
+            .p(px(20.0))
+            .gap(px(14.0))
             // 顶部栏（双击空白/标题区放大或还原）
             .child(
                 attach_modal_header_double_click(
                     h_dir()
+                        .pb(px(12.0))
+                        .border_b_1()
+                        .border_color(pal.divider)
                         .items_center()
                         .justify_between()
                         .gap(px(10.0)),
@@ -246,10 +249,12 @@ impl SettingsAppView {
                             .child(
                                 div()
                                     .w_full()
+                                    .max_w(px(640.0))
                                     .min_w_0()
                                     .whitespace_normal()
                                     .text_start_dir()
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .line_height(crate::typography::spx(18.0))
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or(
                                         "",
@@ -347,13 +352,16 @@ impl SettingsAppView {
                     .overflow_y_scrollbar()
                     .child(
                         v_flex()
+                            .w_full()
+                            .max_w(px(820.0))
+                            .mx_auto()
                             .when(rtl, |col| col.pl(px(6.0)))
                             .when(!rtl, |col| col.pr(px(6.0)))
                             .gap(px(14.0))
                             // 全屏游戏内强制生效豁免卡片（#357）
                             .child(
                                 elevated_card(pal)
-                                    .p(px(12.0))
+                                    .p(px(14.0))
                                     .child(
                                         h_dir()
                                             .w_full()
@@ -406,6 +414,7 @@ impl SettingsAppView {
                                                             .whitespace_normal()
                                                             .text_start_dir()
                                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                            .line_height(crate::typography::spx(18.0))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::t_or(
@@ -434,7 +443,7 @@ impl SettingsAppView {
                                 let rec_opt = app_recommended.clone();
                                 col.child(
                                     elevated_card(pal)
-                                        .p(px(12.0))
+                                        .p(px(14.0))
                                         .child(
                                             h_dir()
                                                 .w_full()
@@ -472,6 +481,7 @@ impl SettingsAppView {
                                                                 .whitespace_normal()
                                                                 .text_start_dir()
                                                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .line_height(crate::typography::spx(18.0))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.warning)
                                                                 .child(detail),
@@ -504,7 +514,7 @@ impl SettingsAppView {
                             .when_some(sided_suggestion, |col, (target_combo, lbl_zh, lbl_en)| {
                                 col.child(
                                     elevated_card(pal)
-                                        .p(px(12.0))
+                                        .p(px(14.0))
                                         .child(
                                             h_dir()
                                                 .w_full()
@@ -532,6 +542,7 @@ impl SettingsAppView {
                                                         .child(
                                                             div()
                                                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .line_height(crate::typography::spx(18.0))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::t_or(
@@ -561,8 +572,8 @@ impl SettingsAppView {
                             })
                             .child(
                                 elevated_card(pal)
-                                    .p(px(12.0))
-                                    .gap(px(9.0))
+                                    .p(px(14.0))
+                                    .gap(px(10.0))
                                     .child(
                                         h_dir()
                                             .items_center()

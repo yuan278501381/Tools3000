@@ -436,7 +436,7 @@ ScrollControlBarLayoutSnapshot ScrollCaptureOverlay::buildControlBarLayout(
     }
     snap.tooltips[2] = tools3000::core::trWCstrFor(isChinese, L"标注与精修", L"Annotate & Edit");
     snap.tooltips[3] = tools3000::core::trWCstrFor(isChinese, L"提取文本", L"Extract Text (OCR)");
-    snap.tooltips[4] = std::wstring(tools3000::core::trWCstrFor(isChinese, L"贴图到桌面", L"Pin to Desktop")) + formatShortcutSuffix(pinKey);
+    snap.tooltips[4] = std::wstring(tools3000::core::trWCstrFor(isChinese, L"屏幕贴图", L"Pin to Screen")) + formatShortcutSuffix(pinKey);
     snap.tooltips[5] = std::wstring(tools3000::core::trWCstrFor(isChinese, L"保存图片", L"Save Long Image")) + formatShortcutSuffix(saveKey);
     snap.tooltips[6] = std::wstring(tools3000::core::trWCstrFor(isChinese, L"取消", L"Cancel")) + L" (Esc)";
     snap.tooltips[7] = std::wstring(tools3000::core::trWCstrFor(isChinese, L"完成并复制", L"Done & Copy")) + formatShortcutSuffix(doneKey);

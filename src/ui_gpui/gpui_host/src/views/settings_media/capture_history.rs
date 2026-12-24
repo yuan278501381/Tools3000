@@ -1073,24 +1073,28 @@ impl SettingsAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .max_w(px(124.0))
+                                                            .max_w(px(172.0))
                                                             .min_w_0()
-                                                            .px(px(6.0))
-                                                            .py(px(1.0))
+                                                            .px(px(6.5))
+                                                            .py(px(1.5))
                                                             .rounded(px(R_CHIP))
                                                             .bg(pal.control_track)
                                                             .child(truncated_text_with_tooltip(
                                                                 SharedString::from(format!(
                                                                     "h-fn-{card_idx}"
                                                                 )),
-                                                                fname,
+                                                                if has_file_path {
+                                                                    fname
+                                                                } else {
+                                                                    i18n::t_or_str("", "仅内存暂存", "Memory Only")
+                                                                },
                                                                 crate::typography::TYPE_CAPTION,
                                                                 FontWeight::MEDIUM,
                                                                 pal.text_muted,
                                                             )),
                                                     ),
                                             )
-                                            // 来源应用微晶徽章 + 窗口标题（悬浮完整展示）
+                                            // 来源应用微晶徽章 + 窗口标题（移除了冗余截断绝对路径行，释放空间让应用名完整舒展）
                                             .when(has_context_meta, |meta_col| {
                                                 meta_col.child(
                                                     h_dir()
@@ -1101,10 +1105,10 @@ impl SettingsAppView {
                                                         .when(!source_app.is_empty(), |r| {
                                                             r.child(
                                                                 h_dir()
-                                                                    .max_w(px(136.0))
+                                                                    .max_w(px(180.0))
                                                                     .min_w_0()
                                                                     .flex_shrink_0()
-                                                                    .px(px(6.0))
+                                                                    .px(px(6.5))
                                                                     .py(px(1.5))
                                                                     .rounded(px(R_CHIP))
                                                                     .bg(pal.control_track)
@@ -1146,33 +1150,6 @@ impl SettingsAppView {
                                                         }),
                                                 )
                                             })
-                                            .child(
-                                                h_dir()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .gap(px(5.0))
-                                                    .items_center()
-                                                    .child(
-                                                        lucide_svg("folder", 11.5)
-                                                            .text_color(pal.text_muted),
-                                                    )
-                                                    .child(
-                                                        truncated_text_with_tooltip(
-                                                            SharedString::from(format!(
-                                                                "h-fpath-{card_idx}"
-                                                            )),
-                                                            if has_file_path {
-                                                                fpath_display
-                                                            } else {
-                                                                i18n::tr_zh_str("仅内存暂存（尚未自动落盘）")
-                                                            },
-                                                            crate::typography::TYPE_CAPTION,
-                                                            FontWeight::MEDIUM,
-                                                            pal.text_muted,
-                                                        )
-                                                        .flex_1(),
-                                                    ),
-                                            )
                                             .child(
                                                 h_dir()
                                                     .w_full()
@@ -1296,13 +1273,18 @@ impl SettingsAppView {
                                                                 )),
                                                             )
                                                             .when(!fpath_folder.is_empty(), |r| {
+                                                                let dir_tip = fmt_bilingual(
+                                                                    "打开所在目录：{{path}}",
+                                                                    "Open folder: {{path}}",
+                                                                    &[("path", fpath_display.as_str())],
+                                                                );
                                                                 r.child(
                                                                     icon_button(
                                                                         SharedString::from(format!(
                                                                             "h-dir-{card_idx}"
                                                                         )),
                                                                         "folder-open",
-                                                                        i18n::tr_zh_str("打开文件所在目录"),
+                                                                        dir_tip,
                                                                         BTN_H_COMPACT,
                                                                     )
                                                                     .on_click(cx.listener(

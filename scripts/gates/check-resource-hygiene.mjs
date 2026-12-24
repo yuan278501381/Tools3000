@@ -105,6 +105,10 @@ export const LEGACY_UNGUARDED_MEMBER_GETADDRESSOF_CEILINGS = Object.freeze({
 // ============================================================================
 export const SUPPORTED_BENCHMARK_ACTIONS = new Set([
   'open_asset',
+  'open_calibrated_stage',
+  'open_calibrated_image',
+  'drag_target_rect',
+  'scroll_stage_to_bottom',
   'invoke_hotkey',
   'post_app_msg',
   'wait_window',
@@ -117,6 +121,14 @@ export const SUPPORTED_BENCHMARK_ACTIONS = new Set([
   'clipboard_inject',
   'sleep',
   'worker_invoke',
+]);
+
+export const SUPPORTED_VALIDITY_ASSERTION_KINDS = new Set([
+  'pin_or_clipboard_image',
+  'clipboard_fullscreen',
+  'ocr_window_or_log',
+  'scroll_capture_output',
+  'recording_output',
 ]);
 
 const VALID_MEASURE_MODES = new Set(['Idle', 'Phase', 'LeakOnly']);
@@ -830,7 +842,13 @@ export function validateBenchmarkRegistry(repoRoot, options = {}) {
           `[Rule-H4-BenchmarkRegistry] 场景 ${scId}.${listName}[${idx}] 使用了未登记动作原语 "${step.action}"（允许集合: ${[...SUPPORTED_BENCHMARK_ACTIONS].join(', ')}）`,
         );
       }
-      if ((step.action === 'open_asset' || step.action === 'clipboard_inject') && step.asset) {
+      if (
+        (step.action === 'open_asset' ||
+          step.action === 'open_calibrated_stage' ||
+          step.action === 'open_calibrated_image' ||
+          step.action === 'clipboard_inject') &&
+        step.asset
+      ) {
         checkAssetRef(scId, step.asset, `${listName}[${idx}].asset`);
       }
     }
@@ -871,6 +889,16 @@ export function validateBenchmarkRegistry(repoRoot, options = {}) {
     checkStepList(id, sc.setupSteps, 'setupSteps');
     checkStepList(id, sc.steps, 'steps');
     checkStepList(id, sc.teardownSteps, 'teardownSteps');
+
+    if (sc.validityAssertions !== undefined) {
+      if (!sc.validityAssertions || typeof sc.validityAssertions !== 'object' || Array.isArray(sc.validityAssertions)) {
+        errors.push(`[Rule-H4-BenchmarkRegistry] 场景 ${id}.validityAssertions 必须为对象`);
+      } else if (!SUPPORTED_VALIDITY_ASSERTION_KINDS.has(sc.validityAssertions.kind)) {
+        errors.push(
+          `[Rule-H4-BenchmarkRegistry] 场景 ${id}.validityAssertions.kind "${sc.validityAssertions.kind}" 非法（允许集合: ${[...SUPPORTED_VALIDITY_ASSERTION_KINDS].join(', ')}）`,
+        );
+      }
+    }
 
     if (Array.isArray(sc.competitorMatches) && baselineKeys) {
       for (const cm of sc.competitorMatches) {

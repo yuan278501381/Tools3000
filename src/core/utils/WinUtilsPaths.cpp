@@ -12,10 +12,16 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <cwctype>
+#include <memory>
+#include <mutex>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
+#include <winnetwk.h>
 
 namespace tools3000::core {
 
@@ -118,6 +124,223 @@ bool isSafeResolvedLocalDirectory(const std::filesystem::path& resolved, bool re
     return true;
 }
 
+constexpr const wchar_t* kDefaultCustomDataDirRegSubKey = L"Software\\Tools3000";
+constexpr const wchar_t* kCustomDataDirRegValueName = L"DataDir";
+
+std::mutex g_customDataDirMutex;
+std::wstring g_customDataDirRegSubKey = kDefaultCustomDataDirRegSubKey;
+bool g_customDataDirCacheValid = false;
+bool g_customDataDirCacheUsable = false;
+std::filesystem::path g_customDataDirCachedPath;
+std::atomic<bool> g_customDataDirFallbackActive{false};
+
+std::wstring trimWidePathText(std::wstring text) {
+    while (!text.empty() && text.back() == L'\0') {
+        text.pop_back();
+    }
+    auto isSpace = [](wchar_t ch) noexcept {
+        return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n';
+    };
+    while (!text.empty() && isSpace(text.front())) {
+        text.erase(text.begin());
+    }
+    while (!text.empty() && isSpace(text.back())) {
+        text.pop_back();
+    }
+    if (text.size() >= 2 && text.front() == L'"' && text.back() == L'"') {
+        text = text.substr(1, text.size() - 2);
+        while (!text.empty() && isSpace(text.front())) text.erase(text.begin());
+        while (!text.empty() && isSpace(text.back())) text.pop_back();
+    }
+    return text;
+}
+
+bool isUncOrDevicePathW(std::wstring_view raw) noexcept {
+    if (raw.size() >= 7 && raw.starts_with(L"\\\\?\\") &&
+        std::iswalpha(raw[4]) && raw[5] == L':' && (raw[6] == L'\\' || raw[6] == L'/')) {
+        return false;
+    }
+    if (raw.size() >= 2 && ((raw[0] == L'\\' && raw[1] == L'\\') || (raw[0] == L'/' && raw[1] == L'/'))) {
+        return true;
+    }
+    return false;
+}
+
+bool isLocalDriveSubdirectoryW(const std::wstring& raw) noexcept {
+    if (isUncOrDevicePathW(raw)) {
+        return false;
+    }
+    const std::wstring norm = normalizeComparePath(raw);
+    return norm.size() > 3 && std::iswalpha(norm[0]) && norm[1] == L':' && norm[2] == L'\\';
+}
+
+bool hasUnresolvedSymlinkOrMountPoint(const std::filesystem::path& target) noexcept {
+    if (target.empty()) {
+        return false;
+    }
+    std::filesystem::path cur = target.lexically_normal();
+    const std::filesystem::path root = cur.root_path();
+    while (!cur.empty() && cur != root) {
+        const DWORD attrs = GetFileAttributesW(cur.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            WIN32_FIND_DATAW fd{};
+            HANDLE hFind = FindFirstFileW(cur.c_str(), &fd);
+            if (hFind != INVALID_HANDLE_VALUE) {
+                FindClose(hFind);
+                if (fd.dwReserved0 == IO_REPARSE_TAG_SYMLINK ||
+                    fd.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT) {
+                    return true;
+                }
+            }
+        }
+        const auto parent = cur.parent_path();
+        if (parent.empty() || parent == cur) {
+            break;
+        }
+        cur = parent;
+    }
+    return false;
+}
+
+bool probeDirectoryAccessibleAndWritable(const std::filesystem::path& dir) noexcept {
+    try {
+        if (dir.empty()) {
+            return false;
+        }
+        const std::wstring raw = dir.wstring();
+        if (!isLocalDriveSubdirectoryW(raw)) {
+            return false;
+        }
+        const std::wstring norm = normalizeComparePath(raw);
+        const wchar_t rootBuf[4] = {static_cast<wchar_t>(std::towupper(norm[0])), L':', L'\\', L'\0'};
+        const UINT driveType = GetDriveTypeW(rootBuf);
+        if (driveType == DRIVE_UNKNOWN || driveType == DRIVE_NO_ROOT_DIR || driveType == DRIVE_CDROM) {
+            return false;
+        }
+
+        std::error_code ec;
+        if (std::filesystem::exists(dir, ec)) {
+            if (ec || !std::filesystem::is_directory(dir, ec) || ec) {
+                return false;
+            }
+        } else {
+            ec.clear();
+            if (!std::filesystem::create_directories(dir, ec) && !std::filesystem::is_directory(dir, ec)) {
+                return false;
+            }
+        }
+
+        const std::wstring probeName =
+            L".t3k_write_probe_" + std::to_wstring(GetCurrentProcessId()) +
+            L"_" + std::to_wstring(GetTickCount64()) + L".tmp";
+        const std::filesystem::path probePath = dir / probeName;
+        HANDLE hProbe = CreateFileW(
+            probePath.c_str(),
+            GENERIC_WRITE,
+            0,
+            nullptr,
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
+            nullptr);
+        if (hProbe == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        const char marker = '1';
+        DWORD written = 0;
+        const BOOL writeOk = WriteFile(hProbe, &marker, 1, &written, nullptr);
+        CloseHandle(hProbe);
+        return writeOk != FALSE && written == 1;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::optional<std::filesystem::path> readConfiguredCustomDataDirLocked() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, g_customDataDirRegSubKey.c_str(), 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return std::nullopt;
+    }
+    DWORD valueType = 0;
+    DWORD byteLen = 0;
+    std::optional<std::filesystem::path> result;
+    const LSTATUS probeSt = RegQueryValueExW(
+        hKey, kCustomDataDirRegValueName, nullptr, &valueType, nullptr, &byteLen);
+    if (probeSt == ERROR_SUCCESS &&
+        (valueType == REG_SZ || valueType == REG_EXPAND_SZ) &&
+        byteLen >= sizeof(wchar_t) &&
+        byteLen <= 65536u) {
+        std::wstring buf(byteLen / sizeof(wchar_t) + 1u, L'\0');
+        DWORD actualBytes = static_cast<DWORD>(buf.size() * sizeof(wchar_t));
+        if (RegQueryValueExW(
+                hKey, kCustomDataDirRegValueName, nullptr, &valueType,
+                reinterpret_cast<LPBYTE>(buf.data()), &actualBytes) == ERROR_SUCCESS) {
+            buf.resize(actualBytes / sizeof(wchar_t));
+            std::wstring cleaned = trimWidePathText(std::move(buf));
+            if (!cleaned.empty()) {
+                result = std::filesystem::path(std::move(cleaned));
+            }
+        }
+    }
+    RegCloseKey(hKey);
+    return result;
+}
+
+std::optional<std::filesystem::path> resolveCustomDataDirLocked() {
+    if (!g_customDataDirCacheValid) {
+        g_customDataDirCacheUsable = false;
+        g_customDataDirCachedPath.clear();
+
+        const auto configured = readConfiguredCustomDataDirLocked();
+        if (!configured.has_value()) {
+            g_customDataDirFallbackActive.store(false, std::memory_order_release);
+        } else {
+            const std::wstring raw = configured->wstring();
+            bool ok = false;
+            std::filesystem::path resolved;
+            if (!isUncOrDevicePathW(raw) && isLocalDriveSubdirectoryW(raw) && configured->is_absolute()) {
+                resolved = WinUtils::resolveTrustedDirectoryPath(*configured);
+                if (!hasUnresolvedSymlinkOrMountPoint(resolved) &&
+                    isSafeResolvedLocalDirectory(resolved, false) &&
+                    probeDirectoryAccessibleAndWritable(resolved)) {
+                    ok = true;
+                }
+            }
+            if (ok) {
+                g_customDataDirCacheUsable = true;
+                g_customDataDirCachedPath = std::move(resolved);
+                g_customDataDirFallbackActive.store(false, std::memory_order_release);
+            } else {
+                // 目标驱动器离线或不可写时，严禁清空或篡改 HKCU 注册表指针，仅置位原子回退标志
+                g_customDataDirCacheUsable = false;
+                g_customDataDirCachedPath.clear();
+                g_customDataDirFallbackActive.store(true, std::memory_order_release);
+            }
+        }
+        g_customDataDirCacheValid = true;
+    }
+
+    if (g_customDataDirCacheUsable && !g_customDataDirCachedPath.empty()) {
+        return g_customDataDirCachedPath;
+    }
+    return std::nullopt;
+}
+
+bool equalsIgnoreAsciiCaseW(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        wchar_t ca = a[i];
+        wchar_t cb = b[i];
+        if (ca >= L'A' && ca <= L'Z') ca = static_cast<wchar_t>(ca + (L'a' - L'A'));
+        if (cb >= L'A' && cb <= L'Z') cb = static_cast<wchar_t>(cb + (L'a' - L'A'));
+        if (ca != cb) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 std::filesystem::path WinUtils::resolveTrustedDirectoryPath(const std::filesystem::path& rawDir) {
@@ -185,12 +408,143 @@ bool WinUtils::isPortableMode() {
     return false;
 }
 
+std::filesystem::path WinUtils::getDefaultStandardDataDirectory() {
+    wchar_t path[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, path))) {
+        return resolveTrustedDirectoryPath(std::filesystem::path(path) / L"Tools3000");
+    }
+    return resolveTrustedDirectoryPath(getExeDirectory() / L"data");
+}
+
+std::optional<std::filesystem::path> WinUtils::readConfiguredCustomDataDirectory() {
+    std::lock_guard<std::mutex> lock(g_customDataDirMutex);
+    return readConfiguredCustomDataDirLocked();
+}
+
+void WinUtils::invalidateCustomDataDirectoryCache() noexcept {
+    std::lock_guard<std::mutex> lock(g_customDataDirMutex);
+    g_customDataDirCacheValid = false;
+    g_customDataDirCacheUsable = false;
+    g_customDataDirCachedPath.clear();
+    g_customDataDirFallbackActive.store(false, std::memory_order_release);
+}
+
+void WinUtils::setCustomDataDirectoryRegistrySubKeyForTesting(const std::wstring& subKey) {
+    std::lock_guard<std::mutex> lock(g_customDataDirMutex);
+    g_customDataDirRegSubKey = subKey.empty() ? std::wstring(kDefaultCustomDataDirRegSubKey) : subKey;
+    g_customDataDirCacheValid = false;
+    g_customDataDirCacheUsable = false;
+    g_customDataDirCachedPath.clear();
+    g_customDataDirFallbackActive.store(false, std::memory_order_release);
+}
+
+bool WinUtils::isCustomDataDirectoryFallbackActive() {
+    if (isPortableMode()) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_customDataDirMutex);
+        if (!g_customDataDirCacheValid) {
+            (void)resolveCustomDataDirLocked();
+        }
+    }
+    return g_customDataDirFallbackActive.load(std::memory_order_acquire);
+}
+
+bool WinUtils::isUsingCustomDataDirectory() {
+    if (isPortableMode()) {
+        return false;
+    }
+    const auto configured = readConfiguredCustomDataDirectory();
+    if (!configured.has_value()) {
+        return false;
+    }
+    const std::wstring raw = configured->wstring();
+    if (isUncOrDevicePathW(raw) || !isLocalDriveSubdirectoryW(raw) || !configured->is_absolute()) {
+        return false;
+    }
+    const auto active = getAppDataDirectory();
+    if (active.empty()) {
+        return false;
+    }
+    const auto resolvedConfigured = resolveTrustedDirectoryPath(*configured);
+    if (hasUnresolvedSymlinkOrMountPoint(resolvedConfigured)) {
+        return false;
+    }
+    const std::wstring normActive = normalizeComparePath(active.wstring());
+    const std::wstring normConfigured = normalizeComparePath(resolvedConfigured.wstring());
+    if (normActive != normConfigured) {
+        return false;
+    }
+    const auto defaultDir = getDefaultStandardDataDirectory();
+    if (!defaultDir.empty() && normActive == normalizeComparePath(defaultDir.wstring())) {
+        return false;
+    }
+    return !g_customDataDirFallbackActive.load(std::memory_order_acquire);
+}
+
+bool WinUtils::isKnownTools3000DataEntry(const std::wstring& lowerName) noexcept {
+    if (lowerName.empty()) {
+        return false;
+    }
+    static constexpr std::array<std::wstring_view, 41> kWhitelist = {
+        // Whitelist directories
+        L"config",
+        L"clipboard",
+        L"todo",
+        L"pins",
+        L"gestures",
+        L"translate",
+        L"ocr",
+        L"models",
+        L"cache",
+        L"backups",
+        L"logs",
+        L"exports",
+        L"crashdumps",
+        L"crashes",
+        L"temp",
+        L"search",
+        L"plugins",
+        L"history",
+        L"screenshots",
+        L"recordings",
+        L"thumbnails",
+        L"studio",
+        L"data",
+        L"stats",
+        L"locales",
+        L"updates",
+        L"feedback",
+        L"folder_indexes",
+        L"studio_recovery",
+        L"webview2_data",
+        // Whitelist root files
+        L"tools3000.db",
+        L"tools3000.db.delta",
+        L"feedback_history.json",
+        L"search_history.json",
+        L"run_history.json",
+        L"todo_layout.json",
+        L"config.json",
+        L"config.json.bak",
+        L"launcher_frecency.json",
+        L"run history.csv",
+        L"search history.csv",
+    };
+    for (const auto entry : kWhitelist) {
+        if (equalsIgnoreAsciiCaseW(lowerName, entry)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::filesystem::path WinUtils::getAppDataDirectory() {
     const auto exeDir = getExeDirectory();
     std::error_code ec;
 
-    // CI/生命周期门禁可为待测进程和它派生的索引进程提供完全隔离的数据根。
-    // 只接受绝对路径，避免主进程与服务因工作目录不同而落到两个位置。
+    // 1. CI/测试/子进程环境变量最高优先级：只接受绝对路径，避免主进程与子进程因工作目录不同而落到两个位置。
     const DWORD overrideLength = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
     if (overrideLength > 1) {
         std::vector<wchar_t> overrideBuffer(overrideLength);
@@ -206,10 +560,9 @@ std::filesystem::path WinUtils::getAppDataDirectory() {
             }
         }
     }
-    
-    // 1. 便携模式检测：若主程序同级目录下存在 .tools3000 / data / portable_data 目录，优先作为数据根目录
-    //    通过 resolveTrustedDirectoryPath 安全展开 Scoop persist\data 等合法目录联接，
-    //    确保下游原子刷盘与安全校验均落于无重解析点的真实物理目录。
+
+    // 2. 便携模式检测：若主程序同级目录下存在 .tools3000 / data / portable_data 目录或 portable.flag，
+    //    100% 忽略 HKCU 自定义数据目录指针，保持绿色零泄漏最高优先级。
     if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) {
         return resolveTrustedDirectoryPath(exeDir / L".tools3000");
     }
@@ -220,7 +573,7 @@ std::filesystem::path WinUtils::getAppDataDirectory() {
         return resolveTrustedDirectoryPath(exeDir / L"portable_data");
     }
 
-    // 1b. 显式 portable.flag（官方 portable.zip 标配标记，且非 Inno Setup 安装目录）：
+    // 2b. 显式 portable.flag（官方 portable.zip 标配标记，且非 Inno Setup 安装目录）：
     //     自动创建 exeDir\data 作为真正便携数据目录；若此前因旧版未识别 portable.flag 而将配置落在
     //     %LOCALAPPDATA%\Tools3000\config\config.json，无损复制迁移至 data\config\ 以防老便携用户升级后丢配置。
     if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
@@ -255,14 +608,18 @@ std::filesystem::path WinUtils::getAppDataDirectory() {
         ec.clear();
     }
 
-    // 2. 标准系统模式：回退到 %LOCALAPPDATA%\Tools3000
-    wchar_t path[MAX_PATH] = {};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, path))) {
-        auto dir = resolveTrustedDirectoryPath(std::filesystem::path(path) / L"Tools3000");
-        std::filesystem::create_directories(dir, ec);
-        return resolveTrustedDirectoryPath(dir);
+    // 3. 标准安装模式自定义数据目录：读取 HKCU\Software\Tools3000\DataDir（离线/不可写时优雅回退且保留注册表值）
+    {
+        std::lock_guard<std::mutex> lock(g_customDataDirMutex);
+        if (const auto customDir = resolveCustomDataDirLocked(); customDir.has_value()) {
+            return *customDir;
+        }
     }
-    return resolveTrustedDirectoryPath(exeDir / L"data");
+
+    // 4. 标准系统默认模式：回退到 %LOCALAPPDATA%\Tools3000
+    auto defaultDir = getDefaultStandardDataDirectory();
+    std::filesystem::create_directories(defaultDir, ec);
+    return resolveTrustedDirectoryPath(defaultDir);
 }
 
 std::filesystem::path WinUtils::getLogDirectory() {
@@ -278,14 +635,6 @@ std::filesystem::path WinUtils::getConfigDirectory() {
     std::filesystem::create_directories(dir, ec);
     return dir;
 }
-
-#include <array>
-#include <chrono>
-#include <condition_variable>
-#include <memory>
-#include <mutex>
-#include <thread>
-#include <winnetwk.h>
 
 namespace {
 

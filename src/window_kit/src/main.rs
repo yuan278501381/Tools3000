@@ -19,10 +19,10 @@ use crate::core::json::parse_json;
 use crate::core::logger::{configure_logger, flush_logger, next_trace_id, LogLevel};
 use crate::core::topology::VirtualDesktopRegWatcher;
 use crate::core::win_utils::{
-    default_powertoys_layouts_path, emergency_restore_all_tray_windows, enumerate_monitors,
-    install_crash_recovery_guards, is_top_level_window, monitors_to_json,
-    query_runtime_stats_json, send_alt_menu_suppress_mask, to_wide, trim_working_set_cold_path,
-    write_text_file_atomic, ActionTargetOverrideGuard,
+    apply_child_process_shutdown_priority, default_powertoys_layouts_path,
+    emergency_restore_all_tray_windows, enumerate_monitors, install_crash_recovery_guards,
+    is_top_level_window, monitors_to_json, query_runtime_stats_json, send_alt_menu_suppress_mask,
+    to_wide, trim_working_set_cold_path, write_text_file_atomic, ActionTargetOverrideGuard,
 };
 use crate::features::alt_drag::AltDragManager;
 use crate::features::always_on_top::{
@@ -3771,9 +3771,16 @@ unsafe extern "system" fn control_wnd_proc(
                 rt.set_muted_flags(wparam.0, &trace);
                 true
             }
-            WM_WK_GRACEFUL_SHUTDOWN | WM_CLOSE | WM_ENDSESSION => {
+            WM_WK_GRACEFUL_SHUTDOWN | WM_CLOSE => {
                 let trace = next_trace_id("exit");
                 rt.graceful_shutdown(&trace);
+                true
+            }
+            WM_ENDSESSION => {
+                if wparam.0 != 0 {
+                    let trace = next_trace_id("exit");
+                    rt.graceful_shutdown(&trace);
+                }
                 true
             }
             WM_QUERYENDSESSION => true,
@@ -5022,6 +5029,7 @@ fn create_control_window() -> Option<HWND> {
 }
 
 fn main() {
+    let _ = apply_child_process_shutdown_priority();
     install_crash_recovery_guards();
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

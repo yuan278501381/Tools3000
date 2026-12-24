@@ -42,6 +42,7 @@ import worker, {
   redactFeedbackTextServerFallback,
   FEEDBACK_STATUS_MAX_IDS,
   FEEDBACK_STATUS_CACHE_TTL_SEC,
+  FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC,
   parseFeedbackStatusIds,
   summarizeFeedbackReplyBody,
   pickLatestHumanReply,
@@ -2024,6 +2025,175 @@ test('GET /v1/feedback/status aggregates public issue states, skips PRs/404, fet
     { waitUntil() {} }
   );
   assert.equal(postResp.status, 405);
+});
+
+test('GET /v1/feedback/status supports ?fresh=1 and Cache-Control: no-cache to bypass 300s cache with 10s anti-abuse micro-cache and refreshes main cache', async () => {
+  let nowSec = 1_766_583_554;
+  let upstreamCalls = 0;
+  let phase = 'initial';
+
+  const fakeFetch = async (url) => {
+    upstreamCalls += 1;
+    if (url.endsWith('/issues/497')) {
+      if (phase === 'initial') {
+        return new Response(JSON.stringify({
+          number: 497,
+          state: 'open',
+          state_reason: null,
+          title: '[Feature] Issue 497',
+          html_url: 'https://github.com/yuan278501381/Tools3000/issues/497',
+          labels: [{ name: 'via-in-app' }],
+          comments: 0,
+          updated_at: '2026-12-24T13:30:00Z',
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (phase === 'closed_not_planned') {
+        return new Response(JSON.stringify({
+          number: 497,
+          state: 'closed',
+          state_reason: 'not_planned',
+          title: '[Feature] Issue 497',
+          html_url: 'https://github.com/yuan278501381/Tools3000/issues/497',
+          labels: [{ name: 'via-in-app' }],
+          comments: 1,
+          updated_at: '2026-12-24T13:35:00Z',
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        number: 497,
+        state: 'open',
+        state_reason: 'reopened',
+        title: '[Feature] Issue 497',
+        html_url: 'https://github.com/yuan278501381/Tools3000/issues/497',
+        labels: [{ name: 'via-in-app' }],
+        comments: 2,
+        updated_at: '2026-12-24T13:36:00Z',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/issues/497/comments?per_page=30&page=1')) {
+      return new Response(JSON.stringify([
+        {
+          user: { login: 'yuan278501381', type: 'User' },
+          author_association: 'OWNER',
+          body: phase === 'closed_not_planned' ? '暂不计划实现该特性' : '已重新开启评估',
+          created_at: '2026-12-24T13:34:50Z',
+        },
+      ]), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('Unexpected', { status: 500 });
+  };
+
+  const cacheStore = new Map();
+  const pendingWaitUntils = [];
+  const flushWaitUntils = async () => {
+    while (pendingWaitUntils.length > 0) {
+      await Promise.all(pendingWaitUntils.splice(0));
+    }
+  };
+  const ctx = {
+    waitUntil(p) {
+      pendingWaitUntils.push(Promise.resolve(p));
+    },
+  };
+
+  const origCaches = globalThis.caches;
+  globalThis.caches = {
+    default: {
+      async match(req) {
+        const entry = cacheStore.get(req.url);
+        if (!entry) return undefined;
+        if (nowSec >= entry.expiresAt) {
+          cacheStore.delete(req.url);
+          return undefined;
+        }
+        return entry.response.clone();
+      },
+      async put(req, resp) {
+        const cc = resp.headers.get('cache-control') || '';
+        const m = /max-age=(\d+)/i.exec(cc);
+        const maxAge = m ? Number.parseInt(m[1], 10) : 0;
+        cacheStore.set(req.url, {
+          response: resp.clone(),
+          maxAge,
+          expiresAt: nowSec + maxAge,
+        });
+      },
+    },
+  };
+
+  try {
+    const mainKey = 'https://api.tools3000.org/__internal/feedback-status-v1?ids=497';
+    const freshKey = 'https://api.tools3000.org/__internal/feedback-status-fresh-v1?ids=497';
+
+    // 1. 首次普通请求：命中 GitHub (open/0 评论)，仅写主 300s 缓存键，不污染 fresh 键
+    const req1 = new Request('https://api.tools3000.org/v1/feedback/status?ids=497');
+    const resp1 = await handleFeedbackStatusGet(req1, new URL(req1.url), {}, ctx, fakeFetch);
+    await flushWaitUntils();
+    assert.equal(resp1.status, 200);
+    assert.equal(resp1.headers.get('cache-control'), `public, max-age=${FEEDBACK_STATUS_CACHE_TTL_SEC}`);
+    const body1 = await resp1.json();
+    assert.equal(body1.items['497'].state, 'open');
+    assert.equal(upstreamCalls, 1);
+    assert.equal(cacheStore.get(mainKey)?.maxAge, FEEDBACK_STATUS_CACHE_TTL_SEC);
+    assert.equal(cacheStore.has(freshKey), false);
+
+    // 2. GitHub 上维护者回复并关闭为 not_planned；此时普通请求仍命中 300s 主缓存
+    phase = 'closed_not_planned';
+    nowSec += 5;
+    const req2 = new Request('https://api.tools3000.org/v1/feedback/status?ids=497');
+    const resp2 = await handleFeedbackStatusGet(req2, new URL(req2.url), {}, ctx, fakeFetch);
+    const body2 = await resp2.json();
+    assert.equal(body2.items['497'].state, 'open');
+    assert.equal(upstreamCalls, 1);
+
+    // 3. 手动点击「刷新进度」携带 ?fresh=1：绕过 300s 主缓存实时拉取 GitHub，并同步回写主 300s 缓存与 10s 防刷键
+    const reqFresh1 = new Request('https://api.tools3000.org/v1/feedback/status?ids=497&fresh=1');
+    const respFresh1 = await handleFeedbackStatusGet(reqFresh1, new URL(reqFresh1.url), {}, ctx, fakeFetch);
+    await flushWaitUntils();
+    assert.equal(respFresh1.status, 200);
+    assert.equal(respFresh1.headers.get('cache-control'), `public, max-age=${FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC}`);
+    const bodyFresh1 = await respFresh1.json();
+    assert.equal(bodyFresh1.cacheTtlSeconds, FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC);
+    assert.equal(bodyFresh1.items['497'].state, 'closed');
+    assert.equal(bodyFresh1.items['497'].stateReason, 'not_planned');
+    assert.equal(bodyFresh1.items['497'].latestReplyAuthor, 'yuan278501381');
+    assert.ok(bodyFresh1.items['497'].latestReplyBody.includes('暂不计划'));
+    assert.equal(upstreamCalls, 3); // issue + comments
+    assert.equal(cacheStore.get(freshKey)?.maxAge, FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC);
+    assert.equal(cacheStore.get(mainKey)?.maxAge, FEEDBACK_STATUS_CACHE_TTL_SEC);
+
+    // 4. 10 秒防刷窗口内连续 ?fresh=1 命中防刷微缓存，不消耗 GitHub Token
+    nowSec += 4;
+    const reqFresh2 = new Request('https://api.tools3000.org/v1/feedback/status?ids=497&fresh=1');
+    const respFresh2 = await handleFeedbackStatusGet(reqFresh2, new URL(reqFresh2.url), {}, ctx, fakeFetch);
+    const bodyFresh2 = await respFresh2.json();
+    assert.equal(bodyFresh2.items['497'].stateReason, 'not_planned');
+    assert.equal(upstreamCalls, 3);
+
+    // 5. 普通请求现已命中被最新响应覆盖的主 300s 缓存，直接看到 not_planned
+    const req3 = new Request('https://api.tools3000.org/v1/feedback/status?ids=497');
+    const resp3 = await handleFeedbackStatusGet(req3, new URL(req3.url), {}, ctx, fakeFetch);
+    const body3 = await resp3.json();
+    assert.equal(body3.items['497'].state, 'closed');
+    assert.equal(body3.items['497'].stateReason, 'not_planned');
+    assert.equal(upstreamCalls, 3);
+
+    // 6. 超过 10s 防刷窗口后，仅凭 Cache-Control: no-cache 同样绕过主 300s 缓存实时拉取最新状态
+    phase = 'reopened';
+    nowSec += FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC + 1;
+    const reqNoCache = new Request('https://api.tools3000.org/v1/feedback/status?ids=497', {
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    const respNoCache = await handleFeedbackStatusGet(reqNoCache, new URL(reqNoCache.url), {}, ctx, fakeFetch);
+    await flushWaitUntils();
+    const bodyNoCache = await respNoCache.json();
+    assert.equal(bodyNoCache.items['497'].state, 'open');
+    assert.equal(bodyNoCache.items['497'].stateReason, 'reopened');
+    assert.ok(bodyNoCache.items['497'].latestReplyBody.includes('重新开启'));
+    assert.equal(upstreamCalls, 5);
+  } finally {
+    globalThis.caches = origCaches;
+  }
 });
 
 test('MODULE_CATALOG v5 adds 9 granular feature-usage codes (c>=5), expands MAX_MODULES_PER_REQUEST, supports cu=1 delta, and isolates denominators', () => {

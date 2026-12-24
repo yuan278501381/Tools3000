@@ -13,6 +13,7 @@
 
 #include "ui/ScreenAnnotatorOverlay.h"
 #include "ui/CinemaZoomEngine.h"
+#include "ui/SpotlightOverlay.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
@@ -123,6 +124,9 @@ void ScreenAnnotatorOverlay::beginZoomQuickDrawOnUiThread(POINT screenPt) {
             SetWindowPos(m_canvasHwnd, HWND_TOPMOST, m_canvasRect.x, m_canvasRect.y,
                          m_canvasRect.width, m_canvasRect.height,
                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if (CinemaZoomEngine::instance().isVirtualCursorSyncActive()) {
+                SpotlightOverlay::instance().raiseZOrderForDraw();
+            }
         }
     }
 

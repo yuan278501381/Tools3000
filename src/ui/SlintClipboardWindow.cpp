@@ -18,6 +18,7 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/ProcessShutdownCoordinator.h"
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
@@ -641,6 +642,7 @@ void SlintClipboardWindow::pushSettingsNow() {
         {"hidePinnedInOtherCategories", s.hidePinnedInOtherCategories},
         {"hideOnBlur", s.hideOnBlur},
         {"hideOnPaste", s.hideOnPaste},
+        {"hideOnPin", s.hideOnPin},
         {"keepOpenAfterDrag", s.keepOpenAfterDrag},
         {"singleClickPaste", s.singleClickPaste},
         {"listDensity", s.listDensity}, {"rememberDensityPerCategory", s.rememberDensityPerCategory},
@@ -1321,6 +1323,9 @@ void SlintClipboardWindow::toggle(HINSTANCE hInstance) {
 }
 
 void SlintClipboardWindow::show(HINSTANCE /*hInstance*/) {
+    if (tools3000::core::ProcessShutdownCoordinator::instance().isOsShutdownInProgress()) {
+        return;
+    }
     tools3000::clipboard::ClipboardManager::instance().syncSystemClipboardIfNeeded();
 
     const HWND fg = GetForegroundWindow();
@@ -2024,6 +2029,18 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         hide();
         return;
     }
+    if (action == "osEndSession") {
+        if (msg.value("ending", false)) {
+            m_visible.store(false, std::memory_order_release);
+            m_pendingShowAfterLoad.store(false, std::memory_order_release);
+            const HWND prev = m_hwnd.exchange(nullptr, std::memory_order_acq_rel);
+            if (prev && tools3000::clipboard::ClipboardManager::activeClipboardPopupHwnd() == prev) {
+                tools3000::clipboard::ClipboardManager::setActiveClipboardPopupHwnd(nullptr);
+            }
+            m_runtimeInitialized = false;
+        }
+        return;
+    }
     if (action == "setWindowPinned") { setPinned(msg.value("pinned", !m_pinned)); return; }
     if (action == "toggleMaximize") { toggleMaximize(); return; }
     if (action == "toggleFixedPlacement") { (void)toggleFixedPlacement(); return; }
@@ -2312,41 +2329,43 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
         const bool autoOcr = msg.value("autoOcr", false);
         const bool autoTranslate = msg.value("autoTranslate", false);
+        const auto s = mgr.getSettings();
+        const bool hideAfter = ClipboardPopupPolicy::shouldHideClipboardAfterPin(s.hideOnPin, m_pinned, autoOcr, autoTranslate);
         const auto blobPath = mgr.resolveImageBlobPath(id);
         const auto item = (id > 0) ? mgr.getItem(id) : nlohmann::json{};
         const std::string itemNote = item.is_object() ? item.value("note", std::string{}) : std::string{};
         const std::string itemHash = item.is_object() ? item.value("contentHash", std::string{}) : std::string{};
+        auto preparePinHost = [this, hideAfter]() -> RECT {
+            RECT clipRect{0, 0, 0, 0};
+            if (hideAfter) {
+                hide();
+            } else {
+                armPasteKeepOpenGrace();
+                if (const HWND selfHwnd = m_hwnd.load(std::memory_order_acquire); selfHwnd && IsWindow(selfHwnd)) {
+                    (void)GetWindowRect(selfHwnd, &clipRect);
+                }
+            }
+            return clipRect;
+        };
         std::error_code ec;
         if (!blobPath.empty() && std::filesystem::exists(blobPath, ec)) {
-            if (!m_pinned) hide();
+            const RECT clipRect = preparePinHost();
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinImageFileEvent{
                 tools3000::core::WinUtils::wstringToUtf8(blobPath.wstring()),
-                autoOcr,
-                autoTranslate,
-                false,
-                id,
-                itemNote,
-                itemHash
+                autoOcr, autoTranslate, false, id, itemNote, itemHash, !hideAfter, clipRect
             });
             return;
         }
-        if (action == "pinItem" && id > 0) {
-            if (item.is_object()) {
-                const std::string kind = item.value("kind", "");
-                if (kind == "text" || kind == "color") {
-                    std::string fullText = item.value("text", "");
-                    if (fullText.empty() && kind == "color") {
-                        fullText = item.value("colorHex", "");
-                    }
-                    if (fullText.empty()) {
-                        fullText = item.value("preview", "");
-                    }
-                    if (!fullText.empty()) {
-                        if (!m_pinned) hide();
-                        tools3000::core::EventBus::instance().publish(
-                            tools3000::core::ActionPinTextEvent{
-                                std::move(fullText), id, itemNote, itemHash});
-                    }
+        if (action == "pinItem" && id > 0 && item.is_object()) {
+            const std::string kind = item.value("kind", "");
+            if (kind == "text" || kind == "color") {
+                std::string fullText = item.value("text", "");
+                if (fullText.empty() && kind == "color") fullText = item.value("colorHex", "");
+                if (fullText.empty()) fullText = item.value("preview", "");
+                if (!fullText.empty()) {
+                    const RECT clipRect = preparePinHost();
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinTextEvent{
+                        std::move(fullText), id, itemNote, itemHash, !hideAfter, clipRect});
                 }
             }
         }

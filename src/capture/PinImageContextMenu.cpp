@@ -7,6 +7,7 @@
 #include "capture/PinImageContextMenu.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
+#include "core/utils/ShellIntegrationManager.h"
 #include "core/utils/WinUtils.h"
 
 #include <opencv2/imgcodecs.hpp>
@@ -98,7 +99,12 @@ bool PinImageContextMenu::syncExplorerContextMenu(
     const std::wstring& exePath,
     const std::wstring& menuLabel,
     const wchar_t* subKeyOverride) {
-    const wchar_t* targetSubKey = (subKeyOverride && *subKeyOverride) ? subKeyOverride : kRegSubKey;
+    if (!subKeyOverride || !*subKeyOverride) {
+        return tools3000::core::ShellIntegrationManager::setActionEnabled(
+            tools3000::core::ShellContextAction::PinImage, enabled, false, exePath);
+    }
+
+    const wchar_t* targetSubKey = subKeyOverride;
     bool ok = true;
 
     if (!enabled) {
@@ -112,7 +118,7 @@ bool PinImageContextMenu::syncExplorerContextMenu(
             return false;
         }
         const std::wstring label = menuLabel.empty()
-            ? std::wstring(tools3000::core::trW(L"贴图到屏幕 (Tools3000)", L"Pin Image to Screen (Tools3000)"))
+            ? std::wstring(tools3000::core::trW(L"屏幕贴图 (Tools3000)", L"Pin Image to Screen (Tools3000)"))
             : menuLabel;
 
         HKEY hKey = nullptr;
@@ -142,17 +148,17 @@ bool PinImageContextMenu::syncExplorerContextMenu(
         }
         RegCloseKey(hKey);
     }
-
-    if (!subKeyOverride) {
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-    }
     return ok;
 }
 
 bool PinImageContextMenu::isExplorerContextMenuRegistered(const wchar_t* subKeyOverride) {
-    const wchar_t* targetSubKey = (subKeyOverride && *subKeyOverride) ? subKeyOverride : kRegSubKey;
+    if (!subKeyOverride || !*subKeyOverride) {
+        return tools3000::core::ShellIntegrationManager::isActionRegisteredInRegistry(
+            tools3000::core::ShellContextAction::PinImage);
+    }
+
     HKEY hKey = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, targetSubKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, subKeyOverride, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
         return false;
     }
     RegCloseKey(hKey);

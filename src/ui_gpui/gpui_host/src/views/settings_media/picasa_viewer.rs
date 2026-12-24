@@ -2,6 +2,9 @@
 // settings_media/picasa_viewer.rs — Picasa 看图器格式关联与快捷键工作台 (picasa_viewer)
 // ─────────────────────────────────────────────────────────────────────────────
 
+use gpui_kit::component::h_flex;
+use gpui_kit::AnyElement;
+
 use super::*;
 
 /// Picasa 看图器真实快捷键速查表（100% 对齐 src/viewer/src/app.rs）
@@ -16,6 +19,103 @@ pub(super) const PICASA_REAL_SHORTCUTS: &[(&str, &str)] = &[
     ("3", "切换 360° 全景漫游模式"),
     ("Esc", "极速退出看图器"),
 ];
+
+/// Picasa 快捷键渲染片段类型（区分纯鼠标操作与实体键盘键帽）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PicasaShortcutToken<'a> {
+    MouseWheel,
+    DoubleClick,
+    Keyboard(&'a str),
+}
+
+/// 将 Picasa 快捷键规则字符串按 `·` 分组、按 `/` 分项解析为语义片段，供 UI 渲染与回归测试共享
+fn parse_picasa_shortcut_groups(keys: &str) -> Vec<Vec<PicasaShortcutToken<'_>>> {
+    keys.trim()
+        .split('·')
+        .map(|group| {
+            group
+                .split('/')
+                .map(str::trim)
+                .filter(|tok| !tok.is_empty())
+                .map(|tok| match tok {
+                    "鼠标滚轮" => PicasaShortcutToken::MouseWheel,
+                    "双击" => PicasaShortcutToken::DoubleClick,
+                    other => PicasaShortcutToken::Keyboard(other),
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|g| !g.is_empty())
+        .collect()
+}
+
+/// 清爽微晶鼠标操作胶囊（与 24px 标准 3D PBT 实体键帽严格等高对齐）
+fn picasa_mouse_action_pill(icon: &'static str, label_zh: &str, pal: GpuiPalette) -> Div {
+    h_dir()
+        .h(crate::typography::spx(24.0))
+        .px(crate::typography::spx(8.0))
+        .gap(px(4.5))
+        .flex_shrink_0()
+        .items_center()
+        .rounded(px(R_CHIP + 1.0))
+        .bg(pal.surface_bg)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .child(lucide_svg(icon, 12.5).text_color(pal.text_secondary))
+        .child(
+            div()
+                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.text_primary)
+                .whitespace_nowrap()
+                .child(i18n::tr_zh(label_zh)),
+        )
+}
+
+/// 将 Picasa 快捷键表项精准拆分为独立 3D PBT 键帽与鼠标微晶胶囊（彻底杜绝整句塞进超长单键帽）
+fn render_picasa_shortcut_visual(keys: &str, pal: GpuiPalette) -> AnyElement {
+    let groups = parse_picasa_shortcut_groups(keys);
+    if let [single_group] = groups.as_slice() {
+        if let [PicasaShortcutToken::MouseWheel] = single_group.as_slice() {
+            return picasa_mouse_action_pill("mouse", "鼠标滚轮", pal).into_any_element();
+        }
+    }
+    let mut row = h_flex().gap(px(4.5)).items_center().flex_wrap();
+    for (g_idx, group) in groups.into_iter().enumerate() {
+        if g_idx > 0 {
+            row = row.child(
+                div()
+                    .px(px(2.0))
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_muted)
+                    .child("·"),
+            );
+        }
+        for (a_idx, tok) in group.into_iter().enumerate() {
+            if a_idx > 0 {
+                row = row.child(
+                    div()
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_muted)
+                        .child("/"),
+                );
+            }
+            match tok {
+                PicasaShortcutToken::MouseWheel => {
+                    row = row.child(picasa_mouse_action_pill("mouse", "鼠标滚轮", pal));
+                }
+                PicasaShortcutToken::DoubleClick => {
+                    row = row.child(picasa_mouse_action_pill("mouse-pointer-click", "双击", pal));
+                }
+                PicasaShortcutToken::Keyboard(combo) => {
+                    row = row.child(kbd_combo(combo, pal));
+                }
+            }
+        }
+    }
+    row.into_any_element()
+}
 
 
 impl SettingsAppView {
@@ -88,7 +188,7 @@ impl SettingsAppView {
                 col.child(notice_banner(
                     "circle-alert",
                     pal.danger,
-                    i18n::tr_zh_str("未找到 Picasa 极速看图器组件"),
+                    i18n::tr_zh_str("未找到 Picasa 看图器组件"),
                     i18n::tr_zh_str("请检查安装目录完整性或是否被安全软件隔离；修复后点击下方「刷新状态」即可恢复。"),
                     pal,
                 ))
@@ -478,7 +578,7 @@ impl SettingsAppView {
                                     .border_color(pal.border_hairline)
                                     .gap(px(7.0))
                                     .items_center()
-                                    .child(kbd_cap(&i18n::tr_zh_str(keys), pal))
+                                    .child(render_picasa_shortcut_visual(keys, pal))
                                     .child(
                                         div()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
@@ -528,5 +628,43 @@ impl SettingsAppView {
                             ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod picasa_shortcut_visual_tests {
+    use super::*;
+
+    #[test]
+    fn parses_mouse_and_compound_keyboard_shortcuts_cleanly() {
+        assert_eq!(
+            parse_picasa_shortcut_groups("鼠标滚轮"),
+            vec![vec![PicasaShortcutToken::MouseWheel]]
+        );
+        assert_eq!(
+            parse_picasa_shortcut_groups("双击 / 0 / 1"),
+            vec![vec![
+                PicasaShortcutToken::DoubleClick,
+                PicasaShortcutToken::Keyboard("0"),
+                PicasaShortcutToken::Keyboard("1"),
+            ]]
+        );
+        assert_eq!(
+            parse_picasa_shortcut_groups("Q / E · Ctrl+Shift+R / Ctrl+R"),
+            vec![
+                vec![
+                    PicasaShortcutToken::Keyboard("Q"),
+                    PicasaShortcutToken::Keyboard("E"),
+                ],
+                vec![
+                    PicasaShortcutToken::Keyboard("Ctrl+Shift+R"),
+                    PicasaShortcutToken::Keyboard("Ctrl+R"),
+                ],
+            ]
+        );
+        for (keys, _) in PICASA_REAL_SHORTCUTS {
+            let groups = parse_picasa_shortcut_groups(keys);
+            assert!(!groups.is_empty(), "shortcut `{keys}` should parse into non-empty groups");
+        }
     }
 }

@@ -35,6 +35,8 @@ public:
 
     bool install();
     void uninstall();
+    /// OS 关机快车道专用：零锁、零 3000ms 线程 join 阻塞，原子清空全部回调标志、脱钩并投递 WM_QUIT
+    void fastDetachForOsShutdown() noexcept;
 
     void setPaused(bool paused);
     bool isPaused() const;

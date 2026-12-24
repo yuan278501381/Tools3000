@@ -19,7 +19,9 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 use tools3000_design_tokens::ui_scale::clamp_user_scale;
-use tools3000_win32_shell::{apply_window_rect_two_stage, force_hide_hwnd, window_dpi_scale};
+use tools3000_win32_shell::{
+    apply_window_rect_two_stage, force_hide_hwnd, resize_frame_thickness_for_dpi, window_dpi_scale,
+};
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, IsWindow, IsWindowVisible, ShowWindowAsync,
@@ -170,6 +172,47 @@ pub fn compute_adaptive_search_initial_size_dip(work_w_dip: f32, work_h_dip: f32
     compute_adaptive_search_initial_size_dip_scaled(work_w_dip, work_h_dip, 1.0)
 }
 
+/// 纯函数：将 Win32 外框物理矩形 (`GetWindowRect`) 换算为 GPUI `WindowBounds::Windowed`
+/// 期望的客户区逻辑矩形 `(ox_dip, oy_dip, client_w_dip, client_h_dip)`。
+///
+/// 根因防护：
+/// - `save_named_window_placement` 持久化的是 Win32 外框尺寸 (`GetWindowRect`)；
+/// - GPUI 无标题栏窗口 (`WS_THICKFRAME`) 在 `calculate_window_rect` 中会把 `WindowBounds::Windowed`
+///   视为客户区尺寸，并向外加回左右 `2 * frame_x` 与底 `1 * frame_y`（顶部无非客户区边框 = `0`）；
+/// - 建窗前统一扣除 `(2 * frame_x, 1 * frame_y)` 并按 `left += frame_x`、`top += frame_y / 2`
+///   逆推逻辑原点，彻底根治每次重开膨胀 `+2*frame_x` / `+1*frame_y`（如 150% DPI 下 `+22×12`、
+///   100% WinServer 下 `+16×8`）的累积漂移。
+pub fn compute_client_bounds_from_outer_rect(
+    x_phys: i32,
+    y_phys: i32,
+    outer_w: i32,
+    outer_h: i32,
+    frame_x: i32,
+    frame_y: i32,
+    scale: f64,
+) -> (f32, f32, f32, f32) {
+    let eff_scale = if scale.is_finite() && scale > 0.0 {
+        scale.clamp(1.0, 4.0)
+    } else {
+        1.0
+    };
+    let fx = frame_x.max(0);
+    let fy = frame_y.max(0);
+    let safe_outer_w = outer_w.max(1);
+    let safe_outer_h = outer_h.max(1);
+    let min_client_w_phys = ((320.0 * eff_scale).round() as i32).min(safe_outer_w);
+    let min_client_h_phys = ((240.0 * eff_scale).round() as i32).min(safe_outer_h);
+    let client_w_phys = (safe_outer_w - fx.saturating_mul(2)).max(min_client_w_phys);
+    let client_h_phys = (safe_outer_h - fy).max(min_client_h_phys);
+    let client_x_phys = x_phys.saturating_add(fx);
+    let client_y_phys = y_phys.saturating_add(fy / 2);
+    let ox_dip = (client_x_phys as f64 / eff_scale) as f32;
+    let oy_dip = (client_y_phys as f64 / eff_scale) as f32;
+    let client_w_dip = (client_w_phys as f64 / eff_scale) as f32;
+    let client_h_dip = (client_h_phys as f64 / eff_scale) as f32;
+    (ox_dip, oy_dip, client_w_dip, client_h_dip)
+}
+
 /// 构造轻量悬浮搜索窗选项（支持 8 向调整尺寸 + 置顶聚焦 + 无原生绿标题栏 + 5 档材质透底）：
 /// - 首次打开按当前鼠标所在显示器工作区自适应黄金尺寸（含 UI 缩放倍率自适应与工作区安全钳制）；
 /// - 后续直接以记忆的精准坐标与尺寸 + `show: false` 静默创建，经 `restore_search_window_placement_on_cursor_monitor`
@@ -197,11 +240,12 @@ pub fn build_search_window_options(title: &str, width_px: f32, height_px: f32, c
                 eff_scale,
                 ui_scale,
             );
-            let ox = (x_phys as f64 / eff_scale).round() as f32;
-            let oy = (y_phys as f64 / eff_scale).round() as f32;
-            let ow = (phys_w as f64 / eff_scale).round() as f32;
-            let oh = (phys_h as f64 / eff_scale).round() as f32;
-            WindowBounds::Windowed(Bounds::new(point(px(ox), px(oy)), size(px(ow), px(oh))))
+            let (frame_x, frame_y) =
+                resize_frame_thickness_for_dpi((eff_scale * 96.0).round() as u32);
+            let (ox, oy, cw, ch) = compute_client_bounds_from_outer_rect(
+                x_phys, y_phys, phys_w, phys_h, frame_x, frame_y, eff_scale,
+            );
+            WindowBounds::Windowed(Bounds::new(point(px(ox), px(oy)), size(px(cw), px(ch))))
         } else {
             let (eff_w, eff_h) = saved
                 .as_ref()
@@ -365,11 +409,12 @@ fn build_remembered_window_options(
                 min_h,
                 ui_scale,
             );
-            let ox = (x_phys as f64 / eff_scale).round() as f32;
-            let oy = (y_phys as f64 / eff_scale).round() as f32;
-            let ow = (phys_w as f64 / eff_scale).round() as f32;
-            let oh = (phys_h as f64 / eff_scale).round() as f32;
-            WindowBounds::Windowed(Bounds::new(point(px(ox), px(oy)), size(px(ow), px(oh))))
+            let (frame_x, frame_y) =
+                resize_frame_thickness_for_dpi((eff_scale * 96.0).round() as u32);
+            let (ox, oy, cw, ch) = compute_client_bounds_from_outer_rect(
+                x_phys, y_phys, phys_w, phys_h, frame_x, frame_y, eff_scale,
+            );
+            WindowBounds::Windowed(Bounds::new(point(px(ox), px(oy)), size(px(cw), px(ch))))
         } else {
             let (eff_w, eff_h) = saved
                 .as_ref()
@@ -1093,5 +1138,103 @@ mod tests {
         );
         assert!(qx >= 0 && qx + qw_phys <= 2560);
         assert!(qy >= 0 && qy + qh_phys <= 1392);
+    }
+
+    #[test]
+    fn outer_to_client_bounds_roundtrip_has_zero_drift_across_100_125_150_200_dpi_for_10_reopens() {
+        // 模拟 GPUI `calculate_window_rect(bounds.to_device_pixels(scale), border_offset)` 的真实外扩逻辑：
+        // width_offset = 2 * frame_x, height_offset = 1 * frame_y
+        let simulate_gpui_create_outer_rect =
+            |ox_dip: f32, oy_dip: f32, cw_dip: f32, ch_dip: f32, fx: i32, fy: i32, scale: f64| {
+                let left_c = (ox_dip as f64 * scale).round() as i32;
+                let top_c = (oy_dip as f64 * scale).round() as i32;
+                let w_c = (cw_dip as f64 * scale).round() as i32;
+                let h_c = (ch_dip as f64 * scale).round() as i32;
+                let width_offset = fx * 2;
+                let height_offset = fy;
+                let left_off = width_offset / 2;
+                let top_off = height_offset / 2;
+                let right_off = width_offset - left_off;
+                let bottom_off = height_offset - top_off;
+                let outer_left = left_c - left_off;
+                let outer_top = top_c - top_off;
+                let outer_right = left_c + w_c + right_off;
+                let outer_bottom = top_c + h_c + bottom_off;
+                (
+                    outer_left,
+                    outer_top,
+                    outer_right - outer_left,
+                    outer_bottom - outer_top,
+                )
+            };
+
+        // 覆盖 100% (WinServer)、125%、150% 与 200% 四档标准 Windows DPI 与真实边框厚度
+        let cases = [
+            ("WinServer-100%", 1.0_f64, 8_i32, 8_i32, 1920_i32, 1040_i32, 160_i32, 90_i32, 1120_i32, 820_i32),
+            ("Win11-125%", 1.25_f64, 10_i32, 10_i32, 2400_i32, 1300_i32, 200_i32, 100_i32, 1400_i32, 1025_i32),
+            ("Win11-150%", 1.5_f64, 11_i32, 12_i32, 2560_i32, 1392_i32, 310_i32, 80_i32, 1680_i32, 1230_i32),
+            ("Win11-200%", 2.0_f64, 16_i32, 16_i32, 3840_i32, 2100_i32, 420_i32, 150_i32, 2240_i32, 1640_i32),
+        ];
+
+        for (label, scale, fx, fy, work_w, work_h, init_x, init_y, init_w, init_h) in cases {
+            let mut cur_x = init_x;
+            let mut cur_y = init_y;
+            let mut cur_w = init_w;
+            let mut cur_h = init_h;
+
+            for round in 0..10 {
+                // 1. 模拟 save_named_window_placement（0.5 DIP 步长落盘）
+                let raw_w_dip = (cur_w as f64 / scale).clamp(820.0, 2400.0) as f32;
+                let raw_h_dip = (cur_h as f64 / scale).clamp(580.0, 1600.0) as f32;
+                let saved = SearchWindowPlacement {
+                    version: 1,
+                    width_dip: (raw_w_dip * 2.0).round() / 2.0,
+                    height_dip: (raw_h_dip * 2.0).round() / 2.0,
+                    rel_x: ((cur_x as f64) / (work_w - cur_w).max(1) as f64).clamp(0.0, 1.0) as f32,
+                    rel_y: ((cur_y as f64) / (work_h - cur_h).max(1) as f64).clamp(0.0, 1.0) as f32,
+                    last_monitor_device: "\\\\.\\DISPLAY1".into(),
+                    abs_left_px: cur_x,
+                    abs_top_px: cur_y,
+                    has_abs_pos: true,
+                    maximized: false,
+                };
+
+                // 2. 模拟 build_remembered_window_options 解析目标外框并换算客户区给 GPUI
+                let (rx, ry, rw, rh, max_flag) = resolve_settings_target_rect_phys(
+                    Some(&saved),
+                    "\\\\.\\DISPLAY1",
+                    0,
+                    0,
+                    work_w,
+                    work_h,
+                    scale,
+                    DEFAULT_SETTINGS_WIDTH_DIP,
+                    DEFAULT_SETTINGS_HEIGHT_DIP,
+                    820.0,
+                    580.0,
+                );
+                assert!(!max_flag);
+                let (ox, oy, cw, ch) =
+                    compute_client_bounds_from_outer_rect(rx, ry, rw, rh, fx, fy, scale);
+
+                // 3. 模拟 GPUI 建窗外扩回 Win32 外框，验证 10 轮后 0 像素膨胀、0 像素漂移
+                let (next_x, next_y, next_w, next_h) =
+                    simulate_gpui_create_outer_rect(ox, oy, cw, ch, fx, fy, scale);
+                assert_eq!(
+                    (next_x, next_y, next_w, next_h),
+                    (init_x, init_y, init_w, init_h),
+                    "{label} 第 {round} 次重开外框漂移：got=({next_x},{next_y},{next_w}x{next_h}) expected=({init_x},{init_y},{init_w}x{init_h})"
+                );
+                cur_x = next_x;
+                cur_y = next_y;
+                cur_w = next_w;
+                cur_h = next_h;
+            }
+        }
+
+        // 异常极小外框下安全钳制不产生负值或 0 宽高
+        let (_ox, _oy, cw_small, ch_small) =
+            compute_client_bounds_from_outer_rect(0, 0, 100, 80, 16, 16, 1.0);
+        assert!(cw_small > 0.0 && ch_small > 0.0);
     }
 }

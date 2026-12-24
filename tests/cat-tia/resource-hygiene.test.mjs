@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import {
   RATCHET_MAX_VIOLATIONS,
   SUPPORTED_BENCHMARK_ACTIONS,
+  SUPPORTED_VALIDITY_ASSERTION_KINDS,
   runResourceHygieneAudit,
   scanFileH1InprocShell,
   scanFileH2RawThreads,
@@ -511,5 +512,283 @@ test('8. 真实仓库 L1 静态门禁、零 Emoji 校验、PowerShell AST 与 be
         `场景 ${sc.id} 严禁发送全局 Alt+F4，必须改用 post_app_msg + WM_CLOSE`
       );
     }
+  }
+});
+
+// ============================================================================
+// 7. Benchmark v2 物理像素校准舞台、真实格式配置与工作负载有效性契约防回退
+// ============================================================================
+test('9. Benchmark v2 契约：校准舞台锚点、零 1280x720 硬编码、全量 validityAssertions 与 MP4/GIF 真格式隔离', () => {
+  for (const act of ['open_calibrated_stage', 'open_calibrated_image', 'drag_target_rect', 'scroll_stage_to_bottom']) {
+    assert.ok(SUPPORTED_BENCHMARK_ACTIONS.has(act), `Rule-H4 白名单必须包含校准原语: ${act}`);
+  }
+  for (const k of ['pin_or_clipboard_image', 'clipboard_fullscreen', 'ocr_window_or_log', 'scroll_capture_output', 'recording_output']) {
+    assert.ok(SUPPORTED_VALIDITY_ASSERTION_KINDS.has(k), `Rule-H4 必须登记有效性断言类型: ${k}`);
+  }
+
+  // 7.1 校准舞台 HTML（本地存在 assets_kit 时强校验）
+  const stageHtmlPath = path.join(
+    REPO_ROOT,
+    'tests',
+    'benchmark',
+    'memory_bench',
+    'assets_kit',
+    '02_capture_scroll_rec',
+    'capture_workload_stage.html'
+  );
+  if (fs.existsSync(stageHtmlPath)) {
+    const html = fs.readFileSync(stageHtmlPath, 'utf8');
+    assert.ok(html.includes('id="video-stage"'), 'capture_workload_stage.html 必须包含 id="video-stage"');
+    assert.ok(html.includes('id="scroll-stage"'), 'capture_workload_stage.html 必须包含 id="scroll-stage"');
+    assert.ok(html.includes('T3K_BENCH_STAGE'), 'capture_workload_stage.html 必须上报 T3K_BENCH_STAGE 标题遥测');
+    assert.ok(html.includes('devicePixelRatio'), 'capture_workload_stage.html 必须基于 devicePixelRatio 校准物理像素');
+    const emojiRx = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+    assert.equal(emojiRx.test(html), false, 'capture_workload_stage.html 严禁包含 Unicode Emoji');
+  }
+
+  // 7.2 注册表结构、零硬编码 1280x720 拖拽、全量 validityAssertions 与真格式 Profile 校验
+  const reg = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'tests', 'benchmark', 'scenarios_registry.json'), 'utf8')
+  );
+  const byId = new Map((reg.scenarios || []).map((s) => [s.id, s]));
+
+  const resolveProfileConfig = (profileKey) => {
+    const chain = [];
+    const seen = new Set();
+    let cur = profileKey;
+    while (cur) {
+      assert.equal(seen.has(cur), false, `Profile 循环继承: ${cur}`);
+      seen.add(cur);
+      const node = reg.profiles[cur];
+      assert.ok(node, `Profile 不存在: ${cur}`);
+      chain.unshift(node);
+      cur = node.extends;
+    }
+    const merged = {};
+    for (const n of chain) {
+      if (n.configPatch && typeof n.configPatch === 'object') {
+        for (const [k, v] of Object.entries(n.configPatch)) {
+          if (v && typeof v === 'object' && !Array.isArray(v) && merged[k] && typeof merged[k] === 'object') {
+            merged[k] = { ...merged[k], ...v };
+          } else {
+            merged[k] = v;
+          }
+        }
+      }
+    }
+    return merged;
+  };
+
+  // 所有 1080p 场景严禁出现旧版 1280x720 (x1:160,y1:120,x2:1440,y2:840) 或 1400x780 硬编码 drag_client
+  for (const sc of reg.scenarios || []) {
+    const allSteps = [...(sc.setupSteps || []), ...(sc.steps || [])];
+    for (const st of allSteps) {
+      const isOld720pDrag =
+        st.action === 'drag_client' &&
+        st.x1 === 160 &&
+        st.y1 === 120 &&
+        st.x2 === 1440 &&
+        st.y2 === 840;
+      assert.equal(
+        isOld720pDrag,
+        false,
+        `场景 ${sc.id} 严禁硬编码 1280x720 拖拽 (160,120)-(1440,840)，必须使用 drag_target_rect`
+      );
+    }
+  }
+
+  // 9 个核心工作负载场景必须全部定义 validityAssertions
+  const requiredValidityIds = [
+    'UC03',
+    'UC04',
+    'UC06',
+    'UC06_DeepOcr',
+    'UC07',
+    'UC07_DeepOcr',
+    'UC08',
+    'UC09a',
+    'UC09b',
+  ];
+  for (const id of requiredValidityIds) {
+    const sc = byId.get(id);
+    assert.ok(sc, `注册表缺失必需场景: ${id}`);
+    assert.ok(
+      sc.validityAssertions && typeof sc.validityAssertions === 'object',
+      `场景 ${id} 必须定义 validityAssertions 硬门禁`
+    );
+    assert.ok(
+      SUPPORTED_VALIDITY_ASSERTION_KINDS.has(sc.validityAssertions.kind),
+      `场景 ${id}.validityAssertions.kind 非法: ${sc.validityAssertions.kind}`
+    );
+  }
+
+  // UC03 / UC06 / UC06_DeepOcr / UC07 / UC07_DeepOcr 使用无边框 1:1 图像宿主 + drag_target_rect
+  for (const id of ['UC03', 'UC06', 'UC06_DeepOcr', 'UC07', 'UC07_DeepOcr']) {
+    const sc = byId.get(id);
+    const allSteps = [...(sc.setupSteps || []), ...(sc.steps || [])];
+    assert.ok(
+      allSteps.some((s) => s.action === 'open_calibrated_image'),
+      `场景 ${id} 必须使用 open_calibrated_image 无边框 1:1 图像宿主`
+    );
+    assert.ok(
+      allSteps.some((s) => s.action === 'drag_target_rect'),
+      `场景 ${id} 必须使用 drag_target_rect 零魔术坐标框选`
+    );
+  }
+
+  // UC08 必须使用校准滚动舞台 + 触底滚动驱动
+  const uc08 = byId.get('UC08');
+  assert.ok(
+    (uc08.setupSteps || []).some((s) => s.action === 'open_calibrated_stage' && s.mode === 'scroll'),
+    'UC08 必须使用 open_calibrated_stage (mode=scroll)'
+  );
+  assert.ok(
+    (uc08.steps || []).some((s) => s.action === 'scroll_stage_to_bottom'),
+    'UC08 必须使用 scroll_stage_to_bottom 驱动滚动至 #20 底部'
+  );
+  assert.ok(uc08.validityAssertions.minHeight >= 4200, 'UC08 长截图最小高度断言必须 >= 4200px');
+
+  // UC09a 必须使用 mp4_h264，UC09b 必须使用 gif
+  const uc09a = byId.get('UC09a');
+  const uc09b = byId.get('UC09b');
+  const cfg09a = resolveProfileConfig(uc09a.profile);
+  const cfg09b = resolveProfileConfig(uc09b.profile);
+  assert.equal(cfg09a?.recording?.format, 'mp4_h264', 'UC09a Profile 必须显式配置 recording.format = "mp4_h264"');
+  assert.equal(cfg09b?.recording?.format, 'gif', 'UC09b Profile 必须显式配置 recording.format = "gif"');
+  assert.equal(uc09a.validityAssertions.expectedExtension, '.mp4');
+  assert.equal(uc09b.validityAssertions.expectedExtension, '.gif');
+
+  // 7.3 Rule-H4 必须拦截非法 validityAssertions.kind
+  const tmp = makeTempDir('h4_validity');
+  try {
+    writeFile(
+      path.join(tmp, 'tests', 'benchmark', 'scenarios_registry.json'),
+      JSON.stringify({
+        $schemaVersion: 1,
+        defaults: {
+          leakSlope: {
+            warmupIterations: 1,
+            measuredIterations: 3,
+            maxHandlesPerIter: 2,
+            maxEventHandlesPerIter: 1,
+            maxGdiPerIter: 0.5,
+            maxUserPerIter: 0.5,
+          },
+        },
+        profiles: { p1: { label: 'P1' } },
+        scenarios: [
+          {
+            id: 'BAD_VA',
+            scenarioName: 'Bad Validity',
+            measureMode: 'Phase',
+            profile: 'p1',
+            steps: [{ action: 'sleep', ms: 10 }],
+            validityAssertions: { kind: 'bogus_kind' },
+          },
+        ],
+      })
+    );
+    const badVaRes = validateBenchmarkRegistry(tmp, { requireRegistry: true });
+    assert.ok(badVaRes.errors.some((e) => e.includes('validityAssertions.kind')));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('10. Benchmark v2 纯函数自检：PNG/GIF/MP4 二进制元数据与舞台标题遥测无头解析校验', () => {
+  const tmp = makeTempDir('bench_media_meta');
+  try {
+    // 1. 构造最小合法 PNG IHDR (1920x1080)
+    const pngPath = path.join(tmp, 'sample.png');
+    const pngBuf = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngBuf, 0);
+    pngBuf.writeUInt32BE(13, 8);
+    pngBuf.write('IHDR', 12, 'ascii');
+    pngBuf.writeUInt32BE(1920, 16);
+    pngBuf.writeUInt32BE(1080, 20);
+    fs.writeFileSync(pngPath, pngBuf);
+
+    // 2. 构造最小合法 GIF89a (1920x1080)
+    const gifPath = path.join(tmp, 'sample.gif');
+    const gifBuf = Buffer.alloc(10);
+    gifBuf.write('GIF89a', 0, 'ascii');
+    gifBuf.writeUInt16LE(1920, 6);
+    gifBuf.writeUInt16LE(1080, 8);
+    fs.writeFileSync(gifPath, gifBuf);
+
+    // 3. 构造最小合法 MP4 ISO-BMFF (ftyp + moov { mvhd(timescale=1000,dur=15200) + trak { tkhd(1920x1080) } })
+    const makeBox = (type, payload) => {
+      const b = Buffer.alloc(8 + payload.length);
+      b.writeUInt32BE(b.length, 0);
+      b.write(type, 4, 'ascii');
+      payload.copy(b, 8);
+      return b;
+    };
+    const ftyp = makeBox('ftyp', Buffer.from('isom\x00\x00\x02\x00isommp41', 'binary'));
+    const mvhdPay = Buffer.alloc(100);
+    mvhdPay.writeUInt32BE(1000, 12); // timescale
+    mvhdPay.writeUInt32BE(15200, 16); // duration -> 15.2s
+    const mvhd = makeBox('mvhd', mvhdPay);
+
+    const tkhdPay = Buffer.alloc(84);
+    tkhdPay.writeUInt32BE(1920 * 65536, 76); // fixed 16.16 width
+    tkhdPay.writeUInt32BE(1080 * 65536, 80); // fixed 16.16 height
+    const tkhd = makeBox('tkhd', tkhdPay);
+    const trak = makeBox('trak', tkhd);
+    const moov = makeBox('moov', Buffer.concat([mvhd, trak]));
+
+    const mp4Path = path.join(tmp, 'sample.mp4');
+    fs.writeFileSync(mp4Path, Buffer.concat([ftyp, moov]));
+
+    // 4. 构造非法文件验证 fail-closed
+    const badPath = path.join(tmp, 'bad.gif');
+    fs.writeFileSync(badPath, Buffer.from('NOT_A_GIF_HEADER'));
+
+    const scriptPath = path.join(REPO_ROOT, 'scripts', 'benchmark_auto.ps1');
+    const probeCmd = `
+      $ErrorActionPreference = 'Stop'
+      $src = [System.IO.File]::ReadAllText('${scriptPath.replace(/'/g, "''")}')
+      $ast = [System.Management.Automation.Language.Parser]::ParseInput($src, [ref]$null, [ref]$null)
+      $want = @('Parse-BenchStageTitle','Read-BigEndianUInt32','Read-BigEndianUInt64','Read-PngDimensions','Read-GifDimensions','Read-Mp4MetadataFromBoxes')
+      foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $want -contains $n.Name }, $true)) {
+        Invoke-Expression $fn.Extent.Text
+      }
+      $res = [PSCustomObject]@{
+        png   = Read-PngDimensions -Path '${pngPath.replace(/'/g, "''")}'
+        gif   = Read-GifDimensions -Path '${gifPath.replace(/'/g, "''")}'
+        mp4   = Read-Mp4MetadataFromBoxes -Path '${mp4Path.replace(/'/g, "''")}'
+        bad   = Read-GifDimensions -Path '${badPath.replace(/'/g, "''")}'
+        title = Parse-BenchStageTitle -Title 'T3K_BENCH_STAGE|mode=scroll|dpr=1.500|rect=0,0,1280,1392|scrollY=4800|maxScrollY=4800|atBottom=1|frame=99|token=t9 - Microsoft Edge'
+      }
+      $res | ConvertTo-Json -Depth 6 -Compress
+    `;
+    const out = execFileSync('pwsh.exe', ['-NoProfile', '-Command', probeCmd], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.png.ok, true);
+    assert.equal(parsed.png.width, 1920);
+    assert.equal(parsed.png.height, 1080);
+
+    assert.equal(parsed.gif.ok, true);
+    assert.equal(parsed.gif.width, 1920);
+    assert.equal(parsed.gif.height, 1080);
+    assert.equal(parsed.gif.version, 'GIF89a');
+
+    assert.equal(parsed.mp4.ok, true);
+    assert.equal(parsed.mp4.width, 1920);
+    assert.equal(parsed.mp4.height, 1080);
+    assert.ok(Math.abs(parsed.mp4.durationSec - 15.2) < 0.01);
+
+    assert.equal(parsed.bad.ok, false, '非法 GIF 文件头必须返回 ok=false');
+
+    assert.equal(parsed.title.mode, 'scroll');
+    assert.equal(parsed.title.rect.Width, 1280);
+    assert.equal(parsed.title.rect.Height, 1392);
+    assert.equal(parsed.title.atBottom, true);
+    assert.equal(parsed.title.token, 't9');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

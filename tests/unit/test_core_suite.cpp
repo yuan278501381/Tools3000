@@ -97,6 +97,7 @@
 #include "core/logger/WideUniversalRotatingFileSink.h"
 #include "core/i18n/UiI18n.h"
 #include "core/utils/ElevationPolicy.h"
+#include "core/utils/ProcessShutdownCoordinator.h"
 #include "core/utils/SharedGpuContext.h"
 #include "core/utils/PathOperations.h"
 #include "core/utils/ShellContextMenuService.h"
@@ -132,7 +133,12 @@ using tools3000::gesture::HotCornerEngine;
 
 #include "test_core.inc"
 #include "test_backup_v2.inc"
+#include "test_config_domain_sync.inc"
+#include "test_shell_integration_manager.inc"
+#include "test_quicklook_file_dialog.inc"
 #include "test_chinese_script_converter.inc"
+#include "test_data_dir_migration.inc"
+#include "test_process_shutdown.inc"
 
 TEST(ScreenWindowPickerTest, FiltersAllTools3000SuiteProcessesCaseInsensitively) {
     EXPECT_TRUE(ScreenWindowPicker::isTools3000SuiteProcess(L"Tools3000.exe"));

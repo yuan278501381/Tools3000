@@ -220,13 +220,16 @@ impl SettingsAppView {
         v_flex()
             .w_full()
             .h_full()
-            .p(px(18.0))
-            .gap(px(12.0))
+            .p(px(20.0))
+            .gap(px(14.0))
             // 顶部栏（双击空白/标题区放大或还原）
             .child(
                 attach_modal_header_double_click(
                     h_dir()
                         .flex_shrink_0()
+                        .pb(px(12.0))
+                        .border_b_1()
+                        .border_color(pal.divider)
                         .items_center()
                         .justify_between()
                         .gap(px(10.0)),
@@ -257,10 +260,12 @@ impl SettingsAppView {
                             .child(
                                 div()
                                     .w_full()
+                                    .max_w(px(640.0))
                                     .min_w_0()
                                     .whitespace_normal()
                                     .text_start_dir()
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .line_height(crate::typography::spx(18.0))
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or(
                                         "",
@@ -296,7 +301,7 @@ impl SettingsAppView {
             .child(
                 h_dir()
                     .flex_shrink_0()
-                    .p(px(11.0))
+                    .p(px(13.0))
                     .rounded(px(R_CARD))
                     .bg(if is_screen_picking { pal.accent_soft } else { pal.surface_elevated })
                     .border_1()
@@ -351,9 +356,11 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .w_full()
+                                            .max_w(px(640.0))
                                             .whitespace_normal()
                                             .text_start_dir()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .line_height(crate::typography::spx(18.0))
                                             .text_color(pal.text_muted)
                                             .child(i18n::t_or(
                                                 "",
@@ -445,12 +452,12 @@ impl SettingsAppView {
                     )
                     .child(div().flex_1().min_w(px(180.0)).child(t3k_input(&filter_inp, BTN_H_STANDARD).cleanable(true))),
             )
-            // 主列表区（定高外壳 + 内部独立滚动轴，杜绝 Taffy 压缩截断）
+            // 主列表区（弹性填充剩余高度 + 内部独立滚动轴，全幅展开不留空洞且矮屏绝不裁切底栏）
             .child(
                 div()
                     .w_full()
-                    .h(px(280.0))
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_h(px(180.0))
                     .overflow_hidden()
                     .child(
                         div()

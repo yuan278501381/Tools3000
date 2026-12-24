@@ -6,7 +6,7 @@ use super::datetime::{
     now_unix_ms, parse_due_expr, parse_reminder_expr, LocalDateTime, SimpleDate,
 };
 use super::types::{AddTaskRequest, NoteMutation, RecurrenceRule, LIST_TASKS};
-use super::wal::{resolve_todo_data_dir_with_roots, CliTodoStore};
+use super::wal::{resolve_todo_data_dir_with_roots_ex, CliTodoStore};
 use crate::json::parse_json;
 use std::env;
 use std::fs;
@@ -75,51 +75,56 @@ fn resolves_data_dir_with_exact_priority_order() {
     fs::create_dir_all(exe_dir.join("data").join("todo")).unwrap();
 
     assert_eq!(
-        resolve_todo_data_dir_with_roots(
+        resolve_todo_data_dir_with_roots_ex(
             Some(r"D:\ExplicitTodo"),
             Some(r"D:\EnvTodo"),
             Some(root_dir.to_str().unwrap()),
             Some(&exe_dir),
+            None,
             Some(r"C:\Users\me\AppData\Local"),
         ),
         PathBuf::from(r"D:\ExplicitTodo")
     );
     assert_eq!(
-        resolve_todo_data_dir_with_roots(
+        resolve_todo_data_dir_with_roots_ex(
             None,
             Some(r"D:\EnvTodo"),
             Some(root_dir.to_str().unwrap()),
             Some(&exe_dir),
+            None,
             Some(r"C:\Users\me\AppData\Local"),
         ),
         PathBuf::from(r"D:\EnvTodo")
     );
     assert_eq!(
-        resolve_todo_data_dir_with_roots(
+        resolve_todo_data_dir_with_roots_ex(
             None,
             None,
             Some(root_dir.to_str().unwrap()),
             Some(&exe_dir),
+            None,
             Some(r"C:\Users\me\AppData\Local"),
         ),
         root_dir.join("todo")
     );
     assert_eq!(
-        resolve_todo_data_dir_with_roots(
+        resolve_todo_data_dir_with_roots_ex(
             None,
             None,
             None,
             Some(&exe_dir),
+            None,
             Some(r"C:\Users\me\AppData\Local"),
         ),
         exe_dir.join("data").join("todo")
     );
     assert_eq!(
-        resolve_todo_data_dir_with_roots(
+        resolve_todo_data_dir_with_roots_ex(
             None,
             None,
             None,
             Some(&base.join("installed_bin")),
+            None,
             Some(r"C:\Users\me\AppData\Local"),
         ),
         PathBuf::from(r"C:\Users\me\AppData\Local")

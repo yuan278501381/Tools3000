@@ -1723,7 +1723,7 @@ void PinWindow::render() {
         //     * VividGlow：静止态即带清晰柔和主题/分组外发光环，聚焦时进一步提亮加宽；
         //     * ShadowOnly：全态严格 0px 描边与 0px 外发光，仅呈现干净 360° 物理悬浮柔影；
         //     * None（或单张关闭 m_showBorder）：0px 描边与 0px 外发光，若同时关闭阴影则隐藏外置光环实现 1:1 纯像素无缝拼贴 (#417)。
-        const PinBorderStyle borderStyle = pinBorderStyle();
+        const PinBorderStyle borderStyle = effectiveBorderStyle();
         const bool showPinBorder = m_showBorder && (borderStyle != PinBorderStyle::None);
         const bool showPinShadow = m_showShadow;
         const bool hasBorderStrokeEffect = showPinBorder && (borderStyle != PinBorderStyle::ShadowOnly);

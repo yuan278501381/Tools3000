@@ -171,6 +171,7 @@
             "clip-excl-apps",
             "srch-apps",
             "srch-bm",
+            "dlg-type-exp",
         ] {
             assert!(
                 find_setting_by_id(removed).is_none(),
@@ -283,7 +284,7 @@
         assert_eq!(int_std.hidden_advanced_count, 0);
         assert!(int_std.primary_items.iter().any(|d| d.id == "srch-ev-compat"));
 
-        // dialog_enhancer/behavior 在 Standard 下仅藏 2 项 (dlg-type-dlg, dlg-type-exp)，护栏提升直显
+        // dialog_enhancer/behavior 在 Standard 下仅藏 1 项 (dlg-type-dlg)，护栏提升直显；重复的 dlg-type-exp 已移除
         let dlg_std = query_settings(
             &domains,
             &i18n,
@@ -299,7 +300,7 @@
         );
         assert_eq!(dlg_std.hidden_advanced_count, 0);
         assert!(dlg_std.primary_items.iter().any(|d| d.id == "dlg-type-dlg"));
-        assert!(dlg_std.primary_items.iter().any(|d| d.id == "dlg-type-exp"));
+        assert!(find_setting_by_id("dlg-type-exp").is_none());
 
         // general 在 Standard 下待藏 4 项 (>= 3)，仍保持渐进折叠
         let gen_std = query_settings(
@@ -1481,5 +1482,445 @@
             for ch in mode_def.choices {
                 assert!(!loc.t(ch.label_key, "").is_empty(), "missing choice {} in {code}", ch.value);
             }
+        }
+    }
+
+    #[test]
+    fn v1_7_19_pin_autofit_and_per_module_context_menu_schema_contracts() {
+        // 1. 严禁在「常规设置」新增任何资源管理器右键菜单开关
+        for def in SETTINGS_SCHEMA.iter().filter(|d| d.page_id == "general") {
+            assert!(
+                !def.field_path.to_ascii_lowercase().contains("contextmenu")
+                    && !def.id.contains("-ctx-"),
+                "general page must never contain context menu setting '{}'",
+                def.id
+            );
+        }
+
+        // 2. 贴图超大原图自动适配屏幕（默认 true，紧邻 cap-pin-fold-hover-peek）
+        let autofit = find_setting_by_id("cap-pin-autofit")
+            .expect("cap-pin-autofit must exist");
+        assert_eq!(autofit.page_id, "capture");
+        assert_eq!(autofit.tab_id, "pin_region");
+        assert_eq!(autofit.level, SettingLevel::Standard);
+        assert_eq!(autofit.kind, ControlKind::Toggle);
+        assert_eq!(autofit.domain, "capture");
+        assert_eq!(autofit.field_path, "pinAutoFitOversized");
+        assert_eq!(autofit.rpc_method, "capture.updateSettings");
+        assert_eq!(autofit.label_key, "capture.pinAutoFitOversizedTitle");
+        assert_eq!(autofit.desc_key, "capture.pinAutoFitOversizedDesc");
+        assert_eq!(default_value(autofit), json!(true));
+        let (am, ap) = build_domain_update_rpc(autofit, json!(false)).unwrap();
+        assert_eq!((am.as_str(), ap), ("capture.updateSettings", json!({ "pinAutoFitOversized": false })));
+
+        let domains = HashMap::new();
+        let zh_i18n = SettingsI18n::from_tag("zh-CN");
+        let pin_res = query_settings(
+            &domains,
+            &zh_i18n,
+            &QueryFilter {
+                page_id: "capture",
+                sub_tab: "pin_region",
+                view_mode: SettingsViewMode::Standard,
+                ..Default::default()
+            },
+        );
+        let pin_ids: Vec<&str> = pin_res.ordered_visible_items.iter().map(|d| d.id).collect();
+        let peek_idx = pin_ids
+            .iter()
+            .position(|&id| id == "cap-pin-fold-hover-peek")
+            .expect("cap-pin-fold-hover-peek visible");
+        assert_eq!(pin_ids.get(peek_idx + 1), Some(&"cap-pin-autofit"));
+
+        // 3. 四大模块独立右键菜单开关（全部默认 false，归属各自模块页）
+        let ctx_specs = [
+            (
+                "ocr-ctx-image",
+                "ocr",
+                "recognize",
+                "ocr",
+                "contextMenuOcrImage",
+                "ocr.updateSettings",
+                "ocr.contextMenuOcrImageTitle",
+                "ocr.contextMenuOcrImageDesc",
+            ),
+            (
+                "srch-ctx-folder",
+                "search",
+                "general",
+                "search",
+                "contextMenuFolderSearch",
+                "search.saveSettings",
+                "search.contextMenuFolderSearchTitle",
+                "search.contextMenuFolderSearchDesc",
+            ),
+            (
+                "pic-ctx-open",
+                "picasa_viewer",
+                "",
+                "picasa",
+                "contextMenuOpenImage",
+                "picasaViewer.updateSettings",
+                "picasa.contextMenuOpenImageTitle",
+                "picasa.contextMenuOpenImageDesc",
+            ),
+            (
+                "dlg-ctx-fav",
+                "dialog_enhancer",
+                "behavior",
+                "dialog",
+                "contextMenuAddFavorite",
+                "dialog.updateConfig",
+                "dialog.contextMenuAddFavoriteTitle",
+                "dialog.contextMenuAddFavoriteDesc",
+            ),
+        ];
+
+        for (id, page, tab, dom, fp, rpc, lkey, dkey) in ctx_specs {
+            let def = find_setting_by_id(id).unwrap_or_else(|| panic!("{id} must exist"));
+            assert_eq!(def.page_id, page);
+            assert_eq!(def.tab_id, tab);
+            assert_eq!(def.level, SettingLevel::Standard);
+            assert_eq!(def.kind, ControlKind::Toggle);
+            assert_eq!(def.domain, dom);
+            assert_eq!(def.field_path, fp);
+            assert_eq!(def.rpc_method, rpc);
+            assert_eq!(def.label_key, lkey);
+            assert_eq!(def.desc_key, dkey);
+            assert_eq!(default_value(def), json!(false), "{id} must default to false");
+            let (m, p) = build_domain_update_rpc(def, json!(true)).unwrap();
+            assert_eq!(m, rpc);
+            assert_eq!(p, json!({ fp: true }));
+        }
+
+        // 4. 校验 srch-ctx-folder 紧邻 srch-auto-scope
+        let srch_res = query_settings(
+            &domains,
+            &zh_i18n,
+            &QueryFilter {
+                page_id: "search",
+                sub_tab: "general",
+                view_mode: SettingsViewMode::Standard,
+                ..Default::default()
+            },
+        );
+        let srch_ids: Vec<&str> = srch_res.ordered_visible_items.iter().map(|d| d.id).collect();
+        let auto_scope_idx = srch_ids
+            .iter()
+            .position(|&id| id == "srch-auto-scope")
+            .expect("srch-auto-scope visible");
+        assert_eq!(srch_ids.get(auto_scope_idx + 1), Some(&"srch-ctx-folder"));
+
+        // 5. 校验已有 cap-ctx-pin 保持默认 false 且位于 capture / pin_region
+        let cap_ctx_pin = find_setting_by_id("cap-ctx-pin").expect("cap-ctx-pin must exist");
+        assert_eq!((cap_ctx_pin.page_id, cap_ctx_pin.tab_id), ("capture", "pin_region"));
+        assert_eq!(default_value(cap_ctx_pin), json!(false));
+
+        // 6. 校验全部 16 语种词典完整覆盖 5 个新设置项与 QuickLook 新增 tr_zh 词条
+        let all_new_defs = [
+            autofit,
+            find_setting_by_id("ocr-ctx-image").unwrap(),
+            find_setting_by_id("srch-ctx-folder").unwrap(),
+            find_setting_by_id("pic-ctx-open").unwrap(),
+            find_setting_by_id("dlg-ctx-fav").unwrap(),
+        ];
+        for &(code, _, _) in crate::i18n::SUPPORTED_LANGUAGES {
+            let loc = SettingsI18n::from_tag(code);
+            for def in all_new_defs {
+                let lbl = loc.t(def.label_key, "");
+                let desc = loc.t(def.desc_key, "");
+                assert!(!lbl.is_empty(), "missing {} in {code}", def.label_key);
+                assert!(!desc.is_empty(), "missing {} in {code}", def.desc_key);
+                if code != "zh" && code != "zh-TW" {
+                    assert_ne!(lbl, def.fallback_zh, "{} fell back to zh in {code}", def.label_key);
+                    assert_ne!(desc, def.desc_fallback_zh, "{} fell back to zh in {code}", def.desc_key);
+                }
+            }
+            for zh_phrase in [
+                "文件选择对话框",
+                "资源管理器右键菜单",
+                "场景适配与右键预览：",
+                "QuickLook 模块已停用，以下场景适配与右键预览入口暂不生效；请先启用模块。",
+                "在资源管理器、文件选择对话框与第三方文件管理器中按空格瞬间预览文档、代码与图像",
+            ] {
+                let translated = loc.translate_zh(zh_phrase);
+                assert!(!translated.is_empty(), "empty translation for '{zh_phrase}' in {code}");
+                if code != "zh" {
+                    assert_ne!(translated, zh_phrase, "'{zh_phrase}' fell back to zh in {code}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn v1_7_19_terminology_ssot_and_legacy_alias_search_contracts() {
+        // 1. 核验全部 9 组核心模块与系统页在 PAGES 与 zh/en 词典中 100% 一致
+        let expected_pages = [
+            ("keyboard_remapper", "键鼠映射", "Key & Mouse Remap"),
+            ("text_expander", "快捷短语", "Text Expander"),
+            ("clipboard", "历史剪贴板", "Clipboard History"),
+            ("search", "全局搜索", "Instant Search"),
+            ("spotlight", "聚光灯与鼠标特效", "Spotlight & Mouse FX"),
+            ("picasa_viewer", "Picasa 看图器", "Picasa Viewer"),
+            ("remote_boost", "远程控制增强", "Remote Boost"),
+            ("dialog_enhancer", "对话框助手", "Dialog Enhancer"),
+            ("hotcorner", "触发角与贴边", "Hot Corners & Edges"),
+            ("general", "常规设置", "General"),
+            ("stats", "按键统计", "Key Statistics"),
+            ("performance", "性能与内存", "Performance & Memory"),
+            ("about", "关于与更新", "About & Updates"),
+        ];
+        let zh_loc = SettingsI18n::from_tag("zh-CN");
+        let en_loc = SettingsI18n::from_tag("en-US");
+        for (pid, exp_zh, exp_en) in expected_pages {
+            let page = find_page_by_id(pid).unwrap_or_else(|| panic!("missing page {pid}"));
+            assert_eq!(page.fallback_zh, exp_zh, "PAGES[{pid}].fallback_zh mismatch");
+            assert_eq!(page.fallback_en, exp_en, "PAGES[{pid}].fallback_en mismatch");
+            assert_eq!(
+                zh_loc.t_or_bilingual(page.label_key, page.fallback_zh, page.fallback_en),
+                exp_zh,
+                "zh nav label mismatch for {pid}"
+            );
+            assert_eq!(
+                en_loc.t_or_bilingual(page.label_key, page.fallback_zh, page.fallback_en),
+                exp_en,
+                "en nav label mismatch for {pid}"
+            );
+        }
+
+        // 2. 键鼠映射副标题明确覆盖键盘+鼠标/侧键+CapsLock 超键层+多步宏；内部子页签「键盘映射」保留独立翻译
+        let kr_page = find_page_by_id("keyboard_remapper").unwrap();
+        assert!(kr_page.sub_fallback_zh.contains("鼠标"));
+        assert!(kr_page.sub_fallback_zh.contains("多步宏"));
+        assert!(kr_page.sub_fallback_en.to_ascii_lowercase().contains("mouse"));
+        assert_eq!(zh_loc.t("keyboardRemapper.keyboardTabLabel", ""), "键盘映射");
+        assert_eq!(en_loc.t("keyboardRemapper.keyboardTabLabel", ""), "Keyboard Remap");
+
+        // 3. 屏幕贴图术语清零「贴到桌面」与「Pin to Desktop」
+        for sid in ["cap-hk-quick-pin", "cap-sc-pin", "cap-ctx-pin"] {
+            let def = find_setting_by_id(sid).unwrap();
+            assert!(!def.fallback_zh.contains("贴到桌面"), "{sid} title leaked 贴到桌面");
+            assert!(!def.desc_fallback_zh.contains("贴到桌面"), "{sid} desc leaked 贴到桌面");
+            assert!(
+                !def.fallback_en.to_ascii_lowercase().contains("desktop"),
+                "{sid} en title leaked desktop"
+            );
+        }
+        let after_sel = find_setting_by_id("cap-after-select").unwrap();
+        let pin_choice = after_sel.choices.iter().find(|c| c.value == "pin").unwrap();
+        assert_eq!(pin_choice.fallback_zh, "立即屏幕贴图");
+        assert_eq!(pin_choice.fallback_en, "Pin to Screen Immediately");
+
+        for &(code, _, _) in crate::i18n::SUPPORTED_LANGUAGES {
+            let loc = SettingsI18n::from_tag(code);
+            for key in [
+                "clipboard.actionPinToScreen",
+                "search.menuPin",
+                "quicklook.pinImageTitle",
+                "gpui.media_0001",
+                "gpui.search_0394",
+                "gpui.search_0412",
+            ] {
+                let val = loc.t(key, "");
+                assert!(!val.is_empty(), "empty {key} in {code}");
+                assert!(
+                    !val.contains("贴到桌面") && !val.contains("贴图到桌面") && !val.contains("貼圖到桌面"),
+                    "{key} in {code} leaked legacy 贴到桌面: {val}"
+                );
+                if code == "en" {
+                    assert!(
+                        !val.to_ascii_lowercase().contains("desktop"),
+                        "{key} in en leaked desktop: {val}"
+                    );
+                }
+            }
+        }
+
+        // 4. Ctrl+K 旧称别名检索 100% 兼容
+        let domains = HashMap::new();
+        for (alias, expected_page_id) in [
+            ("文本扩展器", "text_expander"),
+            ("文件搜索", "search"),
+            ("全局快速搜索", "search"),
+            ("剪贴板历史", "clipboard"),
+            ("文件对话框助手", "dialog_enhancer"),
+            ("鼠标演示与特效", "spotlight"),
+            ("远程协助增强", "remote_boost"),
+            ("Picasa 图片查看器", "picasa_viewer"),
+            ("贴到桌面", "capture"),
+        ] {
+            let res = query_settings(
+                &domains,
+                &zh_loc,
+                &QueryFilter {
+                    search_query: alias,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                res.ordered_visible_items.iter().any(|d| d.page_id == expected_page_id),
+                "legacy alias '{alias}' must still match settings on page '{expected_page_id}'"
+            );
+        }
+        assert!(page_search_aliases("keyboard_remapper").contains("键盘映射"));
+        assert!(page_search_aliases("keyboard_remapper").contains("keyboard remapper"));
+    }
+
+    #[test]
+    fn issue_472_clipboard_hide_on_pin_schema_contract() {
+        let def = find_setting_by_id("clip-hide-pin").expect("clip-hide-pin must exist");
+        assert_eq!(def.page_id, "clipboard");
+        assert_eq!(def.tab_id, "behavior");
+        assert_eq!(def.level, SettingLevel::Standard);
+        assert_eq!(def.kind, ControlKind::Toggle);
+        assert_eq!(def.domain, "clipboard");
+        assert_eq!(def.field_path, "hideOnPin");
+        assert_eq!(def.rpc_method, "clipboard.updateSettings");
+        assert_eq!(default_value(def), json!(true));
+        assert_eq!(def.fallback_zh, "贴图到屏幕后自动关闭面板");
+        assert_eq!(def.fallback_en, "Hide After Pin to Screen");
+        assert_eq!(def.desc_fallback_zh, "关闭后可连续把多条历史图片或文本贴到屏幕对照");
+        assert_eq!(
+            def.desc_fallback_en,
+            "Keep clipboard open while pinning multiple items to screen"
+        );
+        let (method, payload) = build_domain_update_rpc(def, json!(false)).unwrap();
+        assert_eq!(
+            (method.as_str(), payload),
+            ("clipboard.updateSettings", json!({ "hideOnPin": false }))
+        );
+
+        let domains = HashMap::new();
+        let i18n = SettingsI18n::from_tag("zh-CN");
+        let res = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "clipboard",
+                sub_tab: "behavior",
+                view_mode: SettingsViewMode::Standard,
+                ..Default::default()
+            },
+        );
+        let ids: Vec<&str> = res.ordered_visible_items.iter().map(|d| d.id).collect();
+        let paste_idx = ids
+            .iter()
+            .position(|&id| id == "clip-hide-paste")
+            .expect("clip-hide-paste visible");
+        assert_eq!(
+            ids.get(paste_idx + 1),
+            Some(&"clip-hide-pin"),
+            "clip-hide-pin must sit directly below clip-hide-paste"
+        );
+    }
+
+    #[test]
+    fn performance_page_visibility_and_default_view_mode_contracts() {
+        assert_eq!(SettingsViewMode::default(), SettingsViewMode::Standard);
+        assert_eq!(SettingsViewMode::from_str(""), SettingsViewMode::Standard);
+
+        let perf_page = find_page_by_id("performance").expect("performance page must exist");
+        let gen_page = find_page_by_id("general").expect("general page must exist");
+        let cap_page = find_page_by_id("capture").expect("capture page must exist");
+
+        let mut active_set = HashSet::new();
+        active_set.insert("capture".to_string());
+        let active_slice = vec!["capture".to_string()];
+
+        // 兼容 &HashSet<String> 与 &[String] 两种调用形态
+        assert!(!is_page_visible_in_sidebar_for_mode(perf_page, &active_set, SettingsViewMode::Simple));
+        assert!(!is_page_visible_in_sidebar_for_mode(perf_page, &active_set, SettingsViewMode::Standard));
+        assert!(is_page_visible_in_sidebar_for_mode(perf_page, &active_set, SettingsViewMode::Advanced));
+        assert!(!is_page_visible_in_sidebar_for_mode(perf_page, active_slice.as_slice(), SettingsViewMode::Simple));
+        assert!(!is_page_visible_in_sidebar_for_mode(perf_page, active_slice.as_slice(), SettingsViewMode::Standard));
+        assert!(is_page_visible_in_sidebar_for_mode(perf_page, active_slice.as_slice(), SettingsViewMode::Advanced));
+
+        // 常规页与已启用工具页在三档模式下均可见，未启用工具页始终隐藏
+        for vm in [SettingsViewMode::Simple, SettingsViewMode::Standard, SettingsViewMode::Advanced] {
+            assert!(is_page_visible_in_sidebar_for_mode(gen_page, &active_set, vm));
+            assert!(is_page_visible_in_sidebar_for_mode(cap_page, active_slice.as_slice(), vm));
+            assert!(!is_page_visible_in_sidebar_for_mode(
+                find_page_by_id("todo").unwrap(),
+                active_slice.as_slice(),
+                vm,
+            ));
+        }
+
+        // 旧签名向后兼容
+        assert!(is_page_visible_in_sidebar(perf_page, &active_set));
+    }
+
+    #[test]
+    fn spotlight_three_sub_tabs_cover_all_spotlight_settings() {
+        let tabs: Vec<&str> = PAGE_TABS
+            .iter()
+            .filter(|t| t.page_id == "spotlight")
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(tabs, vec!["focus", "annotator", "mouse_fx"]);
+        assert_eq!(default_sub_tab("spotlight"), "focus");
+
+        let spot_defs: Vec<&SettingDef> = SETTINGS_SCHEMA
+            .iter()
+            .filter(|d| d.page_id == "spotlight")
+            .collect();
+        assert_eq!(spot_defs.len(), 18);
+        for def in &spot_defs {
+            assert!(
+                tabs.contains(&def.tab_id),
+                "spotlight setting '{}' has invalid tab_id '{}'",
+                def.id,
+                def.tab_id
+            );
+        }
+        assert_eq!(find_setting_by_id("spot-hk-trigger").unwrap().tab_id, "focus");
+        assert_eq!(find_setting_by_id("spot-zoom-lvl").unwrap().tab_id, "focus");
+        assert_eq!(find_setting_by_id("spot-hk-annotator").unwrap().tab_id, "annotator");
+        assert_eq!(find_setting_by_id("spot-annotator-hl-opacity").unwrap().tab_id, "annotator");
+        assert_eq!(find_setting_by_id("spot-l-col").unwrap().tab_id, "mouse_fx");
+        assert_eq!(find_setting_by_id("spot-trail-cmode").unwrap().tab_id, "mouse_fx");
+    }
+
+    #[test]
+    fn schema_jargon_cleanup_dedup_and_level_calibration_contracts() {
+        // 1. 资源管理器直接打字搜单一事实源
+        assert!(find_setting_by_id("dlg-type-exp").is_none());
+        assert!(find_setting_by_id("dlg-type-dlg").is_some());
+        assert!(find_setting_by_id("srch-explorer-type").is_some());
+
+        // 2. 清理工程黑话与泄露枚举数字 / dp 单位 / s2t 编码
+        for def in SETTINGS_SCHEMA {
+            assert!(!def.fallback_zh.contains("CF_HDROP"), "{} leaked CF_HDROP", def.id);
+            assert!(!def.fallback_en.contains("CF_HDROP"), "{} leaked CF_HDROP", def.id);
+            assert!(!def.desc_fallback_zh.contains("(0)"), "{} leaked enum (0)", def.id);
+            assert!(!def.desc_fallback_zh.contains("(1)"), "{} leaked enum (1)", def.id);
+            assert!(!def.desc_fallback_zh.contains("(2)"), "{} leaked enum (2)", def.id);
+            assert_ne!(def.unit, "dp", "{} still uses dp unit instead of px", def.id);
+            for opt in def.choices {
+                for forbidden in ["s2t", "t2s", "s2twp", "tw2sp", "s2hk", "hk2s"] {
+                    assert!(
+                        !opt.fallback_zh.contains(forbidden) && !opt.fallback_en.contains(forbidden),
+                        "{} choice '{}' leaked '{}'",
+                        def.id,
+                        opt.value,
+                        forbidden
+                    );
+                }
+            }
+        }
+
+        // 3. 核验细碎微调项均合理收归 Advanced 级
+        for adv_id in [
+            "clip-hide-pin-other",
+            "clip-keep-drag",
+            "clip-single-click",
+            "clip-minimal",
+            "wm-qs-borders",
+            "wm-qs-lgicons",
+            "ocr-compute-backend",
+            "ocr-worker-idle",
+        ] {
+            let def = find_setting_by_id(adv_id).unwrap_or_else(|| panic!("missing {adv_id}"));
+            assert_eq!(def.level, SettingLevel::Advanced, "{adv_id} must be Advanced");
         }
     }

@@ -2244,127 +2244,130 @@ impl SettingsAppView {
                                     ))
                                     .into_any_element()
                             }),
-                    )
-                    .child(flat_divider(pal))
-                    // 区域 B：11 个内置受保护敏感进程（与上方 te-auto-excl 开关实时联动）
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(px(8.0))
-                            .child(
+                    ),
+            )
+            // 区域 B：内置受保护敏感进程（11 个），通过 collapsible_section_card 默认折叠为单行摘要条
+            .child({
+                let sens_open = self
+                    .ui_flags
+                    .get("te_sensitive_procs_open")
+                    .copied()
+                    .unwrap_or(false);
+                let sens_count = sensitive_procs.len();
+                let sens_body = sens_open.then(|| {
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .p(px(16.0))
+                        .gap(px(10.0))
+                        .when(!auto_exclude_sensitive, |col| {
+                            col.child(
                                 h_dir()
                                     .w_full()
-                                    .min_w_0()
                                     .items_center()
                                     .justify_between()
                                     .flex_wrap()
                                     .gap(px(8.0))
                                     .child(
-                                        h_dir()
-                                            .gap(px(7.0))
-                                            .items_center()
-                                            .flex_wrap()
-                                            .child(lucide_svg("shield", 14.5).text_color(
-                                                if auto_exclude_sensitive {
-                                                    pal.success
-                                                } else {
-                                                    pal.warning
-                                                },
-                                            ))
-                                            .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(i18n::tr_zh_fmt_str("内置受保护敏感进程（{{count}} 个 · 密码管理器与安全终端）", &[("count", &format!("{}", sensitive_procs.len()))])),
-                                            )
-                                            .child(status_pill(
-                                                if auto_exclude_sensitive {
-                                                    pal.success
-                                                } else {
-                                                    pal.warning
-                                                },
-                                                if auto_exclude_sensitive {
-                                                    i18n::tr_zh_str("自动避让生效中")
-                                                } else {
-                                                    i18n::tr_zh_str("自动避让已关闭")
-                                                },
-                                                pal,
-                                            )),
+                                        div().flex_1().min_w_0().child(notice_banner(
+                                            "circle-alert",
+                                            pal.warning,
+                                            i18n::tr_zh_str("自动避让敏感应用当前已关闭"),
+                                            i18n::tr_zh_str("你已关闭上方「自动避让密码管理器与安全终端」开关，以下内置敏感进程保护暂不生效；建议保持开启以防止密码输入误触短语展开。"),
+                                            pal,
+                                        )),
                                     )
-                                    .when(!auto_exclude_sensitive, |r| {
-                                        r.child(
-                                            std_button(
-                                                "te-enable-auto-excl",
-                                                i18n::tr_zh_str("开启自动避让"),
-                                                BTN_H_COMPACT,
-                                            )
-                                            .primary()
-                                            .flex_shrink_0()
-                                            .icon(t3k_btn_icon("shield-check"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let dom = this
-                                                    .domains
-                                                    .entry("text_expander".to_string())
-                                                    .or_insert_with(|| json!({}));
-                                                write_dotted_value(
-                                                    dom,
-                                                    "autoExcludeSensitiveApps",
-                                                    json!(true),
-                                                );
-                                                this.invoke_host_action_and_refresh(
-                                                    "textExpander.updateSettings",
-                                                    json!({ "autoExcludeSensitiveApps": true }),
-                                                    i18n::tr_zh_str("已开启密码管理器与安全终端自动避让"),
-                                                    "text_expander",
-                                                    cx,
-                                                );
-                                            })),
+                                    .child(
+                                        std_button(
+                                            "te-enable-auto-excl",
+                                            i18n::tr_zh_str("开启自动避让"),
+                                            BTN_H_COMPACT,
                                         )
-                                    }),
+                                        .primary()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("shield-check"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let dom = this
+                                                .domains
+                                                .entry("text_expander".to_string())
+                                                .or_insert_with(|| json!({}));
+                                            write_dotted_value(dom, "autoExcludeSensitiveApps", json!(true));
+                                            this.invoke_host_action_and_refresh(
+                                                "textExpander.updateSettings",
+                                                json!({ "autoExcludeSensitiveApps": true }),
+                                                i18n::tr_zh_str("已开启密码管理器与安全终端自动避让"),
+                                                "text_expander",
+                                                cx,
+                                            );
+                                        })),
+                                    ),
                             )
-                            .when(!auto_exclude_sensitive, |col| {
-                                col.child(notice_banner(
-                                    "circle-alert",
-                                    pal.warning,
-                                    i18n::tr_zh_str("自动避让敏感应用当前已关闭"),
-                                    i18n::tr_zh_str("你已关闭上方「自动避让密码管理器与安全终端」开关，以下内置敏感进程保护暂不生效；建议保持开启以防止密码输入误触短语展开。"),
-                                    pal,
-                                ))
-                            })
-                            .child(
-                                h_dir()
-                                    .gap(px(5.0))
-                                    .flex_wrap()
-                                    .when(!auto_exclude_sensitive, |r| r.opacity(0.46))
-                                    .children(sensitive_procs.into_iter().map(|proc_name| {
-                                        h_dir()
-                                            .px(px(7.5))
-                                            .py(px(2.5))
-                                            .rounded(px(R_CHIP))
-                                            .bg(pal.control_track)
-                                            .border_1()
-                                            .border_color(pal.border_hairline)
-                                            .gap(px(5.0))
-                                            .items_center()
-                                            .child(app_icon_badge(
-                                                get_cached_process_icon(&proc_name),
-                                                "shield",
-                                                14.0,
-                                                pal.text_muted,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .font_family(cached_mono_font_family())
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_secondary)
-                                                    .child(ltr_isolate(&proc_name)),
-                                            )
-                                    })),
-                            ),
+                        })
+                        .child(
+                            h_dir()
+                                .gap(px(5.0))
+                                .flex_wrap()
+                                .when(!auto_exclude_sensitive, |r| r.opacity(0.46))
+                                .children(sensitive_procs.into_iter().map(|proc_name| {
+                                    h_dir()
+                                        .px(px(7.5))
+                                        .py(px(2.5))
+                                        .rounded(px(R_CHIP))
+                                        .bg(pal.control_track)
+                                        .border_1()
+                                        .border_color(pal.border_hairline)
+                                        .gap(px(5.0))
+                                        .items_center()
+                                        .child(app_icon_badge(
+                                            get_cached_process_icon(&proc_name),
+                                            "shield",
+                                            14.0,
+                                            pal.text_muted,
+                                        ))
+                                        .child(
+                                            div()
+                                                .font_family(cached_mono_font_family())
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child(ltr_isolate(&proc_name)),
+                                        )
+                                })),
+                        )
+                        .into_any_element()
+                });
+                collapsible_section_card(
+                    "te-sensitive-procs-toggle",
+                    "shield",
+                    fmt_bilingual(
+                        "内置受保护敏感进程 ({{count}} 个)",
+                        "Built-in Protected Sensitive Apps ({{count}})",
+                        &[("count", &sens_count.to_string())],
                     ),
-            )
+                    Some(i18n::t_or(
+                        "",
+                        "密码管理器与安全终端自动避让名单，点击展开查看全部进程",
+                        "Password managers & security terminals auto-avoided; click to inspect all",
+                    )),
+                    Some(if auto_exclude_sensitive {
+                        i18n::tr_zh("自动避让生效中")
+                    } else {
+                        i18n::tr_zh("自动避让已关闭")
+                    }),
+                    sens_open,
+                    pal,
+                    cx.listener(|this, _, _, cx| {
+                        let cur = this
+                            .ui_flags
+                            .get("te_sensitive_procs_open")
+                            .copied()
+                            .unwrap_or(false);
+                        this.ui_flags.insert("te_sensitive_procs_open".into(), !cur);
+                        cx.notify();
+                    }),
+                    sens_body,
+                )
+            })
     }
 
 }

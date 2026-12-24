@@ -30,6 +30,47 @@ fn hotkey_domain_key(id: HotkeyDomainId) -> &'static str {
     }
 }
 
+/// 常态常显的应用避让盾牌触发器（彻底修复“幽灵避让按钮”未悬停不可见暗坑）：
+/// - 未配置避让（空态）：常态常显淡雅轮廓盾牌按钮 + 清晰 Tooltip，整行悬停时柔和提亮；
+/// - 已配置避让（count > 0）：直接复用 `ui_primitives::hotkey_exclusion_trigger` 高亮强调色带数字微胶囊。
+fn render_visible_hotkey_exclusion_trigger(
+    id: impl Into<ElementId>,
+    row_group: SharedString,
+    excluded_apps: &[String],
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    if !excluded_apps.is_empty() {
+        return hotkey_exclusion_trigger(id, row_group, excluded_apps, pal);
+    }
+    let tip = format_hotkey_exclusion_tooltip(excluded_apps);
+    div()
+        .id(id)
+        .size(crate::typography::spx(26.0))
+        .flex_shrink_0()
+        .rounded(crate::typography::spx(R_CONTROL))
+        .bg(pal.surface_elevated)
+        .border_1()
+        .border_color(pal.border_hairline)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .opacity(0.76)
+        .text_color(pal.text_muted)
+        .group_hover(row_group, move |s| s.opacity(1.0).border_color(pal.border_subtle))
+        .hover(move |s| {
+            s.opacity(1.0)
+                .bg(pal.wash)
+                .border_color(pal.border_strong)
+                .text_color(pal.text_primary)
+        })
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+        .child(
+            lucide_svg("shield", crate::typography::scale_dim(13.5))
+                .text_color(pal.text_muted),
+        )
+}
+
 
 impl SettingsAppView {
     // ═══════════════════════════════════════════════════════════════════════════
@@ -463,7 +504,13 @@ impl SettingsAppView {
                                                         ),
                                                 )
                                             })
-                                            .when_some(sided_suggestion, |c, (target_combo, lbl_zh, lbl_en)| {
+                                            .when_some(
+                                                if matches!(self.view_mode, SettingsViewMode::Advanced) {
+                                                    sided_suggestion
+                                                } else {
+                                                    None
+                                                },
+                                                |c, (target_combo, lbl_zh, lbl_en)| {
                                                 c.child(
                                                     h_dir()
                                                         .gap(px(6.0))
@@ -587,7 +634,7 @@ impl SettingsAppView {
                                                         }),
                                                     ),
                                             )
-                                            // 右对齐固定宽度「避让应用」操作轨（方案 B：空态仅整行悬停浮现，已配置常驻柔和微胶囊）
+                                            // 右对齐固定宽度「避让应用」操作轨（常态常显淡雅轮廓，已配置高亮带数字）
                                             .child(
                                                 h_dir()
                                                     .w(px(HOTKEY_EXCLUSION_RAIL_WIDTH_PX))
@@ -596,7 +643,7 @@ impl SettingsAppView {
                                                     .justify_center()
                                                     .when(supports_excl, |slot| {
                                                         slot.child(
-                                                            hotkey_exclusion_trigger(
+                                                            render_visible_hotkey_exclusion_trigger(
                                                                 SharedString::from(format!("hk-excl-{raw_name}")),
                                                                 row_group.clone(),
                                                                 &excl_apps,
@@ -1331,7 +1378,7 @@ impl SettingsAppView {
                         })
                         .when(supports_excl, |row| {
                             row.child(
-                                hotkey_exclusion_trigger(
+                                render_visible_hotkey_exclusion_trigger(
                                     SharedString::from(format!("hk-excl-{}", def.id)),
                                     setting_row_group.clone(),
                                     &excl_apps,
@@ -1404,9 +1451,10 @@ impl SettingsAppView {
                 .when(show_bare_single_hint, |col| {
                     col.child(
                         h_dir()
-                            .max_w(px(360.0))
-                            .gap(px(4.5))
+                            .max_w(px(480.0))
+                            .gap(px(5.0))
                             .items_center()
+                            .justify_end()
                             .child(
                                 lucide_svg("info", 12.0)
                                     .flex_shrink_0()
@@ -1418,6 +1466,7 @@ impl SettingsAppView {
                                     .whitespace_normal()
                                     .text_end_dir()
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .line_height(crate::typography::lh_caption_px())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or(
@@ -1428,11 +1477,17 @@ impl SettingsAppView {
                             ),
                     )
                 })
-                .when_some(sided_suggestion, |col, (target_combo, lbl_zh, lbl_en)| {
+                .when_some(
+                    if matches!(self.view_mode, SettingsViewMode::Advanced) {
+                        sided_suggestion
+                    } else {
+                        None
+                    },
+                    |col, (target_combo, lbl_zh, lbl_en)| {
                     let hk_target = hk_side_name.clone();
                     col.child(
                         h_dir()
-                            .max_w(px(380.0))
+                            .max_w(px(480.0))
                             .gap(px(6.0))
                             .items_center()
                             .flex_wrap()
@@ -1467,25 +1522,29 @@ impl SettingsAppView {
                     let hk_target = hk_adv_name.clone();
                     col.child(
                         h_dir()
-                            .max_w(px(420.0))
-                            .gap(px(5.0))
+                            .max_w(px(560.0))
+                            .gap(px(6.0))
                             .items_center()
                             .flex_wrap()
                             .justify_end()
                             .child(
-                                lucide_svg("triangle-alert", 12.0)
-                                    .flex_shrink_0()
-                                    .text_color(pal.warning),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .whitespace_normal()
-                                    .text_end_dir()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.warning)
-                                    .child(detail),
+                                h_dir()
+                                    .gap(px(4.5))
+                                    .items_center()
+                                    .child(
+                                        lucide_svg("triangle-alert", 12.0)
+                                            .flex_shrink_0()
+                                            .text_color(pal.warning),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .line_height(crate::typography::lh_caption_px())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.warning)
+                                            .child(detail),
+                                    ),
                             )
                             .when_some(rec_opt, |row_el, rec_combo| {
                                 let chip_lbl = i18n::t_str("hotkeys.switchToRecommended")
