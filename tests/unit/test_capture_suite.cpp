@@ -46,6 +46,8 @@ extern "C" {
 #include "capture/HudAvoidanceEngine.h"
 #include "capture/CaptureOverlayFocusPolicy.h"
 #include "capture/PinFoldThumbnailPolicy.h"
+#include "capture/PinFoldSaliency.h"
+#include "capture/PinFoldPeekWindow.h"
 #include "capture/PinFileNamingPolicy.h"
 #include "capture/PinSpawnCalculator.h"
 #include "capture/PinPasteCoordinator.h"
@@ -465,6 +467,20 @@ TEST(CaptureAndOcrPluginBridgeTest, PinBorderStyleNoneAndOcrPlacementModeIpcRoun
     EXPECT_EQ(invokeRpc(9905, "capture.getSettings", nlohmann::json::object()).value("pinDoubleClickAction", ""), "close");
     EXPECT_TRUE(invokeRpc(9906, "capture.updateSettings", {{"pinDoubleClickAction", "fold"}}).value("success", false));
     EXPECT_EQ(invokeRpc(9907, "capture.getSettings", nlohmann::json::object()).value("pinDoubleClickAction", ""), "fold");
+
+    // 3b. Issue #471: capture.getSettings / capture.updateSettings 读写 pinFoldThumbnailMode 与 pinFoldHoverPeek
+    const auto foldDef = invokeRpc(9908, "capture.getSettings", nlohmann::json::object());
+    EXPECT_EQ(foldDef.value("pinFoldThumbnailMode", ""), "smart");
+    EXPECT_TRUE(foldDef.value("pinFoldHoverPeek", false));
+    EXPECT_TRUE(invokeRpc(9909, "capture.updateSettings", {{"pinFoldThumbnailMode", "full"}, {"pinFoldHoverPeek", false}}).value("success", false));
+    const auto foldAfterFull = invokeRpc(9917, "capture.getSettings", nlohmann::json::object());
+    EXPECT_EQ(foldAfterFull.value("pinFoldThumbnailMode", ""), "full");
+    EXPECT_FALSE(foldAfterFull.value("pinFoldHoverPeek", true));
+    EXPECT_TRUE(invokeRpc(9918, "capture.updateSettings", {{"pinFoldThumbnailMode", "corner"}, {"pinFoldHoverPeek", true}}).value("success", false));
+    EXPECT_EQ(invokeRpc(9919, "capture.getSettings", nlohmann::json::object()).value("pinFoldThumbnailMode", ""), "corner");
+    EXPECT_FALSE(invokeRpc(9920, "capture.updateSettings", {{"pinFoldThumbnailMode", "mosaic_invalid"}}).value("success", true));
+    EXPECT_FALSE(invokeRpc(9921, "capture.updateSettings", {{"pinFoldHoverPeek", "yes"}}).value("success", true));
+    EXPECT_TRUE(invokeRpc(9922, "capture.updateSettings", {{"pinFoldThumbnailMode", "smart"}, {"pinFoldHoverPeek", true}}).value("success", false));
 
     // 4. ocr.getSettings / ocr.updateSettings 读写 resultWindowPlacementMode
     const auto ocrDef = invokeRpc(9910, "ocr.getSettings", nlohmann::json::object());

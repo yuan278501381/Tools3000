@@ -14,6 +14,7 @@
 #define TOOLS3000_CAPTURE_PINWINDOW_H
 
 #include "capture/PinContextMenuModel.h"
+#include "capture/PinFoldThumbnailPolicy.h"
 #include "capture/PinGridLayout.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
@@ -143,6 +144,17 @@ public:
             default: return "reset_scale";
         }
     }
+
+    static constexpr PinFoldThumbnailMode parseFoldThumbnailMode(std::string_view value) noexcept {
+        return PinFoldThumbnailPolicy::parseMode(value);
+    }
+
+    static constexpr const char* foldThumbnailModeToString(PinFoldThumbnailMode mode) noexcept {
+        return PinFoldThumbnailPolicy::modeToString(mode);
+    }
+
+    static PinFoldThumbnailMode configuredFoldThumbnailMode() noexcept;
+    static bool isFoldHoverPeekEnabled() noexcept;
 
     /// 决策双击空白处后的实际行为（处于折叠态时优先展开，原位改字编辑中绝不误关或折叠）
     static constexpr DoubleClickAction resolveEffectiveDoubleClickAction(
@@ -628,8 +640,13 @@ private:
     float measureUiTextWidth(const std::wstring& text, float dpiScale);
     SIZE computeFoldCapsuleSize(float dpiScale);
     bool prepareFoldPreviewCache(const POINT* triggerClientPt);
+    void prepareFoldPeekCacheFromSource(const cv::Mat& src, bool& hasTransparentPixels);
+    bool rebuildFoldPreviewForCurrentMode();
     bool ensureFoldPreviewBitmap();
     void clearFoldPreviewCache() noexcept;
+    void onFoldedMouseMove();
+    void onFoldHoverPeekTimer();
+    void cancelFoldHoverPeek() noexcept;
     void renderFoldedThumbnail(D2D1_SIZE_F size, bool isDark, const D2D1_COLOR_F& textPrimary);
     void applySharpWindowCorners();
     void updateWindowCornerRegion();
@@ -662,6 +679,7 @@ private:
     static constexpr UINT_PTR kTimerIdTranslatePillHide = 7;
     static constexpr UINT_PTR kTimerIdGifAnim = 8;
     static constexpr UINT_PTR kTimerIdColorToast = 9;
+    static constexpr UINT_PTR kTimerIdFoldHoverPeek = 10;
 
     void scheduleNextGifFrameTimer();
     void stopGifAnimTimer() noexcept;
@@ -961,8 +979,12 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_bitmap;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_foldPreviewBitmap;
     cv::Mat m_foldPreviewBgra;
+    cv::Mat m_foldPeekBgra;
     bool m_foldPreviewHasAlpha = false;
     bool m_foldPreviewCenteredFit = false;
+    bool m_foldPreviewContainFit = false;
+    bool m_foldPeekTimerArmed = false;
+    PinFoldThumbnailMode m_foldCachedMode = PinFoldThumbnailMode::Smart;
     std::vector<PinBitmapTile> m_bitmapTiles;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_uiLeadTextFormat;

@@ -9,6 +9,7 @@
 
 #include "capture/PinWindow.h"
 #include "capture/PinFoldThumbnailPolicy.h"
+#include "capture/PinFoldPeekWindow.h"
 #include "capture/PinRecycleBin.h"
 #include "capture/PinGifDecoder.h"
 #include "capture/PinOleDragDrop.h"
@@ -342,6 +343,7 @@ bool PinWindow::compressCpuImagesToCold() {
 void PinWindow::enterHiddenDormantState() {
     m_trackingMouseLeave = false;
     m_clickToolbarPinned = false;
+    cancelFoldHoverPeek();
     stopGifAnimTimer();
     if (m_hwnd) {
         KillTimer(m_hwnd, kTimerIdColorToast);
@@ -556,6 +558,7 @@ void PinWindow::close() {
     }
     stopZoomAnimation(false);
     stopGifAnimTimer();
+    cancelFoldHoverPeek();
     if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, kTimerIdColorToast);
     }
@@ -626,6 +629,7 @@ void PinWindow::closeAll() {
     PinContextMenu::instance().dismiss();
     PinNotePopup::instance().close(false);
     PinFloatingBarWindow::instance().hide();
+    PinFoldPeekWindow::instance().hide();
     PinNoteCaptionWindow::instance().hideAll();
     PinBorderChromeWindow::instance().hide();
     std::vector<std::shared_ptr<PinWindow>> targets = std::move(s_instances);
@@ -672,6 +676,7 @@ void PinWindow::closeAll() {
         PinNotePopup::instance().shutdown();
         PinNoteCaptionWindow::instance().shutdown();
         PinFloatingBarWindow::instance().shutdown();
+        PinFoldPeekWindow::instance().shutdown();
         PinBorderChromeWindow::instance().shutdown();
         PinZoomStage::unregisterWindowClass();
         UnregisterClassW(PIN_CLASS, GetModuleHandleW(nullptr));
@@ -697,6 +702,7 @@ void PinWindow::closeAllExcept(const PinWindow* keepPin) {
         if (pin->m_pinInstanceId != 0) {
             PinOcrScheduler::instance().cancelPending(pin->m_pinInstanceId);
         }
+        pin->cancelFoldHoverPeek();
         pin->stopZoomAnimation(false);
         pin->stopGifAnimTimer();
         pin->pushSnapshotToRecycleBin();
@@ -1199,6 +1205,7 @@ void PinWindow::toggleHideAll() {
 
     if (!show) {
         PinFloatingBarWindow::instance().hide();
+        PinFoldPeekWindow::instance().hide();
         PinNoteCaptionWindow::instance().hideAll();
         PinBorderChromeWindow::instance().hide();
     }
@@ -1399,12 +1406,19 @@ void PinWindow::ensureExplicitGroupCreated(int groupId) noexcept {
 void PinWindow::refreshAllVisualsAndGroupBar() {
     PinGroupPalette::ensureLoadedFromConfig();
     const PinToolbarTriggerMode triggerMode = configuredToolbarTriggerMode();
+    const PinFoldThumbnailMode configuredFoldMode = configuredFoldThumbnailMode();
+    if (!isFoldHoverPeekEnabled()) {
+        PinFoldPeekWindow::instance().hide();
+    }
     for (auto& pin : s_instances) {
         if (!pin || !pin->isAlive() || !pin->m_hwnd) continue;
         if (triggerMode != PinToolbarTriggerMode::Click) {
             pin->m_clickToolbarPinned = false;
         }
         if (pin->m_folded) {
+            if (pin->m_foldCachedMode != configuredFoldMode) {
+                (void)pin->rebuildFoldPreviewForCurrentMode();
+            }
             RECT curRc{};
             GetWindowRect(pin->m_hwnd, &curRc);
             const float dpiScale = tools3000::core::WinUtils::getUiScale(pin->m_hwnd);
@@ -1838,6 +1852,7 @@ size_t PinWindow::closeGroup(int groupId) {
 PinWindow::~PinWindow() {
     stopZoomAnimation(false);
     stopGifAnimTimer();
+    cancelFoldHoverPeek();
     if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, kTimerIdColorToast);
     }

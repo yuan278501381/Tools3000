@@ -1576,12 +1576,17 @@ TEST(PinWindowTest, LiveWindowKeyboardRotationFlipAndFoldIntegration) {
     SendMessageW(pinHwnd, WM_KEYDOWN, 'G', 0);
     SendMessageW(pinHwnd, WM_KEYDOWN, '1', 0);
 
-    // 6. 折叠态 ('M') 下旋转 ('R')：先精确折叠为 56x56 DIP 圆角缩略方砖，再一步展开并切换为旋转后尺寸 60x120
+    // 6. 折叠态 ('M') 下旋转 ('R')：先按当前配置折叠为自适应圆角缩略卡片，再一步展开并切换为旋转后尺寸 60x120
     SendMessageW(pinHwnd, WM_KEYDOWN, 'M', 0);
     RECT rcFolded{};
     ASSERT_TRUE(GetWindowRect(pinHwnd, &rcFolded));
     const SIZE expectedFold = tools3000::capture::PinFoldThumbnailPolicy::computeThumbWindowSize(
-        tools3000::core::WinUtils::getUiScale(pinHwnd));
+        tools3000::core::WinUtils::getUiScale(pinHwnd),
+        120,
+        60,
+        tools3000::capture::PinFoldThumbnailPolicy::parseMode(
+            tools3000::core::ConfigManager::instance().get<std::string>(
+                "/capture/pinFoldThumbnailMode", "smart")));
     EXPECT_EQ(rcFolded.right - rcFolded.left, expectedFold.cx);
     EXPECT_EQ(rcFolded.bottom - rcFolded.top, expectedFold.cy);
     SendMessageW(pinHwnd, WM_KEYDOWN, 'R', 0);
@@ -29441,6 +29446,173 @@ TEST(PinFoldThumbnailPolicyTest, Issue368CornerCropAnchorTransparentFallbackAndS
     EXPECT_TRUE(planSmall.centeredFit);
     EXPECT_EQ(planSmall.srcRect.width, 32);
     EXPECT_EQ(planSmall.srcRect.height, 24);
+}
+
+TEST(PinFoldThumbnailPolicyTest, Issue471SmartSaliencyFullCornerAdaptiveSizeAndPeekPlacement) {
+    using namespace tools3000::capture;
+    using Policy = PinFoldThumbnailPolicy;
+
+    // 1. 常规 4:3 照片（前景铺满画面、四周有自然纹理变化）在 "smart" 模式下 100% 完整展示零裁切
+    cv::Mat photo43(600, 800, CV_8UC3);
+    for (int r = 0; r < photo43.rows; ++r) {
+        auto* rowPtr = photo43.ptr<cv::Vec3b>(r);
+        for (int c = 0; c < photo43.cols; ++c) {
+            rowPtr[c] = cv::Vec3b(
+                static_cast<uchar>((c * 255) / photo43.cols),
+                static_cast<uchar>((r * 255) / photo43.rows),
+                static_cast<uchar>(((r + c) * 127) / (photo43.rows + photo43.cols) + 64));
+        }
+    }
+    cv::circle(photo43, cv::Point(400, 300), 180, cv::Scalar(70, 175, 95), cv::FILLED);
+    PinFoldSaliencyOptions smartOpts{};
+    smartOpts.mode = PinFoldThumbnailMode::Smart;
+    smartOpts.thumbPx = 80;
+    const auto resPhoto = computeSmartFoldCropPlan(photo43, smartOpts);
+    EXPECT_FALSE(resPhoto.tightenedUniformMargins);
+    EXPECT_FALSE(resPhoto.usedSaliencyBand);
+    EXPECT_TRUE(resPhoto.plan.containFit);
+    EXPECT_EQ(resPhoto.plan.srcRect.x, 0);
+    EXPECT_EQ(resPhoto.plan.srcRect.y, 0);
+    EXPECT_EQ(resPhoto.plan.srcRect.width, 800);
+    EXPECT_EQ(resPhoto.plan.srcRect.height, 600);
+
+    // 2. 极端纵长图 400x2400（有效高显著内容集中于下部 y=1450..1850）：锁死满宽 400 并精准锁定显著内容带
+    cv::Mat tallScroll(2400, 400, CV_8UC3, cv::Scalar(245, 245, 245));
+    cv::rectangle(tallScroll, cv::Rect(30, 1480, 340, 340), cv::Scalar(35, 95, 220), cv::FILLED);
+    cv::line(tallScroll, cv::Point(50, 1540), cv::Point(350, 1540), cv::Scalar(255, 255, 255), 8);
+    cv::line(tallScroll, cv::Point(50, 1620), cv::Point(330, 1620), cv::Scalar(255, 255, 255), 8);
+    cv::circle(tallScroll, cv::Point(200, 1730), 60, cv::Scalar(40, 210, 240), cv::FILLED);
+    const auto resTall = computeSmartFoldCropPlan(tallScroll, smartOpts);
+    EXPECT_TRUE(resTall.usedSaliencyBand);
+    EXPECT_EQ(resTall.plan.srcRect.x, 0);
+    EXPECT_EQ(resTall.plan.srcRect.width, 400);
+    EXPECT_EQ(resTall.plan.srcRect.height, static_cast<int>(std::lround(400.0 * Policy::kExtremeBandAspectFactor)));
+    EXPECT_LE(resTall.plan.srcRect.y, 1520);
+    EXPECT_GE(resTall.plan.srcRect.y + resTall.plan.srcRect.height, 1780);
+
+    // 3. 极端宽条图 2000x120（有效内容集中于中右侧 x=1360..1500）：锁死满高 120 并精准锁定显著段
+    cv::Mat wideStrip(120, 2000, CV_8UC3, cv::Scalar(32, 34, 38));
+    cv::rectangle(wideStrip, cv::Rect(1360, 16, 140, 88), cv::Scalar(40, 180, 250), cv::FILLED);
+    cv::circle(wideStrip, cv::Point(1430, 60), 28, cv::Scalar(240, 245, 255), cv::FILLED);
+    const auto resWide = computeSmartFoldCropPlan(wideStrip, smartOpts);
+    EXPECT_TRUE(resWide.usedSaliencyBand);
+    EXPECT_EQ(resWide.plan.srcRect.y, 0);
+    EXPECT_EQ(resWide.plan.srcRect.height, 120);
+    EXPECT_EQ(resWide.plan.srcRect.width, static_cast<int>(std::lround(120.0 * Policy::kExtremeBandAspectFactor)));
+    EXPECT_LE(resWide.plan.srcRect.x, 1380);
+    EXPECT_GE(resWide.plan.srcRect.x + resWide.plan.srcRect.width, 1480);
+
+    // 4. 大面积纯色背景 + 中央紧凑主体（面积 < 35%）：平滑收紧并保留 ~15% 呼吸边距，绝不裁断主体任意边缘
+    cv::Mat sparseCanvas(600, 800, CV_8UC3, cv::Scalar(250, 250, 250));
+    const cv::Rect subjectBox(290, 220, 220, 160);
+    cv::rectangle(sparseCanvas, subjectBox, cv::Scalar(40, 110, 230), cv::FILLED);
+    cv::circle(sparseCanvas, cv::Point(400, 300), 45, cv::Scalar(240, 200, 50), cv::FILLED);
+    const auto resSparse = computeSmartFoldCropPlan(sparseCanvas, smartOpts);
+    EXPECT_TRUE(resSparse.tightenedUniformMargins);
+    EXPECT_FALSE(resSparse.usedSaliencyBand);
+    EXPECT_LT(resSparse.plan.srcRect.width, 800);
+    EXPECT_LT(resSparse.plan.srcRect.height, 600);
+    EXPECT_LT(resSparse.plan.srcRect.x, subjectBox.x);
+    EXPECT_LT(resSparse.plan.srcRect.y, subjectBox.y);
+    EXPECT_GT(resSparse.plan.srcRect.x + resSparse.plan.srcRect.width, subjectBox.x + subjectBox.width);
+    EXPECT_GT(resSparse.plan.srcRect.y + resSparse.plan.srcRect.height, subjectBox.y + subjectBox.height);
+
+    // 5. "full" 模式：无论纵横比多极端或背景多空旷，始终返回 100% 完整原图（零裁切）
+    PinFoldSaliencyOptions fullOpts{};
+    fullOpts.mode = PinFoldThumbnailMode::Full;
+    fullOpts.thumbPx = 80;
+    const auto resFullTall = computeSmartFoldCropPlan(tallScroll, fullOpts);
+    EXPECT_EQ(resFullTall.plan.srcRect.x, 0);
+    EXPECT_EQ(resFullTall.plan.srcRect.y, 0);
+    EXPECT_EQ(resFullTall.plan.srcRect.width, 400);
+    EXPECT_EQ(resFullTall.plan.srcRect.height, 2400);
+    EXPECT_TRUE(resFullTall.plan.containFit);
+    const auto resFullSparse = computeSmartFoldCropPlan(sparseCanvas, fullOpts);
+    EXPECT_EQ(resFullSparse.plan.srcRect.width, 800);
+    EXPECT_EQ(resFullSparse.plan.srcRect.height, 600);
+
+    // 6. "corner" 模式：100% 保留 56x56 DIP 方砖与点击锚点 1.45x 局部一角取景（#368 向后兼容）
+    const SIZE cornerSz100 = Policy::computeThumbWindowSize(1.0f, 1920, 1080, PinFoldThumbnailMode::Corner);
+    EXPECT_EQ(cornerSz100.cx, 56);
+    EXPECT_EQ(cornerSz100.cy, 56);
+    const POINT clickPt{300, 220};
+    PinFoldSaliencyOptions cornerOpts{};
+    cornerOpts.mode = PinFoldThumbnailMode::Corner;
+    cornerOpts.displayScale = 1.0f;
+    cornerOpts.thumbPx = 56;
+    cornerOpts.triggerClientPt = &clickPt;
+    const auto resCorner = computeSmartFoldCropPlan(photo43, cornerOpts);
+    const auto expectedCorner = Policy::computeSourceCropPlan(800, 600, 1.0f, 56, &clickPt, false, nullptr);
+    EXPECT_EQ(resCorner.plan.srcRect.x, expectedCorner.srcRect.x);
+    EXPECT_EQ(resCorner.plan.srcRect.y, expectedCorner.srcRect.y);
+    EXPECT_EQ(resCorner.plan.srcRect.width, expectedCorner.srcRect.width);
+    EXPECT_EQ(resCorner.plan.srcRect.height, expectedCorner.srcRect.height);
+
+    // 7. 自适应折叠窗口尺寸钳制（[0.62, 1.65] 宽高比，长边 80 DIP，短边 >= 46 DIP，DPI 缩放）
+    const SIZE sz43_100 = Policy::computeThumbWindowSize(1.0f, 800, 600, PinFoldThumbnailMode::Smart);
+    EXPECT_EQ(sz43_100.cx, 80);
+    EXPECT_EQ(sz43_100.cy, 60);
+
+    const SIZE szWide_100 = Policy::computeThumbWindowSize(1.0f, 2000, 120, PinFoldThumbnailMode::Smart);
+    EXPECT_EQ(szWide_100.cx, 80);
+    EXPECT_GE(szWide_100.cy, 46);
+    EXPECT_LE(szWide_100.cy, 50);
+
+    const SIZE szTall_100 = Policy::computeThumbWindowSize(1.0f, 400, 2400, PinFoldThumbnailMode::Smart);
+    EXPECT_EQ(szTall_100.cy, 80);
+    EXPECT_GE(szTall_100.cx, 46);
+    EXPECT_LE(szTall_100.cx, 52);
+
+    const SIZE sz43_150 = Policy::computeThumbWindowSize(1.5f, 800, 600, PinFoldThumbnailMode::Smart);
+    EXPECT_EQ(sz43_150.cx, 120);
+    EXPECT_EQ(sz43_150.cy, 90);
+
+    const SIZE szFull_200 = Policy::computeThumbWindowSize(2.0f, 1920, 1080, PinFoldThumbnailMode::Full);
+    EXPECT_EQ(szFull_200.cx, 160);
+    EXPECT_GE(szFull_200.cy, 92);
+
+    // 8. 悬停轻预览浮窗落位算法：严格钳制于工作区内、零重叠缩略图、小图标不模糊超 2x 放大
+    auto overlaps = [](const RECT& a, const RECT& b) {
+        return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    };
+    const RECT work1080{0, 0, 1920, 1040};
+
+    // 8a. 缩略图在屏幕左侧 -> 优先展开在右侧
+    const RECT thumbLeft{100, 300, 180, 360};
+    const auto pRight = PinFoldPeekWindow::computePeekPlacement(thumbLeft, work1080, 1600, 900, 1.0f);
+    EXPECT_EQ(pRight.side, PinFoldPeekSide::Right);
+    EXPECT_FALSE(overlaps(pRight.cardScreenRect, thumbLeft));
+    EXPECT_GE(pRight.cardScreenRect.left, work1080.left);
+    EXPECT_LE(pRight.cardScreenRect.right, work1080.right);
+    EXPECT_GE(pRight.cardScreenRect.top, work1080.top);
+    EXPECT_LE(pRight.cardScreenRect.bottom, work1080.bottom);
+    EXPECT_EQ(pRight.imageDrawW, 280);
+    EXPECT_EQ(pRight.imageDrawH, 158);
+
+    // 8b. 缩略图紧贴右边缘 -> 自动切到左侧，仍零重叠且不出界
+    const RECT thumbRightEdge{1830, 500, 1910, 560};
+    const auto pLeft = PinFoldPeekWindow::computePeekPlacement(thumbRightEdge, work1080, 1200, 900, 1.0f);
+    EXPECT_EQ(pLeft.side, PinFoldPeekSide::Left);
+    EXPECT_FALSE(overlaps(pLeft.cardScreenRect, thumbRightEdge));
+    EXPECT_GE(pLeft.cardScreenRect.left, work1080.left);
+    EXPECT_LE(pLeft.cardScreenRect.right, work1080.right);
+
+    // 8c. 极窄竖屏工作区（左右两侧均放不下）-> 自动回落下方或上方且零重叠
+    const RECT narrowWork{0, 0, 360, 900};
+    const RECT thumbCenterNarrow{140, 120, 220, 180};
+    const auto pBottom = PinFoldPeekWindow::computePeekPlacement(thumbCenterNarrow, narrowWork, 1200, 800, 1.0f);
+    EXPECT_EQ(pBottom.side, PinFoldPeekSide::Bottom);
+    EXPECT_FALSE(overlaps(pBottom.cardScreenRect, thumbCenterNarrow));
+    EXPECT_GE(pBottom.cardScreenRect.left, narrowWork.left);
+    EXPECT_LE(pBottom.cardScreenRect.right, narrowWork.right);
+    EXPECT_GE(pBottom.cardScreenRect.top, narrowWork.top);
+    EXPECT_LE(pBottom.cardScreenRect.bottom, narrowWork.bottom);
+
+    // 8d. 24x24 极小图标在 200% DPI 下绝不超过 2x 放大，避免发糊
+    const auto pTiny = PinFoldPeekWindow::computePeekPlacement(thumbLeft, work1080, 24, 24, 2.0f);
+    EXPECT_LE(pTiny.imageDrawW, 48);
+    EXPECT_LE(pTiny.imageDrawH, 48);
+    EXPECT_FALSE(overlaps(pTiny.cardScreenRect, thumbLeft));
 }
 
 TEST(CaptureToolbarDiscoveryHintPolicyTest, ThreeStageProgressiveBreadcrumbLifecycleAndIdempotency) {

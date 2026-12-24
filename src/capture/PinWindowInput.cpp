@@ -739,6 +739,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_LBUTTONDOWN: {
             if (!self) break;
+            self->cancelFoldHoverPeek();
             if (self->m_zoomAnimating || self->m_zoomStageActive) {
                 self->stopZoomAnimation(true);
             }
@@ -1619,6 +1620,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             }
             
             if (self->m_folded) {
+                self->onFoldedMouseMove();
                 if (self->m_hoverGroupBadge || self->m_hoverFold || self->m_hoverRotate || self->m_hoverInvert || self->m_hoverEdit ||
                     self->m_hoverText || self->m_hoverTranslate || self->m_hoverCopy || self->m_hoverSave || self->m_hoverClose ||
                     self->m_hoverTranslateStatus || self->m_hoverTranslateBarBtn != PinTranslateBarButton::None) {
@@ -2144,6 +2146,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_MOUSELEAVE: {
             if (!self) break;
+            self->cancelFoldHoverPeek();
             // Win32 契约：WM_MOUSELEAVE 触发瞬间 TME_LEAVE 已被消费注销，必须立刻清零以备下次重注册
             self->m_trackingMouseLeave = false;
 
@@ -2202,6 +2205,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             self->m_isHovering = false;
             self->m_hoverTime = GetTickCount64();
             SetTimer(hwnd, 1, 16, nullptr);
+            if (self->m_folded) { self->render(); }
             return 0;
         }
 
@@ -2272,6 +2276,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 } else if (self->m_colorToastUntilTick - nowTick <= 420ULL) {
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
+            } else if (self && wParam == PinWindow::kTimerIdFoldHoverPeek) {
+                self->onFoldHoverPeekTimer();
             }
             return 0;
         }
@@ -2279,6 +2285,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_CANCELMODE:
         case WM_CAPTURECHANGED: {
             if (self) {
+                self->cancelFoldHoverPeek();
                 self->endResizeDrag();
                 self->m_pressedToolbarBtn = kPinBtnNone;
                 self->m_pressedTranslateBarBtn = PinTranslateBarButton::None;
@@ -2461,6 +2468,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 self->m_hadSelectionOnLeftPress = false;
                 self->m_leftPressMovedBeyondThreshold = false;
                 self->m_leftPressStartedOnCanvas = false;
+                self->cancelFoldHoverPeek();
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
                     self->stopZoomAnimation(true);
                 }
@@ -2542,6 +2550,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_MBUTTONUP: {
             // 鼠标中键单击：默认恢复 1:1 原始物理像素尺寸，支持按用户偏好配置为关闭或折叠（原位改字编辑中防误关）
             if (self) {
+                self->cancelFoldHoverPeek();
                 self->endResizeDrag();
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
                     self->stopZoomAnimation(false);
@@ -2573,9 +2582,15 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             return 0;
         }
 
+        case WM_RBUTTONDOWN: {
+            if (self) self->cancelFoldHoverPeek();
+            return 0;
+        }
+
         case WM_RBUTTONUP: {
             // Direct2D 微晶自绘右键复合菜单（顶栏 6 枚快捷图标 + 实时不透明度滑块 + 精简列表）
             if (!self) break;
+            self->cancelFoldHoverPeek();
             self->endResizeDrag();
             if (self->m_zoomAnimating || self->m_zoomStageActive) {
                 self->stopZoomAnimation(true);
@@ -2623,6 +2638,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             self->m_uiLeadTextFormat.Reset();
             self->m_uiCenterTextFormat.Reset();
             if (self->m_folded) {
+                self->cancelFoldHoverPeek();
                 RECT curRc{};
                 GetWindowRect(hwnd, &curRc);
                 if (const auto* suggested = reinterpret_cast<const RECT*>(lParam)) {
@@ -2687,6 +2703,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             PinNoteCaptionWindow::instance().removeOwner(hwnd);
             PinBorderChromeWindow::instance().removeOwner(hwnd);
             if (self) {
+                self->cancelFoldHoverPeek();
                 self->stopZoomAnimation(false);
                 self->stopGifAnimTimer();
                 if (self->m_hwnd == hwnd) {
