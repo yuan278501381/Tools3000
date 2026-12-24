@@ -1849,13 +1849,13 @@ impl SearchAppView {
                             )
                         })
                     })
-                    // 8. 图片贴图到屏幕
+                    // 8. 图片屏幕贴图
                     .when(is_img, |col| {
                         col.child(
                             menu_row(
                                 "ctx-pin-img",
                                 "pin",
-                                i18n::tr_zh("图片贴图到屏幕"),
+                                i18n::tr_zh("图片屏幕贴图"),
                                 "Ctrl+T",
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2409,7 +2409,7 @@ impl SearchAppView {
                                 })
                                 .when(is_image_file, |col| {
                                     col.child(
-                                        t3k_button("insp-pin-image", i18n::tr_zh("一键贴图到桌面"), BTN_H_COMPACT)
+                                        t3k_button("insp-pin-image", i18n::tr_zh("一键屏幕贴图"), BTN_H_COMPACT)
                                             .outline()
                                             .w_full()
                                             .text_size(fpx(TYPE_CAPTION))

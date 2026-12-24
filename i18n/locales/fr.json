@@ -40,27 +40,27 @@
     "ocr": "OCR & Traduction",
     "history": "Historique des captures",
     "gesture": "Gestes de souris",
-    "hotcorner": "Coins actifs",
-    "search": "Recherche de fichiers",
-    "stats": "Statistiques",
+    "hotcorner": "Coins et bords actifs",
+    "search": "Recherche instantanée",
+    "stats": "Statistiques clavier",
     "plugins": "Modules",
-    "settings": "Paramètres",
-    "about": "À propos",
+    "settings": "Général",
+    "about": "À propos et mises à jour",
     "ai_assistant": "Assistant IA",
     "color_picker": "Sélecteur de couleurs",
     "clipboard_manager": "Presse-papiers Pro",
     "markdown_preview": "Aperçu Markdown",
     "keycast": "Affichage des touches",
-    "spotlight": "Effets de souris",
+    "spotlight": "Projecteur et effets souris",
     "dialog_enhancer": "Assistant de dialogues",
     "remote_boost": "Boost à distance",
     "picasa_viewer": "Visionneuse Picasa",
     "clipboard": "Historique du presse-papiers",
     "file_locksmith": "Déverrouilleur de fichiers",
     "text_expander": "Expanseur de texte",
-    "performance": "Politique mémoire",
+    "performance": "Performances et mémoire",
     "window_manager": "Gestionnaire de fenêtres",
-    "keyboard_remapper": "Remappage clavier",
+    "keyboard_remapper": "Remappage clavier et souris",
     "hotkeys": "Raccourcis",
     "backup": "Sauvegarde & Sync"
   },
@@ -89,7 +89,7 @@
     "text_expander": "Développez de courts mots-clés en phrases complètes, dates dynamiques et modèles dans tout le système",
     "performance": "Gouvernance mémoire adaptative au matériel, plafonds et attentes de récupération automatique",
     "window_manager": "Mosaïque visuelle SnapZones, espaces de travail, basculement rapide et utilitaires de fenêtres",
-    "keyboard_remapper": "Remappez touches et raccourcis, lancez silencieusement programmes/CLI et utilisez CapsLock comme couche de navigation",
+    "keyboard_remapper": "Remappage clavier et boutons latéraux de souris, couche CapsLock, macros multi-étapes et profils par application",
     "hotkeys": "Consultez et personnalisez les raccourcis, détectez les conflits et excluez des applications",
     "backup": "Paquets .t3kpack locaux, synchro cloud 3 canaux, chiffrement E2EE et migration"
   },
@@ -148,7 +148,7 @@
     "regionGlobal": "Monde",
     "regionChina": "Chine continentale",
     "regionJapan": "Japon",
-    "title": "Paramètres généraux",
+    "title": "Général",
     "behavior": "Comportement du système",
     "autoStart": "Démarrage automatique",
     "autoStartDesc": "Démarre silencieusement en tant qu'administrateur avec un délai de 10 s après la stabilisation du démarrage système (sans saturation E/S)",
@@ -534,7 +534,7 @@
         "description": "Capture d'écran annotée, épingles sur le bureau, capture défilante, enregistrement d'écran avec zoom cinéma automatique, OCR multilingue hors ligne et traduction sur place."
       },
       "search": {
-        "name": "Recherche rapide de fichiers",
+        "name": "Recherche instantanée",
         "description": "Recherche unifiée à la milliseconde dans les fichiers, le texte intégral des documents/du code, les applications installées, les favoris du navigateur et les commandes système avec veille 0 Mo en option."
       },
       "keycast": {
@@ -542,27 +542,27 @@
         "description": "Affiche les raccourcis à l'écran pour les tutoriels, présentations et diffusions en direct."
       },
       "dialogenhancer": {
-        "name": "Assistant de boîtes de dialogue",
+        "name": "Assistant de dialogues",
         "description": "Appuyez sur Ctrl+G dans les fenêtres Ouvrir/Enregistrer pour accéder directement aux dossiers ouverts dans l'Explorateur, sur Ctrl+Shift+G pour la recherche intégrée, avec mémorisation des chemins par application."
       },
       "dialog_enhancer": {
-        "name": "Assistant de boîtes de dialogue",
+        "name": "Assistant de dialogues",
         "description": "Appuyez sur Ctrl+G dans les fenêtres Ouvrir/Enregistrer pour accéder directement aux dossiers ouverts dans l'Explorateur, sur Ctrl+Shift+G pour la recherche intégrée, avec mémorisation des chemins par application."
       },
       "spotlight": {
-        "name": "Présentation et effets de souris",
+        "name": "Projecteur et effets souris",
         "description": "Double-Ctrl pour un zoom interactif fluide façon cinéma (clics et saisie restent actifs), projecteur sur le curseur, ondes de clic et traînées lumineuses."
       },
       "remote_boost": {
-        "name": "Accélérateur bureau à distance",
+        "name": "Boost à distance",
         "description": "Assistant côté hôte pour bureau à distance avec tunnel de raccourcis, purge d'urgence des modificateurs bloqués et assainissement intelligent de l'IME. Désactivé par défaut ; activez-le au besoin."
       },
       "remote": {
-        "name": "Accélérateur bureau à distance",
+        "name": "Boost à distance",
         "description": "Tunnel immersif des raccourcis système, purge d'urgence des touches modificatrices et assainissement intelligent de l'IME à distance pour les hôtes de bureau à distance."
       },
       "picasa_viewer": {
-        "name": "Visionneuse photo Picasa",
+        "name": "Visionneuse Picasa",
         "description": "Visionneuse d'images Picasa légère recréée en Rust + Direct2D (affichage rapide et animations classiques uniquement, pas la suite complète Google Picasa). Désactivée par défaut ; associe automatiquement tous les formats d'image pris en charge une fois activée."
       },
       "clipboard": {
@@ -586,8 +586,8 @@
         "description": "Gestionnaire de fenêtres modulaire en Rust avec grille/canevas visuel SnapZones, import PowerToys, Espaces de travail, Basculement rapide, Toujours au premier plan, Opacité, Alt-Glisser, Bordure de focus et outils multi-écrans. Désactivé par défaut avec 0 Mo de surcharge."
       },
       "keyboard_remapper": {
-        "name": "Remappage clavier",
-        "description": "Moteur unifié de remappage clavier en Rust prenant en charge le remappage de touche unique, le remappage de raccourci, le lanceur silencieux CLI/programme avec arguments et une couche de navigation CapsLock facultative globale ou par application. Désactivé par défaut sans aucun hook."
+        "name": "Remappage clavier et souris",
+        "description": "Moteur unifié de remappage clavier et souris : touches/raccourcis, boutons latéraux de souris, couche CapsLock, macros multi-étapes et profils par app. Désactivé par défaut sans aucun hook."
       }
     },
     "title": "Modules et extensions",
@@ -878,8 +878,8 @@
     "pinToolbarShowAnnotateTitle": "Afficher le bouton « Modifier / Annoter »",
     "pinToolbarShowOcrTitle": "Afficher le bouton « Extraire le texte (OCR) »",
     "pinToolbarShowTranslateTitle": "Afficher le bouton « Traduire sur place »",
-    "contextMenuPinImageTitle": "Menu contextuel Explorateur « Épingler l'image à l'écran »",
-    "contextMenuPinImageDesc": "Ajoute l'action « Épingler l'image à l'écran » aux fichiers image dans l'Explorateur Windows (HKCU utilisateur, effet immédiat)",
+    "contextMenuPinImageTitle": "Menu contextuel image « Épingler à l'écran »",
+    "contextMenuPinImageDesc": "Ajoute l'action « Épingler à l'écran » au menu contextuel des images dans l'Explorateur Windows (HKCU, effet immédiat)",
     "pinBorderStyleTitle": "Style Visuel de Bordure d'Épingle",
     "pinBorderStyleDesc": "Contrôle l'apparence du halo externe au repos et au focus ; toujours masqué matériellement des captures",
     "pinBorderStyleSoftGlow": "Ombre Flottante + Lueur au Focus (Recommandé)",
@@ -1865,7 +1865,7 @@
     "closeTabPolicySmartClose": "Fermeture intelligente (fermer les fenêtres sans onglets)"
   },
   "hotcorner": {
-    "title": "Coins actifs",
+    "title": "Coins et bords actifs",
     "enabled": "Activer les coins actifs",
     "enabledDesc": "Déclencher une action sélectionnée lorsque le pointeur reste dans un coin de l'écran",
     "autoBypassFullscreen": "Ne pas déranger en plein écran",
@@ -2120,7 +2120,7 @@
     "noTarget": "Aucune cible de correspondance"
   },
   "stats": {
-    "title": "Statistiques",
+    "title": "Statistiques clavier",
     "dailyTitle": "Activité récente",
     "totalKeys": "Frappes aujourd'hui",
     "mouseClicks": "Clics aujourd'hui",
@@ -2234,7 +2234,7 @@
     "versionDismissedToast": "Rappel de mise à jour masqué pour {{version}}",
     "viewChangelogShort": "Voir les notes de version",
     "viewUpdate": "Voir la mise à jour",
-    "openPerformancePageBtn": "Politique mémoire",
+    "openPerformancePageBtn": "Performances et mémoire",
     "techStackSummary": "Micro-noyau natif double moteur C++20 & Rust · Cliquer pour voir les {{count}} dépendances et crédits",
     "viewChangelogBtn": "Journal des versions",
     "openCompareFailed": "Impossible d'ouvrir la page de comparaison et de tests",
@@ -2360,7 +2360,7 @@
     "featureDialogEnhancerDesc": "Appuyez sur Ctrl+G dans Ouvrir/Enregistrer pour changer de dossier, rechercher ou rappeler un chemin",
     "featureKeycast": "Frappes à l'écran et stats",
     "featureKeycastDesc": "Affichage des touches en direct, idéal pour les tutoriels, et statistiques de frappe",
-    "featureRemoteBoost": "Boost distant",
+    "featureRemoteBoost": "Boost à distance",
     "featureRemoteBoostDesc": "Tunnel de raccourcis hôte, déblocage des touches coincées et nettoyage IME à distance",
     "shortcutsTitle": "Raccourcis de productivité essentiels",
     "shortcutsSubtitle": "Maîtrisez ces raccourcis clés pour décupler votre rapidité",
@@ -2411,7 +2411,7 @@
     "featureStudioDesc": "Zoom fluide sur clic, découpe sur forme d'onde et export MP4/GIF en 1 clic",
     "searchSyntaxLabel": "Préfixes de recherche",
     "searchSyntaxQuickLook": "Aperçu QuickLook",
-    "shortcutClipboard": "Historique du Presse-papiers",
+    "shortcutClipboard": "Historique du presse-papiers",
     "shortcutPin": "Épingler depuis le Presse-papiers",
     "shortcutTranslate": "Traduction rapide de sélection",
     "shortcutDialogJump": "Accès rapide dans les boîtes de dialogue",
@@ -2468,7 +2468,7 @@
     "confirmRecycle": "Déplacer cet élément vers la Corbeille ?",
     "recycled": "Déplacé dans la Corbeille",
     "recycleFailed": "Déplacement vers la Corbeille impossible. Vérifiez dans l’Explorateur de fichiers.",
-    "title": "Recherche rapide de fichiers",
+    "title": "Recherche instantanée",
     "placeholder": "Nom de fichier, joker (*.txt), ext:png ou mots-clés... [Utilisez content: pour le plein texte]",
     "serviceUnavailable": "Le service d'indexation est indisponible. Réparez ou réinstallez Tools3000 pour rétablir la recherche instantanée.",
     "serviceStartingTitle": "Connexion au moteur d'indexation...",
@@ -2611,7 +2611,7 @@
     "menuOpenFolder": "Ouvrir l'emplacement du fichier",
     "menuEditNotepad": "Modifier dans le Bloc-notes",
     "menuRename": "Renommer",
-    "menuPin": "Épingler sur le bureau",
+    "menuPin": "Épingler à l'écran",
     "menuRunAdmin": "Exécuter en tant qu'administrateur",
     "menuCopyPath": "Copier le chemin complet",
     "menuCopyName": "Copier le nom du fichier",
@@ -3261,7 +3261,7 @@
     "liveRefreshDesc": "Actualise automatiquement les résultats ouverts lors de la création, du renommage ou de la suppression via NTFS USN. Zéro interrogation en arrière-plan lorsque la fenêtre est masquée.",
     "tabExternal": "CLI et agent IA (MCP)",
     "tabSyntaxCombined": "Syntaxe et Regex",
-    "enableSearchTitle": "Activer la recherche instantanée de fichiers",
+    "enableSearchTitle": "Activer la recherche instantanée",
     "enableSearchDesc": "Recherche NTFS instantanée par nom, Pinyin et contenu ; la désactivation décharge les points d'entrée et raccourcis",
     "groupMatchBehavior": "Correspondance et comportement par défaut",
     "groupMixAndDisplay": "Classement multi-sources et affichage",
@@ -3389,7 +3389,7 @@
     "pillWindowManager": "Fenêtres",
     "pillWindowManagerFullDesc": "Gestionnaire de fenêtres (mosaïque SnapZones, espaces de travail, basculement rapide et premier plan)",
     "pillKeyboardRemapper": "Remappage",
-    "pillKeyboardRemapperFullDesc": "Remappage clavier (remappage de touches/raccourcis, lanceur CLI silencieux et couche CapsLock)",
+    "pillKeyboardRemapperFullDesc": "Remappage clavier et souris (clavier, boutons latéraux, macros et couche CapsLock)",
     "pillQuickLook": "Aperçu",
     "pillQuickLookFullDesc": "QuickLook (appuyez sur Espace dans l'Explorateur, le Bureau ou la Recherche pour prévisualiser les fichiers)",
     "openTodo": "Liste de tâches",
@@ -3399,7 +3399,7 @@
   "dialog": {
     "title": "Assistant de boîtes de dialogue de fichiers",
     "generalGroup": "Paramètres généraux",
-    "enable": "Activer l'assistant de dialogue",
+    "enable": "Activer l'assistant de dialogues",
     "enableDesc": "Enrichit les boîtes de dialogue Ouvrir/Enregistrer avec la mémorisation des chemins et la navigation instantanée",
     "perAppMemory": "Mémorisation du chemin par application",
     "perAppMemoryDesc": "Mémorise le dernier dossier sélectionné pour chaque application (ex. Word, Excel, VS Code) et le restaure automatiquement",
@@ -3456,10 +3456,10 @@
     "contextMenuAddFavoriteDesc": "Ajoute un dossier aux favoris de l'Assistant de dialogue depuis le menu contextuel de l'Explorateur (désactivé par défaut)"
   },
   "spotlight": {
-    "title": "Présentation et effets souris",
+    "title": "Projecteur et effets souris",
     "subtitle": "Projecteur de curseur, ondes de clic et traînées de mouvement pour démonstrations et enregistrements vidéo.",
     "resetDefaults": "Réinitialiser",
-    "mainToggle": "Activer la présentation et les effets souris",
+    "mainToggle": "Activer Projecteur et effets souris",
     "mainToggleDesc": "Active la mise en évidence du curseur, les ondes de clic et les effets de traînée.",
     "pluginDesc": "Projecteur de curseur, ondes de clic et traînées de mouvement pour démonstrations et enregistrements vidéo.",
     "autoBypassFullscreen": "Ne pas déranger en plein écran",
@@ -3710,7 +3710,7 @@
     "engineStatus": "Aperçu Tools3000 QuickLook",
     "copied": "Copié",
     "pinImage": "Épingler",
-    "pinImageTitle": "Épingler l'image sur le bureau (P)",
+    "pinImageTitle": "Épingler à l'écran (P)",
     "pinned": "Épinglée",
     "truncatedNotice": "Affichage des premiers 256 Ko pour un aperçu instantané.",
     "openFullFile": "Ouvrir le fichier complet",
@@ -4055,7 +4055,7 @@
     "collapseRulesBtn": "Réduire les règles"
   },
   "picasaViewer": {
-    "heroTitle": "Visionneuse de photos Picasa",
+    "heroTitle": "Visionneuse Picasa",
     "rustRecreationBadge": "Recréation Rust · Visionneuse uniquement",
     "heroDesc": "L'activation associe automatiquement tous les formats d'image pris en charge aux icônes Polaroid classiques ; la désactivation supprime proprement les associations enregistrées.",
     "statusEnabled": "Activé · Prêt à ouvrir les images",
@@ -4124,7 +4124,7 @@
     "windowModeOptionOverlay": "Superposition flottante (Recommandé)",
     "windowModeOptionWindowed": "Fenêtre déplaçable (Mémoriser taille et position)",
     "defaultWindowModeSaveFailed": "Échec de l'enregistrement du mode de démarrage par défaut",
-    "shortcutPin": "Épingler l'image actuelle à l'écran"
+    "shortcutPin": "Épingler à l'écran (Pin)"
   },
   "picasa": {
     "contextMenuOpenImageTitle": "Menu contextuel d'image : « Ouvrir avec Picasa Viewer »",
@@ -4266,7 +4266,7 @@
     "binaryPathLabel": "Binaire CLI détecté :"
   },
   "clipboard": {
-    "popupTitle": "Presse-papiers",
+    "popupTitle": "Historique du presse-papiers",
     "searchPlaceholder": "Rechercher historique, couleur, chemin ou appli source...",
     "clearSearch": "Effacer la recherche",
     "closeWindow": "Fermer",
@@ -4686,7 +4686,7 @@
     "fieldTrigger": "Mot-clé déclencheur",
     "fieldTriggerHint": "Préfixez avec ; ou / pour éviter les déclenchements accidentels",
     "heroDesc": "Développez des abréviations courtes en extraits complets, dates dynamiques, modèles du Presse-papiers et blocs de code avec placement du curseur dans toute application Windows. Désactivable à tout moment sans aucun hook résiduel.",
-    "heroTitle": "Expanseur de texte global",
+    "heroTitle": "Expanseur de texte",
     "hitCount": "{{count}} déclenchements",
     "importBtn": "Importer JSON",
     "importFailedToast": "Échec de l'importation des règles d'extrait",
@@ -5563,7 +5563,7 @@
     "contextualScopeSearch": "Fenêtre de recherche"
   },
   "keyboardRemapper": {
-    "heroTitle": "Remappage clavier",
+    "heroTitle": "Remappage clavier et souris",
     "heroDesc": "Remappez des touches simples et des raccourcis, lancez silencieusement des programmes ou commandes CLI avec arguments, ou utilisez CapsLock comme couche de navigation sur la rangée principale — globalement ou par application.",
     "statusActive": "Actif",
     "statusDisabled": "Désactivé (zéro crochet)",
@@ -5701,7 +5701,8 @@
     "passthroughShortcutsDesc": "Les touches physiques ou combinaisons listées ici passent toujours sans modification quelle que soit l'application au premier plan — idéal pour les raccourcis globaux d'outils en arrière-plan (ex. SnowShot).",
     "passthroughPlaceholder": "Cliquez et appuyez sur une touche ou un raccourci (ex. F1, Ctrl+Alt+A)",
     "noPassthroughShortcuts": "Aucun raccourci en transfert direct configuré",
-    "removePassthroughAria": "Supprimer {{shortcut}}"
+    "removePassthroughAria": "Supprimer {{shortcut}}",
+    "keyboardTabLabel": "Remappage clavier"
   },
   "builtinCommandPicker": {
     "placeholder": "Sélectionner une commande intégrée",
@@ -5989,8 +5990,8 @@
     "schema_0256": "Ignorer en mode plein écran",
     "schema_0257": "Éviter de déclencher dans les jeux en plein écran",
     "schema_0258": "Raccourcis d'action lors de la capture",
-    "schema_0259": "Raccourci d'épinglage lors de la capture",
-    "schema_0260": "Raccourci pour épingler la sélection pendant la capture",
+    "schema_0259": "Raccourci « Épingler à l'écran » pendant la capture",
+    "schema_0260": "Épingle la sélection ou l'annotation actuelle au premier plan de l'écran (par défaut Ctrl+T)",
     "schema_0261": "Raccourci OCR lors de la capture",
     "schema_0262": "Raccourci pour exécuter OCR pendant la capture",
     "schema_0263": "Raccourci de traduction lors de la capture",
@@ -6075,7 +6076,7 @@
     "schema_0342": "Afficher le bouton OCR sur la barre d'outils épinglée",
     "schema_0343": "Afficher le bouton Traduire",
     "schema_0344": "Afficher le bouton traduire sur la barre d'outils épinglée",
-    "schema_0345": "Image Épingler au clic droit de l'Explorateur",
+    "schema_0345": "Menu contextuel image « Épingler à l'écran »",
     "schema_0346": "Ajoute « Épingler à l'écran » au menu contextuel des images de l'Explorateur (désactivé par défaut, HKCU ; regroupé automatiquement dans un sous-menu Tools3000 si plusieurs éléments sont activés)",
     "schema_0347": "Historique des régions",
     "schema_0348": "Touche pour faire défiler les régions sauvegardées",
@@ -6866,7 +6867,7 @@
     "core_modals_0125": "Veuillez remplir au moins le titre ou la description",
     "core_modals_0126": "Impossible de regrouper les journaux de diagnostic locaux en mode aperçu autonome",
     "core_modals_0127": "Intégration terminée. Vous pouvez la rouvrir à tout moment depuis le bas de la barre latérale.",
-    "core_modals_0128": "Recherche rapide globale",
+    "core_modals_0128": "Recherche instantanée",
     "core_modals_0129": "Capture de région et annotation",
     "core_modals_0130": "Épingler le presse-papiers à l'écran",
     "core_modals_0131": "Texte hors ligne OCR",
@@ -8023,7 +8024,7 @@
     "search_0391": "exclure le dossier",
     "search_0392": "Exclure le dossier de favoris \"{{folder}}\"",
     "search_0393": "Masquer tous les favoris de \"{{browser}}\"",
-    "search_0394": "Carte de l'image à l'écran",
+    "search_0394": "Épingler l'image à l'écran",
     "search_0395": "Copier l'entité du fichier",
     "search_0396": "Nom de fichier copié dans le presse-papiers",
     "search_0397": "Copier le chemin du répertoire parent",
@@ -8041,7 +8042,7 @@
     "search_0409": "aperçu rapide",
     "search_0410": "Localiser le répertoire",
     "search_0411": "Éditeur Notepad",
-    "search_0412": "Coller les images sur le bureau en un clic",
+    "search_0412": "Épingler à l'écran en un clic",
     "search_0413": "Sélectionner n'importe quel résultat de recherche \n pour voir les informations méta, les extraits de texte complet et les actions de raccourci",
     "search_0414": "Répertoire sélectionné : {{path}}",
     "search_0415": "· Sélectionner {{idx}}/{{total}}{{size}}",
@@ -8133,18 +8134,18 @@
     "system_0006": "Application de tâches locale purement native et persistante, prend en charge la fixation indépendante de la barre des tâches et l’importation sans perte de Microsoft To Do",
     "system_0007": "Gestes de souris et angle de déclenchement",
     "system_0008": "Gestes pour différents champs d’application, 17 déclencheurs à bascule de molette de souris et déclencheurs de raccourci aux quatre coins de l’écran",
-    "system_0009": "Expansion rapide de phrases",
+    "system_0009": "Expanseur de texte",
     "system_0010": "Expansion automatique des abréviations personnalisées, 15 modèles de macro dynamiques et contournement sécurisé du gestionnaire de mots de passe",
     "system_0011": "Gestionnaire de fenêtres",
     "system_0012": "Écran partagé magnétique SnapZones, instantané d'espace de travail Workspaces, découpage et épinglage de fenêtres Quick Switch",
-    "system_0013": "Mappage des touches et couche supertouche",
-    "system_0014": "Mappage de clé unique/combinaison pour sous-application et couche de navigation ergonomique CapsLock",
+    "system_0013": "Remappage clavier et souris",
+    "system_0014": "Remappage par app du clavier et des boutons de souris, couche CapsLock et macros multi-étapes",
     "system_0015": "Recherche complète NTFS MFT, recherche de texte, correspondance pinyin et gestion de mémoire à la demande démarrage/arrêt",
     "system_0016": "Barre de navigation pour la collection des boîtes de dialogue ouvrir/enregistrer, recherche instantanée intégrée et mémorisation du chemin des applications",
     "system_0017": "Menu contextuel pour localiser rapidement et déverrouiller les fichiers ou dossiers verrouillés par des processus",
     "system_0018": "Aperçu rapide avec la touche espace (QuickLook)",
     "system_0019": "Appuyez sur Espace pour prévisualiser instantanément documents, code et images dans l'Explorateur, les boîtes de dialogue de fichiers et les gestionnaires tiers",
-    "system_0020": "Visionneuse d'images extrêmement rapide Picasa",
+    "system_0020": "Visionneuse Picasa",
     "system_0021": "Expérience de visualisation d'images flottantes classique sans bordure, prenant en charge 41 formats d'images courants/RAW/HDR",
     "system_0022": "Keycast",
     "system_0023": "Rendu en temps réel du HUD de combinaison de touches mécaniques pendant la démonstration, l'enseignement et l'enregistrement d'écran",
@@ -8233,7 +8234,7 @@
     "system_0106": "Environnement d'exécution et répertoire de données",
     "system_0107": "Mode d'installation standard",
     "system_0108": "{{name}} · {{v2}} · Mémoire actuelle de l'hôte {{size}} Mo",
-    "system_0109": "Performance et mémoire",
+    "system_0109": "Performances et mémoire",
     "system_0110": "Configuration et répertoire de données : {{data_dir}}",
     "system_0111": "Ouvrir les paramètres du répertoire, comme \"{path}\"",
     "system_0112": "Sélectionner les paramètres de fichier, comme /select,\"{path}\"",
@@ -8788,7 +8789,7 @@
     "system_0661": "La licence open source GPL-3.0 a été ouverte dans le navigateur",
     "system_0662": "SignPath.io est ouvert dans votre navigateur",
     "system_0663": "SignPath Foundation est ouvert dans le navigateur",
-    "media_0001": "Ctrl T",
+    "media_0001": "Épingler à l'écran",
     "media_0002": "Ctrl L",
     "media_0003": "Bleu Azure",
     "media_0004": "Émeraude",
@@ -9287,7 +9288,7 @@
     "media_0497": "Évitement automatique pour le gestionnaire de mots de passe et le terminal sécurisé activé",
     "media_0498": "Éviter automatiquement les applications sensibles est actuellement désactivé",
     "media_0499": "Vous avez désactivé le commutateur « Éviter automatiquement les gestionnaires de mots de passe et les terminaux sécurisés » ci-dessus. La protection intégrée des processus sensibles suivante est temporairement inefficace. Il est recommandé de la garder activée pour éviter l'expansion accidentelle de phrases lors de la saisie des mots de passe.",
-    "media_0500": "Composant de visionneuse d'images haute vitesse Picasa non trouvé",
+    "media_0500": "Composant Visionneuse Picasa introuvable",
     "media_0501": "Veuillez vérifier l'intégrité du répertoire d'installation ou si celui-ci est isolé par un logiciel de sécurité ; après réparation, cliquez sur « Actualiser l'état » ci-dessous pour restaurer.",
     "media_0502": "Gestion de l'association des formats d'image",
     "media_0503": "{{reg_cnt}} / {{supported_cnt}} lié",

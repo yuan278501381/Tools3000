@@ -1,4 +1,5 @@
 #include "ui/CinemaZoomEngine.h"
+#include "ui/CinemaZoomInputPolicy.h"
 
 #include "core/logger/Logger.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -29,6 +30,10 @@ constexpr double kMinDtSec = 0.001;
 // 崩溃兜底静态无锁句柄（绝不在异常处理期申请锁或内存）
 std::atomic<BOOL(WINAPI*)(float, int, int)> g_crashResetMagTransform{nullptr};
 std::atomic<bool> g_crashZoomEngaged{false};
+std::atomic<BOOL(WINAPI*)(BOOL, const LPRECT, const LPRECT)> g_crashResetInputTransform{nullptr};
+std::atomic<bool> g_crashInputTransformEngaged{false};
+std::atomic<BOOL(WINAPI*)(BOOL)> g_crashShowSystemCursor{nullptr};
+std::atomic<bool> g_crashSystemCursorHidden{false};
 std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> g_prevExceptionFilter{nullptr};
 std::atomic<bool> g_crashGuardInstalled{false};
 
@@ -159,6 +164,17 @@ std::pair<double, double> CinemaZoomEngine::applyCursorDeadzone(
 }
 
 LONG WINAPI CinemaZoomEngine::crashResetFilter(EXCEPTION_POINTERS* ep) {
+    if (g_crashInputTransformEngaged.exchange(false, std::memory_order_acq_rel)) {
+        if (auto fn = g_crashResetInputTransform.load(std::memory_order_acquire)) {
+            RECT emptyRect{};
+            fn(FALSE, &emptyRect, &emptyRect);
+        }
+    }
+    if (g_crashSystemCursorHidden.exchange(false, std::memory_order_acq_rel)) {
+        if (auto fn = g_crashShowSystemCursor.load(std::memory_order_acquire)) {
+            fn(TRUE);
+        }
+    }
     if (g_crashZoomEngaged.exchange(false, std::memory_order_acq_rel)) {
         if (auto fn = g_crashResetMagTransform.load(std::memory_order_acquire)) {
             fn(1.0f, 0, 0);
@@ -202,11 +218,21 @@ bool CinemaZoomEngine::ensureMagnificationApiLoaded() noexcept {
         return false;
     }
 
+    auto setInputFn = reinterpret_cast<MagSetInputTransformFn>(GetProcAddress(mod, "MagSetInputTransform"));
+    auto showCursorFn = reinterpret_cast<MagShowSystemCursorFn>(GetProcAddress(mod, "MagShowSystemCursor"));
+    auto setSmoothingFn = reinterpret_cast<MagSetFullscreenUseBitmapSmoothingFn>(
+        GetProcAddress(mod, "MagSetFullscreenUseBitmapSmoothing"));
+
     m_magModule = mod;
     m_magInitialize = initFn;
     m_magUninitialize = uninitFn;
     m_magSetFullscreenTransform = setFn;
+    m_magSetInputTransform = setInputFn;
+    m_magShowSystemCursor = showCursorFn;
+    m_magSetFullscreenUseBitmapSmoothing = setSmoothingFn;
     g_crashResetMagTransform.store(setFn, std::memory_order_release);
+    g_crashResetInputTransform.store(setInputFn, std::memory_order_release);
+    g_crashShowSystemCursor.store(showCursorFn, std::memory_order_release);
     installCrashGuardOnce();
     return true;
 }
@@ -367,9 +393,32 @@ bool CinemaZoomEngine::isWheelAdjustActive() const noexcept {
     return m_wheelAdjustActive.load(std::memory_order_acquire);
 }
 
+bool CinemaZoomEngine::isNativeInputTransformActive() const noexcept {
+    return m_active.load(std::memory_order_acquire) &&
+           m_inputTransformActive.load(std::memory_order_acquire);
+}
+
+bool CinemaZoomEngine::isVirtualCursorSyncActive() const noexcept {
+    return m_active.load(std::memory_order_acquire) &&
+           m_systemCursorHidden.load(std::memory_order_acquire);
+}
+
+float CinemaZoomEngine::currentVisibleZoom() const noexcept {
+    if (!m_active.load(std::memory_order_acquire)) {
+        return 1.0f;
+    }
+    const float z = m_currentVisibleZoom.load(std::memory_order_acquire);
+    return (std::isfinite(z) && z >= 1.0f) ? z : 1.0f;
+}
+
 void CinemaZoomEngine::setOnSessionEndedCallback(std::function<void()> cb) {
     std::lock_guard lock(m_callbackMutex);
     m_onSessionEnded = std::move(cb);
+}
+
+void CinemaZoomEngine::setOnTransformUpdatedCallback(std::function<void()> cb) {
+    std::lock_guard lock(m_callbackMutex);
+    m_onTransformUpdated = std::move(cb);
 }
 
 void CinemaZoomEngine::handleSystemInterruption(const char* reason) {
@@ -389,7 +438,20 @@ void CinemaZoomEngine::shutdown() {
 
     (void)m_workerThread.joinWhilePumpingSentMessages(2500);
 
-    // 二重兜底：若系统仍曾处于放大态，无条件确保复位 1.0x
+    // 二重兜底：若系统曾处于放大/输入变换/隐藏光标态，无条件确保复位
+    if (g_crashInputTransformEngaged.exchange(false, std::memory_order_acq_rel) ||
+        m_inputTransformActive.exchange(false, std::memory_order_acq_rel)) {
+        if (m_magSetInputTransform) {
+            RECT emptyRect{};
+            m_magSetInputTransform(FALSE, &emptyRect, &emptyRect);
+        }
+    }
+    if (g_crashSystemCursorHidden.exchange(false, std::memory_order_acq_rel) ||
+        m_systemCursorHidden.exchange(false, std::memory_order_acq_rel)) {
+        if (m_magShowSystemCursor) {
+            m_magShowSystemCursor(TRUE);
+        }
+    }
     if (g_crashZoomEngaged.exchange(false, std::memory_order_acq_rel)) {
         if (m_magSetFullscreenTransform) {
             m_magSetFullscreenTransform(1.0f, 0, 0);
@@ -402,6 +464,7 @@ void CinemaZoomEngine::shutdown() {
         m_visibleZoom = 1.0f;
         m_hasVisibleViewport = false;
     }
+    m_currentVisibleZoom.store(1.0f, std::memory_order_release);
     m_followCursorPaused.store(false, std::memory_order_release);
 
     {
@@ -453,6 +516,39 @@ void CinemaZoomEngine::workerLoop(POINT anchorPt, std::string traceId) {
     }
 
     g_crashZoomEngaged.store(true, std::memory_order_release);
+    if (m_magSetFullscreenUseBitmapSmoothing) {
+        (void)m_magSetFullscreenUseBitmapSmoothing(TRUE);
+    }
+
+    bool loggedNonDeniedInputErr = false;
+    bool loggedHideCursorErr = false;
+
+    auto notifyTransformUpdated = [this]() {
+        std::function<void()> cb;
+        {
+            std::lock_guard lock(m_callbackMutex);
+            cb = m_onTransformUpdated;
+        }
+        if (cb) {
+            cb();
+        }
+    };
+
+    auto disarmInputAndCursorSync = [this]() {
+        if (m_inputTransformActive.exchange(false, std::memory_order_acq_rel) ||
+            g_crashInputTransformEngaged.exchange(false, std::memory_order_acq_rel)) {
+            if (m_magSetInputTransform) {
+                RECT emptyRect{};
+                (void)m_magSetInputTransform(FALSE, &emptyRect, &emptyRect);
+            }
+        }
+        if (m_systemCursorHidden.exchange(false, std::memory_order_acq_rel) ||
+            g_crashSystemCursorHidden.exchange(false, std::memory_order_acq_rel)) {
+            if (m_magShowSystemCursor) {
+                (void)m_magShowSystemCursor(TRUE);
+            }
+        }
+    };
 
     SpringState zoomSpring{1.0, 0.0};
     SpringState centerXSpring{static_cast<double>(anchorPt.x), 0.0};
@@ -542,11 +638,85 @@ void CinemaZoomEngine::workerLoop(POINT anchorPt, std::string traceId) {
             lastAppliedZoom = curZoom;
             lastAppliedX = origin.x;
             lastAppliedY = origin.y;
+            m_currentVisibleZoom.store(curZoom, std::memory_order_release);
             {
                 std::lock_guard vLock(m_viewportMutex);
                 m_visibleViewport = computeZoomVisibleViewportRect(origin.x, origin.y, curZoom, primaryW, primaryH);
                 m_visibleZoom = curZoom;
-                m_hasVisibleViewport = (curZoom > 1.01f);
+                m_hasVisibleViewport = (curZoom > CinemaZoomInputPolicy::kActiveZoomThreshold);
+            }
+
+            const bool zoomEngaged = (curZoom > CinemaZoomInputPolicy::kActiveZoomThreshold);
+            bool syncVisualStateChanged = false;
+            if (zoomEngaged) {
+                bool nativeSucceeded = false;
+                if (m_magSetInputTransform &&
+                    !m_inputTransformAccessDenied.load(std::memory_order_acquire)) {
+                    const auto rects = CinemaZoomInputPolicy::computeInputTransformRects(
+                        origin.x, origin.y, curZoom, primaryW, primaryH);
+                    if (rects.valid) {
+                        RECT src = rects.srcRect;
+                        RECT dst = rects.destRect;
+                        if (m_magSetInputTransform(TRUE, &src, &dst) != FALSE) {
+                            nativeSucceeded = true;
+                            if (!m_inputTransformActive.exchange(true, std::memory_order_acq_rel)) {
+                                LOG_INFO("[CinemaZoom] Engaged Track 1 native OS MagSetInputTransform");
+                                syncVisualStateChanged = true;
+                            }
+                            g_crashInputTransformEngaged.store(true, std::memory_order_release);
+                            // Track 1 成功时确保不隐藏系统硬件光标，杜绝双光标/无光标
+                            if (m_systemCursorHidden.exchange(false, std::memory_order_acq_rel)) {
+                                g_crashSystemCursorHidden.store(false, std::memory_order_release);
+                                if (m_magShowSystemCursor) {
+                                    (void)m_magShowSystemCursor(TRUE);
+                                }
+                                syncVisualStateChanged = true;
+                            }
+                        } else {
+                            const DWORD err = GetLastError();
+                            m_inputTransformActive.store(false, std::memory_order_release);
+                            g_crashInputTransformEngaged.store(false, std::memory_order_release);
+                            if (err == ERROR_ACCESS_DENIED) {
+                                if (!m_inputTransformAccessDenied.exchange(true, std::memory_order_acq_rel)) {
+                                    LOG_INFO("[CinemaZoom] MagSetInputTransform denied (err=5, UIAccess unavailable); engaging Track 2 synchronized virtual cursor");
+                                }
+                            } else if (!loggedNonDeniedInputErr) {
+                                loggedNonDeniedInputErr = true;
+                                LOG_WARN("[CinemaZoom] MagSetInputTransform failed (err={}); falling back to Track 2 virtual cursor", err);
+                            }
+                        }
+                    }
+                }
+
+                const auto decision = CinemaZoomInputPolicy::resolveInputTrackPolicy(
+                    /*zoomEngaged=*/true,
+                    m_magSetInputTransform != nullptr,
+                    m_inputTransformAccessDenied.load(std::memory_order_acquire),
+                    nativeSucceeded,
+                    m_magShowSystemCursor != nullptr);
+
+                if (decision.shouldHideSystemCursor && m_magShowSystemCursor) {
+                    if (!m_systemCursorHidden.load(std::memory_order_acquire)) {
+                        if (m_magShowSystemCursor(FALSE) != FALSE) {
+                            m_systemCursorHidden.store(true, std::memory_order_release);
+                            g_crashSystemCursorHidden.store(true, std::memory_order_release);
+                            syncVisualStateChanged = true;
+                        } else if (!loggedHideCursorErr) {
+                            loggedHideCursorErr = true;
+                            LOG_WARN("[CinemaZoom] MagShowSystemCursor(FALSE) failed: err={}", GetLastError());
+                        }
+                    }
+                }
+            } else {
+                const bool wasHidden = m_systemCursorHidden.load(std::memory_order_acquire);
+                disarmInputAndCursorSync();
+                if (wasHidden) {
+                    syncVisualStateChanged = true;
+                }
+            }
+
+            if (syncVisualStateChanged || m_systemCursorHidden.load(std::memory_order_acquire)) {
+                notifyTransformUpdated();
             }
         }
 
@@ -581,7 +751,8 @@ void CinemaZoomEngine::workerLoop(POINT anchorPt, std::string traceId) {
         }
     }
 
-    // 铁甲收尾：严格归零 1.0x 并释放 Magnification 上下文，确保闲置零占用
+    // 铁甲收尾：先解除输入变换与恢复硬件系统光标，再归零 1.0x 并释放 Magnification 上下文，确保闲置零占用
+    disarmInputAndCursorSync();
     if (m_magSetFullscreenTransform) {
         m_magSetFullscreenTransform(1.0f, 0, 0);
     }
@@ -596,6 +767,7 @@ void CinemaZoomEngine::workerLoop(POINT anchorPt, std::string traceId) {
         m_visibleZoom = 1.0f;
         m_hasVisibleViewport = false;
     }
+    m_currentVisibleZoom.store(1.0f, std::memory_order_release);
     m_followCursorPaused.store(false, std::memory_order_release);
 
     {
@@ -608,6 +780,7 @@ void CinemaZoomEngine::workerLoop(POINT anchorPt, std::string traceId) {
     }
 
     LOG_INFO("[CinemaZoom] Session ended and reset to 1.0x cleanly");
+    notifyTransformUpdated();
 
     std::function<void()> endedCb;
     {

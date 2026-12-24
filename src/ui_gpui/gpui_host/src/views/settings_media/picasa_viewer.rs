@@ -88,7 +88,7 @@ impl SettingsAppView {
                 col.child(notice_banner(
                     "circle-alert",
                     pal.danger,
-                    i18n::tr_zh_str("未找到 Picasa 极速看图器组件"),
+                    i18n::tr_zh_str("未找到 Picasa 看图器组件"),
                     i18n::tr_zh_str("请检查安装目录完整性或是否被安全软件隔离；修复后点击下方「刷新状态」即可恢复。"),
                     pal,
                 ))

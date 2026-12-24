@@ -365,7 +365,7 @@ impl SettingsAppView {
             // ── Step 1: 按重要度与工作流关联性编排的 2×6 核心快捷键矩阵 + 逼真 3D 实体机械键帽 ──
             1 => {
                 let rows: Vec<(&str, u32, u32, SharedString, String)> = vec![
-                    ("search", 0x2563EB, 0x60A5FA, i18n::t_or("", "全局快速搜索", "Global Quick Search"), hk_search.clone()),
+                    ("search", 0x2563EB, 0x60A5FA, i18n::t_or("", "全局搜索", "Instant Search"), hk_search.clone()),
                     ("clipboard-list", 0x0284C7, 0x38BDF8, i18n::t_or("", "历史剪贴板", "Clipboard History"), hk_clip.clone()),
                     ("camera", 0x16A34A, 0x4ADE80, i18n::t_or("", "区域截图与标注", "Region Capture & Annotate"), hk_cap.clone()),
                     ("pin", 0xEA580C, 0xFB923C, i18n::t_or("", "剪贴板直接贴图", "Pin Clipboard to Screen"), hk_pin.clone()),

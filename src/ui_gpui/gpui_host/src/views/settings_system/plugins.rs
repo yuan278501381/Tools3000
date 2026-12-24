@@ -48,7 +48,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
     BuiltinModuleSpec {
         id: "gesture",
         page_id: Some("gesture"),
-        related_pages: &[("hotcorner", "屏幕触发角")],
+        related_pages: &[("hotcorner", "触发角与贴边")],
         domain: "input",
         name_zh: "鼠标手势与触发角",
         desc_zh: "分应用作用域手势、17 鼠标滚轮摇杆触发器与屏幕四角快捷触发",
@@ -59,7 +59,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         page_id: Some("text_expander"),
         related_pages: &[],
         domain: "input",
-        name_zh: "快捷短语展开",
+        name_zh: "快捷短语",
         desc_zh: "自定义缩写自动展开、15 枚动态宏模板与密码管理器安全避让",
         icon: "text-cursor-input",
     },
@@ -77,8 +77,8 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         page_id: Some("keyboard_remapper"),
         related_pages: &[],
         domain: "input",
-        name_zh: "键盘映射与超键层",
-        desc_zh: "分应用单键/组合键映射与 CapsLock 人体工学导航层",
+        name_zh: "键鼠映射",
+        desc_zh: "分应用键盘改键、鼠标按键/侧键映射、CapsLock 超键层与多步宏",
         icon: "keyboard-remap",
     },
     // 域 3：全盘检索与文件增强
@@ -87,7 +87,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         page_id: Some("search"),
         related_pages: &[],
         domain: "files",
-        name_zh: "全局快速搜索",
+        name_zh: "全局搜索",
         desc_zh: "NTFS MFT 全盘检索、正文搜索、拼音匹配与按需启停内存治理",
         icon: "search",
     },
@@ -96,7 +96,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         page_id: Some("dialog_enhancer"),
         related_pages: &[],
         domain: "files",
-        name_zh: "文件对话框助手",
+        name_zh: "对话框助手",
         desc_zh: "打开/保存对话框收藏导航条、内嵌即打即搜与分应用路径记忆",
         icon: "folder-symlink",
     },
@@ -123,7 +123,7 @@ const BUILTIN_MODULES: &[BuiltinModuleSpec] = &[
         page_id: Some("picasa_viewer"),
         related_pages: &[],
         domain: "files",
-        name_zh: "Picasa 极速看图器",
+        name_zh: "Picasa 看图器",
         desc_zh: "经典无边框悬浮看图体验，支持 41 种常见/RAW/HDR 图像格式",
         icon: "image",
     },
@@ -530,6 +530,9 @@ impl SettingsAppView {
                         || r.desc.to_ascii_lowercase().contains(&query)
                         || r.norm_id.to_ascii_lowercase().contains(&query)
                         || r.rpc_id.to_ascii_lowercase().contains(&query)
+                        || tools3000_settings_model::page_search_aliases(&r.norm_id)
+                            .to_ascii_lowercase()
+                            .contains(&query)
                         || r.file_name.to_ascii_lowercase().contains(&query)
                         || r.permissions
                             .iter()

@@ -2062,9 +2062,14 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     if (m_state->options.autoDetectWindow) {
                         POINT screenPt = m_state->logicalToScreenPoint(m_state->currentCursor, hwnd);
                         const float effScale = std::clamp(m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f, 1.0f, 5.0f);
+                        const int frameIdx = findWindowFrameCandidateIndex(m_state->detectedWindowCandidates);
+                        const RECT* frameRectPtr = (frameIdx >= 0)
+                            ? &m_state->detectedWindowCandidates[static_cast<std::size_t>(frameIdx)].rect
+                            : nullptr;
                         const bool withinMicroJitter = isWithinDetectionSpatialDeadzone(
                             screenPt, m_lastDetectScreenPt, m_state->currentCursor,
-                            m_state->detectedWindow, !m_state->detectedWindowHierarchy.empty(), effScale);
+                            m_state->detectedWindow, !m_state->detectedWindowHierarchy.empty(), effScale,
+                            frameRectPtr, isWindowFrameEdgeSnapActiveFor(m_lastDetectedTopHwnd));
                         bool preserveHierarchy = withinMicroJitter ||
                             (m_state->currentCursor.x == m_state->lastMousePos.x && m_state->currentCursor.y == m_state->lastMousePos.y && !m_state->detectedWindowHierarchy.empty());
                         if (!preserveHierarchy && m_state->detectedWindowHierarchyUserLocked) {

@@ -40,27 +40,27 @@
     "ocr": "OCR & Terjemahan",
     "history": "Riwayat Tangkapan",
     "gesture": "Gestur Tetikus",
-    "hotcorner": "Sudut Aktif",
-    "search": "Pencarian Berkas",
-    "stats": "Statistik",
+    "hotcorner": "Sudut & Tepi Aktif",
+    "search": "Pencarian Instan",
+    "stats": "Statistik Tombol",
     "plugins": "Modul",
-    "settings": "Pengaturan",
-    "about": "Tentang",
+    "settings": "Umum",
+    "about": "Tentang & Pembaruan",
     "ai_assistant": "Asisten AI",
     "color_picker": "Pemilih Warna",
     "clipboard_manager": "Papan klip Pro",
     "markdown_preview": "Pratinjau Markdown",
     "keycast": "Tampilan Tombol",
-    "spotlight": "Efek & Sorotan Tetikus",
-    "dialog_enhancer": "Asisten Dialog Berkas",
+    "spotlight": "Sorotan & Efek Tetikus",
+    "dialog_enhancer": "Asisten Dialog",
     "remote_boost": "Optimasi Kendali Jauh",
-    "picasa_viewer": "Penampil Foto Picasa",
-    "clipboard": "Riwayat Papan klip",
+    "picasa_viewer": "Penampil Picasa",
+    "clipboard": "Riwayat Papan Klip",
     "file_locksmith": "Pembuka Kunci Berkas",
     "text_expander": "Ekspander Teks",
-    "performance": "Kebijakan Memori",
+    "performance": "Performa & Memori",
     "window_manager": "Pengelola Jendela",
-    "keyboard_remapper": "Pemetaan Papan Ketik",
+    "keyboard_remapper": "Pemetaan Tombol & Tetikus",
     "hotkeys": "Pintasan",
     "backup": "Cadangan & Sinkronisasi"
   },
@@ -89,7 +89,7 @@
     "text_expander": "Perluas kata kunci singkat menjadi cuplikan lengkap, tanggal dinamis, dan templat di seluruh sistem",
     "performance": "Tata kelola memori adaptif perangkat keras, batas kapasitas, dan ekspektasi reklamasi otomatis",
     "window_manager": "Penataan visual SnapZones, Ruang Kerja desktop, Alih Cepat jendela & utilitas jendela ringan",
-    "keyboard_remapper": "Petakan ulang tombol & pintasan, jalankan program/alat CLI secara senyap, dan gunakan CapsLock sebagai lapisan navigasi",
+    "keyboard_remapper": "Pemetaan papan ketik & tombol samping tetikus, lapisan CapsLock, makro multilangkah & profil per aplikasi",
     "hotkeys": "Tinjau, sesuaikan pintasan, periksa konflik, dan kecualikan aplikasi tertentu di satu tempat",
     "backup": "Paket lokal .t3kpack, sinkronisasi cloud 3 kanal, enkripsi E2EE & migrasi"
   },
@@ -148,7 +148,7 @@
     "regionGlobal": "Global",
     "regionChina": "Tiongkok daratan",
     "regionJapan": "Jepang",
-    "title": "Pengaturan Umum",
+    "title": "Umum",
     "behavior": "Perilaku Sistem",
     "autoStart": "Mulai Otomatis",
     "autoStartDesc": "Mulai secara senyap sebagai Administrator dengan jeda 10 detik setelah sistem Windows siap (Tanpa rebutan I/O)",
@@ -534,7 +534,7 @@
         "description": "Tangkapan layar beranotasi, sematan desktop, tangkapan gulir, studio rekaman zoom otomatis sinematik, OCR multibahasa luring & terjemahan di tempat."
       },
       "search": {
-        "name": "Pencarian Berkas Cepat",
+        "name": "Pencarian Instan",
         "description": "Pencarian terpadu dalam hitungan milidetik mencakup berkas, teks lengkap dokumen/kode, aplikasi terpasang, markah peramban & perintah sistem dengan mode tidur 0 MB saat diam."
       },
       "keycast": {
@@ -542,27 +542,27 @@
         "description": "Tampilkan pintasan di layar untuk tutorial, presentasi, dan siaran langsung."
       },
       "dialogenhancer": {
-        "name": "Penyempurna Dialog",
+        "name": "Asisten Dialog",
         "description": "Tekan Ctrl+G di dalam dialog Buka/Simpan untuk langsung melompat ke folder Explorer aktif, Ctrl+Shift+G untuk pencarian langsung, serta memori jalur per aplikasi."
       },
       "dialog_enhancer": {
-        "name": "Penyempurna Dialog",
+        "name": "Asisten Dialog",
         "description": "Tekan Ctrl+G di dalam dialog Buka/Simpan untuk langsung melompat ke folder Explorer aktif, Ctrl+Shift+G untuk pencarian langsung, serta memori jalur per aplikasi."
       },
       "spotlight": {
-        "name": "Presentasi Tetikus & Efek",
+        "name": "Sorotan & Efek Tetikus",
         "description": "Zoom interaktif halus sinematik dengan klik ganda Ctrl (klik dan pengetikan tetap berfungsi), sorotan fokus kursor, riak klik & jejak gerakan."
       },
       "remote_boost": {
-        "name": "Peningkat Kendali Jarak Jauh",
+        "name": "Optimasi Kendali Jauh",
         "description": "Pembantu desktop jarak jauh sisi host dengan penerusan tombol pintas, pembersihan darurat tombol modifikator macet, dan sanitasi IME cerdas. Nonaktif secara baku; aktifkan bila perlu."
       },
       "remote": {
-        "name": "Peningkat Kendali Jarak Jauh",
+        "name": "Optimasi Kendali Jauh",
         "description": "Penerusan tombol pintas sistem imersif, pembersihan darurat tombol modifikator, dan sanitasi IME jarak jauh cerdas untuk host desktop jarak jauh."
       },
       "picasa_viewer": {
-        "name": "Penampil Foto Picasa",
+        "name": "Penampil Picasa",
         "description": "Penampil gambar Picasa ringan yang dibuat ulang dengan Rust + Direct2D (hanya tampilan cepat & animasi klasik, bukan paket lengkap Google Picasa). Nonaktif secara baku; otomatis mengaitkan semua format gambar yang didukung saat diaktifkan."
       },
       "clipboard": {
@@ -586,8 +586,8 @@
         "description": "Pengelola jendela Rust modular dengan penataan kisi/kanvas visual SnapZones, impor PowerToys, Ruang Kerja, Alih Cepat, Selalu di Atas, Opasitas, Seret dengan Alt, Bingkai Fokus, dan alat Multi-Monitor. Nonaktif secara baku dengan beban 0 MB."
       },
       "keyboard_remapper": {
-        "name": "Pemetaan Papan Ketik",
-        "description": "Mesin pemetaan papan ketik Rust terpadu yang mendukung pemetaan tombol tunggal, pemetaan pintasan, peluncur CLI/program senyap dengan argumen, serta lapisan navigasi CapsLock opsional secara global atau per aplikasi. Nonaktif secara baku tanpa hook."
+        "name": "Pemetaan Tombol & Tetikus",
+        "description": "Mesin pemetaan tombol & tetikus terpadu: tombol tunggal/pintasan, tombol samping tetikus, lapisan CapsLock, makro multilangkah, dan profil per aplikasi. Nonaktif secara default tanpa hook."
       }
     },
     "title": "Plugin & Ekstensi",
@@ -878,8 +878,8 @@
     "pinToolbarShowAnnotateTitle": "Tampilkan Tombol \"Edit / Anotasi\"",
     "pinToolbarShowOcrTitle": "Tampilkan Tombol \"Ekstrak Teks (OCR)\"",
     "pinToolbarShowTranslateTitle": "Tampilkan Tombol \"Terjemahkan di Tempat\"",
-    "contextMenuPinImageTitle": "Klik Kanan Explorer \"Sematkan Gambar ke Layar\"",
-    "contextMenuPinImageDesc": "Tambahkan aksi \"Sematkan Gambar ke Layar\" pada file gambar di Windows Explorer (HKCU per pengguna, berlaku langsung)",
+    "contextMenuPinImageTitle": "Menu Klik Kanan Gambar \"Sematkan ke Layar\"",
+    "contextMenuPinImageDesc": "Tambahkan aksi \"Sematkan ke Layar\" pada menu klik kanan berkas gambar di Windows Explorer (HKCU, langsung aktif)",
     "pinBorderStyleTitle": "Gaya Visual Bingkai Pin",
     "pinBorderStyleDesc": "Mengatur tampilan bingkai luar saat diam dan saat fokus; selalu tersembunyi secara perangkat keras pada tangkapan layar",
     "pinBorderStyleSoftGlow": "Bayangan Melayang + Cahaya Fokus (Disarankan)",
@@ -1865,7 +1865,7 @@
     "closeTabPolicySmartClose": "Tutup Cerdas (Tutup Jendela Tanpa Tab)"
   },
   "hotcorner": {
-    "title": "Sudut Aktif",
+    "title": "Sudut & Tepi Aktif",
     "enabled": "Aktifkan Sudut Aktif",
     "enabledDesc": "Picu tindakan terpilih setelah penunjuk diam di sudut layar",
     "autoBypassFullscreen": "Jangan Ganggu Layar Penuh",
@@ -2120,7 +2120,7 @@
     "noTarget": "Tidak ada target pencocokan"
   },
   "stats": {
-    "title": "Statistik",
+    "title": "Statistik Tombol",
     "dailyTitle": "Aktivitas Terkini",
     "totalKeys": "Ketukan Tombol Hari Ini",
     "mouseClicks": "Klik Hari Ini",
@@ -2234,7 +2234,7 @@
     "versionDismissedToast": "Lencana pembaruan untuk {{version}} diabaikan",
     "viewChangelogShort": "Lihat catatan rilis",
     "viewUpdate": "Lihat Pembaruan",
-    "openPerformancePageBtn": "Kebijakan Memori",
+    "openPerformancePageBtn": "Performa & Memori",
     "techStackSummary": "Mikrokernel ganda asli C++20 & Rust · Klik untuk melihat seluruh {{count}} dependensi & kredit",
     "viewChangelogBtn": "Catatan Perubahan",
     "openCompareFailed": "Tidak dapat membuka halaman perbandingan fitur & tolok ukur",
@@ -2360,7 +2360,7 @@
     "featureDialogEnhancerDesc": "Tekan Ctrl+G di dialog Buka/Simpan untuk melompat folder, cari sebaris & panggil ulang jalur",
     "featureKeycast": "Keycast & Statistik",
     "featureKeycastDesc": "Proyeksi ketukan tombol waktu nyata, alat tutorial & statistik mengetik sepanjang hari",
-    "featureRemoteBoost": "Peningkat Jarak Jauh",
+    "featureRemoteBoost": "Optimasi Kendali Jauh",
     "featureRemoteBoostDesc": "Terowongan tombol pintas host imersif, pelepas tombol macet & pembersih IME jarak jauh cerdas",
     "shortcutsTitle": "Pintasan Produktivitas Inti",
     "shortcutsSubtitle": "Kuasai tombol pintas emas ini untuk langsung melipatgandakan kecepatan Anda",
@@ -2411,7 +2411,7 @@
     "featureStudioDesc": "Zoom klik pegas halus, pemangkasan bentuk gelombang & ekspor MP4/GIF 1-klik",
     "searchSyntaxLabel": "Awalan Pencarian Omni",
     "searchSyntaxQuickLook": "Pratinjau QuickLook",
-    "shortcutClipboard": "Riwayat Papan klip",
+    "shortcutClipboard": "Riwayat Papan Klip",
     "shortcutPin": "Sematkan dari Papan klip",
     "shortcutTranslate": "Terjemahan Pilihan Cepat",
     "shortcutDialogJump": "Lompat Cepat Folder Dialog",
@@ -2468,7 +2468,7 @@
     "confirmRecycle": "Pindahkan item ini ke Keranjang Sampah?",
     "recycled": "Dipindahkan ke Keranjang Sampah",
     "recycleFailed": "Tidak dapat memindahkan ke Keranjang Sampah. Periksa di File Explorer.",
-    "title": "Pencarian berkas cepat",
+    "title": "Pencarian Instan",
     "placeholder": "Cari nama berkas, wildcard (*.txt), ext:png, atau kata kunci... [Gunakan content: untuk teks penuh]",
     "serviceUnavailable": "Layanan indeks berkas tidak tersedia. Perbaiki atau instal ulang Tools3000 untuk memulihkan pencarian instan.",
     "serviceStartingTitle": "Menyambungkan ke Mesin Pengindeksan Berkas...",
@@ -2611,7 +2611,7 @@
     "menuOpenFolder": "Buka Folder yang Berisi",
     "menuEditNotepad": "Edit di Notepad",
     "menuRename": "Ganti nama",
-    "menuPin": "Sematkan ke Desktop",
+    "menuPin": "Sematkan ke Layar",
     "menuRunAdmin": "Jalankan sebagai Administrator",
     "menuCopyPath": "Salin Jalur Lengkap",
     "menuCopyName": "Salin Nama File",
@@ -3261,7 +3261,7 @@
     "liveRefreshDesc": "Segarkan hasil pencarian yang terbuka secara otomatis di tempat saat berkas dibuat, diganti namanya, atau dihapus melalui pemantauan NTFS USN. Nol polling latar belakang saat jendela pencarian tersembunyi.",
     "tabExternal": "CLI & Agen AI (MCP)",
     "tabSyntaxCombined": "Sintaks Pencarian & Regex",
-    "enableSearchTitle": "Aktifkan Pencarian Berkas Instan",
+    "enableSearchTitle": "Aktifkan Pencarian Instan",
     "enableSearchDesc": "Pencarian nama berkas, Pinyin, dan konten NTFS secara instan; menonaktifkannya akan membongkar titik masuk dan pintasan pencarian",
     "groupMatchBehavior": "Pencocokan Kueri & Bawaan",
     "groupMixAndDisplay": "Peringkat Lintas Sumber & Tampilan",
@@ -3389,7 +3389,7 @@
     "pillWindowManager": "Jendela",
     "pillWindowManagerFullDesc": "Pengelola Jendela (Tata letak SnapZones, Ruang Kerja, Alih Cepat & selalu di atas)",
     "pillKeyboardRemapper": "Petakan",
-    "pillKeyboardRemapperFullDesc": "Pemetaan Papan Ketik (Pemetaan ulang tombol/Pintasan, peluncur CLI senyap & lapisan CapsLock)",
+    "pillKeyboardRemapperFullDesc": "Pemetaan Tombol & Tetikus (papan ketik, tombol samping, makro & lapisan CapsLock)",
     "pillQuickLook": "Pratinjau",
     "pillQuickLookFullDesc": "QuickLook (Tekan Spasi di Explorer, Desktop, atau Pencarian untuk pratinjau berkas)",
     "openTodo": "Daftar Tugas",
@@ -3399,7 +3399,7 @@
   "dialog": {
     "title": "Pengoptimal Dialog Berkas",
     "generalGroup": "Pengaturan Umum",
-    "enable": "Aktifkan Pengoptimal Dialog",
+    "enable": "Aktifkan Asisten Dialog",
     "enableDesc": "Optimalkan dialog Buka/Simpan berkas dengan ingatan jalur dan navigasi instan",
     "perAppMemory": "Ingatan Jalur Per Aplikasi",
     "perAppMemoryDesc": "Ingat folder terakhir yang dipilih untuk tiap aplikasi (mis. Word, Excel, VS Code) dan pulihkan secara otomatis",
@@ -3456,10 +3456,10 @@
     "contextMenuAddFavoriteDesc": "Menyimpan folder ke favorit Asisten Dialog langsung dari menu klik kanan Explorer (nonaktif secara default)"
   },
   "spotlight": {
-    "title": "Presentasi & Efek Tetikus",
+    "title": "Sorotan & Efek Tetikus",
     "subtitle": "Fokus kursor sorotan, efek riak klik, dan jejak gerakan untuk demo dan rekaman layar.",
     "resetDefaults": "Pulihkan Bawaan",
-    "mainToggle": "Aktifkan Presentasi & Efek Tetikus",
+    "mainToggle": "Aktifkan Sorotan & Efek Tetikus",
     "mainToggleDesc": "Aktifkan fokus kursor sorotan, riak klik, dan efek jejak gerakan.",
     "pluginDesc": "Fokus kursor sorotan, efek riak klik, dan jejak gerakan untuk demo dan rekaman layar.",
     "autoBypassFullscreen": "Jangan Ganggu Layar Penuh",
@@ -3710,7 +3710,7 @@
     "engineStatus": "Pratinjau QuickLook Tools3000",
     "copied": "Disalin",
     "pinImage": "Sematkan",
-    "pinImageTitle": "Sematkan gambar ke desktop (P)",
+    "pinImageTitle": "Sematkan ke Layar (P)",
     "pinned": "Disematkan",
     "truncatedNotice": "Menampilkan 256 KB pertama untuk pratinjau instan.",
     "openFullFile": "Buka Berkas Lengkap",
@@ -4055,7 +4055,7 @@
     "collapseRulesBtn": "Ciutkan Aturan"
   },
   "picasaViewer": {
-    "heroTitle": "Penampil Foto Picasa",
+    "heroTitle": "Penampil Picasa",
     "rustRecreationBadge": "Rekreasi Rust · Hanya Penampil",
     "heroDesc": "Mengaktifkan akan mengasosiasikan semua format gambar yang didukung secara otomatis dengan ikon dokumen Polaroid klasik; menonaktifkan akan menghapus asosiasi terdaftar dengan bersih.",
     "statusEnabled": "Aktif · Siap membuka gambar",
@@ -4124,7 +4124,7 @@
     "windowModeOptionOverlay": "Hamparan Mengambang (Disarankan)",
     "windowModeOptionWindowed": "Jendela Bebas (Ingat Ukuran & Posisi)",
     "defaultWindowModeSaveFailed": "Gagal menyimpan mode mulai bawaan",
-    "shortcutPin": "Sematkan gambar saat ini ke layar"
+    "shortcutPin": "Sematkan ke Layar (Pin)"
   },
   "picasa": {
     "contextMenuOpenImageTitle": "Klik Kanan Gambar Explorer \"Buka dengan Picasa Viewer\"",
@@ -4266,7 +4266,7 @@
     "binaryPathLabel": "Biner CLI Terdeteksi:"
   },
   "clipboard": {
-    "popupTitle": "Papan klip",
+    "popupTitle": "Riwayat Papan Klip",
     "searchPlaceholder": "Cari riwayat, warna, jalur, atau aplikasi sumber...",
     "clearSearch": "Hapus pencarian",
     "closeWindow": "Tutup",
@@ -4686,7 +4686,7 @@
     "fieldTrigger": "Kata Kunci Pemicu",
     "fieldTriggerHint": "Awali dengan ; atau / untuk menghindari pemicuan tidak sengaja",
     "heroDesc": "Perluas kata kunci pendek menjadi cuplikan lengkap, tanggal dinamis, templat papan klip, dan blok kode berposisi kursor di aplikasi Windows mana pun. Nonaktifkan kapan saja tanpa sisa kait.",
-    "heroTitle": "Ekspander Teks Seluruh Sistem",
+    "heroTitle": "Ekspander Teks",
     "hitCount": "{{count}} kali",
     "importBtn": "Impor JSON",
     "importFailedToast": "Gagal mengimpor aturan cuplikan",
@@ -5563,7 +5563,7 @@
     "contextualScopeSearch": "Di Jendela Pencarian"
   },
   "keyboardRemapper": {
-    "heroTitle": "Pemetaan Papan Ketik",
+    "heroTitle": "Pemetaan Tombol & Tetikus",
     "heroDesc": "Petakan ulang tombol tunggal dan pintasan, jalankan program atau perintah CLI beserta argumen secara senyap, atau gunakan CapsLock sebagai lapisan navigasi baris utama — secara global maupun per aplikasi.",
     "statusActive": "Aktif",
     "statusDisabled": "Dinonaktifkan (Nol Hook)",
@@ -5701,7 +5701,8 @@
     "passthroughShortcutsDesc": "Tombol fisik atau kombinasi di daftar ini selalu diteruskan apa adanya tanpa memandang aplikasi aktif — ideal untuk pintasan global alat tangkapan layar atau utilitas latar belakang (mis. SnowShot).",
     "passthroughPlaceholder": "Klik lalu tekan tombol atau pintasan (mis. F1, Ctrl+Alt+A)",
     "noPassthroughShortcuts": "Belum ada pintasan lolos langsung yang diatur",
-    "removePassthroughAria": "Hapus {{shortcut}}"
+    "removePassthroughAria": "Hapus {{shortcut}}",
+    "keyboardTabLabel": "Pemetaan Papan Ketik"
   },
   "builtinCommandPicker": {
     "placeholder": "Pilih perintah bawaan",
@@ -5989,8 +5990,8 @@
     "schema_0256": "Lewati di Aplikasi Layar Penuh",
     "schema_0257": "Hindari memicu di dalam game layar penuh",
     "schema_0258": "Shortcut Aksi Dalam-Capture",
-    "schema_0259": "Shortcut Pin Dalam-Capture",
-    "schema_0260": "Shortcut untuk menyematkan pilihan selama capture",
+    "schema_0259": "Pintasan \"Sematkan ke Layar\" Saat Tangkapan",
+    "schema_0260": "Sematkan pilihan atau anotasi saat ini di atas layar (default Ctrl+T)",
     "schema_0261": "Shortcut OCR Dalam-Capture",
     "schema_0262": "Shortcut untuk menjalankan OCR selama capture",
     "schema_0263": "Shortcut Terjemahkan Dalam-Capture",
@@ -6075,7 +6076,7 @@
     "schema_0342": "Tampilkan tombol OCR pada toolbar pin",
     "schema_0343": "Tampilkan Tombol Terjemahkan",
     "schema_0344": "Tampilkan tombol terjemahkan pada toolbar pin",
-    "schema_0345": "Klik Kanan Explorer Pin Gambar",
+    "schema_0345": "Menu Klik Kanan Gambar \"Sematkan ke Layar\"",
     "schema_0346": "Menambahkan \"Sematkan ke Layar\" ke menu klik kanan gambar di Explorer (nonaktif secara default, HKCU, otomatis dikelompokkan ke submenu Tools3000 bila beberapa item aktif)",
     "schema_0347": "Siklus Riwayat Wilayah",
     "schema_0348": "Kunci Siklus Wilayah yang Disimpan",
@@ -6455,7 +6456,7 @@
     "schema_0722": "Aktifkan Remapper Keyboard",
     "schema_0723": "Aktifkan pemetaan ulang tombol & pintasan",
     "schema_0724": "Hotkey & Perilaku Jendela",
-    "schema_0725": "Shortcut Pencarian Instan",
+    "schema_0725": "Pintasan Pencarian Instan",
     "schema_0726": "Pencarian instan file, aplikasi, bookmark, dan konten (mendukung Win+S)",
     "schema_0727": "Shortcut Cari di Folder Saat Ini",
     "schema_0728": "Cari hanya dalam folder Explorer yang aktif",
@@ -6866,7 +6867,7 @@
     "core_modals_0125": "Harap isi setidaknya Judul atau Deskripsi",
     "core_modals_0126": "Tidak dapat menggabungkan log diagnostik lokal dalam mode pratinjau mandiri",
     "core_modals_0127": "Pengenalan selesai. Anda dapat membukanya kembali kapan saja dari bagian bawah bilah sisi.",
-    "core_modals_0128": "Pencarian Cepat Global",
+    "core_modals_0128": "Pencarian Instan",
     "core_modals_0129": "Tangkap & Anotasikan Wilayah",
     "core_modals_0130": "Sematkan Papan Klip ke Layar",
     "core_modals_0131": "Teks Offline OCR",
@@ -8023,7 +8024,7 @@
     "search_0391": "kecualikan folder",
     "search_0392": "Kecualikan folder bookmark \"{{folder}}\"",
     "search_0393": "Sembunyikan semua bookmark dari \"{{browser}}\"",
-    "search_0394": "Peta gambar ke layar",
+    "search_0394": "Sematkan Gambar ke Layar",
     "search_0395": "Salin entitas file",
     "search_0396": "Nama file disalin ke papan klip",
     "search_0397": "Salin jalur direktori induk",
@@ -8041,7 +8042,7 @@
     "search_0409": "pratinjau cepat",
     "search_0410": "Temukan direktori",
     "search_0411": "Editor Notepad",
-    "search_0412": "Tempel gambar ke desktop dengan satu klik",
+    "search_0412": "Sematkan ke Layar Sekali Klik",
     "search_0413": "Pilih hasil pencarian apa pun \n untuk melihat informasi meta, kutipan teks lengkap, dan tindakan pintasan",
     "search_0414": "Direktori yang dipilih: {{path}}",
     "search_0415": "· Pilih {{idx}}/{{total}}{{size}}",
@@ -8133,18 +8134,18 @@
     "system_0006": "Aplikasi daftar tugas lokal asli yang persisten, mendukung perbaikan mandiri taskbar dan impor tanpa kehilangan Microsoft To Do",
     "system_0007": "Gerakan Mouse dan Sudut Pemicu",
     "system_0008": "Gerakan lingkup aplikasi berbeda, 17 pemicu tuas roda mouse dan pemicu pintasan empat sudut layar",
-    "system_0009": "Perluasan Frasa Cepat",
+    "system_0009": "Ekspander Teks",
     "system_0010": "Perluasan otomatis singkatan kustom, 15 template makro dinamis dan penghindaran aman manajer kata sandi",
     "system_0011": "Pengelola Jendela",
     "system_0012": "Layar terbagi magnetik SnapZones, cuplikan ruang kerja Workspaces, pemotongan dan penyematan jendela Quick Switch",
-    "system_0013": "Pemetaan tombol dan lapisan superkey",
-    "system_0014": "Pemetaan satu tombol/kombinasi tombol sub-aplikasi dan lapisan navigasi ergonomis CapsLock",
+    "system_0013": "Pemetaan Tombol & Tetikus",
+    "system_0014": "Pemetaan papan ketik & tombol samping tetikus per aplikasi, lapisan CapsLock & makro multilangkah",
     "system_0015": "Pencarian penuh NTFS MFT, pencarian teks, pencocokan pinyin, dan manajemen memori mulai dan berhenti sesuai permintaan",
     "system_0016": "Navigasi bilah koleksi kotak dialog buka/simpan, pencarian instan bawaan, dan memori jalur aplikasi",
     "system_0017": "Menu klik kanan untuk dengan cepat menemukan dan membuka file atau folder yang dikunci oleh proses",
     "system_0018": "Pratinjau cepat ruang (QuickLook)",
     "system_0019": "Tekan Spasi untuk mempratinjau dokumen, kode, dan gambar secara instan di Explorer, dialog buka/simpan file, dan pengelola file pihak ketiga",
-    "system_0020": "Picasa Penampil gambar yang sangat cepat",
+    "system_0020": "Penampil Picasa",
     "system_0021": "Pengalaman melihat gambar mengambang tanpa bingkai klasik, mendukung 41 format gambar umum/RAW/HDR",
     "system_0022": "Keycast",
     "system_0023": "Rendering waktu nyata kombinasi keycap mekanik HUD saat demonstrasi, pengajaran, dan perekaman layar",
@@ -8233,7 +8234,7 @@
     "system_0106": "Lingkungan berjalan dan direktori data",
     "system_0107": "Mode instalasi standar",
     "system_0108": "{{name}} · {{v2}} · Memori host saat ini {{size}} MB",
-    "system_0109": "Kinerja & Memori",
+    "system_0109": "Performa & Memori",
     "system_0110": "Direktori konfigurasi dan data: {{data_dir}}",
     "system_0111": "Buka parameter direktori, seperti \"{path}\"",
     "system_0112": "Pilih parameter file, seperti /select, \"{path}\"",
@@ -8788,7 +8789,7 @@
     "system_0661": "Lisensi sumber terbuka GPL-3.0 telah dibuka di browser",
     "system_0662": "SignPath.io terbuka di browser Anda",
     "system_0663": "SignPath Foundation terbuka di browser",
-    "media_0001": "Ctrl T",
+    "media_0001": "Sematkan ke Layar",
     "media_0002": "Ctrl L",
     "media_0003": "Biru Azure",
     "media_0004": "Emerald",
@@ -9287,7 +9288,7 @@
     "media_0497": "Pengelola kata sandi dan terminal aman penghindaran otomatis diaktifkan",
     "media_0498": "Secara otomatis menghindari aplikasi sensitif saat ini dimatikan",
     "media_0499": "Anda telah mematikan saklar \"Secara otomatis menghindari pengelola kata sandi dan terminal aman\" di atas. Perlindungan proses sensitif bawaan berikut ini sementara tidak efektif. Disarankan untuk tetap menyalakannya untuk mencegah perluasan frasa secara tidak sengaja saat memasukkan kata sandi.",
-    "media_0500": "Komponen penampil gambar kecepatan tinggi Picasa tidak ditemukan",
+    "media_0500": "Komponen Penampil Picasa tidak ditemukan",
     "media_0501": "Harap periksa integritas direktori instalasi atau apakah terisolasi oleh perangkat lunak keamanan; setelah diperbaiki, klik \"Segarkan Status\" di bawah untuk memulihkan.",
     "media_0502": "Manajemen asosiasi format gambar",
     "media_0503": "{{reg_cnt}} / {{supported_cnt}} yang terhubung",

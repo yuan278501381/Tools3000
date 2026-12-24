@@ -80,6 +80,9 @@ mod settings_topbar;
 mod settings_sticky;
 #[path = "settings_hotkey.rs"]
 mod settings_hotkey;
+#[path = "settings_domain_sync.rs"]
+mod settings_domain_sync;
+use self::settings_domain_sync::parse_invalidated_domains_payload;
 #[allow(unused_imports)]
 pub use self::settings_hotkey::{
     classify_global_hotkey_safety, detect_solo_modifier, extract_shift_only_typing_key,
@@ -2062,17 +2065,25 @@ impl SettingsAppView {
                 }
             }
             "hotkeys:changed" => {
-                self.fetch_rpc_into("_hotkeys", "hotkey.getAll", json!({}), cx);
-                self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
+                self.invalidate_single_sync_domain("hotkeys", cx);
             }
             "pin:groupsChanged" => {
                 self.fetch_rpc_into("_pin_groups", "capture.pinGroupControl", json!({}), cx);
             }
-            "capture:shortcutsChanged"
+            "settings:domainsInvalidated" | "settings.domainsInvalidated" => {
+                let domains = parse_invalidated_domains_payload(&payload);
+                self.handle_invalidated_domains(&domains, cx);
+            }
+            "capture:settingsChanged"
+            | "capture.settingsChanged"
+            | "capture:shortcutsChanged"
             | "capture:toolbarChanged"
             | "capture.toolbarChanged"
             | "capture:toolbarConfigChanged" => {
-                self.fetch_rpc_into("capture", "capture.getSettings", json!({}), cx);
+                self.invalidate_single_sync_domain("capture", cx);
+            }
+            "recording:settingsChanged" | "recording.settingsChanged" => {
+                self.invalidate_single_sync_domain("recording", cx);
             }
             "ui:openSettings" | "settings:open" | "settings:navigate" => {
                 let target_page = payload
@@ -2094,6 +2105,8 @@ impl SettingsAppView {
             "capture:regionHistoryChanged" => {
                 if self.active_page == "capture" {
                     self.fetch_rpc_into("_saved_regions", "capture.getRegionHistory", json!({}), cx);
+                } else {
+                    self.domains.remove("_saved_regions");
                 }
             }
             "capture:historyChanged" | "capture.historyChanged" => {
@@ -2104,34 +2117,30 @@ impl SettingsAppView {
                         json!({ "includeThumbnails": true }),
                         cx,
                     );
+                } else {
+                    self.domains.remove("_history");
                 }
             }
             "clipboard:updated" | "clipboard:settingsChanged" => {
-                if self.active_page == "clipboard" {
-                    self.fetch_rpc_into("clipboard", "clipboard.getSettings", json!({}), cx);
-                    self.fetch_rpc_into("_clip_stats", "clipboard.getStats", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("clipboard", cx);
             }
             "textExpander:stateChanged" | "textExpander:ruleHit" => {
-                if self.active_page == "text_expander" {
-                    self.fetch_rpc_into("text_expander", "textExpander.getSettings", json!({}), cx);
-                    self.fetch_rpc_into("_te_rules", "textExpander.listRules", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("text_expander", cx);
             }
             "picasa_viewer:stateChanged" => {
-                if self.active_page == "picasa_viewer" || self.active_page == "plugins" {
-                    self.fetch_rpc_into("picasa", "picasaViewer.getStatus", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("picasa", cx);
             }
             "gesture:stateChanged"
             | "gesture:scopeRulesChanged"
             | "gesture.stateChanged"
             | "gesture.scopeRulesChanged" => {
-                if self.active_page == "gesture" {
-                    self.fetch_rpc_into("gesture", "gesture.getState", json!({}), cx);
-                    self.fetch_rpc_into("_gesture_profiles", "gesture.getProfiles", json!({}), cx);
-                    self.fetch_rpc_into("_gesture_scopes", "gesture.getScopeRules", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("gesture", cx);
+            }
+            "hotcorner:settingsChanged" | "hotcorner:stateChanged" => {
+                self.invalidate_single_sync_domain("hotcorner", cx);
+            }
+            "quicklook:settingsChanged" | "quicklook:stateChanged" => {
+                self.invalidate_single_sync_domain("quicklook", cx);
             }
             "gesture:screenRecordCaptured" | "gesture.screenRecordCaptured" => {
                 self.ui_flags.insert("gst_screen_recording".into(), false);
@@ -2367,61 +2376,36 @@ impl SettingsAppView {
                         self.fetch_rpc_into("_wm_stats", "windowManager.getRuntimeStats", json!({}), cx);
                         cx.notify();
                     }
-                } else if self.active_page == "window_manager" || self.active_page == "performance" {
-                    self.fetch_rpc_into("window_manager", "windowManager.getSettings", json!({}), cx);
-                    self.fetch_rpc_into("_wm_stats", "windowManager.getRuntimeStats", json!({}), cx);
+                } else {
+                    self.invalidate_single_sync_domain("window_manager", cx);
                 }
             }
             "keyboardRemapper:stateChanged" => {
-                if self.active_page == "keyboard_remapper" {
-                    self.fetch_rpc_into("keyboard_remapper", "keyboardRemapper.getSettings", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("keyboard_remapper", cx);
             }
             "mouseRemapper:stateChanged" => {
-                if self.active_page == "keyboard_remapper" {
-                    self.fetch_rpc_into("_mouse_remapper", "mouseRemapper.getSettings", json!({}), cx);
-                    self.fetch_rpc_into("_mouse_devices", "mouseRemapper.listDevices", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("mouse_remapper", cx);
             }
             "dialog:configChanged" => {
-                if self.active_page == "dialog_enhancer" {
-                    self.fetch_rpc_into("dialog", "dialog.getConfig", json!({}), cx);
-                    self.fetch_rpc_into("_dlg_favs", "dialog.getFavorites", json!({}), cx);
-                    self.fetch_rpc_into("_dlg_mems", "dialog.getAppMemories", json!({}), cx);
-                    self.fetch_rpc_into("_dlg_black", "dialog.getBlacklist", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("dialog", cx);
             }
             "fileLocksmith:stateChanged" => {
-                if self.active_page == "file_locksmith" {
-                    self.fetch_rpc_into("file_locksmith", "system.getShellMenuConfig", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("file_locksmith", cx);
             }
             "keycast:configChanged" => {
-                if self.active_page == "keycast" {
-                    self.fetch_rpc_into("keycast", "keycast.getSettings", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("keycast", cx);
             }
             "spotlight:stateChanged" => {
-                if self.active_page == "spotlight" {
-                    self.fetch_rpc_into("spotlight", "spotlight.getSettings", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("spotlight", cx);
             }
             "screenAnnotator:stateChanged" => {
-                if self.active_page == "spotlight" {
-                    self.fetch_rpc_into("screenAnnotator", "screenAnnotator.getSettings", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("screenAnnotator", cx);
             }
             "remote:stateChanged" => {
-                if self.active_page == "remote_boost" {
-                    self.fetch_rpc_into("remote", "remote.getSettings", json!({}), cx);
-                    self.fetch_rpc_into("_remote_state", "remote.getState", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("remote", cx);
             }
             "search:settingsChanged" => {
-                if matches!(self.active_page.as_str(), "search" | "hotkeys" | "performance") {
-                    self.fetch_rpc_into("search", "search.getSettings", json!({}), cx);
-                    self.fetch_rpc_into("_search_status", "search.getServiceStatus", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("search", cx);
             }
             "i18n:customPacksChanged" => {
                 self.fetch_rpc_into("_custom_lang_packs", "i18n.listCustomPacks", json!({}), cx);
@@ -2439,30 +2423,29 @@ impl SettingsAppView {
                 }
             }
             "ocr:settingsChanged" | "ocr.settingsChanged" | "ocr:statusChanged" => {
-                if self.active_page == "ocr" {
-                    self.fetch_rpc_into("ocr", "ocr.getSettings", json!({}), cx);
-                    self.fetch_rpc_into("_ocr_status", "ocr.getStatus", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("ocr", cx);
             }
             "translate:settingsChanged" | "translate.settingsChanged" => {
-                if self.active_page == "ocr" || self.domains.contains_key("translate") {
-                    self.fetch_rpc_into("translate", "translate.getSettings", json!({}), cx);
-                }
+                self.invalidate_single_sync_domain("translate", cx);
             }
             "config:changed" | "config.changed" => {
-                self.domains.clear();
-                let cur_page = self.active_page.clone();
-                if cur_page != "general" {
-                    self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
-                    self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
-                }
-                self.fetch_rpc_into("_plugins", "plugins.getAll", json!({}), cx);
-                self.fetch_rpc_into("_hotkeys", "hotkey.getAll", json!({}), cx);
-                self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
-                self.fetch_domain_for_page(&cur_page, cx);
+                self.reload_all_domains_for_config_changed(cx);
             }
             _ => {}
         }
+    }
+
+    fn reload_all_domains_for_config_changed(&mut self, cx: &mut Context<Self>) {
+        self.domains.clear();
+        let cur_page = self.active_page.clone();
+        if cur_page != "general" {
+            self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
+            self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
+        }
+        self.fetch_rpc_into("_plugins", "plugins.getAll", json!({}), cx);
+        self.fetch_rpc_into("_hotkeys", "hotkey.getAll", json!({}), cx);
+        self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
+        self.fetch_domain_for_page(&cur_page, cx);
     }
 
     // ── 本地 TodoStore 实时状态刷新与快速录入 ──────────────────────────────

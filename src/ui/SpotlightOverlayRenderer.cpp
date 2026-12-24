@@ -1,10 +1,14 @@
 #include "ui/SpotlightOverlay.h"
+#include "ui/CinemaZoomEngine.h"
+#include "ui/CinemaZoomInputPolicy.h"
 #include "core/logger/Logger.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <random>
+#include <vector>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d2d1.lib")
@@ -14,6 +18,44 @@
 namespace tools3000::ui {
 
 namespace {
+
+struct ScopedGdiObject final {
+    HGDIOBJ handle = nullptr;
+    explicit ScopedGdiObject(HGDIOBJ h = nullptr) noexcept : handle(h) {}
+    ~ScopedGdiObject() noexcept {
+        if (handle) {
+            DeleteObject(handle);
+        }
+    }
+    ScopedGdiObject(const ScopedGdiObject&) = delete;
+    ScopedGdiObject& operator=(const ScopedGdiObject&) = delete;
+};
+
+struct ScopedMemoryDc final {
+    HDC hdc = nullptr;
+    explicit ScopedMemoryDc(HDC dc = nullptr) noexcept : hdc(dc) {}
+    ~ScopedMemoryDc() noexcept {
+        if (hdc) {
+            DeleteDC(hdc);
+        }
+    }
+    ScopedMemoryDc(const ScopedMemoryDc&) = delete;
+    ScopedMemoryDc& operator=(const ScopedMemoryDc&) = delete;
+};
+
+uint32_t querySystemDpiSafe() noexcept {
+    static auto s_getDpiForSystem = []() noexcept -> UINT(WINAPI*)() {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        return u32 ? reinterpret_cast<UINT(WINAPI*)()>(GetProcAddress(u32, "GetDpiForSystem")) : nullptr;
+    }();
+    if (s_getDpiForSystem) {
+        const UINT dpi = s_getDpiForSystem();
+        if (dpi >= 72u && dpi <= 480u) {
+            return static_cast<uint32_t>(dpi);
+        }
+    }
+    return 96u;
+}
 
 /// 零掉帧大半径圆环绘制器：
 /// Direct2D 原生 DrawEllipse 在半径超过 ~2048px（包围盒 >4096px）时会坠入 CPU 路径加宽与海量三角剖分悬崖，
@@ -78,8 +120,227 @@ void SpotlightOverlay::render() {
         snapshot.trail = m_trail;
         snapshot.bounds = calculateViewportBoundsLocked();
         snapshot.ringOnlyMode = m_ringOnlyMode;
+        snapshot.cinemaZoomCursorOnly = m_cinemaZoomCursorOnly;
+        snapshot.renderVirtualCursor = CinemaZoomEngine::instance().isVirtualCursorSyncActive();
+        snapshot.cinemaZoomLevel = CinemaZoomEngine::instance().currentVisibleZoom();
+        if (snapshot.renderVirtualCursor) {
+            CURSORINFO ci{};
+            ci.cbSize = sizeof(ci);
+            if (GetCursorInfo(&ci) && ci.hCursor != nullptr) {
+                snapshot.virtualCursorHandle = ci.hCursor;
+            }
+        }
     }
     renderSnapshot(snapshot);
+}
+
+bool SpotlightOverlay::ensureVirtualCursorBitmapLocked(ID2D1DeviceContext* ctx, HCURSOR hCursor) noexcept {
+    if (!ctx || !hCursor) {
+        return false;
+    }
+
+    const uint32_t sysDpi = querySystemDpiSafe();
+    if (m_virtualCursorCache.bitmap &&
+        m_virtualCursorCache.cursorHandle == hCursor &&
+        m_virtualCursorCache.systemDpi == sysDpi) {
+        return true;
+    }
+
+    m_virtualCursorCache.reset();
+
+    ICONINFO ii{};
+    if (!GetIconInfo(hCursor, &ii)) {
+        return false;
+    }
+    // 严格 RAII 兜底：无论后续任意路径提前返回，绝对 0 GDI HBITMAP 句柄泄漏
+    ScopedGdiObject maskGuard(ii.hbmMask);
+    ScopedGdiObject colorGuard(ii.hbmColor);
+
+    int iconW = 0;
+    int iconH = 0;
+    BITMAP bm{};
+    if (ii.hbmColor && GetObjectW(ii.hbmColor, sizeof(bm), &bm) > 0) {
+        iconW = static_cast<int>(bm.bmWidth);
+        iconH = static_cast<int>(std::abs(bm.bmHeight));
+    } else if (ii.hbmMask && GetObjectW(ii.hbmMask, sizeof(bm), &bm) > 0) {
+        iconW = static_cast<int>(bm.bmWidth);
+        // 单色光标 (如 IDC_IBEAM / IDC_CROSS) 无 hbmColor，hbmMask 垂直拼接 AND+XOR 两张图，真实高度为一半
+        iconH = (std::max)(1, static_cast<int>(std::abs(bm.bmHeight) / 2));
+    }
+    if (iconW <= 0 || iconH <= 0) {
+        iconW = (std::max)(16, GetSystemMetrics(SM_CXCURSOR));
+        iconH = (std::max)(16, GetSystemMetrics(SM_CYCURSOR));
+    }
+    iconW = std::clamp(iconW, 8, 256);
+    iconH = std::clamp(iconH, 8, 256);
+
+    ScopedMemoryDc memDc(CreateCompatibleDC(nullptr));
+    if (!memDc.hdc) {
+        return false;
+    }
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = iconW;
+    bmi.bmiHeader.biHeight = -iconH;  // Top-Down 32-bit BGRA，与 Direct2D 行序完全一致
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* dibBits = nullptr;
+    ScopedGdiObject dibGuard(CreateDIBSection(memDc.hdc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0));
+    if (!dibGuard.handle || !dibBits) {
+        return false;
+    }
+
+    HGDIOBJ prevObj = SelectObject(memDc.hdc, dibGuard.handle);
+    if (!prevObj || prevObj == HGDI_ERROR) {
+        return false;
+    }
+
+    const size_t byteCount = static_cast<size_t>(iconW) * static_cast<size_t>(iconH) * 4u;
+    std::vector<uint8_t> onBlack(byteCount, 0u);
+    std::vector<uint8_t> onWhite(byteCount, 0u);
+
+    // Pass 1: 黑底光栅化
+    std::memset(dibBits, 0x00, byteCount);
+    const BOOL okBlack = DrawIconEx(memDc.hdc, 0, 0, hCursor, iconW, iconH, 0, nullptr, DI_NORMAL);
+    GdiFlush();
+    if (okBlack) {
+        std::memcpy(onBlack.data(), dibBits, byteCount);
+    }
+
+    // Pass 2: 白底光栅化（用于精确还原半透明投影 alpha 以及识别 I-Beam 等 XOR 反色像素）
+    std::memset(dibBits, 0xFF, byteCount);
+    const BOOL okWhite = DrawIconEx(memDc.hdc, 0, 0, hCursor, iconW, iconH, 0, nullptr, DI_NORMAL);
+    GdiFlush();
+    if (okWhite) {
+        std::memcpy(onWhite.data(), dibBits, byteCount);
+    }
+
+    SelectObject(memDc.hdc, prevObj);
+
+    if (!okBlack || !okWhite) {
+        return false;
+    }
+
+    std::vector<uint8_t> premulBgra;
+    const auto extracted = CinemaZoomInputPolicy::extractPremultipliedCursorPixelsFromBlackWhite(
+        onBlack.data(), onWhite.data(), iconW, iconH, premulBgra);
+    if (!extracted.hasVisiblePixels || premulBgra.size() != byteCount) {
+        return false;
+    }
+
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> freshBmp;
+    const D2D1_BITMAP_PROPERTIES bmpProps = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f,
+        96.0f);
+    const HRESULT hr = ctx->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(iconW), static_cast<UINT32>(iconH)),
+        premulBgra.data(),
+        static_cast<UINT32>(iconW * 4),
+        &bmpProps,
+        freshBmp.GetAddressOf());
+    if (FAILED(hr) || !freshBmp) {
+        return false;
+    }
+
+    m_virtualCursorCache.cursorHandle = hCursor;
+    m_virtualCursorCache.systemDpi = sysDpi;
+    m_virtualCursorCache.width = iconW;
+    m_virtualCursorCache.height = iconH;
+    m_virtualCursorCache.hotspotX = static_cast<float>(ii.xHotspot);
+    m_virtualCursorCache.hotspotY = static_cast<float>(ii.yHotspot);
+    m_virtualCursorCache.bitmap = std::move(freshBmp);
+    return true;
+}
+
+void SpotlightOverlay::drawFallbackVectorCursorLocked(
+    ID2D1DeviceContext* ctx, float hotLocalX, float hotLocalY, float dpiScale, float zoom) noexcept {
+    if (!ctx || !m_d2dFactory1) return;
+    const float safeZoom = (std::max)(1.0f, zoom);
+    const float s = std::clamp(dpiScale, 1.0f, 3.0f) / safeZoom;
+
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> arrowGeo;
+    if (FAILED(m_d2dFactory1->CreatePathGeometry(arrowGeo.GetAddressOf())) || !arrowGeo) {
+        return;
+    }
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(arrowGeo->Open(sink.GetAddressOf())) || !sink) {
+        return;
+    }
+
+    // 经典高对比 Windows 箭头轮廓（尖端精确锁定在 (hotLocalX, hotLocalY) = 0.0px 偏移）
+    const D2D1_POINT_2F pts[7] = {
+        D2D1::Point2F(hotLocalX + 0.0f * s,  hotLocalY + 0.0f * s),
+        D2D1::Point2F(hotLocalX + 0.0f * s,  hotLocalY + 18.0f * s),
+        D2D1::Point2F(hotLocalX + 4.4f * s,  hotLocalY + 13.8f * s),
+        D2D1::Point2F(hotLocalX + 7.6f * s,  hotLocalY + 20.6f * s),
+        D2D1::Point2F(hotLocalX + 10.2f * s, hotLocalY + 19.3f * s),
+        D2D1::Point2F(hotLocalX + 7.0f * s,  hotLocalY + 12.6f * s),
+        D2D1::Point2F(hotLocalX + 12.8f * s, hotLocalY + 12.6f * s),
+    };
+    sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLines(pts + 1, 6);
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (FAILED(sink->Close())) {
+        return;
+    }
+
+    if (auto* fillBrush = acquireSolidBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f))) {
+        ctx->FillGeometry(arrowGeo.Get(), fillBrush);
+    }
+    if (auto* strokeBrush = acquireSolidBrush(D2D1::ColorF(0.06f, 0.07f, 0.09f, 0.96f))) {
+        ctx->DrawGeometry(arrowGeo.Get(), strokeBrush, (std::max)(0.6f, 1.45f * s));
+    }
+}
+
+void SpotlightOverlay::drawVirtualCursorLocked(
+    ID2D1DeviceContext* ctx, const RenderSnapshot& snapshot) noexcept {
+    if (!ctx || !snapshot.renderVirtualCursor) return;
+
+    const float zoom = (std::max)(1.0f, snapshot.cinemaZoomLevel);
+    const float pointDpiScale = std::clamp(
+        tools3000::core::MouseViewportManager::getDpiScaleForPoint(snapshot.targetPos),
+        1.0f,
+        3.0f);
+
+    HCURSOR hCur = snapshot.virtualCursorHandle;
+    if (!hCur) {
+        CURSORINFO ci{};
+        ci.cbSize = sizeof(ci);
+        if (GetCursorInfo(&ci) && ci.hCursor != nullptr) {
+            hCur = ci.hCursor;
+        }
+    }
+
+    if (hCur && ensureVirtualCursorBitmapLocked(ctx, hCur) && m_virtualCursorCache.bitmap) {
+        const float sysDpiScale = (std::max)(1.0f, static_cast<float>(m_virtualCursorCache.systemDpi) / 96.0f);
+        const float dpiRatio = std::clamp(pointDpiScale / sysDpiScale, 0.5f, 2.5f);
+        const auto drawRect = CinemaZoomInputPolicy::computeVirtualCursorDrawRect(
+            snapshot.targetPos,
+            POINT{snapshot.bounds.x, snapshot.bounds.y},
+            m_virtualCursorCache.hotspotX * dpiRatio,
+            m_virtualCursorCache.hotspotY * dpiRatio,
+            static_cast<float>(m_virtualCursorCache.width) * dpiRatio,
+            static_cast<float>(m_virtualCursorCache.height) * dpiRatio,
+            zoom);
+        ctx->DrawBitmap(
+            m_virtualCursorCache.bitmap.Get(),
+            D2D1::RectF(drawRect.left, drawRect.top, drawRect.right, drawRect.bottom),
+            1.0f,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        return;
+    }
+
+    // 兜底：若系统光标查询失败或空位图，绘制高对比矢量箭头，绝不丢失光标可见性
+    drawFallbackVectorCursorLocked(
+        ctx,
+        static_cast<float>(snapshot.targetPos.x - snapshot.bounds.x),
+        static_cast<float>(snapshot.targetPos.y - snapshot.bounds.y),
+        pointDpiScale,
+        zoom);
 }
 
 void SpotlightOverlay::renderSnapshot(const RenderSnapshot& snapshot) {
@@ -114,7 +375,7 @@ void SpotlightOverlay::renderSnapshot(const RenderSnapshot& snapshot) {
     // ─────────────────────────────────────────────────────────────────────────
     // 1. 绘制聚光灯 (经典全屏暗角聚焦 4-Rect 裁剪加速 / 电影放大伴随纯净光标光环)
     // ─────────────────────────────────────────────────────────────────────────
-    if (snapshot.animState != AnimState::Idle && snapshot.currentAlpha > 0.01f) {
+    if (snapshot.animState != AnimState::Idle && !snapshot.cinemaZoomCursorOnly && snapshot.currentAlpha > 0.01f) {
         const float spotScale = std::clamp(
             tools3000::core::MouseViewportManager::getDpiScaleForPoint(snapshot.targetPos),
             1.0f, 3.0f);
@@ -124,22 +385,25 @@ void SpotlightOverlay::renderSnapshot(const RenderSnapshot& snapshot) {
         const D2D1_COLOR_F baseColor = parseColor(snapshot.settings.spotlightColor, 1.0f);
 
         if (snapshot.ringOnlyMode) {
-            // 电影放大伴随光环模式：绝不压暗全屏，仅围绕光标绘制高通透双层柔和定位光环
-            const float ringRadius = 18.0f * spotScale;
-            const float haloRadius = 24.0f * spotScale;
+            // 电影放大伴随光环模式：绝不压暗全屏，仅围绕光标绘制按实时放大倍率反向补偿的高通透双层定位光环
+            const float ringZoomScale = CinemaZoomInputPolicy::computeZoomCompensatedRingScale(snapshot.cinemaZoomLevel);
+            const float scaledUnit = spotScale * ringZoomScale;
+            const float ringRadius = 18.0f * scaledUnit;
+            const float haloRadius = 24.0f * scaledUnit;
 
             if (auto* b = acquireSolidBrush(D2D1::ColorF(baseColor.r, baseColor.g, baseColor.b, 0.28f * alpha))) {
                 ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(localCenterX, localCenterY), haloRadius, haloRadius),
-                                 b, 5.0f * spotScale);
+                                 b, (std::max)(1.0f, 5.0f * scaledUnit));
             }
             if (auto* b = acquireSolidBrush(D2D1::ColorF(baseColor.r, baseColor.g, baseColor.b, 0.88f * alpha))) {
                 ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(localCenterX, localCenterY), ringRadius, ringRadius),
-                                 b, 2.2f * spotScale);
+                                 b, (std::max)(0.8f, 2.2f * scaledUnit));
             }
             if (auto* b = acquireSolidBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.48f * alpha))) {
                 ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(localCenterX, localCenterY),
-                                               ringRadius - 1.5f * spotScale, ringRadius - 1.5f * spotScale),
-                                 b, 1.0f * spotScale);
+                                               (std::max)(2.0f, ringRadius - 1.5f * scaledUnit),
+                                               (std::max)(2.0f, ringRadius - 1.5f * scaledUnit)),
+                                 b, (std::max)(0.6f, 1.0f * scaledUnit));
             }
         } else {
             const float baseRadius = (static_cast<float>((std::max)(40, snapshot.settings.spotlightSize)) / 2.0f) * spotScale;
@@ -701,6 +965,13 @@ void SpotlightOverlay::renderSnapshot(const RenderSnapshot& snapshot) {
                 }
             }
         }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 4. Track 2 电影放大同步虚拟光标（始终绘制在光环/水波纹/轨迹之上，热点 0.0px 对齐）
+    // ─────────────────────────────────────────────────────────────────────────
+    if (snapshot.renderVirtualCursor) {
+        drawVirtualCursorLocked(ctx, snapshot);
     }
 
     (void)endFrameAndPresentLocked();

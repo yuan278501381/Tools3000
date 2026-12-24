@@ -17699,6 +17699,20 @@ TEST(WindowElementDetectorTest, CursorDetectionTransitionPolicyEliminatesTaskbar
         ctx.syncOnlyCoarseWindow = true;
         EXPECT_EQ(decideCursorDetectionTransition(ctx), CursorDetectionAction::KeepActiveAwaitAsync);
     }
+
+    // 6. 同一顶层窗口（如 Chrome/Electron）启用异步精化且同步仅返回粗框，即使此前尚未或不再标记
+    //    hasAsyncRefinedActive，也绝不允许 0ms 瞬闪整窗粗框，必须 KeepActiveAwaitAsync 防频闪
+    {
+        CursorDetectionContext ctx{};
+        ctx.allowAsyncRefine = true;
+        ctx.hasValidOverlayHwnd = true;
+        ctx.hasTopWindow = true;
+        ctx.sameTopWindow = true;
+        ctx.hasActiveVisualRect = true;
+        ctx.hasAsyncRefinedActive = false;
+        ctx.syncOnlyCoarseWindow = true;
+        EXPECT_EQ(decideCursorDetectionTransition(ctx), CursorDetectionAction::KeepActiveAwaitAsync);
+    }
 }
 
 TEST(WindowElementDetectorTest, HierarchySpringRealClockConvergesCrisplyWithoutOvershootOrDivergence) {
@@ -31473,15 +31487,16 @@ TEST(CaptureFirstRunGuideTest, VisibilityGateLayoutNonOverlapAndClickActions) {
         EXPECT_FALSE(shouldShowCaptureFirstRunGuide(true, false, false, false, false, q, true));
     }
 
-    // 验证中文文案严格对齐负责人要求（截图标注 / 截图并复制 / 直接 OCR / 直接翻译 / 标准区块 / 精细控件 / 知道了）
+    // 验证中文文案严格对齐设置页 5 项松手动作（标准区块 / 精细控件 / 截图标注 / 截图并复制 / 屏幕贴图 / 直接 OCR / 直接翻译 / 知道了）
     const auto zhLabels = resolveFirstRunGuideLabels(true);
     EXPECT_EQ(zhLabels.buttons[0], L"标准区块");
     EXPECT_EQ(zhLabels.buttons[1], L"精细控件");
     EXPECT_EQ(zhLabels.buttons[2], L"截图标注");
     EXPECT_EQ(zhLabels.buttons[3], L"截图并复制");
-    EXPECT_EQ(zhLabels.buttons[4], L"直接 OCR");
-    EXPECT_EQ(zhLabels.buttons[5], L"直接翻译");
-    EXPECT_EQ(zhLabels.buttons[6], L"知道了");
+    EXPECT_EQ(zhLabels.buttons[4], L"屏幕贴图");
+    EXPECT_EQ(zhLabels.buttons[5], L"直接 OCR");
+    EXPECT_EQ(zhLabels.buttons[6], L"直接翻译");
+    EXPECT_EQ(zhLabels.buttons[7], L"知道了");
 
     auto verifyLayoutAndHit = [](const D2D1_RECT_F& host, float scale, bool expectTwoRow) {
         CaptureFirstRunGuideState st{};
@@ -31528,6 +31543,12 @@ TEST(CaptureFirstRunGuideTest, VisibilityGateLayoutNonOverlapAndClickActions) {
     const auto rFine = applyFirstRunGuideClick(FirstRunGuideHit::GranularityFine, opts, clickSt, true);
     EXPECT_TRUE(rFine.consumed && rFine.granularityChanged);
     EXPECT_EQ(opts.elementDetectGranularity, "fine");
+
+    const auto rPin = applyFirstRunGuideClick(FirstRunGuideHit::AfterPin, opts, clickSt, true);
+    EXPECT_TRUE(rPin.consumed && rPin.afterActionChanged);
+    EXPECT_EQ(rPin.newAfterAction, "pin");
+    EXPECT_EQ(opts.afterSelectionAction, "pin");
+    EXPECT_EQ(rPin.toastMessage, L"框选松手后：屏幕贴图");
 
     const auto rOcr = applyFirstRunGuideClick(FirstRunGuideHit::AfterOcr, opts, clickSt, true);
     EXPECT_TRUE(rOcr.consumed && rOcr.afterActionChanged);

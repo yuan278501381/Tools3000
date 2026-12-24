@@ -40,27 +40,27 @@
     "ocr": "OCR & Dịch thuật",
     "history": "Lịch sử chụp",
     "gesture": "Cử chỉ chuột",
-    "hotcorner": "Góc kích hoạt",
-    "search": "Tìm kiếm tệp",
-    "stats": "Thống kê",
+    "hotcorner": "Góc & cạnh kích hoạt",
+    "search": "Tìm kiếm toàn cục",
+    "stats": "Thống kê phím",
     "plugins": "Mô-đun",
-    "settings": "Cài đặt",
-    "about": "Giới thiệu",
+    "settings": "Chung",
+    "about": "Giới thiệu & Cập nhật",
     "ai_assistant": "Trợ lý AI",
     "color_picker": "Lấy mã màu",
     "clipboard_manager": "Bảng nhớ tạm Pro",
     "markdown_preview": "Xem nhanh Markdown",
     "keycast": "Hiển thị phím bấm",
-    "spotlight": "Hiệu ứng chuột",
-    "dialog_enhancer": "Hỗ trợ hộp thoại tệp",
+    "spotlight": "Đèn chiếu & Hiệu ứng chuột",
+    "dialog_enhancer": "Trợ lý hộp thoại",
     "remote_boost": "Tăng tốc điều khiển từ xa",
     "picasa_viewer": "Trình xem ảnh Picasa",
-    "clipboard": "Lịch sử Bảng nhớ tạm",
+    "clipboard": "Lịch sử bảng nhớ tạm",
     "file_locksmith": "Mở khóa tệp đang bị chiếm",
-    "text_expander": "Mở rộng văn bản",
-    "performance": "Chính sách bộ nhớ",
+    "text_expander": "Cụm từ nhanh",
+    "performance": "Hiệu năng & Bộ nhớ",
     "window_manager": "Quản lý cửa sổ",
-    "keyboard_remapper": "Ánh xạ bàn phím",
+    "keyboard_remapper": "Ánh xạ phím & chuột",
     "hotkeys": "Phím tắt",
     "backup": "Sao lưu & Đồng bộ"
   },
@@ -89,7 +89,7 @@
     "text_expander": "Mở rộng từ khóa ngắn thành đoạn văn bản đầy đủ, ngày động và mẫu trên toàn hệ thống",
     "performance": "Quản trị bộ nhớ thích ứng phần cứng, giới hạn mức trần và kỳ vọng thu hồi tự động",
     "window_manager": "Chia cửa sổ trực quan SnapZones, Không gian làm việc, Chuyển cửa sổ nhanh và các tiện ích cửa sổ gọn nhẹ",
-    "keyboard_remapper": "Ánh xạ lại phím và Phím tắt, chạy ngầm ứng dụng/công cụ CLI và dùng CapsLock làm lớp điều hướng",
+    "keyboard_remapper": "Ánh xạ phím, nút chuột/nút hông, lớp siêu phím CapsLock, macro nhiều bước và cấu hình theo ứng dụng",
     "hotkeys": "Xem, tùy chỉnh Phím tắt, kiểm tra xung đột và loại trừ ứng dụng tại một nơi",
     "backup": "Gói sao lưu .t3kpack cục bộ, đồng bộ đám mây 3 kênh, mã hóa E2EE & di chuyển dữ liệu"
   },
@@ -148,7 +148,7 @@
     "regionGlobal": "Toàn cầu",
     "regionChina": "Trung Quốc đại lục",
     "regionJapan": "Nhật Bản",
-    "title": "Cài đặt chung",
+    "title": "Chung",
     "behavior": "Hành vi hệ thống",
     "autoStart": "Tự động khởi chạy",
     "autoStartDesc": "Khởi chạy ngầm với quyền Quản trị viên sau 10 giây khi hệ thống ổn định (Không tranh chấp I/O)",
@@ -458,7 +458,7 @@
     "trayFeatureRecording": "Bắt đầu / Dừng quay màn hình",
     "trayFeatureOcr": "OCR ngoại tuyến",
     "trayFeaturePinPaste": "Ghim bảng tạm lên màn hình",
-    "trayFeatureClipboard": "Lịch sử bảng tạm",
+    "trayFeatureClipboard": "Lịch sử bảng nhớ tạm",
     "trayFeatureSearch": "Tìm kiếm nhanh",
     "trayFeatureTranslate": "Dịch nhanh",
     "trayFeaturePauseGesture": "Tạm dừng / Tiếp tục cử chỉ",
@@ -534,7 +534,7 @@
         "description": "Ảnh chụp màn hình kèm chú thích, ảnh ghim màn hình, Chụp cuộn trang, studio Quay màn hình thu phóng tự động, OCR ngoại tuyến đa ngôn ngữ & Dịch trực tiếp tại chỗ."
       },
       "search": {
-        "name": "Tìm kiếm tệp nhanh",
+        "name": "Tìm kiếm toàn cục",
         "description": "Tìm kiếm hợp nhất tính bằng mili giây trên tệp, toàn văn tài liệu/mã nguồn, ứng dụng đã cài, dấu trang trình duyệt & lệnh hệ thống, hỗ trợ ngủ đông 0 MB khi nhàn rỗi."
       },
       "keycast": {
@@ -542,15 +542,15 @@
         "description": "Hiển thị phím tắt trực tiếp trên màn hình để hướng dẫn, thuyết trình và phát trực tiếp."
       },
       "dialogenhancer": {
-        "name": "Trợ lý hộp thoại tệp",
+        "name": "Trợ lý hộp thoại",
         "description": "Nhấn Ctrl+G trong hộp thoại Mở/Lưu để nhảy thẳng tới thư mục Explorer đang mở, Ctrl+Shift+G để tìm kiếm trực tiếp cùng bộ nhớ đường dẫn riêng cho từng ứng dụng."
       },
       "dialog_enhancer": {
-        "name": "Trợ lý hộp thoại tệp",
+        "name": "Trợ lý hộp thoại",
         "description": "Nhấn Ctrl+G trong hộp thoại Mở/Lưu để nhảy thẳng tới thư mục Explorer đang mở, Ctrl+Shift+G để tìm kiếm trực tiếp cùng bộ nhớ đường dẫn riêng cho từng ứng dụng."
       },
       "spotlight": {
-        "name": "Trình chiếu chuột & Hiệu ứng",
+        "name": "Đèn chiếu & Hiệu ứng chuột",
         "description": "Nhấn đúp Ctrl để thu phóng tương tác mượt mà (vẫn nhấp và gõ bình thường), đèn rọi con trỏ, gợn sóng khi nhấp & vệt chuyển động."
       },
       "remote_boost": {
@@ -566,7 +566,7 @@
         "description": "Trình xem ảnh Picasa gọn nhẹ tái hiện bằng Rust + Direct2D (chỉ tập trung xem ảnh nhanh & hiệu ứng cổ điển, không phải toàn bộ bộ Google Picasa). Mặc định tắt; tự động liên kết mọi định dạng ảnh được hỗ trợ khi bật."
       },
       "clipboard": {
-        "name": "Lịch sử Bảng nhớ tạm",
+        "name": "Lịch sử bảng nhớ tạm",
         "description": "Trình quản lý Bảng nhớ tạm bền vững nền tảng Rust, giữ nguyên dữ liệu sau khi khởi động lại, tôn trọng cờ bảo mật của trình quản lý mật khẩu và chuyển thẳng ảnh sang Ghim / OCR / Dịch."
       },
       "file_locksmith": {
@@ -574,7 +574,7 @@
         "description": "Tích hợp menu chuột phải Explorer không thường trú để kiểm tra và mở khóa tệp hoặc thư mục đang bị chiếm với 0 MB bộ nhớ nền. Mặc định tắt."
       },
       "text_expander": {
-        "name": "Mở rộng văn bản",
+        "name": "Cụm từ nhanh",
         "description": "Bộ mở rộng đoạn văn bản toàn hệ thống hỗ trợ macro ngày/Bảng nhớ tạm/vị trí con trỏ, bảo vệ riêng tư trình quản lý mật khẩu và không làm bẩn lịch sử Bảng nhớ tạm. Sẵn sàng dùng ngay và gỡ hook sạch sẽ với 0 MB RAM khi tắt."
       },
       "quick_look": {
@@ -586,8 +586,8 @@
         "description": "Bộ Quản lý cửa sổ mô-đun bằng Rust gồm chia lưới SnapZones, nhập bố cục PowerToys, Không gian làm việc, Chuyển cửa sổ nhanh, Luôn ở trên cùng, Độ mờ, kéo bằng Alt, Viền tiêu điểm và công cụ Đa màn hình. Mặc định TẮT với 0 MB tiêu tốn."
       },
       "keyboard_remapper": {
-        "name": "Ánh xạ bàn phím",
-        "description": "Bộ Ánh xạ bàn phím hợp nhất bằng Rust hỗ trợ đổi phím đơn, đổi tổ hợp phím tắt, chạy CLI/ứng dụng kèm tham số không hiện cửa sổ đen và lớp điều hướng CapsLock tùy chọn toàn cục hoặc theo ứng dụng. Mặc định TẮT, không gắn hook."
+        "name": "Ánh xạ phím & chuột",
+        "description": "Công cụ ánh xạ phím và chuột hợp nhất: đổi phím đơn/tổ hợp, nút chuột/nút hông, lớp CapsLock, macro nhiều bước và cấu hình theo ứng dụng. Mặc định tắt, không chiếm tài nguyên."
       }
     },
     "title": "Mô-đun & Phần mở rộng",
@@ -878,8 +878,8 @@
     "pinToolbarShowAnnotateTitle": "Hiển thị nút \"Chỉnh sửa / Chú thích\"",
     "pinToolbarShowOcrTitle": "Hiển thị nút \"Trích xuất văn bản (OCR)\"",
     "pinToolbarShowTranslateTitle": "Hiển thị nút \"Dịch tại chỗ\"",
-    "contextMenuPinImageTitle": "Menu chuột phải Explorer \"Ghim ảnh lên màn hình\"",
-    "contextMenuPinImageDesc": "Thêm lệnh \"Ghim ảnh lên màn hình\" cho tệp ảnh trong Windows Explorer (HKCU theo người dùng, có hiệu lực ngay)",
+    "contextMenuPinImageTitle": "Menu chuột phải ảnh \"Ghim lên màn hình\"",
+    "contextMenuPinImageDesc": "Thêm mục \"Ghim lên màn hình\" vào menu chuột phải tệp ảnh trong Windows Explorer (chỉ HKCU, áp dụng ngay)",
     "pinBorderStyleTitle": "Kiểu viền ghim ảnh",
     "pinBorderStyleDesc": "Điều chỉnh cách hiển thị viền phát sáng bên ngoài khi nghỉ và khi lấy nét; luôn ẩn hoàn toàn khỏi ảnh chụp màn hình",
     "pinBorderStyleSoftGlow": "Bóng nổi + Sáng khi chọn (Khuyên dùng)",
@@ -1865,7 +1865,7 @@
     "closeTabPolicySmartClose": "Đóng thông minh (đóng cửa sổ không có thẻ)"
   },
   "hotcorner": {
-    "title": "Góc kích hoạt màn hình",
+    "title": "Góc & cạnh kích hoạt",
     "enabled": "Bật Góc kích hoạt",
     "enabledDesc": "Kích hoạt hành động đã chọn khi đưa con trỏ dừng tại góc màn hình",
     "autoBypassFullscreen": "Không làm phiền khi toàn màn hình",
@@ -2120,7 +2120,7 @@
     "noTarget": "Chưa đặt mục tiêu khớp"
   },
   "stats": {
-    "title": "Thống kê",
+    "title": "Thống kê phím",
     "dailyTitle": "Hoạt động gần đây",
     "totalKeys": "Số phím hôm nay",
     "mouseClicks": "Số lần nhấp hôm nay",
@@ -2234,7 +2234,7 @@
     "versionDismissedToast": "Đã bỏ qua thông báo cập nhật cho {{version}}",
     "viewChangelogShort": "Xem ghi chú phát hành",
     "viewUpdate": "Xem cập nhật",
-    "openPerformancePageBtn": "Chính sách bộ nhớ",
+    "openPerformancePageBtn": "Hiệu năng & Bộ nhớ",
     "techStackSummary": "Vi nhân lõi kép thuần C++20 & Rust · Nhấp để xem tất cả {{count}} phần phụ thuộc & ghi công",
     "viewChangelogBtn": "Nhật ký thay đổi",
     "openCompareFailed": "Không thể mở trang so sánh tính năng & đo hiệu năng",
@@ -2411,7 +2411,7 @@
     "featureStudioDesc": "Tự thu phóng mượt khi nhấp, cắt theo dạng sóng âm & xuất MP4/GIF chỉ 1 nhấp",
     "searchSyntaxLabel": "Tiền tố tìm kiếm đa năng",
     "searchSyntaxQuickLook": "Xem trước QuickLook",
-    "shortcutClipboard": "Lịch sử Bảng nhớ tạm",
+    "shortcutClipboard": "Lịch sử bảng nhớ tạm",
     "shortcutPin": "Ghim từ Bảng nhớ tạm",
     "shortcutTranslate": "Dịch nhanh vùng chọn",
     "shortcutDialogJump": "Nhảy nhanh thư mục hộp thoại",
@@ -2468,7 +2468,7 @@
     "confirmRecycle": "Chuyển mục này vào Thùng rác?",
     "recycled": "Đã chuyển vào Thùng rác",
     "recycleFailed": "Không thể chuyển vào Thùng rác. Hãy kiểm tra trong File Explorer.",
-    "title": "Tìm kiếm tệp nhanh",
+    "title": "Tìm kiếm toàn cục",
     "placeholder": "Tìm tên tệp, ký tự đại diện (*.txt), ext:png hoặc từ khóa... [Dùng content: để tìm nội dung]",
     "serviceUnavailable": "Dịch vụ chỉ mục tệp hiện không khả dụng. Hãy sửa chữa hoặc cài lại Tools3000 để khôi phục tìm kiếm tức thì.",
     "serviceStartingTitle": "Đang kết nối tới Công cụ lập chỉ mục tệp...",
@@ -3261,7 +3261,7 @@
     "liveRefreshDesc": "Tự động làm mới tại chỗ danh sách kết quả đang mở khi có tệp được tạo, đổi tên hoặc xóa qua giám sát NTFS USN. Hoàn toàn không thăm dò nền khi cửa sổ tìm kiếm ẩn.",
     "tabExternal": "CLI & Tác nhân AI (MCP)",
     "tabSyntaxCombined": "Cú pháp tìm kiếm & Regex",
-    "enableSearchTitle": "Bật tìm kiếm tệp tức thì",
+    "enableSearchTitle": "Bật Tìm kiếm toàn cục",
     "enableSearchDesc": "Tìm tên tệp, Pinyin và nội dung trên NTFS theo yêu cầu; tắt để gỡ điểm vào tìm kiếm và phím tắt",
     "groupMatchBehavior": "Khớp truy vấn & Mặc định",
     "groupMixAndDisplay": "Xếp hạng đa nguồn & Hiển thị",
@@ -3389,7 +3389,7 @@
     "pillWindowManager": "Cửa sổ",
     "pillWindowManagerFullDesc": "Quản lý cửa sổ (Chia ô SnapZones, không gian làm việc, chuyển cửa sổ nhanh và luôn hiển thị trên cùng)",
     "pillKeyboardRemapper": "Đổi phím",
-    "pillKeyboardRemapperFullDesc": "Ánh xạ bàn phím (Ánh xạ phím/phím tắt, khởi chạy CLI im lặng và lớp CapsLock)",
+    "pillKeyboardRemapperFullDesc": "Ánh xạ phím & chuột (phím, nút chuột/nút hông, macro & lớp CapsLock)",
     "pillQuickLook": "Xem trước",
     "pillQuickLookFullDesc": "QuickLook (Nhấn phím Space trong File Explorer, Màn hình nền hoặc Tìm kiếm để xem trước tệp)",
     "openTodo": "Danh sách việc cần làm",
@@ -3399,7 +3399,7 @@
   "dialog": {
     "title": "Trình nâng cao hộp thoại tệp",
     "generalGroup": "Cài đặt chung",
-    "enable": "Bật Trình nâng cao hộp thoại",
+    "enable": "Bật Trợ lý hộp thoại",
     "enableDesc": "Nâng cao hộp thoại Mở/Lưu tệp với tính năng ghi nhớ đường dẫn và điều hướng nhanh",
     "perAppMemory": "Ghi nhớ đường dẫn theo ứng dụng",
     "perAppMemoryDesc": "Ghi nhớ thư mục đã chọn gần nhất cho từng ứng dụng (như Word, Excel, VS Code) và tự động khôi phục",
@@ -3456,10 +3456,10 @@
     "contextMenuAddFavoriteDesc": "Lưu nhanh thư mục vào danh sách yêu thích của Trợ lý Hộp thoại ngay từ menu chuột phải Explorer (mặc định tắt)"
   },
   "spotlight": {
-    "title": "Hiệu ứng & Trình chiếu chuột",
+    "title": "Đèn chiếu & Hiệu ứng chuột",
     "subtitle": "Tiêu điểm con trỏ Spotlight, hiệu ứng gợn sóng khi nhấp và vệt chuyển động phục vụ trình chiếu và quay màn hình.",
     "resetDefaults": "Khôi phục mặc định",
-    "mainToggle": "Bật Hiệu ứng & Trình chiếu chuột",
+    "mainToggle": "Bật Đèn chiếu & Hiệu ứng chuột",
     "mainToggleDesc": "Bật tiêu điểm con trỏ Spotlight, hiệu ứng gợn sóng khi nhấp và vệt chuyển động.",
     "pluginDesc": "Tiêu điểm con trỏ Spotlight, hiệu ứng gợn sóng khi nhấp và vệt chuyển động phục vụ trình chiếu và quay màn hình.",
     "autoBypassFullscreen": "Không làm phiền khi toàn màn hình",
@@ -3710,7 +3710,7 @@
     "engineStatus": "Xem nhanh Tools3000 QuickLook",
     "copied": "Đã sao chép",
     "pinImage": "Ghim ảnh",
-    "pinImageTitle": "Ghim ảnh lên màn hình (P)",
+    "pinImageTitle": "Ghim lên màn hình (P)",
     "pinned": "Đã ghim",
     "truncatedNotice": "Chỉ hiển thị 256 KB đầu tiên để xem nhanh tức thì.",
     "openFullFile": "Mở toàn bộ tệp",
@@ -4124,7 +4124,7 @@
     "windowModeOptionOverlay": "Lớp phủ nổi (Khuyên dùng)",
     "windowModeOptionWindowed": "Cửa sổ kéo thả (Ghi nhớ kích thước & vị trí)",
     "defaultWindowModeSaveFailed": "Lưu chế độ khởi động mặc định thất bại",
-    "shortcutPin": "Ghim ảnh hiện tại lên màn hình"
+    "shortcutPin": "Ghim lên màn hình (Pin)"
   },
   "picasa": {
     "contextMenuOpenImageTitle": "Menu chuột phải ảnh Explorer: \"Mở bằng Picasa Viewer\"",
@@ -4266,7 +4266,7 @@
     "binaryPathLabel": "Tệp CLI được phát hiện:"
   },
   "clipboard": {
-    "popupTitle": "Bảng nhớ tạm",
+    "popupTitle": "Lịch sử bảng nhớ tạm",
     "searchPlaceholder": "Tìm lịch sử, mã màu, đường dẫn hoặc ứng dụng nguồn...",
     "clearSearch": "Xóa tìm kiếm",
     "closeWindow": "Đóng",
@@ -4686,7 +4686,7 @@
     "fieldTrigger": "Từ khóa kích hoạt",
     "fieldTriggerHint": "Thêm tiền tố ; hoặc / để tránh kích hoạt nhầm khi gõ",
     "heroDesc": "Mở rộng từ khóa ngắn thành đoạn văn bản đầy đủ, ngày động, mẫu Bảng nhớ tạm và khối mã định vị con trỏ trên mọi ứng dụng Windows. Có thể tắt bất kỳ lúc nào mà không để lại hook.",
-    "heroTitle": "Mở rộng văn bản toàn hệ thống",
+    "heroTitle": "Cụm từ nhanh",
     "hitCount": "{{count}} lần dùng",
     "importBtn": "Nhập JSON",
     "importFailedToast": "Không thể nhập quy tắc đoạn mẫu",
@@ -5563,7 +5563,7 @@
     "contextualScopeSearch": "Trong cửa sổ tìm kiếm"
   },
   "keyboardRemapper": {
-    "heroTitle": "Ánh xạ bàn phím",
+    "heroTitle": "Ánh xạ phím & chuột",
     "heroDesc": "Ánh xạ lại phím đơn và phím tắt, chạy ngầm chương trình hoặc lệnh CLI kèm tham số, hoặc dùng CapsLock làm lớp điều hướng hàng phím chính — trên toàn hệ thống hoặc theo từng ứng dụng.",
     "statusActive": "Đang hoạt động",
     "statusDisabled": "Đã tắt (Không dùng Hook)",
@@ -5701,7 +5701,8 @@
     "passthroughShortcutsDesc": "Phím vật lý hoặc tổ hợp trong danh sách này luôn đi qua nguyên vẹn bất kể ứng dụng đang mở — lý tưởng cho phím tắt toàn cục của công cụ chụp ảnh hoặc tiện ích nền (như SnowShot).",
     "passthroughPlaceholder": "Nhấp và nhấn phím hoặc tổ hợp phím (vd: F1, Ctrl+Alt+A)",
     "noPassthroughShortcuts": "Chưa cấu hình phím tắt đi thẳng toàn cục",
-    "removePassthroughAria": "Xóa {{shortcut}}"
+    "removePassthroughAria": "Xóa {{shortcut}}",
+    "keyboardTabLabel": "Ánh xạ bàn phím"
   },
   "builtinCommandPicker": {
     "placeholder": "Chọn lệnh tích hợp",
@@ -5989,8 +5990,8 @@
     "schema_0256": "Các ứng dụng độc quyền toàn màn hình tự động tránh các phím nóng ảnh chụp màn hình",
     "schema_0257": "Ngăn chặn việc vô tình chạm vào phím nóng ảnh chụp màn hình trong các trò chơi toàn màn hình",
     "schema_0258": "Phím tắt hành động trong giao diện chụp màn hình",
-    "schema_0259": "Phím tắt \"Băng vào màn hình\" trong ảnh chụp màn hình",
-    "schema_0260": "Dán màn hình hiện tại vào phía trước màn hình nền ở trạng thái lựa chọn hoặc chú thích (Ctrl+T mặc định)",
+    "schema_0259": "Phím tắt \"Ghim lên màn hình\" khi chụp",
+    "schema_0260": "Ghim vùng chọn hoặc chú thích hiện tại lên trên cùng màn hình (mặc định Ctrl+T)",
     "schema_0261": "Phím tắt \"Trích xuất văn bản (OCR)\" trong ảnh chụp màn hình",
     "schema_0262": "Xác định trực tiếp văn bản trong vùng ở trạng thái lựa chọn (Ctrl+O mặc định)",
     "schema_0263": "Phím tắt \"Dịch tại chỗ\" trong ảnh chụp màn hình",
@@ -6075,7 +6076,7 @@
     "schema_0342": "Thanh công cụ bản đồ dẫn thẳng đến lối vào nhận dạng toàn văn",
     "schema_0343": "Thanh công cụ di chuột hiển thị nút \"Dịch tại chỗ\"",
     "schema_0344": "Truy cập trực tiếp vào phạm vi bản đồ dịch từ thanh công cụ bản đồ",
-    "schema_0345": "Nhấp chuột phải vào hình ảnh trong Explorer và nhấp vào \"Dán vào màn hình\"",
+    "schema_0345": "Menu chuột phải ảnh \"Ghim lên màn hình\"",
     "schema_0346": "Thêm mục \"Ghim lên màn hình\" vào menu chuột phải tệp ảnh Explorer (mặc định tắt, HKCU, tự gom vào menu con Tools3000 khi bật nhiều mục cùng loại)",
     "schema_0347": "Xoay vòng lựa chọn lịch sử",
     "schema_0348": "Xoay phím chọn lịch sử khi chụp ảnh màn hình",
@@ -6455,7 +6456,7 @@
     "schema_0722": "Kích hoạt công cụ sơ đồ bàn phím",
     "schema_0723": "Móc bàn phím cấp thấp ánh xạ lại thời gian thực của các phím đơn, tổ hợp phím và lớp siêu phím CapsLock",
     "schema_0724": "Phím nóng chú thích và hành vi của cửa sổ",
-    "schema_0725": "Phím tắt tìm kiếm nhanh toàn cầu",
+    "schema_0725": "Phím tắt mở Tìm kiếm toàn cục",
     "schema_0726": "Tim kiem tuc thi tep, ung dung, dau trang va noi dung (ho tro Win+S)",
     "schema_0727": "Giới hạn thư mục hiện tại ở các phím tắt tìm kiếm nhanh",
     "schema_0728": "Chỉ tìm kiếm các tệp trong thư mục hiện tại bằng một cú nhấp chuột trong trình quản lý tài nguyên",
@@ -6866,7 +6867,7 @@
     "core_modals_0125": "Vui lòng điền ít nhất một trong \"Tiêu đề câu hỏi\" hoặc \"Mô tả chi tiết\"",
     "core_modals_0126": "Chế độ xem trước độc lập không thể đóng gói nhật ký chẩn đoán cục bộ",
     "core_modals_0127": "Hướng dẫn cho người mới đã hoàn thành và có thể mở lại bất cứ lúc nào ở phía dưới bên trái",
-    "core_modals_0128": "Tìm kiếm nhanh toàn cầu",
+    "core_modals_0128": "Tìm kiếm toàn cục",
     "core_modals_0129": "Ảnh chụp màn hình và chú thích khu vực",
     "core_modals_0130": "Dán hình ảnh trực tiếp vào clipboard",
     "core_modals_0131": "Nhận dạng văn bản ngoại tuyến (OCR)",
@@ -8023,7 +8024,7 @@
     "search_0391": "Loại trừ thư mục chứa tệp",
     "search_0392": "Loại trừ thư mục đánh dấu \"{{folder}}\"",
     "search_0393": "Ẩn tất cả các dấu trang từ \"{{browser}}\"",
-    "search_0394": "Dán hình ảnh lên màn hình",
+    "search_0394": "Ghim ảnh lên màn hình",
     "search_0395": "Sao chép thực thể tệp",
     "search_0396": "Tên tệp đã được sao chép vào bảng tạm",
     "search_0397": "Sao chép đường dẫn thư mục cha",
@@ -8041,7 +8042,7 @@
     "search_0409": "Xem nhanh",
     "search_0410": "Định vị thư mục",
     "search_0411": "Chỉnh sửa bằng Notepad",
-    "search_0412": "Dán hình ảnh ra màn hình với một cú nhấp",
+    "search_0412": "Ghim nhanh lên màn hình",
     "search_0413": "Chọn bất kỳ kết quả tìm kiếm \n nào để xem thông tin meta, trích dẫn toàn văn và hành động nhanh",
     "search_0414": "Thư mục đã chọn: {{path}}",
     "search_0415": "· Chọn {{idx}}/{{total}}{{size}}",
@@ -8133,18 +8134,18 @@
     "system_0006": "Ứng dụng danh sách công việc lưu trữ cục bộ thuần túy, hỗ trợ ghim độc lập thanh tác vụ và nhập không mất dữ liệu Microsoft To Do",
     "system_0007": "Cử chỉ chuột và các góc kích hoạt",
     "system_0008": "Cử chỉ theo phạm vi ứng dụng, 17 bộ kích hoạt cần điều khiển con lăn chuột và bốn góc màn hình kích hoạt nhanh",
-    "system_0009": "Mở rộng cụm từ nhanh",
+    "system_0009": "Cụm từ nhanh",
     "system_0010": "Tự động mở rộng chữ viết tắt tùy chỉnh, 15 mẫu macro động và tránh trình quản lý mật khẩu an toàn",
     "system_0011": "Quản lý cửa sổ (WindowKit)",
     "system_0012": "SnapZones chia màn hình nam châm, Workspaces ảnh chụp nhanh khu vực làm việc, Quick Switch chuyển cửa sổ và luôn ở trên",
-    "system_0013": "Bản đồ phím và lớp phím siêu",
-    "system_0014": "Bản đồ phím đơn / tổ hợp theo ứng dụng và lớp định hướng công thái học CapsLock",
+    "system_0013": "Ánh xạ phím & chuột",
+    "system_0014": "Ánh xạ bàn phím & nút chuột/nút hông theo ứng dụng, lớp CapsLock và macro nhiều bước",
     "system_0015": "NTFS MFT tìm kiếm toàn bộ ổ đĩa, tìm kiếm nội dung, ghép Pinyin và quản lý bộ nhớ theo nhu cầu bật/tắt",
     "system_0016": "Thanh điều hướng yêu thích trong hộp thoại mở/lưu, tìm kiếm tức thì nhúng và nhớ đường dẫn theo ứng dụng",
     "system_0017": "Định vị nhanh trong menu chuột phải và mở khóa các tệp hoặc thư mục bị khóa bởi tiến trình",
     "system_0018": "Xem trước nhanh bằng phím cách (QuickLook)",
     "system_0019": "Nhấn Space để xem trước tức thì tài liệu, mã nguồn và hình ảnh trong Explorer, hộp thoại chọn tệp và trình quản lý tệp bên thứ ba",
-    "system_0020": "Picasa Trình Xem Ảnh Nhanh",
+    "system_0020": "Trình xem ảnh Picasa",
     "system_0021": "Trải nghiệm xem ảnh nổi không viền cổ điển, hỗ trợ 41 định dạng hình ảnh phổ biến/RAW/HDR",
     "system_0022": "Hiển thị phím (Keycast)",
     "system_0023": "Hiển thị HUD tổ hợp phím cơ khí khi trình bày, giảng dạy hoặc quay màn hình",
@@ -8233,7 +8234,7 @@
     "system_0106": "Môi trường chạy và thư mục dữ liệu",
     "system_0107": "Chế độ cài đặt tiêu chuẩn",
     "system_0108": "{{name}} · {{v2}} · Bộ nhớ hiện tại của máy chủ {{size}} MB",
-    "system_0109": "Quản lý hiệu năng và bộ nhớ",
+    "system_0109": "Hiệu năng & Bộ nhớ",
     "system_0110": "Thư mục cấu hình và dữ liệu: {{data_dir}}",
     "system_0111": "Mở các thông số thư mục, ví dụ \"{path}\"",
     "system_0112": "Chọn các thông số tệp, ví dụ /select,\"{path}\"",
@@ -8788,7 +8789,7 @@
     "system_0661": "Đã mở GPL-3.0 trong trình duyệt",
     "system_0662": "Đã mở SignPath.io trong trình duyệt",
     "system_0663": "Đã mở SignPath Foundation trong trình duyệt",
-    "media_0001": "Dán hình lên màn hình",
+    "media_0001": "Ghim lên màn hình",
     "media_0002": "Cuộn chụp màn hình dài",
     "media_0003": "Xanh thiên thanh",
     "media_0004": "Xanh ngọc bích",
@@ -9287,7 +9288,7 @@
     "media_0497": "Đã bật tự động tránh cho trình quản lý mật khẩu và terminal bảo mật",
     "media_0498": "Ứng dụng nhạy cảm tự động tránh hiện đã tắt",
     "media_0499": "Bạn đã tắt công tắc \"Tự động tránh trình quản lý mật khẩu và thiết bị đầu cuối bảo mật\" ở trên; tính năng bảo vệ xử lý nhạy cảm tích hợp bên dưới tạm thời bị vô hiệu hóa; Khuyến nghị giữ chức năng này để tránh nhập nhầm từ khi nhập mật khẩu.",
-    "media_0500": "Không tìm thấy cụm lắp ráp Rapid Viewer Picasa",
+    "media_0500": "Không tìm thấy thành phần Trình xem ảnh Picasa",
     "media_0501": "Vui lòng kiểm tra tính toàn vẹn của thư mục cài đặt hoặc liệu nó đã bị phần mềm bảo mật cô lập chưa; Sau khi sửa chữa, nhấp vào \"Làm mới trạng thái\" bên dưới để khôi phục.",
     "media_0502": "Quản lý liên kết định dạng hình ảnh",
     "media_0503": "{{reg_cnt}} / {{supported_cnt}} đã được liên kết",

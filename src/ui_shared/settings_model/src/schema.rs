@@ -306,11 +306,11 @@ pub const PAGES: &[PageDef] = &[
     PageDef { id: "ocr", label_key: "nav.ocr", subtitle_key: "navSubtitle.ocr", fallback_zh: "文本识别与翻译", fallback_en: "OCR & Translate", sub_fallback_zh: "高精度离线 PP-OCRv6、三通道划词与截屏翻译及离线模型管理", sub_fallback_en: "Offline PP-OCRv6, multi-channel translation & offline model downloads", category: PageCategory::CoreTools, icon_id: "scan-text", tone_hex: "#10b981", requires_plugin: Some("capture") },
     PageDef { id: "clipboard", label_key: "nav.clipboard", subtitle_key: "navSubtitle.clipboard", fallback_zh: "历史剪贴板", fallback_en: "Clipboard History", sub_fallback_zh: "5000 条本地持久化历史、顺序粘贴队列、多屏定位与隐私保护", sub_fallback_en: "5000-item persistent history, paste queue, multi-monitor placement & privacy", category: PageCategory::CoreTools, icon_id: "clipboard-list", tone_hex: "#0ea5e9", requires_plugin: Some("clipboard") },
     PageDef { id: "gesture", label_key: "nav.gesture", subtitle_key: "navSubtitle.gesture", fallback_zh: "鼠标手势", fallback_en: "Mouse Gestures", sub_fallback_zh: "按目标管理手势规则与触发方式、自定义轨迹外观与防误触兼容", sub_fallback_en: "Scoped gesture rules, trigger pills, trail style & anti-mistouch guards", category: PageCategory::CoreTools, icon_id: "mouse", tone_hex: "#8b5cf6", requires_plugin: Some("gesture") },
-    PageDef { id: "hotcorner", label_key: "nav.hotcorner", subtitle_key: "navSubtitle.hotcorner", fallback_zh: "屏幕触发角与贴边", fallback_en: "Hot Corners & Edges", sub_fallback_zh: "在屏幕四角与四条边缘通过悬停、点击或滚轮毫秒级触发动作，支持多屏独立配置", sub_fallback_en: "Trigger commands via hover, click, or scroll on screen corners and edges with per-monitor rules", category: PageCategory::CoreTools, icon_id: "monitor-up", tone_hex: "#f59e0b", requires_plugin: Some("gesture") },
+    PageDef { id: "hotcorner", label_key: "nav.hotcorner", subtitle_key: "navSubtitle.hotcorner", fallback_zh: "触发角与贴边", fallback_en: "Hot Corners & Edges", sub_fallback_zh: "在屏幕四角与四条边缘通过悬停、点击或滚轮毫秒级触发动作，支持多屏独立配置", sub_fallback_en: "Trigger commands via hover, click, or scroll on screen corners and edges with per-monitor rules", category: PageCategory::CoreTools, icon_id: "monitor-up", tone_hex: "#f59e0b", requires_plugin: Some("gesture") },
     PageDef { id: "text_expander", label_key: "nav.text_expander", subtitle_key: "navSubtitle.text_expander", fallback_zh: "快捷短语", fallback_en: "Text Expander", sub_fallback_zh: "自定义缩写展开、15 枚动态宏模板、体验沙盒与密码管理器避让", sub_fallback_en: "Abbreviation snippets, 15 dynamic macros, live sandbox & privacy guard", category: PageCategory::CoreTools, icon_id: "text-cursor-input", tone_hex: "#6366f1", requires_plugin: Some("text_expander") },
     PageDef { id: "window_manager", label_key: "nav.window_manager", subtitle_key: "navSubtitle.window_manager", fallback_zh: "窗口管理", fallback_en: "Window Manager", sub_fallback_zh: "SnapZones 磁吸分屏、Workspaces 多屏工作区、Quick Switch 与窗口轻工具", sub_fallback_en: "SnapZones layouts, Workspaces snapshots, Quick Switch & window tools", category: PageCategory::CoreTools, icon_id: "layout-grid", tone_hex: "#0ea5e9", requires_plugin: Some("window_manager") },
-    PageDef { id: "keyboard_remapper", label_key: "nav.keyboard_remapper", subtitle_key: "navSubtitle.keyboard_remapper", fallback_zh: "键盘映射", fallback_en: "Keyboard Remapper", sub_fallback_zh: "分应用单键/快捷键重映射、CapsLock 超键层与 6 态输出动作", sub_fallback_en: "Per-app single/combo remapping, CapsLock super layer & 6 output actions", category: PageCategory::CoreTools, icon_id: "keyboard-remap", tone_hex: "#8b5cf6", requires_plugin: Some("keyboard_remapper") },
-    PageDef { id: "search", label_key: "nav.search", subtitle_key: "navSubtitle.search", fallback_zh: "全局快速搜索", fallback_en: "Instant Search", sub_fallback_zh: "行为热键、排除目录、NTFS 服务监控、内存治理与 CLI/MCP 集成", sub_fallback_en: "Search hotkeys, exclusions, NTFS service, memory tuning & CLI/MCP", category: PageCategory::CoreTools, icon_id: "search", tone_hex: "#0284c7", requires_plugin: Some("search") },
+    PageDef { id: "keyboard_remapper", label_key: "nav.keyboard_remapper", subtitle_key: "navSubtitle.keyboard_remapper", fallback_zh: "键鼠映射", fallback_en: "Key & Mouse Remap", sub_fallback_zh: "分应用键盘改键、鼠标按键/侧键映射、CapsLock 超键层与多步宏", sub_fallback_en: "Per-app keyboard & mouse/side-button remapping, CapsLock super layer & multi-step macros", category: PageCategory::CoreTools, icon_id: "keyboard-remap", tone_hex: "#8b5cf6", requires_plugin: Some("keyboard_remapper") },
+    PageDef { id: "search", label_key: "nav.search", subtitle_key: "navSubtitle.search", fallback_zh: "全局搜索", fallback_en: "Instant Search", sub_fallback_zh: "行为热键、排除目录、NTFS 服务监控、内存治理与 CLI/MCP 集成", sub_fallback_en: "Search hotkeys, exclusions, NTFS service, memory tuning & CLI/MCP", category: PageCategory::CoreTools, icon_id: "search", tone_hex: "#0284c7", requires_plugin: Some("search") },
     PageDef { id: "dialog_enhancer", label_key: "nav.dialog_enhancer", subtitle_key: "navSubtitle.dialog_enhancer", fallback_zh: "对话框助手", fallback_en: "Dialog Enhancer", sub_fallback_zh: "文件对话框快捷跳转、内嵌即打即搜、工作区收藏夹与分应用路径记忆", sub_fallback_en: "File dialog quick jump, inline search, favorites & per-app memory", category: PageCategory::CoreTools, icon_id: "folder-symlink", tone_hex: "#3b82f6", requires_plugin: Some("dialog_enhancer") },
     PageDef { id: "file_locksmith", label_key: "nav.file_locksmith", subtitle_key: "navSubtitle.file_locksmith", fallback_zh: "文件占用解锁", fallback_en: "File Locksmith", sub_fallback_zh: "右键菜单集成与一键检测/解除被进程锁定的文件或目录", sub_fallback_en: "Explorer context menu integration & instant file lock inspector", category: PageCategory::CoreTools, icon_id: "lock-open", tone_hex: "#f59e0b", requires_plugin: Some("file_locksmith") },
     PageDef { id: "picasa_viewer", label_key: "nav.picasa_viewer", subtitle_key: "navSubtitle.picasa_viewer", fallback_zh: "Picasa 看图器", fallback_en: "Picasa Viewer", sub_fallback_zh: "经典浮动极速看图行为与 41 种常规/RAW/HDR 图像格式关联", sub_fallback_en: "Floating instant image viewer preferences & 41 format associations", category: PageCategory::CoreTools, icon_id: "image", tone_hex: "#f97316", requires_plugin: Some("picasa_viewer") },
@@ -320,7 +320,7 @@ pub const PAGES: &[PageDef] = &[
     PageDef { id: "remote_boost", label_key: "nav.remote_boost", subtitle_key: "navSubtitle.remote_boost", fallback_zh: "远程控制增强", fallback_en: "Remote Boost", sub_fallback_zh: "远程桌面热键隧道直通、输入法防卡死、一键急救冲刷与客户端白名单", sub_fallback_en: "RDP/ToDesk hotkey tunnel, IME sanitizer, stuck-key flush & whitelist", category: PageCategory::CoreTools, icon_id: "cast", tone_hex: "#14b8a6", requires_plugin: Some("remote_boost") },
     // ── 洞察与关于 (3 页) ────────────────────────────────────────────────────
     PageDef { id: "stats", label_key: "nav.stats", subtitle_key: "navSubtitle.stats", fallback_zh: "按键统计", fallback_en: "Key Statistics", sub_fallback_zh: "今日/历史敲击指标、周期趋势与 104/87/60 键机械键盘热力图", sub_fallback_en: "Daily & lifetime stats, trend history & keyboard heatmap", category: PageCategory::Insights, icon_id: "chart-column", tone_hex: "#22c55e", requires_plugin: None },
-    PageDef { id: "performance", label_key: "nav.performance", subtitle_key: "navSubtitle.performance", fallback_zh: "性能与内存治理", fallback_en: "Performance & Memory", sub_fallback_zh: "实时物理内存监控、跨硬件自适应档案与 22 项按需生命周期策略", sub_fallback_en: "Live memory telemetry, adaptive hardware tier & 22 lifecycle policies", category: PageCategory::Insights, icon_id: "memory-stick", tone_hex: "#06b6d4", requires_plugin: None },
+    PageDef { id: "performance", label_key: "nav.performance", subtitle_key: "navSubtitle.performance", fallback_zh: "性能与内存", fallback_en: "Performance & Memory", sub_fallback_zh: "实时物理内存监控、跨硬件自适应档案与 22 项按需生命周期策略", sub_fallback_en: "Live memory telemetry, adaptive hardware tier & 22 lifecycle policies", category: PageCategory::Insights, icon_id: "memory-stick", tone_hex: "#06b6d4", requires_plugin: None },
     PageDef { id: "about", label_key: "nav.about", subtitle_key: "navSubtitle.about", fallback_zh: "关于与更新", fallback_en: "About & Updates", sub_fallback_zh: "版本检查更新、离线更新日志、问题反馈、诊断日志与开源许可", sub_fallback_en: "Updates, offline release notes, feedback, logs & open-source license", category: PageCategory::Insights, icon_id: "info", tone_hex: "#6366f1", requires_plugin: None },
 ];
 
@@ -554,7 +554,7 @@ const CAP_FORMAT_CHOICES: &[ChoiceOption] = &[
 const CAP_AFTER_SELECT_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "toolbar", label_key: "", fallback_zh: "停留在工具栏（默认）", fallback_en: "Stay on Toolbar (Default)" },
     ChoiceOption { value: "copy", label_key: "", fallback_zh: "立即复制到剪贴板并退出", fallback_en: "Copy to Clipboard & Exit" },
-    ChoiceOption { value: "pin", label_key: "", fallback_zh: "立即贴图到屏幕", fallback_en: "Pin to Screen Immediately" },
+    ChoiceOption { value: "pin", label_key: "", fallback_zh: "立即屏幕贴图", fallback_en: "Pin to Screen Immediately" },
     ChoiceOption { value: "ocr", label_key: "", fallback_zh: "立即提取文字 (OCR)", fallback_en: "Extract Text (OCR) Immediately" },
     ChoiceOption { value: "translate", label_key: "", fallback_zh: "立即翻译选区", fallback_en: "Translate Selection Immediately" },
 ];
@@ -1150,7 +1150,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_hotkey!("cap-hk-repeat", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Repeat Last Capture", "重复上次选区截图", "Repeat Last Capture", "按上一次框选的精确像素区域瞬间复截", "Re-capture the exact last selection", "repeat capture region"),
     def_hotkey!("cap-hk-quick-fullscreen", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Quick Fullscreen Capture", "静默全屏截图", "Quick Fullscreen Capture", "跳过框选界面，直接将当前屏幕画面静默写入剪贴板或保存目录", "Silently capture the full screen directly without selection overlay", "quick fullscreen capture screenshot quanping jietu"),
     def_hotkey!("cap-hk-quick-window", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Quick Window Capture", "静默窗口截图", "Quick Window Capture", "跳过框选界面，直接静默截取当前活动窗口画面", "Silently capture the active window directly without selection overlay", "quick window capture screenshot chuangkou jietu"),
-    def_hotkey!("cap-hk-quick-pin", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Quick Pin Capture", "快速框选并立即贴图", "Quick Region Pin Capture", "框选松手后跳过工具栏直接贴到桌面最前（松手按住 Alt 可临时停留工具栏，默认未绑定）", "Pin selection immediately on mouse release without toolbar (hold Alt to stay on toolbar; unbound by default)", "quick pin capture screenshot tietu jietu"),
+    def_hotkey!("cap-hk-quick-pin", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Quick Pin Capture", "快速框选并立即贴图", "Quick Region Pin Capture", "框选松手后跳过工具栏直接贴到屏幕置顶（松手按住 Alt 可临时停留工具栏，默认未绑定）", "Pin selection immediately on mouse release without toolbar (hold Alt to stay on toolbar; unbound by default)", "quick pin capture screenshot tietu jietu 屏幕贴图 贴图到屏幕 贴到桌面"),
     def_hotkey!("cap-hk-quick-copy", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Quick Copy Capture", "快速框选并立即复制", "Quick Region Copy Capture", "框选松手后跳过工具栏直接复制到剪贴板并退出（同步遵循自动保存开关；按住 Alt 停留工具栏，默认未绑定）", "Copy selection and exit immediately on mouse release (honors Auto-Save; hold Alt to stay on toolbar; unbound by default)", "quick copy capture screenshot fuzhi jietu"),
     def_hotkey!("cap-hk-quick-ocr", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Quick OCR Capture", "快速框选并立即识字 (OCR)", "Quick Region OCR Capture", "框选松手后跳过工具栏直接提取选区文字（按住 Alt 松手可临时停留工具栏；默认未绑定，可自由换绑 F1）", "Run OCR immediately on selection release without toolbar (hold Alt to stay on toolbar; unbound by default, free to rebind F1)", "quick ocr capture extract text shizi wenzi jietu f1"),
     def_hotkey!("cap-hk-quick-translate", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Quick Translate Capture", "快速框选并立即翻译", "Quick Region Translate Capture", "框选松手后跳过工具栏直接翻译选区内容（按住 Alt 松手可临时停留工具栏；默认未绑定，可自由换绑 F1）", "Translate selection immediately on mouse release without toolbar (hold Alt to stay on toolbar; unbound by default, free to rebind F1)", "quick translate capture screenshot fanyi jietu f1"),
@@ -1159,7 +1159,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_action!("cap-act-try", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Essential, "立即体验截图", "", false, "快速测试截图与标注", "Try Screenshot Now", "即刻拉起原生 Direct2D 截图选区与标注工具栏", "Launch native screenshot overlay immediately", "try screenshot"),
     def_toggle!("cap-bypass-fs", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "capture", "autoBypassFullscreen", "capture.updateSettings", "true", "全屏独占应用自动避让截图热键", "Bypass in Fullscreen Apps", "防止全屏游戏内误触截图热键", "Avoid triggering inside fullscreen games", "capture fullscreen bypass"),
 
-    def_text!("cap-sc-pin", "capture", "screenshot", "截图界面内动作快捷键", "In-Capture Action Shortcuts", SettingLevel::Standard, "capture", "shortcutPin", "capture.updateSettings", "\"Ctrl+T\"", "截图内「贴图到屏幕」快捷键", "In-Capture Pin Shortcut", "在选区或标注状态下将当前画面贴到桌面最前（默认 Ctrl+T）", "Shortcut to pin selection during capture", "shortcutPin capture pin"),
+    def_text!("cap-sc-pin", "capture", "screenshot", "截图界面内动作快捷键", "In-Capture Action Shortcuts", SettingLevel::Standard, "capture", "shortcutPin", "capture.updateSettings", "\"Ctrl+T\"", "截图内「屏幕贴图」快捷键", "In-Capture Pin to Screen Shortcut", "在选区或标注状态下将当前画面贴到屏幕置顶（默认 Ctrl+T）", "Shortcut to pin selection to screen during capture", "shortcutPin capture pin 屏幕贴图 贴图到屏幕 贴到桌面"),
     def_text!("cap-sc-ocr", "capture", "screenshot", "截图界面内动作快捷键", "In-Capture Action Shortcuts", SettingLevel::Standard, "capture", "shortcutOcr", "capture.updateSettings", "\"Ctrl+O\"", "截图内「提取文字 (OCR)」快捷键", "In-Capture OCR Shortcut", "在选区状态下直接识别区域内文字（默认 Ctrl+O）", "Shortcut to run OCR during capture", "shortcutOcr capture ocr"),
     def_text!("cap-sc-translate", "capture", "screenshot", "截图界面内动作快捷键", "In-Capture Action Shortcuts", SettingLevel::Standard, "capture", "shortcutTranslate", "capture.updateSettings", "\"Ctrl+Shift+T\"", "截图内「原位翻译」快捷键", "In-Capture Translate Shortcut", "在选区状态下触发截图原位翻译（默认 Ctrl+Shift+T）", "Shortcut to translate selection during capture", "shortcutTranslate capture translate"),
     def_text!("cap-sc-qrcode", "capture", "screenshot", "截图界面内动作快捷键", "In-Capture Action Shortcuts", SettingLevel::Standard, "capture", "shortcutQrCode", "capture.updateSettings", "\"Ctrl+Q\"", "截图内「识别二维码」快捷键", "In-Capture QR Code Shortcut", "识别选区内二维码与条形码（默认 Ctrl+Q）", "Shortcut to scan QR codes during capture", "shortcutQrCode capture qr"),
@@ -1318,7 +1318,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("cap-pin-tb-ann", "capture", "pin_region", "悬停工具栏与右键菜单", "Toolbar & Shell Integration", SettingLevel::Advanced, "capture", "pinToolbarShowAnnotate", "capture.updateSettings", "true", "悬停工具栏显示「标注」按钮", "Show Annotate Button", "贴图工具栏直出二次标注入口", "Show annotate button on pin toolbar", "pin toolbar annotate"),
     def_toggle!("cap-pin-tb-ocr", "capture", "pin_region", "悬停工具栏与右键菜单", "Toolbar & Shell Integration", SettingLevel::Advanced, "capture", "pinToolbarShowOcr", "capture.updateSettings", "true", "悬停工具栏显示「OCR 识字」按钮", "Show OCR Button", "贴图工具栏直出全文识别入口", "Show OCR button on pin toolbar", "pin toolbar ocr"),
     def_toggle!("cap-pin-tb-tr", "capture", "pin_region", "悬停工具栏与右键菜单", "Toolbar & Shell Integration", SettingLevel::Advanced, "capture", "pinToolbarShowTranslate", "capture.updateSettings", "true", "悬停工具栏显示「原位翻译」按钮", "Show Translate Button", "贴图工具栏直出译图覆盖入口", "Show translate button on pin toolbar", "pin toolbar translate"),
-    def_toggle!("cap-ctx-pin", "capture", "pin_region", "悬停工具栏与右键菜单", "Toolbar & Shell Integration", SettingLevel::Standard, "capture", "contextMenuPinImage", "capture.updateSettings", "false", "资源管理器图片右键「贴到屏幕」", "Explorer Right-Click Pin Image", "在文件管理器右键图片文件即可直接贴图置顶（默认关闭，纯当前用户注册，同类型启用多项时自动收进 Tools3000 子菜单）", "Add \"Pin to Screen\" to Explorer image right-click menu (off by default, per-user HKCU, auto-groups into a Tools3000 submenu when multiple items are enabled)", "contextMenuPinImage context menu pin image right click youjian caidan tupian tietu 右键菜单 图片 贴图"),
+    def_toggle!("cap-ctx-pin", "capture", "pin_region", "悬停工具栏与右键菜单", "Toolbar & Shell Integration", SettingLevel::Standard, "capture", "contextMenuPinImage", "capture.updateSettings", "false", "资源管理器图片右键「屏幕贴图」", "Explorer Right-Click \"Pin to Screen\"", "在文件管理器右键图片文件即可直接贴到屏幕置顶（默认关闭，纯当前用户注册，同类型启用多项时自动收进 Tools3000 子菜单）", "Add \"Pin to Screen\" to Explorer image right-click menu (off by default, per-user HKCU, auto-groups into a Tools3000 submenu when multiple items are enabled)", "contextMenuPinImage context menu pin image right click youjian caidan tupian tietu 右键菜单 图片 贴图 屏幕贴图 贴到屏幕 贴图到屏幕 贴到桌面"),
     def_choice!("cap-reg-key", "capture", "pin_region", "历史选区轮换", "Region History Cycling", SettingLevel::Advanced, "capture", "regionHistoryKey", "capture.updateSettings", "\"R\"", REGION_KEY_CHOICES, "截图时轮换历史选区按键", "Cycle Saved Regions Key", "截图状态按下此键快速切换历次框选区域", "Key to cycle through saved capture regions", "region history key"),
     def_int!("cap-reg-limit", "capture", "pin_region", "历史选区轮换", "Region History Cycling", SettingLevel::Advanced, "capture", "regionHistoryLimit", "capture.updateSettings", "10", 0, 50, 5, "", "自动记忆历史选区上限", "Max Recent Regions", "设为 0 仅保留手动置顶选区", "Number of recent regions to retain", "region history limit"),
 
@@ -1616,7 +1616,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // ═══════════════════════════════════════════════════════════════════════════
     // 7. 快捷短语 (text_expander) — textExpander.updateSettings（总启停收归「功能模块」）
     // ═══════════════════════════════════════════════════════════════════════════
-    def_toggle!("te-auto-excl", "text_expander", "", "短语引擎与隐私守卫", "Engine & Privacy Guard", SettingLevel::Essential, "text_expander", "autoExcludeSensitiveApps", "textExpander.updateSettings", "true", "自动避让密码管理器与安全终端", "Auto-Exclude Password Managers", "在 KeePass / 1Password / Bitwarden / 银行密码框内自动静默", "Automatically pause inside password managers", "autoExcludeSensitiveApps password"),
+    def_toggle!("te-auto-excl", "text_expander", "", "短语引擎与隐私守卫", "Engine & Privacy Guard", SettingLevel::Essential, "text_expander", "autoExcludeSensitiveApps", "textExpander.updateSettings", "true", "自动避让密码管理器与安全终端", "Auto-Exclude Password Managers", "在 KeePass / 1Password / Bitwarden / 银行密码框内自动静默", "Automatically pause inside password managers", "autoExcludeSensitiveApps password 快捷短语 文本扩展器 text expander snippet"),
     def_toggle!("te-restore-clip", "text_expander", "", "短语引擎与隐私守卫", "Engine & Privacy Guard", SettingLevel::Standard, "text_expander", "restoreClipboard", "textExpander.updateSettings", "true", "展开长短语后静默恢复原剪贴板", "Restore Clipboard After Expand", "140ms 后自动还原用户原有剪贴板内容，零污染", "Silently restore previous clipboard", "restoreClipboard"),
     // 排除进程名单统一由下方「自定义排除应用」专属工作台承载（运行窗口拾取 + 屏幕准星抓窗 + 芯片一键移除），杜绝上下重复输入框
 
@@ -1722,9 +1722,9 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         .with_dep("wm-mm-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用多屏协同模块", "Enable Multi-Monitor Tools first"),
     def_action!("wm-act-rescue", "window_manager", "utilities", "多屏协同与托盘收纳", "Multi-Monitor & Tray Minimize", SettingLevel::Standard, "救援屏外失踪窗口", "还原全部托盘窗口", false, "一键窗口急救工具", "Window Rescue Tools", "拔掉外接显示器后快速拉回卡在屏外的窗口，或还原全部托盘窗口", "Recover off-screen or tray-minimized windows", "rescue restore tray"),
 
-    // 9. 键盘映射 (keyboard_remapper) — 2 页签 (rules / filters)，全工作台直出，总启停收归「功能模块」
-    // 10. 全局快速搜索 (search) — 4 页签真实 RPC (search.saveSettings)
-    def_hotkey!("srch-hk-main", "search", "general", "呼出热键与窗口行为", "Hotkeys & Window Behavior", SettingLevel::Essential, "Toggle Search", "全局快速搜索呼出快捷键", "Instant Search Shortcut", "毫秒级搜索全盘文件、应用、书签与文档内容（支持绑定 Win+S）", "Open Instant Search anywhere (supports Win+S)", "search hotkey alt+space win+s sousuo"),
+    // 9. 键鼠映射 (keyboard_remapper) — 2 页签 (rules / filters)，全工作台直出，总启停收归「功能模块」
+    // 10. 全局搜索 (search) — 4 页签真实 RPC (search.saveSettings)
+    def_hotkey!("srch-hk-main", "search", "general", "呼出热键与窗口行为", "Hotkeys & Window Behavior", SettingLevel::Essential, "Toggle Search", "全局搜索呼出快捷键", "Instant Search Shortcut", "毫秒级搜索全盘文件、应用、书签与文档内容（支持绑定 Win+S）", "Open Instant Search anywhere (supports Win+S)", "search hotkey alt+space win+s sousuo 全局搜索 文件搜索 全局快速搜索 file search"),
     def_toggle!("srch-takeover-wins", "search", "general", "呼出热键与窗口行为", "Hotkeys & Window Behavior", SettingLevel::Standard, "search", "takeoverWinS", "search.saveSettings", "false", "接管系统 Win+S 快捷键（替代 Windows 搜索面板）", "Take Over System Win+S Shortcut (Replace Windows Search)", "默认关闭；开启后与上方主快捷键共存，按下 Win+S 直接呼出 Tools3000 搜索，关闭后瞬间还原原生 Windows 搜索", "Off by default; coexists with the primary shortcut so Win+S opens Tools3000 Search directly, and restores native Windows Search instantly when disabled", "takeoverWinS win+s windows search"),
     def_hotkey!("srch-hk-folder", "search", "general", "呼出热键与窗口行为", "Hotkeys & Window Behavior", SettingLevel::Standard, "Search In Current Folder", "限定当前目录极速搜索快捷键", "Search In Current Folder Shortcut", "在资源管理器中一键只搜当前文件夹内部文件", "Search strictly within active Explorer folder", "folder search hotkey"),
     def_text!("srch-preview-sc", "search", "general", "呼出热键与窗口行为", "Hotkeys & Window Behavior", SettingLevel::Standard, "search", "previewShortcut", "search.saveSettings", "\"Alt+P\"", "搜索结果快速预览快捷键", "Quick Preview Shortcut", "在搜索窗口内快速打开/关闭 QuickLook 预览面板（默认 Alt+P）", "Shortcut inside Search to toggle QuickLook preview", "previewShortcut quicklook"),
@@ -1956,6 +1956,31 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
 
 pub fn find_page_by_id(id: &str) -> Option<&'static PageDef> {
     PAGES.iter().find(|p| p.id == id)
+}
+
+/// 各设置页面的旧称与同义检索别名（保障 Ctrl+K 与模块页检索 100% 向后兼容）
+pub fn page_search_aliases(page_id: &str) -> &'static str {
+    match page_id {
+        "general" => "常规设置 通用设置 general settings",
+        "capture" => "截图与录屏 屏幕贴图 贴图到屏幕 贴到桌面 pin to screen pin to desktop",
+        "clipboard" => "历史剪贴板 剪贴板历史 clipboard history",
+        "hotcorner" => "触发角与贴边 屏幕触发角 触发角 hot corners edges",
+        "text_expander" => "快捷短语 文本扩展器 快捷短语展开 text expander snippet",
+        "keyboard_remapper" => {
+            "键鼠映射 键盘映射 键盘映射与超键层 鼠标按键映射 侧键 改键 多步宏 key mouse remap keyboard remapper"
+        }
+        "search" => "全局搜索 文件搜索 全局快速搜索 instant search file search",
+        "dialog_enhancer" => "对话框助手 文件对话框助手 dialog enhancer",
+        "picasa_viewer" => {
+            "Picasa 看图器 Picasa 图片查看器 Picasa 极速看图器 picasa viewer photo viewer"
+        }
+        "spotlight" => "聚光灯与鼠标特效 鼠标演示与特效 spotlight mouse fx highlights",
+        "remote_boost" => "远程控制增强 远程协助增强 remote boost",
+        "stats" => "按键统计 数据统计 key statistics",
+        "performance" => "性能与内存 性能与内存治理 内存策略 performance memory policy",
+        "about" => "关于与更新 关于 about updates",
+        _ => "",
+    }
 }
 
 pub fn find_setting_by_id(id: &str) -> Option<&'static SettingDef> {
@@ -2511,7 +2536,7 @@ pub fn query_settings(
                 choices_hay.push_str(&opt.fallback_en.to_ascii_lowercase());
             }
             let hay = format!(
-                "{} {} {} {} {} {} {} {} {} {}{}",
+                "{} {} {} {} {} {} {} {} {} {} {}{}",
                 label,
                 desc,
                 section,
@@ -2520,6 +2545,7 @@ pub fn query_settings(
                 def.section_zh.to_ascii_lowercase(),
                 def.section_en.to_ascii_lowercase(),
                 def.keywords.to_ascii_lowercase(),
+                page_search_aliases(def.page_id).to_ascii_lowercase(),
                 def.page_id,
                 def.id,
                 choices_hay

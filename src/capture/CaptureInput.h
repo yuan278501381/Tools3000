@@ -210,7 +210,8 @@ public:
     void initialize(HWND hwnd, CaptureState& state, CaptureRenderer& renderer,
                     std::function<void()> cancelCb,
                     std::function<void(CaptureCompletion)> confirmCb);
-    void beginDetectionSession(int originX, int originY, int width, int height, const cv::Mat* frozenScreen);
+    void beginDetectionSession(int originX, int originY, int width, int height, const cv::Mat* frozenScreen,
+                               const std::vector<HWND>& extraExcludeOverlayHwnds = {});
     void endDetectionSession();
     void updateWindowDetectionAtCursor(HWND hwnd, POINT screenPt, bool allowAsyncRefine);
     LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -312,6 +313,7 @@ private:
     bool shouldHoldForAntiOscillation(HWND topHwnd, POINT screenPt,
                                       const std::vector<DetectedElementCandidate>& candidates,
                                       double nowMs) const noexcept;
+    bool isWindowFrameEdgeSnapActiveFor(HWND topHwnd) const noexcept;
     void applyAspectRatioPreset(HWND hwnd, AspectRatioPreset preset, bool showToast = true);
     void swapSelectionOrientation(HWND hwnd);
     void openOrToggleAspectRatioPopup(const D2D1_RECT_F& anchorRect);
@@ -347,11 +349,13 @@ private:
     POINT m_lastDetectScreenPt{INT_MIN, INT_MIN};
     bool m_hasAsyncRefinedActive = false;
     bool m_awaitingCrossWindowFirstAsync = false;
+    uint64_t m_pendingAsyncRefineGen = 0;
     std::vector<DetectedElementCandidate> m_pendingCoarseCandidates;
     bool m_hasPendingCoarseCandidates = false;
     std::vector<DetectedElementCandidate> m_pendingExpansionCandidates;
     bool m_hasPendingExpansionCandidates = false;
     double m_expansionDwellStartMs = 0.0;
+    UINT m_expansionDwellRequiredMs = kExpansionDwellMs;
     CursorVelocityTracker m_cursorVelocity{};
     DetectionOscillationFilter m_oscillationFilter{};
     bool m_hasPendingFastSweepProbe = false;

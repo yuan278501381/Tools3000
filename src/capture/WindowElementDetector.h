@@ -66,6 +66,7 @@ struct AsyncRefinedHierarchyResult {
     uint64_t generation = 0;
     POINT queryScreenPt{};
     std::vector<DetectedElementCandidate> candidates;
+    bool isPartialTimeout = false; // true: 通道 3 DFS 命中 55ms 预算超时且未抵达精细叶节点，防毒化缓存与闪大容器
 };
 
 /// 纯函数：确定性层级归一化、裁剪、严格面积升序与近似重合智能去重
@@ -212,6 +213,9 @@ bool isGiantVirtualGridWindow(HWND hwnd, const std::wstring& className = {});
 /// CAXA/AutoCAD/SolidWorks/UG/CATIA 等工业 CAD / 3D DCC 进程），降级为纯只读顶层几何 + 冻屏视觉检测。
 bool shouldSkipDeepAccessibilityProbeForWindow(HWND hwnd, const std::wstring& className = {});
 
+/// 判断任一主/副屏截图覆盖层窗口（或该坐标处顶层 Tools3000_CaptureOverlay）是否可见且覆盖 screenPt
+bool isAnyCaptureOverlayCoveringPoint(const std::vector<HWND>& overlayHwnds, POINT screenPt) noexcept;
+
 /// 会话级窗口与现代控件自动捕捉引擎
 class WindowElementDetector {
 public:
@@ -229,7 +233,8 @@ public:
         int screenWidth,
         int screenHeight,
         const cv::Mat* frozenScreen,
-        std::shared_ptr<const FrozenSurfaceLease> frozenLease = nullptr);
+        std::shared_ptr<const FrozenSurfaceLease> frozenLease = nullptr,
+        const std::vector<HWND>& extraExcludeOverlayHwnds = {});
 
     /// 结束当前会话：立即递增代际作废在途异步任务，并在后台线程释放全部 UIA COM 缓存
     void endSession();
@@ -285,6 +290,7 @@ private:
         std::wstring clientDescription;
         float frameCornerRadius = 0.0f;
         bool isTaskbar = false;
+        bool isBrowserOrElectron = false;
         bool skipDeepUia = false;
         bool childrenScanned = false;
         std::vector<CachedChildHwnd> children;
@@ -296,6 +302,7 @@ private:
         uint64_t sessionId = 0;
         HWND notifyHwnd = nullptr;
         HWND excludeOverlayHwnd = nullptr;
+        std::vector<HWND> excludeOverlayHwnds;
         HWND topHwnd = nullptr;
         HWND preferredEntryHwnd = nullptr;
         POINT screenPt{};
@@ -305,6 +312,7 @@ private:
         int screenH = 0;
         RECT topLocalBounds{};
         bool skipDeepUia = false;
+        bool enableFrozenEdgeSnap = false;
         std::vector<DetectedElementCandidate> baseSyncCandidates;
     };
 
@@ -319,6 +327,7 @@ private:
 
     // 会话几何快照（仅在 UI 线程读写，零锁）
     HWND m_excludeHwnd = nullptr;
+    std::vector<HWND> m_excludeOverlayHwnds;
     int m_originX = 0;
     int m_originY = 0;
     int m_screenW = 0;

@@ -118,7 +118,7 @@ bool PinImageContextMenu::syncExplorerContextMenu(
             return false;
         }
         const std::wstring label = menuLabel.empty()
-            ? std::wstring(tools3000::core::trW(L"贴图到屏幕 (Tools3000)", L"Pin Image to Screen (Tools3000)"))
+            ? std::wstring(tools3000::core::trW(L"屏幕贴图 (Tools3000)", L"Pin Image to Screen (Tools3000)"))
             : menuLabel;
 
         HKEY hKey = nullptr;

@@ -12,8 +12,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 use tools3000_settings_model::{
-    count_modified_settings_for_page, is_page_visible_in_sidebar, query_settings, PageDef,
-    QueryFilter, SettingDef, SettingsI18n, SettingsViewMode, PAGES, SETTINGS_SCHEMA,
+    count_modified_settings_for_page, is_page_visible_in_sidebar, page_search_aliases,
+    query_settings, PageDef, QueryFilter, SettingDef, SettingsI18n, SettingsViewMode, PAGES,
+    SETTINGS_SCHEMA,
 };
 
 use crate::i18n;
@@ -151,6 +152,7 @@ pub(super) fn collect_disabled_search_hit_pages(
                 || p.fallback_en.to_ascii_lowercase().contains(&q_low)
                 || p.sub_fallback_zh.to_ascii_lowercase().contains(&q_low)
                 || p.sub_fallback_en.to_ascii_lowercase().contains(&q_low)
+                || page_search_aliases(p.id).to_ascii_lowercase().contains(&q_low)
                 || primary_items.iter().any(|d| d.page_id == p.id)
         })
         .collect()

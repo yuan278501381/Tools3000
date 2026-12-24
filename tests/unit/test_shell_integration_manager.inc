@@ -305,7 +305,7 @@ TEST(ShellIntegrationManagerTest, IsolatedHkcuRegistryImageScopeFlatToThreeWayCa
 
     EXPECT_TRUE(regKeyExistsHkcu(imgShell + L"\\Tools3000.PinImage"));
     EXPECT_FALSE(regKeyExistsHkcu(imgShell + L"\\Tools3000.Menu"));
-    EXPECT_EQ(readRegSzHkcu(imgShell + L"\\Tools3000.PinImage", L"MUIVerb"), L"贴图到屏幕 (Tools3000)");
+    EXPECT_EQ(readRegSzHkcu(imgShell + L"\\Tools3000.PinImage", L"MUIVerb"), L"屏幕贴图 (Tools3000)");
     EXPECT_EQ(readRegSzHkcu(imgShell + L"\\Tools3000.PinImage", L"MultiSelectModel"), L"Single");
 
     // 2. 叠加 OcrImage + PicasaViewer -> 自动折叠进 Tools3000.Menu（3 子项，简洁名 + 优先直调同目录 Viewer）
@@ -315,7 +315,7 @@ TEST(ShellIntegrationManagerTest, IsolatedHkcuRegistryImageScopeFlatToThreeWayCa
 
     EXPECT_FALSE(regKeyExistsHkcu(imgShell + L"\\Tools3000.PinImage"));
     EXPECT_TRUE(regKeyExistsHkcu(imgShell + L"\\Tools3000.Menu"));
-    EXPECT_EQ(readRegSzHkcu(imgShell + L"\\Tools3000.Menu\\shell\\01_PinImage", L"MUIVerb"), L"贴图到屏幕");
+    EXPECT_EQ(readRegSzHkcu(imgShell + L"\\Tools3000.Menu\\shell\\01_PinImage", L"MUIVerb"), L"屏幕贴图");
     EXPECT_EQ(readRegSzHkcu(imgShell + L"\\Tools3000.Menu\\shell\\02_OcrImage", L"MUIVerb"), L"OCR 识别图片文字");
     EXPECT_EQ(readRegSzHkcu(imgShell + L"\\Tools3000.Menu\\shell\\03_PicasaViewer", L"MUIVerb"), L"用 Picasa 看图器打开");
     EXPECT_EQ(readRegSzHkcu(imgShell + L"\\Tools3000.Menu\\shell\\03_PicasaViewer\\command", nullptr),

@@ -880,7 +880,7 @@ impl SettingsAppView {
                             .items_center()
                             .flex_wrap()
                             .child(
-                                std_button("gen-goto-perf", i18n::tr_zh_str("性能与内存治理"), BTN_H_COMPACT)
+                                std_button("gen-goto-perf", i18n::tr_zh_str("性能与内存"), BTN_H_COMPACT)
                                     .outline()
                                     .icon(t3k_btn_icon("memory-stick"))
                                     .on_click(cx.listener(|this, _, _, cx| {

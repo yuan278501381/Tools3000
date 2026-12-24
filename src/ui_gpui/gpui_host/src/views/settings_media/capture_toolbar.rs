@@ -6,7 +6,7 @@ use super::*;
 
 /// 截图界面内 5 项动作默认快捷键（对齐 src/capture/CaptureShortcutPolicy.h）
 pub(super) const DEFAULT_CAPTURE_ACTION_SHORTCUTS: &[(&str, &str, &str, &str)] = &[
-    ("shortcutPin", "cap-sc-pin", "贴图到屏幕", "Ctrl+T"),
+    ("shortcutPin", "cap-sc-pin", "屏幕贴图", "Ctrl+T"),
     ("shortcutOcr", "cap-sc-ocr", "提取文字 (OCR)", "Ctrl+O"),
     ("shortcutTranslate", "cap-sc-translate", "原位翻译", "Ctrl+Shift+T"),
     ("shortcutQrCode", "cap-sc-qrcode", "识别二维码", "Ctrl+Q"),

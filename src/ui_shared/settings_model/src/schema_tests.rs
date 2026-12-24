@@ -1650,3 +1650,117 @@
             }
         }
     }
+
+    #[test]
+    fn v1_7_19_terminology_ssot_and_legacy_alias_search_contracts() {
+        // 1. 核验全部 9 组核心模块与系统页在 PAGES 与 zh/en 词典中 100% 一致
+        let expected_pages = [
+            ("keyboard_remapper", "键鼠映射", "Key & Mouse Remap"),
+            ("text_expander", "快捷短语", "Text Expander"),
+            ("clipboard", "历史剪贴板", "Clipboard History"),
+            ("search", "全局搜索", "Instant Search"),
+            ("spotlight", "聚光灯与鼠标特效", "Spotlight & Mouse FX"),
+            ("picasa_viewer", "Picasa 看图器", "Picasa Viewer"),
+            ("remote_boost", "远程控制增强", "Remote Boost"),
+            ("dialog_enhancer", "对话框助手", "Dialog Enhancer"),
+            ("hotcorner", "触发角与贴边", "Hot Corners & Edges"),
+            ("general", "常规设置", "General"),
+            ("stats", "按键统计", "Key Statistics"),
+            ("performance", "性能与内存", "Performance & Memory"),
+            ("about", "关于与更新", "About & Updates"),
+        ];
+        let zh_loc = SettingsI18n::from_tag("zh-CN");
+        let en_loc = SettingsI18n::from_tag("en-US");
+        for (pid, exp_zh, exp_en) in expected_pages {
+            let page = find_page_by_id(pid).unwrap_or_else(|| panic!("missing page {pid}"));
+            assert_eq!(page.fallback_zh, exp_zh, "PAGES[{pid}].fallback_zh mismatch");
+            assert_eq!(page.fallback_en, exp_en, "PAGES[{pid}].fallback_en mismatch");
+            assert_eq!(
+                zh_loc.t_or_bilingual(page.label_key, page.fallback_zh, page.fallback_en),
+                exp_zh,
+                "zh nav label mismatch for {pid}"
+            );
+            assert_eq!(
+                en_loc.t_or_bilingual(page.label_key, page.fallback_zh, page.fallback_en),
+                exp_en,
+                "en nav label mismatch for {pid}"
+            );
+        }
+
+        // 2. 键鼠映射副标题明确覆盖键盘+鼠标/侧键+CapsLock 超键层+多步宏；内部子页签「键盘映射」保留独立翻译
+        let kr_page = find_page_by_id("keyboard_remapper").unwrap();
+        assert!(kr_page.sub_fallback_zh.contains("鼠标"));
+        assert!(kr_page.sub_fallback_zh.contains("多步宏"));
+        assert!(kr_page.sub_fallback_en.to_ascii_lowercase().contains("mouse"));
+        assert_eq!(zh_loc.t("keyboardRemapper.keyboardTabLabel", ""), "键盘映射");
+        assert_eq!(en_loc.t("keyboardRemapper.keyboardTabLabel", ""), "Keyboard Remap");
+
+        // 3. 屏幕贴图术语清零「贴到桌面」与「Pin to Desktop」
+        for sid in ["cap-hk-quick-pin", "cap-sc-pin", "cap-ctx-pin"] {
+            let def = find_setting_by_id(sid).unwrap();
+            assert!(!def.fallback_zh.contains("贴到桌面"), "{sid} title leaked 贴到桌面");
+            assert!(!def.desc_fallback_zh.contains("贴到桌面"), "{sid} desc leaked 贴到桌面");
+            assert!(
+                !def.fallback_en.to_ascii_lowercase().contains("desktop"),
+                "{sid} en title leaked desktop"
+            );
+        }
+        let after_sel = find_setting_by_id("cap-after-select").unwrap();
+        let pin_choice = after_sel.choices.iter().find(|c| c.value == "pin").unwrap();
+        assert_eq!(pin_choice.fallback_zh, "立即屏幕贴图");
+        assert_eq!(pin_choice.fallback_en, "Pin to Screen Immediately");
+
+        for &(code, _, _) in crate::i18n::SUPPORTED_LANGUAGES {
+            let loc = SettingsI18n::from_tag(code);
+            for key in [
+                "clipboard.actionPinToScreen",
+                "search.menuPin",
+                "quicklook.pinImageTitle",
+                "gpui.media_0001",
+                "gpui.search_0394",
+                "gpui.search_0412",
+            ] {
+                let val = loc.t(key, "");
+                assert!(!val.is_empty(), "empty {key} in {code}");
+                assert!(
+                    !val.contains("贴到桌面") && !val.contains("贴图到桌面") && !val.contains("貼圖到桌面"),
+                    "{key} in {code} leaked legacy 贴到桌面: {val}"
+                );
+                if code == "en" {
+                    assert!(
+                        !val.to_ascii_lowercase().contains("desktop"),
+                        "{key} in en leaked desktop: {val}"
+                    );
+                }
+            }
+        }
+
+        // 4. Ctrl+K 旧称别名检索 100% 兼容
+        let domains = HashMap::new();
+        for (alias, expected_page_id) in [
+            ("文本扩展器", "text_expander"),
+            ("文件搜索", "search"),
+            ("全局快速搜索", "search"),
+            ("剪贴板历史", "clipboard"),
+            ("文件对话框助手", "dialog_enhancer"),
+            ("鼠标演示与特效", "spotlight"),
+            ("远程协助增强", "remote_boost"),
+            ("Picasa 图片查看器", "picasa_viewer"),
+            ("贴到桌面", "capture"),
+        ] {
+            let res = query_settings(
+                &domains,
+                &zh_loc,
+                &QueryFilter {
+                    search_query: alias,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                res.ordered_visible_items.iter().any(|d| d.page_id == expected_page_id),
+                "legacy alias '{alias}' must still match settings on page '{expected_page_id}'"
+            );
+        }
+        assert!(page_search_aliases("keyboard_remapper").contains("键盘映射"));
+        assert!(page_search_aliases("keyboard_remapper").contains("keyboard remapper"));
+    }

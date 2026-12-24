@@ -5,7 +5,7 @@
 // 职责:
 //   1. 纯策略门控 shouldShowCaptureFirstRunGuide(...)：仅普通首次截图展示，0 阻断、0 抢焦点；
 //   2. 纯几何布局引擎 computeFirstRunGuideLayout(...)：单行优先 + 窄屏自动双行折行，
-//      100% 支持 100%~200%+ 高 DPI 与多屏，离线单测可直接断言 7 按钮热区零重叠；
+//      100% 支持 100%~200%+ 高 DPI 与多屏，离线单测可直接断言 8 按钮热区零重叠；
 //   3. 精确点击命中测试 hitTestFirstRunGuide(...)：拦截胶囊内点选，绝不误触发框选拖拽；
 //   4. 自适应深浅主题与动态强调色的 Direct2D 微晶毛玻璃绘制（纯矢量零 Emoji）。
 // ─────────────────────────────────────────────────────────────────────────────
@@ -32,7 +32,7 @@
 namespace tools3000::capture {
 
 inline constexpr const char* kCaptureFirstRunGuideTipId = "capture_first_run";
-inline constexpr std::size_t kFirstRunGuideButtonCount = 7;
+inline constexpr std::size_t kFirstRunGuideButtonCount = 8;
 
 enum class FirstRunGuideHit : int {
     None = -1,
@@ -40,10 +40,11 @@ enum class FirstRunGuideHit : int {
     GranularityFine = 1,
     AfterToolbar = 2,
     AfterCopy = 3,
-    AfterOcr = 4,
-    AfterTranslate = 5,
-    Dismiss = 6,
-    PanelBody = 7,
+    AfterPin = 4,
+    AfterOcr = 5,
+    AfterTranslate = 6,
+    Dismiss = 7,
+    PanelBody = 8,
 };
 
 struct CaptureFirstRunGuideState {
@@ -86,7 +87,7 @@ struct FirstRunGuideTextWidths {
     float groupSnapW = 54.0f;
     float groupAfterW = 66.0f;
     std::array<float, kFirstRunGuideButtonCount> buttonTextW{
-        52.0f, 52.0f, 52.0f, 64.0f, 54.0f, 52.0f, 40.0f
+        52.0f, 52.0f, 52.0f, 64.0f, 52.0f, 54.0f, 52.0f, 40.0f
     };
 };
 
@@ -106,6 +107,7 @@ struct FirstRunGuideTextWidths {
         {L"精细控件", L"Fine"},
         {L"截图标注", L"Annotate"},
         {L"截图并复制", L"Copy"},
+        {L"屏幕贴图", L"Pin to Screen"},
         {L"直接 OCR", L"Direct OCR"},
         {L"直接翻译", L"Direct Translate"},
         {L"知道了", L"Got it"},
@@ -150,7 +152,7 @@ struct FirstRunGuideTextWidths {
 }
 
 /// 纯算法布局计算：优先在主屏/光标所在屏顶部中央单行展开，空间紧凑时自动切换两行排布，
-/// 保证全部 7 个交互按钮热区零重叠、高 DPI 像素对齐。
+/// 保证全部 8 个交互按钮热区零重叠、零溢出、高 DPI 像素对齐。
 inline void computeFirstRunGuideLayout(
     const D2D1_RECT_F& hostRect,
     float dpiScale,
@@ -177,15 +179,15 @@ inline void computeFirstRunGuideLayout(
 
     std::array<float, kFirstRunGuideButtonCount> btnW{};
     for (std::size_t i = 0; i < kFirstRunGuideButtonCount; ++i) {
-        const float minW = (i == 6) ? (48.0f * s) : (56.0f * s);
+        const float minW = (i == 7) ? (48.0f * s) : (56.0f * s);
         btnW[i] = std::ceil((std::max)(minW, widths.buttonTextW[i] + btnPadX * 2.0f));
     }
     const float lbl1W = std::ceil((std::max)(36.0f * s, widths.groupSnapW));
     const float lbl2W = std::ceil((std::max)(44.0f * s, widths.groupAfterW));
 
     const float group1W = lbl1W + lblGap + btnW[0] + btnGap + btnW[1];
-    const float group2W = lbl2W + lblGap + btnW[2] + btnGap + btnW[3] + btnGap + btnW[4] + btnGap + btnW[5];
-    const float dismissW = btnW[6];
+    const float group2W = lbl2W + lblGap + btnW[2] + btnGap + btnW[3] + btnGap + btnW[4] + btnGap + btnW[5] + btnGap + btnW[6];
+    const float dismissW = btnW[7];
 
     const float singleRowW = padX * 2.0f + group1W + groupGap + group2W + groupGap + dismissW;
     const float maxAllowedW = (std::max)(260.0f * s, hostW - sideMargin * 2.0f);
@@ -219,12 +221,12 @@ inline void computeFirstRunGuideLayout(
 
         out.group2LabelRect = D2D1::RectF(x, y0, x + lbl2W, y1);
         x += lbl2W + lblGap;
-        for (std::size_t i = 2; i <= 5; ++i) {
+        for (std::size_t i = 2; i <= 6; ++i) {
             out.btnRects[i] = D2D1::RectF(x, y0, x + btnW[i], y1);
             x += btnW[i] + btnGap;
         }
         x = x - btnGap + groupGap;
-        out.btnRects[6] = D2D1::RectF(x, y0, x + btnW[6], y1);
+        out.btnRects[7] = D2D1::RectF(x, y0, x + btnW[7], y1);
     } else {
         out.twoRowLayout = true;
         const float row1ContentW = group1W + groupGap + dismissW;
@@ -238,28 +240,46 @@ inline void computeFirstRunGuideLayout(
             (std::max)(hostRect.left + sideMargin, hostRect.right - panelW - sideMargin)));
         const float top = std::round(hostRect.top + topMargin);
         out.panelRect = D2D1::RectF(left, top, left + panelW, top + panelH);
+        const float availInnerW = (std::max)(1.0f, panelW - padX * 2.0f);
 
         // 第 1 行：元素吸附 + 右侧「知道了」
         const float r1y0 = top + padY;
         const float r1y1 = r1y0 + btnH;
-        float x1 = left + padX;
-        out.group1LabelRect = D2D1::RectF(x1, r1y0, x1 + lbl1W, r1y1);
-        x1 += lbl1W + lblGap;
-        out.btnRects[0] = D2D1::RectF(x1, r1y0, x1 + btnW[0], r1y1);
-        x1 += btnW[0] + btnGap;
-        out.btnRects[1] = D2D1::RectF(x1, r1y0, x1 + btnW[1], r1y1);
-        const float dismissLeft = (std::max)(x1 + btnW[1] + btnGap, out.panelRect.right - padX - dismissW);
-        out.btnRects[6] = D2D1::RectF(dismissLeft, r1y0, dismissLeft + dismissW, r1y1);
+        const float r1Scale = (row1ContentW > availInnerW && row1ContentW > 0.0f)
+            ? (availInnerW / row1ContentW) : 1.0f;
+        const float r1LblW = std::floor(lbl1W * r1Scale);
+        const float r1LblGap = std::floor(lblGap * r1Scale);
+        const float r1BtnGap = (std::max)(1.0f, std::floor(btnGap * r1Scale));
+        const float r1Btn0W = std::floor(btnW[0] * r1Scale);
+        const float r1Btn1W = std::floor(btnW[1] * r1Scale);
+        const float r1DismissW = std::floor(dismissW * r1Scale);
 
-        // 第 2 行：框选松手后 4 项动作
+        float x1 = left + padX;
+        out.group1LabelRect = D2D1::RectF(x1, r1y0, x1 + r1LblW, r1y1);
+        x1 += r1LblW + r1LblGap;
+        out.btnRects[0] = D2D1::RectF(x1, r1y0, x1 + r1Btn0W, r1y1);
+        x1 += r1Btn0W + r1BtnGap;
+        out.btnRects[1] = D2D1::RectF(x1, r1y0, x1 + r1Btn1W, r1y1);
+        const float dismissMaxRight = out.panelRect.right - padX;
+        const float dismissLeft = (std::max)(x1 + r1Btn1W + r1BtnGap, dismissMaxRight - r1DismissW);
+        out.btnRects[7] = D2D1::RectF(dismissLeft, r1y0, (std::min)(dismissMaxRight, dismissLeft + r1DismissW), r1y1);
+
+        // 第 2 行：框选松手后 5 项动作（超窄屏自动等比防溢出）
         const float r2y0 = r1y1 + rowGap;
         const float r2y1 = r2y0 + btnH;
+        const float r2Scale = (row2ContentW > availInnerW && row2ContentW > 0.0f)
+            ? (availInnerW / row2ContentW) : 1.0f;
+        const float r2LblW = std::floor(lbl2W * r2Scale);
+        const float r2LblGap = std::floor(lblGap * r2Scale);
+        const float r2BtnGap = (std::max)(1.0f, std::floor(btnGap * r2Scale));
         float x2 = left + padX;
-        out.group2LabelRect = D2D1::RectF(x2, r2y0, x2 + lbl2W, r2y1);
-        x2 += lbl2W + lblGap;
-        for (std::size_t i = 2; i <= 5; ++i) {
-            out.btnRects[i] = D2D1::RectF(x2, r2y0, x2 + btnW[i], r2y1);
-            x2 += btnW[i] + btnGap;
+        out.group2LabelRect = D2D1::RectF(x2, r2y0, x2 + r2LblW, r2y1);
+        x2 += r2LblW + r2LblGap;
+        for (std::size_t i = 2; i <= 6; ++i) {
+            const float w = (r2Scale < 1.0f) ? std::floor(btnW[i] * r2Scale) : btnW[i];
+            const float rightEdge = (std::min)(out.panelRect.right - padX, x2 + w);
+            out.btnRects[i] = D2D1::RectF(x2, r2y0, rightEdge, r2y1);
+            x2 = rightEdge + r2BtnGap;
         }
     }
 }
@@ -329,6 +349,12 @@ struct FirstRunGuideClickOutcome {
             out.afterActionChanged = true;
             out.newAfterAction = "copy";
             out.toastMessage = tr(L"框选松手后：截图并复制", L"After Select: Copy");
+            break;
+        case FirstRunGuideHit::AfterPin:
+            options.afterSelectionAction = "pin";
+            out.afterActionChanged = true;
+            out.newAfterAction = "pin";
+            out.toastMessage = tr(L"框选松手后：屏幕贴图", L"After Select: Pin to Screen");
             break;
         case FirstRunGuideHit::AfterOcr:
             options.afterSelectionAction = "ocr";
@@ -515,8 +541,9 @@ inline void drawCaptureFirstRunGuideD2D(
     const std::array<bool, kFirstRunGuideButtonCount> activeFlags{{
         curGran == ElementDetectGranularity::Standard,
         curGran == ElementDetectGranularity::Fine,
-        curAfter == "toolbar" || (curAfter != "copy" && curAfter != "ocr" && curAfter != "translate" && curAfter != "pin"),
+        curAfter == "toolbar" || (curAfter != "copy" && curAfter != "pin" && curAfter != "ocr" && curAfter != "translate"),
         curAfter == "copy",
+        curAfter == "pin",
         curAfter == "ocr",
         curAfter == "translate",
         false,
@@ -527,7 +554,7 @@ inline void drawCaptureFirstRunGuideD2D(
         const D2D1_RECT_F& r = state.btnRects[i];
         const bool active = activeFlags[i];
         const bool hovered = (static_cast<int>(state.hovered) == static_cast<int>(i));
-        const bool isDismiss = (i == 6);
+        const bool isDismiss = (i == 7);
 
         if (active && activeBg) {
             rt->FillRoundedRectangle(D2D1::RoundedRect(r, btnR, btnR), activeBg.Get());

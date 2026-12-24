@@ -93,8 +93,15 @@ inline constexpr float kStandardMicroIconMaxSideDip = 52.0f;
 inline constexpr float kStandardMinLeafAreaDip2 = 2016.0f; // 56 x 36 DIP
 
 // #488 窗口外缘磁性整窗带与 Win11 极薄边框外扩宽容吸附常量（逻辑 DIP，按显示器物理 DPI 缩放）
+// 施密特触发器迟滞带：进入整窗磁吸使用 10 DIP，保持/退出整窗磁吸放宽至 16 DIP（6 DIP 迟滞防边界抖动）
 inline constexpr float kWindowFrameEdgeMagnetDip = 10.0f;
+inline constexpr float kWindowFrameEdgeMagnetExitDip = 16.0f;
 inline constexpr float kWindowFrameOuterSlopDip = 4.0f;
+
+[[nodiscard]] inline constexpr float resolveWindowFrameEdgeMagnetDip(
+    bool wasWindowFrameEdgeSnapped) noexcept {
+    return wasWindowFrameEdgeSnapped ? kWindowFrameEdgeMagnetExitDip : kWindowFrameEdgeMagnetDip;
+}
 
 enum class ElementDetectGranularity : uint8_t {
     Standard = 0, // 标准区块（默认）：跳过过小碎控件，优先停在语义卡片/图片/输入框/内容面板/列表项
@@ -842,7 +849,8 @@ struct DirectProbeSummary {
     ElementDetectGranularity granularity,
     POINT cursorLocalPt,
     float dpiScale = 1.0f,
-    const RECT* optionalWindowClientRect = nullptr) noexcept {
+    const RECT* optionalWindowClientRect = nullptr,
+    bool wasWindowFrameEdgeSnapped = false) noexcept {
     if (candidates.empty() || granularity != ElementDetectGranularity::Standard) {
         return false;
     }
@@ -851,7 +859,8 @@ struct DirectProbeSummary {
         return false;
     }
     const RECT& frameRect = candidates[static_cast<std::size_t>(frameIdx)].rect;
-    if (isPointInWindowFrameEdgeBand(frameRect, cursorLocalPt, dpiScale)) {
+    const float effectiveEdgeMagnetDip = resolveWindowFrameEdgeMagnetDip(wasWindowFrameEdgeSnapped);
+    if (isPointInWindowFrameEdgeBand(frameRect, cursorLocalPt, dpiScale, effectiveEdgeMagnetDip)) {
         return true;
     }
     if (isPointInWindowFrameOuterSlop(frameRect, cursorLocalPt, dpiScale)) {
@@ -894,12 +903,14 @@ struct DirectProbeSummary {
     ElementDetectGranularity granularity,
     float dpiScale,
     POINT cursorLocalPt,
-    const RECT* optionalWindowClientRect = nullptr) noexcept {
+    const RECT* optionalWindowClientRect = nullptr,
+    bool wasWindowFrameEdgeSnapped = false) noexcept {
     if (candidates.empty() || granularity == ElementDetectGranularity::Fine) {
         return 0;
     }
     if (shouldPreferWindowFrameByDefault(
-            candidates, granularity, cursorLocalPt, dpiScale, optionalWindowClientRect)) {
+            candidates, granularity, cursorLocalPt, dpiScale,
+            optionalWindowClientRect, wasWindowFrameEdgeSnapped)) {
         const int frameIdx = findWindowFrameCandidateIndex(candidates);
         if (frameIdx >= 0) {
             return frameIdx;
@@ -920,7 +931,8 @@ struct ResolvedHierarchyTarget {
     ElementDetectGranularity granularity,
     float dpiScale,
     POINT cursorLocalPt,
-    const RECT* optionalWindowClientRect = nullptr) noexcept {
+    const RECT* optionalWindowClientRect = nullptr,
+    bool wasWindowFrameEdgeSnapped = false) noexcept {
     ResolvedHierarchyTarget out{};
     if (candidates.empty()) {
         return out;
@@ -937,7 +949,8 @@ struct ResolvedHierarchyTarget {
         return out;
     }
     out.preferWindowFrame = shouldPreferWindowFrameByDefault(
-        candidates, granularity, cursorLocalPt, dpiScale, optionalWindowClientRect);
+        candidates, granularity, cursorLocalPt, dpiScale,
+        optionalWindowClientRect, wasWindowFrameEdgeSnapped);
     if (out.preferWindowFrame && frameIdx >= 0) {
         out.index = frameIdx;
         return out;

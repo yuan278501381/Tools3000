@@ -132,6 +132,7 @@ using tools3000::gesture::HotCornerEngine;
 
 #include "test_core.inc"
 #include "test_backup_v2.inc"
+#include "test_config_domain_sync.inc"
 #include "test_shell_integration_manager.inc"
 #include "test_quicklook_file_dialog.inc"
 #include "test_chinese_script_converter.inc"

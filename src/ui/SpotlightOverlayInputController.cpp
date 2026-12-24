@@ -84,6 +84,7 @@ void SpotlightOverlay::trigger(POINT pt, bool autoFetch, bool allowCinemaZoom) {
         } else {
             m_targetPos = pt;
             m_ringOnlyMode = false;
+            m_cinemaZoomCursorOnly = false;
             m_hideRequested.store(false, std::memory_order_release);
             m_animState = AnimState::FadeIn;
             m_animStartTime = std::chrono::steady_clock::now();
@@ -109,24 +110,31 @@ void SpotlightOverlay::trigger(POINT pt, bool autoFetch, bool allowCinemaZoom) {
             tools3000::core::StatsManager::instance().recordFeatureUsage("use_sp");
         }
         std::lock_guard lock(m_mutex);
-        if (engaged && useRingCompanion) {
+        if (engaged) {
             m_targetPos = pt;
-            m_ringOnlyMode = true;
+            m_ringOnlyMode = useRingCompanion;
+            m_cinemaZoomCursorOnly = !useRingCompanion;
             m_hideRequested.store(false, std::memory_order_release);
-            m_animState = AnimState::FadeIn;
+            m_animState = useRingCompanion ? AnimState::FadeIn : AnimState::Holding;
             m_animStartTime = std::chrono::steady_clock::now();
             if (m_hwnd.load(std::memory_order_acquire) != nullptr && !isCompositorReady()) {
                 m_pendingAnimStartReanchor.store(true, std::memory_order_release);
             }
-            m_currentAlpha = 0.05f;
-            m_focusProgress = 0.0f;
+            m_currentAlpha = useRingCompanion ? 0.05f : 1.0f;
+            m_focusProgress = useRingCompanion ? 0.0f : 1.0f;
             m_scalePulse = 1.0f;
             m_reticleAngle = 0.0f;
+            m_lastRenderedPos = POINT{-9999, -9999};
+            m_lastRenderedCursorHandle = nullptr;
+            m_lastRenderedZoom = 0.0f;
             updateNeedMouseMoveLocked();
             wakeRenderThread();
-        } else if (!engaged && m_ringOnlyMode && m_animState != AnimState::Idle) {
+        } else if (m_ringOnlyMode && m_animState != AnimState::Idle) {
             m_animState = AnimState::FadeOut;
             m_animStartTime = std::chrono::steady_clock::now();
+            wakeRenderThread();
+        } else if (m_cinemaZoomCursorOnly) {
+            // 拉回动画期间保持虚拟光标同步直到 CinemaZoomEngine 恢复系统硬件光标并触发 onCinemaZoomEnded()
             wakeRenderThread();
         }
     }
@@ -135,14 +143,30 @@ void SpotlightOverlay::trigger(POINT pt, bool autoFetch, bool allowCinemaZoom) {
 void SpotlightOverlay::onCinemaZoomEnded() {
     ScreenAnnotatorOverlay::instance().onCinemaZoomSessionEnded();
     std::lock_guard lock(m_mutex);
-    if (!m_ringOnlyMode) return;
-    if (m_animState != AnimState::Idle) {
-        m_animState = AnimState::FadeOut;
-        m_animStartTime = std::chrono::steady_clock::now();
-        wakeRenderThread();
-    } else {
-        m_ringOnlyMode = false;
+    const bool wasRingOnly = m_ringOnlyMode;
+    const bool wasCursorOnly = m_cinemaZoomCursorOnly;
+    m_cinemaZoomCursorOnly = false;
+    m_lastRenderedCursorHandle = nullptr;
+    m_lastRenderedZoom = 1.0f;
+    m_lastRenderedVirtualCursor = false;
+    if (wasRingOnly) {
+        if (m_animState != AnimState::Idle) {
+            m_animState = AnimState::FadeOut;
+            m_animStartTime = std::chrono::steady_clock::now();
+            wakeRenderThread();
+        } else {
+            m_ringOnlyMode = false;
+            updateNeedMouseMoveLocked();
+        }
+        return;
+    }
+    if (wasCursorOnly) {
+        m_animState = AnimState::Idle;
+        m_currentAlpha = 0.0f;
+        m_focusProgress = 0.0f;
+        m_scalePulse = 1.0f;
         updateNeedMouseMoveLocked();
+        wakeRenderThread();
     }
 }
 
@@ -222,7 +246,7 @@ void SpotlightOverlay::onKeyboardEvent(DWORD vkCode, WPARAM wParam) {
         }
 
         // 仅在经典全屏聚光灯模式下按任意键退出；电影放大模式下全程允许自由打字（包括 Ctrl+C/V 等组合键）
-        if (m_animState != AnimState::Idle && !m_ringOnlyMode && !cinemaZoomActive) {
+        if (m_animState != AnimState::Idle && !m_ringOnlyMode && !m_cinemaZoomCursorOnly && !cinemaZoomActive) {
             dismiss();
             return;
         }
@@ -329,7 +353,7 @@ void SpotlightOverlay::onMouseDown(int button, POINT pt) {
     // 演示者模式：经典全屏聚光灯活跃期间点击鼠标退出；电影放大模式下点击鼠标绝不退出，允许全程真实点击与拖拽
     // 核心安全红线：严禁在输入线程同步调用 render() 与 SetWindowPos()，仅更新状态并异步唤醒 UI 线程
     const bool cinemaZoomActive = CinemaZoomEngine::instance().isActive();
-    if (!cinemaZoomActive && !m_ringOnlyMode) {
+    if (!cinemaZoomActive && !m_ringOnlyMode && !m_cinemaZoomCursorOnly) {
         if (m_animState == AnimState::FadeIn || m_animState == AnimState::Holding) {
             LOG_DEBUG("SpotlightOverlay: 聚光灯下点击鼠标退出 (button={})", button);
             m_animState = AnimState::FadeOut;
@@ -468,7 +492,8 @@ void SpotlightOverlay::onHookMouseMove(int x, int y) {
     if (CinemaZoomEngine::instance().isActive()) {
         CinemaZoomEngine::instance().notifyCursorMoved();
     }
-    if (!m_needMouseMove.load(std::memory_order_relaxed)) {
+    if (!m_needMouseMove.load(std::memory_order_relaxed) &&
+        !CinemaZoomEngine::instance().isVirtualCursorSyncActive()) {
         return;
     }
     while (m_rawMovePushSpin.test_and_set(std::memory_order_acquire)) {
@@ -738,16 +763,42 @@ void SpotlightOverlay::tickAnimation() {
         // 0. 从无锁单写单读高速环形队列出队并处理最新鼠标轨迹采样
         drainRawMovesLocked();
 
+        const bool zoomActive = CinemaZoomEngine::instance().isActive();
+        const bool virtualCursorSync = CinemaZoomEngine::instance().isVirtualCursorSyncActive();
+        const float curZoom = CinemaZoomEngine::instance().currentVisibleZoom();
+
+        // 若 CinemaZoom 已彻底归零退出，自愈收口残留的纯虚拟光标模式
+        if (m_cinemaZoomCursorOnly && !zoomActive) {
+            m_cinemaZoomCursorOnly = false;
+            m_animState = AnimState::Idle;
+            m_currentAlpha = 0.0f;
+            m_focusProgress = 0.0f;
+            m_scalePulse = 1.0f;
+            updateNeedMouseMoveLocked();
+        } else if (m_ringOnlyMode && !zoomActive &&
+                   (m_animState == AnimState::FadeIn || m_animState == AnimState::Holding)) {
+            m_animState = AnimState::FadeOut;
+            m_animStartTime = std::chrono::steady_clock::now();
+        }
+
         if (coldInitCompensation > std::chrono::steady_clock::duration::zero() &&
             m_animState == AnimState::FadeIn) {
             m_animStartTime += coldInitCompensation;
         }
 
-        // 1. 光标位置微采样：直接从底层操作系统极速获取光标 (开销仅 ~20ns)
-        if (m_animState == AnimState::FadeIn || m_animState == AnimState::Holding) {
+        // 1. 光标位置与系统光标形态微采样：直接从底层操作系统极速获取光标 (开销仅 ~20ns)
+        if (virtualCursorSync || m_animState == AnimState::FadeIn || m_animState == AnimState::Holding) {
             POINT curPt{};
             if (GetCursorPos(&curPt)) {
                 m_targetPos = curPt;
+            }
+        }
+        HCURSOR liveCursorHandle = nullptr;
+        if (virtualCursorSync) {
+            CURSORINFO ci{};
+            ci.cbSize = sizeof(ci);
+            if (GetCursorInfo(&ci) && ci.hCursor != nullptr) {
+                liveCursorHandle = ci.hCursor;
             }
         }
 
@@ -795,8 +846,8 @@ void SpotlightOverlay::tickAnimation() {
                 m_currentAlpha = 1.0f;
                 m_focusProgress = 1.0f;
                 m_scalePulse = 1.0f;
-                if (m_ctrlIsPhysicallyDown || m_ringOnlyMode) {
-                    // 用户持续按住 Ctrl 键不放或处于电影放大伴随光环态时保持常亮，直到放大退出
+                if (m_ctrlIsPhysicallyDown || m_ringOnlyMode || m_cinemaZoomCursorOnly) {
+                    // 用户持续按住 Ctrl 键不放或处于电影放大伴随光环/虚拟光标态时保持常亮，直到放大退出
                     m_holdStartTime = now;
                 } else if (m_settings.holdDurationMs > 0) {
                     const auto holdElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -845,8 +896,15 @@ void SpotlightOverlay::tickAnimation() {
             m_trail.end()
         );
 
-        // 4. 判断是否全部活动已结束
-        if (m_animState == AnimState::Idle && m_ripples.empty() && m_trail.empty()) {
+        // 4. 判断是否全部活动已结束（Track 1 原生生效且无光环/特效时零窗口隐藏；首帧协商中暂不误清空）
+        const bool hasSpotlightVisual = (m_animState != AnimState::Idle && !m_cinemaZoomCursorOnly);
+        const bool waitingForCinemaZoomFirstFrame =
+            m_cinemaZoomCursorOnly && zoomActive && !virtualCursorSync &&
+            !CinemaZoomEngine::instance().isNativeInputTransformActive();
+
+        if (waitingForCinemaZoomFirstFrame && m_ripples.empty() && m_trail.empty()) {
+            shouldRender = false;
+        } else if (!hasSpotlightVisual && !virtualCursorSync && m_ripples.empty() && m_trail.empty()) {
             // 只要当前窗口可见、处于显示状态或硬件表面尚未释放，立即触发退场隐藏
             const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
             if (m_visible.load(std::memory_order_acquire) ||
@@ -855,18 +913,31 @@ void SpotlightOverlay::tickAnimation() {
                 shouldHide = true;
             }
         } else {
-            // 5. Holding 稳态 0% CPU 节流：
-            // 若处于静止 Holding 状态，光标未位移，且无水波和轨迹微粒，且当前动画风格无常驻呼吸/雷达波，则跳过重绘
+            // 5. Holding 稳态 0% CPU/GPU 节流：
+            // 若处于静止态，光标未位移、系统光标形态未变、倍率未变、且无水波/轨迹/常驻呼吸动画，则跳过重绘
             const bool hasHoldingAnimation = (m_animState == AnimState::Holding) &&
+                !m_ringOnlyMode && !m_cinemaZoomCursorOnly &&
                 (m_settings.spotlightAnimStyle == "tactical_sonar" || m_settings.spotlightAnimStyle == "aurora_ripple");
 
-            if (m_animState == AnimState::Holding && !hasHoldingAnimation &&
-                m_targetPos.x == m_lastRenderedPos.x && m_targetPos.y == m_lastRenderedPos.y &&
+            const bool cursorShapeChanged = virtualCursorSync && (liveCursorHandle != m_lastRenderedCursorHandle);
+            const bool zoomLevelChanged = virtualCursorSync && (std::abs(curZoom - m_lastRenderedZoom) >= 0.002f);
+            const bool virtualCursorStateChanged = (virtualCursorSync != m_lastRenderedVirtualCursor);
+            const bool posChanged = (m_targetPos.x != m_lastRenderedPos.x || m_targetPos.y != m_lastRenderedPos.y);
+
+            const bool isStaticHolding =
+                (m_animState == AnimState::Holding) ||
+                (m_animState == AnimState::Idle && virtualCursorSync);
+
+            if (isStaticHolding && !hasHoldingAnimation &&
+                !posChanged && !cursorShapeChanged && !zoomLevelChanged && !virtualCursorStateChanged &&
                 m_ripples.empty() && m_trail.empty()) {
                 shouldRender = false;
             } else {
                 shouldRender = true;
                 m_lastRenderedPos = m_targetPos;
+                m_lastRenderedCursorHandle = liveCursorHandle;
+                m_lastRenderedZoom = curZoom;
+                m_lastRenderedVirtualCursor = virtualCursorSync;
 
                 snapshot.animState = m_animState;
                 snapshot.currentAlpha = m_currentAlpha;
@@ -880,6 +951,10 @@ void SpotlightOverlay::tickAnimation() {
                 snapshot.trail = m_trail;
                 snapshot.bounds = calculateViewportBoundsLocked();
                 snapshot.ringOnlyMode = m_ringOnlyMode;
+                snapshot.cinemaZoomCursorOnly = m_cinemaZoomCursorOnly;
+                snapshot.renderVirtualCursor = virtualCursorSync;
+                snapshot.cinemaZoomLevel = curZoom;
+                snapshot.virtualCursorHandle = liveCursorHandle;
             }
         }
     } // 释放 m_mutex！锁持有时间通常 < 1μs

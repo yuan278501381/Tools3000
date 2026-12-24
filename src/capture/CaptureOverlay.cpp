@@ -620,7 +620,7 @@ void CaptureOverlay::startSelection(
     const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
     const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
     if (options.autoDetectWindow) {
-        m_input.beginDetectionSession(vx, vy, vw, vh, &m_state.frozenScreen);
+        m_input.beginDetectionSession(vx, vy, vw, vh, &m_state.frozenScreen, m_secondaryHwnds);
         m_input.updateWindowDetectionAtCursor(m_hwnd, cursorScreen, /*allowAsyncRefine=*/true);
     } else {
         m_input.endDetectionSession();

@@ -4,6 +4,7 @@
 
 #include "capture/WindowElementDetector.h"
 #include "capture/ElementHierarchyPolicy.h"
+#include "capture/FrozenFrameEdgeSnap.h"
 
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
@@ -566,7 +567,8 @@ bool isIgnoredTopLevelClass(const std::wstring& cls, HWND hwnd, const RECT& scre
             }
         }
     }
-    if (cls == L"Tools3000_ShortcutHintOverlay" ||
+    if (cls == L"Tools3000_CaptureOverlay" ||
+        cls == L"Tools3000_ShortcutHintOverlay" ||
         cls == L"Progman" ||
         cls == L"WorkerW" ||
         cls == L"EdgeUiInputTopWndClass" ||
@@ -647,7 +649,7 @@ CONTROLTYPEID mapMsaaRoleToUiaControlType(long role) noexcept {
     return static_cast<CONTROLTYPEID>(mapMsaaRoleIdToUiaControlType(role));
 }
 
-bool isOverlayCoveringPoint(HWND overlayHwnd, POINT screenPt) noexcept {
+bool isSingleOverlayCoveringPoint(HWND overlayHwnd, POINT screenPt) noexcept {
     if (!overlayHwnd || !IsWindow(overlayHwnd) || !IsWindowVisible(overlayHwnd)) return false;
     const LONG_PTR exStyle = GetWindowLongPtrW(overlayHwnd, GWL_EXSTYLE);
     if ((exStyle & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) == (WS_EX_LAYERED | WS_EX_TRANSPARENT)) return false;
@@ -661,6 +663,10 @@ bool isOverlayCoveringPoint(HWND overlayHwnd, POINT screenPt) noexcept {
     }
     RECT rc{};
     return GetWindowRect(overlayHwnd, &rc) && (PtInRect(&rc, screenPt) != FALSE);
+}
+
+bool isBrowserOrElectronTopLevelClass(const std::wstring& cls) noexcept {
+    return cls == L"Chrome_WidgetWin_1" || cls == L"MozillaWindowClass";
 }
 
 bool isWindowResponsiveFast(HWND hwnd) noexcept {
@@ -695,6 +701,25 @@ struct UiaCachedNode {
 };
 
 } // namespace
+
+bool isAnyCaptureOverlayCoveringPoint(const std::vector<HWND>& overlayHwnds, POINT screenPt) noexcept {
+    for (HWND h : overlayHwnds) {
+        if (isSingleOverlayCoveringPoint(h, screenPt)) {
+            return true;
+        }
+    }
+    if (HWND ptHwnd = WindowFromPoint(screenPt)) {
+        HWND root = GetAncestor(ptHwnd, GA_ROOT);
+        HWND target = (root && IsWindow(root)) ? root : ptHwnd;
+        wchar_t clsBuf[64] = {};
+        if (GetClassNameW(target, clsBuf, static_cast<int>(std::size(clsBuf))) > 0 &&
+            wcscmp(clsBuf, L"Tools3000_CaptureOverlay") == 0 &&
+            isSingleOverlayCoveringPoint(target, screenPt)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 cv::Mat FrozenSurfaceLease::wrapAsManagedMat(std::shared_ptr<FrozenSurfaceLease> lease) {
     if (!lease || !lease->pixels || lease->width <= 0 || lease->height <= 0 || lease->stride <= 0) {
@@ -959,7 +984,8 @@ void WindowElementDetector::beginSession(
     int screenWidth,
     int screenHeight,
     const cv::Mat* frozenScreen,
-    std::shared_ptr<const FrozenSurfaceLease> frozenLease) {
+    std::shared_ptr<const FrozenSurfaceLease> frozenLease,
+    const std::vector<HWND>& extraExcludeOverlayHwnds) {
     m_generation.fetch_add(1, std::memory_order_acq_rel);
     m_sessionId.fetch_add(1, std::memory_order_acq_rel);
     {
@@ -968,6 +994,13 @@ void WindowElementDetector::beginSession(
     }
 
     m_excludeHwnd = excludeOverlayHwnd;
+    m_excludeOverlayHwnds.clear();
+    if (excludeOverlayHwnd) m_excludeOverlayHwnds.push_back(excludeOverlayHwnd);
+    for (HWND extra : extraExcludeOverlayHwnds) {
+        if (extra && std::find(m_excludeOverlayHwnds.begin(), m_excludeOverlayHwnds.end(), extra) == m_excludeOverlayHwnds.end()) {
+            m_excludeOverlayHwnds.push_back(extra);
+        }
+    }
     m_originX = virtualOriginX;
     m_originY = virtualOriginY;
     m_screenW = screenWidth;
@@ -1004,18 +1037,22 @@ void WindowElementDetector::beginSession(
     // 维度 1：单次预采集全桌面可见顶层窗口 Z-Order 拓扑快照（冻屏时刻窗口完全静止）
     const bool isZh = isUiLangZh();
     struct EnumCtx {
-        HWND exclude;
+        const std::vector<HWND>* excludeHwnds;
         int originX;
         int originY;
         int screenW;
         int screenH;
         bool isZh;
         std::vector<WindowSnapshot>* out;
-    } ctx{excludeOverlayHwnd, virtualOriginX, virtualOriginY, screenWidth, screenHeight, isZh, &m_windows};
+    } ctx{&m_excludeOverlayHwnds, virtualOriginX, virtualOriginY, screenWidth, screenHeight, isZh, &m_windows};
 
     EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
         auto* c = reinterpret_cast<EnumCtx*>(lParam);
-        if (hwnd == c->exclude || IsIconic(hwnd) ||
+        if (c->excludeHwnds &&
+            std::find(c->excludeHwnds->begin(), c->excludeHwnds->end(), hwnd) != c->excludeHwnds->end()) {
+            return TRUE;
+        }
+        if (IsIconic(hwnd) ||
             !tools3000::core::WinUtils::isWindowVisibleOnCurrentDesktop(hwnd)) {
             return TRUE;
         }
@@ -1060,6 +1097,7 @@ void WindowElementDetector::beginSession(
         snap.screenFrameRect = frameScreen;
         snap.className = std::move(cls);
         snap.isTaskbar = (snap.className == L"Shell_TrayWnd" || snap.className == L"Shell_SecondaryTrayWnd");
+        snap.isBrowserOrElectron = isBrowserOrElectronTopLevelClass(snap.className);
         snap.skipDeepUia = shouldSkipDeepAccessibilityProbeForWindow(hwnd, snap.className);
         if (snap.skipDeepUia) {
             LOG_DEBUG("WindowElementDetector: safe-downgrade deep UIA/MSAA/child-HWND probe for window class='{}'",
@@ -1124,6 +1162,8 @@ void WindowElementDetector::beginSession(
 void WindowElementDetector::endSession() {
     m_generation.fetch_add(1, std::memory_order_acq_rel);
     m_sessionId.fetch_add(1, std::memory_order_acq_rel);
+    m_excludeHwnd = nullptr;
+    m_excludeOverlayHwnds.clear();
     m_windows.clear();
     {
         std::lock_guard<std::mutex> lock(m_pointCacheMutex);
@@ -1363,12 +1403,14 @@ uint64_t WindowElementDetector::requestAsyncRefine(
     RECT topLocalBounds{0, 0, m_screenW, m_screenH};
     HWND preferredEntryHwnd = nullptr;
     bool skipDeepUia = false;
+    bool isBrowserOrElectron = false;
     bool foundSnapshot = false;
     const POINT localPt{screenPt.x - m_originX, screenPt.y - m_originY};
     for (const auto& win : m_windows) {
         if (win.hwnd == topHwnd) {
             topLocalBounds = win.localFrameRect;
             skipDeepUia = win.skipDeepUia || (PtInRect(&win.localFrameRect, localPt) == FALSE);
+            isBrowserOrElectron = win.isBrowserOrElectron;
             foundSnapshot = true;
             int64_t bestEntryArea = INT64_MAX;
             for (const auto& contentChild : win.browserContentChildren) {
@@ -1384,6 +1426,10 @@ uint64_t WindowElementDetector::requestAsyncRefine(
     }
     if (!foundSnapshot && topHwnd) {
         skipDeepUia = shouldSkipDeepAccessibilityProbeForWindow(topHwnd);
+        wchar_t clsBuf[64] = {};
+        if (GetClassNameW(topHwnd, clsBuf, static_cast<int>(std::size(clsBuf))) > 0) {
+            isBrowserOrElectron = isBrowserOrElectronTopLevelClass(clsBuf);
+        }
     }
 
     {
@@ -1392,6 +1438,7 @@ uint64_t WindowElementDetector::requestAsyncRefine(
         m_pendingRequest.sessionId = m_sessionId.load(std::memory_order_acquire);
         m_pendingRequest.notifyHwnd = notifyHwnd;
         m_pendingRequest.excludeOverlayHwnd = m_excludeHwnd;
+        m_pendingRequest.excludeOverlayHwnds = m_excludeOverlayHwnds;
         m_pendingRequest.topHwnd = topHwnd;
         m_pendingRequest.preferredEntryHwnd = preferredEntryHwnd;
         m_pendingRequest.screenPt = screenPt;
@@ -1401,6 +1448,7 @@ uint64_t WindowElementDetector::requestAsyncRefine(
         m_pendingRequest.screenH = m_screenH;
         m_pendingRequest.topLocalBounds = topLocalBounds;
         m_pendingRequest.skipDeepUia = skipDeepUia;
+        m_pendingRequest.enableFrozenEdgeSnap = (preferredEntryHwnd != nullptr) || isBrowserOrElectron;
         m_pendingRequest.baseSyncCandidates = baseSyncCandidates;
         m_hasPendingRequest = true;
     }
@@ -1525,8 +1573,12 @@ void WindowElementDetector::workerLoop() {
                 }
 
                 const HWND nativeHwnd = reinterpret_cast<HWND>(nativeHwndRaw);
+                const bool isExcludedOverlay =
+                    nativeHwnd &&
+                    (nativeHwnd == req.excludeOverlayHwnd ||
+                     std::find(req.excludeOverlayHwnds.begin(), req.excludeOverlayHwnds.end(), nativeHwnd) != req.excludeOverlayHwnds.end());
                 if ((elemPid != 0 && static_cast<DWORD>(elemPid) == currentPid) ||
-                    (req.excludeOverlayHwnd && nativeHwnd == req.excludeOverlayHwnd) ||
+                    isExcludedOverlay ||
                     (desktopHwnd && nativeHwnd == desktopHwnd)) {
                     if (step == 0) {
                         outChain.clear();
@@ -1745,7 +1797,8 @@ void WindowElementDetector::workerLoop() {
                                         uint64_t activeGen,
                                         HWND activeHwnd,
                                         std::chrono::steady_clock::time_point startClock,
-                                        bool& outFaulted) {
+                                        bool& outFaulted,
+                                        bool& outTimedOut) {
             if (node.childrenLoaded || !node.element || !uia || !controlWalker || !childCacheReq || uiaCircuitBroken) {
                 return;
             }
@@ -1788,6 +1841,7 @@ void WindowElementDetector::workerLoop() {
                     break;
                 }
                 if (elapsedSince(startClock) >= kUiaTimeBudgetMs) {
+                    outTimedOut = true;
                     abortedEarly = true;
                     break;
                 }
@@ -1861,6 +1915,7 @@ void WindowElementDetector::workerLoop() {
                                         const AsyncRequest& req,
                                         std::chrono::steady_clock::time_point startClock,
                                         bool& outFaulted,
+                                        bool& outTimedOut,
                                         std::vector<ProbedUiaNode>& outPath) -> bool {
             if (!entryHwnd || !IsWindow(entryHwnd) || faultedHwnds.count(entryHwnd) > 0 || uiaCircuitBroken) {
                 return false;
@@ -1933,12 +1988,17 @@ void WindowElementDetector::workerLoop() {
                               std::vector<const UiaCachedNode*>& curPath) -> void {
                 if (outFaulted || uiaCircuitBroken) return;
                 if (req.generation != m_generation.load(std::memory_order_acquire)) return;
-                if (depth >= kMaxUiaDepth || branchBudget <= 0 || elapsedSince(startClock) >= kUiaTimeBudgetMs) {
+                if (elapsedSince(startClock) >= kUiaTimeBudgetMs) {
+                    outTimedOut = true;
+                    commitBestPath(curPath);
+                    return;
+                }
+                if (depth >= kMaxUiaDepth || branchBudget <= 0) {
                     commitBestPath(curPath);
                     return;
                 }
 
-                loadChildrenIfNeeded(*node, req.generation, entryHwnd, startClock, outFaulted);
+                loadChildrenIfNeeded(*node, req.generation, entryHwnd, startClock, outFaulted, outTimedOut);
                 if (outFaulted || uiaCircuitBroken) return;
 
                 std::vector<UiaCachedNode*> hits;
@@ -2089,6 +2149,7 @@ void WindowElementDetector::workerLoop() {
                 shouldSkipDeepAccessibilityProbeForWindow(req.topHwnd);
 
             bool uiaFaultedThisReq = false;
+            bool isPartialTimeout = false;
             if (!skipUia) {
                 const auto startClock = std::chrono::steady_clock::now();
                 const RECT topScreenBounds{
@@ -2101,10 +2162,11 @@ void WindowElementDetector::workerLoop() {
 
                 std::vector<ProbedUiaNode> probedNodes;
                 bool directSufficient = false;
+                bool dfsTimedOut = false;
 
-                // 通道 1：当全屏截图遮罩尚未覆盖光标（例如首帧冻屏瞬间）时，
+                // 通道 1：当主/副屏截图遮罩尚未覆盖光标（例如首帧冻屏瞬间）时，
                 // 直接走全局 ElementFromPointBuildCache + 反向父链回溯，O(depth) 命中深层元素。
-                if (!isOverlayCoveringPoint(req.excludeOverlayHwnd, req.screenPt)) {
+                if (!isAnyCaptureOverlayCoveringPoint(req.excludeOverlayHwnds, req.screenPt)) {
                     IUIAutomationElement* rawPointEl = nullptr;
                     HRESULT hrPt = E_FAIL;
                     DWORD excCode = 0;
@@ -2157,30 +2219,40 @@ void WindowElementDetector::workerLoop() {
                 // 通道 3：强化版懒缓存空间剪枝 UIA DFS（纯 UIA 现代应用 / 冷启动兜底；
                 // 优先从浏览器内容子窗切入跳过 6~8 层外框，不足再回退顶层窗口）。
                 if (!directSufficient && !uiaFaultedThisReq && !uiaCircuitBroken &&
-                    req.generation == m_generation.load(std::memory_order_acquire) &&
-                    elapsedSince(startClock) < kUiaTimeBudgetMs) {
-                    std::vector<ProbedUiaNode> dfsNodes;
-                    bool dfsGood = false;
-                    if (req.preferredEntryHwnd && req.preferredEntryHwnd != req.topHwnd) {
-                        if (runCachedDfsFromHwnd(req.preferredEntryHwnd, req, startClock, uiaFaultedThisReq, dfsNodes)) {
-                            const auto summary = summarizeProbedPath(dfsNodes, originX, originY, req.topLocalBounds);
-                            dfsGood = isDirectProbeResultSufficient(summary, topWindowArea);
-                        }
-                    }
-                    if (!dfsGood && !uiaFaultedThisReq && !uiaCircuitBroken &&
-                        req.generation == m_generation.load(std::memory_order_acquire) &&
-                        elapsedSince(startClock) < kUiaTimeBudgetMs) {
-                        std::vector<ProbedUiaNode> topDfsNodes;
-                        if (runCachedDfsFromHwnd(req.topHwnd, req, startClock, uiaFaultedThisReq, topDfsNodes)) {
-                            if (topDfsNodes.size() >= dfsNodes.size()) {
-                                dfsNodes = std::move(topDfsNodes);
+                    req.generation == m_generation.load(std::memory_order_acquire)) {
+                    if (elapsedSince(startClock) >= kUiaTimeBudgetMs) {
+                        dfsTimedOut = true;
+                    } else {
+                        std::vector<ProbedUiaNode> dfsNodes;
+                        bool dfsGood = false;
+                        if (req.preferredEntryHwnd && req.preferredEntryHwnd != req.topHwnd) {
+                            if (runCachedDfsFromHwnd(req.preferredEntryHwnd, req, startClock, uiaFaultedThisReq, dfsTimedOut, dfsNodes)) {
+                                const auto summary = summarizeProbedPath(dfsNodes, originX, originY, req.topLocalBounds);
+                                dfsGood = isDirectProbeResultSufficient(summary, topWindowArea);
                             }
                         }
-                    }
-                    for (auto& dn : dfsNodes) {
-                        probedNodes.push_back(std::move(dn));
+                        if (!dfsGood && !uiaFaultedThisReq && !uiaCircuitBroken &&
+                            req.generation == m_generation.load(std::memory_order_acquire)) {
+                            if (elapsedSince(startClock) >= kUiaTimeBudgetMs) {
+                                dfsTimedOut = true;
+                            } else {
+                                std::vector<ProbedUiaNode> topDfsNodes;
+                                if (runCachedDfsFromHwnd(req.topHwnd, req, startClock, uiaFaultedThisReq, dfsTimedOut, topDfsNodes)) {
+                                    if (topDfsNodes.size() >= dfsNodes.size()) {
+                                        dfsNodes = std::move(topDfsNodes);
+                                    }
+                                    const auto summary = summarizeProbedPath(dfsNodes, originX, originY, req.topLocalBounds);
+                                    dfsGood = isDirectProbeResultSufficient(summary, topWindowArea);
+                                }
+                            }
+                        }
+                        if (dfsGood) directSufficient = true;
+                        for (auto& dn : dfsNodes) {
+                            probedNodes.push_back(std::move(dn));
+                        }
                     }
                 }
+                isPartialTimeout = dfsTimedOut && !directSufficient;
 
                 if (!uiaFaultedThisReq) {
                     consecutiveUiaSehExceptions = 0;
@@ -2245,17 +2317,27 @@ void WindowElementDetector::workerLoop() {
                             originX, originY, req.topLocalBounds);
                         if (!decision.keep) continue;
 
+                        RECT finalLocalRect = decision.localRect;
+                        if (req.enableFrozenEdgeSnap && !frozenForBorderCheck.empty()) {
+                            const POINT localCursorPt{req.screenPt.x - originX, req.screenPt.y - originY};
+                            RECT snappedRect{};
+                            if (snapBrowserUiaRectToFrozenEdges(
+                                    frozenForBorderCheck, decision.localRect, req.topLocalBounds, localCursorPt, snappedRect)) {
+                                finalLocalRect = snappedRect;
+                            }
+                        }
+
                         DetectedElementCandidate cand;
-                        cand.rect = decision.localRect;
+                        cand.rect = finalLocalRect;
                         cand.kind = DetectedCandidateKind::UiaElement;
                         cand.zPriority = decision.zPriority;
                         cand.isContainerFallback = decision.isContainerFallback;
                         cand.uiaControlType = static_cast<long>(node.controlType);
-                        cand.cornerRadius = cornerRadiusForUiaControl(decision.localRect, node.controlType);
+                        cand.cornerRadius = cornerRadiusForUiaControl(finalLocalRect, node.controlType);
                         cand.description = formatCandidateDesc(
                             uiaControlTypeLabel(node.controlType, isZh),
                             node.name,
-                            decision.localRect);
+                            finalLocalRect);
                         merged.push_back(std::move(cand));
                     }
                 }
@@ -2303,7 +2385,7 @@ void WindowElementDetector::workerLoop() {
 
             if (req.generation != m_generation.load(std::memory_order_acquire)) continue;
 
-            if (!uiaFaultedThisReq && !uiaCircuitBroken && !normalized.empty() &&
+            if (!uiaFaultedThisReq && !uiaCircuitBroken && !isPartialTimeout && !normalized.empty() &&
                 req.sessionId == m_sessionId.load(std::memory_order_acquire)) {
                 std::lock_guard<std::mutex> lock(m_pointCacheMutex);
                 if (req.sessionId == m_sessionId.load(std::memory_order_acquire)) {
@@ -2316,6 +2398,7 @@ void WindowElementDetector::workerLoop() {
                 m_readyResult.generation = req.generation;
                 m_readyResult.queryScreenPt = req.screenPt;
                 m_readyResult.candidates = std::move(normalized);
+                m_readyResult.isPartialTimeout = isPartialTimeout;
                 m_hasReadyResult = true;
             }
 

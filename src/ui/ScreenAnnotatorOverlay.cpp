@@ -5,6 +5,7 @@
 #include "ui/ScreenAnnotatorOverlay.h"
 #include "core/utils/SharedGpuContext.h"
 #include "ui/CinemaZoomEngine.h"
+#include "ui/SpotlightOverlay.h"
 #include "ui/KeyboardPipeline.h"
 
 #include "core/config/ConfigManager.h"
@@ -437,6 +438,9 @@ void ScreenAnnotatorOverlay::enterDrawingOnUiThread() {
     ShowWindow(m_canvasHwnd, SW_SHOW);
     SetWindowPos(m_canvasHwnd, HWND_TOPMOST, m_canvasRect.x, m_canvasRect.y,
                  m_canvasRect.width, m_canvasRect.height, SWP_SHOWWINDOW);
+    if (CinemaZoomEngine::instance().isVirtualCursorSyncActive()) {
+        SpotlightOverlay::instance().raiseZOrderForDraw();
+    }
     SetForegroundWindow(m_canvasHwnd);
     SetFocus(m_canvasHwnd);
     syncTextImeState(/*force=*/true);
@@ -534,6 +538,9 @@ void ScreenAnnotatorOverlay::applyCanvasPassthroughStyle(bool passthrough) {
 void ScreenAnnotatorOverlay::ensureToolbarOnTopOfCanvas() noexcept {
     if (m_toolbarHwnd && IsWindow(m_toolbarHwnd) && IsWindowVisible(m_toolbarHwnd)) {
         SetWindowPos(m_toolbarHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    if (CinemaZoomEngine::instance().isVirtualCursorSyncActive()) {
+        SpotlightOverlay::instance().raiseZOrderForDraw();
     }
 }
 

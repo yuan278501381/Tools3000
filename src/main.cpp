@@ -99,6 +99,7 @@
 #include "ui/FileLocksmithWindow.h"
 #include "ui/QuickLookWindow.h"
 #include "ui/ShellActionCliDispatcher.h"
+#include "ui/ConfigDomainSyncHostWiring.h"
 #include "core/utils/OfficeAndPdfPreview.h"
 #include "ui/QuickLookPreviewHost.h"
 #include "ui/QuickTranslatePopupWindow.h"
@@ -141,6 +142,7 @@ static constexpr UINT_PTR TIMER_ID_EXIT_FOR_UPDATE = 0x4554;
 static constexpr UINT_PTR TIMER_ID_QUIET_IDLE_CLEANUP = 0x4558;
 static constexpr UINT_PTR TIMER_ID_PERIODIC_UPDATE_CHECK = 0x4559;
 static constexpr UINT_PTR TIMER_ID_UPDATE_DOWNLOAD_RETRY = 0x455A;
+static constexpr UINT_PTR TIMER_ID_CONFIG_DOMAIN_SYNC = 0x455B;
 static bool g_pendingUpdateCheckFromResume = false;
 
 // ── 前向声明 ─────────────────────────────────────────────────────────────────
@@ -1872,6 +1874,7 @@ HWND createMessageWindow(HINSTANCE hInstance) {
 }
 
 void initializeSubsystems(HWND hwnd) {
+    tools3000::ui::startHostConfigDomainSyncBridge(hwnd, TIMER_ID_CONFIG_DOMAIN_SYNC);
     g_hostThemeSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ThemeChangedEvent>(
         [](const tools3000::core::ThemeChangedEvent& ev) {
             tools3000::core::WinUtils::applyNativeMenuTheme(ev.theme);
@@ -5533,6 +5536,7 @@ void stopSearchServiceOnExitIfConfigured() {
 }
 
 void shutdownSubsystems() {
+    tools3000::core::ConfigDomainSyncBridge::instance().stop();
     tools3000::core::WinUtils::setQuietIdleTrimTrigger(nullptr);
     if (g_hostThemeSubId != 0) {
         tools3000::core::EventBus::instance().unsubscribeAndWait(g_hostThemeSubId);
@@ -5863,6 +5867,11 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             cleanupQuietIdleWorkingSet(hwnd);
             return 0;
         }
+        if (wParam == TIMER_ID_CONFIG_DOMAIN_SYNC) {
+            KillTimer(hwnd, TIMER_ID_CONFIG_DOMAIN_SYNC);
+            tools3000::core::ConfigDomainSyncBridge::instance().flushPending();
+            return 0;
+        }
         if (wParam == TIMER_ID_PERIODIC_UPDATE_CHECK) {
             // 无论是休眠唤醒 20s 延迟触发还是 30 分钟常规心跳，触发后均恢复 30 分钟稳态周期
             const bool isResume = std::exchange(g_pendingUpdateCheckFromResume, false);
@@ -6153,6 +6162,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         KillTimer(hwnd, TIMER_ID_FULLSCREEN_GUARD);
         KillTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK);
         KillTimer(hwnd, TIMER_ID_UPDATE_DOWNLOAD_RETRY);
+        KillTimer(hwnd, TIMER_ID_CONFIG_DOMAIN_SYNC);
         if (g_fullscreenWinEventHook) {
             UnhookWinEvent(g_fullscreenWinEventHook);
             g_fullscreenWinEventHook = nullptr;

@@ -40,27 +40,27 @@
     "ocr": "OCR ve Çeviri",
     "history": "Yakalama Geçmişi",
     "gesture": "Fare Hareketleri",
-    "hotcorner": "Etkin Köşeler",
-    "search": "Dosya Arama",
-    "stats": "İstatistikler",
+    "hotcorner": "Etkin Köşeler ve Kenarlar",
+    "search": "Anında Arama",
+    "stats": "Tuş İstatistikleri",
     "plugins": "Modüller",
-    "settings": "Ayarlar",
-    "about": "Hakkında",
+    "settings": "Genel",
+    "about": "Hakkında ve Güncellemeler",
     "ai_assistant": "AI Asistanı",
     "color_picker": "Renk Seçici",
     "clipboard_manager": "Pano Pro",
     "markdown_preview": "Markdown Görüntüleyici",
     "keycast": "Tuş Gösterici",
-    "spotlight": "Fare Efektleri ve Vurgu",
+    "spotlight": "Spot Işığı ve Fare Efektleri",
     "dialog_enhancer": "İletişim Kutusu Yardımcısı",
-    "remote_boost": "Uzak Bağlantı Desteği",
-    "picasa_viewer": "Picasa Fotoğraf Görüntüleyici",
+    "remote_boost": "Uzaktan Kontrol Desteği",
+    "picasa_viewer": "Picasa Görüntüleyici",
     "clipboard": "Pano Geçmişi",
     "file_locksmith": "Dosya Kilidi Açıcı",
     "text_expander": "Metin Genişletici",
-    "performance": "Bellek İlkesi",
+    "performance": "Performans ve Bellek",
     "window_manager": "Pencere Yöneticisi",
-    "keyboard_remapper": "Klavye Yeniden Eşleyici",
+    "keyboard_remapper": "Tuş ve Fare Eşleme",
     "hotkeys": "Kısayollar",
     "backup": "Yedekleme ve Eşitleme"
   },
@@ -89,7 +89,7 @@
     "text_expander": "Kısa anahtar sözcükleri sistem genelinde tam metin parçacıklarına, dinamik tarihlere ve şablonlara genişletin",
     "performance": "Donanıma uyarlanan bellek yönetimi, bütçe sınırları ve otomatik geri kazanım beklentileri",
     "window_manager": "SnapZones görsel döşeme, masaüstü çalışma alanları, hızlı pencere değiştirici ve hafif pencere araçları",
-    "keyboard_remapper": "Tuşları ve kısayolları yeniden eşleyin, programları/CLI araçlarını sessizce başlatın ve CapsLock'u gezinme katmanı olarak kullanın",
+    "keyboard_remapper": "Klavye ve fare/yan tuş eşleme, CapsLock süper katmanı, çok adımlı makrolar ve uygulamaya özel profiller",
     "hotkeys": "Kısayolları tek yerden inceleyin, özelleştirin, çakışmaları denetleyin ve belirli uygulamaları hariç tutun",
     "backup": "Yerel .t3kpack paketleri, 3 kanallı bulut eşitleme, E2EE şifreleme ve taşıma"
   },
@@ -148,7 +148,7 @@
     "regionGlobal": "Küresel",
     "regionChina": "Çin ana karası",
     "regionJapan": "Japonya",
-    "title": "Genel Ayarlar",
+    "title": "Genel",
     "behavior": "Sistem Davranışı",
     "autoStart": "Otomatik Başlat",
     "autoStartDesc": "Sistem başlangıcı oturduktan 10 sn sonra Yönetici olarak sessizce başlar (G/Ç çakışması olmaz)",
@@ -534,7 +534,7 @@
         "description": "Açıklamalı ekran görüntüleri, masaüstü sabit görselleri, kaydırmalı yakalama, sinematik otomatik yakınlaştırmalı ekran kayıt stüdyosu, çevrimdışı çok dilli OCR ve yerinde çeviri."
       },
       "search": {
-        "name": "Hızlı Dosya Arama",
+        "name": "Anında Arama",
         "description": "İsteğe bağlı 0 MB boşta uyku moduyla dosyalarda, belge/kod tam metinlerinde, yüklü uygulamalarda, tarayıcı yer imlerinde ve sistem komutlarında milisaniyelik birleşik arama."
       },
       "keycast": {
@@ -542,27 +542,27 @@
         "description": "Eğitimler, sunumlar ve canlı yayınlar için kısayolları ekranda gerçek zamanlı gösterin."
       },
       "dialogenhancer": {
-        "name": "İletişim Kutusu Geliştirici",
+        "name": "İletişim Kutusu Yardımcısı",
         "description": "Aç/Kaydet iletişim kutularında etkin Gezgin klasörlerine doğrudan atlamak için Ctrl+G, satır içi arama için Ctrl+Shift+G tuşlarına basın; ayrıca uygulama başına yol belleği sunar."
       },
       "dialog_enhancer": {
-        "name": "İletişim Kutusu Geliştirici",
+        "name": "İletişim Kutusu Yardımcısı",
         "description": "Aç/Kaydet iletişim kutularında etkin Gezgin klasörlerine doğrudan atlamak için Ctrl+G, satır içi arama için Ctrl+Shift+G tuşlarına basın; ayrıca uygulama başına yol belleği sunar."
       },
       "spotlight": {
-        "name": "Fare Sunumu ve Efektler",
+        "name": "Spot Işığı ve Fare Efektleri",
         "description": "Çift Ctrl ile sinematik akıcı etkileşimli yakınlaştırma (tıklama ve yazma çalışmaya devam eder), imleç spot ışığı odağı, tıklama dalgaları ve hareket izleri."
       },
       "remote_boost": {
-        "name": "Uzak Masaüstü Güçlendirici",
+        "name": "Uzaktan Kontrol Desteği",
         "description": "Kısayol tünelleme, takılı kalan değiştirici tuşları acil temizleme ve akıllı IME arındırma özellikli ana bilgisayar tarafı uzak masaüstü yardımcısı. Varsayılan olarak kapalıdır; gerektiğinde etkinleştirin."
       },
       "remote": {
-        "name": "Uzak Masaüstü Güçlendirici",
+        "name": "Uzaktan Kontrol Desteği",
         "description": "Uzak masaüstü ana bilgisayarları için sürükleyici sistem kısayolu tünelleme, değiştirici tuş acil temizleme ve akıllı uzak IME arındırma."
       },
       "picasa_viewer": {
-        "name": "Picasa Fotoğraf Görüntüleyici",
+        "name": "Picasa Görüntüleyici",
         "description": "Rust + Direct2D ile yeniden oluşturulan hafif Picasa görüntüleyici (yalnızca hızlı görüntüleme ve klasik animasyonlar sunar, tam Google Picasa paketi değildir). Varsayılan olarak kapalıdır; etkinleştirildiğinde desteklenen tüm görsel biçimlerini otomatik ilişkilendirir."
       },
       "clipboard": {
@@ -586,8 +586,8 @@
         "description": "SnapZones görsel ızgara/tuval döşeme, PowerToys içe aktarma, Çalışma Alanları, Hızlı Geçiş, Her Zaman Üstte, Saydamlık, Alt ile Sürükle, Odak Kenarlığı ve Çoklu Monitör araçları sunan modüler Rust pencere yöneticisi. Varsayılan olarak 0 MB yükle KAPALI."
       },
       "keyboard_remapper": {
-        "name": "Klavye Yeniden Eşleyici",
-        "description": "Tek tuş eşleme, kısayol eşleme, bağımsız değişkenli sessiz CLI/program başlatıcı ve genel veya uygulama başına isteğe bağlı CapsLock gezinme katmanı destekleyen birleşik Rust klavye yeniden eşleme motoru. Sıfır kanca ile varsayılan olarak KAPALI."
+        "name": "Tuş ve Fare Eşleme",
+        "description": "Klavye tek/kısayol eşleme, fare ve yan tuş eşleme, CapsLock süper katmanı, çok adımlı makrolar ve uygulama profillerini birleştiren motor. Varsayılan olarak kapalıdır ve sıfır kaynak kullanır."
       }
     },
     "title": "Eklentiler ve Uzantılar",
@@ -878,8 +878,8 @@
     "pinToolbarShowAnnotateTitle": "\"Düzenle / İşaretle\" Düğmesini Göster",
     "pinToolbarShowOcrTitle": "\"Metin Çıkar (OCR)\" Düğmesini Göster",
     "pinToolbarShowTranslateTitle": "\"Yerinde Çevir\" Düğmesini Göster",
-    "contextMenuPinImageTitle": "Gezgin Sağ Tık \"Görseli Ekrana Sabitle\"",
-    "contextMenuPinImageDesc": "Windows Dosya Gezgini'ndeki görsel dosyalarına \"Görseli Ekrana Sabitle\" eylemini ekler (kullanıcıya özel HKCU, anında etkilidir)",
+    "contextMenuPinImageTitle": "Görsel Sağ Tık Menüsü \"Ekrana Sabitle\"",
+    "contextMenuPinImageDesc": "Windows Gezgini'nde görsel dosyalarının sağ tık menüsüne \"Ekrana Sabitle\" ekler (yalnızca HKCU, anında etkin)",
     "pinBorderStyleTitle": "Sabitleme Kenarlığı Görünümü",
     "pinBorderStyleDesc": "Dış çerçeve parlamasının bekleme ve odak durumundaki görünümünü belirler; ekran görüntülerinde her zaman gizlenir",
     "pinBorderStyleSoftGlow": "Yüzen Gölge + Odak Parlaması (Önerilen)",
@@ -1865,7 +1865,7 @@
     "closeTabPolicySmartClose": "Akıllı Kapatma (Sekmesiz Pencereleri Kapat)"
   },
   "hotcorner": {
-    "title": "Etkin Köşeler",
+    "title": "Etkin Köşeler ve Kenarlar",
     "enabled": "Etkin Köşeleri Etkinleştir",
     "enabledDesc": "İmleç bir ekran köşesinde bekledikten sonra seçilen eylemi tetikle",
     "autoBypassFullscreen": "Tam Ekranda Rahatsız Etme",
@@ -2120,7 +2120,7 @@
     "noTarget": "Eşleşme hedefi yok"
   },
   "stats": {
-    "title": "İstatistikler",
+    "title": "Tuş İstatistikleri",
     "dailyTitle": "Son Etkinlikler",
     "totalKeys": "Bugünkü Tuş Vuruşları",
     "mouseClicks": "Bugünkü Tıklamalar",
@@ -2234,7 +2234,7 @@
     "versionDismissedToast": "{{version}} sürümü için güncelleme bildirimi kapatıldı",
     "viewChangelogShort": "Sürüm notlarını görüntüle",
     "viewUpdate": "Güncellemeyi Görüntüle",
-    "openPerformancePageBtn": "Bellek İlkesi",
+    "openPerformancePageBtn": "Performans ve Bellek",
     "techStackSummary": "Yerel C++20 ve Rust çift motorlu mikro çekirdek · Tüm {{count}} bağımlılıkları ve katkıları görmek için tıklayın",
     "viewChangelogBtn": "Değişiklik Günlüğü",
     "openCompareFailed": "Özellik karşılaştırma ve kıyaslama sayfası açılamadı",
@@ -2360,7 +2360,7 @@
     "featureDialogEnhancerDesc": "Aç/Kaydet iletişim kutularında klasörlere atlamak, satır içi aramak ve yolları hatırlamak için Ctrl+G tuşlarına basın",
     "featureKeycast": "Tuş Gösterimi ve İstatistikler",
     "featureKeycastDesc": "Gerçek zamanlı tuş yansıtma, eğitim aracı ve gün boyu yazma istatistikleri",
-    "featureRemoteBoost": "Uzak Bağlantı Desteği",
+    "featureRemoteBoost": "Uzaktan Kontrol Desteği",
     "featureRemoteBoostDesc": "Kapsamlı ana bilgisayar kısayol tüneli, takılı tuş temizleme ve akıllı uzak IME temizliği",
     "shortcutsTitle": "Temel Verimlilik Kısayolları",
     "shortcutsSubtitle": "Hızınızı anında katlamak için bu altın kısayollarda ustalaşın",
@@ -2468,7 +2468,7 @@
     "confirmRecycle": "Bu öğe Geri Dönüşüm Kutusu’na taşınsın mı?",
     "recycled": "Geri Dönüşüm Kutusu’na taşındı",
     "recycleFailed": "Geri Dönüşüm Kutusu’na taşınamadı. Dosya Gezgini’nde kontrol edin.",
-    "title": "Hızlı dosya arama",
+    "title": "Anında Arama",
     "placeholder": "Dosya adı, joker karakter (*.txt), ext:png veya anahtar sözcük arayın... [Tam metin için content: kullanın]",
     "serviceUnavailable": "Dosya dizin hizmeti kullanılamıyor. Anlık aramayı geri yüklemek için Tools3000'i onarın veya yeniden yükleyin.",
     "serviceStartingTitle": "Dosya Dizinleme Motoruna Bağlanılıyor...",
@@ -2611,7 +2611,7 @@
     "menuOpenFolder": "Dosya Konumunu Aç",
     "menuEditNotepad": "Not Defteri ile Düzenle",
     "menuRename": "Yeniden Adlandır",
-    "menuPin": "Masaüstüne Sabitle",
+    "menuPin": "Ekrana Sabitle",
     "menuRunAdmin": "Yönetici Olarak Çalıştır",
     "menuCopyPath": "Tam Yolu Kopyala",
     "menuCopyName": "Dosya Adını Kopyala",
@@ -3261,7 +3261,7 @@
     "liveRefreshDesc": "NTFS USN izleme aracılığıyla dosyalar oluşturulduğunda, yeniden adlandırıldığında veya silindiğinde açık arama sonuçlarını yerinde otomatik yeniler. Arama penceresi gizliyken sıfır arka plan yoklaması.",
     "tabExternal": "CLI ve Yapay Zeka Aracı (MCP)",
     "tabSyntaxCombined": "Arama ve Regex Sözdizimi",
-    "enableSearchTitle": "Anında Dosya Aramasını Etkinleştir",
+    "enableSearchTitle": "Anında Aramayı Etkinleştir",
     "enableSearchDesc": "Anında NTFS dosya adı, Pinyin ve içerik araması; devre dışı bırakmak arama giriş noktalarını ve kısayolları kaldırır",
     "groupMatchBehavior": "Sorgu Eşleştirme ve Varsayılanlar",
     "groupMixAndDisplay": "Kaynaklar Arası Sıralama ve Görünüm",
@@ -3389,7 +3389,7 @@
     "pillWindowManager": "Pencereler",
     "pillWindowManagerFullDesc": "Pencere Yöneticisi (SnapZones döşeme, çalışma alanları, hızlı geçiş ve her zaman üstte)",
     "pillKeyboardRemapper": "Tuş Eşle",
-    "pillKeyboardRemapperFullDesc": "Klavye Yeniden Eşleyici (Tuş/kısayol yeniden eşleme, sessiz CLI başlatıcı ve CapsLock katmanı)",
+    "pillKeyboardRemapperFullDesc": "Tuş ve Fare Eşleme (klavye, fare/yan tuşlar, makrolar ve CapsLock katmanı)",
     "pillQuickLook": "Önizle",
     "pillQuickLookFullDesc": "QuickLook (Dosyaları önizlemek için Dosya Gezgini, Masaüstü veya Arama'da Space tuşuna basın)",
     "openTodo": "Yapılacaklar",
@@ -3399,7 +3399,7 @@
   "dialog": {
     "title": "Dosya İletişim Kutusu Geliştiricisi",
     "generalGroup": "Genel Ayarlar",
-    "enable": "İletişim Kutusu Geliştiricisini Etkinleştir",
+    "enable": "İletişim Kutusu Yardımcısını Etkinleştir",
     "enableDesc": "Aç/Kaydet dosya iletişim kutularını yol hatırlama ve anında gezinme ile geliştirin",
     "perAppMemory": "Uygulama Başına Yol Belleği",
     "perAppMemoryDesc": "Her uygulama (ör. Word, Excel, VS Code) için son seçilen klasörü hatırlar ve otomatik olarak geri yükler",
@@ -3456,10 +3456,10 @@
     "contextMenuAddFavoriteDesc": "Klasörleri Gezgin sağ tık menüsünden doğrudan İletişim Kutusu Yardımcısı favorilerine ekler (varsayılan kapalı)"
   },
   "spotlight": {
-    "title": "Fare Sunumu ve Efektler",
+    "title": "Spot Işığı ve Fare Efektleri",
     "subtitle": "Sunumlar ve ekran kayıtları için spot ışığı imleç odağı, tıklama dalgası efektleri ve hareket izleri.",
     "resetDefaults": "Varsayılanlara Sıfırla",
-    "mainToggle": "Fare Sunumu ve Efektleri Etkinleştir",
+    "mainToggle": "Spot Işığı ve Fare Efektlerini Etkinleştir",
     "mainToggleDesc": "Spot ışığı imleç odağını, tıklama dalgalarını ve hareket izi efektlerini etkinleştirin.",
     "pluginDesc": "Sunumlar ve ekran kayıtları için spot ışığı imleç odağı, tıklama dalgası efektleri ve hareket izleri.",
     "autoBypassFullscreen": "Tam Ekran Rahatsız Etmeyin",
@@ -3710,7 +3710,7 @@
     "engineStatus": "Tools3000 QuickLook Önizleme",
     "copied": "Kopyalandı",
     "pinImage": "Sabitle",
-    "pinImageTitle": "Görüntüyü masaüstüne sabitle (P)",
+    "pinImageTitle": "Ekrana Sabitle (P)",
     "pinned": "Sabitlendi",
     "truncatedNotice": "Anında önizleme için ilk 256 KB gösteriliyor.",
     "openFullFile": "Tam Dosyayı Aç",
@@ -4055,7 +4055,7 @@
     "collapseRulesBtn": "Kuralları Daralt"
   },
   "picasaViewer": {
-    "heroTitle": "Picasa Fotoğraf Görüntüleyici",
+    "heroTitle": "Picasa Görüntüleyici",
     "rustRecreationBadge": "Rust Yeniden Yapımı · Yalnızca Görüntüleyici",
     "heroDesc": "Etkinleştirildiğinde desteklenen tüm görüntü biçimleri klasik Polaroid belge simgeleriyle otomatik ilişkilendirilir; devre dışı bırakıldığında kayıtlı ilişkilendirmeler temizlenir.",
     "statusEnabled": "Etkin · Görüntüleri açmaya hazır",
@@ -4124,7 +4124,7 @@
     "windowModeOptionOverlay": "Kayan Katman (Önerilen)",
     "windowModeOptionWindowed": "Taşınabilir Pencere (Boyut ve Konumu Hatırla)",
     "defaultWindowModeSaveFailed": "Varsayılan başlangıç modu kaydedilemedi",
-    "shortcutPin": "Mevcut görseli ekrana sabitle"
+    "shortcutPin": "Ekrana Sabitle (Pin)"
   },
   "picasa": {
     "contextMenuOpenImageTitle": "Gezgin Görsel Sağ Tık: \"Picasa Viewer ile Aç\"",
@@ -4266,7 +4266,7 @@
     "binaryPathLabel": "Algılanan CLI İkili Dosyası:"
   },
   "clipboard": {
-    "popupTitle": "Pano",
+    "popupTitle": "Pano Geçmişi",
     "searchPlaceholder": "Geçmiş, renk, yol veya kaynak uygulama ara...",
     "clearSearch": "Aramayı temizle",
     "closeWindow": "Kapat",
@@ -4686,7 +4686,7 @@
     "fieldTrigger": "Tetikleyici Anahtar Sözcük",
     "fieldTriggerHint": "Yanlışlıkla tetiklemeleri önlemek için ; veya / ön ekini kullanın",
     "heroDesc": "Herhangi bir Windows uygulamasında kısa anahtar sözcükleri tam metin parçacıklarına, dinamik tarihlere, pano şablonlarına ve imleç konumlandırılmış kod bloklarına genişletin. İstediğiniz zaman sıfır kalıntı kancayla kapatın.",
-    "heroTitle": "Sistem Çapında Metin Genişletici",
+    "heroTitle": "Metin Genişletici",
     "hitCount": "{{count}} tetikleme",
     "importBtn": "JSON İçe Aktar",
     "importFailedToast": "Parçacık kuralları içe aktarılamadı",
@@ -5563,7 +5563,7 @@
     "contextualScopeSearch": "Arama Penceresinde"
   },
   "keyboardRemapper": {
-    "heroTitle": "Klavye Yeniden Eşleyici",
+    "heroTitle": "Tuş ve Fare Eşleme",
     "heroDesc": "Tek tuşları ve kısayolları yeniden eşleyin, programları veya CLI komutlarını argümanlarla sessizce başlatın ya da CapsLock tuşunu ana sıra gezinme katmanı olarak kullanın — genel veya uygulama bazında.",
     "statusActive": "Etkin",
     "statusDisabled": "Devre Dışı (Sıfır Kanca)",
@@ -5701,7 +5701,8 @@
     "passthroughShortcutsDesc": "Burada listelenen fiziksel tuşlar veya kombinasyonlar etkin uygulamadan bağımsız olarak her zaman dokunulmadan geçer — SnowShot gibi arka plan ekran görüntüsü veya yardımcı araç kısayolları için idealdir.",
     "passthroughPlaceholder": "Tıklayıp bir tuş veya kısayola basın (örn. F1, Ctrl+Alt+A)",
     "noPassthroughShortcuts": "Yapılandırılmış doğrudan geçiş kısayolu yok",
-    "removePassthroughAria": "{{shortcut}} kısayolunu kaldır"
+    "removePassthroughAria": "{{shortcut}} kısayolunu kaldır",
+    "keyboardTabLabel": "Klavye Eşleme"
   },
   "builtinCommandPicker": {
     "placeholder": "Yerleşik komut seçin",
@@ -5989,8 +5990,8 @@
     "schema_0256": "Tam Ekran Uygulamalarında Atlama",
     "schema_0257": "Tam ekran oyunları sırasında tetiklemekten kaçının",
     "schema_0258": "Yakalama İçinde Eylem Kısayolları",
-    "schema_0259": "Yakalama İçinde Sabitleme Kısayolu",
-    "schema_0260": "Yakalama sırasında seçim sabitleme kısayolu",
+    "schema_0259": "Yakalamada \"Ekrana Sabitle\" Kısayolu",
+    "schema_0260": "Mevcut seçimi veya açıklamayı ekranın en üstüne sabitler (varsayılan Ctrl+T)",
     "schema_0261": "Yakalama İçinde OCR Kısayolu",
     "schema_0262": "Yakalama sırasında OCR çalıştırma kısayolu",
     "schema_0263": "Yakalama İçinde Çeviri Kısayolu",
@@ -6075,7 +6076,7 @@
     "schema_0342": "Pin araç çubuğunda OCR düğmesini göster",
     "schema_0343": "Çevir Düğmesini Göster",
     "schema_0344": "Pin araç çubuğunda çevir düğmesini göster",
-    "schema_0345": "Gezgin Sağ Tık Pin Görseli",
+    "schema_0345": "Gezgin Görsel Sağ Tık \"Ekrana Sabitle\"",
     "schema_0346": "Gezgin görsel sağ tık menüsüne \"Ekrana Sabitle\" girdisi ekler (varsayılan kapalı, HKCU; birden fazla öğe etkinleştirildiğinde Tools3000 alt menüsünde gruplanır)",
     "schema_0347": "Bölge Geçmişi Döngüsü",
     "schema_0348": "Kaydedilen Bölgeleri Döngüleme Tuşu",
@@ -6455,7 +6456,7 @@
     "schema_0722": "Klavye Yeniden Haritalamayı Etkinleştir",
     "schema_0723": "Tuş ve kısayol yeniden haritalamayı etkinleştir",
     "schema_0724": "Kısayollar ve Pencere Davranışı",
-    "schema_0725": "Anlık Arama Kısayolu",
+    "schema_0725": "Anında Arama Kısayolu",
     "schema_0726": "Dosya, uygulama, yer imi ve icerikte aninda arama (Win+S destekler)",
     "schema_0727": "Geçerli Klasörde Arama Kısayolu",
     "schema_0728": "Sadece aktif Explorer klasöründe ara",
@@ -6866,7 +6867,7 @@
     "core_modals_0125": "Lütfen en az Başlık veya Açıklamayı doldurun",
     "core_modals_0126": "Yerel tanılama günlükleri bağımsız önizleme modunda paketlenemez",
     "core_modals_0127": "Başlangıç tamamlandı. Kenar çubuğunun altından istediğiniz zaman yeniden açabilirsiniz.",
-    "core_modals_0128": "Küresel Hızlı Arama",
+    "core_modals_0128": "Anında Arama",
     "core_modals_0129": "Bölgeyi Yakala & Açıklama Yap",
     "core_modals_0130": "Panoyu Ekrana Sabitle",
     "core_modals_0131": "Çevrimdışı Metin OCR",
@@ -8023,7 +8024,7 @@
     "search_0391": "Klasörü hariç tut",
     "search_0392": "Yer imi klasörünü hariç tut \"{{folder}}\"",
     "search_0393": "\"{{browser}}\" içindeki tüm yer imlerini gizle",
-    "search_0394": "Resim haritasını ekrana",
+    "search_0394": "Görseli Ekrana Sabitle",
     "search_0395": "Dosya öğesini kopyala",
     "search_0396": "Dosya adı panoya kopyalandı",
     "search_0397": "Üst klasör yolunu kopyala",
@@ -8041,7 +8042,7 @@
     "search_0409": "hızlı önizleme",
     "search_0410": "Dizini bul",
     "search_0411": "Not Defteri düzenleyici",
-    "search_0412": "Görüntüleri tek tıkla masaüstüne yapıştır",
+    "search_0412": "Tek Tıkla Ekrana Sabitle",
     "search_0413": "Meta bilgilerini, tam metin alıntılarını ve kısayol eylemlerini görüntülemek için herhangi bir arama sonucu \n seçin",
     "search_0414": "Seçilen dizin: {{path}}",
     "search_0415": "· {{idx}}/{{total}}{{size}} seç",
@@ -8133,18 +8134,18 @@
     "system_0006": "Saf yerel kalıcı yapılacaklar uygulaması, görev çubuğunun bağımsız olarak düzeltilmesini ve Microsoft To Do'in kayıpsız içe aktarımını destekler",
     "system_0007": "Fare Hareketleri ve Tetikleme Açısı",
     "system_0008": "Farklı uygulama kapsamı hareketleri, 17 fare tekerleği sallama tetikleyicisi ve ekranın dört köşe kısayol tetikleyicileri",
-    "system_0009": "Hızlı ifade genişletme",
+    "system_0009": "Metin Genişletici",
     "system_0010": "Özel kısaltmaların otomatik genişletilmesi, 15 dinamik makro şablonu ve şifre yöneticisi güvenli kaçınma",
     "system_0011": "Pencere Yöneticisi",
     "system_0012": "SnapZones manyetik bölünmüş ekran, Workspaces çalışma alanı anlık görüntüsü, Quick Switch pencere kesme ve sabitleme",
-    "system_0013": "Klavye kısayolu ve süper tuş katmanı",
-    "system_0014": "Alt-uygulama tek tuş/tuş kombinasyonu eşlemesi ve CapsLock ergonomik gezinme katmanı",
+    "system_0013": "Tuş ve Fare Eşleme",
+    "system_0014": "Uygulamaya özel klavye ve fare/yan tuş eşleme, CapsLock süper katmanı ve çok adımlı makrolar",
     "system_0015": "NTFS MFT Tam arama, metin arama, pinyin eşlemesi ve isteğe bağlı başlatma ve durdurma bellek yönetimi",
     "system_0016": "Aç/kaydet iletişim kutusu koleksiyon gezinme çubuğu, yerleşik anlık arama ve uygulama yolu belleği",
     "system_0017": "Sağ tıklama menüsü ile işlemler tarafından kilitlenen dosya veya klasörleri hızlıca bulma ve kilidini açma",
     "system_0018": "Boşluk tuşu hızlı önizleme (QuickLook)",
     "system_0019": "Gezgin, dosya aç/kaydet iletişim kutuları ve üçüncü taraf dosya yöneticilerinde Boşluk tuşuyla belge, kod ve görselleri anında önizleyin",
-    "system_0020": "Picasa Son derece hızlı resim görüntüleyici",
+    "system_0020": "Picasa Görüntüleyici",
     "system_0021": "Klasik kenarlıksız kayan resim görüntüleme deneyimi, 41 yaygın/RAW/HDR görüntü formatını destekler",
     "system_0022": "Keycast",
     "system_0023": "Gösterim, öğretim ve ekran kaydı sırasında mekanik tuş takımı kombinasyonu HUD'unun gerçek zamanlı render’ı",
@@ -8788,7 +8789,7 @@
     "system_0661": "GPL-3.0 açık kaynak lisansı tarayıcıda açıldı",
     "system_0662": "SignPath.io tarayıcınızda açık",
     "system_0663": "SignPath Vakfı tarayıcıda açık",
-    "media_0001": "Ctrl T",
+    "media_0001": "Ekrana Sabitle",
     "media_0002": "Ctrl L",
     "media_0003": "Azure mavisi",
     "media_0004": "Zümrüt",
@@ -9287,7 +9288,7 @@
     "media_0497": "Parola yöneticisi ve güvenli terminal otomatik kaçınması etkin",
     "media_0498": "Hassas uygulamalardan otomatik olarak kaçınma şu anda kapalı",
     "media_0499": "Yukarıda \"Parola yöneticilerinden ve güvenli terminallerden otomatik olarak kaçın\" anahtarını kapattınız. Aşağıdaki yerleşik hassas işlem koruması geçici olarak etkisizdir. Parolaları girerken yanlışlıkla ifade genişlemesini önlemek için açık tutmanız önerilir.",
-    "media_0500": "Picasa yüksek hızlı görüntüleyici bileşeni bulunamadı",
+    "media_0500": "Picasa Görüntüleyici bileşeni bulunamadı",
     "media_0501": "Lütfen kurulum dizininin bütünlüğünü veya güvenlik yazılımı tarafından izole edilip edilmediğini kontrol edin; onardıktan sonra, geri yüklemek için aşağıdaki \"Durumu Yenile\"ye tıklayın.",
     "media_0502": "Görüntü formatı ilişkilendirme yönetimi",
     "media_0503": "Bağlı {{reg_cnt}} / {{supported_cnt}}",

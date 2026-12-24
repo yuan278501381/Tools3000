@@ -40,27 +40,27 @@
     "ocr": "文字認識と翻訳",
     "history": "キャプチャ履歴",
     "gesture": "マウスジェスチャー",
-    "hotcorner": "ホットコーナー",
-    "search": "ファイル検索",
-    "stats": "利用統計",
+    "hotcorner": "ホットコーナーとエッジ",
+    "search": "インスタント検索",
+    "stats": "キー統計",
     "plugins": "機能モジュール",
     "settings": "一般設定",
-    "about": "バージョン情報",
+    "about": "バージョン情報と更新",
     "ai_assistant": "AI アシスタント",
     "color_picker": "カラーピッカー",
     "clipboard_manager": "クリップボード履歴",
     "markdown_preview": "Markdown プレビュー",
     "keycast": "キー入力表示",
-    "spotlight": "マウス演出＆ハイライト",
+    "spotlight": "スポットライトとマウス演出",
     "dialog_enhancer": "ダイアログ拡張",
     "remote_boost": "リモート操作強化",
-    "picasa_viewer": "Picasa フォトビューアー",
+    "picasa_viewer": "Picasa ビューアー",
     "clipboard": "クリップボード履歴",
     "file_locksmith": "ファイルロック解除",
     "text_expander": "テキスト展開",
-    "performance": "メモリポリシー",
+    "performance": "パフォーマンスとメモリ",
     "window_manager": "ウィンドウ管理",
-    "keyboard_remapper": "キーボードリマップ",
+    "keyboard_remapper": "キー・マウスリマップ",
     "hotkeys": "ショートカット一覧",
     "backup": "バックアップと同期"
   },
@@ -89,7 +89,7 @@
     "text_expander": "短いキーワードをシステム全体で定型文・動的日付・テンプレートへ瞬時に展開",
     "performance": "ハードウェア適応型のメモリ制御、上限設計、自動回収ポリシー一覧",
     "window_manager": "SnapZones 分割レイアウト、ワークスペース、高速切替、軽量ウィンドウツール",
-    "keyboard_remapper": "単キー・ショートカット変更、引数付きサイレント起動、CapsLock ナビゲーション層を一元管理",
+    "keyboard_remapper": "キーボード改鍵、マウス/サイドボタン割当、CapsLock スーパー層、多段マクロとアプリ別設定",
     "hotkeys": "ショートカットの確認・変更、競合チェック、除外アプリの設定を一括管理",
     "backup": "ローカル .t3kpack バックアップ、3チャネルクラウド同期、E2EE 暗号化と移行"
   },
@@ -534,7 +534,7 @@
         "description": "注釈付きキャプチャ、デスクトップピン留め、縦長キャプチャ、シネマ自動ズーム録画スタジオ、多言語オフライン OCR と原位置翻訳。"
       },
       "search": {
-        "name": "高速ファイル検索",
+        "name": "インスタント検索",
         "description": "ファイル・文書/コード全文・インストール済みアプリ・ブラウザブックマーク・システムコマンドをミリ秒検索。待機時 0 MB スリープ対応。"
       },
       "keycast": {
@@ -542,15 +542,15 @@
         "description": "チュートリアル録画、プレゼン、ライブ配信向けにショートカット入力を画面へリアルタイム表示。"
       },
       "dialogenhancer": {
-        "name": "ファイルダイアログ拡張",
+        "name": "ダイアログ拡張",
         "description": "開く/保存ダイアログで Ctrl+G 一発フォルダ移動、Ctrl+Shift+G 内包検索、アプリ別パス自動記憶を実現。"
       },
       "dialog_enhancer": {
-        "name": "ファイルダイアログ拡張",
+        "name": "ダイアログ拡張",
         "description": "開く/保存ダイアログで Ctrl+G 一発フォルダ移動、Ctrl+Shift+G 内包検索、アプリ別パス自動記憶を実現。"
       },
       "spotlight": {
-        "name": "マウス演出＆ハイライト",
+        "name": "スポットライトとマウス演出",
         "description": "Ctrl 2回押しシネマ風スムーズ拡大（拡大中もクリック・入力可能）、スポットライト強調、クリック波紋と軌跡表示。"
       },
       "remote_boost": {
@@ -562,7 +562,7 @@
         "description": "リモートデスクトップ接続時のシステムホットキー透過、修飾キー固着の緊急解放、IME 自動切替を提供します。"
       },
       "picasa_viewer": {
-        "name": "Picasa フォトビューアー",
+        "name": "Picasa ビューアー",
         "description": "Rust + Direct2D で再現した軽量 Picasa 画像ビューアー（高速閲覧とクラシック演出に特化、オリジナル Picasa 全機能スイートではありません）。既定で無効、有効化すると対応画像形式を自動関連付けします。"
       },
       "clipboard": {
@@ -586,8 +586,8 @@
         "description": "Rust 製のモジュール式ウィンドウ管理ツール。SnapZones 分割、PowerToys 取り込み、ワークスペース、クイック切替、最前面固定、透過、Alt ドラッグ、フォーカス枠、マルチモニター機能を搭載。既定でオフ・0 MB 待機。"
       },
       "keyboard_remapper": {
-        "name": "キーボードリマップ",
-        "description": "Rust 製統合キーボードリマップエンジン。単キー置換、ショートカット変換、コンソール非表示での外部プログラム/CLI起動、アプリ別プロファイルと CapsLock レイヤーに対応。初期無効・ゼロフック。"
+        "name": "キー・マウスリマップ",
+        "description": "キーボード単キー/ショートカット変更、マウス/サイドボタン割当、CapsLock スーパー層、多段マクロ、アプリ別設定を統合したリマップエンジン。既定オフで待機負荷ゼロ。"
       }
     },
     "title": "モジュール＆拡張プラグイン",
@@ -878,8 +878,8 @@
     "pinToolbarShowAnnotateTitle": "「編集 / 注釈」ボタンを表示",
     "pinToolbarShowOcrTitle": "「テキスト抽出 (OCR)」ボタンを表示",
     "pinToolbarShowTranslateTitle": "「その場翻訳」ボタンを表示",
-    "contextMenuPinImageTitle": "エクスプローラー右クリック「画像を画面にピン留め」",
-    "contextMenuPinImageDesc": "Windows エクスプローラーの画像ファイル右クリックメニューに「画像を画面にピン留め」を追加します（ユーザー単位 HKCU・即時反映）",
+    "contextMenuPinImageTitle": "画像右クリックメニュー「画面にピン留め」",
+    "contextMenuPinImageDesc": "Windows エクスプローラーで画像ファイルを右クリックした際に「画面にピン留め」を表示します（現在ユーザーのみ、再起動不要）",
     "pinBorderStyleTitle": "ピン留め枠のスタイル",
     "pinBorderStyleDesc": "待機時とフォーカス時の外枠ゴーストリングの表示方法を設定します（スクリーンショットには常に映り込みません）",
     "pinBorderStyleSoftGlow": "フローティング影 + フォーカス発光（推奨）",
@@ -1865,7 +1865,7 @@
     "closeTabPolicySmartClose": "スマートクローズ (非タブはウィンドウを閉じる)"
   },
   "hotcorner": {
-    "title": "ホットコーナー",
+    "title": "ホットコーナーとエッジ",
     "enabled": "ホットコーナーを有効にする",
     "enabledDesc": "画面の四隅にカーソルを一定時間置くと指定アクションを起動します",
     "autoBypassFullscreen": "全画面おやすみモード",
@@ -2120,7 +2120,7 @@
     "noTarget": "一致条件なし"
   },
   "stats": {
-    "title": "利用統計ダッシュボード",
+    "title": "キー統計",
     "dailyTitle": "最近のアクティビティ",
     "totalKeys": "本日の打鍵数",
     "mouseClicks": "本日のクリック数",
@@ -2234,7 +2234,7 @@
     "versionDismissedToast": "{{version}} の更新バッジを非表示にしました",
     "viewChangelogShort": "更新内容を表示",
     "viewUpdate": "更新を表示",
-    "openPerformancePageBtn": "メモリポリシー",
+    "openPerformancePageBtn": "パフォーマンスとメモリ",
     "techStackSummary": "Native C++20 & Rust dual-engine microkernel · Click to view all {{count}} dependencies & credits",
     "viewChangelogBtn": "更新履歴",
     "openCompareFailed": "機能比較・実機ベンチマークページを開けませんでした",
@@ -2468,7 +2468,7 @@
     "confirmRecycle": "この項目をごみ箱に移動しますか？",
     "recycled": "ごみ箱に移動しました",
     "recycleFailed": "ごみ箱に移動できません。エクスプローラーで確認してください。",
-    "title": "高速ファイル検索",
+    "title": "インスタント検索",
     "placeholder": "ファイル名、ワイルドカード (*.txt)、ext:png 等を入力... [本文検索は content:]",
     "serviceUnavailable": "ファイルインデックスサービスを利用できません。高速検索を復旧するには Tools3000 を修復または再インストールしてください。",
     "serviceStartingTitle": "ファイルインデックスエンジンに接続中...",
@@ -2611,7 +2611,7 @@
     "menuOpenFolder": "保存先フォルダーを開く",
     "menuEditNotepad": "メモ帳で編集",
     "menuRename": "名前の変更",
-    "menuPin": "デスクトップにピン留め",
+    "menuPin": "画面にピン留め",
     "menuRunAdmin": "管理者として実行",
     "menuCopyPath": "フルパスをコピー",
     "menuCopyName": "ファイル名をコピー",
@@ -3261,7 +3261,7 @@
     "liveRefreshDesc": "検索ウィンドウが開いている間、NTFS USN 監視によりファイルの作成・名前変更・削除を検知して結果をちらつきなく更新します。非表示時はポーリングを完全停止します。",
     "tabExternal": "CLI & AI Agent (MCP)",
     "tabSyntaxCombined": "Search & Regex Syntax",
-    "enableSearchTitle": "Enable Instant File Search",
+    "enableSearchTitle": "インスタント検索を有効にする",
     "enableSearchDesc": "Instant NTFS filename, Pinyin, and content search; disabling unloads search entry points and hotkeys",
     "groupMatchBehavior": "Query Matching & Defaults",
     "groupMixAndDisplay": "Cross-Source Ranking & Appearance",
@@ -3389,7 +3389,7 @@
     "pillWindowManager": "ウィンドウ",
     "pillWindowManagerFullDesc": "ウィンドウ管理（SnapZones 分割・ワークスペース・クイック切替・最前面固定）",
     "pillKeyboardRemapper": "キー変更",
-    "pillKeyboardRemapperFullDesc": "キーボードリマップ（単キー/ショートカット変更・アプリ起動・CapsLock層）",
+    "pillKeyboardRemapperFullDesc": "キー・マウスリマップ（キーボード・マウス/サイドボタン割当、マクロ＆CapsLock層）",
     "pillQuickLook": "プレビュー",
     "pillQuickLookFullDesc": "スペースキー クイックプレビュー（エクスプローラーや検索結果で瞬時に中身を確認）",
     "openTodo": "To Do リスト",
@@ -3399,7 +3399,7 @@
   "dialog": {
     "title": "ファイルダイアログ拡張",
     "generalGroup": "基本設定",
-    "enable": "ファイルダイアログ拡張を有効にする",
+    "enable": "ダイアログ拡張を有効にする",
     "enableDesc": "各アプリの「開く / 名前を付けて保存」ダイアログでパス記憶と高速フォルダー移動を有効にします",
     "perAppMemory": "アプリ別パス記憶",
     "perAppMemoryDesc": "Word・Excel・VS Code などアプリごとに最後に開いたフォルダーを記憶し、次回自動で移動します",
@@ -3456,10 +3456,10 @@
     "contextMenuAddFavoriteDesc": "フォルダーや背景の右クリックからダイアログ支援のお気に入りへワンクリック登録します（既定オフ、同種項目を複数有効化すると Tools3000 サブメニューに自動集約）"
   },
   "spotlight": {
-    "title": "マウス演出＆ハイライト",
+    "title": "スポットライトとマウス演出",
     "subtitle": "プレゼンや解説録画に向けたスポットライト強調、クリック波紋、カーソル軌跡エフェクト。",
     "resetDefaults": "初期値に戻す",
-    "mainToggle": "マウス演出＆ハイライトを有効にする",
+    "mainToggle": "スポットライトとマウス演出を有効にする",
     "mainToggleDesc": "スポットライト強調、クリック波紋アニメーション、マウス軌跡エフェクトを使用できます。",
     "pluginDesc": "プレゼンや解説録画に向けたスポットライト強調、クリック波紋、カーソル軌跡エフェクト。",
     "autoBypassFullscreen": "全画面おやすみモード",
@@ -3710,7 +3710,7 @@
     "engineStatus": "Tools3000 クイックルック",
     "copied": "コピー済み",
     "pinImage": "ピン留め",
-    "pinImageTitle": "デスクトップにピン留め (P)",
+    "pinImageTitle": "画面にピン留め (P)",
     "pinned": "ピン留め済み",
     "truncatedNotice": "瞬時表示のため先頭 256 KB をプレビューしています。",
     "openFullFile": "完全なファイルを開く",
@@ -4055,7 +4055,7 @@
     "collapseRulesBtn": "Collapse Rules"
   },
   "picasaViewer": {
-    "heroTitle": "Picasa フォトビューアー",
+    "heroTitle": "Picasa ビューアー",
     "rustRecreationBadge": "Rust 再現・軽量ビューアー",
     "heroDesc": "有効化すると対応する全画像形式とポラロイド風アイコンを自動関連付けし、無効化すると関連付けをきれいに解除します。",
     "statusEnabled": "有効・画像をすぐに開けます",
@@ -4124,7 +4124,7 @@
     "windowModeOptionOverlay": "フローティングオーバーレイ（推奨）",
     "windowModeOptionWindowed": "独立ウィンドウ（位置とサイズを記憶）",
     "defaultWindowModeSaveFailed": "既定の起動モードの保存に失敗しました",
-    "shortcutPin": "現在の画像を画面にピン留め"
+    "shortcutPin": "画面にピン留め (Pin)"
   },
   "picasa": {
     "contextMenuOpenImageTitle": "エクスプローラー画像右クリック「Picasa ビューアーで開く」",
@@ -4266,7 +4266,7 @@
     "binaryPathLabel": "検出された CLI 実行ファイル:"
   },
   "clipboard": {
-    "popupTitle": "クリップボード",
+    "popupTitle": "クリップボード履歴",
     "searchPlaceholder": "履歴、カラーコード、パス、アプリ名で検索...",
     "clearSearch": "検索をクリア",
     "closeWindow": "閉じる",
@@ -4686,7 +4686,7 @@
     "fieldTrigger": "トリガーキーワード",
     "fieldTriggerHint": "誤爆防止のため ; や / で始めることを推奨します",
     "heroDesc": "任意の Windows アプリで短いキーワードを入力するだけで定型文・動的日付・クリップボード連携・カーソル位置指定コードを瞬時に展開します。いつでもオフにでき、オフ時はフックを完全に解除します。",
-    "heroTitle": "システム全体テキスト展開",
+    "heroTitle": "テキスト展開",
     "hitCount": "{{count}} 回使用",
     "importBtn": "JSON 読込",
     "importFailedToast": "スニペットのインポートに失敗しました",
@@ -5563,7 +5563,7 @@
     "contextualScopeSearch": "検索ウィンドウ内"
   },
   "keyboardRemapper": {
-    "heroTitle": "キーボードリマップ",
+    "heroTitle": "キー・マウスリマップ",
     "heroDesc": "単キーやショートカットのリマップ、引数付きのサイレントなアプリ/CLI起動、ホームポジション向け CapsLock レイヤーを全体またはアプリ別に設定できます。",
     "statusActive": "有効",
     "statusDisabled": "無効（フックなし）",
@@ -5701,7 +5701,8 @@
     "passthroughShortcutsDesc": "ここに登録した物理キーや組み合わせは、アクティブなアプリに関わらず常にそのまま通過します。SnowShot などの常駐スクリーンショット・ツール用ホットキーに最適です。",
     "passthroughPlaceholder": "クリックして通過させるキーやショートカットを入力（例: F1、Ctrl+Alt+A）",
     "noPassthroughShortcuts": "グローバル透過ショートカットは未設定です",
-    "removePassthroughAria": "{{shortcut}} を削除"
+    "removePassthroughAria": "{{shortcut}} を削除",
+    "keyboardTabLabel": "キーボードリマップ"
   },
   "builtinCommandPicker": {
     "placeholder": "組み込みコマンドを選択",
@@ -5989,8 +5990,8 @@
     "schema_0256": "全画面専用アプリはスクリーンショットのホットキーを自動的に回避します",
     "schema_0257": "全画面ゲームで誤ってスクリーンショットのホットキーに触れないようにする",
     "schema_0258": "スクリーンショットインターフェイスのアクションショートカットキー",
-    "schema_0259": "スクリーンショットの「画面にテープ」ショートカット キー",
-    "schema_0260": "現在の画面を選択状態または注釈状態でデスクトップの前面に貼り付けます (デフォルトは Ctrl+T)",
+    "schema_0259": "キャプチャ内の「画面にピン留め」ショートカット",
+    "schema_0260": "選択または注釈中の画面を最前面にピン留めします（既定 Ctrl+T）",
     "schema_0261": "スクリーンショットの「テキストの抽出 (OCR)」ショートカット キー",
     "schema_0262": "選択状態の領域内のテキストを直接識別します (デフォルトは Ctrl+O)",
     "schema_0263": "スクリーンショットの「その場翻訳」ショートカットキー",
@@ -6075,7 +6076,7 @@
     "schema_0342": "マップツールバーは全文認識の入り口に直接つながります",
     "schema_0343": "ホバーツールバーに「その場翻訳」ボタンが表示される",
     "schema_0344": "マップ ツールバーから翻訳マップ カバレッジに直接アクセス",
-    "schema_0345": "エクスプローラーで画像を右クリックし、「画面に貼り付け」をクリックします。",
+    "schema_0345": "エクスプローラー画像右クリック「画面にピン留め」",
     "schema_0346": "画像ファイルの右クリックメニューに「画面にピン留め」を追加します（既定オフ、現在ユーザー HKCU のみ登録、同種項目を複数有効化すると Tools3000 サブメニューに自動集約）",
     "schema_0347": "履歴選択のローテーション",
     "schema_0348": "スクリーンショットを撮るときに履歴選択キーを回転させる",
@@ -6455,7 +6456,7 @@
     "schema_0722": "キーマッピングエンジンを有効にする",
     "schema_0723": "低レベルのキーボード フック、単一キー、キーの組み合わせ、および CapsLock スーパーキー レイヤーのリアルタイム再マッピング",
     "schema_0724": "吹き出しホットキーとウィンドウの動作",
-    "schema_0725": "グローバルクイック検索送信ショートカットキー",
+    "schema_0725": "インスタント検索呼び出しショートカット",
     "schema_0726": "全ディスクのファイル・アプリ・ブックマーク・文書内容を瞬時に検索（Win+S 対応）",
     "schema_0727": "現在のディレクトリを高速検索ショートカット キーに制限する",
     "schema_0728": "リソースマネージャーでワンクリックで現在のフォルダー内のファイルのみを検索します",
@@ -6866,7 +6867,7 @@
     "core_modals_0125": "「質問のタイトル」または「詳細な説明」の少なくとも 1 つを入力してください。",
     "core_modals_0126": "スタンドアロン プレビュー モードではローカル診断ログをパッケージ化できません",
     "core_modals_0127": "初心者向けガイドは完成しました。左下でいつでも再開できます。",
-    "core_modals_0128": "グローバルクイック検索",
+    "core_modals_0128": "インスタント検索",
     "core_modals_0129": "エリアのスクリーンショットと注釈",
     "core_modals_0130": "画像をクリップボードに直接貼り付けます",
     "core_modals_0131": "オフラインテキスト認識 (OCR)",
@@ -8023,7 +8024,7 @@
     "search_0391": "フォルダーを除外する",
     "search_0392": "ブックマークフォルダー「{{folder}}」を除外します",
     "search_0393": "「{{browser}}」からのブックマークをすべて非表示にします",
-    "search_0394": "画面へのピクチャーマップ",
+    "search_0394": "画像を画面にピン留め",
     "search_0395": "ファイルエンティティのコピー",
     "search_0396": "クリップボードにコピーされたファイル名",
     "search_0397": "親ディレクトリのパスをコピーする",
@@ -8041,7 +8042,7 @@
     "search_0409": "クイックプレビュー",
     "search_0410": "ディレクトリの検索",
     "search_0411": "メモ帳エディタ",
-    "search_0412": "ワンクリックで画像をデスクトップに貼り付ける",
+    "search_0412": "ワンクリックで画面にピン留め",
     "search_0413": "検索結果 \n を選択すると、メタ情報、全文の抜粋、ショートカット アクションが表示されます。",
     "search_0414": "選択したディレクトリ: {{path}}",
     "search_0415": "· Select {{idx}}/{{total}}{{size}}",
@@ -8133,18 +8134,18 @@
     "system_0006": "純粋にネイティブなローカル永続 ToDo アプリケーション。タスクバーの独立した固定と Microsoft To Do のロスレス インポートをサポートします。",
     "system_0007": "マウスジェスチャーとホットコーナー",
     "system_0008": "さまざまなアプリケーション スコープ ジェスチャ、17 個のマウス ホイール ロッカー トリガー、画面の 4 隅のショートカット トリガー",
-    "system_0009": "素早いフレーズ展開",
+    "system_0009": "テキスト展開",
     "system_0010": "カスタム略語の自動拡張、15 の動的マクロ テンプレート、およびパスワード マネージャーの安全な回避",
     "system_0011": "ウィンドウ管理 (WindowKit)",
     "system_0012": "SnapZones 磁気分割スクリーン、Workspaces ワークスペース スナップショット、Quick Switch ウィンドウのカットと固定",
-    "system_0013": "キーマップとスーパーキーレイヤー",
-    "system_0014": "サブアプリケーションの単一キー/組み合わせキー マッピングと CapsLock 人間工学に基づいたナビゲーション レイヤー",
+    "system_0013": "キー・マウスリマップ",
+    "system_0014": "アプリ別のキーボード改鍵、マウス/サイドボタン割当、CapsLock スーパー層と多段マクロ",
     "system_0015": "NTFS MFT フル検索、テキスト検索、ピンイン照合、オンデマンドの開始および停止メモリ管理",
     "system_0016": "「開く/保存」ダイアログ ボックスのコレクション ナビゲーション バー、内蔵のインスタント検索およびアプリケーション パス メモリ",
     "system_0017": "右クリック メニューにより、プロセスによってロックされているファイルまたはフォルダをすばやく見つけてロックを解除できます",
     "system_0018": "スペースクイックプレビュー (QuickLook)",
     "system_0019": "エクスプローラー、ファイル選択ダイアログ、サードパーティ製ファイラーで Space キーを押して文書・コード・画像を瞬時にプレビュー",
-    "system_0020": "Picasa 非常に高速な画像ビューア",
+    "system_0020": "Picasa ビューアー",
     "system_0021": "41 の共通/RAW/HDR 画像フォーマットをサポートする、クラシックなボーダーレスフローティングピクチャ表示エクスペリエンス",
     "system_0022": "キーキャスト",
     "system_0023": "デモンストレーション、ティーチング、画面録画中のメカニカル キーキャップ コンビネーション HUD のリアルタイム レンダリング",
@@ -8233,7 +8234,7 @@
     "system_0106": "実行環境とデータディレクトリ",
     "system_0107": "標準インストールモード",
     "system_0108": "{{name}} · {{v2}} · 現在のホストメモリ {{size}} MB",
-    "system_0109": "パフォーマンスとメモリの管理",
+    "system_0109": "パフォーマンスとメモリ",
     "system_0110": "構成およびデータ ディレクトリ: {{data_dir}}",
     "system_0111": "「{path}」などのオープンディレクトリパラメータ",
     "system_0112": "/select,\"{path}\" などのファイル パラメータを選択します",
@@ -8788,7 +8789,7 @@
     "system_0661": "ブラウザで GPL-3.0 オープンソースライセンスを開きました",
     "system_0662": "ブラウザで SignPath.io を開きました",
     "system_0663": "ブラウザで SignPath Foundation を開きました",
-    "media_0001": "画面に貼り付け",
+    "media_0001": "画面にピン留め",
     "media_0002": "長いスクリーンショットをスクロール",
     "media_0003": "天青色",
     "media_0004": "翡翠グリーン",
@@ -9287,7 +9288,7 @@
     "media_0497": "パスワードマネージャーとセキュリティ端末の自動回避を有効にしました",
     "media_0498": "自動回避対象の機密アプリは現在無効です",
     "media_0499": "上記の「パスワードマネージャーとセキュリティ端末の自動回避」スイッチをオフにしたため、以下の内蔵機密プロセスの保護は一時的に無効です；パスワード入力時のフレーズ展開誤操作を防ぐため、オンのままにすることをおすすめします。",
-    "media_0500": "Picasa 高速画像ビューアコンポーネントが見つかりません",
+    "media_0500": "Picasa ビューアーコンポーネントが見つかりません",
     "media_0501": "インストールディレクトリの完全性またはセキュリティソフトによる隔離を確認してください；修復後、下の「状態を更新」ボタンをクリックすると復元できます。",
     "media_0502": "画像形式関連付けの管理",
     "media_0503": "{{reg_cnt}} / {{supported_cnt}} が関連付けられています",

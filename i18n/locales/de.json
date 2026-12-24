@@ -40,27 +40,27 @@
     "ocr": "OCR & Übersetzung",
     "history": "Screenshot-Verlauf",
     "gesture": "Mausgesten",
-    "hotcorner": "Aktive Ecken",
-    "search": "Dateisuche",
-    "stats": "Statistiken",
+    "hotcorner": "Aktive Ecken & Ränder",
+    "search": "Schnellsuche",
+    "stats": "Tastenstatistik",
     "plugins": "Module",
-    "settings": "Einstellungen",
-    "about": "Info",
+    "settings": "Allgemein",
+    "about": "Über & Updates",
     "ai_assistant": "KI-Assistent",
     "color_picker": "Farbwähler",
     "clipboard_manager": "Zwischenablage Pro",
     "markdown_preview": "Markdown-Vorschau",
     "keycast": "Tastenanzeige",
-    "spotlight": "Mauseffekte & Fokus",
-    "dialog_enhancer": "Dialog-Optimierung",
-    "remote_boost": "Remote-Optimierung",
-    "picasa_viewer": "Picasa-Bildbetrachter",
-    "clipboard": "Zwischenablage-Verlauf",
+    "spotlight": "Spotlight & Maus-Effekte",
+    "dialog_enhancer": "Dialog-Assistent",
+    "remote_boost": "Fernsteuerungs-Boost",
+    "picasa_viewer": "Picasa-Viewer",
+    "clipboard": "Zwischenablageverlauf",
     "file_locksmith": "Dateientsperrer",
-    "text_expander": "Texterweiterung",
-    "performance": "Speicherrichtlinie",
+    "text_expander": "Textbausteine",
+    "performance": "Leistung & Speicher",
     "window_manager": "Fensterverwaltung",
-    "keyboard_remapper": "Tastaturbelegung",
+    "keyboard_remapper": "Tasten- & Maus-Remap",
     "hotkeys": "Tastenkürzel",
     "backup": "Sicherung & Sync"
   },
@@ -89,7 +89,7 @@
     "text_expander": "Kurze Kürzel systemweit in vollständige Textbausteine, dynamische Daten und Vorlagen erweitern",
     "performance": "Hardwareadaptive Speicherverwaltung, Budget-Obergrenzen und automatische Rückgewinnung",
     "window_manager": "Visuelles SnapZones-Tiling, Arbeitsbereiche, Fenster-Schnellwechsel & schlanke Fensterwerkzeuge",
-    "keyboard_remapper": "Tasten & Tastenkürzel neu belegen, Programme/CLI-Tools lautlos starten und CapsLock als Navigationsebene nutzen",
+    "keyboard_remapper": "Tastatur- & Maus-/Seitentasten-Remapping, CapsLock-Super-Ebene, Mehrschritt-Makros & App-Profile",
     "hotkeys": "Tastenkürzel einsehen, anpassen, Konflikte prüfen und bestimmte Apps zentral ausschließen",
     "backup": "Lokale .t3kpack-Pakete, 3-Kanal-Cloud-Sync, E2EE & Migration"
   },
@@ -148,7 +148,7 @@
     "regionGlobal": "Weltweit",
     "regionChina": "Festlandchina",
     "regionJapan": "Japan",
-    "title": "Allgemeine Einstellungen",
+    "title": "Allgemein",
     "behavior": "Systemverhalten",
     "autoStart": "Autostart",
     "autoStartDesc": "Startet lautlos als Administrator mit 10 s Verzögerung nach dem Systemstart (keine I/O-Konflikte)",
@@ -534,7 +534,7 @@
         "description": "Kommentierte Screenshots, Desktop-Pins, Scroll-Screenshot, Kino-Auto-Zoom-Studio, mehrsprachige Offline-OCR und Direktübersetzung."
       },
       "search": {
-        "name": "Schnelle Dateisuche",
+        "name": "Schnellsuche",
         "description": "Einheitliche Suche in Millisekunden über Dateien, Dokument-/Code-Volltext, installierte Apps, Browser-Lesezeichen und Systembefehle mit optionalem 0-MB-Ruhezustand."
       },
       "keycast": {
@@ -550,23 +550,23 @@
         "description": "Drücken Sie Ctrl+G in Öffnen/Speichern-Dialogen, um direkt zu aktiven Explorer-Ordnern zu springen, Ctrl+Shift+G für Inline-Suche sowie App-spezifische Pfadspeicherung."
       },
       "spotlight": {
-        "name": "Maus-Präsentation & FX",
+        "name": "Spotlight & Maus-Effekte",
         "description": "Doppel-Ctrl-Kino-Zoom (Klicken und Tippen bleiben aktiv), Mauszeiger-Spotlight, Klickwellen und Bewegungsspuren."
       },
       "remote_boost": {
-        "name": "Remote-Boost",
+        "name": "Fernsteuerungs-Boost",
         "description": "Host-Helfer für Remotedesktop mit Tastenkürzel-Tunneling, Notfall-Reset hängender Modifikatortasten und smarter IME-Bereinigung. Standardmäßig aus; bei Bedarf aktivieren."
       },
       "remote": {
-        "name": "Remote-Boost",
+        "name": "Fernsteuerungs-Boost",
         "description": "Immersives System-Tastenkürzel-Tunneling, Notfall-Reset für Modifikatortasten und smarte Remote-IME-Bereinigung für Remotedesktop-Hosts."
       },
       "picasa_viewer": {
-        "name": "Picasa Bildbetrachter",
+        "name": "Picasa-Viewer",
         "description": "Schlanker Picasa-Bildbetrachter auf Basis von Rust + Direct2D (nur schnelles Betrachten & klassische Animationen, nicht die volle Google Picasa-Suite). Standardmäßig aus; verknüpft bei Aktivierung automatisch alle unterstützten Bildformate."
       },
       "clipboard": {
-        "name": "Zwischenablage-Verlauf",
+        "name": "Zwischenablageverlauf",
         "description": "Schlanker, persistenter Rust-Manager für die Zwischenablage, der Neustarts überdauert, Datenschutz-Flags von Passwortmanagern respektiert und Bilder direkt an Pin / OCR / Übersetzen übergibt."
       },
       "file_locksmith": {
@@ -574,7 +574,7 @@
         "description": "Nicht-residente Explorer-Rechtsklick-Integration zum Prüfen und Entsperren belegter Dateien oder Ordner mit 0 MB Hintergrundspeicher. Standardmäßig deaktiviert."
       },
       "text_expander": {
-        "name": "Texterweiterung",
+        "name": "Textbausteine",
         "description": "Systemweite native Textbaustein-Erweiterung mit dynamischen Datums-/Zwischenablage-/Cursor-Makros, Passwortmanager-Schutz und ohne Verunreinigung des Zwischenablage-Verlaufs. Sofort einsatzbereit und beim Deaktivieren ohne Restspeicher entladen."
       },
       "quick_look": {
@@ -586,8 +586,8 @@
         "description": "Modulare Rust-Fensterverwaltung mit SnapZones-Raster-/Canvas-Kachelung, PowerToys-Import, Arbeitsbereiche, Schnellwechsel, Immer im Vordergrund, Deckkraft, Alt-Ziehen, Fokusrahmen und Multi-Monitor-Tools. Standardmäßig AUS mit 0 MB Overhead."
       },
       "keyboard_remapper": {
-        "name": "Tastaturbelegung",
-        "description": "Einheitliche Rust-Engine für Tastaturbelegung: Einzelne Tasten, Tastenkürzel, lautloser CLI-/Programmstarter mit Argumenten sowie optionale CapsLock-Navigationsebene global oder pro App. Standardmäßig AUS ohne Hooks."
+        "name": "Tasten- & Maus-Remap",
+        "description": "Einheitliche Tasten- & Maus-Remapping-Engine für Einzel-/Tastenkombinationen, Maus-/Seitentasten, CapsLock-Super-Ebene, Mehrschritt-Makros und App-Profile. Standardmäßig aus ohne Hooks."
       }
     },
     "title": "Plugins & Erweiterungen",
@@ -878,8 +878,8 @@
     "pinToolbarShowAnnotateTitle": "Schaltfläche „Bearbeiten / Markieren“ anzeigen",
     "pinToolbarShowOcrTitle": "Schaltfläche „Text extrahieren (OCR)“ anzeigen",
     "pinToolbarShowTranslateTitle": "Schaltfläche „Direkt übersetzen“ anzeigen",
-    "contextMenuPinImageTitle": "Explorer-Rechtsklick „Bild auf Bildschirm anheften“",
-    "contextMenuPinImageDesc": "Fügt Bilddateien im Windows-Explorer den Kontextmenüeintrag „Bild auf Bildschirm anheften“ hinzu (pro Benutzer HKCU, sofort wirksam)",
+    "contextMenuPinImageTitle": "Bild-Kontextmenü „Auf Bildschirm anheften“",
+    "contextMenuPinImageDesc": "Fügt im Windows-Explorer im Kontextmenü von Bilddateien „Auf Bildschirm anheften“ hinzu (HKCU, sofort wirksam)",
     "pinBorderStyleTitle": "Pin-Rahmenstil",
     "pinBorderStyleDesc": "Steuert das Erscheinungsbild des äußeren Rahmens im Ruhezustand und Fokus; in Screenshots stets unsichtbar",
     "pinBorderStyleSoftGlow": "Schwebeschatten + Fokusleuchten (Empfohlen)",
@@ -966,7 +966,7 @@
     "openFailed": "Diese Aufnahme konnte nicht geöffnet werden",
     "thumbnailAlt": "Screenshot-Vorschau",
     "openFolder": "Datei anzeigen",
-    "pinImage": "An Bildschirm anheften",
+    "pinImage": "Auf Bildschirm anheften",
     "inMemory": "Im Speicher",
     "copyImage": "Bild kopieren",
     "copySuccess": "Bild in die Zwischenablage kopiert",
@@ -1865,7 +1865,7 @@
     "closeTabPolicySmartClose": "Intelligent schließen (Fenster ohne Tabs schließen)"
   },
   "hotcorner": {
-    "title": "Aktive Ecken",
+    "title": "Aktive Ecken & Ränder",
     "enabled": "Aktive Ecken aktivieren",
     "enabledDesc": "Ausgewählte Aktion ausführen, wenn der Mauszeiger in einer Bildschirmecke verweilt",
     "autoBypassFullscreen": "Vollbild-Nicht-stören",
@@ -2120,7 +2120,7 @@
     "noTarget": "Kein Zielabgleich"
   },
   "stats": {
-    "title": "Statistiken",
+    "title": "Tastenstatistik",
     "dailyTitle": "Letzte Aktivität",
     "totalKeys": "Tastenanschläge heute",
     "mouseClicks": "Klicks heute",
@@ -2234,7 +2234,7 @@
     "versionDismissedToast": "Update-Hinweis für {{version}} ausgeblendet",
     "viewChangelogShort": "Versionshinweise anzeigen",
     "viewUpdate": "Update anzeigen",
-    "openPerformancePageBtn": "Speicherrichtlinie",
+    "openPerformancePageBtn": "Leistung & Speicher",
     "techStackSummary": "Nativer C++20- & Rust-Dual-Engine-Mikrokernel · Klicken, um alle {{count}} Abhängigkeiten & Danksagungen anzuzeigen",
     "viewChangelogBtn": "Änderungsprotokoll",
     "openCompareFailed": "Funktionsvergleich und Benchmark-Seite konnten nicht geöffnet werden",
@@ -2360,7 +2360,7 @@
     "featureDialogEnhancerDesc": "In Öffnen-/Speichern-Dialogen Ctrl+G drücken, um Ordner anzuspringen, direkt zu suchen & Pfade abzurufen",
     "featureKeycast": "Tastenanzeige & Statistik",
     "featureKeycastDesc": "Echtzeit-Tastendruckanzeige, Tutorial-Werkzeug & ganztägige Tippstatistik",
-    "featureRemoteBoost": "Remote Boost",
+    "featureRemoteBoost": "Fernsteuerungs-Boost",
     "featureRemoteBoostDesc": "Direkte Host-Tastenkürzel, Entprellen klemmender Tasten & smarte Remote-IME-Bereinigung",
     "shortcutsTitle": "Zentrale Produktivitäts-Tastenkürzel",
     "shortcutsSubtitle": "Beherrschen Sie diese wichtigsten Tastenkürzel für sofort mehr Tempo",
@@ -2411,7 +2411,7 @@
     "featureStudioDesc": "Weicher Klick-Zoom mit Federphysik, Wellenform-Schnitt & 1-Klick-Export als MP4/GIF",
     "searchSyntaxLabel": "Allround-Suchpräfixe",
     "searchSyntaxQuickLook": "QuickLook-Vorschau",
-    "shortcutClipboard": "Zwischenablage-Verlauf",
+    "shortcutClipboard": "Zwischenablageverlauf",
     "shortcutPin": "Aus Zwischenablage anheften",
     "shortcutTranslate": "Schnellübersetzung der Auswahl",
     "shortcutDialogJump": "Dialog-Ordnerschnellsprung",
@@ -2468,7 +2468,7 @@
     "confirmRecycle": "Dieses Element in den Papierkorb verschieben?",
     "recycled": "In den Papierkorb verschoben",
     "recycleFailed": "Verschieben in den Papierkorb fehlgeschlagen. Bitte im Explorer prüfen.",
-    "title": "Dateischnellsuche",
+    "title": "Schnellsuche",
     "placeholder": "Dateiname, Platzhalter (*.txt), ext:png oder Begriffe suchen... [content: für Volltext]",
     "serviceUnavailable": "Der Dateiindexdienst ist nicht verfügbar. Reparieren Sie Tools3000 oder installieren Sie es neu, um die Sofortsuche wiederherzustellen.",
     "serviceStartingTitle": "Verbindung zur Dateiindex-Engine wird hergestellt...",
@@ -2611,7 +2611,7 @@
     "menuOpenFolder": "Dateipfad öffnen",
     "menuEditNotepad": "Im Editor bearbeiten",
     "menuRename": "Umbenennen",
-    "menuPin": "An Desktop anheften",
+    "menuPin": "Auf Bildschirm anheften",
     "menuRunAdmin": "Als Administrator ausführen",
     "menuCopyPath": "Vollständigen Pfad kopieren",
     "menuCopyName": "Dateinamen kopieren",
@@ -3261,7 +3261,7 @@
     "liveRefreshDesc": "Aktualisiert offene Suchergebnisse per NTFS-USN-Überwachung automatisch vor Ort, sobald Dateien erstellt, umbenannt oder gelöscht werden. Null Hintergrundabfrage bei ausgeblendetem Suchfenster.",
     "tabExternal": "CLI & KI-Agent (MCP)",
     "tabSyntaxCombined": "Such- & Regex-Syntax",
-    "enableSearchTitle": "Sofortige Dateisuche aktivieren",
+    "enableSearchTitle": "Schnellsuche aktivieren",
     "enableSearchDesc": "Sofortige NTFS-Suche nach Dateinamen, Pinyin und Inhalten; beim Deaktivieren werden Einstiegspunkte und Tastenkürzel entladen",
     "groupMatchBehavior": "Abfrageabgleich & Standards",
     "groupMixAndDisplay": "Quellen-Ranking & Darstellung",
@@ -3389,7 +3389,7 @@
     "pillWindowManager": "Fenster",
     "pillWindowManagerFullDesc": "Fensterverwaltung (SnapZones-Anordnung, Arbeitsbereiche, Schnellwechsel & Immer im Vordergrund)",
     "pillKeyboardRemapper": "Umbelegen",
-    "pillKeyboardRemapperFullDesc": "Tastaturbelegung (Tasten-/Tastenkürzel-Neubelegung, stiller CLI-Starter & CapsLock-Ebene)",
+    "pillKeyboardRemapperFullDesc": "Tasten- & Maus-Remap (Tastatur, Maus-/Seitentasten, Makros & CapsLock-Ebene)",
     "pillQuickLook": "Vorschau",
     "pillQuickLookFullDesc": "QuickLook (Leertaste im Explorer, auf dem Desktop oder in der Suche für Dateivorschau drücken)",
     "openTodo": "Aufgabenliste",
@@ -3399,7 +3399,7 @@
   "dialog": {
     "title": "Dateidialog-Assistent",
     "generalGroup": "Allgemeine Einstellungen",
-    "enable": "Dateidialog-Assistent aktivieren",
+    "enable": "Dialog-Assistent aktivieren",
     "enableDesc": "Öffnen-/Speichern-Dialoge mit Pfadspeicher und Schnellnavigation erweitern",
     "perAppMemory": "Pfadspeicher pro Anwendung",
     "perAppMemoryDesc": "Zuletzt gewählten Ordner für jede App (z. B. Word, Excel, VS Code) merken und automatisch wiederherstellen",
@@ -3456,10 +3456,10 @@
     "contextMenuAddFavoriteDesc": "Fügt Ordner direkt über das Explorer-Kontextmenü zu den Favoriten des Dialog-Assistenten hinzu (standardmäßig aus)"
   },
   "spotlight": {
-    "title": "Maus-Präsentation & Effekte",
+    "title": "Spotlight & Maus-Effekte",
     "subtitle": "Cursor-Spotlight, Klick-Wellen und Bewegungsspuren für Präsentationen und Screencasts.",
     "resetDefaults": "Standard wiederherstellen",
-    "mainToggle": "Maus-Präsentation & Effekte aktivieren",
+    "mainToggle": "Spotlight & Maus-Effekte aktivieren",
     "mainToggleDesc": "Aktiviert Cursor-Spotlight, Klick-Wellen und Bewegungsspur-Effekte.",
     "pluginDesc": "Cursor-Spotlight, Klick-Wellen und Bewegungsspuren für Präsentationen und Screencasts.",
     "autoBypassFullscreen": "Vollbild-Nicht-stören",
@@ -3710,7 +3710,7 @@
     "engineStatus": "Tools3000 QuickLook-Vorschau",
     "copied": "Kopiert",
     "pinImage": "Anheften",
-    "pinImageTitle": "Bild auf dem Desktop anheften (P)",
+    "pinImageTitle": "Auf Bildschirm anheften (P)",
     "pinned": "Angeheftet",
     "truncatedNotice": "Für eine sofortige Vorschau werden nur die ersten 256 KB angezeigt.",
     "openFullFile": "Vollständige Datei öffnen",
@@ -4055,7 +4055,7 @@
     "collapseRulesBtn": "Regeln ausblenden"
   },
   "picasaViewer": {
-    "heroTitle": "Picasa-Bildbetrachter",
+    "heroTitle": "Picasa-Viewer",
     "rustRecreationBadge": "Rust-Nachbau · Nur Betrachter",
     "heroDesc": "Beim Aktivieren werden alle unterstützten Bildformate automatisch mit klassischen Polaroid-Dateisymbolen verknüpft; beim Deaktivieren werden diese Verknüpfungen sauber entfernt.",
     "statusEnabled": "Aktiviert · Bereit zum Öffnen von Bildern",
@@ -4124,7 +4124,7 @@
     "windowModeOptionOverlay": "Schwebendes Overlay (Empfohlen)",
     "windowModeOptionWindowed": "Bewegliches Fenster (Größe & Position merken)",
     "defaultWindowModeSaveFailed": "Standard-Startmodus konnte nicht gespeichert werden",
-    "shortcutPin": "Aktuelles Bild auf Bildschirm anheften"
+    "shortcutPin": "Auf Bildschirm anheften (Pin)"
   },
   "picasa": {
     "contextMenuOpenImageTitle": "Explorer-Bild-Kontextmenü „Mit Picasa Viewer öffnen“",
@@ -4266,7 +4266,7 @@
     "binaryPathLabel": "Erkannte CLI-Programmdatei:"
   },
   "clipboard": {
-    "popupTitle": "Zwischenablage",
+    "popupTitle": "Zwischenablageverlauf",
     "searchPlaceholder": "Verlauf, Farbe, Pfad oder Quell-App durchsuchen...",
     "clearSearch": "Suche löschen",
     "closeWindow": "Schließen",
@@ -4398,7 +4398,7 @@
     "tipHidePreviewPane": "Vorschaubereich ausblenden",
     "tipEnableMinimalMode": "Minimalmodus aktivieren (nur Suche und Liste)",
     "tipDisableMinimalMode": "Minimalmodus beenden (Symbolleiste wiederherstellen)",
-    "actionPinToScreen": "An Bildschirm heften"
+    "actionPinToScreen": "Auf Bildschirm anheften"
   },
   "clipboardPage": {
     "overviewGroup": "Dauerhafter Zwischenablage-Verlauf",
@@ -4686,7 +4686,7 @@
     "fieldTrigger": "Auslösekürzel",
     "fieldTriggerHint": "Mit ; oder / beginnen, um versehentliches Auslösen zu vermeiden",
     "heroDesc": "Erweitert kurze Kürzel in jeder Windows-App zu vollständigen Texten, dynamischen Daten, Zwischenablage-Vorlagen und Codeblöcken mit Cursorposition. Jederzeit ohne verbleibende Hooks deaktivierbar.",
-    "heroTitle": "Systemweite Texterweiterung",
+    "heroTitle": "Textbausteine",
     "hitCount": "{{count}} Treffer",
     "importBtn": "JSON importieren",
     "importFailedToast": "Textbaustein-Regeln konnten nicht importiert werden",
@@ -5563,7 +5563,7 @@
     "contextualScopeSearch": "Im Suchfenster"
   },
   "keyboardRemapper": {
-    "heroTitle": "Tastaturbelegung",
+    "heroTitle": "Tasten- & Maus-Remap",
     "heroDesc": "Einzelne Tasten und Tastenkürzel neu belegen, Programme oder CLI-Befehle mit Argumenten lautlos starten oder CapsLock als Navigationsebene nutzen – global oder pro App.",
     "statusActive": "Aktiv",
     "statusDisabled": "Deaktiviert (Keine Hooks)",
@@ -5701,7 +5701,8 @@
     "passthroughShortcutsDesc": "Hier eingetragene physische Tasten oder Tastenkombinationen werden unabhängig von der aktiven Anwendung stets unverändert durchgeleitet — ideal für globale Hotkeys von Hintergrund-Tools wie SnowShot.",
     "passthroughPlaceholder": "Klicken und Taste oder Kürzel drücken (z. B. F1, Ctrl+Alt+A)",
     "noPassthroughShortcuts": "Keine Durchleitungs-Tastenkürzel konfiguriert",
-    "removePassthroughAria": "{{shortcut}} entfernen"
+    "removePassthroughAria": "{{shortcut}} entfernen",
+    "keyboardTabLabel": "Tastatur-Remap"
   },
   "builtinCommandPicker": {
     "placeholder": "Integrierten Befehl auswählen",
@@ -5989,8 +5990,8 @@
     "schema_0256": "Im Vollbildmodus umgehen",
     "schema_0257": "Vermeide Auslösung in Vollbildspielen",
     "schema_0258": "In-Erfassung Aktionskürzel",
-    "schema_0259": "In-Erfassung Anheft-Kürzel",
-    "schema_0260": "Kürzel zum Anheften der Auswahl während der Erfassung",
+    "schema_0259": "Tastenkürzel „Auf Bildschirm anheften“ im Aufnahmemodus",
+    "schema_0260": "Aktuelle Auswahl oder Anmerkung oben auf dem Bildschirm anheften (Standard Ctrl+T)",
     "schema_0261": "In-Erfassung OCR-Kürzel",
     "schema_0262": "Kürzel zum Ausführen von OCR während der Erfassung",
     "schema_0263": "In-Erfassung Übersetzungs-Kürzel",
@@ -6075,7 +6076,7 @@
     "schema_0342": "OCR-Button in der Anheftungs-Symbolleiste anzeigen",
     "schema_0343": "Übersetzen-Button anzeigen",
     "schema_0344": "Übersetzen-Button in der Anheftungs-Symbolleiste anzeigen",
-    "schema_0345": "Explorer-Kontextmenü für Bild anheften",
+    "schema_0345": "Explorer-Kontextmenü für Bilder „Auf Bildschirm anheften“",
     "schema_0346": "Fügt „An Bildschirm anheften“ dem Bild-Kontextmenü im Explorer hinzu (standardmäßig aus, HKCU; gruppiert mehrere Einträge automatisch im Tools3000-Untermenü)",
     "schema_0347": "Region Verlauf-Cycling",
     "schema_0348": "Taste zum Durchschalten gespeicherter Regionen",
@@ -6455,7 +6456,7 @@
     "schema_0722": "Tastatur-Remapper aktivieren",
     "schema_0723": "Tastatur- & Shortcut-Remapping aktivieren",
     "schema_0724": "Tastenkombinationen & Fensterverhalten",
-    "schema_0725": "Sofortsuch-Kurzbefehl",
+    "schema_0725": "Tastenkürzel für Schnellsuche",
     "schema_0726": "Sofortsuche fuer Dateien, Apps, Lesezeichen und Inhalte (unterstuetzt Win+S)",
     "schema_0727": "Im aktuellen Ordner suchen-Kurzbefehl",
     "schema_0728": "Streng innerhalb des aktiven Explorer-Ordners suchen",
@@ -6866,7 +6867,7 @@
     "core_modals_0125": "Bitte füllen Sie mindestens den Titel oder die Beschreibung aus",
     "core_modals_0126": "Lokale Diagnoseprotokolle können im eigenständigen Vorschaumodus nicht gebündelt werden",
     "core_modals_0127": "Einführung abgeschlossen. Sie können sie jederzeit von unten in der Seitenleiste erneut öffnen.",
-    "core_modals_0128": "Globale Schnellsuche",
+    "core_modals_0128": "Schnellsuche",
     "core_modals_0129": "Bereich erfassen & annotieren",
     "core_modals_0130": "Zwischenablage auf dem Bildschirm anheften",
     "core_modals_0131": "Offline-Text OCR",
@@ -8023,7 +8024,7 @@
     "search_0391": "Ordner ausschließen",
     "search_0392": "Ordner Lesezeichen ausschließen \"{{folder}}\"",
     "search_0393": "Alle Lesezeichen von \"{{browser}}\" ausblenden",
-    "search_0394": "Bildkarte auf Bildschirm",
+    "search_0394": "Bild auf Bildschirm anheften",
     "search_0395": "Dateien-Einheit kopieren",
     "search_0396": "Dateiname in die Zwischenablage kopiert",
     "search_0397": "Pfad des übergeordneten Verzeichnisses kopieren",
@@ -8041,7 +8042,7 @@
     "search_0409": "schnelle Vorschau",
     "search_0410": "Verzeichnis suchen",
     "search_0411": "Notepad-Editor",
-    "search_0412": "Bilder mit einem Klick auf den Desktop einfügen",
+    "search_0412": "Mit einem Klick auf Bildschirm anheften",
     "search_0413": "Wählen Sie ein beliebiges Suchergebnis \n, um Metainformationen, Volltextauszüge und Shortcut-Aktionen anzuzeigen",
     "search_0414": "Ausgewähltes Verzeichnis: {{path}}",
     "search_0415": "· Wählen Sie {{idx}}/{{total}}{{size}} aus",
@@ -8133,18 +8134,18 @@
     "system_0006": "Reine native lokale persistente Aufgabenanwendung, unterstützt unabhängige Fixierung der Taskleiste und verlustfreies Importieren von Microsoft To Do",
     "system_0007": "Mausgesten & Aktive Ecken",
     "system_0008": "Gesten für unterschiedliche Anwendungsbereiche, 17 Mausrad-Wippschalter-Auslöser und Bildschirm-Eck-Kurzbefeuer-Auslöser",
-    "system_0009": "Schneller Satzerweiterung",
+    "system_0009": "Textbausteine",
     "system_0010": "Automatische Erweiterung benutzerdefinierter Abkürzungen, 15 dynamische Makrovorlagen und sichere Umgehung des Passwortmanagers",
     "system_0011": "Fenstermanager",
     "system_0012": "SnapZones magnetische geteilte Bildschirmansicht, Workspaces Arbeitsbereich-Snapshot, Quick Switch Fensterteilung und Anheften",
-    "system_0013": "Tastaturbelegung und Superkey-Ebene",
-    "system_0014": "Unteranwendungs-Einzel-/Kombinationstasten-Zuordnung und CapsLock ergonomische Navigationsebene",
+    "system_0013": "Tasten- & Maus-Remap",
+    "system_0014": "App-spezifisches Tastatur- & Maus-/Seitentasten-Remapping, CapsLock-Super-Ebene & Mehrschritt-Makros",
     "system_0015": "NTFS MFT Vollsuche, Textsuche, Pinyin-Abgleich und bedarfsorientiertes Start- und Stopp-Speichermanagement",
     "system_0016": "Öffnen/Speichern-Dialogfeld Sammlung Navigationsleiste, integrierte Sofortsuche und Anwendungspfad-Speicher",
     "system_0017": "Rechtsklickmenü zum schnellen Auffinden und Entsperren von Dateien oder Ordnern, die von Prozessen gesperrt wurden",
     "system_0018": "Leertaste Schnellvorschau (QuickLook)",
     "system_0019": "Dokumente, Code und Bilder per Leertaste sofort im Explorer, in Datei-Dialogen und in Drittanbieter-Dateimanagern vorschauen",
-    "system_0020": "Picasa extrem schneller Bildbetrachter",
+    "system_0020": "Picasa-Viewer",
     "system_0021": "Klassisches randloses schwebendes Bilderbetrachtungserlebnis, unterstützt 41 gängige/RAW/HDR Bildformate",
     "system_0022": "Keycast",
     "system_0023": "Echtzeit-Rendering der mechanischen Tastenkombinations-HUD während Demonstration, Unterricht und Bildschirmaufnahme",
@@ -8788,7 +8789,7 @@
     "system_0661": "Die GPL-3.0 Open-Source-Lizenz wurde im Browser geöffnet",
     "system_0662": "SignPath.io ist in Ihrem Browser geöffnet",
     "system_0663": "SignPath Foundation ist im Browser geöffnet",
-    "media_0001": "Strg T",
+    "media_0001": "Auf Bildschirm anheften",
     "media_0002": "Strg L",
     "media_0003": "Azureblau",
     "media_0004": "Smaragd",
@@ -9287,7 +9288,7 @@
     "media_0497": "Passwortmanager und sichere Terminal-Auto-Vermeidung aktiviert",
     "media_0498": "Automatisches Vermeiden sensibler Apps ist derzeit ausgeschaltet",
     "media_0499": "Sie haben den Schalter „Passwortmanager und sichere Terminals automatisch vermeiden“ oben ausgeschaltet. Der folgende eingebaute Schutz für sensible Prozesse ist vorübergehend nicht wirksam. Es wird empfohlen, ihn eingeschaltet zu lassen, um versehentliche Phrasenerweiterungen beim Eingeben von Passwörtern zu verhindern.",
-    "media_0500": "Picasa Hochgeschwindigkeitsbildbetrachter-Komponente nicht gefunden",
+    "media_0500": "Picasa-Viewer-Komponente nicht gefunden",
     "media_0501": "Bitte überprüfen Sie die Integrität des Installationsverzeichnisses oder ob es durch Sicherheitssoftware isoliert wird; nach der Reparatur klicken Sie unten auf „Status aktualisieren“, um die Wiederherstellung durchzuführen.",
     "media_0502": "Verwaltung der Bildformatzuordnung",
     "media_0503": "Verknüpfte {{reg_cnt}} / {{supported_cnt}}",
