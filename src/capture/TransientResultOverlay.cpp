@@ -6,6 +6,7 @@
 
 #include "capture/TransientResultOverlay.h"
 #include "core/utils/SharedGpuContext.h"
+#include "capture/CaptureFilenameTemplate.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/OcrPresentationPolicy.h"
 #include "capture/TextReplaceEngine.h"
@@ -64,15 +65,13 @@ bool isZhUi() noexcept {
     return tools3000::core::isUiLanguageChinese();
 }
 
-std::wstring buildTimestampedTranslatedFileName() {
-    std::time_t now = std::time(nullptr);
-    std::tm localTm{};
-    localtime_s(&localTm, &now);
-    std::wostringstream oss;
-    oss << L"Tools3000_Translated_"
-        << std::put_time(&localTm, L"%Y%m%d_%H%M%S")
-        << L".png";
-    return oss.str();
+std::wstring buildTimestampedTranslatedFileName(int width = 0, int height = 0) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::string nameUtf8 = formatSaveAsCaptureFilenameNow(
+        loadConfiguredSaveAsFilenameTemplate(cfg),
+        cfg.get<std::string>(kCaptureFilenameTemplateConfigKey, kDefaultCaptureFilenameTemplate),
+        "Tools3000_Translated", "png", {}, {}, width, height);
+    return tools3000::core::WinUtils::utf8ToWstring(nameUtf8);
 }
 
 std::filesystem::path resolveOverlaySaveDirectory() {
@@ -1030,7 +1029,7 @@ bool TransientResultOverlay::saveTranslatedImage() {
     req.mode = tools3000::core::FileDialogMode::SaveFile;
     req.ownerHwnd = m_hwnd;
     req.defaultExtension = L"png";
-    req.defaultFileName = buildTimestampedTranslatedFileName();
+    req.defaultFileName = buildTimestampedTranslatedFileName(m_translatedImageRaw.cols, m_translatedImageRaw.rows);
     req.initialDirectory = resolveOverlaySaveDirectory();
     req.filters = {
         {tools3000::core::trWCstrFor(zh, L"PNG 图片 (*.png)", L"PNG Image (*.png)"), L"*.png"},

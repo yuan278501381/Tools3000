@@ -723,6 +723,21 @@
             ("capture.updateSettings", json!({ "filenameTemplate": "Shot_{date}_{app}_{seq}" }))
         );
 
+        let saveas_tmpl = find_setting_by_id("cap-saveas-tmpl").expect("cap-saveas-tmpl must exist");
+        assert_eq!(saveas_tmpl.page_id, "capture");
+        assert_eq!(saveas_tmpl.tab_id, "screenshot");
+        assert_eq!(saveas_tmpl.level, SettingLevel::Standard);
+        assert_eq!(saveas_tmpl.kind, ControlKind::TextInput);
+        assert_eq!(saveas_tmpl.domain, "capture");
+        assert_eq!(saveas_tmpl.field_path, "saveAsFilenameTemplate");
+        assert_eq!(saveas_tmpl.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(saveas_tmpl), json!(""));
+        let (m, p) = build_domain_update_rpc(saveas_tmpl, json!("")).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            ("capture.updateSettings", json!({ "saveAsFilenameTemplate": "" }))
+        );
+
         let hk_delayed = find_setting_by_id("cap-hk-delayed").expect("cap-hk-delayed must exist");
         assert_eq!(hk_delayed.page_id, "capture");
         assert_eq!(hk_delayed.tab_id, "screenshot");

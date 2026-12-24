@@ -42,6 +42,7 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
         case ToolbarCommand::ToggleCornerRadius: return tools3000::core::trWCstrFor(zh, L"调节选区圆角", L"Adjust Selection Corner Radius");
         case ToolbarCommand::SideToggleCornerRadius: return tools3000::core::trWCstrFor(zh, L"调节选区圆角半径", L"Adjust Selection Corner Radius");
         case ToolbarCommand::SideCycleAspectRatio: return tools3000::core::trWCstrFor(zh, L"选区比例锁定", L"Lock Aspect Ratio");
+        case ToolbarCommand::ToggleAspectRatioPopup: return tools3000::core::trWCstrFor(zh, L"选区比例", L"Aspect Ratio");
         case ToolbarCommand::SideInvertSelection: return tools3000::core::trWCstrFor(zh, L"扩展至全屏或还原选区", L"Expand to Full Screen or Restore");
         case ToolbarCommand::SideResetSelection: return tools3000::core::trWCstrFor(zh, L"重置直角与自由比例", L"Reset Corner Radius and Aspect Ratio");
         case ToolbarCommand::ExtractText: return tools3000::core::trWCstrFor(zh, L"提取文本", L"Extract Text (OCR)");
@@ -210,7 +211,10 @@ inline bool isToolbarButtonSelected(const ToolbarButton& button, const CaptureSt
         return button.intParam == static_cast<int>(state.currentTextMarkupMode);
     }
     if (button.command == ToolbarCommand::ToggleBeautyShell) return state.beautyShell.enabled;
-    if (button.command == ToolbarCommand::SideCycleAspectRatio) return state.aspectRatio != AspectRatioPreset::Free;
+    if (button.command == ToolbarCommand::SideCycleAspectRatio ||
+        button.command == ToolbarCommand::ToggleAspectRatioPopup) {
+        return state.aspectRatio != AspectRatioPreset::Free || state.aspectRatioPopup.visible;
+    }
     if (button.command == ToolbarCommand::ToggleFill) {
         if (button.tool == MarkupTool::Magnifier) return state.magnifierShowBadge;
         if (button.tool == MarkupTool::Spotlight) return state.currentSpotlightBorder;

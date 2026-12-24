@@ -351,6 +351,8 @@ GestureProfile GestureProfile::createBrowserProfile() {
     GestureProfile profile("browser");
     const bool zh = tools3000::core::isUiLanguageChinese();
 
+    // 保留无冲突的浏览器专属「恢复关闭的标签页」映射；
+    // 严禁覆写行业共识 D-R（关闭标签页），让浏览器自然继承全局默认 D-R -> Ctrl+W (Issue #481)。
     GestureMapping restoreTab;
     restoreTab.gestureCode = "R-D";
     restoreTab.action.type = ActionType::SendKeys;
@@ -358,14 +360,6 @@ GestureProfile GestureProfile::createBrowserProfile() {
     restoreTab.action.description = tools3000::core::trUtf8CstrFor(zh, "恢复最近关闭的标签页 (浏览器专用)", "Restore recently closed browser tab");
     restoreTab.action.keyStroke = KeyStroke::fromString("Ctrl+Shift+T");
     profile.addMapping(restoreTab);
-
-    GestureMapping paste;
-    paste.gestureCode = "D-R";
-    paste.action.type = ActionType::SendKeys;
-    paste.action.name = tools3000::core::trUtf8CstrFor(zh, "粘贴", "Paste");
-    paste.action.description = tools3000::core::trUtf8CstrFor(zh, "粘贴 (浏览器 Profile 中下右映射为粘贴)", "Paste from clipboard");
-    paste.action.keyStroke = KeyStroke::fromString("Ctrl+V");
-    profile.addMapping(paste);
 
     LOG_INFO("创建浏览器专用手势配置集, 手势数量={}", profile.getMappings().size());
     return profile;
@@ -546,6 +540,37 @@ std::optional<GestureAction> resolveEffectiveAction(
         return std::nullopt;
     }
     return resolved.mapping->action;
+}
+
+bool migrateLegacyBrowserProfileDR(GestureProfile& browserProfile) {
+    if (browserProfile.name() != "browser") {
+        return false;
+    }
+    const auto mapping = browserProfile.findMapping("D-R");
+    if (!mapping.has_value()) {
+        return false;
+    }
+    if (mapping->action.type != ActionType::SendKeys) {
+        return false;
+    }
+    const KeyStroke legacyCtrlV = KeyStroke::fromString("Ctrl+V");
+    if (mapping->action.keyStroke.modifiers != legacyCtrlV.modifiers ||
+        mapping->action.keyStroke.virtualKey != legacyCtrlV.virtualKey) {
+        return false;
+    }
+    const std::string& name = mapping->action.name;
+    const std::string& desc = mapping->action.description;
+    const bool isLegacyName = (name == "粘贴" || name == "Paste");
+    const bool isLegacyDesc =
+        desc.empty() ||
+        desc == "粘贴 (浏览器 Profile 中下右映射为粘贴)" ||
+        desc == "Paste from clipboard";
+    if (!isLegacyName || !isLegacyDesc) {
+        return false;
+    }
+    browserProfile.removeMapping("D-R");
+    LOG_INFO("Migrated legacy factory browser D-R (Ctrl+V) override so browsers inherit global D-R Close Tab");
+    return true;
 }
 
 }  // namespace tools3000::gesture

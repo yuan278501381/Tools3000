@@ -89,6 +89,7 @@ private:
     void drawSelection(const D2D1_RECT_F& rect, CaptureState& state);
     void drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state);
     void drawSizeMenu(const D2D1_RECT_F& hudRect, CaptureState& state);
+    void drawAspectRatioPopup(CaptureState& state);
     void drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState& state);
     void drawSubmenu(CaptureState& state);
     void drawSliderPopup(CaptureState& state);

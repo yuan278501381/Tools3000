@@ -1259,6 +1259,14 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     if (!isAutoRepeat) toggleOrSetTool(MarkupTool::Eraser);
                     return 0;
                 }
+                if (id=="aspect_ratio") {
+                    if (!isAutoRepeat) {
+                        const D2D1_RECT_F anchor = (m_state->sizeHudAspectBadgeRect.right > m_state->sizeHudAspectBadgeRect.left)
+                            ? m_state->sizeHudAspectBadgeRect : m_state->sizeHudRect;
+                        openOrToggleAspectRatioPopup(anchor);
+                    }
+                    return 0;
+                }
                 if (id!="pin" && id!="ocr" && id!="qrcode" && id!="translate" && id!="scroll" &&
                     bindings::get(id).canonical!=bound->initial) {
                     // Resolve the command through the original guards without synthesizing keyboard events.

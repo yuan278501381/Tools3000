@@ -1964,5 +1964,9 @@
   "No text to translate": "لا يوجد نص للترجمة",
   "Text translation failed — please retry or test connection in Settings": "فشلت ترجمة النص — يرجى إعادة المحاولة أو اختبار الاتصال في الإعدادات",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "لا يمكن ربط مفاتيح الأحرف والأرقام والرموز بمفردها؛ ادمجها مع Ctrl أو Alt أو Win أو Shift",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "الاختصارات التي تستخدم Shift فقط تتداخل مع الكتابة العادية؛ ادمجها مع Ctrl أو Alt أو Win أو أكد التجاوز"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "الاختصارات التي تستخدم Shift فقط تتداخل مع الكتابة العادية؛ ادمجها مع Ctrl أو Alt أو Win أو أكد التجاوز",
+  "Aspect Ratio": "نسبة الأبعاد",
+  "Ratio": "النسبة",
+  "Swap": "تبديل",
+  "Swapped selection orientation": "تم تبديل اتجاه التحديد"
 }

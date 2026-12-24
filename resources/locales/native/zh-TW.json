@@ -1964,5 +1964,9 @@
   "No text to translate": "無可翻譯文字",
   "Text translation failed — please retry or test connection in Settings": "文字翻譯失敗，請稍後重試或在設定中測試翻譯連線",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "字母、數字與符號鍵不可單獨綁定，請搭配 Ctrl、Alt、Win 或 Shift 使用",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "僅搭配 Shift 的快捷鍵會干擾正常輸入，請搭配 Ctrl、Alt、Win，或經確認後強制綁定"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "僅搭配 Shift 的快捷鍵會干擾正常輸入，請搭配 Ctrl、Alt、Win，或經確認後強制綁定",
+  "Aspect Ratio": "選區比例",
+  "Ratio": "比例",
+  "Swap": "互換",
+  "Swapped selection orientation": "已互換選區橫豎方向"
 }

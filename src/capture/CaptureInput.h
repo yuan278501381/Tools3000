@@ -309,6 +309,14 @@ private:
     void handleExpansionDwellTimer(HWND hwnd);
     void handleFastSweepSettleTimer(HWND hwnd);
     void handleHoverDebounceTimer(HWND hwnd);
+    bool shouldHoldForAntiOscillation(HWND topHwnd, POINT screenPt,
+                                      const std::vector<DetectedElementCandidate>& candidates,
+                                      double nowMs) const noexcept;
+    void applyAspectRatioPreset(HWND hwnd, AspectRatioPreset preset, bool showToast = true);
+    void swapSelectionOrientation(HWND hwnd);
+    void openOrToggleAspectRatioPopup(const D2D1_RECT_F& anchorRect);
+    bool handleAspectRatioPopupClick(HWND hwnd, POINT point);
+    bool updateAspectRatioPopupHover(POINT point);
     static double steadyClockNowMs() noexcept;
     void triggerHoverExpandableButton(const ToolbarButton& btn, bool openedByHover);
     void updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isAnyDragActive);
@@ -345,6 +353,7 @@ private:
     bool m_hasPendingExpansionCandidates = false;
     double m_expansionDwellStartMs = 0.0;
     CursorVelocityTracker m_cursorVelocity{};
+    DetectionOscillationFilter m_oscillationFilter{};
     bool m_hasPendingFastSweepProbe = false;
     POINT m_pendingFastSweepScreenPt{0, 0};
     bool m_hasPendingHoverDebounce = false;

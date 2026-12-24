@@ -8,6 +8,168 @@ use gpui_kit::KeyDownEvent;
 
 use super::pages_media;
 
+/// 判断键名令牌是否为 Windows 保留/未分配虚键（如 0xE8 / 0xFC / 0xFF）、未识别伪键名或控制字符（Issue #482 SSOT）
+pub fn is_reserved_or_invalid_hotkey_token(raw_token: &str) -> bool {
+    let token = raw_token.trim();
+    if token.is_empty() {
+        return true;
+    }
+    if token.chars().any(|c| c.is_control()) {
+        return true;
+    }
+    let lower = token.to_ascii_lowercase();
+    // 前端绝不应生成或提交任意十六进制未知虚键字符串（典型为 0xE8 开始菜单掩码键 / 0xFC VK_NONAME / 0xFF 保留码）
+    if lower.starts_with("0x") {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "unidentified"
+            | "unknown"
+            | "none"
+            | "null"
+            | "noname"
+            | "vk_noname"
+            | "vk_packet"
+            | "packet"
+            | "dead"
+            | "process"
+            | "vk_e8"
+            | "vk_ff"
+            | "vk_fc"
+    )
+}
+
+/// 校验完整快捷键字符串是否合法且不含保留/未分配虚键（空串表示清空绑定，视为合法）
+pub fn is_valid_recorded_hotkey_combo(combo: &str) -> bool {
+    let trimmed = combo.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return false;
+    }
+
+    let lower_full = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower_full.strip_prefix("double+") {
+        let mod_tok = rest.trim();
+        return matches!(
+            mod_tok,
+            "ctrl"
+                | "control"
+                | "lctrl"
+                | "rctrl"
+                | "lcontrol"
+                | "rcontrol"
+                | "leftctrl"
+                | "rightctrl"
+                | "alt"
+                | "lalt"
+                | "ralt"
+                | "lmenu"
+                | "rmenu"
+                | "leftalt"
+                | "rightalt"
+                | "shift"
+                | "lshift"
+                | "rshift"
+                | "leftshift"
+                | "rightshift"
+        );
+    }
+
+    // 按最长前缀剥离修饰键（保留 Ctrl++ / Ctrl+Num+ 等合法主键）
+    const MOD_PREFIXES: &[&str] = &[
+        "lcontrol",
+        "leftctrl",
+        "rcontrol",
+        "rightctrl",
+        "leftshift",
+        "rightshift",
+        "leftalt",
+        "rightalt",
+        "leftwin",
+        "rightwin",
+        "control",
+        "platform",
+        "lshift",
+        "rshift",
+        "lctrl",
+        "rctrl",
+        "lmenu",
+        "rmenu",
+        "shift",
+        "super",
+        "lalt",
+        "ralt",
+        "lwin",
+        "rwin",
+        "ctrl",
+        "meta",
+        "alt",
+        "win",
+    ];
+
+    let mut rest = trimmed;
+    let mut had_modifier = false;
+    loop {
+        let rest_lower = rest.to_ascii_lowercase();
+        let mut matched_next: Option<&str> = None;
+        for prefix in MOD_PREFIXES {
+            if let Some(after_mod) = rest_lower.strip_prefix(prefix) {
+                let ws_len = after_mod.len() - after_mod.trim_start().len();
+                let after_ws = &after_mod[ws_len..];
+                if after_ws.starts_with('+') {
+                    let consume_bytes = prefix.len() + ws_len + 1;
+                    if consume_bytes <= rest.len() {
+                        matched_next = Some(rest[consume_bytes..].trim_start());
+                    }
+                    break;
+                }
+            }
+        }
+        if let Some(next_rest) = matched_next {
+            had_modifier = true;
+            rest = next_rest;
+        } else {
+            break;
+        }
+    }
+
+    let main_key = rest.trim();
+    if is_reserved_or_invalid_hotkey_token(main_key) {
+        return false;
+    }
+
+    let main_lower = main_key.to_ascii_lowercase();
+    let is_mod_name = matches!(
+        main_lower.as_str(),
+        "ctrl"
+            | "control"
+            | "lctrl"
+            | "rctrl"
+            | "alt"
+            | "lalt"
+            | "ralt"
+            | "menu"
+            | "shift"
+            | "lshift"
+            | "rshift"
+            | "win"
+            | "lwin"
+            | "rwin"
+            | "meta"
+            | "super"
+            | "platform"
+    );
+    if is_mod_name {
+        // 仅允许动作发送器无修饰单按 "Win"；禁止 "Ctrl+Win" / "Win+Alt" 等无主键组合
+        return !had_modifier && matches!(main_lower.as_str(), "win" | "super" | "meta" | "platform");
+    }
+
+    true
+}
+
 /// 识别单独按下的修饰键标准名（用于 Double+Ctrl / Double+Alt / Double+Shift 双击修饰键录制）
 pub fn detect_solo_modifier(ev: &KeyDownEvent) -> Option<&'static str> {
     let lower = ev.keystroke.key.trim().to_ascii_lowercase();
@@ -52,7 +214,7 @@ pub fn parse_recorded_hotkey_ex(
     allow_single_key: bool,
 ) -> RecordedHotkeyOutcome {
     let raw_key = ev.keystroke.key.trim();
-    if raw_key.is_empty() {
+    if raw_key.is_empty() || is_reserved_or_invalid_hotkey_token(raw_key) {
         return RecordedHotkeyOutcome::IgnoreModifierOnly;
     }
     let lower = raw_key.to_ascii_lowercase();
@@ -170,6 +332,9 @@ pub fn classify_global_hotkey_safety(combo: &str) -> HotkeySafetyTier {
     let trimmed = combo.trim();
     if trimmed.is_empty() {
         return HotkeySafetyTier::Safe;
+    }
+    if !is_valid_recorded_hotkey_combo(trimmed) {
+        return HotkeySafetyTier::HardBlocked;
     }
     let mut ctrl = false;
     let mut alt = false;
@@ -391,5 +556,80 @@ mod tests {
         assert_eq!(extract_shift_only_typing_key("Shift+F1"), None);
         assert_eq!(extract_shift_only_typing_key("Ctrl+V"), None);
         assert_eq!(extract_shift_only_typing_key("Ctrl+Shift+V"), None);
+    }
+
+    #[test]
+    fn issue_482_rejects_reserved_mask_vk_and_accepts_canonical_win_v() {
+        // 1. 保留/未分配掩码虚键令牌与组合（尤其是 0xE8 / 0xFC / 0xFF / Unidentified）必须被 100% 拒绝
+        for bad_tok in ["0xE8", "0xe8", "0xFF", "0xFC", "0x00", "Unidentified", "Unknown", "VK_NONAME", "Packet", ""] {
+            assert!(
+                is_reserved_or_invalid_hotkey_token(bad_tok),
+                "expected reserved/invalid token to be rejected: {bad_tok}"
+            );
+        }
+        for bad_combo in [
+            "Win+0xE8",
+            "Win+0xe8",
+            "Ctrl+0xFF",
+            "Alt+0xFC",
+            "Win+Shift+0xE8",
+            "0xE8",
+            "Win+Unidentified",
+            "Win+",
+            "Double+0xE8",
+            "Ctrl+Win",
+        ] {
+            assert!(
+                !is_valid_recorded_hotkey_combo(bad_combo),
+                "expected polluted combo to be rejected: {bad_combo}"
+            );
+            assert_eq!(
+                classify_global_hotkey_safety(bad_combo),
+                HotkeySafetyTier::HardBlocked,
+                "expected polluted combo to be HardBlocked: {bad_combo}"
+            );
+        }
+
+        // 2. 前端录制收到 Win+0xE8 / Win+Unidentified 伪键时静默忽略，绝不污染录制结果
+        assert_eq!(
+            parse_recorded_hotkey_ex(&mk_key_ev("0xE8", false, false, false, true), false),
+            RecordedHotkeyOutcome::IgnoreModifierOnly
+        );
+        assert_eq!(
+            parse_recorded_hotkey_ex(&mk_key_ev("0xFF", false, false, false, true), true),
+            RecordedHotkeyOutcome::IgnoreModifierOnly
+        );
+        assert_eq!(
+            parse_recorded_hotkey_ex(&mk_key_ev("Unidentified", false, false, false, true), false),
+            RecordedHotkeyOutcome::IgnoreModifierOnly
+        );
+
+        // 3. 合法 Win+V / Win+S / Win+Shift+S / Ctrl+Num+ / Ctrl++ / Double+Ctrl 均规范解析并校验通过
+        let win_v_ev = mk_key_ev("v", false, false, false, true);
+        assert_eq!(
+            parse_recorded_hotkey_ex(&win_v_ev, false),
+            RecordedHotkeyOutcome::Combo("Win+V".to_string())
+        );
+        for good_combo in [
+            "",
+            "Win+V",
+            "Win+S",
+            "Win+Shift+S",
+            "Ctrl+Shift+A",
+            "Ctrl+Num+",
+            "Ctrl++",
+            "Num+",
+            "Double+Ctrl",
+            "Win",
+            "F1",
+            "F24",
+            "PrintScreen",
+        ] {
+            assert!(
+                is_valid_recorded_hotkey_combo(good_combo),
+                "expected valid combo to be accepted: {good_combo}"
+            );
+        }
+        assert_eq!(classify_global_hotkey_safety("Win+V"), HotkeySafetyTier::Safe);
     }
 }

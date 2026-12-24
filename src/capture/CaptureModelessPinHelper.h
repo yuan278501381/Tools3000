@@ -178,6 +178,7 @@ inline RECT computeLayeredDirtyRect(
     const float uiPad = 24.0f * scale;
     includeRectF(state.sizeHudRect, uiPad);
     if (state.isSizeMenuOpen) includeRectF(state.sizeMenuRect, uiPad);
+    if (state.aspectRatioPopup.visible) includeRectF(state.aspectRatioPopup.panelRect, uiPad);
     includeRectF(state.primaryToolbarRect, uiPad);
     if (!state.secondaryToolbarButtons.empty()) includeRectF(state.secondaryToolbarRect, uiPad);
     if (!state.selectionSideButtons.empty()) includeRectF(state.selectionSideRect, uiPad);

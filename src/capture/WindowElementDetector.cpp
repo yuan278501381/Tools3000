@@ -959,6 +959,11 @@ void WindowElementDetector::beginSession(
     const cv::Mat* frozenScreen,
     std::shared_ptr<const FrozenSurfaceLease> frozenLease) {
     m_generation.fetch_add(1, std::memory_order_acq_rel);
+    m_sessionId.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> lock(m_pointCacheMutex);
+        m_pointCache.clear();
+    }
 
     m_excludeHwnd = excludeOverlayHwnd;
     m_originX = virtualOriginX;
@@ -1116,7 +1121,12 @@ void WindowElementDetector::beginSession(
 
 void WindowElementDetector::endSession() {
     m_generation.fetch_add(1, std::memory_order_acq_rel);
+    m_sessionId.fetch_add(1, std::memory_order_acq_rel);
     m_windows.clear();
+    {
+        std::lock_guard<std::mutex> lock(m_pointCacheMutex);
+        m_pointCache.clear();
+    }
     {
         std::lock_guard<std::mutex> lock(m_frozenMutex);
         m_frozenCopy.release();
@@ -1336,6 +1346,7 @@ uint64_t WindowElementDetector::requestAsyncRefine(
     {
         std::lock_guard<std::mutex> lock(m_workerMutex);
         m_pendingRequest.generation = gen;
+        m_pendingRequest.sessionId = m_sessionId.load(std::memory_order_acquire);
         m_pendingRequest.notifyHwnd = notifyHwnd;
         m_pendingRequest.excludeOverlayHwnd = m_excludeHwnd;
         m_pendingRequest.topHwnd = topHwnd;
@@ -1363,6 +1374,14 @@ bool WindowElementDetector::consumeRefinedResult(AsyncRefinedHierarchyResult& ou
     }
     outResult = std::move(m_readyResult);
     return !outResult.candidates.empty();
+}
+
+bool WindowElementDetector::lookupFrozenPointCache(
+    HWND topHwnd,
+    POINT screenPt,
+    std::vector<DetectedElementCandidate>& outCandidates) {
+    std::lock_guard<std::mutex> lock(m_pointCacheMutex);
+    return m_pointCache.lookup(reinterpret_cast<std::uintptr_t>(topHwnd), screenPt, outCandidates);
 }
 
 void WindowElementDetector::workerLoop() {
@@ -2026,9 +2045,9 @@ void WindowElementDetector::workerLoop() {
                 faultedHwnds.count(req.topHwnd) > 0 ||
                 shouldSkipDeepAccessibilityProbeForWindow(req.topHwnd);
 
+            bool uiaFaultedThisReq = false;
             if (!skipUia) {
                 const auto startClock = std::chrono::steady_clock::now();
-                bool uiaFaultedThisReq = false;
                 const RECT topScreenBounds{
                     req.topLocalBounds.left + originX,
                     req.topLocalBounds.top + originY,
@@ -2240,6 +2259,14 @@ void WindowElementDetector::workerLoop() {
             }
 
             if (req.generation != m_generation.load(std::memory_order_acquire)) continue;
+
+            if (!uiaFaultedThisReq && !uiaCircuitBroken && !normalized.empty() &&
+                req.sessionId == m_sessionId.load(std::memory_order_acquire)) {
+                std::lock_guard<std::mutex> lock(m_pointCacheMutex);
+                if (req.sessionId == m_sessionId.load(std::memory_order_acquire)) {
+                    m_pointCache.put(reinterpret_cast<std::uintptr_t>(req.topHwnd), req.screenPt, normalized);
+                }
+            }
 
             {
                 std::lock_guard<std::mutex> lock(m_resultMutex);

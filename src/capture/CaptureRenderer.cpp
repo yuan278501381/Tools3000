@@ -316,7 +316,7 @@ void drawNumberGhostCursorPreviewD2D(
         (state.activeElement && state.activeElement->isEditing) ||
         (state.isLongImageMode() && state.longCanvas.dragMode != CaptureState::LongCanvasDragMode::None);
     ctx.hasOpenPopupOrMenu =
-        state.isSizeMenuOpen || state.dropdownMenu.type != DropdownType::None ||
+        state.isSizeMenuOpen || state.aspectRatioPopup.visible || state.dropdownMenu.type != DropdownType::None ||
         state.stylePopover.type != StylePopoverType::None || state.sliderPopup.type != SliderPopupType::None ||
         state.openSubmenu != SubmenuType::None || state.toolbarCustomizer.visible;
     if (!ctx.isSelectionReady || ctx.isBusyInteracting || ctx.hasOpenPopupOrMenu) return;

@@ -7,11 +7,89 @@
 #include "core/utils/WinUtils.h"
 
 #include <algorithm>
+#include <array>
+#include <cwctype>
 #include <tlhelp32.h>
 #include <unordered_map>
 #include <list>
 
 namespace tools3000::gesture {
+
+bool isKnownBrowserProcessName(std::wstring_view processName) noexcept {
+    while (!processName.empty() && std::iswspace(processName.front())) {
+        processName.remove_prefix(1);
+    }
+    while (!processName.empty() && std::iswspace(processName.back())) {
+        processName.remove_suffix(1);
+    }
+    if (processName.empty()) {
+        return false;
+    }
+
+    const size_t slashPos = processName.find_last_of(L"\\/");
+    if (slashPos != std::wstring_view::npos) {
+        processName.remove_prefix(slashPos + 1);
+    }
+    if (processName.empty()) {
+        return false;
+    }
+
+    // 主流桌面浏览器白名单（不区分大小写，兼容带/不带 .exe；与前端 GPUI BROWSER_PROCESS_NAMES 1:1 对齐）
+    static constexpr std::array<std::wstring_view, 22> kKnownBrowsers = {
+        L"chrome.exe",
+        L"msedge.exe",
+        L"firefox.exe",
+        L"brave.exe",
+        L"opera.exe",
+        L"vivaldi.exe",
+        L"arc.exe",
+        L"zen.exe",
+        L"waterfox.exe",
+        L"floorp.exe",
+        L"librewolf.exe",
+        L"thorium.exe",
+        L"chromium.exe",
+        L"360chrome.exe",
+        L"360chromex.exe",
+        L"360se.exe",
+        L"qqbrowser.exe",
+        L"sogouexplorer.exe",
+        L"quark.exe",
+        L"centbrowser.exe",
+        L"yandex.exe",
+        L"iexplore.exe",
+    };
+
+    auto equalsAsciiLower = [](std::wstring_view raw, std::wstring_view targetLower) noexcept -> bool {
+        if (raw.size() != targetLower.size()) return false;
+        for (size_t i = 0; i < raw.size(); ++i) {
+            wchar_t ch = raw[i];
+            if (ch >= L'A' && ch <= L'Z') {
+                ch = static_cast<wchar_t>(ch - L'A' + L'a');
+            }
+            if (ch != targetLower[i]) return false;
+        }
+        return true;
+    };
+
+    const bool hasExeSuffix =
+        processName.size() > 4 &&
+        equalsAsciiLower(processName.substr(processName.size() - 4), L".exe");
+
+    for (const std::wstring_view browserExe : kKnownBrowsers) {
+        if (hasExeSuffix) {
+            if (equalsAsciiLower(processName, browserExe)) {
+                return true;
+            }
+        } else {
+            const std::wstring_view stem = browserExe.substr(0, browserExe.size() - 4);
+            if (equalsAsciiLower(processName, stem)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 namespace {
 
@@ -368,6 +446,48 @@ bool ScopeRuleEngine::hasTitleRules() const {
     });
 }
 
+void ScopeRuleEngine::setBrowserFallbackEnabled(bool enabled) {
+    std::lock_guard lock(m_mutex);
+    if (m_browserFallbackEnabled == enabled) {
+        return;
+    }
+    m_browserFallbackEnabled = enabled;
+    invalidateCache();
+    LOG_DEBUG("ScopeRuleEngine: browser fallback routing updated: enabled={}", enabled);
+}
+
+bool ScopeRuleEngine::isBrowserFallbackEnabled() const {
+    std::lock_guard lock(m_mutex);
+    return m_browserFallbackEnabled;
+}
+
+bool ScopeRuleEngine::hasExplicitProfileRule(HWND hwnd) const {
+    if (!hwnd) {
+        return false;
+    }
+    std::lock_guard lock(m_mutex);
+    const std::wstring className = tools3000::core::WinUtils::getWindowClassName(hwnd);
+    const bool isDesktop = tools3000::core::WinUtils::isDesktopWindow(hwnd);
+    const bool isTaskbar = !isDesktop && tools3000::core::WinUtils::isTaskbarWindow(hwnd);
+    const bool hasTitleRule = std::any_of(m_rules.begin(), m_rules.end(), [](const ScopeRule& r) {
+        return r.enabled && !r.windowTitle.empty();
+    });
+    std::wstring windowTitle;
+    if (hasTitleRule) {
+        windowTitle = tools3000::core::WinUtils::getWindowTitle(hwnd);
+    }
+    const auto res = evaluateUnlocked(
+        hwnd, className, isDesktop, isTaskbar, nullptr,
+        hasTitleRule ? &windowTitle : nullptr, nullptr, /*allowBrowserFallback=*/false);
+    if (!res.has_value() || res->empty()) {
+        return false;
+    }
+    if ((isDesktop && *res == "special_desktop") || (isTaskbar && *res == "special_taskbar")) {
+        return false;
+    }
+    return true;
+}
+
 std::optional<std::string> ScopeRuleEngine::evaluateUnlocked(
     HWND hwnd,
     const std::wstring& className,
@@ -375,7 +495,8 @@ std::optional<std::string> ScopeRuleEngine::evaluateUnlocked(
     bool isTaskbar,
     const std::wstring* knownProcessName,
     const std::wstring* knownWindowTitle,
-    bool* outUnresolvedProcessLookup) const {
+    bool* outUnresolvedProcessLookup,
+    bool allowBrowserFallback) const {
 
     if (outUnresolvedProcessLookup) {
         *outUnresolvedProcessLookup = false;
@@ -479,7 +600,8 @@ std::optional<std::string> ScopeRuleEngine::evaluateUnlocked(
                          : std::optional<std::string>("special_taskbar");
     }
 
-    // 5. 普通窗口的纯进程名规则：延迟按需解析进程名，无进程名规则时彻底杜绝 OpenProcess 开销
+    // 5. 普通窗口的纯进程名规则 + 6. 内置「浏览器通用 ("browser")」兜底路由：
+    //    延迟按需解析进程名（兼顾 #189 防毒缓存护栏）；用户显式规则（禁用 / 专属配置 / 显式全局）永远优先于内置浏览器兜底。
     bool hasProcessRule = false;
     for (const auto& rule : m_rules) {
         if (rule.enabled && rule.windowHandle == nullptr && rule.windowTitle.empty() &&
@@ -489,15 +611,21 @@ std::optional<std::string> ScopeRuleEngine::evaluateUnlocked(
         }
     }
 
-    if (hasProcessRule) {
+    const bool effectiveBrowserFallback = m_browserFallbackEnabled && allowBrowserFallback;
+    if (hasProcessRule || effectiveBrowserFallback) {
         const std::wstring& procName = resolveProc();
         if (!procName.empty()) {
-            for (const auto& rule : m_rules) {
-                if (rule.windowHandle == nullptr && rule.windowTitle.empty() &&
-                    rule.windowClass.empty() && !rule.processName.empty() &&
-                    rule.matches(hwnd, procName, className)) {
-                    return applyMatchedRuleEffect(rule);
+            if (hasProcessRule) {
+                for (const auto& rule : m_rules) {
+                    if (rule.enabled && rule.windowHandle == nullptr && rule.windowTitle.empty() &&
+                        rule.windowClass.empty() && !rule.processName.empty() &&
+                        rule.matches(hwnd, procName, className)) {
+                        return applyMatchedRuleEffect(rule);
+                    }
                 }
+            }
+            if (effectiveBrowserFallback && isKnownBrowserProcessName(procName)) {
+                return std::string("browser");
             }
         }
     }

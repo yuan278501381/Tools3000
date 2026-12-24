@@ -1964,5 +1964,9 @@
   "No text to translate": "번역할 텍스트가 없습니다",
   "Text translation failed — please retry or test connection in Settings": "텍스트 번역에 실패했습니다. 다시 시도하거나 설정에서 연결을 테스트하세요",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "문자, 숫자 및 기호 키는 단독으로 지정할 수 없습니다. Ctrl, Alt, Win 또는 Shift와 함께 사용하세요",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Shift만 사용한 단축키는 일반 입력을 방해합니다. Ctrl, Alt, Win과 함께 사용하거나 확인 후 강제로 지정하세요"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Shift만 사용한 단축키는 일반 입력을 방해합니다. Ctrl, Alt, Win과 함께 사용하거나 확인 후 강제로 지정하세요",
+  "Aspect Ratio": "종횡비",
+  "Ratio": "비율",
+  "Swap": "전환",
+  "Swapped selection orientation": "선택 영역의 가로/세로 방향을 전환했습니다"
 }

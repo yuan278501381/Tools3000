@@ -1964,5 +1964,9 @@
   "No text to translate": "No hay texto para traducir",
   "Text translation failed — please retry or test connection in Settings": "Error al traducir el texto — reintenta o prueba la conexión en Configuración",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Las teclas de letras, números y símbolos no se pueden asignar solas; combínalas con Ctrl, Alt, Win o Shift",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Los atajos solo con Shift interfieren con la escritura normal; combínalos con Ctrl, Alt, Win o confirma la asignación forzada"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Los atajos solo con Shift interfieren con la escritura normal; combínalos con Ctrl, Alt, Win o confirma la asignación forzada",
+  "Aspect Ratio": "Proporción",
+  "Ratio": "Relación",
+  "Swap": "Invertir",
+  "Swapped selection orientation": "Orientación de la selección invertida"
 }

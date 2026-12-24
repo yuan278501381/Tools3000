@@ -86,6 +86,9 @@ std::vector<ShortcutAvoidObstacle> collectShortcutHintAvoidObstacles(
     if (hasLockedSelection && state.isSizeMenuOpen) {
         pushObstacle(state.sizeMenuRect, ShortcutAvoidPriority::Hard);
     }
+    if (hasLockedSelection && state.aspectRatioPopup.visible) {
+        pushObstacle(state.aspectRatioPopup.panelRect, ShortcutAvoidPriority::Hard);
+    }
     pushObstacle(state.hierarchyBadgeRect, ShortcutAvoidPriority::Hard);
     if (!state.detectedQrText.empty() && !state.qrResultPopup.visible) {
         pushObstacle(state.qrChipRect, ShortcutAvoidPriority::Hard);

@@ -271,8 +271,9 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                 state.dropdownMenu.type == DropdownType::ScrollCaptureMode) {
                 isActiveTool = true;
             }
-            if (button.command == ToolbarCommand::SideCycleAspectRatio) {
-                isActiveTool = (state.aspectRatio != AspectRatioPreset::Free);
+            if (button.command == ToolbarCommand::SideCycleAspectRatio ||
+                button.command == ToolbarCommand::ToggleAspectRatioPopup) {
+                isActiveTool = (state.aspectRatio != AspectRatioPreset::Free || state.aspectRatioPopup.visible);
             }
             if (button.command == ToolbarCommand::RecordToggleKeycast ||
                 button.command == ToolbarCommand::RecordToggleSystemAudio ||
@@ -780,7 +781,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                 isActive = (state.effectiveCornerRadius() > 0.5f ||
                             state.sliderPopup.type == SliderPopupType::SelectionCornerRadius);
             } else if (sbtn.command == ToolbarCommand::SideCycleAspectRatio) {
-                isActive = (state.aspectRatio != AspectRatioPreset::Free);
+                isActive = (state.aspectRatio != AspectRatioPreset::Free || state.aspectRatioPopup.visible);
             } else if (sbtn.command == ToolbarCommand::SideInvertSelection) {
                 isActive = state.hasSavedSelectionBeforeInvert;
             }

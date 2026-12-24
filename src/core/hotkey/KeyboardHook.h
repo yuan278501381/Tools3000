@@ -152,7 +152,7 @@ public:
     static constexpr ULONG_PTR kInternalKeyboardExtraInfoTag = 0x54334B42u; // "T3KB"
 
     /// 单一事实源：判断 dwExtraInfo 是否为 Tools3000 自身合成的键盘事件
-    /// （涵盖 Remapper "T3KR"、PasteQueue "T3PQ"、TextExpander "T3KT" 及通用内部签名 "T3KB"）
+    /// （涵盖 Remapper "T3KR"、PasteQueue "T3PQ"、TextExpander "T3KT"、WindowKit "T3FG" 及通用内部签名 "T3KB"）
     static bool isInternalSyntheticKeyboardExtraInfo(ULONG_PTR extraInfo) noexcept;
 
     /// 修饰键位掩码常量（用于物理按住态与软件临时软释放修饰键的精准协同，杜绝宏命名冲突）
@@ -287,6 +287,9 @@ public:
 
     /// 仅供单元测试：直接向底层钩子回调派发受控按键事件并返回是否被吞键消费（LRESULT != 0）
     bool dispatchKeyEventForTesting(DWORD vkCode, UINT scanCode, bool isKeyUp, DWORD flags = 0);
+
+    /// 仅供单元测试：以指定 dwExtraInfo 直接派发按键事件（用于验证内部合成签名 T3KB/T3FG 与外部无标签保留虚键 0xE8/0xFF 过滤）
+    bool dispatchRawKeyEventForTesting(DWORD vkCode, UINT scanCode, bool isKeyUp, DWORD flags, ULONG_PTR extraInfo);
 
 private:
     KeyboardHook();

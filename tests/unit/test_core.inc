@@ -21231,6 +21231,184 @@ TEST(OutOfProcessFileDialogTest, MultiSelectAndConvenienceContractInProcess) {
     EXPECT_EQ(WinUtils::pathToUtf8(saveRes.selectedPath), WinUtils::pathToUtf8(p3));
 }
 
+// -----------------------------------------------------------------------------
+// Issue #482 防回退：屏蔽 Windows 保留/未分配掩码虚键 (0xE8 / 0xFC / 0xFF 等) 与内部合成事件，
+// 保障 Win+V 录键与底层钩子接管 100% 纯净无污染
+// -----------------------------------------------------------------------------
+TEST(HotkeyReservedVkAndMaskGuardTest, RejectsReservedAndUnassignedVirtualKeysAcrossPolicyAndParser) {
+    using namespace tools3000::core;
+
+    // 1. 全量 Windows 保留/未分配虚键区间必须 100% 识别为保留键并拒绝作为热键主键
+    const UINT reservedVks[] = {
+        0x00, 0x07, 0x0A, 0x0B, 0x0E, 0x0F, 0x16, 0x1A,
+        0x3A, 0x3F, 0x40, 0x5E,
+        0x88, 0x8F, 0x97, 0x9F,
+        0xB8, 0xB9, 0xC1, 0xDA,
+        0xE0, 0xE7, 0xE8,
+        0xFC, 0xFD, 0xFE, 0xFF, 0x100
+    };
+    for (UINT vk : reservedVks) {
+        EXPECT_TRUE(isReservedOrUnassignedVirtualKey(vk)) << "vk=0x" << std::hex << vk;
+        EXPECT_FALSE(isValidHotkeyMainVirtualKey(vk)) << "vk=0x" << std::hex << vk;
+        EXPECT_FALSE(shouldNativeCaptureHotkeyDown(vk, false, false, false, true, true, false))
+            << "vk=0x" << std::hex << vk;
+        if (vk != 0) {
+            HotkeyDef badDef{ModKey::Win, vk, false};
+            EXPECT_FALSE(badDef.isSafe(false));
+            EXPECT_FALSE(badDef.isSafe(true));
+            EXPECT_EQ(badDef.safetyLevel(), HotkeySafetyLevel::HardBlocked);
+            EXPECT_TRUE(badDef.toString().empty());
+        }
+    }
+
+    // 2. 鼠标按键与修饰键本体不可作为热键主键
+    for (UINT vk : {static_cast<UINT>(VK_LBUTTON), static_cast<UINT>(VK_RBUTTON),
+                    static_cast<UINT>(VK_SHIFT), static_cast<UINT>(VK_CONTROL),
+                    static_cast<UINT>(VK_MENU), static_cast<UINT>(VK_LWIN),
+                    static_cast<UINT>(VK_RWIN), static_cast<UINT>(VK_LSHIFT),
+                    static_cast<UINT>(VK_RMENU)}) {
+        EXPECT_FALSE(isValidHotkeyMainVirtualKey(vk));
+    }
+
+    // 3. HotkeyDef::fromString 严格拒绝已损坏配置串与带尾随垃圾的十六进制串
+    EXPECT_FALSE(HotkeyDef::fromString("Win+0xE8").has_value());
+    EXPECT_FALSE(HotkeyDef::fromString("Win+0xe8").has_value());
+    EXPECT_FALSE(HotkeyDef::fromString("Ctrl+0xFF").has_value());
+    EXPECT_FALSE(HotkeyDef::fromString("Alt+0xFC").has_value());
+    EXPECT_FALSE(HotkeyDef::fromString("Win+0x00").has_value());
+    EXPECT_FALSE(HotkeyDef::fromString("Ctrl+0x88").has_value());
+    EXPECT_FALSE(HotkeyDef::fromString("Win+0xE8xyz").has_value());
+    EXPECT_FALSE(HotkeyDef::fromString("Win+0x").has_value());
+
+    // 4. 合法按键（Win+V / Win+S / Win+Shift+S / F1~F24 / Alt+Space / OEM_102）必须正常放行
+    const auto winV = HotkeyDef::fromString("Win+V");
+    ASSERT_TRUE(winV.has_value());
+    EXPECT_EQ(winV->toString(), "Win+V");
+    EXPECT_TRUE(winV->isSafe());
+    EXPECT_EQ(winV->safetyLevel(), HotkeySafetyLevel::Safe);
+
+    const auto winShiftS = HotkeyDef::fromString("Win+Shift+S");
+    ASSERT_TRUE(winShiftS.has_value());
+    EXPECT_EQ(winShiftS->toString(), "Shift+Win+S");
+    EXPECT_TRUE(winShiftS->isSafe());
+
+    const auto oem102 = HotkeyDef::fromString("Ctrl+0xE2");
+    ASSERT_TRUE(oem102.has_value());
+    EXPECT_EQ(oem102->virtualKey, static_cast<UINT>(VK_OEM_102));
+
+    // 5. 内部合成签名 SSOT 覆盖 T3KB / T3KR / T3PQ / T3KT 及 WindowKit T3FG
+    EXPECT_TRUE(KeyboardHook::isInternalSyntheticKeyboardExtraInfo(KeyboardHook::kInternalKeyboardExtraInfoTag));
+    EXPECT_TRUE(KeyboardHook::isInternalSyntheticKeyboardExtraInfo(0x54334B52u)); // T3KR
+    EXPECT_TRUE(KeyboardHook::isInternalSyntheticKeyboardExtraInfo(0x54335051u)); // T3PQ
+    EXPECT_TRUE(KeyboardHook::isInternalSyntheticKeyboardExtraInfo(0x54334B54u)); // T3KT
+    EXPECT_TRUE(KeyboardHook::isInternalSyntheticKeyboardExtraInfo(0x54334647u)); // T3FG (WindowKit)
+    EXPECT_FALSE(KeyboardHook::isInternalSyntheticKeyboardExtraInfo(0u));
+    EXPECT_FALSE(KeyboardHook::isInternalSyntheticKeyboardExtraInfo(0x12345678u));
+}
+
+TEST(HotkeyReservedVkAndMaskGuardTest, NativeCaptureFilters0xE8MaskCapturesWinVAndRestoresCleanly) {
+    using namespace tools3000::core;
+
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", L"1");
+
+    WNDCLASSEXW wcex{};
+    wcex.cbSize = sizeof(wcex);
+    wcex.lpfnWndProc = DefWindowProcW;
+    wcex.hInstance = GetModuleHandleW(nullptr);
+    wcex.lpszClassName = L"Tools3000_Issue482MaskGuardTestWnd";
+    RegisterClassExW(&wcex);
+    HWND msgHwnd = CreateWindowExW(
+        0, wcex.lpszClassName, L"Issue482Test", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    ASSERT_NE(msgHwnd, nullptr);
+
+    auto& hook = KeyboardHook::instance();
+    auto& mgr = HotkeyManager::instance();
+    constexpr const char* kTestHotkeyName = "Unit Test Issue482 Clipboard WinV";
+    constexpr ULONG_PTR kTestTag = 0x54455354u; // "TEST"
+    constexpr ULONG_PTR kWindowKitFgTag = 0x54334647u; // "T3FG"
+
+    struct ScopedCleanup {
+        KeyboardHook& kh;
+        HotkeyManager& hm;
+        HWND hwnd;
+        const char* hkName;
+        ~ScopedCleanup() {
+            hm.unregisterHotkey(hkName);
+            kh.setNativeCaptureActive(false);
+            kh.setNativeCaptureCallback(nullptr);
+            kh.setPaused(false);
+            kh.resetPhysicalModifierStateForTesting();
+            kh.uninstall();
+            MainThreadDispatcher::instance().shutdown();
+            if (hwnd) DestroyWindow(hwnd);
+        }
+    } cleanup{hook, mgr, msgHwnd, kTestHotkeyName};
+
+    MainThreadDispatcher::instance().initialize(msgHwnd);
+    auto pumpMsgs = [&]() {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        MainThreadDispatcher::instance().drain();
+    };
+
+    std::vector<std::string> capturedCombos;
+    hook.setNativeCaptureCallback([&capturedCombos](const std::string& combo) {
+        capturedCombos.push_back(combo);
+    });
+    hook.setPaused(true);
+    hook.setNativeCaptureActive(true, false);
+
+    // 1. 按住 Win 期间收到带内部签名 T3KB / T3FG 及外部无签名 0xE8 / 0xFC / 0xFF，均必须 0 捕获且不吞噬
+    ASSERT_TRUE(hook.injectTestKeyEvent(VK_LWIN, 0, false));
+    EXPECT_FALSE(hook.dispatchRawKeyEventForTesting(0xE8, 0, false, LLKHF_INJECTED, KeyboardHook::kInternalKeyboardExtraInfoTag));
+    EXPECT_FALSE(hook.dispatchRawKeyEventForTesting(0xE8, 0, true, LLKHF_INJECTED, KeyboardHook::kInternalKeyboardExtraInfoTag));
+    EXPECT_FALSE(hook.dispatchRawKeyEventForTesting(0xE8, 0, false, LLKHF_INJECTED, kWindowKitFgTag));
+    EXPECT_FALSE(hook.dispatchRawKeyEventForTesting(0xE8, 0, true, LLKHF_INJECTED, kWindowKitFgTag));
+    EXPECT_FALSE(hook.dispatchRawKeyEventForTesting(0xE8, 0, false, 0, kTestTag));
+    EXPECT_FALSE(hook.dispatchRawKeyEventForTesting(0xFC, 0, false, 0, kTestTag));
+    EXPECT_FALSE(hook.dispatchRawKeyEventForTesting(0xFF, 0, false, 0, kTestTag));
+    pumpMsgs();
+    EXPECT_TRUE(capturedCombos.empty());
+
+    // 2. 紧接着按下 V -> 精确吞噬并捕获 "Win+V"；长按 Auto-Repeat 吞噬但不重复派发
+    EXPECT_TRUE(hook.dispatchRawKeyEventForTesting('V', 0, false, LLKHF_INJECTED, kTestTag));
+    EXPECT_TRUE(hook.dispatchRawKeyEventForTesting('V', 0, false, LLKHF_INJECTED, kTestTag));
+    pumpMsgs();
+    ASSERT_EQ(capturedCombos.size(), 1u);
+    EXPECT_EQ(capturedCombos[0], "Win+V");
+
+    // 3. 退出录制态后，残留 V 松手仍被 TTL 吞噬；松开 Win 后再次按 V 恢复正常放行
+    hook.setNativeCaptureActive(false);
+    hook.setPaused(false);
+    EXPECT_TRUE(hook.dispatchRawKeyEventForTesting('V', 0, true, LLKHF_INJECTED, kTestTag));
+    ASSERT_TRUE(hook.injectTestKeyEvent(VK_LWIN, 0, true));
+    EXPECT_FALSE(hook.dispatchRawKeyEventForTesting('V', 0, false, 0, kTestTag));
+    EXPECT_FALSE(hook.dispatchRawKeyEventForTesting('V', 0, true, 0, kTestTag));
+
+    // 4. HotkeyManager 严拒含 0xE8 / 0xFF 的非法热键注册/重绑，正常注册 Win+V 并由底层钩子吞噬触发
+    EXPECT_FALSE(mgr.registerHotkey(kTestHotkeyName, HotkeyDef{ModKey::Win, 0xE8, false}, []() {}));
+    EXPECT_FALSE(mgr.registerHotkey(kTestHotkeyName, HotkeyDef{ModKey::Ctrl, 0xFF, false}, []() {}));
+
+    std::atomic<int> winVHits{0};
+    const auto winV = HotkeyDef::fromString("Win+V");
+    ASSERT_TRUE(winV.has_value());
+    ASSERT_TRUE(mgr.registerHotkey(kTestHotkeyName, *winV, [&winVHits]() {
+        winVHits.fetch_add(1, std::memory_order_relaxed);
+    }));
+    EXPECT_FALSE(mgr.rebindHotkey(kTestHotkeyName, HotkeyDef{ModKey::Win, 0xE8, false}, true));
+
+    ASSERT_TRUE(hook.injectTestKeyEvent(VK_LWIN, 0, false));
+    EXPECT_TRUE(hook.dispatchRawKeyEventForTesting('V', 0, false, LLKHF_INJECTED, kTestTag));
+    EXPECT_TRUE(hook.dispatchRawKeyEventForTesting('V', 0, true, LLKHF_INJECTED, kTestTag));
+    ASSERT_TRUE(hook.injectTestKeyEvent(VK_LWIN, 0, true));
+    pumpMsgs();
+    EXPECT_EQ(winVHits.load(), 1);
+}
+
 
 
 

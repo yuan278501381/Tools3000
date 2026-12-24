@@ -83,7 +83,9 @@ mod settings_hotkey;
 #[allow(unused_imports)]
 pub use self::settings_hotkey::{
     classify_global_hotkey_safety, detect_solo_modifier, extract_shift_only_typing_key,
-    format_recorded_hotkey_ex, parse_recorded_hotkey_ex, HotkeySafetyTier, RecordedHotkeyOutcome,
+    format_recorded_hotkey_ex, is_reserved_or_invalid_hotkey_token,
+    is_valid_recorded_hotkey_combo, parse_recorded_hotkey_ex, HotkeySafetyTier,
+    RecordedHotkeyOutcome,
 };
 use self::settings_hotkey::inline_hotkey_allows_system_combos;
 #[path = "gesture_studio.rs"]
@@ -2045,6 +2047,9 @@ impl SettingsAppView {
                     .filter(|s| !s.is_empty())
                     .map(String::from);
                 if let Some(combo) = captured {
+                    if !is_valid_recorded_hotkey_combo(&combo) {
+                        return;
+                    }
                     if let Some(hk_name) = self.recording_hotkey.clone() {
                         self.apply_hotkey_binding(&hk_name, &combo, cx);
                     } else if let Some(target) = self.inline_hotkey_target.clone() {
@@ -4587,6 +4592,10 @@ impl SettingsAppView {
                 json!({ "paused": false, "nativeCapture": false }),
             );
         }
+        if !combo.is_empty() && !is_valid_recorded_hotkey_combo(combo) {
+            cx.notify();
+            return;
+        }
         if !combo.is_empty()
             && inline_hotkey_blocks_hard_reserved(target)
             && classify_global_hotkey_safety(combo) == HotkeySafetyTier::HardBlocked
@@ -4787,8 +4796,12 @@ impl SettingsAppView {
             );
         }
 
-        // 全局热键高危键分级拦截：HardBlocked 直接红字拒绝；DangerousCommon 弹二次确认框，取消则不留痕迹
+        // 全局热键高危键分级拦截：非法保留虚键 (如 0xE8/0xFF) 与 HardBlocked 直接拒绝；DangerousCommon 弹二次确认框
         if !combo.is_empty() {
+            if !is_valid_recorded_hotkey_combo(combo) {
+                cx.notify();
+                return;
+            }
             match classify_global_hotkey_safety(combo) {
                 HotkeySafetyTier::HardBlocked => {
                     self.toast_text = Some((

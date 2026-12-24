@@ -58,6 +58,7 @@ CaptureIconId iconIdForToolbarToolId(std::string_view id) noexcept {
     if (id == "record") return CaptureIconId::ActionRecordVideo;
     if (id == "beauty") return CaptureIconId::ToolBeautyShell;
     if (id == "watermark") return CaptureIconId::ToolWatermark;
+    if (id == "aspect_ratio") return CaptureIconId::PropAspectRatio;
     if (id == "copy") return CaptureIconId::ActionCopy;
     if (id == "save") return CaptureIconId::ActionQuickSave;
     return CaptureIconId::None;
@@ -297,6 +298,7 @@ std::wstring captureToolbarToolDisplayName(std::string_view id, bool chinese) {
             ? tools3000::core::trWCstrFor(chinese, L"截图水印 · 开", L"Watermark · On")
             : tools3000::core::trWCstrFor(chinese, L"截图水印", L"Watermark");
     }
+    if (id == "aspect_ratio") return tools3000::core::trWCstrFor(chinese, L"选区比例", L"Aspect Ratio");
     if (id == "copy") return tools3000::core::trWCstrFor(chinese, L"复制", L"Copy");
     if (id == "save") return tools3000::core::trWCstrFor(chinese, L"另存为", L"Save As");
     return L"";

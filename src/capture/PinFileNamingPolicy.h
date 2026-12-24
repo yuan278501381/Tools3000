@@ -152,12 +152,16 @@ public:
     }
 
     /// 生成贴图另存为/导出默认文件名（UTF-8，含扩展名）：
-    /// 有有效备注时优先使用 "<sanitizedNote>.<ext>"；否则回退 #162 另存为模板。
+    /// 有有效备注时优先使用 "<sanitizedNote>.<ext>"；否则回退 #162/#483 另存为模板。
     static std::string buildPinExportFilename(std::string_view noteUtf8,
                                               std::string_view saveAsTemplate,
                                               std::string_view legacyTemplate,
                                               std::string_view fallbackPrefix,
-                                              std::string_view ext) {
+                                              std::string_view ext,
+                                              std::string_view appName = {},
+                                              std::string_view windowTitle = {},
+                                              int width = 0,
+                                              int height = 0) {
         std::string cleanExt(ext);
         while (!cleanExt.empty() && cleanExt.front() == '.') {
             cleanExt.erase(cleanExt.begin());
@@ -169,7 +173,9 @@ public:
         if (!safeStem.empty()) {
             return safeStem + "." + cleanExt;
         }
-        return formatSaveAsCaptureFilenameNow(saveAsTemplate, legacyTemplate, fallbackPrefix, cleanExt);
+        return formatSaveAsCaptureFilenameNow(
+            saveAsTemplate, legacyTemplate, fallbackPrefix, cleanExt,
+            appName, windowTitle, width, height);
     }
 
     /// 在指定目录内构造防覆写唯一文件路径（已存在则自动顺延 "stem (2).ext", "stem (3).ext"...）

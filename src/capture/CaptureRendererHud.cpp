@@ -53,6 +53,7 @@ void renderEraserAndBrushCursorOverlay(ID2D1RenderTarget* rt,
         state.isAdjustingSelection ||
         state.isDraggingToolbar ||
         state.isSizeMenuOpen ||
+        state.aspectRatioPopup.visible ||
         state.dropdownMenu.type != DropdownType::None ||
         state.stylePopover.type != StylePopoverType::None ||
         state.sliderPopup.type != SliderPopupType::None ||
@@ -1919,6 +1920,7 @@ void CaptureRenderer::renderLongImageStudio(CaptureState& state) {
     drawQrChip(anchorRect, state);
     drawToolbar(anchorRect, state);
     drawSizeMenu(state.sizeHudRect, state);
+    drawAspectRatioPopup(state);
     drawQrResultPopup(anchorRect, state);
     updateShortcutHintAvoidance(state);
     drawFloatingToast(state);
@@ -2058,6 +2060,7 @@ void CaptureRenderer::render(CaptureState& state) {
         drawQrChip(selRect, state);
         drawToolbar(selRect, state);
         drawSizeMenu(state.sizeHudRect, state);
+        drawAspectRatioPopup(state);
         drawQrResultPopup(selRect, state);
         if (state.historyMode) {
             drawHistoryRecallBar(state);

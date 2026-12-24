@@ -535,7 +535,8 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                 const std::string path = decision.shouldSaveExplicitly
                     ? completion.filePath
                     : activeOpts.savePath.empty()
-                        ? generateSavePath(saveFormat, completion.sourceApp, completion.windowTitle)
+                        ? generateSavePath(saveFormat, completion.sourceApp, completion.windowTitle,
+                                           deliverableImage.cols, deliverableImage.rows)
                         : activeOpts.savePath;
                 const bool flushToDisk = decision.shouldSaveExplicitly;
                 result.filePath = saveToFile(*encodedPtr, path, saveFormat, flushToDisk);
@@ -979,7 +980,7 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
     std::string savedPath;
     if (shouldSave && m_activeOptions.format == ImageFormat::PNG && !sharedPngBytes.empty()) {
         std::string path = m_activeOptions.savePath.empty()
-            ? generateSavePath(m_activeOptions.format)
+            ? generateSavePath(m_activeOptions.format, "", "", deliveredImage.cols, deliveredImage.rows)
             : m_activeOptions.savePath;
         savedPath = saveToFile(sharedPngBytes, path, m_activeOptions.format, forceSave);
     }
@@ -995,7 +996,7 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
         auto encoded = encodeImage(deliveredImage, m_activeOptions.format, m_activeOptions.quality);
         if (!encoded.empty()) {
             std::string path = m_activeOptions.savePath.empty()
-                ? generateSavePath(m_activeOptions.format)
+                ? generateSavePath(m_activeOptions.format, "", "", deliveredImage.cols, deliveredImage.rows)
                 : m_activeOptions.savePath;
             savedPath = saveToFile(encoded, path, m_activeOptions.format, forceSave);
         }
@@ -1067,9 +1068,9 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
                                    : (defFmt == ImageFormat::WebP) ? "webp" : "png";
             auto& cfg = tools3000::core::ConfigManager::instance();
             const std::string defNameUtf8 = formatSaveAsCaptureFilenameNow(
-                cfg.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}"),
-                cfg.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}"),
-                "Tools3000_LongCapture", defExtUtf8);
+                loadConfiguredSaveAsFilenameTemplate(cfg),
+                cfg.get<std::string>(kCaptureFilenameTemplateConfigKey, kDefaultCaptureFilenameTemplate),
+                "Tools3000_LongCapture", defExtUtf8, {}, {}, imgToSave.cols, imgToSave.rows);
             tools3000::core::FileDialogRequest req;
             req.mode = tools3000::core::FileDialogMode::SaveFile;
             req.defaultExtension = defExt;
@@ -1392,7 +1393,8 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
     // 保存到文件（PNG 格式先写盘到 OS 页缓存再供剪贴板 CF_HDROP 复用，0 重复编码）
     if (options.saveToFile && options.format == ImageFormat::PNG && !sharedPngBytes.empty()) {
         std::string path = options.savePath.empty()
-            ? generateSavePath(options.format, sourceMeta.appName, sourceMeta.windowTitle)
+            ? generateSavePath(options.format, sourceMeta.appName, sourceMeta.windowTitle,
+                               deliverableImage.cols, deliverableImage.rows)
             : options.savePath;
         result.filePath = saveToFile(sharedPngBytes, path, options.format, /*flushToDisk=*/false);
         if (!result.filePath.empty()) {
@@ -1422,7 +1424,8 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
         auto encoded = encodeImage(deliverableImage, options.format, options.quality);
         if (!encoded.empty()) {
             std::string path = options.savePath.empty()
-                ? generateSavePath(options.format, sourceMeta.appName, sourceMeta.windowTitle)
+                ? generateSavePath(options.format, sourceMeta.appName, sourceMeta.windowTitle,
+                                   deliverableImage.cols, deliverableImage.rows)
                 : options.savePath;
             result.filePath = saveToFile(encoded, path, options.format, /*flushToDisk=*/false);
             if (!result.filePath.empty()) {
@@ -1801,7 +1804,9 @@ std::string ScreenCapture::saveCapturedImage(const cv::Mat& image,
 
 std::string ScreenCapture::generateSavePath(ImageFormat format,
                                             const std::string& sourceApp,
-                                            const std::string& windowTitle) const {
+                                            const std::string& windowTitle,
+                                            int width,
+                                            int height) const {
     const auto now = std::chrono::system_clock::now();
     const auto time_t = std::chrono::system_clock::to_time_t(now);
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1829,6 +1834,8 @@ std::string ScreenCapture::generateSavePath(ImageFormat format,
     ctx.windowTitle = windowTitle;
     ctx.sequenceNumber = nextDailySequenceNumber(&localTime);
     ctx.defaultPrefix = "Tools3000";
+    ctx.width = width;
+    ctx.height = height;
 
     const std::string fileName = formatCaptureFilename(tmpl, ctx, formatExtension(format));
 

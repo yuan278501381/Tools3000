@@ -315,7 +315,7 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.hasLockedToolbarAnchor = false; m_state.isDraggingToolbar = false; m_state.pressedToolbarButton.reset();
     m_state.isSelectingText = false; m_state.toolbarCustomizer.resetAll();
     m_state.sizeHudRect = {0, 0, 0, 0}; m_state.sizeHudAspectBadgeRect = {0, 0, 0, 0}; m_state.lastSizeHudEdge = -1;
-    m_state.isSizeMenuOpen = false; m_state.sizeInlineEdit.reset(); m_state.openSubmenu = SubmenuType::None;
+    m_state.isSizeMenuOpen = false; m_state.aspectRatioPopup.reset(); m_state.sizeInlineEdit.reset(); m_state.openSubmenu = SubmenuType::None;
     m_state.stylePopover.type = StylePopoverType::None; m_state.stylePopover.isDraggingSlider = false; m_state.stylePopover.sliderTrackRect = {};
     m_state.sliderPopup.type = SliderPopupType::None; m_state.sliderPopup.isDragging = false; m_state.dropdownMenu.type = DropdownType::None;
     m_state.isErasingStroke = false; m_state.eraserStartSnapshot = {}; m_state.hasEraserSnapshot = false; m_state.eraserMutated = false; m_state.hasLastEraserPt = false;

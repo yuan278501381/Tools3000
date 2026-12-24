@@ -1,3 +1,4 @@
+#include "capture/CaptureFilenameTemplate.h"
 #include "capture/CaptureFeedbackSound.h"
 #include "core/plugin/IPlugin.h"
 #include "core/i18n/UiI18n.h"
@@ -1808,7 +1809,7 @@ public:
                 {"saveDirectory", config.get<std::string>(
                     "/capture/saveDirectory", config.get<std::string>("/capture/savePath", ""))},
                 {"filenameTemplate", config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}")},
-                {"saveAsFilenameTemplate", config.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}")},
+                {"saveAsFilenameTemplate", tools3000::capture::loadConfiguredSaveAsFilenameTemplate(config)},
                 {"afterSelectionAction", config.get<std::string>("/capture/afterSelectionAction", "toolbar")},
                 {"doubleClickCopyWhileMarking", config.get<bool>("/capture/doubleClickCopyWhileMarking", true)},
                 {"elementDetectGranularity", config.get<std::string>("/capture/elementDetectGranularity", "standard")},
@@ -3985,12 +3986,18 @@ public:
                 };
             }
 
-            std::wstring defaultFileName = L"Tools3000_Export.png";
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            const auto histEntry = (id > 0) ? CaptureHistory::instance().getById(id)
+                                            : ((index >= 0) ? CaptureHistory::instance().get(index) : std::nullopt);
+            std::wstring defaultFileName = tools3000::core::WinUtils::utf8ToWstring(
+                tools3000::capture::formatConfiguredSaveAsFilenameNow(
+                    cfg, "Tools3000", "png",
+                    histEntry ? std::string_view(histEntry->sourceApp) : std::string_view{},
+                    histEntry ? std::string_view(histEntry->windowTitle) : std::string_view{},
+                    image.cols, image.rows));
             if (!resolvedPath.empty()) {
                 const std::filesystem::path src(tools3000::core::WinUtils::utf8ToWstring(resolvedPath));
-                if (!src.filename().empty()) {
-                    defaultFileName = src.filename().wstring();
-                }
+                if (!src.filename().empty()) defaultFileName = src.filename().wstring();
             }
 
             tools3000::core::FileDialogRequest req;
@@ -3998,32 +4005,20 @@ public:
             req.ownerHwnd = GetForegroundWindow();
             req.defaultExtension = L"png";
             req.defaultFileName = defaultFileName;
+            req.initialDirectory = resolveConfiguredCaptureSaveDirectory();
             req.initialFilterIndex = 1;
-            req.filters = {
-                {L"PNG Image (*.png)", L"*.png"},
-                {L"JPEG Image (*.jpg;*.jpeg)", L"*.jpg;*.jpeg"},
-                {L"WebP Image (*.webp)", L"*.webp"},
-                {L"Bitmap (*.bmp)", L"*.bmp"},
-            };
+            req.filters = {{L"PNG Image (*.png)", L"*.png"}, {L"JPEG Image (*.jpg;*.jpeg)", L"*.jpg;*.jpeg"},
+                           {L"WebP Image (*.webp)", L"*.webp"}, {L"Bitmap (*.bmp)", L"*.bmp"}};
             const auto dlgRes = tools3000::core::OutOfProcessFileDialog::show(req);
-            if (!dlgRes.accepted || dlgRes.selectedPath.empty()) {
-                return {{"success", true}, {"saved", false}, {"cancelled", true}};
-            }
+            if (!dlgRes.accepted || dlgRes.selectedPath.empty()) return {{"success", true}, {"saved", false}, {"cancelled", true}};
             std::filesystem::path chosenPath = dlgRes.selectedPath;
             const UINT chosenTypeIndex = dlgRes.selectedFilterIndex;
             if (!chosenPath.has_extension()) {
-                chosenPath += (chosenTypeIndex == 2) ? L".jpg"
-                            : (chosenTypeIndex == 3) ? L".webp"
-                            : (chosenTypeIndex == 4) ? L".bmp" : L".png";
+                chosenPath += (chosenTypeIndex == 2) ? L".jpg" : (chosenTypeIndex == 3) ? L".webp" : (chosenTypeIndex == 4) ? L".bmp" : L".png";
             }
             const bool ok = encodeAndWriteImageFile(image, chosenPath, quality);
             const std::string savedUtf8 = ok ? tools3000::core::WinUtils::wstringToUtf8(chosenPath.wstring()) : "";
-            return {
-                {"success", ok},
-                {"saved", ok},
-                {"path", savedUtf8},
-                {"error", ok ? "" : "failed to save image"}
-            };
+            return {{"success", ok}, {"saved", ok}, {"path", savedUtf8}, {"error", ok ? "" : "failed to save image"}};
         });
 
         mb.registerHandler("capture.pasteAsPin", [callOnUiThread](const nlohmann::json&) -> nlohmann::json {

@@ -154,6 +154,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
         button.command != ToolbarCommand::CycleBeautyTornEdges &&
         button.command != ToolbarCommand::CycleBeautyMinimalStyle &&
         button.command != ToolbarCommand::SideCycleAspectRatio &&
+        button.command != ToolbarCommand::ToggleAspectRatioPopup &&
         button.command != ToolbarCommand::SideInvertSelection &&
         button.command != ToolbarCommand::RecordToggleKeycast &&
         button.command != ToolbarCommand::RecordToggleSystemAudio &&
@@ -1696,21 +1697,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
             break;
         }
 
-        case ToolbarCommand::SideCycleAspectRatio: {
-            int cur = static_cast<int>(m_state->aspectRatio);
-            int next = (cur + 1) % static_cast<int>(AspectRatioPreset::COUNT);
-            m_state->aspectRatio = static_cast<AspectRatioPreset>(next);
-            enforceAspectRatioOnCurrentSelection();
-            const bool zh = tools3000::core::isUiLanguageChinese();
-            static const wchar_t* ratioNamesZh[] = { L"自由比例", L"16:9 宽屏", L"4:3 标清", L"1:1 正方形", L"黄金比例 (1.618:1)" };
-            static const wchar_t* ratioNamesEn[] = { L"Free", L"16:9 Widescreen", L"4:3 Standard", L"1:1 Square", L"Golden Ratio (1.618:1)" };
-            const wchar_t* rname = (next >= 0 && next < 5)
-                ? tools3000::core::trWCstrFor(zh, ratioNamesZh[next], ratioNamesEn[next])
-                : tools3000::core::trWCstrFor(zh, L"自由比例", L"Free");
-            m_state->loupeToastUntil = GetTickCount() + 1500;
-            m_state->loupeToastMessage = (tools3000::core::trWCstrFor(zh, L"选区比例: ", L"Aspect Ratio: ")) + std::wstring(rname);
-            m_state->toolbarLayoutValid = false;
-            m_renderer->invalidate();
+        case ToolbarCommand::SideCycleAspectRatio:
+        case ToolbarCommand::ToggleAspectRatioPopup: {
+            openOrToggleAspectRatioPopup(button.rect);
             break;
         }
 
@@ -2285,10 +2274,13 @@ void CaptureInput::triggerSaveSelectionAs(HWND hwnd) {
     const auto defaultExtension = extensionForFormat(m_state->options.format);
     auto& cfg = tools3000::core::ConfigManager::instance();
     const std::string extUtf8 = tools3000::core::WinUtils::wstringToUtf8(defaultExtension);
+    const int selW = std::abs(m_state->dragEnd.x - m_state->dragStart.x);
+    const int selH = std::abs(m_state->dragEnd.y - m_state->dragStart.y);
     const std::string defNameUtf8 = formatSaveAsCaptureFilenameNow(
-        cfg.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}"),
-        cfg.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}"),
-        "Tools3000", extUtf8);
+        loadConfiguredSaveAsFilenameTemplate(cfg),
+        cfg.get<std::string>(kCaptureFilenameTemplateConfigKey, kDefaultCaptureFilenameTemplate),
+        "Tools3000", extUtf8,
+        m_state->sourceApp, m_state->sourceWindowTitle, selW, selH);
     tools3000::core::FileDialogRequest req;
     req.mode = tools3000::core::FileDialogMode::SaveFile;
     req.ownerHwnd = hwnd;

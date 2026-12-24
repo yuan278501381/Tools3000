@@ -355,7 +355,9 @@ private:
     /// 生成自动保存路径（接入自定义文件名模板与重名防覆写保护）
     std::string generateSavePath(ImageFormat format,
                                  const std::string& sourceApp = "",
-                                 const std::string& windowTitle = "") const;
+                                 const std::string& windowTitle = "",
+                                 int width = 0,
+                                 int height = 0) const;
 
     /// 格式对应的文件扩展名
     static std::string formatExtension(ImageFormat format);

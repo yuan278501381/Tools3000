@@ -485,6 +485,7 @@ private:
     /// 根据当前前台窗口查找适用的 Profile
     std::optional<GestureProfile> resolveProfile(HWND hwnd) const;
     bool hasExplicitUserProfile(HWND hwnd) const;
+    void syncBrowserFallbackRuleState();
 
     void installForegroundWatch();
     void uninstallForegroundWatch();

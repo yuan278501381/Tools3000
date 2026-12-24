@@ -1964,5 +1964,9 @@
   "No text to translate": "翻訳するテキストがありません",
   "Text translation failed — please retry or test connection in Settings": "テキスト翻訳に失敗しました。再試行するか設定で接続をテストしてください",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "文字・数字・記号キーは単独で割り当てできません。Ctrl、Alt、Win、または Shift と組み合わせてください",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Shift のみのショートカットは通常の入力を妨げます。Ctrl、Alt、Win と組み合わせるか、確認のうえ強制割り当てしてください"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Shift のみのショートカットは通常の入力を妨げます。Ctrl、Alt、Win と組み合わせるか、確認のうえ強制割り当てしてください",
+  "Aspect Ratio": "縦横比",
+  "Ratio": "比率",
+  "Swap": "反転",
+  "Swapped selection orientation": "選択範囲の縦横を入れ替えました"
 }
