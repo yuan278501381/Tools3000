@@ -1,13 +1,122 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 109,
+  "totalKnownReleases": 110,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.20",
+      "tag": "v1.7.20",
+      "kind": "patch",
+      "publishedAt": "2026-12-25T02:01:38+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.20**（以已发布的 **v1.7.19** 为对比基线）。本次版本回归 **GitHub Actions 官方云端透明构建 + Ed25519 签名清单（`SHA256SUMS.txt.sig`）+ SLSA 溯源证明** 全链路，彻底修复 **动作流设热键/设拖框录不进去** 与 **全局搜索启动器拖入时灵时不灵** 两大高频体验痛点，并将 **贴图缩放与收起基点** 升级为默认跟随光标可选配置，同时对 **问题反馈弹窗** 进行了极简高呼吸感重塑并新增 **短录屏附件贴入支持**：",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 2,
+          "total": 5
+        },
+        "sections": [
+          {
+            "title": "官方云端可信发布与无缝应用内更新恢复",
+            "category": "improvement",
+            "items": [
+              "**完整四件套与官方 Ed25519 验签闭环**：由 GitHub Actions 官方托管环境透明构建并签发 `SHA256SUMS.txt.sig` 与 **SLSA Build Provenance** 证明，保障 `v1.7.13`–`v1.7.18` 存量标准安装版在应用内一键检查更新时 100% 顺畅通过零信任验签。",
+              "**全面收口纯云端正式发版防线**：移除本地晋升直发正式版路径，确保今后所有正式版 100% 携带完整云端签名与溯源证明。"
+            ]
+          },
+          {
+            "title": "彻底修复动作流「设热键」与「设拖框」录不进去",
+            "category": "fix",
+            "items": [
+              "**根治设置中心热键录制失焦吞键与补齐双击修饰键**：为设置中心根容器补齐焦点追踪句柄，点击任意动作流卡片「设热键」或全局快捷键槽时自动拉回键盘焦点并屏蔽输入法抢键，彻底解决按 `Ctrl`、`Alt`、`Shift` 组合键毫无反应的问题；同时为动作流等全局内联热键补齐 `Double+Ctrl` / `Double+Alt` / `Double+Shift` 双击修饰键录制与实时引导提示。",
+              "**录制态全局鼠标静音防截胡**：进入快捷键或鼠标拖框录制态时，自动协同暂停底层鼠标手势、屏幕拖框、鼠标映射与 `WindowKit Alt 拖拽`（退出、失焦或异常断连均自动恢复），杜绝按下 `Alt+右键`、`Ctrl+中键` 录制时被手势引擎截胡画线。",
+              "**框选型动作流「设拖框」回归卡片主操作区**：将「框选屏幕触发」类动作流的 **「设拖框」** 录制槽直接放回卡片右侧与「设热键」并排展示，无需展开 `···` 即可一目了然查看与修改。"
+            ]
+          },
+          {
+            "title": "根治全局搜索启动器拖入「看着有反应、松手有时没成功」",
+            "category": "fix",
+            "items": [
+              "**击破键盘呼出后直接拖放哑火的底层框架盲区**：彻底修复通过快捷键（如 `Alt+Space`）呼出搜索窗后直接从桌面拖入应用/快捷方式时，光标显示 `+` 却因底层仍停留在键盘输入模态导致松手静默丢弃的问题。",
+              "**全窗级落点接管、全域高亮引导与管理员 UIPI 穿透自愈**：将外部文件拖放范围从顶部窄条扩展至整个搜索窗口，拖入文件经过窗口任意区域即浮现高对比全窗光环与底部落点引导胶囊（保留拖至指定分类标签直接归类）；补齐重复项自动脉冲定位、上限提醒与路径规范化去重，并使管理员模式下的 `WM_DROPFILES` UIPI 穿透桥在窗口激活/呼出时自动幂等自愈。"
+            ]
+          },
+          {
+            "title": "贴图缩放与折叠收起统一基点配置（默认跟随光标位置）",
+            "category": "improvement",
+            "items": [
+              "**告别强制左上角收缩**：新增统一配置项 **「贴图缩放与收起基点」**（位于 `设置 -> 截图与录屏 -> 贴图与固定选区`），默认设为 **「跟随光标位置」**，并支持随时切换为 **「贴图中心」** 或 **「左上角」**。",
+              "**全入口行为高度一致**：无论是鼠标滚轮缩放、`Alt + 滚轮` 精细微调、快捷键 `+`/`-`/`0` 与右键比例缩放，还是双击、按 `M`、点悬浮工具栏或中键收起为迷你缩略图，均统一遵循所选基点——在默认「跟随光标位置」下，缩小或折叠后鼠标依然直接停留在贴图/缩略图上，零移动即可继续微调、展开或拖动（光标在图外时自动平滑退化为贴图中心并四边防越界）。"
+            ]
+          },
+          {
+            "title": "问题反馈弹窗极简高呼吸感重构 & 支持贴入用户自录短片",
+            "category": "improvement",
+            "items": [
+              "**首屏 0 滚动清爽减负**：将顶栏精简为单排（「标题 + 紧凑本地脱敏胶囊 + 提交新反馈 / 我的反馈切换」），彻底删除冗余蓝底步骤条；把提交方式两张大卡收拢为一行紧凑双选条（默认推荐「免登录一键直提」），并将「复现步骤与联系方式」默认折叠为一行可展开项，释放充裕空间完整呈现核心说明与媒体附件托盘；同步为「我的反馈」补齐语义状态色条、维护者回复摘要微卡与加载防重动效。",
+              "**无缝贴入自录短片（`.mp4` / `.webm` / `.gif` / 动图 `.webp`）**：除最多 5 张截图外，现支持通过 **选择文件**、**直接拖入** 或 **剪贴板复制文件后 `Ctrl+V` 粘贴** 附加 1 段自录复现短片（单文件 `<= 5 MB`，总附件 `<= 8 MB`）；边缘网关已同步支持 GIF / 动图 WebP 在 Issue 内原位自动播放，以及 MP4 / WebM 零追踪原生在线播放页与进度条拖动。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.20** (compared against **v1.7.19**). This cloud-verified release restores full **GitHub Actions Transparent Build + Ed25519 Signed Manifest (`SHA256SUMS.txt.sig`) + SLSA Build Provenance** for seamless in-app upgrades, fixes **Workflow Shortcut & Drag-Trigger Recording** and **Quick Launch Drag-and-Drop**, unifies **Pin Zoom & Fold Cursor Anchor (Default)**, and redesigns the **In-App Feedback Composer** with **Short Screen Recording Attachment Support**:",
+        "counts": {
+          "feature": 0,
+          "improvement": 5,
+          "fix": 0,
+          "total": 5
+        },
+        "sections": [
+          {
+            "title": "Cloud-Verified Release Pipeline & Seamless In-App Update Restoration",
+            "category": "improvement",
+            "items": [
+              "**Official Ed25519 Signed Manifest & SLSA Attestation**: Built transparently on GitHub Actions runners with official `SHA256SUMS.txt.sig` signatures and SLSA Build Provenance, ensuring standard installer users upgrading from `v1.7.13`–`v1.7.18` update smoothly in-app with full cryptographic verification.",
+              "**Cloud-Only Release Guardrails**: Retired legacy local promotion publishing in favor of strict cloud-only production releases so future updates never ship without signed manifests."
+            ]
+          },
+          {
+            "title": "Workflow Shortcut & Drag-Trigger Silent Recording Fix",
+            "category": "improvement",
+            "items": [
+              "**Reliable Keyboard Shortcut Capture (`Ctrl` / `Alt` / `Shift` & Double-Tap Modifiers)**: Added dedicated root focus tracking in Settings so clicking **Set Key** on any workflow card reliably focuses the recorder instead of silently dropping keystrokes, and added full `Double+Ctrl` / `Double+Alt` / `Double+Shift` support for inline workflow shortcuts.",
+              "**Mouse Gesture & Alt-Drag Isolation During Recording**: Entering keyboard or drag-trigger recording now automatically mutes global mouse gestures, region-drag hooks, mouse remaps, and WindowKit Alt-Drag (with crash-safe automatic restoration on cancel, blur, or disconnect), preventing gestures from hijacking `Alt+Right` or `Ctrl+Middle` during recording.",
+              "**Direct Drag-Trigger Access on Region-Capture Workflows**: Restored the **Set Drag** trigger slot directly beside **Set Key** on screen-region workflow cards so users can configure or inspect drag triggers at a glance without expanding the overflow menu."
+            ]
+          },
+          {
+            "title": "Quick Launch Full-Window File Drag-and-Drop Reliability",
+            "category": "improvement",
+            "items": [
+              "**Eliminated Intermittent Drop Failures After Keyboard Invocation**: Resolved a framework input-modality bug where invoking Search by keyboard (`Alt+Space`) and immediately dragging a file from the desktop showed a drop cursor (`+`) yet silently ignored releasing the mouse unless the pointer moved inside the window first.",
+              "**Full-Window Drop Target, Visual Guide & Elevated UIPI Self-Healing**: Expanded external file drop handling to cover the entire Search window with a clear drop-target highlight and bottom guidance banner, preserved direct drop-to-category assignment, added clear status feedback and card pulse highlighting for duplicates or limits, and made the elevated UIPI `WM_DROPFILES` bridge self-heal whenever the window reactivates."
+            ]
+          },
+          {
+            "title": "Configurable Pin Zoom & Fold Anchor (Default: Follow Cursor)",
+            "category": "improvement",
+            "items": [
+              "**Follow Cursor by Default Across Zoom & Folding**: Unified wheel zoom, fine `Alt+Wheel` zoom, keyboard/context-menu scale actions (`+` / `-` / `0` / presets), and folding into mini thumbnails (`Double-Click`, `M`, toolbar, context menu, middle-click) under a single **Pin Zoom & Fold Anchor** preference under *Settings -> Screen Capture -> Pin Live Text & Behavior*—defaulting to **Follow Cursor** (falling back smoothly to pin center when the cursor is outside the pin, with screen work-area clamping), while allowing one-click switching to **Pin Center** or **Top-Left**."
+            ]
+          },
+          {
+            "title": "Streamlined Feedback Composer & Short Screen Recording Attachments",
+            "category": "improvement",
+            "items": [
+              "**Cleaner, Single-Screen Feedback Layout**: Consolidated the Feedback header into a single compact bar, removed the redundant banner stepper, collapsed the submission channel selector into one crisp toggle (defaulting to one-click zero-login relay with automatic progress tracking), and tucked optional reproduction steps & contact fields into a clean expandable row so the description and media tray stay immediately visible without scrolling.",
+              "**Attach Your Own Short Screen Recordings (`.mp4` / `.webm` / `.gif` / Animated `.webp`)**: In addition to up to 5 screenshots, you can now attach 1 short screen recording (`<= 5 MB`, total media `<= 8 MB`) via file picker, drag-and-drop, or `Ctrl+V` clipboard file paste—with animated GIF/WebP playing inline in GitHub Issues and MP4/WebM served with `Range` seeking via a zero-tracking watch page."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.19",
       "tag": "v1.7.19",
       "kind": "patch",
-      "publishedAt": "2026-12-25T00:16:24+08:00",
+      "publishedAt": "2026-12-25T00:53:18+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.19**（以已正式发布的 **v1.7.18** 为对比基线）。本次版本全面重塑了 **多显示器截屏硬件加速流畅度**、**贴图折叠智能缩略图与丝滑拖拽**、**截图选区比例快速选择**、**To Do 侧栏呼吸感与详情一致性**、**Picasa 看图器全天候黑曜石微晶文件名胶囊**，并集中修复了 **CPU 离线 OCR 无结果**、**`Win+V` 录制变 `Win+0xE8`**、**浏览器通用手势不生效**、**QuickLook 长文本折行与横滚**、**另存为自定义命名继承与实时编辑器** 及 **视频网站卡片识别闪烁** 等高频问题：",
         "counts": {
@@ -6683,100 +6792,6 @@
               "**Clean Reading State**: The bottom translation status pill now auto-hides 2 seconds after translation finishes, keeping 100% of your translated screenshot unobstructed while reading.",
               "**Text-Aware Smart Slot Avoidance & Graceful Hide**: On hover or right after translation, the status pill automatically checks every translated paragraph rectangle and picks the first non-overlapping edge slot; on small text-dense screenshots with no free space, the pill gracefully hides (you can still view the active provider and toggle original/translated via the top toolbar button).",
               "**Compact Group Indicator**: On grouped small pins, the top-left group badge automatically shrinks into a corner dot when it would overlap translated text at rest and expands on hover."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.16",
-      "tag": "v1.6.16",
-      "kind": "patch",
-      "publishedAt": "2026-12-04T11:56:23+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.16**（以已正式发布的 **v1.6.15** 为对比基线）。本版本围绕第三方文件管理器集成体验进行了全链路修复与扩展升级（#62, @idesign2018）：",
-        "counts": {
-          "feature": 0,
-          "improvement": 3,
-          "fix": 0,
-          "total": 3
-        },
-        "sections": [
-          {
-            "title": "全域统一第三方文件管理器路由，彻底修复搜索打开文件夹仍调系统资源管理器",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 62,
-              "label": "#62 · @idesign2018"
-            },
-            "items": [
-              "**搜索直接打开文件夹全面生效**：修复在文件搜索中选中文件夹按 `Enter`、双击或右键「打开 文件夹」时，仍调用系统默认 Windows 资源管理器而非已配置第三方文件管理器的问题；",
-              "**清晰区分「进入文件夹」与「父目录高亮定位」**：在搜索中对文件夹按 `Enter` 会直接在你的文件管理器中进入该目录，按 `Ctrl+Enter`（打开所在文件夹并定位）则打开其上级目录并高亮选中该文件夹（盘符根目录自动打开自身）；",
-              "**全域入口一致受益**：同步收口 QuickLook 打开目录、鼠标手势打开文件夹、录屏完成胶囊「打开文件夹」、导出诊断日志定位及回退右键菜单，确保全局每一处打开/定位文件夹都严格遵循你的「默认文件管理器」配置。"
-            ]
-          },
-          {
-            "title": "原生支持 RustyFiles 等 5 款文件管理器，升级多源自动探测",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 62,
-              "label": "#62 · @idesign2018"
-            },
-            "items": [
-              "**扩充内置预设至 14 款**：新增内置 **`RustyFiles`**（自动适配直接打开目录与 `/select` 定位选中文件）、**FreeCommander XE**、**Multi Commander**、**Explorer++** 与 **File Pilot** 预设；同时在「目录快切」中补充识别 RustyFiles、Arke、Explorer++ 与 File Pilot 窗口；",
-              "**自定义盘符也能自动检出**：自动探测升级为多源扫描（系统默认设置、应用注册表路径、已安装程序列表及 `current/` 目录、常见/Scoop/WinGet 路径与系统环境变量），即便第三方文件管理器安装在非 C 盘自定义目录也能自动识别；点击「重新探测」立即实时刷新不再受缓存延迟。"
-            ]
-          },
-          {
-            "title": "设置页防误覆优化与明确状态诊断",
-            "category": "improvement",
-            "items": [
-              "**浏览页签不再静默覆盖已保存配置**：在 `设置 -> 常规 -> 默认文件管理器` 中，切到「指定已安装管理器」查看列表或切到「自定义命令模板」编辑时，不再偷偷覆写当前已生效的模式，仅在你真正点击某张已安装卡片或点击「保存并启用」时才切换生效；",
-              "**实时生效状态条与精准测试诊断**：新增顶部状态条一眼看清当前真实生效的文件管理器（若自定义路径缺失或失效会直接提示具体回退原因）；通过「浏览...」手动选择便携版已知管理器（如 `rustyfiles.exe`）时自动填入推荐参数模板；点击「测试打开」在路径无效时将明确报错提醒，不再静默弹出系统资源管理器误报成功。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.16** (compared against **v1.6.15**). This release fixes third-party file manager routing across Search and the rest of Tools3000, adds native support for **RustyFiles** and four additional modern file managers, upgrades multi-source auto-detection, and makes the Default File Manager settings page clear and mistake-proof (#62, @idesign2018):",
-        "counts": {
-          "feature": 0,
-          "improvement": 3,
-          "fix": 0,
-          "total": 3
-        },
-        "sections": [
-          {
-            "title": "Consistent Third-Party File Manager Routing Everywhere",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 62,
-              "label": "#62 · @idesign2018"
-            },
-            "items": [
-              "**Fixed Opening Folders from Search**: Opening a folder item directly from File Search (`Enter`, double-click, or right-click **Open Folder**) now routes through your configured third-party file manager instead of falling back to Windows Explorer.",
-              "**Distinct Open vs. Reveal Behavior**: Pressing `Enter` opens the folder directly, while pressing `Ctrl+Enter` (**Open Containing Folder**) opens the parent folder and highlights the item (falling back cleanly for drive roots).",
-              "**Unified Across All Modules**: Opening folders from QuickLook, mouse gesture actions, screen recording finish indicator, exported diagnostic logs, and fallback shell menus now consistently honors your Default File Manager configuration."
-            ]
-          },
-          {
-            "title": "Native RustyFiles Support & Expanded File Manager Discovery",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 62,
-              "label": "#62 · @idesign2018"
-            },
-            "items": [
-              "**5 New Built-In Presets**: Added native presets for **RustyFiles** (supporting both direct folder open and `/select` file highlight), **FreeCommander XE**, **Multi Commander**, **Explorer++**, and **File Pilot**, and enabled Dialog Quick Jump recognition for RustyFiles, Arke, Explorer++, and File Pilot.",
-              "**Multi-Source Auto-Detection**: Auto-detection now scans system default registrations, Windows `App Paths`, standard `Uninstall` entries (including custom non-C drives and `current/` layouts), Scoop/WinGet paths, and system `PATH`, and the **Re-detect** button immediately bypasses the cache for a fresh scan."
-            ]
-          },
-          {
-            "title": "Mistake-Proof File Manager Settings & Clear Diagnostics",
-            "category": "improvement",
-            "items": [
-              "**No More Accidental Mode Overwrites**: Clicking **Installed Manager** or **Custom Command** to inspect options no longer silently overwrites your active configuration until you explicitly select an installed card or click **Save & Enable**.",
-              "**Live Active Status & Accurate Test Feedback**: Added a clear status bar showing the currently active file manager (or exact fallback reason if an executable path is missing), automatic recommended argument filling when browsing for a known preset `.exe`, and strict **Test Open** error reporting when a configured path cannot be found."
             ]
           }
         ]
