@@ -7,14 +7,14 @@
       "version": "1.7.19",
       "tag": "v1.7.19",
       "kind": "patch",
-      "publishedAt": "2026-12-24T17:40:16+08:00",
+      "publishedAt": "2026-12-24T18:37:53+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.19**（以已正式发布的 **v1.7.18** 为对比基线）。本次版本全面重塑了 **多显示器截屏硬件加速流畅度**、**贴图折叠智能缩略图与丝滑拖拽**、**截图选区比例快速选择**、**To Do 侧栏呼吸感与详情一致性**、**Picasa 看图器全天候黑曜石微晶文件名胶囊**，并集中修复了 **CPU 离线 OCR 无结果**、**`Win+V` 录制变 `Win+0xE8`**、**浏览器通用手势不生效**、**QuickLook 长文本折行与横滚**、**另存为自定义命名继承与实时编辑器** 及 **视频网站卡片识别闪烁** 等高频问题：",
         "counts": {
-          "feature": 1,
-          "improvement": 10,
+          "feature": 2,
+          "improvement": 12,
           "fix": 4,
-          "total": 15
+          "total": 18
         },
         "sections": [
           {
@@ -179,6 +179,41 @@
               "**原图墨迹基线实证精准区分 `-` 与 `_`**：针对 Windows 系统 OCR 将 Excel 小字编码串中的 `-` 误识为汉字 `一`、`_` 误识为中文破折号 `—`（如 `F-PYFZ01C24_4` 误识为 `F一PYFZ01C24—4`），新增基于原图像素墨迹纵坐标与表格边框线剥离的物理实证纠偏引擎，同步规范纯数字夹击的全角句号/冒号/逗号，并对正常中文自然语言保持 100% 零误杀。",
               "**窄行底色留白防边框拉伸**：将超窄表格单行截图留白由 `BORDER_REPLICATE` 升级为自适应内部纯底色 `BORDER_CONSTANT` 并放宽超矮小字条上采样至 2.5x~3.0x，防止单元格 1px 底边框被拉伸干扰识别。"
             ]
+          },
+          {
+            "title": "超大贴图自动适配屏幕与无边框模式单张独立开边",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 493,
+              "label": "#493、#492"
+            },
+            "items": [
+              "**按来源分流的无损自动适配（默认开启）**：粘贴剪贴板 4K/超屏大图、右键本地图片贴图、拼图或历史贴图超出当前屏幕工作区 85% 时，自动按比例舒适缩放展示（针对超长滚动图/超宽图内置最小可读尺寸防压扁保护，并浮现缩放百分比 HUD）；本机区域截图原地贴图始终保持 `1:1` 原始像素，底层原图 100% 无损保留供放大、`1:1` 复位、复制、保存与 OCR 使用。支持在「设置 -> 截图与录屏 -> 贴图与固定选区」随时开关，并在贴图右键菜单同步新增一键 **「适配屏幕」**。",
+              "**全局无边框下单张贴图右键强制开边闭环（`#492`）**：即使全局贴图边框风格设为「无边框」，右键单张贴图点击开启边框也可直接以柔和微光点亮该张边框，不再弹提示拦截。"
+            ]
+          },
+          {
+            "title": "七大模块低侵入资源管理器右键菜单与智能自动折叠",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 492,
+              "label": "#492"
+            },
+            "items": [
+              "**全部默认关闭、纯当前用户 HKCU 零 DLL 注入**：在各模块专属设置页按需提供 7 项资源管理器右键开关——文件夹/空白处/盘符 **「使用 Tools3000 搜索」**（自动锁定目录作用域，严守索引服务按需启动）、图片 **「贴图到屏幕」**、**「OCR 识别图片文字」**、**「用 Picasa 看图器打开」**、任意文件/目录 **「QuickLook 快速预览」**、文件夹 **「添加到对话框常用收藏」** 与 **「检查并解除文件占用」**；默认全部不开启、0 管理员提权、0 `explorer.exe` 外壳 DLL 注入、关闭或卸载 100% 彻底清理。",
+              "**智能自动折叠防菜单膨胀**：同一右键对象仅启用 1 项时直接一级平铺零多余层级（如只开文件夹搜索即单行直达）；同一对象同时启用 ≥2 项（如图片同时开启贴图 + OCR + Picasa）自动收拢进单一 `Tools3000 >` 静态级联子菜单，保持系统右键菜单极度清爽。"
+            ]
+          },
+          {
+            "title": "QuickLook 空格快速预览原生支持 Windows 文件/文件夹选择对话框",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 313,
+              "label": "#313 感谢 @MagicCD"
+            },
+            "items": [
+              "**覆盖打开 / 另存为 / 选择文件夹对话框（默认开启）**：在浏览器上传下载、VS Code/Office 打开或另存为弹出的 `#32770` 系统对话框文件列表区中，选中文件或文件夹按 `Space` 即可零剪贴板污染瞬间弹出 QuickLook 预览，支持方向键实时切换预览、再按 `Space` / `Esc` 精准仅关预览窗绝不误关对话框，并严格放行文件名输入框、地址栏、搜索框与内联重命名的空格输入（支持在「设置 -> 功能模块 -> 空格快速预览」的「文件选择对话框」芯片中随时开关）。"
+            ]
           }
         ]
       },
@@ -186,9 +221,9 @@
         "summary": "Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release delivers a ground-up **Multi-Monitor Hardware-Accelerated Capture Overlay**, **Smart Folded Pin Thumbnails with Hover Quick-Peek & Smooth Dragging**, **One-Click Capture Aspect Ratio Presets**, **To Do Sidebar & Master-Detail Context Polish**, **Picasa All-Weather Obsidian Caption Pill**, and targeted fixes for **CPU Offline OCR**, **`Win+V` Shortcut Recording**, **Browser Universal Mouse Gestures**, **QuickLook Long-Line Word Wrap & Horizontal Scroll**, **Save As Live Filename Template Editor**, and **Web Video Card Detection Anti-Flicker**:",
         "counts": {
           "feature": 1,
-          "improvement": 14,
+          "improvement": 17,
           "fix": 0,
-          "total": 15
+          "total": 18
         },
         "sections": [
           {
@@ -351,6 +386,41 @@
             },
             "items": [
               "**Ink-Baseline `-` vs `_` Restoration & Border-Safe Padding**: Added a context-anchored homoglyph corrector for ASCII alphanumeric identifiers (such as `F-PYFZ01C24_4` misread by Windows OCR as `F一PYFZ01C24—4`) that uses source-image ink baseline geometry (with gridline subtraction) to distinguish `-` from `_` and normalizes digit-flanked fullwidth punctuation with zero false positives on natural Chinese text, paired with interior-color constant padding and up to 3.0x upscaling for ultra-narrow single-line table captures."
+            ]
+          },
+          {
+            "title": "Auto-Fit Oversized Pins to Screen & Per-Pin Border Override",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 493,
+              "label": "#493 · #492"
+            },
+            "items": [
+              "**Source-Aware Screen Auto-Fit (Lossless Full Resolution)**: Clipboard images, local image files, collages, and history pins larger than 85% of the current monitor's work area now automatically scale to fit comfortably on screen (with anti-squash readable width/height guards for ultra-tall/ultra-wide scrolling captures and a transient percentage HUD)—while in-place region capture pins strictly remain `1:1` pixel-accurate and underlying image data stays 100% lossless for zoom, `1:1` reset, copy, save, and OCR. Toggleable anytime under *Settings -> Screen Capture -> Pin Live Text & Behavior*, paired with a new **Fit to Screen** action in the pin context menu.",
+              "**Per-Pin Border Override Under Borderless Default (`#492`)**: Even when global pin border style is set to **None (Borderless)**, right-clicking an individual pin and enabling its border now highlights that specific pin with a clean Soft Glow border instead of being blocked."
+            ]
+          },
+          {
+            "title": "Opt-In Zero-DLL Explorer Context Menus with Smart Auto-Grouping",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 492,
+              "label": "#492"
+            },
+            "items": [
+              "**7 Per-Module Shell Actions (All Off by Default)**: Added clean, per-user HKCU (`0` UAC, `0` Shell Extension DLL injection) Explorer right-click toggles inside each respective module's own settings page: **Search with Tools3000** (folders, directory background, and drives), **Pin Image to Screen**, **OCR Extract Text**, **Open with Picasa Viewer**, **QuickLook Preview**, **Add to Dialog Favorites**, and **Inspect File Locks**—all disabled by default for zero system clutter and cleanly removed on disable or uninstall.",
+              "**Smart Anti-Bloat Cascading Submenu**: When only one action is enabled for a target type (e.g., folder search), it appears cleanly as a single top-level item; as soon as two or more actions share the same target (e.g., Pin + OCR + Picasa on images), they automatically fold into a single `Tools3000 >` cascading submenu."
+            ]
+          },
+          {
+            "title": "QuickLook Space Preview Inside Windows Open/Save File Dialogs",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 313,
+              "label": "#313 — thanks @MagicCD"
+            },
+            "items": [
+              "**Native `#32770` File & Folder Picker Support (Enabled by Default)**: Pressing `Space` on a focused file or folder inside standard Windows Open, Save As, and Select Folder dialogs (`#32770`) now opens QuickLook instantly without polluting the clipboard, supports arrow-key live switching, consumes `Space`/`Esc` cleanly without accidentally dismissing the host dialog, and stays strictly guarded so typing spaces in the filename/address/search boxes or inline renaming is never interrupted. Configurable via the new **File Dialog** chip under *Settings -> Modules -> QuickLook*."
             ]
           }
         ]
