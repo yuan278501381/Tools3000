@@ -20,6 +20,18 @@ std::filesystem::path makeMigrationTestTempDir(const wchar_t* tag) {
     std::filesystem::remove_all(base, ec);
     ec.clear();
     std::filesystem::create_directories(base, ec);
+    // GitHub Actions windows-latest 等环境的 %TEMP% 可能携带 8.3 短名（如 C:\Users\RUNNER~1\...），
+    // 而 DataDirMigrationManager 规范化输出会将其展开为完整长路径，因此测试基准目录统一展开为长路径。
+    const std::wstring raw = base.wstring();
+    const DWORD needed = GetLongPathNameW(raw.c_str(), nullptr, 0);
+    if (needed > 1) {
+        std::wstring longBuf(needed, L'\0');
+        const DWORD written = GetLongPathNameW(raw.c_str(), longBuf.data(), needed);
+        if (written > 0 && written < needed) {
+            longBuf.resize(written);
+            return std::filesystem::path(std::move(longBuf));
+        }
+    }
     return base;
 }
 
