@@ -882,10 +882,7 @@ bool ExplorerTracker::navigateExplorerWindow(HWND explorerHwnd,
 
     // Shift+Enter 在资源管理器中直接打开选中文件
     if (!itemIsDirectory && shiftPressed) {
-        const HINSTANCE res = ShellExecuteW(
-            nullptr, L"open", itemW.c_str(), nullptr,
-            parentW.empty() ? nullptr : parentW.c_str(), SW_SHOWNORMAL);
-        return reinterpret_cast<intptr_t>(res) > 32;
+        return tools3000::core::WinUtils::openFile(itemW);
     }
 
     if (parentW.empty()) return false;
@@ -986,17 +983,13 @@ bool ExplorerTracker::navigateExplorerWindow(HWND explorerHwnd,
         }
     }
 
-    // 兜底：当目标窗口暂不可通过 IShellBrowser 驱动时安全调用 Shell 标准 API
+    // 兜底：当目标窗口暂不可通过 IShellBrowser 驱动时统一经 WinUtils 进程外隔离通道定位或打开目录
     if (!itemIsDirectory && !ctrlPressed) {
-        PIDLIST_ABSOLUTE itemPidl = nullptr;
-        if (SUCCEEDED(SHParseDisplayName(itemW.c_str(), nullptr, &itemPidl, 0, nullptr)) && itemPidl) {
-            const HRESULT selHr = SHOpenFolderAndSelectItems(itemPidl, 0, nullptr, 0);
-            CoTaskMemFree(itemPidl);
-            if (SUCCEEDED(selHr)) return true;
+        if (tools3000::core::WinUtils::revealItemInFolder(itemW)) {
+            return true;
         }
     }
-    const HINSTANCE res = ShellExecuteW(nullptr, L"open", parentW.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    return reinterpret_cast<intptr_t>(res) > 32;
+    return tools3000::core::WinUtils::openDirectory(parentW);
 }
 
 } // namespace tools3000::dialog

@@ -6,6 +6,7 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/ipc/FileInteractionHandlers.h"
 #include "core/ipc/MessageBridge.h"
+#include "core/utils/OutOfProcessShellWorker.h"
 #include "core/utils/PathOperations.h"
 #include "core/utils/ShellContextMenuService.h"
 #include "core/utils/WinUtils.h"
@@ -75,19 +76,22 @@ json makeFileNotFoundError() {
 }
 
 bool executeShellAppsUri(const std::wstring& uri, const wchar_t* verb) noexcept {
-    if (verb == nullptr || _wcsicmp(verb, L"open") == 0) {
-        return tools3000::core::WinUtils::openProgram(uri);
+    try {
+        if (verb == nullptr || _wcsicmp(verb, L"open") == 0) {
+            return tools3000::core::WinUtils::openProgram(uri);
+        }
+        if (_wcsicmp(verb, L"runas") == 0) {
+            return tools3000::core::WinUtils::openFileAsAdmin(uri);
+        }
+        tools3000::core::ShellExecuteJobSpec spec{};
+        spec.file = uri;
+        spec.verb = verb;
+        spec.preferUnelevated = true;
+        spec.suppressUiErrors = true;
+        return tools3000::core::OutOfProcessShellWorker::executeShellTarget(spec);
+    } catch (...) {
+        return false;
     }
-    if (_wcsicmp(verb, L"runas") == 0) {
-        return tools3000::core::WinUtils::openFileAsAdmin(uri);
-    }
-    SHELLEXECUTEINFOW sei{};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_ASYNCOK;
-    sei.lpVerb = verb;
-    sei.lpFile = uri.c_str();
-    sei.nShow = SW_SHOWNORMAL;
-    return ShellExecuteExW(&sei) != FALSE;
 }
 
 std::string extractSearchRequestPath(const json& params) {
@@ -160,15 +164,7 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
         if (!launchArgs.empty()) {
             const std::wstring wargs = tools3000::core::WinUtils::utf8ToWstring(launchArgs);
             const std::wstring wdir = std::filesystem::path(wpath).parent_path().wstring();
-            SHELLEXECUTEINFOW sei{};
-            sei.cbSize = sizeof(sei);
-            sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_ASYNCOK;
-            sei.lpVerb = L"open";
-            sei.lpFile = wpath.c_str();
-            sei.lpParameters = wargs.c_str();
-            sei.lpDirectory = wdir.empty() ? nullptr : wdir.c_str();
-            sei.nShow = SW_SHOWNORMAL;
-            return {{"success", ShellExecuteExW(&sei) != FALSE}};
+            return {{"success", tools3000::core::WinUtils::openProgram(wpath, wargs, wdir)}};
         }
         return {{"success", tools3000::core::WinUtils::openFile(wpath)}};
     });
@@ -195,17 +191,14 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
             return makeFileNotFoundError();
         }
         if (!launchArgs.empty()) {
-            const std::wstring wargs = tools3000::core::WinUtils::utf8ToWstring(launchArgs);
-            const std::wstring wdir = std::filesystem::path(wpath).parent_path().wstring();
-            SHELLEXECUTEINFOW sei{};
-            sei.cbSize = sizeof(sei);
-            sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_ASYNCOK;
-            sei.lpVerb = L"runas";
-            sei.lpFile = wpath.c_str();
-            sei.lpParameters = wargs.c_str();
-            sei.lpDirectory = wdir.empty() ? nullptr : wdir.c_str();
-            sei.nShow = SW_SHOWNORMAL;
-            return {{"success", ShellExecuteExW(&sei) != FALSE}};
+            tools3000::core::ShellExecuteJobSpec spec{};
+            spec.file = wpath;
+            spec.args = tools3000::core::WinUtils::utf8ToWstring(launchArgs);
+            spec.workingDir = std::filesystem::path(wpath).parent_path().wstring();
+            spec.verb = L"runas";
+            spec.preferUnelevated = false;
+            spec.suppressUiErrors = true;
+            return {{"success", tools3000::core::OutOfProcessShellWorker::executeShellTarget(spec)}};
         }
         return {{"success", tools3000::core::WinUtils::openFileAsAdmin(wpath)}};
     });

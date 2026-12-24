@@ -1947,5 +1947,22 @@
   "Recognized {0} chars, but clipboard copy failed": "{0} karakter tanındı ancak panoya kopyalama başarısız oldu",
   "Gesture Drawn Region": "Hareketle Çizilen Bölge",
   "Draw-to-Select Screenshot": "Hareket Çerçevesiyle Ekran Görüntüsü",
-  "Draw-to-OCR Silent Copy": "Hareket Çerçevesiyle Sessiz OCR Kopyala"
+  "Draw-to-OCR Silent Copy": "Hareket Çerçevesiyle Sessiz OCR Kopyala",
+  "Recovered {0} pin(s) from unexpected shutdown": "Beklenmeyen kapanmadan {0} sabitlenmiş görsel kurtarıldı",
+  "Restored unfinished Recording Studio session": "Tamamlanmamış Kayıt Stüdyosu oturumu geri yüklendi",
+  "原位翻译||Translate": "Yerinde Çeviri",
+  "译文||Translate": "Çeviri",
+  "原文||Original": "Orijinal",
+  "翻译中...||Translating...": "Çevriliyor...",
+  "Translating current text...": "Geçerli metin çevriliyor...",
+  "Showing translation — click to view original": "Çeviri gösteriliyor — orijinale dönmek için tıklayın",
+  "Translate text in place": "Metni yerinde çevir",
+  "Translating text...": "Metin çevriliyor...",
+  "Switched to original": "Orijinale geçildi",
+  "Showing translation": "Çeviriye geçildi",
+  "Translation failed": "Çeviri başarısız oldu, lütfen tekrar deneyin",
+  "No text to translate": "Çevrilecek metin yok",
+  "Text translation failed — please retry or test connection in Settings": "Metin çevirisi başarısız oldu — tekrar deneyin veya Ayarlar'da bağlantıyı test edin",
+  "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Harf, rakam ve sembol tuşları tek başına atanamaz; Ctrl, Alt, Win veya Shift ile birlikte kullanın",
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Yalnızca Shift içeren kısayollar normal yazmayı engeller; Ctrl, Alt, Win ile birleştirin veya zorla atamayı onaylayın"
 }

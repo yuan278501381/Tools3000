@@ -29,6 +29,7 @@
 #include "core/logger/Logger.h"
 #include "core/translate/TranslationService.h"
 #include "core/translate/VlmVisionOcr.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/WinUtils.h"
 #include "ocr/OcrEngine.h"
 
@@ -51,7 +52,21 @@
 
 namespace tools3000::capture {
 
+/// 单一事实源：单意图直达区域动作（框选识字 / 框选译图 / 框选扫码 / 交互式框选动作流等）的松手即交付选项。
+/// 彻底关闭原始截图剪贴板、自动落盘与历史污染，开启 autoConfirmOnRelease（按住 Alt 仍可停工具栏微调）。
+inline void applyDirectRegionActionCaptureDefaults(CaptureOptions& opts) noexcept {
+    opts.copyToClipboard = false;
+    opts.saveToFile = false;
+    opts.savePath.clear();
+    opts.recordHistory = false;
+    opts.afterSelectionAction = "copy";
+    opts.autoConfirmOnRelease = true;
+    opts.suppressFirstRunGuide = true;
+}
+
 namespace region_workflow_detail {
+
+using tools3000::capture::applyDirectRegionActionCaptureDefaults;
 
 inline std::string trimAscii(std::string_view s) {
     size_t a = 0;
@@ -106,15 +121,46 @@ inline bool isVisionStepName(std::string_view step) noexcept {
 /// 构造交互式框选多模态动作流的标准化截图选项（SSOT：松手即交付，Alt 停工具栏微调，不污染剪贴板与历史）
 inline CaptureOptions buildInteractiveRegionWorkflowCaptureOptions() {
     CaptureOptions opts{};
-    opts.copyToClipboard = false;
-    opts.saveToFile = false;
-    opts.recordHistory = false;
+    applyDirectRegionActionCaptureDefaults(opts);
     opts.autoDetectWindow = true;
     opts.showShortcutHints = true;
-    opts.afterSelectionAction = "copy";
-    opts.autoConfirmOnRelease = true;
-    opts.suppressFirstRunGuide = true;
     return opts;
+}
+
+/// 从 capture.runRegionWorkflow 参数中解析精确屏幕物理矩形（同时兼容顶层 x/y/width/height 与嵌套 regionRect）
+inline CaptureRegion resolveRegionRectFromParams(const nlohmann::json& params) noexcept {
+    CaptureRegion region{0, 0, 0, 0};
+    if (!params.is_object()) return region;
+    auto intField = [](const nlohmann::json& obj, const char* key, int fallback) noexcept -> int {
+        auto it = obj.find(key);
+        if (it != obj.end() && it->is_number_integer()) {
+            return it->get<int>();
+        }
+        return fallback;
+    };
+    region.x = intField(params, "x", 0);
+    region.y = intField(params, "y", 0);
+    region.width = intField(params, "width", 0);
+    region.height = intField(params, "height", 0);
+    if (region.width <= 0 || region.height <= 0) {
+        auto rrIt = params.find("regionRect");
+        if (rrIt != params.end() && rrIt->is_object()) {
+            const auto& rr = *rrIt;
+            if (rr.contains("width") && rr.contains("height")) {
+                region.x = intField(rr, "x", intField(rr, "left", 0));
+                region.y = intField(rr, "y", intField(rr, "top", 0));
+                region.width = intField(rr, "width", 0);
+                region.height = intField(rr, "height", 0);
+            } else if (rr.contains("left") && rr.contains("top") &&
+                       rr.contains("right") && rr.contains("bottom")) {
+                region.x = intField(rr, "left", 0);
+                region.y = intField(rr, "top", 0);
+                region.width = intField(rr, "right", 0) - region.x;
+                region.height = intField(rr, "bottom", 0) - region.y;
+            }
+        }
+    }
+    return region;
 }
 
 /// 判定交互式框选动作流在后台执行前是否应弹出轻柔识别进度提示：
@@ -215,6 +261,16 @@ inline tools3000::core::WorkflowDefinition resolveWorkflowFromParams(const nlohm
     }
     if (params.contains("externalScript") && params["externalScript"].is_object()) {
         wf.externalScript = tools3000::core::externalScriptSpecFromJson(params["externalScript"]);
+    }
+    if (params.contains("externalInterpreterPath") && params["externalInterpreterPath"].is_string()) {
+        const std::string p = trimAscii(params["externalInterpreterPath"].get<std::string>());
+        wf.externalInterpreterPath = p;
+        if (!p.empty()) {
+            wf.externalScript.externalInterpreterPath = p;
+            if (trimAscii(wf.externalScript.interpreterPath).empty()) {
+                wf.externalScript.interpreterPath = p;
+            }
+        }
     }
     return wf;
 }
@@ -715,7 +771,7 @@ inline void dispatchSilentGestureBoundsOcrCopy(
     bool autoBypassFullscreen,
     std::atomic<uint64_t>& ocrTaskGeneration,
     std::atomic<bool>& ocrRunning,
-    std::jthread& ocrWorker,
+    tools3000::core::ReapableThreadSlot& ocrWorker,
     std::function<void()> fallbackInteractiveSilentCopy,
     std::function<void()> onCompletedTrimMemory) {
     if (autoBypassFullscreen) {
@@ -790,13 +846,9 @@ inline void dispatchSilentGestureBoundsOcrCopy(
     const uint64_t myGen = ocrTaskGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
     ocrRunning.store(true, std::memory_order_release);
     const DWORD startClipSeq = GetClipboardSequenceNumber();
-    std::jthread prevWorker = std::move(ocrWorker);
-    ocrWorker = std::jthread([prev = std::move(prevWorker), img = std::move(captured), region, myGen, startClipSeq,
-                              &ocrTaskGeneration, &ocrRunning,
-                              trimMem = std::move(onCompletedTrimMemory)]() mutable {
-        if (prev.joinable()) {
-            prev.join();
-        }
+    ocrWorker.startChained([img = std::move(captured), region, myGen, startClipSeq,
+                            &ocrTaskGeneration, &ocrRunning,
+                            trimMem = std::move(onCompletedTrimMemory)]() mutable {
         if (ocrTaskGeneration.load(std::memory_order_acquire) != myGen) {
             return;
         }
@@ -874,14 +926,14 @@ inline void registerRegionWorkflowHandlers(tools3000::core::MessageBridge& mb) {
 
         const auto wf = region_workflow_detail::resolveWorkflowFromParams(params);
         const bool interactive = params.value("interactive", false);
-        const int x = params.value("x", 0);
-        const int y = params.value("y", 0);
-        const int width = params.value("width", 0);
-        const int height = params.value("height", 0);
+        CaptureRegion region = region_workflow_detail::resolveRegionRectFromParams(params);
         const std::string tempImagePath = params.value("tempImagePath", std::string{});
+        const std::string explicitImagePath = params.value("imagePath", std::string{});
+        const bool isTempImage = !tempImagePath.empty();
+        const std::string preCapturedImagePath = isTempImage ? tempImagePath : explicitImagePath;
 
-        // 交互式框选模式：拉起截图选区并在松手后回调至同一套 executeRegionWorkflowOnMat 管线
-        if (interactive || (tempImagePath.empty() && (width <= 0 || height <= 0))) {
+        // 交互式框选模式：仅在显式 interactive=true，或未提供预截图像且未提供合法矩形时拉起交互式截图选区
+        if (interactive || (preCapturedImagePath.empty() && !region.isValid())) {
             tools3000::core::MainThreadDispatcher::instance().post([wf]() {
                 CaptureOptions opts = region_workflow_detail::buildInteractiveRegionWorkflowCaptureOptions();
                 opts.onImageCaptured = [wf](const cv::Mat& img, const CaptureRegion& reg) {
@@ -912,22 +964,23 @@ inline void registerRegionWorkflowHandlers(tools3000::core::MessageBridge& mb) {
             return {{"success", true}, {"mode", "interactive"}};
         }
 
-        CaptureRegion region{x, y, width, height};
         cv::Mat captured;
 
-        // 1. 若直框触发器已于松手瞬间 GDI BitBlt 落盘临时 BMP，则直接加载并立即清理临时文件
-        if (!tempImagePath.empty()) {
-            const std::filesystem::path bmpPath = tools3000::core::WinUtils::utf8ToPath(tempImagePath);
-            captured = ClipboardUtils::loadImageFromFile(bmpPath.wstring());
-            std::error_code ec;
-            std::filesystem::remove(bmpPath, ec);
+        // 1. 若直框触发器已于松手瞬间 GDI BitBlt 落盘临时 BMP（或调用方传入预截图像路径），直接加载并保留精确 region 锚点
+        if (!preCapturedImagePath.empty()) {
+            const std::filesystem::path imgPath = tools3000::core::WinUtils::utf8ToPath(preCapturedImagePath);
+            captured = ClipboardUtils::loadImageFromFile(imgPath.wstring());
+            if (isTempImage) {
+                std::error_code ec;
+                std::filesystem::remove(imgPath, ec);
+            }
             if (!captured.empty() && (region.width <= 0 || region.height <= 0)) {
                 region.width = captured.cols;
                 region.height = captured.rows;
             }
         }
 
-        // 2. 未提供临时图或加载失败时，直接使用 ScreenCapture 无覆盖层精确截取该 RECT
+        // 2. 未提供临时图或加载失败时，直接使用 ScreenCapture 无覆盖层精确截取该 RECT（绝不弹出工具栏）
         if (captured.empty() && region.isValid()) {
             CaptureOptions opts{};
             opts.copyToClipboard = false;
@@ -946,6 +999,11 @@ inline void registerRegionWorkflowHandlers(tools3000::core::MessageBridge& mb) {
             LOG_WARN("RegionWorkflowBridge: failed to capture region ({}x{} at {},{})",
                      region.width, region.height, region.x, region.y);
             return {{"success", false}, {"error", "region_capture_failed"}};
+        }
+
+        if (region_workflow_detail::shouldEmitRegionWorkflowProgressToast(wf)) {
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                tools3000::core::UiI18n::trW(L"正在识别...", L"Recognizing...")});
         }
 
         return executeRegionWorkflowOnMat(captured, region, wf);

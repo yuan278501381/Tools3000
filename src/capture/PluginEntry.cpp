@@ -16,6 +16,8 @@
 #include "core/translate/TranslationService.h"
 #include "core/translate/TranslateDictionaryAndTts.h"
 #include "core/translate/VlmVisionOcr.h"
+#include "core/utils/ReapableThreadSlot.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/UiThreadJoin.h"
 #include "capture/PluginTranslateBridge.h"
 #include "capture/ScreenCapture.h"
@@ -50,6 +52,7 @@
 #include "capture/ScrollCapture.h"
 #include "capture/ScrollCaptureOverlay.h"
 #include "common/AtomicFile.h"
+#include <opencv2/core/utility.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include "ocr/OcrEngine.h"
 #include "ocr/DeepOcrEngine.h"
@@ -394,6 +397,21 @@ void configureRecorderStateCallback() {
     });
 }
 
+static void handleStudioPreviewCompleted(const std::string& savedPath, double savedDur, bool studioExported) {
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    if (savedPath.empty()) {
+        RecordingIndicator::instance().hide();
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::trWCstrFor(zh, L"已不保存退出，未保留本次录屏", L"Closed without saving recording")});
+        return;
+    }
+    RecordingIndicator::instance().showCompleted(savedPath, savedDur);
+    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+        studioExported
+            ? (tools3000::core::trWCstrFor(zh, L"演播室成片已导出并保存", L"Studio export completed and saved"))
+            : (tools3000::core::trWCstrFor(zh, L"录屏已保存", L"Recording saved"))});
+}
+
 void stopRecordingWithFeedback() {
     auto& recorder = ScreenRecorder::instance();
     if (recorder.isStopping()) {
@@ -472,20 +490,7 @@ void stopRecordingWithFeedback() {
                             std::move(timeline),
                             preparedCfg,
                             preparedBitrate,
-                            [](const std::string& savedPath, double savedDur, bool studioExported) {
-                                const bool zh = tools3000::core::isUiLanguageChinese();
-                                if (savedPath.empty()) {
-                                    RecordingIndicator::instance().hide();
-                                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                                        tools3000::core::trWCstrFor(zh, L"已不保存退出，未保留本次录屏", L"Closed without saving recording")});
-                                    return;
-                                }
-                                RecordingIndicator::instance().showCompleted(savedPath, savedDur);
-                                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                                    studioExported
-                                        ? (tools3000::core::trWCstrFor(zh, L"演播室成片已导出并保存", L"Studio export completed and saved"))
-                                        : (tools3000::core::trWCstrFor(zh, L"录屏已保存", L"Recording saved"))});
-                            },
+                            handleStudioPreviewCompleted,
                             std::move(deck));
                         return;
                     }
@@ -813,7 +818,7 @@ bool encodeAndWriteImageFile(const cv::Mat& image, const std::filesystem::path& 
 static std::atomic<bool> g_ocrPending{false};
 static std::atomic<bool> g_ocrRunning{false};
 static std::atomic<uint64_t> g_ocrTaskGeneration{0};
-static std::jthread g_ocrWorker;
+static tools3000::core::ReapableThreadSlot g_ocrWorker;
 
 static void releaseOcrTransientMemory() {
     tools3000::core::WinUtils::trimWorkingSet();
@@ -874,72 +879,29 @@ std::vector<std::wstring> pickOfflineModelPathsViaDialog(
         return results;
     }
 
-    // Prefer native IFileOpenDialog with multi-select so users can pick multiple .onnx files or a .zip pack in one go
-    const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    const bool comInited = SUCCEEDED(hrInit);
-    if (comInited || hrInit == RPC_E_CHANGED_MODE) {
-        IFileOpenDialog* dialog = nullptr;
-        const HRESULT hrCreate = CoCreateInstance(
-            CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
-        if (SUCCEEDED(hrCreate) && dialog) {
-            DWORD opts = 0;
-            if (SUCCEEDED(dialog->GetOptions(&opts))) {
-                opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
-                if (allowMultiSelect) {
-                    opts |= FOS_ALLOWMULTISELECT;
-                }
-                dialog->SetOptions(opts);
-            }
-            if (!title.empty()) {
-                dialog->SetTitle(title.c_str());
-            }
-            const COMDLG_FILTERSPEC filters[] = {
-                {L"ONNX Models & Offline Packs (*.onnx;*.zip)", L"*.onnx;*.zip"},
-                {L"ONNX Model Files (*.onnx)", L"*.onnx"},
-                {L"ZIP Archives (*.zip)", L"*.zip"},
-                {L"All Files (*.*)", L"*.*"},
-            };
-            dialog->SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
-            dialog->SetFileTypeIndex(1);
-
-            if (SUCCEEDED(dialog->Show(nullptr))) {
-                IShellItemArray* items = nullptr;
-                if (SUCCEEDED(dialog->GetResults(&items)) && items) {
-                    DWORD count = 0;
-                    if (SUCCEEDED(items->GetCount(&count))) {
-                        for (DWORD i = 0; i < count; ++i) {
-                            IShellItem* item = nullptr;
-                            if (SUCCEEDED(items->GetItemAt(i, &item)) && item) {
-                                PWSTR pathStr = nullptr;
-                                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &pathStr)) && pathStr) {
-                                    results.emplace_back(pathStr);
-                                    CoTaskMemFree(pathStr);
-                                }
-                                item->Release();
-                            }
-                        }
-                    }
-                    items->Release();
-                }
-            }
-            dialog->Release();
-            if (comInited) CoUninitialize();
-            return results;
-        }
-        if (comInited) CoUninitialize();
-    }
-
-    // Graceful fallback to OutOfProcessFileDialog (single file)
-    tools3000::core::FileDialogRequest req;
+    tools3000::core::FileDialogRequest req{};
     req.mode = tools3000::core::FileDialogMode::OpenFile;
     req.title = title;
+    req.allowMultiSelect = allowMultiSelect;
     req.filters = {
         {L"ONNX Models & Offline Packs (*.onnx;*.zip)", L"*.onnx;*.zip"},
+        {L"ONNX Model Files (*.onnx)", L"*.onnx"},
+        {L"ZIP Archives (*.zip)", L"*.zip"},
         {L"All Files (*.*)", L"*.*"},
     };
-    const auto res = tools3000::core::OutOfProcessFileDialog::show(req);
-    if (res.accepted && !res.selectedPath.empty()) {
-        results.push_back(res.selectedPath);
+    if (allowMultiSelect) {
+        const auto picked = tools3000::core::OutOfProcessFileDialog::pickOpenFiles(req);
+        results.reserve(picked.size());
+        for (const auto& p : picked) {
+            if (!p.empty()) {
+                results.push_back(p.wstring());
+            }
+        }
+    } else {
+        const auto res = tools3000::core::OutOfProcessFileDialog::pickOpenFile(req);
+        if (res.accepted && !res.selectedPath.empty()) {
+            results.push_back(res.selectedPath.wstring());
+        }
     }
     return results;
 }
@@ -999,30 +961,37 @@ static void startMemoryOcrTask(
         (usePin && cfg.get<bool>("/ocr/showResultWindow", true));
 
     cv::Mat img = capturedImage.clone();
+    const uint64_t loadingSessionToken = (useWorkbench || showResultWindow)
+        ? tools3000::ocr::OcrResultWindow::instance().beginLoadingSession()
+        : 0;
     if (useWorkbench) {
         cv::Mat preview = img.clone();
-        tools3000::core::MainThreadDispatcher::instance().post([preview = std::move(preview), hasAnchor, anchorRc]() {
-            tools3000::ocr::OcrResultWindow::instance().showWorkbenchLoading(
-                preview, hasAnchor ? &anchorRc : nullptr);
-        });
+        tools3000::core::MainThreadDispatcher::instance().post(
+            [preview = std::move(preview), hasAnchor, anchorRc, loadingSessionToken]() {
+                if (!tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                    return;
+                }
+                tools3000::ocr::OcrResultWindow::instance().showWorkbenchLoading(
+                    preview, hasAnchor ? &anchorRc : nullptr);
+            });
     } else if (showResultWindow) {
-        tools3000::core::MainThreadDispatcher::instance().post([isZh, hasAnchor, anchorRc]() {
-            tools3000::ocr::OcrResultWindow::instance().showResult(
-                tools3000::core::trUtf8CstrFor(isZh, "正在识别...", "Recognizing..."),
-                hasAnchor ? &anchorRc : nullptr, {}, {}, tools3000::ocr::OcrTextSource::Loading);
-        });
+        tools3000::core::MainThreadDispatcher::instance().post(
+            [isZh, hasAnchor, anchorRc, loadingSessionToken]() {
+                if (!tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                    return;
+                }
+                tools3000::ocr::OcrResultWindow::instance().showResult(
+                    tools3000::core::trUtf8CstrFor(isZh, "正在识别...", "Recognizing..."),
+                    hasAnchor ? &anchorRc : nullptr, {}, {}, tools3000::ocr::OcrTextSource::Loading);
+            });
     } else {
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
             tools3000::core::trWCstrFor(isZh, L"正在识别...", L"Recognizing...")});
     }
 
     const DWORD startClipSeq = GetClipboardSequenceNumber();
-    std::jthread prevWorker = std::move(g_ocrWorker);
-    g_ocrWorker = std::jthread([prev = std::move(prevWorker), img = std::move(img), myGen, startClipSeq,
-                                hasAnchor, anchorRc, presentation, useWorkbench, usePin, showResultWindow]() mutable {
-        if (prev.joinable()) {
-            prev.join();
-        }
+    g_ocrWorker.startChained([img = std::move(img), myGen, startClipSeq, loadingSessionToken,
+                              hasAnchor, anchorRc, presentation, useWorkbench, usePin, showResultWindow]() mutable {
         if (g_ocrTaskGeneration.load(std::memory_order_acquire) != myGen) {
             return;
         }
@@ -1089,8 +1058,13 @@ static void startMemoryOcrTask(
             if (useWorkbench) {
                 tools3000::core::MainThreadDispatcher::instance().post(
                     [img = std::move(img), page = std::move(page), fullText = std::move(fullText), source,
-                     hasAnchor, anchorRc, resultBadge = std::move(resultBadge),
+                     hasAnchor, anchorRc, loadingSessionToken, resultBadge = std::move(resultBadge),
                      resultDetail = std::move(resultDetail)]() mutable {
+                        if (!tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                            LOG_INFO("PluginEntry: skipped late OCR workbench popup because loading window was dismissed (token={})",
+                                     loadingSessionToken);
+                            return;
+                        }
                         auto payload = buildOcrWorkbenchPayload(
                             img, std::move(page), {std::move(fullText), source},
                             std::move(resultBadge), std::move(resultDetail));
@@ -1100,7 +1074,7 @@ static void startMemoryOcrTask(
             } else if (usePin) {
                 tools3000::core::MainThreadDispatcher::instance().post(
                     [img = std::move(img), page = std::move(page), fullText = std::move(fullText), source,
-                     hasAnchor, anchorRc, resultBadge, resultDetail, showResultWindow, zh]() mutable {
+                     hasAnchor, anchorRc, loadingSessionToken, resultBadge, resultDetail, showResultWindow, zh]() mutable {
                         RECT currentAnchor = anchorRc;
                         if (!page.lines.empty() || !page.qrCodes.empty()) {
                             CaptureRegion reg{};
@@ -1118,7 +1092,8 @@ static void startMemoryOcrTask(
                                 }
                             }
                         }
-                        if (showResultWindow) {
+                        if (showResultWindow &&
+                            tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
                             tools3000::ocr::OcrResultWindow::instance().showResult(
                                 fullText.empty()
                                     ? std::string(tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized"))
@@ -1175,8 +1150,7 @@ static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& re
             tools3000::core::trWCstrFor(isZh, L"正在识别...", L"Recognizing...")});
     }
     const DWORD startClipSeq = GetClipboardSequenceNumber();
-    if (g_ocrWorker.joinable()) g_ocrWorker.join();
-    g_ocrWorker = std::jthread([path, startClipSeq]() {
+    g_ocrWorker.start([path, startClipSeq]() {
         const bool zh = tools3000::core::isUiLanguageChinese();
         struct FileStageGuard {
             ~FileStageGuard() {
@@ -1296,11 +1270,8 @@ static void triggerOcrCapture(std::optional<OcrCapturePresentation> presentation
     LOG_INFO("OCR Capture Triggered");
     // 用户显式呼出 OCR 框选：趁拖框的 500~1500ms 异步预热独立 OCR Worker 管道握手（纯截图零触发）
     tools3000::ocr::OcrWorkerClient::instance().prewarmAsync();
-    // 纯内存直达识别：零截图剪贴板污染、零临时文件落盘、零幽灵历史记录
-    opts.copyToClipboard = false;
-    opts.saveToFile = false;
-    opts.savePath.clear();
-    opts.recordHistory = false;
+    // 专项直达框选 SSOT：松手即识别交付（按住 Alt 停工具栏微调），零剪贴板/文件/历史污染
+    applyDirectRegionActionCaptureDefaults(opts);
     opts.onImageCaptured = [presentationOverride](const cv::Mat& image, const CaptureRegion& reg) {
         startMemoryOcrTask(image, &reg, presentationOverride);
     };
@@ -1326,10 +1297,7 @@ static void triggerTranslateCapture() {
     LOG_INFO("Capture Translate Triggered");
     // 用户显式呼出截图翻译框选：趁拖框异步预热独立 OCR Worker 管道握手（纯截图零触发）
     tools3000::ocr::OcrWorkerClient::instance().prewarmAsync();
-    opts.copyToClipboard = false;
-    opts.saveToFile = false;
-    opts.savePath.clear();
-    opts.recordHistory = false;
+    applyDirectRegionActionCaptureDefaults(opts);
     opts.onImageCaptured = [](const cv::Mat& image, const CaptureRegion& reg) {
         if (image.empty()) return;
         tools3000::core::StatsManager::instance().recordFeatureUsage("use_tr");
@@ -1351,9 +1319,24 @@ public:
 
     bool initialize() override {
         LOG_INFO("CapturePlugin: 初始化截图/录屏引擎");
+        // 主进程桌面常驻模式收敛为单线程 (cv::setNumThreads(1))，使 OpenCV parallel_for_ 在调用线程内联执行，
+        // 从根源彻底阻止 CONCRT140.dll 在主进程初始化不可释放的常驻工作线程池与数十个匿名 Event 句柄。
+        // 实证评估：所有重型批处理（OCR 推理、演播室导出、录屏编码）均已隔离于独立短命 Worker 子进程
+        // (CaptureWorkerEntry.cpp) 并独立保留多线程并发；主进程仅执行小面积标注滤波与长图窄带模板匹配 (<4ms)。
+        {
+            const unsigned int hwThreads = std::thread::hardware_concurrency();
+            constexpr int cvThreads = 1;
+            cv::setNumThreads(cvThreads);
+            LOG_INFO("CapturePlugin: configured OpenCV thread limit (role=main_host, hwThreads={}, requested={}, effective={})",
+                     hwThreads, cvThreads, cv::getNumThreads());
+        }
         PinWindow::resetModuleShutdown();
-        PinWindow::setGlobalShowShadow(tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
-        PinWindow::setGlobalShowBorder(tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowBorder", true));
+        PinWindow::setGlobalShowShadow(
+            tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true),
+            /*persistToConfig=*/false);
+        PinWindow::setGlobalShowBorder(
+            tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowBorder", true),
+            /*persistToConfig=*/false);
         CaptureHistory::instance().setPersistEnabled(
             tools3000::core::ConfigManager::instance().get<bool>("/capture/persistHistory", true));
         CaptureHistory::instance().loadFromDiskIfNeeded();
@@ -1486,6 +1469,7 @@ public:
                 key == "/capture/pinToolbarShowAnnotate" ||
                 key == "/capture/pinToolbarShowOcr" ||
                 key == "/capture/pinToolbarShowTranslate" ||
+                key == "/capture/pinToolbarTriggerMode" ||
                 key == "/capture/pinInteractionMode") {
                 const bool syncShadow = (key == "*" || key == "/capture/pinShowShadow");
                 const bool syncBorder = (key == "*" || key == "/capture/pinShowBorder");
@@ -1893,6 +1877,7 @@ public:
                 {"pinToolbarShowAnnotate", config.get<bool>("/capture/pinToolbarShowAnnotate", true)},
                 {"pinToolbarShowOcr", config.get<bool>("/capture/pinToolbarShowOcr", true)},
                 {"pinToolbarShowTranslate", config.get<bool>("/capture/pinToolbarShowTranslate", true)},
+                {"pinToolbarTriggerMode", pinToolbarTriggerModeToString(PinWindow::configuredToolbarTriggerMode())},
                 {"pinShowBorder", config.get<bool>("/capture/pinShowBorder", true)},
                 {"pinShowShadow", config.get<bool>("/capture/pinShowShadow", true)},
                 {"restorePinsOnStartup", config.get<bool>("/capture/restorePinsOnStartup", true)},
@@ -2061,6 +2046,7 @@ public:
             static const std::unordered_set<std::string> pinDoubleClickActions = {"edit", "fold", "close"};
             static const std::unordered_set<std::string> pinMiddleClickActions = {"reset_scale", "close", "fold"};
             static const std::unordered_set<std::string> pinInteractionModes = {"text_first", "drag_first"};
+            static const std::unordered_set<std::string> pinToolbarTriggerModes = {"hover", "click", "never"};
             // 上游新增：贴图窗口边框样式与顶部贴图分组栏显示模式枚举
             static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only", "none"};
             static const std::unordered_set<std::string> pinGroupBarModes = {"off", "auto_peek", "always"};
@@ -2169,6 +2155,8 @@ public:
                     return {{"success", false}, {"error", "invalid pinMiddleClickAction"}};
                 if (key == "pinInteractionMode" && (!value.is_string() || !pinInteractionModes.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinInteractionMode"}};
+                if (key == "pinToolbarTriggerMode" && (!value.is_string() || !pinToolbarTriggerModes.contains(value.get<std::string>())))
+                    return {{"success", false}, {"error", "invalid pinToolbarTriggerMode"}};
                 if (key == "pinBorderStyle" && (!value.is_string() || !pinBorderStyles.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinBorderStyle"}};
                 if (key == "pinGroupBarMode" && (!value.is_string() || !pinGroupBarModes.contains(value.get<std::string>())))
@@ -2195,7 +2183,7 @@ public:
                     key != "watermarkText" && key != "watermarkScale" && key != "watermarkOpacity" &&
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
                     key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
-                    key != "pinInteractionMode" && key != "pinBorderStyle" &&
+                    key != "pinInteractionMode" && key != "pinToolbarTriggerMode" && key != "pinBorderStyle" &&
                     key != "pinGroupBarMode" &&
                     key != "afterSelectionAction" && key != "elementDetectGranularity" &&
                     key != "toolbarOrder" && key != "toolbarHidden" &&
@@ -2275,7 +2263,8 @@ public:
                 const bool borderStylePatched = normalizedParams.contains("pinBorderStyle");
                 if (shadowPatched || borderPatched || borderStylePatched || normalizedParams.contains("pinGroupBarMode") ||
                     normalizedParams.contains("pinToolbarShowAnnotate") || normalizedParams.contains("pinToolbarShowOcr") ||
-                    normalizedParams.contains("pinToolbarShowTranslate") || normalizedParams.contains("pinInteractionMode")) {
+                    normalizedParams.contains("pinToolbarShowTranslate") || normalizedParams.contains("pinToolbarTriggerMode") ||
+                    normalizedParams.contains("pinInteractionMode")) {
                     runOnUiThread([shadowPatched, borderPatched, borderStylePatched]() {
                         PinWindow::syncGlobalVisualsFromConfig(shadowPatched, borderPatched, borderStylePatched);
                     });
@@ -2284,7 +2273,7 @@ public:
                     CaptureHistory::instance().setPersistEnabled(normalizedParams.at("persistHistory").get<bool>());
                     CaptureHistory::instance().loadFromDiskIfNeeded();
                 }
-                if (normalizedParams.value("restorePinsOnStartup", false)) PinSessionStore::instance().scheduleSave();
+                if (normalizedParams.contains("restorePinsOnStartup")) PinSessionStore::instance().onStartupRestoreSettingChanged(normalizedParams.at("restorePinsOnStartup").get<bool>());
                 if (normalizedParams.contains("autoBypassFullscreen")) {
                     runOnUiThread([]() {
                         syncCaptureFullscreenHotkeysExempt();
@@ -3868,12 +3857,18 @@ public:
                             return;
                         }
                         if (openOcrWorkbench) {
-                            tools3000::core::MainThreadDispatcher::instance().post([imgPreview = image.clone()]() {
-                                const bool zh = tools3000::core::isUiLanguageChinese();
-                                tools3000::ocr::OcrResultWindow::instance().showWorkbenchLoading(
-                                    imgPreview, nullptr,
-                                    tools3000::core::trWCstrFor(zh, L"识别中", L"Recognizing"));
-                            });
+                            const uint64_t loadingSessionToken =
+                                tools3000::ocr::OcrResultWindow::instance().beginLoadingSession();
+                            tools3000::core::MainThreadDispatcher::instance().post(
+                                [imgPreview = image.clone(), loadingSessionToken]() {
+                                    if (!tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                                        return;
+                                    }
+                                    const bool zh = tools3000::core::isUiLanguageChinese();
+                                    tools3000::ocr::OcrResultWindow::instance().showWorkbenchLoading(
+                                        imgPreview, nullptr,
+                                        tools3000::core::trWCstrFor(zh, L"识别中", L"Recognizing"));
+                                });
                             auto page = tools3000::ocr::OcrEngine::instance().extractPage(image);
                             if (page.customVlmAttempted && !page.usedCustomVlm && !page.fallbackReason.empty()) {
                                 const bool zhNotify = isEffectiveUiChinese();
@@ -3891,7 +3886,7 @@ public:
                             auto fullText = tools3000::ocr::collectOcrPageText(page.lines, page.qrCodes);
                             const auto& ocrCfg = tools3000::core::ConfigManager::instance();
                             const bool copy = ocrCfg.get<bool>("/ocr/copyResult", true);
-                            if (copy) {
+                            if (copy && tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
                                 tools3000::ocr::copyOcrTextToClipboard(fullText.text, fullText.source, &page.lines);
                             }
                             const bool zhNow = isEffectiveUiChinese();
@@ -3901,7 +3896,12 @@ public:
                                 page.engineSources, page.elapsedMs, zhNow, badge, detail);
                             tools3000::core::MainThreadDispatcher::instance().post(
                                 [img = std::move(image), page = std::move(page), fullText = std::move(fullText),
-                                 badge = std::move(badge), detail = std::move(detail)]() mutable {
+                                 loadingSessionToken, badge = std::move(badge), detail = std::move(detail)]() mutable {
+                                    if (!tools3000::ocr::OcrResultWindow::instance().isLoadingSessionActive(loadingSessionToken)) {
+                                        LOG_INFO("PluginEntry: skipped late file-OCR workbench popup because loading window was dismissed (token={})",
+                                                 loadingSessionToken);
+                                        return;
+                                    }
                                     auto payload = buildOcrWorkbenchPayload(
                                         img, std::move(page), std::move(fullText),
                                         std::move(badge), std::move(detail));
@@ -4727,7 +4727,14 @@ public:
             mb.markMethodAsync(asyncMethod);
         }
 
-        PinWindow::initializeSessionPersistence();
+        PinWindow::initializeSessionPersistence(
+            tools3000::core::WinUtils::previousSessionEndedUncleanly(),
+            [](size_t count, bool fromCrash) {
+                if (!fromCrash || count == 0) return;
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::trFmtW(L"已从上次异常退出中自动恢复 {0} 张贴图", L"Recovered {0} pin(s) from unexpected shutdown", {std::to_wstring(count)})});
+            });
+        StudioPreviewWindow::instance().tryRecoverPendingSessionOnStartup(handleStudioPreviewCompleted);
         return true;
     }
 
@@ -4777,9 +4784,7 @@ public:
         // 阶段 1: 先取消并等待(join)所有后台异步 OCR、长截图、录屏与捕获工作线程彻底合并，
         // 确保不会再有残留后台线程向 MainThreadDispatcher 投递 UI 回调
         g_ocrPending.store(false);
-        if (g_ocrWorker.joinable()) {
-            tools3000::core::joinWorkerWhilePumpingSentMessages(g_ocrWorker, 3000);
-        }
+        (void)g_ocrWorker.joinWhilePumpingSentMessages(3000);
         g_ocrRunning.store(false);
         ScrollCapture::instance().shutdown();
         ScreenRecorder::instance().waitForAsyncStop();

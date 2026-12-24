@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include <nlohmann/json.hpp>
 
+#include "core/utils/ReapableThreadSlot.h"
 #include "ui/HungHostRecoveryPolicy.h"
 
 namespace tools3000::ui {
@@ -50,6 +51,13 @@ bool shouldGrantForegroundForHostCommand(std::string_view method) noexcept;
 
 /// 纯策略判定：向 GPUI 宿主推送该事件前是否需提前调用 AllowSetForegroundWindow(hostPid)。
 bool shouldGrantForegroundForHostEvent(std::string_view method) noexcept;
+
+/// 纯策略判定：当 Medium-IL 降权宿主握手失败时，是否应立即自动回退标准继承权限重启 (#466)。
+inline constexpr bool shouldRetryInheritedAfterMediumIlHandshakeFailure(
+    bool triedMediumIl,
+    bool pipeHandshakeOk) noexcept {
+    return triedMediumIl && !pipeHandshakeOk;
+}
 
 class NativeUiHostClient {
 public:
@@ -132,6 +140,7 @@ private:
     bool ensureIoEventsLocked() noexcept;
     bool enqueueOutboundJson(std::string jsonPayload, bool isControl = false, bool isShutdown = false);
     bool startSessionLocked(uint32_t timeoutMs);
+    bool tryStartSessionOnceLocked(bool allowMediumIl, uint32_t timeoutMs, bool& outUsedMediumIl);
     void stopSessionInternal(bool sendShutdownFrame);
     void writerThreadLoop(HANDLE c2hPipe, uint64_t sessionId);
     void readerThreadLoop(HANDLE h2cPipe, uint64_t sessionId);
@@ -163,7 +172,7 @@ private:
     std::thread m_readerThread;
     std::mutex m_recoveryMutex;
     std::condition_variable m_recoveryCv;
-    std::thread m_recoveryThread;
+    tools3000::core::ReapableThreadSlot m_recoveryThread;
     bool m_eventPusherRegistered = false;
 
     std::mutex m_outboundMutex;

@@ -9,6 +9,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/utils/WinUtils.h"
 #include <d2d1.h>
+#include "core/utils/SharedGpuContext.h"
 #include <dwrite.h>
 #include <wrl/client.h>
 #include <windowsx.h>
@@ -209,7 +210,7 @@ struct Editor {
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
             96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
         const bool d2dReady =
-            SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())) &&
+            SUCCEEDED(tools3000::core::gpu::acquireSharedD2DFactory(factory.GetAddressOf())) &&
             SUCCEEDED(factory->CreateDCRenderTarget(&rtProps, rt.GetAddressOf())) &&
             SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                           reinterpret_cast<IUnknown**>(dw.GetAddressOf()))) &&

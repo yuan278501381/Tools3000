@@ -326,8 +326,10 @@ void PinWindow::render() {
     m_lastChromeIsDark = pal.isDark;
     auto size = m_renderTarget->GetSize();
     if (m_folded) {
+        m_clickToolbarPinned = false;
         renderFoldedThumbnail(size, pal.isDark, pal.textPrimary);
-        if (m_isHovering && !m_noteUtf8.empty() && !m_isDragging) {
+        if (configuredToolbarTriggerMode() == PinToolbarTriggerMode::Hover &&
+            m_isHovering && !m_noteUtf8.empty() && !m_isDragging) {
             const bool isZh = tools3000::core::isUiLanguageChinese();
             std::wstring noteW = tools3000::core::WinUtils::utf8ToWstring(m_noteUtf8);
             if (noteW.size() > 22) noteW = noteW.substr(0, 22) + L"…";
@@ -1558,9 +1560,20 @@ void PinWindow::render() {
         m_btnCardQuickCopyRect = {};
         m_btnCardSelectTextRect = {};
 
-        if (externalBarReq.kind == PinFloatingBarKind::Hidden &&
-            m_isHovering && m_hoverAlpha > 0.05f && !m_isSelectingText && !m_isDragging &&
-            !m_cropMode && !m_resizeDrag.active() && m_editingTextReplaceIdx < 0) {
+        const PinToolbarVisibilityInput tbVisIn{
+            configuredToolbarTriggerMode(),
+            m_isHovering,
+            m_hoverAlpha,
+            m_clickToolbarPinned,
+            m_folded,
+            m_isDragging,
+            m_resizeDrag.active(),
+            m_isSelectingText,
+            m_cropMode,
+            m_editingTextReplaceIdx >= 0
+        };
+        const PinToolbarVisibilityDecision tbVis = resolvePinToolbarVisibility(tbVisIn);
+        if (externalBarReq.kind == PinFloatingBarKind::Hidden && tbVis.shouldShow) {
             const PinHoverToolbarOptions tbOpts = configuredHoverToolbarOptions();
             const bool translateActive = isShowingTranslation() || isTranslationInFlight();
             const bool isZh = tools3000::core::isUiLanguageChinese();
@@ -1568,7 +1581,7 @@ void PinWindow::render() {
             m_lastToolbarIsDark = pal.isDark;
 
             externalBarReq.kind = PinFloatingBarKind::HoverToolbar;
-            externalBarReq.sticky = false;
+            externalBarReq.sticky = tbVis.sticky;
             externalBarReq.preferAbove = true;
             externalBarReq.items.clear();
 
@@ -2384,6 +2397,11 @@ void PinWindow::render() {
         }
         externalBarReq.onCommand = [weakSelf](int cmdId, bool shiftHeld, POINT anchorScreenPt) {
             if (auto p = weakSelf.lock(); p && p->isAlive()) {
+                const bool collapseAfter = p->m_clickToolbarPinned &&
+                                           PinWindow::shouldCollapseClickToolbarAfterButton(cmdId);
+                if (collapseAfter) {
+                    p->dismissClickToolbar(/*triggerRender=*/false);
+                }
                 if (cmdId == kPinBtnGroupBadge) {
                     p->showGroupPopupMenu(anchorScreenPt);
                 } else {

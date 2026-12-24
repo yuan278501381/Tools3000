@@ -25,7 +25,33 @@ enum class TriggerMode : int {
     Delimiter = 1,  // 敲完触发词后再按分隔符（Space / Tab / Enter）才展开
 };
 
-/// 单条文本扩展规则
+/// 触发词匹配模式
+enum class MatchMode : int {
+    Exact = 0,     // 精确短语匹配（默认，100% 向下兼容）
+    Wildcard = 1,  // 通配符匹配（* 匹配非空连续非空白参数，? 匹配单非空白字符）
+    Regex = 2,     // ECMAScript 正则匹配（锚定输入缓冲区末尾）
+};
+
+/// 展开内容生成模式
+enum class ContentMode : int {
+    Text = 0,            // 静态文本 + 内置动态宏（默认，100% 向下兼容）
+    Lua = 1,             // 内嵌 Lua 5.5 沙箱脚本（<1ms 极速无进程启动，首选推荐）
+    ExternalScript = 2,  // 外部脚本引擎（PowerShell / Python / Node / AHK）
+};
+
+inline constexpr int kExternalScriptMinTimeoutMs = 500;
+inline constexpr int kExternalScriptDefaultTimeoutMs = 3000;
+inline constexpr int kExternalScriptMaxTimeoutMs = 10000;
+
+/// 外部脚本配置规范（与动作流 ExternalScriptSpec 保持字段同构）
+struct TextExpanderExternalScript {
+    std::string language = "powershell";  // "powershell" | "pwsh" | "python" | "node" | "ahk" | "auto" | "custom"
+    std::string code;
+    std::string interpreterPath;
+    int timeoutMs = kExternalScriptDefaultTimeoutMs;
+};
+
+/// 单条文本扩展规则（新字段均追加于末尾且带默认值，100% 兼容既有聚合初始化与旧版 JSON）
 struct TextExpanderRule {
     std::string id;
     std::string trigger;
@@ -37,6 +63,10 @@ struct TextExpanderRule {
     uint32_t hitCount = 0;
     bool fullwidthSensitive = false;  // false = 自动兼容中日韩全角/半角字母数字与同键位标点
     bool keepDelimiter = true;        // Delimiter 模式下是否保留输入的边界字符（空格/Tab/回车）
+    MatchMode matchMode = MatchMode::Exact;
+    ContentMode contentMode = ContentMode::Text;
+    std::string luaScript;
+    TextExpanderExternalScript externalScript;
 };
 
 /// 文本扩展器模块配置（默认开启开箱即用；关闭后即刻卸载钩子，零常驻内存）
@@ -148,6 +178,119 @@ inline TriggerMode parseTriggerMode(const nlohmann::json& j, TriggerMode fallbac
     return fallback;
 }
 
+inline const char* matchModeToString(MatchMode mode) noexcept {
+    switch (mode) {
+        case MatchMode::Wildcard: return "wildcard";
+        case MatchMode::Regex: return "regex";
+        case MatchMode::Exact:
+        default: return "exact";
+    }
+}
+
+inline MatchMode parseMatchMode(const nlohmann::json& j, MatchMode fallback = MatchMode::Exact) {
+    if (j.is_string()) {
+        const std::string lower = toLowerAscii(trimAscii(j.get<std::string>()));
+        if (lower == "wildcard" || lower == "glob" || lower == "1") {
+            return MatchMode::Wildcard;
+        }
+        if (lower == "regex" || lower == "regexp" || lower == "2") {
+            return MatchMode::Regex;
+        }
+        if (lower == "exact" || lower == "literal" || lower == "0") {
+            return MatchMode::Exact;
+        }
+    } else if (j.is_number_integer()) {
+        const int v = j.get<int>();
+        if (v == static_cast<int>(MatchMode::Wildcard)) return MatchMode::Wildcard;
+        if (v == static_cast<int>(MatchMode::Regex)) return MatchMode::Regex;
+        if (v == static_cast<int>(MatchMode::Exact)) return MatchMode::Exact;
+    }
+    return fallback;
+}
+
+inline const char* contentModeToString(ContentMode mode) noexcept {
+    switch (mode) {
+        case ContentMode::Lua: return "lua";
+        case ContentMode::ExternalScript: return "external_script";
+        case ContentMode::Text:
+        default: return "text";
+    }
+}
+
+inline ContentMode parseContentMode(const nlohmann::json& j, ContentMode fallback = ContentMode::Text) {
+    if (j.is_string()) {
+        const std::string lower = toLowerAscii(trimAscii(j.get<std::string>()));
+        if (lower == "lua" || lower == "lua_inline" || lower == "1") {
+            return ContentMode::Lua;
+        }
+        if (lower == "external_script" || lower == "external" || lower == "script" || lower == "2") {
+            return ContentMode::ExternalScript;
+        }
+        if (lower == "text" || lower == "static" || lower == "0") {
+            return ContentMode::Text;
+        }
+    } else if (j.is_number_integer()) {
+        const int v = j.get<int>();
+        if (v == static_cast<int>(ContentMode::Lua)) return ContentMode::Lua;
+        if (v == static_cast<int>(ContentMode::ExternalScript)) return ContentMode::ExternalScript;
+        if (v == static_cast<int>(ContentMode::Text)) return ContentMode::Text;
+    }
+    return fallback;
+}
+
+inline std::string normalizeScriptLanguage(std::string_view raw) {
+    const std::string lower = toLowerAscii(trimAscii(raw));
+    if (lower == "pwsh" || lower == "ps7") return "pwsh";
+    if (lower == "powershell" || lower == "ps" || lower == "ps1") return "powershell";
+    if (lower == "python" || lower == "py" || lower == "python3") return "python";
+    if (lower == "node" || lower == "nodejs" || lower == "js") return "node";
+    if (lower == "ahk" || lower == "autohotkey") return "ahk";
+    if (lower == "auto") return "auto";
+    if (lower == "custom") return "custom";
+    return "powershell";
+}
+
+inline int clampExternalScriptTimeoutMs(int timeoutMs) noexcept {
+    if (timeoutMs < kExternalScriptMinTimeoutMs) return kExternalScriptMinTimeoutMs;
+    if (timeoutMs > kExternalScriptMaxTimeoutMs) return kExternalScriptMaxTimeoutMs;
+    return timeoutMs;
+}
+
+inline nlohmann::json externalScriptToJson(const TextExpanderExternalScript& ext) {
+    return nlohmann::json{
+        {"language", normalizeScriptLanguage(ext.language)},
+        {"code", ext.code},
+        {"interpreterPath", trimAscii(ext.interpreterPath)},
+        {"timeoutMs", clampExternalScriptTimeoutMs(ext.timeoutMs)},
+    };
+}
+
+inline TextExpanderExternalScript externalScriptFromJson(const nlohmann::json& j) {
+    TextExpanderExternalScript ext;
+    if (!j.is_object()) return ext;
+    if (j.contains("language") && j["language"].is_string()) {
+        ext.language = normalizeScriptLanguage(j["language"].get<std::string>());
+    } else if (j.contains("interpreter") && j["interpreter"].is_string()) {
+        ext.language = normalizeScriptLanguage(j["interpreter"].get<std::string>());
+    }
+    if (j.contains("code") && j["code"].is_string()) {
+        ext.code = j["code"].get<std::string>();
+    } else if (j.contains("scriptCode") && j["scriptCode"].is_string()) {
+        ext.code = j["scriptCode"].get<std::string>();
+    }
+    if (j.contains("interpreterPath") && j["interpreterPath"].is_string()) {
+        ext.interpreterPath = trimAscii(j["interpreterPath"].get<std::string>());
+    } else if (j.contains("externalInterpreterPath") && j["externalInterpreterPath"].is_string()) {
+        ext.interpreterPath = trimAscii(j["externalInterpreterPath"].get<std::string>());
+    }
+    if (j.contains("timeoutMs") && j["timeoutMs"].is_number_integer()) {
+        ext.timeoutMs = clampExternalScriptTimeoutMs(j["timeoutMs"].get<int>());
+    } else {
+        ext.timeoutMs = kExternalScriptDefaultTimeoutMs;
+    }
+    return ext;
+}
+
 inline nlohmann::json ruleToJson(const TextExpanderRule& rule) {
     return nlohmann::json{
         {"id", rule.id},
@@ -160,21 +303,43 @@ inline nlohmann::json ruleToJson(const TextExpanderRule& rule) {
         {"fullwidthSensitive", rule.fullwidthSensitive},
         {"keepDelimiter", rule.keepDelimiter},
         {"hitCount", rule.hitCount},
+        {"matchMode", matchModeToString(rule.matchMode)},
+        {"contentMode", contentModeToString(rule.contentMode)},
+        {"luaScript", rule.luaScript},
+        {"externalScript", externalScriptToJson(rule.externalScript)},
     };
 }
 
 inline bool ruleFromJson(const nlohmann::json& j, TextExpanderRule& out) {
     if (!j.is_object()) return false;
     if (!j.contains("trigger") || !j["trigger"].is_string()) return false;
-    if (!j.contains("replacement") || !j["replacement"].is_string()) return false;
 
     TextExpanderRule parsed;
     parsed.id = j.value("id", std::string{});
     parsed.trigger = j["trigger"].get<std::string>();
-    parsed.replacement = j["replacement"].get<std::string>();
+    parsed.matchMode = j.contains("matchMode") ? parseMatchMode(j["matchMode"]) : MatchMode::Exact;
+    parsed.contentMode = j.contains("contentMode") ? parseContentMode(j["contentMode"]) : ContentMode::Text;
+
+    if (parsed.contentMode == ContentMode::Text) {
+        if (!j.contains("replacement") || !j["replacement"].is_string()) return false;
+        parsed.replacement = j["replacement"].get<std::string>();
+    } else if (j.contains("replacement") && j["replacement"].is_string()) {
+        parsed.replacement = j["replacement"].get<std::string>();
+    }
+
+    if (j.contains("luaScript") && j["luaScript"].is_string()) {
+        parsed.luaScript = j["luaScript"].get<std::string>();
+    }
+    if (j.contains("externalScript") && j["externalScript"].is_object()) {
+        parsed.externalScript = externalScriptFromJson(j["externalScript"]);
+    }
+
     parsed.label = j.value("label", std::string{});
     parsed.enabled = j.value("enabled", true);
-    parsed.mode = j.contains("mode") ? parseTriggerMode(j["mode"]) : TriggerMode::Immediate;
+    // 通配符/正则规则未显式指定 mode 时默认采用 Delimiter 分隔符触发，防止输入 date-15 时抢跑展开 date-1
+    const TriggerMode defaultTriggerMode =
+        (parsed.matchMode == MatchMode::Exact) ? TriggerMode::Immediate : TriggerMode::Delimiter;
+    parsed.mode = j.contains("mode") ? parseTriggerMode(j["mode"], defaultTriggerMode) : defaultTriggerMode;
     parsed.caseSensitive = j.value("caseSensitive", false);
     parsed.fullwidthSensitive = j.value("fullwidthSensitive", false);
     parsed.keepDelimiter = j.value("keepDelimiter", true);

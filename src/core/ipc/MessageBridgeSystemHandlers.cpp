@@ -1122,6 +1122,37 @@ void registerSystemHandlers(MessageBridge& bridge) {
     static BoundedIconLruCache s_windowExeIconCache;
     static BoundedIconLruCache s_processIconCache;
     static BoundedIconLruCache s_processPathCache;
+    // 有界负缓存（60s TTL / 上限 256 项）：避免未安装/未运行进程在每次重开设置页时重复全量进程快照与跨线程 Win32 探测
+    struct BoundedNegativeTickCache {
+        enum : size_t { kCapacity = 256u };
+        enum : ULONGLONG { kTtlMs = 60000ULL };
+        std::mutex mutex;
+        std::unordered_map<std::wstring, ULONGLONG> map;
+
+        bool isRecentlyMissed(const std::wstring& key) {
+            if (key.empty()) return false;
+            const ULONGLONG now = GetTickCount64();
+            std::lock_guard lock(mutex);
+            auto it = map.find(key);
+            if (it == map.end()) return false;
+            if (now >= it->second && (now - it->second) < kTtlMs) {
+                return true;
+            }
+            map.erase(it);
+            return false;
+        }
+
+        void recordMiss(const std::wstring& key) {
+            if (key.empty()) return;
+            const ULONGLONG now = GetTickCount64();
+            std::lock_guard lock(mutex);
+            if (map.size() >= kCapacity && map.find(key) == map.end()) {
+                map.clear();
+            }
+            map[key] = now;
+        }
+    };
+    static BoundedNegativeTickCache s_processIconMissCache;
 
     auto normalizeIconCacheKey = [](std::wstring raw) -> std::wstring {
         raw = WinUtils::toLower(std::move(raw));
@@ -1595,7 +1626,7 @@ void registerSystemHandlers(MessageBridge& bridge) {
                 if (s_processPathCache.get(lowerExe, cachedPathUtf8)) {
                     q.resolvedPath = WinUtils::utf8ToWstring(cachedPathUtf8);
                 }
-            } else {
+            } else if (!s_processIconMissCache.isRecentlyMissed(lowerExe)) {
                 needSnapshotLookup.insert(lower);
                 needSnapshotLookup.insert(lowerExe);
             }
@@ -1627,7 +1658,7 @@ void registerSystemHandlers(MessageBridge& bridge) {
 
         // 2. 合并快照结果 + App Paths / PATH 兜底，经 WinUtils 图标管线提取并写入有界缓存
         for (auto& q : items) {
-            if (q.iconDataUrl.empty()) {
+            if (q.iconDataUrl.empty() && !s_processIconMissCache.isRecentlyMissed(q.lowerWithExe)) {
                 if (auto it = snapshotPaths.find(q.lowerWithExe); it != snapshotPaths.end()) {
                     q.resolvedPath = it->second;
                 } else if (auto it2 = snapshotPaths.find(q.lowerName); it2 != snapshotPaths.end()) {
@@ -1641,7 +1672,11 @@ void registerSystemHandlers(MessageBridge& bridge) {
                     if (!q.iconDataUrl.empty()) {
                         s_processIconCache.put(q.lowerWithExe, q.iconDataUrl);
                         s_processPathCache.put(q.lowerWithExe, WinUtils::wstringToUtf8(q.resolvedPath));
+                    } else {
+                        s_processIconMissCache.recordMiss(q.lowerWithExe);
                     }
+                } else {
+                    s_processIconMissCache.recordMiss(q.lowerWithExe);
                 }
             }
             if (!q.iconDataUrl.empty()) {

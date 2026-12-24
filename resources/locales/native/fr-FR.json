@@ -1947,5 +1947,22 @@
   "Recognized {0} chars, but clipboard copy failed": "{0} caractères reconnus, mais échec de la copie dans le presse-papiers",
   "Gesture Drawn Region": "Zone tracée par geste",
   "Draw-to-Select Screenshot": "Capture par cadre de geste",
-  "Draw-to-OCR Silent Copy": "OCR silencieux avec copie par cadre de geste"
+  "Draw-to-OCR Silent Copy": "OCR silencieux avec copie par cadre de geste",
+  "Recovered {0} pin(s) from unexpected shutdown": "{0} épingle(s) récupérée(s) après un arrêt inattendu",
+  "Restored unfinished Recording Studio session": "Session inachevée du studio d'enregistrement restaurée",
+  "原位翻译||Translate": "Traduction sur place",
+  "译文||Translate": "Traduction",
+  "原文||Original": "Original",
+  "翻译中...||Translating...": "Traduction...",
+  "Translating current text...": "Traduction du texte en cours...",
+  "Showing translation — click to view original": "Traduction affichée — cliquez pour revenir à l'original",
+  "Translate text in place": "Traduire le texte sur place",
+  "Translating text...": "Traduction du texte...",
+  "Switched to original": "Revenu à l'original",
+  "Showing translation": "Affichage de la traduction",
+  "Translation failed": "Échec de la traduction, veuillez réessayer",
+  "No text to translate": "Aucun texte à traduire",
+  "Text translation failed — please retry or test connection in Settings": "Échec de la traduction du texte — réessayez ou testez la connexion dans les Paramètres",
+  "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Les touches de lettres, chiffres et symboles ne peuvent pas être liées seules ; combinez-les avec Ctrl, Alt, Win ou Maj",
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Les raccourcis utilisant uniquement Maj gênent la saisie normale ; combinez-les avec Ctrl, Alt, Win ou confirmez le forçage"
 }

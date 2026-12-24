@@ -420,13 +420,16 @@ float OcrResultWindow::textSubBarHeight(float paneWidth) const noexcept {
     if (mode == OcrViewMode::InPlace) return 0.0f;
     const bool chinese = tools3000::core::isUiLanguageChinese();
     float h = BaseTextSubBarH * m_scale;
-    // 估算 8 个紧凑动作胶囊（去空行/去空格/净化复制/简繁/替换 + 撤销/重做/还原）在当前窗格宽度下是否需要自动折为 2 行
+    // 估算紧凑动作胶囊（撤销/重做/还原/去空行/去空格/净化复制/简繁/译文/替换）在当前窗格宽度下是否需要自动折行
     if (paneWidth > 1.0f) {
         const bool showTextExtra = (mode == OcrViewMode::Text) &&
                                    (static_cast<bool>(m_onRequestSpeakTts) || static_cast<bool>(m_onRequestLookupOrSearch));
-        const float estRowW = ((chinese ? 430.0f : 560.0f) + (showTextExtra ? 96.0f : 0.0f)) * m_scale;
+        const float transW = canUseTextPaneTranslate()
+            ? (m_textPaneTrans.inFlight ? (chinese ? 61.0f : 83.0f) : (chinese ? 45.0f : 69.0f))
+            : 0.0f;
+        const float estRowW = ((chinese ? 430.0f : 560.0f) + transW + (showTextExtra ? 96.0f : 0.0f)) * m_scale;
         if (paneWidth < estRowW) {
-            h += 26.0f * m_scale;
+            h += (paneWidth < estRowW * 0.52f ? 52.0f : 26.0f) * m_scale;
         }
     }
     if (m_findReplaceVisible) {
@@ -866,45 +869,9 @@ void OcrResultWindow::showWorkbenchLoading(const cv::Mat& previewImage,
         m_anchorRect = {};
     }
 
+    resetWorkbenchRuntimeState(/*clearCallbacks=*/true);
     m_sourceImageRaw = previewCopy.empty() ? cv::Mat{} : previewCopy.clone();
-    m_translatedImageRaw.release();
     m_sourceImageBgra = ensurePremultipliedBgra(previewCopy);
-    m_translatedImageBgra.release();
-    m_ocrLines.clear();
-    m_ocrQrCodes.clear();
-    m_translation = {};
-    m_showingTranslated = false;
-    m_peekingOriginal = false;
-    m_translatingInFlight = false;
-    m_roiSelectMode = false;
-    m_isDrawingRoi = false;
-    m_roiRecognizeInFlight = false;
-    m_vlmInFlight = false;
-    cancelEditTranslatedBlock();
-    m_canvasZoom = 1.0f;
-    m_canvasPanX = 0.0f;
-    m_canvasPanY = 0.0f;
-    m_selectedCanvasLines.clear();
-    clearCanvasCharSelection();
-    m_hoverCanvasLine = -1;
-    m_hoverTranslatedBlock = -1;
-    m_hoverCanvasQr = -1;
-    m_onPinToDesktop = {};
-    m_onRequestTranslate = {};
-    m_onRequestReRecognize = {};
-    m_onRequestSpeakTts = {};
-    m_onRequestLookupOrSearch = {};
-    m_onRequestRoiReRecognize = {};
-    m_onRequestVlmOcr = {};
-    m_onDroppedImageFile = {};
-    m_onEditTranslatedBlock = {};
-    m_engineSources.clear();
-    m_btnDeepGuideRect = {};
-    m_btnDeepGuideDismissRect = {};
-    m_hoverDeepGuide = false;
-    m_hoverDeepGuideDismiss = false;
-    m_pressedDeepGuide = false;
-    m_pressedDeepGuideDismiss = false;
     m_waitingDeepOcrUpgrade = false;
     m_deepOcrRerunInFlight = false;
     ++m_deepOcrRerunGeneration;
@@ -926,6 +893,7 @@ void OcrResultWindow::showWorkbenchLoading(const cv::Mat& previewImage,
     } else {
         rebuildTextLayout();
     }
+    syncImeState(true);
     if (!alreadyVisible) {
         m_showTime = GetTickCount64();
         m_currentAlpha = 0.0f;
@@ -974,6 +942,7 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
         m_anchorRect = {};
     }
 
+    resetWorkbenchRuntimeState(/*clearCallbacks=*/false);
     m_sourceImageRaw = payload.sourceImage.empty() ? cv::Mat{} : payload.sourceImage.clone();
     m_sourceImageBgra = ensurePremultipliedBgra(payload.sourceImage);
     m_ocrLines = payload.lines;
@@ -982,19 +951,12 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
     m_translatedImageRaw = m_translation.translatedImage.empty() ? cv::Mat{} : m_translation.translatedImage.clone();
     m_translatedImageBgra = ensurePremultipliedBgra(m_translation.translatedImage);
     m_showingTranslated = payload.autoOpenTranslated && m_translation.valid();
-    m_peekingOriginal = false;
     if (m_showingTranslated && m_viewMode == OcrViewMode::Text && !m_sourceImageBgra.empty()) {
         m_viewMode = OcrViewMode::InPlace;
     }
-    m_translatingInFlight = false;
-    m_translateRequestId = 0;
-    m_roiSelectMode = false;
-    m_isDrawingRoi = false;
-    m_roiRecognizeInFlight = false;
-    m_vlmInFlight = false;
-    cancelEditTranslatedBlock();
     m_onPinToDesktop = payload.onPinToDesktop;
     m_onRequestTranslate = payload.onRequestTranslate;
+    m_onRequestTranslateText = payload.onRequestTranslateText;
     m_onRequestReRecognize = payload.onRequestReRecognize;
     m_onRequestSpeakTts = payload.onRequestSpeakTts;
     m_onRequestLookupOrSearch = payload.onRequestLookupOrSearch;
@@ -1003,27 +965,12 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
     m_onDroppedImageFile = payload.onDroppedImageFile;
     m_onEditTranslatedBlock = payload.onEditTranslatedBlock;
     m_engineSources = payload.engineSources;
-    m_btnDeepGuideRect = {};
-    m_btnDeepGuideDismissRect = {};
-    m_hoverDeepGuide = false;
-    m_hoverDeepGuideDismiss = false;
-    m_pressedDeepGuide = false;
-    m_pressedDeepGuideDismiss = false;
     const bool wasAutoRerun = m_deepOcrRerunInFlight;
     m_deepOcrRerunInFlight = false;
     if (!wasAutoRerun) {
         ++m_deepOcrRerunGeneration;
         m_waitingDeepOcrUpgrade = false;
     }
-    m_canvasZoom = 1.0f;
-    m_canvasPanX = 0.0f;
-    m_canvasPanY = 0.0f;
-    m_selectedCanvasLines.clear();
-    clearCanvasCharSelection();
-    m_hoverCanvasLine = -1;
-    m_hoverTranslatedBlock = -1;
-    m_hoverCanvasQr = -1;
-    m_isMarqueeSelecting = false;
 
     auto result = payload.fullText.empty()
         ? collectOcrPageText(m_ocrLines, m_ocrQrCodes)
@@ -1076,6 +1023,7 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
     }
 
     updatePlacement();
+    syncImeState(true);
     if (!alreadyVisible) {
         m_showTime = GetTickCount64();
         m_currentAlpha = 0.0f;
@@ -1586,6 +1534,7 @@ bool OcrResultWindow::applyRegexReplace(const std::string& pattern, const std::s
 void OcrResultWindow::toggleFindReplaceBar(bool visible) {
     if (m_findReplaceVisible == visible) return;
     m_findReplaceVisible = visible;
+    syncImeState(false);
     if (visible) {
         m_findFocusField = 0;
         if (effectiveViewMode() == OcrViewMode::InPlace) {
@@ -1647,6 +1596,10 @@ bool OcrResultWindow::triggerRoiReRecognize(const cv::Rect& imageRoi) {
                 }
             }
             if (ok && !finalText.empty()) {
+                if (m_textPaneTrans.showingTranslated) {
+                    exitTextPaneTranslationToOriginal(false);
+                }
+                resetTextPaneTranslationState();
                 const auto outcome = m_document.applyRoiReRecognize(roi, lines, finalText);
                 if (outcome.changed) {
                     const std::string copyText = m_document.isMergeParagraphsEnabled()
@@ -1710,6 +1663,10 @@ bool OcrResultWindow::triggerVlmOcr(int vlmMode) {
             }
             const bool chinese = tools3000::core::isUiLanguageChinese();
             if (ok && !md.empty()) {
+                if (m_textPaneTrans.showingTranslated) {
+                    exitTextPaneTranslationToOriginal(false);
+                }
+                resetTextPaneTranslationState();
                 m_document.replaceWithAiText(md);
                 clearSelection();
                 if (m_viewMode == OcrViewMode::InPlace) {
@@ -1742,7 +1699,10 @@ bool OcrResultWindow::triggerVlmOcr(int vlmMode) {
 }
 
 std::string OcrResultWindow::resolveActiveFocusTextUtf8() const {
-    if (isShowingTranslated() && !m_translation.translatedText.empty()) {
+    if (isTextPaneShowingTranslated()) {
+        return hasSelection() ? selectedTextUtf8() : m_document.textUtf8();
+    }
+    if (effectiveViewMode() == OcrViewMode::InPlace && isShowingTranslated() && !m_translation.translatedText.empty()) {
         return m_translation.translatedText;
     }
     const std::string canvasSel = selectedInPlaceTextUtf8();
@@ -1832,6 +1792,7 @@ bool OcrResultWindow::switchToHistory(size_t index) {
     payload.autoOpenTranslated = false;
     payload.onPinToDesktop = m_onPinToDesktop;
     payload.onRequestTranslate = m_onRequestTranslate;
+    payload.onRequestTranslateText = m_onRequestTranslateText;
     payload.onRequestReRecognize = m_onRequestReRecognize;
     payload.onRequestSpeakTts = m_onRequestSpeakTts;
     payload.onRequestLookupOrSearch = m_onRequestLookupOrSearch;
@@ -1893,6 +1854,7 @@ bool OcrResultWindow::beginEditTranslatedBlock(size_t blockIndex) {
     m_inlineEditText = tools3000::core::WinUtils::utf8ToWstring(m_translation.translatedBlocks[blockIndex].text);
     m_inlineEditCaret = m_inlineEditText.size();
     m_inlineEditSelectAll = true;
+    syncImeState(false);
     if (m_hwnd && IsWindowVisible(m_hwnd)) render();
     return true;
 }
@@ -1909,6 +1871,7 @@ bool OcrResultWindow::commitEditTranslatedBlock(const std::string& newTranslated
     m_inlineEditCaret = 0;
     m_inlineEditSelectAll = false;
     m_inlineEditBoxRect = {};
+    syncImeState(false);
 
     if (m_onEditTranslatedBlock && !m_translatedImageRaw.empty() && !m_sourceImageRaw.empty()) {
         cv::Mat updated = m_onEditTranslatedBlock(m_translatedImageRaw, m_sourceImageRaw, idx, newTranslatedText);
@@ -1948,6 +1911,7 @@ void OcrResultWindow::cancelEditTranslatedBlock() {
     m_inlineEditCaret = 0;
     m_inlineEditSelectAll = false;
     m_inlineEditBoxRect = {};
+    syncImeState(false);
     if (m_hwnd && IsWindowVisible(m_hwnd)) render();
 }
 
@@ -2028,6 +1992,9 @@ void OcrResultWindow::executeActionPill(WorkbenchActionId id, const D2D1_RECT_F&
             break;
         case WorkbenchActionId::RestoreOriginal:
             restoreOriginalText();
+            break;
+        case WorkbenchActionId::ToggleTextTranslation:
+            toggleTextPaneTranslation();
             break;
     }
 }
@@ -2357,6 +2324,26 @@ void OcrResultWindow::renderTextSubToolbar(const D2D1_RECT_F& textPaneArea, bool
              tools3000::core::trWCstrFor(chinese, L"简繁", L"Simp/Trad"),
              chinese ? 40.0f : 68.0f, false, true,
              tools3000::core::trWCstrFor(chinese, L"简体/繁体中文互转", L"Convert Simplified/Traditional Chinese"));
+    if (canUseTextPaneTranslate()) {
+        const bool transInFlight = m_textPaneTrans.inFlight;
+        const bool transActive = m_textPaneTrans.showingTranslated;
+        const bool transEnabled = transInFlight || transActive || !m_document.textUtf8().empty();
+        const wchar_t* transLabel = transInFlight
+            ? tools3000::core::trWCstrFor(chinese, L"翻译中...", L"Translating...")
+            : (transActive
+                ? tools3000::core::trWCstrFor(chinese, L"原文", L"Original")
+                : tools3000::core::trWCstrFor(chinese, L"译文", L"Translate"));
+        const wchar_t* transTip = transInFlight
+            ? tools3000::core::trWCstrFor(chinese, L"正在翻译当前文本...", L"Translating current text...")
+            : (transActive
+                ? tools3000::core::trWCstrFor(chinese, L"当前显示译文，点击切回原文", L"Showing translation — click to view original")
+                : tools3000::core::trWCstrFor(chinese, L"就地翻译当前文本", L"Translate text in place"));
+        const float transBtnW = transInFlight
+            ? (chinese ? 56.0f : 78.0f)
+            : (transActive ? (chinese ? 40.0f : 56.0f) : (chinese ? 40.0f : 64.0f));
+        emitPill(WorkbenchActionId::ToggleTextTranslation,
+                 transLabel, transBtnW, transInFlight || transActive, transEnabled, transTip);
+    }
     emitPill(WorkbenchActionId::ToggleFindReplace,
              tools3000::core::trWCstrFor(chinese, L"查找替换", L"Replace"),
              chinese ? 58.0f : 58.0f, m_findReplaceVisible, true,

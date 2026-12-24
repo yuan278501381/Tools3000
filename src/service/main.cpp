@@ -31,6 +31,7 @@
 #include <unordered_set>
 #include <nlohmann/json.hpp>
 #include "MftParser.h"
+#include "../common/AtomicFile.h"
 #include "FolderIndexPipeHandlers.h"
 #include "SensitivePathGuard.h"
 #include "ServiceLifecyclePolicy.h"
@@ -48,6 +49,8 @@
 #include "SearchRequestLimits.h"
 #include "ViewportSession.h"
 #include "content/ContentSearchEngine.h"
+#include "content/ContentSearchPolicy.h"
+#include "content/ContentPlanCache.h"
 #include "content/ContentMatchUtils.h"
 #include "content/ContentTextCache.h"
 #include "db/RunHistoryManager.h"
@@ -100,71 +103,27 @@ std::wstring g_CustomDbDir;
 
 namespace {
 
-struct AdaptiveContentIoState {
-    std::atomic<uint32_t> targetWorkers{0};
-    std::atomic<bool> useBackgroundIo{false};
-};
-
-struct CachedContentCandidatePlan {
-    uint64_t planId = 0;
-    std::string signature;
-    std::shared_ptr<const std::vector<ContentCandidate>> candidates;
-    size_t baseCursorOffset = 0;
-    std::chrono::steady_clock::time_point createdAt{};
-    std::shared_ptr<AdaptiveContentIoState> ioState;
-};
-
-struct ProgressivePlanAnchorState {
-    uint64_t planId = 0;
-    std::string signature;
-    std::unordered_set<std::wstring> scannedNormPaths;
-    std::chrono::steady_clock::time_point updatedAt{};
-};
-
-struct CachedBothNameRemainder {
-    uint64_t planId = 0;
-    std::string signature;
-    std::vector<SearchResult> remainingNames;
-    size_t nextOffset = 0;
-    std::chrono::steady_clock::time_point updatedAt{};
-};
-
-constexpr size_t MaxCachedContentPlans = 4;
-constexpr size_t MaxPlanAnchorStates = 4;
-constexpr auto ContentPlanCacheTtl = std::chrono::seconds(90);
+using tools3000::service::content::AdaptiveContentIoState;
+using tools3000::service::content::CachedContentCandidatePlan;
 constexpr size_t ProgressiveFollowupMaxBatchHits = 60;
 
-std::mutex g_ContentPlanCacheMutex;
-std::vector<CachedContentCandidatePlan> g_ContentPlanCache;
-std::vector<ProgressivePlanAnchorState> g_PlanAnchorStates;
-std::vector<CachedBothNameRemainder> g_BothNameRemainders;
-std::atomic<uint64_t> g_NextContentPlanId{1};
+tools3000::service::content::ContentPlanCacheStore g_ContentPlanStore;
 
 std::wstring normalizeCandidatePathKey(std::wstring_view path) {
-    std::wstring norm;
-    norm.reserve(path.size());
-    for (wchar_t ch : path) {
-        norm.push_back(tools3000::service::pipe_auth::foldAsciiOrWideLower(ch));
+    return tools3000::service::content::normalizeContentCandidatePathKey(path);
+}
+
+void invalidateContentPlanCache(
+    tools3000::service::content::ContentPlanInvalidationReason reason =
+        tools3000::service::content::ContentPlanInvalidationReason::VolumeMountOrUnload) {
+    (void)g_ContentPlanStore.invalidate(reason);
+}
+
+void clearAllContentCachesForTrim(bool clearSlowFileBreaker = false) {
+    g_ContentPlanStore.clearAllForTrim();
+    if (clearSlowFileBreaker) {
+        tools3000::service::content::SlowFileCircuitBreaker::instance().clear();
     }
-    return norm;
-}
-
-void invalidateContentPlanCache() {
-    std::lock_guard<std::mutex> lock(g_ContentPlanCacheMutex);
-    // Clear cached candidate vectors so USN file additions/deletions take effect,
-    // while retaining `g_PlanAnchorStates` so in-flight progressive queries re-anchor
-    // cleanly without skipping or duplicating documents (`MED-16`).
-    g_ContentPlanCache.clear();
-}
-
-void clearAllContentCachesForTrim() {
-    std::lock_guard<std::mutex> lock(g_ContentPlanCacheMutex);
-    g_ContentPlanCache.clear();
-    g_ContentPlanCache.shrink_to_fit();
-    g_PlanAnchorStates.clear();
-    g_PlanAnchorStates.shrink_to_fit();
-    g_BothNameRemainders.clear();
-    g_BothNameRemainders.shrink_to_fit();
 }
 
 enum class ServiceMemoryMode : int {
@@ -192,6 +151,7 @@ std::atomic<int> g_MemoryMode{static_cast<int>(ServiceMemoryMode::IdleTrim)};
 std::atomic<uint32_t> g_IdleTrimMinutes{2};
 std::atomic<uint32_t> g_IdleStopMinutes{30};
 std::atomic<uint64_t> g_LastUserActivityTick{0};
+std::atomic<uint64_t> g_ActivityEpoch{0};
 std::atomic<uint64_t> g_LastTrimmedAtMs{0};
 std::atomic<uint64_t> g_LastTrimMonotonicTick{0};
 std::atomic<bool> g_TrimmedDuringIdle{false};
@@ -240,12 +200,15 @@ size_t flushAllPendingUsnChanges() {
         }
     }
     if (totalFlushed > 0) {
-        invalidateContentPlanCache();
+        // 日常后台增量 USN flush 绝不误杀进行中的渐进 planId 缓存（由 90s TTL 自然刷新）
+        invalidateContentPlanCache(
+            tools3000::service::content::ContentPlanInvalidationReason::RoutineUsnFlush);
     }
     return totalFlushed;
 }
 
 void markUserActivity() noexcept {
+    g_ActivityEpoch.fetch_add(1, std::memory_order_acq_rel);
     g_LastUserActivityTick.store(GetTickCount64(), std::memory_order_release);
     const bool wasTrimmed = g_TrimmedDuringIdle.exchange(false, std::memory_order_acq_rel);
     if (wasTrimmed) {
@@ -294,195 +257,47 @@ PersistenceDeltaMetrics computePersistenceDeltaMetrics(
 }
 
 std::optional<CachedContentCandidatePlan> lookupCachedContentPlan(
-    uint64_t planId,
-    std::string_view signature
-) {
-    if (planId == 0) return std::nullopt;
-    const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(g_ContentPlanCacheMutex);
-    for (auto it = g_ContentPlanCache.begin(); it != g_ContentPlanCache.end(); ++it) {
-        if (it->planId == planId && it->signature == signature) {
-            if (now - it->createdAt > ContentPlanCacheTtl) {
-                g_ContentPlanCache.erase(it);
-                return std::nullopt;
-            }
-            auto hit = *it;
-            hit.createdAt = now;
-            g_ContentPlanCache.erase(it);
-            g_ContentPlanCache.push_back(hit);
-            return hit;
-        }
-    }
-    return std::nullopt;
+    uint64_t planId, std::string_view signature) {
+    return g_ContentPlanStore.lookupPlan(planId, signature);
 }
 
 std::unordered_set<std::wstring> lookupPlanAnchorScannedPaths(
-    uint64_t requestedPlanId,
-    std::string_view signature
-) {
-    const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(g_ContentPlanCacheMutex);
-    for (const auto& state : g_PlanAnchorStates) {
-        if ((now - state.updatedAt) <= ContentPlanCacheTtl &&
-            state.planId == requestedPlanId &&
-            state.signature == signature) {
-            return state.scannedNormPaths;
-        }
-    }
-    return {};
+    uint64_t requestedPlanId, std::string_view signature) {
+    return g_ContentPlanStore.lookupAnchorScannedPaths(requestedPlanId, signature);
 }
 
 uint64_t storeCachedContentPlan(
     std::string signature,
     std::shared_ptr<const std::vector<ContentCandidate>> candidates,
     size_t baseCursorOffset = 0,
-    std::unordered_set<std::wstring> inheritedScannedPaths = {}
-) {
-    const uint64_t id = g_NextContentPlanId.fetch_add(1, std::memory_order_relaxed);
-    const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(g_ContentPlanCacheMutex);
-    g_ContentPlanCache.erase(
-        std::remove_if(
-            g_ContentPlanCache.begin(),
-            g_ContentPlanCache.end(),
-            [&](const CachedContentCandidatePlan& entry) {
-                return (now - entry.createdAt) > ContentPlanCacheTtl ||
-                       entry.signature == signature;
-            }),
-        g_ContentPlanCache.end());
-    while (g_ContentPlanCache.size() >= MaxCachedContentPlans) {
-        g_ContentPlanCache.erase(g_ContentPlanCache.begin());
-    }
-    g_ContentPlanCache.push_back(CachedContentCandidatePlan{
-        id,
-        signature,
-        std::move(candidates),
-        baseCursorOffset,
-        now,
-        std::make_shared<AdaptiveContentIoState>()
-    });
-
-    g_PlanAnchorStates.erase(
-        std::remove_if(
-            g_PlanAnchorStates.begin(),
-            g_PlanAnchorStates.end(),
-            [&](const ProgressivePlanAnchorState& s) {
-                return (now - s.updatedAt) > ContentPlanCacheTtl;
-            }),
-        g_PlanAnchorStates.end());
-    while (g_PlanAnchorStates.size() >= MaxPlanAnchorStates) {
-        g_PlanAnchorStates.erase(g_PlanAnchorStates.begin());
-    }
-    g_PlanAnchorStates.push_back(ProgressivePlanAnchorState{
-        id,
-        std::move(signature),
-        std::move(inheritedScannedPaths),
-        now
-    });
-    return id;
+    std::unordered_set<std::wstring> inheritedScannedPaths = {}) {
+    return g_ContentPlanStore.storePlan(
+        std::move(signature), std::move(candidates), baseCursorOffset, std::move(inheritedScannedPaths));
 }
 
 void recordPlanScannedRange(
     uint64_t planId,
     const std::vector<ContentCandidate>& candidates,
     size_t localStart,
-    size_t localEnd
-) {
-    if (planId == 0 || localStart >= localEnd || localStart >= candidates.size()) return;
-    const size_t clampedEnd = (std::min)(localEnd, candidates.size());
-    const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(g_ContentPlanCacheMutex);
-    for (auto& state : g_PlanAnchorStates) {
-        if (state.planId == planId) {
-            for (size_t idx = localStart; idx < clampedEnd; ++idx) {
-                if (state.scannedNormPaths.size() < 100000) {
-                    state.scannedNormPaths.insert(normalizeCandidatePathKey(candidates[idx].fullPath));
-                }
-            }
-            state.updatedAt = now;
-            break;
-        }
-    }
+    size_t localEnd,
+    const std::unordered_set<size_t>* deferredExcluded = nullptr,
+    const std::vector<size_t>* extraCompletedIndices = nullptr) {
+    g_ContentPlanStore.recordScannedRange(
+        planId, candidates, localStart, localEnd, deferredExcluded, extraCompletedIndices);
 }
 
 void storeBothModeNameRemainder(
-    uint64_t planId,
-    std::string signature,
-    std::vector<SearchResult> remainingNames,
-    size_t nextOffset
-) {
-    if (planId == 0 || nextOffset >= remainingNames.size()) return;
-    const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(g_ContentPlanCacheMutex);
-    g_BothNameRemainders.erase(
-        std::remove_if(
-            g_BothNameRemainders.begin(),
-            g_BothNameRemainders.end(),
-            [&](const CachedBothNameRemainder& item) {
-                return (now - item.updatedAt) > ContentPlanCacheTtl ||
-                       item.planId == planId ||
-                       item.signature == signature;
-            }),
-        g_BothNameRemainders.end());
-    while (g_BothNameRemainders.size() >= MaxCachedContentPlans) {
-        g_BothNameRemainders.erase(g_BothNameRemainders.begin());
-    }
-    g_BothNameRemainders.push_back(CachedBothNameRemainder{
-        planId,
-        std::move(signature),
-        std::move(remainingNames),
-        nextOffset,
-        now
-    });
+    uint64_t planId, std::string signature, std::vector<SearchResult> remainingNames, size_t nextOffset) {
+    g_ContentPlanStore.storeBothRemainder(planId, std::move(signature), std::move(remainingNames), nextOffset);
 }
 
 void rebindBothModeNameRemainderPlanId(uint64_t oldPlanId, uint64_t newPlanId, std::string_view signature) {
-    if (oldPlanId == 0 || newPlanId == 0 || oldPlanId == newPlanId) return;
-    std::lock_guard<std::mutex> lock(g_ContentPlanCacheMutex);
-    for (auto& entry : g_BothNameRemainders) {
-        if (entry.planId == oldPlanId && entry.signature == signature) {
-            entry.planId = newPlanId;
-            entry.updatedAt = std::chrono::steady_clock::now();
-            break;
-        }
-    }
+    g_ContentPlanStore.rebindBothRemainderPlanId(oldPlanId, newPlanId, signature);
 }
 
 std::vector<SearchResult> consumeBothModeNameRemainder(
-    uint64_t planId,
-    std::string_view signature,
-    size_t maxCount,
-    bool& outHasMoreNames
-) {
-    outHasMoreNames = false;
-    std::vector<SearchResult> slice;
-    if (planId == 0) return slice;
-    const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(g_ContentPlanCacheMutex);
-    for (auto it = g_BothNameRemainders.begin(); it != g_BothNameRemainders.end(); ++it) {
-        if ((it->planId == planId || it->signature == signature) && it->signature == signature) {
-            if ((now - it->updatedAt) > ContentPlanCacheTtl ||
-                it->nextOffset >= it->remainingNames.size()) {
-                g_BothNameRemainders.erase(it);
-                return slice;
-            }
-            const size_t avail = it->remainingNames.size() - it->nextOffset;
-            const size_t take = (std::min)(maxCount, avail);
-            slice.reserve(take);
-            for (size_t i = 0; i < take; ++i) {
-                slice.push_back(it->remainingNames[it->nextOffset + i]);
-            }
-            it->nextOffset += take;
-            it->updatedAt = now;
-            if (it->nextOffset < it->remainingNames.size()) {
-                outHasMoreNames = true;
-            } else {
-                g_BothNameRemainders.erase(it);
-            }
-            return slice;
-        }
-    }
-    return slice;
+    uint64_t planId, std::string_view signature, size_t maxCount, bool& outHasMoreNames) {
+    return g_ContentPlanStore.consumeBothRemainder(planId, signature, maxCount, outHasMoreNames);
 }
 
 std::wstring expandQueryEnvForClient(
@@ -540,16 +355,59 @@ std::filesystem::path getServiceExeDirectory() {
     return {};
 }
 
+std::filesystem::path detectPortableDataDirBesideServiceExe() {
+    const std::filesystem::path exeDir = getServiceExeDirectory();
+    if (exeDir.empty()) {
+        return {};
+    }
+    std::error_code ec;
+    if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) {
+        return exeDir / L".tools3000";
+    }
+    ec.clear();
+    if (std::filesystem::is_directory(exeDir / L"data", ec)) {
+        return exeDir / L"data";
+    }
+    ec.clear();
+    if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) {
+        return exeDir / L"portable_data";
+    }
+    ec.clear();
+    if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
+        !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
+        return exeDir / L"data";
+    }
+    return {};
+}
+
 std::wstring resolveServiceDbPath() {
-    // CRIT-05: SCM LocalSystem service always keeps its snapshot in its own protected profile directory.
-    if (tools3000::service::pipe_auth::isCurrentProcessLocalSystem()) {
+    const bool isLocalSystem = tools3000::service::pipe_auth::isCurrentProcessLocalSystem();
+
+    // CRIT-05: Standard installed SCM LocalSystem service keeps its snapshot in its own protected
+    // profile directory; however, if the service binary explicitly resides in a portable directory
+    // (`.tools3000` / `data` / `portable_data` / `portable.flag` without `unins000.exe`) and passes
+    // reparse-point safety checks, keep the snapshot beside the portable installation instead of
+    // leaking hundreds of megabytes into `C:\Windows\System32\config\systemprofile`.
+    if (isLocalSystem) {
+        const std::filesystem::path portableDir = detectPortableDataDirBesideServiceExe();
+        if (!portableDir.empty() &&
+            !tools3000::common::pathContainsReparsePoint(portableDir.wstring()) &&
+            tools3000::common::ensureDirectorySafeNoReparse(portableDir.wstring())) {
+            return (portableDir / L"Tools3000.db").wstring();
+        }
         return L"";
     }
 
-    auto makeDbPathInDir = [](const std::filesystem::path& dir) -> std::wstring {
+    auto makeDbPathInDir = [](const std::filesystem::path& dir, bool syncEnvRoot) -> std::wstring {
         if (dir.empty()) return L"";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
+        if (syncEnvRoot && dir.is_absolute()) {
+            const DWORD existingLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
+            if (existingLen <= 1) {
+                (void)SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", dir.c_str());
+            }
+        }
         return (dir / L"Tools3000.db").wstring();
     };
 
@@ -557,7 +415,7 @@ std::wstring resolveServiceDbPath() {
     if (!g_CustomDbDir.empty()) {
         const std::filesystem::path argPath(g_CustomDbDir);
         if (argPath.is_absolute()) {
-            return makeDbPathInDir(argPath);
+            return makeDbPathInDir(argPath, /*syncEnvRoot=*/true);
         }
         spdlog::warn("Ignoring non-absolute --db-dir argument");
     }
@@ -570,31 +428,15 @@ std::wstring resolveServiceDbPath() {
         if (copied > 0 && copied < envLen) {
             const std::filesystem::path envPath(std::wstring(envBuf.data(), copied));
             if (envPath.is_absolute()) {
-                return makeDbPathInDir(envPath);
+                return makeDbPathInDir(envPath, /*syncEnvRoot=*/false);
             }
         }
     }
 
     // 3. Standalone portable auto-detection next to Tools3000_Service.exe.
-    const std::filesystem::path exeDir = getServiceExeDirectory();
-    if (!exeDir.empty()) {
-        std::error_code ec;
-        if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) {
-            return makeDbPathInDir(exeDir / L".tools3000");
-        }
-        ec.clear();
-        if (std::filesystem::is_directory(exeDir / L"data", ec)) {
-            return makeDbPathInDir(exeDir / L"data");
-        }
-        ec.clear();
-        if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) {
-            return makeDbPathInDir(exeDir / L"portable_data");
-        }
-        ec.clear();
-        if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
-            !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
-            return makeDbPathInDir(exeDir / L"data");
-        }
+    const std::filesystem::path portableDir = detectPortableDataDirBesideServiceExe();
+    if (!portableDir.empty()) {
+        return makeDbPathInDir(portableDir, /*syncEnvRoot=*/true);
     }
 
     return L"";
@@ -754,7 +596,8 @@ void unloadVolumeKeysAsync(const std::vector<std::string>& keys, const char* rea
         }
     }
     if (!removed.empty()) {
-        invalidateContentPlanCache();
+        invalidateContentPlanCache(
+            tools3000::service::content::ContentPlanInvalidationReason::VolumeMountOrUnload);
         std::lock_guard<std::mutex> workerLock(g_DynamicWorkerThreadsMutex);
         g_DynamicWorkerThreads.emplace_back([toDrop = std::move(removed)]() mutable {
             for (auto& p : toDrop) if (p) p->StopListening();
@@ -801,7 +644,10 @@ tools3000::service::folder_pipe::FolderIndexPipeContext makeFolderPipeContext() 
         &g_ParsersMutex,
         &g_MftParsers,
         []() { return snapshotParsers(); },
-        []() { invalidateContentPlanCache(); },
+        []() {
+            invalidateContentPlanCache(
+                tools3000::service::content::ContentPlanInvalidationReason::VolumeMountOrUnload);
+        },
         [](const std::string& volumeKey) { g_VolumeNotifyRegistry.unregisterVolumeKey(volumeKey); }
     };
 }
@@ -856,7 +702,8 @@ bool mountDynamicVolumeDescriptorAsync(const tools3000::common::volume_mount::Vo
                     g_AcceptBackgroundJobs.load(std::memory_order_acquire)) {
                     parser->StartListening();
                 }
-                invalidateContentPlanCache();
+                invalidateContentPlanCache(
+                    tools3000::service::content::ContentPlanInvalidationReason::VolumeMountOrUnload);
                 spdlog::info("Dynamically indexed volume {}", volKey);
             } catch (const std::exception& e) {
                 spdlog::error("Dynamic indexing failed on volume {}: {}", volKey, e.what());
@@ -1051,7 +898,8 @@ void DeviceHotplugWatcherThread() {
 
 void stopBackgroundJobs() {
     g_AcceptBackgroundJobs.store(false, std::memory_order_release);
-    invalidateContentPlanCache();
+    invalidateContentPlanCache(
+        tools3000::service::content::ContentPlanInvalidationReason::ServiceShutdown);
     for (auto& parser : snapshotParsers()) {
         if (parser) parser->requestStop();
     }
@@ -1133,13 +981,6 @@ std::atomic<uint64_t> g_LastSnapshotSavedTick{0};
 std::atomic<uint64_t> g_LastFullCompactTick{0};
 
 void PerformGentlePostWorkTrim(const char* reason) {
-    if (!g_IsRunning.load(std::memory_order_acquire) ||
-        g_InFlightUserQueries.load(std::memory_order_acquire) > 0 ||
-        g_RebuildInProgress.load(std::memory_order_acquire) ||
-        g_InitialIndexWorkers.load(std::memory_order_acquire) > 0 ||
-        g_DynamicIndexWorkers.load(std::memory_order_acquire) > 0) {
-        return;
-    }
     const auto mode = static_cast<ServiceMemoryMode>(g_MemoryMode.load(std::memory_order_acquire));
     if (mode == ServiceMemoryMode::FullResident) {
         return;
@@ -1150,16 +991,43 @@ void PerformGentlePostWorkTrim(const char* reason) {
         return;
     }
 
+    const uint64_t startEpoch = g_ActivityEpoch.load(std::memory_order_acquire);
+    const auto shouldYield = [&]() noexcept {
+        return !tools3000::service::lifecycle::shouldContinueCooperativeTrim(
+            tools3000::service::lifecycle::CooperativeTrimCheckpointInput{
+                .isManualTrim = false,
+                .serviceRunning = g_IsRunning.load(std::memory_order_acquire),
+                .inFlightUserQueries = g_InFlightUserQueries.load(std::memory_order_acquire),
+                .rebuildInProgress = g_RebuildInProgress.load(std::memory_order_acquire),
+                .snapshotInProgress = false,
+                .initialIndexWorkers = g_InitialIndexWorkers.load(std::memory_order_acquire),
+                .dynamicIndexWorkers = g_DynamicIndexWorkers.load(std::memory_order_acquire),
+                .startActivityEpoch = startEpoch,
+                .currentActivityEpoch = g_ActivityEpoch.load(std::memory_order_acquire),
+            });
+    };
+    if (shouldYield()) {
+        return;
+    }
+
     uint64_t beforeWs = 0;
     uint64_t beforePriv = 0;
     querySelfMemoryUsage(beforeWs, beforePriv);
 
     const auto parsers = snapshotParsers();
     for (const auto& parser : parsers) {
+        if (shouldYield()) {
+            spdlog::debug("Yielded post-{} memory compact before parser shrink due to user activity",
+                          reason ? reason : "work");
+            return;
+        }
         if (!parser) continue;
         parser->shrinkIndexCapacity();
     }
 
+    if (shouldYield()) {
+        return;
+    }
     HeapCompact(GetProcessHeap(), 0);
     const ParserMemoryBreakdown breakdown = collectParserMemoryBreakdown(parsers);
     uint64_t midWs = 0;
@@ -1169,7 +1037,7 @@ void PerformGentlePostWorkTrim(const char* reason) {
     const bool evictWs =
         tools3000::service::ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
             pagefileOrDbOnHdd, false, breakdown.allPopulatedVolumesMapped, midPriv);
-    if (evictWs && g_InFlightUserQueries.load(std::memory_order_acquire) == 0) {
+    if (evictWs && !shouldYield()) {
         SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
     }
 
@@ -1308,7 +1176,8 @@ bool scheduleRebuild() {
     if (g_RebuildInProgress.exchange(true, std::memory_order_acq_rel)) return false;
     if (g_RebuildJob.joinable()) g_RebuildJob.join();
 
-    invalidateContentPlanCache();
+    invalidateContentPlanCache(
+        tools3000::service::content::ContentPlanInvalidationReason::VolumeRebuild);
     tools3000::service::launcher::AppsFolderCatalog::instance().invalidate();
     pruneRemovedVolumes();
     auto parsers = snapshotParsers();
@@ -1341,7 +1210,8 @@ bool scheduleRebuild() {
             });
         }
         for (auto& worker : workers) if (worker.joinable()) worker.join();
-        invalidateContentPlanCache();
+        invalidateContentPlanCache(
+            tools3000::service::content::ContentPlanInvalidationReason::VolumeRebuild);
         try {
             if (!stop.stop_requested()) {
                 ScopedBackgroundIoMode bgIo;
@@ -1405,16 +1275,62 @@ void RequestServiceShutdown() {
     });
 }
 
-void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
+bool PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
                               uint64_t* outAfterWs = nullptr,
                               bool isManualTrim = false) {
+    namespace lc = tools3000::service::lifecycle;
     std::lock_guard<std::mutex> trimLock(g_MemoryTrimMutex);
+
+    const uint64_t startEpoch = g_ActivityEpoch.load(std::memory_order_acquire);
+    const uint64_t trimThresholdMs =
+        static_cast<uint64_t>(g_IdleTrimMinutes.load(std::memory_order_acquire)) * 60000ULL;
+    const auto buildEligibility = [&]() noexcept {
+        return lc::IdleTrimEligibilityInput{
+            .isManualTrim = isManualTrim,
+            .serviceRunning = g_IsRunning.load(std::memory_order_acquire),
+            .searchIndexReady = g_SearchIndexReady.load(std::memory_order_acquire),
+            .isFullResidentMode =
+                static_cast<ServiceMemoryMode>(g_MemoryMode.load(std::memory_order_acquire)) ==
+                ServiceMemoryMode::FullResident,
+            .inFlightUserQueries = g_InFlightUserQueries.load(std::memory_order_acquire),
+            .rebuildInProgress = g_RebuildInProgress.load(std::memory_order_acquire),
+            .snapshotInProgress = g_SnapshotInProgress.load(std::memory_order_acquire),
+            .initialIndexWorkers = g_InitialIndexWorkers.load(std::memory_order_acquire),
+            .dynamicIndexWorkers = g_DynamicIndexWorkers.load(std::memory_order_acquire),
+            .nowTickMs = GetTickCount64(),
+            .lastUserActivityTickMs = g_LastUserActivityTick.load(std::memory_order_acquire),
+            .trimThresholdMs = trimThresholdMs,
+        };
+    };
+    const auto checkCooperativeYield = [&]() noexcept {
+        return lc::evaluateCooperativeTrimYield(lc::CooperativeTrimCheckpointInput{
+            .isManualTrim = isManualTrim,
+            .serviceRunning = g_IsRunning.load(std::memory_order_acquire),
+            .inFlightUserQueries = g_InFlightUserQueries.load(std::memory_order_acquire),
+            .rebuildInProgress = g_RebuildInProgress.load(std::memory_order_acquire),
+            .snapshotInProgress = g_SnapshotInProgress.load(std::memory_order_acquire),
+            .initialIndexWorkers = g_InitialIndexWorkers.load(std::memory_order_acquire),
+            .dynamicIndexWorkers = g_DynamicIndexWorkers.load(std::memory_order_acquire),
+            .startActivityEpoch = startEpoch,
+            .currentActivityEpoch = g_ActivityEpoch.load(std::memory_order_acquire),
+        });
+    };
+
     uint64_t beforeWs = 0;
     uint64_t beforePriv = 0;
     querySelfMemoryUsage(beforeWs, beforePriv);
     if (outBeforeWs) *outBeforeWs = beforeWs;
 
-    clearAllContentCachesForTrim();
+    // 锁内权威二次原子重检（彻底消除 Watchdog TOCTOU 竞态）
+    if (const auto entryAbort = lc::evaluateIdleTrimEligibility(buildEligibility());
+        entryAbort != lc::IdleTrimAbortReason::Allowed) {
+        if (outAfterWs) *outAfterWs = beforeWs;
+        spdlog::debug("Aborted automatic cold memory trim at lock entry (reason={})",
+                      lc::idleTrimAbortReasonToString(entryAbort));
+        return false;
+    }
+
+    clearAllContentCachesForTrim(/*clearSlowFileBreaker=*/isManualTrim);
     if (isManualTrim) {
         tools3000::service::viewport::ViewportSessionStore::instance().clearAll();
     } else {
@@ -1425,15 +1341,37 @@ void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
     tools3000::service::content::ContentTextCache::instance().clear();
     tools3000::service::launcher::AppsFolderCatalog::instance().invalidate();
 
-    // 保持所有卷的 USN 实时监听线程 100% 存活，绝不遗漏任何文件变更。
-    // 修剪前先合并残余队列并紧缩索引，再按物理盘介质决定是否归还工作集（SSD 归还，HDD 仅紧缩堆与缓存避免换页风暴），
-    // 随后启用冷态 USN 攒批队列以阻止后台写盘瞬间将主索引页反复 Fault 回工作集。
+    // 保持所有卷的 USN 实时监听线程 100% 存活，绝不遗漏任何文件变更；
+    // 逐卷拿写锁前执行合作式让权检查，一旦用户呼出搜索立即让权绝不阻塞前台查询。
     const auto parsers = snapshotParsers();
     for (const auto& parser : parsers) {
+        if (const auto yieldReason = checkCooperativeYield();
+            yieldReason != lc::IdleTrimAbortReason::Allowed) {
+            uint64_t curWs = 0;
+            uint64_t curPriv = 0;
+            querySelfMemoryUsage(curWs, curPriv);
+            if (outAfterWs) *outAfterWs = curWs;
+            spdlog::info("Cooperatively yielded cold memory trim before parser shrink (reason={})",
+                         lc::idleTrimAbortReasonToString(yieldReason));
+            return false;
+        }
         if (!parser) continue;
         parser->flushPendingUsnChanges();
         parser->releaseQueryCaches();
         parser->shrinkIndexCapacity();
+    }
+
+    // 驱逐工作集前的最终合作式让权检查点（绝不在用户刚换回热页后又抽干工作集！）
+    if (const auto preEvictAbort = checkCooperativeYield();
+        preEvictAbort != lc::IdleTrimAbortReason::Allowed ||
+        (!isManualTrim && lc::evaluateIdleTrimEligibility(buildEligibility()) != lc::IdleTrimAbortReason::Allowed)) {
+        uint64_t curWs = 0;
+        uint64_t curPriv = 0;
+        querySelfMemoryUsage(curWs, curPriv);
+        if (outAfterWs) *outAfterWs = curWs;
+        spdlog::info("Cooperatively yielded cold memory trim before working-set eviction (reason={})",
+                     lc::idleTrimAbortReasonToString(preEvictAbort));
+        return false;
     }
 
     HeapCompact(GetProcessHeap(), 0);
@@ -1446,6 +1384,11 @@ void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
         tools3000::service::ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
             pagefileOrDbOnHdd, isManualTrim, breakdown.allPopulatedVolumesMapped, midPriv);
     if (evictWs) {
+        if (!isManualTrim && checkCooperativeYield() != lc::IdleTrimAbortReason::Allowed) {
+            if (outAfterWs) *outAfterWs = midWs;
+            spdlog::info("Cooperatively yielded working-set eviction right before SetProcessWorkingSetSizeEx");
+            return false;
+        }
         SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
     }
 
@@ -1456,7 +1399,8 @@ void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
 
     g_LastTrimmedAtMs.store(currentEpochMillis(), std::memory_order_release);
     g_LastTrimMonotonicTick.store(GetTickCount64(), std::memory_order_release);
-    if (g_InFlightUserQueries.load(std::memory_order_acquire) == 0) {
+    if (checkCooperativeYield() == lc::IdleTrimAbortReason::Allowed &&
+        g_InFlightUserQueries.load(std::memory_order_acquire) == 0) {
         g_TrimmedDuringIdle.store(true, std::memory_order_release);
         for (const auto& parser : parsers) {
             if (parser) {
@@ -1474,6 +1418,7 @@ void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
         breakdown.allPopulatedVolumesMapped ? "true" : "false",
         isManualTrim ? "true" : "false",
         evictWs ? "true" : "false");
+    return true;
 }
 
 void flushHistoryAndSaveSnapshotIfNeeded(bool forceSave) {
@@ -1603,19 +1548,38 @@ void MemoryPolicyWatchdogThread() {
         const uint64_t trimThresholdMs = static_cast<uint64_t>(g_IdleTrimMinutes.load(std::memory_order_acquire)) * 60000ULL;
         const uint64_t stopThresholdMs = static_cast<uint64_t>(g_IdleStopMinutes.load(std::memory_order_acquire)) * 60000ULL;
 
+        // 实时重采样时钟与活跃状态（绝不复用 60s 持久化检查前的过期 nowTick/idleMs）
+        const auto sampleLiveIdleMs = [&]() noexcept -> uint64_t {
+            return tools3000::service::lifecycle::computeElapsedIdleMs(
+                GetTickCount64(),
+                g_LastUserActivityTick.load(std::memory_order_acquire));
+        };
+        const auto hasNoActiveWorkNow = [&]() noexcept -> bool {
+            return g_SearchIndexReady.load(std::memory_order_acquire) &&
+                   g_InFlightUserQueries.load(std::memory_order_acquire) == 0 &&
+                   !g_RebuildInProgress.load(std::memory_order_acquire) &&
+                   !g_SnapshotInProgress.load(std::memory_order_acquire) &&
+                   g_InitialIndexWorkers.load(std::memory_order_acquire) == 0 &&
+                   g_DynamicIndexWorkers.load(std::memory_order_acquire) == 0;
+        };
+
         // 闲置期高水位再修剪判定：首次达到闲置阈值立即修剪；若闲置期间被后台 USN 写盘活动
         // （如 Docker / Syncthing）再次将工作集顶回 >= 64 MiB，则按冷却间隔温和再修剪，
         // 避免常驻服务物理内存长时间飘在数百 MB 且保持 USN 监听 100% 存活。
         constexpr uint64_t kIdleRetrimWatermarkBytes = 64ULL * 1024ULL * 1024ULL;
         constexpr uint64_t kIdleRetrimMinCooldownMs = 120000ULL;
         const auto shouldRunIdleTrim = [&]() -> bool {
-            if (idleMs < trimThresholdMs) return false;
+            if (!hasNoActiveWorkNow()) return false;
+            const uint64_t liveNowTick = GetTickCount64();
+            const uint64_t liveIdleMs = tools3000::service::lifecycle::computeElapsedIdleMs(
+                liveNowTick, g_LastUserActivityTick.load(std::memory_order_acquire));
+            if (liveIdleMs < trimThresholdMs) return false;
             if (!g_TrimmedDuringIdle.load(std::memory_order_acquire)) {
                 return true;
             }
             const uint64_t lastTrimTick = g_LastTrimMonotonicTick.load(std::memory_order_acquire);
-            const uint64_t sinceLastTrimMs = (lastTrimTick > 0 && nowTick >= lastTrimTick)
-                ? (nowTick - lastTrimTick)
+            const uint64_t sinceLastTrimMs = (lastTrimTick > 0 && liveNowTick >= lastTrimTick)
+                ? (liveNowTick - lastTrimTick)
                 : trimThresholdMs;
             const uint64_t retrimCooldownMs = (std::max)(trimThresholdMs, kIdleRetrimMinCooldownMs);
             if (sinceLastTrimMs < retrimCooldownMs) {
@@ -1633,10 +1597,11 @@ void MemoryPolicyWatchdogThread() {
                 PerformServiceMemoryTrim();
             }
         } else if (mode == ServiceMemoryMode::IdleStop) {
-            if (idleMs >= stopThresholdMs) {
+            const uint64_t liveIdleMs = sampleLiveIdleMs();
+            if (hasNoActiveWorkNow() && liveIdleMs >= stopThresholdMs) {
                 spdlog::info(
                     "Search service idle for {}s under idle_stop mode (threshold {}m); flushing snapshot and stopping.",
-                    idleMs / 1000ULL,
+                    liveIdleMs / 1000ULL,
                     g_IdleStopMinutes.load(std::memory_order_acquire));
                 flushHistoryAndSaveSnapshotIfNeeded(false);
                 RequestServiceShutdown();
@@ -1945,6 +1910,10 @@ nlohmann::json ProcessSearchQuery(
                         ? vp::normalizeVolumeTokensJson(reqJson["excludeDrives"])
                         : (reqJson.contains("drives") ? vp::normalizeVolumeTokensJson(reqJson["drives"]) : std::vector<std::string>{});
                     const auto diff = g_IndexExcludeStore.updateVolumeKeys(nextExcluded);
+                    if (!diff.addedKeys.empty() || !diff.removedKeys.empty()) {
+                        invalidateContentPlanCache(
+                            tools3000::service::content::ContentPlanInvalidationReason::ExcludeConfigChanged);
+                    }
                     unloadVolumeKeysAsync(diff.addedKeys, "excluded via updateIndexExcludeDrives");
                     const size_t remounted = ensureRequestedVolumeKeysMounted(diff.removedKeys);
                     spdlog::info("Updated excluded index volumes: count={}, unloaded={}, remounted={}",
@@ -2018,6 +1987,7 @@ nlohmann::json ProcessSearchQuery(
                             {"alreadyRunning", !started && g_RebuildInProgress.load()}};
                 }
                 if (act == "catchup" || act == "sync") {
+                    ScopedInFlightUserQuery syncGuard;
                     markUserActivity();
                     const bool flushedPending = (flushAllPendingUsnChanges() > 0);
                     pruneRemovedVolumes();
@@ -2030,7 +2000,8 @@ nlohmann::json ProcessSearchQuery(
                         }
                     }
                     if (anyUpdated) {
-                        invalidateContentPlanCache();
+                        invalidateContentPlanCache(
+                            tools3000::service::content::ContentPlanInvalidationReason::ExplicitSyncCatchUp);
                         tools3000::service::launcher::AppsFolderCatalog::instance().invalidate();
                     }
                     return {{"success", true}, {"synced", true}, {"updated", anyUpdated}};
@@ -2155,6 +2126,7 @@ nlohmann::json ProcessSearchQuery(
                     };
                 }
                 if (act == "saveSnapshot") {
+                    ScopedInFlightUserQuery snapshotActionGuard;
                     markUserActivity();
                     flushAllPendingUsnChanges();
                     const auto owners = snapshotParsers();
@@ -2175,6 +2147,7 @@ nlohmann::json ProcessSearchQuery(
                     return {{"success", true}};
                 }
                 if (act == "fetchViewportPage") {
+                    ScopedInFlightUserQuery pageActiveGuard;
                     const auto pageT0 = std::chrono::steady_clock::now();
                     markUserActivity();
                     const uint64_t sid = reqJson.value("sessionId", uint64_t{0});
@@ -2228,6 +2201,7 @@ nlohmann::json ProcessSearchQuery(
                     };
                 }
                 if (act == "openViewport") {
+                    ScopedInFlightUserQuery activeGuard;
                     const auto vpT0 = std::chrono::steady_clock::now();
                     markUserActivity();
 
@@ -2336,7 +2310,6 @@ nlohmann::json ProcessSearchQuery(
                         };
                     }
 
-                    ScopedInFlightUserQuery activeGuard;
                     setAllParsersColdUsnBatching(false);
                     flushAllPendingUsnChanges();
                     if (!vpDrives.empty()) {
@@ -2740,6 +2713,7 @@ nlohmann::json ProcessSearchQuery(
         }
         wQuery = expandQueryEnvForClient(rawInput, hClientToken, isSameUserProcessSid);
     }
+    ScopedInFlightUserQuery activeQueryGuard;
     const auto overallStartTime = std::chrono::steady_clock::now();
     markUserActivity();
 
@@ -2765,7 +2739,6 @@ nlohmann::json ProcessSearchQuery(
         };
     }
 
-    ScopedInFlightUserQuery activeQueryGuard;
     // 查询执行前强制退出冷态并毫秒级批量合并待处理 USN 变更，保证 100% 实时零漏文件
     setAllParsersColdUsnBatching(false);
     flushAllPendingUsnChanges();
@@ -2938,17 +2911,20 @@ nlohmann::json ProcessSearchQuery(
     };
 
     auto runContentSearch = [&](const ContentSearchPlan& plan, size_t maxCount) -> ContentBatchOutcome {
+        namespace content_policy = tools3000::service::content;
         ContentBatchOutcome outcome;
         if (plan.contentTerms.empty() || maxCount == 0 || isCancelled()) {
             return outcome;
         }
 
-        const tools3000::service::content::ContentFormatFilter* reqFilterPtr =
+        const content_policy::ContentFormatFilter* reqFilterPtr =
             requestFormatFilter.has_value() ? &(*requestFormatFilter) : nullptr;
 
         const std::string planSignature = progressive ? buildContentPlanSignature() : std::string{};
         std::shared_ptr<const std::vector<ContentCandidate>> candidatesPtr;
         std::shared_ptr<AdaptiveContentIoState> planIoState;
+        std::shared_ptr<std::atomic<size_t>> planNextScanCursor;
+        std::shared_ptr<content_policy::DeferredHeavyIndexQueue> planDeferredHeavy;
         uint64_t activePlanId = 0;
         size_t planBaseOffset = 0;
 
@@ -2956,6 +2932,8 @@ nlohmann::json ProcessSearchQuery(
             if (auto cachedPlan = lookupCachedContentPlan(requestedPlanId, planSignature)) {
                 candidatesPtr = std::move(cachedPlan->candidates);
                 planIoState = std::move(cachedPlan->ioState);
+                planNextScanCursor = std::move(cachedPlan->nextScanCursor);
+                planDeferredHeavy = std::move(cachedPlan->deferredHeavy);
                 activePlanId = cachedPlan->planId;
                 planBaseOffset = cachedPlan->baseCursorOffset;
             }
@@ -2972,7 +2950,6 @@ nlohmann::json ProcessSearchQuery(
             candidateOpts.formatFilter = reqFilterPtr;
             candidateOpts.dialogPriorities = dialogPriorities;
             candidateOpts.maxCandidates = 300000;
-
             {
                 wchar_t pathBuf[MAX_PATH] = {};
                 if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PROFILE, hClientToken, 0, pathBuf))) {
@@ -3012,9 +2989,7 @@ nlohmann::json ProcessSearchQuery(
                 }
             }
 
-            if (isCancelled()) {
-                return outcome;
-            }
+            if (isCancelled()) return outcome;
             if (freshCandidates->empty()) {
                 if (isMidFlightRebuild) {
                     outcome.planId = requestedPlanId;
@@ -3035,116 +3010,21 @@ nlohmann::json ProcessSearchQuery(
             }
 
             constexpr size_t GlobalContentCandidateCap = 300000;
-            auto compareCandidates = [](const ContentCandidate& a, const ContentCandidate& b) {
-                if (a.priorityScore != b.priorityScore) return a.priorityScore > b.priorityScore;
-                return a.lastWriteTime > b.lastWriteTime;
-            };
             if (freshCandidates->size() > GlobalContentCandidateCap) {
                 std::nth_element(
                     freshCandidates->begin(),
                     freshCandidates->begin() + GlobalContentCandidateCap,
                     freshCandidates->end(),
-                    compareCandidates
-                );
+                    [](const ContentCandidate& a, const ContentCandidate& b) noexcept {
+                        if (a.priorityScore != b.priorityScore) return a.priorityScore > b.priorityScore;
+                        return a.lastWriteTime > b.lastWriteTime;
+                    });
                 freshCandidates->resize(GlobalContentCandidateCap);
             }
 
-            // 快慢双车道 8:1 交错调度（Fast-Lane 轻文本 / Heavy-Lane PDF·Office·IFilter）：
-            // 两车道各自保持高优先级优先，每 8 个轻文本穿插 1 个重型文档，既杜绝少数大 PDF 堵死全部线程，
-            // 又保证桌面与业务目录中的 Word/Excel/PDF 同步在首屏 1~3 秒内可见。
-            std::vector<ContentCandidate> fastLane;
-            std::vector<ContentCandidate> heavyLane;
-            fastLane.reserve(freshCandidates->size());
-            for (auto& cand : *freshCandidates) {
-                if (cand.isHeavyFormat) {
-                    heavyLane.push_back(std::move(cand));
-                } else {
-                    fastLane.push_back(std::move(cand));
-                }
-            }
-            std::stable_sort(fastLane.begin(), fastLane.end(), compareCandidates);
-            std::stable_sort(heavyLane.begin(), heavyLane.end(), compareCandidates);
-
-            freshCandidates->clear();
-            freshCandidates->reserve(fastLane.size() + heavyLane.size());
-            // 阶梯首屏冲刺交错策略：
-            // 前 1,200 个候选采用 24:1（闪电扫完核心纯文本/SQL/MD/TXT 并同步穿插高优轻型 Office/PDF），
-            // 避免第 0.5 秒被少数超大冷盘 PDF/IFilter 拖慢首屏；之后平稳过渡为 10:1 全量公平推进。
-            constexpr size_t kSprintHorizon = 1200;
-            constexpr size_t kSprintFastToHeavyStride = 24;
-            constexpr size_t kSteadyFastToHeavyStride = 10;
-            size_t fi = 0;
-            size_t hi = 0;
-            while (fi < fastLane.size() || hi < heavyLane.size()) {
-                const size_t stride = (freshCandidates->size() < kSprintHorizon)
-                    ? kSprintFastToHeavyStride
-                    : kSteadyFastToHeavyStride;
-                for (size_t k = 0; k < stride && fi < fastLane.size(); ++k) {
-                    freshCandidates->push_back(std::move(fastLane[fi++]));
-                }
-                if (hi < heavyLane.size()) {
-                    freshCandidates->push_back(std::move(heavyLane[hi++]));
-                }
-            }
-
-            // 介质分流重排（仅存在机械盘候选时生效；纯 SSD 机器 O(N) 探测后直接跳过，0 拷贝 0 排序）：
-            // SSD 候选保持原优先级与快慢车道交错顺序整体前置；HDD 候选后置并按
-            // 「物理盘 -> 目录簇（按簇内最高优先级降序）-> 路径」聚簇，将随机寻道转化为同目录连续顺序读。
-            const bool anyRotationalCandidate = std::any_of(
-                freshCandidates->begin(), freshCandidates->end(),
-                [](const ContentCandidate& c) { return c.isRotationalDisk; });
-            if (anyRotationalCandidate) {
-                std::vector<ContentCandidate> ssdPart;
-                std::vector<ContentCandidate> hddPart;
-                ssdPart.reserve(freshCandidates->size());
-                for (auto& c : *freshCandidates) {
-                    if (c.isRotationalDisk) {
-                        hddPart.push_back(std::move(c));
-                    } else {
-                        ssdPart.push_back(std::move(c));
-                    }
-                }
-                auto parentDirOf = [](const std::wstring& p) -> std::wstring_view {
-                    const size_t pos = p.find_last_of(L'\\');
-                    return pos == std::wstring::npos ? std::wstring_view(p) : std::wstring_view(p).substr(0, pos);
-                };
-                auto diskKeyOf = [](const ContentCandidate& c) -> uint64_t {
-                    return tools3000::service::rotationalDiskBucketKey(
-                        tools3000::service::ContentSliceCandidateMeta{
-                            c.isRotationalDisk, c.physicalDiskNumber, c.hasPhysicalDiskNumber});
-                };
-                std::unordered_map<std::wstring_view, double> clusterBest;
-                clusterBest.reserve(hddPart.size() / 4 + 16);
-                for (const auto& c : hddPart) {
-                    auto [it, inserted] = clusterBest.try_emplace(parentDirOf(c.fullPath), c.priorityScore);
-                    if (!inserted && c.priorityScore > it->second) it->second = c.priorityScore;
-                }
-                struct HddSortKey {
-                    uint64_t disk;
-                    double clusterBest;
-                    std::wstring_view dir;
-                    size_t idx;
-                };
-                std::vector<HddSortKey> keys;
-                keys.reserve(hddPart.size());
-                for (size_t i = 0; i < hddPart.size(); ++i) {
-                    const auto dir = parentDirOf(hddPart[i].fullPath);
-                    keys.push_back(HddSortKey{diskKeyOf(hddPart[i]), clusterBest[dir], dir, i});
-                }
-                std::stable_sort(keys.begin(), keys.end(),
-                    [&hddPart](const HddSortKey& a, const HddSortKey& b) {
-                        if (a.disk != b.disk) return a.disk < b.disk;
-                        if (a.dir != b.dir) {
-                            if (a.clusterBest != b.clusterBest) return a.clusterBest > b.clusterBest;
-                            return a.dir < b.dir;
-                        }
-                        return hddPart[a.idx].fullPath < hddPart[b.idx].fullPath;
-                    });
-                freshCandidates->clear();
-                freshCandidates->reserve(ssdPart.size() + hddPart.size());
-                for (auto& c : ssdPart) freshCandidates->push_back(std::move(c));
-                for (const auto& k : keys) freshCandidates->push_back(std::move(hddPart[k.idx]));
-            }
+            // 三层快慢分级 + 显式重格式豁免 + 介质感知目录聚簇（统一由 ContentSearchPolicy.h SSOT 裁决）
+            const bool explicitHeavyTarget = content_policy::queryExplicitlyTargetsHeavyFormat(plan.fileFilterExpr);
+            content_policy::scheduleContentCandidatesWithLanes(*freshCandidates, explicitHeavyTarget);
 
             candidatesPtr = freshCandidates;
             if (progressive) {
@@ -3156,11 +3036,17 @@ nlohmann::json ProcessSearchQuery(
                     std::move(inheritedScanned));
                 if (auto freshCached = lookupCachedContentPlan(activePlanId, planSignature)) {
                     planIoState = std::move(freshCached->ioState);
+                    planNextScanCursor = std::move(freshCached->nextScanCursor);
+                    planDeferredHeavy = std::move(freshCached->deferredHeavy);
                 }
                 if (isMidFlightRebuild) {
                     rebindBothModeNameRemainderPlanId(requestedPlanId, activePlanId, planSignature);
                 }
             }
+        }
+
+        if (!planDeferredHeavy) {
+            planDeferredHeavy = std::make_shared<content_policy::DeferredHeavyIndexQueue>();
         }
 
         const auto& textCandidates = *candidatesPtr;
@@ -3171,8 +3057,12 @@ nlohmann::json ProcessSearchQuery(
         const size_t rawRelCursor = (progressive && requestCursor > planBaseOffset)
             ? (requestCursor - planBaseOffset)
             : 0;
-        const size_t startCursor = progressive ? (std::min)(rawRelCursor, localTotal) : 0;
-        if (startCursor >= localTotal || isCancelled()) {
+        const size_t startCursor = progressive
+            ? (planNextScanCursor
+                   ? (std::min)(planNextScanCursor->load(std::memory_order_acquire), localTotal)
+                   : (std::min)(rawRelCursor, localTotal))
+            : 0;
+        if ((startCursor >= localTotal && planDeferredHeavy->empty()) || isCancelled()) {
             outcome.nextCursor = planBaseOffset + localTotal;
             outcome.hasMore = false;
             return outcome;
@@ -3185,15 +3075,15 @@ nlohmann::json ProcessSearchQuery(
             nlohmann::json item;
         };
 
-        auto& contentEngine = tools3000::service::content::ContentSearchEngine::instance();
+        auto& contentEngine = content_policy::ContentSearchEngine::instance();
+        auto& slowBreaker = content_policy::SlowFileCircuitBreaker::instance();
         std::mutex resultsMutex;
         std::vector<IndexedContentMatch> indexedResults;
+        std::mutex deferredDoneMutex;
+        std::vector<size_t> completedDeferredIndices;
         std::atomic<size_t> matchCount{0};
         std::atomic<bool> sliceBudgetReached{false};
 
-        // 硬件存储拓扑 + AIMD 延迟闭环自适应并发控制（介质精确分段，SSD 零影响红线）：
-        // - SSD 分段：精确截断于首个机械盘候选之前，安全半核起步 + AIMD 动态升挡，绝不被混入的 HDD 连坐降级；
-        // - HDD 分段：候选已按物理盘 + 目录聚簇排列，每块物理盘严格 1 线程顺序读 + 后台 I/O，杜绝磁头争抢与随机寻道。
         const unsigned int hwThreads = std::thread::hardware_concurrency();
         const uint32_t ssdInitialWorkers = std::clamp(hwThreads / 2u, 4u, 8u);
         const uint32_t ssdMaxWorkers = std::clamp((hwThreads * 2u) / 3u, 6u, 12u);
@@ -3212,39 +3102,164 @@ nlohmann::json ProcessSearchQuery(
         std::atomic<uint64_t> fastLaneCount{0};
         std::atomic<uint64_t> fastLaneTotalUs{0};
         const auto sliceStart = std::chrono::steady_clock::now();
-        size_t segmentEnd = startCursor;
         bool ranSsdSegment = false;
 
-        struct ScopedAdaptiveIoPriority {
-            bool bgModeEntered = false;
-            int prevPriority = THREAD_PRIORITY_NORMAL;
-            bool priorityLowered = false;
-            explicit ScopedAdaptiveIoPriority(bool enterBgIoMode) noexcept {
-                HANDLE hThread = GetCurrentThread();
-                if (enterBgIoMode && SetThreadPriority(hThread, THREAD_MODE_BACKGROUND_BEGIN)) {
-                    bgModeEntered = true;
-                } else {
-                    prevPriority = GetThreadPriority(hThread);
-                    if (SetThreadPriority(hThread, THREAD_PRIORITY_BELOW_NORMAL)) {
-                        priorityLowered = true;
-                    }
-                }
+        auto checkSliceBudgetReached = [&]() -> bool {
+            if (!progressive) return false;
+            if (sliceBudgetReached.load(std::memory_order_relaxed)) return true;
+            const auto sliceElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - sliceStart).count();
+            const size_t currentHits = matchCount.load(std::memory_order_relaxed);
+            const bool exceeded = (requestCursor == 0 && planBaseOffset == 0)
+                ? (currentHits >= tools3000::service::search_limits::ProgressiveFirstSliceMaxHits ||
+                   (currentHits >= 1 && sliceElapsedMs >= tools3000::service::search_limits::ProgressiveFirstSliceWithHitsMs) ||
+                   sliceElapsedMs >= tools3000::service::search_limits::ProgressiveFirstSliceEmptyBudgetMs)
+                : (currentHits >= ProgressiveFollowupMaxBatchHits ||
+                   sliceElapsedMs >= tools3000::service::search_limits::ProgressiveNextSliceBudgetMs);
+            if (exceeded) {
+                sliceBudgetReached.store(true, std::memory_order_relaxed);
             }
-            ~ScopedAdaptiveIoPriority() noexcept {
-                HANDLE hThread = GetCurrentThread();
-                if (bgModeEntered) {
-                    SetThreadPriority(hThread, THREAD_MODE_BACKGROUND_END);
-                } else if (priorityLowered && prevPriority != THREAD_PRIORITY_ERROR_RETURN) {
-                    SetThreadPriority(hThread, prevPriority);
-                }
-            }
-            ScopedAdaptiveIoPriority(const ScopedAdaptiveIoPriority&) = delete;
-            ScopedAdaptiveIoPriority& operator=(const ScopedAdaptiveIoPriority&) = delete;
+            return exceeded;
         };
 
-        // 分段循环：同一请求内 SSD 段扫完仍有预算时无缝衔接下一介质段，渐进 cursor 始终保持连续前缀
+        auto scanSingleCandidate = [&](size_t idx, bool fromDeferredQueue) {
+            const auto& item = textCandidates[idx];
+            if (fromDeferredQueue) {
+                std::lock_guard<std::mutex> lk(deferredDoneMutex);
+                completedDeferredIndices.push_back(idx);
+            }
+            try {
+                if (tools3000::service::SensitivePathGuard::isSensitiveCredentialPath(item.fullPath)) {
+                    return;
+                }
+                if (slowBreaker.hasCandidateEntry(item.fullPath)) {
+                    const auto stamp = content_policy::queryFileCacheStampByPath(item.fullPath);
+                    const uint64_t checkSize = stamp.valid ? stamp.fileSize : item.fileSize;
+                    const uint64_t checkMtime = stamp.valid ? stamp.lastWriteTime : item.lastWriteTime;
+                    if (slowBreaker.shouldSkip(item.fullPath, checkSize, checkMtime, GetTickCount64())) {
+                        return;
+                    }
+                }
+
+                const auto fileStart = std::chrono::steady_clock::now();
+                bool perFileTimedOut = false;
+                const auto perFileCancel = [&isCancelled, fileStart, &perFileTimedOut]() -> bool {
+                    if (isCancelled()) return true;
+                    const auto fileElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - fileStart).count();
+                    if (fileElapsedMs >= tools3000::service::search_limits::PerFileContentExtractBudgetMs) {
+                        perFileTimedOut = true;
+                        return true;
+                    }
+                    return false;
+                };
+
+                std::vector<content_policy::ContentSnippet> snippets;
+                const bool matched = contentEngine.searchFile(
+                    item.fullPath,
+                    plan.contentTerms,
+                    plan.caseSensitive,
+                    snippets,
+                    3,
+                    perFileCancel,
+                    reqFilterPtr);
+
+                const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - fileStart).count();
+                const int64_t fileElapsedMs = elapsedUs / 1000;
+                if (!item.isHeavyFormat) {
+                    fastLaneCount.fetch_add(1, std::memory_order_relaxed);
+                    if (elapsedUs > 0) {
+                        fastLaneTotalUs.fetch_add(static_cast<uint64_t>(elapsedUs), std::memory_order_relaxed);
+                    }
+                }
+
+                if (!matched &&
+                    fileElapsedMs >= content_policy::kSlowFileTripThresholdMs &&
+                    (!isCancelled() || perFileTimedOut)) {
+                    const auto stamp = content_policy::queryFileCacheStampByPath(item.fullPath);
+                    const uint64_t recSize = stamp.valid ? stamp.fileSize : item.fileSize;
+                    const uint64_t recMtime = stamp.valid ? stamp.lastWriteTime : item.lastWriteTime;
+                    slowBreaker.recordSlowFile(
+                        item.fullPath, recSize, recMtime,
+                        static_cast<uint64_t>(fileElapsedMs), GetTickCount64());
+                    spdlog::warn(
+                        "Slow content extraction tripped circuit breaker: ext={}, sizeBytes={}, elapsedMs={}, heavy={}, timedOut={}",
+                        content_policy::extractSanitizedExtensionUtf8(item.fileName),
+                        recSize,
+                        fileElapsedMs,
+                        item.isHeavyFormat ? "true" : "false",
+                        perFileTimedOut ? "true" : "false");
+                }
+
+                if (matched) {
+                    const auto relevance = content_policy::assessContentRelevance(
+                        snippets, plan.contentTerms, plan.caseSensitive);
+
+                    uint64_t finalSize = item.fileSize;
+                    uint64_t finalCreation = item.creationTime;
+                    uint64_t finalWrite = item.lastWriteTime;
+                    uint64_t finalAccess = 0;
+                    uint32_t finalAttrs = 0;
+                    WIN32_FILE_ATTRIBUTE_DATA attr{};
+                    if (GetFileAttributesExW(item.fullPath.c_str(), GetFileExInfoStandard, &attr)) {
+                        finalAttrs = attr.dwFileAttributes;
+                        finalSize = (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) |
+                                    static_cast<uint64_t>(attr.nFileSizeLow);
+                        finalCreation = (static_cast<uint64_t>(attr.ftCreationTime.dwHighDateTime) << 32) |
+                                        static_cast<uint64_t>(attr.ftCreationTime.dwLowDateTime);
+                        finalWrite = (static_cast<uint64_t>(attr.ftLastWriteTime.dwHighDateTime) << 32) |
+                                     static_cast<uint64_t>(attr.ftLastWriteTime.dwLowDateTime);
+                        finalAccess = (static_cast<uint64_t>(attr.ftLastAccessTime.dwHighDateTime) << 32) |
+                                      static_cast<uint64_t>(attr.ftLastAccessTime.dwLowDateTime);
+                    }
+
+                    nlohmann::json snippetsJson = nlohmann::json::array();
+                    for (const auto& snip : snippets) {
+                        snippetsJson.push_back({
+                            {"lineNumber", snip.lineNumber},
+                            {"lineContent", WStringToString(snip.lineContent)},
+                            {"matchOffset", snip.matchOffset},
+                            {"matchLength", snip.matchLength}
+                        });
+                    }
+
+                    const auto histStats = sharedHistorySnap.lookup(item.fullPath);
+                    nlohmann::json itemJson = {
+                        {"name", WStringToString(item.fileName)},
+                        {"path", WStringToString(item.fullPath)},
+                        {"isDirectory", false},
+                        {"size", finalSize},
+                        {"creationTime", finalCreation},
+                        {"lastWriteTime", finalWrite},
+                        {"lastAccessTime", finalAccess},
+                        {"attributes", finalAttrs},
+                        {"runCount", histStats.runCount},
+                        {"frecencyScore", histStats.frecencyScore},
+                        {"contentRelevanceTier", relevance.tier},
+                        {"contentRelevanceScore", relevance.score},
+                        {"snippets", std::move(snippetsJson)}
+                    };
+
+                    std::lock_guard<std::mutex> lock(resultsMutex);
+                    if (indexedResults.size() < maxCount) {
+                        indexedResults.push_back(IndexedContentMatch{
+                            idx, relevance.tier, relevance.score, std::move(itemJson)});
+                        matchCount.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            } catch (const std::exception& e) {
+                spdlog::warn("Exception while searching content (ext={}): {}",
+                             content_policy::extractSanitizedExtensionUtf8(item.fileName), e.what());
+            } catch (...) {
+                spdlog::warn("Unknown exception while searching content (ext={})",
+                             content_policy::extractSanitizedExtensionUtf8(item.fileName));
+            }
+        };
+
+        // 介质分段 + Bulkhead 舱壁并发闸门循环（重型提取严格限流 1~2 路，其余 worker 全速扫快车道）
         while (!isCancelled() &&
-               !sliceBudgetReached.load(std::memory_order_relaxed) &&
+               !checkSliceBudgetReached() &&
                matchCount.load(std::memory_order_relaxed) < maxCount) {
             const size_t segStart = nextIndex.load(std::memory_order_relaxed);
             if (segStart >= localTotal) break;
@@ -3256,163 +3271,111 @@ nlohmann::json ProcessSearchQuery(
                         c.isRotationalDisk, c.physicalDiskNumber, c.hasPhysicalDiskNumber};
                 });
             if (segPlan.sliceEndCursor <= segStart || segPlan.workerCount == 0) break;
-            segmentEnd = segPlan.sliceEndCursor;
+            const size_t segmentEnd = segPlan.sliceEndCursor;
             const bool useBackgroundIoMode = segPlan.isRotationalSlice ? true : ssdUseBackgroundIo;
             const size_t numWorkers = segPlan.isRotationalSlice ? static_cast<size_t>(1) : segPlan.workerCount;
             if (!segPlan.isRotationalSlice) ranSsdSegment = true;
 
-        tools3000::service::QueryThreadPool::instance().parallelFor(
-            numWorkers,
-            [&, hClientToken, isSameUserProcessSid, reqFilterPtr, useBackgroundIoMode](size_t workerSlot) {
-                (void)workerSlot;
-                ScopedAdaptiveIoPriority bgIoGuard(useBackgroundIoMode);
-                tools3000::service::pipe_auth::ScopedContentReadImpersonation impGuard(
-                    hClientToken, isSameUserProcessSid, effectiveClientSid);
-                if (!impGuard.isAuthorized()) {
-                    spdlog::error(
-                        "Refusing unauthenticated content search worker (sid={}, err={})",
-                        WStringToString(effectiveClientSid),
-                        impGuard.lastError()
-                    );
-                    return;
-                }
+            content_policy::HeavyFormatBulkhead heavyBulkhead(
+                content_policy::computeHeavyBulkheadLimit(numWorkers));
 
-                while (matchCount.load(std::memory_order_relaxed) < maxCount) {
-                    if (isCancelled() || sliceBudgetReached.load(std::memory_order_relaxed)) break;
-
-                    if (progressive) {
-                        const auto sliceElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - sliceStart).count();
-                        const size_t currentHits = matchCount.load(std::memory_order_relaxed);
-                        if (requestCursor == 0 && planBaseOffset == 0) {
-                            if (currentHits >= tools3000::service::search_limits::ProgressiveFirstSliceMaxHits ||
-                                (currentHits >= 1 && sliceElapsedMs >= tools3000::service::search_limits::ProgressiveFirstSliceWithHitsMs) ||
-                                sliceElapsedMs >= tools3000::service::search_limits::ProgressiveFirstSliceEmptyBudgetMs) {
-                                sliceBudgetReached.store(true, std::memory_order_relaxed);
-                                break;
-                            }
-                        } else {
-                            if (currentHits >= ProgressiveFollowupMaxBatchHits ||
-                                sliceElapsedMs >= tools3000::service::search_limits::ProgressiveNextSliceBudgetMs) {
-                                sliceBudgetReached.store(true, std::memory_order_relaxed);
-                                break;
-                            }
-                        }
+            tools3000::service::QueryThreadPool::instance().parallelFor(
+                numWorkers,
+                [&, hClientToken, isSameUserProcessSid, useBackgroundIoMode, segmentEnd](size_t) {
+                    ScopedBackgroundIoMode bgIoGuard(useBackgroundIoMode);
+                    tools3000::service::pipe_auth::ScopedContentReadImpersonation impGuard(
+                        hClientToken, isSameUserProcessSid, effectiveClientSid);
+                    if (!impGuard.isAuthorized()) {
+                        spdlog::error("Refusing unauthenticated content search worker (sid={}, err={})",
+                                      WStringToString(effectiveClientSid), impGuard.lastError());
+                        return;
                     }
 
-                    const size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
-                    if (idx >= segmentEnd) break;
-
-                    const auto& item = textCandidates[idx];
-                    try {
-                        const auto fileStart = std::chrono::steady_clock::now();
-                        const auto perFileCancel = [&isCancelled, fileStart]() -> bool {
-                            if (isCancelled()) return true;
-                            const auto fileElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now() - fileStart).count();
-                            return fileElapsedMs >= tools3000::service::search_limits::PerFileContentExtractBudgetMs;
-                        };
-
-                        if (tools3000::service::SensitivePathGuard::isSensitiveCredentialPath(item.fullPath)) {
-                            continue;
+                    const auto shouldStopWorker = [&]() -> bool {
+                        if (isCancelled() || matchCount.load(std::memory_order_relaxed) >= maxCount) {
+                            return true;
                         }
-                        std::vector<tools3000::service::content::ContentSnippet> snippets;
-                        const bool matched = contentEngine.searchFile(
-                                item.fullPath,
-                                plan.contentTerms,
-                                plan.caseSensitive,
-                                snippets,
-                                3,
-                                perFileCancel,
-                                reqFilterPtr);
-                        if (!item.isHeavyFormat) {
-                            const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                                std::chrono::steady_clock::now() - fileStart).count();
-                            fastLaneCount.fetch_add(1, std::memory_order_relaxed);
-                            if (elapsedUs > 0) {
-                                fastLaneTotalUs.fetch_add(static_cast<uint64_t>(elapsedUs), std::memory_order_relaxed);
-                            }
+                        if (checkSliceBudgetReached()) {
+                            heavyBulkhead.notifyAll();
+                            return true;
                         }
-                        if (matched) {
-                            const auto relevance = tools3000::service::content::assessContentRelevance(
-                                snippets, plan.contentTerms, plan.caseSensitive);
+                        return false;
+                    };
 
-                            uint64_t finalSize = item.fileSize;
-                            uint64_t finalCreation = item.creationTime;
-                            uint64_t finalWrite = item.lastWriteTime;
-                            uint64_t finalAccess = 0;
-                            uint32_t finalAttrs = 0;
-                            {
-                                WIN32_FILE_ATTRIBUTE_DATA attr{};
-                                if (GetFileAttributesExW(item.fullPath.c_str(), GetFileExInfoStandard, &attr)) {
-                                    finalAttrs = attr.dwFileAttributes;
-                                    finalSize = (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) |
-                                                static_cast<uint64_t>(attr.nFileSizeLow);
-                                    finalCreation = (static_cast<uint64_t>(attr.ftCreationTime.dwHighDateTime) << 32) |
-                                                    static_cast<uint64_t>(attr.ftCreationTime.dwLowDateTime);
-                                    finalWrite = (static_cast<uint64_t>(attr.ftLastWriteTime.dwHighDateTime) << 32) |
-                                                 static_cast<uint64_t>(attr.ftLastWriteTime.dwLowDateTime);
-                                    finalAccess = (static_cast<uint64_t>(attr.ftLastAccessTime.dwHighDateTime) << 32) |
-                                                  static_cast<uint64_t>(attr.ftLastAccessTime.dwLowDateTime);
+                    while (!shouldStopWorker()) {
+                        // 1. 若有延后重型队列且舱壁有余量，非阻塞优先消费 1 项
+                        if (planDeferredHeavy->approxSize() > 0u) {
+                            if (auto permit = heavyBulkhead.tryAcquire(); permit.acquired()) {
+                                size_t deferredIdx = 0;
+                                if (planDeferredHeavy->tryPop(deferredIdx)) {
+                                    scanSingleCandidate(deferredIdx, /*fromDeferredQueue=*/true);
+                                    continue;
                                 }
-                            }
-
-                            nlohmann::json snippetsJson = nlohmann::json::array();
-                            for (const auto& snip : snippets) {
-                                snippetsJson.push_back({
-                                    {"lineNumber", snip.lineNumber},
-                                    {"lineContent", WStringToString(snip.lineContent)},
-                                    {"matchOffset", snip.matchOffset},
-                                    {"matchLength", snip.matchLength}
-                                });
-                            }
-
-                            const auto histStats = sharedHistorySnap.lookup(item.fullPath);
-
-                            nlohmann::json itemJson = {
-                                {"name", WStringToString(item.fileName)},
-                                {"path", WStringToString(item.fullPath)},
-                                {"isDirectory", false},
-                                {"size", finalSize},
-                                {"creationTime", finalCreation},
-                                {"lastWriteTime", finalWrite},
-                                {"lastAccessTime", finalAccess},
-                                {"attributes", finalAttrs},
-                                {"runCount", histStats.runCount},
-                                {"frecencyScore", histStats.frecencyScore},
-                                {"contentRelevanceTier", relevance.tier},
-                                {"contentRelevanceScore", relevance.score},
-                                {"snippets", std::move(snippetsJson)}
-                            };
-
-                            std::lock_guard<std::mutex> lock(resultsMutex);
-                            if (indexedResults.size() < maxCount) {
-                                indexedResults.push_back(IndexedContentMatch{
-                                    idx,
-                                    relevance.tier,
-                                    relevance.score,
-                                    std::move(itemJson)
-                                });
-                                matchCount.fetch_add(1, std::memory_order_relaxed);
+                            } else if (planDeferredHeavy->approxSize() >=
+                                       content_policy::kMaxDeferredHeavyQueuePerSlice) {
+                                // 纯重型密集区（如显式 ext:pdf）受控等待舱壁空槽，避免队列无界膨胀
+                                auto waitPermit = heavyBulkhead.acquireOrStop(shouldStopWorker);
+                                if (!waitPermit.acquired()) break;
+                                size_t deferredIdx = 0;
+                                if (planDeferredHeavy->tryPop(deferredIdx)) {
+                                    scanSingleCandidate(deferredIdx, /*fromDeferredQueue=*/true);
+                                }
+                                continue;
                             }
                         }
-                    } catch (const std::exception& e) {
-                        spdlog::warn("Exception while searching content in {}: {}", WStringToString(item.fullPath), e.what());
-                    } catch (...) {
-                        spdlog::warn("Unknown exception while searching content in {}", WStringToString(item.fullPath));
-                    }
-                }
-            });
 
-            // 分段收尾：将越界 fetch 的原子游标精确回拨到本段上界，确保下一段从介质边界无缝续扫
+                        const size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
+                        if (idx >= segmentEnd) break;
+
+                        if (!textCandidates[idx].isHeavyFormat) {
+                            scanSingleCandidate(idx, /*fromDeferredQueue=*/false);
+                        } else if (auto permit = heavyBulkhead.tryAcquire(); permit.acquired()) {
+                            scanSingleCandidate(idx, /*fromDeferredQueue=*/false);
+                        } else {
+                            // 舱壁满载：绝不阻塞快车道 worker，压入延后队列立刻去扫下一轻文件
+                            planDeferredHeavy->push(idx);
+                        }
+                    }
+                });
+
             const size_t segFinal = (std::min)(nextIndex.load(std::memory_order_relaxed), segmentEnd);
             nextIndex.store(segFinal, std::memory_order_relaxed);
             if (segFinal < segmentEnd) break;
         }
 
-        // 切片后 AIMD 实时吞吐反馈（仅统计 Fast-Lane 纯文本单文件延迟，防止个别大 PDF/IFilter 误把 NVMe 判为慢盘降频）：
-        // 仅在本切片确实跑过 SSD 分段时反馈；HDD 分段始终硬锁单盘单线程，绝不污染 SSD 并发状态。
+        // 尾段排空：主游标到达 localTotal 后继续受 Bulkhead 舱壁限流排空延后重型队列（0 漏扫）
+        if (nextIndex.load(std::memory_order_relaxed) >= localTotal &&
+            !planDeferredHeavy->empty() &&
+            !isCancelled() &&
+            !checkSliceBudgetReached() &&
+            matchCount.load(std::memory_order_relaxed) < maxCount) {
+            const size_t drainWorkers = (std::min)(
+                content_policy::computeHeavyBulkheadLimit(static_cast<size_t>(ssdChosenWorkers)),
+                planDeferredHeavy->approxSize());
+            if (drainWorkers > 0u) {
+                tools3000::service::QueryThreadPool::instance().parallelFor(
+                    drainWorkers,
+                    [&, hClientToken, isSameUserProcessSid](size_t) {
+                        ScopedBackgroundIoMode bgIoGuard(ssdUseBackgroundIo);
+                        tools3000::service::pipe_auth::ScopedContentReadImpersonation impGuard(
+                            hClientToken, isSameUserProcessSid, effectiveClientSid);
+                        if (!impGuard.isAuthorized()) return;
+                        while (!isCancelled() &&
+                               !checkSliceBudgetReached() &&
+                               matchCount.load(std::memory_order_relaxed) < maxCount) {
+                            size_t deferredIdx = 0;
+                            if (!planDeferredHeavy->tryPop(deferredIdx)) break;
+                            scanSingleCandidate(deferredIdx, /*fromDeferredQueue=*/true);
+                        }
+                    });
+            }
+        }
+
+        // 切片后 AIMD 实时吞吐反馈（仅统计 Fast-Lane 纯文本单文件延迟，绝不被重型 IFilter 污染）
         const size_t localFinalCursor = (std::min)(nextIndex.load(std::memory_order_relaxed), localTotal);
+        if (planNextScanCursor) {
+            planNextScanCursor->store(localFinalCursor, std::memory_order_release);
+        }
         const uint32_t chosenWorkers = ssdChosenWorkers;
         if (ranSsdSegment && planIoState && localFinalCursor > startCursor) {
             const uint64_t fastCnt = fastLaneCount.load(std::memory_order_relaxed);
@@ -3438,23 +3401,26 @@ nlohmann::json ProcessSearchQuery(
                 if (a.relevanceTier != b.relevanceTier) return a.relevanceTier < b.relevanceTier;
                 if (a.relevanceScore != b.relevanceScore) return a.relevanceScore > b.relevanceScore;
                 return a.candidateIdx < b.candidateIdx;
-            }
-        );
+            });
 
         outcome.items.reserve(indexedResults.size());
         for (auto& entry : indexedResults) {
             outcome.items.push_back(std::move(entry.item));
         }
 
-        if (progressive && activePlanId != 0 && localFinalCursor > startCursor) {
-            recordPlanScannedRange(activePlanId, textCandidates, startCursor, localFinalCursor);
+        const auto pendingDeferredSet = planDeferredHeavy->snapshotPendingSet();
+        if (progressive && activePlanId != 0) {
+            recordPlanScannedRange(
+                activePlanId, textCandidates, startCursor, localFinalCursor,
+                &pendingDeferredSet, &completedDeferredIndices);
         }
-        outcome.nextCursor = planBaseOffset + localFinalCursor;
-        // `HIGH-15`: `hasMore` reflects whether unscanned content candidates remain;
-        // never clear `hasMore` merely because a slice reached `maxCount`.
+        const size_t completedLocal = (localFinalCursor > pendingDeferredSet.size())
+            ? (localFinalCursor - pendingDeferredSet.size())
+            : 0u;
+        outcome.nextCursor = planBaseOffset + completedLocal;
         outcome.hasMore = progressive &&
                           !isCancelled() &&
-                          (localFinalCursor < localTotal);
+                          (localFinalCursor < localTotal || !pendingDeferredSet.empty());
         return outcome;
     };
 

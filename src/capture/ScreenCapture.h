@@ -13,6 +13,7 @@
 #ifndef TOOLS3000_CAPTURE_SCREENCAPTURE_H
 #define TOOLS3000_CAPTURE_SCREENCAPTURE_H
 
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/WinUtils.h"
 #include <windows.h>
 #include <filesystem>
@@ -372,10 +373,10 @@ private:
     HINSTANCE m_hInstance = nullptr;
     CaptureOptions m_activeOptions;
     std::unique_ptr<DelayedCaptureController> m_delayedController;
-    std::jthread m_ocrWorker;
+    tools3000::core::ReapableThreadSlot m_ocrWorker;
     std::atomic<bool> m_ocrRunning{false};
     std::atomic<uint64_t> m_ocrGeneration{0};
-    std::jthread m_clipboardRetryWorker;
+    tools3000::core::ReapableThreadSlot m_clipboardRetryWorker;
     std::atomic<uint64_t> m_clipboardRetryGen{0};
 };
 

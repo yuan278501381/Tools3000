@@ -17,6 +17,7 @@
 #define TOOLS3000_CORE_IPC_WINDOWKITCONTROLLER_H
 
 #include "core/utils/Export.h"
+#include "core/utils/ReapableThreadSlot.h"
 
 #include <windows.h>
 
@@ -267,7 +268,7 @@ private:
     std::atomic<bool> m_pendingEditorRestoreSettings{false};
 
     std::mutex m_watchdogLifecycleMutex;
-    std::thread m_watchdogThread;
+    ReapableThreadSlot m_watchdogThread;
     std::mutex m_watchdogCvMutex;
     std::condition_variable m_watchdogCv;
     HANDLE m_watchdogWakeEvent = nullptr;

@@ -39,9 +39,37 @@ struct ScopedDirectUnitTestInject {
 };
 constexpr uint64_t kStaleInjectedHookVkHealMs = 1500;
 constexpr uint64_t kNativeCaptureConsumedKeyUpTtlMs = 2000;
-constexpr uint64_t kHookSlowCallbackWarnMs = 50;
-constexpr uint64_t kHookSlowCallbackLogThrottleMs = 2000;
-constexpr uint64_t kAutoReinstallCooldownMs = 5000;
+constexpr UINT kMsgKeyboardHookHealthProbe = WM_APP + 0x37;
+
+inline int64_t queryQpcNow() noexcept {
+    LARGE_INTEGER li{};
+    QueryPerformanceCounter(&li);
+    return li.QuadPart;
+}
+
+inline uint64_t qpcDeltaToMs(int64_t startQpc, int64_t endQpc) noexcept {
+    if (endQpc <= startQpc) {
+        return 0;
+    }
+    static const int64_t kFreq = []() noexcept {
+        LARGE_INTEGER li{};
+        QueryPerformanceFrequency(&li);
+        return (li.QuadPart > 0) ? li.QuadPart : 10000000LL;
+    }();
+    return static_cast<uint64_t>(((endQpc - startQpc) * 1000LL) / kFreq);
+}
+
+const char* hookHealthStatusReasonName(KeyboardHook::HookHealthStatus status) noexcept {
+    switch (status) {
+        case KeyboardHook::HookHealthStatus::NotInstalled: return "not_installed";
+        case KeyboardHook::HookHealthStatus::Healthy: return "healthy";
+        case KeyboardHook::HookHealthStatus::HandleMissing: return "handle_missing";
+        case KeyboardHook::HookHealthStatus::ThreadExited: return "thread_exited";
+        case KeyboardHook::HookHealthStatus::ThreadUnresponsive: return "thread_unresponsive";
+        case KeyboardHook::HookHealthStatus::StaleOnExternalKeyTrigger: return "stale_on_external_key_trigger";
+    }
+    return "unknown";
+}
 
 /// 亚毫秒零阻塞判断当前前台窗口是否属于 Tools3000 自身进程（Tools3000.exe / Tools3000_GpuiHost.exe）。
 /// 使用无锁 1-entry 原子缓存 (pid << 1 | isOwn)，同一前台窗口期间仅 ~10ns 零系统调用。
@@ -147,6 +175,10 @@ KeyboardHook::KeyboardHook() {
 KeyboardHook::~KeyboardHook() {
     uninstall();
     clearCallbacks();
+    if (m_healthProbeEvent) {
+        CloseHandle(m_healthProbeEvent);
+        m_healthProbeEvent = nullptr;
+    }
 }
 
 KeyboardHook& KeyboardHook::instance() {
@@ -166,6 +198,137 @@ uint64_t KeyboardHook::slowCallbackCount() const noexcept {
     return m_slowCallbackCount.load(std::memory_order_acquire);
 }
 
+uint64_t KeyboardHook::downstreamSlowCallbackCount() const noexcept {
+    return m_downstreamSlowCallbackCount.load(std::memory_order_acquire);
+}
+
+uint64_t KeyboardHook::reinstallCount() const noexcept {
+    return m_reinstallCount.load(std::memory_order_acquire);
+}
+
+void KeyboardHook::setLastHookEventTickMsForTesting(uint64_t tickMs) noexcept {
+    m_lastHookEventTickMs.store(tickMs, std::memory_order_release);
+    m_lastInstallTickMs.store(tickMs, std::memory_order_release);
+}
+
+void KeyboardHook::resetHealthCheckStateForTesting() noexcept {
+    m_lastAutoReinstallTickMs.store(0, std::memory_order_release);
+    m_lastSlowLogTickMs.store(0, std::memory_order_release);
+    m_lastDownstreamSlowLogTickMs.store(0, std::memory_order_release);
+    m_slowCallbackCount.store(0, std::memory_order_release);
+    m_downstreamSlowCallbackCount.store(0, std::memory_order_release);
+    m_reinstallCount.store(0, std::memory_order_release);
+}
+
+KeyboardHook::HookHealthStatus KeyboardHook::evaluateExternalTriggerHealth(
+    bool installed,
+    uint64_t nowMs,
+    uint64_t lastEventMs,
+    uint64_t lastInstallMs,
+    uint64_t staleThresholdMs) noexcept {
+    if (!installed) {
+        return HookHealthStatus::NotInstalled;
+    }
+    const uint64_t anchorMs = (lastEventMs >= lastInstallMs) ? lastEventMs : lastInstallMs;
+    if (anchorMs == 0 || nowMs < anchorMs || (nowMs - anchorMs) < staleThresholdMs) {
+        return HookHealthStatus::Healthy;
+    }
+    return HookHealthStatus::StaleOnExternalKeyTrigger;
+}
+
+KeyboardHook::HookHealthStatus KeyboardHook::evaluateFocusRestoreHealth(
+    bool desiredInstalled,
+    bool hasHookHandle,
+    bool hasThreadId,
+    bool threadAlive,
+    bool probeResponded,
+    bool callbackActiveOrRecentEvent) noexcept {
+    if (!desiredInstalled && !hasHookHandle && !hasThreadId) {
+        return HookHealthStatus::NotInstalled;
+    }
+    if (!hasHookHandle || !hasThreadId) {
+        return HookHealthStatus::HandleMissing;
+    }
+    if (!threadAlive) {
+        return HookHealthStatus::ThreadExited;
+    }
+    if (!probeResponded && !callbackActiveOrRecentEvent) {
+        return HookHealthStatus::ThreadUnresponsive;
+    }
+    return HookHealthStatus::Healthy;
+}
+
+KeyboardHook::HookLatencySeverity KeyboardHook::classifyHookLatency(
+    uint64_t selfElapsedMs,
+    uint64_t downstreamElapsedMs,
+    uint64_t selfWarnThresholdMs,
+    uint64_t downstreamDebugThresholdMs) noexcept {
+    if (selfElapsedMs >= selfWarnThresholdMs) {
+        return HookLatencySeverity::SelfSlow;
+    }
+    if (downstreamElapsedMs >= downstreamDebugThresholdMs) {
+        return HookLatencySeverity::DownstreamSlow;
+    }
+    return HookLatencySeverity::Normal;
+}
+
+KeyboardHook::HookLatencySeverity KeyboardHook::recordHookLatencySample(
+    uint64_t selfElapsedMs,
+    uint64_t downstreamElapsedMs,
+    DWORD vk,
+    WPARAM wParam,
+    uint64_t nowTickMs) noexcept {
+    const HookLatencySeverity severity = classifyHookLatency(selfElapsedMs, downstreamElapsedMs);
+    if (severity == HookLatencySeverity::SelfSlow) {
+        const uint64_t totalSlow = m_slowCallbackCount.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint64_t prevLogMs = m_lastSlowLogTickMs.load(std::memory_order_relaxed);
+        if (prevLogMs == 0 || nowTickMs < prevLogMs ||
+            (nowTickMs - prevLogMs) >= kHookSlowCallbackLogThrottleMs) {
+            if (m_lastSlowLogTickMs.compare_exchange_strong(prevLogMs, nowTickMs, std::memory_order_acq_rel)) {
+                LOG_WARN(
+                    "KeyboardHook: WH_KEYBOARD_LL slow self callback selfMs={}ms >= {}ms, downstreamMs={}ms (vk=0x{:X}, wParam=0x{:X}, slowCount={})",
+                    selfElapsedMs,
+                    kHookSlowCallbackWarnMs,
+                    downstreamElapsedMs,
+                    vk,
+                    static_cast<uintptr_t>(wParam),
+                    totalSlow);
+            }
+        }
+    } else if (severity == HookLatencySeverity::DownstreamSlow) {
+        const uint64_t totalDownstreamSlow =
+            m_downstreamSlowCallbackCount.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint64_t prevLogMs = m_lastDownstreamSlowLogTickMs.load(std::memory_order_relaxed);
+        if (prevLogMs == 0 || nowTickMs < prevLogMs ||
+            (nowTickMs - prevLogMs) >= kHookDownstreamSlowLogThrottleMs) {
+            if (m_lastDownstreamSlowLogTickMs.compare_exchange_strong(prevLogMs, nowTickMs, std::memory_order_acq_rel)) {
+                LOG_DEBUG(
+                    "KeyboardHook: downstream WH_KEYBOARD_LL chain latency downstreamMs={}ms >= {}ms, selfMs={}ms (vk=0x{:X}, wParam=0x{:X}, downstreamSlowCount={})",
+                    downstreamElapsedMs,
+                    kHookDownstreamSlowDebugMs,
+                    selfElapsedMs,
+                    vk,
+                    static_cast<uintptr_t>(wParam),
+                    totalDownstreamSlow);
+            }
+        }
+    }
+    return severity;
+}
+
+KeyboardHook::HookLatencySeverity KeyboardHook::recordHookLatencySampleForTesting(
+    uint64_t selfElapsedMs, uint64_t downstreamElapsedMs) noexcept {
+    return recordHookLatencySample(selfElapsedMs, downstreamElapsedMs, VK_SPACE, WM_KEYDOWN, GetTickCount64());
+}
+
+bool KeyboardHook::tryAcquireAutoReinstallCooldown(uint64_t nowMs) noexcept {
+    uint64_t prevAttemptMs = m_lastAutoReinstallTickMs.load(std::memory_order_acquire);
+    if (prevAttemptMs != 0 && nowMs >= prevAttemptMs && (nowMs - prevAttemptMs) < kAutoReinstallCooldownMs) {
+        return false;
+    }
+    return m_lastAutoReinstallTickMs.compare_exchange_strong(prevAttemptMs, nowMs, std::memory_order_acq_rel);
+}
+
 bool KeyboardHook::reinstall() {
     // 严禁在键盘输入线程自身内部重装（避免自我 join 死锁）
     if (GetCurrentThreadId() == m_threadId.load(std::memory_order_acquire)) {
@@ -180,10 +343,11 @@ bool KeyboardHook::reinstall() {
         ~ReinstallGuard() noexcept { flag.store(false, std::memory_order_release); }
     } guard{m_reinstalling};
 
-    // uninstall() 仅释放 HHOOK 与输入线程，完整保留 m_hookHotkeys 与所有已注册回调/拦截器
-    uninstall();
+    // uninstallInternal(false) 仅释放 HHOOK 与输入线程，完整保留 m_desiredInstalled、m_hookHotkeys 与所有已注册回调/拦截器
+    uninstallInternal(/*clearDesiredInstalled=*/false);
     const bool ok = install();
     if (ok) {
+        m_reinstallCount.fetch_add(1, std::memory_order_acq_rel);
         LOG_INFO("KeyboardHook: WH_KEYBOARD_LL reinstalled cleanly with all callbacks and hook hotkeys preserved");
     } else {
         LOG_ERROR("KeyboardHook: WH_KEYBOARD_LL reinstall failed");
@@ -192,31 +356,101 @@ bool KeyboardHook::reinstall() {
 }
 
 bool KeyboardHook::ensureHealthyOnExternalTrigger(uint64_t staleThresholdMs) {
-    if (!isInstalled()) {
-        return false;
-    }
     const uint64_t nowMs = GetTickCount64();
     const uint64_t lastEventMs = m_lastHookEventTickMs.load(std::memory_order_acquire);
     const uint64_t lastInstallMs = m_lastInstallTickMs.load(std::memory_order_acquire);
-    const uint64_t anchorMs = (lastEventMs >= lastInstallMs) ? lastEventMs : lastInstallMs;
-    if (anchorMs == 0 || nowMs < anchorMs || (nowMs - anchorMs) < staleThresholdMs) {
+    const HookHealthStatus status = evaluateExternalTriggerHealth(
+        isInstalled(), nowMs, lastEventMs, lastInstallMs, staleThresholdMs);
+    if (status == HookHealthStatus::NotInstalled) {
+        return false;
+    }
+    if (status == HookHealthStatus::Healthy) {
         return true;
     }
 
     // 5 秒防抖冷却，杜绝高频触发 WM_HOTKEY 时重复重装风暴
-    uint64_t prevAttemptMs = m_lastAutoReinstallTickMs.load(std::memory_order_acquire);
-    if (prevAttemptMs != 0 && nowMs >= prevAttemptMs && (nowMs - prevAttemptMs) < kAutoReinstallCooldownMs) {
-        return false;
-    }
-    if (!m_lastAutoReinstallTickMs.compare_exchange_strong(prevAttemptMs, nowMs, std::memory_order_acq_rel)) {
+    if (!tryAcquireAutoReinstallCooldown(nowMs)) {
         return false;
     }
 
-    const uint64_t idleMs = nowMs - anchorMs;
+    const uint64_t anchorMs = (lastEventMs >= lastInstallMs) ? lastEventMs : lastInstallMs;
+    const uint64_t idleMs = (nowMs >= anchorMs) ? (nowMs - anchorMs) : 0;
     LOG_WARN(
         "KeyboardHook: stale WH_KEYBOARD_LL detected on external trigger (idleMs={}, thresholdMs={}), auto-reinstalling",
         idleMs,
         staleThresholdMs);
+    return reinstall();
+}
+
+bool KeyboardHook::ensureHealthyOnFocusRestore() {
+    const bool desired = m_desiredInstalled.load(std::memory_order_acquire);
+    if (!desired && !isInstalled()) {
+        return false;
+    }
+    if (m_reinstalling.load(std::memory_order_acquire)) {
+        return isInstalled();
+    }
+    const DWORD currentTid = GetCurrentThreadId();
+    if (currentTid != 0 && currentTid == m_threadId.load(std::memory_order_acquire)) {
+        return true;
+    }
+
+    bool hasHookHandle = false;
+    DWORD tid = 0;
+    bool threadAlive = false;
+    HANDLE probeEvent = nullptr;
+    {
+        std::lock_guard lifecycleLock(m_lifecycleMutex);
+        hasHookHandle = (m_hookHandle.load(std::memory_order_acquire) != nullptr);
+        tid = m_threadId.load(std::memory_order_acquire);
+        if (m_inputThread.joinable()) {
+            HANDLE rawThread = static_cast<HANDLE>(m_inputThread.native_handle());
+            threadAlive = (rawThread != nullptr) && (WaitForSingleObject(rawThread, 0) == WAIT_TIMEOUT);
+        }
+        probeEvent = m_healthProbeEvent;
+    }
+
+    bool probeResponded = false;
+    bool callbackActiveOrRecentEvent = (m_activeHookCalls.load(std::memory_order_acquire) > 0);
+    if (hasHookHandle && tid != 0 && threadAlive && !callbackActiveOrRecentEvent) {
+        std::lock_guard probeLock(m_healthProbeMutex);
+        const uint64_t probeStartMs = GetTickCount64();
+        if (probeEvent) {
+            const uint64_t seq = m_healthProbeSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+            ResetEvent(probeEvent);
+            if (PostThreadMessageW(tid, kMsgKeyboardHookHealthProbe, static_cast<WPARAM>(seq), 0) != FALSE) {
+                if (WaitForSingleObject(probeEvent, kFocusRestoreHealthProbeTimeoutMs) == WAIT_OBJECT_0) {
+                    probeResponded = (m_healthProbeAckSeq.load(std::memory_order_acquire) >= seq);
+                } else {
+                    // 复核：若超时瞬间钩子线程正处于下游回调执行或刚刚收到新事件，证明线程存活，绝不误判卡死
+                    callbackActiveOrRecentEvent =
+                        (m_activeHookCalls.load(std::memory_order_acquire) > 0) ||
+                        (m_lastHookEventTickMs.load(std::memory_order_acquire) >= probeStartMs) ||
+                        (m_healthProbeAckSeq.load(std::memory_order_acquire) >= seq);
+                }
+            }
+        } else {
+            // 极端降级：事件创建失败时仅凭句柄+线程存活判定健康，绝不误重装
+            probeResponded = true;
+        }
+    }
+
+    const HookHealthStatus status = evaluateFocusRestoreHealth(
+        desired, hasHookHandle, tid != 0, threadAlive, probeResponded, callbackActiveOrRecentEvent);
+    if (status == HookHealthStatus::Healthy) {
+        return true;
+    }
+    if (status == HookHealthStatus::NotInstalled) {
+        return false;
+    }
+
+    const uint64_t nowMs = GetTickCount64();
+    if (!tryAcquireAutoReinstallCooldown(nowMs)) {
+        return false;
+    }
+    LOG_WARN(
+        "KeyboardHook: unhealthy WH_KEYBOARD_LL detected on focus restore (reason={}), auto-reinstalling",
+        hookHealthStatusReasonName(status));
     return reinstall();
 }
 
@@ -451,6 +685,10 @@ bool KeyboardHook::install() {
 
     syncConfigCache();
 
+    if (!m_healthProbeEvent) {
+        m_healthProbeEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
+
     HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!readyEvent) {
         LOG_ERROR("KeyboardHook failed to create input thread ready event, error={}", GetLastError());
@@ -476,6 +714,7 @@ bool KeyboardHook::install() {
         return false;
     }
 
+    m_desiredInstalled.store(true, std::memory_order_release);
     LOG_INFO("KeyboardHook installed on dedicated high-priority input thread");
     return true;
 }
@@ -515,6 +754,13 @@ void KeyboardHook::inputThreadWorker(HANDLE readyEvent) {
     }
 
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.hwnd == nullptr && msg.message == kMsgKeyboardHookHealthProbe) {
+            m_healthProbeAckSeq.store(static_cast<uint64_t>(msg.wParam), std::memory_order_release);
+            if (m_healthProbeEvent) {
+                SetEvent(m_healthProbeEvent);
+            }
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -526,10 +772,17 @@ void KeyboardHook::inputThreadWorker(HANDLE readyEvent) {
 }
 
 void KeyboardHook::uninstall() {
+    uninstallInternal(/*clearDesiredInstalled=*/true);
+}
+
+void KeyboardHook::uninstallInternal(bool clearDesiredInstalled) {
     std::jthread workerToJoin;
     bool hadHook = false;
     {
         std::lock_guard lifecycleLock(m_lifecycleMutex);
+        if (clearDesiredInstalled) {
+            m_desiredInstalled.store(false, std::memory_order_release);
+        }
         if (HHOOK h = m_hookHandle.exchange(nullptr, std::memory_order_acq_rel)) {
             UnhookWindowsHookEx(h);
             hadHook = true;
@@ -1135,41 +1388,47 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
 
     struct HookLatencyGuard {
         KeyboardHook& owner;
-        uint64_t startMs;
+        int64_t startQpc;
         WPARAM wp;
         LPARAM lp;
         int code;
-        ~HookLatencyGuard() noexcept {
-            const uint64_t endMs = GetTickCount64();
-            if (endMs <= startMs) return;
-            const uint64_t elapsedMs = endMs - startMs;
-            if (elapsedMs >= kHookSlowCallbackWarnMs) {
-                const uint64_t totalSlow = owner.m_slowCallbackCount.fetch_add(1, std::memory_order_relaxed) + 1;
-                uint64_t prevLogMs = owner.m_lastSlowLogTickMs.load(std::memory_order_relaxed);
-                if (prevLogMs == 0 || endMs < prevLogMs || (endMs - prevLogMs) >= kHookSlowCallbackLogThrottleMs) {
-                    if (owner.m_lastSlowLogTickMs.compare_exchange_strong(prevLogMs, endMs, std::memory_order_acq_rel)) {
-                        DWORD vk = 0;
-                        if (code >= 0 && lp != 0) {
-                            vk = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp)->vkCode;
-                        }
-                        LOG_WARN(
-                            "KeyboardHook: WH_KEYBOARD_LL callback latency={}ms >= {}ms (vk=0x{:X}, wParam=0x{:X}, slowCount={})",
-                            elapsedMs,
-                            kHookSlowCallbackWarnMs,
-                            vk,
-                            static_cast<uintptr_t>(wp),
-                            totalSlow);
-                    }
-                }
-            }
+        bool selfSettled = false;
+        uint64_t selfElapsedMs = 0;
+        uint64_t downstreamElapsedMs = 0;
+
+        LRESULT callNextHook(HHOOK hhk) noexcept {
+            const int64_t beforeNextQpc = queryQpcNow();
+            selfElapsedMs = qpcDeltaToMs(startQpc, beforeNextQpc);
+            selfSettled = true;
+            const LRESULT res = CallNextHookEx(hhk, code, wp, lp);
+            const int64_t afterNextQpc = queryQpcNow();
+            downstreamElapsedMs = qpcDeltaToMs(beforeNextQpc, afterNextQpc);
+            return res;
         }
-    } latencyGuard{self, entryTickMs, wParam, lParam, nCode};
+
+        ~HookLatencyGuard() noexcept {
+            if (!selfSettled) {
+                selfElapsedMs = qpcDeltaToMs(startQpc, queryQpcNow());
+                downstreamElapsedMs = 0;
+            }
+            if (selfElapsedMs < KeyboardHook::kHookSlowCallbackWarnMs &&
+                downstreamElapsedMs < KeyboardHook::kHookDownstreamSlowDebugMs) {
+                return;
+            }
+            DWORD vk = 0;
+            if (code >= 0 && lp != 0) {
+                vk = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp)->vkCode;
+            }
+            (void)owner.recordHookLatencySample(
+                selfElapsedMs, downstreamElapsedMs, vk, wp, GetTickCount64());
+        }
+    } latencyGuard{self, queryQpcNow(), wParam, lParam, nCode};
 
     // ── Tools3000 自身合成注入防自回环硬门禁（O(1) 零锁最入口拦截，无条件透传 CallNextHookEx）──
     if (nCode >= 0 && lParam != 0) {
         const auto* earlyData = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
         if (isInternalSyntheticKeyboardExtraInfo(earlyData->dwExtraInfo)) {
-            return CallNextHookEx(self.m_hookHandle.load(std::memory_order_relaxed), nCode, wParam, lParam);
+            return latencyGuard.callNextHook(self.m_hookHandle.load(std::memory_order_relaxed));
         }
     }
 
@@ -1232,7 +1491,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
             if (!isUnitTestSyntheticCapture && !isForegroundTools3000Process()) {
                 self.m_nativeCapturePendingSoloWinVk.store(0, std::memory_order_release);
                 self.m_nativeCaptureSawOtherKeyDuringWin.store(false, std::memory_order_release);
-                return CallNextHookEx(self.m_hookHandle.load(std::memory_order_relaxed), nCode, wParam, lParam);
+                return latencyGuard.callNextHook(self.m_hookHandle.load(std::memory_order_relaxed));
             }
             const DWORD vk = data->vkCode;
             const bool isKeyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
@@ -1343,7 +1602,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     HotkeyDef captured{mods, static_cast<UINT>(vk), false};
                     const bool acceptable = allowSystemCombos
                         ? !captured.isEmpty()
-                        : (captured.isSafe() && !captured.isEmpty());
+                        : (!captured.isEmpty() && captured.isSafe(/*allowDangerousCommon=*/true));
                     if (acceptable) {
                         {
                             std::lock_guard capLock(self.m_nativeCaptureMutex);
@@ -1521,8 +1780,12 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     }
                 }
 
-                // 优先执行底层原始按键拦截器（RemoteMaster / PasteQueue / KeyboardRemapper，保守层过滤外部注入避免误改键）— 0 锁原子读
-                if (allowConservativeInputLayer) {
+                // 优先执行底层原始按键拦截器（RemoteMaster / PasteQueue / KeyboardRemapper）：
+                // 保守层过滤普通外部注入防止误改键，但显式放行非自身标签的外部 F13~F24 扩展功能键，
+                // 以便罗技 Logi Options+ / G HUB 等多键鼠标驱动映射的 F13~F24 100% 原生可用。
+                const bool isExternalExtendedFunctionKey =
+                    isExternalInjected && (data->vkCode >= VK_F13 && data->vkCode <= VK_F24);
+                if (allowConservativeInputLayer || isExternalExtendedFunctionKey) {
                     if (auto* lowLevelInterceptor = self.m_lowLevelKeyInterceptorPtr.load(std::memory_order_acquire);
                         lowLevelInterceptor && *lowLevelInterceptor && (*lowLevelInterceptor)(*data, wParam)) {
                         return 1; // 消费并拦截按键
@@ -1913,7 +2176,12 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                     if (hasWin && !isUnitTestSynthetic) {
                                         suppressWinStartMenu();
                                     }
-                                    if (hasAlt && (logicalMask & kModMaskAlt) != 0 && !isUnitTestSynthetic) {
+                                    if (((hasAlt && (logicalMask & kModMaskAlt) != 0) ||
+                                         (hasShift && !hasCtrl && !hasAlt && !hasWin && (logicalMask & kModMaskShift) != 0)) &&
+                                        !isUnitTestSynthetic) {
+                                        // 注入无害未分配虚键 0xFC (VK_NONAME) Down+Up 中和脉冲：
+                                        // - 含 Alt 时阻断前景菜单栏激活；
+                                        // - 纯 Shift+单键（如 Shift+V）时阻断中文输入法把孤立 Shift 抬起误判为切换中英文，且绝不卡住 Shift 状态。
                                         suppressAltMenuActivation();
                                     }
                                     // 若开启了按键回显 (Keycast)，在消费钩子热键的同时准确回显完整组合键（如连续 Alt+Q）
@@ -2205,7 +2473,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
         }
     }
 
-    return CallNextHookEx(self.m_hookHandle.load(std::memory_order_relaxed), nCode, wParam, lParam);
+    return latencyGuard.callNextHook(self.m_hookHandle.load(std::memory_order_relaxed));
 }
 
 } // namespace tools3000::core

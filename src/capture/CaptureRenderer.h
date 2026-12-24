@@ -6,6 +6,9 @@
 #include "capture/CaptureDisplayPalette.h"
 #include <windows.h>
 #include <d2d1.h>
+#include <d2d1_1.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 #include <unordered_map>
@@ -77,6 +80,7 @@ private:
     void releaseLayeredSurface() noexcept;
     bool beginLayeredFrame(CaptureState& state) noexcept;
     HRESULT commitLayeredFrame(const CaptureState& state) noexcept;
+    HRESULT endAndPresentFrame(const CaptureState& state) noexcept;
     void drawModelessPinBackdrop(const D2D1_RECT_F& selRect, CaptureState& state);
     bool createTextFormatsForScale(float scale);
 
@@ -167,6 +171,9 @@ private:
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<ID2D1RenderTarget> m_renderTarget;
+    Microsoft::WRL::ComPtr<IDXGISwapChain1> m_swapChain;
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> m_d2dDeviceContext;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> m_swapChainTarget;
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_hwndRenderTarget;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_dcRenderTarget;
     bool m_useLayeredDcTarget = false;

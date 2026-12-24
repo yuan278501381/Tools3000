@@ -1,18 +1,21 @@
 pub mod chrome;
 pub mod hardware_probe;
 pub mod maximize_guard;
+pub mod portable_paths;
 
 pub use chrome::{
     apply_dwm_popup_surface_backdrop, apply_dwm_popup_surface_backdrop_force,
     apply_dwm_surface_backdrop, apply_dwm_surface_backdrop_force, apply_universal_chrome,
     apply_window_rect_two_stage, center_window_with_dip_size, cleanup_dwm_backdrop_cache,
     compute_dwm_backdrop_diff, force_foreground_window, force_hide_hwnd,
-    has_active_translucent_backdrop, hit_test_8way_rect, install_gpui_maximize_backdrop_guard,
-    install_universal_frameless_subclass, is_any_mouse_button_down, is_cursor_outside_hwnd,
-    is_ime_composing, is_window_maximized, probe_backdrop_capabilities, query_windows_build_number,
-    reassert_dwm_surface_backdrop, resolve_effective_dwm_backdrop, set_window_maximized,
-    set_window_topmost, uninstall_universal_frameless_subclass, window_dpi_scale,
-    BackdropCapabilityReport, DwmBackdropDiff, DwmBackdropMode, UniversalWindowChromeConfig,
+    has_active_translucent_backdrop, hit_test_8way_rect, install_gpui_ime_observer,
+    install_gpui_maximize_backdrop_guard, install_universal_frameless_subclass,
+    is_any_mouse_button_down, is_cursor_outside_hwnd, is_ime_composing, is_window_maximized,
+    probe_backdrop_capabilities, query_windows_build_number, reassert_dwm_surface_backdrop,
+    resolve_effective_dwm_backdrop, resolve_ime_composing_from_composition_lparam,
+    set_window_maximized, set_window_topmost, uninstall_universal_frameless_subclass,
+    window_dpi_scale, BackdropCapabilityReport, DwmBackdropDiff, DwmBackdropMode,
+    UniversalWindowChromeConfig,
 };
 pub use hardware_probe::{
     classify_adapter_name, probe_windows_gpu_environment, GpuAdapterClass, GpuEnvironmentReport,
@@ -23,4 +26,8 @@ pub use maximize_guard::{
     is_hwnd_flagged_full_monitor, is_immersive_color_set_setting_name,
     is_rect_covering_full_monitor, is_window_covering_full_monitor, AutoHideTaskbarEdge,
     PhysicalRect, AUTOHIDE_TASKBAR_INSET_PX, FULLSCREEN_DWM_GUARD_INSET_PX,
+};
+pub use portable_paths::{
+    is_portable_mode, migrate_legacy_dir_if_portable, migrate_legacy_file_if_portable,
+    resolve_tools3000_data_dir,
 };

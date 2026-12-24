@@ -487,6 +487,16 @@ export function discoverStaticGateUnits(projectRoot) {
     'check-path-encoding.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-module-insights-sync.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-resilience.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
+    'check-resource-hygiene.mjs': () => [
+      ...cppSourceFiles,
+      ...rustSourceFiles,
+      path.join(projectRoot, 'tests', 'benchmark', 'scenarios_registry.json'),
+      path.join(projectRoot, 'tests', 'benchmark', 'memory_bench', 'measure_memory.ps1'),
+      path.join(projectRoot, 'tests', 'benchmark', 'memory_bench', 'results', 'RAW_ENVIRONMENT_AND_VERSIONS.json'),
+      path.join(projectRoot, 'tests', 'benchmark', 'memory_bench', 'results', 'benchmark_records.csv'),
+      path.join(projectRoot, 'scripts', 'benchmark_auto.ps1'),
+    ].filter((p) => fs.existsSync(p)),
+    'check-portable-paths.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-asset-boundaries.mjs': () => [
       path.join(projectRoot, 'README.md'),
       path.join(projectRoot, '.github', 'workflows', 'pages.yml'),
@@ -585,6 +595,7 @@ export function discoverE2eUnits(projectRoot, { arch = 'x64', config = 'Release'
   const rootFiles = GLOBAL_CPP_ROOT_FILES
     .map((r) => path.join(projectRoot, r))
     .filter((p) => fs.existsSync(p));
+  const hygieneAuditHelper = path.join(projectRoot, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1');
 
   const units = [];
   for (const scriptAbs of ps1Files.sort()) {
@@ -592,6 +603,9 @@ export function discoverE2eUnits(projectRoot, { arch = 'x64', config = 'Release'
     if (!meta) continue;
 
     const inputSet = new Set([scriptAbs, ...rootFiles]);
+    if (fs.existsSync(hygieneAuditHelper)) {
+      inputSet.add(hygieneAuditHelper);
+    }
 
     // 根据 @t3k-e2e-depends 自动收集目标 .tlog 与对应源码
     for (const dep of meta.depends) {
@@ -786,11 +800,12 @@ export function discoverAllUnits(projectRoot, { arch = 'x64', config = 'Release'
     units.push(...discoverStaticGateUnits(projectRoot));
   }
   if (want('gates')) {
-    const engineTestFile = path.join(projectRoot, 'tests', 'cat-tia', 'engine.test.mjs');
+    const catTiaTestDir = path.join(projectRoot, 'tests', 'cat-tia');
+    const engineTestFile = path.join(catTiaTestDir, 'engine.test.mjs');
     if (fs.existsSync(engineTestFile)) {
       const engineInputs = [
         ...walkFiles(path.join(projectRoot, 'scripts', 'cat-tia')),
-        ...walkFiles(path.join(projectRoot, 'tests', 'cat-tia')),
+        ...walkFiles(catTiaTestDir),
         path.join(projectRoot, 'scripts', 'WorkspaceLock.ps1'),
         path.join(projectRoot, 'scripts', 'ReleasePromotion.ps1'),
         path.join(projectRoot, 'scripts', 'release.ps1'),
@@ -804,6 +819,31 @@ export function discoverAllUnits(projectRoot, { arch = 'x64', config = 'Release'
         resourcePool: RESOURCE_POOL.CPU_PARALLEL,
         versionSensitive: false,
         inputFiles: [...new Set(engineInputs)],
+      });
+    }
+
+    const hygieneTestFile = path.join(catTiaTestDir, 'resource-hygiene.test.mjs');
+    if (fs.existsSync(hygieneTestFile)) {
+      const hygieneInputs = [
+        hygieneTestFile,
+        path.join(projectRoot, 'scripts', 'gates', 'check-resource-hygiene.mjs'),
+        path.join(projectRoot, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1'),
+        path.join(projectRoot, 'scripts', 'gates', 'run-static-gates.mjs'),
+        path.join(projectRoot, 'scripts', 'benchmark_auto.ps1'),
+        path.join(projectRoot, 'scripts', 'verify-packaged-smoke.ps1'),
+        path.join(projectRoot, 'tests', 'benchmark', 'scenarios_registry.json'),
+        path.join(projectRoot, 'tests', 'benchmark', 'memory_bench', 'measure_memory.ps1'),
+        path.join(projectRoot, 'scripts', 'cat-tia', 'discovery.mjs'),
+        path.join(projectRoot, 'scripts', 'cat-tia', 'engine.mjs'),
+      ].filter((p) => fs.existsSync(p));
+      units.push({
+        id: 'engine:resource-hygiene',
+        kind: 'node-test',
+        testFileAbs: hygieneTestFile,
+        tier: TEST_TIER.FAST,
+        resourcePool: RESOURCE_POOL.CPU_PARALLEL,
+        versionSensitive: false,
+        inputFiles: [...new Set(hygieneInputs)],
       });
     }
   }

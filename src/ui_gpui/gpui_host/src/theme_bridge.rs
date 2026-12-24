@@ -597,32 +597,8 @@ static UI_SCALE_BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
 
 /// 定位 Tools3000 权威配置文件 `<appData>/config/config.json`（与 C++ `WinUtils::getAppDataDirectory` 100% 对齐）
 pub fn resolve_tools3000_config_path() -> Option<std::path::PathBuf> {
-    if let Some(override_root) = std::env::var_os("TOOLS3000_DATA_ROOT") {
-        let root = std::path::PathBuf::from(override_root);
-        if root.is_absolute() {
-            return Some(root.join("config").join("config.json"));
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            for rel in [".tools3000", "data", "portable_data"] {
-                let dir = exe_dir.join(rel);
-                if dir.is_dir() {
-                    return Some(dir.join("config").join("config.json"));
-                }
-            }
-            if exe_dir.join("portable.flag").is_file() && !exe_dir.join("unins000.exe").exists() {
-                return Some(exe_dir.join("data").join("config").join("config.json"));
-            }
-        }
-    }
-    let local = std::env::var_os("LOCALAPPDATA")?;
-    Some(
-        std::path::PathBuf::from(local)
-            .join("Tools3000")
-            .join("config")
-            .join("config.json"),
-    )
+    let root = tools3000_win32_shell::portable_paths::resolve_tools3000_data_dir()?;
+    Some(root.join("config").join("config.json"))
 }
 
 /// 纯函数：从 `config.json` 原文解析 `/general/uiScale` 并归一化为 `"auto"` 或 `"85".."150"`

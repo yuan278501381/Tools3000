@@ -786,10 +786,15 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 return {{"success", false}, {"error", "could not disable hotkey"}};
             }
             if (!ConfigManager::instance().set("/hotkeys/" + name, "")) {
-                if (!previous->def.isEmpty()) manager.rebindHotkey(name, previous->def);
+                if (!previous->def.isEmpty()) {
+                    const bool prevDangerous =
+                        (previous->def.safetyLevel() == HotkeySafetyLevel::DangerousCommon);
+                    manager.rebindHotkey(name, previous->def, prevDangerous);
+                }
                 return {{"success", false}, {"error", "failed to persist hotkey"},
                         {"name", name}, {"shortcut", previous->def.toString()}};
             }
+            HotkeyManager::syncConfirmedDangerousHotkeyConfig(name, HotkeyDef{}, false);
             syncDomainHotkeyMirror(name, "");
             return {{"success", true}, {"name", name}, {"shortcut", ""}};
         }
@@ -807,11 +812,29 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 {"shortcut", previous->def.toString()}
             };
         }
+        // 裸单字母/数字/空格/标点/编辑键（无任何修饰键且非安全功能键）：绝对禁止全局绑定，
+        // 即使传入 allowDangerousCommon=true 亦严词拒绝，杜绝误弹二次确认或锁死键盘输入。
+        if (!parsed->isSafe(/*allowDangerousCommon=*/true)) {
+            const std::string unsafeReason = UiI18n::trUtf8(
+                "字母、数字与符号键不可单独绑定，请搭配 Ctrl、Alt、Win 或 Shift 使用",
+                "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift");
+            return {
+                {"success", false},
+                {"error", unsafeReason},
+                {"conflictType", "unsafe"},
+                {"conflictWith", unsafeReason},
+                {"safetyLevel", "hard_blocked"},
+                {"hotkey", text},
+                {"name", name},
+                {"shortcut", previous->def.toString()}
+            };
+        }
         if (safety == HotkeySafetyLevel::DangerousCommon && !allowDangerousCommon) {
             return {
                 {"success", false},
                 {"error", "dangerous_common_hotkey"},
                 {"safetyLevel", "dangerous_common"},
+                {"dangerousCommon", true},
                 {"hotkey", text},
                 {"name", name},
                 {"shortcut", previous->def.toString()}
@@ -836,7 +859,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
         };
 
         // 所有热键统一前置执行内部与外部冲突校验并返回结构化 conflictType / conflictWith
-        const auto preConflict = manager.checkConflict(*parsed, name);
+        const auto preConflict = manager.checkConflict(*parsed, name, allowDangerousCommon);
         if (preConflict.hasConflict) {
             restoreTakeoverWinSIfNeeded();
             return {
@@ -849,8 +872,8 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 {"shortcut", previous->def.toString()}
             };
         }
-        if (!manager.rebindHotkey(name, *parsed)) {
-            auto conflictInfo = manager.checkConflict(*parsed, name);
+        if (!manager.rebindHotkey(name, *parsed, allowDangerousCommon)) {
+            auto conflictInfo = manager.checkConflict(*parsed, name, allowDangerousCommon);
             restoreTakeoverWinSIfNeeded();
             std::string errMsg = conflictInfo.hasConflict && !conflictInfo.conflictWith.empty()
                 ? conflictInfo.conflictWith
@@ -862,9 +885,11 @@ void registerConfigHandlers(MessageBridge& bridge) {
                     {"name", name}, {"shortcut", previous->def.toString()}};
         }
         if (!ConfigManager::instance().set("/hotkeys/" + name, parsed->toString())) {
+            const bool prevDangerous =
+                (previous->def.safetyLevel() == HotkeySafetyLevel::DangerousCommon);
             const bool rolledBack = previous->def.isEmpty()
                 ? manager.clearHotkey(name)
-                : manager.rebindHotkey(name, previous->def);
+                : manager.rebindHotkey(name, previous->def, prevDangerous);
             restoreTakeoverWinSIfNeeded();
             if (!rolledBack) {
                 LOG_ERROR("快捷键持久化失败且运行时回滚失败: name={}", name);
@@ -872,6 +897,8 @@ void registerConfigHandlers(MessageBridge& bridge) {
             return {{"success", false}, {"error", "failed to persist hotkey"},
                     {"name", name}, {"shortcut", previous->def.toString()}};
         }
+        HotkeyManager::syncConfirmedDangerousHotkeyConfig(
+            name, *parsed, allowDangerousCommon && safety == HotkeySafetyLevel::DangerousCommon);
         bool autoDisabledSpotlightDoubleCtrl = false;
         if (parsed->isDoubleTap() && parsed->modifiers == ModKey::Ctrl) {
             autoDisabledSpotlightDoubleCtrl = manager.yieldExternalDoubleTapIfNeeded(ModKey::Ctrl);

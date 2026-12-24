@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use chrono::Weekday;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     div, px, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
@@ -17,7 +18,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _,
 };
 use serde::{Deserialize, Serialize};
-use tools3000_todo_engine::TodoStore;
+use tools3000_todo_engine::{ImportSummary, TodoSortBy, TodoStore};
 
 use crate::i18n::{self, is_rtl};
 use crate::theme_bridge::GpuiPalette;
@@ -43,6 +44,87 @@ pub const SPLITTER_HIT_WIDTH_DIP: f32 = 6.0;
 pub fn should_use_drawer_nav(compact_topmost: bool, viewport_width_dip: f32) -> bool {
     compact_topmost
         || (viewport_width_dip > 1.0 && viewport_width_dip < NARROW_DRAWER_BREAKPOINT_DIP)
+}
+
+/// 多语言星期简写（周一..周日）
+pub fn localized_weekday_short(w: Weekday) -> SharedString {
+    match w {
+        Weekday::Mon => i18n::tr_zh("周一"),
+        Weekday::Tue => i18n::tr_zh("周二"),
+        Weekday::Wed => i18n::tr_zh("周三"),
+        Weekday::Thu => i18n::tr_zh("周四"),
+        Weekday::Fri => i18n::tr_zh("周五"),
+        Weekday::Sat => i18n::tr_zh("周六"),
+        Weekday::Sun => i18n::tr_zh("周日"),
+    }
+}
+
+/// 多语言单字/极简星期表头（1=一 .. 7=日）
+pub fn localized_weekday_single(day_num: u8) -> SharedString {
+    match day_num {
+        1 => i18n::tr_zh("一"),
+        2 => i18n::tr_zh("二"),
+        3 => i18n::tr_zh("三"),
+        4 => i18n::tr_zh("四"),
+        5 => i18n::tr_zh("五"),
+        6 => i18n::tr_zh("六"),
+        _ => i18n::tr_zh("日"),
+    }
+}
+
+/// 多语言排序依据标签
+pub fn localized_sort_label(sort: TodoSortBy) -> SharedString {
+    match sort {
+        TodoSortBy::Default => i18n::tr_zh("默认顺序"),
+        TodoSortBy::Importance => i18n::tr_zh("重要性"),
+        TodoSortBy::DueDate => i18n::tr_zh("截止日期"),
+        TodoSortBy::MyDay => i18n::tr_zh("已添加到「我的一天」"),
+        TodoSortBy::Alphabetical => i18n::tr_zh("按字母顺序"),
+        TodoSortBy::CreatedAt => i18n::tr_zh("创建日期"),
+    }
+}
+
+pub fn format_file_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn format_import_notice(prefix: &str, summary: &ImportSummary) -> String {
+    let lists_cnt = summary.lists_imported.to_string();
+    let tasks_cnt = summary.tasks_imported.to_string();
+    let mut parts = vec![
+        i18n::tr_zh_fmt_str("新增清单 {{count}}", &[("count", &lists_cnt)]),
+        i18n::tr_zh_fmt_str("新增任务 {{count}}", &[("count", &tasks_cnt)]),
+    ];
+    if summary.tasks_updated > 0 {
+        let cnt = summary.tasks_updated.to_string();
+        parts.push(i18n::tr_zh_fmt_str("同步更新 {{count}}", &[("count", &cnt)]));
+    }
+    if summary.steps_imported > 0 {
+        let cnt = summary.steps_imported.to_string();
+        parts.push(i18n::tr_zh_fmt_str("子步骤 {{count}}", &[("count", &cnt)]));
+    }
+    if summary.attachments_imported > 0 {
+        let cnt = summary.attachments_imported.to_string();
+        parts.push(i18n::tr_zh_fmt_str("附件 {{count}}", &[("count", &cnt)]));
+    }
+    if summary.skipped_duplicates > 0 && summary.tasks_updated == 0 {
+        let cnt = summary.skipped_duplicates.to_string();
+        parts.push(i18n::tr_zh_fmt_str("跳过重复 {{count}}", &[("count", &cnt)]));
+    }
+    let summary_joined = parts.join(" · ");
+    i18n::tr_zh_fmt_str(
+        "{{prefix}}：{{summary}}",
+        &[("prefix", prefix), ("summary", &summary_joined)],
+    )
 }
 
 /// 计算主任务画布四角独立圆角半径 (tl, tr, bl, br) — 彻底消除「上圆下尖」割裂感
@@ -434,6 +516,35 @@ pub const TODO_COMPOSER_MIN_H_DIP: f32 = 50.0;
 pub const TODO_COMPOSER_RADIUS_DIP: f32 = 10.0;
 pub const TODO_COMPOSER_PLUS_BADGE_DIP: f32 = 26.0;
 
+/// 底部任务录入器的稳定视觉快照（#474 抗抖动单一事实源）：
+/// 在 IME 组字态下完全冻结，杜绝每敲一个拼音字母就改变多行态或上方 NLP 预览高度导致候选框跳闪。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComposerUiSnapshot {
+    pub has_text: bool,
+    pub is_multiline: bool,
+    pub nlp_text: String,
+}
+
+/// 纯函数：根据输入内容、折行数与 IME 组字态裁决底部录入器下一帧视觉快照。
+/// - `is_composing == true`：原样冻结 `prev`，0 坐标跳变、0 预览条显隐闪烁；
+/// - `is_composing == false`：同步真实已提交文本的 `has_text` / `is_multiline` / `nlp_text`。
+pub fn resolve_composer_ui_snapshot(
+    prev: &ComposerUiSnapshot,
+    live_text: &str,
+    wrap_row_count: usize,
+    is_composing: bool,
+) -> ComposerUiSnapshot {
+    if is_composing {
+        return prev.clone();
+    }
+    let trimmed = live_text.trim();
+    ComposerUiSnapshot {
+        has_text: !trimmed.is_empty(),
+        is_multiline: is_composer_multiline(live_text, wrap_row_count),
+        nlp_text: trimmed.to_string(),
+    }
+}
+
 /// 判断底部任务录入器是否处于多行态（含显式换行或软折行超过 1 行），
 /// 单行态采用 `items_center` 三段严格同轴居中，多行态平滑切换 `items_end` 贴底锚定
 pub fn is_composer_multiline(text: &str, wrap_row_count: usize) -> bool {
@@ -632,5 +743,35 @@ mod tests {
         // 4. 设置页待办工作台快速录入行严格对齐 BTN_H_STANDARD + items_center
         assert!(todo_settings_src.contains("crate::ui_primitives::t3k_input("));
         assert!(todo_settings_src.contains("BTN_H_STANDARD"));
+    }
+
+    #[test]
+    fn issue_474_todo_ime_composition_freezes_composer_layout_and_guards_key_interception() {
+        let initial = ComposerUiSnapshot::default();
+        // 组字期间无论输入拼音还是换行预测，快照必须原样冻结，0 坐标跳变
+        let frozen_from_empty =
+            resolve_composer_ui_snapshot(&initial, "mingtianxiawu3dian\nline2", 2, true);
+        assert_eq!(frozen_from_empty, initial);
+
+        // 上屏结束（is_composing == false）立即同步最新文本与多行态
+        let committed = resolve_composer_ui_snapshot(&initial, "明天下午3点开会", 1, false);
+        assert!(committed.has_text);
+        assert!(!committed.is_multiline);
+        assert_eq!(committed.nlp_text, "明天下午3点开会");
+
+        // 在已有文本基础上继续中文组字时，冻结上一次已提交快照不动
+        let frozen_with_prev =
+            resolve_composer_ui_snapshot(&committed, "明天下午3点开会\nzhunbei", 2, true);
+        assert_eq!(frozen_with_prev, committed);
+
+        // 架构防回退：禁止对 new_task_input 挂 cx.observe 全窗重绘，且两窗均具备 IME 放行守卫
+        let todo_mod_src = include_str!("mod.rs");
+        let quick_add_src = include_str!("quick_add.rs");
+        assert!(
+            !todo_mod_src.contains("cx.observe(&new_task_input"),
+            "todo/mod.rs 严禁对 new_task_input 挂 cx.observe 引发每步拼音全窗重绘"
+        );
+        assert!(todo_mod_src.contains("is_any_text_input_composing"));
+        assert!(quick_add_src.contains("is_input_ime_composing"));
     }
 }

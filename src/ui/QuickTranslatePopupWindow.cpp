@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ui/QuickTranslatePopupWindow.h"
+#include "core/utils/SharedGpuContext.h"
 #include "ui/QuickTranslateZhConvertHelper.h"
 
 #include "core/config/ConfigManager.h"
@@ -21,6 +22,7 @@
 #include "core/utils/UiThreadJoin.h"
 #include "core/utils/WinUtils.h"
 
+#include <imm.h>
 #include <shellscalingapi.h>
 #include <windowsx.h>
 
@@ -32,6 +34,7 @@
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
+#pragma comment(lib, "imm32.lib")
 #pragma comment(lib, "shcore.lib")
 
 namespace tools3000::ui {
@@ -478,7 +481,7 @@ bool QuickTranslatePopupWindow::initialize(HINSTANCE hInstance) {
     RegisterClassExW(&wc);
 
     if (!m_d2dFactory) {
-        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf());
+        tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf());
     }
     if (!m_dwriteFactory) {
         DWriteCreateFactory(
@@ -502,9 +505,7 @@ void QuickTranslatePopupWindow::shutdown() {
         std::lock_guard lock(m_workerMutex);
         cancelActiveWorkerLocked();
     }
-    if (m_workerThread.joinable()) {
-        tools3000::core::joinWorkerWhilePumpingSentMessages(m_workerThread, 1500);
-    }
+    (void)m_workerThread.joinWhilePumpingSentMessages(1500);
 
     discardDeviceResources();
     m_badgeFormat.Reset();
@@ -548,13 +549,11 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
 
     LOG_INFO("Global selection/clipboard translate triggered: reqId={}, hotkey={}", reqId, hotkeyDisplay);
 
-    std::jthread prevWorker;
     {
         std::lock_guard lock(m_workerMutex);
         cancelActiveWorkerLocked();
         m_activeCancelFlag = cancelFlag;
-        prevWorker = std::move(m_workerThread);
-        m_workerThread = std::jthread([this, reqId, cursorPt, foregroundHwnd, hotkeyDisplay, cancelFlag, traceId]() {
+        m_workerThread.startChained([this, reqId, cursorPt, foregroundHwnd, hotkeyDisplay, cancelFlag, traceId]() {
             tools3000::core::TraceId::setCurrent(traceId);
             if (cancelFlag->load(std::memory_order_acquire)) {
                 return;
@@ -714,9 +713,6 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
             }
         });
     }
-    if (prevWorker.joinable()) {
-        prevWorker.detach();
-    }
 }
 
 void QuickTranslatePopupWindow::translateTextAsync(
@@ -772,13 +768,11 @@ void QuickTranslatePopupWindow::translateTextAsync(
         startAsyncWordLookup(reqId, cleaned, cancelFlag);
     }
 
-    std::jthread prevWorker;
     {
         std::lock_guard lock(m_workerMutex);
         cancelActiveWorkerLocked();
         m_activeCancelFlag = cancelFlag;
-        prevWorker = std::move(m_workerThread);
-        m_workerThread = std::jthread([this, reqId, cleaned, sourcePref, targetPref, effectiveTarget, lockTarget, uiLangTag, settings, providerLabel, bypassCache, cancelFlag, traceId]() {
+        m_workerThread.startChained([this, reqId, cleaned, sourcePref, targetPref, effectiveTarget, lockTarget, uiLangTag, settings, providerLabel, bypassCache, cancelFlag, traceId]() {
             tools3000::core::TraceId::setCurrent(traceId);
             if (cancelFlag->load(std::memory_order_acquire)) return;
 
@@ -855,9 +849,6 @@ void QuickTranslatePopupWindow::translateTextAsync(
             }
         });
     }
-    if (prevWorker.joinable()) {
-        prevWorker.detach();
-    }
 }
 
 void QuickTranslatePopupWindow::ensureWindowCreated() {
@@ -889,6 +880,7 @@ void QuickTranslatePopupWindow::ensureWindowCreated() {
         LOG_ERROR("Failed to create QuickTranslatePopupWindow: error={}", GetLastError());
         return;
     }
+    ImmAssociateContextEx(hwnd, nullptr, 0);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     // 严禁调用带 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE 的 applyTaskbarSafeOverlayStyle：
     // 本浮窗是可交互 ID2D1HwndRenderTarget 弹窗，叠加 WS_EX_LAYERED 会导致客户区全透明成空框且鼠标点击穿透。

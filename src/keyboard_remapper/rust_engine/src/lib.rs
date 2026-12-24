@@ -29,6 +29,26 @@ pub const VK_RCONTROL: u32 = 0xA3;
 pub const VK_LMENU: u32 = 0xA4;
 pub const VK_RMENU: u32 = 0xA5;
 pub const VK_KEY_L: u32 = 0x4C;
+pub const VK_F1: u32 = 0x70;
+pub const VK_F12: u32 = 0x7B;
+pub const VK_F13: u32 = 0x7C;
+pub const VK_F14: u32 = 0x7D;
+pub const VK_F15: u32 = 0x7E;
+pub const VK_F16: u32 = 0x7F;
+pub const VK_F17: u32 = 0x80;
+pub const VK_F18: u32 = 0x81;
+pub const VK_F19: u32 = 0x82;
+pub const VK_F20: u32 = 0x83;
+pub const VK_F21: u32 = 0x84;
+pub const VK_F22: u32 = 0x85;
+pub const VK_F23: u32 = 0x86;
+pub const VK_F24: u32 = 0x87;
+
+/// 判断虚拟键码是否为扩展功能键 F13-F24（承接罗技 G HUB / Logi Options+ / 雷蛇驱动第 6~11 颗扩展键）
+#[inline]
+pub const fn is_extended_function_key(vk: u32) -> bool {
+    vk >= VK_F13 && vk <= VK_F24
+}
 
 pub const REMAP_MOD_CTRL: u8 = 0x01;
 pub const REMAP_MOD_ALT: u8 = 0x02;
@@ -1843,6 +1863,257 @@ mod tests {
             assert_eq!(out[0].payload_index, 11);
             assert_eq!(out[0].source_mods, REMAP_MOD_ALT);
             assert_eq!(out[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+
+            t3k_remap_destroy(eng_ptr);
+        }
+    }
+
+    #[test]
+    fn extended_function_keys_f13_to_f24_full_matrix_and_bitmap_boundary() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        eng.set_caps_options(true, CapsTapAction::ToggleCaps, true);
+
+        // 验证 F13..F24 全部 12 颗扩展功能键范围识别正确，F12 与 0x88 不在范围内
+        assert!(!is_extended_function_key(VK_F12));
+        assert!(!is_extended_function_key(0x88));
+        for vk in VK_F13..=VK_F24 {
+            assert!(is_extended_function_key(vk), "expected F-key 0x{:X} to be extended", vk);
+        }
+
+        // 1. 单键触发源：F13 -> Combo(Ctrl+W)、F16 -> Key(F24)、F17 -> Workflow(5)、F24 -> Command(52)
+        //    注意：F16=0x7F (word[1] bit 63) 与 F17=0x80 (word[2] bit 0) 精确跨越 64 位位图边界！
+        eng.add_key_rule(
+            "",
+            VK_F13,
+            RemapTarget::Combo {
+                mods: REMAP_MOD_CTRL,
+                vk: 'W' as u32,
+            },
+        );
+        eng.add_key_rule("", VK_F16, RemapTarget::Key(VK_F24));
+        eng.add_key_rule("", VK_F17, RemapTarget::Workflow(5));
+        eng.add_key_rule(
+            "",
+            VK_F24,
+            RemapTarget::Command {
+                index: 52,
+                repeatable: false,
+            },
+        );
+
+        // 2. 组合键触发源：Ctrl+F13 -> Key(F20)、Alt+F14 -> Combo(Ctrl+Shift+T)
+        eng.add_shortcut_rule("", REMAP_MOD_CTRL, VK_F13, RemapTarget::Key(VK_F20));
+        eng.add_shortcut_rule(
+            "",
+            REMAP_MOD_ALT,
+            VK_F14,
+            RemapTarget::Combo {
+                mods: REMAP_MOD_CTRL | REMAP_MOD_SHIFT,
+                vk: 'T' as u32,
+            },
+        );
+
+        // 3. CapsLock 引导层目标与触发：Caps+1 -> Key(F13)，Caps+2 -> Combo(Ctrl+F24)
+        eng.add_caps_rule("", '1' as u32, RemapTarget::Key(VK_F13));
+        eng.add_caps_rule(
+            "",
+            '2' as u32,
+            RemapTarget::Combo {
+                mods: REMAP_MOD_CTRL,
+                vk: VK_F24,
+            },
+        );
+
+        // 4. 分应用覆写：chrome.exe 下 F13 -> Key(F15)
+        eng.add_key_rule("chrome.exe", VK_F13, RemapTarget::Key(VK_F15));
+
+        // 核验 256 位兴趣位图跨 word[1]/word[2] 边界设置精确无误
+        let bitmap = eng.trigger_vk_bitmap();
+        for &vk in &[VK_F13, VK_F14, VK_F16, VK_F17, VK_F24] {
+            let word = (vk / 64) as usize;
+            let bit = vk % 64;
+            assert_ne!(
+                bitmap[word] & (1u64 << bit),
+                0,
+                "trigger bitmap missing extended key vk=0x{:X}",
+                vk
+            );
+        }
+
+        let mut acts = Vec::new();
+        // F13 全局 -> Ctrl+W
+        assert!(eng.process_key(VK_F13, true, 0, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::SendCombo as u8);
+        assert_eq!(acts[0].target_mods, REMAP_MOD_CTRL);
+        assert_eq!(acts[0].vk, 'W' as u32);
+        assert!(eng.process_key(VK_F13, false, 0, "notepad.exe", &mut acts));
+
+        // F13 在 chrome.exe 走分应用覆写 -> Key(F15)
+        assert!(eng.process_key(VK_F13, true, 0, "CHROME.EXE", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_F15);
+        assert!(eng.process_key(VK_F13, false, 0, "CHROME.EXE", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_F15);
+
+        // 边界跨字 F16 -> Key(F24) + F17 -> Workflow(5) + F24 -> Command(52)
+        assert!(eng.process_key(VK_F16, true, 0, "code.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_F24);
+        assert!(eng.process_key(VK_F16, false, 0, "code.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_F24);
+
+        assert!(eng.process_key(VK_F17, true, 0, "code.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::ExecWorkflowIndex as u8);
+        assert_eq!(acts[0].payload_index, 5);
+        assert!(eng.process_key(VK_F17, false, 0, "code.exe", &mut acts));
+
+        assert!(eng.process_key(VK_F24, true, 0, "code.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::ExecCommandIndex as u8);
+        assert_eq!(acts[0].payload_index, 52);
+        assert!(eng.process_key(VK_F24, false, 0, "code.exe", &mut acts));
+
+        // 组合键触发源 Ctrl+F13 -> Key(F20) 带 STRIP 标志，Alt+F14 -> Ctrl+Shift+T
+        assert!(eng.process_key(VK_F13, true, REMAP_MOD_CTRL, "notepad.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_F20);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_CTRL);
+        assert_eq!(acts[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+        assert!(eng.process_key(VK_F13, false, 0, "notepad.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_F20);
+
+        assert!(eng.process_key(VK_F14, true, REMAP_MOD_ALT, "notepad.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::SendCombo as u8);
+        assert_eq!(acts[0].target_mods, REMAP_MOD_CTRL | REMAP_MOD_SHIFT);
+        assert_eq!(acts[0].vk, 'T' as u32);
+        assert!(eng.process_key(VK_F14, false, REMAP_MOD_ALT, "notepad.exe", &mut acts));
+
+        // CapsLock 引导层输出 F13 / Ctrl+F24
+        assert!(eng.process_key(VK_CAPITAL, true, 0, "code.exe", &mut acts));
+        assert!(eng.process_key('1' as u32, true, 0, "code.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_F13);
+        assert!(eng.process_key('1' as u32, false, 0, "code.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_F13);
+
+        assert!(eng.process_key('2' as u32, true, 0, "code.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::SendCombo as u8);
+        assert_eq!(acts[0].target_mods, REMAP_MOD_CTRL);
+        assert_eq!(acts[0].vk, VK_F24);
+        assert!(eng.process_key('2' as u32, false, 0, "code.exe", &mut acts));
+        assert!(eng.process_key(VK_CAPITAL, false, 0, "code.exe", &mut acts));
+        assert!(!eng.has_active_state());
+    }
+
+    #[test]
+    fn extended_function_keys_f13_to_f24_ffi_roundtrip() {
+        let eng_ptr = t3k_remap_create();
+        unsafe {
+            t3k_remap_set_enabled(eng_ptr, 1);
+            // 注册全部 F13..F24 经 FFI 映射到目标键 / 动作流
+            for offset in 0..12u32 {
+                let vk = VK_F13 + offset;
+                t3k_remap_add_rule(
+                    eng_ptr,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    0,
+                    vk,
+                    RuleTargetType::Workflow as u8,
+                    0,
+                    0,
+                    100 + offset,
+                );
+            }
+            // 注册 Alt+F24 快捷键经 FFI 映射到 Key(F13)
+            t3k_remap_add_rule(
+                eng_ptr,
+                1,
+                std::ptr::null(),
+                0,
+                REMAP_MOD_ALT,
+                VK_F24,
+                RuleTargetType::Key as u8,
+                0,
+                VK_F13,
+                0,
+            );
+
+            let fg = b"notepad.exe";
+            let mut out = [RemapOutputAction::default(); 4];
+            let mut count = 0usize;
+
+            for offset in 0..12u32 {
+                let vk = VK_F13 + offset;
+                let down = t3k_remap_process_key(
+                    eng_ptr,
+                    vk,
+                    1,
+                    0,
+                    fg.as_ptr(),
+                    fg.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &mut count,
+                );
+                assert_eq!(down, 1);
+                assert_eq!(count, 1);
+                assert_eq!(out[0].kind, RemapActionKind::ExecWorkflowIndex as u8);
+                assert_eq!(out[0].payload_index, 100 + offset);
+
+                let up = t3k_remap_process_key(
+                    eng_ptr,
+                    vk,
+                    0,
+                    0,
+                    fg.as_ptr(),
+                    fg.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &mut count,
+                );
+                assert_eq!(up, 1);
+                assert_eq!(count, 0);
+            }
+
+            let combo_down = t3k_remap_process_key(
+                eng_ptr,
+                VK_F24,
+                1,
+                REMAP_MOD_ALT,
+                fg.as_ptr(),
+                fg.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            );
+            assert_eq!(combo_down, 1);
+            assert_eq!(count, 1);
+            assert_eq!(out[0].kind, RemapActionKind::KeyDown as u8);
+            assert_eq!(out[0].vk, VK_F13);
+            assert_eq!(out[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+
+            let combo_up = t3k_remap_process_key(
+                eng_ptr,
+                VK_F24,
+                0,
+                0,
+                fg.as_ptr(),
+                fg.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            );
+            assert_eq!(combo_up, 1);
+            assert_eq!(count, 1);
+            assert_eq!(out[0].kind, RemapActionKind::KeyUp as u8);
+            assert_eq!(out[0].vk, VK_F13);
 
             t3k_remap_destroy(eng_ptr);
         }

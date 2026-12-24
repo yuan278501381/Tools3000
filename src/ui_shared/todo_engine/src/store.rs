@@ -429,18 +429,9 @@ impl TodoStore {
                 return PathBuf::from(trimmed);
             }
         }
-        if let Ok(root) = std::env::var("TOOLS3000_DATA_ROOT") {
-            let trimmed = root.trim();
-            if !trimmed.is_empty() {
-                let root_path = PathBuf::from(trimmed);
-                let todo_dir = root_path.join("todo");
-                if todo_dir.is_dir() || root_path.is_dir() {
-                    return todo_dir;
-                }
-            }
-        }
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            return PathBuf::from(local).join("Tools3000").join("todo");
+        tools3000_win32_shell::portable_paths::migrate_legacy_dir_if_portable("todo");
+        if let Some(root) = tools3000_win32_shell::portable_paths::resolve_tools3000_data_dir() {
+            return root.join("todo");
         }
         std::env::temp_dir().join("Tools3000").join("todo")
     }

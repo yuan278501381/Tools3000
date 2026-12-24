@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "core/utils/Export.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/Tools3000Version.h"
 
 #include <atomic>
@@ -366,8 +367,8 @@ private:
     std::mutex m_workerMutex;
     std::mutex m_requestMutex;
     mutable std::mutex m_stateMutex;
-    std::jthread m_worker;
-    std::jthread m_downloadWorker;
+    ReapableThreadSlot m_worker;
+    ReapableThreadSlot m_downloadWorker;
     void* m_activeRequest = nullptr;
     void* m_activeDownloadRequest = nullptr;
     UpdateStateSnapshot m_state;

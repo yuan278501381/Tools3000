@@ -10743,6 +10743,416 @@ TEST(CustomShortcutDirectoriesTest, ConfigNormalizationHotReloadAndOfflinePlugin
     EXPECT_EQ(clearedSettings.value("customShortcutIndexedCount", size_t{99}), 0u);
 }
 
+TEST(ServiceIdleTrimCooperativeYieldTest, RejectsToctouActiveQueriesAndYieldsMidTrimWhileAllowingManualTrim) {
+    namespace lc = tools3000::service::lifecycle;
+
+    // 1. 合法空闲窗口允许自动冷修剪
+    lc::IdleTrimEligibilityInput base{};
+    base.isManualTrim = false;
+    base.serviceRunning = true;
+    base.searchIndexReady = true;
+    base.isFullResidentMode = false;
+    base.inFlightUserQueries = 0;
+    base.rebuildInProgress = false;
+    base.snapshotInProgress = false;
+    base.initialIndexWorkers = 0;
+    base.dynamicIndexWorkers = 0;
+    base.lastUserActivityTickMs = 10000ULL;
+    base.nowTickMs = 135000ULL;       // 实时闲置 125s >= 120s
+    base.trimThresholdMs = 120000ULL;
+
+    EXPECT_EQ(lc::evaluateIdleTrimEligibility(base), lc::IdleTrimAbortReason::Allowed);
+    EXPECT_TRUE(lc::shouldProceedWithMemoryTrim(base));
+
+    // 2. TOCTOU 复现场景 A：Watchdog 60s IOCTL 检查期间用户呼出 openViewport，inFlightUserQueries > 0
+    {
+        auto activeQuery = base;
+        activeQuery.inFlightUserQueries = 1;
+        EXPECT_EQ(lc::evaluateIdleTrimEligibility(activeQuery), lc::IdleTrimAbortReason::ActiveUserQuery);
+        EXPECT_FALSE(lc::shouldProceedWithMemoryTrim(activeQuery));
+    }
+
+    // 3. TOCTOU 复现场景 B：用户刚触发 markUserActivity() 刷新了 lastUserActivityTickMs，实时 idleMs < trimThresholdMs
+    {
+        auto freshActivity = base;
+        freshActivity.lastUserActivityTickMs = 134000ULL;  // 仅闲置 1s < 120s
+        EXPECT_EQ(lc::evaluateIdleTrimEligibility(freshActivity), lc::IdleTrimAbortReason::NotIdleLongEnough);
+        EXPECT_FALSE(lc::shouldProceedWithMemoryTrim(freshActivity));
+    }
+
+    // 4. 后台重建 / 快照 / 初始索引 / 动态挂载中必须中止自动冷修剪
+    {
+        auto rebuilding = base;
+        rebuilding.rebuildInProgress = true;
+        EXPECT_EQ(lc::evaluateIdleTrimEligibility(rebuilding), lc::IdleTrimAbortReason::BackgroundJobActive);
+
+        auto snapshotting = base;
+        snapshotting.snapshotInProgress = true;
+        EXPECT_EQ(lc::evaluateIdleTrimEligibility(snapshotting), lc::IdleTrimAbortReason::BackgroundJobActive);
+
+        auto initialIndexing = base;
+        initialIndexing.initialIndexWorkers = 1;
+        EXPECT_EQ(lc::evaluateIdleTrimEligibility(initialIndexing), lc::IdleTrimAbortReason::BackgroundJobActive);
+
+        auto dynamicIndexing = base;
+        dynamicIndexing.dynamicIndexWorkers = 2;
+        EXPECT_EQ(lc::evaluateIdleTrimEligibility(dynamicIndexing), lc::IdleTrimAbortReason::BackgroundJobActive);
+    }
+
+    // 5. FullResident 模式、索引未就绪与服务停机保护
+    {
+        auto resident = base;
+        resident.isFullResidentMode = true;
+        EXPECT_EQ(lc::evaluateIdleTrimEligibility(resident), lc::IdleTrimAbortReason::FullResidentMode);
+
+        auto notReady = base;
+        notReady.searchIndexReady = false;
+        EXPECT_EQ(lc::evaluateIdleTrimEligibility(notReady), lc::IdleTrimAbortReason::IndexNotReady);
+
+        auto stopping = base;
+        stopping.serviceRunning = false;
+        EXPECT_EQ(lc::evaluateIdleTrimEligibility(stopping), lc::IdleTrimAbortReason::ServiceStopping);
+    }
+
+    // 6. 手动修剪（isManualTrim == true）不受闲置阈值、在途查询或 FullResident 限制（仅服务停止时拦截）
+    {
+        auto manual = base;
+        manual.isManualTrim = true;
+        manual.isFullResidentMode = true;
+        manual.inFlightUserQueries = 2;
+        manual.lastUserActivityTickMs = manual.nowTickMs;
+        EXPECT_EQ(lc::evaluateIdleTrimEligibility(manual), lc::IdleTrimAbortReason::Allowed);
+        EXPECT_TRUE(lc::shouldProceedWithMemoryTrim(manual));
+
+        manual.serviceRunning = false;
+        EXPECT_EQ(lc::evaluateIdleTrimEligibility(manual), lc::IdleTrimAbortReason::ServiceStopping);
+    }
+
+    // 7. 合作式让权检查点：修剪中途有新用户活动推进 g_ActivityEpoch 或在途查询进入时立即让权中止
+    {
+        lc::CooperativeTrimCheckpointInput cp{};
+        cp.isManualTrim = false;
+        cp.serviceRunning = true;
+        cp.inFlightUserQueries = 0;
+        cp.startActivityEpoch = 42ULL;
+        cp.currentActivityEpoch = 42ULL;
+        EXPECT_EQ(lc::evaluateCooperativeTrimYield(cp), lc::IdleTrimAbortReason::Allowed);
+        EXPECT_TRUE(lc::shouldContinueCooperativeTrim(cp));
+
+        // 即使短暂用户查询已经快速结束（inFlight 回到 0），活动代次已推进也必须合作式中止，严防抽干刚换回的热页
+        auto epochAdvanced = cp;
+        epochAdvanced.currentActivityEpoch = 43ULL;
+        EXPECT_EQ(lc::evaluateCooperativeTrimYield(epochAdvanced), lc::IdleTrimAbortReason::ActivityEpochAdvanced);
+        EXPECT_FALSE(lc::shouldContinueCooperativeTrim(epochAdvanced));
+
+        auto midQuery = cp;
+        midQuery.inFlightUserQueries = 1;
+        EXPECT_EQ(lc::evaluateCooperativeTrimYield(midQuery), lc::IdleTrimAbortReason::ActiveUserQuery);
+
+        // 手动修剪不受合作式活动代次打断
+        auto manualCp = epochAdvanced;
+        manualCp.isManualTrim = true;
+        EXPECT_EQ(lc::evaluateCooperativeTrimYield(manualCp), lc::IdleTrimAbortReason::Allowed);
+    }
+}
+
+TEST(ContentSearchThreeTierLaneSchedulingTest, PrioritizesFastTextOverHeavyDocsAndHonorsExplicitHeavyFilters) {
+    namespace cp = tools3000::service::content;
+
+    // 1. 三层分类正确性校验
+    EXPECT_EQ(cp::classifyContentCandidateLane(L"query.sql", 64 * 1024, false), cp::ContentCandidateLane::FastText);
+    EXPECT_EQ(cp::classifyContentCandidateLane(L"report.docx", 512 * 1024, true), cp::ContentCandidateLane::StructuredDoc);
+    EXPECT_EQ(cp::classifyContentCandidateLane(L"huge.docx", 8ULL * 1024ULL * 1024ULL, true), cp::ContentCandidateLane::HeavyComOrPdf);
+    EXPECT_EQ(cp::classifyContentCandidateLane(L"legacy.doc", 128 * 1024, true), cp::ContentCandidateLane::HeavyComOrPdf);
+    EXPECT_EQ(cp::classifyContentCandidateLane(L"manual.pdf", 256 * 1024, true), cp::ContentCandidateLane::HeavyComOrPdf);
+
+    // 2. 显式重格式查询判定：ext:pdf / ext:doc / *.pdf 豁免，而普通全文或 doc: 混合宏（含 txt/md）不豁免
+    EXPECT_FALSE(cp::queryExplicitlyTargetsHeavyFormat(SearchExpression::buildContentPlan(L"update owor", true).fileFilterExpr));
+    EXPECT_FALSE(cp::queryExplicitlyTargetsHeavyFormat(SearchExpression::buildContentPlan(L"doc: update owor", true).fileFilterExpr));
+    EXPECT_TRUE(cp::queryExplicitlyTargetsHeavyFormat(SearchExpression::buildContentPlan(L"ext:pdf update owor", true).fileFilterExpr));
+    EXPECT_TRUE(cp::queryExplicitlyTargetsHeavyFormat(SearchExpression::buildContentPlan(L"ext:doc;docx contract", true).fileFilterExpr));
+    EXPECT_TRUE(cp::queryExplicitlyTargetsHeavyFormat(SearchExpression::buildContentPlan(L"*.pdf invoice", true).fileFilterExpr));
+
+    auto makeCand = [](std::wstring name, std::wstring dir, double score, bool heavy,
+                       uint64_t size = 1024, bool hdd = false, uint32_t diskNo = 0) {
+        ContentCandidate c{};
+        c.fileName = name;
+        c.fullPath = dir + L"\\" + name;
+        c.fileSize = size;
+        c.priorityScore = score;
+        c.isHeavyFormat = heavy;
+        c.isRotationalDisk = hdd;
+        c.physicalDiskNumber = diskNo;
+        c.hasPhysicalDiskNumber = true;
+        return c;
+    };
+
+    // 3. 普通查询下：即使 D:\Documents 里的 .doc / .pdf 优先级高达 9500，纯文本仍严格优先于所有重文档；
+    //    轻量 .docx (StructuredDoc) 排在旧版 .doc / .pdf (HeavyComOrPdf) 之前
+    {
+        std::vector<ContentCandidate> list = {
+            makeCand(L"toxic_legacy.doc", L"D:\\Documents", 9500.0, true, 512 * 1024),
+            makeCand(L"big_scan.pdf", L"D:\\Documents", 9400.0, true, 3ULL * 1024ULL * 1024ULL),
+            makeCand(L"modern_spec.docx", L"D:\\Documents", 9300.0, true, 256 * 1024),
+            makeCand(L"owor_update.sql", L"D:\\Work", 4200.0, false, 8192),
+            makeCand(L"notes.md", L"D:\\Work", 4800.0, false, 4096),
+            makeCand(L"config.ch", L"D:\\Work", 3900.0, false, 16384),
+        };
+        cp::scheduleContentCandidatesWithLanes(list, /*explicitHeavyTarget=*/false);
+        ASSERT_EQ(list.size(), 6u);
+        EXPECT_EQ(list[0].fileName, L"notes.md");
+        EXPECT_EQ(list[1].fileName, L"owor_update.sql");
+        EXPECT_EQ(list[2].fileName, L"config.ch");
+        EXPECT_EQ(list[3].fileName, L"modern_spec.docx");
+        EXPECT_EQ(list[4].fileName, L"toxic_legacy.doc");
+        EXPECT_EQ(list[5].fileName, L"big_scan.pdf");
+    }
+
+    // 4. 显式查询 ext:pdf 时，重型 PDF 按原始优先级排在最前，不被降权
+    {
+        std::vector<ContentCandidate> list = {
+            makeCand(L"archive.pdf", L"D:\\Archive", 2000.0, true, 1024 * 1024),
+            makeCand(L"desktop_quote.pdf", L"D:\\Desktop", 9600.0, true, 2ULL * 1024ULL * 1024ULL),
+            makeCand(L"work_plan.pdf", L"D:\\Documents", 7500.0, true, 512 * 1024),
+        };
+        cp::scheduleContentCandidatesWithLanes(list, /*explicitHeavyTarget=*/true);
+        ASSERT_EQ(list.size(), 3u);
+        EXPECT_EQ(list[0].fileName, L"desktop_quote.pdf");
+        EXPECT_EQ(list[1].fileName, L"work_plan.pdf");
+        EXPECT_EQ(list[2].fileName, L"archive.pdf");
+    }
+
+    // 5. HDD 机械盘聚簇重排在普通查询下同样保快慢隔离：冷盘纯文本目录严格排在冷盘 .doc/.pdf 目录之前
+    {
+        std::vector<ContentCandidate> list = {
+            makeCand(L"ssd_code.cpp", L"C:\\Repo", 3000.0, false, 2048, /*hdd=*/false, 0),
+            makeCand(L"hdd_legacy.doc", L"E:\\Documents", 9800.0, true, 512 * 1024, /*hdd=*/true, 1),
+            makeCand(L"hdd_scan.pdf", L"E:\\Documents", 9700.0, true, 1024 * 1024, /*hdd=*/true, 1),
+            makeCand(L"hdd_fast.txt", L"E:\\Notes", 2500.0, false, 4096, /*hdd=*/true, 1),
+        };
+        cp::scheduleContentCandidatesWithLanes(list, /*explicitHeavyTarget=*/false);
+        ASSERT_EQ(list.size(), 4u);
+        EXPECT_EQ(list[0].fileName, L"ssd_code.cpp");
+        EXPECT_EQ(list[1].fileName, L"hdd_fast.txt");
+        EXPECT_TRUE(list[2].isHeavyFormat && list[3].isHeavyFormat);
+    }
+}
+
+TEST(ContentSearchHeavyBulkheadConcurrencyTest, EnforcesHardConcurrencyCapWithoutStarvingFastLaneOrDroppingWork) {
+    namespace cp = tools3000::service::content;
+
+    EXPECT_EQ(cp::computeHeavyBulkheadLimit(1u), 1u);
+    EXPECT_EQ(cp::computeHeavyBulkheadLimit(3u), 1u);
+    EXPECT_EQ(cp::computeHeavyBulkheadLimit(4u), 2u);
+    EXPECT_EQ(cp::computeHeavyBulkheadLimit(8u), 2u);
+
+    constexpr size_t kNumWorkers = 8u;
+    constexpr size_t kFastItems = 120u;
+    constexpr size_t kHeavyItems = 12u;
+    constexpr size_t kTotalItems = kFastItems + kHeavyItems;
+
+    // 刻意把重型项均匀混入前部，模拟最恶劣场景下多 worker 并发抢占
+    std::vector<bool> isHeavy(kTotalItems, false);
+    for (size_t h = 0; h < kHeavyItems; ++h) {
+        isHeavy[h * 4u] = true;
+    }
+
+    const size_t heavyCap = cp::computeHeavyBulkheadLimit(kNumWorkers);
+    ASSERT_EQ(heavyCap, 2u);
+    cp::HeavyFormatBulkhead bulkhead(heavyCap);
+    cp::DeferredHeavyIndexQueue deferred;
+
+    std::atomic<size_t> nextIdx{0u};
+    std::atomic<size_t> activeHeavy{0u};
+    std::atomic<size_t> observedMaxHeavy{0u};
+    std::atomic<size_t> fastCompletedBeforeAllHeavyDone{0u};
+    std::atomic<size_t> heavyCompleted{0u};
+    std::vector<std::atomic<int>> visitCounts(kTotalItems);
+    for (auto& v : visitCounts) v.store(0, std::memory_order_relaxed);
+
+    auto runHeavy = [&](size_t idx) {
+        const size_t cur = activeHeavy.fetch_add(1, std::memory_order_acq_rel) + 1u;
+        size_t prevMax = observedMaxHeavy.load(std::memory_order_relaxed);
+        while (cur > prevMax && !observedMaxHeavy.compare_exchange_weak(prevMax, cur, std::memory_order_acq_rel)) {}
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        visitCounts[idx].fetch_add(1, std::memory_order_acq_rel);
+        activeHeavy.fetch_sub(1, std::memory_order_acq_rel);
+        heavyCompleted.fetch_add(1, std::memory_order_acq_rel);
+    };
+
+    auto runFast = [&](size_t idx) {
+        visitCounts[idx].fetch_add(1, std::memory_order_acq_rel);
+        if (heavyCompleted.load(std::memory_order_acquire) < kHeavyItems) {
+            fastCompletedBeforeAllHeavyDone.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+
+    std::vector<std::thread> workers;
+    workers.reserve(kNumWorkers);
+    for (size_t w = 0; w < kNumWorkers; ++w) {
+        workers.emplace_back([&]() {
+            while (true) {
+                if (deferred.approxSize() > 0u) {
+                    if (auto permit = bulkhead.tryAcquire(); permit.acquired()) {
+                        size_t dIdx = 0;
+                        if (deferred.tryPop(dIdx)) {
+                            runHeavy(dIdx);
+                            continue;
+                        }
+                    }
+                }
+                const size_t idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                if (idx >= kTotalItems) break;
+                if (!isHeavy[idx]) {
+                    runFast(idx);
+                } else if (auto permit = bulkhead.tryAcquire(); permit.acquired()) {
+                    runHeavy(idx);
+                } else {
+                    deferred.push(idx);
+                }
+            }
+            // 尾段排空：严格遵循 Bulkhead 上限排空延后重型队列，保证 0 漏扫
+            while (true) {
+                auto permit = bulkhead.acquireOrStop([&]() { return deferred.empty(); });
+                if (!permit.acquired()) break;
+                size_t dIdx = 0;
+                if (!deferred.tryPop(dIdx)) break;
+                runHeavy(dIdx);
+            }
+        });
+    }
+    for (auto& t : workers) t.join();
+
+    // 1. 舱壁硬上限：任意时刻并发重型提取数严格 <= heavyCap (2)
+    EXPECT_LE(observedMaxHeavy.load(), heavyCap);
+    EXPECT_LE(bulkhead.peakActiveCount(), heavyCap);
+    EXPECT_EQ(bulkhead.activeCount(), 0u);
+
+    // 2. 快车道零饥饿：所有 120 个轻文件均在重型队列尚未完成前即高速推进完毕
+    EXPECT_EQ(fastCompletedBeforeAllHeavyDone.load(), kFastItems);
+
+    // 3. 100% 零漏扫、零重复
+    for (size_t i = 0; i < kTotalItems; ++i) {
+        EXPECT_EQ(visitCounts[i].load(), 1) << "index=" << i;
+    }
+}
+
+TEST(SlowFileCircuitBreakerTest, TripsOnSlowFileSkipsUntilStampOrTtlChangesAndEnforcesLruBound) {
+    namespace cp = tools3000::service::content;
+
+    // 1. 脱敏扩展名提取：不泄露任何用户路径前缀
+    EXPECT_EQ(cp::extractSanitizedExtensionUtf8(L"C:\\Users\\SecretName\\Documents\\Report.DOC"), "doc");
+    EXPECT_EQ(cp::extractSanitizedExtensionUtf8(L"D:/Private/README"), "none");
+
+    cp::SlowFileCircuitBreaker breaker(/*maxEntries=*/3u, /*ttlMs=*/60000ULL);
+    const std::wstring toxicPath = L"D:\\Documents\\WeChat\\ToxicLegacy.DOC";
+    const std::wstring toxicPathAlt = L"d:/documents/wechat/toxiclegacy.doc";
+
+    EXPECT_FALSE(breaker.hasCandidateEntry(toxicPath));
+    EXPECT_FALSE(breaker.shouldSkip(toxicPath, 4096ULL, 100000ULL, 1000ULL));
+
+    // 2. 熔断登记后，同路径（大小写/斜杠无关）+ 同 size/mtime 在 TTL 内 0ms 跳过
+    breaker.recordSlowFile(toxicPath, 4096ULL, 100000ULL, 1450ULL, 1000ULL);
+    EXPECT_TRUE(breaker.hasCandidateEntry(toxicPathAlt));
+    EXPECT_TRUE(breaker.shouldSkip(toxicPathAlt, 4096ULL, 100000ULL, 30000ULL));
+
+    // 3. 文件 size 变更立即自动失效并摘除，恢复可搜
+    EXPECT_FALSE(breaker.shouldSkip(toxicPath, 4097ULL, 100000ULL, 31000ULL));
+    EXPECT_FALSE(breaker.hasCandidateEntry(toxicPath));
+
+    // 4. 文件 mtime 变更立即自动失效并摘除，恢复可搜
+    breaker.recordSlowFile(toxicPath, 4096ULL, 100000ULL, 1500ULL, 32000ULL);
+    EXPECT_FALSE(breaker.shouldSkip(toxicPath, 4096ULL, 100001ULL, 33000ULL));
+    EXPECT_FALSE(breaker.hasCandidateEntry(toxicPath));
+
+    // 5. 超过 TTL (60s) 自动过期失效
+    breaker.recordSlowFile(toxicPath, 4096ULL, 100000ULL, 1600ULL, 40000ULL);
+    EXPECT_TRUE(breaker.shouldSkip(toxicPath, 4096ULL, 100000ULL, 99999ULL));
+    EXPECT_FALSE(breaker.shouldSkip(toxicPath, 4096ULL, 100000ULL, 100000ULL));
+    EXPECT_EQ(breaker.size(), 0u);
+
+    // 6. 有界 LRU 淘汰验证（容量 = 3）：访问 A 后写入 D 淘汰最冷的 B
+    breaker.recordSlowFile(L"D:\\a.doc", 100, 1, 1200, 1000);
+    breaker.recordSlowFile(L"D:\\b.doc", 100, 1, 1200, 1001);
+    breaker.recordSlowFile(L"D:\\c.doc", 100, 1, 1200, 1002);
+    ASSERT_TRUE(breaker.shouldSkip(L"D:\\a.doc", 100, 1, 1005));  // A 刷新为最热
+    breaker.recordSlowFile(L"D:\\d.doc", 100, 1, 1200, 1010);     // 应淘汰 B
+    EXPECT_EQ(breaker.size(), 3u);
+    EXPECT_TRUE(breaker.shouldSkip(L"D:\\a.doc", 100, 1, 1020));
+    EXPECT_FALSE(breaker.shouldSkip(L"D:\\b.doc", 100, 1, 1020));
+    EXPECT_TRUE(breaker.shouldSkip(L"D:\\c.doc", 100, 1, 1020));
+    EXPECT_TRUE(breaker.shouldSkip(L"D:\\d.doc", 100, 1, 1020));
+}
+
+TEST(ContentPlanCacheUsnProtectionTest, PreservesActiveProgressivePlanAcrossRoutineUsnFlushAndInvalidatesOnStructuralChange) {
+    namespace cp = tools3000::service::content;
+
+    // 1. 失效策略契约验证
+    EXPECT_FALSE(cp::shouldInvalidateContentPlanCache(cp::ContentPlanInvalidationReason::RoutineUsnFlush));
+    EXPECT_TRUE(cp::shouldInvalidateContentPlanCache(cp::ContentPlanInvalidationReason::VolumeRebuild));
+    EXPECT_TRUE(cp::shouldInvalidateContentPlanCache(cp::ContentPlanInvalidationReason::VolumeMountOrUnload));
+    EXPECT_TRUE(cp::shouldInvalidateContentPlanCache(cp::ContentPlanInvalidationReason::ExcludeConfigChanged));
+    EXPECT_TRUE(cp::shouldInvalidateContentPlanCache(cp::ContentPlanInvalidationReason::ManualMemoryTrim));
+    EXPECT_TRUE(cp::shouldInvalidateContentPlanCache(cp::ContentPlanInvalidationReason::ExplicitSyncCatchUp));
+    EXPECT_TRUE(cp::shouldInvalidateContentPlanCache(cp::ContentPlanInvalidationReason::ServiceShutdown));
+
+    // 2. 真实 ContentPlanCacheStore 端到端渐进续扫保护验证
+    cp::ContentPlanCacheStore store;
+    auto cands = std::make_shared<std::vector<ContentCandidate>>();
+    for (int i = 0; i < 5; ++i) {
+        ContentCandidate c{};
+        c.fileName = L"file_" + std::to_wstring(i) + (i == 2 ? L".doc" : L".txt");
+        c.fullPath = L"D:\\Docs\\" + c.fileName;
+        c.isHeavyFormat = (i == 2);
+        cands->push_back(std::move(c));
+    }
+
+    const std::string sig = "S-1-5-21:1\x1f" "content\x1fupdate owor";
+    const uint64_t planId = store.storePlan(sig, cands, /*baseCursorOffset=*/0u);
+    ASSERT_GT(planId, 0u);
+
+    auto plan1 = store.lookupPlan(planId, sig);
+    ASSERT_TRUE(plan1.has_value());
+    plan1->nextScanCursor->store(4u, std::memory_order_release);
+    plan1->deferredHeavy->push(2u);
+    const auto deferredSet = plan1->deferredHeavy->snapshotPendingSet();
+    store.recordScannedRange(planId, *cands, 0u, 4u, &deferredSet);
+
+    // 普通日常后台 USN flush 绝不能误杀进行中的 planId，进度与延后重型队列必须完整保留
+    EXPECT_FALSE(store.invalidate(cp::ContentPlanInvalidationReason::RoutineUsnFlush));
+    EXPECT_EQ(store.cachedPlanCount(), 1u);
+    auto planAfterUsn = store.lookupPlan(planId, sig);
+    ASSERT_TRUE(planAfterUsn.has_value());
+    EXPECT_EQ(planAfterUsn->planId, planId);
+    EXPECT_EQ(planAfterUsn->nextScanCursor->load(std::memory_order_acquire), 4u);
+    EXPECT_EQ(planAfterUsn->deferredHeavy->approxSize(), 1u);
+
+    // 锚点记录必须精准排除仍在 deferredHeavy 中的下标 2（file_2.doc），确保重锚续扫零漏扫
+    const auto anchors = store.lookupAnchorScannedPaths(planId, sig);
+    EXPECT_TRUE(anchors.contains(L"d:\\docs\\file_0.txt"));
+    EXPECT_TRUE(anchors.contains(L"d:\\docs\\file_1.txt"));
+    EXPECT_FALSE(anchors.contains(L"d:\\docs\\file_2.doc"));
+    EXPECT_TRUE(anchors.contains(L"d:\\docs\\file_3.txt"));
+
+    // 结构性变更（卷重建 / 排除配置变更 / 卷卸载）必须正确失效计划缓存，同时保留锚点供安全重锚
+    EXPECT_TRUE(store.invalidate(cp::ContentPlanInvalidationReason::VolumeRebuild));
+    EXPECT_EQ(store.cachedPlanCount(), 0u);
+    EXPECT_FALSE(store.lookupPlan(planId, sig).has_value());
+    EXPECT_EQ(store.lookupAnchorScannedPaths(planId, sig).size(), 3u);
+
+    // 重新存入计划并验证 ExcludeConfigChanged 与 clearAllForTrim() 清理行为
+    const uint64_t planId2 = store.storePlan(sig, cands, 0u);
+    EXPECT_TRUE(store.invalidate(cp::ContentPlanInvalidationReason::ExcludeConfigChanged));
+    EXPECT_FALSE(store.lookupPlan(planId2, sig).has_value());
+
+    const uint64_t planId3 = store.storePlan(sig, cands, 0u);
+    store.recordScannedRange(planId3, *cands, 0u, 2u);
+    store.clearAllForTrim();
+    EXPECT_EQ(store.cachedPlanCount(), 0u);
+    EXPECT_TRUE(store.lookupAnchorScannedPaths(planId3, sig).empty());
+}
+
+
 
 
 

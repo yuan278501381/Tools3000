@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/mouse/MouseFeedbackOverlayBase.h"
+#include "core/utils/SharedGpuContext.h"
 #include "core/mouse/MouseStreamCore.h"
 #include "core/utils/DxgiMemoryTrim.h"
 #include "core/utils/SystemResourceProfile.h"
@@ -829,7 +830,7 @@ bool MouseFeedbackOverlayBase::initCompositorLocked() {
     }
 
     D2D1_FACTORY_OPTIONS opt{};
-    hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, opt, m_d2dFactory1.GetAddressOf());
+    hr = tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory1.GetAddressOf());
     if (FAILED(hr)) {
         LOG_ERROR("MouseFeedbackOverlayBase: D2D1CreateFactory failed: hr=0x{:X}", hr);
         return false;

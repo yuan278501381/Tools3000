@@ -264,6 +264,8 @@ pub struct TodoQuickAddView {
     shown_at: Instant,
     show_gen: u64,
     watchdog_gen: u64,
+    /// #474 非组字态已提交文本快照（IME 组字期间冻结 NLP 预览与输入框高度，防止候选框跳闪）
+    committed_nlp_text: String,
 
     title_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -290,6 +292,12 @@ impl TodoQuickAddView {
             if window.window_handle() != win_handle {
                 return;
             }
+            // #474 最高优先级 IME 组字态放行：绝不在拼音组字/候选选词期间抢走 Enter 或 Esc
+            if let Some(ent) = weak_self.upgrade() {
+                if ent.read(cx).is_input_ime_composing(cx) {
+                    return;
+                }
+            }
             let key = ev.keystroke.key.as_str();
             let mods = ev.keystroke.modifiers;
             if key.eq_ignore_ascii_case("escape") && !mods.control && !mods.alt && !mods.platform {
@@ -315,10 +323,14 @@ impl TodoQuickAddView {
         subs.push(cx.subscribe_in(
             &title_input,
             window,
-            |this, _state, ev: &InputEvent, _window, cx| {
+            |this, state, ev: &InputEvent, _window, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    this.error_notice = None;
-                    cx.notify();
+                    let st = state.read(cx);
+                    if !st.is_composing() {
+                        this.committed_nlp_text = st.value().to_string();
+                        this.error_notice = None;
+                        cx.notify();
+                    }
                 }
             },
         ));
@@ -338,11 +350,18 @@ impl TodoQuickAddView {
             shown_at: Instant::now(),
             show_gen: 0,
             watchdog_gen: 0,
+            committed_nlp_text: String::new(),
             title_input,
             _subscriptions: subs,
         };
         view.on_shown(initial_view, window, cx);
         view
+    }
+
+    /// 双保险检测极速添加输入框是否处于 IME 组字态（纯内存状态 + 零 ImmGetContext 窗口追踪）
+    fn is_input_ime_composing(&self, cx: &gpui_kit::App) -> bool {
+        self.title_input.read(cx).is_composing()
+            || find_own_window_by_title(QUICK_ADD_WINDOW_TITLE).is_some_and(is_ime_composing)
     }
 
     /// 刷新目标清单列表（我的一天 + 收集箱 + TodoStore 中最新的自定义清单）
@@ -378,6 +397,7 @@ impl TodoQuickAddView {
         self.error_notice = None;
         self.due_today = false;
         self.important = false;
+        self.committed_nlp_text.clear();
         self.reload_targets_from_store(initial_view.as_deref());
         self.title_input.update(cx, |s, cx| {
             s.set_value("", window, cx);
@@ -490,6 +510,7 @@ impl TodoQuickAddView {
                 push_host_command(HostUiCommand::ReloadTodo);
                 self.title_input
                     .update(cx, |s, cx| s.set_value("", window, cx));
+                self.committed_nlp_text.clear();
                 self.error_notice = None;
                 if keep_open {
                     self.added_in_session += 1;
@@ -536,9 +557,11 @@ impl TodoQuickAddView {
                         return;
                     }
                     if view.shown_at.elapsed() >= Duration::from_millis(AUTO_DISMISS_GRACE_MS) {
-                        let ime_active = find_own_window_by_title(QUICK_ADD_WINDOW_TITLE)
-                            .is_some_and(is_ime_composing);
-                        if !ime_active && should_auto_dismiss_popup(QUICK_ADD_WINDOW_TITLE, 0) {
+                        // #474 性能优化与抗抖动：仅当外部点击或焦点离开即将触发自动关闭时，
+                        // 才按需检查一次 IME 组字态作最后把关，正常打字期间 0 次多余 IME 探测！
+                        if should_auto_dismiss_popup(QUICK_ADD_WINDOW_TITLE, 0)
+                            && !view.is_input_ime_composing(cx)
+                        {
                             view.dismiss_window(cx);
                             return;
                         }
@@ -571,7 +594,14 @@ impl Render for TodoQuickAddView {
 
         let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
         let win11_hw_chrome = probe_backdrop_capabilities().supports_win11_backdrop;
-        let current_raw = self.title_input.read(cx).value().to_string();
+        // #474 抗抖动：IME 组字态下冻结 NLP 预览和输入框行高，待上屏后再刷新
+        {
+            let st = self.title_input.read(cx);
+            if !st.is_composing() {
+                self.committed_nlp_text = st.value().to_string();
+            }
+        }
+        let current_raw = self.committed_nlp_text.clone();
         let has_text = !current_raw.trim().is_empty();
         let known_lists: Vec<String> = self
             .targets

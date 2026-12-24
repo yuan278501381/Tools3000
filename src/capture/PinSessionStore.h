@@ -7,7 +7,8 @@
 //   2. 原子读写 %LOCALAPPDATA%\Tools3000\pins\session.json 与 pin_*.png / pin_*.gif 载荷
 //   3. 每次落盘后自动清理不再被引用的孤儿 pin_* 媒体文件（空会话安全归零，杜绝诈尸复活）
 //   4. 提供 600ms 线程池防抖自动保存、增量零重编码缓存、退出前同步终极刷盘与 shuttingDown 守卫
-//   5. 提供启动异步后台解码与主线程无感恢复，以及拔除副屏后的多屏工作区安全坐标钳位
+//   5. 提供正交崩溃自动恢复热检查点（crash_recovery/），即便关闭启动恢复，异常崩溃后仍可自动抢救贴图
+//   6. 提供启动异步后台解码与主线程无感恢复，以及拔除副屏后的多屏工作区安全坐标钳位
 //
 // 版权声明: Copyright (c) 2026 Yy1 (yuan278501381). All rights reserved.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -140,6 +141,8 @@ struct PinSessionHooks {
     std::function<PinSessionSnapshot()> captureSnapshot;
     std::function<void(PinSessionSnapshot&&)> applyRestoredSession;
     std::function<void(std::function<void()>)> postToUiThread;
+    /// 可选回调：恢复完成并在主 UI 线程应用后触发（参数：实际恢复张数, 是否来自崩溃自动恢复）
+    std::function<void(size_t recoveredCount, bool fromCrashRecovery)> onRestoreCompleted;
 };
 
 /// 贴图跨重启会话持久化管理器
@@ -147,8 +150,9 @@ class PinSessionStore {
 public:
     static constexpr int kSchemaVersion = 1;
     static constexpr size_t kMaxPersistedPins = 50;
-    static constexpr uint32_t kDebounceDelayMs = 1800;
+    static constexpr uint32_t kDebounceDelayMs = 600;
     static constexpr uint64_t kMaxMediaFileBytes = 64ULL * 1024ULL * 1024ULL; // 64 MiB
+    static constexpr const wchar_t* kCrashRecoverySubDirName = L"crash_recovery";
 
     static PinSessionStore& instance();
 
@@ -164,6 +168,12 @@ public:
 
     /// 解析默认贴图持久化目录 (%LOCALAPPDATA%\Tools3000\pins 或便携/测试隔离数据目录)
     static std::filesystem::path resolveDefaultSessionDir();
+
+    /// 解析崩溃自动恢复热检查点目录（<baseSessionDir>\crash_recovery）
+    static std::filesystem::path resolveCrashRecoveryDir(const std::filesystem::path& baseSessionDir);
+
+    /// 安全清空目录内的全部托管会话/媒体/临时文件并在目录清空后移除空目录（严防符号链接/重解析点穿越）
+    static bool clearDirectoryContentsSafe(const std::filesystem::path& dir);
 
     /// 生成单调递增且仅含 [a-z0-9_] 的稳定贴图会话 ID
     static std::string generatePinId();
@@ -225,13 +235,27 @@ public:
                                     const std::string& mediaFile,
                                     uint32_t revision);
 
-    /// 安排 600ms 防抖保存（shuttingDown 或 restoring 期间自动静默忽略）
+    /// 安排 600ms 防抖保存（开启启动恢复时写入主目录；关闭时写入 crash_recovery/ 热检查点）
     void scheduleSave();
 
-    /// 启动异步后台读取与解码，并在主 UI 线程无感恢复贴图
-    bool startAsyncRestoreIfEnabled();
+    /// 动态响应 `/capture/restorePinsOnStartup` 设置开关变更，安全迁移存活贴图至新目标目录（绝不提前删活跃媒体）
+    void onStartupRestoreSettingChanged(bool enabled);
 
-    /// 退出前同步终极刷盘并拉起 shuttingDown 守卫（必须在 PinWindow::closeAll() 之前调用！）
+    /// 启动异步后台读取与解码，并在主 UI 线程无感恢复贴图：
+    ///   - 启用启动恢复：从主目录恢复 (fromCrashRecovery=false) 并清理陈旧 crash_recovery/
+    ///   - 关闭启动恢复且 previousSessionUnclean==true：从 crash_recovery/ 崩溃抢救恢复 (fromCrashRecovery=true)
+    ///   - 关闭启动恢复且 previousSessionUnclean==false：静默清理孤儿 crash_recovery/，零诈尸复活
+    bool startAsyncRestoreIfEnabled(bool previousSessionUnclean = false);
+
+    /// 供 applyRestoredSession 回调上报实际成功恢复的窗口数量（供 onRestoreCompleted 精确透传）
+    void noteAppliedRestoreCount(size_t restoredCount) noexcept;
+
+    /// 供单元测试隔离覆盖当前实例的启动恢复策略（std::nullopt 表示遵循 ConfigManager 全局配置）
+    void setStartupRestoreEnabledOverrideForTest(std::optional<bool> enabledOverride) noexcept;
+
+    /// 退出前同步终极刷盘并拉起 shuttingDown 守卫（必须在 PinWindow::closeAll() 之前调用！）：
+    ///   - 启用启动恢复：同步落盘主目录并清理陈旧 crash_recovery/
+    ///   - 关闭启动恢复：安全清空 crash_recovery/ 确保正常重启桌面干干净净
     void flushSyncAndBeginShutdown();
 
     /// 标记是否处于停机守卫态（供测试与内部断言）

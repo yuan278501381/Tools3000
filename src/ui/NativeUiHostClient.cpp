@@ -282,6 +282,33 @@ bool readExactPipeOverlapped(
     return true;
 }
 
+/// 便携模式下将权威数据根目录写入当前进程环境 `TOOLS3000_DATA_ROOT`，
+/// 确保 `CreateProcessWithTokenW(inheritCallerEnvironment=true)` 与 `CreateProcessW` 均精准透传给子进程。
+void ensureChildDataRootEnvironment() noexcept {
+    try {
+        const DWORD existingLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
+        if (existingLen > 1) {
+            std::vector<wchar_t> existingBuf(existingLen, L'\0');
+            const DWORD copied = GetEnvironmentVariableW(
+                L"TOOLS3000_DATA_ROOT", existingBuf.data(), existingLen);
+            if (copied > 0 && copied < existingLen) {
+                const std::filesystem::path existingPath(std::wstring(existingBuf.data(), copied));
+                if (existingPath.is_absolute()) {
+                    return;
+                }
+            }
+        }
+        if (!tools3000::core::WinUtils::isPortableMode()) {
+            return;
+        }
+        const auto dataDir = tools3000::core::WinUtils::getAppDataDirectory();
+        if (!dataDir.empty() && dataDir.is_absolute()) {
+            (void)SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", dataDir.c_str());
+        }
+    } catch (...) {
+    }
+}
+
 std::wstring quoteCommandArg(const std::wstring& s) {
     std::wstring out = L"\"";
     for (wchar_t ch : s) {
@@ -494,6 +521,23 @@ bool NativeUiHostClient::ensureConnected(uint32_t timeoutMs) {
 }
 
 bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
+    bool usedMediumIl = false;
+    if (tryStartSessionOnceLocked(/*allowMediumIl=*/true, timeoutMs, usedMediumIl)) {
+        return true;
+    }
+    if (shouldRetryInheritedAfterMediumIlHandshakeFailure(usedMediumIl, false)) {
+        LOG_WARN(
+            "NativeUiHostClient: medium-IL host handshake failed; retrying once with inherited CreateProcessW fallback");
+        bool fallbackMedium = false;
+        return tryStartSessionOnceLocked(/*allowMediumIl=*/false, timeoutMs, fallbackMedium);
+    }
+    return false;
+}
+
+bool NativeUiHostClient::tryStartSessionOnceLocked(bool allowMediumIl,
+                                                   uint32_t timeoutMs,
+                                                   bool& outUsedMediumIl) {
+    outUsedMediumIl = false;
     stopSessionInternal(/*sendShutdownFrame=*/false);
 
     const auto hostExe = resolveHostExePath(m_exeName.c_str());
@@ -559,6 +603,8 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
         }
     }
 
+    ensureChildDataRootEnvironment();
+
     const auto appDir = tools3000::core::WinUtils::getExeDirectory();
     std::wstring cmdLine = quoteCommandArg(hostExe.wstring()) +
                            L" --pipe " + quoteCommandArg(pipePrefix) +
@@ -573,7 +619,7 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     BOOL spawnedFinal = FALSE;
     const char* launchIlLabel = "inherited";
     const bool parentElevated = tools3000::core::WinUtils::isCurrentProcessElevated();
-    if (parentElevated && sec.mediumIlApplied) {
+    if (allowMediumIl && parentElevated && sec.mediumIlApplied) {
         DWORD unelevatedErr = ERROR_SUCCESS;
         if (tools3000::core::shell_launch_detail::tryCreateProcessUnelevatedViaShellToken(
                 hostExe.wstring(),
@@ -582,9 +628,11 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
                 CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB,
                 pi,
                 &unelevatedErr,
-                /*inheritCallerEnvironment=*/true)) {
+                /*inheritCallerEnvironment=*/true,
+                /*requireSameUser=*/true)) {
             spawnedFinal = TRUE;
             launchIlLabel = "medium";
+            outUsedMediumIl = true;
         } else {
             LOG_WARN(
                 "NativeUiHostClient: medium-IL shell token launch unavailable (err={}); falling back to inherited CreateProcessW",
@@ -847,18 +895,11 @@ void NativeUiHostClient::stopSessionInternal(bool sendShutdownFrame) {
 void NativeUiHostClient::shutdown() {
     m_shuttingDown.store(true, std::memory_order_release);
     m_recoveryCv.notify_all();
-    std::thread recoveryToJoin;
     {
         std::lock_guard<std::mutex> lock(m_lifecycleMutex);
         if (m_eventPusherRegistered) {
             tools3000::core::MessageBridge::instance().unregisterEventPusher(m_eventPusherName);
             m_eventPusherRegistered = false;
-        }
-        {
-            std::lock_guard<std::mutex> rl(m_recoveryMutex);
-            if (m_recoveryThread.joinable()) {
-                recoveryToJoin = std::move(m_recoveryThread);
-            }
         }
         stopSessionInternal(/*sendShutdownFrame=*/true);
         {
@@ -866,9 +907,7 @@ void NativeUiHostClient::shutdown() {
             m_hungRecoveryPolicy.reset();
         }
     }
-    if (recoveryToJoin.joinable() && recoveryToJoin.get_id() != std::this_thread::get_id()) {
-        recoveryToJoin.join();
-    }
+    m_recoveryThread.join();
 }
 
 bool NativeUiHostClient::enqueueOutboundJson(std::string jsonPayload, bool isControl, bool isShutdown) {
@@ -1316,14 +1355,10 @@ void NativeUiHostClient::scheduleCrashRecovery(uint64_t failedSessionId) {
         backoffMs = 100u * static_cast<uint32_t>(1u << (m_recentCrashTicksMs.size() - 1));
     }
 
-    std::thread prevRecovery;
     {
         std::lock_guard<std::mutex> rl(m_recoveryMutex);
         if (m_shuttingDown.load(std::memory_order_acquire)) return;
-        if (m_recoveryThread.joinable()) {
-            prevRecovery = std::move(m_recoveryThread);
-        }
-        m_recoveryThread = std::thread([this, failedSessionId, backoffMs]() {
+        m_recoveryThread.startChained([this, failedSessionId, backoffMs]() {
             {
                 std::unique_lock<std::mutex> wl(m_recoveryMutex);
                 m_recoveryCv.wait_for(wl, std::chrono::milliseconds(backoffMs), [this]() {
@@ -1340,9 +1375,6 @@ void NativeUiHostClient::scheduleCrashRecovery(uint64_t failedSessionId) {
                 LOG_INFO("NativeUiHostClient: crash self-heal succeeded after {}ms backoff", backoffMs);
             }
         });
-    }
-    if (prevRecovery.joinable() && prevRecovery.get_id() != std::this_thread::get_id()) {
-        prevRecovery.join();
     }
 }
 

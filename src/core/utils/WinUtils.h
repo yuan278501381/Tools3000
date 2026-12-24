@@ -198,10 +198,21 @@ public:
     /// 宽字符串转小写
     static std::wstring toLower(std::wstring str);
 
-    /// 获取文件扩展名或具体文件路径对应的 Windows 原生高清图标（自动重建 32 位 ARGB Alpha 通道彻底消灭黑边，并进行单例字典缓存）
+    /// 批量图标提取请求描述符
+    struct FileTypeIconQuery {
+        std::wstring extension;
+        bool isDirectory = false;
+        std::wstring filePath;
+    };
+
+    /// 获取文件扩展名或具体文件路径对应的 Windows 原生高清图标（纯 Win32 零 Shell 快路径 + 进程外隔离兜底，主进程 0 Shell 扩展污染）
     static std::string getFileTypeIconBase64(const std::wstring& extension,
                                              bool isDirectory,
                                              const std::wstring& filePath = L"");
+
+    /// 批量提取多个文件/扩展名/shell:AppsFolder 图标（缓存未命中且需 Shell 兜底的项一次性打包单次短命 Worker 完成）
+    static std::vector<std::string> batchGetFileTypeIconsBase64(
+        const std::vector<FileTypeIconQuery>& queries);
 
     /// 清空文件类型图标内存缓存（仅供单元测试隔离验证）
     static void clearFileTypeIconCacheForTesting();
@@ -701,6 +712,10 @@ public:
 
     /// 按字节上限从尾部安全保留 UTF-8 字符串，严格对齐码点边界（可选对齐至下一完整行首），保证输出为合法 UTF-8
     static std::string truncateUtf8Tail(std::string_view input, size_t maxBytes, bool alignToLineStart = false);
+
+    /// 记录/查询上一次进程会话是否异常崩溃退出（跨 EXE/插件 DLL 共享单一事实源）
+    static void setPreviousSessionEndedUncleanly(bool unclean) noexcept;
+    static bool previousSessionEndedUncleanly() noexcept;
 };
 
 /// 栈上 RAII 后台低 I/O 优先级守卫（支持安全嵌套，不导出非模板符号以遵守 DLL 边界规范）

@@ -145,11 +145,41 @@ impl SearchAppView {
                 cx,
             );
         });
+        self.excl_file_pattern_input.update(cx, |st, cx| {
+            st.set_placeholder(
+                i18n::tr_zh_str("输入扩展名或文件名模式后回车，如 tmp / *.bak / ~$*"),
+                window,
+                cx,
+            );
+        });
         self.web_eng_name_input.update(cx, |st, cx| {
             st.set_placeholder(i18n::tr_zh_str("例如：NPM / DeepSeek / 内网 Wiki"), window, cx);
         });
         self.web_eng_kw_input
             .update(cx, |st, cx| st.set_placeholder(i18n::tr_zh_str("如 npm / ds"), window, cx));
+        self.pitem_title_input.update(cx, |st, cx| {
+            st.set_placeholder(i18n::tr_zh_str("例如：EditPlus / 常用项目目录"), window, cx);
+        });
+        self.pitem_target_input.update(cx, |st, cx| {
+            st.set_placeholder(
+                i18n::tr_zh_str("选择或输入 .exe / .lnk / 文件 / 文件夹路径"),
+                window,
+                cx,
+            );
+        });
+        self.pitem_keywords_input.update(cx, |st, cx| {
+            st.set_placeholder(
+                i18n::tr_zh_str("例如：edit, ep（精确输入时置顶直达）"),
+                window,
+                cx,
+            );
+        });
+        self.pitem_args_input.update(cx, |st, cx| {
+            st.set_placeholder(i18n::tr_zh_str("可选，例如 --incognito"), window, cx);
+        });
+        self.pcat_name_input.update(cx, |st, cx| {
+            st.set_placeholder(i18n::tr_zh_str("例如：开发工具 / 常用办公"), window, cx);
+        });
     }
 
     pub(super) fn ordered_categories(&self) -> Vec<CategorySpec> {
@@ -1674,10 +1704,8 @@ impl SearchAppView {
             cx.notify();
             return;
         }
-        let base_dir = std::env::var("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir())
-            .join("Tools3000")
+        let base_dir = tools3000_win32_shell::portable_paths::resolve_tools3000_data_dir()
+            .unwrap_or_else(|| std::env::temp_dir().join("Tools3000"))
             .join("exports");
         if let Err(e) = std::fs::create_dir_all(&base_dir) {
             let err_s = e.to_string();

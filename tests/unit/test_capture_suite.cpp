@@ -56,6 +56,7 @@ extern "C" {
 #include "capture/CaptureHistoryRecallHelper.h"
 #include "core/commands/BuiltinCommandBus.h"
 #include "capture/StudioExportWorker.h"
+#include "capture/StudioSessionStore.h"
 #include "capture/RecordEncodeWorker.h"
 #include "capture/StudioPreviewWindow.h"
 #include "capture/CaptureToolbarLayout.h"
@@ -779,3 +780,817 @@ TEST(ScrollWatermarkResilienceTest, VerticalScrollCapturesCleanlyUnderFullScreen
 #include "test_hud_avoidance_h1.inc"
 #include "test_scroll_capture_v2.inc"
 #include "test_beauty_shell_443.inc"
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Recording Studio 工程自动保存与崩溃恢复 (StudioSessionStore) 完整单元测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace {
+
+struct ScopedTempStudioDir {
+    std::filesystem::path dir;
+    explicit ScopedTempStudioDir(const std::wstring& tag) {
+        static std::atomic<uint64_t> s_seq{1};
+        dir = std::filesystem::temp_directory_path() /
+            (L"Tools3000_StudioSessionTest_" + tag + L"_" +
+             std::to_wstring(GetCurrentProcessId()) + L"_" +
+             std::to_wstring(s_seq.fetch_add(1, std::memory_order_relaxed)));
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+    }
+    ~ScopedTempStudioDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
+std::filesystem::path writeDummyRawMp4(const std::filesystem::path& dir, const std::wstring& name = L"raw_capture.mp4") {
+    const auto p = dir / name;
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    static constexpr char kFakeMp4Header[] = "\x00\x00\x00\x18" "ftypmp42\x00\x00\x00\x00" "mp42isom_dummy_video_payload";
+    ofs.write(kFakeMp4Header, static_cast<std::streamsize>(sizeof(kFakeMp4Header) - 1));
+    ofs.flush();
+    return p;
+}
+
+tools3000::capture::StudioRecoverySession makeRichStudioSession(
+    const std::filesystem::path& rawMp4Path,
+    int64_t savedAtEpochSec) {
+    using namespace tools3000::capture;
+
+    StudioRecoverySession s{};
+    s.schemaVersion = StudioSessionStore::kSchemaVersion;
+    s.rawVideoPathUtf8 = tools3000::core::WinUtils::wstringToUtf8(rawMp4Path.wstring());
+    s.bitrateMbps = 24;
+    s.recordedDurationSec = 42.5;
+    s.playheadKeptSec = 13.75;
+    s.savedAtEpochSec = savedAtEpochSec;
+
+    s.videoClips = {
+        {0, 12000, 1.0f},
+        {12000, 26000, 1.5f},
+        {30000, 42500, 2.0f},
+    };
+
+    s.timeline.regionX = 120;
+    s.timeline.regionY = 80;
+    s.timeline.sourceWidth = 1920;
+    s.timeline.sourceHeight = 1080;
+    s.timeline.fps = 60;
+    s.timeline.durationMs = 42500;
+    s.timeline.cursorSamples = {
+        {100, 420.5f, 310.25f, StudioCursorKind::Arrow, false, false},
+        {500, 880.0f, 540.0f, StudioCursorKind::IBeam, true, false},
+    };
+    s.timeline.clickEvents = {
+        {500, 880.0f, 540.0f, false},
+        {2400, 1200.0f, 620.0f, true},
+    };
+    s.timeline.focusEvents = {
+        {900, 640.0f, 360.0f},
+    };
+    s.timeline.windowEvents = {
+        {1200, 987654321ULL, 100.0f, 100.0f, 1280.0f, 720.0f},
+    };
+    s.timeline.captions = {
+        {500, 3500, "Hello Studio 演播室字幕"},
+        {4000, 8200, "Second line caption"},
+    };
+    s.timeline.zoomSegments = {
+        {1000, 5500, 880.0f, 540.0f, 1.85f, true, false},
+        {14000, 19500, 1240.0f, 410.0f, 2.10f, true, true},
+    };
+    s.timeline.cutSegments = {
+        {12000, 26000, 1.5f, true},
+        {26000, 30000, 0.0f, true},
+        {30000, 42500, 2.0f, true},
+    };
+    {
+        StudioAnnotationItem bubble{};
+        bubble.kind = StudioAnnotationKind::TextBubble;
+        bubble.startMs = 2000;
+        bubble.endMs = 7500;
+        bubble.x0 = 0.20f;
+        bubble.y0 = 0.25f;
+        bubble.x1 = 0.55f;
+        bubble.y1 = 0.45f;
+        bubble.colorHex = "#3B82F6";
+        bubble.text = "重点步骤说明";
+        bubble.strokeWidth = 4.0f;
+        bubble.enabled = true;
+        bubble.customStepText = false;
+        s.timeline.annotations.push_back(std::move(bubble));
+
+        StudioAnnotationItem badge{};
+        badge.kind = StudioAnnotationKind::StepBadge;
+        badge.startMs = 8000;
+        badge.endMs = 15000;
+        badge.x0 = 0.62f;
+        badge.y0 = 0.30f;
+        badge.x1 = 0.70f;
+        badge.y1 = 0.38f;
+        badge.colorHex = "#F59E0B";
+        badge.text = "A1";
+        badge.strokeWidth = 3.5f;
+        badge.enabled = true;
+        badge.customStepText = true;
+        s.timeline.annotations.push_back(std::move(badge));
+    }
+
+    s.config.autoZoomEnabled = true;
+    s.config.zoomMode = StudioZoomMode::Motion3D;
+    s.config.typingAutoZoom = true;
+    s.config.defaultZoomFactor = 1.85f;
+    s.config.zoomPacing = 0.72f;
+    s.config.autoZoomSensitivity = 0.65f;
+    s.config.focusSpotlightDim = 0.35f;
+    s.config.lockCameraWhileZoomed = false;
+    s.config.motionBlurEnabled = false;
+    s.config.smoothCursorEnabled = true;
+    s.config.cursorScale = 1.70f;
+    s.config.cursorHighlightHalo = true;
+    s.config.showClickRipple = true;
+    s.config.clickEffectStyle = StudioClickEffectStyle::DualRipple;
+    s.config.autoFrameEnabled = true;
+    s.config.aspectRatio = StudioAspectRatio::Ratio16_9;
+    s.config.backgroundTheme = BeautyBackgroundType::StudioSlate;
+    s.config.backgroundPresetKey = "aurora_midnight";
+    s.config.customBackgroundPath = "C:\\wallpapers\\custom_bg.png";
+    s.config.paddingRatio = 0.14f;
+    s.config.insetBorderWidth = 11.0f;
+    s.config.insetBorderColorHex = "#38BDF8";
+    s.config.backgroundBlur = 18.0f;
+    s.config.cornerRadius = 24.0f;
+    s.config.shadowIntensity = 0.85f;
+    s.config.autoCaptionsEnabled = true;
+    s.config.exportSrtSidecar = false;
+    s.config.watermark.enabled = true;
+    s.config.watermark.mode = WatermarkMode::CornerText;
+    s.config.watermark.imagePathUtf8 = "C:\\logos\\brand.png";
+    s.config.watermark.textTemplate = "{user}\\nINTERNAL";
+    s.config.watermark.anchor = WatermarkAnchor::CustomFree;
+    s.config.watermark.customNormX = 0.22f;
+    s.config.watermark.customNormY = 0.84f;
+    s.config.watermark.scale = 1.45f;
+    s.config.watermark.opacity = 0.68f;
+    s.config.watermark.marginRatio = 0.04f;
+    s.config.watermark.policyForced = false;
+
+    s.exportOpts.format = StudioExportFormat::GIF_HD;
+    s.exportOpts.resolution = StudioExportResolution::Res1440P;
+    s.exportOpts.fps = 15;
+    s.exportOpts.quality = StudioExportQuality::High;
+    s.exportOpts.baseBitrateMbps = 24;
+    s.exportOpts.gifShowProgressBar = true;
+    s.exportOpts.gifLoopCount = -1;
+
+    return s;
+}
+
+} // namespace
+
+TEST(StudioSessionStoreTest, FullRoundTripPreservesClipsZoomAnnotationsCaptionsWatermarkConfigAndExportOpts) {
+    using namespace tools3000::capture;
+
+    ScopedTempStudioDir tmp(L"RoundTrip");
+    const auto rawMp4 = writeDummyRawMp4(tmp.dir);
+    const int64_t nowEpoch = 1792000000LL;
+    const StudioRecoverySession src = makeRichStudioSession(rawMp4, nowEpoch);
+
+    ASSERT_TRUE(StudioSessionStore::saveSessionToDirectory(tmp.dir, src));
+    EXPECT_TRUE(StudioSessionStore::hasRecoverableSessionOnDisk(tmp.dir, nowEpoch));
+
+    const auto loadedOpt = StudioSessionStore::loadRecoverableSessionFromDirectory(tmp.dir, nowEpoch, true);
+    ASSERT_TRUE(loadedOpt.has_value());
+    const auto& dst = *loadedOpt;
+
+    EXPECT_EQ(dst.schemaVersion, StudioSessionStore::kSchemaVersion);
+    EXPECT_EQ(dst.rawVideoPathUtf8, src.rawVideoPathUtf8);
+    EXPECT_EQ(dst.bitrateMbps, 24);
+    EXPECT_DOUBLE_EQ(dst.recordedDurationSec, 42.5);
+    EXPECT_DOUBLE_EQ(dst.playheadKeptSec, 13.75);
+    EXPECT_EQ(dst.savedAtEpochSec, nowEpoch);
+
+    // Clips (splits + 1.5x/2.0x speeds)
+    ASSERT_EQ(dst.videoClips.size(), 3u);
+    EXPECT_EQ(dst.videoClips[0].srcStartMs, 0);
+    EXPECT_EQ(dst.videoClips[0].srcEndMs, 12000);
+    EXPECT_FLOAT_EQ(dst.videoClips[0].speed, 1.0f);
+    EXPECT_EQ(dst.videoClips[1].srcStartMs, 12000);
+    EXPECT_EQ(dst.videoClips[1].srcEndMs, 26000);
+    EXPECT_FLOAT_EQ(dst.videoClips[1].speed, 1.5f);
+    EXPECT_EQ(dst.videoClips[2].srcStartMs, 30000);
+    EXPECT_EQ(dst.videoClips[2].srcEndMs, 42500);
+    EXPECT_FLOAT_EQ(dst.videoClips[2].speed, 2.0f);
+
+    // Timeline (zoom segments, annotations, captions, events)
+    EXPECT_EQ(dst.timeline.regionX, 120);
+    EXPECT_EQ(dst.timeline.regionY, 80);
+    EXPECT_EQ(dst.timeline.sourceWidth, 1920);
+    EXPECT_EQ(dst.timeline.sourceHeight, 1080);
+    EXPECT_EQ(dst.timeline.fps, 60);
+    EXPECT_EQ(dst.timeline.durationMs, 42500);
+    ASSERT_EQ(dst.timeline.cursorSamples.size(), 2u);
+    EXPECT_EQ(dst.timeline.cursorSamples[1].kind, StudioCursorKind::IBeam);
+    EXPECT_TRUE(dst.timeline.cursorSamples[1].leftDown);
+    ASSERT_EQ(dst.timeline.clickEvents.size(), 2u);
+    EXPECT_TRUE(dst.timeline.clickEvents[1].isRight);
+    ASSERT_EQ(dst.timeline.focusEvents.size(), 1u);
+    ASSERT_EQ(dst.timeline.windowEvents.size(), 1u);
+    EXPECT_EQ(dst.timeline.windowEvents[0].windowId, 987654321ULL);
+    ASSERT_EQ(dst.timeline.captions.size(), 2u);
+    EXPECT_EQ(dst.timeline.captions[0].text, "Hello Studio 演播室字幕");
+    ASSERT_EQ(dst.timeline.zoomSegments.size(), 2u);
+    EXPECT_FLOAT_EQ(dst.timeline.zoomSegments[1].targetZoom, 2.10f);
+    EXPECT_TRUE(dst.timeline.zoomSegments[1].manualInserted);
+    ASSERT_EQ(dst.timeline.cutSegments.size(), 3u);
+    ASSERT_EQ(dst.timeline.annotations.size(), 2u);
+    EXPECT_EQ(dst.timeline.annotations[0].kind, StudioAnnotationKind::TextBubble);
+    EXPECT_EQ(dst.timeline.annotations[0].text, "重点步骤说明");
+    EXPECT_EQ(dst.timeline.annotations[1].kind, StudioAnnotationKind::StepBadge);
+    EXPECT_TRUE(dst.timeline.annotations[1].customStepText);
+    EXPECT_EQ(dst.timeline.annotations[1].text, "A1");
+
+    // Render config & watermark
+    EXPECT_EQ(dst.config.zoomMode, StudioZoomMode::Motion3D);
+    EXPECT_TRUE(dst.config.typingAutoZoom);
+    EXPECT_FLOAT_EQ(dst.config.defaultZoomFactor, 1.85f);
+    EXPECT_FLOAT_EQ(dst.config.zoomPacing, 0.72f);
+    EXPECT_FLOAT_EQ(dst.config.autoZoomSensitivity, 0.65f);
+    EXPECT_FLOAT_EQ(dst.config.focusSpotlightDim, 0.35f);
+    EXPECT_FALSE(dst.config.lockCameraWhileZoomed);
+    EXPECT_FALSE(dst.config.motionBlurEnabled);
+    EXPECT_FLOAT_EQ(dst.config.cursorScale, 1.70f);
+    EXPECT_TRUE(dst.config.cursorHighlightHalo);
+    EXPECT_EQ(dst.config.clickEffectStyle, StudioClickEffectStyle::DualRipple);
+    EXPECT_EQ(dst.config.aspectRatio, StudioAspectRatio::Ratio16_9);
+    EXPECT_EQ(dst.config.backgroundPresetKey, "aurora_midnight");
+    EXPECT_EQ(dst.config.customBackgroundPath, "C:\\wallpapers\\custom_bg.png");
+    EXPECT_FLOAT_EQ(dst.config.paddingRatio, 0.14f);
+    EXPECT_FLOAT_EQ(dst.config.insetBorderWidth, 11.0f);
+    EXPECT_EQ(dst.config.insetBorderColorHex, "#38BDF8");
+    EXPECT_FLOAT_EQ(dst.config.backgroundBlur, 18.0f);
+    EXPECT_FLOAT_EQ(dst.config.cornerRadius, 24.0f);
+    EXPECT_FLOAT_EQ(dst.config.shadowIntensity, 0.85f);
+    EXPECT_TRUE(dst.config.autoCaptionsEnabled);
+    EXPECT_FALSE(dst.config.exportSrtSidecar);
+    EXPECT_TRUE(dst.config.watermark.enabled);
+    EXPECT_EQ(dst.config.watermark.mode, WatermarkMode::CornerText);
+    EXPECT_EQ(dst.config.watermark.imagePathUtf8, "C:\\logos\\brand.png");
+    EXPECT_EQ(dst.config.watermark.textTemplate, "{user}\\nINTERNAL");
+    EXPECT_EQ(dst.config.watermark.anchor, WatermarkAnchor::CustomFree);
+    EXPECT_FLOAT_EQ(dst.config.watermark.customNormX, 0.22f);
+    EXPECT_FLOAT_EQ(dst.config.watermark.customNormY, 0.84f);
+    EXPECT_FLOAT_EQ(dst.config.watermark.scale, 1.45f);
+    EXPECT_FLOAT_EQ(dst.config.watermark.opacity, 0.68f);
+
+    // Export options
+    EXPECT_EQ(dst.exportOpts.format, StudioExportFormat::GIF_HD);
+    EXPECT_EQ(dst.exportOpts.resolution, StudioExportResolution::Res1440P);
+    EXPECT_EQ(dst.exportOpts.fps, 15);
+    EXPECT_EQ(dst.exportOpts.quality, StudioExportQuality::High);
+    EXPECT_EQ(dst.exportOpts.baseBitrateMbps, 24);
+    EXPECT_TRUE(dst.exportOpts.gifShowProgressBar);
+    EXPECT_EQ(dst.exportOpts.gifLoopCount, -1);
+
+    // Invalid UTF-8 bytes must be replaced safely without throwing (error_handler_t::replace)
+    StudioRecoverySession badUtf8 = src;
+    badUtf8.timeline.annotations[0].text = std::string("bad\xFF\xFEutf8");
+    const std::string dumped = StudioSessionStore::serializeSessionJson(badUtf8);
+    EXPECT_FALSE(dumped.empty());
+    StudioRecoverySession parsedBad{};
+    EXPECT_TRUE(StudioSessionStore::deserializeSessionJson(dumped, parsedBad));
+}
+
+TEST(StudioSessionStoreTest, MissingOrEmptyRawMp4AutoInvalidatesAndDeletesStaleRecoveryFile) {
+    using namespace tools3000::capture;
+
+    ScopedTempStudioDir tmp(L"MissingRaw");
+    const auto rawMp4 = writeDummyRawMp4(tmp.dir);
+    const int64_t nowEpoch = 1792000100LL;
+    ASSERT_TRUE(StudioSessionStore::saveSessionToDirectory(tmp.dir, makeRichStudioSession(rawMp4, nowEpoch)));
+    const auto sessionFile = StudioSessionStore::sessionFilePathForDirectory(tmp.dir);
+    ASSERT_TRUE(std::filesystem::exists(sessionFile));
+    EXPECT_TRUE(StudioSessionStore::hasRecoverableSessionOnDisk(tmp.dir, nowEpoch));
+
+    // 1. Delete raw MP4 -> fast check returns false, load returns nullopt and deletes stale recovery file
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::remove(rawMp4, ec));
+    EXPECT_FALSE(StudioSessionStore::hasRecoverableSessionOnDisk(tmp.dir, nowEpoch));
+    EXPECT_FALSE(StudioSessionStore::loadRecoverableSessionFromDirectory(tmp.dir, nowEpoch, /*autoCleanInvalid=*/true).has_value());
+    EXPECT_FALSE(std::filesystem::exists(sessionFile));
+
+    // 2. Zero-byte raw MP4 -> treated as invalid and auto-cleaned
+    {
+        std::ofstream zeroFile(rawMp4, std::ios::binary | std::ios::trunc);
+    }
+    ASSERT_TRUE(StudioSessionStore::saveSessionToDirectory(tmp.dir, makeRichStudioSession(rawMp4, nowEpoch)));
+    ASSERT_TRUE(std::filesystem::exists(sessionFile));
+    EXPECT_FALSE(StudioSessionStore::hasRecoverableSessionOnDisk(tmp.dir, nowEpoch));
+    EXPECT_FALSE(StudioSessionStore::loadRecoverableSessionFromDirectory(tmp.dir, nowEpoch, /*autoCleanInvalid=*/true).has_value());
+    EXPECT_FALSE(std::filesystem::exists(sessionFile));
+}
+
+TEST(StudioSessionStoreTest, ExpiredSessionAutoCleansAfterSevenDays) {
+    using namespace tools3000::capture;
+
+    ScopedTempStudioDir tmp(L"Expired");
+    const auto rawMp4 = writeDummyRawMp4(tmp.dir);
+    const int64_t savedAt = 1792000000LL;
+    ASSERT_TRUE(StudioSessionStore::saveSessionToDirectory(tmp.dir, makeRichStudioSession(rawMp4, savedAt)));
+    const auto sessionFile = StudioSessionStore::sessionFilePathForDirectory(tmp.dir);
+
+    // Exactly at 7-day boundary: still recoverable
+    const int64_t atBoundary = savedAt + StudioSessionStore::kMaxRecoveryAgeSeconds;
+    EXPECT_TRUE(StudioSessionStore::hasRecoverableSessionOnDisk(tmp.dir, atBoundary));
+    EXPECT_TRUE(StudioSessionStore::loadRecoverableSessionFromDirectory(tmp.dir, atBoundary, true).has_value());
+
+    // 1 second past 7-day limit: invalid & auto-cleaned
+    const int64_t pastBoundary = atBoundary + 1;
+    EXPECT_FALSE(StudioSessionStore::hasRecoverableSessionOnDisk(tmp.dir, pastBoundary));
+    EXPECT_FALSE(StudioSessionStore::loadRecoverableSessionFromDirectory(tmp.dir, pastBoundary, true).has_value());
+    EXPECT_FALSE(std::filesystem::exists(sessionFile));
+}
+
+TEST(StudioSessionStoreTest, CorruptedTruncatedOrIncompatibleSchemaJsonAutoCleansWithoutThrowing) {
+    using namespace tools3000::capture;
+
+    ScopedTempStudioDir tmp(L"Corrupt");
+    const auto sessionFile = StudioSessionStore::sessionFilePathForDirectory(tmp.dir);
+
+    // 1. Truncated JSON
+    {
+        std::ofstream ofs(sessionFile, std::ios::binary | std::ios::trunc);
+        ofs << R"({"schemaVersion":1,"rawVideoPathUtf8":"C:\\broken.mp4","videoClips":[{)";
+    }
+    EXPECT_FALSE(StudioSessionStore::hasRecoverableSessionOnDisk(tmp.dir));
+    EXPECT_NO_THROW({
+        const auto res = StudioSessionStore::loadRecoverableSessionFromDirectory(tmp.dir, 0, true);
+        EXPECT_FALSE(res.has_value());
+    });
+    EXPECT_FALSE(std::filesystem::exists(sessionFile));
+
+    // 2. Unsupported future schemaVersion
+    const auto rawMp4 = writeDummyRawMp4(tmp.dir);
+    {
+        std::ofstream ofs(sessionFile, std::ios::binary | std::ios::trunc);
+        ofs << nlohmann::json{
+            {"schemaVersion", 99},
+            {"rawVideoPathUtf8", tools3000::core::WinUtils::wstringToUtf8(rawMp4.wstring())},
+            {"savedAtEpochSec", StudioSessionStore::currentEpochSeconds()},
+        }.dump();
+    }
+    EXPECT_FALSE(StudioSessionStore::hasRecoverableSessionOnDisk(tmp.dir));
+    EXPECT_FALSE(StudioSessionStore::loadRecoverableSessionFromDirectory(tmp.dir, 0, true).has_value());
+    EXPECT_FALSE(std::filesystem::exists(sessionFile));
+
+    // 3. Malformed field types inside valid schemaVersion=1 must never throw
+    {
+        std::ofstream ofs(sessionFile, std::ios::binary | std::ios::trunc);
+        ofs << nlohmann::json{
+            {"schemaVersion", 1},
+            {"rawVideoPathUtf8", tools3000::core::WinUtils::wstringToUtf8(rawMp4.wstring())},
+            {"savedAtEpochSec", StudioSessionStore::currentEpochSeconds()},
+            {"bitrateMbps", "invalid_str"},
+            {"timeline", {
+                {"fps", "bad_fps"},
+                {"cursorSamples", nlohmann::json::array({nlohmann::json::array({"bad", nullptr, 1, 2, 3, 4})})},
+            }},
+            {"videoClips", nlohmann::json::array({
+                nlohmann::json{{"srcStartMs", 5000}, {"srcEndMs", 1000}, {"speed", -3.0}},
+                nlohmann::json{{"srcStartMs", 0}, {"srcEndMs", 4000}, {"speed", 1.5}},
+            })},
+        }.dump();
+    }
+    std::optional<StudioRecoverySession> resilientOpt;
+    EXPECT_NO_THROW({
+        resilientOpt = StudioSessionStore::loadRecoverableSessionFromDirectory(tmp.dir, 0, true);
+    });
+    ASSERT_TRUE(resilientOpt.has_value());
+    ASSERT_EQ(resilientOpt->videoClips.size(), 1u);
+    EXPECT_EQ(resilientOpt->videoClips[0].srcStartMs, 0);
+    EXPECT_EQ(resilientOpt->videoClips[0].srcEndMs, 4000);
+    EXPECT_FLOAT_EQ(resilientOpt->videoClips[0].speed, 1.5f);
+}
+
+TEST(StudioSessionStoreTest, DebouncedSaveCoalescesRapidEditsAndClearActiveRecoveryCleansUp) {
+    using namespace tools3000::capture;
+
+    ScopedTempStudioDir tmp(L"Debounce");
+    const auto rawMp4 = writeDummyRawMp4(tmp.dir);
+    StudioSessionStore store(tmp.dir, /*bypassTestModeGate=*/true);
+
+    std::atomic<int> captureCount{0};
+    for (int i = 1; i <= 5; ++i) {
+        const double playhead = (i == 5) ? 7.25 : static_cast<double>(i);
+        const float speed = (i == 5) ? 2.0f : 1.0f;
+        store.scheduleDebouncedSave([&, rawMp4, playhead, speed]() -> std::optional<StudioRecoverySession> {
+            captureCount.fetch_add(1, std::memory_order_acq_rel);
+            auto sess = makeRichStudioSession(rawMp4, StudioSessionStore::currentEpochSeconds());
+            sess.playheadKeptSec = playhead;
+            sess.videoClips = {{0, 10000, speed}};
+            return sess;
+        });
+        if (i < 5) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+    }
+
+    // Before 500ms debounce expires, rapid edits must remain coalesced and unwritten
+    EXPECT_EQ(captureCount.load(std::memory_order_acquire), 0);
+    EXPECT_FALSE(store.hasRecoverableSession());
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+    while (!store.hasRecoverableSession() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+
+    ASSERT_TRUE(store.hasRecoverableSession());
+    EXPECT_EQ(captureCount.load(std::memory_order_acquire), 1);
+
+    const auto loaded = store.loadRecoverableSession();
+    ASSERT_TRUE(loaded.has_value());
+    EXPECT_DOUBLE_EQ(loaded->playheadKeptSec, 7.25);
+    ASSERT_EQ(loaded->videoClips.size(), 1u);
+    EXPECT_FLOAT_EQ(loaded->videoClips[0].speed, 2.0f);
+
+    // Intentional clear wipes recovery file immediately
+    store.clearActiveRecovery();
+    EXPECT_FALSE(store.hasRecoverableSession());
+    EXPECT_FALSE(std::filesystem::exists(StudioSessionStore::sessionFilePathForDirectory(tmp.dir)));
+
+    // Canceling a pending debounced save before 500ms must prevent any disk write
+    std::atomic<int> canceledCaptureCount{0};
+    store.scheduleDebouncedSave([&, rawMp4]() -> std::optional<StudioRecoverySession> {
+        canceledCaptureCount.fetch_add(1, std::memory_order_acq_rel);
+        return makeRichStudioSession(rawMp4, StudioSessionStore::currentEpochSeconds());
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    store.clearActiveRecovery();
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    EXPECT_EQ(canceledCaptureCount.load(std::memory_order_acquire), 0);
+    EXPECT_FALSE(store.hasRecoverableSession());
+}
+
+TEST(StudioSessionStoreTest, SaveImmediateAndShutdownPreserveRecoveryFileAcrossRestart) {
+    using namespace tools3000::capture;
+
+    ScopedTempStudioDir tmp(L"ImmediateShutdown");
+    const auto rawMp4 = writeDummyRawMp4(tmp.dir);
+    const auto sessionFile = StudioSessionStore::sessionFilePathForDirectory(tmp.dir);
+
+    {
+        StudioSessionStore store(tmp.dir, /*bypassTestModeGate=*/true);
+        store.saveImmediate(makeRichStudioSession(rawMp4, StudioSessionStore::currentEpochSeconds()));
+        ASSERT_TRUE(store.hasRecoverableSession());
+        store.shutdown();
+    }
+
+    // Recovery checkpoint MUST remain intact after graceful shutdown so unfinished edits restore next launch
+    EXPECT_TRUE(std::filesystem::exists(sessionFile));
+    EXPECT_TRUE(StudioSessionStore::hasRecoverableSessionOnDisk(tmp.dir));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Domain 1: 单意图直达框选松手即交付 SSOT (applyDirectRegionActionCaptureDefaults) 与直框桥接回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(DirectRegionActionCaptureDefaultsTest, SsotDefaultsClearRawDeliveryAndAutoConfirmOnRelease) {
+    using namespace tools3000::capture;
+
+    // 1. 即使预先填充了污染字段，applyDirectRegionActionCaptureDefaults 仍强制收口为纯净松手即交付契约
+    CaptureOptions opts{};
+    opts.copyToClipboard = true;
+    opts.saveToFile = true;
+    opts.savePath = "C:\\Temp\\should_be_cleared.png";
+    opts.recordHistory = true;
+    opts.afterSelectionAction = "toolbar";
+    opts.autoConfirmOnRelease = false;
+    opts.suppressFirstRunGuide = false;
+
+    applyDirectRegionActionCaptureDefaults(opts);
+
+    EXPECT_FALSE(opts.copyToClipboard);
+    EXPECT_FALSE(opts.saveToFile);
+    EXPECT_TRUE(opts.savePath.empty());
+    EXPECT_FALSE(opts.recordHistory);
+    EXPECT_EQ(opts.afterSelectionAction, "copy");
+    EXPECT_TRUE(opts.autoConfirmOnRelease);
+    EXPECT_TRUE(opts.suppressFirstRunGuide);
+
+    // 2. buildInteractiveRegionWorkflowCaptureOptions() 复用同一 SSOT 并保留窗口吸附与快捷键提示
+    const CaptureOptions wfOpts = region_workflow_detail::buildInteractiveRegionWorkflowCaptureOptions();
+    EXPECT_FALSE(wfOpts.copyToClipboard);
+    EXPECT_FALSE(wfOpts.saveToFile);
+    EXPECT_TRUE(wfOpts.savePath.empty());
+    EXPECT_FALSE(wfOpts.recordHistory);
+    EXPECT_EQ(wfOpts.afterSelectionAction, "copy");
+    EXPECT_TRUE(wfOpts.autoConfirmOnRelease);
+    EXPECT_TRUE(wfOpts.suppressFirstRunGuide);
+    EXPECT_TRUE(wfOpts.autoDetectWindow);
+    EXPECT_TRUE(wfOpts.showShortcutHints);
+
+    // 3. 与 resolveSelectionReleaseAction / resolveCopyAndExitCompletionAction / resolveCaptureDeliveryDecision 全链路联动
+    opts.onImageCaptured = [](const cv::Mat&, const CaptureRegion&) {};
+    const bool hasCallback = static_cast<bool>(opts.onImageCaptured);
+    ASSERT_TRUE(hasCallback);
+
+    // 3a. 常规松手 -> CopyAndExit -> CaptureCompletionAction::Default -> 仅回调内存图像，0 剪贴板/0 自动落盘/0 历史污染
+    const SelectionReleaseAction normalRelease = resolveSelectionReleaseAction(
+        opts.afterSelectionAction,
+        OverlayMode::Screenshot,
+        hasCallback,
+        /*isLongImageMode=*/false,
+        /*isEditingPinned=*/false,
+        /*altHeld=*/false,
+        /*ctrlHeld=*/false,
+        opts.autoConfirmOnRelease);
+    EXPECT_EQ(normalRelease, SelectionReleaseAction::CopyAndExit);
+
+    const CaptureCompletionAction completionAction =
+        resolveCopyAndExitCompletionAction(hasCallback, opts.autoConfirmOnRelease);
+    EXPECT_EQ(completionAction, CaptureCompletionAction::Default);
+
+    const CaptureDeliveryDecision delivery =
+        resolveCaptureDeliveryDecision(opts, CaptureCompletion{completionAction});
+    EXPECT_TRUE(delivery.shouldInvokeMemoryCallback);
+    EXPECT_FALSE(delivery.shouldCopyToClipboard);
+    EXPECT_FALSE(delivery.shouldSaveAutomatically);
+    EXPECT_FALSE(delivery.shouldSaveExplicitly);
+    EXPECT_FALSE(delivery.shouldRecordHistory);
+
+    // 3b. 按住 Alt 松手 -> 精修逃生舱生效，停留工具栏允许二次调整或标注
+    const SelectionReleaseAction altEscapeRelease = resolveSelectionReleaseAction(
+        opts.afterSelectionAction,
+        OverlayMode::Screenshot,
+        hasCallback,
+        /*isLongImageMode=*/false,
+        /*isEditingPinned=*/false,
+        /*altHeld=*/true,
+        /*ctrlHeld=*/false,
+        opts.autoConfirmOnRelease);
+    EXPECT_EQ(altEscapeRelease, SelectionReleaseAction::StayOnToolbar);
+
+    // 3c. 未开启 autoConfirmOnRelease 的传统自定义回调保持 StayOnToolbar，零行为回退
+    CaptureOptions legacyOpts{};
+    legacyOpts.afterSelectionAction = "copy";
+    legacyOpts.autoConfirmOnRelease = false;
+    legacyOpts.onImageCaptured = [](const cv::Mat&, const CaptureRegion&) {};
+    const SelectionReleaseAction legacyRelease = resolveSelectionReleaseAction(
+        legacyOpts.afterSelectionAction,
+        OverlayMode::Screenshot,
+        static_cast<bool>(legacyOpts.onImageCaptured),
+        /*isLongImageMode=*/false,
+        /*isEditingPinned=*/false,
+        /*altHeld=*/false,
+        /*ctrlHeld=*/false,
+        legacyOpts.autoConfirmOnRelease);
+    EXPECT_EQ(legacyRelease, SelectionReleaseAction::StayOnToolbar);
+
+    // 4. RegionWorkflowBridge 参数解析：顶层坐标与嵌套 regionRect 均无损保留屏幕锚点，且不吞畸形字段
+    const CaptureRegion flatReg = region_workflow_detail::resolveRegionRectFromParams(nlohmann::json{
+        {"x", 120}, {"y", 240}, {"width", 640}, {"height", 360}});
+    EXPECT_EQ(flatReg.x, 120);
+    EXPECT_EQ(flatReg.y, 240);
+    EXPECT_EQ(flatReg.width, 640);
+    EXPECT_EQ(flatReg.height, 360);
+
+    const CaptureRegion nestedLtrb = region_workflow_detail::resolveRegionRectFromParams(nlohmann::json{
+        {"regionRect", {{"left", -300}, {"top", 80}, {"right", 100}, {"bottom", 280}}}});
+    EXPECT_EQ(nestedLtrb.x, -300);
+    EXPECT_EQ(nestedLtrb.y, 80);
+    EXPECT_EQ(nestedLtrb.width, 400);
+    EXPECT_EQ(nestedLtrb.height, 200);
+
+    const CaptureRegion nestedXywh = region_workflow_detail::resolveRegionRectFromParams(nlohmann::json{
+        {"regionRect", {{"x", 50}, {"y", 60}, {"width", 320}, {"height", 180}}}});
+    EXPECT_EQ(nestedXywh.x, 50);
+    EXPECT_EQ(nestedXywh.y, 60);
+    EXPECT_EQ(nestedXywh.width, 320);
+    EXPECT_EQ(nestedXywh.height, 180);
+
+    const CaptureRegion malformed = region_workflow_detail::resolveRegionRectFromParams(nlohmann::json{
+        {"x", "bad"}, {"width", nullptr}});
+    EXPECT_FALSE(malformed.isValid());
+
+    // 5. 专项直达防误触护栏：热键残留 Alt 不误卡工具栏，仅拖框过程中新按 Alt 才触发精修逃生舱
+    EXPECT_FALSE(shouldTreatAltAsReleaseEscapeHatch(/*altDownNow=*/true, /*altHeldAtDragStart=*/true, /*isDirectRegionAction=*/true));
+    EXPECT_TRUE(shouldTreatAltAsReleaseEscapeHatch(/*altDownNow=*/true, /*altHeldAtDragStart=*/false, /*isDirectRegionAction=*/true));
+    EXPECT_FALSE(shouldTreatAltAsReleaseEscapeHatch(/*altDownNow=*/false, /*altHeldAtDragStart=*/false, /*isDirectRegionAction=*/true));
+    EXPECT_TRUE(shouldTreatAltAsReleaseEscapeHatch(/*altDownNow=*/true, /*altHeldAtDragStart=*/true, /*isDirectRegionAction=*/false));
+
+    // 6. 专项直达极小位移误单击防 4K 整屏误扫：整屏/接近整屏 (>=85%) 留在工具栏防误扫，局部窗口与普通截图不受限
+    EXPECT_FALSE(shouldAutoConfirmDirectClickSnap(3840, 2160, 3840, 2160, /*isDirectRegionAction=*/true));
+    EXPECT_FALSE(shouldAutoConfirmDirectClickSnap(3300, 1900, 3840, 2160, /*isDirectRegionAction=*/true));
+    EXPECT_TRUE(shouldAutoConfirmDirectClickSnap(1200, 800, 3840, 2160, /*isDirectRegionAction=*/true));
+    EXPECT_TRUE(shouldAutoConfirmDirectClickSnap(3840, 2160, 3840, 2160, /*isDirectRegionAction=*/false));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #473: 贴图外置工具栏触发模式 3 档开关 (hover / click / never) 回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(PinToolbarTriggerModeTest, PolicyParsingVisibilityClickReleaseAndEscapeHierarchy) {
+    using namespace tools3000::capture;
+
+    // 1. 枚举解析与序列化（含空值与未知值安全回退默认 hover）
+    EXPECT_EQ(parsePinToolbarTriggerMode("hover"), PinToolbarTriggerMode::Hover);
+    EXPECT_EQ(parsePinToolbarTriggerMode("click"), PinToolbarTriggerMode::Click);
+    EXPECT_EQ(parsePinToolbarTriggerMode("never"), PinToolbarTriggerMode::Never);
+    EXPECT_EQ(parsePinToolbarTriggerMode(""), PinToolbarTriggerMode::Hover);
+    EXPECT_EQ(parsePinToolbarTriggerMode("unknown_mode"), PinToolbarTriggerMode::Hover);
+    EXPECT_EQ(parsePinToolbarTriggerMode("CLICK"), PinToolbarTriggerMode::Hover);
+    EXPECT_STREQ(pinToolbarTriggerModeToString(PinToolbarTriggerMode::Hover), "hover");
+    EXPECT_STREQ(pinToolbarTriggerModeToString(PinToolbarTriggerMode::Click), "click");
+    EXPECT_STREQ(pinToolbarTriggerModeToString(PinToolbarTriggerMode::Never), "never");
+
+    // 2. 常规外置工具栏显示与粘滞性决策 (resolvePinToolbarVisibility)
+    {
+        // Hover 模式：移入显示且非粘滞，拖拽/裁剪/选字/改字/折叠自动隐藏
+        PinToolbarVisibilityInput in{};
+        in.triggerMode = PinToolbarTriggerMode::Hover;
+        in.isHovering = true;
+        in.hoverAlpha = 0.8f;
+        const auto vis = resolvePinToolbarVisibility(in);
+        EXPECT_TRUE(vis.shouldShow);
+        EXPECT_FALSE(vis.sticky);
+
+        in.isDragging = true;
+        EXPECT_FALSE(resolvePinToolbarVisibility(in).shouldShow);
+        in.isDragging = false;
+        in.isCropMode = true;
+        EXPECT_FALSE(resolvePinToolbarVisibility(in).shouldShow);
+        in.isCropMode = false;
+        in.isFolded = true;
+        EXPECT_FALSE(resolvePinToolbarVisibility(in).shouldShow);
+    }
+    {
+        // Click 模式：单纯悬停绝不弹出；单击展开后即使移出贴图也保持粘滞显示 (sticky=true)
+        PinToolbarVisibilityInput in{};
+        in.triggerMode = PinToolbarTriggerMode::Click;
+        in.isHovering = true;
+        in.hoverAlpha = 1.0f;
+        in.clickToolbarPinned = false;
+        const auto hoverOnly = resolvePinToolbarVisibility(in);
+        EXPECT_FALSE(hoverOnly.shouldShow);
+        EXPECT_FALSE(hoverOnly.sticky);
+
+        in.isHovering = false;
+        in.hoverAlpha = 0.0f;
+        in.clickToolbarPinned = true;
+        const auto pinned = resolvePinToolbarVisibility(in);
+        EXPECT_TRUE(pinned.shouldShow);
+        EXPECT_TRUE(pinned.sticky);
+
+        in.isResizing = true;
+        EXPECT_FALSE(resolvePinToolbarVisibility(in).shouldShow);
+        in.isResizing = false;
+        in.isEditingTextReplace = true;
+        EXPECT_FALSE(resolvePinToolbarVisibility(in).shouldShow);
+    }
+    {
+        // Never 模式：悬停与点击标记均绝不弹出常规外置工具栏
+        PinToolbarVisibilityInput in{};
+        in.triggerMode = PinToolbarTriggerMode::Never;
+        in.isHovering = true;
+        in.hoverAlpha = 1.0f;
+        in.clickToolbarPinned = true;
+        const auto neverVis = resolvePinToolbarVisibility(in);
+        EXPECT_FALSE(neverVis.shouldShow);
+        EXPECT_FALSE(neverVis.sticky);
+    }
+
+    // 3. Click 模式左键纯短单击画布决策 (resolvePinCanvasClickRelease)
+    {
+        PinCanvasClickReleaseInput base{};
+        base.triggerMode = PinToolbarTriggerMode::Click;
+
+        // 纯短单击无选区画布 -> ToggleClickToolbar
+        EXPECT_EQ(resolvePinCanvasClickRelease(base), PinCanvasClickReleaseAction::ToggleClickToolbar);
+
+        // 按下前有 OCR 选区 -> 仅清选区不误弹工具栏
+        auto hadSel = base;
+        hadSel.hadTextSelectionOnPress = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(hadSel), PinCanvasClickReleaseAction::ClearTextSelectionOnly);
+
+        // 拖动超阈值 / 缩放 / 命中内嵌按钮 / 刚划选出文字 / 折叠 / 裁剪 / 改字 -> 均不误触
+        auto dragged = base; dragged.wasDragging = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(dragged), PinCanvasClickReleaseAction::None);
+
+        auto resized = base; resized.wasResizing = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(resized), PinCanvasClickReleaseAction::None);
+
+        auto btnHit = base; btnHit.hitInteractiveButton = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(btnHit), PinCanvasClickReleaseAction::None);
+
+        auto liveSel = base; liveSel.hasTextSelectionNow = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(liveSel), PinCanvasClickReleaseAction::None);
+
+        auto folded = base; folded.isFolded = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(folded), PinCanvasClickReleaseAction::None);
+
+        auto cropping = base; cropping.isCropMode = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(cropping), PinCanvasClickReleaseAction::None);
+
+        auto editingTr = base; editingTr.isEditingTextReplace = true;
+        EXPECT_EQ(resolvePinCanvasClickRelease(editingTr), PinCanvasClickReleaseAction::None);
+
+        // Hover / Never 模式均不走 Click Toggle
+        auto hoverMode = base; hoverMode.triggerMode = PinToolbarTriggerMode::Hover;
+        EXPECT_EQ(resolvePinCanvasClickRelease(hoverMode), PinCanvasClickReleaseAction::None);
+
+        auto neverMode = base; neverMode.triggerMode = PinToolbarTriggerMode::Never;
+        EXPECT_EQ(resolvePinCanvasClickRelease(neverMode), PinCanvasClickReleaseAction::None);
+    }
+
+    // 4. Esc 分层收起优先级：选区 > 选字模式 > Click 工具栏 > 关闭贴图
+    EXPECT_EQ(resolvePinEscapeAction(true, true, true), PinEscapeAction::ClearTextSelection);
+    EXPECT_EQ(resolvePinEscapeAction(false, true, true), PinEscapeAction::ExitTextSelectionMode);
+    EXPECT_EQ(resolvePinEscapeAction(false, false, true), PinEscapeAction::DismissClickToolbar);
+    EXPECT_EQ(resolvePinEscapeAction(false, false, false), PinEscapeAction::ClosePin);
+
+    // 5. 外置工具栏按钮点击后自动收起策略：一次性离开动作收起，可连点动作保持展开
+    EXPECT_TRUE(shouldCollapseClickToolbarAfterPinButton(0));   // Fold
+    EXPECT_TRUE(shouldCollapseClickToolbarAfterPinButton(3));   // Edit
+    EXPECT_TRUE(shouldCollapseClickToolbarAfterPinButton(8));   // Close
+    EXPECT_TRUE(shouldCollapseClickToolbarAfterPinButton(40));  // Crop
+    EXPECT_TRUE(shouldCollapseClickToolbarAfterPinButton(42));  // Note
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(1));  // Rotate
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(2));  // Invert
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(4));  // OCR Text
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(5));  // Translate
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(6));  // Copy
+    EXPECT_FALSE(shouldCollapseClickToolbarAfterPinButton(41)); // GifPlayPause
+}
+
+TEST(PinToolbarTriggerModeTest, ConfigDefaultAndFloatingBarStickyContract) {
+    using namespace tools3000::capture;
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool ownsTempCfg = cfg.configFilePath().empty();
+    std::filesystem::path tempCfgDir;
+    if (ownsTempCfg) {
+        tempCfgDir = std::filesystem::temp_directory_path() /
+            (L"tools3000_pin_toolbar_trigger_test_" + std::to_wstring(GetCurrentProcessId()) +
+             L"_" + std::to_wstring(GetTickCount64()));
+        std::error_code ec;
+        std::filesystem::create_directories(tempCfgDir, ec);
+        ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    }
+
+    const bool hadPrevMode = cfg.has("/capture/pinToolbarTriggerMode");
+    const std::string prevMode = cfg.get<std::string>("/capture/pinToolbarTriggerMode", "hover");
+
+    struct CfgCleanup {
+        bool hadMode;
+        std::string oldMode;
+        bool ownsCfg;
+        std::filesystem::path cfgDir;
+        ~CfgCleanup() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            if (ownsCfg) {
+                c.shutdown();
+                std::error_code rmEc;
+                std::filesystem::remove_all(cfgDir, rmEc);
+            } else {
+                if (hadMode) c.set("/capture/pinToolbarTriggerMode", oldMode);
+                else c.remove("/capture/pinToolbarTriggerMode");
+            }
+        }
+    } guard{hadPrevMode, prevMode, ownsTempCfg, tempCfgDir};
+
+    // 1. 缺省配置与未知字符串均安全回退为 Hover，保证 100% 向后兼容
+    cfg.remove("/capture/pinToolbarTriggerMode");
+    EXPECT_EQ(parsePinToolbarTriggerMode(cfg.get<std::string>("/capture/pinToolbarTriggerMode", "hover")),
+              PinToolbarTriggerMode::Hover);
+    cfg.set("/capture/pinToolbarTriggerMode", std::string("legacy_unknown"));
+    EXPECT_EQ(parsePinToolbarTriggerMode(cfg.get<std::string>("/capture/pinToolbarTriggerMode", "hover")),
+              PinToolbarTriggerMode::Hover);
+
+    // 2. 三档枚举读写往返与显隐/粘滞矩阵严格一致
+    for (const auto mode : {PinToolbarTriggerMode::Hover, PinToolbarTriggerMode::Click, PinToolbarTriggerMode::Never}) {
+        const std::string token = pinToolbarTriggerModeToString(mode);
+        ASSERT_TRUE(cfg.set("/capture/pinToolbarTriggerMode", token));
+        const auto reloaded = parsePinToolbarTriggerMode(cfg.get<std::string>("/capture/pinToolbarTriggerMode", "hover"));
+        EXPECT_EQ(reloaded, mode);
+
+        PinToolbarVisibilityInput hoverOnly{};
+        hoverOnly.triggerMode = reloaded;
+        hoverOnly.isHovering = true;
+        hoverOnly.hoverAlpha = 1.0f;
+        hoverOnly.clickToolbarPinned = false;
+        const auto hDec = resolvePinToolbarVisibility(hoverOnly);
+        EXPECT_EQ(hDec.shouldShow, mode == PinToolbarTriggerMode::Hover);
+        EXPECT_FALSE(hDec.sticky);
+
+        PinToolbarVisibilityInput clicked{};
+        clicked.triggerMode = reloaded;
+        clicked.isHovering = false;
+        clicked.hoverAlpha = 0.0f;
+        clicked.clickToolbarPinned = true;
+        const auto cDec = resolvePinToolbarVisibility(clicked);
+        EXPECT_EQ(cDec.shouldShow, mode == PinToolbarTriggerMode::Click);
+        EXPECT_EQ(cDec.sticky, mode == PinToolbarTriggerMode::Click);
+    }
+}

@@ -81,8 +81,8 @@ pub fn configure_gpu_fallback_before_app_start() -> (GpuEnvironmentReport, bool)
 }
 
 fn gpu_policy_cache_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(std::path::PathBuf::from(base).join("Tools3000").join("gpui_gpu_policy.cache"))
+    let root = tools3000_win32_shell::portable_paths::resolve_tools3000_data_dir()?;
+    Some(root.join("gpui_gpu_policy.cache"))
 }
 
 /// 零 DXGI 极速冷启预判（命中缓存 <0.1 ms）：
@@ -948,7 +948,92 @@ pub fn resize_popup_keeping_bottom_anchor_dip(
     }
 }
 
-/// 实时检测用户是否在弹窗外部点击鼠标，同时对任务栏/溢出区/呼出 Dock 白名单豁免（防托盘图标闪烁）
+/// 纯函数：识别托盘区及 Windows 11 TSF / 主流第三方中文输入法候选窗与状态栏类名。
+/// 命中时免于触发悬浮弹窗（极速待办 / 托盘菜单 / 超级面板）的外部点击自动收起，
+/// 且严格收窄匹配词边界，绝不豁免普通浏览器或编辑器主窗口！
+pub fn is_popup_auto_dismiss_exempt_class(class_name: &str) -> bool {
+    let trimmed = class_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // 1. Windows 任务栏 / 系统托盘 / 溢出区 / 现代 XAML 宿主
+    if matches!(
+        trimmed,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "XamlExplorerHostIslandWindow"
+            | "TrayNotifyWnd"
+            | "SysPager"
+            | "ToolbarWindow32"
+            | "Windows.UI.Core.CoreWindow"
+            // 2. Windows 10/11 TSF & 原生输入法宿主 / 候选窗 / 触控键盘
+            | "Windows.UI.Input.InputSite.WindowClass"
+            | "InputApp"
+            | "MSCTFIME UI"
+            | "IME"
+            | "CicMarshalWndClass"
+            | "CiceroUIWndFrame"
+            | "TF_FloatingLangBar_WndTitle"
+            | "IPTip_Main_Window"
+            | "TouchKeyboard"
+    ) {
+        return true;
+    }
+
+    // 3. 主流第三方中文输入法候选窗/状态栏（精确 IME 厂商前缀与词边界，防误伤 Sublime/Timer/Prime 等）
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("wetype")
+        || lower.contains("sogou")
+        || lower.starts_with("sopy_")
+        || lower.contains("baiduime")
+        || lower.contains("baidu_ime")
+        || lower.contains("qqpy")
+        || lower.contains("qqpinyin")
+        || lower.contains("weasel")
+        || lower == "rime"
+        || lower.starts_with("rime_")
+        || lower.starts_with("rime-")
+        || lower.contains("iflyime")
+        || lower.contains("huayuime")
+        || lower.contains("touchkeyboard")
+        || lower.contains("msctfime")
+        || lower.contains("msime")
+        || lower.contains("microsoft.ime")
+        || lower.contains("inputsite")
+    {
+        return true;
+    }
+
+    // 精确识别包含独立 `ime` 词元的输入法窗口类（前后须为字符串边界或非字母分隔符，
+    // 例如 `IME_Candidate`、`TSF_IME_UI`、`CustomImeWindow` 不会误匹配 `Sublime` / `Timer` / `Prime`）
+    has_standalone_ime_token(&lower)
+}
+
+fn has_standalone_ime_token(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        if &bytes[i..i + 3] == b"ime" {
+            let prev_is_alpha = i > 0 && bytes[i - 1].is_ascii_alphabetic();
+            let next_is_alpha = i + 3 < bytes.len() && bytes[i + 3].is_ascii_alphabetic();
+            let next_is_ime_suffix = lower[i + 3..].starts_with("wnd")
+                || lower[i + 3..].starts_with("window")
+                || lower[i + 3..].starts_with("ui")
+                || lower[i + 3..].starts_with("cand")
+                || lower[i + 3..].starts_with("status")
+                || lower[i + 3..].starts_with("comp");
+            if !prev_is_alpha && (!next_is_alpha || next_is_ime_suffix) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 实时检测用户是否在弹窗外部点击鼠标，同时对任务栏/溢出区/输入法候选窗/呼出 Dock 白名单豁免
 pub fn should_auto_dismiss_popup(expected_title: &str, invoker_dock_hwnd: i64) -> bool {
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
         return false;
@@ -975,18 +1060,7 @@ pub fn should_auto_dismiss_popup(expected_title: &str, invoker_dock_hwnd: i64) -
             return false;
         }
         let cls = String::from_utf16_lossy(&cls_buf[..n as usize]);
-        matches!(
-            cls.as_str(),
-            "Shell_TrayWnd"
-                | "Shell_SecondaryTrayWnd"
-                | "NotifyIconOverflowWindow"
-                | "TopLevelWindowForOverflowXamlIsland"
-                | "XamlExplorerHostIslandWindow"
-                | "TrayNotifyWnd"
-                | "SysPager"
-                | "ToolbarWindow32"
-                | "Windows.UI.Core.CoreWindow"
-        )
+        is_popup_auto_dismiss_exempt_class(&cls)
     };
 
     // 1. 鼠标在弹窗外按下任意键 -> 立即收起（白名单托盘区除外）
@@ -1742,5 +1816,54 @@ mod tests {
         assert!(!should_install_elevated_uipi_drop_bridge(false));
         assert!(should_install_elevated_uipi_drop_bridge(true));
         assert_eq!(UIPI_DROP_ALLOWED_MESSAGES, [0x0233, 0x004A, 0x0049]);
+    }
+
+    #[test]
+    fn popup_auto_dismiss_whitelist_exempts_ime_candidates_without_matching_normal_apps() {
+        for exempt in [
+            "Shell_TrayWnd",
+            "Windows.UI.Input.InputSite.WindowClass",
+            "MSCTFIME UI",
+            "IME",
+            "CicMarshalWndClass",
+            "CiceroUIWndFrame",
+            "InputApp",
+            "TouchKeyboard",
+            "IPTip_Main_Window",
+            "WeTypeCandidateWindow",
+            "WeTypeStatusBar",
+            "Sogou_Candidate_Window",
+            "SoPY_Comp",
+            "BaiduIME_Candidate",
+            "QQPY_Candidate_Wnd",
+            "WeaselCandidate",
+            "Rime_Candidate",
+            "iFlyIME_UI",
+            "IME_CandidateWnd",
+        ] {
+            assert!(
+                is_popup_auto_dismiss_exempt_class(exempt),
+                "IME/tray class should be exempt: {exempt}"
+            );
+        }
+
+        for normal in [
+            "",
+            "Chrome_WidgetWin_1",
+            "MozillaWindowClass",
+            "CabinetWClass",
+            "Notepad",
+            "ApplicationFrameWindow",
+            "SublimeTextWnd",
+            "TimerWindow",
+            "PrimeVideoWindow",
+            "AnimePlayerWnd",
+            "PX_WINDOW_CLASS",
+        ] {
+            assert!(
+                !is_popup_auto_dismiss_exempt_class(normal),
+                "normal app class must NOT be exempt: {normal}"
+            );
+        }
     }
 }

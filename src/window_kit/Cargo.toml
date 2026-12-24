@@ -20,6 +20,7 @@ slint = { version = "1.19.1", default-features = false, features = [
     "unstable-winit-030",
 ] }
 raw-window-handle = "0.6"
+tools3000_win32_shell = { path = "../ui_shared/win32_shell" }
 
 [build-dependencies]
 slint-build = "1.19.1"

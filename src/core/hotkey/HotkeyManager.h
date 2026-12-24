@@ -78,8 +78,11 @@ struct TOOLS3000CORE_API HotkeyDef {
     /// 从字符串解析 (支持 "Ctrl+Shift+A" / "LAlt+Space" / "RCtrl+Shift+A" / "Double+LAlt" / "Ctrl+Ctrl")
     static std::optional<HotkeyDef> fromString(const std::string& str);
 
-    /// 检查快捷键是否符合四级安全矩阵标准（杜绝打字劫持灾难）
-    bool isSafe() const;
+    /// 检查快捷键是否符合安全矩阵基线（allowDangerousCommon=true 时放行纯 Shift+单键，仍严拒裸单字母/数字/空格/标点）
+    bool isSafe(bool allowDangerousCommon = false) const noexcept;
+
+    /// 完整策略准入判定：同时校核基础安全性、非 HardBlocked 以及高危键二次确认授权
+    bool isPermittedByPolicy(bool allowDangerousCommon = false) const noexcept;
 
     /// 评估快捷键安全分级（Safe / DangerousCommon / HardBlocked）
     HotkeySafetyLevel safetyLevel() const noexcept;
@@ -126,13 +129,17 @@ public:
     static HotkeyManager& instance();
 
     /// 判断快捷键是否可由底层键盘钩子接管
-    static bool canFallbackToHook(const HotkeyDef& def);
+    static bool canFallbackToHook(const HotkeyDef& def, bool allowDangerousCommon = false);
 
-    /// 判断是否为单功能键（F1~F24, PrintScreen, Pause 等）
+    /// 判断是否为单功能键（F1~F24, PrintScreen, Pause, ScrollLock, Insert, NumLock 等）
     static bool isSingleFunctionKey(const HotkeyDef& def);
 
     /// 评估快捷键安全分级（Safe / DangerousCommon / HardBlocked）
     static HotkeySafetyLevel classifySafety(const HotkeyDef& def) noexcept;
+
+    /// 同步持久化用户已二次确认的高危热键白名单 (/hotkeys/confirmedDangerousCommon)，
+    /// 确保重启从配置重新加载 Shift+单键 等已确认高危热键时绝不被静默丢弃。
+    static void syncConfirmedDangerousHotkeyConfig(const std::string& name, const HotkeyDef& def, bool confirmed);
 
     /// 初始化（需要传入消息窗口的 HWND）
     void initialize(HWND messageWindow);
@@ -142,14 +149,16 @@ public:
 
     /// 注册快捷键
     /// @param preferHook 为 true 时优先由底层键盘钩子接管（支持按住修饰键连射且不受 SendInput 软弹起干扰）
+    /// @param allowDangerousCommon 为 true 时允许已二次确认的纯 Shift+单键 高危热键注册生效
     /// @return true=注册成功, false=快捷键冲突或注册失败
-    bool registerHotkey(const std::string& name, const HotkeyDef& def, HotkeyCallback callback, bool preferHook = false);
+    bool registerHotkey(const std::string& name, const HotkeyDef& def, HotkeyCallback callback,
+                        bool preferHook = false, bool allowDangerousCommon = false);
 
     /// 注销快捷键
     void unregisterHotkey(const std::string& name);
 
     /// 修改已注册快捷键的绑定
-    bool rebindHotkey(const std::string& name, const HotkeyDef& newDef);
+    bool rebindHotkey(const std::string& name, const HotkeyDef& newDef, bool allowDangerousCommon = false);
 
     /// Disable a binding while retaining its name and callback so it can be
     /// re-enabled from settings without restarting the plugin.
@@ -173,7 +182,8 @@ public:
     bool isConflict(const HotkeyDef& def) const;
 
     /// 探测快捷键是否与内部插件或外部系统/第三方软件冲突
-    HotkeyConflictInfo checkConflict(const HotkeyDef& def, const std::string& currentName = "") const;
+    HotkeyConflictInfo checkConflict(const HotkeyDef& def, const std::string& currentName = "",
+                                     bool allowDangerousCommon = false) const;
 
     /// 处理 WM_HOTKEY 消息（在消息循环中调用）
     void handleHotkeyMessage(WPARAM wParam);
@@ -304,11 +314,13 @@ private:
     bool applyHotkeyFeatureEnabledLocked(const std::string& name, bool enabled);
     std::string checkExternalDoubleTapConflictLocked(const HotkeyDef& def) const;
     HotkeyConflictInfo checkInternalConflictLocked(const HotkeyDef& def, const std::string& currentName) const;
+    bool isConfirmedDangerousHotkeyLocked(const std::string& name, const HotkeyDef& def) const;
 
     HWND m_hwnd = nullptr;
     std::atomic<DWORD> m_ownerThreadId{0};
     std::unordered_map<std::string, HotkeyEntry> m_hotkeys;  // name → entry
     std::unordered_map<int, std::string> m_idToName;         // id → name (反向查找)
+    std::unordered_map<std::string, HotkeyDef> m_confirmedDangerousHotkeys; // 运行期已显式确认的纯 Shift+单键高危热键
     std::unordered_set<std::string> m_disabledFeatureHotkeys; // 主功能关闭态热键集合（先声明后注册亦生效）
     std::unordered_set<std::string> m_fullscreenExemptHotkeys; // 插件/策略级全屏免打扰豁免集合（如关闭 autoBypassFullscreen）
     std::unordered_set<std::string> m_userFullscreenExemptHotkeys; // 用户显式单条全屏豁免集合（/hotkeys/fullscreenExempt）

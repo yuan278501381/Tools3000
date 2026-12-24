@@ -174,11 +174,31 @@ void SpotlightOverlay::dismiss() {
 }
 
 void SpotlightOverlay::onKeyboardEvent(DWORD vkCode, WPARAM wParam) {
-    bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
-    bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
-    bool isCtrl = (vkCode == VK_CONTROL || vkCode == VK_LCONTROL || vkCode == VK_RCONTROL);
+    const bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+    const bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+    const bool isCtrl = (vkCode == VK_CONTROL || vkCode == VK_LCONTROL || vkCode == VK_RCONTROL);
 
     const bool cinemaZoomActive = CinemaZoomEngine::instance().isActive();
+    // 99.99% 日常打字零锁快路径（~3ns）：
+    // 快捷键已由 HotkeyManager 统一接管、聚光灯与电影放大均未激活且无残留合成表面时，
+    // 绝不在 1000Hz WH_KEYBOARD_LL 回调中争抢与渲染线程共享的 m_mutex。
+    if (!cinemaZoomActive &&
+        m_hotkeyManagedByManager.load(std::memory_order_acquire) &&
+        m_animState.load(std::memory_order_acquire) == AnimState::Idle &&
+        !m_visible.load(std::memory_order_acquire) &&
+        !m_hasDcompSurface.load(std::memory_order_acquire)) {
+        if (isCtrl && (isDown || isUp)) {
+            m_ctrlIsPhysicallyDown.store(isDown, std::memory_order_release);
+        }
+        if (vkCode != VK_ESCAPE) {
+            return;
+        }
+        const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+        if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) {
+            return;
+        }
+    }
+
     std::lock_guard lock(m_mutex);
 
     if (isDown) {

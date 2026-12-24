@@ -3,9 +3,10 @@
 // QuickRegionMarqueeOverlay.h — 动作流「修饰键 + 鼠标拖拽」轻量透明实时直框引擎
 //
 // 核心架构 (方案 B · 零全屏暗罩闪动 · FocusAssistAvoidance 合规):
-//   1. RegionDragTriggerMachine：100% 离线可测纯逻辑状态机，支持
-//      alt+right / ctrl+right / shift+right / ctrl+alt+left / x1 / x2 触发器；
-//      12 DIP 死区松手无损透传原点击（右键菜单/普通点击完好无损），Esc 或另一键秒取消；
+//   1. RegionDragTriggerMachine：100% 离线可测纯逻辑状态机，支持正交修饰键
+//      (Ctrl / Alt / Shift) + 5 种鼠标键 (Left / Right / Middle / X1 / X2) 触发器
+//      （左/右键强制要求至少 1 个修饰键，中键与侧键支持无修饰键直拖）；
+//      12 DIP 死区松手无损透传原点击（右键菜单/Alt+左键多光标/中键标签关闭完好无损），Esc 或另一键秒取消；
 //   2. QuickRegionMarqueeOverlay：局部动态最小包围盒分层透明窗（绝不建全屏窗），
 //      设置 WDA_EXCLUDEFROMCAPTURE 抓屏 100% 隐身，Direct2D/DirectWrite 绘制 2px
 //      主题色选框 + 淡淡半透明填充 + 微晶毛玻璃角标胶囊（0 Emoji）；
@@ -32,6 +33,7 @@
 
 #include <windows.h>
 #include <d2d1.h>
+#include "core/utils/SharedGpuContext.h"
 #include <dwrite.h>
 #include <wrl/client.h>
 
@@ -62,6 +64,7 @@ enum class MouseDragButton : uint8_t {
     Left = 2,
     X1 = 3,
     X2 = 4,
+    Middle = 5,
 };
 
 struct ParsedMouseDragTrigger {
@@ -116,28 +119,48 @@ struct RegionDragStepResult {
     bool usedAltModifier = false;
 };
 
-/// 纯函数：解析动作流鼠标直框触发器规范（非法值一律拒绝并返回 button=None）
+/// 纯函数：解析动作流鼠标直框触发器规范（与 ActionPipelineEngine::normalizeMouseDragTrigger 100% 同源，非法值一律拒绝并返回 button=None）
 inline ParsedMouseDragTrigger parseMouseDragTrigger(std::string_view raw) noexcept {
-    const std::string norm = tools3000::core::ActionPipelineEngine::normalizeMouseDragTrigger(raw);
-    if (norm == "alt+right") {
-        return ParsedMouseDragTrigger{false, true, false, MouseDragButton::Right};
+    ParsedMouseDragTrigger parsed{};
+    try {
+        const std::string norm = tools3000::core::ActionPipelineEngine::normalizeMouseDragTrigger(raw);
+        if (norm.empty()) {
+            return parsed;
+        }
+        size_t pos = 0;
+        while (pos < norm.size()) {
+            const size_t plus = norm.find('+', pos);
+            const std::string_view tok = (plus == std::string::npos)
+                ? std::string_view(norm).substr(pos)
+                : std::string_view(norm).substr(pos, plus - pos);
+            if (tok == "ctrl") {
+                parsed.ctrl = true;
+            } else if (tok == "alt") {
+                parsed.alt = true;
+            } else if (tok == "shift") {
+                parsed.shift = true;
+            } else if (tok == "left") {
+                parsed.button = MouseDragButton::Left;
+            } else if (tok == "right") {
+                parsed.button = MouseDragButton::Right;
+            } else if (tok == "middle") {
+                parsed.button = MouseDragButton::Middle;
+            } else if (tok == "x1") {
+                parsed.button = MouseDragButton::X1;
+            } else if (tok == "x2") {
+                parsed.button = MouseDragButton::X2;
+            } else {
+                return ParsedMouseDragTrigger{};
+            }
+            if (plus == std::string::npos) {
+                break;
+            }
+            pos = plus + 1;
+        }
+    } catch (...) {
+        return ParsedMouseDragTrigger{};
     }
-    if (norm == "ctrl+right") {
-        return ParsedMouseDragTrigger{true, false, false, MouseDragButton::Right};
-    }
-    if (norm == "shift+right") {
-        return ParsedMouseDragTrigger{false, false, true, MouseDragButton::Right};
-    }
-    if (norm == "ctrl+alt+left") {
-        return ParsedMouseDragTrigger{true, true, false, MouseDragButton::Left};
-    }
-    if (norm == "x1") {
-        return ParsedMouseDragTrigger{false, false, false, MouseDragButton::X1};
-    }
-    if (norm == "x2") {
-        return ParsedMouseDragTrigger{false, false, false, MouseDragButton::X2};
-    }
-    return ParsedMouseDragTrigger{};
+    return parsed;
 }
 
 /// 100% 可离线单测的轻量透明直框状态机（Idle -> Armed -> Dragging -> Idle）
@@ -261,9 +284,10 @@ public:
                 return out;
             }
             if (isAnyOtherButtonDown(wParam, downBtn, m_activeRule.parsed.button)) {
-                reset();
                 out.action = RegionDragAction::CancelVisual;
                 out.consumeEvent = false;
+                out.usedAltModifier = m_activeRule.parsed.alt;
+                reset();
                 return out;
             }
             return out;
@@ -327,6 +351,7 @@ private:
         switch (wParam) {
             case WM_RBUTTONDOWN: return MouseDragButton::Right;
             case WM_LBUTTONDOWN: return MouseDragButton::Left;
+            case WM_MBUTTONDOWN: return MouseDragButton::Middle;
             case WM_XBUTTONDOWN: {
                 const WORD xBtn = HIWORD(mouseData);
                 if (xBtn == XBUTTON1) return MouseDragButton::X1;
@@ -342,6 +367,7 @@ private:
         switch (wParam) {
             case WM_RBUTTONUP: return MouseDragButton::Right;
             case WM_LBUTTONUP: return MouseDragButton::Left;
+            case WM_MBUTTONUP: return MouseDragButton::Middle;
             case WM_XBUTTONUP: {
                 const WORD xBtn = HIWORD(mouseData);
                 if (xBtn == XBUTTON1) return MouseDragButton::X1;
@@ -353,8 +379,7 @@ private:
         }
     }
 
-    static bool isAnyOtherButtonDown(WPARAM wParam, MouseDragButton downBtn, MouseDragButton activeBtn) noexcept {
-        if (wParam == WM_MBUTTONDOWN) return true;
+    static bool isAnyOtherButtonDown(WPARAM /*wParam*/, MouseDragButton downBtn, MouseDragButton activeBtn) noexcept {
         return downBtn != MouseDragButton::None && downBtn != activeBtn;
     }
 
@@ -607,7 +632,7 @@ private:
 
     bool createResources() {
         if (!m_d2dFactory) {
-            if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf())) || !m_d2dFactory) {
+            if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf())) || !m_d2dFactory) {
                 return false;
             }
         }
@@ -1006,6 +1031,13 @@ public:
 
         bool wrote = false;
         if (bltOk) {
+            // GDI BitBlt 写入 32-bit BI_RGB DIB 时桌面窗口 Alpha 字节通常为 0，
+            // 统一置为 0xFF 避免下游 OpenCV/WIC 将预截图像误判为全透明图。
+            auto* px = static_cast<uint8_t*>(bits);
+            const size_t pixelCount = static_cast<size_t>(w) * static_cast<size_t>(h);
+            for (size_t i = 0; i < pixelCount; ++i) {
+                px[i * 4u + 3u] = 0xFFu;
+            }
             std::error_code ec;
             const auto tmpDir = std::filesystem::temp_directory_path(ec);
             if (!ec) {
@@ -1080,6 +1112,10 @@ private:
                     inputs[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
                     inputs[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
                     break;
+                case MouseDragButton::Middle:
+                    inputs[0].mi.dwFlags = MOUSEEVENTF_MIDDLEDOWN;
+                    inputs[1].mi.dwFlags = MOUSEEVENTF_MIDDLEUP;
+                    break;
                 case MouseDragButton::X1:
                     inputs[0].mi.dwFlags = MOUSEEVENTF_XDOWN;
                     inputs[0].mi.mouseData = XBUTTON1;
@@ -1126,6 +1162,9 @@ private:
                 }
             }
             if (cancelRes.action == RegionDragAction::CancelVisual) {
+                if (cancelRes.usedAltModifier) {
+                    tools3000::core::KeyboardHook::suppressAltMenuActivation();
+                }
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
                     QuickRegionMarqueeOverlay::instance().hideImmediate();
                 });
@@ -1143,6 +1182,9 @@ private:
                 }
             }
             if (cancelRes.action == RegionDragAction::CancelVisual) {
+                if (cancelRes.usedAltModifier) {
+                    tools3000::core::KeyboardHook::suppressAltMenuActivation();
+                }
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
                     QuickRegionMarqueeOverlay::instance().hideImmediate();
                 });
@@ -1159,7 +1201,8 @@ private:
             std::lock_guard<std::mutex> lock(m_mutex);
             // 热路径快判：Idle 态忽略 WM_MOUSEMOVE / 滚轮 / 抬起，纳秒级返回
             if (m_machine.state() == RegionDragState::Idle &&
-                wParam != WM_RBUTTONDOWN && wParam != WM_LBUTTONDOWN && wParam != WM_XBUTTONDOWN) {
+                wParam != WM_RBUTTONDOWN && wParam != WM_LBUTTONDOWN &&
+                wParam != WM_MBUTTONDOWN && wParam != WM_XBUTTONDOWN) {
                 return false;
             }
             std::string fgProc;

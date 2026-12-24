@@ -2152,7 +2152,22 @@ void CaptureInput::prepareMarkupBase() {
     scheduleSelectionQrScan();
 }
 
+CaptureInput::~CaptureInput() {
+    m_selectionSerialWorker.shutdown();
+}
+
+void CaptureInput::cancelPendingQrScan(HWND hwnd) noexcept {
+    m_hasPendingQrScan = false;
+    m_pendingQrScanRect = {};
+    m_selectionSerialWorker.cancelQr();
+    HWND targetHwnd = hwnd ? hwnd : m_hwnd;
+    if (targetHwnd && IsWindow(targetHwnd)) {
+        KillTimer(targetHwnd, SELECTION_QR_DEBOUNCE_TIMER_ID);
+    }
+}
+
 void CaptureInput::clearSelectionQrState() noexcept {
+    cancelPendingQrScan(m_hwnd);
     if (!m_state) return;
     m_state->detectedQrText.clear();
     m_state->detectedQrItems.clear();
@@ -2241,7 +2256,10 @@ void CaptureInput::triggerExplicitQrScan() {
 }
 
 void CaptureInput::scheduleSelectionQrScan() {
-    if (!m_state || !m_state->hasActiveBaseImage()) return;
+    if (!m_state || !m_state->hasActiveBaseImage()) {
+        clearSelectionQrState();
+        return;
+    }
     if (m_state->mode == OverlayMode::RecordRegion) {
         clearSelectionQrState();
         return;
@@ -2251,6 +2269,58 @@ void CaptureInput::scheduleSelectionQrScan() {
         return;
     }
 
+    const cv::Mat& baseImg = m_state->activeBaseImage();
+    const POINT org = m_state->activeBaseOrigin();
+    const D2D1_RECT_F sel = currentSelectionRect();
+    const int rx = static_cast<int>(std::round(sel.left)) - org.x;
+    const int ry = static_cast<int>(std::round(sel.top)) - org.y;
+    const int rw = static_cast<int>(std::round(sel.right - sel.left));
+    const int rh = static_cast<int>(std::round(sel.bottom - sel.top));
+    if (rw < 24 || rh < 24) {
+        clearSelectionQrState();
+        return;
+    }
+    const cv::Rect clipped = cv::Rect(rx, ry, rw, rh) & cv::Rect(0, 0, baseImg.cols, baseImg.rows);
+    if (clipped.width < 24 || clipped.height < 24) {
+        clearSelectionQrState();
+        return;
+    }
+
+    if (m_state->selectionQrCachedRect == clipped && !m_hasPendingQrScan) return;
+    if (m_hasPendingQrScan && m_pendingQrScanRect == clipped) return;
+
+    clearSelectionQrState();
+    m_pendingQrScanRect = clipped;
+    m_hasPendingQrScan = true;
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        // 200ms 选区稳定防抖：选区未稳定即双击复制或按 Esc 取消时，0 次唤醒后台 QR 扫描与 OpenCV 管线
+        SetTimer(m_hwnd, SELECTION_QR_DEBOUNCE_TIMER_ID, kSelectionQrDebounceMs, nullptr);
+    }
+}
+
+void CaptureInput::handleSelectionQrDebounceTimer(HWND hwnd) {
+    HWND targetHwnd = hwnd ? hwnd : m_hwnd;
+    if (targetHwnd && IsWindow(targetHwnd)) {
+        KillTimer(targetHwnd, SELECTION_QR_DEBOUNCE_TIMER_ID);
+    }
+
+    const bool overlayActive = m_state && m_state->hasActiveBaseImage() &&
+        m_state->state.load() != OverlayState::Idle &&
+        CaptureOverlay::instance().isOverlayVisible();
+    if (!shouldDispatchSelectionQrAfterDebounce(
+            m_hasPendingQrScan,
+            overlayActive,
+            m_state && m_state->mode == OverlayMode::RecordRegion,
+            m_state && m_state->dragging,
+            m_state && m_state->isAdjustingSelection)) {
+        m_hasPendingQrScan = false;
+        m_pendingQrScanRect = {};
+        return;
+    }
+
+    m_hasPendingQrScan = false;
+    m_pendingQrScanRect = {};
+
     cv::Rect clipped{};
     cv::Mat cropImg;
     if (!modeless_pin_helper::extractActiveSelectionCrop(*m_state, currentSelectionRect(), 24, 24, clipped, cropImg)) {
@@ -2259,64 +2329,71 @@ void CaptureInput::scheduleSelectionQrScan() {
     }
     if (m_state->selectionQrCachedRect == clipped) return;
 
-    clearSelectionQrState();
     m_state->selectionQrCachedRect = clipped;
     const uint64_t reqSeq = m_state->selectionQrRequestSeq;
     CaptureState* statePtr = m_state;
     CaptureRenderer* rendererPtr = m_renderer;
     CaptureInput* selfPtr = this;
 
-    std::thread([cropImg = std::move(cropImg), reqSeq, statePtr, rendererPtr, selfPtr]() mutable {
-        std::vector<std::string> foundTexts;
-        try {
-            // 超大选区（如 4K 全屏截图）等比收敛至长边 <= 2400px，保留高清圆点小码细节同时保持毫秒级响应
-            cv::Mat scanImg = cropImg;
-            constexpr int kMaxScanEdge = 2400;
-            const int maxDim = (std::max)(scanImg.cols, scanImg.rows);
-            if (maxDim > kMaxScanEdge) {
-                const double scale = static_cast<double>(kMaxScanEdge) / static_cast<double>(maxDim);
-                cv::Mat resized;
-                cv::resize(scanImg, resized, cv::Size(), scale, scale, cv::INTER_AREA);
-                scanImg = std::move(resized);
-            }
-            auto detected = tools3000::ocr::OcrEngine::detectQrCodes(scanImg);
-            foundTexts.reserve(detected.size());
-            for (auto& item : detected) {
-                if (item.text.empty()) continue;
-                if (std::find(foundTexts.begin(), foundTexts.end(), item.text) == foundTexts.end()) {
-                    foundTexts.push_back(std::move(item.text));
+    // 投递至单一惰性复用串行工作线程（含协作式取消令牌），绝不并发派生新线程撞击 OpenCV
+    m_selectionSerialWorker.submitQr(
+        [cropImg = std::move(cropImg), reqSeq, statePtr, rendererPtr, selfPtr](
+            const SelectionAsyncSerialWorker::CancelPredicate& shouldCancel) mutable {
+            if (shouldCancel && shouldCancel()) return;
+            std::vector<std::string> foundTexts;
+            try {
+                // 超大选区（如 4K 全屏截图）等比收敛至长边 <= 2400px，保留高清圆点小码细节同时保持毫秒级响应
+                cv::Mat scanImg = cropImg;
+                constexpr int kMaxScanEdge = 2400;
+                const int maxDim = (std::max)(scanImg.cols, scanImg.rows);
+                if (maxDim > kMaxScanEdge) {
+                    const double scale = static_cast<double>(kMaxScanEdge) / static_cast<double>(maxDim);
+                    cv::Mat resized;
+                    cv::resize(scanImg, resized, cv::Size(), scale, scale, cv::INTER_AREA);
+                    scanImg = std::move(resized);
                 }
+                if (shouldCancel && shouldCancel()) return;
+                auto detected = tools3000::ocr::OcrEngine::detectQrCodes(scanImg, shouldCancel);
+                if (shouldCancel && shouldCancel()) return;
+                foundTexts.reserve(detected.size());
+                for (auto& item : detected) {
+                    if (item.text.empty()) continue;
+                    if (std::find(foundTexts.begin(), foundTexts.end(), item.text) == foundTexts.end()) {
+                        foundTexts.push_back(std::move(item.text));
+                    }
+                }
+            } catch (const std::exception& e) {
+                LOG_WARN("CaptureInput: background selection QR scan failed: {}", e.what());
+                foundTexts.clear();
+            } catch (...) {
+                LOG_WARN("CaptureInput: background selection QR scan unknown exception");
+                foundTexts.clear();
             }
-        } catch (const std::exception& e) {
-            LOG_WARN("CaptureInput: background selection QR scan failed: {}", e.what());
-            foundTexts.clear();
-        } catch (...) {
-            LOG_WARN("CaptureInput: background selection QR scan unknown exception");
-            foundTexts.clear();
-        }
 
-        tools3000::core::MainThreadDispatcher::instance().post(
-            [reqSeq, statePtr, rendererPtr, selfPtr, items = std::move(foundTexts)]() mutable {
-                if (!CaptureOverlay::instance().isOverlayVisible() || !statePtr) return;
-                if (statePtr->selectionQrRequestSeq != reqSeq) return;
-                if (statePtr->state.load() == OverlayState::Idle) return;
-                statePtr->detectedQrItems = std::move(items);
-                statePtr->activeQrIndex = 0;
-                if (!statePtr->detectedQrItems.empty()) {
-                    statePtr->detectedQrText = statePtr->detectedQrItems.front();
-                    statePtr->detectedQrIsUrl = !extractSafeHttpUrl(statePtr->detectedQrText).empty();
-                } else {
-                    statePtr->detectedQrText.clear();
-                    statePtr->detectedQrIsUrl = false;
-                }
-                if (selfPtr) {
-                    selfPtr->updateHoverCursor(statePtr->currentCursor);
-                }
-                if (rendererPtr) {
-                    rendererPtr->invalidate();
-                }
-            });
-    }).detach();
+            if (shouldCancel && shouldCancel()) return;
+
+            tools3000::core::MainThreadDispatcher::instance().post(
+                [reqSeq, statePtr, rendererPtr, selfPtr, items = std::move(foundTexts)]() mutable {
+                    if (!CaptureOverlay::instance().isOverlayVisible() || !statePtr) return;
+                    if (statePtr->selectionQrRequestSeq != reqSeq) return;
+                    if (statePtr->state.load() == OverlayState::Idle) return;
+                    statePtr->detectedQrItems = std::move(items);
+                    statePtr->activeQrIndex = 0;
+                    if (!statePtr->detectedQrItems.empty()) {
+                        statePtr->detectedQrText = statePtr->detectedQrItems.front();
+                        statePtr->detectedQrIsUrl = !extractSafeHttpUrl(statePtr->detectedQrText).empty();
+                    } else {
+                        statePtr->detectedQrText.clear();
+                        statePtr->detectedQrIsUrl = false;
+                    }
+                    if (selfPtr) {
+                        selfPtr->updateHoverCursor(statePtr->currentCursor);
+                    }
+                    if (rendererPtr) {
+                        rendererPtr->invalidate();
+                    }
+                });
+        });
 }
 
 void CaptureInput::rebuildMarkupBase() {
@@ -2350,46 +2427,53 @@ void CaptureInput::ensureSelectionOcrForTextMarkup() {
     CaptureRenderer* rendererPtr = m_renderer;
     CaptureInput* selfPtr = this;
 
-    std::thread([cropImg = std::move(cropImg), reqSeq, statePtr, rendererPtr, selfPtr]() mutable {
-        std::vector<CaptureState::SelectionOcrBlock> parsedBlocks;
-        try {
-            auto ocrLines = tools3000::ocr::OcrEngine::instance().extractText(cropImg);
-            parsedBlocks.reserve(ocrLines.size());
-            for (auto& line : ocrLines) {
-                if (line.text.empty() || line.box.width <= 0 || line.box.height <= 0) continue;
-                CaptureState::SelectionOcrBlock blk;
-                blk.text = std::move(line.text);
-                blk.origBox = line.box;
-                blk.layoutRegionId = line.layoutRegionId;
-                blk.alignedRowId = line.alignedRowId;
-                blk.charBoxes = !line.charBoxes.empty()
-                    ? std::move(line.charBoxes)
-                    : tools3000::ocr::OcrEngine::buildProportionalCharBoxes(blk.text, blk.origBox);
-                parsedBlocks.push_back(std::move(blk));
+    // 复用同一惰性串行工作线程执行文字批注 OCR，杜绝 detach 多线程并发撞击 OpenCV
+    m_selectionSerialWorker.submitOcr(
+        [cropImg = std::move(cropImg), reqSeq, statePtr, rendererPtr, selfPtr](
+            const SelectionAsyncSerialWorker::CancelPredicate& shouldCancel) mutable {
+            if (shouldCancel && shouldCancel()) return;
+            std::vector<CaptureState::SelectionOcrBlock> parsedBlocks;
+            try {
+                auto ocrLines = tools3000::ocr::OcrEngine::instance().extractText(cropImg);
+                if (shouldCancel && shouldCancel()) return;
+                parsedBlocks.reserve(ocrLines.size());
+                for (auto& line : ocrLines) {
+                    if (line.text.empty() || line.box.width <= 0 || line.box.height <= 0) continue;
+                    CaptureState::SelectionOcrBlock blk;
+                    blk.text = std::move(line.text);
+                    blk.origBox = line.box;
+                    blk.layoutRegionId = line.layoutRegionId;
+                    blk.alignedRowId = line.alignedRowId;
+                    blk.charBoxes = !line.charBoxes.empty()
+                        ? std::move(line.charBoxes)
+                        : tools3000::ocr::OcrEngine::buildProportionalCharBoxes(blk.text, blk.origBox);
+                    parsedBlocks.push_back(std::move(blk));
+                }
+            } catch (const std::exception& e) {
+                LOG_ERROR("CaptureInput: background selection OCR exception: {}", e.what());
+                parsedBlocks.clear();
+            } catch (...) {
+                LOG_ERROR("CaptureInput: background selection OCR unknown exception");
+                parsedBlocks.clear();
             }
-        } catch (const std::exception& e) {
-            LOG_ERROR("CaptureInput: background selection OCR exception: {}", e.what());
-            parsedBlocks.clear();
-        } catch (...) {
-            LOG_ERROR("CaptureInput: background selection OCR unknown exception");
-            parsedBlocks.clear();
-        }
 
-        tools3000::core::MainThreadDispatcher::instance().post(
-            [reqSeq, statePtr, rendererPtr, selfPtr, blocks = std::move(parsedBlocks)]() mutable {
-                if (!CaptureOverlay::instance().isOverlayVisible() || !statePtr) return;
-                if (statePtr->selectionOcrRequestSeq != reqSeq) return;
-                statePtr->selectionOcrBlocks = std::move(blocks);
-                statePtr->selectionOcrInFlight = false;
-                statePtr->selectionOcrReady = true;
-                if (selfPtr) {
-                    selfPtr->updateHoverCursor(statePtr->currentCursor);
-                }
-                if (rendererPtr) {
-                    rendererPtr->invalidate();
-                }
-            });
-    }).detach();
+            if (shouldCancel && shouldCancel()) return;
+
+            tools3000::core::MainThreadDispatcher::instance().post(
+                [reqSeq, statePtr, rendererPtr, selfPtr, blocks = std::move(parsedBlocks)]() mutable {
+                    if (!CaptureOverlay::instance().isOverlayVisible() || !statePtr) return;
+                    if (statePtr->selectionOcrRequestSeq != reqSeq) return;
+                    statePtr->selectionOcrBlocks = std::move(blocks);
+                    statePtr->selectionOcrInFlight = false;
+                    statePtr->selectionOcrReady = true;
+                    if (selfPtr) {
+                        selfPtr->updateHoverCursor(statePtr->currentCursor);
+                    }
+                    if (rendererPtr) {
+                        rendererPtr->invalidate();
+                    }
+                });
+        });
 }
 
 double CaptureInput::steadyClockNowMs() noexcept {
@@ -2417,6 +2501,8 @@ void CaptureInput::beginDetectionSession(
 }
 
 void CaptureInput::endDetectionSession() {
+    cancelPendingQrScan(m_hwnd);
+    m_selectionSerialWorker.cancelOcr();
     cancelAllDetectionStabilizers(m_hwnd);
     m_cursorVelocity.reset();
     m_lastDetectedTopHwnd = nullptr;

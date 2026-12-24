@@ -464,6 +464,37 @@ inline constexpr CaptureCompletionAction resolveCopyAndExitCompletionAction(
         : CaptureCompletionAction::Copy;
 }
 
+/// 专项直达框选模式下判断是否应把松手时的 Alt 视为主动「停工具栏微调」逃生舱 (SSOT)：
+/// 若用户在拖框开始前就按着 Alt（例如刚按 Alt+... 全局热键触发 OCR/动作流尚未完全松开），
+/// 不误判为逃生舱；仅当在拖框过程中新按下 Alt 时才停留在工具栏精修。
+inline constexpr bool shouldTreatAltAsReleaseEscapeHatch(
+    bool altDownNow,
+    bool altHeldAtDragStart,
+    bool isDirectRegionAction) noexcept {
+    if (!altDownNow) {
+        return false;
+    }
+    return isDirectRegionAction ? !altHeldAtDragStart : true;
+}
+
+/// 专项直达框选模式下「极小位移误单击吸附窗口」防 4K 整屏误扫护栏 (SSOT)：
+/// 显式拖拽（任意大小）永远直达交付；极小位移误单击若吸附到占满单屏 >=85% 的整屏/桌面，
+/// 不自动发起整屏 OCR，改为留在工具栏供确认或重框；单击正常局部控件/卡片/中小弹窗仍零停顿直达。
+inline constexpr bool shouldAutoConfirmDirectClickSnap(
+    int regionW,
+    int regionH,
+    int monitorW,
+    int monitorH,
+    bool isDirectRegionAction) noexcept {
+    if (!isDirectRegionAction || monitorW <= 0 || monitorH <= 0) {
+        return true;
+    }
+    const bool coversAlmostEntireMonitor =
+        (static_cast<int64_t>(regionW) * 100 >= static_cast<int64_t>(monitorW) * 85) &&
+        (static_cast<int64_t>(regionH) * 100 >= static_cast<int64_t>(monitorH) * 85);
+    return !coversAlmostEntireMonitor;
+}
+
 /// 选区已确立且无展开弹窗/激活图元/激活工具时，鼠标右键的唯一权威裁决 (SSOT)
 enum class SelectedRightClickAction : uint8_t {
     ResetSelection = 0,  // 普通截图/录屏选区：清空选区回到 Selecting 态不解冻重选

@@ -9,6 +9,9 @@
 #include "core/update/PrefInsightPolicy.h"
 #include "core/update/UpdateTrustPolicy.h"
 #include "core/utils/DirectoryOpusHelper.h"
+#include "core/utils/LnkBinaryParser.h"
+#include "core/utils/OutOfProcessShellWorker.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "ui/NativeUiHostClient.h"
 #include "ui/SelectionTranslateTrigger.h"
 
@@ -20085,6 +20088,1150 @@ TEST(NativeUiHostClientSecurityTest, UnelevatedShellTokenFlagsAndEnvironmentBloc
     }
     EXPECT_TRUE(found) << "ScopedEnvironmentStrings must capture caller overrides for Medium-IL GPUI host";
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OutOfProcessShellWorker 隔离短命 Shell/COM Worker 协议、安全校验与策略回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(OutOfProcessShellWorkerTest, JobJsonCodecRoundTripAndUnicodePreservation) {
+    using tools3000::core::ShellWorkerJobPayload;
+    using tools3000::core::deserializeShellWorkerJobJson;
+    using tools3000::core::serializeShellWorkerJobJson;
+
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+                          (L"Tools3000_ShellWorkerCodec_" + std::to_wstring(GetCurrentProcessId()));
+    const auto outJsonPath = tempRoot / L"result_中文.json";
+
+    // 1. execute 动作全字段无损往返（含中文/日文路径与参数）
+    ShellWorkerJobPayload execJob{};
+    execJob.action = L"execute";
+    execJob.file = L"D:\\工作资料\\プロジェクト\\测试文档 2026.pdf";
+    execJob.args = L"--page=3 \"C:\\路径\\带空格.txt\"";
+    execJob.workingDir = L"D:\\工作资料\\プロジェクト";
+    execJob.verb = L"open";
+    execJob.outputPath = outJsonPath.wstring();
+    execJob.themeMode = "dark";
+    execJob.suppressUiErrors = false;
+    execJob.extendedVerbs = false;
+    execJob.timeoutMs = 3200u;
+
+    const std::string execJson = serializeShellWorkerJobJson(execJob);
+    ShellWorkerJobPayload decodedExec{};
+    ASSERT_TRUE(deserializeShellWorkerJobJson(execJson, decodedExec));
+    EXPECT_EQ(decodedExec.action, execJob.action);
+    EXPECT_EQ(decodedExec.file, execJob.file);
+    EXPECT_EQ(decodedExec.args, execJob.args);
+    EXPECT_EQ(decodedExec.workingDir, execJob.workingDir);
+    EXPECT_EQ(decodedExec.verb, execJob.verb);
+    EXPECT_EQ(decodedExec.outputPath, execJob.outputPath);
+    EXPECT_EQ(decodedExec.themeMode, execJob.themeMode);
+    EXPECT_EQ(decodedExec.suppressUiErrors, execJob.suppressUiErrors);
+    EXPECT_EQ(decodedExec.timeoutMs, execJob.timeoutMs);
+
+    // 2. context-menu 动作与坐标/扩展动词往返
+    ShellWorkerJobPayload menuJob{};
+    menuJob.action = L"context-menu";
+    menuJob.file = L"C:\\Windows\\notepad.exe";
+    menuJob.themeMode = "light";
+    menuJob.extendedVerbs = true;
+    menuJob.screenX = 640;
+    menuJob.screenY = 420;
+    menuJob.ownerHintHwnd = 0x12345678ULL;
+
+    ShellWorkerJobPayload decodedMenu{};
+    ASSERT_TRUE(deserializeShellWorkerJobJson(serializeShellWorkerJobJson(menuJob), decodedMenu));
+    EXPECT_EQ(decodedMenu.action, L"context-menu");
+    EXPECT_EQ(decodedMenu.file, menuJob.file);
+    EXPECT_EQ(decodedMenu.themeMode, "light");
+    EXPECT_TRUE(decodedMenu.extendedVerbs);
+    EXPECT_EQ(decodedMenu.screenX, 640);
+    EXPECT_EQ(decodedMenu.screenY, 420);
+    EXPECT_EQ(decodedMenu.ownerHintHwnd, 0x12345678ULL);
+
+    // 3. thumbnail 动作全字段往返
+    ShellWorkerJobPayload thumbJob{};
+    thumbJob.action = L"thumbnail";
+    thumbJob.file = L"D:\\CAD\\装配体.dwg";
+    thumbJob.outputPath = outJsonPath.wstring();
+    thumbJob.requestedSizePx = 1024u;
+    thumbJob.timeoutMs = 2500u;
+
+    ShellWorkerJobPayload decodedThumb{};
+    ASSERT_TRUE(deserializeShellWorkerJobJson(serializeShellWorkerJobJson(thumbJob), decodedThumb));
+    EXPECT_EQ(decodedThumb.action, L"thumbnail");
+    EXPECT_EQ(decodedThumb.file, thumbJob.file);
+    EXPECT_EQ(decodedThumb.outputPath, outJsonPath.wstring());
+    EXPECT_EQ(decodedThumb.requestedSizePx, 1024u);
+    EXPECT_EQ(decodedThumb.timeoutMs, 2500u);
+
+    // 4. 非法 UTF-8 字段经 error_handler_t::replace 安全降级序列化绝不抛异常
+    ShellWorkerJobPayload badUtf8Job = menuJob;
+    badUtf8Job.themeMode = std::string("dark_") + char(0xFF) + char(0xFE);
+    EXPECT_NO_THROW({
+        const std::string dumped = serializeShellWorkerJobJson(badUtf8Job);
+        EXPECT_FALSE(dumped.empty());
+    });
+
+    // 5. 畸形 JSON、空串、缺少必需字段、非法 action 一律 fail-closed 返回 false
+    ShellWorkerJobPayload invalidOut{};
+    EXPECT_FALSE(deserializeShellWorkerJobJson("", invalidOut));
+    EXPECT_FALSE(deserializeShellWorkerJobJson("{not valid json", invalidOut));
+    EXPECT_FALSE(deserializeShellWorkerJobJson("[]", invalidOut));
+    EXPECT_FALSE(deserializeShellWorkerJobJson("{\"action\":\"execute\"}", invalidOut));
+    EXPECT_FALSE(deserializeShellWorkerJobJson("{\"file\":\"C:\\\\a.txt\"}", invalidOut));
+    EXPECT_FALSE(deserializeShellWorkerJobJson("{\"action\":\"rm-rf\",\"file\":\"C:\\\\a.txt\"}", invalidOut));
+}
+
+TEST(OutOfProcessShellWorkerTest, SecurityAndPathValidationRejectsTraversalJunctionAndControlChars) {
+    using tools3000::core::ShellWorkerJobPayload;
+    using tools3000::core::isValidShellWorkerJobFilePath;
+    using tools3000::core::validateShellWorkerJobPayload;
+
+    std::error_code ec;
+    const auto baseDir = std::filesystem::temp_directory_path(ec) /
+                         (L"Tools3000_ShellWorkerSec_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+                          std::to_wstring(GetTickCount64()));
+    const auto safeDir = baseDir / L"safe";
+    const auto realTargetDir = baseDir / L"real";
+    const auto junctionDir = baseDir / L"junc";
+    std::filesystem::remove_all(baseDir, ec);
+    std::filesystem::create_directories(safeDir, ec);
+    std::filesystem::create_directories(realTargetDir, ec);
+
+    struct SecCleanup {
+        std::filesystem::path junction;
+        std::filesystem::path root;
+        ~SecCleanup() {
+            RemoveDirectoryW(junction.c_str());
+            std::error_code ignoreEc;
+            std::filesystem::remove_all(root, ignoreEc);
+        }
+    } cleanup{junctionDir, baseDir};
+
+    // 1. 合法绝对 .json 路径（大小写不敏感）放行
+    EXPECT_TRUE(isValidShellWorkerJobFilePath(safeDir / L"shw_job.json"));
+    EXPECT_TRUE(isValidShellWorkerJobFilePath(safeDir / L"SHW_JOB.JSON"));
+
+    // 2. 空路径、相对路径、目录遍历、非 .json 后缀、控制字符全部拒绝
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(std::filesystem::path()));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(L"relative_job.json"));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(L"subdir\\job.json"));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(safeDir / L".." / L"escape.json"));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(safeDir / L"job.exe"));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(safeDir / L"job.txt"));
+    EXPECT_FALSE(isValidShellWorkerJobFilePath(std::filesystem::path(safeDir.wstring() + L"\\bad\n.json")));
+
+    // 3. NTFS 目录联接 (Junction) 劫持路径必须被重解析点防线拦截
+    const std::wstring mklinkCmd = L"cmd.exe /d /s /c \"mklink /J \"" + junctionDir.wstring() +
+                                   L"\" \"" + realTargetDir.wstring() + L"\" >nul 2>&1\"";
+    STARTUPINFOW si{sizeof(si)};
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::wstring mutableCmd = mklinkCmd;
+    if (CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
+                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 5000);
+        DWORD exitCode = 1;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        const DWORD attrs = GetFileAttributesW(junctionDir.c_str());
+        if (exitCode == 0 && attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            EXPECT_FALSE(isValidShellWorkerJobFilePath(junctionDir / L"hijack.json"));
+        }
+    }
+
+    // 4. Payload 字段级安全边界校验
+    ShellWorkerJobPayload valid{};
+    valid.action = L"properties";
+    valid.file = L"C:\\Windows\\notepad.exe";
+    EXPECT_TRUE(validateShellWorkerJobPayload(valid));
+
+    ShellWorkerJobPayload emptyFile = valid;
+    emptyFile.file.clear();
+    EXPECT_FALSE(validateShellWorkerJobPayload(emptyFile));
+
+    ShellWorkerJobPayload ctrlInFile = valid;
+    ctrlInFile.file = L"C:\\Windows\\note\r\npad.exe";
+    EXPECT_FALSE(validateShellWorkerJobPayload(ctrlInFile));
+
+    ShellWorkerJobPayload longVerb = valid;
+    longVerb.action = L"execute";
+    longVerb.verb = std::wstring(80, L'a');
+    EXPECT_FALSE(validateShellWorkerJobPayload(longVerb));
+
+    ShellWorkerJobPayload nulInArgs = valid;
+    nulInArgs.action = L"execute";
+    nulInArgs.args = std::wstring(L"ok\0hidden", 9);
+    EXPECT_FALSE(validateShellWorkerJobPayload(nulInArgs));
+
+    ShellWorkerJobPayload thumbNoOut{};
+    thumbNoOut.action = L"thumbnail";
+    thumbNoOut.file = L"C:\\sample.psd";
+    thumbNoOut.requestedSizePx = 1024u;
+    EXPECT_FALSE(validateShellWorkerJobPayload(thumbNoOut));
+
+    ShellWorkerJobPayload thumbBadSize = thumbNoOut;
+    thumbBadSize.outputPath = (safeDir / L"thumb_out.json").wstring();
+    thumbBadSize.requestedSizePx = 0u;
+    EXPECT_FALSE(validateShellWorkerJobPayload(thumbBadSize));
+    thumbBadSize.requestedSizePx = 8192u;
+    EXPECT_FALSE(validateShellWorkerJobPayload(thumbBadSize));
+    thumbBadSize.requestedSizePx = 1600u;
+    EXPECT_TRUE(validateShellWorkerJobPayload(thumbBadSize));
+}
+
+TEST(OutOfProcessShellWorkerTest, WorkerFlagRoutingAndMediumIlDecisionMatrix) {
+    using tools3000::core::resolveShellWorkerModeFlag;
+    using tools3000::core::shouldRunShellWorkerUnelevated;
+
+    // 1. 动作 -> Worker 模式参数路由
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"execute"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"EXECUTE"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"properties"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"thumbnail"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"context-menu"), L"shell-menu");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"Context-Menu"), L"shell-menu");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L""), L"");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"file-dialog"), L"");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"unknown"), L"");
+
+    // 2. 非提权父进程一律保持当前标准权限（不走令牌降权路径）
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"execute", L"open"));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"execute", L"runas"));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"properties", L"properties"));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"thumbnail", L""));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"context-menu", L""));
+
+    // 3. 提权父进程：非 runas 高危操作一律强制降权至 Medium IL；runas 显式保持继承提权语义
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"execute", L""));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"execute", L"open"));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"execute", L"edit"));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(true, L"execute", L"runas"));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(true, L"execute", L"RUNAS"));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"properties", L"properties"));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"thumbnail", L""));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"context-menu", L""));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(true, L"unknown", L"open"));
+}
+
+TEST(OutOfProcessShellWorkerTest, TestModeGuardAndWorkerEntrypointsFailClosedCleanly) {
+    using tools3000::core::OutOfProcessShellWorker;
+    using tools3000::core::ShellExecuteJobSpec;
+    using tools3000::core::ShellWorkerJobPayload;
+    using tools3000::core::serializeShellWorkerJobJson;
+
+    // 1. 在 TOOLS3000_TEST_MODE=1 下默认绝不误拉起 Tools3000.exe
+    wchar_t prevTestMode[32]{};
+    const DWORD prevLen = GetEnvironmentVariableW(
+        L"TOOLS3000_TEST_MODE", prevTestMode, static_cast<DWORD>(std::size(prevTestMode)));
+    const bool hadPrevTestMode = (prevLen > 0 && prevLen < std::size(prevTestMode));
+    wchar_t prevAllowOverride[32]{};
+    const DWORD prevAllowLen = GetEnvironmentVariableW(
+        L"TOOLS3000_ALLOW_SHELL_WORKER_IN_TEST", prevAllowOverride, static_cast<DWORD>(std::size(prevAllowOverride)));
+    const bool hadPrevAllowOverride = (prevAllowLen > 0 && prevAllowLen < std::size(prevAllowOverride));
+    ASSERT_TRUE(SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", L"1"));
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_SHELL_WORKER_IN_TEST", nullptr);
+    OutOfProcessShellWorker::setAllowWorkerInTestModeForTesting(false);
+
+    struct EnvRestore {
+        bool hadPrev;
+        std::wstring prevVal;
+        bool hadPrevAllow;
+        std::wstring prevAllowVal;
+        ~EnvRestore() {
+            OutOfProcessShellWorker::setAllowWorkerInTestModeForTesting(false);
+            SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", hadPrev ? prevVal.c_str() : nullptr);
+            SetEnvironmentVariableW(
+                L"TOOLS3000_ALLOW_SHELL_WORKER_IN_TEST",
+                hadPrevAllow ? prevAllowVal.c_str() : nullptr);
+        }
+    } envRestore{
+        hadPrevTestMode,
+        hadPrevTestMode ? std::wstring(prevTestMode, prevLen) : std::wstring{},
+        hadPrevAllowOverride,
+        hadPrevAllowOverride ? std::wstring(prevAllowOverride, prevAllowLen) : std::wstring{},
+    };
+
+    EXPECT_FALSE(OutOfProcessShellWorker::isWorkerBinaryAvailable());
+
+    ShellExecuteJobSpec spec{};
+    spec.file = L"C:\\Windows\\notepad.exe";
+    const auto execRes = OutOfProcessShellWorker::executeShellTargetOutOfProcess(spec);
+    EXPECT_FALSE(execRes.workerSpawned);
+    EXPECT_FALSE(execRes.completedInTime);
+    EXPECT_FALSE(execRes.success);
+
+    EXPECT_FALSE(OutOfProcessShellWorker::showFilePropertiesOutOfProcess(L"C:\\Windows\\notepad.exe"));
+    EXPECT_FALSE(OutOfProcessShellWorker::showContextMenuOutOfProcess(L"C:\\Windows\\notepad.exe", 10, 10, false));
+
+    uint32_t thumbW = 99;
+    uint32_t thumbH = 99;
+    std::string thumbUri = "stale";
+    EXPECT_FALSE(OutOfProcessShellWorker::extractShellThumbnailOutOfProcess(
+        L"C:\\Windows\\notepad.exe", 512u, 1000u, thumbW, thumbH, thumbUri));
+    EXPECT_EQ(thumbW, 0u);
+    EXPECT_EQ(thumbH, 0u);
+    EXPECT_TRUE(thumbUri.empty());
+
+    // 2. Worker 入口函数面对缺失路径、畸形 JSON 与错误路由动作一律返回非零退出码并立即清理输入文件
+    EXPECT_NE(OutOfProcessShellWorker::runShellActionWorkerFromJobFile(std::filesystem::path()), 0);
+    EXPECT_NE(OutOfProcessShellWorker::runShellActionWorkerFromJobFile(L"relative.json"), 0);
+    EXPECT_NE(OutOfProcessShellWorker::runShellMenuWorkerFromJobFile(std::filesystem::path()), 0);
+
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path(ec) /
+                         (L"Tools3000_ShellWorkerEntry_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::create_directories(tempDir, ec);
+    struct DirCleanup {
+        std::filesystem::path dir;
+        ~DirCleanup() {
+            std::error_code ignoreEc;
+            std::filesystem::remove_all(dir, ignoreEc);
+        }
+    } dirCleanup{tempDir};
+
+    const auto badJsonFile = tempDir / L"bad_job.json";
+    {
+        std::ofstream ofs(badJsonFile, std::ios::binary | std::ios::trunc);
+        ofs << "{corrupt";
+    }
+    EXPECT_EQ(OutOfProcessShellWorker::runShellActionWorkerFromJobFile(badJsonFile), 4);
+    EXPECT_FALSE(std::filesystem::exists(badJsonFile, ec));
+
+    // context-menu 载荷送入 action worker 必须拒绝 (exit=6)；execute 载荷送入 menu worker 必须拒绝 (exit=5)
+    ShellWorkerJobPayload menuPayload{};
+    menuPayload.action = L"context-menu";
+    menuPayload.file = L"C:\\Windows\\notepad.exe";
+    const auto wrongForAction = tempDir / L"wrong_for_action.json";
+    ASSERT_TRUE(tools3000::core::WinUtils::atomicWriteFileWithFlush(
+        wrongForAction.wstring(), serializeShellWorkerJobJson(menuPayload)));
+    EXPECT_EQ(OutOfProcessShellWorker::runShellActionWorkerFromJobFile(wrongForAction), 6);
+    EXPECT_FALSE(std::filesystem::exists(wrongForAction, ec));
+
+    ShellWorkerJobPayload execPayload{};
+    execPayload.action = L"execute";
+    execPayload.file = L"C:\\Windows\\notepad.exe";
+    const auto wrongForMenu = tempDir / L"wrong_for_menu.json";
+    ASSERT_TRUE(tools3000::core::WinUtils::atomicWriteFileWithFlush(
+        wrongForMenu.wstring(), serializeShellWorkerJobJson(execPayload)));
+    EXPECT_EQ(OutOfProcessShellWorker::runShellMenuWorkerFromJobFile(wrongForMenu), 5);
+    EXPECT_FALSE(std::filesystem::exists(wrongForMenu, ec));
+}
+
+// -----------------------------------------------------------------------------
+// Issue #470: 键盘映射多应用分组 (processNames[]) + 向下兼容 + 确定性优先级回归测试
+// -----------------------------------------------------------------------------
+TEST(KeyboardRemapperIssue470Test, NormalizeProfileProcessNamesCompatibilityAndDeduplication) {
+    using tools3000::core::ConfigManager;
+    using tools3000::keyboard_remapper::KeyboardRemapper;
+
+    // 1. processNames[] 归一化：去路径、去引号、小写、去重保序、忽略空项与非字符串项
+    const nlohmann::json multiJson = {
+        {"id", "editors"},
+        {"name", "Code Editors"},
+        {"processName", "legacy_ignored.exe"},
+        {"processNames", nlohmann::json::array({
+            " \"C:\\Program Files\\VS Code\\Code.EXE\" ",
+            "notepad++.exe",
+            "CODE.EXE",
+            "",
+            "   ",
+            12345,
+            "D:/Apps/Cursor/Cursor.exe",
+            "NOTEPAD++.EXE",
+        })}
+    };
+    const auto normalizedMulti = KeyboardRemapper::normalizeProfileProcessNames(multiJson);
+    ASSERT_EQ(normalizedMulti.size(), 3u);
+    EXPECT_EQ(normalizedMulti[0], "code.exe");
+    EXPECT_EQ(normalizedMulti[1], "notepad++.exe");
+    EXPECT_EQ(normalizedMulti[2], "cursor.exe");
+
+    // 2. 缺失 processNames 时无缝回退旧单字段 processName
+    const nlohmann::json legacyOnly = {
+        {"id", "legacy"},
+        {"processName", "C:\\Windows\\System32\\NOTEPAD.EXE"}
+    };
+    const auto normalizedLegacy = KeyboardRemapper::normalizeProfileProcessNames(legacyOnly);
+    ASSERT_EQ(normalizedLegacy.size(), 1u);
+    EXPECT_EQ(normalizedLegacy[0], "notepad.exe");
+
+    // 3. processNames 为空数组或全无效时同样回退旧单字段 processName
+    const nlohmann::json emptyArrFallback = {
+        {"processName", "WeChat.exe"},
+        {"processNames", nlohmann::json::array({"", "   "})}
+    };
+    const auto normalizedFallback = KeyboardRemapper::normalizeProfileProcessNames(emptyArrFallback);
+    ASSERT_EQ(normalizedFallback.size(), 1u);
+    EXPECT_EQ(normalizedFallback[0], "wechat.exe");
+
+    // 4. 非对象输入安全返回空数组
+    EXPECT_TRUE(KeyboardRemapper::normalizeProfileProcessNames(nlohmann::json::array()).empty());
+
+    // 5. 序列化落盘同时写出 processNames 与首项 processName（100% 向后兼容）
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_rm_issue470_norm_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempDir, ec) || std::filesystem::is_directory(tempDir, ec));
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            KeyboardRemapper::instance().shutdown();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempDir, "config.json"));
+    auto& rm = KeyboardRemapper::instance();
+    rm.shutdown();
+    rm.initialize();
+
+    const auto updated = rm.updateSettings({
+        {"enabled", false},
+        {"appProfiles", nlohmann::json::array({
+            {
+                {"id", "grp-editors"},
+                {"name", "Editors"},
+                {"processNames", nlohmann::json::array({"Code.exe", "notepad++.exe", "CODE.EXE"})},
+                {"enabled", true},
+                {"keyRules", nlohmann::json::array()},
+                {"shortcutRules", nlohmann::json::array()},
+                {"capsRules", nlohmann::json::array()},
+            },
+            {
+                {"id", "legacy-single"},
+                {"name", "Legacy"},
+                {"processName", "Chrome.EXE"},
+                {"enabled", true},
+                {"keyRules", nlohmann::json::array()},
+                {"shortcutRules", nlohmann::json::array()},
+                {"capsRules", nlohmann::json::array()},
+            }
+        })}
+    });
+    ASSERT_TRUE(updated.value("success", false));
+    const auto saved = rm.getSettingsJson();
+    ASSERT_TRUE(saved.contains("appProfiles") && saved["appProfiles"].is_array());
+    ASSERT_EQ(saved["appProfiles"].size(), 2u);
+
+    EXPECT_EQ(saved["appProfiles"][0].value("processName", ""), "code.exe");
+    ASSERT_TRUE(saved["appProfiles"][0].contains("processNames"));
+    ASSERT_EQ(saved["appProfiles"][0]["processNames"].size(), 2u);
+    EXPECT_EQ(saved["appProfiles"][0]["processNames"][0].get<std::string>(), "code.exe");
+    EXPECT_EQ(saved["appProfiles"][0]["processNames"][1].get<std::string>(), "notepad++.exe");
+
+    EXPECT_EQ(saved["appProfiles"][1].value("processName", ""), "chrome.exe");
+    ASSERT_TRUE(saved["appProfiles"][1].contains("processNames"));
+    ASSERT_EQ(saved["appProfiles"][1]["processNames"].size(), 1u);
+    EXPECT_EQ(saved["appProfiles"][1]["processNames"][0].get<std::string>(), "chrome.exe");
+}
+
+TEST(KeyboardRemapperIssue470Test, MultiAppGroupBindsAllProcessesAndIsolatesNonMembers) {
+    using tools3000::core::ConfigManager;
+    using tools3000::keyboard_remapper::KeyboardRemapper;
+    using tools3000::keyboard_remapper::REMAP_MOD_CTRL;
+    using tools3000::keyboard_remapper::REMAP_MOD_ALT;
+
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_rm_issue470_group_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempDir, ec) || std::filesystem::is_directory(tempDir, ec));
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            KeyboardRemapper::instance().setEnabled(false);
+            KeyboardRemapper::instance().shutdown();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempDir, "config.json"));
+    auto& rm = KeyboardRemapper::instance();
+    rm.shutdown();
+    rm.initialize();
+
+    const auto updated = rm.updateSettings({
+        {"enabled", true},
+        {"capsLayer", {
+            {"enabled", true},
+            {"tapAction", "toggle_caps"},
+            {"shiftCapsTogglesNative", true},
+            {"rules", nlohmann::json::array({
+                {{"id", "g-caps-g"}, {"trigger", "G"}, {"targetType", "key"}, {"targetValue", "F20"}, {"enabled", true}},
+            })}
+        }},
+        {"keyRules", nlohmann::json::array({
+            {{"id", "g-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F19"}, {"enabled", true}},
+        })},
+        {"shortcutRules", nlohmann::json::array()},
+        {"appProfiles", nlohmann::json::array({
+            {
+                {"id", "grp-editors"},
+                {"name", "Editors"},
+                {"processNames", nlohmann::json::array({"code.exe", "notepad++.exe", "cursor.exe"})},
+                {"enabled", true},
+                {"keyRules", nlohmann::json::array({
+                    {{"id", "e-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F15"}, {"enabled", true}},
+                    {{"id", "e-f18"}, {"trigger", "F18"}, {"targetType", "disabled"}, {"targetValue", ""}, {"enabled", true}},
+                })},
+                {"shortcutRules", nlohmann::json::array({
+                    {{"id", "e-sc"}, {"trigger", "Ctrl+Alt+F14"}, {"targetType", "text"}, {"targetValue", "editor-group"}, {"enabled", true}},
+                })},
+                {"capsRules", nlohmann::json::array({
+                    {{"id", "e-caps-g"}, {"trigger", "G"}, {"targetType", "key"}, {"targetValue", "F16"}, {"enabled", true}},
+                })}
+            }
+        })}
+    });
+    ASSERT_TRUE(updated.value("success", false));
+
+    // 组内 3 个进程（含完整路径与大写变体）均命中分组单键、快捷键与 Caps 层规则
+    for (const std::string& member : {
+             std::string("code.exe"),
+             std::string("C:\\Program Files\\Notepad++\\NOTEPAD++.EXE"),
+             std::string("cursor.exe")}) {
+        const auto singleHit = rm.probeKeyForTesting(VK_F13, 0, member);
+        EXPECT_TRUE(singleHit.consumed) << member;
+        EXPECT_EQ(singleHit.targetVk, static_cast<uint32_t>(VK_F15)) << member;
+
+        const auto scHit = rm.probeKeyForTesting(VK_F14, REMAP_MOD_CTRL | REMAP_MOD_ALT, member);
+        EXPECT_TRUE(scHit.consumed) << member;
+        EXPECT_EQ(scHit.text, "editor-group") << member;
+
+        const auto capsHit = rm.probeKeyForTesting('G', 0, member, true);
+        EXPECT_TRUE(capsHit.consumed) << member;
+        EXPECT_EQ(capsHit.targetVk, static_cast<uint32_t>(VK_F16)) << member;
+    }
+
+    // 组外进程自动回退至全局规则或原样放行
+    const auto nonMemberSingle = rm.probeKeyForTesting(VK_F13, 0, "explorer.exe");
+    EXPECT_TRUE(nonMemberSingle.consumed);
+    EXPECT_EQ(nonMemberSingle.targetVk, static_cast<uint32_t>(VK_F19));
+    EXPECT_FALSE(rm.probeKeyForTesting(VK_F14, REMAP_MOD_CTRL | REMAP_MOD_ALT, "explorer.exe").consumed);
+    const auto nonMemberCaps = rm.probeKeyForTesting('G', 0, "explorer.exe", true);
+    EXPECT_TRUE(nonMemberCaps.consumed);
+    EXPECT_EQ(nonMemberCaps.targetVk, static_cast<uint32_t>(VK_F20));
+
+    // 验证真实底层钩子链路对多应用分组 disabled 规则的消费与放行（0 SendInput 副作用）
+    KBDLLHOOKSTRUCT f18Event{};
+    f18Event.vkCode = VK_F18;
+    f18Event.flags = LLKHF_INJECTED;
+
+    rm.updateForegroundProcess("notepad++.exe");
+    EXPECT_TRUE(rm.handleLowLevelKey(f18Event, WM_KEYDOWN));
+    EXPECT_TRUE(rm.handleLowLevelKey(f18Event, WM_KEYUP));
+
+    rm.updateForegroundProcess("cursor.exe");
+    EXPECT_TRUE(rm.handleLowLevelKey(f18Event, WM_KEYDOWN));
+    EXPECT_TRUE(rm.handleLowLevelKey(f18Event, WM_KEYUP));
+
+    rm.updateForegroundProcess("explorer.exe");
+    EXPECT_FALSE(rm.handleLowLevelKey(f18Event, WM_KEYDOWN));
+    EXPECT_FALSE(rm.handleLowLevelKey(f18Event, WM_KEYUP));
+}
+
+TEST(KeyboardRemapperIssue470Test, SingleAppOverridesMultiAppGroupAndEarlierWinsSameTier) {
+    using tools3000::core::ConfigManager;
+    using tools3000::keyboard_remapper::KeyboardRemapper;
+
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_rm_issue470_prio_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempDir, ec) || std::filesystem::is_directory(tempDir, ec));
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            KeyboardRemapper::instance().setEnabled(false);
+            KeyboardRemapper::instance().shutdown();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempDir, "config.json"));
+    auto& rm = KeyboardRemapper::instance();
+    rm.shutdown();
+    rm.initialize();
+
+    const nlohmann::json singleCode = {
+        {"id", "single-code"},
+        {"name", "VS Code"},
+        {"processNames", nlohmann::json::array({"code.exe"})},
+        {"enabled", true},
+        {"keyRules", nlohmann::json::array({
+            {{"id", "s-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F14"}, {"enabled", true}},
+        })},
+        {"shortcutRules", nlohmann::json::array()},
+        {"capsRules", nlohmann::json::array()},
+    };
+    const nlohmann::json disabledSingleNotepad = {
+        {"id", "disabled-single-npp"},
+        {"name", "Disabled NPP"},
+        {"processNames", nlohmann::json::array({"notepad++.exe"})},
+        {"enabled", false},
+        {"keyRules", nlohmann::json::array({
+            {{"id", "dis-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F24"}, {"enabled", true}},
+        })},
+        {"shortcutRules", nlohmann::json::array()},
+        {"capsRules", nlohmann::json::array()},
+    };
+    const nlohmann::json groupPrimary = {
+        {"id", "grp-primary"},
+        {"name", "Primary Editors"},
+        {"processNames", nlohmann::json::array({"code.exe", "notepad++.exe"})},
+        {"enabled", true},
+        {"keyRules", nlohmann::json::array({
+            {{"id", "gp-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F15"}, {"enabled", true}},
+            {{"id", "gp-f16"}, {"trigger", "F16"}, {"targetType", "key"}, {"targetValue", "F17"}, {"enabled", true}},
+        })},
+        {"shortcutRules", nlohmann::json::array()},
+        {"capsRules", nlohmann::json::array()},
+    };
+    const nlohmann::json groupSecondary = {
+        {"id", "grp-secondary"},
+        {"name", "Secondary Editors"},
+        {"processNames", nlohmann::json::array({"notepad++.exe", "cursor.exe"})},
+        {"enabled", true},
+        {"keyRules", nlohmann::json::array({
+            {{"id", "gs-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F18"}, {"enabled", true}},
+            {{"id", "gs-f20"}, {"trigger", "F20"}, {"targetType", "key"}, {"targetValue", "F21"}, {"enabled", true}},
+        })},
+        {"shortcutRules", nlohmann::json::array()},
+        {"capsRules", nlohmann::json::array()},
+    };
+
+    // 测试两种排列：单应用在分组之前 vs 单应用在分组之后，均须严格满足 单应用 > 多应用分组（靠前优先） > 全局
+    const std::array<nlohmann::json, 2> orders = {
+        nlohmann::json::array({singleCode, disabledSingleNotepad, groupPrimary, groupSecondary}),
+        nlohmann::json::array({groupPrimary, groupSecondary, disabledSingleNotepad, singleCode}),
+    };
+
+    for (size_t pass = 0; pass < orders.size(); ++pass) {
+        const auto updated = rm.updateSettings({
+            {"enabled", true},
+            {"keyRules", nlohmann::json::array({
+                {{"id", "g-f13"}, {"trigger", "F13"}, {"targetType", "key"}, {"targetValue", "F22"}, {"enabled", true}},
+            })},
+            {"shortcutRules", nlohmann::json::array()},
+            {"appProfiles", orders[pass]}
+        });
+        ASSERT_TRUE(updated.value("success", false)) << "pass=" << pass;
+
+        // 1. code.exe：F13 走单应用专属 (F14)，未冲突的 F16 继续继承多应用分组 (F17)
+        const auto codeF13 = rm.probeKeyForTesting(VK_F13, 0, "code.exe");
+        EXPECT_TRUE(codeF13.consumed) << "pass=" << pass;
+        EXPECT_EQ(codeF13.targetVk, static_cast<uint32_t>(VK_F14)) << "pass=" << pass;
+
+        const auto codeF16 = rm.probeKeyForTesting(VK_F16, 0, "code.exe");
+        EXPECT_TRUE(codeF16.consumed) << "pass=" << pass;
+        EXPECT_EQ(codeF16.targetVk, static_cast<uint32_t>(VK_F17)) << "pass=" << pass;
+
+        // 2. notepad++.exe：停用的单应用绝不干扰；F13 同级靠前分组胜出 (F15)；靠后分组独有 F20 保留生效 (F21)
+        const auto nppF13 = rm.probeKeyForTesting(VK_F13, 0, "notepad++.exe");
+        EXPECT_TRUE(nppF13.consumed) << "pass=" << pass;
+        EXPECT_EQ(nppF13.targetVk, static_cast<uint32_t>(VK_F15)) << "pass=" << pass;
+
+        const auto nppF20 = rm.probeKeyForTesting(VK_F20, 0, "notepad++.exe");
+        EXPECT_TRUE(nppF20.consumed) << "pass=" << pass;
+        EXPECT_EQ(nppF20.targetVk, static_cast<uint32_t>(VK_F21)) << "pass=" << pass;
+
+        // 3. cursor.exe：命中 groupSecondary (F18)
+        const auto cursorF13 = rm.probeKeyForTesting(VK_F13, 0, "cursor.exe");
+        EXPECT_TRUE(cursorF13.consumed) << "pass=" << pass;
+        EXPECT_EQ(cursorF13.targetVk, static_cast<uint32_t>(VK_F18)) << "pass=" << pass;
+
+        // 4. 其他未配置进程：回退全局默认规则 (F22)
+        const auto otherF13 = rm.probeKeyForTesting(VK_F13, 0, "mspaint.exe");
+        EXPECT_TRUE(otherF13.consumed) << "pass=" << pass;
+        EXPECT_EQ(otherF13.targetVk, static_cast<uint32_t>(VK_F22)) << "pass=" << pass;
+    }
+}
+
+TEST(WinUtilsTest, ClipboardReadWriteRetryRecoversUnderTransientContention) {
+    const std::string savedOriginal = WinUtils::getClipboardText();
+    const std::string probeText = "T3K_CLIPBOARD_CONTENTION_RETRY_PROBE_v1_7_18";
+
+    auto holdClipboardForMs = [](DWORD holdMs, std::atomic<bool>& lockedFlag, std::atomic<bool>& lockFailed) {
+        HWND tempOwner = CreateWindowExW(
+            0, L"STATIC", L"T3K_Test_ClipContend", 0,
+            0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+        bool opened = false;
+        for (int i = 0; i < 20; ++i) {
+            if (OpenClipboard(tempOwner)) {
+                opened = true;
+                break;
+            }
+            Sleep(5);
+        }
+        if (!opened) {
+            lockFailed.store(true, std::memory_order_release);
+            lockedFlag.store(true, std::memory_order_release);
+            if (tempOwner) DestroyWindow(tempOwner);
+            return;
+        }
+        lockedFlag.store(true, std::memory_order_release);
+        Sleep(holdMs);
+        CloseClipboard();
+        if (tempOwner) DestroyWindow(tempOwner);
+    };
+
+    // 1. 模拟另一线程瞬时占锁 60ms，验证 WinUtils::copyToClipboard 自动重试并写入成功
+    {
+        std::atomic<bool> locked{false};
+        std::atomic<bool> failed{false};
+        std::thread contender(holdClipboardForMs, 60u, std::ref(locked), std::ref(failed));
+        while (!locked.load(std::memory_order_acquire)) {
+            Sleep(1);
+        }
+        const bool wrote = WinUtils::copyToClipboard(probeText);
+        contender.join();
+        if (!failed.load(std::memory_order_acquire)) {
+            EXPECT_TRUE(wrote);
+        }
+    }
+
+    // 2. 再次瞬时占锁 60ms，验证 WinUtils::getClipboardText 自动重试并读回完全一致的文本
+    {
+        std::atomic<bool> locked{false};
+        std::atomic<bool> failed{false};
+        std::thread contender(holdClipboardForMs, 60u, std::ref(locked), std::ref(failed));
+        while (!locked.load(std::memory_order_acquire)) {
+            Sleep(1);
+        }
+        const std::string readBack = WinUtils::getClipboardText();
+        contender.join();
+        EXPECT_EQ(readBack, probeText);
+    }
+
+    // 3. 恢复原剪贴板文本（若原本非空）
+    if (!savedOriginal.empty()) {
+        (void)WinUtils::copyToClipboard(savedOriginal);
+    }
+}
+
+TEST(KeyboardHookHealthSplitTest, FocusRestoreIgnoresIdleWhileExternalTriggerSelfHeals) {
+    using tools3000::core::KeyboardHook;
+    using Status = KeyboardHook::HookHealthStatus;
+
+    // 1. 纯策略矩阵：焦点恢复只校验结构健康，与闲置时长完全解耦
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(false, false, false, false, false, false),
+              Status::NotInstalled);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, false, true, true, true, false),
+              Status::HandleMissing);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, true, false, true, true, false),
+              Status::HandleMissing);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, true, true, false, false, false),
+              Status::ThreadExited);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, true, true, true, false, false),
+              Status::ThreadUnresponsive);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, true, true, true, false, true),
+              Status::Healthy);
+    EXPECT_EQ(KeyboardHook::evaluateFocusRestoreHealth(true, true, true, true, true, false),
+              Status::Healthy);
+
+    // 2. 纯策略矩阵：WM_HOTKEY 外部物理键盘强证据按阈值判定内核静默摘钩
+    EXPECT_EQ(KeyboardHook::evaluateExternalTriggerHealth(false, 10000, 1000, 1000, 3000),
+              Status::NotInstalled);
+    EXPECT_EQ(KeyboardHook::evaluateExternalTriggerHealth(true, 10000, 7001, 1000, 3000),
+              Status::Healthy);
+    EXPECT_EQ(KeyboardHook::evaluateExternalTriggerHealth(true, 10000, 7000, 1000, 3000),
+              Status::StaleOnExternalKeyTrigger);
+    EXPECT_EQ(KeyboardHook::evaluateExternalTriggerHealth(true, 10000, 1000, 8000, 3000),
+              Status::Healthy);
+
+    // 3. 运行时端到端回归：模拟远控停驻 15 秒（idleMs >> 3000ms）后切回本地
+    auto& kh = KeyboardHook::instance();
+    const bool wasInstalled = kh.isInstalled();
+    struct RestoreGuard {
+        KeyboardHook& hook;
+        bool originallyInstalled;
+        ~RestoreGuard() {
+            hook.resetHealthCheckStateForTesting();
+            if (!originallyInstalled) {
+                hook.uninstall();
+            }
+        }
+    } guard{kh, wasInstalled};
+
+    ASSERT_TRUE(kh.install());
+    kh.resetHealthCheckStateForTesting();
+
+    const uint64_t nowMs = GetTickCount64();
+    const uint64_t staleTick = (nowMs > 15000ULL) ? (nowMs - 15000ULL) : 1ULL;
+    kh.setLastHookEventTickMsForTesting(staleTick);
+
+    // 连续多次焦点恢复校验（模拟反复切出 ToDesk/VMware 远控窗口）：绝不误判重装
+    EXPECT_TRUE(kh.ensureHealthyOnFocusRestore());
+    EXPECT_TRUE(kh.ensureHealthyOnFocusRestore());
+    EXPECT_TRUE(kh.ensureHealthyOnFocusRestore());
+    EXPECT_EQ(kh.reinstallCount(), 0ULL);
+
+    // 外部真实物理热键 WM_HOTKEY 触发且超过 3000ms 阈值：必须精准触发自愈重装
+    EXPECT_TRUE(kh.ensureHealthyOnExternalTrigger(KeyboardHook::kDefaultExternalStaleThresholdMs));
+    EXPECT_TRUE(kh.isInstalled());
+    EXPECT_EQ(kh.reinstallCount(), 1ULL);
+
+    // 5 秒防抖冷却期内再次遇到超阈值：拒绝重装风暴
+    const uint64_t nowAfter = GetTickCount64();
+    kh.setLastHookEventTickMsForTesting((nowAfter > 15000ULL) ? (nowAfter - 15000ULL) : 1ULL);
+    EXPECT_FALSE(kh.ensureHealthyOnExternalTrigger(KeyboardHook::kDefaultExternalStaleThresholdMs));
+    EXPECT_EQ(kh.reinstallCount(), 1ULL);
+
+    // 显式卸载后调用焦点恢复校验：绝不越权自动安装
+    kh.uninstall();
+    EXPECT_FALSE(kh.ensureHealthyOnFocusRestore());
+    EXPECT_FALSE(kh.isInstalled());
+    EXPECT_EQ(kh.reinstallCount(), 1ULL);
+}
+
+TEST(KeyboardHookLatencySplitTest, IsolatesSelfLatencyFromDownstreamChainLatency) {
+    using tools3000::core::KeyboardHook;
+    using Severity = KeyboardHook::HookLatencySeverity;
+
+    // 1. 纯分类函数边界覆盖
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(0, 0), Severity::Normal);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(49, 199), Severity::Normal);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(50, 0), Severity::SelfSlow);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(50, 2313), Severity::SelfSlow);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(120, 297), Severity::SelfSlow);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(0, 200), Severity::DownstreamSlow);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(4, 297), Severity::DownstreamSlow);
+    EXPECT_EQ(KeyboardHook::classifyHookLatency(49, 2313), Severity::DownstreamSlow);
+
+    // 2. 计数器与归因隔离校验：下游慢绝不污染 slowCallbackCount
+    auto& kh = KeyboardHook::instance();
+    kh.resetHealthCheckStateForTesting();
+
+    EXPECT_EQ(kh.recordHookLatencySampleForTesting(2, 297), Severity::DownstreamSlow);
+    EXPECT_EQ(kh.recordHookLatencySampleForTesting(1, 2313), Severity::DownstreamSlow);
+    EXPECT_EQ(kh.slowCallbackCount(), 0ULL);
+    EXPECT_EQ(kh.downstreamSlowCallbackCount(), 2ULL);
+
+    EXPECT_EQ(kh.recordHookLatencySampleForTesting(12, 85), Severity::Normal);
+    EXPECT_EQ(kh.slowCallbackCount(), 0ULL);
+    EXPECT_EQ(kh.downstreamSlowCallbackCount(), 2ULL);
+
+    EXPECT_EQ(kh.recordHookLatencySampleForTesting(50, 3), Severity::SelfSlow);
+    EXPECT_EQ(kh.recordHookLatencySampleForTesting(78, 250), Severity::SelfSlow);
+    EXPECT_EQ(kh.slowCallbackCount(), 2ULL);
+    EXPECT_EQ(kh.downstreamSlowCallbackCount(), 2ULL);
+
+    kh.resetHealthCheckStateForTesting();
+}
+
+TEST(SystemResourceProfileTest, OpenCvThreadBudgetConvergesMainHostAndPreservesOcrWorker) {
+    using tools3000::core::OpenCvConcurrencyRole;
+    using tools3000::core::resolveOpenCvThreadLimit;
+
+    // 主进程桌面常驻策略：clamp(hw / 4, 2, 4)，彻底杜绝 16~32 核主机常驻 20+ CONCRT140 线程
+    EXPECT_EQ(resolveOpenCvThreadLimit(0u, OpenCvConcurrencyRole::MainHostDesktop), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(1u, OpenCvConcurrencyRole::MainHostDesktop), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(2u, OpenCvConcurrencyRole::MainHostDesktop), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(4u, OpenCvConcurrencyRole::MainHostDesktop), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(8u, OpenCvConcurrencyRole::MainHostDesktop), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(12u, OpenCvConcurrencyRole::MainHostDesktop), 3);
+    EXPECT_EQ(resolveOpenCvThreadLimit(16u, OpenCvConcurrencyRole::MainHostDesktop), 4);
+    EXPECT_EQ(resolveOpenCvThreadLimit(24u, OpenCvConcurrencyRole::MainHostDesktop), 4);
+    EXPECT_EQ(resolveOpenCvThreadLimit(32u, OpenCvConcurrencyRole::MainHostDesktop), 4);
+    EXPECT_EQ(resolveOpenCvThreadLimit(64u, OpenCvConcurrencyRole::MainHostDesktop), 4);
+
+    // 独立短命 OCR Worker 策略：clamp(hw / 2, 2, 8)，保护 OCR 并行吞吐不被主进程限流误伤
+    EXPECT_EQ(resolveOpenCvThreadLimit(0u, OpenCvConcurrencyRole::OcrWorkerProcess), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(4u, OpenCvConcurrencyRole::OcrWorkerProcess), 2);
+    EXPECT_EQ(resolveOpenCvThreadLimit(8u, OpenCvConcurrencyRole::OcrWorkerProcess), 4);
+    EXPECT_EQ(resolveOpenCvThreadLimit(12u, OpenCvConcurrencyRole::OcrWorkerProcess), 6);
+    EXPECT_EQ(resolveOpenCvThreadLimit(16u, OpenCvConcurrencyRole::OcrWorkerProcess), 8);
+    EXPECT_EQ(resolveOpenCvThreadLimit(32u, OpenCvConcurrencyRole::OcrWorkerProcess), 8);
+}
+
+TEST(ReapableThreadSlotTest, AutoReapsExitedThreadHandleViaCoreDispatcherZeroZombie) {
+    using tools3000::core::MainThreadDispatcher;
+    using tools3000::core::ReapableThreadSlot;
+
+    HWND msgHwnd = CreateWindowExW(
+        0, L"STATIC", L"T3K_Test_ReapableSlot", 0,
+        0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(msgHwnd, nullptr);
+
+    auto& dispatcher = MainThreadDispatcher::instance();
+    const bool wasInit = dispatcher.isInitialized();
+    dispatcher.initialize(msgHwnd);
+    struct DispatcherGuard {
+        HWND hwnd;
+        bool originallyInit;
+        ~DispatcherGuard() {
+            if (!originallyInit) {
+                MainThreadDispatcher::instance().shutdown();
+            }
+            if (hwnd && IsWindow(hwnd)) {
+                DestroyWindow(hwnd);
+            }
+        }
+    } dispGuard{msgHwnd, wasInit};
+
+    // 1. 短命任务自然退出后，主线程消费 Core 层回收回调即彻底归零句柄 (joinable() == false)
+    ReapableThreadSlot slot;
+    std::atomic<bool> workDone{false};
+    slot.start([&workDone]() {
+        workDone.store(true, std::memory_order_release);
+    });
+
+    const ULONGLONG deadline1 = GetTickCount64() + 3000ULL;
+    while (!slot.isFinished() && GetTickCount64() < deadline1) {
+        Sleep(2);
+    }
+    EXPECT_TRUE(workDone.load(std::memory_order_acquire));
+    ASSERT_TRUE(slot.isFinished());
+
+    const ULONGLONG reapDeadline1 = GetTickCount64() + 3000ULL;
+    while (slot.joinable() && GetTickCount64() < reapDeadline1) {
+        dispatcher.drain();
+        Sleep(2);
+    }
+    EXPECT_FALSE(slot.joinable());
+    EXPECT_EQ(slot.autoReapedCount(), 1ULL);
+
+    // 2. startChained 连续替换：前任务协作停止并由新线程串行回收，末任务退出后同样自动归零句柄
+    std::atomic<bool> firstEntered{false};
+    std::atomic<bool> firstSawStop{false};
+    std::atomic<bool> secondDone{false};
+    slot.startChained([&firstEntered, &firstSawStop](std::stop_token st) {
+        firstEntered.store(true, std::memory_order_release);
+        for (int i = 0; i < 200 && !st.stop_requested(); ++i) {
+            Sleep(5);
+        }
+        firstSawStop.store(st.stop_requested(), std::memory_order_release);
+    });
+    while (!firstEntered.load(std::memory_order_acquire)) {
+        Sleep(1);
+    }
+    slot.startChained([&secondDone]() {
+        secondDone.store(true, std::memory_order_release);
+    }, /*requestStopPrevious=*/true);
+
+    const ULONGLONG deadline2 = GetTickCount64() + 3000ULL;
+    while ((!secondDone.load(std::memory_order_acquire) || slot.joinable()) && GetTickCount64() < deadline2) {
+        dispatcher.drain();
+        Sleep(2);
+    }
+    EXPECT_TRUE(firstSawStop.load(std::memory_order_acquire));
+    EXPECT_TRUE(secondDone.load(std::memory_order_acquire));
+    EXPECT_FALSE(slot.joinable());
+    EXPECT_GE(slot.autoReapedCount(), 2ULL);
+
+    // 3. 销毁前竞态安全：宿主在异步回收回调执行前提前析构，迟到回调自动安全空操作、零 UAF
+    {
+        ReapableThreadSlot transientSlot;
+        std::atomic<bool> ran{false};
+        transientSlot.start([&ran]() {
+            ran.store(true, std::memory_order_release);
+        });
+        while (!ran.load(std::memory_order_acquire)) {
+            Sleep(1);
+        }
+    }
+    dispatcher.drain();
+}
+
+TEST(LnkBinaryParserIconHintTest, ParsesIconLocationIndexArgumentsEnvBlockAndZeroShellIcons) {
+    using namespace tools3000::core;
+    using namespace tools3000::core::lnk_detail;
+
+    auto appendU16 = [](std::vector<uint8_t>& buf, uint16_t v) {
+        const size_t pos = buf.size();
+        buf.resize(pos + sizeof(uint16_t));
+        std::memcpy(buf.data() + pos, &v, sizeof(uint16_t));
+    };
+    auto appendU32 = [](std::vector<uint8_t>& buf, uint32_t v) {
+        const size_t pos = buf.size();
+        buf.resize(pos + sizeof(uint32_t));
+        std::memcpy(buf.data() + pos, &v, sizeof(uint32_t));
+    };
+    auto appendUnicodeStringData = [&](std::vector<uint8_t>& buf, std::wstring_view str) {
+        appendU16(buf, static_cast<uint16_t>(str.size()));
+        const size_t bytes = str.size() * sizeof(uint16_t);
+        const size_t pos = buf.size();
+        buf.resize(pos + bytes);
+        if (bytes > 0) {
+            std::memcpy(buf.data() + pos, str.data(), bytes);
+        }
+    };
+
+    // 1. 构造含 RelativePath + Arguments + IconLocation + 负 IconIndex 的标准 MS-SHLLINK 字节流
+    std::vector<uint8_t> lnk(kLnkHeaderSize, 0u);
+    std::memcpy(lnk.data(), &kLnkHeaderSize, sizeof(uint32_t));
+    std::memcpy(lnk.data() + 4u, kLnkClsidBytes, sizeof(kLnkClsidBytes));
+    const uint32_t flags = kLinkFlagHasRelativePath | kLinkFlagHasArguments |
+                           kLinkFlagHasIconLocation | kLinkFlagIsUnicode;
+    std::memcpy(lnk.data() + 20u, &flags, sizeof(uint32_t));
+    const int32_t expectedIdx = -102;
+    std::memcpy(lnk.data() + kLnkHeaderIconIndexOffset, &expectedIdx, sizeof(int32_t));
+
+    appendUnicodeStringData(lnk, L"bin\\sample_app.exe");
+    appendUnicodeStringData(lnk, L"--profile-directory=\"Default\"");
+    appendUnicodeStringData(lnk, L"C:\\Windows\\System32\\imageres.dll");
+
+    LnkIconHint hint{};
+    ASSERT_TRUE(parseLocalLnkIconHintFromBytes(lnk, L"C:\\Apps\\Demo", hint, /*checkFilesystem=*/false));
+    EXPECT_EQ(hint.iconIndex, -102);
+    EXPECT_EQ(WinUtils::toLower(hint.iconLocation), L"c:\\windows\\system32\\imageres.dll");
+    EXPECT_EQ(WinUtils::toLower(hint.targetPath), L"c:\\apps\\demo\\bin\\sample_app.exe");
+
+    // 2. 追加 IconEnvironmentDataBlock (0xA0000007) 时应优先覆盖 StringData 中的截短图标路径
+    const size_t envBlockStart = lnk.size();
+    lnk.resize(envBlockStart + kExtraEnvVarBlockMinSize, 0u);
+    std::memcpy(lnk.data() + envBlockStart, &kExtraEnvVarBlockMinSize, sizeof(uint32_t));
+    std::memcpy(lnk.data() + envBlockStart + 4u, &kExtraBlockSignatureIconEnv, sizeof(uint32_t));
+    const std::wstring envIconPath = L"C:\\Windows\\System32\\shell32.dll";
+    std::memcpy(lnk.data() + envBlockStart + kExtraEnvVarUnicodeOffset,
+                envIconPath.data(),
+                envIconPath.size() * sizeof(uint16_t));
+    appendU32(lnk, 0u); // TerminalBlock
+
+    LnkIconHint envHint{};
+    ASSERT_TRUE(parseLocalLnkIconHintFromBytes(lnk, L"C:\\Apps\\Demo", envHint, /*checkFilesystem=*/false));
+    EXPECT_EQ(WinUtils::toLower(envHint.iconLocation), L"c:\\windows\\system32\\shell32.dll");
+    EXPECT_EQ(envHint.iconIndex, -102);
+
+    // 3. 截断/损坏魔数与 UNC 网络路径必须安全拒绝
+    std::vector<uint8_t> badMagic = lnk;
+    badMagic[0] = 0x00;
+    EXPECT_FALSE(parseLocalLnkIconHintFromBytes(badMagic, L"C:\\Apps", hint, /*checkFilesystem=*/false));
+
+    std::vector<uint8_t> uncLnk(kLnkHeaderSize, 0u);
+    std::memcpy(uncLnk.data(), &kLnkHeaderSize, sizeof(uint32_t));
+    std::memcpy(uncLnk.data() + 4u, kLnkClsidBytes, sizeof(kLnkClsidBytes));
+    const uint32_t uncFlags = kLinkFlagHasIconLocation | kLinkFlagIsUnicode;
+    std::memcpy(uncLnk.data() + 20u, &uncFlags, sizeof(uint32_t));
+    appendUnicodeStringData(uncLnk, L"\\\\fileserver\\share\\evil.ico");
+    EXPECT_FALSE(parseLocalLnkIconHintFromBytes(uncLnk, L"C:\\Apps", hint, /*checkFilesystem=*/false));
+
+    // 4. 零 Shell 图标批量提取与静态/实例图标区分验证（不加载第三方 Shell/CLR）
+    WinUtils::clearFileTypeIconCacheForTesting();
+    wchar_t winDir[MAX_PATH]{};
+    ASSERT_GT(GetWindowsDirectoryW(winDir, MAX_PATH), 0u);
+    const std::wstring explorerExe = (std::filesystem::path(winDir) / L"explorer.exe").wstring();
+    const std::vector<WinUtils::FileTypeIconQuery> queries = {
+        {L".exe", false, L""},
+        {L".exe", false, explorerExe},
+        {L"", true, L""},
+    };
+    const auto batchIcons = WinUtils::batchGetFileTypeIconsBase64(queries);
+    ASSERT_EQ(batchIcons.size(), 3u);
+    EXPECT_EQ(batchIcons[0].rfind("data:image/png;base64,", 0), 0u);
+    EXPECT_EQ(batchIcons[1].rfind("data:image/png;base64,", 0), 0u);
+    EXPECT_EQ(batchIcons[2].rfind("data:image/png;base64,", 0), 0u);
+    EXPECT_NE(batchIcons[0], batchIcons[1]);
+}
+
+TEST(OutOfProcessShellWorkerTest, BatchIconsAndBatchPropertiesCodecRoutingAndValidation) {
+    using namespace tools3000::core;
+
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"batch-icons"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"BATCH-ICONS"), L"shell-action");
+    EXPECT_EQ(resolveShellWorkerModeFlag(L"batch-properties"), L"shell-action");
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"batch-icons", L""));
+    EXPECT_TRUE(shouldRunShellWorkerUnelevated(true, L"batch-properties", L""));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"batch-icons", L""));
+    EXPECT_FALSE(shouldRunShellWorkerUnelevated(false, L"batch-properties", L""));
+
+    const std::filesystem::path outJson =
+        WinUtils::getAppDataDirectory() / L"temp" / L"unit_test_batch_out.json";
+
+    ShellWorkerJobPayload iconJob{};
+    iconJob.action = L"batch-icons";
+    iconJob.outputPath = outJson.wstring();
+    iconJob.iconItems.push_back({L"ext:txt", L".txt", false, L""});
+    iconJob.iconItems.push_back({L"path:shell:appsfolder\\demo", L".exe", false, L"shell:AppsFolder\\Demo"});
+    ASSERT_TRUE(validateShellWorkerJobPayload(iconJob));
+
+    ShellWorkerJobPayload decodedIconJob{};
+    ASSERT_TRUE(deserializeShellWorkerJobJson(serializeShellWorkerJobJson(iconJob), decodedIconJob));
+    EXPECT_EQ(decodedIconJob.action, L"batch-icons");
+    ASSERT_EQ(decodedIconJob.iconItems.size(), 2u);
+    EXPECT_EQ(decodedIconJob.iconItems[1].filePath, L"shell:AppsFolder\\Demo");
+
+    // 空 items 或空 outputPath 必须拒绝
+    ShellWorkerJobPayload invalidIconJob = iconJob;
+    invalidIconJob.iconItems.clear();
+    EXPECT_FALSE(validateShellWorkerJobPayload(invalidIconJob));
+    invalidIconJob = iconJob;
+    invalidIconJob.outputPath.clear();
+    EXPECT_FALSE(validateShellWorkerJobPayload(invalidIconJob));
+
+    ShellWorkerJobPayload propJob{};
+    propJob.action = L"batch-properties";
+    propJob.outputPath = outJson.wstring();
+    propJob.propertyItems.push_back({L"C:\\Windows\\notepad.exe", false, true, {"duration", "title"}});
+    ASSERT_TRUE(validateShellWorkerJobPayload(propJob));
+
+    ShellWorkerJobPayload decodedPropJob{};
+    ASSERT_TRUE(deserializeShellWorkerJobJson(serializeShellWorkerJobJson(propJob), decodedPropJob));
+    EXPECT_EQ(decodedPropJob.action, L"batch-properties");
+    ASSERT_EQ(decodedPropJob.propertyItems.size(), 1u);
+    ASSERT_EQ(decodedPropJob.propertyItems[0].properties.size(), 2u);
+    EXPECT_EQ(decodedPropJob.propertyItems[0].properties[0], "duration");
+
+    ShellWorkerJobPayload badPropJob = propJob;
+    badPropJob.propertyItems[0].properties.clear();
+    EXPECT_FALSE(validateShellWorkerJobPayload(badPropJob));
+}
+
+TEST(OutOfProcessFileDialogTest, MultiSelectAndConvenienceContractInProcess) {
+    using namespace tools3000::core;
+
+    const std::filesystem::path p1 = WinUtils::getAppDataDirectory() / L"dlg_multi_1.onnx";
+    const std::filesystem::path p2 = WinUtils::getAppDataDirectory() / L"dlg_multi_2.onnx";
+    const std::filesystem::path p3 = WinUtils::getAppDataDirectory() / L"dlg_multi_3.zip";
+
+    FileDialogRequest multiReq{};
+    multiReq.mode = FileDialogMode::OpenFile;
+    multiReq.allowMultiSelect = true;
+    multiReq.maxMultiSelectCount = 2;
+    multiReq.autoSelectPathsForTest = {p1, p2, p3};
+
+    // 1. 进程内契约验证多选上限截断与 selectedPath 首项同步
+    const FileDialogResult inProcRes = OutOfProcessFileDialog::executeInProcess(multiReq);
+    EXPECT_TRUE(inProcRes.accepted);
+    EXPECT_FALSE(inProcRes.cancelled);
+    ASSERT_EQ(inProcRes.selectedPaths.size(), 2u);
+    EXPECT_EQ(WinUtils::pathToUtf8(inProcRes.selectedPaths[0]), WinUtils::pathToUtf8(p1));
+    EXPECT_EQ(WinUtils::pathToUtf8(inProcRes.selectedPaths[1]), WinUtils::pathToUtf8(p2));
+    EXPECT_EQ(WinUtils::pathToUtf8(inProcRes.selectedPath), WinUtils::pathToUtf8(p1));
+
+    // 2. 跨进程便捷多选入口 pickOpenFiles 往返校验
+    bool cancelled = true;
+    const auto picked = OutOfProcessFileDialog::pickOpenFiles(multiReq, &cancelled);
+    EXPECT_FALSE(cancelled);
+    ASSERT_EQ(picked.size(), 2u);
+    EXPECT_EQ(WinUtils::pathToUtf8(picked[0]), WinUtils::pathToUtf8(p1));
+    EXPECT_EQ(WinUtils::pathToUtf8(picked[1]), WinUtils::pathToUtf8(p2));
+
+    // 3. 单选便捷入口 pickOpenFile 与 pickSaveFile 契约验证
+    FileDialogRequest singleReq{};
+    singleReq.autoSelectPathForTest = p3;
+    const auto openRes = OutOfProcessFileDialog::pickOpenFile(singleReq);
+    EXPECT_TRUE(openRes.accepted);
+    ASSERT_EQ(openRes.selectedPaths.size(), 1u);
+    EXPECT_EQ(WinUtils::pathToUtf8(openRes.selectedPath), WinUtils::pathToUtf8(p3));
+
+    const auto saveRes = OutOfProcessFileDialog::pickSaveFile(singleReq);
+    EXPECT_TRUE(saveRes.accepted);
+    EXPECT_EQ(WinUtils::pathToUtf8(saveRes.selectedPath), WinUtils::pathToUtf8(p3));
+}
+
+
 
 
 

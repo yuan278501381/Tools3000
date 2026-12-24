@@ -201,6 +201,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/ScreenRecorder.cpp
     src/capture/StudioBackdropCatalog.cpp
     src/capture/StudioExportWorker.cpp
+    src/capture/StudioSessionStore.cpp
     src/capture/StudioTimeline.cpp
     src/capture/StudioAudioPlayer.cpp
     src/capture/StudioVideoCompositor.cpp
@@ -420,6 +421,7 @@ add_custom_target(tools3000_kbd_remap_rs_target DEPENDS "${RUST_KBD_REMAP_LIB}")
 
 set(UI_OBJECT_SOURCES
     src/keyboard_remapper/KeyboardRemapper.cpp
+    src/keyboard_remapper/MouseRemapper.cpp
     src/clipboard/ClipboardManager.cpp
     src/clipboard/ClipboardNoteSync.cpp
     src/clipboard/ClipboardPinOrderBridge.cpp
@@ -536,6 +538,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/PinWindow.cpp
     src/capture/PinFoldPreview.cpp
     src/capture/PinWindowInput.cpp
+    src/capture/PinWindowContextMenuActions.cpp
     src/capture/PinWindowOcr.cpp
     src/capture/PinWindowRender.cpp
     src/capture/PinWindowLayeredAlpha.cpp
@@ -948,14 +951,14 @@ if(BUILD_TESTING)
             "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}"
             user32 shell32 gdi32 msimg32 dwmapi windowscodecs d2d1 dwrite
             ole32 oleaut32 shcore advapi32 shlwapi wtsapi32 version propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
-        OWNED_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote
+        OWNED_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote src/keyboard_remapper
         TEST_SOURCES
             tests/unit/test_ui_lifecycle.inc
             tests/unit/test_screen_annotator.inc
             tests/unit/test_remote.inc
             tests/unit/test_keycast_translator.inc
             tests/unit/test_text_expander.inc
-        FALLBACK_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote
+        FALLBACK_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote src/keyboard_remapper
     )
 
     # 6. Capture + Pin + Markup + Studio Recorder

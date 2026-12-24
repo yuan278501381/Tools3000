@@ -272,6 +272,7 @@ void MouseHook::reclaimRetiredCallbacksLocked() noexcept {
         m_retiredOverlayWheelInterceptors.clear();
         m_retiredHotZoneInterceptors.clear();
         m_retiredRegionDragInterceptors.clear();
+        m_retiredMouseRemapInterceptors.clear();
         m_retiredPreInterceptors.clear();
         m_retiredInterceptors.clear();
         m_retiredRawMoveCallbacks.clear();
@@ -290,6 +291,8 @@ void MouseHook::uninstall() {
         m_hotZoneInterceptor.store(nullptr, std::memory_order_seq_cst);
         m_hasRegionDragInterceptor.store(false, std::memory_order_release);
         m_regionDragInterceptor.store(nullptr, std::memory_order_seq_cst);
+        m_hasMouseRemapInterceptor.store(false, std::memory_order_release);
+        m_mouseRemapInterceptor.store(nullptr, std::memory_order_seq_cst);
         m_hasPreInterceptor.store(false, std::memory_order_release);
         m_preInterceptor.store(nullptr, std::memory_order_seq_cst);
         m_hasInterceptor.store(false, std::memory_order_release);
@@ -327,6 +330,9 @@ void MouseHook::uninstall() {
         if (m_regionDragInterceptorHolder) {
             m_retiredRegionDragInterceptors.push_back(std::move(m_regionDragInterceptorHolder));
         }
+        if (m_mouseRemapInterceptorHolder) {
+            m_retiredMouseRemapInterceptors.push_back(std::move(m_mouseRemapInterceptorHolder));
+        }
         if (m_preInterceptorHolder) {
             m_retiredPreInterceptors.push_back(std::move(m_preInterceptorHolder));
         }
@@ -338,6 +344,7 @@ void MouseHook::uninstall() {
         }
         reclaimRetiredCallbacksLocked();
     }
+    m_lastRawMouseDevice.store(nullptr, std::memory_order_release);
     m_hasLastStatsPt.store(false, std::memory_order_release);
 }
 
@@ -435,6 +442,30 @@ void MouseHook::setRegionDragInterceptor(MouseHookRawCallback interceptor) {
         m_regionDragInterceptor.store(nullptr, std::memory_order_seq_cst);
     }
     reclaimRetiredCallbacksLocked();
+}
+
+void MouseHook::setMouseRemapInterceptor(MouseHookRawCallback interceptor) {
+    std::lock_guard lock(m_callbackMutex);
+    if (m_mouseRemapInterceptorHolder) {
+        m_retiredMouseRemapInterceptors.push_back(std::move(m_mouseRemapInterceptorHolder));
+    }
+    if (interceptor) {
+        m_mouseRemapInterceptorHolder = std::make_unique<MouseHookRawCallback>(std::move(interceptor));
+        m_mouseRemapInterceptor.store(m_mouseRemapInterceptorHolder.get(), std::memory_order_seq_cst);
+        m_hasMouseRemapInterceptor.store(true, std::memory_order_release);
+    } else {
+        m_hasMouseRemapInterceptor.store(false, std::memory_order_release);
+        m_mouseRemapInterceptor.store(nullptr, std::memory_order_seq_cst);
+    }
+    reclaimRetiredCallbacksLocked();
+}
+
+void MouseHook::setLastRawMouseDevice(HANDLE hDevice) noexcept {
+    m_lastRawMouseDevice.store(hDevice, std::memory_order_release);
+}
+
+HANDLE MouseHook::lastRawMouseDevice() const noexcept {
+    return m_lastRawMouseDevice.load(std::memory_order_acquire);
 }
 
 void MouseHook::setPreInterceptor(MouseHookRawCallback interceptor) {
@@ -620,6 +651,22 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
                     LOG_ERROR("MouseHook region-drag interceptor exception: {}", e.what());
                 } catch (...) {
                     LOG_ERROR("MouseHook region-drag interceptor unknown exception");
+                }
+            }
+        }
+
+        // -0.5. 统一鼠标按键映射拦截器（位于 regionDrag 之后、preInterceptor 之前；跳过 1000Hz WM_MOUSEMOVE 保持零热路径损耗）
+        if (wParam != WM_MOUSEMOVE && self.m_hasMouseRemapInterceptor.load(std::memory_order_relaxed)) {
+            auto* mouseRemap = self.m_mouseRemapInterceptor.load(std::memory_order_acquire);
+            if (mouseRemap && *mouseRemap) {
+                try {
+                    if ((*mouseRemap)(nCode, wParam, *data)) {
+                        return 1;
+                    }
+                } catch (const std::exception& e) {
+                    LOG_ERROR("MouseHook mouse-remap interceptor exception: {}", e.what());
+                } catch (...) {
+                    LOG_ERROR("MouseHook mouse-remap interceptor unknown exception");
                 }
             }
         }

@@ -5,6 +5,7 @@
 #include "core/utils/VirtualDesktopController.h"
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/WinUtils.h"
 
 #include <objbase.h>
@@ -336,8 +337,7 @@ void executeKeyboardFallbackSwitch(bool next, bool wrapAround) noexcept {
 }
 
 std::atomic<bool> g_loopVirtualDesktop{true};
-std::mutex g_switchWorkerMutex;
-std::jthread g_switchWorker;
+ReapableThreadSlot g_switchWorker;
 
 }  // namespace
 
@@ -346,10 +346,7 @@ VirtualDesktopController::VirtualDesktopController() {
 }
 
 VirtualDesktopController::~VirtualDesktopController() {
-    std::lock_guard<std::mutex> lock(g_switchWorkerMutex);
-    if (g_switchWorker.joinable()) {
-        g_switchWorker.join();
-    }
+    g_switchWorker.join();
 }
 
 VirtualDesktopController& VirtualDesktopController::instance() {
@@ -480,11 +477,7 @@ bool VirtualDesktopController::probeComInterfaceAvailable(int* outDesktopCount, 
 void VirtualDesktopController::switchDesktop(bool next) noexcept {
     try {
         const bool wrapAround = isLoopEnabled();
-        std::lock_guard<std::mutex> lock(g_switchWorkerMutex);
-        if (g_switchWorker.joinable()) {
-            g_switchWorker.join();
-        }
-        g_switchWorker = std::jthread([next, wrapAround]() {
+        g_switchWorker.startChained([next, wrapAround]() {
             try {
                 const auto outcome = tryExecuteComSwitchInternal(false, next, wrapAround);
                 if (outcome == ComSwitchOutcome::Unavailable) {

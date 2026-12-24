@@ -123,6 +123,12 @@ nlohmann::json serializeRequest(const FileDialogRequest& req, const AnchorCenter
             {"pattern", WinUtils::wstringToUtf8(f.pattern)},
         });
     }
+    nlohmann::json autoTestPathsJson = nlohmann::json::array();
+    for (const auto& p : req.autoSelectPathsForTest) {
+        if (!p.empty()) {
+            autoTestPathsJson.push_back(WinUtils::pathToUtf8(p));
+        }
+    }
     return {
         {"mode", static_cast<int>(req.mode)},
         // 严禁跨进程将宿主 HWND 传给子进程 IFileDialog::Show(ownerHwnd)：
@@ -139,7 +145,10 @@ nlohmann::json serializeRequest(const FileDialogRequest& req, const AnchorCenter
         {"initialFilterIndex", req.initialFilterIndex},
         {"dontAddToRecent", req.dontAddToRecent},
         {"dereferenceLinks", req.dereferenceLinks},
+        {"allowMultiSelect", req.allowMultiSelect},
+        {"maxMultiSelectCount", req.maxMultiSelectCount},
         {"autoSelectPathForTest", WinUtils::pathToUtf8(req.autoSelectPathForTest)},
+        {"autoSelectPathsForTest", std::move(autoTestPathsJson)},
     };
 }
 
@@ -167,9 +176,22 @@ bool deserializeRequest(const nlohmann::json& j, FileDialogRequest& out, AnchorC
     out.initialFilterIndex = j.value("initialFilterIndex", 1u);
     out.dontAddToRecent = j.value("dontAddToRecent", true);
     out.dereferenceLinks = j.value("dereferenceLinks", true);
+    out.allowMultiSelect = j.value("allowMultiSelect", false);
+    out.maxMultiSelectCount = j.value("maxMultiSelectCount", size_t{0});
     const std::string autoTestUtf8 = j.value("autoSelectPathForTest", "");
     if (!autoTestUtf8.empty()) {
         out.autoSelectPathForTest = WinUtils::utf8ToPath(autoTestUtf8);
+    }
+    out.autoSelectPathsForTest.clear();
+    if (j.contains("autoSelectPathsForTest") && j["autoSelectPathsForTest"].is_array()) {
+        for (const auto& item : j["autoSelectPathsForTest"]) {
+            if (item.is_string()) {
+                const std::string s = item.get<std::string>();
+                if (!s.empty()) {
+                    out.autoSelectPathsForTest.push_back(WinUtils::utf8ToPath(s));
+                }
+            }
+        }
     }
     out.filters.clear();
     if (j.contains("filters") && j["filters"].is_array()) {
@@ -377,9 +399,26 @@ FileDialogResult executeInProcessWithAnchor(
         return res;
     }
 
+    if (!request.autoSelectPathsForTest.empty()) {
+        const size_t limit = request.maxMultiSelectCount > 0
+            ? (std::min)(request.autoSelectPathsForTest.size(), request.maxMultiSelectCount)
+            : request.autoSelectPathsForTest.size();
+        for (size_t i = 0; i < limit; ++i) {
+            if (!request.autoSelectPathsForTest[i].empty()) {
+                res.selectedPaths.push_back(request.autoSelectPathsForTest[i]);
+            }
+        }
+        if (!res.selectedPaths.empty()) {
+            res.selectedPath = res.selectedPaths.front();
+            res.accepted = true;
+        }
+        return res;
+    }
+
     if (!request.autoSelectPathForTest.empty()) {
         res.accepted = true;
         res.selectedPath = request.autoSelectPathForTest;
+        res.selectedPaths.push_back(request.autoSelectPathForTest);
         return res;
     }
 
@@ -407,6 +446,9 @@ FileDialogResult executeInProcessWithAnchor(
             fos |= FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT;
         } else {
             fos |= FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
+            if (request.allowMultiSelect) {
+                fos |= FOS_ALLOWMULTISELECT;
+            }
         }
         dialog->SetOptions(fos);
     }
@@ -474,15 +516,55 @@ FileDialogResult executeInProcessWithAnchor(
         if (SUCCEEDED(dialog->GetFileTypeIndex(&chosenTypeIdx)) && chosenTypeIdx >= 1u) {
             res.selectedFilterIndex = chosenTypeIdx;
         }
-        IShellItem* item = nullptr;
-        if (SUCCEEDED(dialog->GetResult(&item)) && item) {
-            PWSTR rawPath = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &rawPath)) && rawPath) {
-                res.selectedPath = std::filesystem::path(rawPath);
-                res.accepted = !res.selectedPath.empty();
-                CoTaskMemFree(rawPath);
+        if (request.mode == FileDialogMode::OpenFile && request.allowMultiSelect) {
+            IFileOpenDialog* openDlg = nullptr;
+            if (SUCCEEDED(dialog->QueryInterface(IID_PPV_ARGS(&openDlg))) && openDlg) {
+                IShellItemArray* items = nullptr;
+                if (SUCCEEDED(openDlg->GetResults(&items)) && items) {
+                    DWORD count = 0;
+                    if (SUCCEEDED(items->GetCount(&count))) {
+                        const DWORD limit = (request.maxMultiSelectCount > 0 &&
+                                             count > static_cast<DWORD>(request.maxMultiSelectCount))
+                            ? static_cast<DWORD>(request.maxMultiSelectCount)
+                            : count;
+                        res.selectedPaths.reserve(limit);
+                        for (DWORD i = 0; i < limit; ++i) {
+                            IShellItem* item = nullptr;
+                            if (SUCCEEDED(items->GetItemAt(i, &item)) && item) {
+                                PWSTR rawPath = nullptr;
+                                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &rawPath)) && rawPath) {
+                                    std::filesystem::path p(rawPath);
+                                    if (!p.empty()) {
+                                        res.selectedPaths.push_back(std::move(p));
+                                    }
+                                    CoTaskMemFree(rawPath);
+                                }
+                                item->Release();
+                            }
+                        }
+                    }
+                    items->Release();
+                }
+                openDlg->Release();
             }
-            item->Release();
+            if (!res.selectedPaths.empty()) {
+                res.selectedPath = res.selectedPaths.front();
+                res.accepted = true;
+            }
+        } else {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+                PWSTR rawPath = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &rawPath)) && rawPath) {
+                    res.selectedPath = std::filesystem::path(rawPath);
+                    res.accepted = !res.selectedPath.empty();
+                    if (res.accepted) {
+                        res.selectedPaths.push_back(res.selectedPath);
+                    }
+                    CoTaskMemFree(rawPath);
+                }
+                item->Release();
+            }
         }
     }
     dialog->Release();
@@ -495,10 +577,46 @@ FileDialogResult OutOfProcessFileDialog::executeInProcess(const FileDialogReques
     return executeInProcessWithAnchor(request, resolveMonitorCenterForWindow(request.ownerHwnd));
 }
 
+FileDialogResult OutOfProcessFileDialog::pickOpenFile(const FileDialogRequest& request) {
+    FileDialogRequest normalized = request;
+    normalized.mode = FileDialogMode::OpenFile;
+    normalized.allowMultiSelect = false;
+    return show(normalized);
+}
+
+std::vector<std::filesystem::path> OutOfProcessFileDialog::pickOpenFiles(
+    const FileDialogRequest& request,
+    bool* outCancelled) {
+    FileDialogRequest normalized = request;
+    normalized.mode = FileDialogMode::OpenFile;
+    normalized.allowMultiSelect = true;
+    const FileDialogResult res = show(normalized);
+    if (outCancelled) {
+        *outCancelled = res.cancelled || !res.accepted;
+    }
+    if (!res.accepted) {
+        return {};
+    }
+    if (!res.selectedPaths.empty()) {
+        return res.selectedPaths;
+    }
+    if (!res.selectedPath.empty()) {
+        return {res.selectedPath};
+    }
+    return {};
+}
+
+FileDialogResult OutOfProcessFileDialog::pickSaveFile(const FileDialogRequest& request) {
+    FileDialogRequest normalized = request;
+    normalized.mode = FileDialogMode::SaveFile;
+    normalized.allowMultiSelect = false;
+    return show(normalized);
+}
+
 FileDialogResult OutOfProcessFileDialog::show(const FileDialogRequest& request) {
     // 交互式文件框单实例防重入：若已有系统文件对话框正在等待用户选择，
     // 直接把已有对话框置前激活，绝不在后台重复堆叠孤儿文件对话框！
-    const bool isInteractive = request.autoSelectPathForTest.empty();
+    const bool isInteractive = request.autoSelectPathForTest.empty() && request.autoSelectPathsForTest.empty();
     if (isInteractive) {
         DWORD existingPid = g_activeDialogWorkerPid.load(std::memory_order_acquire);
         if (existingPid != 0) {
@@ -583,7 +701,7 @@ FileDialogResult OutOfProcessFileDialog::show(const FileDialogRequest& request) 
         g_activeDialogWorkerPid.store(pi.dwProcessId, std::memory_order_release);
     }
     CloseHandle(pi.hThread);
-    const DWORD maxWaitMs = request.autoSelectPathForTest.empty() ? INFINITE : kTestModeWorkerTimeoutMs;
+    const DWORD maxWaitMs = isInteractive ? INFINITE : kTestModeWorkerTimeoutMs;
     const bool completed = waitForWorkerPumpingModalMessages(
         pi.hProcess, pi.dwProcessId, request.ownerHwnd, maxWaitMs);
     if (!completed) {
@@ -616,6 +734,22 @@ FileDialogResult OutOfProcessFileDialog::show(const FileDialogRequest& request) 
         const std::string pathUtf8 = outJson.value("selectedPath", "");
         if (!pathUtf8.empty()) {
             res.selectedPath = WinUtils::utf8ToPath(pathUtf8);
+        }
+        if (outJson.contains("selectedPaths") && outJson["selectedPaths"].is_array()) {
+            for (const auto& item : outJson["selectedPaths"]) {
+                if (item.is_string()) {
+                    const std::string s = item.get<std::string>();
+                    if (!s.empty()) {
+                        res.selectedPaths.push_back(WinUtils::utf8ToPath(s));
+                    }
+                }
+            }
+        }
+        if (res.selectedPaths.empty() && !res.selectedPath.empty()) {
+            res.selectedPaths.push_back(res.selectedPath);
+        }
+        if (res.selectedPath.empty() && !res.selectedPaths.empty()) {
+            res.selectedPath = res.selectedPaths.front();
         }
         return res;
     } catch (const std::exception& e) {
@@ -651,11 +785,18 @@ int OutOfProcessFileDialog::runWorkerFromJobFile(const std::filesystem::path& jo
     }
 
     const FileDialogResult res = executeInProcessWithAnchor(req, anchor);
+    nlohmann::json pathsJson = nlohmann::json::array();
+    for (const auto& p : res.selectedPaths) {
+        if (!p.empty()) {
+            pathsJson.push_back(WinUtils::pathToUtf8(p));
+        }
+    }
     const nlohmann::json outDoc = {
         {"accepted", res.accepted},
         {"cancelled", res.cancelled},
         {"selectedFilterIndex", res.selectedFilterIndex},
         {"selectedPath", WinUtils::pathToUtf8(res.selectedPath)},
+        {"selectedPaths", std::move(pathsJson)},
     };
     const std::filesystem::path outPath = WinUtils::utf8ToPath(outPathUtf8);
     const std::string payload = outDoc.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);

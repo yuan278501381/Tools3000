@@ -10,6 +10,7 @@
 #include "core/hotkey/ContextualShortcutPolicy.h"
 #include "core/hotkey/HotkeyConflictValidator.h"
 #include "core/hotkey/KeyboardHook.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/WinUtils.h"
 #include "search/ServiceStartupPolicy.h"
 #include "search/BrowserBookmarkIndex.h"
@@ -94,8 +95,7 @@ static std::atomic<bool> g_memoryPolicySynced{false};
 static std::atomic<bool> g_searchWindowExplicitlyShown{false};
 static std::atomic<bool> g_searchPluginShuttingDown{false};
 static std::atomic<bool> g_warmupInFlight{false};
-static std::mutex g_warmupThreadMutex;
-static std::thread g_warmupWorker;
+static tools3000::core::ReapableThreadSlot g_warmupWorker;
 
 bool isPipePresentOrBusy(const std::string& pipeName, DWORD waitMs) noexcept {
     if (pipeName.empty()) return false;
@@ -2605,11 +2605,7 @@ public:
                 return {{"available", true}};
             }
             if (!g_warmupInFlight.exchange(true, std::memory_order_acq_rel)) {
-                std::lock_guard<std::mutex> lock(g_warmupThreadMutex);
-                if (g_warmupWorker.joinable()) {
-                    g_warmupWorker.join();
-                }
-                g_warmupWorker = std::thread([]() {
+                g_warmupWorker.startChained([]() {
                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                     if (ensureSearchServiceRunning()) {
                         (void)pushMemoryPolicyToRunningService(true);
@@ -3384,73 +3380,83 @@ public:
         mb.registerHandler("search.saveSettings", saveSearchSettingsHandler);
         mb.registerHandler("search.updateSettings", saveSearchSettingsHandler);
 
-        auto resolveIconDataUri = [](const std::string& extIn,
-                                     bool isDir,
-                                     const std::string& path,
-                                     const std::string& resultType,
-                                     const std::string& browserSource) -> std::string {
-            const bool isBookmark = (resultType == "bookmark") ||
-                tools3000::search::BrowserBookmarkIndex::isSafeHttpUrl(path);
-            if (isBookmark) {
-                return tools3000::search::BrowserBookmarkIndex::instance().getBookmarkIconBase64(
-                    path, browserSource);
-            }
-            const bool isCommand = (resultType == "command") ||
-                (path.size() >= 6 && _strnicmp(path.c_str(), "cmd://", 6) == 0);
-            if (isCommand) {
-                const std::string cmdId = tools3000::search::SystemCommandCatalog::extractCommandIdFromUri(path);
-                if (!cmdId.empty()) {
-                    const std::wstring nativePath =
-                        tools3000::search::SystemCommandCatalog::resolveNativeIconPath(cmdId);
-                    if (!nativePath.empty()) {
-                        return tools3000::core::WinUtils::getFileTypeIconBase64(L"", false, nativePath);
-                    }
-                }
-                return {};
-            }
-            std::string ext = extIn;
-            if (ext.empty() && !isDir && path.size() >= 6 &&
-                _strnicmp(path.c_str(), "shell:", 6) == 0) {
-                ext = ".exe";
-            }
-            return tools3000::core::WinUtils::getFileTypeIconBase64(
-                tools3000::core::WinUtils::utf8ToWstring(ext),
-                isDir,
-                tools3000::core::WinUtils::utf8ToWstring(path));
-        };
-
-        mb.registerHandler("search.batchGetIcons", [resolveIconDataUri](const nlohmann::json& params) -> nlohmann::json {
+        mb.registerHandler("search.batchGetIcons", [](const nlohmann::json& params) -> nlohmann::json {
             nlohmann::json result = nlohmann::json::object();
             bool truncated = false;
             constexpr size_t kMaxBatchIconItems = 48u;
-            constexpr auto kBatchTimeBudget = std::chrono::milliseconds(1200);
+            constexpr auto kBatchTimeBudget = std::chrono::milliseconds(1500);
             const auto batchStartedAt = std::chrono::steady_clock::now();
             size_t processedCount = 0;
 
+            std::vector<std::string> pendingKeys;
+            std::vector<tools3000::core::WinUtils::FileTypeIconQuery> pendingQueries;
+
             if (params.contains("items") && params["items"].is_array()) {
                 for (const auto& item : params["items"]) {
-                    if (processedCount >= kMaxBatchIconItems) {
-                        truncated = true;
-                        break;
-                    }
-                    if (processedCount > 0 &&
+                    if (processedCount >= kMaxBatchIconItems ||
                         (std::chrono::steady_clock::now() - batchStartedAt) >= kBatchTimeBudget) {
                         truncated = true;
                         break;
                     }
-                    const std::string ext = item.value("ext", "");
+                    const std::string extIn = item.value("ext", "");
                     const bool isDir = item.value("isDirectory", false);
                     const std::string path = item.value("path", "");
                     const std::string resultType = item.value("resultType", "");
                     const std::string browserSource = item.value("browserSource", "");
                     std::string key = item.value("key", "");
                     if (key.empty()) {
-                        key = isDir ? "::dir::" : (!path.empty() ? ("path:" + tools3000::core::WinUtils::toLower(path)) : ext);
+                        key = isDir ? "::dir::" : (!path.empty() ? ("path:" + tools3000::core::WinUtils::toLower(path)) : extIn);
                     }
-                    if (!result.contains(key)) {
-                        result[key] = resolveIconDataUri(ext, isDir, path, resultType, browserSource);
-                        ++processedCount;
+                    if (result.contains(key)) {
+                        continue;
                     }
+                    ++processedCount;
+
+                    const bool isBookmark = (resultType == "bookmark") ||
+                        tools3000::search::BrowserBookmarkIndex::isSafeHttpUrl(path);
+                    if (isBookmark) {
+                        result[key] = tools3000::search::BrowserBookmarkIndex::instance().getBookmarkIconBase64(
+                            path, browserSource);
+                        continue;
+                    }
+
+                    const bool isCommand = (resultType == "command") ||
+                        (path.size() >= 6 && _strnicmp(path.c_str(), "cmd://", 6) == 0);
+                    if (isCommand) {
+                        const std::string cmdId = tools3000::search::SystemCommandCatalog::extractCommandIdFromUri(path);
+                        const std::wstring nativePath = !cmdId.empty()
+                            ? tools3000::search::SystemCommandCatalog::resolveNativeIconPath(cmdId)
+                            : std::wstring{};
+                        if (nativePath.empty()) {
+                            result[key] = "";
+                        } else {
+                            result[key] = "";
+                            pendingKeys.push_back(key);
+                            pendingQueries.push_back({L"", false, nativePath});
+                        }
+                        continue;
+                    }
+
+                    std::string ext = extIn;
+                    if (ext.empty() && !isDir && path.size() >= 6 &&
+                        _strnicmp(path.c_str(), "shell:", 6) == 0) {
+                        ext = ".exe";
+                    }
+                    result[key] = "";
+                    pendingKeys.push_back(key);
+                    pendingQueries.push_back({
+                        tools3000::core::WinUtils::utf8ToWstring(ext),
+                        isDir,
+                        tools3000::core::WinUtils::utf8ToWstring(path),
+                    });
+                }
+            }
+
+            if (!pendingQueries.empty()) {
+                const auto resolved = tools3000::core::WinUtils::batchGetFileTypeIconsBase64(pendingQueries);
+                const size_t count = (std::min)(pendingKeys.size(), resolved.size());
+                for (size_t i = 0; i < count; ++i) {
+                    result[pendingKeys[i]] = resolved[i];
                 }
             }
             return {{"success", true}, {"icons", result}, {"truncated", truncated}};
@@ -3606,13 +3612,8 @@ public:
     void shutdown() override {
         LOG_INFO("SearchPlugin: 关闭");
         tools3000::search::UserFolderIndexWorker::instance().shutdown();
-        {
-            std::lock_guard<std::mutex> lock(g_warmupThreadMutex);
-            if (g_warmupWorker.joinable()) {
-                g_warmupWorker.join();
-            }
-            g_warmupInFlight.store(false, std::memory_order_release);
-        }
+        g_warmupWorker.join();
+        g_warmupInFlight.store(false, std::memory_order_release);
         // 主程序退出前：
         // - 当用户显式开启 /search/stopServiceOnExit 时，仅在服务已在线的情况下优雅发送停服并落盘快照
         //   （若服务原本未启动，绝对 0 唤醒、0 触碰）；

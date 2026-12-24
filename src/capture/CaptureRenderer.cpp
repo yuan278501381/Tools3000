@@ -16,6 +16,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DxgiMemoryTrim.h"
+#include "core/utils/SharedGpuContext.h"
 #include "core/utils/WinUtils.h"
 #include "core/config/ConfigManager.h"
 #include "core/utils/ThemeUtils.h"
@@ -406,7 +407,6 @@ D2D1_SIZE_F CaptureRenderer::measureText(const std::wstring& text, IDWriteTextFo
 
 bool CaptureRenderer::initialize(HWND hwnd, CaptureState& state, bool useLayeredPerPixelAlpha) {
     releaseWindowResources();
-    m_displayPalette.invalidate();
     m_hwnd = hwnd;
     m_useLayeredDcTarget = useLayeredPerPixelAlpha;
     if (createRenderResources(state)) return true;
@@ -452,12 +452,11 @@ void CaptureRenderer::applyThemeColors() {
 }
 
 bool CaptureRenderer::createRenderResources(CaptureState& state) {
-    HRESULT hr;
+    HRESULT hr = S_OK;
 
     if (!m_d2dFactory) {
-        hr = D2D1CreateFactory(
-            D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf());
-        if (FAILED(hr)) return false;
+        hr = tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf());
+        if (FAILED(hr) || !m_d2dFactory) return false;
     }
 
     if (!m_dwriteFactory) {
@@ -474,6 +473,12 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
     const int clientW = (std::max)(1L, rc.right - rc.left);
     const int clientH = (std::max)(1L, rc.bottom - rc.top);
 
+    if (m_d2dDeviceContext) {
+        m_d2dDeviceContext->SetTarget(nullptr);
+    }
+    m_swapChainTarget.Reset();
+    m_d2dDeviceContext.Reset();
+    m_swapChain.Reset();
     m_renderTarget.Reset();
     m_hwndRenderTarget.Reset();
     m_dcRenderTarget.Reset();
@@ -498,19 +503,73 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
             return false;
         }
     } else {
-        auto rtProps = D2D1::RenderTargetProperties(
-            D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
-        );
-        auto hwndProps = D2D1::HwndRenderTargetProperties(
-            m_hwnd, D2D1::SizeU(static_cast<UINT32>(clientW), static_cast<UINT32>(clientH)),
-            D2D1_PRESENT_OPTIONS_IMMEDIATELY
-        );
+        // 现代 Direct2D 1.1 + DXGI Flip-Model 管线（进程共享低功耗 D3D11/D2D1 设备 + 会话级 SwapChain）：
+        // 1. 彻底消除 Win11 重复 D2D1CreateFactory 导致的每次 +8 Event 句柄泄漏；
+        // 2. 避免 Legacy ID2D1HwndRenderTarget 在共享工厂下滞留 200~300MB 私有提交；
+        // 3. 硬件上限超界（超宽多屏/精简虚拟驱动）自动降级为软件 HwndRenderTarget，100% 兜底可用。
+        bool swapChainReady = false;
+        ComPtr<ID3D11Device> d3dDev;
+        ComPtr<ID3D11DeviceContext> d3dCtx;
+        ComPtr<ID2D1Device> d2dDev;
+        ComPtr<IDXGIFactory2> dxgiFac;
+        if (SUCCEEDED(tools3000::core::gpu::acquireSharedD2DDevice(
+                d3dDev.GetAddressOf(), d3dCtx.GetAddressOf(),
+                d2dDev.GetAddressOf(), dxgiFac.GetAddressOf())) &&
+            d3dDev && d2dDev && dxgiFac) {
+            DXGI_SWAP_CHAIN_DESC1 scd{};
+            scd.Width = static_cast<UINT>(clientW);
+            scd.Height = static_cast<UINT>(clientH);
+            scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            scd.Stereo = FALSE;
+            scd.SampleDesc.Count = 1;
+            scd.SampleDesc.Quality = 0;
+            scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            scd.BufferCount = 2;
+            scd.Scaling = DXGI_SCALING_STRETCH;
+            scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+            scd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
 
-        hr = m_d2dFactory->CreateHwndRenderTarget(rtProps, hwndProps, m_hwndRenderTarget.GetAddressOf());
-        if (FAILED(hr)) {
-            // 虚拟机 SVGA / RDP / 超宽三联屏 (>8192px) 硬件纹理受限时自动降级为软件 Direct2D 渲染目标，保障截图 100% 可用
-            LOG_WARN("CaptureRenderer: hardware CreateHwndRenderTarget failed (hr=0x{:08X}), falling back to software D2D",
+            ComPtr<IDXGISwapChain1> sc;
+            hr = dxgiFac->CreateSwapChainForHwnd(d3dDev.Get(), m_hwnd, &scd, nullptr, nullptr, sc.GetAddressOf());
+            if (FAILED(hr)) {
+                // 兼容低版本 Win10 / 虚拟显卡：降级 FLIP_SEQUENTIAL 或 DISCARD
+                scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+                hr = dxgiFac->CreateSwapChainForHwnd(d3dDev.Get(), m_hwnd, &scd, nullptr, nullptr, sc.GetAddressOf());
+            }
+            if (SUCCEEDED(hr) && sc) {
+                (void)dxgiFac->MakeWindowAssociation(m_hwnd, DXGI_MWA_NO_ALT_ENTER);
+                ComPtr<ID2D1DeviceContext> dc;
+                ComPtr<IDXGISurface> backBuffer;
+                ComPtr<ID2D1Bitmap1> targetBmp;
+                if (SUCCEEDED(d2dDev->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, dc.GetAddressOf())) &&
+                    dc &&
+                    SUCCEEDED(sc->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf()))) &&
+                    backBuffer &&
+                    SUCCEEDED(dc->CreateBitmapFromDxgiSurface(
+                        backBuffer.Get(),
+                        D2D1::BitmapProperties1(
+                            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                            96.0f, 96.0f),
+                        targetBmp.GetAddressOf())) &&
+                    targetBmp) {
+                    dc->SetTarget(targetBmp.Get());
+                    dc->SetDpi(96.0f, 96.0f);
+                    m_swapChain = std::move(sc);
+                    m_d2dDeviceContext = std::move(dc);
+                    m_swapChainTarget = std::move(targetBmp);
+                    m_renderTarget = m_d2dDeviceContext;
+                    swapChainReady = true;
+                }
+            }
+        }
+
+        if (!swapChainReady) {
+            auto hwndProps = D2D1::HwndRenderTargetProperties(
+                m_hwnd, D2D1::SizeU(static_cast<UINT32>(clientW), static_cast<UINT32>(clientH)),
+                D2D1_PRESENT_OPTIONS_IMMEDIATELY
+            );
+            LOG_WARN("CaptureRenderer: DXGI SwapChain unavailable (hr=0x{:08X}), falling back to software D2D",
                      static_cast<unsigned>(hr));
             auto swProps = D2D1::RenderTargetProperties(
                 D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -518,10 +577,9 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
             );
             hr = m_d2dFactory->CreateHwndRenderTarget(swProps, hwndProps, m_hwndRenderTarget.GetAddressOf());
             if (FAILED(hr)) return false;
+            m_renderTarget = m_hwndRenderTarget;
+            m_renderTarget->SetDpi(96.0f, 96.0f);
         }
-        m_renderTarget = m_hwndRenderTarget;
-        // 禁用 D2D 的自动 DPI 缩放
-        m_renderTarget->SetDpi(96.0f, 96.0f);
     }
 
     // 画笔（信息浮层文本统一对齐雪瓷白底高对比曜石黑令牌）
@@ -568,9 +626,17 @@ void CaptureRenderer::releaseWindowResources() {
     m_fontPreviewFormatCache.clear();
     m_textScale = 0.0f;
     m_themeColorsInitialized = false;
-    // 冷路径退场：在释放全屏 HwndRenderTarget 前主动清退 D2D 缓存并调用底层 IDXGIDevice3::Trim()，
-    // 随后释放 m_d2dFactory 解绑隐式显卡驱动池，根治 4K 截图/长截图编辑后数百 MB 驱动表面池滞留
-    tools3000::core::gpu::trimD2DRenderTargetResources(m_renderTarget.Get());
+
+    const bool hadSwapChain = (m_swapChain != nullptr);
+    if (m_d2dDeviceContext) {
+        m_d2dDeviceContext->SetTarget(nullptr);
+    }
+    if (m_hwndRenderTarget) {
+        tools3000::core::gpu::trimD2DRenderTargetResources(m_hwndRenderTarget.Get());
+    }
+    m_swapChainTarget.Reset();
+    m_d2dDeviceContext.Reset();
+    m_swapChain.Reset();
     m_renderTarget.Reset();
     m_hwndRenderTarget.Reset();
     m_dcRenderTarget.Reset();
@@ -579,8 +645,15 @@ void CaptureRenderer::releaseWindowResources() {
     m_layeredPresentPosted = false;
     m_layeredHasPresentedOnce = false;
     m_lastFloatingToastRect = {};
+    // 仅释放本地 ComPtr 引用；底层的进程级共享 ID2D1Factory1 持续复用，零 WDDM Event 泄漏
     m_d2dFactory.Reset();
     m_hwnd = nullptr;
+
+    if (hadSwapChain) {
+        // 立即清退一次 D2D/D3D11/DXGI 表面池，并借主消息循环静默防抖定时器在异步帧退役后补做二次清退
+        tools3000::core::gpu::trimSharedGpuDevice();
+        tools3000::core::WinUtils::scheduleQuietIdleTrim(250);
+    }
 }
 
 bool CaptureRenderer::ensureLayeredSurface(int width, int height) noexcept {
@@ -739,6 +812,24 @@ HRESULT CaptureRenderer::commitLayeredFrame(const CaptureState& state) noexcept 
         if (UpdateLayeredWindow(m_hwnd, nullptr, &ptDst, &sz, m_layeredDc, &ptSrc, 0, &bf, ULW_ALPHA)) {
             m_layeredHasPresentedOnce = true;
         }
+    }
+    return hr;
+}
+
+HRESULT CaptureRenderer::endAndPresentFrame(const CaptureState& state) noexcept {
+    if (!m_renderTarget) return E_FAIL;
+    if (m_useLayeredDcTarget) {
+        return commitLayeredFrame(state);
+    }
+    HRESULT hr = m_renderTarget->EndDraw();
+    if (SUCCEEDED(hr) && m_swapChain) {
+        hr = m_swapChain->Present(0, 0);
+        if (hr == DXGI_STATUS_OCCLUDED) {
+            hr = S_OK;
+        }
+    }
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == D2DERR_RECREATE_TARGET) {
+        tools3000::core::gpu::invalidateSharedD2DDevice();
     }
     return hr;
 }

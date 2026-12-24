@@ -36,7 +36,7 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::Ime::{
-    ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR,
+    ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR, GCS_RESULTSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SetFocus, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
@@ -60,6 +60,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const UNIVERSAL_SUBCLASS_ID: usize = 0x7330_0057;
 const GPUI_MAXIMIZE_GUARD_SUBCLASS_ID: usize = 0x7330_0058;
+const GPUI_IME_OBSERVER_SUBCLASS_ID: usize = 0x7330_0059;
 
 /// 跨线程 `AttachThreadInput` 探活超时上限（毫秒）：超过此阈值视为目标线程繁忙或挂起，严禁挂载输入队列
 pub const ATTACH_THREAD_PROBE_TIMEOUT_MS: u32 = 50;
@@ -106,6 +107,86 @@ struct GpuiGuardState {
 thread_local! {
     static SUBCLASS_STATES: RefCell<HashMap<isize, SubclassState>> = RefCell::new(HashMap::new());
     static GPUI_GUARD_STATES: RefCell<HashMap<isize, GpuiGuardState>> = RefCell::new(HashMap::new());
+    static GPUI_IME_OBSERVER_HWNDS: RefCell<HashMap<isize, ()>> = RefCell::new(HashMap::new());
+}
+
+/// 跨线程共享的每窗口 IME 组字态单一事实源（由受管 Win32 子类监听 WM_IME_* 实时驱动）：
+/// 命中时 `is_ime_composing(hwnd)` 直接零 `ImmGetContext` 返回，彻底避免轮询或高频查询干扰 Win11 TSF！
+static IME_TRACKED_BY_HWND: OnceLock<Mutex<HashMap<isize, bool>>> = OnceLock::new();
+
+fn ime_tracked_map() -> &'static Mutex<HashMap<isize, bool>> {
+    IME_TRACKED_BY_HWND.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 纯函数：根据 `WM_IME_COMPOSITION` 的 `lparam` 标志位更新每窗口组字态。
+/// - `lparam == 0`：IME 清空组字串 -> `false`；
+/// - 含 `GCS_COMPSTR`：正在组字 -> `true`；
+/// - 仅含 `GCS_RESULTSTR`（无 `GCS_COMPSTR`）：本次组字已上屏结束 -> `false`；
+/// - 其余辅助更新（如仅 `GCS_CURSORPOS` / `GCS_COMPATTR`）：维持先前状态，严防误判为非组字态。
+#[inline]
+pub const fn resolve_ime_composing_from_composition_lparam(prev: bool, lparam: u32) -> bool {
+    if lparam == 0 {
+        false
+    } else if (lparam & GCS_COMPSTR.0) != 0 {
+        true
+    } else if (lparam & GCS_RESULTSTR.0) != 0 {
+        false
+    } else {
+        prev
+    }
+}
+
+#[inline]
+fn register_ime_tracked_hwnd(raw: isize) {
+    if raw == 0 {
+        return;
+    }
+    if let Ok(mut map) = ime_tracked_map().lock() {
+        map.entry(raw).or_insert(false);
+    }
+}
+
+#[inline]
+fn set_ime_tracked_state(raw: isize, composing: bool) {
+    if raw == 0 {
+        return;
+    }
+    if let Ok(mut map) = ime_tracked_map().lock() {
+        map.insert(raw, composing);
+    }
+}
+
+#[inline]
+fn update_ime_tracked_on_composition(raw: isize, lparam: u32) {
+    if raw == 0 {
+        return;
+    }
+    if let Ok(mut map) = ime_tracked_map().lock() {
+        let prev = map.get(&raw).copied().unwrap_or(false);
+        let next = resolve_ime_composing_from_composition_lparam(prev, lparam);
+        map.insert(raw, next);
+    }
+}
+
+#[inline]
+fn unregister_ime_tracked_hwnd(raw: isize) {
+    if raw == 0 {
+        return;
+    }
+    if let Ok(mut map) = ime_tracked_map().lock() {
+        map.remove(&raw);
+    }
+}
+
+#[inline]
+fn query_ime_tracked_state(raw: isize) -> Option<bool> {
+    if raw == 0 {
+        return None;
+    }
+    ime_tracked_map()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&raw).copied())
 }
 
 #[inline]
@@ -520,6 +601,7 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
             }
         }
         WM_IME_STARTCOMPOSITION => {
+            set_ime_tracked_state(raw, true);
             SUBCLASS_STATES.with(|cell| {
                 if let Ok(mut map) = cell.try_borrow_mut() {
                     if let Some(s) = map.get_mut(&raw) {
@@ -529,16 +611,20 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
             });
         }
         WM_IME_COMPOSITION => {
-            let composing = (lparam.0 as u32 & GCS_COMPSTR.0) != 0;
+            update_ime_tracked_on_composition(raw, lparam.0 as u32);
             SUBCLASS_STATES.with(|cell| {
                 if let Ok(mut map) = cell.try_borrow_mut() {
                     if let Some(s) = map.get_mut(&raw) {
-                        s.ime_composing = composing;
+                        s.ime_composing = resolve_ime_composing_from_composition_lparam(
+                            s.ime_composing,
+                            lparam.0 as u32,
+                        );
                     }
                 }
             });
         }
         WM_IME_ENDCOMPOSITION => {
+            set_ime_tracked_state(raw, false);
             SUBCLASS_STATES.with(|cell| {
                 if let Ok(mut map) = cell.try_borrow_mut() {
                     if let Some(s) = map.get_mut(&raw) {
@@ -550,6 +636,7 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
         WM_NCDESTROY => {
             cleanup_dwm_backdrop_cache(hwnd);
             set_hwnd_full_monitor_covered(hwnd, false);
+            unregister_ime_tracked_hwnd(raw);
             SUBCLASS_STATES.with(|cell| {
                 if let Ok(mut map) = cell.try_borrow_mut() {
                     map.remove(&raw);
@@ -711,9 +798,20 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
             }
             return res;
         }
+        WM_IME_STARTCOMPOSITION => {
+            // 纯观测追踪：100% 透传给 GPUI 原生 IME 处理链，绝不阻断或改写任何消息参数
+            set_ime_tracked_state(raw, true);
+        }
+        WM_IME_COMPOSITION => {
+            update_ime_tracked_on_composition(raw, lparam.0 as u32);
+        }
+        WM_IME_ENDCOMPOSITION => {
+            set_ime_tracked_state(raw, false);
+        }
         WM_NCDESTROY => {
             cleanup_dwm_backdrop_cache(hwnd);
             set_hwnd_full_monitor_covered(hwnd, false);
+            unregister_ime_tracked_hwnd(raw);
             GPUI_GUARD_STATES.with(|cell| {
                 if let Ok(mut map) = cell.try_borrow_mut() {
                     map.remove(&raw);
@@ -762,6 +860,7 @@ pub fn install_gpui_maximize_backdrop_guard(hwnd: HWND) -> bool {
         .as_bool()
     };
     if ok {
+        register_ime_tracked_hwnd(raw);
         GPUI_GUARD_STATES.with(|cell| {
             if let Ok(mut map) = cell.try_borrow_mut() {
                 map.insert(
@@ -771,6 +870,86 @@ pub fn install_gpui_maximize_backdrop_guard(hwnd: HWND) -> bool {
                         was_full_monitor: init_full,
                     },
                 );
+            }
+        });
+    }
+    ok
+}
+
+unsafe extern "system" fn gpui_ime_observer_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _uid: usize,
+    _ref_data: usize,
+) -> LRESULT {
+    let raw = hwnd.0 as isize;
+    match msg {
+        WM_IME_STARTCOMPOSITION => set_ime_tracked_state(raw, true),
+        WM_IME_COMPOSITION => update_ime_tracked_on_composition(raw, lparam.0 as u32),
+        WM_IME_ENDCOMPOSITION => set_ime_tracked_state(raw, false),
+        WM_NCDESTROY => {
+            unregister_ime_tracked_hwnd(raw);
+            GPUI_IME_OBSERVER_HWNDS.with(|cell| {
+                if let Ok(mut map) = cell.try_borrow_mut() {
+                    map.remove(&raw);
+                }
+            });
+            let _ = RemoveWindowSubclass(
+                hwnd,
+                Some(gpui_ime_observer_proc),
+                GPUI_IME_OBSERVER_SUBCLASS_ID,
+            );
+        }
+        _ => {}
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+/// 为 GPUI 悬浮弹窗（极速添加待办 / 托盘菜单 / 超级面板）幂等挂载纯观测 IME 状态追踪子类：
+/// - 仅监听 `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION` / `WM_IME_ENDCOMPOSITION` 并 100% 透传；
+/// - 使 `is_ime_composing(hwnd)` 零 `ImmGetContext` 开销即刻命中，绝不干扰 Win11 TSF 输入法！
+pub fn install_gpui_ime_observer(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return false;
+    }
+    let raw = hwnd.0 as isize;
+    // 若已挂载主窗守护或通用无边框子类，它们已内置同等 IME 观测，无需重复安装
+    let already_covered = GPUI_GUARD_STATES.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .map(|m| m.contains_key(&raw))
+            .unwrap_or(false)
+    }) || SUBCLASS_STATES.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .map(|m| m.contains_key(&raw))
+            .unwrap_or(false)
+    }) || GPUI_IME_OBSERVER_HWNDS.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .map(|m| m.contains_key(&raw))
+            .unwrap_or(false)
+    });
+    if already_covered {
+        register_ime_tracked_hwnd(raw);
+        return true;
+    }
+    let ok = unsafe {
+        SetWindowSubclass(
+            hwnd,
+            Some(gpui_ime_observer_proc),
+            GPUI_IME_OBSERVER_SUBCLASS_ID,
+            0,
+        )
+        .as_bool()
+    };
+    if ok {
+        register_ime_tracked_hwnd(raw);
+        GPUI_IME_OBSERVER_HWNDS.with(|cell| {
+            if let Ok(mut map) = cell.try_borrow_mut() {
+                map.insert(raw, ());
             }
         });
     }
@@ -806,6 +985,9 @@ pub fn install_universal_frameless_subclass(hwnd: HWND, cfg: UniversalWindowChro
         )
         .as_bool()
     };
+    if ok {
+        register_ime_tracked_hwnd(raw);
+    }
     apply_universal_chrome(hwnd, &cfg);
     ok
 }
@@ -815,6 +997,7 @@ pub fn uninstall_universal_frameless_subclass(hwnd: HWND) {
         return;
     }
     let raw = hwnd.0 as isize;
+    unregister_ime_tracked_hwnd(raw);
     SUBCLASS_STATES.with(|cell| {
         if let Ok(mut map) = cell.try_borrow_mut() {
             map.remove(&raw);
@@ -1150,20 +1333,18 @@ pub fn is_cursor_outside_hwnd(hwnd: HWND) -> bool {
     false
 }
 
-/// 双保险判断指定窗口当前是否处于中文/东亚 IME 组字态
+/// 零抖动双保险判断指定窗口当前是否处于中文/东亚 IME 组字态：
+/// - 受管 GPUI 主窗与悬浮窗（已挂载 `gpui_maximize_backdrop_guard` / `gpui_ime_observer` /
+///   `universal_frameless_subclass`）直接读取内核 `WM_IME_*` 实时维护的每窗口状态，**0 次 `ImmGetContext`**，
+///   彻底避免干扰 Win11 TSF 候选框；
+/// - 未挂载子类的外部/裸窗口回退 `ImmGetContext` + `ImmGetCompositionStringW(GCS_COMPSTR)`。
 pub fn is_ime_composing(hwnd: HWND) -> bool {
     if hwnd.0.is_null() {
         return false;
     }
     let raw = hwnd.0 as isize;
-    let tracked = SUBCLASS_STATES.with(|cell| {
-        cell.try_borrow()
-            .ok()
-            .and_then(|m| m.get(&raw).map(|s| s.ime_composing))
-            .unwrap_or(false)
-    });
-    if tracked {
-        return true;
+    if let Some(tracked) = query_ime_tracked_state(raw) {
+        return tracked;
     }
     unsafe {
         let himc = ImmGetContext(hwnd);
@@ -1566,6 +1747,8 @@ pub fn apply_dwm_popup_surface_backdrop(
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return false;
     }
+    // 幂等为悬浮弹窗挂载纯观测 IME 状态追踪子类，使 is_ime_composing(hwnd) 零 ImmGetContext 命中
+    let _ = install_gpui_ime_observer(hwnd);
 
     let cap = probe_backdrop_capabilities();
     let raw = hwnd.0 as isize;
@@ -1914,6 +2097,119 @@ mod tests {
             assert!(ncc2.rgrc[0].bottom <= mi.rcWork.bottom);
 
             let _ = DestroyWindow(hwnd_uni);
+        }
+    }
+
+    #[test]
+    fn ime_composition_lparam_resolution_and_live_subclass_tracking_are_exact() {
+        use windows::core::w;
+        use windows::Win32::Foundation::HINSTANCE;
+        use windows::Win32::UI::Input::Ime::{GCS_COMPATTR, GCS_CURSORPOS};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SendMessageW,
+            WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_POPUP,
+        };
+
+        // 1. 纯函数状态转移校验
+        assert!(resolve_ime_composing_from_composition_lparam(false, GCS_COMPSTR.0));
+        assert!(resolve_ime_composing_from_composition_lparam(true, GCS_COMPSTR.0 | GCS_RESULTSTR.0));
+        assert!(!resolve_ime_composing_from_composition_lparam(true, GCS_RESULTSTR.0));
+        assert!(!resolve_ime_composing_from_composition_lparam(true, 0));
+        // 纯光标/属性更新必须保持先前状态，严防误清空组字态
+        assert!(resolve_ime_composing_from_composition_lparam(true, GCS_CURSORPOS.0 | GCS_COMPATTR.0));
+        assert!(!resolve_ime_composing_from_composition_lparam(false, GCS_CURSORPOS.0));
+        assert!(!install_gpui_ime_observer(HWND(std::ptr::null_mut())));
+
+        unsafe extern "system" fn dummy_ime_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        unsafe {
+            let cls = w!("Tools3000_Issue474_ImeTestWnd");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(dummy_ime_proc),
+                hInstance: HINSTANCE::default(),
+                lpszClassName: cls,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+
+            // 2. 主窗守护子类：跟踪 WM_IME_STARTCOMPOSITION / WM_IME_COMPOSITION / WM_IME_ENDCOMPOSITION
+            let hwnd_main = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                cls,
+                w!("Issue474_Main"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("CreateWindowExW main");
+            assert!(install_gpui_maximize_backdrop_guard(hwnd_main));
+            assert!(!is_ime_composing(hwnd_main));
+            let _ = SendMessageW(hwnd_main, WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
+            assert!(is_ime_composing(hwnd_main));
+            let _ = SendMessageW(
+                hwnd_main,
+                WM_IME_COMPOSITION,
+                WPARAM(0),
+                LPARAM(GCS_CURSORPOS.0 as isize),
+            );
+            assert!(is_ime_composing(hwnd_main));
+            let _ = SendMessageW(
+                hwnd_main,
+                WM_IME_COMPOSITION,
+                WPARAM(0),
+                LPARAM(GCS_RESULTSTR.0 as isize),
+            );
+            assert!(!is_ime_composing(hwnd_main));
+            let _ = SendMessageW(
+                hwnd_main,
+                WM_IME_COMPOSITION,
+                WPARAM(0),
+                LPARAM(GCS_COMPSTR.0 as isize),
+            );
+            assert!(is_ime_composing(hwnd_main));
+            let _ = SendMessageW(hwnd_main, WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
+            assert!(!is_ime_composing(hwnd_main));
+            let _ = DestroyWindow(hwnd_main);
+            assert!(query_ime_tracked_state(hwnd_main.0 as isize).is_none());
+
+            // 3. 悬浮弹窗纯观测子类：同样零 ImmGetContext 精准追踪
+            let hwnd_popup = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                cls,
+                w!("Issue474_Popup"),
+                WS_POPUP,
+                0,
+                0,
+                320,
+                140,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("CreateWindowExW popup");
+            assert!(install_gpui_ime_observer(hwnd_popup));
+            assert!(install_gpui_ime_observer(hwnd_popup)); // 幂等
+            assert!(!is_ime_composing(hwnd_popup));
+            let _ = SendMessageW(hwnd_popup, WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
+            assert!(is_ime_composing(hwnd_popup));
+            let _ = SendMessageW(hwnd_popup, WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
+            assert!(!is_ime_composing(hwnd_popup));
+            let _ = DestroyWindow(hwnd_popup);
+            assert!(query_ime_tracked_state(hwnd_popup.0 as isize).is_none());
         }
     }
 }

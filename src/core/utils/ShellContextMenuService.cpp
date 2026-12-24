@@ -1,6 +1,7 @@
 #include "core/utils/ShellContextMenuService.h"
 #include "core/i18n/UiI18n.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/utils/OutOfProcessShellWorker.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/UiThreadJoin.h"
 #include "core/utils/WinUtils.h"
@@ -92,14 +93,7 @@ void handleFallbackCommand(UINT cmd, const std::wstring& path, HWND owner) {
             }
             break;
         case CMD_FALLBACK_PROPERTIES: {
-            SHELLEXECUTEINFOW sei{};
-            sei.cbSize = sizeof(sei);
-            sei.fMask = SEE_MASK_INVOKEIDLIST;
-            sei.hwnd = safeOwner;
-            sei.lpVerb = L"properties";
-            sei.lpFile = path.c_str();
-            sei.nShow = SW_SHOWNORMAL;
-            ShellExecuteExW(&sei);
+            (void)WinUtils::showFileProperties(path);
             break;
         }
     }
@@ -111,6 +105,270 @@ HWND findActiveGpuiSearchWindow() noexcept {
         return hwnd;
     }
     return nullptr;
+}
+
+bool hasVisibleTopLevelDialogForCurrentPid() noexcept {
+    struct EnumCtx {
+        DWORD pid = 0;
+        bool found = false;
+    } ctx{GetCurrentProcessId(), false};
+
+    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+        auto* c = reinterpret_cast<EnumCtx*>(lp);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid != c->pid) return TRUE;
+        if (!IsWindowVisible(hwnd)) return TRUE;
+        RECT rc{};
+        if (GetWindowRect(hwnd, &rc) && (rc.right - rc.left) > 16 && (rc.bottom - rc.top) > 16) {
+            c->found = true;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+    return ctx.found;
+}
+
+void pumpStandaloneWorkerDialogsIfAny() noexcept {
+    if (WinUtils::isAutomatedTestEnvironment()) {
+        return;
+    }
+    constexpr ULONGLONG kInitialGraceMs = 400ULL;
+    constexpr ULONGLONG kCloseDebounceMs = 400ULL;
+    constexpr ULONGLONG kMaxDialogLifetimeMs = 30ULL * 60ULL * 1000ULL;
+
+    const ULONGLONG startTick = GetTickCount64();
+    bool everSawDialog = false;
+    ULONGLONG absentSinceTick = 0;
+
+    for (;;) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                return;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        const ULONGLONG now = GetTickCount64();
+        const ULONGLONG elapsed = now - startTick;
+        if (elapsed >= kMaxDialogLifetimeMs) {
+            break;
+        }
+
+        if (hasVisibleTopLevelDialogForCurrentPid()) {
+            everSawDialog = true;
+            absentSinceTick = 0;
+        } else if (!everSawDialog) {
+            if (elapsed >= kInitialGraceMs) {
+                break;
+            }
+        } else {
+            if (absentSinceTick == 0) {
+                absentSinceTick = now;
+            } else if ((now - absentSinceTick) >= kCloseDebounceMs) {
+                break;
+            }
+        }
+
+        (void)MsgWaitForMultipleObjectsEx(
+            0, nullptr, everSawDialog ? 150u : 25u, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    }
+}
+
+bool executeMenuOnHelperWindow(HWND helper,
+                               const std::wstring& path,
+                               int screenX,
+                               int screenY,
+                               bool extendedVerbs,
+                               const std::atomic<bool>* stoppingFlag,
+                               bool* outInvokedCommand = nullptr) {
+    if (outInvokedCommand) *outInvokedCommand = false;
+    if (!helper || !IsWindow(helper)) {
+        return false;
+    }
+
+    const auto isStopping = [stoppingFlag]() noexcept -> bool {
+        return stoppingFlag && stoppingFlag->load(std::memory_order_acquire);
+    };
+
+    const HWND searchWindow = findActiveGpuiSearchWindow();
+
+    PIDLIST_ABSOLUTE itemId = nullptr;
+    IShellFolder* parent = nullptr;
+    IContextMenu* contextMenu = nullptr;
+    IContextMenu2* cm2 = nullptr;
+    IContextMenu3* cm3 = nullptr;
+    HMENU shellMenu = nullptr;
+    HMENU fallbackMenu = nullptr;
+    bool isFallback = false;
+
+    const auto cleanup = [&]() noexcept {
+        t_contextMenu3 = nullptr;
+        t_contextMenu2 = nullptr;
+        if (cm3) { cm3->Release(); cm3 = nullptr; }
+        if (cm2) { cm2->Release(); cm2 = nullptr; }
+        if (contextMenu) { contextMenu->Release(); contextMenu = nullptr; }
+        if (parent) { parent->Release(); parent = nullptr; }
+        if (itemId) { ILFree(itemId); itemId = nullptr; }
+        if (shellMenu) { DestroyMenu(shellMenu); shellMenu = nullptr; }
+        if (fallbackMenu) { DestroyMenu(fallbackMenu); fallbackMenu = nullptr; }
+    };
+
+    try {
+        POINT cursor{};
+        if (screenX >= 0 && screenY >= 0) {
+            cursor.x = screenX;
+            cursor.y = screenY;
+        } else {
+            GetCursorPos(&cursor);
+        }
+
+        SetWindowPos(helper, HWND_TOPMOST, cursor.x, cursor.y, 1, 1, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+
+        LOG_INFO("ShellContextMenuService: 开始解析路径 PIDL, path={}", WinUtils::wstringToUtf8(path));
+
+        // 100% 在本专属 STA 线程与自有隐藏宿主窗口 helper 上闭环完成绑定、查询、弹窗与命令调用，
+        // 严禁跨套间裸传 IContextMenu2/3 或向主 UI 线程同步 SendMessageW。
+        itemId = ILCreateFromPathW(path.c_str());
+        if (itemId) {
+            PCUITEMID_CHILD child = nullptr;
+            const HRESULT hrBind = SHBindToParent(
+                itemId, IID_IShellFolder, reinterpret_cast<void**>(&parent), &child);
+            if (SUCCEEDED(hrBind) && parent && child) {
+                parent->GetUIObjectOf(helper, 1, &child, IID_IContextMenu, nullptr,
+                                      reinterpret_cast<void**>(&contextMenu));
+            }
+            if (!contextMenu && parent && child) {
+                DEFCONTEXTMENU dcm{};
+                dcm.hwnd = helper;
+                dcm.psf = parent;
+                dcm.cidl = 1;
+                dcm.apidl = &child;
+                SHCreateDefaultContextMenu(&dcm, IID_IContextMenu,
+                                           reinterpret_cast<void**>(&contextMenu));
+            }
+        }
+
+        if (!contextMenu && itemId) {
+            IShellFolder* desktop = nullptr;
+            if (SUCCEEDED(SHGetDesktopFolder(&desktop)) && desktop) {
+                PCUITEMID_CHILD pidlArray[1] = {itemId};
+                desktop->GetUIObjectOf(helper, 1, pidlArray, IID_IContextMenu, nullptr,
+                                       reinterpret_cast<void**>(&contextMenu));
+                desktop->Release();
+            }
+        }
+
+        HMENU activeMenu = nullptr;
+        if (contextMenu && !isStopping()) {
+            shellMenu = CreatePopupMenu();
+            if (shellMenu) {
+                UINT menuFlags = CMF_NORMAL | CMF_CANRENAME;
+                if (extendedVerbs) menuFlags |= CMF_EXTENDEDVERBS;
+
+                contextMenu->QueryInterface(IID_IContextMenu2, reinterpret_cast<void**>(&cm2));
+                contextMenu->QueryInterface(IID_IContextMenu3, reinterpret_cast<void**>(&cm3));
+
+                const HRESULT hrQuery =
+                    contextMenu->QueryContextMenu(shellMenu, 0, 1, 0x7FFF, menuFlags);
+                if (SUCCEEDED(hrQuery) && GetMenuItemCount(shellMenu) > 0) {
+                    activeMenu = shellMenu;
+                    t_contextMenu2 = cm2;
+                    t_contextMenu3 = cm3;
+                }
+            }
+        }
+
+        if (!activeMenu && !isStopping()) {
+            isFallback = true;
+            const DWORD attrs = GetFileAttributesW(path.c_str());
+            const bool isDir =
+                (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY));
+            fallbackMenu = createFallbackMenu(path, isDir);
+            activeMenu = fallbackMenu;
+        }
+
+        if (!activeMenu || isStopping()) {
+            cleanup();
+            return false;
+        }
+
+        // 仅使用异步 PostMessageW 通知搜索窗口释放捕获，杜绝跨线程 SendMessageW 互锁
+        ReleaseCapture();
+        if (searchWindow && IsWindow(searchWindow)) {
+            PostMessageW(searchWindow, WM_CANCELMODE, 0, 0);
+        }
+
+        // 微软 KB139412 标准模式：弹出前置顶激活本 STA 线程自有的 helper 窗口
+        AllowSetForegroundWindow(ASFW_ANY);
+        SetWindowPos(helper, HWND_TOPMOST, cursor.x, cursor.y, 1, 1, SWP_SHOWWINDOW);
+        SetForegroundWindow(helper);
+
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        // 排空队列后再次复检停机态，且自动化测试/CI 环境下绝不弹出阻塞桌面模态菜单
+        if (isStopping() || WinUtils::isAutomatedTestEnvironment()) {
+            cleanup();
+            return true;
+        }
+
+        LOG_INFO("ShellContextMenuService: 即将弹出原生菜单, path={}, x={}, y={}, isFallback={}",
+                 WinUtils::wstringToUtf8(path), cursor.x, cursor.y, isFallback);
+        const UINT command = TrackPopupMenuEx(
+            activeMenu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN |
+                TPM_VERPOSANIMATION,
+            cursor.x, cursor.y, helper, nullptr);
+        LOG_INFO("ShellContextMenuService: 原生菜单已关闭, command={}", command);
+
+        t_contextMenu3 = nullptr;
+        t_contextMenu2 = nullptr;
+
+        PostMessageW(helper, WM_NULL, 0, 0);
+
+        if (command >= 1 && !isStopping()) {
+            if (outInvokedCommand) *outInvokedCommand = true;
+            if (isFallback) {
+                handleFallbackCommand(command, path, helper);
+            } else if (contextMenu) {
+                CMINVOKECOMMANDINFOEX info{};
+                info.cbSize = sizeof(info);
+                info.fMask = CMIC_MASK_UNICODE | (extendedVerbs ? CMIC_MASK_SHIFT_DOWN : 0);
+                info.hwnd = helper;
+                info.lpVerb = reinterpret_cast<LPCSTR>(MAKEINTRESOURCEA(command - 1));
+                info.lpVerbW = reinterpret_cast<LPCWSTR>(MAKEINTRESOURCEW(command - 1));
+                info.nShow = SW_SHOWNORMAL;
+                contextMenu->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&info));
+
+                const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
+                while (!isStopping() &&
+                       std::chrono::steady_clock::now() < until) {
+                    MSG postMsg{};
+                    while (PeekMessageW(&postMsg, nullptr, 0, 0, PM_REMOVE)) {
+                        TranslateMessage(&postMsg);
+                        DispatchMessageW(&postMsg);
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+            }
+        }
+
+        if (!isStopping() && searchWindow && IsWindow(searchWindow)) {
+            SetForegroundWindow(searchWindow);
+        }
+        cleanup();
+        return true;
+    } catch (...) {
+        LOG_WARN("ShellContextMenuService: 捕获第三方 Shell 扩展异常，已安全隔离防御");
+        cleanup();
+        return false;
+    }
 }
 
 }  // namespace
@@ -150,7 +408,15 @@ bool ShellContextMenuService::showAsync(std::wstring path, int screenX, int scre
     }
     ReleaseCapture();
 
-    // 3. 启动/入队常驻 STA 线程任务
+    // 2. 优先路由至短命 Medium-IL 隔离子进程 (`--worker=shell-menu`)，用完即退 100% 卸载全部第三方外壳扩展 DLL
+    if (OutOfProcessShellWorker::isWorkerBinaryAvailable()) {
+        if (OutOfProcessShellWorker::showContextMenuOutOfProcess(path, screenX, screenY, extendedVerbs)) {
+            return true;
+        }
+        LOG_WARN("ShellContextMenuService: out-of-process shell-menu worker launch failed; falling back to in-process STA thread");
+    }
+
+    // 3. 极端兜底（单元测试或 Worker 不可用）：启动/入队常驻 STA 线程任务
     ensureThreadStarted();
 
     {
@@ -170,6 +436,8 @@ bool ShellContextMenuService::showDirect(std::wstring path, int screenX, int scr
 
 void ShellContextMenuService::shutdown() {
     if (m_stopping.exchange(true, std::memory_order_acq_rel)) return;
+
+    OutOfProcessShellWorker::cancelActiveContextMenuWorker();
 
     EndMenu();
     if (const HWND helper = m_helperWindow.load(std::memory_order_acquire); helper && IsWindow(helper)) {
@@ -244,184 +512,65 @@ void ShellContextMenuService::threadMain() {
     }
 }
 
+bool ShellContextMenuService::runStandaloneMenuSessionInCurrentThread(const std::wstring& path,
+                                                                      int screenX,
+                                                                      int screenY,
+                                                                      bool extendedVerbs,
+                                                                      std::string_view themeMode) {
+    if (path.empty()) return false;
+
+    const HRESULT hrOle = OleInitialize(nullptr);
+    struct ScopedOle {
+        bool active = false;
+        ~ScopedOle() noexcept {
+            if (active) OleUninitialize();
+        }
+    } oleGuard{hrOle == S_OK || hrOle == S_FALSE};
+
+    WinUtils::applyNativeMenuTheme(themeMode);
+
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.lpfnWndProc = helperWindowProc;
+    windowClass.hInstance = GetModuleHandleW(nullptr);
+    windowClass.lpszClassName = HelperClassName;
+    RegisterClassExW(&windowClass);
+
+    HWND hostHwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        HelperClassName,
+        L"",
+        WS_POPUP,
+        0, 0, 1, 1,
+        nullptr,
+        nullptr,
+        GetModuleHandleW(nullptr),
+        nullptr);
+    if (!hostHwnd) {
+        UnregisterClassW(HelperClassName, GetModuleHandleW(nullptr));
+        return false;
+    }
+
+    bool invokedCommand = false;
+    const bool ok = executeMenuOnHelperWindow(
+        hostHwnd, path, screenX, screenY, extendedVerbs, nullptr, &invokedCommand);
+
+    if (IsWindow(hostHwnd)) {
+        DestroyWindow(hostHwnd);
+    }
+    UnregisterClassW(HelperClassName, GetModuleHandleW(nullptr));
+
+    // 若用户通过右键菜单点了「属性」等在当前进程内托管的无模式弹窗，优雅保活直至用户关闭后即退
+    if (invokedCommand) {
+        pumpStandaloneWorkerDialogsIfAny();
+    }
+    return ok;
+}
+
 void ShellContextMenuService::processRequest(const MenuRequest& req) {
-    const HWND searchWindow = findActiveGpuiSearchWindow();
-
     HWND helper = m_helperWindow.load(std::memory_order_acquire);
-    if (!helper || !IsWindow(helper)) {
-        return;
-    }
-
-    PIDLIST_ABSOLUTE itemId = nullptr;
-    IShellFolder* parent = nullptr;
-    IContextMenu* contextMenu = nullptr;
-    IContextMenu2* cm2 = nullptr;
-    IContextMenu3* cm3 = nullptr;
-    HMENU shellMenu = nullptr;
-    HMENU fallbackMenu = nullptr;
-    bool isFallback = false;
-
-    const auto cleanup = [&]() noexcept {
-        t_contextMenu3 = nullptr;
-        t_contextMenu2 = nullptr;
-        if (cm3) { cm3->Release(); cm3 = nullptr; }
-        if (cm2) { cm2->Release(); cm2 = nullptr; }
-        if (contextMenu) { contextMenu->Release(); contextMenu = nullptr; }
-        if (parent) { parent->Release(); parent = nullptr; }
-        if (itemId) { ILFree(itemId); itemId = nullptr; }
-        if (shellMenu) { DestroyMenu(shellMenu); shellMenu = nullptr; }
-        if (fallbackMenu) { DestroyMenu(fallbackMenu); fallbackMenu = nullptr; }
-    };
-
-    try {
-        POINT cursor{};
-        if (req.screenX >= 0 && req.screenY >= 0) {
-            cursor.x = req.screenX;
-            cursor.y = req.screenY;
-        } else {
-            GetCursorPos(&cursor);
-        }
-
-        SetWindowPos(helper, HWND_TOPMOST, cursor.x, cursor.y, 1, 1, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-
-        LOG_INFO("ShellContextMenuService: 开始解析路径 PIDL, path={}", WinUtils::wstringToUtf8(req.path));
-
-        // 100% 在本专属 STA 线程与自有隐藏宿主窗口 helper 上闭环完成绑定、查询、弹窗与命令调用，
-        // 严禁跨套间裸传 IContextMenu2/3 或向主 UI 线程同步 SendMessageW。
-        itemId = ILCreateFromPathW(req.path.c_str());
-        if (itemId) {
-            PCUITEMID_CHILD child = nullptr;
-            const HRESULT hrBind = SHBindToParent(
-                itemId, IID_IShellFolder, reinterpret_cast<void**>(&parent), &child);
-            if (SUCCEEDED(hrBind) && parent && child) {
-                parent->GetUIObjectOf(helper, 1, &child, IID_IContextMenu, nullptr,
-                                      reinterpret_cast<void**>(&contextMenu));
-            }
-            if (!contextMenu && parent && child) {
-                DEFCONTEXTMENU dcm{};
-                dcm.hwnd = helper;
-                dcm.psf = parent;
-                dcm.cidl = 1;
-                dcm.apidl = &child;
-                SHCreateDefaultContextMenu(&dcm, IID_IContextMenu,
-                                           reinterpret_cast<void**>(&contextMenu));
-            }
-        }
-
-        if (!contextMenu && itemId) {
-            IShellFolder* desktop = nullptr;
-            if (SUCCEEDED(SHGetDesktopFolder(&desktop)) && desktop) {
-                PCUITEMID_CHILD pidlArray[1] = {itemId};
-                desktop->GetUIObjectOf(helper, 1, pidlArray, IID_IContextMenu, nullptr,
-                                       reinterpret_cast<void**>(&contextMenu));
-                desktop->Release();
-            }
-        }
-
-        HMENU activeMenu = nullptr;
-        if (contextMenu && !m_stopping.load(std::memory_order_acquire)) {
-            shellMenu = CreatePopupMenu();
-            if (shellMenu) {
-                UINT menuFlags = CMF_NORMAL | CMF_CANRENAME;
-                if (req.extendedVerbs) menuFlags |= CMF_EXTENDEDVERBS;
-
-                contextMenu->QueryInterface(IID_IContextMenu2, reinterpret_cast<void**>(&cm2));
-                contextMenu->QueryInterface(IID_IContextMenu3, reinterpret_cast<void**>(&cm3));
-
-                const HRESULT hrQuery =
-                    contextMenu->QueryContextMenu(shellMenu, 0, 1, 0x7FFF, menuFlags);
-                if (SUCCEEDED(hrQuery) && GetMenuItemCount(shellMenu) > 0) {
-                    activeMenu = shellMenu;
-                    t_contextMenu2 = cm2;
-                    t_contextMenu3 = cm3;
-                }
-            }
-        }
-
-        if (!activeMenu && !m_stopping.load(std::memory_order_acquire)) {
-            isFallback = true;
-            const DWORD attrs = GetFileAttributesW(req.path.c_str());
-            const bool isDir =
-                (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY));
-            fallbackMenu = createFallbackMenu(req.path, isDir);
-            activeMenu = fallbackMenu;
-        }
-
-        if (!activeMenu || m_stopping.load(std::memory_order_acquire)) {
-            cleanup();
-            return;
-        }
-
-        // 仅使用异步 PostMessageW 通知搜索窗口释放捕获，杜绝跨线程 SendMessageW 互锁
-        ReleaseCapture();
-        if (searchWindow && IsWindow(searchWindow)) {
-            PostMessageW(searchWindow, WM_CANCELMODE, 0, 0);
-        }
-
-        // 微软 KB139412 标准模式：弹出前置顶激活本 STA 线程自有的 helper 窗口
-        SetWindowPos(helper, HWND_TOPMOST, cursor.x, cursor.y, 1, 1, SWP_SHOWWINDOW);
-        SetForegroundWindow(helper);
-
-        MSG msg{};
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-
-        // 排空队列后再次复检停机态，且自动化测试/CI 环境下绝不弹出阻塞桌面模态菜单
-        if (m_stopping.load(std::memory_order_acquire) || WinUtils::isAutomatedTestEnvironment()) {
-            cleanup();
-            return;
-        }
-
-        LOG_INFO("ShellContextMenuService: 即将弹出原生菜单, path={}, x={}, y={}, isFallback={}",
-                 WinUtils::wstringToUtf8(req.path), cursor.x, cursor.y, isFallback);
-        const UINT command = TrackPopupMenuEx(
-            activeMenu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN |
-                TPM_VERPOSANIMATION,
-            cursor.x, cursor.y, helper, nullptr);
-        LOG_INFO("ShellContextMenuService: 原生菜单已关闭, command={}", command);
-
-        t_contextMenu3 = nullptr;
-        t_contextMenu2 = nullptr;
-
-        PostMessageW(helper, WM_NULL, 0, 0);
-
-        if (command >= 1 && !m_stopping.load(std::memory_order_acquire)) {
-            if (isFallback) {
-                handleFallbackCommand(command, req.path, helper);
-            } else if (contextMenu) {
-                CMINVOKECOMMANDINFOEX info{};
-                info.cbSize = sizeof(info);
-                info.fMask = CMIC_MASK_UNICODE | (req.extendedVerbs ? CMIC_MASK_SHIFT_DOWN : 0);
-                info.hwnd = helper;
-                info.lpVerb = reinterpret_cast<LPCSTR>(MAKEINTRESOURCEA(command - 1));
-                info.lpVerbW = reinterpret_cast<LPCWSTR>(MAKEINTRESOURCEW(command - 1));
-                info.nShow = SW_SHOWNORMAL;
-                contextMenu->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&info));
-
-                const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
-                while (!m_stopping.load(std::memory_order_acquire) &&
-                       std::chrono::steady_clock::now() < until) {
-                    MSG postMsg{};
-                    while (PeekMessageW(&postMsg, nullptr, 0, 0, PM_REMOVE)) {
-                        TranslateMessage(&postMsg);
-                        DispatchMessageW(&postMsg);
-                    }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                }
-            }
-        }
-
-        if (!m_stopping.load(std::memory_order_acquire) && searchWindow && IsWindow(searchWindow)) {
-            SetForegroundWindow(searchWindow);
-        }
-        cleanup();
-    } catch (...) {
-        LOG_WARN("ShellContextMenuService: 捕获第三方 Shell 扩展异常，已安全隔离防御");
-        cleanup();
-    }
+    (void)executeMenuOnHelperWindow(
+        helper, req.path, req.screenX, req.screenY, req.extendedVerbs, &m_stopping);
 }
 
 }  // namespace tools3000::core

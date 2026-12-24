@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CollageEditorWindow.h"
+#include "core/utils/SharedGpuContext.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/FloatingGlassBar.h"
@@ -13,13 +14,16 @@
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/stats/StatsManager.h"
+#include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
 #include "ui/KeyboardPipeline.h"
 
-#include <commdlg.h>
+#include <imm.h>
 #include <shellapi.h>
 #include <windowsx.h>
 #include <opencv2/imgcodecs.hpp>
+
+#pragma comment(lib, "imm32.lib")
 
 #include <algorithm>
 #include <array>
@@ -232,6 +236,7 @@ bool CollageEditorWindow::ensureWindowCreated() {
         nullptr, nullptr, m_hInstance, this);
     if (!m_hwnd) return false;
 
+    ImmAssociateContextEx(m_hwnd, nullptr, 0);
     core::WinUtils::applyUniversalRoundedCorners(m_hwnd, ww, wh, static_cast<int>(std::lround(10.0f * m_scale)));
     DragAcceptFiles(m_hwnd, TRUE);
     return true;
@@ -239,7 +244,7 @@ bool CollageEditorWindow::ensureWindowCreated() {
 
 bool CollageEditorWindow::ensureRenderResources() {
     if (!m_d2dFactory) {
-        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf()))) {
+        if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf()))) {
             return false;
         }
     }
@@ -468,19 +473,28 @@ void CollageEditorWindow::actionSaveAs() {
     cv::Mat exported = composeExportImage();
     if (exported.empty()) return;
     const bool zh = core::isUiLanguageChinese();
-    wchar_t fileBuf[MAX_PATH] = L"Tools3000_Collage.png";
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = m_hwnd;
-    ofn.lpstrFilter = L"PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg\0WebP (*.webp)\0*.webp\0";
-    ofn.lpstrFile = fileBuf;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = L"png";
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    if (!GetSaveFileNameW(&ofn)) return;
+    core::FileDialogRequest req{};
+    req.mode = core::FileDialogMode::SaveFile;
+    req.ownerHwnd = m_hwnd;
+    req.defaultFileName = L"Tools3000_Collage.png";
+    req.defaultExtension = L"png";
+    req.filters = {
+        {L"PNG (*.png)", L"*.png"},
+        {L"JPEG (*.jpg)", L"*.jpg"},
+        {L"WebP (*.webp)", L"*.webp"},
+    };
+    const auto dlgRes = core::OutOfProcessFileDialog::pickSaveFile(req);
+    if (!dlgRes.accepted || dlgRes.selectedPath.empty()) return;
+
+    std::filesystem::path targetPath = dlgRes.selectedPath;
+    if (targetPath.extension().empty()) {
+        if (dlgRes.selectedFilterIndex == 2) targetPath += L".jpg";
+        else if (dlgRes.selectedFilterIndex == 3) targetPath += L".webp";
+        else targetPath += L".png";
+    }
 
     std::vector<uchar> encoded;
-    std::wstring ext = std::filesystem::path(fileBuf).extension().wstring();
+    std::wstring ext = targetPath.extension().wstring();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
     std::string fmt = (ext == L".jpg" || ext == L".jpeg") ? ".jpg" : (ext == L".webp" ? ".webp" : ".png");
     cv::Mat toSave = exported;
@@ -490,7 +504,7 @@ void CollageEditorWindow::actionSaveAs() {
         toSave = bgr;
     }
     if (cv::imencode(fmt, toSave, encoded)) {
-        FILE* fp = _wfopen(fileBuf, L"wb");
+        FILE* fp = _wfopen(targetPath.c_str(), L"wb");
         if (fp) {
             fwrite(encoded.data(), 1, encoded.size(), fp);
             fclose(fp);

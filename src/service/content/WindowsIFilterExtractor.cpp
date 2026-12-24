@@ -27,8 +27,8 @@ constexpr uint64_t MaxIFilterFileBytes = 100ULL * 1024ULL * 1024ULL;
 constexpr size_t MaxBinaryFallbackScanBytes = 64ULL * 1024ULL * 1024ULL;
 constexpr size_t MaxExtractedTotalChars = 15ULL * 1024ULL * 1024ULL;
 constexpr ULONG IFilterChunkReadChars = 16384;
-constexpr size_t CancelCheckByteStride = 65536;
-constexpr ULONGLONG MaxIFilterExtractDurationMs = 2000ULL;
+constexpr size_t CancelCheckByteStride = 16384;
+constexpr ULONGLONG MaxIFilterExtractDurationMs = 700ULL;
 
 using PfnLoadIFilter = HRESULT (STDAPICALLTYPE*)(PCWSTR pwcsPath, IUnknown* pUnkOuter, void** ppIUnk);
 using PfnBindIFilterFromStream = HRESULT (STDAPICALLTYPE*)(IStream* pStm, IUnknown* pUnkOuter, void** ppIUnk);
@@ -324,6 +324,10 @@ public:
         DWORD dwOrigin,
         ULARGE_INTEGER* plibNewPosition
     ) override {
+        if ((m_isCancelled && (*m_isCancelled) && (*m_isCancelled)()) ||
+            isDeadlineExpired(m_deadlineTick)) {
+            return E_ABORT;
+        }
         int64_t base = 0;
         switch (dwOrigin) {
             case STREAM_SEEK_SET:
@@ -486,6 +490,10 @@ public:
         DWORD dwOrigin,
         ULARGE_INTEGER* plibNewPosition
     ) override {
+        if ((m_isCancelled && (*m_isCancelled) && (*m_isCancelled)()) ||
+            isDeadlineExpired(m_deadlineTick)) {
+            return E_ABORT;
+        }
         int64_t base = 0;
         switch (dwOrigin) {
             case STREAM_SEEK_SET:
@@ -1184,10 +1192,15 @@ bool WindowsIFilterExtractor::extractDocumentText(
         }
     } viewGuard{pData};
 
-    if (extractViaSystemIFilterFromHandle(hFile, filePath, pData, mapSize, outText, isCancelled)) {
+    const ULONGLONG extractDeadline = GetTickCount64() + MaxIFilterExtractDurationMs;
+    const CancellationCheck boundedCancel = [&isCancelled, extractDeadline]() -> bool {
+        return (isCancelled && isCancelled()) || isDeadlineExpired(extractDeadline);
+    };
+
+    if (extractViaSystemIFilterFromHandle(hFile, filePath, pData, mapSize, outText, boundedCancel)) {
         return true;
     }
-    if (isCancelled && isCancelled()) {
+    if (boundedCancel()) {
         outText.clear();
         return false;
     }
@@ -1196,7 +1209,7 @@ bool WindowsIFilterExtractor::extractDocumentText(
         return false;
     }
 
-    return extractViaBinaryTextScan(pData, mapSize, outText, isCancelled);
+    return extractViaBinaryTextScan(pData, mapSize, outText, boundedCancel);
 }
 
 bool WindowsIFilterExtractor::searchContent(
@@ -1268,6 +1281,11 @@ bool WindowsIFilterExtractor::searchContentTerms(
             lowerExt = ContentFormatFilter::normalizeExt(std::wstring_view(filePath).substr(dotPos + 1));
         }
 
+        const ULONGLONG extractDeadline = GetTickCount64() + MaxIFilterExtractDurationMs;
+        const CancellationCheck boundedCancel = [&isCancelled, extractDeadline]() -> bool {
+            return (isCancelled && isCancelled()) || isDeadlineExpired(extractDeadline);
+        };
+
         const size_t mapSize = static_cast<size_t>(stamp.fileSize);
         HANDLE hMapping = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
         if (hMapping) {
@@ -1283,19 +1301,19 @@ bool WindowsIFilterExtractor::searchContentTerms(
                 } viewGuard{pData};
 
                 bool extracted = extractViaSystemIFilterFromHandle(
-                    hFile, filePath, pData, mapSize, extractedText, isCancelled);
-                if (!extracted && !(isCancelled && isCancelled()) &&
+                    hFile, filePath, pData, mapSize, extractedText, boundedCancel);
+                if (!extracted && !boundedCancel() &&
                     (isOle2FallbackExtension(lowerExt) || hasOle2Signature(pData, mapSize))) {
-                    extractViaBinaryTextScan(pData, mapSize, extractedText, isCancelled);
+                    extractViaBinaryTextScan(pData, mapSize, extractedText, boundedCancel);
                 }
             } else {
-                extractViaSystemIFilterFromHandle(hFile, filePath, nullptr, 0, extractedText, isCancelled);
+                extractViaSystemIFilterFromHandle(hFile, filePath, nullptr, 0, extractedText, boundedCancel);
             }
         } else {
-            extractViaSystemIFilterFromHandle(hFile, filePath, nullptr, 0, extractedText, isCancelled);
+            extractViaSystemIFilterFromHandle(hFile, filePath, nullptr, 0, extractedText, boundedCancel);
         }
 
-        if (isCancelled && isCancelled()) {
+        if (boundedCancel()) {
             return false;
         }
 

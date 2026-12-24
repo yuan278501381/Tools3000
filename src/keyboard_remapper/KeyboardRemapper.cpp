@@ -157,38 +157,20 @@ uint8_t t3k_remap_process_key(
     size_t* out_count);
 }
 
-std::string trimAscii(std::string_view sv) {
-    size_t start = 0;
-    while (start < sv.size() && std::isspace(static_cast<unsigned char>(sv[start]))) {
-        ++start;
-    }
-    size_t end = sv.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(sv[end - 1]))) {
-        --end;
-    }
-    return std::string(sv.substr(start, end - start));
-}
+using tools3000::keyboard_remapper::detail::trimAsciiHelper;
+using tools3000::keyboard_remapper::detail::toLowerAsciiHelper;
+using tools3000::keyboard_remapper::detail::normalizeExeBaseLowerImpl;
+using tools3000::keyboard_remapper::detail::normalizeRunModeImpl;
+using tools3000::keyboard_remapper::detail::normalizeProgramJsonImpl;
+using tools3000::keyboard_remapper::detail::parseProgramSpecImpl;
+using tools3000::keyboard_remapper::detail::normalizeRuleArrayImpl;
+using tools3000::keyboard_remapper::detail::normalizeExcludedAppsImpl;
+using tools3000::keyboard_remapper::detail::normalizePassthroughShortcutsImpl;
+using tools3000::keyboard_remapper::detail::normalizeAppProfilesArrayImpl;
 
-std::string toLowerAscii(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (unsigned char c : sv) {
-        out.push_back(static_cast<char>(std::tolower(c)));
-    }
-    return out;
-}
-
-std::string normalizeExeBaseLower(std::string_view raw) {
-    std::string s = trimAscii(raw);
-    if (!s.empty() && s.front() == '"' && s.back() == '"' && s.size() >= 2) {
-        s = s.substr(1, s.size() - 2);
-    }
-    const size_t pos = s.find_last_of("\\/");
-    if (pos != std::string::npos) {
-        s = s.substr(pos + 1);
-    }
-    return toLowerAscii(s);
-}
+inline std::string trimAscii(std::string_view sv) { return trimAsciiHelper(sv); }
+inline std::string toLowerAscii(std::string_view sv) { return toLowerAsciiHelper(sv); }
+inline std::string normalizeExeBaseLower(std::string_view raw) { return normalizeExeBaseLowerImpl(raw); }
 
 std::string normalizeTapAction(const std::string& raw) {
     const std::string lower = toLowerAscii(raw);
@@ -232,64 +214,6 @@ bool endsWithIgnoreCaseW(const std::wstring& value, const std::wstring& suffix) 
     return true;
 }
 
-std::string normalizeRunModeInternal(const std::string& raw) {
-    const std::string lower = toLowerAscii(trimAscii(raw));
-    if (lower == "toggle_or_run") return "toggle_or_run";
-    if (lower == "always_new") return "always_new";
-    return "activate_or_run";
-}
-
-nlohmann::json normalizeProgramJson(const nlohmann::json& rawProg, const std::string& fallbackPath) {
-    std::string path = fallbackPath;
-    std::string args;
-    std::string workingDir;
-    bool hideWindow = true;
-    bool runAsAdmin = false;
-    std::string runMode = "activate_or_run";
-
-    if (rawProg.is_object()) {
-        if (rawProg.contains("path") && rawProg["path"].is_string()) {
-            path = trimAscii(rawProg["path"].get<std::string>());
-        }
-        if (rawProg.contains("args") && rawProg["args"].is_string()) {
-            args = rawProg["args"].get<std::string>();
-        }
-        if (rawProg.contains("workingDir") && rawProg["workingDir"].is_string()) {
-            workingDir = trimAscii(rawProg["workingDir"].get<std::string>());
-        }
-        if (rawProg.contains("hideWindow") && rawProg["hideWindow"].is_boolean()) {
-            hideWindow = rawProg["hideWindow"].get<bool>();
-        }
-        if (rawProg.contains("runAsAdmin") && rawProg["runAsAdmin"].is_boolean()) {
-            runAsAdmin = rawProg["runAsAdmin"].get<bool>();
-        }
-        if (rawProg.contains("runMode") && rawProg["runMode"].is_string()) {
-            runMode = normalizeRunModeInternal(rawProg["runMode"].get<std::string>());
-        }
-    }
-
-    return {
-        {"path", path},
-        {"args", args},
-        {"workingDir", workingDir},
-        {"hideWindow", hideWindow},
-        {"runAsAdmin", runAsAdmin},
-        {"runMode", runMode}
-    };
-}
-
-tools3000::keyboard_remapper::ProgramLaunchSpec parseProgramSpec(const nlohmann::json& rawProg, const std::string& fallbackPath) {
-    tools3000::keyboard_remapper::ProgramLaunchSpec spec;
-    const nlohmann::json norm = normalizeProgramJson(rawProg, fallbackPath);
-    spec.path = norm.value("path", std::string{});
-    spec.args = norm.value("args", std::string{});
-    spec.workingDir = norm.value("workingDir", std::string{});
-    spec.hideWindow = norm.value("hideWindow", true);
-    spec.runAsAdmin = norm.value("runAsAdmin", false);
-    spec.runMode = norm.value("runMode", std::string("activate_or_run"));
-    return spec;
-}
-
 nlohmann::json makeRuleItem(
     const char* id,
     const char* trigger,
@@ -306,169 +230,25 @@ nlohmann::json makeRuleItem(
     };
 }
 
-nlohmann::json normalizeRuleArray(const nlohmann::json& rawArr, const char* idPrefix) {
-    nlohmann::json out = nlohmann::json::array();
-    if (!rawArr.is_array()) return out;
-    size_t idx = 0;
-    for (const auto& item : rawArr) {
-        if (!item.is_object()) continue;
-        const std::string trigger = trimAscii(
-            item.value("trigger", item.value("key", std::string{})));
-        if (trigger.empty()) continue;
-
-        std::string targetType = toLowerAscii(item.value("targetType", std::string("key")));
-        if (targetType == "command") {
-            targetType = "builtin";
-        }
-        if (targetType != "key" &&
-            targetType != "combo" &&
-            targetType != "text" &&
-            targetType != "program" &&
-            targetType != "disabled" &&
-            targetType != "builtin" &&
-            targetType != "macro" &&
-            targetType != "workflow") {
-            targetType = "key";
-        }
-
-        std::string targetValue;
-        if (item.contains("targetValue")) {
-            if (item["targetValue"].is_string()) {
-                targetValue = item["targetValue"].get<std::string>();
-            } else if (item["targetValue"].is_number_integer()) {
-                targetValue = std::to_string(item["targetValue"].get<int>());
-            }
-        } else if (item.contains("target")) {
-            if (item["target"].is_string()) {
-                targetValue = item["target"].get<std::string>();
-            } else if (item["target"].is_number_integer()) {
-                targetValue = std::to_string(item["target"].get<int>());
-            }
-        }
-        std::string commandParam;
-        if (item.contains("commandParam") && item["commandParam"].is_string()) {
-            commandParam = trimAscii(item["commandParam"].get<std::string>());
-        } else if (item.contains("builtinParam") && item["builtinParam"].is_string()) {
-            commandParam = trimAscii(item["builtinParam"].get<std::string>());
-        }
-
-        nlohmann::json programObj;
-        nlohmann::json macroStepsJson;
-        std::string workflowId;
-        if (targetType == "program") {
-            programObj = normalizeProgramJson(
-                item.contains("program") ? item["program"] : nlohmann::json::object(),
-                targetValue);
-            const std::string p = programObj.value("path", std::string{});
-            if (p.empty()) continue;
-            if (targetValue.empty()) {
-                targetValue = p;
-            }
-        } else if (targetType == "disabled") {
-            targetValue.clear();
-        } else if (targetType == "builtin") {
-            const auto cmdOpt = tools3000::keyboard_remapper::KeyboardRemapper::parseBuiltinCommandValue(targetValue);
-            if (!cmdOpt) continue;
-            targetValue = std::to_string(static_cast<int>(*cmdOpt));
-        } else if (targetType == "macro") {
-            nlohmann::json rawSteps = item.contains("macroSteps") ? item["macroSteps"] : nlohmann::json::array();
-            if ((!rawSteps.is_array() || rawSteps.empty()) && !targetValue.empty() && targetValue.front() == '[') {
-                try {
-                    rawSteps = nlohmann::json::parse(targetValue);
-                } catch (...) {
-                    rawSteps = nlohmann::json::array();
-                }
-            }
-            const auto steps = tools3000::keyboard_remapper::KeyboardRemapper::parseMacroStepsJson(rawSteps);
-            if (steps.empty()) continue;
-            macroStepsJson = tools3000::keyboard_remapper::KeyboardRemapper::serializeMacroStepsJson(steps);
-            targetValue = tools3000::keyboard_remapper::KeyboardRemapper::formatMacroStepsSummary(steps);
-        } else if (targetType == "workflow") {
-            if (item.contains("workflowId") && item["workflowId"].is_string()) {
-                workflowId = trimAscii(item["workflowId"].get<std::string>());
-            }
-            if (workflowId.empty()) {
-                workflowId = trimAscii(targetValue);
-            }
-            if (workflowId.empty()) continue;
-            targetValue = workflowId;
-        } else {
-            if (targetValue.empty()) continue;
-        }
-
-        std::string id = item.value("id", std::string{});
-        if (id.empty()) {
-            id = std::string(idPrefix) + "-" + std::to_string(idx);
-        }
-
-        nlohmann::json normalized = {
-            {"id", id},
-            {"trigger", trigger},
-            {"targetType", targetType},
-            {"targetValue", targetValue},
-            {"label", item.value("label", targetValue)},
-            {"enabled", item.value("enabled", true)}
-        };
-        if (targetType == "program") {
-            normalized["program"] = std::move(programObj);
-        } else if (targetType == "builtin" && !commandParam.empty()) {
-            normalized["commandParam"] = commandParam;
-        } else if (targetType == "macro") {
-            normalized["macroSteps"] = std::move(macroStepsJson);
-        } else if (targetType == "workflow") {
-            normalized["workflowId"] = workflowId;
-        }
-        if (item.contains("onlyWithoutModifiers") &&
-            item["onlyWithoutModifiers"].is_boolean() &&
-            item["onlyWithoutModifiers"].get<bool>()) {
-            normalized["onlyWithoutModifiers"] = true;
-        }
-        out.push_back(std::move(normalized));
-        ++idx;
-    }
-    return out;
+inline std::string normalizeRunModeInternal(const std::string& raw) { return normalizeRunModeImpl(raw); }
+inline nlohmann::json normalizeProgramJson(const nlohmann::json& rawProg, const std::string& fallbackPath) {
+    return normalizeProgramJsonImpl(rawProg, fallbackPath);
 }
-
-nlohmann::json normalizeExcludedApps(const nlohmann::json& rawArr) {
-    nlohmann::json cleaned = nlohmann::json::array();
-    if (!rawArr.is_array()) return cleaned;
-    for (const auto& item : rawArr) {
-        if (!item.is_string()) continue;
-        const std::string exe = normalizeExeBaseLower(item.get<std::string>());
-        if (!exe.empty()) {
-            bool exists = false;
-            for (const auto& existing : cleaned) {
-                if (existing.get<std::string>() == exe) {
-                    exists = true;
-                    break;
-                }
-            }
-            if (!exists) cleaned.push_back(exe);
-        }
-    }
-    return cleaned;
+inline tools3000::keyboard_remapper::ProgramLaunchSpec parseProgramSpec(
+    const nlohmann::json& rawProg, const std::string& fallbackPath) {
+    return parseProgramSpecImpl(rawProg, fallbackPath);
 }
-
-nlohmann::json normalizePassthroughShortcuts(const nlohmann::json& rawArr) {
-    nlohmann::json cleaned = nlohmann::json::array();
-    if (!rawArr.is_array()) return cleaned;
-    std::vector<std::pair<uint8_t, uint32_t>> seenKeys;
-    for (const auto& item : rawArr) {
-        if (!item.is_string()) continue;
-        const std::string text = trimAscii(item.get<std::string>());
-        if (text.empty()) continue;
-        uint8_t mods = 0;
-        uint32_t vk = 0;
-        if (!tools3000::keyboard_remapper::KeyboardRemapper::parseComboString(text, mods, vk)) {
-            continue;
-        }
-        const std::pair<uint8_t, uint32_t> sig{static_cast<uint8_t>(mods & 0x0Fu), vk};
-        if (std::find(seenKeys.begin(), seenKeys.end(), sig) == seenKeys.end()) {
-            seenKeys.push_back(sig);
-            cleaned.push_back(text);
-        }
-    }
-    return cleaned;
+inline nlohmann::json normalizeRuleArray(const nlohmann::json& rawArr, const char* idPrefix) {
+    return normalizeRuleArrayImpl(rawArr, idPrefix);
+}
+inline nlohmann::json normalizeExcludedApps(const nlohmann::json& rawArr) {
+    return normalizeExcludedAppsImpl(rawArr);
+}
+inline nlohmann::json normalizePassthroughShortcuts(const nlohmann::json& rawArr) {
+    return normalizePassthroughShortcutsImpl(rawArr);
+}
+inline nlohmann::json normalizeAppProfilesArray(const nlohmann::json& rawProfiles, bool isLegacyCapsLayer) {
+    return normalizeAppProfilesArrayImpl(rawProfiles, isLegacyCapsLayer);
 }
 
 }  // namespace
@@ -545,6 +325,7 @@ nlohmann::json KeyboardRemapper::buildDefaultSettingsJson() {
                 {"id", "vscode"},
                 {"name", "VS Code"},
                 {"processName", "code.exe"},
+                {"processNames", nlohmann::json::array({"code.exe"})},
                 {"enabled", true},
                 {"keyRules", nlohmann::json::array()},
                 {"shortcutRules", nlohmann::json::array()},
@@ -560,6 +341,26 @@ nlohmann::json KeyboardRemapper::buildDefaultSettingsJson() {
 
 uint32_t KeyboardRemapper::parseKeyNameToVk(const std::string& keyName) {
     return detail::parseKeyNameToVkImpl(keyName);
+}
+
+std::string KeyboardRemapper::formatVkToKeyName(uint32_t vk) {
+    return detail::formatVkToKeyNameImpl(vk);
+}
+
+bool KeyboardRemapper::isExtendedFunctionKeyVk(uint32_t vk) noexcept {
+    return detail::isExtendedFunctionKeyVkImpl(vk);
+}
+
+bool KeyboardRemapper::isInternalInjectedExtraInfo(ULONG_PTR extraInfo) noexcept {
+    return extraInfo == kRemapperInjectedTag ||
+           tools3000::core::KeyboardHook::isInternalSyntheticKeyboardExtraInfo(extraInfo);
+}
+
+bool KeyboardRemapper::shouldAcceptLowLevelKeyEvent(const KBDLLHOOKSTRUCT& data) noexcept {
+    static const bool s_allowInjectedEnv =
+        (GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", nullptr, 0) > 0);
+    return detail::shouldAcceptLowLevelKeyEventImpl(
+        data, isInternalInjectedExtraInfo(data.dwExtraInfo), s_allowInjectedEnv);
 }
 
 bool KeyboardRemapper::parseComboString(const std::string& comboStr, uint8_t& outMods, uint32_t& outVk) {
@@ -671,20 +472,7 @@ void KeyboardRemapper::loadFromConfigLocked() {
                 m_settings["capsLayer"]["rules"] = normalizeRuleArray(legacy["globalMappings"], "caps");
             }
             if (legacy.contains("appProfiles") && legacy["appProfiles"].is_array()) {
-                nlohmann::json profiles = nlohmann::json::array();
-                for (const auto& p : legacy["appProfiles"]) {
-                    if (!p.is_object()) continue;
-                    profiles.push_back({
-                        {"id", p.value("id", std::string("app"))},
-                        {"name", p.value("name", p.value("processName", std::string("App")))},
-                        {"processName", normalizeExeBaseLower(p.value("processName", std::string{}))},
-                        {"enabled", p.value("enabled", true)},
-                        {"keyRules", nlohmann::json::array()},
-                        {"shortcutRules", nlohmann::json::array()},
-                        {"capsRules", normalizeRuleArray(p.value("mappings", nlohmann::json::array()), "caps")}
-                    });
-                }
-                m_settings["appProfiles"] = std::move(profiles);
+                m_settings["appProfiles"] = normalizeAppProfilesArray(legacy["appProfiles"], true);
             }
             saveToConfigLocked();
             cfg.remove("/capsLayer");
@@ -727,20 +515,7 @@ void KeyboardRemapper::loadFromConfigLocked() {
             }
         }
         if (saved.contains("appProfiles") && saved["appProfiles"].is_array()) {
-            nlohmann::json profiles = nlohmann::json::array();
-            for (const auto& p : saved["appProfiles"]) {
-                if (!p.is_object()) continue;
-                profiles.push_back({
-                    {"id", p.value("id", std::string("app"))},
-                    {"name", p.value("name", p.value("processName", std::string("App")))},
-                    {"processName", normalizeExeBaseLower(p.value("processName", std::string{}))},
-                    {"enabled", p.value("enabled", true)},
-                    {"keyRules", normalizeRuleArray(p.value("keyRules", nlohmann::json::array()), "key")},
-                    {"shortcutRules", normalizeRuleArray(p.value("shortcutRules", nlohmann::json::array()), "sc")},
-                    {"capsRules", normalizeRuleArray(p.value("capsRules", nlohmann::json::array()), "caps")}
-                });
-            }
-            m_settings["appProfiles"] = std::move(profiles);
+            m_settings["appProfiles"] = normalizeAppProfilesArray(saved["appProfiles"], false);
         }
     }
 
@@ -935,14 +710,40 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
     }
 
     if (m_settings.contains("appProfiles") && m_settings["appProfiles"].is_array()) {
+        // 确定性优先级：单应用专属规则 (size == 1) > 多应用分组规则 (size > 1) > 全局默认规则；
+        // 同级按 appProfiles 列表靠前优先。因 Rust 引擎内部 HashMap::insert 为后注册覆盖先注册，
+        // 故按优先级从低到高注册：先逆序注册多应用分组，再逆序注册单应用专属，热路径仍保持 <3ns 零锁直通。
+        struct ResolvedProfileRef {
+            const nlohmann::json* prof = nullptr;
+            std::vector<std::string> procs;
+        };
+        std::vector<ResolvedProfileRef> multiAppProfiles;
+        std::vector<ResolvedProfileRef> singleAppProfiles;
         for (const auto& prof : m_settings["appProfiles"]) {
             if (!prof.is_object() || !prof.value("enabled", true)) continue;
-            const std::string proc = normalizeExeBaseLower(prof.value("processName", std::string{}));
-            if (proc.empty()) continue;
-            registerRuleList(kRuleKindSingleKey, proc, prof.value("keyRules", nlohmann::json::array()));
-            registerRuleList(kRuleKindShortcut, proc, prof.value("shortcutRules", nlohmann::json::array()));
-            registerRuleList(kRuleKindCapsLayer, proc, prof.value("capsRules", nlohmann::json::array()));
+            auto procs = normalizeProfileProcessNames(prof);
+            if (procs.empty()) continue;
+            if (procs.size() > 1) {
+                multiAppProfiles.push_back({&prof, std::move(procs)});
+            } else {
+                singleAppProfiles.push_back({&prof, std::move(procs)});
+            }
         }
+        auto registerProfileTierReverse = [&](const std::vector<ResolvedProfileRef>& tier) {
+            for (auto it = tier.rbegin(); it != tier.rend(); ++it) {
+                const auto& prof = *(it->prof);
+                const auto keyRules = prof.value("keyRules", nlohmann::json::array());
+                const auto scRules = prof.value("shortcutRules", nlohmann::json::array());
+                const auto capsRules = prof.value("capsRules", nlohmann::json::array());
+                for (const auto& proc : it->procs) {
+                    registerRuleList(kRuleKindSingleKey, proc, keyRules);
+                    registerRuleList(kRuleKindShortcut, proc, scRules);
+                    registerRuleList(kRuleKindCapsLayer, proc, capsRules);
+                }
+            }
+        };
+        registerProfileTierReverse(multiAppProfiles);
+        registerProfileTierReverse(singleAppProfiles);
     }
 
     uint64_t bitmap[4] = {0, 0, 0, 0};
@@ -1160,20 +961,7 @@ nlohmann::json KeyboardRemapper::updateSettings(const nlohmann::json& params) {
             }
         }
         if (params.contains("appProfiles") && params["appProfiles"].is_array()) {
-            nlohmann::json profiles = nlohmann::json::array();
-            for (const auto& p : params["appProfiles"]) {
-                if (!p.is_object()) continue;
-                profiles.push_back({
-                    {"id", p.value("id", std::string("app"))},
-                    {"name", p.value("name", p.value("processName", std::string("App")))},
-                    {"processName", normalizeExeBaseLower(p.value("processName", std::string{}))},
-                    {"enabled", p.value("enabled", true)},
-                    {"keyRules", normalizeRuleArray(p.value("keyRules", nlohmann::json::array()), "key")},
-                    {"shortcutRules", normalizeRuleArray(p.value("shortcutRules", nlohmann::json::array()), "sc")},
-                    {"capsRules", normalizeRuleArray(p.value("capsRules", nlohmann::json::array()), "caps")}
-                });
-            }
-            m_settings["appProfiles"] = std::move(profiles);
+            m_settings["appProfiles"] = normalizeAppProfilesArray(params["appProfiles"], false);
         }
 
         enabled = m_settings.value("enabled", false);
@@ -1320,6 +1108,57 @@ ProgramLaunchSpec KeyboardRemapper::parseProgramSpecJson(
     const nlohmann::json& rawProg,
     const std::string& fallbackPath) {
     return parseProgramSpec(rawProg, fallbackPath);
+}
+
+std::vector<std::string> KeyboardRemapper::normalizeProfileProcessNames(
+    const nlohmann::json& profileJson) {
+    return detail::normalizeProfileProcessNamesImpl(profileJson);
+}
+
+RemapProbeResult KeyboardRemapper::probeKeyForTesting(
+    uint32_t vk,
+    uint8_t modsMask,
+    const std::string& fgExe,
+    bool viaCapsLayer) {
+    RemapProbeResult res;
+    std::lock_guard engLock(m_engineMutex);
+    if (!m_engine) {
+        return res;
+    }
+    const std::string fgNorm = normalizeExeBaseLower(fgExe);
+    const uint8_t* fgPtr = fgNorm.empty()
+        ? nullptr
+        : reinterpret_cast<const uint8_t*>(fgNorm.data());
+    const size_t fgLen = fgNorm.size();
+
+    t3k_remap_reset_state(m_engine);
+    std::array<RemapOutputActionFFI, 4> actions{};
+    size_t count = 0;
+
+    if (viaCapsLayer) {
+        (void)t3k_remap_process_key(
+            m_engine, VK_CAPITAL, 1, 0, fgPtr, fgLen, actions.data(), actions.size(), &count);
+        count = 0;
+    }
+
+    const uint8_t consumed = t3k_remap_process_key(
+        m_engine, vk, 1, modsMask, fgPtr, fgLen, actions.data(), actions.size(), &count);
+    res.consumed = (consumed != 0);
+    if (count > 0) {
+        res.actionKind = actions[0].kind;
+        res.targetMods = actions[0].target_mods;
+        res.targetVk = actions[0].vk;
+        res.payloadIndex = actions[0].payload_index;
+        if (actions[0].kind == kActionSendTextIndex) {
+            const uint8_t* ptr = nullptr;
+            size_t len = 0;
+            if (t3k_remap_get_text(m_engine, actions[0].payload_index, &ptr, &len) != 0 && ptr && len > 0) {
+                res.text.assign(reinterpret_cast<const char*>(ptr), len);
+            }
+        }
+    }
+    t3k_remap_reset_state(m_engine);
+    return res;
 }
 
 ProgramLaunchResult KeyboardRemapper::launchProgramSpec(const ProgramLaunchSpec& spec) noexcept {
@@ -2245,7 +2084,8 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
     if (!isEnabled()) {
         return false;
     }
-    if (data.dwExtraInfo == kRemapperInjectedTag) {
+    // 严格忽略 Tools3000 自身内部注入标签防自循环递归；显式放行罗技/雷蛇驱动注入的 F13-F24 扩展键
+    if (!shouldAcceptLowLevelKeyEvent(data)) {
         return false;
     }
 

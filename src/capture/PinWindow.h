@@ -454,13 +454,13 @@ public:
     void focusWindowPreserveZOrder();
 
     /// 贴图阴影独立开关（#247）：与边框样式彻底解耦，支持全局配置与单张贴图即时切换
-    static void setGlobalShowShadow(bool show);
+    static void setGlobalShowShadow(bool show, bool persistToConfig = true);
     static bool globalShowShadow();
     void setShowShadow(bool show);
     bool showShadow() const;
 
     /// 贴图边框独立开关与一键「纯净无边框」（#417）：支持全局同步、单张切换与会话持久化
-    static void setGlobalShowBorder(bool show);
+    static void setGlobalShowBorder(bool show, bool persistToConfig = true);
     static void syncGlobalBorderStyle();
     static void syncGlobalVisualsFromConfig(bool syncShadow, bool syncBorder, bool syncBorderStyle);
     static bool defaultShowBorderForNewPin() noexcept;
@@ -559,9 +559,15 @@ public:
 
     /// 当前贴图交互偏好单一事实源读取
     static PinHoverToolbarOptions configuredHoverToolbarOptions() noexcept;
+    static PinToolbarTriggerMode configuredToolbarTriggerMode() noexcept;
     static bool isDragFirstInteractionMode() noexcept;
     static bool isPinBorderEnabled() noexcept;
     static PinBorderStyle pinBorderStyle() noexcept;
+
+    /// Click 触发模式下贴图外置工具栏粘滞展开态查询与显式收起（供主流程与测试验证）
+    bool isClickToolbarPinned() const noexcept { return m_clickToolbarPinned; }
+    void dismissClickToolbar(bool triggerRender = true);
+    static bool shouldCollapseClickToolbarAfterButton(int btnId) noexcept;
 
     /// 当前贴图数量
     static size_t count() { return s_instances.size(); }
@@ -592,7 +598,9 @@ public:
 
     /// ── 跨重启贴图会话持久化与启动无感恢复（模板化按需实例化，零外部符号泄漏至纯单测 TU） ──
     template <typename StoreT = PinSessionStore>
-    static void initializeSessionPersistence();
+    static void initializeSessionPersistence(
+        bool previousSessionUnclean = false,
+        std::function<void(size_t recoveredCount, bool fromCrashRecovery)> onRestoreCompleted = {});
 
     template <typename StoreT = PinSessionStore>
     static void shutdownSessionPersistence();
@@ -694,6 +702,10 @@ private:
     POINT m_pressStartClientPt{};
     bool m_dragThresholdExceeded = false;
     bool m_pendingCtrlDragOut = false;
+    bool m_hadSelectionOnLeftPress = false;
+    bool m_leftPressMovedBeyondThreshold = false;
+    bool m_leftPressStartedOnCanvas = false;
+    bool m_clickToolbarPinned = false;
     POINT m_lastRightClickClientPt{0, 0};
 
     // 贴图内直接取色微晶色块 Toast 状态 (1.6s 平滑淡出)
@@ -1251,14 +1263,17 @@ inline size_t PinWindow::applyRestoredSessionFromStore(StoreT& store, PinSession
 }
 
 template <typename StoreT>
-inline void PinWindow::initializeSessionPersistence() {
+inline void PinWindow::initializeSessionPersistence(
+    bool previousSessionUnclean,
+    std::function<void(size_t recoveredCount, bool fromCrashRecovery)> onRestoreCompleted) {
     auto& store = StoreT::instance();
     PinSessionHooks hooks{};
     hooks.captureSnapshot = [&store]() -> PinSessionSnapshot {
         return PinWindow::captureSessionSnapshotForStore(store);
     };
     hooks.applyRestoredSession = [&store](PinSessionSnapshot&& session) {
-        (void)PinWindow::applyRestoredSessionFromStore(store, std::move(session));
+        const size_t applied = PinWindow::applyRestoredSessionFromStore(store, std::move(session));
+        store.noteAppliedRestoreCount(applied);
     };
     hooks.postToUiThread = [](std::function<void()> task) {
         auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
@@ -1268,8 +1283,9 @@ inline void PinWindow::initializeSessionPersistence() {
             task();
         }
     };
+    hooks.onRestoreCompleted = std::move(onRestoreCompleted);
     store.initialize(std::move(hooks));
-    (void)store.startAsyncRestoreIfEnabled();
+    (void)store.startAsyncRestoreIfEnabled(previousSessionUnclean);
 }
 
 template <typename StoreT>

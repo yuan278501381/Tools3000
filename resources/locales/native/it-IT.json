@@ -1947,5 +1947,22 @@
   "Recognized {0} chars, but clipboard copy failed": "{0} caratteri riconosciuti, ma copia negli appunti non riuscita",
   "Gesture Drawn Region": "Area disegnata con gesto",
   "Draw-to-Select Screenshot": "Screenshot su area disegnata con gesto",
-  "Draw-to-OCR Silent Copy": "OCR silenzioso e copia su area da gesto"
+  "Draw-to-OCR Silent Copy": "OCR silenzioso e copia su area da gesto",
+  "Recovered {0} pin(s) from unexpected shutdown": "Ripristinati {0} pin dopo una chiusura imprevista",
+  "Restored unfinished Recording Studio session": "Sessione incompleta dello Studio di registrazione ripristinata",
+  "原位翻译||Translate": "Traduzione sul posto",
+  "译文||Translate": "Traduzione",
+  "原文||Original": "Originale",
+  "翻译中...||Translating...": "Traduzione...",
+  "Translating current text...": "Traduzione del testo corrente...",
+  "Showing translation — click to view original": "Traduzione attiva — fai clic per vedere l'originale",
+  "Translate text in place": "Traduci il testo sul posto",
+  "Translating text...": "Traduzione del testo...",
+  "Switched to original": "Ripristinato l'originale",
+  "Showing translation": "Passato alla traduzione",
+  "Translation failed": "Traduzione non riuscita, riprova più tardi",
+  "No text to translate": "Nessun testo da tradurre",
+  "Text translation failed — please retry or test connection in Settings": "Traduzione del testo non riuscita — riprova o verifica la connessione nelle Impostazioni",
+  "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "I tasti di lettere, cifre e simboli non possono essere assegnati da soli; combinali con Ctrl, Alt, Win o Maiusc",
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Le scorciatoie solo con Maiusc interferiscono con la digitazione normale; combinale con Ctrl, Alt, Win o conferma la forzatura"
 }

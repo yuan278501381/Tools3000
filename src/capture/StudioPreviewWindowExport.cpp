@@ -6,6 +6,7 @@
 #include "capture/StudioRenderRecoveryPolicy.h"
 #include "capture/PinGifDecoder.h"
 #include "capture/StudioExportWorker.h"
+#include "capture/StudioSessionStore.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/StudioBackdropCatalog.h"
 #include "../resource.h"
@@ -42,17 +43,10 @@ using Microsoft::WRL::ComPtr;
 using namespace studio_detail;
 
 void StudioPreviewWindow::joinFileDialogWorkerIfDone(bool wait) {
-    std::thread toJoin;
-    {
-        std::lock_guard lock(m_fileDialogMutex);
-        if (m_fileDialogWorker.joinable() && (wait || !m_fileDialogInFlight.load(std::memory_order_acquire))) {
-            if (std::this_thread::get_id() != m_fileDialogWorker.get_id()) {
-                toJoin = std::move(m_fileDialogWorker);
-            }
-        }
-    }
-    if (toJoin.joinable()) {
-        toJoin.join();
+    if (wait) {
+        m_fileDialogWorker.join();
+    } else if (!m_fileDialogInFlight.load(std::memory_order_acquire)) {
+        (void)m_fileDialogWorker.reapIfFinished();
     }
 }
 
@@ -65,8 +59,7 @@ void StudioPreviewWindow::browseCustomWallpaperImageAsync() {
     const HWND targetHwnd = m_hwnd;
     const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
 
-    std::lock_guard lock(m_fileDialogMutex);
-    m_fileDialogWorker = std::thread([this, targetHwnd, isZh]() {
+    m_fileDialogWorker.start([this, targetHwnd, isZh]() {
         tools3000::core::FileDialogRequest req;
         req.mode = tools3000::core::FileDialogMode::OpenFile;
         req.title = tools3000::core::trWCstrFor(isZh, L"选择自定义背景图片", L"Select Custom Background Image");
@@ -97,8 +90,7 @@ void StudioPreviewWindow::browseExportDirectoryAsync() {
     const std::wstring initDir = m_exportDirectoryWide;
     const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
 
-    std::lock_guard lock(m_fileDialogMutex);
-    m_fileDialogWorker = std::thread([this, targetHwnd, initDir, isZh]() {
+    m_fileDialogWorker.start([this, targetHwnd, initDir, isZh]() {
         tools3000::core::FileDialogRequest req;
         req.mode = tools3000::core::FileDialogMode::PickFolder;
         req.title = tools3000::core::trWCstrFor(isZh, L"选择导出保存目录", L"Select Export Directory");
@@ -150,6 +142,7 @@ void StudioPreviewWindow::onCustomWallpaperPicked() {
     m_wallpaperPage = 0;
     rebuildFilteredWallpapers();
     updateCurrentComposedBitmap();
+    scheduleAutoSaveRecovery();
     if (m_hwnd) {
         SetForegroundWindow(m_hwnd);
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -182,8 +175,7 @@ void StudioPreviewWindow::browseWatermarkLogoImageAsync() {
     const HWND targetHwnd = m_hwnd;
     const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
 
-    std::lock_guard lock(m_fileDialogMutex);
-    m_fileDialogWorker = std::thread([this, targetHwnd, isZh]() {
+    m_fileDialogWorker.start([this, targetHwnd, isZh]() {
         tools3000::core::FileDialogRequest req;
         req.mode = tools3000::core::FileDialogMode::OpenFile;
         req.title = tools3000::core::trWCstrFor(isZh, L"导入水印图片 / 企业 Logo", L"Import Watermark Logo Image");
@@ -227,6 +219,7 @@ void StudioPreviewWindow::onWatermarkLogoPicked() {
     m_recentLogoThumbsDirty = true;
 
     updateCurrentComposedBitmap();
+    scheduleAutoSaveRecovery();
     if (m_hwnd) {
         SetForegroundWindow(m_hwnd);
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -1097,8 +1090,7 @@ void StudioPreviewWindow::startAsyncExport() {
     const double durSec = computeEffectiveDurationSec();
     const std::string stagingPath = finalPath + ".part";
 
-    std::lock_guard lock(m_exportMutex);
-    m_exportWorker = std::thread([this, sourceMasterPath, stagingPath, finalPath, timelineCopy, configCopy, exportOptsCopy, durSec]() {
+    m_exportWorker.start([this, sourceMasterPath, stagingPath, finalPath, timelineCopy, configCopy, exportOptsCopy, durSec]() {
         tools3000::core::TraceId::Scope traceScope;
         auto progressCb = [this](double p) {
             m_exportProgress.store(p, std::memory_order_relaxed);
@@ -1199,6 +1191,7 @@ void StudioPreviewWindow::startAsyncExport() {
                         m_sessionExportedPathsLower.push_back(normFinal);
                     }
                     m_copyFeedbackUntilTick = 0;
+                    StudioSessionStore::instance().clearActiveRecovery();
 
                     LOG_INFO("StudioPreviewWindow: exported studio video successfully: {}", deliveredFinalPath);
                     const bool shouldCloseNow = m_autoCloseAfterExport || m_closeAfterSaveExport;
@@ -1258,6 +1251,7 @@ void StudioPreviewWindow::copyLastExportedToClipboard() {
 
 void StudioPreviewWindow::finishExportedSessionAndClose() {
     if (m_exporting.load(std::memory_order_acquire)) return;
+    StudioSessionStore::instance().clearActiveRecovery();
     persistStudioConfigToSettings(m_config);
     m_audioPlayer.close();
     m_hiResReader.close();
@@ -1392,7 +1386,12 @@ void StudioPreviewWindow::requestCloseWithConfirm() {
         } else {
             const std::string preservedPath = m_rawVideoPath;
             const bool notifyPath = m_renderTargetUnavailable || (m_renderTarget == nullptr);
-            keepOriginalAndClose();
+            const bool preserveForRecovery =
+                m_renderTargetUnavailable && !m_rawVideoPath.empty() && hasStudioEditsToRender();
+            if (preserveForRecovery) {
+                flushRecoverySessionNow();
+            }
+            keepOriginalAndClose(preserveForRecovery);
             if (notifyPath) {
                 notifyRawRecordingPreservedToast(preservedPath);
             }
@@ -1419,6 +1418,7 @@ void StudioPreviewWindow::requestCloseWithConfirm() {
 
 void StudioPreviewWindow::discardOriginalAndClose() {
     if (m_exporting.load(std::memory_order_acquire)) return;
+    StudioSessionStore::instance().clearActiveRecovery();
     persistStudioConfigToSettings(m_config);
     m_audioPlayer.close();
     m_hiResReader.close();
@@ -1443,8 +1443,11 @@ void StudioPreviewWindow::discardOriginalAndClose() {
     }
 }
 
-void StudioPreviewWindow::keepOriginalAndClose() {
+void StudioPreviewWindow::keepOriginalAndClose(bool preserveRecovery) {
     if (m_exporting.load(std::memory_order_acquire)) return;
+    if (!preserveRecovery) {
+        StudioSessionStore::instance().clearActiveRecovery();
+    }
     persistStudioConfigToSettings(m_config);
     m_audioPlayer.close();
     m_hiResReader.close();
@@ -1480,18 +1483,122 @@ void StudioPreviewWindow::keepOriginalAndClose() {
 }
 
 void StudioPreviewWindow::joinExportWorkerIfDone(bool wait) {
-    std::thread toJoin;
-    {
-        std::lock_guard lock(m_exportMutex);
-        if (m_exportWorker.joinable() && (wait || !m_exporting.load(std::memory_order_acquire))) {
-            if (std::this_thread::get_id() != m_exportWorker.get_id()) {
-                toJoin = std::move(m_exportWorker);
-            }
+    if (wait) {
+        m_exportWorker.join();
+    } else if (!m_exporting.load(std::memory_order_acquire)) {
+        (void)m_exportWorker.reapIfFinished();
+    }
+}
+
+std::optional<StudioRecoverySession> StudioPreviewWindow::buildRecoverySessionSnapshot() const {
+    const std::string activeRawPath = !m_masterVideoPath.empty() ? m_masterVideoPath : m_rawVideoPath;
+    if (activeRawPath.empty() || m_preparingSession) {
+        return std::nullopt;
+    }
+    StudioRecoverySession session{};
+    session.schemaVersion = StudioSessionStore::kSchemaVersion;
+    session.rawVideoPathUtf8 = activeRawPath;
+    session.bitrateMbps = m_bitrateMbps;
+    session.recordedDurationSec = m_durationSec;
+    session.playheadKeptSec = m_playheadSec;
+    session.savedAtEpochSec = StudioSessionStore::currentEpochSeconds();
+    session.config = m_config;
+    session.timeline = m_timeline;
+    const int64_t rawTotalMs = (std::max<int64_t>)(
+        100, static_cast<int64_t>(std::llround(m_durationSec * 1000.0)));
+    session.timeline.cutSegments = StudioTimelineAnalyzer::buildCutSegmentsFromClips(m_videoClips, rawTotalMs);
+    session.videoClips = m_videoClips;
+    session.exportOpts = m_exportOpts;
+    return session;
+}
+
+void StudioPreviewWindow::scheduleAutoSaveRecovery() {
+    if (m_suppressAutoSave || m_preparingSession || m_rawVideoPath.empty()) {
+        return;
+    }
+    StudioSessionStore::instance().scheduleDebouncedSave([this]() -> std::optional<StudioRecoverySession> {
+        if (m_preparingSession || m_rawVideoPath.empty()) {
+            return std::nullopt;
         }
+        return buildRecoverySessionSnapshot();
+    });
+}
+
+void StudioPreviewWindow::flushRecoverySessionNow() {
+    if (m_preparingSession || m_rawVideoPath.empty()) {
+        return;
     }
-    if (toJoin.joinable()) {
-        toJoin.join();
+    if (auto snap = buildRecoverySessionSnapshot(); snap.has_value()) {
+        StudioSessionStore::instance().saveImmediate(*snap);
     }
+}
+
+void StudioPreviewWindow::notifyEditAndRefresh(bool forceNow) {
+    scheduleAutoSaveRecovery();
+    requestImmediatePreviewRefresh(forceNow);
+}
+
+bool StudioPreviewWindow::showRecoveredSession(
+    StudioRecoverySession&& session,
+    CompletionHandler onFinished) {
+    if (session.rawVideoPathUtf8.empty()) {
+        return false;
+    }
+    RestoredSessionOverride restored{};
+    restored.videoClips = std::move(session.videoClips);
+    restored.playheadKeptSec = session.playheadKeptSec;
+    restored.exportOpts = session.exportOpts;
+    restored.recordedDurationSec = session.recordedDurationSec;
+    return showSessionInternal(
+        session.rawVideoPathUtf8,
+        std::move(session.timeline),
+        session.config,
+        session.bitrateMbps,
+        std::move(onFinished),
+        {},
+        &restored);
+}
+
+bool StudioPreviewWindow::tryRecoverPendingSessionOnStartup(CompletionHandler onFinished) {
+    if (StudioSessionStore::isAutomatedTestSession()) {
+        return false;
+    }
+    auto& store = StudioSessionStore::instance();
+    const auto sessionFile = StudioSessionStore::sessionFilePathForDirectory(store.effectiveRecoveryDir());
+    std::error_code ec;
+    if (sessionFile.empty() || !std::filesystem::exists(sessionFile, ec) || ec) {
+        return false;
+    }
+
+    auto recoveredOpt = store.loadRecoverableSession(/*nowEpochSec=*/0, /*autoCleanInvalid=*/true);
+    if (!recoveredOpt.has_value()) {
+        return false;
+    }
+
+    LOG_INFO("StudioPreviewWindow: pending crash recovery session detected, scheduling restore for {}",
+             recoveredOpt->rawVideoPathUtf8);
+
+    auto sharedSession = std::make_shared<StudioRecoverySession>(std::move(*recoveredOpt));
+    auto openTask = [this, sharedSession = std::move(sharedSession), cb = std::move(onFinished)]() mutable {
+        if (isVisible() || m_preparingSession || m_exporting.load(std::memory_order_acquire)) {
+            return;
+        }
+        if (showRecoveredSession(std::move(*sharedSession), std::move(cb))) {
+            const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                tools3000::core::trWCstrFor(
+                    isZh,
+                    L"已自动恢复上次未完成的录屏演播室工程",
+                    L"Restored unfinished Recording Studio session")});
+        }
+    };
+
+    auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+    if (dispatcher.isInitialized()) {
+        return dispatcher.postDeferred(std::move(openTask));
+    }
+    openTask();
+    return isVisible();
 }
 
 } // namespace tools3000::capture

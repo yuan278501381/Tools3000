@@ -1947,5 +1947,22 @@
   "Recognized {0} chars, but clipboard copy failed": "{0}자를 인식했지만 클립보드 복사에 실패했습니다",
   "Gesture Drawn Region": "제스처 지정 영역",
   "Draw-to-Select Screenshot": "제스처 영역 지정 스크린샷",
-  "Draw-to-OCR Silent Copy": "제스처 영역 무음 OCR 복사"
+  "Draw-to-OCR Silent Copy": "제스처 영역 무음 OCR 복사",
+  "Recovered {0} pin(s) from unexpected shutdown": "예기치 않은 종료에서 핀 {0}개를 자동 복구했습니다",
+  "Restored unfinished Recording Studio session": "완료되지 않은 녹화 스튜디오 세션을 자동 복구했습니다",
+  "原位翻译||Translate": "원위치 번역",
+  "译文||Translate": "번역문",
+  "原文||Original": "원문",
+  "翻译中...||Translating...": "번역 중...",
+  "Translating current text...": "현재 텍스트를 번역하는 중...",
+  "Showing translation — click to view original": "번역문 표시 중 — 클릭하여 원문 보기",
+  "Translate text in place": "현재 텍스트 바로 번역",
+  "Translating text...": "텍스트 번역 중...",
+  "Switched to original": "원문으로 전환됨",
+  "Showing translation": "번역문으로 전환됨",
+  "Translation failed": "번역에 실패했습니다. 잠시 후 다시 시도하세요",
+  "No text to translate": "번역할 텍스트가 없습니다",
+  "Text translation failed — please retry or test connection in Settings": "텍스트 번역에 실패했습니다. 다시 시도하거나 설정에서 연결을 테스트하세요",
+  "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "문자, 숫자 및 기호 키는 단독으로 지정할 수 없습니다. Ctrl, Alt, Win 또는 Shift와 함께 사용하세요",
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Shift만 사용한 단축키는 일반 입력을 방해합니다. Ctrl, Alt, Win과 함께 사용하거나 확인 후 강제로 지정하세요"
 }

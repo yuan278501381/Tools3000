@@ -133,7 +133,7 @@ void StudioPreviewWindow::applySliderAtX(SliderDragKind kind, float lx) {
         if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
-    requestImmediatePreviewRefresh(false);
+    notifyEditAndRefresh(false);
 }
 
 void StudioPreviewWindow::rebuildAutoZoomSegmentsLive() {
@@ -322,7 +322,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             } else if (m_openDropdown == ExportDropdownKind::Quality) {
                 m_exportOpts.quality = static_cast<StudioExportQuality>(val);
             }
-            m_openDropdown = ExportDropdownKind::None;
+            m_openDropdown = ExportDropdownKind::None; scheduleAutoSaveRecovery();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
         }
@@ -411,8 +411,8 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             id == Hit_ModalSavePrefsCheck || id == Hit_ModalAutoCloseCheck) {
             m_editingExportName = false;
             m_openDropdown = ExportDropdownKind::None;
-            if (id == Hit_ModalGifProgressBarCheck) m_exportOpts.gifShowProgressBar = !m_exportOpts.gifShowProgressBar;
-            else if (id == Hit_ModalGifNoLoopCheck) m_exportOpts.gifLoopCount = (m_exportOpts.gifLoopCount < 0) ? 0 : -1;
+            if (id == Hit_ModalGifProgressBarCheck) { m_exportOpts.gifShowProgressBar = !m_exportOpts.gifShowProgressBar; scheduleAutoSaveRecovery(); }
+            else if (id == Hit_ModalGifNoLoopCheck) { m_exportOpts.gifLoopCount = (m_exportOpts.gifLoopCount < 0) ? 0 : -1; scheduleAutoSaveRecovery(); }
             else if (id == Hit_ModalSavePrefsCheck) m_saveExportPrefs = !m_saveExportPrefs;
             else {
                 m_autoCloseAfterExport = !m_autoCloseAfterExport;
@@ -559,7 +559,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
         if (id == Hit_WatermarkToggle) {
             m_config.watermark.enabled = !m_config.watermark.enabled;
             WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
             return;
         }
         if (id >= Hit_WatermarkModeBase && id < Hit_WatermarkModeBase + 3) {
@@ -577,7 +577,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                 m_config.watermark.opacity = 0.86f;
             }
             WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
             return;
         }
         if (id == Hit_WatermarkPickImage) {
@@ -595,7 +595,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                 WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
                 m_recentLogoPaths = WatermarkRenderer::loadStudioRecentLogoPaths();
                 m_recentLogoThumbsDirty = true;
-                requestImmediatePreviewRefresh(true);
+                notifyEditAndRefresh(true);
             }
             return;
         }
@@ -632,7 +632,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             m_config.watermark.enabled = true;
             m_wmTextEditState.resetToEnd(tools3000::core::WinUtils::utf8ToWstring(tpl));
             WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
             return;
         }
         if (id == Hit_WatermarkPresetDualLine) {
@@ -640,7 +640,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             m_config.watermark.enabled = true;
             m_wmTextEditState.resetToEnd(tools3000::core::WinUtils::utf8ToWstring(m_config.watermark.textTemplate));
             WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
             return;
         }
         if (id >= Hit_WatermarkTokenBase && id < Hit_WatermarkTokenBase + 4) {
@@ -699,7 +699,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                 m_config.watermark.enabled = true;
                 m_wmTextEditState.resetToEnd(tools3000::core::WinUtils::utf8ToWstring(m_config.watermark.textTemplate));
                 WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
-                requestImmediatePreviewRefresh(true);
+                notifyEditAndRefresh(true);
             }
             return;
         }
@@ -707,7 +707,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             m_config.watermark.anchor = static_cast<WatermarkAnchor>(it->payload);
             m_config.watermark.enabled = true;
             WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
             return;
         }
         if (id == Hit_WatermarkSliderScale || id == Hit_WatermarkSliderOpacity) {
@@ -1095,14 +1095,14 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                 : ((id == Hit_CursorScale_135) ? 1.35f : 1.70f);
             m_config.smoothCursorEnabled = true;
             persistStudioConfigToSettings(m_config);
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
             return;
         }
         if (id == Hit_ToggleCursorHalo) {
             m_config.cursorHighlightHalo = !m_config.cursorHighlightHalo;
             m_config.smoothCursorEnabled = true;
             persistStudioConfigToSettings(m_config);
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
             return;
         }
         if (id >= Hit_ClickStyleBase && id < Hit_ClickStyleBase + 4) {
@@ -1119,13 +1119,13 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
         if (id == Hit_ToggleAutoFrame) {
             m_config.autoFrameEnabled = !m_config.autoFrameEnabled;
             persistStudioConfigToSettings(m_config);
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
             return;
         }
         if (id >= Hit_AspectBase && id < Hit_AspectBase + 5) {
             m_config.aspectRatio = static_cast<StudioAspectRatio>(id - Hit_AspectBase);
             persistStudioConfigToSettings(m_config);
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
             return;
         }
         if (id == Hit_CycleInsetBorderColor) {
@@ -1139,7 +1139,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             m_config.insetBorderColorHex = kInsetBorderColors[nextIdx];
             if (m_config.insetBorderWidth < 1.0f) m_config.insetBorderWidth = 2.0f;
             m_config.autoFrameEnabled = true;
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
             return;
         }
         if (id == Hit_SliderPadding || id == Hit_SliderInsetBorder ||
@@ -1186,7 +1186,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                     m_config.customBackgroundPath = entry.filePathUtf8;
                 }
                 m_config.autoFrameEnabled = true;
-                requestImmediatePreviewRefresh(true);
+                notifyEditAndRefresh(true);
             }
             return;
         }
@@ -1926,7 +1926,7 @@ void StudioPreviewWindow::handleMouseUp(float lx, float ly) {
         ReleaseCapture();
         resequenceAutoStepBadges();
         SetCursor(resolveDesiredCursor(m_lastMouseLx, m_lastMouseLy));
-        requestImmediatePreviewRefresh(true);
+        notifyEditAndRefresh(true);
     }
 }
 
@@ -1947,7 +1947,7 @@ void StudioPreviewWindow::handleCharInput(wchar_t ch) {
             m_config.watermark.textTemplate = tools3000::core::WinUtils::wstringToUtf8(wtxt);
             m_config.watermark.enabled = true;
             WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
         }
         return;
     }
@@ -1961,7 +1961,7 @@ void StudioPreviewWindow::handleCharInput(wchar_t ch) {
             if (ann.kind == StudioAnnotationKind::StepBadge) {
                 ann.customStepText = !ann.text.empty();
             }
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
         }
     }
 }
@@ -2046,7 +2046,7 @@ void StudioPreviewWindow::handleKeyDown(WPARAM vk) {
             m_config.watermark.textTemplate = tools3000::core::WinUtils::wstringToUtf8(wtxt);
             m_config.watermark.enabled = true;
             WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
-            requestImmediatePreviewRefresh(true);
+            notifyEditAndRefresh(true);
         } else if (kr.handled) {
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
@@ -2068,7 +2068,7 @@ void StudioPreviewWindow::handleKeyDown(WPARAM vk) {
                     ann.customStepText = !ann.text.empty();
                     if (!ann.customStepText) resequenceAutoStepBadges();
                 }
-                requestImmediatePreviewRefresh(true);
+                notifyEditAndRefresh(true);
             } else if (kr.handled) {
                 InvalidateRect(m_hwnd, nullptr, FALSE);
             }

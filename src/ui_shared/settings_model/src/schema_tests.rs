@@ -1343,3 +1343,64 @@
         domains.insert("capture".into(), json!({ "autoDetectWindow": true }));
         assert_eq!(evaluate_dependency(&domains, def), DependencyEval::Met);
     }
+
+    #[test]
+    fn issue_473_pin_toolbar_trigger_and_issue_474_gen_admin_ime_hint_schema_contracts() {
+        let domains = HashMap::new();
+        let i18n = SettingsI18n::from_tag("zh-CN");
+
+        // 1. #473 贴图工具栏显示时机 3 档分段开关契约
+        let trigger = find_setting_by_id("cap-pin-toolbar-trigger")
+            .expect("cap-pin-toolbar-trigger must exist");
+        assert_eq!(trigger.page_id, "capture");
+        assert_eq!(trigger.tab_id, "pin_region");
+        assert_eq!(trigger.level, SettingLevel::Standard);
+        assert_eq!(trigger.kind, ControlKind::Choice);
+        assert_eq!(trigger.domain, "capture");
+        assert_eq!(trigger.field_path, "pinToolbarTriggerMode");
+        assert_eq!(trigger.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(trigger), json!("hover"));
+        let vals: Vec<&str> = trigger.choices.iter().map(|c| c.value).collect();
+        assert_eq!(vals, vec!["hover", "click", "never"]);
+        assert_eq!(trigger.choices[0].fallback_zh, "悬停显示");
+        assert_eq!(trigger.choices[0].fallback_en, "On Hover");
+        assert_eq!(trigger.choices[1].fallback_zh, "单击显隐");
+        assert_eq!(trigger.choices[1].fallback_en, "Click to Toggle");
+        assert_eq!(trigger.choices[2].fallback_zh, "始终隐藏");
+        assert_eq!(trigger.choices[2].fallback_en, "Always Hidden");
+        let (tm, tp) = build_domain_update_rpc(trigger, json!("click")).unwrap();
+        assert_eq!(
+            (tm.as_str(), tp),
+            ("capture.updateSettings", json!({ "pinToolbarTriggerMode": "click" }))
+        );
+
+        // 确认紧邻 cap-pin-dbl 出现在 pin_region -> 贴图选字与交互分组
+        let pin_res = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "capture",
+                sub_tab: "pin_region",
+                ..Default::default()
+            },
+        );
+        let ids: Vec<&str> = pin_res.ordered_visible_items.iter().map(|d| d.id).collect();
+        let dbl_idx = ids
+            .iter()
+            .position(|&id| id == "cap-pin-dbl")
+            .expect("cap-pin-dbl visible");
+        let trig_idx = ids
+            .iter()
+            .position(|&id| id == "cap-pin-toolbar-trigger")
+            .expect("cap-pin-toolbar-trigger visible");
+        assert_eq!(
+            trig_idx,
+            dbl_idx + 1,
+            "cap-pin-toolbar-trigger must sit right after cap-pin-dbl"
+        );
+
+        // 2. #474 常规设置 gen-admin 提权与第三方输入法权限隔离提示
+        let gen_admin = find_setting_by_id("gen-admin").expect("gen-admin must exist");
+        assert!(gen_admin.desc_fallback_zh.contains("输入法"));
+        assert!(gen_admin.desc_fallback_en.contains("IME"));
+    }

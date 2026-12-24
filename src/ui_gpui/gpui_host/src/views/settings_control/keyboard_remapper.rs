@@ -3,6 +3,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
+use super::keyboard_remapper_groups::{
+    build_remap_rules_patch, UI_FLAG_IMPORT_OPEN, UI_STR_COPY_RULE_KEY, UI_STR_IMPORT_SEL,
+};
 
 /// 规范化键盘映射「启动程序」的窗口激活策略（缺失或非法值默认 `activate_or_run`）
 pub(super) fn normalize_prog_run_mode(raw: Option<&str>) -> &'static str {
@@ -96,14 +99,39 @@ pub(super) fn format_remap_target_summary(
 
 
 impl SettingsAppView {
+    /// 统一重置键盘映射新增/编辑规则表单（单点维护，消除多处重复清空样板）
+    fn reset_rm_rule_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rm_editing_rule_id = None;
+        self.ui_strings.remove("rm_editing_idx");
+        self.rm_new_action_type = "key";
+        self.rm_new_only_no_mod = false;
+        self.rm_new_prog_hide = true;
+        self.rm_new_prog_admin = false;
+        self.ui_strings
+            .insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
+        self.lazy_input(super::LazyInputSlot::RmFromKey)
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.lazy_input(super::LazyInputSlot::RmToVal)
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        for key in [
+            "rm-new-label",
+            "rm-new-cmd-param",
+            "rm-new-prog-path",
+            "rm-new-prog-args",
+            "rm-new-prog-workdir",
+        ] {
+            if let Some(inp) = self.text_inputs.get(key).cloned() {
+                inp.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+        }
+        self.reset_remapper_macro_draft(window, cx);
+    }
+
     // ═══════════════════════════════════════════════════════════════════════════
-    // 5. 键盘映射工作台 (keyboard_remapper)
-    //    - 修复无 id 历史规则编辑产生重复的 P0 Bug（id 优先 + idx 精准原地替换）
-    //    - 5 项校验与冲突保护：系统保护键拦截 / shortcut 必须含修饰键 / 同域重复触发键拦截 /
-    //      CapsLock 单键与超键层冲突告警+一键关闭 / Esc 绑定窗口管理安全提示
-    //    - 源触发键、目标单键/组合键、透传白名单全量接入内联录键器
-    //    - Builtin 接入完整 51 命令 + 5 分类搜索 + #39/#40 布局/工作区联动
-    //    - 分应用与排除应用直开 WindowPicker；CapsLock 页签就近展示超键层摘要快捷控制
+    // 5. 键盘映射 & 鼠标按键映射双页签工作台 (keyboard_remapper)
+    //    - 顶部 2 项分段切换：键盘映射 | 鼠标按键映射（mouse_remapper.rs）
+    //    - 键盘映射支持 F13–F24 罗技/雷蛇多键鼠扩展快选与引导
+    //    - 5 项校验与冲突保护 + Builtin 全命令搜索联动 + CapsLock 超键层
     // ═══════════════════════════════════════════════════════════════════════════
     pub(in crate::views::settings_view) fn render_keyboard_remapper_workbench(
         &mut self,
@@ -113,6 +141,17 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.drain_control_async_queue(window, cx);
+
+        let subtab_bar = self.render_kbd_mouse_subtab_switcher(pal, cx);
+        if self.active_remapper_subtab() == "mouse" {
+            return v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(14.0))
+                .child(subtab_bar)
+                .child(self.render_mouse_remapper_workbench(pal, is_narrow, window, cx))
+                .into_any_element();
+        }
 
         let is_filters_tab = self.active_sub_tab == "filters";
         let rm_dom = self.domains.get("keyboard_remapper");
@@ -164,6 +203,7 @@ impl SettingsAppView {
                 .w_full()
                 .min_w_0()
                 .gap(px(14.0))
+                .child(subtab_bar)
                 .when(breaker_tripped, |col| col.child(Self::render_remapper_breaker_card(pal, cx)))
                 // 卡片 1：全局透传快捷键白名单（实体键帽紧凑标签流 + 未添加快捷预设 + 一体化添加栏）
                 .child(
@@ -617,18 +657,6 @@ impl SettingsAppView {
         }
 
         // ── TAB 1: rules（映射规则主工作台：融合作用域与 3 类规则为一体高定主卡）──
-        let rm_prof_name_inp = self.get_or_create_input(
-            "rm-add-prof-name",
-            &i18n::tr_zh_str("应用名称（如 VS Code / Chrome / Figma）"),
-            window,
-            cx,
-        );
-        let rm_prof_proc_inp = self.get_or_create_input(
-            "rm-add-prof-proc",
-            &i18n::tr_zh_str("进程名（如 code.exe / chrome.exe）"),
-            window,
-            cx,
-        );
         let rm_label_inp = self.get_or_create_input(
             "rm-new-label",
             &i18n::tr_zh_str("规则备注说明（可选）"),
@@ -773,6 +801,28 @@ impl SettingsAppView {
         } else {
             None
         };
+        let f13_from_bar = if self.rm_new_rule_open && active_tab != "caps" {
+            Some(self.render_f13_f24_quick_bar(
+                "rm-from",
+                "rm_f13_from_open",
+                super::LazyInputSlot::RmFromKey,
+                pal,
+                cx,
+            ))
+        } else {
+            None
+        };
+        let f13_to_bar = if self.rm_new_rule_open && self.rm_new_action_type == "key" {
+            Some(self.render_f13_f24_quick_bar(
+                "rm-to",
+                "rm_f13_to_open",
+                super::LazyInputSlot::RmToVal,
+                pal,
+                cx,
+            ))
+        } else {
+            None
+        };
 
         let rec_from = self.inline_hotkey_target.as_deref() == Some("rm-from");
         let rec_to = self.inline_hotkey_target.as_deref() == Some("rm-to");
@@ -784,61 +834,61 @@ impl SettingsAppView {
             ("arrows_esdf", i18n::tr_zh_str("人体工学 ESDF 方向层"), i18n::tr_zh_str("CapsLock + E/S/D/F 左手单手操控方向，兼容游戏手型")),
         ];
 
-        fn build_remap_rules_patch(
-            s_idx: usize,
-            tab: &str,
-            next_rules: Vec<Value>,
-            profs: &[Value],
-        ) -> Value {
-            if s_idx == 0 {
-                match tab {
-                    "key" => json!({ "keyRules": next_rules }),
-                    "shortcut" => json!({ "shortcutRules": next_rules }),
-                    _ => json!({ "capsLayer": { "rules": next_rules } }),
-                }
-            } else {
-                let mut next_profs = profs.to_vec();
-                let tab_key = match tab {
-                    "key" => "keyRules",
-                    "shortcut" => "shortcutRules",
-                    _ => "capsRules",
-                };
-                if let Some(obj) = next_profs.get_mut(s_idx - 1).and_then(Value::as_object_mut) {
-                    obj.insert(tab_key.to_string(), json!(next_rules));
-                }
-                json!({ "appProfiles": next_profs })
-            }
-        }
-
-        let prof_name_pick = rm_prof_name_inp.clone();
-        let prof_proc_pick = rm_prof_proc_inp.clone();
-        let prof_name_save = rm_prof_name_inp.clone();
-        let prof_proc_save = rm_prof_proc_inp.clone();
-        let profs_add = app_profiles.clone();
+        let scope_header_el = self.render_rm_scope_header_bar(
+            scope_idx,
+            global_total_cnt,
+            &app_profiles,
+            pal,
+            cx,
+        );
+        let active_prof_el = self.render_rm_active_profile_panel(
+            scope_idx,
+            &app_profiles,
+            &running_procs,
+            pal,
+            is_narrow,
+            window,
+            cx,
+        );
+        let add_prof_el = self.render_rm_add_profile_form(
+            &app_profiles,
+            &global_key_rules,
+            &global_sc_rules,
+            &global_caps_rules,
+            &running_procs,
+            pal,
+            is_narrow,
+            window,
+            cx,
+        );
+        let import_rules_el = self.render_rm_import_rules_panel(
+            scope_idx,
+            active_tab,
+            &active_rules,
+            &global_key_rules,
+            &global_sc_rules,
+            &global_caps_rules,
+            &app_profiles,
+            pal,
+            cx,
+        );
+        let import_open = self
+            .ui_flags
+            .get(UI_FLAG_IMPORT_OPEN)
+            .copied()
+            .unwrap_or(false);
+        let active_copy_row_key = self
+            .ui_strings
+            .get(UI_STR_COPY_RULE_KEY)
+            .cloned()
+            .unwrap_or_default();
 
         let rules_now = active_rules.clone();
         let profs_now = app_profiles.clone();
         let tab_now = active_tab;
         let s_idx_now = scope_idx;
 
-        let lbl_toggle = rm_label_inp.clone();
-        let cparam_toggle = rm_cmd_param_inp.clone();
-        let ppath_toggle = rm_prog_path_inp.clone();
-        let pargs_toggle = rm_prog_args_inp.clone();
-        let pdir_toggle = rm_prog_dir_inp.clone();
-
-        let lbl_empty_new = rm_label_inp.clone();
-        let cparam_empty_new = rm_cmd_param_inp.clone();
-        let ppath_empty_new = rm_prog_path_inp.clone();
-        let pargs_empty_new = rm_prog_args_inp.clone();
-        let pdir_empty_new = rm_prog_dir_inp.clone();
-
         let lbl_empty_ex = rm_label_inp.clone();
-        let cparam_empty_ex = rm_cmd_param_inp.clone();
-        let ppath_empty_ex = rm_prog_path_inp.clone();
-        let pargs_empty_ex = rm_prog_args_inp.clone();
-        let pdir_empty_ex = rm_prog_dir_inp.clone();
-
         let lbl_save = rm_label_inp.clone();
         let cparam_save = rm_cmd_param_inp.clone();
         let ppath_save = rm_prog_path_inp.clone();
@@ -858,6 +908,7 @@ impl SettingsAppView {
             .w_full()
             .min_w_0()
             .gap(px(14.0))
+            .child(subtab_bar)
             // 熔断保护告警条
             .when(breaker_tripped, |col| col.child(Self::render_remapper_breaker_card(pal, cx)))
             // 校验保护 #4：CapsLock 单键映射与 CapsLock 超键层冲突告警横幅 + 一键关闭按钮
@@ -929,381 +980,19 @@ impl SettingsAppView {
                         ),
                 )
             })
-            // 融合主工作台卡片：顶部作用范围胶囊栏 + 细分隔线 + 3 类规则分段条与全量 CRUD
+            // 融合主工作台卡片：顶部作用范围胶囊栏 + 已绑定应用管理栏 + 新增应用/分组表单 + 3 类规则分段条与全量 CRUD
             .child(
                 elevated_card(pal)
                     .p(px(16.0))
                     .gap(px(12.0))
-                    // 顶栏：左侧作用范围胶囊（全局 + 分应用）+ 右侧轻量「抓窗/选应用」「+ 添加应用」
-                    .child(
-                        h_dir()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .child(
-                                h_dir()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
-                                    .items_center()
-                                    .child(
-                                        selectable_chip(
-                                            "rm-scope-global",
-                                            i18n::tr_zh_fmt_str(
-                                                "全局规则 ({{global_total_cnt}})",
-                                                &[("global_total_cnt", &format!("{}", global_total_cnt))],
-                                            ),
-                                            scope_idx == 0,
-                                            pal,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.rm_selected_profile_idx = 0;
-                                            this.rm_new_rule_open = false;
-                                            this.rm_editing_rule_id = None;
-                                            this.ui_strings.remove("rm_editing_idx");
-                                            cx.notify();
-                                        })),
-                                    )
-                                    .children(app_profiles.iter().enumerate().map(|(pi, p)| {
-                                        let pname = p
-                                            .get("name")
-                                            .and_then(Value::as_str)
-                                            .filter(|s| !s.is_empty())
-                                            .or_else(|| p.get("processName").and_then(Value::as_str))
-                                            .map(str::to_string)
-                                            .unwrap_or_else(|| i18n::tr_zh_str("应用"));
-                                        let pproc = p.get("processName").and_then(Value::as_str).unwrap_or("");
-                                        let pen = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-                                        let cnt = p.get("keyRules").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0)
-                                            + p.get("shortcutRules").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0)
-                                            + p.get("capsRules").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
-                                        let lbl = if !pen {
-                                            i18n::tr_zh_fmt_str(
-                                                "{{pname}} ({{pproc}} · 已停用)",
-                                                &[("pname", &format!("{}", pname)), ("pproc", &format!("{}", pproc))],
-                                            )
-                                        } else {
-                                            format!("{pname} ({cnt})")
-                                        };
-                                        let is_sel = scope_idx == pi + 1;
-                                        h_dir()
-                                            .id(SharedString::from(format!("rm-scope-app-{pi}")))
-                                            .h(crate::typography::spx(BTN_H_COMPACT))
-                                            .max_w_full()
-                                            .overflow_hidden()
-                                            .px(px(9.0))
-                                            .rounded(px(R_CONTROL))
-                                            .gap(px(5.5))
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .bg(if is_sel {
-                                                pal.surface_bg
-                                            } else {
-                                                pal.control_track
-                                            })
-                                            .border_1()
-                                            .border_color(if is_sel {
-                                                pal.accent_border
-                                            } else {
-                                                pal.border_hairline
-                                            })
-                                            .when(!is_sel, |el| {
-                                                el.hover(move |s| {
-                                                    s.bg(pal.surface_elevated)
-                                                        .border_color(pal.border_subtle)
-                                                        .text_color(pal.text_primary)
-                                                })
-                                            })
-                                            .child(app_icon_badge(
-                                                get_cached_process_icon(pproc),
-                                                "app-window",
-                                                15.0,
-                                                if is_sel {
-                                                    pal.accent_text
-                                                } else {
-                                                    pal.text_muted
-                                                },
-                                            ))
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(if is_sel {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::MEDIUM
-                                                    })
-                                                    .text_color(if is_sel {
-                                                        pal.text_primary
-                                                    } else {
-                                                        pal.text_secondary
-                                                    })
-                                                    .child(lbl),
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.rm_selected_profile_idx = pi + 1;
-                                                this.rm_new_rule_open = false;
-                                                this.rm_editing_rule_id = None;
-                                                this.ui_strings.remove("rm_editing_idx");
-                                                cx.notify();
-                                            }))
-                                    })),
-                            )
-                            .child(
-                                h_dir()
-                                    .flex_shrink_0()
-                                    .gap(px(6.0))
-                                    .items_center()
-                                    .child(
-                                        std_button(
-                                            "rm-prof-winpicker",
-                                            i18n::t_or("", "抓窗/选应用", "Pick App"),
-                                            BTN_H_COMPACT,
-                                        )
-                                        .outline()
-                                        .icon(t3k_btn_icon("crosshair"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.open_window_picker_modal(
-                                                "rm_profile",
-                                                i18n::tr_zh_str("选择分应用键位配置目标进程"),
-                                                cx,
-                                            );
-                                        })),
-                                    )
-                                    .child(
-                                        std_button(
-                                            "rm-toggle-add-prof",
-                                            if self.rm_add_profile_open {
-                                                i18n::tr_zh_str("收起表单")
-                                            } else {
-                                                i18n::t_or_str("", "添加应用", "Add App")
-                                            },
-                                            BTN_H_COMPACT,
-                                        )
-                                        .outline()
-                                        .icon(t3k_btn_icon(if self.rm_add_profile_open { "x" } else { "plus" }))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.rm_add_profile_open = !this.rm_add_profile_open;
-                                            if this.rm_add_profile_open && this.open_windows.is_empty() {
-                                                this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
-                                            }
-                                            cx.notify();
-                                        })),
-                                    ),
-                            ),
-                    )
-                    // 当前选中应用专属配置的启停与删除条
-                    .when(scope_idx > 0, |col| {
-                        let pidx = scope_idx - 1;
-                        let p = &app_profiles[pidx];
-                        let pname = p.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| i18n::tr_zh_str("应用"));
-                        let pproc = p.get("processName").and_then(Value::as_str).unwrap_or("").to_string();
-                        let pen = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-                        let profs_sw = app_profiles.clone();
-                        let profs_del = app_profiles.clone();
-                        col.child(
-                            h_dir()
-                                .w_full()
-                                .min_w_0()
-                                .px(px(10.0))
-                                .py(px(7.0))
-                                .rounded(px(R_CONTROL))
-                                .bg(pal.surface_elevated)
-                                .border_1()
-                                .border_color(pal.border_hairline)
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .child(
-                                    h_dir()
-                                        .gap(px(8.0))
-                                        .items_center()
-                                        .child(app_icon_badge(
-                                            get_cached_process_icon(&pproc),
-                                            "app-window",
-                                            16.0,
-                                            pal.accent_text,
-                                        ))
-                                        .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_BODY)).font_weight(FontWeight::SEMIBOLD).child(pname))
-                                        .child(micro_tag(ltr_isolate(&pproc).to_string(), false, pal)),
-                                )
-                                .child(
-                                    h_dir()
-                                        .gap(px(8.0))
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(pal.text_muted)
-                                                .child(if pen { i18n::tr_zh_str("配置已启用") } else { i18n::tr_zh_str("配置已暂停") }),
-                                        )
-                                        .child(
-                                            Switch::new(SharedString::from(format!("rm-prof-sw-{pidx}")))
-                                                .checked(pen)
-                                                .on_change(cx.listener(move |this, next_en, _, cx| {
-                                                    let mut next = profs_sw.clone();
-                                                    if let Some(obj) = next.get_mut(pidx).and_then(Value::as_object_mut) {
-                                                        obj.insert("enabled".into(), json!(*next_en));
-                                                    }
-                                                    this.invoke_host_action_and_refresh(
-                                                        "keyboardRemapper.updateSettings",
-                                                        json!({ "appProfiles": next }),
-                                                        if *next_en { i18n::tr_zh_str("已启用该应用映射配置") } else { i18n::tr_zh_str("已暂停该应用映射配置") },
-                                                        "keyboard_remapper",
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                        .child(
-                                            ctrl_flat_trash_button(
-                                                SharedString::from(format!("rm-prof-del-{pidx}")),
-                                                i18n::tr_zh_str("删除此应用配置"),
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut next = profs_del.clone();
-                                                if pidx < next.len() {
-                                                    next.remove(pidx);
-                                                }
-                                                this.rm_selected_profile_idx = 0;
-                                                this.rm_new_rule_open = false;
-                                                this.rm_editing_rule_id = None;
-                                                this.ui_strings.remove("rm_editing_idx");
-                                                this.invoke_host_action_and_refresh(
-                                                    "keyboardRemapper.updateSettings",
-                                                    json!({ "appProfiles": next }),
-                                                    i18n::tr_zh_str("已删除该应用专属映射配置"),
-                                                    "keyboard_remapper",
-                                                    cx,
-                                                );
-                                            })),
-                                        ),
-                                ),
-                        )
-                    })
-                    // 内联添加应用配置表单
-                    .when(self.rm_add_profile_open, |col| {
-                        col.child(
-                            v_flex()
-                                .p(px(12.0))
-                                .rounded(px(R_CARD))
-                                .bg(pal.surface_elevated)
-                                .border_1()
-                                .border_color(pal.border_hairline)
-                                .gap(px(8.0))
-                                .when(!running_procs.is_empty(), |box_col| {
-                                    box_col.child(
-                                        v_flex()
-                                            .items_start_dir()
-                                            .gap(px(5.0))
-                                            .child(
-                                                div()
-                                                    .text_start_dir()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_muted)
-                                                    .child(i18n::tr_zh_str("快速点选当前正在运行的窗口进程：")),
-                                            )
-                                            .child(
-                                                h_dir()
-                                                    .gap(px(5.0))
-                                                    .flex_wrap()
-                                                    .children(running_procs.iter().enumerate().map(|(wi, (proc_n, title))| {
-                                                        let nin = prof_name_pick.clone();
-                                                        let pin = prof_proc_pick.clone();
-                                                        let p_val = proc_n.clone();
-                                                        let t_val = if title.is_empty() {
-                                                            proc_n.clone()
-                                                        } else {
-                                                            title.chars().take(24).collect()
-                                                        };
-                                                        std_button(
-                                                            SharedString::from(format!("rm-prof-pick-{wi}")),
-                                                            proc_n.clone(),
-                                                            BTN_H_COMPACT,
-                                                        )
-                                                        .outline()
-                                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                                            nin.update(cx, |s, cx| s.set_value(t_val.clone(), window, cx));
-                                                            pin.update(cx, |s, cx| s.set_value(p_val.clone(), window, cx));
-                                                            cx.notify();
-                                                        }))
-                                                    })),
-                                            ),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .flex()
-                                        .when(is_narrow, |d| d.flex_col())
-                                        .when(!is_narrow, |d| d.flex_row_dir().items_center())
-                                        .gap(px(8.0))
-                                        .child(div().flex_1().min_w_0().child(t3k_input(&rm_prof_name_inp, BTN_H_STANDARD).cleanable(true)))
-                                        .child(div().flex_1().min_w_0().child(t3k_input(&rm_prof_proc_inp, BTN_H_STANDARD).cleanable(true)))
-                                        .child(
-                                            std_button("rm-prof-save-new", i18n::tr_zh_str("创建配置"), BTN_H_STANDARD)
-                                                .flex_shrink_0()
-                                                .primary()
-                                                .icon(t3k_btn_icon("check"))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    let raw_proc = prof_proc_save.read(cx).value().trim().to_string();
-                                                    let proc_norm = normalize_exe_name(&raw_proc);
-                                                    if proc_norm.is_empty() {
-                                                        this.toast_text = Some((i18n::tr_zh_str("请填写或点选应用进程名（如 code.exe）"), true));
-                                                        cx.notify();
-                                                        return;
-                                                    }
-                                                    let raw_name = prof_name_save.read(cx).value().trim().to_string();
-                                                    let disp_name = if raw_name.is_empty() { proc_norm.clone() } else { raw_name };
-                                                    let mut next = profs_add.clone();
-                                                    if let Some(existing_idx) = next.iter().position(|p| {
-                                                        p.get("processName")
-                                                            .and_then(Value::as_str)
-                                                            .map(|x| x.eq_ignore_ascii_case(&proc_norm))
-                                                            .unwrap_or(false)
-                                                    }) {
-                                                        this.rm_selected_profile_idx = existing_idx + 1;
-                                                        this.rm_add_profile_open = false;
-                                                        this.toast_text = Some((i18n::tr_zh_fmt_str("已切换至现有应用配置：{{proc_norm}}", &[("proc_norm", &format!("{}", proc_norm))]), false));
-                                                        cx.notify();
-                                                        return;
-                                                    }
-                                                    next.push(json!({
-                                                        "id": format!("app_{}_{}", proc_norm.replace('.', "_"), next.len() + 1),
-                                                        "name": disp_name,
-                                                        "processName": proc_norm,
-                                                        "enabled": true,
-                                                        "keyRules": [],
-                                                        "shortcutRules": [],
-                                                        "capsRules": [],
-                                                    }));
-                                                    this.rm_selected_profile_idx = next.len();
-                                                    this.rm_add_profile_open = false;
-                                                    prof_name_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                    prof_proc_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                    this.invoke_host_action_and_refresh(
-                                                        "keyboardRemapper.updateSettings",
-                                                        json!({ "appProfiles": next }),
-                                                        i18n::tr_zh_fmt_str("已创建应用专属映射配置：{{proc_norm}}", &[("proc_norm", &format!("{}", proc_norm))]),
-                                                        "keyboard_remapper",
-                                                        cx,
-                                                    );
-                                                })),
-                                        ),
-                                ),
-                        )
-                    })
+                    // 顶栏：左侧作用范围胶囊（全局默认 + 单应用 / 多应用分组）+ 右侧轻量「抓窗/选应用」「+ 添加应用 / 分组」
+                    .child(scope_header_el)
+                    // 当前选中方案的已绑定应用胶囊管理栏（原地重命名 + 随时增删应用 + 启停/删除）
+                    .when_some(active_prof_el, |col, el| col.child(el))
+                    // 内联新建应用/多应用分组表单（支持多选进程 + 复制已有方案全部规则）
+                    .when_some(add_prof_el, |col, el| col.child(el))
                     .child(flat_divider(pal))
-                    // 细分隔线下方：单键映射 | 快捷键映射 | CapsLock 超键层 精致分段条 + 右侧主色「+ 新增映射规则」
+                    // 细分隔线下方：单键映射 | 快捷键映射 | CapsLock 超键层 精致分段条 + 右侧「从其他方案导入」「+ 新增映射规则」
                     .child(
                         h_dir()
                             .w_full()
@@ -1327,43 +1016,67 @@ impl SettingsAppView {
                                         this.rm_new_rule_open = false;
                                         this.rm_editing_rule_id = None;
                                         this.ui_strings.remove("rm_editing_idx");
+                                        this.clear_rm_group_transient_ui();
                                         cx.notify();
                                     }))
                                 })),
                             )
                             .child(
-                                std_button(
-                                    "rm-toggle-add",
-                                    if self.rm_new_rule_open { i18n::tr_zh_str("收起表单") } else { i18n::tr_zh_str("新增映射规则") },
-                                    BTN_H_COMPACT,
-                                )
-                                .flex_shrink_0()
-                                .when(!self.rm_new_rule_open, |b| b.primary())
-                                .when(self.rm_new_rule_open, |b| b.outline())
-                                .icon(t3k_btn_icon(if self.rm_new_rule_open { "x" } else { "plus" }))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.rm_new_rule_open = !this.rm_new_rule_open;
-                                    this.rm_editing_rule_id = None;
-                                    this.ui_strings.remove("rm_editing_idx");
-                                    if this.rm_new_rule_open {
-                                        this.rm_new_action_type = "key";
-                                        this.rm_new_only_no_mod = false;
-                                        this.rm_new_prog_hide = true;
-                                        this.rm_new_prog_admin = false;
-                                        this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
-                                        this.lazy_input(super::LazyInputSlot::RmFromKey).update(cx, |s, cx| s.set_value("", window, cx));
-                                        this.lazy_input(super::LazyInputSlot::RmToVal).update(cx, |s, cx| s.set_value("", window, cx));
-                                        lbl_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        cparam_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ppath_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        pargs_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        pdir_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        this.reset_remapper_macro_draft(window, cx);
-                                    }
-                                    cx.notify();
-                                })),
+                                h_dir()
+                                    .flex_shrink_0()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .when(!app_profiles.is_empty(), |row| {
+                                        row.child(
+                                            std_button(
+                                                "rm-toggle-import",
+                                                if import_open {
+                                                    i18n::t_or("", "收起导入", "Close Import")
+                                                } else {
+                                                    i18n::t_or("", "从其他方案导入", "Import from Profile")
+                                                },
+                                                BTN_H_COMPACT,
+                                            )
+                                            .outline()
+                                            .icon(t3k_btn_icon(if import_open { "x" } else { "folder-input" }))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let next_open = !this
+                                                    .ui_flags
+                                                    .get(UI_FLAG_IMPORT_OPEN)
+                                                    .copied()
+                                                    .unwrap_or(false);
+                                                this.ui_flags.insert(UI_FLAG_IMPORT_OPEN.into(), next_open);
+                                                this.ui_strings.remove(UI_STR_IMPORT_SEL);
+                                                if next_open {
+                                                    this.rm_new_rule_open = false;
+                                                }
+                                                cx.notify();
+                                            })),
+                                        )
+                                    })
+                                    .child(
+                                        std_button(
+                                            "rm-toggle-add",
+                                            if self.rm_new_rule_open { i18n::tr_zh_str("收起表单") } else { i18n::tr_zh_str("新增映射规则") },
+                                            BTN_H_COMPACT,
+                                        )
+                                        .flex_shrink_0()
+                                        .when(!self.rm_new_rule_open, |b| b.primary())
+                                        .when(self.rm_new_rule_open, |b| b.outline())
+                                        .icon(t3k_btn_icon(if self.rm_new_rule_open { "x" } else { "plus" }))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.rm_new_rule_open = !this.rm_new_rule_open;
+                                            if this.rm_new_rule_open {
+                                                this.ui_flags.insert(UI_FLAG_IMPORT_OPEN.into(), false);
+                                            }
+                                            this.reset_rm_rule_form(window, cx);
+                                            cx.notify();
+                                        })),
+                                    ),
                             ),
                     )
+                    // 按需展开：从其他方案批量勾选导入规则面板
+                    .when_some(import_rules_el, |col, el| col.child(el))
                     // CapsLock 超键层独立核心控制（与 Schema 已去重的 3 项完美衔接：enabled / tapAction / shiftCapsTogglesNative）
                     .when(active_tab == "caps", |col| {
                         col.child(
@@ -1683,7 +1396,8 @@ impl SettingsAppView {
                                                         cx.notify();
                                                     }))
                                                 })),
-                                        ),
+                                        )
+                                        .when_some(f13_from_bar, |box_c, el| box_c.child(el)),
                                 )
                                 // 校验提示 #5：Esc 绑定窗口管理内置命令安全提醒
                                 .when(esc_wm_warning, |box_c| {
@@ -1791,6 +1505,7 @@ impl SettingsAppView {
                                                     }))
                                                 })),
                                         )
+                                        .when_some(f13_to_bar, |box_c, el| box_c.child(el))
                                         .into_any_element(),
                                     "combo" => v_flex()
                                         .w_full()
@@ -1844,6 +1559,7 @@ impl SettingsAppView {
                                                     }))
                                                 })),
                                         )
+                                        .when_some(f13_to_bar, |box_c, el| box_c.child(el))
                                         .into_any_element(),
                                     "builtin" => v_flex()
                                         .w_full()
@@ -2259,17 +1975,7 @@ impl SettingsAppView {
                                                     next_rules.push(rule_obj);
                                                 }
 
-                                                this.rm_editing_rule_id = None;
-                                                this.ui_strings.remove("rm_editing_idx");
-                                                this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
-                                                this.lazy_input(super::LazyInputSlot::RmFromKey).update(cx, |s, cx| s.set_value("", window, cx));
-                                                this.lazy_input(super::LazyInputSlot::RmToVal).update(cx, |s, cx| s.set_value("", window, cx));
-                                                lbl_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                cparam_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                ppath_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                pargs_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                pdir_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                                this.reset_remapper_macro_draft(window, cx);
+                                                this.reset_rm_rule_form(window, cx);
                                                 this.rm_new_rule_open = false;
 
                                                 let patch = build_remap_rules_patch(s_idx_now, tab_now, next_rules, &profs_save);
@@ -2365,23 +2071,7 @@ impl SettingsAppView {
                                             .icon(t3k_btn_icon("plus"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.rm_new_rule_open = true;
-                                                this.rm_editing_rule_id = None;
-                                                this.ui_strings.remove("rm_editing_idx");
-                                                this.rm_new_action_type = "key";
-                                                this.rm_new_only_no_mod = false;
-                                                this.rm_new_prog_hide = true;
-                                                this.rm_new_prog_admin = false;
-                                                this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
-                                                this.lazy_input(super::LazyInputSlot::RmFromKey)
-                                                    .update(cx, |s, cx| s.set_value("", window, cx));
-                                                this.lazy_input(super::LazyInputSlot::RmToVal)
-                                                    .update(cx, |s, cx| s.set_value("", window, cx));
-                                                lbl_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
-                                                cparam_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
-                                                ppath_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
-                                                pargs_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
-                                                pdir_empty_new.update(cx, |s, cx| s.set_value("", window, cx));
-                                                this.reset_remapper_macro_draft(window, cx);
+                                                this.reset_rm_rule_form(window, cx);
                                                 cx.notify();
                                             })),
                                         )
@@ -2400,13 +2090,8 @@ impl SettingsAppView {
                                                 .icon(t3k_btn_icon("sparkles"))
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.rm_new_rule_open = true;
-                                                    this.rm_editing_rule_id = None;
-                                                    this.ui_strings.remove("rm_editing_idx");
-                                                    this.rm_new_action_type = "key";
+                                                    this.reset_rm_rule_form(window, cx);
                                                     this.rm_new_only_no_mod = true;
-                                                    this.rm_new_prog_hide = true;
-                                                    this.rm_new_prog_admin = false;
-                                                    this.ui_strings.insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
                                                     this.lazy_input(super::LazyInputSlot::RmFromKey)
                                                         .update(cx, |s, cx| s.set_value("Insert", window, cx));
                                                     this.lazy_input(super::LazyInputSlot::RmToVal)
@@ -2418,11 +2103,6 @@ impl SettingsAppView {
                                                             cx,
                                                         )
                                                     });
-                                                    cparam_empty_ex.update(cx, |s, cx| s.set_value("", window, cx));
-                                                    ppath_empty_ex.update(cx, |s, cx| s.set_value("", window, cx));
-                                                    pargs_empty_ex.update(cx, |s, cx| s.set_value("", window, cx));
-                                                    pdir_empty_ex.update(cx, |s, cx| s.set_value("", window, cx));
-                                                    this.reset_remapper_macro_draft(window, cx);
                                                     cx.notify();
                                                 })),
                                             )
@@ -2510,150 +2190,195 @@ impl SettingsAppView {
                                 let tval_ed = tval_raw.clone();
                                 let label_ed = label.clone();
                                 let rule_ed = rule.clone();
+                                let row_copy_key = format!("{s_idx_now}:{tab_now}:{i}");
+                                let row_copy_key_btn = row_copy_key.clone();
+                                let copy_target_bar = Self::render_rm_rule_copy_target_bar(
+                                    &row_copy_key,
+                                    &active_copy_row_key,
+                                    rule,
+                                    s_idx_now,
+                                    tab_now,
+                                    &global_key_rules,
+                                    &global_sc_rules,
+                                    &global_caps_rules,
+                                    &app_profiles,
+                                    pal,
+                                    cx,
+                                );
 
-                                div()
+                                v_flex()
                                     .w_full()
                                     .px(px(6.0))
                                     .py(px(8.0))
                                     .rounded(px(R_CONTROL))
                                     .when(i > 0, |r| r.border_t_1().border_color(pal.divider))
                                     .hover(move |s| s.bg(pal.wash))
-                                    .flex()
-                                    .when(is_narrow, |d| d.flex_col())
-                                    .when(!is_narrow, |d| d.flex_row_dir().items_center().justify_between())
-                                    .gap(px(8.0))
                                     .child(
-                                        h_dir()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(7.0))
-                                            .items_center()
-                                            .flex_wrap()
-                                            .child(if active_tab == "caps" {
-                                                kbd_combo(&format!("Caps+{trig}"), pal)
-                                            } else if active_tab == "shortcut" {
-                                                kbd_combo(&trig, pal)
-                                            } else {
-                                                kbd_cap(trig, pal)
-                                            })
-                                            .when(active_tab == "key" && only_no_mod, |r| r.child(micro_tag(i18n::tr_zh_str("仅单按"), false, pal)))
-                                            .child(lucide_svg(icon_chevron_forward(), 13.0).text_color(pal.text_muted))
-                                            .child(micro_tag(remap_target_type_label(&ttype), true, pal))
-                                            .child(if ttype == "key" || ttype == "combo" {
-                                                kbd_combo(&target_summary, pal).into_any_element()
-                                            } else {
-                                                truncated_text_with_tooltip(
-                                                    SharedString::from(format!("rm-rule-sum-{s_idx_now}-{tab_now}-{i}")),
-                                                    target_summary,
-                                                    crate::typography::TYPE_BODY,
-                                                    FontWeight::SEMIBOLD,
-                                                    if enabled { pal.text_primary } else { pal.text_muted },
-                                                )
-                                                .max_w(px(360.0))
-                                                .into_any_element()
-                                            })
-                                            .when(ttype == "program" && prog_run_mode == "toggle_or_run", |r| {
-                                                r.child(micro_tag(
-                                                    i18n::t_or_str("", "显隐切换", "Toggle Window"),
-                                                    false,
-                                                    pal,
-                                                ))
-                                            })
-                                            .when(ttype == "program" && prog_run_mode == "always_new", |r| {
-                                                r.child(micro_tag(i18n::tr_zh_str("每次新建实例"), false, pal))
-                                            })
-                                            .when(ttype == "program" && prog_hide, |r| r.child(micro_tag(i18n::tr_zh_str("无黑框"), false, pal)))
-                                            .when(ttype == "program" && prog_admin, |r| r.child(micro_tag(i18n::tr_zh_str("管理员"), false, pal)))
-                                            .when(show_label, |r| {
-                                                r.child(
-                                                    truncated_text_with_tooltip(
-                                                        SharedString::from(format!("rm-rule-lbl-{s_idx_now}-{tab_now}-{i}")),
-                                                        format!("· {label}"),
-                                                        crate::typography::TYPE_CAPTION,
-                                                        FontWeight::MEDIUM,
-                                                        pal.text_muted,
-                                                    )
-                                                    .max_w(px(280.0)),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        h_dir()
-                                            .gap(px(5.0))
-                                            .items_center()
-                                            .flex_shrink_0()
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .when(is_narrow, |d| d.flex_col())
+                                            .when(!is_narrow, |d| d.flex_row_dir().items_center().justify_between())
+                                            .gap(px(8.0))
                                             .child(
-                                                Switch::new(SharedString::from(format!("rm-sw-{s_idx_now}-{tab_now}-{i}")))
-                                                    .checked(enabled)
-                                                    .on_change(cx.listener(move |this, next_en, _, cx| {
-                                                        let mut next = rules_sw.clone();
-                                                        if let Some(obj) = next.get_mut(i).and_then(Value::as_object_mut) {
-                                                            obj.insert("enabled".into(), json!(*next_en));
-                                                        }
-                                                        let patch = build_remap_rules_patch(s_idx_now, tab_now, next, &profs_sw);
-                                                        this.invoke_host_action_and_refresh(
-                                                            "keyboardRemapper.updateSettings",
-                                                            patch,
-                                                            if *next_en { i18n::tr_zh_str("已启用该映射规则") } else { i18n::tr_zh_str("已停用该映射规则") },
-                                                            "keyboard_remapper",
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                            .child(
-                                                icon_button(
-                                                    SharedString::from(format!("rm-ed-{s_idx_now}-{tab_now}-{i}")),
-                                                    "pencil",
-                                                    i18n::tr_zh_str("编辑此规则"),
-                                                    BTN_H_COMPACT,
-                                                )
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.rm_editing_rule_id = Some(if rid.is_empty() {
-                                                        format!("idx-{i}")
+                                                h_dir()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(7.0))
+                                                    .items_center()
+                                                    .flex_wrap()
+                                                    .child(if active_tab == "caps" {
+                                                        kbd_combo(&format!("Caps+{trig}"), pal)
+                                                    } else if active_tab == "shortcut" {
+                                                        kbd_combo(&trig, pal)
                                                     } else {
-                                                        rid.clone()
-                                                    });
-                                                    this.ui_strings.insert("rm_editing_idx".into(), i.to_string());
-                                                    this.rm_new_rule_open = true;
-                                                    this.rm_new_action_type = ttype_static;
-                                                    this.rm_new_only_no_mod = only_no_mod;
-                                                    this.rm_new_prog_hide = prog_hide;
-                                                    this.rm_new_prog_admin = prog_admin;
-                                                    this.ui_strings.insert("rm_new_prog_run_mode".into(), prog_run_mode.into());
-                                                    this.lazy_input(super::LazyInputSlot::RmFromKey).update(cx, |s, cx| s.set_value(trig_ed.clone(), window, cx));
-                                                    this.lazy_input(super::LazyInputSlot::RmToVal).update(cx, |s, cx| s.set_value(tval_ed.clone(), window, cx));
-                                                    lbl_ed.update(cx, |s, cx| s.set_value(label_ed.clone(), window, cx));
-                                                    cparam_ed.update(cx, |s, cx| s.set_value(cparam.clone(), window, cx));
-                                                    ppath_ed.update(cx, |s, cx| s.set_value(prog_path.clone(), window, cx));
-                                                    pargs_ed.update(cx, |s, cx| s.set_value(prog_args.clone(), window, cx));
-                                                    pdir_ed.update(cx, |s, cx| s.set_value(prog_dir.clone(), window, cx));
-                                                    this.load_remapper_rule_extras(&rule_ed, window, cx);
-                                                    this.scroll_main_to_top();
-                                                    cx.notify();
-                                                })),
+                                                        kbd_cap(trig, pal)
+                                                    })
+                                                    .when(active_tab == "key" && only_no_mod, |r| r.child(micro_tag(i18n::tr_zh_str("仅单按"), false, pal)))
+                                                    .child(lucide_svg(icon_chevron_forward(), 13.0).text_color(pal.text_muted))
+                                                    .child(micro_tag(remap_target_type_label(&ttype), true, pal))
+                                                    .child(if ttype == "key" || ttype == "combo" {
+                                                        kbd_combo(&target_summary, pal).into_any_element()
+                                                    } else {
+                                                        truncated_text_with_tooltip(
+                                                            SharedString::from(format!("rm-rule-sum-{s_idx_now}-{tab_now}-{i}")),
+                                                            target_summary,
+                                                            crate::typography::TYPE_BODY,
+                                                            FontWeight::SEMIBOLD,
+                                                            if enabled { pal.text_primary } else { pal.text_muted },
+                                                        )
+                                                        .max_w(px(360.0))
+                                                        .into_any_element()
+                                                    })
+                                                    .when(ttype == "program" && prog_run_mode == "toggle_or_run", |r| {
+                                                        r.child(micro_tag(
+                                                            i18n::t_or_str("", "显隐切换", "Toggle Window"),
+                                                            false,
+                                                            pal,
+                                                        ))
+                                                    })
+                                                    .when(ttype == "program" && prog_run_mode == "always_new", |r| {
+                                                        r.child(micro_tag(i18n::tr_zh_str("每次新建实例"), false, pal))
+                                                    })
+                                                    .when(ttype == "program" && prog_hide, |r| r.child(micro_tag(i18n::tr_zh_str("无黑框"), false, pal)))
+                                                    .when(ttype == "program" && prog_admin, |r| r.child(micro_tag(i18n::tr_zh_str("管理员"), false, pal)))
+                                                    .when(show_label, |r| {
+                                                        r.child(
+                                                            truncated_text_with_tooltip(
+                                                                SharedString::from(format!("rm-rule-lbl-{s_idx_now}-{tab_now}-{i}")),
+                                                                format!("· {label}"),
+                                                                crate::typography::TYPE_CAPTION,
+                                                                FontWeight::MEDIUM,
+                                                                pal.text_muted,
+                                                            )
+                                                            .max_w(px(280.0)),
+                                                        )
+                                                    }),
                                             )
                                             .child(
-                                                ctrl_flat_trash_button(
-                                                    SharedString::from(format!("rm-del-{s_idx_now}-{tab_now}-{i}")),
-                                                    i18n::tr_zh_str("删除规则"),
-                                                    pal,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let mut next = rules_del.clone();
-                                                    if i < next.len() {
-                                                        next.remove(i);
-                                                    }
-                                                    let patch = build_remap_rules_patch(s_idx_now, tab_now, next, &profs_del);
-                                                    this.invoke_host_action_and_refresh(
-                                                        "keyboardRemapper.updateSettings",
-                                                        patch,
-                                                        i18n::tr_zh_str("已删除该条映射规则"),
-                                                        "keyboard_remapper",
-                                                        cx,
-                                                    );
-                                                })),
+                                                h_dir()
+                                                    .gap(px(5.0))
+                                                    .items_center()
+                                                    .flex_shrink_0()
+                                                    .child(
+                                                        Switch::new(SharedString::from(format!("rm-sw-{s_idx_now}-{tab_now}-{i}")))
+                                                            .checked(enabled)
+                                                            .on_change(cx.listener(move |this, next_en, _, cx| {
+                                                                let mut next = rules_sw.clone();
+                                                                if let Some(obj) = next.get_mut(i).and_then(Value::as_object_mut) {
+                                                                    obj.insert("enabled".into(), json!(*next_en));
+                                                                }
+                                                                let patch = build_remap_rules_patch(s_idx_now, tab_now, next, &profs_sw);
+                                                                this.invoke_host_action_and_refresh(
+                                                                    "keyboardRemapper.updateSettings",
+                                                                    patch,
+                                                                    if *next_en { i18n::tr_zh_str("已启用该映射规则") } else { i18n::tr_zh_str("已停用该映射规则") },
+                                                                    "keyboard_remapper",
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                    )
+                                                    .when(!app_profiles.is_empty(), |row| {
+                                                        row.child(
+                                                            icon_button(
+                                                                SharedString::from(format!("rm-cp-{s_idx_now}-{tab_now}-{i}")),
+                                                                "copy",
+                                                                i18n::t_or("", "复制到其他方案", "Copy to another profile"),
+                                                                BTN_H_COMPACT,
+                                                            )
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                let cur = this
+                                                                    .ui_strings
+                                                                    .get(UI_STR_COPY_RULE_KEY)
+                                                                    .map(String::as_str);
+                                                                if cur == Some(row_copy_key_btn.as_str()) {
+                                                                    this.ui_strings.remove(UI_STR_COPY_RULE_KEY);
+                                                                } else {
+                                                                    this.ui_strings.insert(
+                                                                        UI_STR_COPY_RULE_KEY.into(),
+                                                                        row_copy_key_btn.clone(),
+                                                                    );
+                                                                }
+                                                                cx.notify();
+                                                            })),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        icon_button(
+                                                            SharedString::from(format!("rm-ed-{s_idx_now}-{tab_now}-{i}")),
+                                                            "pencil",
+                                                            i18n::tr_zh_str("编辑此规则"),
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                            this.rm_editing_rule_id = Some(if rid.is_empty() {
+                                                                format!("idx-{i}")
+                                                            } else {
+                                                                rid.clone()
+                                                            });
+                                                            this.ui_strings.insert("rm_editing_idx".into(), i.to_string());
+                                                            this.rm_new_rule_open = true;
+                                                            this.rm_new_action_type = ttype_static;
+                                                            this.rm_new_only_no_mod = only_no_mod;
+                                                            this.rm_new_prog_hide = prog_hide;
+                                                            this.rm_new_prog_admin = prog_admin;
+                                                            this.ui_strings.insert("rm_new_prog_run_mode".into(), prog_run_mode.into());
+                                                            this.lazy_input(super::LazyInputSlot::RmFromKey).update(cx, |s, cx| s.set_value(trig_ed.clone(), window, cx));
+                                                            this.lazy_input(super::LazyInputSlot::RmToVal).update(cx, |s, cx| s.set_value(tval_ed.clone(), window, cx));
+                                                            lbl_ed.update(cx, |s, cx| s.set_value(label_ed.clone(), window, cx));
+                                                            cparam_ed.update(cx, |s, cx| s.set_value(cparam.clone(), window, cx));
+                                                            ppath_ed.update(cx, |s, cx| s.set_value(prog_path.clone(), window, cx));
+                                                            pargs_ed.update(cx, |s, cx| s.set_value(prog_args.clone(), window, cx));
+                                                            pdir_ed.update(cx, |s, cx| s.set_value(prog_dir.clone(), window, cx));
+                                                            this.load_remapper_rule_extras(&rule_ed, window, cx);
+                                                            this.scroll_main_to_top();
+                                                            cx.notify();
+                                                        })),
+                                                    )
+                                                    .child(
+                                                        ctrl_flat_trash_button(
+                                                            SharedString::from(format!("rm-del-{s_idx_now}-{tab_now}-{i}")),
+                                                            i18n::tr_zh_str("删除规则"),
+                                                            pal,
+                                                        )
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut next = rules_del.clone();
+                                                            if i < next.len() {
+                                                                next.remove(i);
+                                                            }
+                                                            let patch = build_remap_rules_patch(s_idx_now, tab_now, next, &profs_del);
+                                                            this.invoke_host_action_and_refresh(
+                                                                "keyboardRemapper.updateSettings",
+                                                                patch,
+                                                                i18n::tr_zh_str("已删除该条映射规则"),
+                                                                "keyboard_remapper",
+                                                                cx,
+                                                            );
+                                                        })),
+                                                    ),
                                             ),
                                     )
+                                    .when_some(copy_target_bar, |col, bar| col.child(bar))
                             }))
                             .into_any_element()
                     }),

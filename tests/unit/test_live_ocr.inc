@@ -6052,3 +6052,317 @@ TEST(OcrIssue454GovernanceTest, SlowGpuDetectionThresholdsAndIssue454Sample) {
     EXPECT_TRUE(shouldDemoteSlowGpuByBenchmark(14000, 650, 410));  // 慢 GPU：编译 > 6s 且推理也不如 CPU
     EXPECT_FALSE(shouldDemoteSlowGpuByBenchmark(8400, 2900, 0));   // CPU 测速无效时不盲目淘汰
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #463 防回退单测：OCR 工作台右侧文本区「译文 / 原文」切换与就地翻译状态机
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(OcrTextPaneTranslationIssue463Test, PureStateMachineTransitionsCacheInvalidationAndStaleRequestRejection) {
+    using namespace tools3000::ocr;
+
+    OcrTextPaneTranslationState st{};
+    EXPECT_FALSE(st.showingTranslated);
+    EXPECT_FALSE(st.inFlight);
+    EXPECT_FALSE(st.hasFreshCacheFor("Hello world"));
+
+    // 1. 发起第 1 次翻译请求并校验过期 requestId 丢弃
+    const uint64_t req1 = st.beginRequest("Hello world");
+    EXPECT_TRUE(st.inFlight);
+    EXPECT_TRUE(st.isCurrentRequest(req1));
+    EXPECT_FALSE(st.isCurrentRequest(req1 + 1));
+    EXPECT_FALSE(st.completeRequest(req1 + 99, "Stale", L"ZH"));
+    EXPECT_TRUE(st.inFlight);
+    EXPECT_FALSE(st.showingTranslated);
+
+    // 2. 有效 requestId 完成进入译文态，且缓存对相同原文有效、对修改后原文自动失效
+    ASSERT_TRUE(st.completeRequest(req1, "你好世界", L"简中"));
+    EXPECT_FALSE(st.inFlight);
+    EXPECT_TRUE(st.showingTranslated);
+    EXPECT_EQ(st.translatedText, "你好世界");
+    EXPECT_EQ(st.targetLangLabel, L"简中");
+    EXPECT_TRUE(st.hasFreshCacheFor("Hello world"));
+    EXPECT_FALSE(st.hasFreshCacheFor("Hello world edited"));
+
+    // 3. 复用顶栏原位译文判定：未编辑时允许 0ms 复用，用户手工修改后绝不拿旧译文糊弄
+    EXPECT_TRUE(OcrTextPaneTranslationState::canReuseWorkbenchTranslation(
+        "Hello world", "Hello world", false, "你好世界"));
+    EXPECT_TRUE(OcrTextPaneTranslationState::canReuseWorkbenchTranslation(
+        "Hello world merged", "Hello\nworld", false, "你好世界"));
+    EXPECT_FALSE(OcrTextPaneTranslationState::canReuseWorkbenchTranslation(
+        "Hello world edited", "Hello world", true, "你好世界"));
+    EXPECT_FALSE(OcrTextPaneTranslationState::canReuseWorkbenchTranslation(
+        "Hello world", "Hello world", false, ""));
+
+    // 4. 发起第 2 次请求期间被 reset()（如切历史/重新识别/关窗）：旧回调彻底失效丢弃
+    const uint64_t req2 = st.beginRequest("Second text");
+    EXPECT_GT(req2, req1);
+    st.reset();
+    EXPECT_FALSE(st.inFlight);
+    EXPECT_FALSE(st.showingTranslated);
+    EXPECT_FALSE(st.isCurrentRequest(req2));
+    EXPECT_FALSE(st.completeRequest(req2, "Late stale result", L"简中"));
+    EXPECT_FALSE(st.failRequest(req2));
+    EXPECT_TRUE(st.translatedText.empty());
+}
+
+TEST(OcrTextPaneTranslationIssue463Test, TextPaneTranslateToggleEditCacheInvalidationStaleDiscardAndCopy) {
+    using namespace tools3000::ocr;
+
+    auto& win = OcrResultWindow::instance();
+    struct ScopedWinCleanup {
+        OcrResultWindow& w;
+        ~ScopedWinCleanup() { w.cleanup(); }
+    } cleanupGuard{win};
+
+    int translateTextCalls = 0;
+    uint64_t lastReqId = 0;
+    std::string lastSourceText;
+    OcrWorkbenchPayload::TextTranslateDeliverFn pendingDeliver;
+
+    OcrWorkbenchPayload payload{};
+    payload.sourceImage = cv::Mat(180, 360, CV_8UC4, cv::Scalar(246, 248, 252, 255));
+    payload.lines = {
+        {"Hello world", 0.99f, cv::Rect(12, 14, 180, 22)},
+        {"Second line", 0.99f, cv::Rect(12, 46, 180, 22)},
+    };
+    payload.fullText = "Hello world\nSecond line";
+    payload.onRequestTranslateText = [&](uint64_t reqId,
+                                         const std::string& srcUtf8,
+                                         const std::string& /*targetLang*/,
+                                         OcrWorkbenchPayload::TextTranslateDeliverFn deliver) {
+        ++translateTextCalls;
+        lastReqId = reqId;
+        lastSourceText = srcUtf8;
+        pendingDeliver = std::move(deliver);
+    };
+
+    win.showWorkbenchResult(payload);
+    win.setViewMode(OcrViewMode::Split, false);
+    ASSERT_TRUE(win.canUseTextPaneTranslate());
+    EXPECT_FALSE(win.isTextPaneShowingTranslated());
+    EXPECT_FALSE(win.isTextPaneTranslating());
+    EXPECT_EQ(win.effectiveCopyTextUtf8(), "Hello world\nSecond line");
+
+    // 1. 先对原文做手工微调，验证进入译文再切回原文后编辑 100% 保留
+    win.setSelectionRange({0, 11}, {0, 11});
+    win.insertTextAtCaret(L"!");
+    ASSERT_EQ(win.currentTextUtf8(), "Hello world!\nSecond line");
+    EXPECT_EQ(win.effectiveCopyTextUtf8(), "Hello world!\nSecond line");
+
+    // 2. 点击译文按钮：触发独立文本翻译并进入翻译中态，重入点击不重复发请求
+    ASSERT_TRUE(win.toggleTextPaneTranslation());
+    EXPECT_EQ(translateTextCalls, 1);
+    EXPECT_EQ(lastSourceText, "Hello world!\nSecond line");
+    EXPECT_TRUE(win.isTextPaneTranslating());
+    EXPECT_FALSE(win.isTextPaneShowingTranslated());
+    EXPECT_TRUE(win.toggleTextPaneTranslation());
+    EXPECT_EQ(translateTextCalls, 1);
+
+    // 翻译中态离屏渲染（含宽窗与窄窗自动折行）零崩溃验证
+    EXPECT_FALSE(win.renderToBgraForTest(920, 560).empty());
+    EXPECT_FALSE(win.renderToBgraForTest(680, 480).empty());
+
+    // 3. 投递异步译文：自动切入译文态，复制全文返回译文
+    ASSERT_TRUE(static_cast<bool>(pendingDeliver));
+    pendingDeliver(true, "你好世界！\n第二行内容", L"简中", {});
+    tools3000::core::MainThreadDispatcher::instance().drain();
+
+    EXPECT_FALSE(win.isTextPaneTranslating());
+    EXPECT_TRUE(win.isTextPaneShowingTranslated());
+    EXPECT_EQ(win.currentTextUtf8(), "你好世界！\n第二行内容");
+    EXPECT_EQ(win.effectiveCopyTextUtf8(), "你好世界！\n第二行内容");
+
+    // 4. 译文态下支持划选、编辑、查找替换与简繁转换，且复制全文实时反映译文修改
+    win.setSelectionRange({0, 0}, {0, 4});
+    EXPECT_EQ(win.selectedTextUtf8(), "你好世界");
+    EXPECT_EQ(win.effectiveCopyTextUtf8(), "你好世界");
+    win.clearSelection();
+    EXPECT_TRUE(win.applyRegexReplace("第二行内容", "第二行译文"));
+    EXPECT_EQ(win.effectiveCopyTextUtf8(), "你好世界！\n第二行译文");
+    EXPECT_TRUE(win.applyChineseScriptConvert());
+    const std::string convertedTrans = win.currentTextUtf8();
+    EXPECT_NE(convertedTrans, "你好世界！\n第二行译文");
+    EXPECT_EQ(win.effectiveCopyTextUtf8(), convertedTrans);
+
+    // 译文态离屏渲染（Split 与 Text 视图）零崩溃验证
+    EXPECT_FALSE(win.renderToBgraForTest(920, 560).empty());
+    win.setViewMode(OcrViewMode::Text, false);
+    EXPECT_FALSE(win.renderToBgraForTest(540, 440).empty());
+    win.setViewMode(OcrViewMode::Split, false);
+
+    // 5. 切回原文态：无损还原此前的原文编辑内容，复制全文切回原文
+    ASSERT_TRUE(win.toggleTextPaneTranslation());
+    EXPECT_FALSE(win.isTextPaneShowingTranslated());
+    EXPECT_EQ(win.currentTextUtf8(), "Hello world!\nSecond line");
+    EXPECT_EQ(win.effectiveCopyTextUtf8(), "Hello world!\nSecond line");
+    EXPECT_TRUE(win.canUndoEdit());
+
+    // 6. 原文未改再次点击译文：0ms 瞬切回缓存译文（不触发新请求，且保留译文态简繁/编辑）
+    ASSERT_TRUE(win.toggleTextPaneTranslation());
+    EXPECT_EQ(translateTextCalls, 1);
+    EXPECT_TRUE(win.isTextPaneShowingTranslated());
+    EXPECT_EQ(win.currentTextUtf8(), convertedTrans);
+
+    // 7. 切回原文并修改原文：再点译文智能失效旧缓存并发起新一轮翻译最新内容
+    ASSERT_TRUE(win.toggleTextPaneTranslation());
+    win.setSelectionRange({1, 11}, {1, 11});
+    win.insertTextAtCaret(L" updated");
+    ASSERT_EQ(win.currentTextUtf8(), "Hello world!\nSecond line updated");
+    ASSERT_TRUE(win.toggleTextPaneTranslation());
+    EXPECT_EQ(translateTextCalls, 2);
+    EXPECT_EQ(lastSourceText, "Hello world!\nSecond line updated");
+    EXPECT_TRUE(win.isTextPaneTranslating());
+    auto staleDeliver = std::move(pendingDeliver);
+
+    // 8. 请求未回期间切换新工作台载荷（模拟切历史/重新识别）：过期回调必须被静默丢弃绝不串味
+    OcrWorkbenchPayload nextPayload{};
+    nextPayload.sourceImage = cv::Mat(120, 260, CV_8UC4, cv::Scalar(240, 240, 240, 255));
+    nextPayload.lines = {{"Fresh capture", 0.99f, cv::Rect(10, 10, 120, 20)}};
+    nextPayload.fullText = "Fresh capture";
+    nextPayload.initialTranslation.translatedText = "顶栏现成译文";
+    nextPayload.initialTranslation.targetLangLabel = L"简中";
+    int nextCalls = 0;
+    nextPayload.onRequestTranslateText = [&](uint64_t, const std::string&, const std::string&,
+                                             OcrWorkbenchPayload::TextTranslateDeliverFn deliver) {
+        ++nextCalls;
+        deliver(true, "重译后的新译文", L"简中", {});
+    };
+    win.showWorkbenchResult(nextPayload);
+    win.setViewMode(OcrViewMode::Split, false);
+
+    // 迟到的旧请求回调到达 -> 必须被 requestId 拦截丢弃
+    ASSERT_TRUE(static_cast<bool>(staleDeliver));
+    staleDeliver(true, "STALE_SHOULD_NOT_APPEAR", L"简中", {});
+    tools3000::core::MainThreadDispatcher::instance().drain();
+    EXPECT_FALSE(win.isTextPaneShowingTranslated());
+    EXPECT_EQ(win.currentTextUtf8(), "Fresh capture");
+
+    // 9. 0ms 复用顶栏已有译文：原文未改时点「译文」不触发网络回调直接切入译文
+    ASSERT_TRUE(win.toggleTextPaneTranslation());
+    EXPECT_EQ(nextCalls, 0);
+    EXPECT_TRUE(win.isTextPaneShowingTranslated());
+    EXPECT_EQ(win.currentTextUtf8(), "顶栏现成译文");
+    EXPECT_EQ(win.effectiveCopyTextUtf8(), "顶栏现成译文");
+
+    // 切回原文并编辑后再点「译文」：不再复用过时顶栏译文，重新调用 onRequestTranslateText
+    ASSERT_TRUE(win.toggleTextPaneTranslation());
+    win.setSelectionRange({0, 13}, {0, 13});
+    win.insertTextAtCaret(L" v2");
+    ASSERT_TRUE(win.toggleTextPaneTranslation());
+    tools3000::core::MainThreadDispatcher::instance().drain();
+    EXPECT_EQ(nextCalls, 1);
+    EXPECT_TRUE(win.isTextPaneShowingTranslated());
+    EXPECT_EQ(win.currentTextUtf8(), "重译后的新译文");
+
+    // 10. 仅注入 onRequestTranslate（无 onRequestTranslateText）时自动回退复用原位翻译回调
+    int fallbackCalls = 0;
+    OcrWorkbenchPayload fallbackPayload{};
+    fallbackPayload.fullText = "Fallback text only";
+    fallbackPayload.onRequestTranslate = [&](uint64_t, const std::string&,
+                                             OcrWorkbenchPayload::TranslateDeliverFn deliver) {
+        ++fallbackCalls;
+        OcrWorkbenchTranslation tr{};
+        tr.translatedText = "回退链路译文";
+        tr.targetLangLabel = L"简中";
+        deliver(true, std::move(tr), {});
+    };
+    win.showWorkbenchResult(fallbackPayload);
+    ASSERT_TRUE(win.canUseTextPaneTranslate());
+    ASSERT_TRUE(win.toggleTextPaneTranslation());
+    tools3000::core::MainThreadDispatcher::instance().drain();
+    EXPECT_EQ(fallbackCalls, 1);
+    EXPECT_TRUE(win.isTextPaneShowingTranslated());
+    EXPECT_EQ(win.effectiveCopyTextUtf8(), "回退链路译文");
+}
+
+TEST(OcrResultWindowImeStateTest, TracksTextInputActiveAcrossBrowseCaretFindReplaceAndInlineBlockEdit) {
+    using namespace tools3000::ocr;
+
+    auto& win = OcrResultWindow::instance();
+    struct CleanupGuard {
+        OcrResultWindow& w;
+        ~CleanupGuard() { w.cleanup(); }
+    } cleanupGuard{win};
+
+    // 1. 纯文本默认浏览态：isTextInputActive() 必须为 false（0 第三方 IME 注入）
+    win.showResult("Alpha line\r\nBeta line");
+    EXPECT_FALSE(win.isTextInputActive());
+
+    // 2. 打开/关闭查找替换条：精准切入/退出文本输入态
+    win.toggleFindReplaceBar(true);
+    EXPECT_TRUE(win.isTextInputActive());
+    win.toggleFindReplaceBar(false);
+    EXPECT_FALSE(win.isTextInputActive());
+
+    // 3. 文本区光标编辑态：输入/删改置位 true，清空选区与光标后立刻恢复 false
+    win.setSelectionRange({0, 5}, {0, 5});
+    win.insertTextAtCaret(L"!");
+    EXPECT_TRUE(win.isTextInputActive());
+    win.clearSelection();
+    EXPECT_FALSE(win.isTextInputActive());
+
+    // 4. 原位译图译文块内联编辑态：双击/进入改译文时 true，提交或取消后恢复 false
+    OcrWorkbenchPayload payload{};
+    payload.sourceImage = cv::Mat(120, 240, CV_8UC3, cv::Scalar(32, 36, 44));
+    payload.fullText = "Hello";
+    payload.autoOpenTranslated = true;
+    payload.initialTranslation.translatedImage = payload.sourceImage.clone();
+    payload.initialTranslation.translatedText = "你好";
+    OcrResult blk{};
+    blk.text = "你好";
+    blk.box = cv::Rect(10, 10, 100, 30);
+    payload.initialTranslation.translatedBlocks.push_back(blk);
+
+    win.showWorkbenchResult(payload);
+    EXPECT_FALSE(win.isTextInputActive());
+    ASSERT_TRUE(win.beginEditTranslatedBlock(0));
+    EXPECT_TRUE(win.isTextInputActive());
+    win.cancelEditTranslatedBlock();
+    EXPECT_FALSE(win.isTextInputActive());
+
+    ASSERT_TRUE(win.beginEditTranslatedBlock(0));
+    EXPECT_TRUE(win.isTextInputActive());
+    ASSERT_TRUE(win.commitEditTranslatedBlock("你好世界"));
+    EXPECT_FALSE(win.isTextInputActive());
+}
+
+TEST(OcrResultWindowLoadingSessionTest, HideAndCleanupInvalidateInFlightLoadingTokenAndReleaseGdiSurface) {
+    using namespace tools3000::ocr;
+
+    auto& win = OcrResultWindow::instance();
+    struct CleanupGuard {
+        OcrResultWindow& w;
+        ~CleanupGuard() { w.cleanup(); }
+    } cleanupGuard{win};
+
+    // 1. 0 令牌恒为无效；开启新会话返回单调递增令牌并使旧令牌失效
+    EXPECT_FALSE(win.isLoadingSessionActive(0));
+    const uint64_t tok1 = win.beginLoadingSession();
+    ASSERT_NE(tok1, 0u);
+    EXPECT_TRUE(win.isLoadingSessionActive(tok1));
+
+    const uint64_t tok2 = win.beginLoadingSession();
+    EXPECT_GT(tok2, tok1);
+    EXPECT_FALSE(win.isLoadingSessionActive(tok1));
+    EXPECT_TRUE(win.isLoadingSessionActive(tok2));
+
+    // 2. 展示加载窗分配 GDI DIB 后，用户通过 WM_CLOSE 主动关闭 -> 令牌立即失效且 3 个 GDI 表面资源完全释放
+    cv::Mat preview(180, 320, CV_8UC3, cv::Scalar(40, 44, 52));
+    win.showWorkbenchLoading(preview);
+    ASSERT_NE(win.hwnd(), nullptr);
+    EXPECT_TRUE(win.isLoadingSessionActive(tok2));
+    EXPECT_TRUE(win.hasAllocatedSurfaceForTest());
+
+    SendMessageW(win.hwnd(), WM_CLOSE, 0, 0);
+    EXPECT_FALSE(win.isLoadingSessionActive(tok2))
+        << "Closing the OCR loading window via WM_CLOSE must invalidate in-flight loading session token";
+    EXPECT_FALSE(IsWindowVisible(win.hwnd()));
+    EXPECT_FALSE(win.hasAllocatedSurfaceForTest())
+        << "Closing OcrResultWindow must immediately release screenDc/memoryDc/DIB GDI surface";
+
+    // 3. cleanup() 同样必须使所有在途会话令牌失效
+    const uint64_t tok3 = win.beginLoadingSession();
+    EXPECT_TRUE(win.isLoadingSessionActive(tok3));
+    win.cleanup();
+    EXPECT_FALSE(win.isLoadingSessionActive(tok3));
+}

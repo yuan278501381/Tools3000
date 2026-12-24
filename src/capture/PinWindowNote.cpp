@@ -34,9 +34,15 @@ void PinWindow::setNoteUtf8(std::string_view noteUtf8, bool broadcastSync) {
 
 void PinWindow::setNoteOrigin(uint64_t clipboardItemId, std::string imageContentHash,
                               std::string_view initialNoteUtf8, bool broadcastSync) {
+    const bool originChanged =
+        (m_sourceClipboardItemId != clipboardItemId) || (m_imageContentHash != imageContentHash);
     m_sourceClipboardItemId = clipboardItemId;
     m_imageContentHash = std::move(imageContentHash);
+    const std::string prevNote = m_noteUtf8;
     setNoteUtf8(initialNoteUtf8, broadcastSync);
+    if (originChanged && m_noteUtf8 == prevNote) {
+        PinSessionStore::instance().scheduleSave();
+    }
 }
 
 void PinWindow::openNoteEditor() {

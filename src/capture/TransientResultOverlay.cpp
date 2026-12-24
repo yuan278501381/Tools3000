@@ -5,6 +5,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/TransientResultOverlay.h"
+#include "core/utils/SharedGpuContext.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/OcrPresentationPolicy.h"
 #include "capture/TextReplaceEngine.h"
@@ -24,9 +25,12 @@
 #include "ocr/DeepOcrEngine.h"
 #include "ocr/OcrModelGuidePolicy.h"
 
+#include <imm.h>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <windowsx.h>
+
+#pragma comment(lib, "imm32.lib")
 
 #include <algorithm>
 #include <chrono>
@@ -460,6 +464,7 @@ bool TransientResultOverlay::initWindow() {
         LOG_ERROR("TransientResultOverlay window creation failed, error={}", GetLastError());
         return false;
     }
+    ImmAssociateContextEx(m_hwnd, nullptr, 0);
     SetWindowDisplayAffinity(m_hwnd, WDA_NONE);
     if (!createResources()) {
         DestroyWindow(m_hwnd);
@@ -475,8 +480,7 @@ bool TransientResultOverlay::initWindow() {
 }
 
 bool TransientResultOverlay::createResources() {
-    if (!m_d2dFactory && FAILED(D2D1CreateFactory(
-            D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf()))) {
+    if (!m_d2dFactory && FAILED(tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf()))) {
         return false;
     }
     if (!m_dwriteFactory && FAILED(DWriteCreateFactory(

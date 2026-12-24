@@ -2215,6 +2215,10 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                 handleHoverMenuTimer(hwnd);
                 return 0;
             }
+            if (this && wParam == SELECTION_QR_DEBOUNCE_TIMER_ID) {
+                handleSelectionQrDebounceTimer(hwnd);
+                return 0;
+            }
             if (this && wParam == RENDER_TIMER_ID) {
                 if (m_state->isFadingOut) {
                     DWORD elapsed = GetTickCount() - m_state->fadeOutStart;

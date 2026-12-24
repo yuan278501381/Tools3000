@@ -84,15 +84,19 @@ pub(super) fn classify_feedback_status(
     }
 }
 
-/// 将 ISO-8601 UTC 时间字符串精简为人类友好的 `YYYY-MM-DD HH:MM` 紧凑格式（零第三方依赖）
+/// 将 ISO-8601 UTC 时间字符串转换至系统本地时区并精简为人类友好的 `YYYY-MM-DD HH:MM` 紧凑格式
 pub(super) fn format_feedback_timestamp_short(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.len() >= 16 && trimmed.as_bytes().get(10) == Some(&b'T') {
-        format!("{} {}", &trimmed[..10], &trimmed[11..16])
-    } else if trimmed.len() >= 10 {
-        trimmed[..10].to_string()
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let localized = crate::views::settings_view::pages_system::format_utc_iso_or_http_to_local(trimmed);
+    if localized.len() >= 16 && localized.as_bytes().get(10) == Some(&b' ') {
+        localized[..16].to_string()
+    } else if localized.len() >= 10 {
+        localized[..10].to_string()
     } else {
-        String::new()
+        localized
     }
 }
 
@@ -1116,9 +1120,13 @@ mod tests {
             FeedbackStatusKind::NotPlanned
         );
 
+        let expected_local =
+            crate::views::settings_view::pages_system::format_utc_iso_or_http_to_local(
+                "2026-12-20T09:45:12Z",
+            );
         assert_eq!(
             format_feedback_timestamp_short("2026-12-20T09:45:12Z"),
-            "2026-12-20 09:45"
+            expected_local[..16]
         );
         assert_eq!(format_feedback_timestamp_short("2026-12-20"), "2026-12-20");
         assert_eq!(format_feedback_timestamp_short(""), "");

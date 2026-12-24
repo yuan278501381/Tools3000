@@ -8091,7 +8091,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tools3000_cli"
-version = "1.7.17"
+version = "1.7.18"
 
 [[package]]
 name = "tools3000_clipboard_rs"
@@ -8099,7 +8099,7 @@ version = "0.1.0"
 
 [[package]]
 name = "tools3000_clipboard_ui"
-version = "1.7.17"
+version = "1.7.18"
 dependencies = [
  "raw-window-handle",
  "serde",
@@ -8115,7 +8115,7 @@ version = "0.1.0"
 
 [[package]]
 name = "tools3000_design_tokens"
-version = "1.7.17"
+version = "1.7.18"
 dependencies = [
  "serde",
  "windows 0.58.0",
@@ -8123,7 +8123,7 @@ dependencies = [
 
 [[package]]
 name = "tools3000_gpui_host"
-version = "1.7.17"
+version = "1.7.18"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -8143,7 +8143,7 @@ dependencies = [
 
 [[package]]
 name = "tools3000_ipc_client"
-version = "1.7.17"
+version = "1.7.18"
 dependencies = [
  "serde",
  "serde_json",
@@ -8156,7 +8156,7 @@ version = "0.2.0"
 
 [[package]]
 name = "tools3000_picasa_viewer"
-version = "1.7.17"
+version = "1.7.18"
 dependencies = [
  "flate2",
  "gif 0.13.3",
@@ -8168,7 +8168,7 @@ dependencies = [
 
 [[package]]
 name = "tools3000_settings_model"
-version = "1.7.17"
+version = "1.7.18"
 dependencies = [
  "serde",
  "serde_json",
@@ -8177,16 +8177,17 @@ dependencies = [
 
 [[package]]
 name = "tools3000_todo_engine"
-version = "1.7.17"
+version = "1.7.18"
 dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "tools3000_win32_shell",
 ]
 
 [[package]]
 name = "tools3000_win32_shell"
-version = "1.7.17"
+version = "1.7.18"
 dependencies = [
  "serde",
  "windows 0.58.0",
@@ -8194,11 +8195,12 @@ dependencies = [
 
 [[package]]
 name = "tools3000_window_kit"
-version = "1.7.17"
+version = "1.7.18"
 dependencies = [
  "raw-window-handle",
  "slint",
  "slint-build",
+ "tools3000_win32_shell",
  "windows 0.58.0",
 ]
 

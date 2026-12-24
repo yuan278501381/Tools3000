@@ -8,8 +8,10 @@
 
 #include "capture/StudioTimeline.h"
 #include "capture/StudioAudioPlayer.h"
+#include "capture/StudioSessionStore.h"
 #include "capture/StudioVideoCompositor.h"
 #include "capture/StudioSingleLineEditor.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/WindowImeGuard.h"
 
 #include <windows.h>
@@ -48,6 +50,14 @@ public:
         int bitrateMbps,
         CompletionHandler onFinished = nullptr,
         std::vector<cv::Mat> preloadedDeck = {});
+
+    /// 从崩溃恢复工程快照无损恢复演播室会话（还原切片、倍速、运镜、标注、水印、画布参数、导出选项与播放头）
+    bool showRecoveredSession(
+        StudioRecoverySession&& session,
+        CompletionHandler onFinished = nullptr);
+
+    /// 启动时自动检测并恢复上次异常退出的未完成录屏演播室工程（TOOLS3000_TEST_MODE=1 时静默跳过）
+    bool tryRecoverPendingSessionOnStartup(CompletionHandler onFinished = nullptr);
 
     /// 关闭窗口并安全回收后台导出线程、STA 选图线程与预览帧工作集
     void shutdown();
@@ -95,6 +105,13 @@ private:
         std::vector<StudioZoomSegment> zoomSegments;
         std::vector<StudioAnnotationItem> annotations;
         double playheadKeptSec = 0.0;
+    };
+
+    struct RestoredSessionOverride {
+        std::vector<StudioVideoClip> videoClips;
+        double playheadKeptSec = 0.0;
+        StudioExportOptions exportOpts{};
+        double recordedDurationSec = 0.0;
     };
 
     enum class LeftRailTab : int {
@@ -185,6 +202,18 @@ private:
     void cycleSelectedClipSpeed();
     double currentDisplayedSourceSec() const noexcept;
     void requestImmediatePreviewRefresh(bool forceNow = false);
+    bool showSessionInternal(
+        const std::string& rawVideoPathUtf8,
+        StudioTimelineData timeline,
+        const StudioRenderConfig& initialConfig,
+        int bitrateMbps,
+        CompletionHandler onFinished,
+        std::vector<cv::Mat> preloadedDeck,
+        const RestoredSessionOverride* restored);
+    std::optional<StudioRecoverySession> buildRecoverySessionSnapshot() const;
+    void scheduleAutoSaveRecovery();
+    void flushRecoverySessionNow();
+    void notifyEditAndRefresh(bool forceNow = true);
 
     void resequenceAutoStepBadges();
     void insertAnnotationCardPreset(int cardIndex, const float* dropNormX = nullptr, const float* dropNormY = nullptr);
@@ -230,7 +259,7 @@ private:
     void finishExportedSessionAndClose();
     void closeOrKeepBySessionState();
     void requestCloseWithConfirm();
-    void keepOriginalAndClose();
+    void keepOriginalAndClose(bool preserveRecovery = false);
     void discardOriginalAndClose();
     void closeSessionAndCleanup();
     void handleRenderTargetUnavailable(const char* stage, HRESULT hr);
@@ -264,6 +293,7 @@ private:
     std::string m_rawVideoPath;
     std::string m_masterVideoPath; // 会话期只读无壁纸纯净母带路径（同名导出前自动原子隔离保护）
     bool m_masterIsIsolatedTemp = false;
+    bool m_suppressAutoSave = false;
     StudioTimelineData m_timeline;
     StudioRenderConfig m_config;
     int m_bitrateMbps = 10;
@@ -423,7 +453,7 @@ private:
     // 独立异步 STA 文件选择线程状态
     std::atomic<bool> m_fileDialogInFlight{false};
     std::mutex m_fileDialogMutex;
-    std::thread m_fileDialogWorker;
+    tools3000::core::ReapableThreadSlot m_fileDialogWorker;
     std::wstring m_pendingCustomBgWide;
     std::wstring m_pendingWatermarkImgWide;
     std::wstring m_pendingExportDirWide;
@@ -459,7 +489,7 @@ private:
     std::atomic<bool> m_exporting{false};
     std::atomic<bool> m_cancelExport{false};
     std::atomic<double> m_exportProgress{0.0};
-    std::thread m_exportWorker;
+    tools3000::core::ReapableThreadSlot m_exportWorker;
     std::mutex m_exportMutex;
 
     // Direct2D / DirectWrite 渲染资源与当前页 28 槽正方形背景缩略图缓存

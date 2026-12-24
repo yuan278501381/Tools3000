@@ -17,6 +17,7 @@
 #ifndef TOOLS3000_CAPTURE_PINMEMORYGOVERNOR_H
 #define TOOLS3000_CAPTURE_PINMEMORYGOVERNOR_H
 
+#include "core/utils/ReapableThreadSlot.h"
 #include "ocr/DeepOcrEngine.h"
 #include "ocr/OcrEngine.h"
 
@@ -265,7 +266,7 @@ private:
     std::condition_variable m_cv;
     std::condition_variable m_doneCv;
     std::deque<JobRequest> m_queue;
-    std::thread m_workerThread;
+    tools3000::core::ReapableThreadSlot m_workerThread;
     bool m_workerRunning = false;
     bool m_jobActive = false;
     uint64_t m_activePinId = 0;

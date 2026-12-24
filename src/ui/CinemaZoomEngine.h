@@ -17,6 +17,8 @@
 #ifndef TOOLS3000_UI_CINEMAZOOMENGINE_H
 #define TOOLS3000_UI_CINEMAZOOMENGINE_H
 
+#include "core/utils/ReapableThreadSlot.h"
+
 #include <windows.h>
 
 #include <atomic>
@@ -131,7 +133,7 @@ private:
 
     mutable std::mutex m_mutex;
     std::condition_variable m_cv;
-    std::jthread m_workerThread;
+    tools3000::core::ReapableThreadSlot m_workerThread;
     bool m_workerRunning = false;
 
     std::atomic<bool> m_active{false};

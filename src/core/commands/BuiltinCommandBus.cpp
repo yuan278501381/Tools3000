@@ -832,7 +832,7 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
                     const std::wstring selectedWide = WinUtils::utf8ToWstring(selectedUtf8);
                     const std::wstring url = buildWebSearchUrl(selectedWide);
                     if (!url.empty()) {
-                        ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                        (void)WinUtils::openUrl(url);
                     }
                 }
                 break;

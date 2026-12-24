@@ -4,15 +4,20 @@
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/FileLocksmithEngine.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 
 #include "../resource.h"
 
 #include <d2d1.h>
+#include "core/utils/SharedGpuContext.h"
 #include <dwrite.h>
+#include <imm.h>
 #include <windowsx.h>
 #include <wrl/client.h>
+
+#pragma comment(lib, "imm32.lib")
 
 #include <algorithm>
 #include <atomic>
@@ -95,16 +100,14 @@ public:
     explicit FileLocksmithDialog(std::wstring targetPath)
         : m_targetPath(std::move(targetPath)),
           m_dark(tools3000::core::NativeThemePalette::isEffectiveDarkMode()) {
-        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf());
+        tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf());
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                             reinterpret_cast<IUnknown**>(m_dwriteFactory.GetAddressOf()));
     }
 
     ~FileLocksmithDialog() {
         m_closing.store(true);
-        if (m_scanThread.joinable()) {
-            m_scanThread.join();
-        }
+        m_scanThread.join();
     }
 
     int run(HINSTANCE hInstance) {
@@ -144,6 +147,7 @@ public:
             nullptr, nullptr, hInstance, this);
         if (!m_hwnd) return 1;
 
+        ImmAssociateContextEx(m_hwnd, nullptr, 0);
         tools3000::core::WinUtils::applyImmersiveDarkMode(m_hwnd, m_dark);
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -219,12 +223,12 @@ private:
 
     void startScanAsync() {
         if (m_scanning.exchange(true)) return;
-        if (m_scanThread.joinable()) m_scanThread.join();
+        m_scanThread.join();
         m_statusBanner.clear();
         InvalidateRect(m_hwnd, nullptr, FALSE);
 
         const std::wstring target = m_targetPath;
-        m_scanThread = std::thread([this, target]() {
+        m_scanThread.start([this, target]() {
             auto res = tools3000::core::FileLocksmithEngine::scanTargetLocks(target, 3500);
             {
                 std::lock_guard lock(m_resultMutex);
@@ -638,6 +642,7 @@ private:
                     break;
                 }
                 case WM_LOCKSMITH_SCAN_DONE:
+                    (void)self->m_scanThread.reapIfFinished();
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 case WM_DESTROY:
@@ -674,7 +679,7 @@ private:
     HitButton m_pressedButton{};
     std::atomic<bool> m_scanning{false};
     std::atomic<bool> m_closing{false};
-    std::thread m_scanThread;
+    tools3000::core::ReapableThreadSlot m_scanThread;
 };
 
 }  // namespace

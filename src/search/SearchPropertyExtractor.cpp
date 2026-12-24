@@ -1,4 +1,7 @@
 #include "search/SearchPropertyExtractor.h"
+#include "core/i18n/UiI18n.h"
+#include "core/utils/OutOfProcessShellWorker.h"
+#include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 
 #ifndef NOMINMAX
@@ -8,14 +11,12 @@
 #include <aclapi.h>
 #include <bcrypt.h>
 #include <objbase.h>
-#include <propkey.h>
-#include <propsys.h>
-#include <propvarutil.h>
-#include <shellapi.h>
-#include <shobjidl.h>
+#include <shlwapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <zlib.h>
+
+#pragma comment(lib, "shlwapi.lib")
 
 #include <algorithm>
 #include <array>
@@ -288,51 +289,14 @@ bool isRichPropertyStoreExtension(const std::wstring& extLower) {
     return kRichExts.find(extLower) != kRichExts.end();
 }
 
-enum class PropStoreFormatKind : uint8_t {
-    DisplayString = 0,
-    Duration100Ns,
-    FrameRateMilliFps,
-    BitRateBps,
-    SampleRateHz,
-    IntegerCount,
-    FileTimeDate,
-    FocalLengthMm,
-    IsoSpeed,
-    RatingPercent,
-};
-
-struct BuiltinPropertyStoreSpec {
-    const char* propId;
-    const wchar_t* canonicalName;
-    PropStoreFormatKind formatKind;
-};
-
-const BuiltinPropertyStoreSpec* findBuiltinPropStoreSpec(const std::string& propId) {
-    static const std::unordered_map<std::string, BuiltinPropertyStoreSpec> kSpecs = {
-        {"duration",        {"duration",        L"System.Media.Duration",           PropStoreFormatKind::Duration100Ns}},
-        {"frameRate",       {"frameRate",       L"System.Video.FrameRate",          PropStoreFormatKind::FrameRateMilliFps}},
-        {"audioBitRate",    {"audioBitRate",    L"System.Audio.EncodingBitrate",    PropStoreFormatKind::BitRateBps}},
-        {"audioSampleRate", {"audioSampleRate", L"System.Audio.SampleRate",         PropStoreFormatKind::SampleRateHz}},
-        {"audioChannels",   {"audioChannels",   L"System.Audio.ChannelCount",       PropStoreFormatKind::IntegerCount}},
-        {"artist",          {"artist",          L"System.Music.Artist",             PropStoreFormatKind::DisplayString}},
-        {"album",           {"album",           L"System.Music.AlbumTitle",         PropStoreFormatKind::DisplayString}},
-        {"albumArtist",     {"albumArtist",     L"System.Music.AlbumArtist",        PropStoreFormatKind::DisplayString}},
-        {"genre",           {"genre",           L"System.Music.Genre",              PropStoreFormatKind::DisplayString}},
-        {"title",           {"title",           L"System.Title",                    PropStoreFormatKind::DisplayString}},
-        {"authors",         {"authors",         L"System.Author",                   PropStoreFormatKind::DisplayString}},
-        {"subject",         {"subject",         L"System.Subject",                  PropStoreFormatKind::DisplayString}},
-        {"pageCount",       {"pageCount",       L"System.Document.PageCount",       PropStoreFormatKind::IntegerCount}},
-        {"wordCount",       {"wordCount",       L"System.Document.WordCount",       PropStoreFormatKind::IntegerCount}},
-        {"comment",         {"comment",         L"System.Comment",                  PropStoreFormatKind::DisplayString}},
-        {"dateTaken",       {"dateTaken",       L"System.Photo.DateTaken",          PropStoreFormatKind::FileTimeDate}},
-        {"cameraMaker",     {"cameraMaker",     L"System.Photo.CameraManufacturer", PropStoreFormatKind::DisplayString}},
-        {"cameraModel",     {"cameraModel",     L"System.Photo.CameraModel",        PropStoreFormatKind::DisplayString}},
-        {"focalLength",     {"focalLength",     L"System.Photo.FocalLength",        PropStoreFormatKind::FocalLengthMm}},
-        {"isoSpeed",        {"isoSpeed",        L"System.Photo.ISOSpeed",           PropStoreFormatKind::IsoSpeed}},
-        {"rating",          {"rating",          L"System.Rating",                   PropStoreFormatKind::RatingPercent}},
+bool isBuiltinPropStoreProperty(const std::string& propId) {
+    static const std::unordered_set<std::string> kBuiltinProps = {
+        "duration", "frameRate", "audioBitRate", "audioSampleRate", "audioChannels",
+        "artist", "album", "albumArtist", "genre", "title",
+        "authors", "subject", "pageCount", "wordCount", "comment",
+        "dateTaken", "cameraMaker", "cameraModel", "focalLength", "isoSpeed", "rating",
     };
-    auto it = kSpecs.find(propId);
-    return it != kSpecs.end() ? &it->second : nullptr;
+    return kBuiltinProps.find(propId) != kBuiltinProps.end();
 }
 
 uint32_t classifyPropertyBucket(const std::string& propId) {
@@ -353,7 +317,7 @@ uint32_t classifyPropertyBucket(const std::string& propId) {
         propId == "drive" || propId == "fullPathLength" || propId == "nameLength") {
         return kBucketPureString;
     }
-    if (propId == "videoDimensions" || findBuiltinPropStoreSpec(propId) != nullptr ||
+    if (propId == "videoDimensions" || isBuiltinPropStoreProperty(propId) ||
         propId.rfind("System.", 0) == 0) {
         return kBucketPropertyStore;
     }
@@ -380,26 +344,6 @@ std::string formatFileTimeReadable(uint64_t ft64) {
     char buf[32]{};
     std::snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u",
                   st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
-    return std::string(buf);
-}
-
-std::string formatDurationSeconds(double totalSeconds) {
-    if (totalSeconds <= 0.0 || !std::isfinite(totalSeconds)) return {};
-    const uint64_t sec = static_cast<uint64_t>(std::llround(totalSeconds));
-    const uint64_t h = sec / 3600ULL;
-    const uint64_t m = (sec % 3600ULL) / 60ULL;
-    const uint64_t s = sec % 60ULL;
-    char buf[32]{};
-    if (h > 0) {
-        std::snprintf(buf, sizeof(buf), "%llu:%02llu:%02llu",
-                      static_cast<unsigned long long>(h),
-                      static_cast<unsigned long long>(m),
-                      static_cast<unsigned long long>(s));
-    } else {
-        std::snprintf(buf, sizeof(buf), "%02llu:%02llu",
-                      static_cast<unsigned long long>(m),
-                      static_cast<unsigned long long>(s));
-    }
     return std::string(buf);
 }
 
@@ -636,257 +580,24 @@ void extractPeVersionProperties(
     }
 }
 
-std::optional<double> propVariantToNumber(const PROPVARIANT& pv) noexcept {
-    switch (pv.vt) {
-        case VT_UI1: return static_cast<double>(pv.bVal);
-        case VT_I2:  return static_cast<double>(pv.iVal);
-        case VT_UI2: return static_cast<double>(pv.uiVal);
-        case VT_I4:  return static_cast<double>(pv.lVal);
-        case VT_UI4: return static_cast<double>(pv.ulVal);
-        case VT_INT: return static_cast<double>(pv.intVal);
-        case VT_UINT: return static_cast<double>(pv.uintVal);
-        case VT_I8:  return static_cast<double>(pv.hVal.QuadPart);
-        case VT_UI8: return static_cast<double>(pv.uhVal.QuadPart);
-        case VT_R4:  return static_cast<double>(pv.fltVal);
-        case VT_R8:  return pv.dblVal;
-        case VT_FILETIME: return static_cast<double>(fileTimeToUint64(pv.filetime));
-        default: return std::nullopt;
-    }
-}
-
-std::string formatPropVariantGeneric(const PROPERTYKEY& pkey, const PROPVARIANT& pv) {
-    if (pv.vt == VT_EMPTY || pv.vt == VT_NULL) return {};
-    PWSTR formatted = nullptr;
-    if (SUCCEEDED(PSFormatForDisplayAlloc(pkey, pv, PDFF_DEFAULT, &formatted)) && formatted != nullptr) {
-        std::wstring ws(formatted);
-        CoTaskMemFree(formatted);
-        // 清理 Windows Property System 可能注入的 LRM/RLM 双向控制符，保持等宽渲染干净
-        std::wstring cleaned;
-        cleaned.reserve(ws.size());
-        for (wchar_t ch : ws) {
-            if (ch == 0x200E || ch == 0x200F || ch == 0x202A || ch == 0x202B || ch == 0x202C) {
-                continue;
-            }
-            cleaned.push_back(ch);
-        }
-        return tools3000::core::WinUtils::wstringToUtf8(cleaned);
-    }
-    return {};
-}
-
-bool readPropKeyFromStore(IPropertyStore* store, const PROPERTYKEY& pkey, PROPVARIANT& outPv) {
-    PropVariantInit(&outPv);
-    if (FAILED(store->GetValue(pkey, &outPv)) || outPv.vt == VT_EMPTY || outPv.vt == VT_NULL) {
-        PropVariantClear(&outPv);
-        return false;
-    }
-    return true;
-}
-
-void extractPropertyStoreProperties(
-    const std::wstring& fullPath,
-    const std::wstring& extLower,
-    bool isDirectory,
+std::vector<std::string> collectPropertyStoreTargets(
     const std::vector<std::string>& missingProps,
-    std::unordered_map<std::string, ExtractedPropertyValue>& out
-) {
-    bool hasCustomSystemProp = false;
+    bool isDirectory,
+    bool& outHasCustomSystemProp) {
+    outHasCustomSystemProp = false;
     std::vector<std::string> targetProps;
     for (const auto& prop : missingProps) {
         if (classifyPropertyBucket(prop) == kBucketPropertyStore) {
             targetProps.push_back(prop);
             if (prop.rfind("System.", 0) == 0) {
-                hasCustomSystemProp = true;
+                outHasCustomSystemProp = true;
             }
         }
     }
-    if (targetProps.empty()) return;
-    if (isDirectory && !hasCustomSystemProp) return;
-
-    // 优先使用 GPS_FASTPROPERTIESONLY（微秒级无慢句柄开销）；
-    // 对明确的音视频/图片/Office 文档如果 fast 模式空，才降级到 GPS_DEFAULT。
-    ComPtr<IPropertyStore> store;
-    HRESULT hr = SHGetPropertyStoreFromParsingName(
-        fullPath.c_str(),
-        nullptr,
-        GPS_FASTPROPERTIESONLY,
-        IID_PPV_ARGS(&store)
-    );
-    const bool allowFallbackDefault = !isDirectory && (isRichPropertyStoreExtension(extLower) || hasCustomSystemProp);
-    if ((FAILED(hr) || !store) && allowFallbackDefault) {
-        hr = SHGetPropertyStoreFromParsingName(
-            fullPath.c_str(),
-            nullptr,
-            GPS_DEFAULT,
-            IID_PPV_ARGS(&store)
-        );
+    if (isDirectory && !outHasCustomSystemProp) {
+        targetProps.clear();
     }
-    if (FAILED(hr) || !store) return;
-
-    bool extractedAny = false;
-    auto tryExtractAllFromStore = [&](IPropertyStore* activeStore) {
-        for (const auto& prop : targetProps) {
-            if (out.find(prop) != out.end()) continue;
-
-            if (prop == "videoDimensions") {
-                PROPVARIANT pvW{};
-                PROPVARIANT pvH{};
-                const bool okW = readPropKeyFromStore(activeStore, PKEY_Video_FrameWidth, pvW);
-                const bool okH = readPropKeyFromStore(activeStore, PKEY_Video_FrameHeight, pvH);
-                if (okW && okH) {
-                    const auto wNum = propVariantToNumber(pvW);
-                    const auto hNum = propVariantToNumber(pvH);
-                    if (wNum && hNum && *wNum > 0 && *hNum > 0) {
-                        const uint64_t w = static_cast<uint64_t>(*wNum);
-                        const uint64_t h = static_cast<uint64_t>(*hNum);
-                        out[prop] = ExtractedPropertyValue{
-                            std::to_string(w) + " x " + std::to_string(h),
-                            static_cast<double>(w) * static_cast<double>(h)
-                        };
-                        extractedAny = true;
-                    }
-                }
-                PropVariantClear(&pvW);
-                PropVariantClear(&pvH);
-                continue;
-            }
-
-            const BuiltinPropertyStoreSpec* spec = findBuiltinPropStoreSpec(prop);
-            std::wstring canonicalName;
-            PropStoreFormatKind fmtKind = PropStoreFormatKind::DisplayString;
-            if (spec != nullptr) {
-                canonicalName = spec->canonicalName;
-                fmtKind = spec->formatKind;
-            } else if (prop.rfind("System.", 0) == 0) {
-                canonicalName = tools3000::core::WinUtils::utf8ToWstring(prop);
-            } else {
-                continue;
-            }
-
-            PROPERTYKEY pkey{};
-            if (FAILED(PSGetPropertyKeyFromName(canonicalName.c_str(), &pkey))) {
-                continue;
-            }
-            PROPVARIANT pv{};
-            if (!readPropKeyFromStore(activeStore, pkey, pv)) {
-                continue;
-            }
-
-            ExtractedPropertyValue val;
-            switch (fmtKind) {
-                case PropStoreFormatKind::Duration100Ns: {
-                    if (const auto raw = propVariantToNumber(pv); raw && *raw > 0.0) {
-                        const double seconds = *raw / 10000000.0;
-                        val.display = formatDurationSeconds(seconds);
-                        val.sortNumber = seconds;
-                    }
-                    break;
-                }
-                case PropStoreFormatKind::FrameRateMilliFps: {
-                    if (const auto raw = propVariantToNumber(pv); raw && *raw > 0.0) {
-                        const double fps = *raw / 1000.0;
-                        char buf[32]{};
-                        std::snprintf(buf, sizeof(buf), "%.2f fps", fps);
-                        val.display = buf;
-                        val.sortNumber = fps;
-                    }
-                    break;
-                }
-                case PropStoreFormatKind::BitRateBps: {
-                    if (const auto raw = propVariantToNumber(pv); raw && *raw > 0.0) {
-                        const double kbps = *raw / 1000.0;
-                        char buf[32]{};
-                        std::snprintf(buf, sizeof(buf), "%.0f kbps", kbps);
-                        val.display = buf;
-                        val.sortNumber = *raw;
-                    }
-                    break;
-                }
-                case PropStoreFormatKind::SampleRateHz: {
-                    if (const auto raw = propVariantToNumber(pv); raw && *raw > 0.0) {
-                        const double khz = *raw / 1000.0;
-                        char buf[32]{};
-                        std::snprintf(buf, sizeof(buf), "%.1f kHz", khz);
-                        val.display = buf;
-                        val.sortNumber = *raw;
-                    }
-                    break;
-                }
-                case PropStoreFormatKind::IntegerCount: {
-                    if (const auto raw = propVariantToNumber(pv)) {
-                        val.display = std::to_string(static_cast<int64_t>(std::llround(*raw)));
-                        val.sortNumber = *raw;
-                    }
-                    break;
-                }
-                case PropStoreFormatKind::FileTimeDate: {
-                    if (pv.vt == VT_FILETIME) {
-                        const uint64_t ft64 = fileTimeToUint64(pv.filetime);
-                        val.display = formatFileTimeReadable(ft64);
-                        val.sortNumber = static_cast<double>(ft64);
-                    } else {
-                        val.display = formatPropVariantGeneric(pkey, pv);
-                    }
-                    break;
-                }
-                case PropStoreFormatKind::FocalLengthMm: {
-                    if (const auto raw = propVariantToNumber(pv); raw && *raw > 0.0) {
-                        char buf[32]{};
-                        std::snprintf(buf, sizeof(buf), "%.1f mm", *raw);
-                        val.display = buf;
-                        val.sortNumber = *raw;
-                    }
-                    break;
-                }
-                case PropStoreFormatKind::IsoSpeed: {
-                    if (const auto raw = propVariantToNumber(pv); raw && *raw > 0.0) {
-                        val.display = "ISO " + std::to_string(static_cast<int64_t>(std::llround(*raw)));
-                        val.sortNumber = *raw;
-                    }
-                    break;
-                }
-                case PropStoreFormatKind::RatingPercent: {
-                    if (const auto raw = propVariantToNumber(pv); raw && *raw > 0.0) {
-                        int stars = 0;
-                        if (*raw >= 99.0) stars = 5;
-                        else if (*raw >= 75.0) stars = 4;
-                        else if (*raw >= 50.0) stars = 3;
-                        else if (*raw >= 25.0) stars = 2;
-                        else if (*raw >= 1.0) stars = 1;
-                        if (stars > 0) {
-                            val.display = std::to_string(stars) + " / 5";
-                            val.sortNumber = static_cast<double>(stars);
-                        }
-                    }
-                    break;
-                }
-                case PropStoreFormatKind::DisplayString:
-                default: {
-                    val.display = formatPropVariantGeneric(pkey, pv);
-                    val.sortNumber = propVariantToNumber(pv);
-                    break;
-                }
-            }
-            PropVariantClear(&pv);
-
-            if (!val.display.empty()) {
-                out[prop] = std::move(val);
-                extractedAny = true;
-            }
-        }
-    };
-
-    tryExtractAllFromStore(store.Get());
-
-    // 若高速模式未命中且目标文件为支持内嵌元数据的富媒体/文档，回退到标准 PropertyStore 再读一次
-    if (!extractedAny && allowFallbackDefault) {
-        ComPtr<IPropertyStore> fallbackStore;
-        if (SUCCEEDED(SHGetPropertyStoreFromParsingName(
-                fullPath.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&fallbackStore))) &&
-            fallbackStore) {
-            tryExtractAllFromStore(fallbackStore.Get());
-        }
-    }
+    return targetProps;
 }
 
 enum class ExtractStopReason : uint8_t {
@@ -1258,14 +969,47 @@ std::string SearchPropertyExtractor::getShellTypeName(const std::wstring& extens
         }
     }
 
-    SHFILEINFOW sfi{};
-    const DWORD attrs = isDirectory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
-    const std::wstring pseudoName = isDirectory ? L"folder" : (extensionLower.empty() ? L"file" : (L"file" + extensionLower));
+    auto queryFriendlyAssocName = [](const wchar_t* assocKey) -> std::string {
+        if (!assocKey || !*assocKey) return {};
+        wchar_t buf[256]{};
+        DWORD cch = static_cast<DWORD>(std::size(buf));
+        if (SUCCEEDED(AssocQueryStringW(
+                ASSOCF_NONE,
+                ASSOCSTR_FRIENDLYDOCNAME,
+                assocKey,
+                nullptr,
+                buf,
+                &cch)) &&
+            buf[0] != L'\0') {
+            return tools3000::core::WinUtils::wstringToUtf8(buf);
+        }
+        return {};
+    };
+
+    // 使用纯注册表 AssocQueryStringW(ASSOCSTR_FRIENDLYDOCNAME)，零第三方 Shell 扩展加载与 CLR 污染
     std::string typeUtf8;
-    if (SHGetFileInfoW(pseudoName.c_str(), attrs, &sfi, sizeof(sfi),
-                       SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) != 0 &&
-        sfi.szTypeName[0] != L'\0') {
-        typeUtf8 = tools3000::core::WinUtils::wstringToUtf8(sfi.szTypeName);
+    const bool isZh = tools3000::core::isUiLanguageChinese();
+    if (isDirectory) {
+        typeUtf8 = queryFriendlyAssocName(L"Directory");
+        if (typeUtf8.empty()) {
+            typeUtf8 = queryFriendlyAssocName(L"Folder");
+        }
+        if (typeUtf8.empty()) {
+            typeUtf8 = isZh ? "文件夹" : "File folder";
+        }
+    } else if (extensionLower.empty()) {
+        typeUtf8 = isZh ? "文件" : "File";
+    } else {
+        const std::wstring dotExt =
+            (extensionLower.front() == L'.') ? extensionLower : (L"." + extensionLower);
+        typeUtf8 = queryFriendlyAssocName(dotExt.c_str());
+        if (typeUtf8.empty()) {
+            std::wstring upperExt = dotExt.substr(1);
+            for (wchar_t& ch : upperExt) {
+                ch = static_cast<wchar_t>(std::towupper(ch));
+            }
+            typeUtf8 = tools3000::core::WinUtils::wstringToUtf8(upperExt) + (isZh ? " 文件" : " File");
+        }
     }
 
     {
@@ -1350,6 +1094,19 @@ BatchPropertyExtractResult SearchPropertyExtractor::extractBatch(
     constexpr uint32_t kContentReadBuckets =
         kBucketWicImage | kBucketVersion | kBucketPropertyStore | kBucketHash;
 
+    struct PendingPropStoreRow {
+        std::string origPathUtf8;
+        std::wstring widePath;
+        std::string cacheKey;
+        uint64_t cacheSize = 0;
+        uint64_t cacheMtime = 0;
+        std::vector<std::string> missingProps;
+        std::unordered_map<std::string, ExtractedPropertyValue> rowValues;
+        std::unordered_map<std::string, ExtractedPropertyValue> freshlyExtracted;
+    };
+    std::vector<PendingPropStoreRow> pendingPropStoreRows;
+    std::vector<tools3000::core::ShellPropertyBatchItem> propWorkerBatch;
+
     for (size_t i = 0; i < itemLimit; ++i) {
         const auto& item = items[i];
         if (item.path.empty() || item.path.size() > 32768) continue;
@@ -1417,6 +1174,7 @@ BatchPropertyExtractResult SearchPropertyExtractor::extractBatch(
         }
 
         ExtractStopReason innerStop = ExtractStopReason::None;
+        bool deferredPropStore = false;
         if (!virtualPath) {
             const bool needCloudCheck = !item.isDirectory && ((activeBuckets & kContentReadBuckets) != 0U);
             if (((activeBuckets & kBucketStat) != 0U || needCloudCheck) && !statFetched) {
@@ -1461,7 +1219,19 @@ BatchPropertyExtractResult SearchPropertyExtractor::extractBatch(
                 }
 
                 if (activeBuckets & kBucketPropertyStore) {
-                    extractPropertyStoreProperties(widePath, extLower, item.isDirectory, missingProps, freshlyExtracted);
+                    bool hasCustomSystemProp = false;
+                    std::vector<std::string> propStoreTargets =
+                        collectPropertyStoreTargets(missingProps, item.isDirectory, hasCustomSystemProp);
+                    if (!propStoreTargets.empty()) {
+                        tools3000::core::ShellPropertyBatchItem workerItem{};
+                        workerItem.filePath = widePath;
+                        workerItem.isDirectory = item.isDirectory;
+                        workerItem.allowDefaultFallback =
+                            !item.isDirectory && (isRichPropertyStoreExtension(extLower) || hasCustomSystemProp);
+                        workerItem.properties = std::move(propStoreTargets);
+                        propWorkerBatch.push_back(std::move(workerItem));
+                        deferredPropStore = true;
+                    }
                 }
 
                 if ((activeBuckets & kBucketHash) && !item.isDirectory) {
@@ -1479,6 +1249,9 @@ BatchPropertyExtractResult SearchPropertyExtractor::extractBatch(
         }
 
         if (innerStop != ExtractStopReason::None) {
+            if (deferredPropStore && !propWorkerBatch.empty()) {
+                propWorkerBatch.pop_back();
+            }
             if (innerStop == ExtractStopReason::Cancelled) {
                 result.cancelled = true;
             } else {
@@ -1486,6 +1259,20 @@ BatchPropertyExtractResult SearchPropertyExtractor::extractBatch(
             }
             // 中途超时/取消时不向缓存写入不完整的空值占位，等待下批续提
             break;
+        }
+
+        if (deferredPropStore) {
+            PendingPropStoreRow pending{};
+            pending.origPathUtf8 = item.path;
+            pending.widePath = widePath;
+            pending.cacheKey = cacheKey;
+            pending.cacheSize = cacheSize;
+            pending.cacheMtime = cacheMtime;
+            pending.missingProps = std::move(missingProps);
+            pending.rowValues = std::move(rowValues);
+            pending.freshlyExtracted = std::move(freshlyExtracted);
+            pendingPropStoreRows.push_back(std::move(pending));
+            continue;
         }
 
         // 对未能取到值的缺失属性写入空值缓存，防止滚动回退时对同一无元数据文件反复做无用 I/O
@@ -1501,6 +1288,44 @@ BatchPropertyExtractResult SearchPropertyExtractor::extractBatch(
             rowValues[k] = std::move(v);
         }
         result.values.emplace(item.path, std::move(rowValues));
+    }
+
+    // 阶段 2：将全批次所有未命中缓存的 PropertyStore 查询合并为单次短命隔离 Worker 提取（主进程 0 Shell 扩展污染）
+    if (!pendingPropStoreRows.empty()) {
+        std::unordered_map<std::wstring, std::unordered_map<std::string, tools3000::core::ShellPropertyValue>> workerValues;
+        const auto now = std::chrono::steady_clock::now();
+        const bool cancelledNow = (budget.check() == ExtractStopReason::Cancelled);
+        if (!cancelledNow && !propWorkerBatch.empty() &&
+            tools3000::core::OutOfProcessShellWorker::isWorkerBinaryAvailable()) {
+            uint32_t remainMs = 1500u;
+            if (now < budget.deadline) {
+                const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(budget.deadline - now).count();
+                remainMs = static_cast<uint32_t>(std::clamp<long long>(rem, 600LL, 4000LL));
+            }
+            (void)tools3000::core::OutOfProcessShellWorker::extractPropertiesBatchOutOfProcess(
+                propWorkerBatch, workerValues, remainMs);
+        }
+
+        for (auto& pending : pendingPropStoreRows) {
+            if (auto wit = workerValues.find(pending.widePath); wit != workerValues.end()) {
+                for (const auto& [propId, val] : wit->second) {
+                    if (!val.display.empty()) {
+                        pending.freshlyExtracted[propId] = ExtractedPropertyValue{val.display, val.sortNumber};
+                    }
+                }
+            }
+            for (const auto& mp : pending.missingProps) {
+                if (pending.freshlyExtracted.find(mp) == pending.freshlyExtracted.end()) {
+                    pending.freshlyExtracted.emplace(mp, ExtractedPropertyValue{});
+                }
+            }
+            sharedPropertyCache().upsert(
+                pending.cacheKey, pending.cacheSize, pending.cacheMtime, pending.freshlyExtracted);
+            for (auto& [k, v] : pending.freshlyExtracted) {
+                pending.rowValues[k] = std::move(v);
+            }
+            result.values.emplace(std::move(pending.origPathUtf8), std::move(pending.rowValues));
+        }
     }
 
     return result;

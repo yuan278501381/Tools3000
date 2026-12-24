@@ -1185,8 +1185,8 @@
       </div>
 
       <div class="arch-notice" role="note">
-        <span class="arch-notice__tag">v1.7.0 PURE NATIVE</span>
-        <div data-i18n-html="archNotice"><strong>架构升级诚实公告（现行 v1.7.0 已 100% 物理移除 WebView2）：</strong>本页 40 组实机隔离内存原账严格保留自 <strong>v1.5.7 / v1.6.x</strong> 治理版 WebView2 时期（绝不编造未实测的新跑分）。而在现行 <strong>Tools3000 v1.7.0+</strong> 中，全套桌面界面已全面升级为 <strong>C++20 + Rust（GPUI 0.3 / Slint / Direct2D）纯原生架构</strong>，零 Electron、零 WebView2 运行时，当年实测披露的 ~312 MB 隐藏 WebView2 预热 Commit 与 155s 冷毁等待已彻底消除。</div>
+        <span class="arch-notice__tag">v1.7.18 PURE NATIVE</span>
+        <div data-i18n-html="archNotice"><strong>架构升级诚实公告（现行 v1.7.18 已 100% 物理移除 WebView2）：</strong>本页 40 组实机隔离内存原账严格保留自 <strong>v1.5.7 / v1.6.x</strong> 治理版 WebView2 时期（绝不编造未实测的新跑分）。自 <strong>v1.7.0</strong> 起至现行 <strong>Tools3000 v1.7.18</strong>，全套桌面界面已全面升级为 <strong>C++20 + Rust（GPUI 0.3 / Slint / Direct2D）纯原生架构</strong>，零 Electron、零 WebView2 运行时，并具备 Medium-IL UI 宿主、进程外短命 Shell/COM 隔离、贴图/演播室崩溃自动恢复与零泄漏真便携模式，当年实测披露的 ~312 MB 隐藏 WebView2 预热 Commit 与 155s 冷毁等待已彻底消除。</div>
       </div>
     </section>
 
@@ -1305,7 +1305,7 @@
         <div>
           <div class="sec-kicker" data-i18n="matrixKicker">研究级全景对比 · Full Feature Matrix</div>
           <h2 data-i18n="matrixTitle">11 款实测软件 · 7 大核心功能域 · 源码级明细矩阵</h2>
-          <p data-i18n="matrixSub">架构与能力说明已同步至纯原生 Tools3000 v1.7.0（40 组内存原账保留自 v1.5.7 实测档案，不虚构未测数据），竞品数据核验自官方最新文档。可一键筛出「竞品独有优势项」，直接检验诚实度。</p>
+          <p data-i18n="matrixSub">架构与能力说明已同步至纯原生 Tools3000 v1.7.18（40 组内存原账保留自 v1.5.7 实测档案，不虚构未测数据），竞品数据核验自官方最新文档。可一键筛出「竞品独有优势项」，直接检验诚实度。</p>
         </div>
         <div class="seg-group" id="matrixViewMode" role="tablist">
           <button type="button" class="seg-btn active" data-mview="domain" data-i18n="mviewDomain">按赛道全景矩阵</button>
@@ -1383,7 +1383,7 @@
         <div class="cta-actions">
           <a class="btn-primary" href="https://github.com/yuan278501381/Tools3000/releases/latest" target="_blank" rel="noopener">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span data-i18n="ctaInstall">下载最新纯原生版 (v1.7.0+)</span>
+            <span data-i18n="ctaInstall">下载最新纯原生版 (v1.7.18)</span>
           </a>
           <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/releases/latest" target="_blank" rel="noopener" data-i18n="ctaPortable">安装版 / 绿色便携包</a>
           <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/blob/main/docs/BENCHMARK_AND_COMPARISON.md" target="_blank" rel="noopener" data-i18n="ctaDoc">查看 Markdown 完整报告</a>
@@ -1408,7 +1408,7 @@
     // =========================================================================
     // 1. SINGLE SOURCE OF TRUTH: REAL HARDWARE BENCHMARK & COMPETITOR DATA
     //    Memory archive: Tools3000 v1.5.7 (2026-11-28/29, 40 isolated runs, verbatim)
-    //    Architecture status: Tools3000 v1.7.0 (100% pure native, zero WebView2)
+    //    Architecture status: Tools3000 v1.7.18 (100% pure native, zero WebView2)
     // =========================================================================
     const TOOLS3000_BASE = {
       defaultIdle: { ws: 7.57, commit: 383.03, procs: 8, disk: 96.9, vram: 0 },
@@ -1424,8 +1424,8 @@
         idleWs: 324.73, idleCmt: 365.47, postWs: 309.61, postCmt: 342.84,
         procs: 2, disk: 132.4, vramPost: 0, priceCny: 0, priceUsd: 0,
         priceLabelZh: '免费', priceLabelEn: 'Free',
-        keepNoteZh: '若需 HTTP/ETP 局域网共享搜索、非 NTFS 盘监控或 1.5 全盘 EXIF 预索引，可保留 Everything',
-        keepNoteEn: 'Keep Everything if you need HTTP/ETP LAN server, non-NTFS indexing, or 1.5 EXIF pre-indexing'
+        keepNoteZh: '若需 HTTP/ETP 局域网共享搜索、EFU 离线文件列表或 1.5 全盘 EXIF/哈希预索引，可保留 Everything（Tools3000 已原生支持 SMB/NAS/UNC 共享与无盘符 NTFS 挂载卷）',
+        keepNoteEn: 'Keep Everything if you need HTTP/ETP LAN server, EFU file lists, or 1.5 EXIF/hash pre-indexing (Tools3000 natively supports SMB/NAS/UNC shares & NTFS mount points)'
       },
       {
         id: 'pixpin', name: 'PixPin', ver: '3.6.6.0', color: '#f97316',
@@ -1464,8 +1464,8 @@
         idleWs: 40.02, idleCmt: 79.15, postWs: 89.29, postCmt: 150.87,
         procs: 1, disk: 266.9, vramPost: 0, priceCny: 0, priceUsd: 0,
         priceLabelZh: '免费开源', priceLabelEn: 'FOSS',
-        keepNoteZh: '若需 .qlplugin 社区生态、SQLite/证书/Minidump 预览或第三方文件管理器空格直连，关闭 Tools3000 预览模块即可 0 冲突共存',
-        keepNoteEn: 'Keep QuickLook for .qlplugin ecosystem, SQLite/Cert/Minidump viewers, or 3rd-party FM spacebar hooks (disable Tools3000 preview for 0 conflict)'
+        keepNoteZh: '若需 .qlplugin 社区生态、SQLite/证书/Minidump 预览或 Total Commander/Files 空格直连，关闭 Tools3000 预览模块即可 0 冲突共存（Tools3000 已原生支持 Explorer / DOpus 13 / 360 桌面助手 / 酷呆桌面）',
+        keepNoteEn: 'Keep QuickLook for .qlplugin ecosystem, SQLite/Cert/Minidump viewers, or Total Commander/Files spacebar hooks (Tools3000 natively supports Explorer, DOpus 13, 360 Desktop & Coodesker)'
       },
       {
         id: 'wgestures', name: 'WGestures 2', ver: '2.9.1', color: '#ec4899',
@@ -1504,8 +1504,8 @@
         idleWs: 76.65, idleCmt: 98.26, postWs: 76.65, postCmt: 98.26,
         procs: 3, disk: 19.5, vramPost: 0, priceCny: 0, priceUsd: 0,
         priceLabelZh: '免费开源', priceLabelEn: 'FOSS',
-        keepNoteZh: '若需交互式 Form 表单、Shell/Python 脚本输出、正则触发或跨平台 YAML Git 同步，可保留 Espanso',
-        keepNoteEn: 'Keep Espanso for interactive Forms, Shell/Python stdout, regex triggers, or cross-OS YAML'
+        keepNoteZh: '若需交互式 YAML Form 表单弹窗或跨 Linux/macOS YAML Git 同步，可保留 Espanso（Tools3000 v1.7.18 已原生支持通配/正则触发与脚本执行）',
+        keepNoteEn: 'Keep Espanso for interactive YAML Forms or cross-OS Linux/macOS YAML sync (Tools3000 v1.7.18 natively supports wildcard/regex triggers & script execution)'
       },
       {
         id: 'powertoys', name: 'PowerToys', ver: '0.102', color: '#64748b',
@@ -1693,66 +1693,66 @@
       {
         trackId: 'search', vs: 'Everything / Listary',
         titleZh: '文件、全文与对话框秒搜', titleEn: 'Instant, Full-Text & Dialog Search',
-        winsZh: ['308 万 NTFS 毫秒搜 + 原生全拼/首字母', '全文搜索 v2：150+ 语义胶囊 + 云占位零水合', '350 KB MCP + 全域第三方文件管理器适配 (v1.5.8)'],
-        winsEn: ['3.08M NTFS MFT + native phonetic search', 'Content Search v2: 150+ scope chips & zero cloud hydration', '350 KB MCP + 9 third-party file managers (v1.5.8)'],
-        keepZh: '需 HTTP/ETP 局域网共享、非 NTFS 盘监控或 Everything 1.5 全盘 EXIF 预索引时留 Everything。',
-        keepEn: 'Keep Everything for HTTP/ETP LAN sharing, non-NTFS indexing, or 1.5 full-disk EXIF pre-indexing.'
+        winsZh: ['308 万 NTFS + SMB/NAS/UNC 与无盘符挂载卷秒搜 + 原生全拼', 'Directory Opus 13 Everything 1.4 IPC + 快捷启动台 + 资源管理器直搜', '全文搜索 v2 + 350 KB MCP + Windows / WPS / WinRAR 对话框 Ctrl+G 快跳'],
+        winsEn: ['3.08M NTFS + SMB/NAS/UNC & mount-point search + native phonetic', 'Directory Opus 13 Everything 1.4 IPC + Quick Launch Hub + Explorer Type-to-Search', 'Content Search v2 + 350 KB MCP + Windows / WPS / WinRAR Ctrl+G dialog jump'],
+        keepZh: '需 HTTP/ETP 局域网共享、EFU 离线文件列表或 Everything 1.5 全盘 EXIF/哈希预索引时留 Everything。',
+        keepEn: 'Keep Everything for HTTP/ETP LAN sharing, EFU file lists, or 1.5 full-disk EXIF/hash pre-indexing.'
       },
       {
         trackId: 'capture', vs: 'Snipaste / PixPin',
         titleZh: '截屏、标注、长图与贴图', titleEn: 'Capture, Markup, Scroll & Pins',
-        winsZh: ['15 类矢量标注 + 原位文本编辑 + 滚动长截图', '32 组 120Hz 贴图 + 无损冷压缩内存封顶', '画布/macOS 双互斥美化外壳免费开源 (v1.5.8)'],
-        winsEn: ['15 markup tools + in-place text edit + scroll capture', '32 color pin groups + 120Hz zoom + lossless RAM cap', 'Free dual Canvas/macOS Beauty Shell modes (v1.5.8)'],
-        keepZh: '需 Snipaste 跨 macOS/Linux 或极老旧特殊 GUI 控件单点吸附时可按需保留。',
-        keepEn: 'Keep Snipaste for macOS/Linux parity or ultra-legacy control snapping.'
+        winsZh: ['15 类标注（锥形箭头/智能橡皮擦/双击直复）+ 细线/撕裂美化外壳 + 原生拼图工作台', '滚动截图 2.0：纵向/横向/全向回头补帧 + 4 边静栏剥离 + 迷你视口雷达', '32 组 120Hz 无边框贴图 + 原地二次标注 + GIF 播放 + WAL 崩溃恢复'],
+        winsEn: ['15 markups (tapered arrows/smart eraser) + thin/torn Beauty Shells + Collage Workbench', 'Scrolling Capture 2.0: vertical/horizontal/omni backtrack + 4-edge strip + viewport radar', '32-group 120Hz borderless pins + in-place re-annotation + GIF playback + WAL crash recovery'],
+        keepZh: '需 Snipaste/PixPin 跨 macOS/Linux 或导出 PDF 实时画质预览时可按需保留。',
+        keepEn: 'Keep Snipaste/PixPin for macOS/Linux parity or PDF export quality preview.'
       },
       {
         trackId: 'ocr', vs: 'PixPin / PowerToys OCR',
-        titleZh: '离线 OCR 与 1:1 原位译图', titleEn: 'Offline OCR & 1:1 Translation',
-        winsZh: ['8 语种 PP-OCRv6 本地离线识字 + Win10 三级容灾', '免费 1:1 截图原位翻译 + 划词翻译（无需买会员）', '3 连 OCR 读盘仅 0.12 MB（比 PixPin 省 1,000x）'],
-        winsEn: ['8-lang PP-OCRv6 offline OCR + Win10 3-tier failover', 'Free 1:1 in-place & selection translate (no paywall)', '3x OCR reads 0.12 MB disk vs PixPin 121.5 MB'],
+        titleZh: '离线 OCR 与多引擎翻译', titleEn: 'Offline OCR & Multi-Engine Translate',
+        winsZh: ['50 语种 PP-OCRv6 离线识字（慢 GPU 自动降级 + 文本区一键译文 + 多模态识图）', '免费 1:1 截图原位翻译（松手一步直达）+ 独立多引擎 GPUI 翻译窗 (Claude/BYOK/Ollama/Anki)', '3 连 OCR 读盘仅 0.12 MB（比 PixPin 省 1,000x）+ 表格 Markdown/CSV 导出'],
+        winsEn: ['50-lang PP-OCRv6 offline OCR (slow-GPU auto-demotion + text-pane translate + Vision OCR)', 'Free 1:1 in-place translate (one-shot release) + standalone GPUI Translator (Claude/BYOK/Ollama/Anki)', '3x OCR reads 0.12 MB disk vs PixPin 121.5 MB + table Markdown/CSV export'],
         keepZh: '需一键文档还原 Word / 表格导出 Excel / 数学公式转 LaTeX 时留 PixPin Pro。',
         keepEn: 'Keep PixPin Pro if you need OCR-to-Word, Excel tables, or LaTeX math equations.'
       },
       {
         trackId: 'studio', vs: 'FocuSee ($199) / PixPin',
         titleZh: '自动运镜录屏演播室', titleEn: 'Auto-Zoom Screen Studio',
-        winsZh: ['临界阻尼弹簧自动跟焦 + 3D 运镜 + 49 款高定背景', '声波剪辑 + 18 类时间轴标注 + 离线字幕 SRT', '免费无水印导出 MP4/GIF/WebP · 退场 5.1M / 0 显存'],
-        winsEn: ['Critically-damped auto-zoom + 3D tilt + 49 backdrops', 'Waveform trimming + 18 callouts + offline SRT captions', 'Watermark-free MP4/GIF/WebP · 5.1M / 0 VRAM exit'],
+        winsZh: ['临界阻尼弹簧自动跟焦 + 3D 运镜 + 49 款高定背景 + 无缝 1px 双主题演播室', '声波剪辑 + 18 类标注打码 + 离线字幕 SRT + 500ms 无损工程自动存档崩溃恢复', '免费无水印导出 MP4/GIF/WebP · 退场 5.1M / 0 显存'],
+        winsEn: ['Critically-damped auto-zoom + 3D tilt + 49 backdrops + seamless dual-theme Studio', 'Waveform trim + 18 callouts + offline SRT + 500ms lossless project crash recovery', 'Watermark-free MP4/GIF/WebP · 5.1M / 0 VRAM exit'],
         keepZh: '需摄像头画中画 AI 抠像美颜、隐形提词器或云端加密托管链接时留 FocuSee。',
         keepEn: 'Keep FocuSee for webcam PiP AI cutout/beauty, built-in teleprompter, or hosted video links.'
       },
       {
         trackId: 'quicklook', vs: 'QuickLook 4.5 / Peek',
         titleZh: '空格多格式快速预览', titleEn: 'Spacebar QuickLook Preview',
-        winsZh: ['开箱免装插件：RAW/PSD/CAD/3D/Office/PDF/压缩包/字体', '退场仅 14.5 MB（比 PowerToys Peek 低 42.8 倍）', '默认关闭零冲突 · 预览图可一键转为桌面贴图'],
-        winsEn: ['Zero plugins needed: RAW/PSD/CAD/3D/Office/PDF/ZIP/Fonts', 'Exits to 14.5 MB (42.8x leaner than PowerToys Peek)', 'Opt-in off by default · 1-click convert preview to Pin'],
-        keepZh: '需 .qlplugin 生态、SQLite/证书/Minidump 预览或 DOpus/TC 空格直连时留 QuickLook。',
-        keepEn: 'Keep QuickLook for .qlplugin ecosystem, SQLite/Cert/Minidump, or 3rd-party FM space hooks.'
+        winsZh: ['纯原生 GPUI 免装插件：RAW/PSD/CAD/3D/Office/PDF/压缩包/字体/音视频', '原生支持 Explorer / 桌面 / 搜索 / Directory Opus 13 / 360 桌面助手 / 酷呆桌面', '退场仅 14.5 MB（比 Peek 低 42.8 倍）· 默认关闭零冲突 · 预览图一键转贴图'],
+        winsEn: ['Pure-native GPUI zero-plugin preview: RAW/PSD/CAD/3D/Office/PDF/ZIP/Fonts/Media', 'Native support for Explorer, Desktop, Search, Directory Opus 13, 360 Desktop & Coodesker', 'Exits to 14.5 MB (42.8x leaner than Peek) · Opt-in off by default · 1-click convert to Pin'],
+        keepZh: '需 .qlplugin 生态、SQLite/证书/Minidump、全页 PDF 或 Total Commander/Files 空格直连时留 QuickLook。',
+        keepEn: 'Keep QuickLook for .qlplugin ecosystem, SQLite/Cert/Minidump, full PDF, or Total Commander/Files hooks.'
       },
       {
         trackId: 'clipboard', vs: 'Ditto 3.25 / Win+V',
         titleZh: '持久化剪贴板历史', titleEn: 'Persistent Clipboard History',
-        winsZh: ['纯 Rust 原子持久化 + 原生接管 Win+V 不弹开始菜单', '重命名零失焦双击/拖放原位直填 (v1.5.8 独家打磨)', '彩色来源图标 + 跨应用拖贴 + 图片直连 OCR/译图'],
-        winsEn: ['Atomic Rust storage + native Win+V takeover (no Start menu)', 'Zero-focus-loss rename paste & drag (v1.5.8 exclusive)', 'Color source icons + universal drag-paste + image OCR'],
+        winsZh: ['纯 Rust 5,000 条原子持久化 + 剪贴板回收站后悔药 + 原生接管 Win+V 不弹开始菜单', '固定坐标保护 + 可选按分类记忆密度 + 重命名零失焦双击/拖放原位直填', '彩色来源图标 + 跨应用拖贴 + 批量合并 + 图片直连 OCR/译图'],
+        winsEn: ['Atomic Rust 5,000-item store + Recycle Bin undo + clean Win+V takeover (no Start menu)', 'Fixed-anchor guard + per-category density + zero-focus-loss rename paste & drag', 'Color source icons + universal drag-paste + ordered merge + image OCR'],
         keepZh: '需局域网 Friends 加密多机同步、ChaiScript 脚本或 Special Paste 文本清洗时留 Ditto。',
         keepEn: 'Keep Ditto for LAN P2P Friends sync, ChaiScript automation, or Special Paste transforms.'
       },
       {
         trackId: 'gesture', vs: 'WGestures 2 / Keyviz',
-        titleZh: '鼠标手势、按键与聚光灯', titleEn: 'Gestures, Keycast & Spotlight',
-        winsZh: ['多键+边缘滚轮+触发角+Lua 全部免费（无 2 代付费锁）', '内置 33 款 CAD/EDA/3D 软件右键 0ms 原生直通', '原生 D2D 按键回显（非 206M WebView2）+ 电影级交互缩放'],
-        winsEn: ['Multi-button + edge wheel + corners + Lua all free', 'Built-in 0ms right-click bypass in 33 CAD/EDA/3D apps', 'Native D2D Keycast (not 206M WV2) + Cinema Zoom'],
+        titleZh: '鼠标手势、触发角与按键', titleEn: 'Gestures, Hot Corners & Keycast',
+        winsZh: ['多键 + 手势包围盒截屏/OCR + 三键摇杆（4 预设）+ 8 热区多屏触发角 + Lua 全部免费', '内置 33 款 CAD/EDA/3D 软件右键 0ms 原生直通', '原生 D2D 按键回显（非 206M WebView2）+ 电影级交互缩放 + PPT 演示护航'],
+        winsEn: ['Multi-button + gesture-bounds capture + 3-position rocker + 8-zone Hot Corners + free Lua', 'Built-in 0ms right-click bypass in 33 CAD/EDA/3D apps', 'Native D2D Keycast (not 206M WV2) + Cinema Zoom + PPT slideshow guard'],
         keepZh: '需触发角多模态碰撞/摩擦边留 WGestures 2；需 3D 机械键帽+鼠标组合展示留 Keyviz。',
         keepEn: 'Keep WGestures 2 for friction edges; keep Keyviz for 3D keycap skins & mouse chord OSD.'
       },
       {
         trackId: 'system', vs: 'Espanso / PowerToys',
-        titleZh: '短语扩展、窗口与系统套件', titleEn: 'Expander, WindowKit & System',
-        winsZh: ['GUI 文本扩展 + 中日韩全半角标点智能等价 + 15 动态宏', 'Rust+Slint 窗口分屏 / 可缩放置顶工作区面板 / Alt+Tab', '按需关闭零占用：键盘映射 + 文件解锁 + 加密云同步 + 看图器'],
-        winsEn: ['Visual Text Expander + smart CJK full/halfwidth + 15 macros', 'Rust+Slint SnapZones / pinnable Workspace Hub / Alt+Tab', 'Zero-RAM opt-in: Keyboard Remapper + File Locksmith + E2E sync + Viewer'],
-        keepZh: '需 Form 表单/Shell 注入/跨平台 YAML 留 Espanso；需无界鼠标/Hosts/EXIF 改名搭配 PowerToys。',
-        keepEn: 'Keep Espanso for Forms/Shell/YAML; pair PowerToys for Mouse Without Borders or Hosts/EXIF.'
+        titleZh: '短语、动作流、键鼠与系统', titleEn: 'Expander, Workflows, Input & System',
+        winsZh: ['GUI 文本扩展（15 宏 + 通配/正则动态触发 + Lua/PS/Py/Node/AHK 脚本执行）', '动作流 2.0 与应用专属超级面板（框选一步直达 + Alt+左键直框）+ 鼠标与键盘多应用分组映射 (F13–F24)', 'Rust+Slint 窗口套件 + 原生 To Do + Picasa 原生打印 + Medium-IL 与进程外 Shell/COM 隔离 + 零泄漏便携'],
+        winsEn: ['Visual Text Expander (15 macros + wildcard/regex + Lua/PS/Py/Node/AHK script stdout)', 'Action Workflows 2.0 & per-app Super Panel (one-shot + Alt+Drag) + Mouse/Keyboard multi-app remap (F13–F24)', 'Rust+Slint WindowKit + native To Do + Picasa printing + Medium-IL & Shell/COM isolation + zero-leak portable'],
+        keepZh: '需交互式 YAML Form 表单弹窗或跨 Linux/macOS 同步留 Espanso；需无界鼠标/Hosts/EXIF 改名搭配 PowerToys。',
+        keepEn: 'Keep Espanso for interactive YAML Forms or Linux/macOS sync; pair PowerToys for MWB or Hosts/EXIF.'
       }
     ];
 
@@ -1771,7 +1771,7 @@
           {
             featZh: '核验版本基线', featEn: 'Verified Version', tag: '',
             cells: {
-              t3k: ['free', 'v1.7.0 纯原生 (内存原账采自 v1.5.7)', 'v1.7.0 Pure Native (RAM from v1.5.7)'],
+              t3k: ['free', 'v1.7.18 纯原生 (内存原账采自 v1.5.7)', 'v1.7.18 Pure Native (RAM from v1.5.7)'],
               everything: ['free', '1.4.1.1032 + 1.5α', '1.4.1.1032 + 1.5α'],
               snipaste: ['free', '2.11.3', '2.11.3'],
               pixpin: ['free', '3.6.6.0', '3.6.6.0'],
@@ -1883,7 +1883,7 @@
           {
             featZh: '真绿色便携版 & 多语言 UI', featEn: 'True Portable & Multi-Lang UI', tag: '',
             cells: {
-              t3k: ['free', '便携+Scoop · 16 国语言 (含 RTL)', 'Portable+Scoop · 16 langs (RTL)'],
+              t3k: ['free', '零泄漏真便携 (data/) + Scoop · 16 国语言 (含 RTL)', 'Zero-leak Portable (data/) + Scoop · 16 langs (RTL)'],
               everything: ['free', '便携+MSI · 多语言', 'Portable+MSI · Multi'],
               snipaste: ['free', '便携+Store · 多语言', 'Portable+Store · Multi'],
               pixpin: ['free', '便携+Store · 多语言', 'Portable+Store · Multi'],
@@ -1945,9 +1945,9 @@
             }
           },
           {
-            featZh: '文件对话框 Ctrl+G 快跳与内嵌目录即搜', featEn: 'File Dialog Ctrl+G Quick Jump & Inline Search', tag: 't3k_win',
+            featZh: '文件对话框 Ctrl+G 快跳与内嵌目录即搜（含 WPS / WinRAR）', featEn: 'File Dialog Ctrl+G Quick Jump & Search (incl. WPS / WinRAR)', tag: 't3k_win',
             cells: {
-              t3k: ['free', '打开/另存为弹窗内按 Ctrl+G 跳活跃目录、Ctrl+Shift+G 全盘目录即搜，严守文件名不覆盖', 'Jump to active folders (Ctrl+G) or search dirs inline (Ctrl+Shift+G) in Open/Save dialogs'],
+              t3k: ['free', '支持 Windows 打开/另存为、WPS 自定义文件弹窗与 WinRAR 解压弹窗：Ctrl+G 跳活跃目录、Ctrl+Shift+G 全盘即搜且严守文件名不覆盖', 'Supports Windows Open/Save, WPS custom dialogs & WinRAR: Ctrl+G jump & Ctrl+Shift+G inline dir search without overwriting filenames'],
               everything: ['none', '不支持在系统打开/另存为对话框内自动跳转路径', 'No Open/Save dialog auto-jump'],
               powertoys: ['none', '不支持文件对话框路径增强', 'No file dialog navigation helper']
             }
@@ -1961,11 +1961,19 @@
             }
           },
           {
-            featZh: '全域第三方文件管理器直达（防「没有注册类」）', featEn: 'Third-Party File Managers (Zero COM Errors)', tag: 't3k_win',
+            featZh: '全域第三方文件管理器直达 + DOpus 13 Everything 1.4 IPC', featEn: '3rd-Party File Managers + Directory Opus 13 IPC', tag: 't3k_win',
             cells: {
-              t3k: ['free', 'v1.5.8 内置 9 款探测器 + 自动提权降权避开受损 COM + 自定义模板', 'v1.5.8: 9 presets + Medium-IL elevation bypass + custom CLI'],
-              everything: ['partial', '需在设置中手工改写 Open Path 命令行参数', 'Requires manual Open Path command overrides'],
+              t3k: ['free', '9 款管理器探测器 + Directory Opus 13 Everything 1.4 IPC + Medium-IL 宿主与进程外短命 Shell/COM 隔离', '9 FM presets + Directory Opus 13 Everything 1.4 IPC + Medium-IL host & out-of-process Shell/COM isolation'],
+              everything: ['partial', '广泛支持 DOpus IPC；其他管理器需手工改写 Open Path 命令行参数', 'Widely integrated via DOpus IPC; manual Open Path overrides for others'],
               powertoys: ['none', '默认仅调用系统 Explorer', 'Defaults to Windows Explorer']
+            }
+          },
+          {
+            featZh: 'SMB/NAS 网络盘、UNC 共享、自定义目录与无盘符 NTFS 挂载卷', featEn: 'SMB/NAS Drives, UNC Shares, Custom Folders & NTFS Mount Points', tag: '',
+            cells: {
+              t3k: ['free', '原生支持 SMB/NAS 网络盘、UNC 共享、自定义目录与无盘符 NTFS 挂载卷（离线快照缓存、热路径零网络阻塞）', 'Native SMB/NAS drives, UNC shares, custom folders & NTFS mount-point volumes (offline-resilient snapshots, 0 network blocking)'],
+              everything: ['free', '完整支持文件夹定时扫描、NAS 共享与 ReFS 索引', 'Full scheduled folder scanning, NAS shares & ReFS indexing'],
+              powertoys: ['partial', '依赖 Windows Search 服务覆盖范围', 'Depends on Windows Search scope']
             }
           },
           {
@@ -1977,10 +1985,10 @@
             }
           },
           {
-            featZh: '非 NTFS 盘（FAT32/NAS/云盘/EFU）索引', featEn: 'Non-NTFS (FAT32 / NAS / Cloud / EFU)', tag: 'comp_edge',
+            featZh: 'EFU 离线文件列表、ReFS 与云盘虚拟卷', featEn: 'EFU Offline Lists, ReFS & Virtual Cloud Folders', tag: 'comp_edge',
             cells: {
-              t3k: ['none', '当前仅支持本地 NTFS 卷实时 MFT 索引', 'Local NTFS volumes only'],
-              everything: ['free', '完整支持 ReFS、文件夹定时索引、NAS、EFU 离线列表与 1.5 云盘', 'ReFS, Folder index, NAS, EFU offline lists, 1.5 virtual folders'],
+              t3k: ['none', '专注本地 NTFS + SMB/NAS/UNC 与自定义目录，暂不含 EFU 离线列表与 ReFS', 'Focuses on local NTFS + SMB/NAS/UNC & custom folders; no EFU lists or ReFS'],
+              everything: ['free', '完整支持 ReFS、EFU 离线文件列表与 1.5 虚拟文件夹/云盘索引', 'Full ReFS, EFU offline file lists & 1.5 virtual/cloud folder indexing'],
               powertoys: ['partial', '依赖 Windows Search 服务覆盖范围', 'Depends on Windows Search scope']
             }
           },
@@ -2026,36 +2034,36 @@
             }
           },
           {
-            featZh: '15 类矢量标注 + 杂物消除 + 原位文本编辑', featEn: 'Vector Markup + Object Erase + In-Place Text Edit', tag: 't3k_win',
+            featZh: '15 类矢量标注 + 智能消除 + 原位改字 + 原生拼图工作台', featEn: 'Vector Markup + Object Erase + In-Place Edit + Collage', tag: 't3k_win',
             cells: {
-              t3k: ['free', '15 类工具含 6 种箭头、聚光灯、虚线放大镜、OpenCV 消除与原位文本编辑（脱敏/演示）全免费', '15 tools incl. spotlight, magnifier, OpenCV inpaint & in-place text edit (all free)'],
+              t3k: ['free', '15 类工具含实心/空心锥形箭头、智能橡皮擦、双击空白直复、OpenCV 消除、原位改字与原生拼图工作台全免费', '15 tools incl. solid/hollow tapered arrows, smart eraser, double-click copy, OpenCV inpaint, in-place text edit & Collage Workbench (all free)'],
               snipaste: ['partial', '常规标注免费；高级图形/完整撤销树/带阴影复制锁在 PRO', 'Basic free; advanced editing, undo tree & shadow copy require PRO'],
               pixpin: ['pro', '序号/聚光灯/放大镜免费；AI 智能擦除与双击箭头加字锁在 Pro', 'Basic + spotlight/magnifier free; AI erase locked in Pro'],
               powertoys: ['none', '无截图矢量标注编辑器', 'No screenshot markup editor']
             }
           },
           {
-            featZh: '智能滚动长截图', featEn: 'Scrolling Long Screenshot', tag: 't3k_win',
+            featZh: '滚动长截图 2.0（纵向/横向/全向回头补帧）', featEn: 'Scrolling Capture 2.0 (Vertical / Horizontal / Omni Backtrack)', tag: 't3k_win',
             cells: {
-              t3k: ['free', '自动滚动 + 手动补截 + 自动剥离固定栏 + 磁盘溢写防 OOM + Minimap', 'Auto/manual hybrid, fixed-bar stripping, disk spill guard, Minimap'],
+              t3k: ['free', '纵向/横向/全向回头补帧 + 4 边静栏剥离 + 迷你视口雷达 + 1:1 裁切放大镜 + 磁盘溢写防 OOM 全免费', 'Vertical/horizontal/omni backtrack-and-fill, 4-edge static stripping, live viewport radar, 1:1 cut-line loupe & disk-spill guard'],
               snipaste: ['none', '长期缺失原生滚动长截图', 'No native scrolling capture'],
               pixpin: ['free', '垂直/水平 + 3.6 跨屏长截图免费（自动裁剪锁在 Pro）', 'Vertical/horizontal + 3.6 cross-screen free (auto-crop Pro)'],
               powertoys: ['none', '不支持', 'Not supported']
             }
           },
           {
-            featZh: 'CleanShot 风格美化外壳（画布 / macOS 窗）', featEn: 'Beauty Shell Frames (Canvas / macOS Window)', tag: 't3k_win',
+            featZh: '美化外壳（画布 / macOS 窗 / 细线 / 撕裂边缘）', featEn: 'Beauty Shells (Canvas / macOS / Thin-Line / Torn Edge)', tag: 't3k_win',
             cells: {
-              t3k: ['free', 'v1.5.8 双互斥形态：8 套主题画布衬底 + 零背景 macOS 窗口全免费', 'v1.5.8 exclusive Canvas (8 themes) & macOS window frames, free'],
+              t3k: ['free', '8 主题渐变画布 + 零背景 macOS 窗 + 细线（4px/6px）与撕裂边缘美化外壳全免费', '8-theme gradient canvas, macOS window, thin-line (4px/6px) & torn-edge Beauty Shells — all free'],
               snipaste: ['pro', '仅 PRO 支持带阴影复制/保存，无渐变画布与 macOS 外壳', 'PRO shadow copy only; no gradient canvas or macOS shell'],
               pixpin: ['free', '支持阴影、圆角边框与水印美化', 'Shadow, rounded border & watermark'],
               powertoys: ['none', '不支持', 'Not supported']
             }
           },
           {
-            featZh: '桌面置顶贴图、8 向拖拽缩放与无损冷压缩', featEn: 'Desktop Pins, 8-Way Resize & Lossless RAM Cap', tag: 't3k_win',
+            featZh: '桌面置顶贴图、原地二次标注、GIF 播放与 WAL 崩溃恢复', featEn: 'Desktop Pins, In-Place Re-Annotation, GIF & Crash Recovery', tag: 't3k_win',
             cells: {
-              t3k: ['free', 'F3 120Hz 滚轮缩放 + 四边/四角等比拖拽缩放 (v1.6.0) + 半透明穿透 + 4K 无损冷压缩 + 实景选字', '120Hz zoom, 8-way edge/corner resize (v1.6.0), ghost mode, lossless RAM cap & Live Text'],
+              t3k: ['free', 'F3 120Hz + 无边框模式 + 原地二次标注 + Alt+滚轮 1% 精调 + 8 向缩放 + GIF 播放 + Shift+F3 回收站 + WAL 崩溃自动恢复 + 4K 冷压', '120Hz borderless pins, in-place re-annotation, Alt+Wheel 1% scale, 8-way resize, GIF playback, recycle bin, WAL crash recovery & lossless RAM cap'],
               snipaste: ['free', '贴图鼻祖：图/文本/HTML/色卡/逐帧 GIF + 滚轮与边缘缩放 + 缩略图折叠', 'Original master: img/text/HTML/color/GIF frame pins + resize + thumbnails'],
               pixpin: ['free', '图/文本/LaTeX/文件贴图 + 3.6 多窗口贴图 + 贴图直接划词复制', 'Img/text/LaTeX/file pins + 3.6 multi-window + direct text select'],
               powertoys: ['partial', 'Crop And Lock 仅针对实时窗口局部镜像/裁切，非截图贴图', 'Crop And Lock mirrors live windows only, not static pins']
@@ -2071,9 +2079,9 @@
             }
           },
           {
-            featZh: '跨屏长截图 & 导出 PDF/TIFF 与画质实时预览', featEn: 'Cross-Screen Scroll & PDF/TIFF Export Preview', tag: 'comp_edge',
+            featZh: '导出 PDF/TIFF 与画质实时预览', featEn: 'PDF/TIFF Export & Live Quality Preview', tag: 'comp_edge',
             cells: {
-              t3k: ['partial', '长截图专注单区垂直滚动，支持 PNG/JPG/WebP，无 PDF 导出预览', 'Vertical single-region scroll; PNG/JPG/WebP only'],
+              t3k: ['partial', '滚动截图 2.0 已覆盖纵向/横向/全向拼接与拼图工作台；导出支持 PNG/JPG/WebP，无 PDF 导出画质预览', 'Scrolling Capture 2.0 covers omni backtrack & Collage Workbench; PNG/JPG/WebP export only (no PDF quality preview)'],
               snipaste: ['none', '无长截图与 PDF 导出', 'No scroll capture or PDF export'],
               pixpin: ['pro', '3.6 原生跨屏/水平长截图免费；导出 PDF 与画质实时预览 (Pro)', '3.6 cross-screen/horizontal scroll free; PDF + quality preview (Pro)'],
               powertoys: ['none', '不支持', 'Not supported']
@@ -2097,18 +2105,18 @@
         cols: ['t3k', 'pixpin', 'snipaste', 'powertoys'],
         rows: [
           {
-            featZh: '免费高精度本地离线 OCR（含中文/多语）', featEn: 'Free High-Accuracy Local Offline OCR', tag: 't3k_win',
+            featZh: '免费高精度本地离线 OCR（50 语种 + 慢 GPU 自动降级）', featEn: 'Free 50-Language Local Offline OCR & Vision OCR', tag: 't3k_win',
             cells: {
-              t3k: ['free', 'PP-OCRv6 GPU/CPU + Win10 三级容灾 + 8 国语种扩展包全免费', 'PP-OCRv6 GPU/CPU + Win10 3-tier failover + 8 packs, all free'],
+              t3k: ['free', '50 语种 PP-OCRv6（慢 GPU 自动降级 + 计算后端/驻留控制 + 文本区一键译文切换 + 可选多模态识图）全免费', '50-lang PP-OCRv6 (slow-GPU auto-demotion, compute/residency controls, text-pane translate & opt-in Vision OCR), all free'],
               pixpin: ['partial', '中文/通用离线 OCR 免费口碑极佳；日/韩/法/德/西多语种锁在 Pro', 'CN/EN offline OCR free; JP/KR/EU languages locked in Pro'],
               snipaste: ['pro', '2.11 新增 OCR 全部锁在 PRO（含腾讯/OCR.space 云端 API）', 'OCR locked in PRO (includes cloud APIs)'],
               powertoys: ['free', 'Text Extractor 依赖系统 Windows.Media.Ocr，复杂排版/中英混排偏弱', 'Uses system Windows.Media.Ocr; weaker on dense mixed layouts']
             }
           },
           {
-            featZh: '1:1 原位截图翻译 & 划词快译', featEn: '1:1 In-Place Screenshot & Selection Translate', tag: 't3k_win',
+            featZh: '1:1 原位截图翻译、划词快译 & 独立多引擎翻译窗', featEn: '1:1 In-Place, Selection & Standalone Multi-Engine Translator', tag: 't3k_win',
             cells: {
-              t3k: ['free', '免 Key 双免费源 + BYOK(OpenAI/DeepSeek/Ollama/DeepL) + 0ms 原译切换全免费', 'Free dual channels + BYOK LLMs + 0ms toggle, completely free'],
+              t3k: ['free', '框选松手一步直达 + 免 Key 双源 + 独立 GPUI 多引擎翻译窗（Alt+Shift+T，Claude/BYOK/Ollama/术语表/Anki）全免费', 'One-shot region release + key-free channels + standalone GPUI Translator (Alt+Shift+T, Claude/BYOK/Ollama/Glossary/Anki), free'],
               pixpin: ['pro', 'AI 截图翻译（19+ 语种，3.6 新界面）属于 Pro 付费会员权益', 'AI screenshot translate (19+ langs) requires Pro subscription'],
               snipaste: ['none', '不支持截图翻译', 'Not supported'],
               powertoys: ['none', '不支持翻译', 'Not supported']
@@ -2168,9 +2176,9 @@
             }
           },
           {
-            featZh: '演播室时间轴剪辑、隐私打码与离线语音字幕', featEn: 'Timeline Trim, Privacy Blur & Captions', tag: '',
+            featZh: '演播室时间轴剪辑、隐私打码、离线字幕与崩溃恢复', featEn: 'Timeline Trim, Privacy Blur, Captions & Crash Recovery', tag: '',
             cells: {
-              t3k: ['free', '磁性波纹裁剪/倍速 + 18 类标注/打码 + 真实声波 + 离线字幕 SRT（0 点数费）', 'Ripple trim/speed, 18 callouts/blur, waveform, offline SRT (no credits)'],
+              t3k: ['free', '磁性波纹裁剪/倍速 + 18 类标注/打码 + 真实声波 + 离线字幕 SRT + 500ms 无损工程自动存档崩溃恢复（0 点数费）', 'Ripple trim/speed, 18 callouts/blur, waveform, offline SRT & 500ms lossless project crash recovery (no credits)'],
               focusee: ['pro', '多点隐私模糊/聚光灯 + 55+ 语种 AI 字幕与去静音去口癖（需消耗 AI Credits）', 'Multi-blur/spotlight + 55-lang AI captions & silence cut (consumes AI Credits)'],
               pixpin: ['partial', '支持边录边标注，无后期时间轴剪辑与语音字幕', 'Live draw during record; no post-timeline or captions'],
               powertoys: ['none', '无后期剪辑时间轴', 'No timeline editor']
@@ -2236,18 +2244,18 @@
             }
           },
           {
-            featZh: '第三方文件管理器空格直连（DOpus/TC/Files）', featEn: '3rd-Party File Manager Spacebar Hook', tag: 'comp_edge',
+            featZh: '主流文件管理器与桌面助手空格直连 (Explorer / DOpus 13 / 360 / 酷呆)', featEn: 'File Manager & Desktop Spacebar Hooks (Explorer / DOpus 13 / 360 / Coodesker)', tag: '',
             cells: {
-              t3k: ['partial', '支持资源管理器、桌面与 Tools3000 搜索窗，暂不支持 DOpus/TC 空格直连', 'Explorer, Desktop & Tools3000 Search only; no DOpus/TC hook'],
-              quicklook: ['free', '原生对接 Explorer、对话框、Everything、DOpus、OneCommander、Files 与 TC', 'Native support for Explorer, dialogs, Everything, DOpus, Files, TC'],
+              t3k: ['free', '原生支持资源管理器、桌面、搜索、Directory Opus 13 (Medium-IL dopusrt)、360 桌面助手与酷呆桌面（可逐项开关）', 'Native support for Explorer, Desktop, Search, Directory Opus 13 (Medium-IL dopusrt), 360 Desktop & Coodesker (individually toggleable)'],
+              quicklook: ['free', '原生对接 Explorer、对话框、Everything、DOpus、OneCommander、Files 与 TC', 'Native support for Explorer, dialogs, Everything, DOpus, OneCommander, Files & TC'],
               powertoys: ['partial', '主要适配 Windows 资源管理器与桌面', 'Windows Explorer & Desktop focused']
             }
           },
           {
-            featZh: '社区 .qlplugin 生态与极客文件（SQLite/证书/Minidump/全量 PDF）', featEn: 'Plugin Ecosystem & SQLite/Cert/Dump/Full PDF', tag: 'comp_edge',
+            featZh: '社区 .qlplugin 生态、Total Commander 与极客文件（SQLite/证书/Minidump/全页 PDF）', featEn: '.qlplugin Ecosystem, Total Commander & SQLite/Cert/Dump/Full PDF', tag: 'comp_edge',
             cells: {
-              t3k: ['partial', 'PDF 轻预览上限前 6 页、XLSX 上限 200 行、压缩包只读不提取、无 SQLite/证书/Minidump', 'Bounded light preview (PDF 6p, XLSX 200r, read-only ZIP); no SQLite/Cert/Dump'],
-              quicklook: ['free', '4.5 原生内置 SQLite/证书/Minidump/Prefetch/CHM + 全页 PDF + 单文件提取 + 插件市场', '4.5 built-in SQLite/Cert/Minidump/CHM + full PDF + extract + .qlplugin'],
+              t3k: ['partial', 'PDF 轻预览上限前 6 页、XLSX 上限 200 行、压缩包只读不提取；不含 .qlplugin 生态、TC 与 SQLite/证书/Minidump', 'Bounded light preview (PDF 6p, XLSX 200r, read-only ZIP); no .qlplugin ecosystem, Total Commander, or SQLite/Cert/Minidump'],
+              quicklook: ['free', '4.5 原生内置 SQLite/证书/Minidump/Prefetch/CHM + 全页 PDF + 单文件提取 + TC/Files + .qlplugin 市场', '4.5 built-in SQLite/Cert/Minidump/CHM + full PDF + extract + TC/Files + .qlplugin gallery'],
               powertoys: ['partial', '支持完整 PDF 滚动，无 SQLite/证书/压缩包预览', 'Full PDF scroll; no SQLite/Cert/Archive']
             }
           }
@@ -2260,9 +2268,9 @@
         cols: ['t3k', 'ditto', 'powertoys'],
         rows: [
           {
-            featZh: '跨重启持久化 + 富文本/图片/色卡 + 彩色来源图标', featEn: 'Reboot Persistence + Rich Formats + Source Icons', tag: 't3k_win',
+            featZh: '跨重启持久化 + 回收站后悔药 + 分分类密度 + 彩色来源图标', featEn: 'Reboot Persistence + Recycle Bin + Per-Category Density + Source Icons', tag: 't3k_win',
             cells: {
-              t3k: ['free', '纯 Rust 原子持久化 + 现代 UI + 彩色来源应用图标 + 40 组收藏 + 内联编辑', 'Atomic Rust persistence, modern UI, color source icons, 40 groups, inline edit'],
+              t3k: ['free', '纯 Rust 5,000 条原子持久化 + 剪贴板回收站（软删除撤回）+ 固定坐标保护 + 可选按分类记忆密度 + 彩色来源图标 + 40 组收藏', 'Atomic Rust 5,000-item store, Recycle Bin undo, fixed-anchor guard, per-category density, color source icons & 40 groups'],
               ditto: ['free', 'SQLite 事实无限历史 + v3.25 加密数据库 + 复古经典 MFC 界面', 'Unlimited SQLite history + v3.25 encrypted DB; dated MFC UI'],
               powertoys: ['none', 'Advanced Paste 仅转换当前单条剪贴板，不提供持久化历史库', 'Transforms current clipboard item only; no persistent history']
             }
@@ -2270,7 +2278,7 @@
           {
             featZh: '原生接管 Win+V 且彻底抑制误弹开始菜单', featEn: 'Native Win+V Takeover (Zero Start Menu)', tag: 't3k_win',
             cells: {
-              t3k: ['free', 'v1.5.8 底层无锁录键直接接管 Win+V/Win+E 并自动抑制开始菜单（安全放行 Win+L）', 'v1.5.8 low-level capture binds Win+V cleanly while suppressing Start Menu'],
+              t3k: ['free', '底层无锁录键直接接管 Win+V/Win+E 并自动抑制开始菜单（安全放行 Win+L）', 'Low-level capture binds Win+V cleanly while suppressing Start Menu (preserves Win+L)'],
               ditto: ['partial', '默认 Ctrl+`（易与 VS Code 终端冲突），直接录 Win+V 常被系统抢占', 'Defaults to Ctrl+` (clashes w/ VS Code); Win+V conflicts w/ OS'],
               powertoys: ['partial', '默认 Win+Shift+V，不接管历史库', 'Defaults to Win+Shift+V']
             }
@@ -2278,7 +2286,7 @@
           {
             featZh: '重命名零失焦原位粘贴与直接拖入填入', featEn: 'Zero-Focus-Loss Rename Paste & Drag-Fill', tag: 't3k_win',
             cells: {
-              t3k: ['free', 'v1.5.8 无焦点浮窗双态 + 桌面/资源管理器/三方管理器重命名双击或拖入原位替换', 'v1.5.8 WS_EX_NOACTIVATE + inline rename double-click & drag replace'],
+              t3k: ['free', '独家无焦点浮窗双态 + 桌面/资源管理器/三方管理器重命名双击或拖入原位替换', 'Exclusive WS_EX_NOACTIVATE dual-mode + inline rename double-click & drag replace'],
               ditto: ['partial', '呼出剪贴板窗口默认抢夺前台焦点，常导致文件重命名框直接提交关闭', 'Opening window steals focus and cancels active file rename'],
               powertoys: ['none', '弹出面板抢焦且无拖拽直填', 'Steals focus; no drag-fill']
             }
@@ -2316,9 +2324,9 @@
         cols: ['t3k', 'wgestures', 'keyviz', 'powertoys'],
         rows: [
           {
-            featZh: '自定义多键鼠标手势 + 边缘滚轮 + 触发角', featEn: 'Custom Multi-Button Gestures + Edge Wheel + Hot Corners', tag: 't3k_win',
+            featZh: '自定义多键/摇杆鼠标手势 + 8 热区多屏触发角 + 包围盒截屏', featEn: 'Multi-Button & Rocker Gestures + 8-Zone Hot Corners + Bounds Capture', tag: 't3k_win',
             cells: {
-              t3k: ['free', '右/中/侧/左键 + 停顿防误触 + 边缘滚轮调音亮 + 44 内置命令全免费', 'All buttons + pause-to-cancel + edge wheel volume/brightness + 44 commands, 100% free'],
+              t3k: ['free', '右/中/侧/左键 + 手势包围盒截屏/OCR + 三键摇杆（4 预设）+ 8 热区多屏触发角（Studio Display 舞台）+ 边缘滚轮全免费', 'All buttons + gesture-bounds capture/OCR + 3-position rocker (4 presets) + 8-zone multi-monitor Hot Corners + edge wheel, 100% free'],
               wgestures: ['pro', 'WGestures 2 免费版锁定不可新建/编辑手势；完整自定义需买断 ¥36.99', 'Free tier locked to presets; custom gestures require ~$5.2 license'],
               keyviz: ['none', '不做鼠标手势', 'No mouse gestures'],
               powertoys: ['none', '不做鼠标手势', 'No mouse gestures']
@@ -2395,17 +2403,33 @@
             }
           },
           {
-            featZh: '交互式 Form 表单弹窗 / Shell 脚本注入 / 正则触发', featEn: 'Interactive Forms / Shell Stdout / Regex Triggers', tag: 'comp_edge',
+            featZh: '通配符/正则动态触发 & 外部脚本/命令 stdout 注入', featEn: 'Wildcard/Regex Dynamic Triggers & Script Stdout Execution', tag: '',
             cells: {
-              t3k: ['none', '专注零门槛日常短语与 15 内置宏，无 Form 弹窗、Shell 输出、正则触发与分应用短语集', 'No Form popups, Shell stdout, regex triggers, or per-app snippet sets'],
-              espanso: ['free', '硬核天花板：Form 表单 + Choice 列表 + Shell/Python 动态注入 + 正则 + 富文本/图片 + Hub 包市场', 'Powerhouse: Forms, Choices, Shell/Python stdout, regex, rich text & Hub'],
+              t3k: ['free', 'v1.7.18 原生支持通配符/正则捕获组触发 + 内置 Lua 5.5 (<1ms) 与 PowerShell/Python/Node.js/AHK v2 脚本 stdout 注入 + 编辑器沙盒', 'v1.7.18 native wildcard/regex capture triggers + embedded Lua 5.5 (<1ms) & PowerShell/Python/Node.js/AHK v2 script stdout + live sandbox'],
+              espanso: ['free', '原生支持正则触发与 Shell/Python 脚本动态输出注入', 'Native regex triggers & Shell/Python script stdout injection'],
               powertoys: ['none', '不支持', 'Not supported']
+            }
+          },
+          {
+            featZh: '交互式 YAML Form 表单弹窗 / Hub 包市场 / 跨 Linux·macOS 同步', featEn: 'Interactive YAML Forms / Hub Packages / Cross-OS Sync', tag: 'comp_edge',
+            cells: {
+              t3k: ['none', '专注 Windows 本机动态触发与脚本注入，无交互式 Form 表单弹窗与跨 Linux/macOS 同步', 'Windows-native dynamic triggers & scripts; no interactive Form popups or Linux/macOS sync'],
+              espanso: ['free', '硬核强项：Form 表单 + Choice 下拉列表 + 富文本/图片 + Hub 包市场 + Win/Mac/Linux YAML 同步', 'Standout: interactive Forms, Choice lists, rich text, Hub packages & Win/Mac/Linux YAML sync'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          },
+          {
+            featZh: '动作流 2.0、应用专属超级面板 & 鼠标/键盘多应用分组映射 (F13–F24)', featEn: 'Action Workflows 2.0, Per-App Super Panel & Mouse/Keyboard Remapper', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '全场景框选松手一步直达 + 卡片级 Alt+左键直框 + 应用专属超级面板 + 鼠标按键/F13–F24/键盘多应用分组映射 (Caps+IJKL)，关闭 0 钩子', 'One-shot region release + card-level Alt+Left-Drag + per-app Super Panel + mouse/F13–F24/keyboard multi-app groups (Caps+IJKL), 0 hooks off'],
+              espanso: ['none', '不做键鼠映射与动作流面板', 'No input remapper or workflow panel'],
+              powertoys: ['partial', 'Keyboard Manager 支持基础改键，无鼠标按键映射、多应用分组与框选一步直达动作流', 'Basic Keyboard Manager only; no mouse remapper, multi-app groups, or one-shot region workflows']
             }
           },
           {
             featZh: '磁吸分屏 (SnapZones)', featEn: 'SnapZones Magnetic Window Tiling', tag: 't3k_win',
             cells: {
-              t3k: ['free', 'Rust+Slint 默认关闭 0 RAM：双层共视分屏 + 1:1 磁吸画布，峰值 291.5M / 退场 30.2M', 'Opt-in Rust+Slint (0 RAM off): dual-layer SnapZones, 291.5M peak / 30.2M exit'],
+              t3k: ['free', 'Rust+Slint 默认关闭 0 RAM：双层共视分屏 + 1:1 磁吸画布 + 拖拽滚轮切布局，峰值 291.5M / 退场 30.2M', 'Opt-in Rust+Slint (0 RAM off): dual-layer SnapZones + wheel layout switching, 291.5M peak / 30.2M exit'],
               espanso: ['none', '不做窗口管理', 'No window management'],
               powertoys: ['free', 'FancyZones 分屏鼻祖，但实测峰值 591.4M / 退场常驻 247.1M（高 8.2x）', 'Original FancyZones, but measured 591.4M peak / 247.1M resident (8.2x higher)']
             }
@@ -2413,7 +2437,7 @@
           {
             featZh: '工作区快照 (Workspaces) 与置顶快捷面板', featEn: 'Workspaces Snapshot & Pinnable Quick Hub', tag: 't3k_win',
             cells: {
-              t3k: ['free', '识别文件夹/IDE 项目路径 + 正红细边一键恢复 + 可缩放置顶快捷面板，退场 17.0M', 'Project/folder-aware capture + pinnable quick hub + desktop shortcuts, 17.0M exit'],
+              t3k: ['free', '识别文件夹/IDE 项目路径 + 正红细边一键恢复（含启动后位置校验防复位）+ 置顶快捷面板，退场 17.0M', 'Project/folder-aware capture + verified placement restore + pinnable quick hub, 17.0M exit'],
               espanso: ['none', '不做窗口管理', 'No window management'],
               powertoys: ['free', 'Workspaces 支持批量启动摆窗，实测峰值 443.0M / 退场 245.5M（高 14.5x）', 'Workspaces batch launcher; measured 443.0M peak / 245.5M exit (14.5x higher)']
             }
@@ -2427,25 +2451,25 @@
             }
           },
           {
-            featZh: '独立 <2 MB 轻量图片查看器（Rust 复刻 Picasa）', featEn: 'Standalone <2 MB Photo Viewer (Rust Picasa Remake)', tag: 't3k_win',
+            featZh: '独立 <2 MB 轻量图片查看器（Rust 复刻 Picasa · 支持原生打印）', featEn: 'Standalone <2 MB Photo Viewer (Rust Picasa · Native Printing)', tag: 't3k_win',
             cells: {
-              t3k: ['free', '单文件零依赖独立运行，复刻 Picasa 经典跟手动效，支持 41 格式（RAW/PSD/WebP/AVIF/HEIC/SVG）', 'Standalone <2 MB zero-dep Rust+D2D viewer with 41 formats (RAW/PSD/WebP/AVIF/HEIC/SVG)'],
+              t3k: ['free', '单文件零依赖独立运行，复刻 Picasa 跟手动效，支持 41 格式（RAW/PSD/WebP/AVIF/HEIC/SVG）、原生打印与 Ctrl+Shift+O 识字', 'Standalone <2 MB zero-dep Rust+D2D viewer with 41 formats, native printing & Ctrl+Shift+O OCR'],
               espanso: ['none', '不涉及', 'Not applicable'],
               powertoys: ['none', '无独立高速图片查看器（仅有慢速 Peek 预览）', 'No standalone fast photo viewer']
             }
           },
           {
-            featZh: '文件占用解锁（按需零常驻）+ 键盘映射 + 加密云同步', featEn: '0-RAM File Locksmith + Keyboard Remapper + E2E Cloud Sync', tag: 't3k_win',
+            featZh: '零常驻文件解锁 + 原生 To Do + Medium-IL 与 Shell/COM 隔离 + .t3kpack 加密同步', featEn: '0-RAM Locksmith + Native To Do + Shell/COM Isolation + .t3kpack E2E Sync', tag: 't3k_win',
             cells: {
-              t3k: ['free', '右键秒查进程解锁（平时 0 常驻）+ 键盘映射（含 Caps+IJKL 导航层）+ AES-256-GCM 同步盘/WebDAV/S3 备份', '0-RAM File Locksmith + Keyboard Remapper (with CapsLock layer) + AES-256-GCM OneDrive/WebDAV/S3 sync'],
+              t3k: ['free', '0 常驻文件解锁 + 原生待办（AI 规划/MS To Do）+ Medium-IL 宿主与进程外 Shell/COM 隔离 + 零泄漏真便携 + .t3kpack AES-256-GCM 云同步', '0-RAM Locksmith + native To Do (AI planning/MS To Do) + Medium-IL & Shell/COM isolation + zero-leak portable + .t3kpack AES-256-GCM sync'],
               espanso: ['none', '不涉及', 'Not applicable'],
-              powertoys: ['partial', '含 File Locksmith 与 Keyboard Manager，无内置加密云配置同步', 'Has File Locksmith & Keyboard Manager; no built-in E2E cloud sync']
+              powertoys: ['partial', '含 File Locksmith，无原生待办、进程外 Shell/COM 隔离与内置加密云同步', 'Has File Locksmith; no native To Do, out-of-process Shell/COM isolation, or E2E cloud sync']
             }
           },
           {
-            featZh: '系统运维长尾工具（无界鼠标/Hosts/注册表/环境变量/全键互换/显示器控制）', featEn: 'System Ops Suite (MWB / Hosts / Env / Display / Full Remap)', tag: 'comp_edge',
+            featZh: '系统运维长尾工具（无界鼠标/Hosts/注册表/环境变量/显示器控制）', featEn: 'System Ops Suite (MWB / Hosts / Env / Registry / Display)', tag: 'comp_edge',
             cells: {
-              t3k: ['partial', '提供键盘映射（含 CapsLock 导航层）与远控防卡键，不做全键任意互换、局域网跨机键鼠与系统运维编辑器', 'Keyboard Remapper (with CapsLock layer) & remote boost; no full key-swap, MWB, or Hosts/Env editors'],
+              t3k: ['partial', '提供鼠标与键盘多应用分组映射（含 F13–F24 与 CapsLock 层）及远控防卡键，不做局域网跨机键鼠与系统运维编辑器', 'Mouse/keyboard multi-app remapper (F13–F24 & CapsLock layer) & remote boost; no MWB or Hosts/Env editors'],
               espanso: ['none', '不涉及', 'Not applicable'],
               powertoys: ['free', '31 项微软官方全家桶护城河：Mouse Without Borders、PowerDisplay、Hosts/Env/Reg、Awake、Light Switch', '31-tool Microsoft moat: MWB, PowerDisplay, Hosts/Env/Reg, Awake, Light Switch']
             }
@@ -2501,7 +2525,7 @@
     ];
 
     const COL_META = {
-      t3k:        { name: 'Tools3000', sub: 'v1.7.0 (0 WV2)' },
+      t3k:        { name: 'Tools3000', sub: 'v1.7.18 (0 WV2)' },
       everything: { name: 'Everything', sub: '1.4 / 1.5α' },
       snipaste:   { name: 'Snipaste', sub: '2.11.3' },
       pixpin:     { name: 'PixPin', sub: '3.6.6' },
@@ -2525,7 +2549,7 @@
         kpi2Lbl: '安装目录总磁盘占用', kpi2Meta: '省 91.9% 空间（已含 AI OCR 模型与 FFmpeg）', kpi2Note: 'PowerToys 单款目录即占 1,012.9 MB',
         kpi3Lbl: '演播室录屏退场 GPU 显存残留', kpi3Meta: '演播室峰值 397.5M vs FocuSee 1,134.1M', kpi3Note: 'OCR DirectML 显存 698–826M 保活 120s 后自动归零',
         kpi4Lbl: '开源免费 vs 商业买断组合成本', kpi4Meta: 'GPL-3.0 全功能无水印 · 0 广告 0 账号 · 零隐私追踪', kpi4Note: '仅计入商业付费项（FocuSee + PixPin Pro + WGestures 2）',
-        archNotice: '<strong>架构升级诚实公告（现行 v1.7.0 已 100% 物理移除 WebView2）：</strong>本页 40 组实机隔离内存原账严格保留自 <strong>v1.5.7 / v1.6.x</strong> 治理版 WebView2 时期（绝不编造未实测的新跑分）。而在现行 <strong>Tools3000 v1.7.0+</strong> 中，全套桌面界面已全面升级为 <strong>C++20 + Rust（GPUI 0.3 / Slint / Direct2D）纯原生架构</strong>，零 Electron、零 WebView2 运行时，当年实测披露的 ~312 MB 隐藏 WebView2 预热 Commit 与 155s 冷毁等待已彻底消除。',
+        archNotice: '<strong>架构升级诚实公告（现行 v1.7.18 已 100% 物理移除 WebView2）：</strong>本页 40 组实机隔离内存原账严格保留自 <strong>v1.5.7 / v1.6.x</strong> 治理版 WebView2 时期（绝不编造未实测的新跑分）。自 <strong>v1.7.0</strong> 起至现行 <strong>Tools3000 v1.7.18</strong>，全套桌面界面已全面升级为 <strong>C++20 + Rust（GPUI 0.3 / Slint / Direct2D）纯原生架构</strong>，零 Electron、零 WebView2 运行时，并具备 Medium-IL UI 宿主、进程外短命 Shell/COM 隔离、贴图/演播室崩溃自动恢复与零泄漏真便携模式，当年实测披露的 ~312 MB 隐藏 WebView2 预热 Commit 与 155s 冷毁等待已彻底消除。',
         calcKicker: '交互式内存测算 · INTERACTIVE STACK RAM CALCULATOR', calcTitle: '自由组合内存测算：你的工具组合 vs Tools3000', calcSub: '勾选你目前同时常驻的同类效率软件（或一键切换常见组合），基于 40 组单软件物理隔离实测数据，即时对比活动物理内存、虚拟总账、安装体积与商业授权成本。',
         atomicKicker: '28 项具体原子能力逐条核对 · 28-FEATURE PARITY WORKBENCH', atomicTitle: '你手头的每一项具体工具，Tools3000 能不能平替？', atomicSub: '不打包糊弄，把 6 大高频场景拆成 28 项独立原子功能（含贴图分组、手势脚本、文档正文搜、书签启动、Ctrl+G 对话框快跳、鼠标演示放大、磁吸分屏、工作区快照、独立看图器等），支持关键词秒搜并如实标注每一项的专精边界。',
         avAll: '全部 28 项', avDirect: '直接平替', avPaywall: '免付费墙平替', avBounded: '覆盖 90%+ · 含边界',
@@ -2534,13 +2558,13 @@
         chartKicker: '真实压测轨迹 · VISUAL LAB', chartTitle: '为什么传统工具越用越胖，Tools3000 却能潮汐秒回个位数？', chartSub: '所有数据点均 1:1 映射自单软件物理隔离黑匣子采集 CSV，无模拟、无美化插值。',
         cmWs: 'Private WS', cmCommit: 'Private Commit',
         guideKicker: '30 秒选型决策 · KEEP OR REPLACE', guideTitle: '一图看懂：哪些能直接平替，哪些建议继续留着？', guideSub: 'Tools3000 从不靠贬低老牌神器推销自己。每个模块均可独立关闭（关闭 = 0 进程 / 0 钩子 / 0 内存），你可以一软走天下，也可以只开自己最爱的几项与老牌单品零冲突共存。',
-        matrixKicker: '研究级全景对比 · FULL FEATURE MATRIX', matrixTitle: '11 款实测软件 · 7 大核心功能域 · 源码级明细矩阵', matrixSub: '架构与能力说明已同步至纯原生 Tools3000 v1.7.0（40 组内存原账保留自 v1.5.7 实测档案，不虚构未测数据），竞品数据核验自官方最新文档。可一键筛出「竞品独有优势项」，直接检验诚实度。',
+        matrixKicker: '研究级全景对比 · FULL FEATURE MATRIX', matrixTitle: '11 款实测软件 · 7 大核心功能域 · 源码级明细矩阵', matrixSub: '架构与能力说明已同步至纯原生 Tools3000 v1.7.18（40 组内存原账保留自 v1.5.7 实测档案，不虚构未测数据），竞品数据核验自官方最新文档。可一键筛出「竞品独有优势项」，直接检验诚实度。',
         mviewDomain: '按赛道全景矩阵', mviewDuel: '1v1 指定竞品直面对决',
         mfAll: '全部项', mfWin: 'Tools3000 领先 / 免费解锁', mfEdge: '仅看竞品独有优势（诚实边界）',
         auditTitle: '科研级黑匣子审计档案：硬件指纹、诚实边界披露与 40 条完整原始实测记录',
         fpHeading: '1. 实机软硬件指纹（100% 原始采集）', discHeading: '2. 实验前提、边界条件与诚实披露（含自我检讨）', rawHeading: '3. 全部 40 条单软件物理隔离实测原始记录（零删改保留）',
         ctaTitle: '让你的 Windows 系统托盘，重新回归清净与轻盈', ctaSub: '支持标准安装版、绿色便携包与 Scoop 一行命令安装；每一项功能都可以独立开启或关闭，100% 免费开源（GPL-3.0）、0 广告、0 账号、无个人数据收集（网络行为全披露于 PRIVACY.md）。',
-        ctaInstall: '下载最新纯原生版 (v1.7.0+)', ctaPortable: '安装版 / 绿色便携包', ctaDoc: '查看 Markdown 完整报告',
+        ctaInstall: '下载最新纯原生版 (v1.7.18)', ctaPortable: '安装版 / 绿色便携包', ctaDoc: '查看 Markdown 完整报告',
         searchPlaceholder: '搜索功能（OCR、贴图分组、Lua、Ctrl+G、ETP）...',
         badgeLabels: { free: '免费原生', pro: '付费 / Pro', partial: '部分 / 有界', plugin: '需插件', none: '无 / 非定位' },
         keepPrefix: '保留原单品边界：', viewTrack: '查看本赛道对比矩阵 ->',
@@ -2556,7 +2580,7 @@
         kpi2Lbl: 'Total Install Disk Footprint', kpi2Meta: '91.9% smaller (includes AI OCR models & FFmpeg)', kpi2Note: 'PowerToys alone occupies 1,012.9 MB on disk',
         kpi3Lbl: 'Post-Studio GPU VRAM Retained', kpi3Meta: 'Studio peak 397.5M vs FocuSee 1,134.1M', kpi3Note: 'DirectML OCR holds 698–826M VRAM for 120s then drops to 0 MB',
         kpi4Lbl: 'FOSS vs Paid Pro Licenses', kpi4Meta: 'GPL-3.0 watermark-free · 0 ads, 0 accounts, zero-PII', kpi4Note: 'Counts only paid commercial apps (FocuSee + PixPin Pro + WGestures 2)',
-        archNotice: '<strong>v1.7.0 Pure-Native Architecture Notice (Zero WebView2):</strong> All 40 isolated memory runs below are preserved verbatim from our <strong>v1.5.7 / v1.6.x</strong> audit (when Tools3000 still hosted a managed WebView2 runtime — we never fabricate unmeasured scores). In <strong>Tools3000 v1.7.0+</strong>, all WebView2 / Edge runtimes have been physically removed in favor of <strong>100% pure-native C++20 + Rust (GPUI 0.3 / Slint / Direct2D)</strong>, permanently eliminating the historical ~312 MB hidden WebView2 commit and 155s teardown wait.',
+        archNotice: '<strong>v1.7.18 Pure-Native Architecture Notice (Zero WebView2):</strong> All 40 isolated memory runs below are preserved verbatim from our <strong>v1.5.7 / v1.6.x</strong> audit (when Tools3000 still hosted a managed WebView2 runtime — we never fabricate unmeasured scores). Since <strong>v1.7.0</strong> through current <strong>Tools3000 v1.7.18</strong>, all WebView2 / Edge runtimes have been physically removed in favor of <strong>100% pure-native C++20 + Rust (GPUI 0.3 / Slint / Direct2D)</strong> with Medium-IL UI hosting, out-of-process Shell/COM crash isolation, automatic pin/Studio crash recovery, and true zero-leak Portable Mode — permanently eliminating the historical ~312 MB hidden WebView2 commit and 155s teardown wait.',
         calcKicker: 'INTERACTIVE STACK RAM CALCULATOR', calcTitle: 'Interactive Stack RAM Calculator: Your Stack vs Tools3000', calcSub: 'Toggle the utilities currently running in your tray (or pick a preset) to compare real isolated Private WS, Private Commit, disk size, and commercial license cost.',
         atomicKicker: '28-FEATURE PARITY WORKBENCH', atomicTitle: 'Which Specific Tools in Your Stack Can Tools3000 Replace?', atomicSub: 'No vague category bundles. Every single capability — from pin groups and Lua gesture scripts to Ctrl+G dialog jump, live presenter zoom, SnapZones, Workspaces, and our <2 MB photo viewer — mapped against popular Windows tools with honest boundaries.',
         avAll: 'All 28 Features', avDirect: 'Direct Replace', avPaywall: 'Free vs Paywall', avBounded: '90%+ Daily · Bounded',
@@ -2565,13 +2589,13 @@
         chartKicker: 'MEASURED TRAJECTORIES · VISUAL LAB', chartTitle: 'Why Classic Tools Grow Heavier While Tools3000 Reclaims Back to Single Digits', chartSub: 'Every data point maps 1:1 from our single-app isolated Win32 blackbox CSV traces (PixPin 3.6.6 represents a native C++/Qt capture & OCR suite).',
         cmWs: 'Private WS', cmCommit: 'Private Commit',
         guideKicker: '30-SECOND DECISION GUIDE', guideTitle: 'What Tools3000 Replaces — And When to Keep Your Dedicated Tool', guideSub: 'Every module toggles independently (off = 0 processes, 0 hooks, 0 RAM). Use Tools3000 all-in-one or pair it seamlessly alongside your favorite specialist apps.',
-        matrixKicker: 'SOURCE-VERIFIED COMPARISON', matrixTitle: '11 Measured Utilities · 7 Core Domains · Full Interactive Matrix', matrixSub: 'Architecture & capabilities updated for pure-native Tools3000 v1.7.0 (40 hardware memory rows preserved verbatim from v1.5.7); rivals verified against official docs. Filter by "Competitor Unique Edges" to inspect our radical honesty.',
+        matrixKicker: 'SOURCE-VERIFIED COMPARISON', matrixTitle: '11 Measured Utilities · 7 Core Domains · Full Interactive Matrix', matrixSub: 'Architecture & capabilities updated for pure-native Tools3000 v1.7.18 (40 hardware memory rows preserved verbatim from v1.5.7); rivals verified against official docs. Filter by "Competitor Unique Edges" to inspect our radical honesty.',
         mviewDomain: 'Domain Matrix', mviewDuel: '1v1 Head-to-Head Duel',
         mfAll: 'All Rows', mfWin: 'Tools3000 Leads / Free', mfEdge: 'Competitor Unique Edges Only',
         auditTitle: 'Research Blackbox Archive: Hardware Fingerprint, Honest Disclosures & All 40 Raw Runs',
         fpHeading: '1. Hardware & OS Fingerprint (Captured Live)', discHeading: '2. Test Assumptions, Boundaries & Honest Self-Audit', rawHeading: '3. All 40 Isolated Raw Benchmark Records (Unedited)',
         ctaTitle: 'Reclaim a Calm, Lightweight Windows System Tray', ctaSub: 'Installer, true portable ZIP, or one-line Scoop install. Toggle any module independently — 100% free & GPL-3.0 open source, zero-PII & auditable networking.',
-        ctaInstall: 'Download Pure-Native v1.7.0+', ctaPortable: 'Setup / Portable Releases', ctaDoc: 'Read Full Markdown Report',
+        ctaInstall: 'Download Pure-Native v1.7.18', ctaPortable: 'Setup / Portable Releases', ctaDoc: 'Read Full Markdown Report',
         searchPlaceholder: 'Filter features (e.g. OCR, pin groups, Lua, Ctrl+G, ETP)...',
         badgeLabels: { free: 'Free Native', pro: 'Paid / Pro', partial: 'Partial / Bounded', plugin: 'Plugin Req.', none: 'None / N/A' },
         keepPrefix: 'Keep Dedicated Tool If:', viewTrack: 'Inspect Domain Matrix ->',
@@ -2595,13 +2619,13 @@
     const ATOMIC_FEATURES = [
       // 1. Search & Preview (6)
       {
-        cat: 'search', verdict: 'bounded', kbd: 'Alt+Space', optIn: false,
-        nameZh: '全盘文件毫秒搜索', nameEn: 'Instant Full-Disk File Search',
+        cat: 'search', verdict: 'bounded', kbd: 'Alt+Space / Win+S', optIn: false,
+        nameZh: '全盘与 SMB/NAS 文件毫秒搜索', nameEn: 'Instant Full-Disk & SMB/NAS File Search',
         rivalsZh: ['Everything', 'Listary'], rivalsEn: ['Everything', 'Listary'],
-        implZh: 'NTFS MFT + USN 实时索引，308 万文件服务 Commit 仅 190.4 MB，原厂自带中文全拼/首字母，按需启动支持 0 MB 休眠。',
-        implEn: 'NTFS MFT + USN live index (190.4 MB Commit for 3.08M files), DEMAND_START service with optional 0 MB idle sleep.',
-        boundZh: '日常全盘查找可直接平替；需 HTTP/ETP 局域网共享、非 NTFS 盘监控或全盘 EXIF 预索引时建议留 Everything。',
-        boundEn: 'Direct daily replacement on NTFS; keep Everything for HTTP/ETP LAN sharing, non-NTFS drives, or EXIF pre-indexing.'
+        implZh: 'NTFS MFT + USN + SMB/NAS/UNC 共享与无盘符挂载卷实时索引（离线快照零网络阻塞），308 万文件服务 Commit 仅 190.4 MB，内置中文全拼与 Directory Opus 13 Everything 1.4 IPC。',
+        implEn: 'NTFS MFT + USN + SMB/NAS/UNC shares & mount-point indexing (offline-resilient snapshots, 0 network blocking), 190.4 MB Commit for 3.08M files, plus Directory Opus 13 Everything 1.4 IPC.',
+        boundZh: '日常全盘与 NAS 查找可直接平替；需 HTTP/ETP 局域网共享、EFU 离线列表或全盘 EXIF/哈希预索引时建议留 Everything。',
+        boundEn: 'Direct daily replacement for local NTFS & NAS; keep Everything for HTTP/ETP LAN server, EFU lists, or EXIF/hash pre-indexing.'
       },
       {
         cat: 'search', verdict: 'direct', kbd: 'content:', optIn: false,
@@ -2614,30 +2638,30 @@
       },
       {
         cat: 'search', verdict: 'direct', kbd: 'app: / bm:', optIn: false,
-        nameZh: '应用程序、浏览器书签与系统命令搜索', nameEn: 'App, Bookmark & Command Launcher',
+        nameZh: '应用、快捷启动台、书签与命令搜索', nameEn: 'App, Quick Launch, Bookmark & Command Launcher',
         rivalsZh: ['Listary', 'Flow Launcher', 'uTools', 'PowerToys Run'], rivalsEn: ['Flow Launcher', 'PowerToys Run', 'Listary'],
-        implZh: '聚合已装应用、UWP、37 条系统命令与 Chromium 系多账号书签（零联网直读本地原站图标），一站起飞。',
-        implEn: 'Unified installed apps, UWP, 37 system commands & offline Chromium bookmarks with real local Favicons.',
+        implZh: '聚合已装应用、快捷启动台与自定义多级快捷方式目录、资源管理器直接打字直搜、37 条系统命令、网页搜索与离线 Chromium 书签（原站图标）。',
+        implEn: 'Unified installed apps, Quick Launch Hub (custom multi-level shortcut dirs), Explorer Type-to-Search, 37 system commands, Web Search & offline Chromium bookmarks with real Favicons.',
         boundZh: '覆盖 95% 快捷启动需求；重度依赖社区第三方扩展商店插件时可搭配 Flow Launcher / CmdPal。',
         boundEn: 'Covers 95% of launcher workflows; pair with Flow Launcher / CmdPal only if you rely on 3rd-party plugin galleries.'
       },
       {
         cat: 'search', verdict: 'paywall', kbd: 'Ctrl+G / Shift+G', optIn: false,
-        nameZh: '文件对话框 Ctrl+G 快跳与目录即搜', nameEn: 'File Dialog Ctrl+G Quick Jump & Search',
+        nameZh: '文件对话框 Ctrl+G 快跳（含 WPS / WinRAR）', nameEn: 'File Dialog Ctrl+G Quick Jump (incl. WPS / WinRAR)',
         rivalsZh: ['Listary Pro', 'QuickSwitch'], rivalsEn: ['Listary Pro', 'QuickSwitch'],
-        implZh: '在 Windows「打开 / 另存为」弹窗内按 Ctrl+G 跳至当前活跃目录，Ctrl+Shift+G 内嵌全盘目录即搜，严守另存文件名不覆盖。',
-        implEn: 'Press Ctrl+G inside Open/Save dialogs to jump to active folders or Ctrl+Shift+G for inline directory search without overwriting Save-As filenames.',
+        implZh: '在 Windows 打开/另存为、WPS 自定义文件弹窗及 WinRAR 解压弹窗内按 Ctrl+G 跳活跃目录，Ctrl+Shift+G 全盘目录即搜，严守文件名不覆盖。',
+        implEn: 'Press Ctrl+G inside Windows Open/Save, WPS custom file dialogs & WinRAR dialogs to jump to active folders, or Ctrl+Shift+G for inline directory search without overwriting filenames.',
         boundZh: '免费替代 Listary 招牌文件弹窗跳转与按应用路径记忆。',
         boundEn: 'Replaces Listary signature Open/Save dialog jumping and per-app path memory for free.'
       },
       {
         cat: 'search', verdict: 'bounded', kbd: 'Space', optIn: true,
-        nameZh: '空格多格式快速预览 (QuickLook)', nameEn: 'Spacebar Multi-Format QuickLook',
+        nameZh: '空格多格式快速预览 (纯原生 GPUI QuickLook)', nameEn: 'Spacebar Multi-Format QuickLook (Pure-Native GPUI)',
         rivalsZh: ['QuickLook', 'PowerToys Peek'], rivalsEn: ['QuickLook', 'PowerToys Peek'],
-        implZh: '免插件直看图/RAW/PSD/CAD/3D/字体/压缩包/PDF/Office，退场 14.5M（比 Peek 低 42.8x），支持预览图一键转贴图。',
-        implEn: 'Zero-plugin preview for RAW/PSD/CAD/3D/Fonts/ZIP/PDF/Office, exits to 14.5 MB (42.8x leaner than Peek), 1-click convert to Pin.',
-        boundZh: '默认关闭零冲突；需 .qlplugin 生态、SQLite/Minidump 预览或 DOpus/TC 空格直连时可继续用 QuickLook。',
-        boundEn: 'Opt-in off by default; keep QuickLook for .qlplugin ecosystem, SQLite/Minidump, or DOpus/TC hooks.'
+        implZh: '纯原生 GPUI 免插件直看图/RAW/PSD/CAD/3D/字体/压缩包/PDF/Office，原生适配 Explorer / DOpus 13 / 360 桌面助手 / 酷呆桌面，退场 14.5M，支持一键转贴图。',
+        implEn: 'Pure-native GPUI zero-plugin preview for RAW/PSD/CAD/3D/Fonts/ZIP/PDF/Office across Explorer, DOpus 13, 360 Desktop & Coodesker, exits to 14.5 MB, 1-click convert to Pin.',
+        boundZh: '默认关闭零冲突；需 .qlplugin 生态、SQLite/Minidump、全页 PDF 或 Total Commander 空格直连时可继续用 QuickLook。',
+        boundEn: 'Opt-in off by default; keep QuickLook for .qlplugin ecosystem, SQLite/Minidump, full PDF, or Total Commander hooks.'
       },
       {
         cat: 'search', verdict: 'direct', kbd: 'CLI / MCP', optIn: true,
@@ -2654,37 +2678,37 @@
         cat: 'capture', verdict: 'direct', kbd: 'F1 / Shift+F1', optIn: false,
         nameZh: '区域截图、控件吸附与固定选区工作台', nameEn: 'Precision Capture, UI Snap & Pinned Regions',
         rivalsZh: ['Snipaste', 'PixPin', '微信截图'], rivalsEn: ['Snipaste', 'ShareX', 'Greenshot'],
-        implZh: 'UI 元素智能吸附、8 色值吸管、Shift+F1 重复上次选区、R 键循环历史框与置顶固定选区工作台。',
-        implEn: 'Smart UI element snapping, 8 color picker formats, Shift+F1 repeat region, R history cycling & pinned region presets.',
+        implZh: 'UI 元素智能吸附 + HDR 色调映射 + CAD 安全探测、8 色值吸管、自定义命名模板、Shift+F1 重复选区、R 键历史框与固定选区工作台。',
+        implEn: 'Smart UI snapping with HDR tone mapping & CAD-safe mode, 8 color formats, filename templates, Shift+F1 repeat region, R history cycling & pinned presets.',
         boundZh: '极老旧特殊 GUI 控件单点探测可按需参考 Snipaste。',
         boundEn: 'Direct daily replacement; Snipaste remains strong for ultra-legacy Win32 sub-control edge snapping.'
       },
       {
         cat: 'capture', verdict: 'paywall', kbd: 'F1 Markup', optIn: false,
-        nameZh: '15 类矢量标注、原位文本编辑与美化外壳', nameEn: '15 Vector Markups, In-Place Edit & Beauty Frames',
+        nameZh: '15 类矢量标注、细线/撕裂美化外壳与原生拼图工作台', nameEn: '15 Markups, Thin/Torn Beauty Shells & Collage Workbench',
         rivalsZh: ['Snipaste PRO', 'PixPin Pro', 'CleanShot'], rivalsEn: ['Snipaste PRO', 'ShareX', 'CleanShot X'],
-        implZh: '6 种箭头、虚线放大镜、自愈序号、隐私打码、OpenCV 智能消除、原位文本编辑（演示脱敏/翻译），以及画布/macOS 双互斥美化外壳全部免费。',
-        implEn: '6 arrow styles, dashed magnifier, auto-healing steps, mosaic, OpenCV inpaint, in-place text edit, plus Canvas & macOS window frames — all free.',
-        boundZh: '原本在多款软件里锁在 PRO/付费墙里的标注与美化外壳 100% 开源免费。',
-        boundEn: 'Unlocks markup, OpenCV erase & CleanShot-style beauty shells completely free under GPL-3.0.'
+        implZh: '实心/空心锥形箭头、智能橡皮擦、双击空白直复、OpenCV 消除、原位改字、画布/macOS/细线/撕裂边缘美化外壳与原生拼图工作台全部免费。',
+        implEn: 'Solid & hollow tapered arrows, smart eraser, double-click copy, OpenCV inpaint, in-place edit, Canvas/macOS/thin-line/torn-edge Beauty Shells & Collage Workbench — all free.',
+        boundZh: '原本在多款软件里锁在 PRO/付费墙里的标注、美化外壳与拼图 100% 开源免费。',
+        boundEn: 'Unlocks markup, OpenCV erase, Beauty Shells & Collage completely free under GPL-3.0.'
       },
       {
-        cat: 'capture', verdict: 'direct', kbd: 'Scroll', optIn: false,
-        nameZh: '智能滚动长截图', nameEn: 'Scrolling Long Screenshot',
+        cat: 'capture', verdict: 'direct', kbd: 'Scroll 2.0', optIn: false,
+        nameZh: '滚动长截图 2.0（纵向/横向/全向回头补帧）', nameEn: 'Scrolling Capture 2.0 (Omni Backtrack-and-Fill)',
         rivalsZh: ['PixPin', 'FastStone Capture'], rivalsEn: ['ShareX', 'FastStone Capture', 'Snagit'],
-        implZh: '自动滚动 + 手动补截混合拼接、自动剥离顶部固定导航栏、大长图磁盘溢写防 OOM、右侧实时 Minimap 与首尾无损裁切。',
-        implEn: 'Auto + manual hybrid stitching, sticky header stripping, disk-spill OOM guard, live Minimap & lossless top/bottom trim.',
-        boundZh: '聚焦单区垂直长截图；需跨屏或水平拼接可搭配专精工具。',
-        boundEn: 'Excels at vertical scrolling pages, chats & editors; horizontal/cross-screen stitching is out of scope.'
+        implZh: '纵向/横向/全向回头补帧拼接、4 边静栏自动剥离、实时迷你视口雷达、1:1 裁切放大镜、大长图磁盘溢写防 OOM 与首尾无损裁切。',
+        implEn: 'Vertical/horizontal/omni backtrack-and-fill stitching, 4-edge static bar stripping, live viewport radar, 1:1 cut-line loupe, disk-spill OOM guard & lossless trim.',
+        boundZh: '全面覆盖纵向、横向与全向长截图；需导出 PDF 画质实时预览可搭配专精工具。',
+        boundEn: 'Covers vertical, horizontal & omni-directional pages/canvases; pair specialist tools only for PDF export quality preview.'
       },
       {
-        cat: 'capture', verdict: 'direct', kbd: 'F3', optIn: false,
-        nameZh: '桌面置顶贴图与 8 向缩放', nameEn: '120Hz Desktop Pins & 8-Way Resize',
+        cat: 'capture', verdict: 'direct', kbd: 'F3 / Shift+F3', optIn: false,
+        nameZh: '桌面置顶贴图、原地二次标注、GIF 播放与崩溃恢复', nameEn: '120Hz Desktop Pins, Re-Annotation, GIF & Crash Recovery',
         rivalsZh: ['Snipaste', 'PixPin'], rivalsEn: ['Snipaste', 'PowerToys Crop & Lock'],
-        implZh: '120Hz 阻尼滚轮缩放 + 四边/四角等比拖拽缩放 (v1.6.0) + 半透明鼠标穿透 + 4K/长图无损冷压缩 + 贴图直接划词复制/原位编辑。',
-        implEn: '120Hz wheel zoom + 8-way edge/corner resize (v1.6.0), click-through ghost mode, lossless RAM compression & Live Text selection.',
-        boundZh: '兼顾极低常驻内存（多张 4K 自动冷压降 94%）与全套贴图交互。',
-        boundEn: 'Combines silky 120Hz pins with automatic lossless cold compression (-94% RAM on 4K pins).'
+        implZh: '120Hz 阻尼缩放 + Alt+滚轮 1% 精调 + 无边框模式 + 原地二次标注 + 8 向缩放 + GIF 播放 + Shift+F3 回收站 + WAL 崩溃自动恢复 + 4K 无损冷压。',
+        implEn: '120Hz wheel zoom + Alt+Wheel 1% scale, borderless mode, in-place re-annotation, 8-way resize, GIF playback, Shift+F3 recycle bin, WAL crash recovery & -94% 4K RAM cap.',
+        boundZh: '兼顾极低常驻内存（4K 自动冷压降 94%）与全套无忧贴图工作流。',
+        boundEn: 'Combines silky 120Hz pins, crash-proof WAL recovery & automatic lossless cold compression (-94% RAM on 4K pins).'
       },
       {
         cat: 'capture', verdict: 'direct', kbd: 'Pin Groups', optIn: false,
@@ -2697,19 +2721,19 @@
       },
       {
         cat: 'capture', verdict: 'paywall', kbd: 'Ctrl+Shift+O', optIn: false,
-        nameZh: '多语种高精度本地离线 OCR 识字', nameEn: '8-Language High-Accuracy Offline OCR',
+        nameZh: '50 语种高精度本地离线 OCR（含文本区译文与多模态识图）', nameEn: '50-Language Offline OCR & Opt-In Vision OCR',
         rivalsZh: ['微信 OCR', 'PixPin Pro', 'PowerToys OCR'], rivalsEn: ['PowerToys Text Extractor', 'Capture2Text', 'Snipaste PRO'],
-        implZh: '内置 PP-OCRv6（DirectML GPU + Win10 三级熔断容灾），8 语种全免费离线识别，含红章穿透、去阴影/摩尔纹与表格重建。',
-        implEn: 'Built-in PP-OCRv6 (DirectML GPU + 3-tier failover), 8 languages offline & free, with stamp removal, deshadowing & table rebuild.',
+        implZh: '内置 50 语种 PP-OCRv6（慢 GPU 自动降级 + 计算后端/驻留策略 + 文本区一键译文切换 + 红章穿透 + 表格 Markdown/CSV）+ 可选多模态识图。',
+        implEn: 'Built-in 50-lang PP-OCRv6 (slow-GPU auto-demotion, compute/residency controls, text-pane translate, stamp removal & table Markdown/CSV) + opt-in Vision OCR.',
         boundZh: '日常截图/文档识字直接平替；需一键导出 Word 版面或数学公式转 LaTeX 时建议搭配专精工具。',
         boundEn: 'Far sharper than Windows.Media.Ocr; keep specialist tools only for OCR-to-Word (.docx) or LaTeX math equations.'
       },
       {
-        cat: 'capture', verdict: 'paywall', kbd: 'F1 / Alt+X', optIn: false,
-        nameZh: '1:1 截图原位翻译 & Alt+X 划词翻译', nameEn: '1:1 In-Place Screenshot & Alt+X Quick Translate',
+        cat: 'capture', verdict: 'paywall', kbd: 'Alt+Shift+T / Alt+X', optIn: false,
+        nameZh: '1:1 原位译图、划词快译 & 独立多引擎 GPUI 翻译窗', nameEn: '1:1 In-Place, Alt+X & Standalone Multi-Engine Translator',
         rivalsZh: ['微信截图翻译', 'PixPin Pro', 'Bob / Pot'], rivalsEn: ['DeepL Desktop', 'Crow Translate', 'Pot'],
-        implZh: '免 Key 双通道 + BYOK（OpenAI/DeepSeek/Ollama/DeepL），背景智能修补与原位译文覆盖、代码标识符保护、0ms 原译切换；附带零 WebView 的 Alt+X 划词翻译。',
-        implEn: 'Key-free dual channels + BYOK (OpenAI/DeepSeek/Ollama/DeepL), clean in-place overlay with code-token preservation & zero-WebView Alt+X selection translate.',
+        implZh: '框选松手一步直达原位译图（免 Key 双源 + BYOK/Ollama），加独立 GPUI 多引擎翻译窗（Alt+Shift+T，1–4 引擎对照、Claude/术语表/生词本 Anki）与 Alt+X 划词译。',
+        implEn: 'One-shot 1:1 screenshot overlay (key-free + BYOK/Ollama) plus standalone GPUI multi-engine translator (Alt+Shift+T: 1–4 engines, Claude, Glossary & Anki) & Alt+X selection translate.',
         boundZh: '完全免费开放，告别截图翻译 Pro 会员订阅墙。',
         boundEn: '100% free with no subscription paywall; supports local Ollama for air-gapped translation.'
       },
@@ -2719,17 +2743,17 @@
         cat: 'studio', verdict: 'direct', kbd: 'Ctrl+Shift+R', optIn: false,
         nameZh: '高清录屏与聊天紧凑 GIF / WebP 导出', nameEn: 'Screen Recording & Discord/Slack GIF / WebP',
         rivalsZh: ['PixPin', 'ScreenToGif', 'ShareX'], rivalsEn: ['ShareX', 'ScreenToGif', 'LICEcap'],
-        implZh: '100% 免费无水印导出 H.264/H.265 MP4、微信/聊天直发紧凑 GIF 与高清动态 WebP，录制退场仅占 5.1~10.5 MB。',
-        implEn: 'Watermark-free H.264/H.265 MP4, compact Discord/Slack/GitHub-ready GIF & animated WebP; exits to 5.1–10.5 MB RAM.',
+        implZh: '100% 免费无水印导出 H.264/H.265 MP4、微信/聊天直发紧凑 GIF（一键贴图）与高清动态 WebP，录制退场仅占 5.1~10.5 MB。',
+        implEn: 'Watermark-free H.264/H.265 MP4, compact Discord/Slack/GitHub-ready GIF (1-click pin) & animated WebP; exits to 5.1–10.5 MB RAM.',
         boundZh: '轻量化出片直接平替；需 80+ 图床/S3 自动上传链路时可配合 ShareX。',
         boundEn: 'Direct replacement for clean clips & GIFs; pair with ShareX only for 80+ automated image-host upload pipelines.'
       },
       {
         cat: 'studio', verdict: 'paywall', kbd: 'Studio', optIn: false,
-        nameZh: '自动运镜录屏演播室 (Auto-Zoom)', nameEn: 'Auto-Zoom Screen Studio (FocuSee Alternative)',
+        nameZh: '自动运镜录屏演播室 (含崩溃自动恢复)', nameEn: 'Auto-Zoom Screen Studio (with Crash Recovery)',
         rivalsZh: ['FocuSee ($199)', 'Screen Studio'], rivalsEn: ['FocuSee ($199)', 'Screen Studio', 'Camtasia'],
-        implZh: '停止录屏即进演播室：临界阻尼弹簧鼠标跟焦、3D 透视运镜、49 款画布背景、声波剪辑、18 类标注打码与离线字幕 SRT，退场 0 显存残留。',
-        implEn: 'Critically-damped spring click-follow zoom, 3D tilt, 49 backdrops, audio waveform trimming, 18 callouts/blur & offline SRT captions with 0 MB VRAM leak.',
+        implZh: '停止录屏即进无缝 1px 双主题演播室：弹簧跟焦、3D 运镜、49 背景、声波剪辑、18 类标注打码、离线字幕 SRT 与 500ms 无损工程自动存档崩溃恢复，退场 0 显存。',
+        implEn: 'Seamless dual-theme Studio with spring click-follow zoom, 3D tilt, 49 backdrops, audio waveform trim, 18 callouts, offline SRT & 500ms lossless project crash recovery (0 MB VRAM leak).',
         boundZh: '免费开源无水印平替 $199 商业买断；需摄像头画中画 AI 抠像美颜、提词器或云端托管链接时留 FocuSee。',
         boundEn: 'Free watermark-free alternative to $199 tools; keep FocuSee for webcam PiP AI cutout/beauty, teleprompter, or hosted links.'
       },
@@ -2754,11 +2778,11 @@
 
       // 4. Gestures, Clipboard & Input (5)
       {
-        cat: 'input', verdict: 'paywall', kbd: 'Right Drag', optIn: false,
-        nameZh: '全局鼠标手势、边缘滚轮与触发角', nameEn: 'Global Mouse Gestures, Edge Wheel & Hot Corners',
+        cat: 'input', verdict: 'paywall', kbd: 'Right Drag / Rocker', optIn: false,
+        nameZh: '全局鼠标/摇杆手势、8 热区多屏触发角与包围盒截屏', nameEn: 'Mouse & Rocker Gestures, 8-Zone Hot Corners & Bounds Capture',
         rivalsZh: ['WGestures 2', 'StrokesPlus'], rivalsEn: ['WGestures 2', 'StrokesPlus.net'],
-        implZh: '右/中/侧/左键全自定义、停顿自动取消防误触、屏幕边缘滚轮调音量亮度、四角触发，开箱内置 33 款 CAD/3D 软件 0ms 右键直通。',
-        implEn: 'All mouse buttons + pause-to-cancel + screen-edge wheel volume/brightness + hot corners + built-in 0ms right-click bypass in 33 CAD/3D apps.',
+        implZh: '多键 + 手势包围盒截屏/OCR + 三键摇杆（4 预设）+ 停顿取消 + 边缘滚轮 + 8 热区多屏触发角（Studio Display 舞台），内置 33 款 CAD/3D 0ms 直通。',
+        implEn: 'Multi-button + gesture-bounds capture/OCR + 3-position rocker (4 presets) + pause-to-cancel + edge wheel + 8-zone multi-monitor Hot Corners + 0ms bypass in 33 CAD/3D apps.',
         boundZh: '免费解锁全部自定义手势；需多模态碰撞触发角或纯摩擦边时可留 WGestures 2。',
         boundEn: '100% free custom gestures; keep WGestures 2 only for multi-modal bump corners or friction edges.'
       },
@@ -2773,48 +2797,48 @@
       },
       {
         cat: 'input', verdict: 'direct', kbd: 'Alt+V / Win+V', optIn: false,
-        nameZh: '历史剪贴板（跨重启持久化）', nameEn: 'Persistent Clipboard History (Alt+V / Win+V)',
+        nameZh: '历史剪贴板（5,000 条持久化 + 回收站与分分类密度）', nameEn: 'Persistent Clipboard History (Recycle Bin & Per-Category Density)',
         rivalsZh: ['Ditto', 'EcoPaste', 'CopyQ', 'Win+V'], rivalsEn: ['Ditto', 'CopyQ', 'Windows Win+V'],
-        implZh: '纯 Rust 原子持久化重启不丢、原生无损接管 Win+V 不弹开始菜单、文件重命名零失焦粘贴、跨应用拖贴、多选有序合并与图片直连 OCR/译图。',
-        implEn: 'Atomic Rust persistence, native Win+V takeover (zero Start menu), zero-focus-loss file rename paste, universal drag-paste, ordered multi-merge & image OCR.',
+        implZh: '纯 Rust 5,000 条原子持久化 + 剪贴板回收站（后悔药）+ 固定坐标保护 + 可选分分类密度 + 接管 Win+V 不弹开始菜单 + 重命名零失焦粘贴与图片直连 OCR。',
+        implEn: 'Atomic Rust 5,000-item store, Recycle Bin undo, fixed-anchor guard, per-category density, clean Win+V takeover, zero-focus-loss rename paste & image OCR.',
         boundZh: '单机日常剪贴板全面超越平替；需局域网多机加密同步 (Friends) 或 ChaiScript 清洗脚本时留 Ditto。',
         boundEn: 'Superior single-PC daily clipboard; keep Ditto only for LAN P2P Friends sync or ChaiScript hooks.'
       },
       {
-        cat: 'input', verdict: 'bounded', kbd: ';trigger', optIn: true,
-        nameZh: '全局文本扩展器（快捷短语与动态宏）', nameEn: 'Visual Text Expander & 15 Dynamic Macros',
+        cat: 'input', verdict: 'bounded', kbd: ';trigger / regex', optIn: true,
+        nameZh: '全局文本扩展器（动态宏 + 通配/正则 + 脚本执行）', nameEn: 'Visual Text Expander (Macros, Wildcard/Regex & Scripts)',
         rivalsZh: ['Espanso', 'Beeftext', 'AutoHotkey'], rivalsEn: ['Espanso', 'Beeftext', 'TextExpander'],
-        implZh: '可视化 GUI 零 YAML 门槛、实时体验沙盒、15 类日期/光标/UUID 宏、独有中日韩全半角标点等价触发与密码管理器自动避让，关闭零钩子。',
-        implEn: 'Visual GUI (no YAML editing), live sandbox, 15 dynamic macros, CJK full/halfwidth smart trigger & password-manager auto-exclusion; 0 hooks when off.',
-        boundZh: '高频办公短语直接平替；需交互式 Form 表单弹窗、Shell/Python 动态输出或正则触发时留 Espanso。',
-        boundEn: 'Direct daily snippet replacement; keep Espanso for interactive Forms, Shell/Python stdout, or regex triggers.'
+        implZh: '可视化 GUI 零 YAML + 15 动态宏 + 通配符/正则动态触发 + 内置 Lua 5.5 (<1ms) 与 PowerShell/Python/Node.js/AHK 脚本 stdout 注入 + 沙盒试跑 + 中日韩标点等价。',
+        implEn: 'Visual GUI (no YAML), 15 dynamic macros, wildcard/regex triggers, embedded Lua 5.5 (<1ms) & PowerShell/Python/Node.js/AHK script stdout, live sandbox & CJK match; 0 hooks off.',
+        boundZh: '日常短语与动态脚本注入全面平替；仅需交互式 YAML Form 表单弹窗或跨 Linux/macOS 同步时留 Espanso。',
+        boundEn: 'Covers daily snippets, regex & script output natively; keep Espanso only for interactive YAML Forms or Linux/macOS sync.'
       },
       {
-        cat: 'input', verdict: 'direct', kbd: 'Caps+IJKL', optIn: true,
-        nameZh: '键盘映射（含 CapsLock 导航层 · 按需启用）', nameEn: 'Keyboard Remapper (with CapsLock Layer & Per-App Profiles)',
-        rivalsZh: ['CapsLock+', 'AutoHotkey', 'PowerToys Keyboard'], rivalsEn: ['AutoHotkey', 'PowerToys Keyboard Manager'],
-        implZh: '把 CapsLock 升级为 Caps+IJKL 主键区方向/编辑导航层与分应用键位方案，图形化配置免手写脚本，默认关闭 0 钩子。',
-        implEn: 'Upgrade CapsLock into home-row IJKL arrow/editing navigation & per-app shortcut profiles visually — disabled by default with 0 hooks.',
-        boundZh: '键盘流盲打直接平替 CapsLock+；需硬件刷写或复杂条件宏脚本可配 QMK/AHK。',
-        boundEn: 'Zero-script replacement for CapsLock navigation; use QMK/AHK for firmware-level remaps or conditional macros.'
+        cat: 'input', verdict: 'direct', kbd: 'Remap / Alt+Drag', optIn: true,
+        nameZh: '鼠标与键盘多应用分组映射 + 动作流 2.0 超级面板', nameEn: 'Mouse & Keyboard Multi-App Remapper + Action Workflows 2.0',
+        rivalsZh: ['CapsLock+', 'AutoHotkey', 'Quicker', 'PowerToys Keyboard'], rivalsEn: ['AutoHotkey', 'PowerToys Keyboard Manager'],
+        implZh: '鼠标中/侧/倾轮 + 键盘多应用分组映射（含 F13–F24 与 Caps+IJKL），加动作流 2.0 与应用专属超级面板（框选松手一步直达 + Alt+左键透明直框），关闭 0 钩子。',
+        implEn: 'Visual mouse button + multi-app keyboard remap groups (F13–F24 & Caps+IJKL), plus Action Workflows 2.0 & per-app Super Panel (one-shot release + Alt+Left-Drag) — 0 hooks off.',
+        boundZh: '键鼠映射与高频动作流直接平替；需固件刷写或极复杂编程宏语言可配 QMK/AHK。',
+        boundEn: 'Direct visual replacement for everyday remaps & workflows; use QMK/AHK for firmware remaps or full scripting.'
       },
 
       // 5. Window Management & Multi-Monitor (3)
       {
         cat: 'window', verdict: 'direct', kbd: 'SnapZones', optIn: true,
-        nameZh: '磁吸分屏 (SnapZones)', nameEn: 'SnapZones Magnetic Window Tiling',
+        nameZh: '磁吸分屏 (SnapZones · 滚轮切布局)', nameEn: 'SnapZones Magnetic Window Tiling (Wheel Layout Switch)',
         rivalsZh: ['PowerToys FancyZones', 'AquaSnap'], rivalsEn: ['PowerToys FancyZones', 'DisplayFusion', 'AquaSnap'],
-        implZh: '纯 Rust + Slint Fluent 独立引擎（0 显存、关闭 0 进程）：双层共视分屏、1:1 磁吸自由画布，退场仅 30.2M（比 FancyZones 低 8.2x）。',
-        implEn: 'Opt-in Rust + Slint Fluent engine (0 VRAM, 0 RAM off): dual-layer SnapZones with 1:1 magnetic canvas; 30.2M exit vs FancyZones 247.1M (8.2x leaner).',
+        implZh: '纯 Rust + Slint Fluent 独立引擎（0 显存、关闭 0 进程）：双层共视分屏、1:1 磁吸画布与拖拽滚轮切布局，退场仅 30.2M（比 FancyZones 低 8.2x）。',
+        implEn: 'Opt-in Rust + Slint Fluent engine (0 VRAM, 0 RAM off): dual-layer SnapZones with 1:1 canvas & wheel layout switching; 30.2M exit vs FancyZones 247.1M (8.2x leaner).',
         boundZh: '日常分屏直接平替 FancyZones；追求 i3 风格全自动动态平铺可搭配 GlazeWM / Komorebi。',
         boundEn: 'Direct ultra-lean replacement for FancyZones; pair with GlazeWM / Komorebi if you want automatic i3-style tiling.'
       },
       {
         cat: 'window', verdict: 'direct', kbd: 'Workspaces', optIn: true,
-        nameZh: '工作区快照 (Workspaces) 与置顶快捷面板', nameEn: 'Workspaces Snapshot & Pinnable Quick Hub',
+        nameZh: '工作区快照 (Workspaces · 防复位校验)', nameEn: 'Workspaces Snapshot & Verified Restore Hub',
         rivalsZh: ['PowerToys Workspaces'], rivalsEn: ['PowerToys Workspaces'],
-        implZh: '自动识别文件夹与 VS Code / JetBrains 项目路径，正红细边一键恢复整套窗口布局，附带可缩放置顶快捷面板与桌面快捷方式，退场仅 17.0M（低 14.5x）。',
-        implEn: 'Project & folder-aware layout capture, 1-click restore, pinnable quick-launch hub & desktop shortcuts; 17.0M exit vs PowerToys 245.5M (14.5x leaner).',
+        implZh: '自动识别文件夹与 VS Code / JetBrains 项目路径，正红细边一键恢复并校验窗口最终摆位防复位，附带可缩放置顶快捷面板与桌面快捷方式，退场仅 17.0M（低 14.5x）。',
+        implEn: 'Project & folder-aware layout capture, 1-click verified restore, pinnable quick-launch hub & desktop shortcuts; 17.0M exit vs PowerToys 245.5M (14.5x leaner).',
         boundZh: '多场景开发/办公一键切换全面平替且内存暴降一个数量级。',
         boundEn: 'Direct project-aware upgrade over PowerToys Workspaces at a fraction of the RAM.'
       },
@@ -2831,10 +2855,10 @@
       // 6. Viewer & System Utilities (3)
       {
         cat: 'utility', verdict: 'direct', kbd: '<2 MB 独立', optIn: true,
-        nameZh: '独立轻量图片查看器（Rust 复刻 Picasa）', nameEn: 'Standalone <2 MB Photo Viewer (Rust Picasa)',
+        nameZh: '独立轻量图片查看器（Rust 复刻 Picasa · 原生打印）', nameEn: 'Standalone <2 MB Photo Viewer (Rust Picasa · Native Print)',
         rivalsZh: ['Google Picasa', 'FastStone', 'Windows 照片', 'Void Viewer'], rivalsEn: ['IrfanView', 'ImageGlass', 'FastStone', 'Google Picasa'],
-        implZh: '不足 2 MB 纯 Rust + Direct2D 单文件（零依赖可脱离主程序独立用），复刻经典 Picasa 跟手动效，补齐 4K High-DPI 与 41 种格式（RAW/PSD/WebP/AVIF/HEIC/SVG）。',
-        implEn: 'Under 2 MB zero-dependency Rust + Direct2D executable recreating classic Picasa silky zoom/pan across 41 formats (RAW/PSD/WebP/AVIF/HEIC/SVG) with crisp 4K DPI.',
+        implZh: '不足 2 MB 纯 Rust + Direct2D 单文件（零依赖可脱离主程序独立用），复刻经典 Picasa 跟手动效，支持 4K 锐度、41 格式（RAW/PSD/AVIF/SVG）、原生打印与 Ctrl+Shift+O 识字。',
+        implEn: 'Under 2 MB zero-dependency Rust + Direct2D executable recreating classic Picasa silky zoom/pan across 41 formats with crisp 4K DPI, native printing & Ctrl+Shift+O OCR.',
         boundZh: '日常高速看图彻底告别弹窗广告与卡顿系统照片；需专业 RAW 后期修图或相册库人脸管理仍用专业软件。',
         boundEn: 'Ad-free instant daily viewer; keep Lightroom/digiKam for full library cataloging or pro RAW editing.'
       },
@@ -2848,13 +2872,13 @@
         boundEn: 'Direct replacement for everyday locked files; kernel-driver forced handle stripping remains specialist territory.'
       },
       {
-        cat: 'utility', verdict: 'direct', kbd: 'Cloud / Remote', optIn: true,
-        nameZh: '端到端加密配置云备份 & 远控防卡键', nameEn: 'E2E-Encrypted Cloud Sync & Remote Key-Stuck Guard',
-        rivalsZh: ['手动同步脚本', '商业账号云同步'], rivalsEn: ['Manual dotfiles sync', 'Paid cloud sync accounts'],
-        implZh: '免登录账号，支持 OneDrive/Google Drive/WebDAV/S3 + 本地 AES-256-GCM 加密同步配置与 Lua 脚本；附带远控修饰键卡死一键释放与本地键鼠统计。',
-        implEn: 'Account-free config & Lua sync over OneDrive/WebDAV/S3 with local AES-256-GCM encryption, plus 1-key remote-desktop stuck modifier release.',
-        boundZh: '公司+家里多台 Windows 电脑一套配置与脚本无缝同步，0 账号隐私泄露。',
-        boundEn: 'Seamless multi-PC settings sync without ever creating a vendor account.'
+        cat: 'utility', verdict: 'direct', kbd: '.t3kpack / To Do', optIn: true,
+        nameZh: '.t3kpack 加密云备份、原生待办 To Do 与进程外隔离架构', nameEn: '.t3kpack E2E Sync, Native To Do & Out-of-Process Isolation',
+        rivalsZh: ['微软待办', '商业账号云同步'], rivalsEn: ['Microsoft To Do', 'Paid cloud sync accounts'],
+        implZh: '免账号 .t3kpack v2 AES-256-GCM 同步（OneDrive/WebDAV/S3）+ 原生 To Do（AI 规划 & MS To Do 同步）+ Medium-IL 宿主与进程外短命 Shell/COM 隔离 + 零泄漏真便携 + 远控防卡键。',
+        implEn: 'Account-free .t3kpack v2 AES-256-GCM sync (OneDrive/WebDAV/S3), native To Do (AI planning & MS To Do sync), Medium-IL UI host, out-of-process Shell/COM isolation, zero-leak Portable Mode & remote key guard.',
+        boundZh: '多台 Windows 电脑无缝同步，兼顾原生待办、崩溃零连坐与零泄漏便携体验。',
+        boundEn: 'Seamless multi-PC settings sync, crash-contained Shell/COM execution, native To Do & true zero-leak portability.'
       }
     ];
 
@@ -2875,10 +2899,10 @@
         enB: 'With 64 GB RAM, OS paging pressure is minimal; Tools3000 actively trims cold working sets while keeping committed virtual pages in Standby/compressed memory (383–1,004 MB Commit). Both metrics are shown everywhere.'
       },
       {
-        zhT: '2. 内存实测基线 (v1.5.7 · 40 组) vs 现行纯原生架构 (v1.7.0)',
-        zhB: '#1~#36 采集于 2026-11-28（v1.5.7 治理版 WebView2 时期），#37~#40 于 2026-11-29 补测 SnapZones / Workspaces，全部 40 组零篡改保留；现行 v1.7.0 已 100% 物理移除 WebView2 并全面切换为 Rust GPUI 0.3 / Slint 纯原生渲染（未重跑全量跨竞品实测前绝不伪造新跑分）。',
-        enT: '2. RAM Archive (v1.5.7 · 40 Runs) vs Current Pure-Native v1.7.0',
-        enB: 'Runs #1–#36 (2026-11-28, v1.5.7 managed WV2) and #37–#40 (2026-11-29, WindowKit) are preserved verbatim. Tools3000 v1.7.0 has physically removed WebView2 in favor of pure-native Rust GPUI 0.3 / Slint (no unmeasured numbers fabricated).'
+        zhT: '2. 内存实测基线 (v1.5.7 · 40 组) vs 现行纯原生架构 (v1.7.18)',
+        zhB: '#1~#36 采集于 2026-11-28（v1.5.7 治理版 WebView2 时期），#37~#40 于 2026-11-29 补测 SnapZones / Workspaces，全部 40 组零篡改保留；自 v1.7.0 起至现行 v1.7.18 已 100% 物理移除 WebView2 并全面切换为 Rust GPUI 0.3 / Slint 纯原生渲染，并加入 Medium-IL 宿主与进程外短命 Shell/COM 隔离（未重跑全量跨竞品实测前绝不伪造新跑分）。',
+        enT: '2. RAM Archive (v1.5.7 · 40 Runs) vs Current Pure-Native v1.7.18',
+        enB: 'Runs #1–#36 (2026-11-28, v1.5.7 managed WV2) and #37–#40 (2026-11-29, WindowKit) are preserved verbatim. Since v1.7.0 through current v1.7.18, Tools3000 has physically removed WebView2 in favor of pure-native Rust GPUI 0.3 / Slint with Medium-IL hosting & out-of-process Shell/COM isolation (no unmeasured numbers fabricated).'
       },
       {
         zhT: '3. DirectML GPU OCR vs PixPin 纯 CPU 工程取舍',

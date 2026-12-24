@@ -373,16 +373,7 @@ void SlintClipboardWindow::cancelStartupWarmup() {
 }
 
 void SlintClipboardWindow::joinAsyncLoadThread() noexcept {
-    std::thread toJoin;
-    {
-        std::lock_guard<std::mutex> lock(m_loadThreadMutex);
-        if (m_loadThread.joinable()) {
-            toJoin = std::move(m_loadThread);
-        }
-    }
-    if (toJoin.joinable() && toJoin.get_id() != std::this_thread::get_id()) {
-        toJoin.join();
-    }
+    m_loadThread.join();
 }
 
 void SlintClipboardWindow::adoptLoadedRuntimeOnMainThread(
@@ -480,8 +471,7 @@ void SlintClipboardWindow::beginAsyncRuntimeLoad(bool lowPriorityIo) {
     const std::string blobsDirUtf8 = tools3000::core::WinUtils::pathToUtf8(
         tools3000::clipboard::ClipboardManager::instance().getBlobsDir());
 
-    std::lock_guard<std::mutex> lock(m_loadThreadMutex);
-    m_loadThread = std::thread([this, gen, dllPath, appDirUtf8, blobsDirUtf8, lowPriorityIo]() {
+    m_loadThread.start([this, gen, dllPath, appDirUtf8, blobsDirUtf8, lowPriorityIo]() {
         auto pending = std::make_shared<PendingLoadedRuntime>();
         DWORD lastErr = 0;
         if (!dllPath.empty()) {

@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <unordered_set>
 
 namespace tools3000::ui {
 
@@ -73,36 +74,20 @@ std::string queryWindowTitleUtf8(HWND hwnd) noexcept {
     return tools3000::core::WinUtils::wstringToUtf8(std::wstring(buf, len));
 }
 
-void writeUtf8ToClipboardPublic(const std::string& utf8) noexcept {
-    const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(utf8);
-    if (!OpenClipboard(nullptr)) return;
-    EmptyClipboard();
-    const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
-    if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-        if (void* ptr = GlobalLock(h)) {
-            std::memcpy(ptr, wide.c_str(), bytes);
-            GlobalUnlock(h);
-            if (!SetClipboardData(CF_UNICODETEXT, h)) {
-                GlobalFree(h);
-            }
-        } else {
-            GlobalFree(h);
-        }
+bool writeUtf8ToClipboardPublic(const std::string& utf8) noexcept {
+    if (utf8.empty()) {
+        return false;
     }
-    CloseClipboard();
+    const bool ok = tools3000::core::WinUtils::copyToClipboard(utf8);
+    if (!ok) {
+        LOG_WARN("NativeSuperPanelHost: failed to write workflow output to clipboard after retries (bytes={})",
+                 utf8.size());
+    }
+    return ok;
 }
 
 std::string readCurrentClipboardTextUtf8() noexcept {
-    if (!OpenClipboard(nullptr)) return {};
-    std::wstring wide;
-    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
-        if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(h))) {
-            wide.assign(ptr);
-            GlobalUnlock(h);
-        }
-    }
-    CloseClipboard();
-    return tools3000::core::WinUtils::wstringToUtf8(wide);
+    return tools3000::core::WinUtils::getClipboardText();
 }
 
 bool hasImageOnClipboardNow() noexcept {
@@ -155,7 +140,17 @@ std::string trimWhitespaceSimple(std::string_view s) {
 
 /// 将剪贴板 CF_DIB 零依赖快速落盘为临时 BMP（供动作流「剪贴板图片 -> 离线 OCR 识字」调用）
 bool saveClipboardDibToTempBmp(std::filesystem::path& outPath) noexcept {
-    if (!OpenClipboard(nullptr)) return false;
+    constexpr int kDibClipboardOpenRetries = 12;
+    constexpr DWORD kDibClipboardRetryDelayMs = 10;
+    bool opened = false;
+    for (int attempt = 0; attempt < kDibClipboardOpenRetries; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            opened = true;
+            break;
+        }
+        Sleep(kDibClipboardRetryDelayMs);
+    }
+    if (!opened) return false;
     bool ok = false;
     if (HANDLE hDib = GetClipboardData(CF_DIB)) {
         const SIZE_T dibSize = GlobalSize(hDib);
@@ -364,7 +359,146 @@ nlohmann::json buildRegionWorkflowPayload(
     return payload;
 }
 
+std::string extractProcessBaseNameSimple(std::string_view raw) {
+    std::string s = trimWhitespaceSimple(raw);
+    if (s.size() >= 2 && s.front() == '"' && s.back() == '"') {
+        s = s.substr(1, s.size() - 2);
+    }
+    const size_t slash = s.find_last_of("\\/");
+    if (slash != std::string::npos) {
+        s = s.substr(slash + 1);
+    }
+    return s;
+}
+
 }  // namespace
+
+/// 将前景进程名格式化为人类友好的应用显示名（如 "code.exe" -> "VS Code", "my_tool.exe" -> "My Tool"）
+std::string formatFriendlyAppLabel(std::string_view processName) {
+    std::string base = extractProcessBaseNameSimple(processName);
+    if (base.empty()) {
+        return {};
+    }
+    std::string lower = toLowerAsciiSimple(base);
+    if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".exe") == 0) {
+        base.resize(base.size() - 4);
+        lower.resize(lower.size() - 4);
+    }
+    if (lower.empty()) {
+        return {};
+    }
+
+    // 常见桌面应用品牌友好显示名映射
+    if (lower == "code" || lower == "code - insiders") return "VS Code";
+    if (lower == "chrome") return "Chrome";
+    if (lower == "msedge") return "Edge";
+    if (lower == "firefox") return "Firefox";
+    if (lower == "explorer") return "Explorer";
+    if (lower == "wechat" || lower == "weixin") return "WeChat";
+    if (lower == "qq") return "QQ";
+    if (lower == "windowsterminal" || lower == "wt") return "Windows Terminal";
+    if (lower == "powershell" || lower == "pwsh") return "PowerShell";
+    if (lower == "cmd") return "Command Prompt";
+    if (lower == "notepad") return "Notepad";
+    if (lower == "notepad++") return "Notepad++";
+    if (lower == "obsidian") return "Obsidian";
+    if (lower == "figma") return "Figma";
+    if (lower == "photoshop") return "Photoshop";
+    if (lower == "blender") return "Blender";
+    if (lower == "cursor") return "Cursor";
+    if (lower == "windsurf") return "Windsurf";
+    if (lower == "idea64") return "IntelliJ IDEA";
+    if (lower == "pycharm64") return "PyCharm";
+    if (lower == "clion64") return "CLion";
+    if (lower == "devenv") return "Visual Studio";
+    if (lower == "winword") return "Word";
+    if (lower == "excel") return "Excel";
+    if (lower == "powerpnt") return "PowerPoint";
+    if (lower == "wps") return "WPS Office";
+    if (lower == "dingtalk") return "DingTalk";
+    if (lower == "feishu" || lower == "lark") return "Feishu";
+    if (lower == "slack") return "Slack";
+    if (lower == "discord") return "Discord";
+    if (lower == "notion") return "Notion";
+    if (lower == "telegram") return "Telegram";
+    if (lower == "spotify") return "Spotify";
+
+    // 未知进程：按 _ / - / 空白分词并首字母大写
+    std::string pretty;
+    pretty.reserve(base.size());
+    bool capNext = true;
+    for (unsigned char ch : base) {
+        if (ch == '_' || ch == '-' || std::isspace(ch)) {
+            if (!pretty.empty() && pretty.back() != ' ') {
+                pretty.push_back(' ');
+            }
+            capNext = true;
+            continue;
+        }
+        if (capNext) {
+            pretty.push_back(static_cast<char>(std::toupper(ch)));
+            capNext = false;
+        } else {
+            pretty.push_back(static_cast<char>(ch));
+        }
+    }
+    return trimWhitespaceSimple(pretty);
+}
+
+/// 为发送给 GPUI 超级面板的上下文载荷注入当前应用专属动作标注 (appSpecific) 并稳定置顶排序 (#299)
+nlohmann::json enrichSuperPanelPayloadForForegroundApp(
+    nlohmann::json payload,
+    std::string_view foregroundProcess,
+    const std::vector<tools3000::core::WorkflowDefinition>& workflows) {
+    if (!payload.is_object()) {
+        payload = nlohmann::json::object();
+    }
+
+    std::string fgBase = extractProcessBaseNameSimple(foregroundProcess);
+    if (fgBase.empty() && payload.contains("foregroundProcess") && payload["foregroundProcess"].is_string()) {
+        fgBase = extractProcessBaseNameSimple(payload["foregroundProcess"].get<std::string>());
+    }
+    const std::string fgLower = toLowerAsciiSimple(fgBase);
+    payload["foregroundProcess"] = fgLower;
+    payload["foregroundAppLabel"] = formatFriendlyAppLabel(fgBase);
+
+    std::unordered_set<std::string> appSpecificIds;
+    if (!fgLower.empty()) {
+        for (const auto& wf : workflows) {
+            if (!wf.enabled || wf.appWhitelist.empty()) continue;
+            if (tools3000::core::ActionPipelineEngine::isAppAllowedForWorkflow(wf, fgLower)) {
+                appSpecificIds.insert(wf.id);
+            }
+        }
+    }
+
+    size_t appSpecificCount = 0;
+    if (payload.contains("actions") && payload["actions"].is_array()) {
+        nlohmann::json prioritized = nlohmann::json::array();
+        nlohmann::json remaining = nlohmann::json::array();
+        for (auto& item : payload["actions"]) {
+            if (!item.is_object()) {
+                remaining.push_back(std::move(item));
+                continue;
+            }
+            const std::string id = item.value("id", std::string{});
+            const bool isAppSpecific = !id.empty() && appSpecificIds.contains(id);
+            item["appSpecific"] = isAppSpecific;
+            if (isAppSpecific) {
+                ++appSpecificCount;
+                prioritized.push_back(std::move(item));
+            } else {
+                remaining.push_back(std::move(item));
+            }
+        }
+        for (auto& item : remaining) {
+            prioritized.push_back(std::move(item));
+        }
+        payload["actions"] = std::move(prioritized);
+    }
+    payload["appSpecificActionCount"] = appSpecificCount;
+    return payload;
+}
 
 NativeSuperPanelHost& NativeSuperPanelHost::instance() {
     static NativeSuperPanelHost inst;
@@ -629,7 +763,11 @@ void NativeSuperPanelHost::toggleAtCursor(POINT cursorPt, HWND preferredHwnd) {
             auto& cfg = tools3000::core::ConfigManager::instance();
             const std::string lang = cfg.get<std::string>("/general/language", "auto");
             const bool isZh = tools3000::core::isUiLanguageChinese();
-            auto payload = tools3000::core::ActionPipelineEngine::instance().buildSuperPanelPayload(snap, isZh);
+            auto& pipeline = tools3000::core::ActionPipelineEngine::instance();
+            auto payload = enrichSuperPanelPayloadForForegroundApp(
+                pipeline.buildSuperPanelPayload(snap, isZh),
+                snap.foregroundProcess,
+                pipeline.listAllWorkflows());
             payload["dark"] = tools3000::core::NativeThemePalette::isEffectiveDarkMode();
             payload["accentColor"] = cfg.get<std::string>("/general/accentColor", "blue");
             payload["languageTag"] = lang;
@@ -775,11 +913,17 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
             std::thread([wf, clipTrimmed]() {
                 const auto res = tools3000::core::ActionPipelineEngine::instance().runTextSteps(wf, clipTrimmed);
                 if (res.success && !res.output.empty()) {
-                    writeUtf8ToClipboardPublic(res.output);
-                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                        tools3000::core::UiI18n::trW(
-                            L"已在设置页试运行并写入剪贴板（在外部输入框触发时将静默原位替换）",
-                            L"Executed on clipboard text and copied (replaces in-place in target editors)")});
+                    if (writeUtf8ToClipboardPublic(res.output)) {
+                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                            tools3000::core::UiI18n::trW(
+                                L"已在设置页试运行并写入剪贴板（在外部输入框触发时将静默原位替换）",
+                                L"Executed on clipboard text and copied (replaces in-place in target editors)")});
+                    } else {
+                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                            tools3000::core::UiI18n::trW(
+                                L"剪贴板被占用，复制失败，请重试",
+                                L"Clipboard is busy; copy failed, please retry")});
+                    }
                 } else {
                     const std::wstring errMsg = InPlaceTextReplacer::formatTransformFailureToastW(
                         res, /*isPureTranslate=*/false, tools3000::core::isUiLanguageChinese());
@@ -979,7 +1123,13 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
         }
 
         if (wf.outputAction == "pin_clipboard") {
-            writeUtf8ToClipboardPublic(res.output);
+            if (!writeUtf8ToClipboardPublic(res.output)) {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::UiI18n::trW(
+                        L"剪贴板被占用，复制失败，请重试",
+                        L"Clipboard is busy; copy failed, please retry")});
+                return;
+            }
             tools3000::core::MainThreadDispatcher::instance().post([]() {
                 tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::PasteAsPin);
             });
@@ -997,7 +1147,13 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
         }
 
         // copy_clipboard 默认输出
-        writeUtf8ToClipboardPublic(res.output);
+        if (!writeUtf8ToClipboardPublic(res.output)) {
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                tools3000::core::UiI18n::trW(
+                    L"剪贴板被占用，复制失败，请重试",
+                    L"Clipboard is busy; copy failed, please retry")});
+            return;
+        }
         const std::wstring msg = tools3000::core::UiI18n::trW(
             L"已执行动作流并复制到剪贴板",
             L"Action workflow completed and copied to clipboard");
@@ -1020,7 +1176,7 @@ void NativeSuperPanelHost::executeActionId(
     if (actionId == "builtin.open_url") {
         const std::wstring url = tools3000::core::WinUtils::utf8ToWstring(ctx.selectedText);
         if (!url.empty()) {
-            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            (void)tools3000::core::WinUtils::openUrl(url);
         }
     } else if (actionId == "builtin.quick_translate") {
         QuickTranslatePopupWindow::instance().translateTextAsync(
@@ -1030,24 +1186,30 @@ void NativeSuperPanelHost::executeActionId(
     } else if (actionId == "builtin.web_search") {
         const std::wstring url = tools3000::core::buildWebSearchUrl(
             tools3000::core::WinUtils::utf8ToWstring(ctx.selectedText.empty() ? ctx.clipboardText : ctx.selectedText));
-        if (!url.empty()) ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (!url.empty()) (void)tools3000::core::WinUtils::openUrl(url);
     } else if (actionId == "builtin.base64_encode") {
-        writeUtf8ToClipboardPublic(tools3000::core::ActionPipelineEngine::base64Encode(ctx.selectedText));
+        const bool copied = writeUtf8ToClipboardPublic(tools3000::core::ActionPipelineEngine::base64Encode(ctx.selectedText));
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            tools3000::core::UiI18n::trW(L"已 Base64 编码并复制", L"Base64 encoded and copied")});
+            copied
+                ? tools3000::core::UiI18n::trW(L"已 Base64 编码并复制", L"Base64 encoded and copied")
+                : tools3000::core::UiI18n::trW(L"剪贴板被占用，复制失败，请重试", L"Clipboard is busy; copy failed, please retry")});
     } else if (actionId == "builtin.url_encode") {
-        writeUtf8ToClipboardPublic(tools3000::core::urlEncodeUtf8(ctx.selectedText));
+        const bool copied = writeUtf8ToClipboardPublic(tools3000::core::urlEncodeUtf8(ctx.selectedText));
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            tools3000::core::UiI18n::trW(L"已 URL 编码并复制", L"URL encoded and copied")});
+            copied
+                ? tools3000::core::UiI18n::trW(L"已 URL 编码并复制", L"URL encoded and copied")
+                : tools3000::core::UiI18n::trW(L"剪贴板被占用，复制失败，请重试", L"Clipboard is busy; copy failed, please retry")});
     } else if (actionId == "builtin.copy_file_paths" && !ctx.selectedFiles.empty()) {
         std::string joined;
         for (size_t i = 0; i < ctx.selectedFiles.size(); ++i) {
             if (i > 0) joined += "\r\n";
             joined += ctx.selectedFiles[i];
         }
-        writeUtf8ToClipboardPublic(joined);
+        const bool copied = writeUtf8ToClipboardPublic(joined);
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            tools3000::core::UiI18n::trW(L"已复制文件路径", L"File path copied")});
+            copied
+                ? tools3000::core::UiI18n::trW(L"已复制文件路径", L"File path copied")
+                : tools3000::core::UiI18n::trW(L"剪贴板被占用，复制失败，请重试", L"Clipboard is busy; copy failed, please retry")});
     } else if (actionId == "builtin.pin_image_file" && !ctx.selectedFiles.empty()) {
         tools3000::core::EventBus::instance().publish(
             tools3000::core::ActionPinImageFileEvent{ctx.selectedFiles[0], false, false});
@@ -1091,9 +1253,8 @@ void NativeSuperPanelHost::executeActionId(
         std::error_code ec;
         if (std::filesystem::is_regular_file(viewerExe, ec) && !ec) {
             const std::wstring arg = L"\"" + fileW + L"\"";
-            const HINSTANCE hInst = ShellExecuteW(
-                nullptr, L"open", viewerExe.c_str(), arg.c_str(), viewerExe.parent_path().c_str(), SW_SHOWNORMAL);
-            if (reinterpret_cast<intptr_t>(hInst) > 32) {
+            if (tools3000::core::WinUtils::openProgram(
+                    viewerExe.wstring(), arg, viewerExe.parent_path().wstring())) {
                 tools3000::core::StatsManager::instance().recordFeatureUsage("use_pv");
             }
         } else {

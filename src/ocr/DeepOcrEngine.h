@@ -17,6 +17,7 @@
 
 #include "ocr/OcrEngine.h"
 #include "core/network/ResilientModelDownloader.h"
+#include "core/utils/ReapableThreadSlot.h"
 
 #include <array>
 #include <atomic>
@@ -549,10 +550,10 @@ private:
     std::vector<std::string> m_dictKeys;
 
     mutable std::mutex m_warmupMutex;
-    std::jthread m_warmupThread;
+    tools3000::core::ReapableThreadSlot m_warmupThread;
     mutable std::mutex m_idleMutex;
     std::condition_variable m_idleCv;
-    std::jthread m_idleUnloadThread;
+    tools3000::core::ReapableThreadSlot m_idleUnloadThread;
     std::chrono::steady_clock::time_point m_lastActivityTime{};
     std::atomic<int> m_idleUnloadTimeoutSec{DeepOcrConstants::kIdleUnloadTimeoutSeconds};
     std::atomic<bool> m_shuttingDown{false};
@@ -577,7 +578,7 @@ private:
     OcrStageCallback m_stageCallback;
 
     mutable std::mutex m_downloadMutex;
-    std::jthread m_downloadThread;
+    tools3000::core::ReapableThreadSlot m_downloadThread;
     std::shared_ptr<tools3000::core::net::DownloadCancelToken> m_downloadCancelToken;
     std::atomic<bool> m_downloading{false};
     std::atomic<bool> m_downloadingServer{false};

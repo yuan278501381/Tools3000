@@ -12,6 +12,7 @@
 #ifndef TOOLS3000_SEARCH_INSTALLEDAPPINDEX_H
 #define TOOLS3000_SEARCH_INSTALLEDAPPINDEX_H
 
+#include "core/utils/ReapableThreadSlot.h"
 #include <nlohmann/json.hpp>
 
 #include <atomic>
@@ -206,7 +207,7 @@ private:
     bool m_dirty = true;
     bool m_refreshInFlight = false;
     std::atomic<bool> m_shuttingDown{false};
-    std::thread m_refreshWorker;
+    tools3000::core::ReapableThreadSlot m_refreshWorker;
 };
 
 struct FrecencyRecord {

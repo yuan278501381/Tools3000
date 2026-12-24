@@ -1,16 +1,19 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// settings_control/trigger_corners_stage.rs — Studio Display 极简 8 热区可视化舞台
+// settings_control/trigger_corners_stage.rs — Studio Display 贴角同心扇面 & 贴边磁吸岛舞台
 //
-// 设计原则（macOS System Settings × Apple Studio Display × Linear 极简克制美学）：
-//   1. 全站单一事实源机身：直接复用 `ui_primitives::aluminum_monitor_mockup`，与「窗口分屏」
-//      共享超窄阳极氧化深钛铝框、极简金属支架底座、底部 10px Win11 任务栏指示条及规格铭牌；
-//   2. 零视觉冗余、释放 70%+ 中心呼吸留白：彻底移除屏中遮挡白卡、屏外 8 条引线/飘散卡片、
-//      假窗口框剪影以及单条绑定冗余数字 `1` 徽章与触发方式小图标；
-//   3. 8 热区（4 角 + 4 边）像素级镜像对称内嵌屏幕安全内缘，数学严格保障 0 重叠：
-//      - 未配置热区：轻透半透明微晶胶囊 + 简短方位名，悬停立刻柔和亮起；
-//      - 已配置热区：纯净微晶浮层 + 翡翠绿微点 + 完整动作名（仅 `>=2` 规则显示 `+N`）；
-//      - 当前编辑热区：全场唯一系统主题强调色（`pal.accent`）焦点（1.5px 描边 + 通透 tint
-//        + 柔和主题光晕 + 2.5px 贴角光学 L 折角 / 贴边光学短条），彻底消除蓝绿混用歧义；
+// 设计原则（Apple macOS 触发角 × Studio Display × Dynamic Island 磁吸贴边 × Linear 克制质感）：
+//   1. 全站单一事实源机身：直接复用 `ui_primitives::aluminum_monitor_mockup`，严格对齐数学同心
+//      屏幕内圆角 `MONITOR_SCREEN_INNER_RADIUS` (`7.5px`)，顶画布与氛围层同步 `.rounded_t(7.5px)`，
+//      彻底消灭 GPUI 直角溢出外框漏角问题；
+//   2. 彻底告别游离 L 折线、悬浮细条与多层线框套娃，8 个热区全部与屏幕边框一体化融合：
+//      - 4 个角落 → 贴角同心扇面口袋（Flush Concentric Corner Pockets）：零缝隙嵌合四角，
+//        外角顺沿 `7.5px` 屏幕弧度、朝向屏心的内角采用 `14px` 优雅大圆弧，仅内侧双边保留发丝线；
+//      - 4 条边缘 → 贴边磁吸感应岛（Flush Magnetic Edge Docks）：平齐锚定四条边框，内侧做 `10px`
+//        柔滑半胶囊，并在贴边一侧内嵌极细 `2.5px` 居中微光感应条；
+//   3. 三态克制分层 + 释放 70%+ 中心呼吸留白：
+//      - 未配置热区：极静谧幽灵口袋（轻柔隐入桌面画布，悬停即刻柔和点亮）；
+//      - 已配置热区：高透微晶磨砂浮面 + 翡翠绿微点 + 动作名（仅 `>=2` 规则显 `+N`）；
+//      - 当前编辑热区：全场唯一系统主题强调色（`pal.accent`）柔光一体化口袋 + `1.5px` 锐利内描边；
 //   4. 完整兼容横屏 (16:10 / 16:9 / 4:3)、带鱼屏 (21:9 / 32:9)、竖屏 (9:16)、窄窗、
 //      深浅双主题、6 大动态主题色、高 DPI 缩放与阿拉伯语 RTL 镜像。
 //
@@ -19,6 +22,8 @@
 
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{linear_color_stop, linear_gradient, point, BoxShadow, Entity, Hsla};
+
+use crate::ui_primitives::{MONITOR_SCREEN_INNER_RADIUS, MONITOR_TASKBAR_HEIGHT};
 
 use super::trigger_corners::{
     format_hotcorner_action_label, HotCornerActionKind, ParsedHotCornerAction,
@@ -33,9 +38,6 @@ use super::*;
 /// 屏幕无探测时的默认逻辑物理尺寸（16:10 黄金比例）
 pub(super) const DEFAULT_STAGE_MONITOR_W: u32 = 2560;
 pub(super) const DEFAULT_STAGE_MONITOR_H: u32 = 1600;
-
-/// 与 `ui_primitives::aluminum_monitor_mockup` 底部仿真 Win11 任务栏高度严格 1:1 对齐
-const MONITOR_TASKBAR_H: f32 = 10.0;
 
 /// 屏幕可用工作区坐标内的轴对齐矩形（用于确定性无重叠断言与像素级绝对定位）
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,79 +87,77 @@ pub(super) struct MonitorStageGeometry {
     pub(super) stage_h: f32,
     /// 屏幕工作区可用高度（严格扣除底部 10px 任务栏）
     pub(super) usable_h: f32,
-    /// 8 热区外侧统一安全内边距
-    pub(super) inset: f32,
-    /// 贴角 L 折角 / 贴边光学短条与胶囊之间的轨道偏移
-    pub(super) rail_offset: f32,
-    /// 4 角精密 L 形光学折角臂长
-    pub(super) corner_arm_w: f32,
-    pub(super) corner_arm_h: f32,
-    /// 上下 / 左右贴边精密光学短条长度
-    pub(super) h_edge_bar_w: f32,
-    pub(super) v_edge_bar_h: f32,
-    /// 胶囊高度（8 热区统一视觉基准高度）
-    pub(super) capsule_h: f32,
-    /// 4 角命中槽位尺寸（完全镜像对称）
+    /// 顶角贴合显示器内框的数学同心外圆角（与 `MONITOR_SCREEN_INNER_RADIUS` 严格 1:1）
+    pub(super) corner_outer_radius: f32,
+    /// 4 个角落口袋朝向屏心的优雅大圆弧半径
+    pub(super) corner_inner_radius: f32,
+    /// 4 条边缘磁吸感应岛朝向屏心的柔和胶囊圆角半径
+    pub(super) edge_inner_radius: f32,
+    /// 4 角口袋与 4 边磁吸岛的最小视觉宽度（内容更长时在各自安全槽位内自适应伸展）
+    pub(super) corner_min_w: f32,
+    pub(super) tb_edge_min_w: f32,
+    pub(super) lr_edge_min_w: f32,
+    /// 4 角贴角口袋最大安全槽位尺寸（零缝隙贴边且严格镜像对称）
     pub(super) corner_w: f32,
     pub(super) corner_h: f32,
-    /// 上下 2 边命中槽位水平起点与尺寸（水平绝对居中）
+    /// 上下 2 边磁吸岛最大安全槽位水平起点与尺寸（水平绝对居中）
     pub(super) tb_edge_x: f32,
     pub(super) tb_edge_w: f32,
     pub(super) tb_edge_h: f32,
-    /// 左右 2 边命中槽位垂直起点与尺寸（垂直绝对居中）
+    /// 左右 2 边磁吸岛最大安全槽位垂直起点与尺寸（垂直绝对居中）
     pub(super) lr_edge_y: f32,
     pub(super) lr_edge_w: f32,
     pub(super) lr_edge_h: f32,
 }
 
 impl MonitorStageGeometry {
-    /// 返回指定热区在屏幕工作区坐标系 `[0..stage_w] × [0..usable_h]` 内的精确安全槽位矩形
+    /// 返回指定热区在屏幕工作区坐标系 `[0..stage_w] × [0..usable_h]` 内的精确贴边安全槽位矩形
     pub(super) fn zone_hit_rect(&self, zone_key: &str) -> StageRect {
         match zone_key {
             "topLeft" => StageRect {
-                x: self.inset,
-                y: self.inset,
+                x: 0.0,
+                y: 0.0,
                 w: self.corner_w,
                 h: self.corner_h,
             },
             "topRight" => StageRect {
-                x: self.stage_w - self.inset - self.corner_w,
-                y: self.inset,
+                x: self.stage_w - self.corner_w,
+                y: 0.0,
                 w: self.corner_w,
                 h: self.corner_h,
             },
             "bottomLeft" => StageRect {
-                x: self.inset,
-                y: self.usable_h - self.inset - self.corner_h,
+                x: 0.0,
+                y: self.usable_h - self.corner_h,
                 w: self.corner_w,
                 h: self.corner_h,
             },
             "bottomRight" => StageRect {
-                x: self.stage_w - self.inset - self.corner_w,
-                y: self.usable_h - self.inset - self.corner_h,
+                x: self.stage_w - self.corner_w,
+                y: self.usable_h - self.corner_h,
                 w: self.corner_w,
                 h: self.corner_h,
             },
             "topEdge" => StageRect {
                 x: self.tb_edge_x,
-                y: self.inset,
+                y: 0.0,
                 w: self.tb_edge_w,
                 h: self.tb_edge_h,
             },
             "bottomEdge" => StageRect {
                 x: self.tb_edge_x,
-                y: self.usable_h - self.inset - self.tb_edge_h,
+                y: self.usable_h - self.tb_edge_h,
                 w: self.tb_edge_w,
                 h: self.tb_edge_h,
             },
             "leftEdge" => StageRect {
-                x: self.inset,
+                x: 0.0,
                 y: self.lr_edge_y,
                 w: self.lr_edge_w,
                 h: self.lr_edge_h,
             },
             "rightEdge" => StageRect {
-                x: self.stage_w - self.inset - self.lr_edge_w,
+                x: self.stage_w - self.lr_edge_w,
                 y: self.lr_edge_y,
                 w: self.lr_edge_w,
                 h: self.lr_edge_h,
@@ -174,10 +174,10 @@ impl MonitorStageGeometry {
     /// 返回屏幕中央纯净无遮挡的桌面留白矩形（用于单测验证中心留白充裕无挤压）
     #[cfg(test)]
     pub(super) fn center_clear_rect(&self) -> StageRect {
-        let left_bound = self.inset + self.lr_edge_w;
-        let right_bound = self.stage_w - self.inset - self.lr_edge_w;
-        let top_bound = self.inset + self.tb_edge_h;
-        let bottom_bound = self.usable_h - self.inset - self.tb_edge_h;
+        let left_bound = self.lr_edge_w;
+        let right_bound = self.stage_w - self.lr_edge_w;
+        let top_bound = self.tb_edge_h.max(self.corner_h);
+        let bottom_bound = self.usable_h - self.tb_edge_h.max(self.corner_h);
         StageRect {
             x: left_bound,
             y: top_bound,
@@ -187,11 +187,11 @@ impl MonitorStageGeometry {
     }
 }
 
-/// 纯函数：根据显示器真实物理分辨率与宿主容器尺寸预算，推导 Studio Display 舞台与 8 热区零重叠对称几何。
+/// 纯函数：根据显示器真实物理分辨率与宿主容器尺寸预算，推导 Studio Display 舞台与 8 热区零重叠贴边几何。
 /// - 无探测（`monitor_w == 0 || monitor_h == 0`）默认按 `16:10 (2560×1600)` 呈现；
 /// - 横屏宽高比优雅钳制在 `[1.25, 2.35]`（清晰区分 4:3 / 16:10 / 16:9 / 21:9 带鱼屏，同时避免 32:9 压扁）；
 /// - 竖屏宽高比优雅钳制在 `[0.62, 0.85]`（自然收窄拉高，并保障横向 3 热区零重叠）；
-/// - 8 热区全部严格落在 `aluminum_monitor_mockup` 顶部可用画布 `[0..stage_w] × [0..usable_h]` 内且像素级镜像对称。
+/// - 8 热区零缝隙锚定 `aluminum_monitor_mockup` 顶部可用画布 `[0..stage_w] × [0..usable_h]` 四角与四边。
 pub(super) fn compute_monitor_stage_geometry(
     monitor_w: u32,
     monitor_h: u32,
@@ -224,57 +224,53 @@ pub(super) fn compute_monitor_stage_geometry(
     // 保障在极限小容器下仍维持最小可读、零重叠的安全舞台尺寸
     let stage_w = w.round().max(if is_portrait { 232.0 } else { 320.0 });
     let stage_h = h.round().max(if is_portrait { 300.0 } else { 184.0 });
-    let usable_h = (stage_h - MONITOR_TASKBAR_H).max(60.0);
+    let usable_h = (stage_h - MONITOR_TASKBAR_HEIGHT).max(60.0);
 
     let is_compact = is_portrait || stage_w < 430.0 || usable_h < 200.0;
-    let inset: f32 = if is_compact { 6.0 } else { 8.0 };
-    let rail_offset: f32 = if is_compact { 4.5 } else { 5.5 };
+    let corner_outer_radius = MONITOR_SCREEN_INNER_RADIUS;
+    let corner_inner_radius = if is_compact { 12.0 } else { 14.0 };
+    let edge_inner_radius = if is_compact { 9.0 } else { 10.0 };
 
     let gap_x = if is_portrait {
         6.0
     } else {
-        (stage_w * 0.020).clamp(6.0, 12.0).round()
+        (stage_w * 0.024).clamp(8.0, 16.0).round()
     };
-    let gap_y = (usable_h * 0.032).clamp(6.0, 12.0).round();
+    let gap_y = (usable_h * 0.036).clamp(8.0, 14.0).round();
 
-    // 顶排（左上角/上边缘/右上角）与底排（左下角/下边缘/右下角）保持 100% 统一基线高度
-    let capsule_h: f32 = if usable_h >= 240.0 {
-        31.0
+    // 4 角贴角口袋稳重优雅，上下 2 边磁吸岛略纤巧 2px 形成主次视觉节奏
+    let corner_h: f32 = if usable_h >= 240.0 {
+        35.0
     } else if usable_h >= 196.0 {
-        29.0
+        33.0
     } else {
-        28.0
+        31.0
     };
-    let corner_h = (capsule_h + rail_offset).ceil();
-    let tb_edge_h = corner_h;
+    let tb_edge_h: f32 = (corner_h - 2.0).max(29.0);
 
-    // 水平可用净宽：严格保证 2*corner_w + tb_edge_w + 2*gap_x <= stage_w - 2*inset
-    let avail_x = (stage_w - 2.0 * inset - 2.0 * gap_x).max(180.0);
-    let corner_w = (avail_x * 0.34).min(176.0).floor().max(60.0);
-    let max_tb_w = (avail_x - 2.0 * corner_w).floor().max(56.0);
-    let tb_edge_w = max_tb_w.min(176.0);
+    // 水平可用净宽：严格保证 2*corner_w + tb_edge_w + 2*gap_x <= stage_w
+    let avail_x = (stage_w - 2.0 * gap_x).max(180.0);
+    let corner_w = (avail_x * 0.34).min(176.0).floor().max(64.0);
+    let max_tb_w = (avail_x - 2.0 * corner_w).floor().max(58.0);
+    let tb_edge_w = max_tb_w.min(168.0);
     let tb_edge_x = ((stage_w - tb_edge_w) * 0.5).floor();
 
     // 中排左右边缘：垂直绝对居中夹在上下角之间，且中央保留宽裕纯净桌面呼吸通道
-    let mid_avail_h = (usable_h - 2.0 * (inset + corner_h + gap_y)).max(capsule_h);
+    let mid_avail_h = (usable_h - 2.0 * (corner_h + gap_y)).max(30.0);
     let lr_edge_h = corner_h.min(mid_avail_h).floor();
     let lr_edge_y = ((usable_h - lr_edge_h) * 0.5).floor();
 
     let center_min_clear_w = if is_portrait {
-        (stage_w * 0.16).max(32.0)
+        (stage_w * 0.16).max(36.0)
     } else {
-        (stage_w * 0.34).max(104.0)
+        (stage_w * 0.36).max(116.0)
     };
-    let max_lr_w = ((stage_w - 2.0 * inset - center_min_clear_w) * 0.5)
-        .floor()
-        .max(60.0);
-    let lr_edge_w = (stage_w * 0.28).clamp(60.0, 152.0).min(max_lr_w).floor();
+    let max_lr_w = ((stage_w - center_min_clear_w) * 0.5).floor().max(62.0);
+    let lr_edge_w = (stage_w * 0.27).clamp(62.0, 148.0).min(max_lr_w).floor();
 
-    // 精密贴角 L 折角与贴边短光条尺寸
-    let corner_arm_w = if is_compact { 14.0 } else { 18.0 };
-    let corner_arm_h = if is_compact { 12.0 } else { 15.0 };
-    let h_edge_bar_w = (tb_edge_w * 0.30).clamp(24.0, 42.0).round();
-    let v_edge_bar_h = (lr_edge_h * 0.58).clamp(18.0, 26.0).round();
+    let corner_min_w = (if is_compact { 64.0_f32 } else { 84.0_f32 }).min(corner_w);
+    let tb_edge_min_w = (if is_compact { 58.0_f32 } else { 78.0_f32 }).min(tb_edge_w);
+    let lr_edge_min_w = (if is_compact { 60.0_f32 } else { 72.0_f32 }).min(lr_edge_w);
 
     MonitorStageGeometry {
         raw_aspect,
@@ -284,13 +280,12 @@ pub(super) fn compute_monitor_stage_geometry(
         stage_w,
         stage_h,
         usable_h,
-        inset,
-        rail_offset,
-        corner_arm_w,
-        corner_arm_h,
-        h_edge_bar_w,
-        v_edge_bar_h,
-        capsule_h,
+        corner_outer_radius,
+        corner_inner_radius,
+        edge_inner_radius,
+        corner_min_w,
+        tb_edge_min_w,
+        lr_edge_min_w,
         corner_w,
         corner_h,
         tb_edge_x,
@@ -302,7 +297,20 @@ pub(super) fn compute_monitor_stage_geometry(
     }
 }
 
-/// 精简动作短文本（用于热区胶囊与底座状态摘要，去除冗余类型前缀确保动作名称完整呈现）
+/// 将前景色按给定不透明度与底色做线性 sRGB 混合，并经由广色域 ICC 校准输出纯 `Hsla`
+///（零额外子层叠色，彻底规避 GPUI 不对称圆角子层溢出）。
+#[inline]
+fn blend_calibrated_rgb(fg_hex: u32, bg_hex: u32, alpha: f32) -> Hsla {
+    let a = alpha.clamp(0.0, 1.0);
+    let mix = |shift: u32| -> u32 {
+        let f = ((fg_hex >> shift) & 0xFF) as f32;
+        let b = ((bg_hex >> shift) & 0xFF) as f32;
+        (f * a + b * (1.0 - a)).round().clamp(0.0, 255.0) as u32
+    };
+    calibrated_rgb((mix(16) << 16) | (mix(8) << 8) | mix(0))
+}
+
+/// 精简动作短文本（用于热区口袋/感应岛与底座状态摘要，去除冗余类型前缀确保动作名称完整呈现）
 pub(super) fn format_zone_compact_action_chip(
     domains: &std::collections::HashMap<String, Value>,
     parsed: &ParsedHotCornerAction,
@@ -358,7 +366,7 @@ pub(super) struct StageSlotInputs {
     pub(super) lua: Entity<TextareaState>,
 }
 
-/// 单个热区的渲染快照（驱动屏内胶囊、贴边光学折角与下方状态条）
+/// 单个热区的渲染快照（驱动屏内贴角口袋/贴边感应岛与下方状态条）
 #[derive(Clone)]
 struct ZoneVisualState {
     title: String,
@@ -377,55 +385,52 @@ impl ZoneVisualState {
     }
 }
 
-/// 单个热区胶囊与贴角/贴边光学线的单一事实源视觉色板
+/// 单个热区口袋/感应岛的单一事实源视觉色板
 struct ZoneCapsuleTone {
-    /// 胶囊填充底色
+    /// 口袋 / 感应岛填充底色
     capsule_bg: Hsla,
-    /// 胶囊边框色
+    /// 朝向屏内的发丝描边色
     capsule_border: Hsla,
-    /// 胶囊边框粗细（选中态 1.5px，其余 1.0px）
+    /// 描边粗细（选中态 1.5px，其余 1.0px）
     capsule_border_w: f32,
-    /// 胶囊浮层阴影（选中态主题柔和光晕 / 已配置态轻盈实影 / 静默态无阴影）
+    /// 柔和环境阴影（选中态主题柔光 / 已配置态轻盈微影 / 静默未绑定无阴影）
     capsule_shadows: Vec<BoxShadow>,
-    /// 胶囊主文本色
+    /// 主文本色
     label_color: Hsla,
-    /// 左侧状态微点或禁用图标色
+    /// 状态微点或禁用图标色
     indicator_color: Hsla,
     /// `+N` 多规则微标底色与字色
     extra_bg: Hsla,
     extra_fg: Hsla,
-    /// 贴角 L 折角 / 贴边光学短条实色与柔和光晕
+    /// 贴边磁吸感应岛内嵌微型光条色（不再外置游离短线）
     guide_stroke: Hsla,
-    guide_glow: Option<Hsla>,
-    guide_thick: f32,
 }
 
-/// 统一语义色彩解析：
-/// - `Selected`：全场唯一使用 `pal.accent` 主题强调色，一眼锁定当前编辑焦点；
-/// - `SharedBlocked`：清晰克制的禁用灰态 + `unlink` 微标；
-/// - `Configured`：纯净微晶浮层 + 翡翠绿微点语义（不混用主题蓝）；
-/// - `Idle`：轻透半透明微晶胶囊，悬停立刻柔和点亮提示可点击配置。
+/// 统一语义色彩解析（克制三态分层）：
+/// - `Selected`：全场唯一使用 `pal.accent` 主题强调色，一体化柔光口袋 + 1.5px 锐利内描边；
+/// - `SharedBlocked`：克制禁用态 + `unlink` 微标（悬停柔和琥珀提示）；
+/// - `Configured`：高透微晶磨砂浮面 + 翡翠绿微点语义（不与选中主题色混用）；
+/// - `Idle`：极静谧幽灵口袋（平时低调融于桌面，悬停即刻柔和点亮）。
 fn resolve_zone_capsule_tone(st: &ZoneVisualState, pal: GpuiPalette) -> ZoneCapsuleTone {
     let success_hex = if pal.dark { 0x34D399 } else { 0x10B981 };
 
-    // 1. 当前编辑焦点（唯一主题强调色焦点）
+    // 1. 当前编辑焦点（全场唯一主题强调色焦点，纯 sRGB 混合实现零子层漏角）
     if st.is_selected {
         let bg = if pal.dark {
-            hex_alpha(pal.accent_hex, 0x26)
+            blend_calibrated_rgb(pal.accent_hex, 0x172033, 0.24)
         } else {
-            // 浅色下在纯净白之上叠加轻盈主题 tint，确保高对比且通透不发脏
-            calibrated_rgb(0xFFFFFF)
+            blend_calibrated_rgb(pal.accent_hex, 0xFFFFFF, 0.11)
         };
         let shadows = vec![
             BoxShadow {
-                color: hex_alpha(pal.accent_hex, if pal.dark { 0x44 } else { 0x2A }),
+                color: hex_alpha(pal.accent_hex, if pal.dark { 0x42 } else { 0x24 }),
                 offset: point(px(0.0), px(2.0)),
                 blur_radius: px(10.0),
                 spread_radius: px(-1.0),
                 inset: false,
             },
             BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, if pal.dark { 0.30 } else { 0.06 }),
+                color: hsla(0.0, 0.0, 0.0, if pal.dark { 0.26 } else { 0.05 }),
                 offset: point(px(0.0), px(1.0)),
                 blur_radius: px(3.0),
                 spread_radius: px(0.0),
@@ -442,8 +447,6 @@ fn resolve_zone_capsule_tone(st: &ZoneVisualState, pal: GpuiPalette) -> ZoneCaps
             extra_bg: pal.accent_soft,
             extra_fg: pal.accent_text,
             guide_stroke: pal.accent,
-            guide_glow: Some(hex_alpha(pal.accent_hex, if pal.dark { 0x48 } else { 0x30 })),
-            guide_thick: 2.5,
         };
     }
 
@@ -451,18 +454,18 @@ fn resolve_zone_capsule_tone(st: &ZoneVisualState, pal: GpuiPalette) -> ZoneCaps
     if st.is_shared_blocked {
         return ZoneCapsuleTone {
             capsule_bg: if st.is_hovered {
-                hex_alpha(0xF59E0B, if pal.dark { 0x1A } else { 0x12 })
+                hex_alpha(0xF59E0B, if pal.dark { 0x1A } else { 0x14 })
             } else if pal.dark {
-                hsla(0.0, 0.0, 1.0, 0.035)
+                hsla(0.0, 0.0, 1.0, 0.03)
             } else {
-                hex_alpha(0x64748B, 0x10)
+                hex_alpha(0x64748B, 0x0C)
             },
             capsule_border: if st.is_hovered {
-                hex_alpha(0xF59E0B, 0x68)
+                hex_alpha(0xF59E0B, 0x6C)
             } else if pal.dark {
-                hsla(0.0, 0.0, 1.0, 0.10)
+                hsla(0.0, 0.0, 1.0, 0.09)
             } else {
-                hex_alpha(0x64748B, 0x22)
+                hex_alpha(0x64748B, 0x1C)
             },
             capsule_border_w: 1.0,
             capsule_shadows: Vec::new(),
@@ -481,51 +484,40 @@ fn resolve_zone_capsule_tone(st: &ZoneVisualState, pal: GpuiPalette) -> ZoneCaps
             guide_stroke: if st.is_hovered {
                 pal.warning
             } else if pal.dark {
-                hsla(0.0, 0.0, 1.0, 0.14)
+                hsla(0.0, 0.0, 1.0, 0.16)
             } else {
-                hex_alpha(0x64748B, 0x24)
+                hex_alpha(0x64748B, 0x28)
             },
-            guide_glow: None,
-            guide_thick: 1.5,
         };
     }
 
-    // 3. 已配置但未选中：纯净微晶浮层 + 翡翠绿微点语义
+    // 3. 已配置但未选中：高透微晶磨砂口袋 + 翡翠绿微点语义
     if st.configured() {
-        let shadows = vec![
-            BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, if pal.dark { 0.34 } else { 0.08 }),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(if st.is_hovered { 8.0 } else { 6.0 }),
-                spread_radius: px(-1.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0.0, 0.0, 1.0, if pal.dark { 0.08 } else { 0.85 }),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(0.0),
-                inset: true,
-            },
-        ];
+        let shadows = vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if pal.dark { 0.30 } else { 0.07 }),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(if st.is_hovered { 8.0 } else { 5.0 }),
+            spread_radius: px(-1.0),
+            inset: false,
+        }];
         return ZoneCapsuleTone {
             capsule_bg: if pal.dark {
                 if st.is_hovered {
-                    hex_alpha(0x253047, 0xF2)
+                    hex_alpha(0x25324B, 0xF4)
                 } else {
-                    hex_alpha(0x1E2638, 0xE8)
+                    hex_alpha(0x1C2639, 0xE8)
                 }
             } else if st.is_hovered {
                 calibrated_rgb(0xFFFFFF)
             } else {
-                hex_alpha(0xFFFFFF, 0xF4)
+                hex_alpha(0xFFFFFF, 0xEE)
             },
             capsule_border: if st.is_hovered {
-                hex_alpha(success_hex, if pal.dark { 0x99 } else { 0x88 })
+                hex_alpha(success_hex, if pal.dark { 0x99 } else { 0x8A })
             } else if pal.dark {
                 hsla(0.0, 0.0, 1.0, 0.14)
             } else {
-                hex_alpha(0x0F172A, 0x16)
+                hex_alpha(0x0F172A, 0x15)
             },
             capsule_border_w: 1.0,
             capsule_shadows: shadows,
@@ -536,21 +528,17 @@ fn resolve_zone_capsule_tone(st: &ZoneVisualState, pal: GpuiPalette) -> ZoneCaps
             guide_stroke: if st.is_hovered {
                 pal.success
             } else {
-                hex_alpha(success_hex, if pal.dark { 0x88 } else { 0x7A })
+                hex_alpha(success_hex, if pal.dark { 0x8C } else { 0x7A })
             },
-            guide_glow: st
-                .is_hovered
-                .then(|| hex_alpha(success_hex, if pal.dark { 0x36 } else { 0x22 })),
-            guide_thick: 2.0,
         };
     }
 
-    // 4. 未配置热区：悬停立刻柔和亮起，静默态克制半透微晶胶囊
+    // 4. 未配置热区：悬停轻盈点亮，静默态为极低噪音幽灵口袋（绝不喧宾夺主）
     if st.is_hovered {
         let shadows = vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, if pal.dark { 0.26 } else { 0.06 }),
-            offset: point(px(0.0), px(2.0)),
-            blur_radius: px(6.0),
+            color: hsla(0.0, 0.0, 0.0, if pal.dark { 0.22 } else { 0.05 }),
+            offset: point(px(0.0), px(1.5)),
+            blur_radius: px(5.0),
             spread_radius: px(-1.0),
             inset: false,
         }];
@@ -558,12 +546,12 @@ fn resolve_zone_capsule_tone(st: &ZoneVisualState, pal: GpuiPalette) -> ZoneCaps
             capsule_bg: if pal.dark {
                 hsla(0.0, 0.0, 1.0, 0.10)
             } else {
-                hex_alpha(0xFFFFFF, 0xE6)
+                hex_alpha(0xFFFFFF, 0xDE)
             },
             capsule_border: if pal.dark {
-                hsla(0.0, 0.0, 1.0, 0.28)
+                hsla(0.0, 0.0, 1.0, 0.24)
             } else {
-                hex_alpha(0x334155, 0x38)
+                hex_alpha(0x334155, 0x2E)
             },
             capsule_border_w: 1.0,
             capsule_shadows: shadows,
@@ -574,23 +562,21 @@ fn resolve_zone_capsule_tone(st: &ZoneVisualState, pal: GpuiPalette) -> ZoneCaps
             guide_stroke: if pal.dark {
                 hsla(0.0, 0.0, 1.0, 0.44)
             } else {
-                hex_alpha(0x334155, 0x52)
+                hex_alpha(0x334155, 0x56)
             },
-            guide_glow: None,
-            guide_thick: 2.0,
         };
     }
 
     ZoneCapsuleTone {
         capsule_bg: if pal.dark {
-            hsla(0.0, 0.0, 1.0, 0.045)
+            hsla(0.0, 0.0, 1.0, 0.038)
         } else {
-            hsla(0.0, 0.0, 1.0, 0.56)
+            hex_alpha(0x0F172A, 0x07)
         },
         capsule_border: if pal.dark {
-            hsla(0.0, 0.0, 1.0, 0.11)
+            hsla(0.0, 0.0, 1.0, 0.095)
         } else {
-            hex_alpha(0x334155, 0x1A)
+            hex_alpha(0x334155, 0x16)
         },
         capsule_border_w: 1.0,
         capsule_shadows: Vec::new(),
@@ -599,45 +585,43 @@ fn resolve_zone_capsule_tone(st: &ZoneVisualState, pal: GpuiPalette) -> ZoneCaps
         extra_bg: pal.wash,
         extra_fg: pal.text_muted,
         guide_stroke: if pal.dark {
-            hsla(0.0, 0.0, 1.0, 0.16)
+            hsla(0.0, 0.0, 1.0, 0.20)
         } else {
-            hex_alpha(0x475569, 0x26)
+            hex_alpha(0x64748B, 0x38)
         },
-        guide_glow: None,
-        guide_thick: 1.5,
     }
 }
 
-/// 纯净双主题桌面壁纸底色渐变（浅色通透柔白微蓝 / 深色深空曜石柔光，零假窗口框干扰）
+/// 纯净双主题 Studio Display 桌面壁纸底色渐变（浅色清透晨雾白蓝 / 深色深空午夜蓝，零假窗口干扰）
 fn desktop_canvas_base_gradient(pal: GpuiPalette) -> gpui_kit::Background {
     let (a, b) = if pal.dark {
-        (calibrated_rgb(0x111724), calibrated_rgb(0x172033))
+        (calibrated_rgb(0x0F1522), calibrated_rgb(0x172134))
     } else {
-        (calibrated_rgb(0xF8FAFD), calibrated_rgb(0xEBF1FA))
+        (calibrated_rgb(0xFBFCFF), calibrated_rgb(0xEFF3FA))
     };
-    linear_gradient(148.0, linear_color_stop(a, 0.0), linear_color_stop(b, 1.0))
+    linear_gradient(146.0, linear_color_stop(a, 0.0), linear_color_stop(b, 1.0))
 }
 
-/// 极克制左上方主题色微光氛围层
+/// 极克制左上方主题色柔光氛围层（显式同步顶圆角 7.5px 防溢出）
 fn desktop_canvas_accent_mist(pal: GpuiPalette) -> gpui_kit::Background {
-    let glow = hex_alpha(pal.accent_hex, if pal.dark { 0x1E } else { 0x12 });
+    let glow = hex_alpha(pal.accent_hex, if pal.dark { 0x1A } else { 0x0C });
     let clear = hsla(0.0, 0.0, 0.0, 0.0);
-    linear_gradient(135.0, linear_color_stop(glow, 0.0), linear_color_stop(clear, 0.56))
+    linear_gradient(132.0, linear_color_stop(glow, 0.0), linear_color_stop(clear, 0.50))
 }
 
-/// 极克制右下方清冷柔和微雾层
+/// 极克制右下方清冷景深微雾层（显式同步顶圆角 7.5px 防溢出）
 fn desktop_canvas_secondary_mist(pal: GpuiPalette) -> gpui_kit::Background {
     let glow = if pal.dark {
-        hex_alpha(0x38BDF8, 0x14)
+        hex_alpha(0x38BDF8, 0x12)
     } else {
-        hex_alpha(0x6366F1, 0x0E)
+        hex_alpha(0x94A3B8, 0x10)
     };
     let clear = hsla(0.0, 0.0, 0.0, 0.0);
-    linear_gradient(318.0, linear_color_stop(glow, 0.0), linear_color_stop(clear, 0.52))
+    linear_gradient(320.0, linear_color_stop(glow, 0.0), linear_color_stop(clear, 0.48))
 }
 
 impl SettingsAppView {
-    /// 渲染「触发角与贴边」Studio Display 极简 8 热区可视化舞台
+    /// 渲染「触发角与贴边」Studio Display 贴角同心扇面 & 贴边磁吸岛可视化舞台
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_hotcorner_spatial_stage(
         &self,
@@ -847,8 +831,8 @@ impl SettingsAppView {
                 }))
         };
 
-        // 构造热区微晶胶囊本体（严格遵守字号 >= 12px、字重 >= 500、零 Emoji、仅 >=2 规则显 `+N`）
-        let build_zone_capsule = |st: &ZoneVisualState, tone: &ZoneCapsuleTone| -> Div {
+        // 构造热区内部文案行（严格遵守字号 >= 12px、字重 >= 500、零 Emoji、仅 >=2 规则显 `+N`）
+        let build_zone_label_row = |st: &ZoneVisualState, tone: &ZoneCapsuleTone| -> Div {
             let show_action = st.configured() && (!st.is_shared_blocked || st.is_selected);
             let label_text = if show_action {
                 st.compact_action
@@ -863,40 +847,13 @@ impl SettingsAppView {
                 st.binding_count.saturating_sub(1)
             };
             let show_dot = !st.is_shared_blocked && (st.is_selected || st.configured());
-            let pad_x = if geo.is_compact { 7.0 } else { 10.0 };
 
-            let mut capsule = div()
-                .relative()
-                .h(px(geo.capsule_h))
-                .max_w_full()
-                .px(px(pad_x))
-                .rounded(px(8.0))
-                .overflow_hidden()
-                .bg(tone.capsule_bg)
-                .border(px(tone.capsule_border_w))
-                .border_color(tone.capsule_border)
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(!tone.capsule_shadows.is_empty(), |d| {
-                    d.shadow(tone.capsule_shadows.clone())
-                });
-
-            // 浅色选中态叠加极淡主题通透 tint 层，呈现纯粹微晶玻璃焦点感
-            if st.is_selected && !pal.dark {
-                capsule = capsule.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .bg(hex_alpha(pal.accent_hex, 0x12)),
-                );
-            }
-
-            let content = h_dir()
+            h_dir()
                 .relative()
                 .min_w_0()
                 .max_w_full()
                 .items_center()
+                .justify_center()
                 .gap(px(if geo.is_compact { 4.5 } else { 6.0 }))
                 .when(st.is_shared_blocked, |row| {
                     row.child(
@@ -944,21 +901,65 @@ impl SettingsAppView {
                             .text_color(tone.extra_fg)
                             .child(format!("+{extra_count}")),
                     )
-                });
-
-            capsule.child(content)
+                })
         };
 
-        // ── 1. 4 个屏幕角落：贴角精密光学 L 折角 + 镜像对称内嵌微晶胶囊 ──
-        let render_corner = |zkey: &'static str, cx: &mut Context<Self>| -> Stateful<Div> {
+        // ── 1. 4 个屏幕角落：零缝隙贴角同心扇面口袋（外角同心 7.5px / 朝向屏心 14px 大圆弧，仅内侧双边描边） ──
+        let render_corner = |zkey: &'static str, cx: &mut Context<Self>| -> Div {
             let st = build_zone_state(zkey);
             let tone = resolve_zone_capsule_tone(&st, pal);
             let rect = geo.zone_hit_rect(zkey);
             let is_top = matches!(zkey, "topLeft" | "topRight");
             let is_left = matches!(zkey, "topLeft" | "bottomLeft");
+            let bw = px(tone.capsule_border_w);
+            let pad_x = if geo.is_compact { 9.0 } else { 12.0 };
 
-            let mut slot = div()
+            let mut pocket = div()
                 .id(SharedString::from(format!("hc-zone-{zkey}")))
+                .relative()
+                .h(px(rect.h))
+                .min_w(px(geo.corner_min_w))
+                .max_w_full()
+                .px(px(pad_x))
+                .overflow_hidden()
+                .bg(tone.capsule_bg)
+                .border_color(tone.capsule_border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!tone.capsule_shadows.is_empty(), |d| {
+                    d.shadow(tone.capsule_shadows.clone())
+                })
+                .when(st.is_shared_blocked && !st.is_selected && !st.is_hovered, |d| {
+                    d.opacity(0.60)
+                });
+
+            // 严格按四个象限配置同心外角、屏心大圆弧与内侧双边描边（零游离 L 折线）
+            pocket = match zkey {
+                "topLeft" => pocket
+                    .rounded_tl(px(geo.corner_outer_radius))
+                    .rounded_br(px(geo.corner_inner_radius))
+                    .border_r(bw)
+                    .border_b(bw),
+                "topRight" => pocket
+                    .rounded_tr(px(geo.corner_outer_radius))
+                    .rounded_bl(px(geo.corner_inner_radius))
+                    .border_l(bw)
+                    .border_b(bw),
+                "bottomLeft" => pocket
+                    .rounded_tr(px(geo.corner_inner_radius))
+                    .border_r(bw)
+                    .border_t(bw),
+                "bottomRight" => pocket
+                    .rounded_tl(px(geo.corner_inner_radius))
+                    .border_l(bw)
+                    .border_t(bw),
+                _ => pocket,
+            };
+
+            pocket = attach_zone_interactions(pocket, zkey, st.tooltip_text.clone(), cx);
+
+            div()
                 .absolute()
                 .left(px(rect.x))
                 .top(px(rect.y))
@@ -966,71 +967,73 @@ impl SettingsAppView {
                 .h(px(rect.h))
                 .flex()
                 .flex_row()
-                .when(is_left, |d| d.justify_start().pl(px(geo.rail_offset)))
-                .when(!is_left, |d| d.justify_end().pr(px(geo.rail_offset)))
-                .when(is_top, |d| d.items_start().pt(px(geo.rail_offset)))
-                .when(!is_top, |d| d.items_end().pb(px(geo.rail_offset)))
-                .when(st.is_shared_blocked && !st.is_selected && !st.is_hovered, |d| {
-                    d.opacity(0.58)
-                });
-
-            slot = attach_zone_interactions(slot, zkey, st.tooltip_text.clone(), cx);
-
-            // 贴角精密光学 L 折角柔光层（选中态/已配置悬停态）
-            if let Some(glow) = tone.guide_glow {
-                let glow_thick = tone.guide_thick + 3.0;
-                let mut h_glow = div()
-                    .absolute()
-                    .w(px(geo.corner_arm_w + 2.0))
-                    .h(px(glow_thick))
-                    .rounded(px(99.0))
-                    .bg(glow);
-                let mut v_glow = div()
-                    .absolute()
-                    .w(px(glow_thick))
-                    .h(px(geo.corner_arm_h + 2.0))
-                    .rounded(px(99.0))
-                    .bg(glow);
-                h_glow = if is_top { h_glow.top_0() } else { h_glow.bottom_0() };
-                h_glow = if is_left { h_glow.left_0() } else { h_glow.right_0() };
-                v_glow = if is_top { v_glow.top_0() } else { v_glow.bottom_0() };
-                v_glow = if is_left { v_glow.left_0() } else { v_glow.right_0() };
-                slot = slot.child(h_glow).child(v_glow);
-            }
-
-            // 贴角精密 2px 光学 L 折角双臂
-            let mut h_arm = div()
-                .absolute()
-                .w(px(geo.corner_arm_w))
-                .h(px(tone.guide_thick))
-                .rounded(px(99.0))
-                .bg(tone.guide_stroke);
-            let mut v_arm = div()
-                .absolute()
-                .w(px(tone.guide_thick))
-                .h(px(geo.corner_arm_h))
-                .rounded(px(99.0))
-                .bg(tone.guide_stroke);
-            h_arm = if is_top { h_arm.top_0() } else { h_arm.bottom_0() };
-            h_arm = if is_left { h_arm.left_0() } else { h_arm.right_0() };
-            v_arm = if is_top { v_arm.top_0() } else { v_arm.bottom_0() };
-            v_arm = if is_left { v_arm.left_0() } else { v_arm.right_0() };
-
-            slot.child(h_arm)
-                .child(v_arm)
-                .child(build_zone_capsule(&st, &tone))
+                .when(is_left, |d| d.justify_start())
+                .when(!is_left, |d| d.justify_end())
+                .when(is_top, |d| d.items_start())
+                .when(!is_top, |d| d.items_end())
+                .child(pocket.child(build_zone_label_row(&st, &tone)))
         };
 
-        // ── 2. 上下 2 条边缘：居中精密水平光学短条 + 镜像对称内嵌微晶胶囊 ──
-        let render_h_edge = |zkey: &'static str, cx: &mut Context<Self>| -> Stateful<Div> {
+        // ── 2. 上下 2 条边缘：居中贴边磁吸感应岛（外侧平齐贴边、内侧 10px 柔滑半胶囊 + 内嵌微光感应条） ──
+        let render_h_edge = |zkey: &'static str, cx: &mut Context<Self>| -> Div {
             let st = build_zone_state(zkey);
             let tone = resolve_zone_capsule_tone(&st, pal);
             let rect = geo.zone_hit_rect(zkey);
             let is_top = zkey == "topEdge";
-            let bar_left = ((rect.w - geo.h_edge_bar_w) * 0.5).round();
+            let bw = px(tone.capsule_border_w);
+            let pad_x = if geo.is_compact { 9.0 } else { 13.0 };
 
-            let mut slot = div()
+            let grip_bar = div()
+                .w(px(if geo.is_compact { 14.0 } else { 18.0 }))
+                .h(px(2.0))
+                .flex_shrink_0()
+                .rounded(px(99.0))
+                .bg(tone.guide_stroke);
+
+            let mut dock = div()
                 .id(SharedString::from(format!("hc-zone-{zkey}")))
+                .relative()
+                .h(px(rect.h))
+                .min_w(px(geo.tb_edge_min_w))
+                .max_w_full()
+                .px(px(pad_x))
+                .overflow_hidden()
+                .bg(tone.capsule_bg)
+                .border_color(tone.capsule_border)
+                .border_l(bw)
+                .border_r(bw)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(2.5))
+                .when(is_top, |d| {
+                    d.rounded_b(px(geo.edge_inner_radius))
+                        .border_b(bw)
+                        .pt(px(2.0))
+                        .pb(px(3.0))
+                })
+                .when(!is_top, |d| {
+                    d.rounded_t(px(geo.edge_inner_radius))
+                        .border_t(bw)
+                        .pt(px(3.0))
+                        .pb(px(2.0))
+                })
+                .when(!tone.capsule_shadows.is_empty(), |d| {
+                    d.shadow(tone.capsule_shadows.clone())
+                })
+                .when(st.is_shared_blocked && !st.is_selected && !st.is_hovered, |d| {
+                    d.opacity(0.60)
+                });
+
+            dock = attach_zone_interactions(dock, zkey, st.tooltip_text.clone(), cx);
+            dock = if is_top {
+                dock.child(grip_bar).child(build_zone_label_row(&st, &tone))
+            } else {
+                dock.child(build_zone_label_row(&st, &tone)).child(grip_bar)
+            };
+
+            div()
                 .absolute()
                 .left(px(rect.x))
                 .top(px(rect.y))
@@ -1039,52 +1042,68 @@ impl SettingsAppView {
                 .flex()
                 .flex_row()
                 .justify_center()
-                .when(is_top, |d| d.items_start().pt(px(geo.rail_offset)))
-                .when(!is_top, |d| d.items_end().pb(px(geo.rail_offset)))
-                .when(st.is_shared_blocked && !st.is_selected && !st.is_hovered, |d| {
-                    d.opacity(0.58)
-                });
-
-            slot = attach_zone_interactions(slot, zkey, st.tooltip_text.clone(), cx);
-
-            if let Some(glow) = tone.guide_glow {
-                let mut bar_glow = div()
-                    .absolute()
-                    .left(px(bar_left - 2.0))
-                    .w(px(geo.h_edge_bar_w + 4.0))
-                    .h(px(tone.guide_thick + 3.0))
-                    .rounded(px(99.0))
-                    .bg(glow);
-                bar_glow = if is_top {
-                    bar_glow.top_0()
-                } else {
-                    bar_glow.bottom_0()
-                };
-                slot = slot.child(bar_glow);
-            }
-
-            let mut bar = div()
-                .absolute()
-                .left(px(bar_left))
-                .w(px(geo.h_edge_bar_w))
-                .h(px(tone.guide_thick))
-                .rounded(px(99.0))
-                .bg(tone.guide_stroke);
-            bar = if is_top { bar.top_0() } else { bar.bottom_0() };
-
-            slot.child(bar).child(build_zone_capsule(&st, &tone))
+                .when(is_top, |d| d.items_start())
+                .when(!is_top, |d| d.items_end())
+                .child(dock)
         };
 
-        // ── 3. 左右 2 条边缘：垂直居中精密光学短条 + 镜像对称内嵌微晶胶囊（物理左右免疫 RTL 反转） ──
-        let render_v_edge = |zkey: &'static str, cx: &mut Context<Self>| -> Stateful<Div> {
+        // ── 3. 左右 2 条边缘：垂直居中贴边磁吸感应岛（物理左右免疫 RTL 反转 + 内嵌竖向微光感应条） ──
+        let render_v_edge = |zkey: &'static str, cx: &mut Context<Self>| -> Div {
             let st = build_zone_state(zkey);
             let tone = resolve_zone_capsule_tone(&st, pal);
             let rect = geo.zone_hit_rect(zkey);
             let is_left = zkey == "leftEdge";
-            let bar_top = ((rect.h - geo.v_edge_bar_h) * 0.5).round();
+            let bw = px(tone.capsule_border_w);
 
-            let mut slot = div()
+            let grip_bar = div()
+                .w(px(2.0))
+                .h(px(if geo.is_compact { 12.0 } else { 14.0 }))
+                .flex_shrink_0()
+                .rounded(px(99.0))
+                .bg(tone.guide_stroke);
+
+            let mut dock = div()
                 .id(SharedString::from(format!("hc-zone-{zkey}")))
+                .relative()
+                .h(px(rect.h))
+                .min_w(px(geo.lr_edge_min_w))
+                .max_w_full()
+                .overflow_hidden()
+                .bg(tone.capsule_bg)
+                .border_color(tone.capsule_border)
+                .border_t(bw)
+                .border_b(bw)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(if geo.is_compact { 5.0 } else { 7.0 }))
+                .when(is_left, |d| {
+                    d.rounded_r(px(geo.edge_inner_radius))
+                        .border_r(bw)
+                        .pl(px(if geo.is_compact { 4.5 } else { 5.5 }))
+                        .pr(px(if geo.is_compact { 9.0 } else { 11.0 }))
+                })
+                .when(!is_left, |d| {
+                    d.rounded_l(px(geo.edge_inner_radius))
+                        .border_l(bw)
+                        .pl(px(if geo.is_compact { 9.0 } else { 11.0 }))
+                        .pr(px(if geo.is_compact { 4.5 } else { 5.5 }))
+                })
+                .when(!tone.capsule_shadows.is_empty(), |d| {
+                    d.shadow(tone.capsule_shadows.clone())
+                })
+                .when(st.is_shared_blocked && !st.is_selected && !st.is_hovered, |d| {
+                    d.opacity(0.60)
+                });
+
+            dock = attach_zone_interactions(dock, zkey, st.tooltip_text.clone(), cx);
+            dock = if is_left {
+                dock.child(grip_bar).child(build_zone_label_row(&st, &tone))
+            } else {
+                dock.child(build_zone_label_row(&st, &tone)).child(grip_bar)
+            };
+
+            div()
                 .absolute()
                 .left(px(rect.x))
                 .top(px(rect.y))
@@ -1093,54 +1112,32 @@ impl SettingsAppView {
                 .flex()
                 .flex_row()
                 .items_center()
-                .when(is_left, |d| d.justify_start().pl(px(geo.rail_offset)))
-                .when(!is_left, |d| d.justify_end().pr(px(geo.rail_offset)))
-                .when(st.is_shared_blocked && !st.is_selected && !st.is_hovered, |d| {
-                    d.opacity(0.58)
-                });
-
-            slot = attach_zone_interactions(slot, zkey, st.tooltip_text.clone(), cx);
-
-            if let Some(glow) = tone.guide_glow {
-                let mut bar_glow = div()
-                    .absolute()
-                    .top(px(bar_top - 2.0))
-                    .w(px(tone.guide_thick + 3.0))
-                    .h(px(geo.v_edge_bar_h + 4.0))
-                    .rounded(px(99.0))
-                    .bg(glow);
-                bar_glow = if is_left {
-                    bar_glow.left_0()
-                } else {
-                    bar_glow.right_0()
-                };
-                slot = slot.child(bar_glow);
-            }
-
-            let mut bar = div()
-                .absolute()
-                .top(px(bar_top))
-                .w(px(tone.guide_thick))
-                .h(px(geo.v_edge_bar_h))
-                .rounded(px(99.0))
-                .bg(tone.guide_stroke);
-            bar = if is_left { bar.left_0() } else { bar.right_0() };
-
-            slot.child(bar).child(build_zone_capsule(&st, &tone))
+                .when(is_left, |d| d.justify_start())
+                .when(!is_left, |d| d.justify_end())
+                .child(dock)
         };
 
-        // ── 4. 屏内纯净桌面画布（零中央白卡 / 零假窗口框，由 aluminum_monitor_mockup 自带底部 10px 任务栏） ──
+        // ── 4. 屏内纯净桌面画布（画布及两层柔光氛围均显式同步 7.5px 同心顶圆角，彻底零漏角） ──
+        let top_r = px(geo.corner_outer_radius);
         let inner_canvas = div()
             .relative()
             .w(px(geo.stage_w))
             .h(px(geo.usable_h))
+            .rounded_t(top_r)
             .overflow_hidden()
             .bg(desktop_canvas_base_gradient(pal))
-            .child(div().absolute().inset_0().bg(desktop_canvas_accent_mist(pal)))
             .child(
                 div()
                     .absolute()
                     .inset_0()
+                    .rounded_t(top_r)
+                    .bg(desktop_canvas_accent_mist(pal)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_t(top_r)
                     .bg(desktop_canvas_secondary_mist(pal)),
             )
             .child(render_corner("topLeft", cx))
@@ -1313,6 +1310,7 @@ fn stage_legend_dot(color: Hsla, label: String, pal: GpuiPalette) -> Div {
 mod tests {
     use super::super::trigger_corners_model::HOT_TRIGGERS;
     use super::*;
+    use crate::ui_primitives::{MONITOR_BEZEL_OUTER_RADIUS, MONITOR_BEZEL_PADDING};
 
     fn assert_all_eight_zones_valid_symmetric_and_disjoint(
         geo: &MonitorStageGeometry,
@@ -1324,21 +1322,20 @@ mod tests {
             .collect();
         assert_eq!(rects.len(), 8, "{label}: must cover all 8 hot zones");
 
-        // 1. 全部严格落在顶部工作区安全内边距内（绝不侵入底部 10px 任务栏或溢出边框）
+        // 1. 全部严格落在顶部工作区内（零缝隙贴边且绝不侵入底部 10px 任务栏或溢出边框）
         for &(key, r) in &rects {
             assert!(
-                r.x >= geo.inset - 0.01
-                    && r.y >= geo.inset - 0.01
-                    && r.right() <= geo.stage_w - geo.inset + 0.01
-                    && r.bottom() <= geo.usable_h - geo.inset + 0.01,
-                "{label}: zone {key} rect {r:?} exceeds usable safe area ({}x{}, inset={})",
+                r.x >= -0.01
+                    && r.y >= -0.01
+                    && r.right() <= geo.stage_w + 0.01
+                    && r.bottom() <= geo.usable_h + 0.01,
+                "{label}: zone {key} rect {r:?} exceeds usable canvas ({}x{})",
                 geo.stage_w,
                 geo.usable_h,
-                geo.inset
             );
             assert!(
                 r.w >= 56.0 && r.h >= 28.0,
-                "{label}: zone {key} rect {r:?} below legible capsule minimum"
+                "{label}: zone {key} rect {r:?} below legible pocket/dock minimum"
             );
         }
 
@@ -1354,7 +1351,7 @@ mod tests {
             }
         }
 
-        // 3. 像素级镜像对称校验（左右镜像 + 上下镜像，允许 floor 产生的 <= 1px 整数对齐误差）
+        // 3. 零缝隙贴边 + 像素级镜像对称校验
         let tl = geo.zone_hit_rect("topLeft");
         let tr = geo.zone_hit_rect("topRight");
         let bl = geo.zone_hit_rect("bottomLeft");
@@ -1363,6 +1360,33 @@ mod tests {
         let be = geo.zone_hit_rect("bottomEdge");
         let le = geo.zone_hit_rect("leftEdge");
         let re = geo.zone_hit_rect("rightEdge");
+
+        assert_eq!(tl.x, 0.0, "{label}: topLeft must sit flush on left bezel");
+        assert_eq!(tl.y, 0.0, "{label}: topLeft must sit flush on top bezel");
+        assert_eq!(tr.y, 0.0, "{label}: topRight must sit flush on top bezel");
+        assert!(
+            (tr.right() - geo.stage_w).abs() <= 0.01,
+            "{label}: topRight must sit flush on right bezel"
+        );
+        assert_eq!(bl.x, 0.0, "{label}: bottomLeft must sit flush on left bezel");
+        assert!(
+            (bl.bottom() - geo.usable_h).abs() <= 0.01,
+            "{label}: bottomLeft must sit flush on taskbar seam"
+        );
+        assert!(
+            (br.right() - geo.stage_w).abs() <= 0.01 && (br.bottom() - geo.usable_h).abs() <= 0.01,
+            "{label}: bottomRight must sit flush on right bezel & taskbar seam"
+        );
+        assert_eq!(te.y, 0.0, "{label}: topEdge must anchor flush on top bezel");
+        assert!(
+            (be.bottom() - geo.usable_h).abs() <= 0.01,
+            "{label}: bottomEdge must anchor flush on taskbar seam"
+        );
+        assert_eq!(le.x, 0.0, "{label}: leftEdge must anchor flush on left bezel");
+        assert!(
+            (re.right() - geo.stage_w).abs() <= 0.01,
+            "{label}: rightEdge must anchor flush on right bezel"
+        );
 
         assert!(
             ((tl.x + tr.right()) - geo.stage_w).abs() <= 1.01,
@@ -1400,8 +1424,10 @@ mod tests {
             ((re.y + re.bottom()) - geo.usable_h).abs() <= 1.01,
             "{label}: rightEdge not vertically centered"
         );
-        assert_eq!(tl.h, te.h, "{label}: top row corners and edge must align in height");
-        assert_eq!(bl.h, be.h, "{label}: bottom row corners and edge must align in height");
+        assert!(
+            te.h <= tl.h && te.h >= 28.0 && be.h == te.h,
+            "{label}: edge dock height should be balanced relative to corner pocket height"
+        );
 
         // 4. 屏幕中心纯净留白区必须为正且与全部 8 热区不相交
         let center = geo.center_clear_rect();
@@ -1427,6 +1453,25 @@ mod tests {
                 free_ratio * 100.0
             );
         }
+    }
+
+    #[test]
+    fn concentric_monitor_screen_radius_prevents_bezel_corner_bleed() {
+        let g = compute_monitor_stage_geometry(3456, 2160, 560.0, 336.0);
+        assert!(
+            ((MONITOR_BEZEL_OUTER_RADIUS - MONITOR_BEZEL_PADDING) - MONITOR_SCREEN_INNER_RADIUS)
+                .abs()
+                < 0.001,
+            "inner screen radius must be mathematically concentric with outer aluminum bezel"
+        );
+        assert_eq!(
+            g.corner_outer_radius, MONITOR_SCREEN_INNER_RADIUS,
+            "top corner pockets must hug the exact 7.5px concentric screen radius"
+        );
+        assert!(
+            g.corner_inner_radius > g.corner_outer_radius,
+            "inner quarter-arch should feel generous and sculptural"
+        );
     }
 
     #[test]

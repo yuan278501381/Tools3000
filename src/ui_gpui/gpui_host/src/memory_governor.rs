@@ -15,7 +15,18 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+static HOST_SYSTEM_DRIVE_IS_HDD: AtomicBool = AtomicBool::new(false);
+
+pub fn set_host_is_hdd(is_hdd: bool) {
+    HOST_SYSTEM_DRIVE_IS_HDD.store(is_hdd, Ordering::Release);
+}
+
+pub fn current_host_is_hdd() -> bool {
+    HOST_SYSTEM_DRIVE_IS_HDD.load(Ordering::Acquire)
+}
 
 use serde_json::json;
 use tools3000_ipc_client::emit_event;

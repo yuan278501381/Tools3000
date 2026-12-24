@@ -67,9 +67,12 @@ mod hotkeys;
 mod performance;
 mod plugins;
 mod workflows;
+mod workflows_drag;
+mod workflows_modal;
 mod workflows_picker;
 mod workflows_script;
 mod workflows_superpanel;
+pub(crate) use backup_sync::format_utc_iso_or_http_to_local;
 pub(in crate::views::settings_view) use workflows_script::WorkflowScriptUiState;
 pub(in crate::views::settings_view) use workflows_superpanel::parse_superpanel_builtins_state;
 

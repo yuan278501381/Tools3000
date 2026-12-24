@@ -96,6 +96,36 @@ inline bool isTokenElevated(HANDLE hToken) noexcept {
     return elev.TokenIsElevated != 0;
 }
 
+/// 严格校验两个访问令牌是否属于同一 Windows 用户 SID（Fail-Closed：任一查询失败返回 false）。
+/// 用于防范「标准桌面用户 UserA + 另一管理员账户 AdminB 跨账户 UAC 提权」场景下，
+/// 将 AdminB 环境变量/命名管道 DACL 错误透传给 UserA 进程导致的管道拒绝访问与配置文件隔离失效 (#466)。
+inline bool areTokensSameUser(HANDLE hTokenA, HANDLE hTokenB) noexcept {
+    if (!hTokenA || !hTokenB) return false;
+    auto queryUserBuf = [](HANDLE hTok, std::vector<uint8_t>& out) noexcept -> const TOKEN_USER* {
+        DWORD needed = 0;
+        (void)GetTokenInformation(hTok, TokenUser, nullptr, 0, &needed);
+        if (needed < sizeof(TOKEN_USER) || needed > 64u * 1024u) {
+            return nullptr;
+        }
+        try {
+            out.assign(needed, 0);
+        } catch (...) {
+            return nullptr;
+        }
+        if (!GetTokenInformation(hTok, TokenUser, out.data(), needed, &needed)) {
+            return nullptr;
+        }
+        const auto* tu = reinterpret_cast<const TOKEN_USER*>(out.data());
+        return (tu && tu->User.Sid) ? tu : nullptr;
+    };
+    std::vector<uint8_t> bufA;
+    std::vector<uint8_t> bufB;
+    const TOKEN_USER* userA = queryUserBuf(hTokenA, bufA);
+    const TOKEN_USER* userB = queryUserBuf(hTokenB, bufB);
+    if (!userA || !userB) return false;
+    return EqualSid(userA->User.Sid, userB->User.Sid) != FALSE;
+}
+
 /// 纯原生无 COM 复制桌面 Shell 进程 (explorer.exe) 的主令牌（供 Medium IL 降权进程创建复用）
 inline bool tryDuplicateShellPrimaryToken(HANDLE& outPrimaryToken,
                                           DWORD* outLastError = nullptr) noexcept {
@@ -183,7 +213,8 @@ inline bool tryCreateProcessUnelevatedViaShellToken(const std::wstring& appName,
                                                     DWORD creationFlags,
                                                     PROCESS_INFORMATION& outPi,
                                                     DWORD* outLastError = nullptr,
-                                                    bool inheritCallerEnvironment = false) noexcept {
+                                                    bool inheritCallerEnvironment = false,
+                                                    bool requireSameUser = false) noexcept {
     ZeroMemory(&outPi, sizeof(outPi));
     if (outLastError) *outLastError = ERROR_SUCCESS;
 
@@ -197,6 +228,21 @@ inline bool tryCreateProcessUnelevatedViaShellToken(const std::wstring& appName,
     if (isTokenElevated(hPrimaryToken.get())) {
         if (outLastError) *outLastError = ERROR_ACCESS_DENIED;
         return false;
+    }
+
+    // 跨账户 UAC 防护 (#466)：当要求同用户身份时（如托管 UI 宿主），严禁将管理员 B 的环境变量/管道 DACL
+    // 错配给桌面标准用户 A，直接返回 ERROR_LOGON_TYPE_NOT_GRANTED 交由调用方走标准同账户启动回退。
+    if (requireSameUser) {
+        HANDLE rawSelfToken = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &rawSelfToken) || !rawSelfToken) {
+            if (outLastError) *outLastError = GetLastError();
+            return false;
+        }
+        ScopedKernelHandle hSelfToken(rawSelfToken);
+        if (!areTokensSameUser(hSelfToken.get(), hPrimaryToken.get())) {
+            if (outLastError) *outLastError = ERROR_LOGON_TYPE_NOT_GRANTED;
+            return false;
+        }
     }
 
     const wchar_t* appPtr = appName.empty() ? nullptr : appName.c_str();

@@ -113,7 +113,8 @@ pub(in self) use query_pipeline::{
     request_search_service_warmup, should_defer_initial_empty_search,
     should_warmup_service_on_window_show, is_service_standby_state,
     should_show_prefs_first_run_hint,
-    sort_hits, strip_leading_category_prefix, tokenize_quote_aware, SettingsFetchSingleflight,
+    sort_hits, strip_leading_category_prefix, tokenize_quote_aware,
+    LiveWatchRefreshGuard, SettingsFetchSingleflight,
 };
 
 pub(in self) use search_column_modals::{ColumnManagerModalState, PropertyPickerModalState};
@@ -445,6 +446,7 @@ pub struct SearchAppView {
     last_recorded_query: String,
     last_index_generation: Option<u64>,
     last_live_refresh_at: Instant,
+    live_watch_guard: LiveWatchRefreshGuard,
 
     // 原生 Shell 图标缓存（按 LRU 顺序淘汰，避免 0ms 暴清或随机驱逐）
     icon_cache: HashMap<String, Option<Arc<Image>>>,
@@ -1113,6 +1115,7 @@ impl SearchAppView {
             last_recorded_query: String::new(),
             last_index_generation: None,
             last_live_refresh_at: Instant::now(),
+            live_watch_guard: LiveWatchRefreshGuard::default(),
             icon_cache: HashMap::new(),
             icon_cache_lru: VecDeque::new(),
             icon_in_flight: HashSet::new(),

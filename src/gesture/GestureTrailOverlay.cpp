@@ -11,6 +11,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "gesture/GestureTrailOverlay.h"
+#include "core/utils/SharedGpuContext.h"
 #include "core/i18n/UiI18n.h"
 #include "gesture/GestureInputPolicy.h"
 #include "core/logger/Logger.h"
@@ -395,15 +396,11 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
     } mmcss{ hAvrt, fnSet, fnRevert, fnSetPriority, nullptr };
 
     D2D1_FACTORY_OPTIONS opt{};
-    HRESULT hr = D2D1CreateFactory(
-        D2D1_FACTORY_TYPE_MULTI_THREADED,
-        __uuidof(ID2D1Factory1),
-        &opt,
-        reinterpret_cast<void**>(m_d2dFactory1.GetAddressOf()));
+    HRESULT hr = tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory1.GetAddressOf());
     if (SUCCEEDED(hr) && m_d2dFactory1) {
         m_d2dFactory = m_d2dFactory1;
     } else {
-        hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, opt, m_d2dFactory.GetAddressOf());
+        hr = tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf());
     }
     if (SUCCEEDED(hr) && m_d2dFactory) {
         DWriteCreateFactory(
@@ -1616,11 +1613,7 @@ bool GestureTrailOverlay::ensureCompositorLocked() {
         }
         if (!m_d2dFactory1) {
             D2D1_FACTORY_OPTIONS opt{};
-            D2D1CreateFactory(
-                D2D1_FACTORY_TYPE_MULTI_THREADED,
-                __uuidof(ID2D1Factory1),
-                &opt,
-                reinterpret_cast<void**>(m_d2dFactory1.GetAddressOf()));
+            tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory1.GetAddressOf());
             if (m_d2dFactory1 && !m_d2dFactory) {
                 m_d2dFactory = m_d2dFactory1;
             }
@@ -2156,6 +2149,9 @@ void GestureTrailOverlay::releaseCompositorLocked() {
         m_dcompDevice->Commit();
     }
     m_d2dContext.Reset();
+    if (m_d2dDevice) {
+        m_d2dDevice->ClearResources(0);
+    }
     m_d2dDevice.Reset();
     m_rootDcompVisual.Reset();
     m_trailDcompVisual.Reset();
@@ -2165,6 +2161,12 @@ void GestureTrailOverlay::releaseCompositorLocked() {
     m_trailDcompTarget.Reset();
     m_dcompDevice.Reset();
     if (m_d3dDevice) {
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> immediateContext;
+        m_d3dDevice->GetImmediateContext(&immediateContext);
+        if (immediateContext) {
+            immediateContext->ClearState();
+            immediateContext->Flush();
+        }
         Microsoft::WRL::ComPtr<IDXGIDevice3> dxgi3;
         if (SUCCEEDED(m_d3dDevice.As(&dxgi3)) && dxgi3) {
             dxgi3->Trim();
@@ -2187,7 +2189,7 @@ bool GestureTrailOverlay::ensureStrokeStyleLocked() {
     if (m_strokeStyle) return true;
     if (!m_d2dFactory) {
         D2D1_FACTORY_OPTIONS options{};
-        HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, options, m_d2dFactory.GetAddressOf());
+        HRESULT hr = tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf());
         if (FAILED(hr) || !m_d2dFactory) return false;
     }
     D2D1_STROKE_STYLE_PROPERTIES strokeProps = D2D1::StrokeStyleProperties(
@@ -2216,7 +2218,7 @@ bool GestureTrailOverlay::createD2DResources() {
     // D2D 工厂
     if (!m_d2dFactory) {
         D2D1_FACTORY_OPTIONS options{};
-        hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, options, m_d2dFactory.GetAddressOf());
+        hr = tools3000::core::gpu::acquireSharedD2DFactory(m_d2dFactory.GetAddressOf());
         if (FAILED(hr)) return fail();
     }
 

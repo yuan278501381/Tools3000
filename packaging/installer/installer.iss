@@ -702,6 +702,23 @@ italian.PostInstallExeMissingPrompt=L'installazione di Tools3000 è completata, 
 indonesian.PostInstallExeMissingPrompt=Pemasangan Tools3000 selesai, tetapi berkas eksekusi tidak ditemukan:%n%1%n%nPerangkat lunak keamanan (Windows Defender / antivirus) mungkin telah mengkarantinanya. Silakan periksa riwayat keamanan untuk memulihkan dan mengizinkannya.
 arabic.PostInstallExeMissingPrompt=اكتمل تثبيت Tools3000، ولكن تعذر العثور على الملف التنفيذي:%n%1%n%nقد يكون برنامج الحماية (Windows Defender / مكافح الفيروسات) قد نقله إلى الحجر الصحي. يرجى مراجعة سجل الحماية لاستعادته والسماح له.
 
+chinesesimplified.PostInstallIntegrityFailedPrompt=Tools3000 安装已完成，但检测到以下必需程序或运行库文件缺失、损坏或被拦截：%n%1%n%n这通常是由安全软件（如 Windows Defender / 360 安全卫士或杀毒软件）在写入时拦截或静默隔离所致。请检查安全软件的拦截/隔离记录将其还原并加入信任，或暂时暂停实时防护后重新运行安装程序。
+chinesetraditional.PostInstallIntegrityFailedPrompt=Tools3000 安裝已完成，但偵測到以下必需程式或執行庫檔案遺失、損壞或遭攔截：%n%1%n%n這通常是由安全軟體（Windows Defender / 防毒軟體）在寫入時攔截或靜默隔離所致。請檢查安全軟體的隔離記錄將其還原並加入信任，或暫時停用即時防護後重新執行安裝程式。
+english.PostInstallIntegrityFailedPrompt=Tools3000 finished installing, but the following required executable or runtime DLL file(s) are missing, empty, or blocked:%n%1%n%nThis is usually caused by security software (Windows Defender / 360 / antivirus) blocking or silently quarantining files during installation. Please restore and allow them in your security software protection history, or temporarily pause real-time protection and rerun Setup.
+japanese.PostInstallIntegrityFailedPrompt=Tools3000 のインストールは完了しましたが、次の必須実行ファイルまたはランタイム DLL が欠落・破損またはブロックされています：%n%1%n%n通常、インストール中にセキュリティソフト（Windows Defender やウイルス対策ソフト）が書き込みをブロックまたは隔離したことが原因です。保護履歴から復元・許可するか、リアルタイム保護を一時停止して再インストールしてください。
+korean.PostInstallIntegrityFailedPrompt=Tools3000 설치가 완료되었으나 다음 필수 실행 파일 또는 런타임 DLL이 누락·손상되었거나 차단되었습니다:%n%1%n%n대부분 설치 중 보안 프로그램(Windows Defender / 백신)이 파일 쓰기를 차단하거나 격리하여 발생합니다. 보안 프로그램의 보호 기록에서 복원 및 허용하거나 실시간 감시를 잠시 끈 뒤 다시 설치해 주세요.
+russian.PostInstallIntegrityFailedPrompt=Установка Tools3000 завершена, однако следующие обязательные исполняемые файлы или библиотеки DLL отсутствуют, повреждены или заблокированы:%n%1%n%nОбычно это происходит из-за блокировки или карантина антивирусом (Windows Defender и др.) во время установки. Восстановите и разрешите файлы в журнале защиты или временно приостановите защиту в реальном времени и повторите установку.
+brazilianportuguese.PostInstallIntegrityFailedPrompt=A instalação do Tools3000 foi concluída, mas os seguintes arquivos executáveis ou DLLs obrigatórios estão ausentes, vazios ou bloqueados:%n%1%n%nIsso geralmente ocorre quando um software de segurança (Windows Defender / antivírus) bloqueia ou coloca arquivos em quarentena durante a gravação. Restaure e permita os arquivos no histórico do antivírus ou pause temporariamente a proteção em tempo real e execute o instalador novamente.
+spanish.PostInstallIntegrityFailedPrompt=La instalación de Tools3000 finalizó, pero faltan, están vacíos o bloqueados los siguientes archivos ejecutables o DLL obligatorios:%n%1%n%nEsto suele deberse a que un software de seguridad (Windows Defender / antivirus) bloqueó o puso en cuarentena archivos durante la instalación. Restáurelos y permítalos en el historial de protección, o pause temporalmente la protección en tiempo real y vuelva a ejecutar el instalador.
+german.PostInstallIntegrityFailedPrompt=Die Installation von Tools3000 wurde abgeschlossen, aber folgende erforderliche Programm- oder DLL-Dateien fehlen, sind leer oder blockiert:%n%1%n%nDies wird meist dadurch verursacht, dass Sicherheitssoftware (Windows Defender / Antivirus) Dateien beim Schreiben blockiert oder in Quarantäne verschiebt. Bitte stellen Sie die Dateien im Schutzverlauf wieder her und geben Sie sie frei, oder pausieren Sie den Echtzeitschutz kurz und starten Sie das Setup erneut.
+french.PostInstallIntegrityFailedPrompt=L'installation de Tools3000 est terminée, mais les fichiers exécutables ou DLL requis suivants sont manquants, vides ou bloqués :%n%1%n%nCela est généralement dû à un logiciel de sécurité (Windows Defender / antivirus) qui bloque ou met en quarantaine des fichiers lors de l'installation. Veuillez les restaurer et les autoriser dans l'historique de protection, ou suspendre temporairement la protection en temps réel puis relancer l'installation.
+polish.PostInstallIntegrityFailedPrompt=Instalacja Tools3000 została zakończona, ale następujące wymagane pliki wykonywalne lub biblioteki DLL są brakujące, puste lub zablokowane:%n%1%n%nZwykle jest to spowodowane zablokowaniem lub przeniesieniem plików do kwarantanny przez oprogramowanie zabezpieczające (Windows Defender / antywirus) podczas instalacji. Przywróć je i dodaj do wyjątków w historii ochrony lub tymczasowo wstrzymaj ochronę w czasie rzeczywistym i uruchom instalator ponownie.
+turkish.PostInstallIntegrityFailedPrompt=Tools3000 kurulumu tamamlandı ancak aşağıdaki gerekli yürütülebilir dosya veya çalışma zamanı DLL dosyaları eksik, boş ya da engellenmiş:%n%1%n%nBu durum genellikle kurulum sırasında güvenlik yazılımının (Windows Defender / antivirüs) dosyaları engellemesi veya karantinaya almasından kaynaklanır. Lütfen koruma geçmişinden geri yükleyip izin verin veya gerçek zamanlı korumayı geçici olarak duraklatıp kurulumu yeniden çalıştırın.
+vietnamese.PostInstallIntegrityFailedPrompt=Quá trình cài đặt Tools3000 đã hoàn tất, nhưng các tệp thực thi hoặc DLL bắt buộc sau bị thiếu, rỗng hoặc bị chặn:%n%1%n%nNguyên nhân thường do phần mềm bảo mật (Windows Defender / diệt virus) chặn ghi hoặc cách ly tệp trong lúc cài đặt. Vui lòng khôi phục và cho phép trong lịch sử bảo vệ, hoặc tạm tắt bảo vệ thời gian thực rồi chạy lại trình cài đặt.
+italian.PostInstallIntegrityFailedPrompt=L'installazione di Tools3000 è completata, ma i seguenti file eseguibili o DLL richiesti risultano mancanti, vuoti o bloccati:%n%1%n%nCiò è solitamente causato da un software di sicurezza (Windows Defender / antivirus) che blocca o mette in quarantena i file durante la scrittura. Ripristinali e consentili nella cronologia di protezione, oppure sospendi temporaneamente la protezione in tempo reale ed esegui nuovamente il programma di installazione.
+indonesian.PostInstallIntegrityFailedPrompt=Pemasangan Tools3000 selesai, tetapi berkas eksekusi atau DLL runtime wajib berikut hilang, kosong, atau diblokir:%n%1%n%nHal ini biasanya disebabkan oleh perangkat lunak keamanan (Windows Defender / antivirus) yang memblokir atau mengkarantina berkas saat pemasangan. Silakan pulihkan dan izinkan di riwayat perlindungan, atau jeda sementara perlindungan waktu nyata lalu jalankan ulang pemasang.
+arabic.PostInstallIntegrityFailedPrompt=اكتمل تثبيت Tools3000، لكن الملفات التنفيذية أو مكتبات DLL المطلوبة التالية مفقودة أو فارغة أو محظورة:%n%1%n%nيحدث هذا عادةً عندما يحظر برنامج الحماية (Windows Defender / مكافح الفيروسات) الملفات أو ينقلها إلى الحجر الصحي أثناء التثبيت. يرجى استعادتها والسماح لها من سجل الحماية، أو إيقاف الحماية الفورية مؤقتاً وإعادة تشغيل معالج التثبيت.
+
 [Types]
 Name: "full"; Description: "{cm:TypeFull}"
 Name: "compact"; Description: "{cm:TypeCompact}"
@@ -902,6 +919,9 @@ function CreateFile(
 function CloseHandle(hObject: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 
+function SetFileAttributesW(lpFileName: String; dwFileAttributes: Cardinal): Boolean;
+  external 'SetFileAttributesW@kernel32.dll stdcall';
+
 function PostMessage(hWnd: LongWord; Msg, wParam: LongWord; lParam: LongInt): Boolean;
   external 'PostMessageW@user32.dll stdcall';
 
@@ -916,9 +936,11 @@ const
   DELETE_ACCESS = $00010000;
   SERVICE_CONTROL_STOP = 1;
   SERVICE_STATE_STOPPED = 1;
+  ERROR_ACCESS_DENIED_CODE = 5;
   ERROR_SHARING_VIOLATION = 32;
   ERROR_LOCK_VIOLATION = 33;
   ERROR_INVALID_PARAMETER_CODE = 87;
+  FILE_SHARE_READ_WRITE_DELETE = $00000007;
   WIN32_HKEY_LOCAL_MACHINE = $80000002;
   KEY_QUERY_VALUE_FLAG = $0001;
   KEY_SET_VALUE_FLAG = $0002;
@@ -1014,8 +1036,19 @@ begin
   if (H = -1) or (H = 0) or (H = 4294967295) then
   begin
     Err := GetLastError();
-    // 仅当底层返回共享冲突或文件锁冲突时确认为活跃进程独占占用，杜绝只读属性或权限误报
-    Result := (Err = ERROR_SHARING_VIOLATION) or (Err = ERROR_LOCK_VIOLATION);
+    if Err = ERROR_ACCESS_DENIED_CODE then
+    begin
+      // 先清除潜在只读属性再重试一次；若仍返回 ACCESS_DENIED（例如安全软件防护拦写），判定为不可原地覆盖以触发改名腾位
+      SetFileAttributesW(Filename, FILE_ATTRIBUTE_NORMAL);
+      H := CreateFile(Filename, GENERIC_READ_FLAG or GENERIC_WRITE_FLAG, 0, 0, OPEN_EXISTING_FLAG, FILE_ATTRIBUTE_NORMAL, 0);
+      if (H <> -1) and (H <> 0) and (H <> 4294967295) then
+      begin
+        CloseHandle(H);
+        Exit;
+      end;
+      Err := GetLastError();
+    end;
+    Result := (Err = ERROR_SHARING_VIOLATION) or (Err = ERROR_LOCK_VIOLATION) or (Err = ERROR_ACCESS_DENIED_CODE);
   end
   else
     CloseHandle(H);
@@ -1107,20 +1140,23 @@ begin
   Result := False;
   AppDir := RemoveBackslashUnlessRoot(Trim(TargetAppDir));
   if AppDir = '' then Exit;
-  // 关键音视频处理库、核心框架库与主可执行程序优先精准探测
+  // 关键音视频处理库、核心框架库、高频图像解码库与主可执行程序优先精准探测
   Result :=
     IsFileLocked(AppDir + '\avcodec-62.dll') or
     IsFileLocked(AppDir + '\avformat-62.dll') or
     IsFileLocked(AppDir + '\avutil-60.dll') or
     IsFileLocked(AppDir + '\swresample-6.dll') or
     IsFileLocked(AppDir + '\swscale-9.dll') or
+    IsFileLocked(AppDir + '\libwebp.dll') or
+    IsFileLocked(AppDir + '\opencv_core4.dll') or
+    IsFileLocked(AppDir + '\opencv_imgcodecs4.dll') or
     IsFileLocked(AppDir + '\Tools3000Core.dll') or
+    IsFileLocked(AppDir + '\Tools3000_ClipboardUi.dll') or
     IsFileLocked(AppDir + '\Tools3000.exe') or
     IsFileLocked(AppDir + '\Tools3000_Service.exe') or
     IsFileLocked(AppDir + '\Tools3000_Picasa_Viewer.exe') or
     IsFileLocked(AppDir + '\Tools3000_WindowKit.exe') or
-    IsFileLocked(AppDir + '\Tools3000_GpuiHost.exe') or
-    IsFileLocked(AppDir + '\Tools3000_UiHost.exe');
+    IsFileLocked(AppDir + '\Tools3000_GpuiHost.exe');
 end;
 
 function AreCriticalDllsLocked(): Boolean;
@@ -3153,25 +3189,179 @@ begin
     Log(Format('RepairInstallDirReadExecAcl: failed to invoke icacls (err=%d)', [ResultCode]));
 end;
 
+#define public ManifestRootDir (Pos(":", DeployDir) > 0 || Copy(DeployDir, 1, 2) == "\\") ? DeployDir : AddBackslash(SourcePath) + "..\..\" + DeployDir
+#define public ManifestFindHandle 0
+#define public ManifestFindResult 0
+#define public ManifestRootDllCount 0
+#define public ManifestPluginDllCount 0
+#sub EmitManifestRootDllEntry
+  #define ManifestFileName FindGetFileName(ManifestFindHandle)
+  #define ManifestLowerName LowerCase(ManifestFileName)
+  #if Pos("gtest", ManifestLowerName) == 0 && Pos("gmock", ManifestLowerName) == 0 && Pos("plugin_", ManifestLowerName) != 1
+    #expr ManifestRootDllCount = ManifestRootDllCount + 1
+  AppendUniquePathItem(Files, '{#ManifestFileName}');
+  #endif
+#endsub
+#sub EmitManifestPluginDllEntry
+  #define ManifestFileName FindGetFileName(ManifestFindHandle)
+  #expr ManifestPluginDllCount = ManifestPluginDllCount + 1
+  AppendUniquePathItem(Files, 'plugins\{#ManifestFileName}');
+#endsub
+
+// 编译期 SSOT 必选产物完整性清单：与 [Files] 段 1:1 自动对齐，覆盖全部 .exe、根目录 .dll（含 libwebp.dll / opencv_*.dll / av*.dll / Tools3000Core.dll / Tools3000_ClipboardUi.dll）、plugins\Plugin_*.dll 与核心内嵌资源，零硬编码。
+procedure CollectExpectedPayloadFiles(var Files: TArrayOfString);
+begin
+  SetArrayLength(Files, 0);
+  AppendUniquePathItem(Files, 'Tools3000.exe');
+  AppendUniquePathItem(Files, 'Tools3000_Service.exe');
+  AppendUniquePathItem(Files, 'Tools3000_Picasa_Viewer.exe');
+  AppendUniquePathItem(Files, 'Tools3000_WindowKit.exe');
+  AppendUniquePathItem(Files, 'Tools3000_GpuiHost.exe');
+  AppendUniquePathItem(Files, 'tools3000-cli.exe');
+  AppendUniquePathItem(Files, 'resources\fonts\noto-sans-sc-500.woff2');
+  AppendUniquePathItem(Files, 'resources\opencc\t3k_opencc.bin');
+#expr ManifestFindHandle = FindFirst(AddBackslash(ManifestRootDir) + "*.dll", faAnyFile)
+#for {ManifestFindResult = ManifestFindHandle; ManifestFindResult; ManifestFindResult = FindNext(ManifestFindHandle)} EmitManifestRootDllEntry
+#if ManifestFindHandle
+  #expr FindClose(ManifestFindHandle)
+#endif
+#expr ManifestFindHandle = FindFirst(AddBackslash(ManifestRootDir) + "plugins\Plugin_*.dll", faAnyFile)
+#for {ManifestFindResult = ManifestFindHandle; ManifestFindResult; ManifestFindResult = FindNext(ManifestFindHandle)} EmitManifestPluginDllEntry
+#if ManifestFindHandle
+  #expr FindClose(ManifestFindHandle)
+#endif
+#if ManifestRootDllCount < 10
+  #error "SSOT payload integrity manifest emitted too few root DLLs (" + Str(ManifestRootDllCount) + ") from " + ManifestRootDir
+#endif
+#if ManifestPluginDllCount < 3
+  #error "SSOT payload integrity manifest emitted too few plugin DLLs (" + Str(ManifestPluginDllCount) + ") from " + ManifestRootDir
+#endif
+#pragma message "[OK] SSOT payload integrity manifest: rootDlls=" + Str(ManifestRootDllCount) + ", pluginDlls=" + Str(ManifestPluginDllCount)
+end;
+
+function IsInstalledPayloadFileHealthy(const FullPath: String; var FailureReason: String): Boolean;
+var
+  Size64: Int64;
+  H: THandle;
+  Attempt: Integer;
+  Err: DWORD;
+begin
+  Result := False;
+  FailureReason := '';
+  // 最多 3 轮短暂退避（0ms -> 250ms -> 500ms），兼容杀软落盘实时扫描瞬态独占锁
+  for Attempt := 1 to 3 do
+  begin
+    if Attempt = 2 then Sleep(250)
+    else if Attempt = 3 then Sleep(500);
+
+    if not FileExists(FullPath) then
+    begin
+      FailureReason := 'missing';
+      Continue;
+    end;
+
+    Size64 := 0;
+    if (not FileSize64(FullPath, Size64)) or (Size64 <= 0) then
+    begin
+      FailureReason := 'empty';
+      Continue;
+    end;
+
+    H := CreateFile(FullPath, GENERIC_READ_FLAG, FILE_SHARE_READ_WRITE_DELETE, 0, OPEN_EXISTING_FLAG, FILE_ATTRIBUTE_NORMAL, 0);
+    if (H <> -1) and (H <> 0) and (H <> 4294967295) then
+    begin
+      CloseHandle(H);
+      Result := True;
+      FailureReason := '';
+      Exit;
+    end;
+    Err := GetLastError();
+    FailureReason := Format('blocked(err=%u)', [Err]);
+  end;
+end;
+
+procedure WriteInstallerIntegrityDiagnosticLog(const TargetDir, DetailLines: String);
+var
+  LogDir, LogFile, Payload: String;
+begin
+  LogDir := ExpandConstant('{localappdata}\Tools3000\logs');
+  ForceDirectories(LogDir);
+  LogFile := LogDir + '\installer_integrity_error.log';
+  Payload :=
+    'Tools3000 Installer Payload Integrity Failure (#466)' + #13#10 +
+    'Version: {#Tools3000Version}' + #13#10 +
+    'InstallDir: ' + TargetDir + #13#10 +
+    'AffectedFiles:' + #13#10 +
+    DetailLines + #13#10;
+  SaveStringToFile(LogFile, Payload, False);
+end;
+
+function VerifyInstalledPayloadIntegrity(const TargetDir: String; var DisplaySummary: String; var MissingCount: Integer): Boolean;
+var
+  ExpectedFiles: TArrayOfString;
+  I: Integer;
+  RelPath, FullPath, Reason, DiagLines: String;
+begin
+  DisplaySummary := '';
+  MissingCount := 0;
+  DiagLines := '';
+  CollectExpectedPayloadFiles(ExpectedFiles);
+
+  for I := 0 to GetArrayLength(ExpectedFiles) - 1 do
+  begin
+    RelPath := ExpectedFiles[I];
+    FullPath := TargetDir + '\' + RelPath;
+    if not IsInstalledPayloadFileHealthy(FullPath, Reason) then
+    begin
+      MissingCount := MissingCount + 1;
+      Log(Format('VerifyInstalledPayloadIntegrity: FAILED -> %s (%s)', [FullPath, Reason]));
+      DiagLines := DiagLines + '  - ' + RelPath + ' (' + Reason + ')' + #13#10;
+      if MissingCount <= 6 then
+      begin
+        if DisplaySummary <> '' then DisplaySummary := DisplaySummary + #13#10;
+        DisplaySummary := DisplaySummary + '  - ' + RelPath + ' (' + Reason + ')';
+      end;
+    end;
+  end;
+
+  if MissingCount > 6 then
+    DisplaySummary := DisplaySummary + #13#10 + Format('  ... (+%d more)', [MissingCount - 6]);
+
+  if MissingCount > 0 then
+    WriteInstallerIntegrityDiagnosticLog(TargetDir, DiagLines);
+
+  Result := (MissingCount = 0);
+end;
+
+function ShouldSuppressInstallerErrorDialogs(): Boolean;
+begin
+  // 仅当调用方显式指定全无头 /VERYSILENT 或 /SUPPRESSMSGBOXES（如 CI / 无人值守部署）时静默；
+  // 交互式安装与应用内触发的 /SILENT /AUTOUPDATE 升级遇到杀软拦截缺失 DLL 时必须显式弹窗告知用户 (#466)。
+  Result := HasCommandLineParameter('/VERYSILENT') or HasCommandLineParameter('/SUPPRESSMSGBOXES');
+end;
+
 function LaunchTools3000Resilient(SilentMode: Boolean): Boolean;
 var
-  TargetDir, TargetExe, PromptText: String;
-  Attempt, ResultCode, LastErrorCode: Integer;
-  AclRepaired: Boolean;
+  TargetDir, TargetExe, MissingSummary, PromptText: String;
+  Attempt, ResultCode, LastErrorCode, MissingCount: Integer;
+  AclRepaired, SuppressDialogs: Boolean;
 begin
   Result := False;
   TargetDir := RemoveBackslashUnlessRoot(Trim(ExpandConstant('{app}')));
   TargetExe := TargetDir + '\Tools3000.exe';
   LastErrorCode := 0;
   AclRepaired := False;
+  SuppressDialogs := ShouldSuppressInstallerErrorDialogs();
 
-  if not FileExists(TargetExe) then
+  // 安装完成启动前对全量必选程序与运行库 DLL（含 libwebp.dll / opencv_*.dll / av*.dll / Plugin_*.dll 等）做 SSOT 完整性校验 (#466)：
+  // 若任意文件被 360 / Defender 等安全软件拦截写坏或静默隔离，阻断半残启动并给出单条精准文件列表提示。
+  if not VerifyInstalledPayloadIntegrity(TargetDir, MissingSummary, MissingCount) then
   begin
-    Log('LaunchTools3000Resilient: Target executable missing after install -> ' + TargetExe);
-    if not SilentMode then
+    Log(Format('LaunchTools3000Resilient: Aborting launch due to %d missing/blocked payload file(s).', [MissingCount]));
+    if not SuppressDialogs then
     begin
-      PromptText := FmtMessage(CustomMessage('PostInstallExeMissingPrompt'), [TargetExe]);
-      SuppressibleMsgBox(PromptText, mbInformation, MB_OK, IDOK);
+      PromptText := FmtMessage(CustomMessage('PostInstallIntegrityFailedPrompt'), [MissingSummary]);
+      SuppressibleMsgBox(PromptText, mbError, MB_OK, IDOK);
     end;
     Exit;
   end;
@@ -3218,7 +3408,7 @@ begin
       Break;
   end;
 
-  if not SilentMode then
+  if (not SilentMode) or (not SuppressDialogs) then
   begin
     if not FileExists(TargetExe) then
       PromptText := FmtMessage(CustomMessage('PostInstallExeMissingPrompt'), [TargetExe])

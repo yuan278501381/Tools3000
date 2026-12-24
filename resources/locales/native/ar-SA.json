@@ -1947,5 +1947,22 @@
   "Recognized {0} chars, but clipboard copy failed": "تم التعرف على {0} حرفًا، لكن فشل النسخ إلى الحافظة",
   "Gesture Drawn Region": "المنطقة المرسومة بالإيماءة",
   "Draw-to-Select Screenshot": "لقطة شاشة وفق إطار الإيماءة",
-  "Draw-to-OCR Silent Copy": "تعرف ضوئي صامت ونسخ وفق الإيماءة"
+  "Draw-to-OCR Silent Copy": "تعرف ضوئي صامت ونسخ وفق الإيماءة",
+  "Recovered {0} pin(s) from unexpected shutdown": "تمت استعادة {0} ملصق(ات) بعد إغلاق غير متوقع",
+  "Restored unfinished Recording Studio session": "تمت استعادة جلسة استوديو التسجيل غير المكتملة تلقائياً",
+  "原位翻译||Translate": "ترجمة في الموضع",
+  "译文||Translate": "الترجمة",
+  "原文||Original": "الأصل",
+  "翻译中...||Translating...": "جارٍ الترجمة...",
+  "Translating current text...": "جارٍ ترجمة النص الحالي...",
+  "Showing translation — click to view original": "عرض الترجمة — انقر للعودة إلى النص الأصلي",
+  "Translate text in place": "ترجمة النص في الموضع",
+  "Translating text...": "جارٍ ترجمة النص...",
+  "Switched to original": "تم التبديل إلى الأصل",
+  "Showing translation": "تم التبديل إلى الترجمة",
+  "Translation failed": "فشلت الترجمة، يرجى المحاولة لاحقاً",
+  "No text to translate": "لا يوجد نص للترجمة",
+  "Text translation failed — please retry or test connection in Settings": "فشلت ترجمة النص — يرجى إعادة المحاولة أو اختبار الاتصال في الإعدادات",
+  "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "لا يمكن ربط مفاتيح الأحرف والأرقام والرموز بمفردها؛ ادمجها مع Ctrl أو Alt أو Win أو Shift",
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "الاختصارات التي تستخدم Shift فقط تتداخل مع الكتابة العادية؛ ادمجها مع Ctrl أو Alt أو Win أو أكد التجاوز"
 }

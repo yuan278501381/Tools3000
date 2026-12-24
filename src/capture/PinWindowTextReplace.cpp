@@ -311,6 +311,8 @@ void PinWindow::commitInPlaceTextReplace(bool keepChanges) {
     m_editingTextReplaceWasNew = false;
     m_ocrMarkupPreviewClean = true;
     recompositeMarkupPreservingOcr();
+    ++m_sessionContentRevision;
+    PinSessionStore::instance().scheduleSave();
 }
 
 bool PinWindow::handleTextReplaceChar(wchar_t ch) {

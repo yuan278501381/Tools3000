@@ -4016,8 +4016,8 @@ void DeepOcrEngine::touchActivityAndScheduleIdleUnload() {
     if (m_idleUnloadTimeoutSec.load(std::memory_order_acquire) <= 0) return;
     std::lock_guard<std::mutex> lock(m_idleMutex);
     m_lastActivityTime = std::chrono::steady_clock::now();
-    if (!m_idleUnloadThread.joinable()) {
-        m_idleUnloadThread = std::jthread([this](std::stop_token st) {
+    if (!m_idleUnloadThread.joinable() || m_idleUnloadThread.isFinished()) {
+        m_idleUnloadThread.startChained([this](std::stop_token st) {
             idleUnloadWorkerLoop(st);
         });
     }
@@ -4130,11 +4130,11 @@ void DeepOcrEngine::warmupAsync(int delayMs) {
     if (m_modelsLoadedAtomic.load(std::memory_order_acquire) && m_bucketsPrecompiled) {
         return;
     }
-    if (m_warmupThread.joinable()) {
+    if (m_warmupThread.joinable() && !m_warmupThread.isFinished()) {
         return;
     }
 
-    m_warmupThread = std::jthread([this, modelDir, delayMs](std::stop_token st) {
+    m_warmupThread.startChained([this, modelDir, delayMs](std::stop_token st) {
         tools3000::core::TraceId::Scope traceScope;
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         int remainingMs = (std::max)(0, delayMs);
@@ -4218,28 +4218,20 @@ void DeepOcrEngine::shutdown() {
     m_idleCv.notify_all();
     {
         std::lock_guard<std::mutex> iLock(m_idleMutex);
-        if (m_idleUnloadThread.joinable()) {
-            m_idleUnloadThread.request_stop();
-        }
+        m_idleUnloadThread.requestStop();
     }
     m_idleCv.notify_all();
-    if (m_idleUnloadThread.joinable()) {
-        m_idleUnloadThread.join();
-    }
+    m_idleUnloadThread.join();
     {
         std::lock_guard<std::mutex> wLock(m_warmupMutex);
-        if (m_warmupThread.joinable()) {
-            m_warmupThread.request_stop();
-            m_warmupThread.join();
-        }
+        m_warmupThread.requestStop();
     }
+    m_warmupThread.join();
     {
         std::lock_guard<std::mutex> lock(m_downloadMutex);
-        if (m_downloadThread.joinable()) {
-            m_downloadThread.request_stop();
-            m_downloadThread.join();
-        }
+        m_downloadThread.requestStop();
     }
+    m_downloadThread.join();
     m_downloadingServer.store(false, std::memory_order_release);
     m_downloading.store(false, std::memory_order_release);
     releaseLoadedModels();

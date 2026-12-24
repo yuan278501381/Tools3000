@@ -1,0 +1,1506 @@
+{
+  "$schemaVersion": 1,
+  "assetsKitRoot": "tests/benchmark/memory_bench/assets_kit",
+  "assetsManifest": "tests/benchmark/memory_bench/results/RAW_ENVIRONMENT_AND_VERSIONS.json",
+  "competitorBaselineCsv": "tests/benchmark/memory_bench/results/benchmark_records.csv",
+  "defaults": {
+    "sampleIntervalMs": 250,
+    "cooldownSec": {
+      "t2": 5,
+      "t3": 30,
+      "t4": 180
+    },
+    "leakSlope": {
+      "warmupIterations": 2,
+      "measuredIterations": 5,
+      "interIterSettleSec": 3,
+      "postCooldownSec": 15,
+      "maxHandlesPerIter": 3.0,
+      "maxEventHandlesPerIter": 1.0,
+      "maxGdiPerIter": 0.5,
+      "maxUserPerIter": 0.5,
+      "requireZeroSelfZombies": true,
+      "requireZeroForbiddenDlls": true,
+      "privWsRecoveryMinPct": 85.0,
+      "privWsMaxDriftOverWarmupMB": 18.0
+    }
+  },
+  "profiles": {
+    "all_off": {
+      "label": "全关",
+      "configPatch": {
+        "plugins": {
+          "*": {
+            "enabled": false
+          }
+        },
+        "windowManager": {
+          "enabled": false
+        }
+      }
+    },
+    "default": {
+      "label": "默认(未开搜索)",
+      "assertDemandStart": true,
+      "configPatch": {
+        "search": {
+          "residentInBackground": false
+        }
+      }
+    },
+    "all_on": {
+      "label": "全开",
+      "configPatch": {
+        "plugins": {
+          "*": {
+            "enabled": true
+          }
+        },
+        "windowManager": {
+          "enabled": true
+        }
+      }
+    },
+    "all_on_deep_ocr": {
+      "label": "全开(DeepOCR)",
+      "extends": "all_on",
+      "configPatch": {
+        "ocr": {
+          "engine": "deep_ocr",
+          "preferGpu": true
+        }
+      }
+    }
+  },
+  "scenarios": [
+    {
+      "id": "UC01a",
+      "scenarioName": "UC01a-冷启闲置稳态(180s)",
+      "measureMode": "Idle",
+      "profile": "all_off",
+      "idleSeconds": 180,
+      "tags": ["idle", "baseline"],
+      "competitorMatches": [],
+      "leakCheck": {
+        "enabled": false
+      },
+      "steps": []
+    },
+    {
+      "id": "UC01b",
+      "scenarioName": "UC01b-冷启闲置稳态(180s)",
+      "measureMode": "Idle",
+      "profile": "default",
+      "idleSeconds": 180,
+      "tags": ["idle", "baseline", "demand-start"],
+      "competitorMatches": [],
+      "leakCheck": {
+        "enabled": false
+      },
+      "steps": []
+    },
+    {
+      "id": "UC01c",
+      "scenarioName": "UC01c-冷启闲置稳态(180s)",
+      "measureMode": "Idle",
+      "profile": "all_on",
+      "idleSeconds": 180,
+      "tags": ["idle", "baseline", "search"],
+      "competitorMatches": [
+        {
+          "app": "Everything",
+          "scenario": "UC01-冷启闲置稳态(60s)"
+        }
+      ],
+      "setupSteps": [
+        {
+          "action": "invoke_hotkey",
+          "name": "Search"
+        },
+        {
+          "action": "wait_window",
+          "processName": "Tools3000_GpuiHost",
+          "visible": true,
+          "timeoutMs": 5000
+        },
+        {
+          "action": "send_keys",
+          "keys": "Esc"
+        },
+        {
+          "action": "sleep",
+          "ms": 1500
+        }
+      ],
+      "leakCheck": {
+        "enabled": false
+      },
+      "steps": []
+    },
+    {
+      "id": "UC03",
+      "scenarioName": "UC03-基础:区域截屏+贴图(1920x1080)",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": true,
+      "tags": ["capture", "pin", "baseline", "leak"],
+      "assets": [
+        "02_capture_scroll_rec/capture_workload_stage.html",
+        "01_ocr_standard/01_clean_ui_1920x1080.png"
+      ],
+      "competitorMatches": [
+        {
+          "app": "Snipaste",
+          "scenario": "UC03-基础:区域截屏+贴图(1920x1080)"
+        },
+        {
+          "app": "PixPin",
+          "scenario": "UC03-基础:区域截屏+贴图(1920x1080)"
+        }
+      ],
+      "setupSteps": [
+        {
+          "action": "open_asset",
+          "asset": "01_ocr_standard/01_clean_ui_1920x1080.png",
+          "viewer": "picasa",
+          "waitMs": 900
+        }
+      ],
+      "steps": [
+        {
+          "action": "invoke_hotkey",
+          "name": "Screenshot"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 160,
+          "y1": 120,
+          "x2": 1440,
+          "y2": 840,
+          "steps": 10
+        },
+        {
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+T"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_PinWindow",
+          "visible": true,
+          "timeoutMs": 3000
+        },
+        {
+          "action": "sleep",
+          "ms": 1500
+        },
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_PinWindow",
+          "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_PinWindow",
+          "visible": false,
+          "timeoutMs": 3000
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 5,
+        "maxHandlesPerIter": 2.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC04",
+      "scenarioName": "UC04-基础:3.5K全屏截屏(3456x2160)",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": true,
+      "tags": ["capture", "fullscreen", "baseline", "leak"],
+      "assets": [
+        "02_capture_scroll_rec/capture_workload_stage.html",
+        "01_ocr_standard/01_clean_ui_1920x1080.png"
+      ],
+      "competitorMatches": [
+        {
+          "app": "Snipaste",
+          "scenario": "UC04-基础:3.5K全屏截屏(3456x2160)"
+        },
+        {
+          "app": "PixPin",
+          "scenario": "UC04-基础:3.5K全屏截屏(3456x2160)"
+        }
+      ],
+      "setupSteps": [
+        {
+          "action": "open_asset",
+          "asset": "01_ocr_standard/01_clean_ui_1920x1080.png",
+          "viewer": "picasa",
+          "waitMs": 800
+        }
+      ],
+      "steps": [
+        {
+          "action": "invoke_hotkey",
+          "name": "Screenshot"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+A"
+        },
+        {
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Enter"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": false,
+          "timeoutMs": 3000
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 5,
+        "maxHandlesPerIter": 2.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC05",
+      "scenarioName": "UC05-基础:308万文件极速搜索(owor+合同)",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": true,
+      "tags": ["search", "baseline", "leak"],
+      "assets": [
+        "04_search_targets/BENCH_2026采购合同_基准校验.md",
+        "04_search_targets/BENCH_ERP脚本_OWOR.ch"
+      ],
+      "competitorMatches": [
+        {
+          "app": "Everything",
+          "scenario": "UC05-基础:308万文件极速搜索(owor+合同)"
+        }
+      ],
+      "steps": [
+        {
+          "action": "invoke_hotkey",
+          "name": "Search"
+        },
+        {
+          "action": "wait_window",
+          "processName": "Tools3000_GpuiHost",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "type_text",
+          "text": "owor"
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
+          "action": "mouse_wheel",
+          "delta": -360,
+          "repeat": 4,
+          "intervalMs": 120
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+A"
+        },
+        {
+          "action": "type_text",
+          "text": "合同"
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
+          "action": "send_keys",
+          "keys": "Esc"
+        },
+        {
+          "action": "sleep",
+          "ms": 400
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 5,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC06",
+      "scenarioName": "UC06-基础:单图清晰UI离线OCR(1920x1080)",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": true,
+      "tags": ["ocr", "baseline", "leak"],
+      "assets": [
+        "01_ocr_standard/01_clean_ui_1920x1080.png"
+      ],
+      "competitorMatches": [
+        {
+          "app": "PixPin",
+          "scenario": "UC06-基础:单图清晰UI离线OCR(1920x1080)"
+        }
+      ],
+      "setupSteps": [
+        {
+          "action": "open_asset",
+          "asset": "01_ocr_standard/01_clean_ui_1920x1080.png",
+          "viewer": "picasa",
+          "waitMs": 900
+        }
+      ],
+      "steps": [
+        {
+          "action": "invoke_hotkey",
+          "name": "Screenshot"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 100,
+          "y1": 80,
+          "x2": 1500,
+          "y2": 860,
+          "steps": 8
+        },
+        {
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": true,
+          "timeoutMs": 12000
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_OcrResult",
+          "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 5,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC06_DeepOcr",
+      "scenarioName": "UC06-DeepOCR:单图清晰UI深度OCR(1920x1080)",
+      "measureMode": "Phase",
+      "profile": "all_on_deep_ocr",
+      "skipLongIdle": false,
+      "longIdleSeconds": 135,
+      "tags": ["ocr", "deep-ocr", "vram", "baseline", "leak"],
+      "assets": [
+        "01_ocr_standard/01_clean_ui_1920x1080.png"
+      ],
+      "competitorMatches": [
+        {
+          "app": "PixPin",
+          "scenario": "UC06-基础:单图清晰UI离线OCR(1920x1080)"
+        }
+      ],
+      "setupSteps": [
+        {
+          "action": "open_asset",
+          "asset": "01_ocr_standard/01_clean_ui_1920x1080.png",
+          "viewer": "picasa",
+          "waitMs": 900
+        }
+      ],
+      "steps": [
+        {
+          "action": "invoke_hotkey",
+          "name": "Screenshot"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 100,
+          "y1": 80,
+          "x2": 1500,
+          "y2": 860,
+          "steps": 8
+        },
+        {
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": true,
+          "timeoutMs": 15000
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_OcrResult",
+          "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 3,
+        "postCooldownSec": 125,
+        "expectVramZeroMaxMB": 5.0,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC07",
+      "scenarioName": "UC07-进阶:3连高压离线OCR(表格+实拍+倾斜)",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": false,
+      "longIdleSeconds": 180,
+      "tags": ["ocr", "heavy", "baseline", "leak"],
+      "assets": [
+        "01_ocr_standard/02_table_code_1920x1080.png",
+        "01_ocr_standard/09_real_photo_zh_poster.jpg",
+        "01_ocr_standard/04_tilt_document_2000x1500.png"
+      ],
+      "competitorMatches": [
+        {
+          "app": "PixPin",
+          "scenario": "UC07-进阶:3连高压离线OCR(表格+实拍+倾斜)"
+        }
+      ],
+      "steps": [
+        {
+          "action": "open_asset",
+          "asset": "01_ocr_standard/02_table_code_1920x1080.png",
+          "viewer": "picasa",
+          "waitMs": 800
+        },
+        {
+          "action": "invoke_hotkey",
+          "name": "Screenshot"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 100,
+          "y1": 80,
+          "x2": 1500,
+          "y2": 860,
+          "steps": 8
+        },
+        {
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": true,
+          "timeoutMs": 12000
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_OcrResult",
+          "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
+        },
+        {
+          "action": "open_asset",
+          "asset": "01_ocr_standard/09_real_photo_zh_poster.jpg",
+          "viewer": "picasa",
+          "waitMs": 800
+        },
+        {
+          "action": "invoke_hotkey",
+          "name": "Screenshot"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 100,
+          "y1": 80,
+          "x2": 1500,
+          "y2": 860,
+          "steps": 8
+        },
+        {
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": true,
+          "timeoutMs": 12000
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_OcrResult",
+          "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
+        },
+        {
+          "action": "open_asset",
+          "asset": "01_ocr_standard/04_tilt_document_2000x1500.png",
+          "viewer": "picasa",
+          "waitMs": 800
+        },
+        {
+          "action": "invoke_hotkey",
+          "name": "Screenshot"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 100,
+          "y1": 80,
+          "x2": 1500,
+          "y2": 860,
+          "steps": 8
+        },
+        {
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": true,
+          "timeoutMs": 12000
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_OcrResult",
+          "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 3,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC07_DeepOcr",
+      "scenarioName": "UC07-DeepOCR:3连高压深度OCR(表格+实拍+倾斜)",
+      "measureMode": "Phase",
+      "profile": "all_on_deep_ocr",
+      "skipLongIdle": false,
+      "longIdleSeconds": 180,
+      "tags": ["ocr", "deep-ocr", "vram", "heavy", "baseline", "leak"],
+      "assets": [
+        "01_ocr_standard/02_table_code_1920x1080.png",
+        "01_ocr_standard/09_real_photo_zh_poster.jpg",
+        "01_ocr_standard/04_tilt_document_2000x1500.png"
+      ],
+      "competitorMatches": [
+        {
+          "app": "PixPin",
+          "scenario": "UC07-进阶:3连高压离线OCR(表格+实拍+倾斜)"
+        }
+      ],
+      "steps": [
+        {
+          "action": "open_asset",
+          "asset": "01_ocr_standard/02_table_code_1920x1080.png",
+          "viewer": "picasa",
+          "waitMs": 800
+        },
+        {
+          "action": "invoke_hotkey",
+          "name": "Screenshot"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 100,
+          "y1": 80,
+          "x2": 1500,
+          "y2": 860,
+          "steps": 8
+        },
+        {
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": true,
+          "timeoutMs": 15000
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_OcrResult",
+          "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
+        },
+        {
+          "action": "open_asset",
+          "asset": "01_ocr_standard/09_real_photo_zh_poster.jpg",
+          "viewer": "picasa",
+          "waitMs": 800
+        },
+        {
+          "action": "invoke_hotkey",
+          "name": "Screenshot"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 100,
+          "y1": 80,
+          "x2": 1500,
+          "y2": 860,
+          "steps": 8
+        },
+        {
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": true,
+          "timeoutMs": 15000
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_OcrResult",
+          "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
+        },
+        {
+          "action": "open_asset",
+          "asset": "01_ocr_standard/04_tilt_document_2000x1500.png",
+          "viewer": "picasa",
+          "waitMs": 800
+        },
+        {
+          "action": "invoke_hotkey",
+          "name": "Screenshot"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 100,
+          "y1": 80,
+          "x2": 1500,
+          "y2": 860,
+          "steps": 8
+        },
+        {
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+O"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": true,
+          "timeoutMs": 15000
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_OcrResult",
+          "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_OcrResult",
+          "visible": false,
+          "timeoutMs": 3000
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 3,
+        "postCooldownSec": 135,
+        "expectVramZeroMaxMB": 5.0,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC08",
+      "scenarioName": "UC08-进阶:5屏超长滚动截图(舞台#01到#20)",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": true,
+      "tags": ["capture", "scroll", "baseline", "leak"],
+      "assets": [
+        "02_capture_scroll_rec/capture_workload_stage.html"
+      ],
+      "competitorMatches": [
+        {
+          "app": "PixPin",
+          "scenario": "UC08-进阶:5屏超长滚动截图(舞台#01到#20)"
+        }
+      ],
+      "setupSteps": [
+        {
+          "action": "open_asset",
+          "asset": "02_capture_scroll_rec/capture_workload_stage.html",
+          "anchor": "#scroll-stage",
+          "waitMs": 1200
+        }
+      ],
+      "steps": [
+        {
+          "action": "invoke_hotkey",
+          "name": "Screenshot"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 220,
+          "y1": 160,
+          "x2": 1180,
+          "y2": 820,
+          "steps": 8
+        },
+        {
+          "action": "sleep",
+          "ms": 200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+L"
+        },
+        {
+          "action": "mouse_wheel",
+          "delta": -240,
+          "repeat": 12,
+          "intervalMs": 180
+        },
+        {
+          "action": "send_keys",
+          "keys": "Enter"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": false,
+          "timeoutMs": 5000
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 4,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC09a",
+      "scenarioName": "UC09a-进阶:15秒动态1080p录屏(MP4)",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": true,
+      "tags": ["record", "mp4", "baseline", "leak"],
+      "assets": [
+        "02_capture_scroll_rec/capture_workload_stage.html"
+      ],
+      "competitorMatches": [
+        {
+          "app": "PixPin",
+          "scenario": "UC09a-进阶:15秒动态1080p录屏(MP4)"
+        },
+        {
+          "app": "FocuSee",
+          "scenario": "UC09a-进阶:15秒动态1080p录屏(MP4)"
+        }
+      ],
+      "setupSteps": [
+        {
+          "action": "open_asset",
+          "asset": "02_capture_scroll_rec/capture_workload_stage.html",
+          "anchor": "#video-stage",
+          "waitMs": 1200
+        }
+      ],
+      "steps": [
+        {
+          "action": "invoke_hotkey",
+          "name": "RecordVideo"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 160,
+          "y1": 120,
+          "x2": 1440,
+          "y2": 840,
+          "steps": 8
+        },
+        {
+          "action": "send_keys",
+          "keys": "Enter"
+        },
+        {
+          "action": "sleep",
+          "ms": 15000
+        },
+        {
+          "action": "invoke_hotkey",
+          "name": "RecordVideo"
+        },
+        {
+          "action": "sleep",
+          "ms": 2000
+        },
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_StudioPreviewWindow",
+          "msg": "WM_CLOSE"
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 3,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC09b",
+      "scenarioName": "UC09b-进阶:15秒动态1080p录屏(GIF)",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": true,
+      "tags": ["record", "gif", "baseline", "leak"],
+      "assets": [
+        "02_capture_scroll_rec/capture_workload_stage.html"
+      ],
+      "competitorMatches": [
+        {
+          "app": "PixPin",
+          "scenario": "UC09b-进阶:15秒动态1080p录屏(GIF)"
+        }
+      ],
+      "setupSteps": [
+        {
+          "action": "open_asset",
+          "asset": "02_capture_scroll_rec/capture_workload_stage.html",
+          "anchor": "#video-stage",
+          "waitMs": 1200
+        }
+      ],
+      "steps": [
+        {
+          "action": "invoke_hotkey",
+          "name": "RecordGif"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_CaptureOverlay",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "drag_client",
+          "class": "Tools3000_CaptureOverlay",
+          "x1": 160,
+          "y1": 120,
+          "x2": 1440,
+          "y2": 840,
+          "steps": 8
+        },
+        {
+          "action": "send_keys",
+          "keys": "Enter"
+        },
+        {
+          "action": "sleep",
+          "ms": 15000
+        },
+        {
+          "action": "invoke_hotkey",
+          "name": "RecordGif"
+        },
+        {
+          "action": "sleep",
+          "ms": 2500
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 3,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC10a",
+      "scenarioName": "UC10a-进阶:全文内容搜索(update OWOR)",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": true,
+      "tags": ["search", "content-search", "baseline", "leak"],
+      "assets": [
+        "04_search_targets/BENCH_工单循环_UPDATE_OWOR.sql"
+      ],
+      "competitorMatches": [],
+      "steps": [
+        {
+          "action": "invoke_hotkey",
+          "name": "Search"
+        },
+        {
+          "action": "wait_window",
+          "processName": "Tools3000_GpuiHost",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "type_text",
+          "text": "content:update owor"
+        },
+        {
+          "action": "sleep",
+          "ms": 1800
+        },
+        {
+          "action": "send_keys",
+          "keys": "Esc"
+        },
+        {
+          "action": "sleep",
+          "ms": 400
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 5,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC10b",
+      "scenarioName": "UC10b-基础:空格QuickLook多格式预览(图+PDF+代码)",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": true,
+      "tags": ["quicklook", "baseline", "leak"],
+      "assets": [
+        "03_quicklook_preview/01_photo_4k_real.jpg",
+        "03_quicklook_preview/03_academic_paper_14pages.pdf",
+        "03_quicklook_preview/08_source_code.h"
+      ],
+      "competitorMatches": [
+        {
+          "app": "QuickLook",
+          "scenario": "UC10b-基础:空格QuickLook多格式预览(图+PDF+代码)"
+        },
+        {
+          "app": "PowerToys",
+          "scenario": "UC10b-基础:空格QuickLook多格式预览(图+PDF+代码)"
+        }
+      ],
+      "steps": [
+        {
+          "action": "worker_invoke",
+          "worker": "preview-host",
+          "asset": "03_quicklook_preview/01_photo_4k_real.jpg",
+          "timeoutMs": 4000
+        },
+        {
+          "action": "worker_invoke",
+          "worker": "preview-host",
+          "asset": "03_quicklook_preview/03_academic_paper_14pages.pdf",
+          "timeoutMs": 4000
+        },
+        {
+          "action": "worker_invoke",
+          "worker": "preview-host",
+          "asset": "03_quicklook_preview/08_source_code.h",
+          "timeoutMs": 4000
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 5,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC11a",
+      "scenarioName": "UC11a-窗口分屏:SnapZones布局编辑器+拖拽吸附",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": true,
+      "tags": ["window-kit", "snapzones", "baseline", "leak"],
+      "competitorMatches": [
+        {
+          "app": "PowerToys",
+          "scenario": "UC11a-窗口分屏:FancyZones布局编辑器+拖拽吸附"
+        }
+      ],
+      "steps": [
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_WindowKit_Control",
+          "msg": "WM_WK_EXEC_ACTION",
+          "wParam": 1
+        },
+        {
+          "action": "sleep",
+          "ms": 1200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Esc"
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 5,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "UC11b",
+      "scenarioName": "UC11b-工作区:Workspaces快捷面板与捕获",
+      "measureMode": "Phase",
+      "profile": "all_on",
+      "skipLongIdle": true,
+      "tags": ["window-kit", "workspaces", "baseline", "leak"],
+      "competitorMatches": [
+        {
+          "app": "PowerToys",
+          "scenario": "UC11b-工作区:Workspaces快捷面板与捕获"
+        }
+      ],
+      "steps": [
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_WindowKit_Control",
+          "msg": "WM_WK_EXEC_ACTION",
+          "wParam": 2
+        },
+        {
+          "action": "sleep",
+          "ms": 1200
+        },
+        {
+          "action": "send_keys",
+          "keys": "Esc"
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 5,
+        "maxHandlesPerIter": 3.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "LEAK_Settings",
+      "scenarioName": "LEAK-设置窗口高频开关N轮斜率检测",
+      "measureMode": "LeakOnly",
+      "profile": "all_on",
+      "tags": ["leak", "settings", "gpui"],
+      "competitorMatches": [],
+      "steps": [
+        {
+          "action": "post_app_msg",
+          "class": "Tools3000_MessageWindow",
+          "msg": "WM_TOOLS3000_SHOW_SETTINGS"
+        },
+        {
+          "action": "wait_window",
+          "processName": "Tools3000_GpuiHost",
+          "visible": true,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "sleep",
+          "ms": 600
+        },
+        {
+          "action": "post_app_msg",
+          "processName": "Tools3000_GpuiHost",
+          "msg": "WM_CLOSE"
+        },
+        {
+          "action": "wait_window",
+          "processName": "Tools3000_GpuiHost",
+          "visible": false,
+          "timeoutMs": 4000
+        },
+        {
+          "action": "sleep",
+          "ms": 400
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 3,
+        "measuredIterations": 5,
+        "maxHandlesPerIter": 2.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "LEAK_Clipboard",
+      "scenarioName": "LEAK-剪贴板写入与历史弹窗N轮斜率检测",
+      "measureMode": "LeakOnly",
+      "profile": "all_on",
+      "tags": ["leak", "clipboard"],
+      "assets": [
+        "05_clipboard_expander/clipboard_10_items_sample.txt"
+      ],
+      "competitorMatches": [],
+      "steps": [
+        {
+          "action": "clipboard_inject",
+          "asset": "05_clipboard_expander/clipboard_10_items_sample.txt",
+          "kind": "text"
+        },
+        {
+          "action": "invoke_hotkey",
+          "name": "Clipboard"
+        },
+        {
+          "action": "sleep",
+          "ms": 500
+        },
+        {
+          "action": "send_keys",
+          "keys": "Esc"
+        },
+        {
+          "action": "sleep",
+          "ms": 300
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 5,
+        "maxHandlesPerIter": 2.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "LEAK_Spotlight",
+      "scenarioName": "LEAK-聚光灯暗角高频切入切出N轮斜率检测",
+      "measureMode": "LeakOnly",
+      "profile": "all_on",
+      "tags": ["leak", "spotlight", "mouse"],
+      "competitorMatches": [],
+      "steps": [
+        {
+          "action": "invoke_hotkey",
+          "name": "Spotlight"
+        },
+        {
+          "action": "sleep",
+          "ms": 500
+        },
+        {
+          "action": "invoke_hotkey",
+          "name": "Spotlight"
+        },
+        {
+          "action": "sleep",
+          "ms": 300
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 5,
+        "maxHandlesPerIter": 2.0,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    },
+    {
+      "id": "LEAK_Gesture",
+      "scenarioName": "LEAK-鼠标手势轨迹渲染预热后N轮斜率检测(保护温热DComp缓存)",
+      "measureMode": "LeakOnly",
+      "profile": "all_on",
+      "tags": ["leak", "gesture", "warm-cache"],
+      "competitorMatches": [],
+      "steps": [
+        {
+          "action": "right_drag_screen",
+          "x1": 600,
+          "y1": 500,
+          "x2": 820,
+          "y2": 500,
+          "steps": 12
+        },
+        {
+          "action": "sleep",
+          "ms": 400
+        }
+      ],
+      "leakCheck": {
+        "enabled": true,
+        "warmupIterations": 2,
+        "measuredIterations": 6,
+        "maxHandlesPerIter": 1.5,
+        "maxEventHandlesPerIter": 1.0,
+        "maxGdiPerIter": 0.5,
+        "maxUserPerIter": 0.5
+      }
+    }
+  ]
+}

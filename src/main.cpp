@@ -59,6 +59,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinCallbackGuard.h"
+#include "core/utils/SharedGpuContext.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/QuickLookSelectionProvider.h"
 #include "core/utils/QuickLookCompatPipeServer.h"
@@ -107,6 +108,7 @@
 #include "clipboard/ClipboardManager.h"
 #include "text_expander/TextExpanderManager.h"
 #include "keyboard_remapper/KeyboardRemapper.h"
+#include "keyboard_remapper/MouseRemapper.h"
 #include "core/ipc/WindowKitController.h"
 #include "ui/QuickLookNavigation.h"
 #include "ui/TodoReminderService.h"
@@ -120,6 +122,7 @@
 #include "core/translate/TranslateDictionaryAndTts.h"
 #include "core/remote/RemoteMasterEngine.h"
 #include "core/utils/OutOfProcessFileDialog.h"
+#include "core/utils/OutOfProcessShellWorker.h"
 #include "core/utils/ActiveFolderDetector.h"
 
 // ── 常量 ─────────────────────────────────────────────────────────────────────
@@ -279,6 +282,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
                (gestureBypassEnabled && tools3000::core::WinUtils::shouldSuspendGesturesForWindow(fg)));
 
     tools3000::keyboard_remapper::KeyboardRemapper::instance().updateForegroundProcess(fgProcName);
+    tools3000::keyboard_remapper::MouseRemapper::instance().updateForegroundProcess(fgProcName);
     const bool prevGloballyExcluded =
         g_foregroundGloballyExcluded.exchange(fgExcludedGlobally, std::memory_order_acq_rel);
     const auto prevFullscreenScope = hotkeyMgr.fullscreenSuspendScope();
@@ -305,6 +309,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
     if ((suspendHotkeysByFullscreen && !wasFullscreenSuspended) ||
         (fgExcludedGlobally && !prevGloballyExcluded)) {
         tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
+        tools3000::keyboard_remapper::MouseRemapper::instance().resetRuntimeState();
     }
 
     const bool remoteActive = tools3000::core::RemoteMasterEngine::instance().isRemoteForeground() ||
@@ -938,14 +943,13 @@ MultiImagePickOutcome pickFeedbackImageFilesOutOfProcess(size_t maxCount) {
 // ─────────────────────────────────────────────────────────────────────────────
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                     LPWSTR /*lpCmdLine*/, int /*nCmdShow*/) {
-    // 独立短命重型任务 Worker 子进程模式 (--worker=file-dialog|ocr|studio-export|record-encode|media-probe)
+    // 独立短命重型任务 Worker 子进程模式 (--worker=file-dialog|shell-action|shell-menu|preview-host|ocr|studio-export|record-encode|media-probe)
     // 跳过单实例互斥锁、全局钩子、托盘与主日志锁，由 OS 在退场后 100% 物理+虚拟双归零。
     if (const auto workerMode = commandLineStringValue(L"--worker="); workerMode.has_value() && !workerMode->empty()) {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         if (GetPriorityClass(GetCurrentProcess()) == HIGH_PRIORITY_CLASS) {
             SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
         }
-
         if (*workerMode == L"file-dialog") {
             // 系统 IFileOpenDialog / IFileSaveDialog 与第三方外壳扩展必须在 STA 套间执行
             const HRESULT staHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -958,7 +962,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             }
             return dlgExitCode;
         }
-
         if (*workerMode == L"multi-image-dialog") {
             // 反馈多图文件多选短命隔离 STA 子进程，退出即 100% 清理 Shell 外壳扩展与 CLR
             const HRESULT staHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -971,7 +974,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             }
             return dlgExitCode;
         }
-
         if (*workerMode == L"preview-host") {
             // 独立隔离 STA 子进程托管 Windows Shell IPreviewHandler (Office / WPS)，
             // 彻底防 COM 崩溃连坐主进程，进程退场由 OS 100% 回收内存与句柄。
@@ -984,6 +986,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                 OleUninitialize();
             }
             return previewExitCode;
+        }
+        if (*workerMode == L"shell-action" || *workerMode == L"shell-worker" || *workerMode == L"shell-menu") {
+            const auto jobPath = commandLinePathValue(L"--job=");
+            return !jobPath ? 1 : ((*workerMode == L"shell-action" || *workerMode == L"shell-worker")
+                ? tools3000::core::OutOfProcessShellWorker::runShellActionWorkerFromJobFile(*jobPath)
+                : tools3000::core::OutOfProcessShellWorker::runShellMenuWorkerFromJobFile(*jobPath));
         }
 
         const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -1157,6 +1165,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
         tools3000::core::WinUtils::getLogDirectory() / L"tools3000.log",
         GetCurrentProcessId(),
         tools3000::version::string());
+    tools3000::core::WinUtils::setPreviousSessionEndedUncleanly(sessionStartupReport.detectedUncleanShutdown);
 
     // ── 4b. 日志系统初始化 ──────────────────────────────────────────────
     tools3000::core::LoggerConfig logConfig;
@@ -2682,84 +2691,65 @@ void initializeSubsystems(HWND hwnd) {
 
         auto& hm = tools3000::core::HotkeyManager::instance();
         if (id == tools3000::ui::QuickTranslateZhConvertHelper::kPresetId) return tools3000::ui::QuickTranslateZhConvertHelper::handlePresetHotkeyUpdate(rawHotkey);
+
+        auto validateWorkflowHotkey = [&](const std::string& raw, const std::string& hkName, const std::string& fallbackHk,
+                                          std::optional<tools3000::core::HotkeyDef>& outParsed,
+                                          tools3000::core::HotkeySafetyLevel& outSafety) -> std::optional<nlohmann::json> {
+            outParsed = tools3000::core::HotkeyDef::fromString(raw);
+            if (!outParsed || outParsed->isEmpty()) return nlohmann::json{{"success", false}, {"error", "invalid hotkey"}, {"hotkey", fallbackHk}};
+            outSafety = tools3000::core::HotkeyManager::classifySafety(*outParsed);
+            if (outSafety == tools3000::core::HotkeySafetyLevel::HardBlocked)
+                return nlohmann::json{{"success", false}, {"error", "system_reserved_hotkey"}, {"safetyLevel", "hard_blocked"}, {"hotkey", fallbackHk}};
+            if (!outParsed->isSafe(/*allowDangerousCommon=*/true)) {
+                const std::string reason = tools3000::core::UiI18n::trUtf8(
+                    "字母、数字与符号键不可单独绑定，请搭配 Ctrl、Alt、Win 或 Shift 使用",
+                    "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift");
+                return nlohmann::json{{"success", false}, {"error", reason}, {"conflictType", "unsafe"}, {"conflictWith", reason}, {"safetyLevel", "hard_blocked"}, {"hotkey", fallbackHk}};
+            }
+            if (outSafety == tools3000::core::HotkeySafetyLevel::DangerousCommon && !allowDangerousCommon)
+                return nlohmann::json{{"success", false}, {"error", "dangerous_common_hotkey"}, {"dangerousCommon", true}, {"safetyLevel", "dangerous_common"}, {"hotkey", fallbackHk}};
+            const auto conflict = hm.checkConflict(*outParsed, hkName, allowDangerousCommon);
+            if (conflict.hasConflict)
+                return nlohmann::json{{"success", false}, {"error", conflict.conflictWith}, {"conflictType", conflict.conflictType}, {"conflictWith", conflict.conflictWith}, {"hotkey", fallbackHk}};
+            return std::nullopt;
+        };
+
         if (isTranslateInPlacePresetId(id)) {
             constexpr const char* kTranslateHotkeyName = "Translate In-Place";
             const auto prevDef = hm.getHotkeyDef(kTranslateHotkeyName);
             const std::string prevStr = prevDef ? prevDef->toString() : "";
+            const bool prevWasDangerous = prevDef && prevDef->safetyLevel() == tools3000::core::HotkeySafetyLevel::DangerousCommon;
             if (rawHotkey.empty()) {
-                if (!hm.clearHotkey(kTranslateHotkeyName)) {
-                    return {{"success", false}, {"error", "could not disable hotkey"}, {"hotkey", prevStr}};
-                }
+                if (!hm.clearHotkey(kTranslateHotkeyName)) return {{"success", false}, {"error", "could not disable hotkey"}, {"hotkey", prevStr}};
                 if (!tools3000::core::ConfigManager::instance().set("/hotkeys/Translate In-Place", "")) {
-                    if (prevDef && !prevDef->isEmpty()) {
-                        (void)hm.rebindHotkey(kTranslateHotkeyName, *prevDef);
-                    }
+                    if (prevDef && !prevDef->isEmpty()) (void)hm.rebindHotkey(kTranslateHotkeyName, *prevDef, prevWasDangerous);
                     return {{"success", false}, {"error", "failed to persist hotkey"}, {"hotkey", prevStr}};
                 }
+                tools3000::core::HotkeyManager::syncConfirmedDangerousHotkeyConfig(kTranslateHotkeyName, {}, false);
                 std::string syncErr;
                 (void)tools3000::core::ActionPipelineEngine::instance().setWorkflowHotkey(id, "", syncErr);
-                tools3000::core::MessageBridge::instance().pushEvent(
-                    "hotkeys:changed", {{"name", kTranslateHotkeyName}, {"shortcut", ""}});
+                tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {{"name", kTranslateHotkeyName}, {"shortcut", ""}});
                 return {{"success", true}, {"error", ""}, {"hotkey", ""}};
             }
-
-            const auto parsed = tools3000::core::HotkeyDef::fromString(rawHotkey);
-            if (!parsed || parsed->isEmpty()) {
-                return {{"success", false}, {"error", "invalid hotkey"}, {"hotkey", prevStr}};
-            }
-            const auto safety = tools3000::core::HotkeyManager::classifySafety(*parsed);
-            if (safety == tools3000::core::HotkeySafetyLevel::HardBlocked) {
-                return {
-                    {"success", false},
-                    {"error", "system_reserved_hotkey"},
-                    {"safetyLevel", "hard_blocked"},
-                    {"hotkey", prevStr},
-                };
-            }
-            if (safety == tools3000::core::HotkeySafetyLevel::DangerousCommon && !allowDangerousCommon) {
-                return {
-                    {"success", false},
-                    {"error", "dangerous_common_hotkey"},
-                    {"safetyLevel", "dangerous_common"},
-                    {"hotkey", prevStr},
-                };
-            }
-            const auto conflict = hm.checkConflict(*parsed, kTranslateHotkeyName);
-            if (conflict.hasConflict) {
-                return {
-                    {"success", false},
-                    {"error", conflict.conflictWith},
-                    {"conflictType", conflict.conflictType},
-                    {"conflictWith", conflict.conflictWith},
-                    {"hotkey", prevStr},
-                };
-            }
-            if (!hm.rebindHotkey(kTranslateHotkeyName, *parsed)) {
-                const auto postConflict = hm.checkConflict(*parsed, kTranslateHotkeyName);
-                const std::string errMsg = postConflict.hasConflict && !postConflict.conflictWith.empty()
-                    ? postConflict.conflictWith
-                    : "hotkey_conflict";
-                return {
-                    {"success", false},
-                    {"error", errMsg},
-                    {"conflictType", postConflict.conflictType},
-                    {"conflictWith", postConflict.conflictWith},
-                    {"hotkey", prevStr},
-                };
+            std::optional<tools3000::core::HotkeyDef> parsed;
+            tools3000::core::HotkeySafetyLevel safety = tools3000::core::HotkeySafetyLevel::Safe;
+            if (auto errResp = validateWorkflowHotkey(rawHotkey, kTranslateHotkeyName, prevStr, parsed, safety)) return *errResp;
+            if (!hm.rebindHotkey(kTranslateHotkeyName, *parsed, allowDangerousCommon)) {
+                const auto postConflict = hm.checkConflict(*parsed, kTranslateHotkeyName, allowDangerousCommon);
+                const std::string errMsg = postConflict.hasConflict && !postConflict.conflictWith.empty() ? postConflict.conflictWith : "hotkey_conflict";
+                return {{"success", false}, {"error", errMsg}, {"conflictType", postConflict.conflictType}, {"conflictWith", postConflict.conflictWith}, {"hotkey", prevStr}};
             }
             const std::string normalized = parsed->toString();
             if (!tools3000::core::ConfigManager::instance().set("/hotkeys/Translate In-Place", normalized)) {
-                if (prevDef && !prevDef->isEmpty()) {
-                    (void)hm.rebindHotkey(kTranslateHotkeyName, *prevDef);
-                } else {
-                    (void)hm.clearHotkey(kTranslateHotkeyName);
-                }
+                if (prevDef && !prevDef->isEmpty()) (void)hm.rebindHotkey(kTranslateHotkeyName, *prevDef, prevWasDangerous);
+                else (void)hm.clearHotkey(kTranslateHotkeyName);
                 return {{"success", false}, {"error", "failed to persist hotkey"}, {"hotkey", prevStr}};
             }
+            tools3000::core::HotkeyManager::syncConfirmedDangerousHotkeyConfig(
+                kTranslateHotkeyName, *parsed, allowDangerousCommon && safety == tools3000::core::HotkeySafetyLevel::DangerousCommon);
             std::string syncErr;
             (void)tools3000::core::ActionPipelineEngine::instance().setWorkflowHotkey(id, normalized, syncErr);
-            tools3000::core::MessageBridge::instance().pushEvent(
-                "hotkeys:changed", {{"name", kTranslateHotkeyName}, {"shortcut", normalized}});
+            tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {{"name", kTranslateHotkeyName}, {"shortcut", normalized}});
             return {{"success", true}, {"error", ""}, {"hotkey", normalized}};
         }
 
@@ -2767,51 +2757,26 @@ void initializeSubsystems(HWND hwnd) {
         if (!tools3000::core::ActionPipelineEngine::instance().findWorkflowById(id, wf)) {
             return {{"success", false}, {"error", "workflow_not_found"}, {"hotkey", ""}};
         }
-
+        const std::string wfHkName = std::string(kWorkflowHotkeyPrefix) + wf.id;
         std::string normalized;
+        std::optional<tools3000::core::HotkeyDef> parsedWf;
+        tools3000::core::HotkeySafetyLevel wfSafety = tools3000::core::HotkeySafetyLevel::Safe;
         if (!rawHotkey.empty()) {
-            const auto parsed = tools3000::core::HotkeyDef::fromString(rawHotkey);
-            if (!parsed || parsed->isEmpty()) {
-                return {{"success", false}, {"error", "invalid hotkey"}, {"hotkey", wf.hotkey}};
-            }
-            const auto safety = tools3000::core::HotkeyManager::classifySafety(*parsed);
-            if (safety == tools3000::core::HotkeySafetyLevel::HardBlocked) {
-                return {
-                    {"success", false},
-                    {"error", "system_reserved_hotkey"},
-                    {"safetyLevel", "hard_blocked"},
-                    {"hotkey", wf.hotkey},
-                };
-            }
-            if (safety == tools3000::core::HotkeySafetyLevel::DangerousCommon && !allowDangerousCommon) {
-                return {
-                    {"success", false},
-                    {"error", "dangerous_common_hotkey"},
-                    {"safetyLevel", "dangerous_common"},
-                    {"hotkey", wf.hotkey},
-                };
-            }
-            const std::string hkName = std::string(kWorkflowHotkeyPrefix) + wf.id;
-            const auto conflict = hm.checkConflict(*parsed, hkName);
-            if (conflict.hasConflict) {
-                return {
-                    {"success", false},
-                    {"error", conflict.conflictWith},
-                    {"conflictType", conflict.conflictType},
-                    {"conflictWith", conflict.conflictWith},
-                    {"hotkey", wf.hotkey},
-                };
-            }
-            normalized = parsed->toString();
+            if (auto errResp = validateWorkflowHotkey(rawHotkey, wfHkName, wf.hotkey, parsedWf, wfSafety)) return *errResp;
+            normalized = parsedWf->toString();
         }
-
         std::string err;
         const bool ok = tools3000::core::ActionPipelineEngine::instance().setWorkflowHotkey(wf.id, normalized, err);
         if (ok) {
+            if (parsedWf && !normalized.empty()) {
+                tools3000::core::HotkeyManager::syncConfirmedDangerousHotkeyConfig(
+                    wfHkName, *parsedWf, allowDangerousCommon && wfSafety == tools3000::core::HotkeySafetyLevel::DangerousCommon);
+            } else {
+                tools3000::core::HotkeyManager::syncConfirmedDangerousHotkeyConfig(wfHkName, {}, false);
+            }
             syncWorkflowHotkeys();
             tools3000::core::MessageBridge::instance().pushEvent(
-                "hotkeys:changed",
-                {{"name", std::string(kWorkflowHotkeyPrefix) + wf.id}, {"shortcut", normalized}, {"source", "workflows"}});
+                "hotkeys:changed", {{"name", wfHkName}, {"shortcut", normalized}, {"source", "workflows"}});
         }
         return {{"success", ok}, {"error", err}, {"hotkey", ok ? normalized : wf.hotkey}};
     });
@@ -2939,37 +2904,21 @@ void initializeSubsystems(HWND hwnd) {
     });
     tools3000::core::MessageBridge::instance().registerAsyncHostHandler("todo.browseImportFile", [](const nlohmann::json&) -> nlohmann::json {
         // 在异步工作线程中以 STA 初始化 COM 并弹出原生打开文件对话框，绝不阻塞主消息泵且不改动进程当前目录
-        const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        const bool needCoUninit = SUCCEEDED(comHr);
-
-        static constexpr wchar_t kTodoImportFilter[] =
-            L"Microsoft To Do / Backup (*.json;*.csv;*.md;*.db;*.sqlite)\0"
-            L"*.json;*.csv;*.md;*.db;*.sqlite\0"
-            L"All Files (*.*)\0"
-            L"*.*\0";
-
-        std::vector<wchar_t> fileBuf(32768, L'\0');
-        OPENFILENAMEW ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = nullptr;
-        ofn.lpstrFilter = kTodoImportFilter;
-        ofn.nFilterIndex = 1;
-        ofn.lpstrFile = fileBuf.data();
-        ofn.nMaxFile = static_cast<DWORD>(fileBuf.size());
-        ofn.lpstrTitle = tools3000::core::trWCstr(
+        tools3000::core::FileDialogRequest req{};
+        req.mode = tools3000::core::FileDialogMode::OpenFile;
+        req.title = tools3000::core::trWCstr(
             L"选择待办导入文件",
             L"Select To Do Import File");
-        ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-
-        const BOOL accepted = GetOpenFileNameW(&ofn);
-        if (needCoUninit) {
-            CoUninitialize();
-        }
-        if (accepted && fileBuf[0] != L'\0') {
+        req.filters = {
+            {L"Microsoft To Do / Backup (*.json;*.csv;*.md;*.db;*.sqlite)", L"*.json;*.csv;*.md;*.db;*.sqlite"},
+            {L"All Files (*.*)", L"*.*"},
+        };
+        const auto dlgRes = tools3000::core::OutOfProcessFileDialog::pickOpenFile(req);
+        if (dlgRes.accepted && !dlgRes.selectedPath.empty()) {
             return {
                 {"success", true},
                 {"canceled", false},
-                {"path", tools3000::core::WinUtils::wstringToUtf8(fileBuf.data())}
+                {"path", tools3000::core::WinUtils::pathToUtf8(dlgRes.selectedPath)}
             };
         }
         return {{"success", true}, {"canceled", true}, {"path", ""}};
@@ -4844,37 +4793,24 @@ void initializeSubsystems(HWND hwnd) {
                 params.is_object() ? params.value("id", std::string{}) : std::string{},
                 params.is_object() ? params.value("enabled", true) : true);
         });
-        mb.registerHostHandler("textExpander.importRules", [](const nlohmann::json& params) -> nlohmann::json {
-            return tools3000::text_expander::TextExpanderManager::instance().importRules(params);
-        });
-        mb.registerHostHandler("textExpander.exportRules", [](const nlohmann::json&) -> nlohmann::json {
-            return tools3000::text_expander::TextExpanderManager::instance().exportRulesJson();
-        });
+        mb.registerHostHandler("textExpander.importRules", [](const nlohmann::json& params) -> nlohmann::json { return tools3000::text_expander::TextExpanderManager::instance().importRules(params); });
+        mb.registerHostHandler("textExpander.exportRules", [](const nlohmann::json&) -> nlohmann::json { return tools3000::text_expander::TextExpanderManager::instance().exportRulesJson(); });
+        mb.registerHostHandler("textExpander.testRule", [](const nlohmann::json& params) -> nlohmann::json { return tools3000::text_expander::TextExpanderManager::instance().testRuleJson(params); });
     }
-
-    // 5.8. KeyboardRemapper 统一键盘映射与分应用改键 (纯 Rust 零分配状态机，出厂默认关闭 <1ns 短路)
+    // 5.8. KeyboardRemapper 与 MouseRemapper 统一键鼠映射与分应用改键 (出厂默认关闭，复用唯一底层钩子)
     {
         tools3000::keyboard_remapper::KeyboardRemapper::instance().initialize();
         auto& mb = tools3000::core::MessageBridge::instance();
-        mb.registerHostHandler("keyboardRemapper.getSettings", [](const nlohmann::json&) -> nlohmann::json {
-            return tools3000::keyboard_remapper::KeyboardRemapper::instance().getSettingsJson();
-        });
-        mb.registerHostHandler("keyboardRemapper.updateSettings", [](const nlohmann::json& params) -> nlohmann::json {
-            return tools3000::keyboard_remapper::KeyboardRemapper::instance().updateSettings(params);
-        });
+        mb.registerHostHandler("keyboardRemapper.getSettings", [](const nlohmann::json&) -> nlohmann::json { return tools3000::keyboard_remapper::KeyboardRemapper::instance().getSettingsJson(); });
+        mb.registerHostHandler("keyboardRemapper.updateSettings", [](const nlohmann::json& params) -> nlohmann::json { return tools3000::keyboard_remapper::KeyboardRemapper::instance().updateSettings(params); });
         mb.registerHostHandler("keyboardRemapper.applyPreset", [](const nlohmann::json& params) -> nlohmann::json {
-            const std::string presetId = params.is_object()
-                ? params.value("preset", params.value("presetId", std::string("arrows_ijkl")))
-                : std::string("arrows_ijkl");
-            return tools3000::keyboard_remapper::KeyboardRemapper::instance().applyPreset(presetId);
+            return tools3000::keyboard_remapper::KeyboardRemapper::instance().applyPreset(params.is_object() ? params.value("preset", params.value("presetId", std::string("arrows_ijkl"))) : std::string("arrows_ijkl"));
         });
         mb.registerHostHandler("keyboardRemapper.testLaunchProgram", [](const nlohmann::json& params) -> nlohmann::json {
-            const nlohmann::json prog = (params.is_object() && params.contains("program")) ? params["program"] : params;
-            return tools3000::keyboard_remapper::KeyboardRemapper::instance().testLaunchProgram(prog);
+            return tools3000::keyboard_remapper::KeyboardRemapper::instance().testLaunchProgram((params.is_object() && params.contains("program")) ? params["program"] : params);
         });
-        mb.registerHostHandler("keyboardRemapper.browseProgram", [](const nlohmann::json&) -> nlohmann::json {
-            return tools3000::keyboard_remapper::KeyboardRemapper::instance().browseProgram(nullptr);
-        });
+        mb.registerHostHandler("keyboardRemapper.browseProgram", [](const nlohmann::json&) -> nlohmann::json { return tools3000::keyboard_remapper::KeyboardRemapper::instance().browseProgram(nullptr); });
+        tools3000::keyboard_remapper::MouseRemapper::instance().initializeAndRegisterIpc();
     }
 
     // 5.9. 纯 Rust 独立窗口管理引擎控制器 (Tools3000_WindowKit.exe，出厂默认全关 0 进程 0 占用)
@@ -5606,6 +5542,7 @@ void shutdownSubsystems() {
     tools3000::keyboard_remapper::KeyboardRemapper::instance().shutdown();
     tools3000::core::WindowKitController::instance().shutdown();
     tools3000::clipboard::ClipboardManager::instance().shutdown();
+    tools3000::keyboard_remapper::MouseRemapper::instance().shutdown();
     tools3000::core::MouseHook::instance().setPreInterceptor(nullptr);
     tools3000::core::MouseHook::instance().uninstall();
     tools3000::ui::CinemaZoomEngine::instance().shutdown();
@@ -5625,6 +5562,7 @@ void shutdownSubsystems() {
     tools3000::ui::ToastOverlay::instance().shutdown();
     tools3000::ui::SpotlightOverlay::instance().shutdown();
     tools3000::ui::ScreenAnnotatorOverlay::instance().shutdown();
+    tools3000::core::gpu::releaseSharedGpuContext();
     tools3000::core::RemoteMasterEngine::instance().shutdown();
     tools3000::core::WinUtils::emergencyFlushInputState();
     tools3000::core::StatsManager::instance().shutdown();
@@ -5765,6 +5703,8 @@ static void cleanupQuietIdleWorkingSet(HWND hwnd) {
     // 严禁传入 dwUnloadDelay = 0：按系统版本自适应宽限期（Win11 10s / Win10 与老 Server 15s）杜绝异步 COM 工厂被提前强拆。
     const auto& resBudgets = tools3000::core::currentAdaptiveResourceBudgets();
     CoFreeUnusedLibrariesEx(resBudgets.idleComUnloadGraceMs, 0);
+    // 静默冷态顺手清退共享 DXGI/D2D1 表面池，确保已销毁全屏 SwapChain 异步退役帧彻底归还系统提交内存
+    tools3000::core::gpu::trimSharedGpuDevice();
     // force=true 绕过 2s 节流，但 allowHddEviction=false 严守机械硬盘零 pagefile 换页保护。
     tools3000::core::WinUtils::trimWorkingSet(true, false);
     g_lastQuietIdleTrimTick.store(GetTickCount64(), std::memory_order_release);
@@ -6117,6 +6057,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_LOGOFF) {
             LOG_INFO("检测到 Windows 系统会话锁屏或注销 (0x{:X})，主动挂起渲染并释放物理内存", wParam);
             tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
+            tools3000::keyboard_remapper::MouseRemapper::instance().resetRuntimeState();
             tools3000::ui::CinemaZoomEngine::instance().handleSystemInterruption("session_lock_or_logoff");
             tools3000::ui::SpotlightOverlay::instance().dismiss();
             tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();
@@ -6149,6 +6090,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (wParam == PBT_APMSUSPEND) {
             LOG_INFO("检测到系统进入休眠或睡眠 (0x{:X})，主动挂起渲染并释放物理内存", wParam);
             tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
+            tools3000::keyboard_remapper::MouseRemapper::instance().resetRuntimeState();
             tools3000::ui::CinemaZoomEngine::instance().handleSystemInterruption("power_suspend");
             tools3000::ui::SpotlightOverlay::instance().dismiss();
             tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();

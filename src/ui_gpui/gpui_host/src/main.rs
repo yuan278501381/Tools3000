@@ -39,7 +39,9 @@ use serde_json::{json, Value};
 
 use crate::assets_icons::Tools3000Assets;
 use crate::host_router::{
-    init_command_channel, try_connect_parent_pipe, HostUiCommand, TrayAnchorSpec,
+    init_command_channel, resolve_gpui_host_boot_action, sibling_main_exe_path,
+    try_connect_parent_pipe_detailed, try_forward_launch_sibling_main_exe,
+    write_boot_failure_diagnostic, GpuiHostBootAction, HostUiCommand, TrayAnchorSpec,
 };
 use crate::memory_governor::{
     announce_graceful_idle_exit, trim_own_working_set, GpuiMemoryConfig, GpuiMemoryPolicy,
@@ -259,6 +261,7 @@ struct OpenWindows {
     opening_quicklook: bool,
     opening_translator: bool,
     // L1/L2 内存治理时间追踪（纯内存计时，零额外 OS 句柄）
+    settings_hidden_since: Option<Instant>,
     search_hidden_since: Option<Instant>,
     tray_hidden_since: Option<Instant>,
     superpanel_hidden_since: Option<Instant>,
@@ -356,6 +359,7 @@ impl OpenWindows {
         let mut any_closed = false;
         if self.settings.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.settings = None;
+            self.settings_hidden_since = None;
             any_closed = true;
         }
         if self.search.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
@@ -461,60 +465,82 @@ fn destroy_window_handle_safely(handle: AnyWindowHandle, cx: &mut App) {
     });
 }
 
+/// 通用 L1 显式清理助手：若窗口处于隐藏态则取出句柄供释放并清零计时器
+fn take_if_hidden<V>(
+    slot: &mut Option<(AnyWindowHandle, Entity<V>)>,
+    hidden_since: &mut Option<Instant>,
+    title: &str,
+    out: &mut Vec<AnyWindowHandle>,
+) {
+    if slot.is_some() && !is_own_window_visible(title) {
+        if let Some((h, _)) = slot.take() {
+            *hidden_since = None;
+            out.push(h);
+        }
+    }
+}
+
+/// 通用 L1 闲置回收助手：窗口可见或受保护时清零计时，隐藏达到阈值后取出销毁
+fn reap_if_idle_hidden<V>(
+    slot: &mut Option<(AnyWindowHandle, Entity<V>)>,
+    hidden_since: &mut Option<Instant>,
+    title: &str,
+    keep_alive: bool,
+    now: Instant,
+    delay: Duration,
+    out: &mut Vec<AnyWindowHandle>,
+) {
+    if slot.is_some() {
+        if keep_alive || is_own_window_visible(title) {
+            *hidden_since = None;
+        } else {
+            let since = *hidden_since.get_or_insert(now);
+            if now.duration_since(since) >= delay {
+                if let Some((h, _)) = slot.take() {
+                    *hidden_since = None;
+                    out.push(h);
+                }
+            }
+        }
+    }
+}
+
 /// 执行显式 L3 立即修剪：释放全部重视图缓存、销毁允许回收的隐藏窗口（严格尊重搜索常驻开关与 HDD 防抖），并收缩物理工作集
 fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConfig, cx: &mut App) {
-    let settings_slot = wins.borrow().settings.clone();
+    let (settings_slot, search_slot, quicklook_slot, translator_slot) = {
+        let g = wins.borrow();
+        (g.settings.clone(), g.search.clone(), g.quicklook.clone(), g.translator.clone())
+    };
     if let Some((h, v)) = settings_slot {
-        let _ = h.update(cx, |_, _, cx| {
-            v.update(cx, |view, cx| view.release_transient_caches(cx));
-        });
+        let _ = h.update(cx, |_, _, cx| v.update(cx, |view, cx| view.release_transient_caches(cx)));
     }
-    let search_slot = wins.borrow().search.clone();
     if let Some((h, v)) = search_slot {
-        let _ = h.update(cx, |_, _, cx| {
-            v.update(cx, |view, cx| view.release_transient_caches(cx));
-        });
+        let _ = h.update(cx, |_, _, cx| v.update(cx, |view, cx| view.release_transient_caches(cx)));
     }
-    let quicklook_slot = wins.borrow().quicklook.clone();
     if let Some((h, v)) = quicklook_slot {
-        let _ = h.update(cx, |_, _, cx| {
-            v.update(cx, |view, cx| view.release_heavy_caches(cx));
-        });
+        let _ = h.update(cx, |_, _, cx| v.update(cx, |view, cx| view.release_heavy_caches(cx)));
     }
-    let translator_slot = wins.borrow().translator.clone();
     if let Some((h, v)) = translator_slot {
-        let _ = h.update(cx, |_, _, cx| {
-            v.update(cx, |view, cx| view.release_transient_caches(cx));
-        });
+        let _ = h.update(cx, |_, _, cx| v.update(cx, |view, cx| view.release_transient_caches(cx)));
     }
+
+    let settings_has_lease = wins
+        .borrow()
+        .settings
+        .as_ref()
+        .is_some_and(|(_, v)| v.read(cx).has_active_external_lease());
 
     let mut handles_to_destroy = Vec::new();
     {
-        let mut g = wins.borrow_mut();
-        if g.tray.is_some() && !is_own_window_visible(TRAY_WINDOW_TITLE) {
-            if let Some((h, _)) = g.tray.take() {
-                g.tray_hidden_since = None;
-                handles_to_destroy.push(h);
-            }
+        let mut g_ref = wins.borrow_mut();
+        let g = &mut *g_ref;
+        if !settings_has_lease {
+            take_if_hidden(&mut g.settings, &mut g.settings_hidden_since, TITLE_SETTINGS, &mut handles_to_destroy);
         }
-        if g.superpanel.is_some() && !is_own_window_visible(SUPERPANEL_WINDOW_TITLE) {
-            if let Some((h, _)) = g.superpanel.take() {
-                g.superpanel_hidden_since = None;
-                handles_to_destroy.push(h);
-            }
-        }
-        if g.reminder.is_some() && !is_own_window_visible(REMINDER_WINDOW_TITLE) {
-            if let Some((h, _)) = g.reminder.take() {
-                g.reminder_hidden_since = None;
-                handles_to_destroy.push(h);
-            }
-        }
-        if g.todo_quick_add.is_some() && !is_own_window_visible(QUICK_ADD_WINDOW_TITLE) {
-            if let Some((h, _)) = g.todo_quick_add.take() {
-                g.todo_quick_add_hidden_since = None;
-                handles_to_destroy.push(h);
-            }
-        }
+        take_if_hidden(&mut g.tray, &mut g.tray_hidden_since, TRAY_WINDOW_TITLE, &mut handles_to_destroy);
+        take_if_hidden(&mut g.superpanel, &mut g.superpanel_hidden_since, SUPERPANEL_WINDOW_TITLE, &mut handles_to_destroy);
+        take_if_hidden(&mut g.reminder, &mut g.reminder_hidden_since, REMINDER_WINDOW_TITLE, &mut handles_to_destroy);
+        take_if_hidden(&mut g.todo_quick_add, &mut g.todo_quick_add_hidden_since, QUICK_ADD_WINDOW_TITLE, &mut handles_to_destroy);
         if !cfg.keep_search_resident && g.search.is_some() && !is_own_window_visible(TITLE_SEARCH) {
             if let Some((h, _)) = g.search.take() {
                 g.search_hidden_since = None;
@@ -522,18 +548,8 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConf
                 handles_to_destroy.push(h);
             }
         }
-        if g.quicklook.is_some() && !is_own_window_visible(QUICKLOOK_WINDOW_TITLE) {
-            if let Some((h, _)) = g.quicklook.take() {
-                g.quicklook_hidden_since = None;
-                handles_to_destroy.push(h);
-            }
-        }
-        if g.translator.is_some() && !is_own_window_visible(TRANSLATOR_WINDOW_TITLE) {
-            if let Some((h, _)) = g.translator.take() {
-                g.translator_hidden_since = None;
-                handles_to_destroy.push(h);
-            }
-        }
+        take_if_hidden(&mut g.quicklook, &mut g.quicklook_hidden_since, QUICKLOOK_WINDOW_TITLE, &mut handles_to_destroy);
+        take_if_hidden(&mut g.translator, &mut g.translator_hidden_since, TRANSLATOR_WINDOW_TITLE, &mut handles_to_destroy);
     }
     for h in handles_to_destroy {
         destroy_window_handle_safely(h, cx);
@@ -581,97 +597,17 @@ fn run_memory_governance_tick(
     let mut should_graceful_exit = false;
 
     {
-        let mut g = wins.borrow_mut();
+        let mut g_ref = wins.borrow_mut();
+        let g = &mut *g_ref;
 
-        // 1. 检测并回收已隐藏的托盘浮窗（释放 D3D11 SwapChain）
-        if g.tray.is_some() {
-            if is_own_window_visible(TRAY_WINDOW_TITLE) {
-                g.tray_hidden_since = None;
-            } else {
-                let since = *g.tray_hidden_since.get_or_insert(now);
-                if now.duration_since(since) >= popup_delay {
-                    if let Some((h, _)) = g.tray.take() {
-                        g.tray_hidden_since = None;
-                        handles_to_destroy.push(h);
-                    }
-                }
-            }
-        }
-
-        // 2. 检测并回收已隐藏的超级面板浮窗
-        if g.superpanel.is_some() {
-            if is_own_window_visible(SUPERPANEL_WINDOW_TITLE) {
-                g.superpanel_hidden_since = None;
-            } else {
-                let since = *g.superpanel_hidden_since.get_or_insert(now);
-                if now.duration_since(since) >= popup_delay {
-                    if let Some((h, _)) = g.superpanel.take() {
-                        g.superpanel_hidden_since = None;
-                        handles_to_destroy.push(h);
-                    }
-                }
-            }
-        }
-
-        // 3. 检测并回收已隐藏的待办提醒卡片浮窗
-        if g.reminder.is_some() {
-            if is_own_window_visible(REMINDER_WINDOW_TITLE) {
-                g.reminder_hidden_since = None;
-            } else {
-                let since = *g.reminder_hidden_since.get_or_insert(now);
-                if now.duration_since(since) >= reminder_delay {
-                    if let Some((h, _)) = g.reminder.take() {
-                        g.reminder_hidden_since = None;
-                        handles_to_destroy.push(h);
-                    }
-                }
-            }
-        }
-
-        // 3.1 检测并回收已隐藏的极速待办轻窗（关闭/闲置后彻底释放 SwapChain，不占后台内存）
-        if g.todo_quick_add.is_some() {
-            if is_own_window_visible(QUICK_ADD_WINDOW_TITLE) {
-                g.todo_quick_add_hidden_since = None;
-            } else {
-                let since = *g.todo_quick_add_hidden_since.get_or_insert(now);
-                if now.duration_since(since) >= popup_delay {
-                    if let Some((h, _)) = g.todo_quick_add.take() {
-                        g.todo_quick_add_hidden_since = None;
-                        handles_to_destroy.push(h);
-                    }
-                }
-            }
-        }
-
-        // 3.5 检测并回收已隐藏的 GPUI QuickLook 预览窗（SSD 45s / HDD 120s 保留连按空格 0ms 瞬开热态，超期彻底销毁 D3D11 SwapChain）
-        if g.quicklook.is_some() {
-            if is_own_window_visible(QUICKLOOK_WINDOW_TITLE) {
-                g.quicklook_hidden_since = None;
-            } else {
-                let since = *g.quicklook_hidden_since.get_or_insert(now);
-                if now.duration_since(since) >= quicklook_delay {
-                    if let Some((h, _)) = g.quicklook.take() {
-                        g.quicklook_hidden_since = None;
-                        handles_to_destroy.push(h);
-                    }
-                }
-            }
-        }
-
-        // 3.6 检测并回收已隐藏的独立翻译工作台（闲置后自动释放 D3D11 SwapChain，复用 QuickLook 同档 SSD/HDD 阈值）
-        if g.translator.is_some() {
-            if is_own_window_visible(TRANSLATOR_WINDOW_TITLE) {
-                g.translator_hidden_since = None;
-            } else {
-                let since = *g.translator_hidden_since.get_or_insert(now);
-                if now.duration_since(since) >= quicklook_delay {
-                    if let Some((h, _)) = g.translator.take() {
-                        g.translator_hidden_since = None;
-                        handles_to_destroy.push(h);
-                    }
-                }
-            }
-        }
+        // 1~3.7 统一按闲置延迟回收已隐藏的浮窗与次级主窗（释放 D3D11 SwapChain）
+        reap_if_idle_hidden(&mut g.tray, &mut g.tray_hidden_since, TRAY_WINDOW_TITLE, false, now, popup_delay, &mut handles_to_destroy);
+        reap_if_idle_hidden(&mut g.superpanel, &mut g.superpanel_hidden_since, SUPERPANEL_WINDOW_TITLE, false, now, popup_delay, &mut handles_to_destroy);
+        reap_if_idle_hidden(&mut g.reminder, &mut g.reminder_hidden_since, REMINDER_WINDOW_TITLE, false, now, reminder_delay, &mut handles_to_destroy);
+        reap_if_idle_hidden(&mut g.todo_quick_add, &mut g.todo_quick_add_hidden_since, QUICK_ADD_WINDOW_TITLE, false, now, popup_delay, &mut handles_to_destroy);
+        reap_if_idle_hidden(&mut g.quicklook, &mut g.quicklook_hidden_since, QUICKLOOK_WINDOW_TITLE, false, now, quicklook_delay, &mut handles_to_destroy);
+        reap_if_idle_hidden(&mut g.translator, &mut g.translator_hidden_since, TRANSLATOR_WINDOW_TITLE, false, now, quicklook_delay, &mut handles_to_destroy);
+        reap_if_idle_hidden(&mut g.settings, &mut g.settings_hidden_since, TITLE_SETTINGS, settings_has_lease, now, quicklook_delay, &mut handles_to_destroy);
 
         // 4. 检测并回收已隐藏的全局秒搜窗口（严格遵守 /search/keepWindowResident 开关）
         if g.search.is_some() {
@@ -762,22 +698,32 @@ fn open_or_focus_settings(
     // 严格先在独立语句中取出克隆并释放 Ref，杜绝 Rust 2021 if-let 临时借用存活期触发 BorrowMutError 瘫痪全局调度
     let existing = wins.borrow().settings.clone();
     if let Some((handle, view)) = existing {
+        wins.borrow_mut().settings_hidden_since = None;
+        let was_visible = is_own_window_visible(TITLE_SETTINGS);
         let ok = handle
             .update(cx, |_, window, cx| {
                 if let Some(p) = page.clone() {
                     view.update(cx, |v, cx| v.navigate(&p, sub_tab.clone(), cx));
+                } else if !was_visible {
+                    view.update(cx, |v, cx| v.refresh_current_page_on_reopen(cx));
                 }
                 window.activate_window();
             })
             .is_ok();
         if ok {
-            reveal_and_focus_own_window(TITLE_SETTINGS);
+            if !was_visible {
+                let (_restored, want_max) =
+                    restore_settings_window_placement_and_check_maximized(TITLE_SETTINGS);
+                reveal_and_focus_own_window_with_maximize(TITLE_SETTINGS, want_max);
+            } else {
+                reveal_and_focus_own_window(TITLE_SETTINGS);
+            }
             window_placement::sync_existing_window_color_and_backdrop(
                 TITLE_SETTINGS,
                 handle,
                 live_dark,
                 &live_accent,
-                false,
+                !was_visible,
                 cx,
             );
             return;
@@ -1946,7 +1892,27 @@ fn main() {
 
     let rx = init_command_channel();
     let standalone = parse_standalone_mode();
-    let ipc_ok = try_connect_parent_pipe(&diag);
+    let pipe_outcome = try_connect_parent_pipe_detailed(&diag);
+    let boot_action = resolve_gpui_host_boot_action(
+        &pipe_outcome,
+        standalone.as_deref(),
+        sibling_main_exe_path().is_some(),
+    );
+    let (ipc_ok, initial_open_mode) = match boot_action {
+        GpuiHostBootAction::HostedIpc => (true, "ipc".to_string()),
+        GpuiHostBootAction::FailClosedExit(reason) => {
+            write_boot_failure_diagnostic(&reason);
+            std::process::exit(2);
+        }
+        GpuiHostBootAction::ForwardToMainExe => {
+            if try_forward_launch_sibling_main_exe() {
+                return;
+            }
+            write_boot_failure_diagnostic("direct launch forward to sibling Tools3000.exe failed");
+            std::process::exit(3);
+        }
+        GpuiHostBootAction::Standalone(mode) => (false, mode),
+    };
 
     let initial_dark = if has_flag("--dark") {
         true
@@ -2047,9 +2013,7 @@ fn main() {
                 })
                 .detach();
             }
-            let open_mode = standalone
-                .clone()
-                .unwrap_or_else(|| if ipc_ok { "ipc".into() } else { "settings".into() });
+            let open_mode = initial_open_mode.clone();
 
             let initial_page = parse_flag_value("--page");
             let initial_sub_tab = parse_flag_value("--sub-tab");
@@ -2693,6 +2657,7 @@ fn main() {
                                 g.policy = GpuiMemoryPolicy::from_id_or_default(&policy, g.memory_tier);
                                 g.keep_search_resident = keep_search_resident;
                                 g.is_hdd = is_hdd;
+                                crate::memory_governor::set_host_is_hdd(is_hdd);
                             }
                             HostUiCommand::TrimMemory => {
                                 let w = wins.clone();

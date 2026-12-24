@@ -2140,7 +2140,29 @@ std::string GestureResult::formatDiagnosticSummary() const {
 
 std::optional<GestureResult> GestureRecognizer::finalize() {
     if (isScribbleCanceled()) {
+        const double s = effectiveDpiScale();
+        double totalDist = 0.0;
+        double bboxDiag = 0.0;
+        if (m_points.size() >= 2) {
+            int minX = m_points[0].x, maxX = m_points[0].x;
+            int minY = m_points[0].y, maxY = m_points[0].y;
+            for (size_t i = 1; i < m_points.size(); ++i) {
+                totalDist += calculateDistance(m_points[i - 1].x, m_points[i - 1].y, m_points[i].x, m_points[i].y);
+                minX = (std::min)(minX, m_points[i].x);
+                maxX = (std::max)(maxX, m_points[i].x);
+                minY = (std::min)(minY, m_points[i].y);
+                maxY = (std::max)(maxY, m_points[i].y);
+            }
+            bboxDiag = calculateDistance(minX, minY, maxX, maxY);
+        }
+        const PathTopologyMetrics topo = computePathTopologyMetrics(m_points, 10.0, s);
         LOG_INFO("手势识别: 检测到乱晃/原地反悔操作，已自动取消手势执行");
+        LOG_DEBUG("Gesture scribble cancel diag: exceeded={}, enable={}, pts={}, dirs={}, maxDirs={}, dpi={:.2f}, totalDist={:.1f}, bboxDiag={:.1f}, coarse={}, totalTurn={:.1f}, tailLen={:.1f}, tailTurn={:.1f}, tailDiag={:.1f}",
+                  m_exceededMaxComplexity, m_config.enableScribbleCancel, m_points.size(),
+                  m_directions.size() + (m_currentDirection != Direction::None ? 1u : 0u),
+                  m_config.maxDirections, s, totalDist, bboxDiag,
+                  topo.coarseCount, topo.totalAbsTurnDeg,
+                  topo.tailPathLen, topo.tailAbsTurnDeg, topo.tailBboxDiag);
         return std::nullopt;
     }
 

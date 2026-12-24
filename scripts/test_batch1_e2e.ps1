@@ -905,20 +905,32 @@ try {
     # [3/5] #405 真实录屏 -> 演播室非纯白像素采样 + 内存门槛 + Esc 逃生门关闭
     # =========================================================================
     Write-Host "`n── [3/5] #405 录屏演播室防白屏像素采样 + 内存检查 + Esc 关闭逃生门实机校验 ──" -ForegroundColor Cyan
-    Invoke-E2EHotkey -Process $proc -LogPath $HarnessLogFile -HotkeyName "Record"
-    $recOv = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_CaptureOverlay" -TimeoutMs 5000
-    if ($recOv -eq [IntPtr]::Zero) { throw "[3/5] 录屏选区覆盖层未出现。" }
-    Start-Sleep -Milliseconds 140
-    [Batch1E2E]::DragClientMouse($recOv, 260, 190, 740, 510, 10)
-    [void][Batch1E2E]::SendMessageW($recOv, [Batch1E2E]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]11, [IntPtr]::Zero)
+    # 挂载一张高对比彩色背景窗在 (260,190)-(740,510) 录屏选区内，杜绝宿主机桌面恰好为纯白网页导致的随机像素波动
+    $recStageHwnd = [Batch1E2E]::CreateSolidGreenTopWindow(240, 170, 540, 380)
+    try {
+        if ($recStageHwnd -ne [IntPtr]::Zero) {
+            [void][Batch1E2E]::SetForegroundWindow($recStageHwnd)
+            Start-Sleep -Milliseconds 120
+        }
+        Invoke-E2EHotkey -Process $proc -LogPath $HarnessLogFile -HotkeyName "Record"
+        $recOv = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_CaptureOverlay" -TimeoutMs 5000
+        if ($recOv -eq [IntPtr]::Zero) { throw "[3/5] 录屏选区覆盖层未出现。" }
+        Start-Sleep -Milliseconds 140
+        [Batch1E2E]::DragClientMouse($recOv, 260, 190, 740, 510, 10)
+        [void][Batch1E2E]::SendMessageW($recOv, [Batch1E2E]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]11, [IntPtr]::Zero)
 
-    [void](Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_RecordingCountdown" -TimeoutMs 2500)
-    if (-not (Wait-ForWindowGone -TargetPid $targetPid -ClassName "Tools3000_RecordingCountdown" -TimeoutMs 3500)) {
-        throw "[3/5] 录屏倒计时未正常结束。"
+        [void](Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_RecordingCountdown" -TimeoutMs 2500)
+        if (-not (Wait-ForWindowGone -TargetPid $targetPid -ClassName "Tools3000_RecordingCountdown" -TimeoutMs 3500)) {
+            throw "[3/5] 录屏倒计时未正常结束。"
+        }
+        Start-Sleep -Milliseconds 1200
+
+        Invoke-E2EHotkey -Process $proc -LogPath $HarnessLogFile -HotkeyName "Record"
+    } finally {
+        if ($recStageHwnd -ne [IntPtr]::Zero) {
+            try { [void][Batch1E2E]::DestroyWindow($recStageHwnd) } catch {}
+        }
     }
-    Start-Sleep -Milliseconds 1200
-
-    Invoke-E2EHotkey -Process $proc -LogPath $HarnessLogFile -HotkeyName "Record"
     $studioHwnd = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_StudioPreviewWindow" -TimeoutMs 8000
     if ($studioHwnd -eq [IntPtr]::Zero) { throw "[3/5] 停止录屏后演播室窗口未弹出。" }
 
@@ -959,7 +971,8 @@ try {
             $sy = [int]($stH * $gy / 13.0)
             $c = $capBmp.GetPixel($sx, $sy)
             $gridTotal++
-            if (-not ($c.R -ge 245 -and $c.G -ge 245 -and $c.B -ge 245)) { $nonWhite++ }
+            # 浅色演播室工作面为柔暖铝灰 (#F6F7F9/#F9FAFB，RGB<=251)，真正 D2D 丢帧白屏死锁为纯白 (#FFFFFF)
+            if (-not ($c.R -ge 252 -and $c.G -ge 252 -and $c.B -ge 252)) { $nonWhite++ }
             $bucket = (([int]$c.R / 16) * 256) + (([int]$c.G / 16) * 16) + ([int]$c.B / 16)
             [void]$colorBuckets.Add($bucket)
         }
@@ -1085,11 +1098,14 @@ try {
     [void][Batch1E2E]::SetForegroundWindow($searchHwnd)
     [void][Batch1E2E]::BringWindowToTop($searchHwnd)
     Start-Sleep -Milliseconds 150
-    $inputX = $srchRc.Left + [int]([Math]::Round(240.0 * $dpiScale))
-    $inputY = $srchRc.Top + [int]([Math]::Round(68.0 * $dpiScale))
+    # 点击搜索框中右侧空白输入区（避开左侧文件夹限定胶囊与 x 关闭按钮），确保真实聚焦并键入 $ProbePrefix
+    $inputRelX = [int]([Math]::Round($srchW * 0.62))
+    $inputRelY = [int]([Math]::Round(68.0 * $dpiScale))
+    $inputX = $srchRc.Left + $inputRelX
+    $inputY = $srchRc.Top + $inputRelY
     [void][Batch1E2E]::SetCursorPos($inputX, $inputY)
     Start-Sleep -Milliseconds 40
-    [Batch1E2E]::ClickClientMouse($searchHwnd, [int]([Math]::Round(240.0 * $dpiScale)), [int]([Math]::Round(68.0 * $dpiScale)))
+    [Batch1E2E]::ClickClientMouse($searchHwnd, $inputRelX, $inputRelY)
     Start-Sleep -Milliseconds 120
     [Batch1E2E]::SendUnicodeText($ProbePrefix)
     Start-Sleep -Milliseconds 1000
@@ -1108,8 +1124,8 @@ try {
     $wrongOpenedDir = $null
     $normTargetDir = $DopusTargetDir.TrimEnd('\').ToLowerInvariant()
     $normDecoyDir = $DecoyOtherDir.TrimEnd('\').ToLowerInvariant()
-    # 第一行在 GPUI 逻辑坐标系中位于 Y=178~235（含标题栏40 + 搜索框52 + 可选作用域条30 + 分类条36 + 表头32）
-    foreach ($logicalY in @(185, 212, 238, 165, 265)) {
+    # 表头位于逻辑 Y=126..158，第一行数据正中位于 Y=192（含可能额外横幅条时落于 220/248），避开表头排序区防误触重刷
+    foreach ($logicalY in @(192, 220, 248, 276)) {
         $tryY = $srchRc.Top + [int]([Math]::Round($logicalY * $dpiScale))
         [void][Batch1E2E]::SetForegroundWindow($searchHwnd)
         Start-Sleep -Milliseconds 80

@@ -6,6 +6,7 @@
 #include "core/utils/DpiUtils.h"
 
 #include <d2d1.h>
+#include "core/utils/SharedGpuContext.h"
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -133,7 +134,7 @@ HCURSOR createGrabCursorBitmap(bool grabbing, int pixelSize) noexcept {
     }
 
     ComPtr<ID2D1Factory> d2dFactory;
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf())) || !d2dFactory) {
+    if (FAILED(tools3000::core::gpu::acquireSharedD2DFactory(d2dFactory.GetAddressOf())) || !d2dFactory) {
         return nullptr;
     }
 

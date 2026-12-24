@@ -77,6 +77,50 @@ std::string normalizeExeName(std::string_view raw) {
     return toLowerAscii(s);
 }
 
+std::vector<std::string> normalizeAppNameList(const std::vector<std::string>& rawList) {
+    std::vector<std::string> out;
+    out.reserve(rawList.size());
+    std::unordered_set<std::string> seen;
+    for (const auto& item : rawList) {
+        const std::string norm = normalizeExeName(item);
+        if (!norm.empty() && seen.insert(norm).second) {
+            out.push_back(norm);
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> parseNormalizedAppListJson(const nlohmann::json& arr) {
+    std::vector<std::string> raw;
+    if (!arr.is_array()) return raw;
+    raw.reserve(arr.size());
+    for (const auto& item : arr) {
+        if (item.is_string()) {
+            raw.push_back(item.get<std::string>());
+        }
+    }
+    return normalizeAppNameList(raw);
+}
+
+constexpr std::array<const char*, 16> kRecommendedMouseDragTriggers = {
+    "",
+    "alt+left",
+    "alt+right",
+    "ctrl+left",
+    "ctrl+right",
+    "shift+left",
+    "shift+right",
+    "ctrl+alt+left",
+    "ctrl+alt+right",
+    "alt+shift+left",
+    "ctrl+shift+left",
+    "ctrl+alt+shift+left",
+    "middle",
+    "alt+middle",
+    "x1",
+    "x2",
+};
+
 bool isImageExtension(std::string_view path) noexcept {
     const size_t dot = path.find_last_of('.');
     if (dot == std::string_view::npos) return false;
@@ -134,6 +178,68 @@ std::string escapeJsonPointerToken(std::string_view token) {
 
 std::string presetOverridePointer(std::string_view presetId) {
     return "/workflows/presetOverrides/" + escapeJsonPointerToken(presetId);
+}
+
+nlohmann::json buildPresetOverrideJson(const WorkflowDefinition& wf) {
+    return nlohmann::json{
+        {"enabled", wf.enabled},
+        {"hotkey", trimWhitespace(wf.hotkey)},
+        {"mouseDragTrigger", ActionPipelineEngine::normalizeMouseDragTrigger(wf.mouseDragTrigger)},
+        {"category", ActionPipelineEngine::normalizeCategory(wf.category)},
+        {"appBlacklist", normalizeAppNameList(wf.appBlacklist)},
+    };
+}
+
+void clearDuplicateMouseDragTriggers(
+    ConfigManager& cfg,
+    std::string_view ownerCanonicalId,
+    std::string_view normalizedTrigger) {
+    if (normalizedTrigger.empty()) return;
+
+    // 1. 清理 /workflows/items 中的重复直框绑定（覆盖所有其他用户动作流及历史遗留预设项）
+    auto stored = cfg.get<nlohmann::json>("/workflows/items", nlohmann::json::array());
+    if (stored.is_array()) {
+        bool itemsMutated = false;
+        for (auto& item : stored) {
+            if (!item.is_object()) continue;
+            const std::string itemId = canonicalPresetId(item.value("id", std::string{}));
+            if (itemId.empty() || itemId == ownerCanonicalId) continue;
+            const std::string itemTrig =
+                ActionPipelineEngine::normalizeMouseDragTrigger(item.value("mouseDragTrigger", std::string{}));
+            if (itemTrig == normalizedTrigger) {
+                item["mouseDragTrigger"] = "";
+                itemsMutated = true;
+                LOG_INFO("ActionPipelineEngine: cleared duplicate mouseDragTrigger '{}' from workflow '{}' in favor of '{}'",
+                         std::string(normalizedTrigger), itemId, std::string(ownerCanonicalId));
+            }
+        }
+        if (itemsMutated) {
+            cfg.set("/workflows/items", stored);
+        }
+    }
+
+    // 2. 清理 /workflows/presetOverrides 中的重复直框绑定（保留其他预设的 enabled/hotkey/category/appBlacklist）
+    auto overrides = cfg.get<nlohmann::json>("/workflows/presetOverrides", nlohmann::json::object());
+    if (overrides.is_object()) {
+        std::vector<std::string> keysToClear;
+        for (auto it = overrides.begin(); it != overrides.end(); ++it) {
+            if (!it.value().is_object()) continue;
+            const std::string keyCanon = canonicalPresetId(it.key());
+            if (keyCanon == ownerCanonicalId) continue;
+            const std::string ovTrig =
+                ActionPipelineEngine::normalizeMouseDragTrigger(it.value().value("mouseDragTrigger", std::string{}));
+            if (ovTrig == normalizedTrigger) {
+                keysToClear.push_back(it.key());
+            }
+        }
+        for (const auto& key : keysToClear) {
+            nlohmann::json ov = overrides[key];
+            ov["mouseDragTrigger"] = "";
+            cfg.set(presetOverridePointer(key), ov);
+            LOG_INFO("ActionPipelineEngine: cleared duplicate mouseDragTrigger '{}' from preset '{}' in favor of '{}'",
+                     std::string(normalizedTrigger), canonicalPresetId(key), std::string(ownerCanonicalId));
+        }
+    }
 }
 
 std::string resolveTranslateInPlaceHotkey() {
@@ -755,7 +861,7 @@ void ActionPipelineEngine::registerDefaultSteps() {
             if (trimmed.empty()) return {false, {}, "invalid_json", {}};
             auto parsed = nlohmann::json::parse(trimmed, nullptr, false);
             if (parsed.is_discarded()) return {false, {}, "invalid_json", {}};
-            return {true, parsed.dump(indent), {}, {}};
+            return {true, parsed.dump(indent, ' ', false, nlohmann::json::error_handler_t::replace), {}, {}};
         };
     };
     m_steps["json_format"] = makeJsonStep(2);
@@ -941,25 +1047,78 @@ std::string ActionPipelineEngine::deriveSceneTag(std::string_view inputSource) {
 }
 
 std::string ActionPipelineEngine::normalizeMouseDragTrigger(std::string_view raw) {
-    std::string compact;
-    compact.reserve(raw.size());
-    for (unsigned char ch : raw) {
-        if (std::isspace(ch)) continue;
-        compact.push_back(static_cast<char>(std::tolower(ch)));
-    }
-    if (compact.empty() || compact == "none" || compact == "off") {
+    const std::string trimmedAll = trimWhitespace(raw);
+    if (trimmedAll.empty()) {
         return {};
     }
-    if (compact == "alt+right" || compact == "alt+rbutton") return "alt+right";
-    if (compact == "ctrl+right" || compact == "ctrl+rbutton") return "ctrl+right";
-    if (compact == "shift+right" || compact == "shift+rbutton") return "shift+right";
-    if (compact == "ctrl+alt+left" || compact == "alt+ctrl+left" ||
-        compact == "ctrl+alt+lbutton" || compact == "alt+ctrl+lbutton") {
-        return "ctrl+alt+left";
+    const std::string lowerAll = toLowerAscii(trimmedAll);
+    if (lowerAll == "none" || lowerAll == "off") {
+        return {};
     }
-    if (compact == "x1" || compact == "mouse4" || compact == "xbutton1") return "x1";
-    if (compact == "x2" || compact == "mouse5" || compact == "xbutton2") return "x2";
-    return {};
+
+    bool hasCtrl = false;
+    bool hasAlt = false;
+    bool hasShift = false;
+    std::string button;
+
+    size_t pos = 0;
+    while (true) {
+        const size_t plus = lowerAll.find('+', pos);
+        const std::string_view part = (plus == std::string::npos)
+            ? std::string_view(lowerAll).substr(pos)
+            : std::string_view(lowerAll).substr(pos, plus - pos);
+        const std::string tok = trimWhitespace(part);
+        if (tok.empty()) {
+            return {};
+        }
+
+        if (tok == "ctrl" || tok == "control") {
+            hasCtrl = true;
+        } else if (tok == "alt" || tok == "menu") {
+            hasAlt = true;
+        } else if (tok == "shift") {
+            hasShift = true;
+        } else if (tok == "left" || tok == "lbutton" || tok == "mouse1") {
+            if (!button.empty()) return {};
+            button = "left";
+        } else if (tok == "right" || tok == "rbutton" || tok == "mouse2") {
+            if (!button.empty()) return {};
+            button = "right";
+        } else if (tok == "middle" || tok == "mbutton" || tok == "mouse3") {
+            if (!button.empty()) return {};
+            button = "middle";
+        } else if (tok == "x1" || tok == "mouse4" || tok == "xbutton1") {
+            if (!button.empty()) return {};
+            button = "x1";
+        } else if (tok == "x2" || tok == "mouse5" || tok == "xbutton2") {
+            if (!button.empty()) return {};
+            button = "x2";
+        } else {
+            return {};
+        }
+
+        if (plus == std::string::npos) {
+            break;
+        }
+        pos = plus + 1;
+    }
+
+    if (button.empty()) {
+        return {};
+    }
+
+    // 硬性安全护栏：左键与右键必须至少包含 1 个修饰键，严禁裸左键/裸右键劫持系统拖选与右键菜单
+    if ((button == "left" || button == "right") && !hasCtrl && !hasAlt && !hasShift) {
+        return {};
+    }
+
+    std::string out;
+    out.reserve(24);
+    if (hasCtrl) out += "ctrl+";
+    if (hasAlt) out += "alt+";
+    if (hasShift) out += "shift+";
+    out += button;
+    return out;
 }
 
 std::string ActionPipelineEngine::normalizeCategory(std::string_view raw) {
@@ -992,18 +1151,10 @@ WorkflowDefinition ActionPipelineEngine::workflowFromJson(const nlohmann::json& 
         }
     }
     if (obj.contains("appWhitelist") && obj["appWhitelist"].is_array()) {
-        for (const auto& a : obj["appWhitelist"]) {
-            if (a.is_string() && !a.get<std::string>().empty()) {
-                wf.appWhitelist.push_back(a.get<std::string>());
-            }
-        }
+        wf.appWhitelist = parseNormalizedAppListJson(obj["appWhitelist"]);
     }
     if (obj.contains("appBlacklist") && obj["appBlacklist"].is_array()) {
-        for (const auto& a : obj["appBlacklist"]) {
-            if (a.is_string() && !a.get<std::string>().empty()) {
-                wf.appBlacklist.push_back(a.get<std::string>());
-            }
-        }
+        wf.appBlacklist = parseNormalizedAppListJson(obj["appBlacklist"]);
     }
     wf.luaScript = obj.value("luaScript", std::string{});
     if (obj.contains("externalScript") && obj["externalScript"].is_object()) {
@@ -1096,13 +1247,16 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::listAllWorkflows() const {
             const std::string canonicalId = canonicalPresetId(wf.id);
             auto it = idToIndex.find(canonicalId);
             if (it != idToIndex.end()) {
-                // 兼容历史持久化在 /workflows/items 中的内置预设开关、热键与直框触发覆盖
+                // 兼容历史持久化在 /workflows/items 中的内置预设开关、热键、直框触发与黑名单覆盖
                 result[it->second].enabled = wf.enabled;
                 if (!wf.hotkey.empty()) {
                     result[it->second].hotkey = wf.hotkey;
                 }
                 if (!wf.mouseDragTrigger.empty()) {
                     result[it->second].mouseDragTrigger = wf.mouseDragTrigger;
+                }
+                if (!wf.appBlacklist.empty()) {
+                    result[it->second].appBlacklist = normalizeAppNameList(wf.appBlacklist);
                 }
             } else {
                 wf.builtinPreset = false;
@@ -1127,6 +1281,9 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::listAllWorkflows() const {
             }
             if (ov.contains("category") && ov["category"].is_string()) {
                 target.category = normalizeCategory(ov["category"].get<std::string>());
+            }
+            if (ov.contains("appBlacklist") && ov["appBlacklist"].is_array()) {
+                target.appBlacklist = parseNormalizedAppListJson(ov["appBlacklist"]);
             }
         };
         for (auto& wf : result) {
@@ -1170,6 +1327,8 @@ bool ActionPipelineEngine::saveUserWorkflow(const WorkflowDefinition& wfInput, s
     wf.hotkey = trimWhitespace(wf.hotkey);
     wf.mouseDragTrigger = normalizeMouseDragTrigger(wf.mouseDragTrigger);
     wf.category = normalizeCategory(wf.category);
+    wf.appWhitelist = normalizeAppNameList(wf.appWhitelist);
+    wf.appBlacklist = normalizeAppNameList(wf.appBlacklist);
     wf.externalInterpreterPath = trimWhitespace(wf.externalInterpreterPath);
     if (wf.externalInterpreterPath.empty()) {
         wf.externalInterpreterPath = effectiveExternalInterpreterPath(wf.externalScript);
@@ -1202,12 +1361,7 @@ bool ActionPipelineEngine::saveUserWorkflow(const WorkflowDefinition& wfInput, s
             outError = "workflow_not_found";
             return false;
         }
-        nlohmann::json ov{
-            {"enabled", wf.enabled},
-            {"hotkey", wf.hotkey},
-            {"mouseDragTrigger", wf.mouseDragTrigger},
-            {"category", wf.category},
-        };
+        const nlohmann::json ov = buildPresetOverrideJson(wf);
         cfg.set(presetOverridePointer(canonicalId), ov);
         if (isTranslateInPlacePresetId(canonicalId)) {
             cfg.set(kTranslateInPlaceHotkeyPath, wf.hotkey);
@@ -1229,6 +1383,9 @@ bool ActionPipelineEngine::saveUserWorkflow(const WorkflowDefinition& wfInput, s
             if (removedLegacy) {
                 cfg.set("/workflows/items", cleaned);
             }
+        }
+        if (wf.enabled && !wf.mouseDragTrigger.empty()) {
+            clearDuplicateMouseDragTriggers(cfg, canonicalId, wf.mouseDragTrigger);
         }
         notifyWorkflowsChanged();
         return true;
@@ -1255,6 +1412,9 @@ bool ActionPipelineEngine::saveUserWorkflow(const WorkflowDefinition& wfInput, s
         rebuilt.push_back(workflowToJson(wf));
     }
     cfg.set("/workflows/items", rebuilt);
+    if (wf.enabled && !wf.mouseDragTrigger.empty()) {
+        clearDuplicateMouseDragTriggers(cfg, wf.id, wf.mouseDragTrigger);
+    }
     notifyWorkflowsChanged();
     return true;
 }
@@ -1300,13 +1460,8 @@ bool ActionPipelineEngine::setWorkflowHotkey(
     const std::string trimmedHotkey = trimWhitespace(hotkey);
     auto& cfg = ConfigManager::instance();
     if (wf.builtinPreset) {
-        nlohmann::json ov{
-            {"enabled", wf.enabled},
-            {"hotkey", trimmedHotkey},
-            {"mouseDragTrigger", normalizeMouseDragTrigger(wf.mouseDragTrigger)},
-            {"category", normalizeCategory(wf.category)},
-        };
-        cfg.set(presetOverridePointer(wf.id), ov);
+        wf.hotkey = trimmedHotkey;
+        cfg.set(presetOverridePointer(wf.id), buildPresetOverrideJson(wf));
         if (isTranslateInPlacePresetId(wf.id)) {
             cfg.set(kTranslateInPlaceHotkeyPath, trimmedHotkey);
         } else if (isZhConvertPresetId(wf.id)) {
@@ -1429,7 +1584,9 @@ nlohmann::json ActionPipelineEngine::getCapabilitiesJson() const {
         {"inputs", std::move(inputs)},
         {"steps", std::move(steps)},
         {"outputs", std::move(outputs)},
-        {"mouseDragTriggers", {"", "alt+right", "ctrl+right", "shift+right", "ctrl+alt+left", "x1", "x2"}},
+        {"mouseDragTriggers", kRecommendedMouseDragTriggers},
+        {"mouseDragModifiers", {"ctrl", "alt", "shift"}},
+        {"mouseDragButtons", {"left", "right", "middle", "x1", "x2"}},
     };
 }
 
@@ -1465,7 +1622,7 @@ nlohmann::json ActionPipelineEngine::buildCatalogJson() const {
                    "lua_inline", "external_script"}},
         {"outputs", {"replace_inplace", "popup_translate", "open_translator", "copy_clipboard",
                      "web_search", "pin_clipboard", "send_to_todo", "save_file", "toast", "silent"}},
-        {"mouseDragTriggers", {"", "alt+right", "ctrl+right", "shift+right", "ctrl+alt+left", "x1", "x2"}},
+        {"mouseDragTriggers", kRecommendedMouseDragTriggers},
         {"capabilities", getCapabilitiesJson()},
         {"detectedInterpreters", std::move(interpreters)},
         {"superPanelBuiltins", buildSuperPanelBuiltinsJson(isZh)},

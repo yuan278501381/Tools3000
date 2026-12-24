@@ -96,6 +96,16 @@ struct MacroSequenceSpec {
     std::vector<MacroStepSpec> steps;
 };
 
+/// 零副作用真实 Rust 引擎单次按键探测结果（供单元测试与诊断精确断言优先级与目标）
+struct RemapProbeResult {
+    bool consumed = false;
+    uint8_t actionKind = 0;
+    uint8_t targetMods = 0;
+    uint32_t targetVk = 0;
+    uint32_t payloadIndex = 0;
+    std::string text;
+};
+
 class KeyboardRemapper {
 public:
     static KeyboardRemapper& instance();
@@ -148,6 +158,16 @@ public:
     static nlohmann::json normalizeProgramSpecJson(const nlohmann::json& rawProg, const std::string& fallbackPath = {});
     static ProgramLaunchSpec parseProgramSpecJson(const nlohmann::json& rawProg, const std::string& fallbackPath = {});
 
+    /// 应用/分组方案绑定进程名数组归一化（优先 processNames[]，空或缺失回退旧单字段 processName；小写去路径去重保序）
+    static std::vector<std::string> normalizeProfileProcessNames(const nlohmann::json& profileJson);
+
+    /// 零副作用探测真实 Rust 状态机在指定前台进程与修饰键下的裁决结果（不注入任何 OS 按键）
+    RemapProbeResult probeKeyForTesting(
+        uint32_t vk,
+        uint8_t modsMask,
+        const std::string& fgExe,
+        bool viaCapsLayer = false);
+
     /// 多步键序宏纯函数解析、序列化与摘要格式化（供持久化与离线单元测试 100% 覆盖）
     static std::vector<MacroStepSpec> parseMacroStepsJson(const nlohmann::json& rawSteps);
     static nlohmann::json serializeMacroStepsJson(const std::vector<MacroStepSpec>& steps);
@@ -181,8 +201,12 @@ public:
         void reset() noexcept;
     };
 
-    /// 键名 <-> Windows 虚拟键码转换辅助（供单元测试与配置校验复用）
+    /// 键名 <-> Windows 虚拟键码转换辅助（含 F13-F24 全量支持，供单元测试与配置校验复用）
     static uint32_t parseKeyNameToVk(const std::string& keyName);
+    static std::string formatVkToKeyName(uint32_t vk);
+    static bool isExtendedFunctionKeyVk(uint32_t vk) noexcept;
+    static bool isInternalInjectedExtraInfo(ULONG_PTR extraInfo) noexcept;
+    static bool shouldAcceptLowLevelKeyEvent(const KBDLLHOOKSTRUCT& data) noexcept;
     static bool parseComboString(const std::string& comboStr, uint8_t& outMods, uint32_t& outVk);
     static bool isOsProtectedCombo(uint8_t mods, uint32_t vk) noexcept;
     static std::optional<tools3000::core::BuiltinCommand> parseBuiltinCommandValue(const std::string& raw) noexcept;

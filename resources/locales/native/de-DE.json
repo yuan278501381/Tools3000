@@ -1947,5 +1947,22 @@
   "Recognized {0} chars, but clipboard copy failed": "{0} Zeichen erkannt, aber Kopieren in die Zwischenablage fehlgeschlagen",
   "Gesture Drawn Region": "Gesten-Zeichenbereich",
   "Draw-to-Select Screenshot": "Screenshot nach Gestenrahmen",
-  "Draw-to-OCR Silent Copy": "Stille OCR-Kopie nach Gestenrahmen"
+  "Draw-to-OCR Silent Copy": "Stille OCR-Kopie nach Gestenrahmen",
+  "Recovered {0} pin(s) from unexpected shutdown": "{0} Pin(s) nach unerwartetem Beenden wiederhergestellt",
+  "Restored unfinished Recording Studio session": "Unabgeschlossene Aufnahmestudio-Sitzung wiederhergestellt",
+  "原位翻译||Translate": "Direktübersetzung",
+  "译文||Translate": "Übersetzung",
+  "原文||Original": "Original",
+  "翻译中...||Translating...": "Übersetze...",
+  "Translating current text...": "Aktueller Text wird übersetzt...",
+  "Showing translation — click to view original": "Übersetzung aktiv — klicken für Originaltext",
+  "Translate text in place": "Text direkt übersetzen",
+  "Translating text...": "Text wird übersetzt...",
+  "Switched to original": "Auf Original umgeschaltet",
+  "Showing translation": "Übersetzung wird angezeigt",
+  "Translation failed": "Übersetzung fehlgeschlagen, bitte erneut versuchen",
+  "No text to translate": "Kein Text zum Übersetzen",
+  "Text translation failed — please retry or test connection in Settings": "Textübersetzung fehlgeschlagen — bitte erneut versuchen oder Verbindung in den Einstellungen testen",
+  "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Buchstaben-, Ziffern- und Symboltasten können nicht allein belegt werden; kombiniere sie mit Strg, Alt, Win oder Umschalt",
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Kürzel nur mit Umschalt stören die normale Eingabe; kombiniere sie mit Strg, Alt, Win oder bestätige die erzwungene Belegung"
 }

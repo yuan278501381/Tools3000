@@ -7,6 +7,7 @@
 #include <mutex>
 #include <queue>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include <windows.h>
@@ -23,6 +24,14 @@ public:
     bool showAsync(std::wstring path, int screenX, int screenY, bool extendedVerbs);
     bool showDirect(std::wstring path, int screenX = -1, int screenY = -1, bool extendedVerbs = false);
     void shutdown();
+
+    /// 在短命隔离 Worker (`--worker=shell-menu`) 当前线程中运行完整原生右键菜单会话，
+    /// 复用唯一 STA IContextMenu/2/3 与降级自愈菜单实现，用完即退 100% 释放外壳扩展 DLL。
+    static bool runStandaloneMenuSessionInCurrentThread(const std::wstring& path,
+                                                        int screenX = -1,
+                                                        int screenY = -1,
+                                                        bool extendedVerbs = false,
+                                                        std::string_view themeMode = "");
 
 private:
     ShellContextMenuService();

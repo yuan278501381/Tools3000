@@ -168,6 +168,9 @@ void PinWindow::beginModuleShutdown() noexcept {
 }
 
 void PinWindow::notifyCursorRestOnHwnd(HWND targetHwnd) {
+    if (configuredToolbarTriggerMode() != PinToolbarTriggerMode::Hover) {
+        return;
+    }
     if (!targetHwnd || !IsWindow(targetHwnd) || !IsWindowVisible(targetHwnd)) {
         return;
     }
@@ -338,6 +341,7 @@ bool PinWindow::compressCpuImagesToCold() {
 
 void PinWindow::enterHiddenDormantState() {
     m_trackingMouseLeave = false;
+    m_clickToolbarPinned = false;
     stopGifAnimTimer();
     if (m_hwnd) {
         KillTimer(m_hwnd, kTimerIdColorToast);
@@ -568,6 +572,7 @@ void PinWindow::close() {
         clearTextReplaceToolbarRects();
     }
     pushSnapshotToRecycleBin();
+    m_clickToolbarPinned = false;
     PinContextMenu::instance().dismiss();
     if (m_hwnd) {
         if (PinNotePopup::instance().isOwnedBy(m_hwnd)) PinNotePopup::instance().close(false);
@@ -738,6 +743,32 @@ PinHoverToolbarOptions PinWindow::configuredHoverToolbarOptions() noexcept {
     return opts;
 }
 
+PinToolbarTriggerMode PinWindow::configuredToolbarTriggerMode() noexcept {
+    const std::string raw = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/capture/pinToolbarTriggerMode", "hover");
+    return parsePinToolbarTriggerMode(raw);
+}
+
+void PinWindow::dismissClickToolbar(bool triggerRender) {
+    const bool wasPinned = m_clickToolbarPinned;
+    m_clickToolbarPinned = false;
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        const auto& bar = PinFloatingBarWindow::instance();
+        if (bar.isVisibleFor(m_hwnd) && bar.activeKind() == PinFloatingBarKind::HoverToolbar) {
+            PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+        }
+        if (wasPinned && triggerRender) {
+            render();
+        }
+    }
+}
+
+bool PinWindow::shouldCollapseClickToolbarAfterButton(int btnId) noexcept {
+    static_assert(kPinBtnFold == 0 && kPinBtnEdit == 3 && kPinBtnClose == 8 &&
+                  kPinBtnCrop == 40 && kPinBtnNote == 42);
+    return shouldCollapseClickToolbarAfterPinButton(btnId);
+}
+
 bool PinWindow::isDragFirstInteractionMode() noexcept {
     const std::string mode = tools3000::core::ConfigManager::instance().get<std::string>(
         "/capture/pinInteractionMode", "text_first");
@@ -758,14 +789,16 @@ bool PinWindow::globalShowShadow() {
     return tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true);
 }
 
-void PinWindow::setGlobalShowShadow(bool show) {
+void PinWindow::setGlobalShowShadow(bool show, bool persistToConfig) {
     const bool prevShadow = s_globalShowShadow.load(std::memory_order_acquire);
     const bool anyPinDiffers = std::any_of(s_instances.begin(), s_instances.end(), [show](const auto& pin) {
         return pin && pin->isAlive() && pin->m_showShadow != show;
     });
     if (prevShadow == show && globalShowShadow() == show && !anyPinDiffers) return;
     s_globalShowShadow.store(show, std::memory_order_release);
-    tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowShadow", show);
+    if (persistToConfig) {
+        tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowShadow", show);
+    }
     for (auto& pin : s_instances) {
         if (!pin || !pin->isAlive()) continue;
         pin->m_showShadow = show;
@@ -778,6 +811,7 @@ void PinWindow::setGlobalShowShadow(bool show) {
         }
     }
     syncPinZOrderPool();
+    if (!s_instances.empty()) PinSessionStore::instance().scheduleSave();
     LOG_INFO("PinWindow: global showShadow set to {}", show ? "true" : "false");
 }
 
@@ -803,7 +837,7 @@ bool PinWindow::defaultShowBorderForNewPin() noexcept {
     return isPinBorderEnabled() && pinBorderStyle() != PinBorderStyle::None;
 }
 
-void PinWindow::setGlobalShowBorder(bool show) {
+void PinWindow::setGlobalShowBorder(bool show, bool persistToConfig) {
     const bool effectiveShow = show && (pinBorderStyle() != PinBorderStyle::None);
     const bool prevBorder = s_globalShowBorder.load(std::memory_order_acquire);
     const bool anyPinDiffers = std::any_of(s_instances.begin(), s_instances.end(), [effectiveShow](const auto& pin) {
@@ -811,7 +845,9 @@ void PinWindow::setGlobalShowBorder(bool show) {
     });
     if (prevBorder == show && isPinBorderEnabled() == show && !anyPinDiffers) return;
     s_globalShowBorder.store(show, std::memory_order_release);
-    tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowBorder", show);
+    if (persistToConfig) {
+        tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowBorder", show);
+    }
     for (auto& pin : s_instances) {
         if (!pin || !pin->isAlive()) continue;
         pin->m_showBorder = effectiveShow;
@@ -824,6 +860,7 @@ void PinWindow::setGlobalShowBorder(bool show) {
         }
     }
     syncPinZOrderPool();
+    if (!s_instances.empty()) PinSessionStore::instance().scheduleSave();
     LOG_INFO("PinWindow: global showBorder set to {} (effective={})",
              show ? "true" : "false", effectiveShow ? "true" : "false");
 }
@@ -843,6 +880,7 @@ void PinWindow::syncGlobalBorderStyle() {
         }
     }
     syncPinZOrderPool();
+    if (!s_instances.empty()) PinSessionStore::instance().scheduleSave();
     LOG_INFO("PinWindow: synced global borderStyle='{}' (effectiveShowBorder={})",
              pinBorderStyleToString(style), effectiveShow ? "true" : "false");
 }
@@ -850,10 +888,10 @@ void PinWindow::syncGlobalBorderStyle() {
 void PinWindow::syncGlobalVisualsFromConfig(bool syncShadow, bool syncBorder, bool syncBorderStyle) {
     auto& cfg = tools3000::core::ConfigManager::instance();
     if (syncShadow) {
-        setGlobalShowShadow(cfg.get<bool>("/capture/pinShowShadow", true));
+        setGlobalShowShadow(cfg.get<bool>("/capture/pinShowShadow", true), /*persistToConfig=*/false);
     }
     if (syncBorder) {
-        setGlobalShowBorder(cfg.get<bool>("/capture/pinShowBorder", true));
+        setGlobalShowBorder(cfg.get<bool>("/capture/pinShowBorder", true), /*persistToConfig=*/false);
     }
     if (syncBorderStyle) {
         syncGlobalBorderStyle();
@@ -1360,8 +1398,12 @@ void PinWindow::ensureExplicitGroupCreated(int groupId) noexcept {
 
 void PinWindow::refreshAllVisualsAndGroupBar() {
     PinGroupPalette::ensureLoadedFromConfig();
+    const PinToolbarTriggerMode triggerMode = configuredToolbarTriggerMode();
     for (auto& pin : s_instances) {
         if (!pin || !pin->isAlive() || !pin->m_hwnd) continue;
+        if (triggerMode != PinToolbarTriggerMode::Click) {
+            pin->m_clickToolbarPinned = false;
+        }
         if (pin->m_folded) {
             RECT curRc{};
             GetWindowRect(pin->m_hwnd, &curRc);
@@ -2027,6 +2069,9 @@ void PinWindow::setClickThrough(bool enable) {
     else        ex &= ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
     SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex);
     m_clickThrough = enable;
+    if (enable) {
+        m_clickToolbarPinned = false;
+    }
     if (!enable) {
         SetWindowPos(m_hwnd, m_alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
                      0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
@@ -3272,6 +3317,7 @@ void PinWindow::startCropMode() {
     }
     stopZoomAnimation(true);
     clearTextSelection();
+    m_clickToolbarPinned = false;
     PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
     PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     m_cropMode = true;

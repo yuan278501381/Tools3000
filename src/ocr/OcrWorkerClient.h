@@ -15,6 +15,7 @@
 #define TOOLS3000_OCR_OCRWORKERCLIENT_H
 
 #include "capture/CaptureWorkerCommon.h"
+#include "core/utils/ReapableThreadSlot.h"
 #include "ocr/DeepOcrEngine.h"
 #include "ocr/OcrComputePolicy.h"
 
@@ -157,7 +158,7 @@ private:
     int m_idleSecondsOverride = 0;
 
     std::mutex m_prewarmMutex;
-    std::jthread m_prewarmThread;
+    tools3000::core::ReapableThreadSlot m_prewarmThread;
     std::atomic<bool> m_prewarmInFlight{false};
 };
 

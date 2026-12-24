@@ -1127,16 +1127,7 @@ void ScreenRecorder::requestSnapshot() {
 }
 
 void ScreenRecorder::waitForAsyncStop() {
-    std::thread workerToJoin;
-    {
-        std::lock_guard lock(m_stopThreadMutex);
-        if (m_stopThread.joinable() && std::this_thread::get_id() != m_stopThread.get_id()) {
-            workerToJoin = std::move(m_stopThread);
-        }
-    }
-    if (workerToJoin.joinable()) {
-        workerToJoin.join();
-    }
+    m_stopThread.join();
 }
 
 void ScreenRecorder::freezeCaptureImmediately() noexcept {
@@ -1171,8 +1162,7 @@ bool ScreenRecorder::stopRecordingAsync(AsyncStopCallback onComplete) {
 
     waitForAsyncStop();
     try {
-        std::lock_guard lock(m_stopThreadMutex);
-        m_stopThread = std::thread([this, cb = std::move(onComplete)]() mutable {
+        m_stopThread.start([this, cb = std::move(onComplete)]() mutable {
             tools3000::core::TraceId::Scope traceScope;
             std::string savedPath;
             RecordStats finalStats{};
@@ -1204,11 +1194,7 @@ bool ScreenRecorder::stopRecordingAsync(AsyncStopCallback onComplete) {
 
 std::string ScreenRecorder::stopRecording() {
     // 若由外部线程调用同步 stopRecording() 且已有异步收尾线程正在运行，等待其完成并返回结果
-    bool inAsyncStopThread = false;
-    {
-        std::lock_guard lock(m_stopThreadMutex);
-        inAsyncStopThread = (m_stopThread.joinable() && std::this_thread::get_id() == m_stopThread.get_id());
-    }
+    const bool inAsyncStopThread = m_stopThread.isCurrentThread();
     if (!inAsyncStopThread && m_stopping.load(std::memory_order_acquire)) {
         waitForAsyncStop();
         return m_lastAsyncCompletedPath;

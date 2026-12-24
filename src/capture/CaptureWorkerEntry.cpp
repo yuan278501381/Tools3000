@@ -15,10 +15,14 @@
 #include "capture/RecordEncodeWorker.h"
 #include "capture/StudioExportWorker.h"
 #include "core/plugin/IPlugin.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "ocr/OcrWorkerHost.h"
+
+#include <opencv2/core/utility.hpp>
 
 #include <array>
 #include <string_view>
+#include <thread>
 
 namespace {
 
@@ -47,6 +51,11 @@ extern "C" PLUGIN_API int Tools3000RunCaptureWorker(int argc, const wchar_t* con
     }
     for (const auto& strategy : kWorkerStrategies) {
         if (strategy.mode == mode && strategy.handler != nullptr) {
+            const auto role = (mode == tools3000::worker::Constants::kModeOcr)
+                ? tools3000::core::OpenCvConcurrencyRole::OcrWorkerProcess
+                : tools3000::core::OpenCvConcurrencyRole::MainHostDesktop;
+            cv::setNumThreads(tools3000::core::resolveOpenCvThreadLimit(
+                std::thread::hardware_concurrency(), role));
             return strategy.handler(argc, argv);
         }
     }

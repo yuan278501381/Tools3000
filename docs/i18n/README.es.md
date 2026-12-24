@@ -4,365 +4,185 @@
 
 # Tools3000
 
-**Suite de productividad nativa todo-en-uno y ultraligera para Windows**
+**Suite de productividad de escritorio todo-en-uno, ligera y 100% puramente nativa para Windows — construida en C++20 y Rust (GPUI 0.3 / Slint / Direct2D), cero Electron y cero WebView2**
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Português (Brasil)](README.pt-BR.md) · **Español**<br />
 [Deutsch](README.de.md) · [Français](README.fr.md) · [Polski](README.pl.md) · [Türkçe](README.tr.md) · [Tiếng Việt](README.vi.md) · [Italiano](README.it.md) · [Bahasa Indonesia](README.id.md) · [العربية](README.ar.md)
 
 [![Release](https://img.shields.io/github/v/release/yuan278501381/Tools3000?style=flat-square&label=Release&color=2563EB)](https://github.com/yuan278501381/Tools3000/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/yuan278501381/Tools3000/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/yuan278501381/Tools3000/actions/workflows/ci.yml)
 [![Stars](https://img.shields.io/github/stars/yuan278501381/Tools3000?style=flat-square&color=F59E0B)](https://github.com/yuan278501381/Tools3000/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/yuan278501381/Tools3000/total?style=flat-square&color=0EA5E9)](https://github.com/yuan278501381/Tools3000/releases)
 [![Awesome GPUI](https://img.shields.io/badge/Awesome-GPUI-6366F1?style=flat-square)](https://zed-industries.github.io/awesome-gpui/?q=Tools3000)
+[![Glama MCP](https://glama.ai/mcp/servers/yuan278501381/Tools3000/badges/score.svg)](https://glama.ai/mcp/servers/yuan278501381/Tools3000)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20%2F%20Server-0F172A?style=flat-square)](#descarga-e-instalación)
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#descarga-e-instalación)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[Sitio Web Oficial](https://tools3000.org/)** · **[Comparativa y Benchmarks](https://tools3000.org/compare.html?lang=en)** · **[Descargar última versión](#descarga-e-instalación)** · [Vista general](#vista-general) · [Demostraciones](#demostraciones) · [Seguridad y verificación](#verificación-de-seguridad-y-confianza) · [Por qué lo creé](#por-qué-creé-tools3000) · [Qué reemplaza](#qué-reemplaza-tools3000) · [Contribuir](#comentarios-y-cocreación) · [Guía para desarrolladores](../DEVELOPER.md)
+**[Sitio Web Oficial](https://tools3000.org/)** · **[Comparativa y Benchmarks](https://tools3000.org/compare.html?lang=en)** · **[Descargar Última Versión](#descarga-e-instalación)** · **[Catálogo Completo (28 Herramientas y 15 Demos)](../FEATURES.md)** · **[Preguntas Frecuentes FAQ](#preguntas-frecuentes-faq)** · [Privacidad](../PRIVACY.md) · [Guía para Desarrolladores](../DEVELOPER.md)
 
 </div>
 
 <br />
 
-Tools3000 integra en una sola aplicación nativa para Windows las herramientas esenciales de uso diario: **búsqueda instantánea de archivos, apps, comandos del sistema y marcadores con iconos reales de cada sitio (con Live Watch, 3 modos de RAM y CLI / MCP), búsqueda de contenido en documentos, portapapeles que sobrevive a reinicios, búsqueda inline en diálogos Abrir/Guardar, desbloqueo de archivos ocupados, captura con desplazamiento, anotación precisa de capturas, fijación en pantalla con grupos de pines, OCR sin conexión en 8 idiomas y traducción limpia in situ, grabación de pantalla con Estudio de zoom automático (MP4, GIF para mensajería y WebP animado), gestos globales de ratón y visor ligero Picasa en Rust**. Funciona localmente en lo esencial, sin rastreo personal ni anuncios, admite rutas y nombres de usuario con tildes, ñ u otros alfabetos, consume apenas una docena de MB de RAM en reposo (con modo reposo de 0 MB para el servicio de búsqueda) y funciona tanto en PCs personales (`x64` y `ARM64`) como en entornos Windows Server multiusuario.
+Tools3000 unifica **búsqueda instantánea en NTFS y recursos compartidos SMB/NAS/UNC y puntos de montaje para archivos, apps, comandos, marcadores, búsqueda Web y Centro de Inicio Rápido (además de IPC de Everything en Directory Opus 13, escritura directa para buscar en el Explorador, CLI y MCP de IA local), búsqueda de contenido en documentos, vista previa QuickLook nativa (Explorador / DOpus 13 / 360 Desktop), historial persistente del portapapeles con Papelera, To Do nativo con planificación por IA, Traductor independiente multimotor, Flujos de Acción 2.0 y Super Panel por aplicación (disparo directo al soltar la selección de región y disparadores transparentes `Alt + Arrastre Izquierdo`), Expansor de Texto con comodines/regex y ejecución de scripts, Gestor de Ventanas opcional (SnapZones / Workspaces / Alt+Tab Fluent), Remapeador de Ratón y Teclado (con grupos multi-app y `F13–F24`), salto rápido en cuadros de diálogo de archivo (incluido WPS), Desbloqueo de Archivos sin residencia en memoria, Captura con Desplazamiento 2.0 (retroceso y relleno bidireccional/omnidireccional) y Mesa de Collage, anotación precisa y pines de 120Hz (con reproducción GIF y reanotación in situ), OCR sin conexión en 50 idiomas y traducción 1:1 in situ, Estudio de grabación con zoom automático, gestos globales de ratón/rocker y Esquinas Activas de 8 zonas en varios monitores, y un visor de fotos Picasa independiente en Rust `<2 MB` opcional** en una sola suite nativa cohesionada para Windows. Construido 100% de forma nativa sobre **C++20 + Rust (GPUI 0.3 / Slint / Direct2D)** con **cero Electron y cero sobrecarga de WebView2**, alojamiento de UI Medium-IL con privilegios mínimos, aislamiento fuera de proceso ante fallos de Shell/COM, recuperación automática ante cierres en pines y Estudio, Modo Portátil real sin fugas, interfaz en 16 idiomas (incluido árabe RTL) y soporte total para `x64` / `ARM64` y Windows Server multisesión.
+
+> **Instalación Rápida** — Descarga **[Instalador `.exe` / Portátil `.zip` (Última Versión)](https://github.com/yuan278501381/Tools3000/releases/latest)** o instala mediante **Scoop** (manifiesto `winget install Yy1.Tools3000` incluido en [`packaging/winget/`](../../packaging/winget/)):
+> ```powershell
+> scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop install tools3000/tools3000
+> ```
 
 ---
 
-## Vista general
+## De un Vistazo
 
 <p align="center">
-  <img src="https://assets.tools3000.org/images/es-ES/feature_bento_overview.png" alt="Resumen de las 15 Herramientas Principales de Tools3000" width="100%" />
+  <img src="https://assets.tools3000.org/images/es-ES/feature_bento_overview.png" alt="Resumen de Capacidades Clave de Tools3000" width="100%" />
 </p>
+
+## Capacidades Clave y Demos en Vivo
+
+| Dominio | Capacidades Puramente Nativas Incluidas (Cada Módulo Se Activa/Desactiva por Separado) |
+| :--- | :--- |
+| **Búsqueda y Vista Previa** | `Alt + Space` / `Win + S` búsqueda nivel Everything en NTFS + **SMB/NAS/UNC y puntos de montaje**, **IPC de Directory Opus 13**, Centro de Inicio Rápido, escribir para buscar en el Explorador, escaneo de texto completo `content:` en Rust SIMD, marcadores offline con Favicon real, QuickLook nativo GPUI con `Space` (Explorador / DOpus 13 / 360 Desktop), salto `Ctrl + G` en diálogos de archivo (incl. WPS) y CLI MCP de IA local de 350 KB |
+| **Captura, Pines y Estudio** | `F1` anotación con ajuste inteligente (Flechas Sólidas y Huecas, Borrador Inteligente, marcos Beauty Shells de línea fina/borde rasgado, UI de cristal esmerilado), **Captura con Desplazamiento 2.0** (vertical/horizontal/omnidireccional con retroceso y radar de vista) y **Mesa de Collage**, `F3` pines 120Hz sin bordes/agrupados (reanotación in situ, zoom 1% con `Alt+Rueda`, reproducción GIF, recuperación tras fallos y papelera `Shift+F3`), Estudio auto-zoom sin marca de agua (MP4 / GIF / WebP) |
+| **OCR y Traducción** | OCR offline local PP-OCRv6 en 50 idiomas (degradación automática en GPU lenta, tablas Markdown/CSV, traducción en 1 clic en el panel de texto y OCR Vision multimodal opcional), traducción limpia 1:1 in situ sobre la captura, más Traductor GPUI independiente multimotor (`Alt + Shift + T`: Claude / BYOK / Ollama / Glosario / Anki) |
+| **Flujos, Portapapeles y Entrada** | **Flujos de Acción 2.0** y **Super Panel por aplicación** (disparo directo al soltar la región, disparadores transparentes `Alt + Arrastre Izquierdo` y sandbox en vivo), `Alt + V` / `Win + V` portapapeles Rust de 5.000 elementos (Papelera y densidad por categoría), To Do nativo (`Alt + Shift + D`, planificación IA y sincronización MS To Do), **Expansor de Texto** (15 macros, comodines/regex y ejecución de scripts), gestos globales de ratón/rocker, **Esquinas Activas de 8 zonas**, **Remapeador de Ratón y Teclado** (grupos multi-app y `F13–F24`) |
+| **Ventanas, Resiliencia y Visor** | Gestor de Ventanas opcional Rust + Slint (SnapZones + cambio de diseño con rueda, Workspaces verificados, Fluent `Alt+Tab` / ``Alt+` `` — 0 RAM apagado), **UI Medium-IL + aislamiento Shell/COM fuera de proceso + Modo Portátil real**, Desbloqueo de Archivos sin proceso residente, zoom en vivo 2.2x `Doble Ctrl` y Keycast, Visor Picasa Rust independiente `<2 MB` (con impresión nativa) |
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="https://assets.tools3000.org/images/es-ES/search_demo.webp" alt="Búsqueda instantánea y vista previa QuickLook con Espacio" width="100%" /><br />
+      <sub><b>Búsqueda Instantánea y QuickLook Nativo</b> · Archivos, apps, marcadores offline y Búsqueda Web</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="https://assets.tools3000.org/images/es-ES/ocr_live_text_demo.webp" alt="OCR sin conexión en 50 idiomas y Texto Vivo" width="100%" /><br />
+      <sub><b>OCR Sin Conexión en 50 Idiomas y Texto Vivo</b> · Selecciona, anota, CSV de tablas y OCR Vision</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="https://assets.tools3000.org/images/es-ES/translate_demo.webp" alt="Traducción 1:1 limpia in situ sobre capturas de pantalla" width="100%" /><br />
+      <sub><b>Traducción 1:1 In Situ y Multimotor</b> · Superposición segura para código + ventana GPUI independiente</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="https://assets.tools3000.org/images/es-ES/screen_recording_demo.webp" alt="Grabador de pantalla y Estudio con zoom automático" width="100%" /><br />
+      <sub><b>Grabador de Pantalla y Estudio Auto-Zoom</b> · Zoom elástico al cursor, MP4, GIF compacto y WebP</sub>
+    </td>
+  </tr>
+</table>
+
+> **Explora el Escaparate Completo**: Consulta **las 15 demos animadas en vivo, los detalles de los 17 módulos, atajos predeterminados, rutas de datos locales y la matriz completa de sustitución de 28 funciones** en **[docs/FEATURES.md](../FEATURES.md)**.
+
+<details>
+<summary><b>Resumen Rápido: 10 Utilidades Clásicas Reemplazadas y Límites Honestos</b> (Matriz completa de 28 elementos en docs/FEATURES.md)</summary>
+<br />
+
+| Utilidad Clásica | Cubierto por Tools3000 (GPL-3.0) | Cuándo Conservar la Herramienta Dedicada |
+| :--- | :--- | :--- |
+| **Everything** | `Alt+Space` / `Win+S` indexación NTFS MFT/USN + **SMB/NAS/UNC y puntos de montaje**, **IPC Directory Opus 13**, fonética, `bm:`, `content:` y MCP de 350 KB (`DEMAND_START`) | Servidor LAN HTTP/ETP, listas EFU o preindexación de EXIF/hashes |
+| **Ditto / Win+V** | `Alt+V` / `Win+V` historial Rust de 5.000 elementos, **deshacer con Papelera**, pegado combinado, grupos, densidad por categoría y pegado al renombrar sin perder foco | Sincronización LAN P2P Friends o hooks ChaiScript |
+| **Snipaste / PixPin** | `F1` anotación (Beauty Shells fina/rasgada), **Captura con Desplazamiento 2.0 (retroceso omnidireccional)**, **Mesa de Collage**, `F3` pines 120Hz sin bordes/agrupados (reedición in situ, GIF, recuperación tras fallos), OCR de 50 idiomas y traducción 1:1 | Paridad macOS/Linux, OCR a Word/LaTeX o cadenas CLI personalizadas de captura |
+| **WGestures / StrokesPlus** | Arrastre con botón derecho, **captura de caja delimitadora** y gestos rocker de 3 posiciones, bypass 0ms en 33 apps CAD/3D, **Esquinas Activas de 8 zonas**, rueda en borde y Lua `t3k.*` | Bordes de fricción multimodales por toque/trazo |
+| **ShareX / FocuSee** | Grabación sin marcas de agua, Keycast y Estudio auto-zoom fluido con **recuperación ante fallos** (MP4 / GIF / WebP) | 80+ hosts de subida automática, recorte IA de cámara web PiP/teleprompter o enlaces de vídeo en la nube |
+| **Picasa / FastStone** | Visor independiente Rust+D2D `<2 MB` opcional (41 formatos, 4K HiDPI, **impresión nativa**, OCR `Ctrl+Shift+O`) | Gestión completa de catálogos de álbumes, reconocimiento facial o edición RAW por lotes |
+| **Listary / File Locksmith** | `Ctrl+G` / `Ctrl+Shift+G` salto en Abrir/Guardar, **WPS** y WinRAR, **escribir para buscar en el Explorador** y Centro de Inicio Rápido; Desbloqueo de Archivos con 0 RAM | Ecosistema completo de plugins externos de Listary o forense de handles en controlador de kernel |
+| **Espanso / Snippets AHK** | Expansor de Texto visual GUI (15 macros, **disparadores comodín/regex y ejecución stdout de scripts**, equivalencia de puntuación CJK, omisión en gestores de contraseñas) | Formularios YAML interactivos o sincronización de configuración entre Linux/macOS |
+| **PowerToys (Ventanas/Peek)** | SnapZones opcional Rust+Slint (cambio por rueda), Workspaces verificados, Fluent `Alt+Tab` y GPUI QuickLook (**Explorador / DOpus 13 / 360 Desktop**) | Herramientas operativas de nicho de PowerToys (MWB, Hosts/Env) o gestores tiling tipo i3 |
+| **AutoHotkey / CapsLock+** | **Remapeador visual de Ratón y Teclado** opcional (**grupos multi-app**, `F13–F24`, capa `Caps+IJKL`) y **flujos directos `Alt+Arrastre`** (0 hooks apagado) | Lenguajes completos de macros programables o remapeo en firmware QMK/VIA |
+
+</details>
 
 ---
 
-## Comparativa real de rendimiento y memoria
+## Benchmarks en Hardware Real
 
-1 micronúcleo nativo en C++20 + Rust frente a 8 utilidades independientes — **40 pruebas aisladas en hardware real con Windows 11** y **3,08 millones de archivos NTFS** (divulgación transparente de Private WS, Private Commit y VRAM):
+Un micronúcleo nativo C++20 + Rust frente a 8 utilidades independientes — medido en **40 ejecuciones aisladas en hardware real Windows 11** sobre **3,08 millones de archivos NTFS reales** con transparencia total en Private WS, Private Commit y GPU VRAM:
 
 <p align="center">
   <img src="https://assets.tools3000.org/images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
-> **Explorar de forma interactiva**: Abre la **[Comparativa de 11 herramientas y calculadora de RAM (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=en)**, consulta los **[picos de carga real y la tabla de sustitución](#qué-reemplaza-tools3000)** o lee el **[informe completo de 40 pruebas](../BENCHMARK_AND_COMPARISON.md)**.
-
----
-
-## Demostraciones
-
-<table>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/search_demo.webp" alt="Búsqueda instantánea de archivos, apps, comandos y marcadores con Favicon y vista previa con Espacio" width="100%" /><br />
-      <sub><b>Búsqueda Instantánea y Vista Previa</b> · Apps, marcadores con Favicons reales, Live Watch y vista previa de ZIP y fuentes con Espacio</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/ocr_live_text_demo.webp" alt="OCR sin conexión en 8 idiomas, selección y edición directa" width="100%" /><br />
-      <sub><b>OCR Sin Conexión en 8 Idiomas</b> · Detecta idiomas automáticamente offline; copia, subraya con línea ondulada o edita en el sitio</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/scroll_capture_demo.webp" alt="Captura con desplazamiento automático y recorte no destructivo" width="100%" /><br />
-      <sub><b>Captura con Desplazamiento</b> · Unión automática con vista previa en vivo y recorte no destructivo</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/screen_recording_demo.webp" alt="Grabación de pantalla y Estudio con zoom automático" width="100%" /><br />
-      <sub><b>Grabación y Estudio Auto-Zoom</b> · Zoom inteligente en clics y exportación a MP4, GIF y WebP animado</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/content_search_demo.webp" alt="Búsqueda en contenido de documentos con copia en un clic" width="100%" /><br />
-      <sub><b>Búsqueda de Contenido</b> · Busca dentro de PDF, Word, Excel y código fuente con copia de línea en un clic</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/capture_markup_demo.webp" alt="Anotación precisa con lupa óptica discontinua y mosaico" width="100%" /><br />
-      <sub><b>Anotación Precisa</b> · Ajuste automático a controles, lupa óptica discontinua, mosaico de privacidad y pasos numerados</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/pin_groups_demo.webp" alt="Pines en pantalla con filtrado por grupos y mosaico automático" width="100%" /><br />
-      <sub><b>Pines en Pantalla y Grupos</b> · Fija referencias arriba (F3), filtra por color de grupo y ordena en cuadrícula en un clic</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/mouse_gesture_demo.webp" alt="Gestos globales de ratón y volumen con rueda en el borde" width="100%" /><br />
-      <sub><b>Gestos Globales de Ratón</b> · Cancelar al pausar activo por defecto, cambio inteligente a ventanas abiertas y volumen en el borde</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/translate_demo.webp" alt="Traducción de capturas in situ 1:1 con protección de código" width="100%" /><br />
-      <sub><b>Traducción de Capturas In Situ</b> · Motores gratuitos sin clave + BYOK, superposición limpia 1:1, protección de código y cambio en 0 ms</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/clipboard_demo.webp" alt="Portapapeles persistente con pegado combinado Shift/Ctrl" width="100%" /><br />
-      <sub><b>Portapapeles Persistente (Alt + V)</b> · Persiste tras reinicios, pegado combinado Shift/Ctrl, Rich Text y control en bandeja</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/dialog_enhancer_demo.webp" alt="Asistente de Diálogos con búsqueda inline estilo Listary" width="100%" /><br />
-      <sub><b>Asistente de Diálogos</b> · Búsqueda y salto de carpetas estilo Listary en Abrir/Guardar sin sobrescribir el nombre del archivo</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/file_locksmith_demo.webp" alt="Desbloqueo de Archivos y control rápido en bandeja" width="100%" /><br />
-      <sub><b>Desbloqueo de Archivos</b> · Detecta qué app bloquea un archivo desde el menú contextual, búsqueda o página dedicada y libéralo en 1 clic</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/text_expander_demo.webp" alt="Expansor de Texto Global: expansión instantánea de snippets, macros dinámicas y cero contaminación del historial" width="68%" /><br />
-      <sub><b>Expansor de Texto</b> · Escribe <code>;date</code> o <code>;sig</code> en cualquier app con macros dinámicas, protección de contraseñas y cero contaminación del portapapeles</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/window_manager_demo.webp" alt="Gestor de Ventanas Nativo: SnapZones magnético, captura de Espacios de Trabajo y Alt+Tab Fluent" width="100%" /><br />
-      <sub><b>Gestor de Ventanas (Opcional)</b> · SnapZones magnético 1:1, captura de Espacios con borde rojo y Alt+Tab / Alt+` Fluent (0 VRAM, 0 RAM apagado)</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/caps_layer_demo.webp" alt="CapsLayer: navegación ergonómica con CapsLock + IJKL y perfiles por aplicación" width="100%" /><br />
-      <sub><b>CapsLayer (Opcional)</b> · CapsLock + IJKL para flechas y edición sin mover las muñecas, con perfiles por app (0 hooks apagado)</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/picasa_viewer_demo.webp" alt="Visor Rust &lt;2 MB Independiente (FastStone / Picasa)" width="100%" /><br />
-      <sub><b>Visor de Fotos &lt;2 MB</b> · EXE único sin dependencias ni anuncios · fluidez Picasa, 4K nítido y 41 formatos (RAW/PSD/AVIF/SVG)</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="https://assets.tools3000.org/images/es-ES/presenter_zoom_demo.webp" alt="Ctrl×2 zoom interactivo en vivo, foco y Keycast nativo Direct2D" width="100%" /><br />
-      <sub><b>Zoom en Vivo y Keycast (Ctrl×2)</b> · Zoom 2.2x interactivo donde clics y escritura siguen activos + anillo de foco seguro en PowerPoint</sub>
-    </td>
-  </tr>
-</table>
-
-| Módulo | Qué ofrece |
-| :--- | :--- |
-| **Búsqueda Instantánea de Archivos** | Pulsa `Alt + Space` para buscar entre millones de archivos en ms junto a apps instaladas (`app:`), 37 herramientas de Windows (`cmd:env`, etc.) y marcadores de Edge/Chrome/Brave/Vivaldi (`bm:`/`b:`, mostrando los iconos reales de cada web completamente offline). Incluye **Live Watch**, **3 modos de RAM** (hasta 0 MB en reposo), contador de aperturas, pestañas arrastrables, vista previa con `Space` (Office, PDF, código, CAD, PSD, 3D, archivos ZIP/7Z/RAR, fuentes TTF/OTF y media) y la herramienta CLI/MCP `tools3000-cli.exe` (350 KB). |
-| **Búsqueda de Contenido** | Usa `content:` para buscar directamente dentro de Word, Excel, PDF, PowerPoint, CAD y código fuente con fragmentos resaltados y copia de línea en un clic. |
-| **Portapapeles Persistente** | Abre con `Alt + V` (o desde el menú y panel rápido de la bandeja) manteniendo todo el historial tras reiniciar; muestra iconos reales en color y nombres legibles de las apps de origen, admite arrastrar y pegar en buscadores web, terminales e IDEs de IA, pegado combinado `Shift / Ctrl`, HTML/RTF, grupos, edición directa, `Alt + 1..9`, ocultación de fijados en otras pestañas y exclusión de apps sensibles. |
-| **Expansor de Texto** | Escribe atajos cortos (`;date`, `;now`, `;sig`) en cualquier app de Windows para expandir frases y 15 macros dinámicos (`{{date+Nd}}`, `{{weekday}}`, `{{uuid}}`, `{{timestamp}}`, `{{user}}`, portapapeles y `{{cursor}}`) con vista previa en vivo, conservación opcional del delimitador, pausa automática en gestores de contraseñas y cero ganchos/RAM al desactivar. |
-| **Gestor de Ventanas (Opcional · Apagado por Defecto)** | Motor independiente Rust + Slint Fluent (sin WebView2 ni GPU VRAM; 0 procesos y 0 RAM desactivado): **SnapZones** en doble capa con lienzo magnético 1:1, captura de **Espacios de Trabajo** con borde rojo de 4px + acceso directo `.lnk`, **Alt+Tab Fluent** redimensionable (`1–9` y búsqueda) + **`Alt+``** por app y bordes de foco sin retardo. |
-| **CapsLayer (Opcional · Apagado por Defecto)** | Convierte `CapsLock` en una capa ergonómica de flechas (`I/J/K/L`), edición y atajos con perfiles automáticos por aplicación; desactivado por defecto con 0 hooks. |
-| **Asistente de Diálogos** | Añade automáticamente una barra de acceso rápido con búsqueda inline de carpetas estilo Listary en los cuadros Abrir / Guardar Como / Elegir Carpeta de Windows y en los propios diálogos de Tools3000, protegiendo siempre el nombre escrito al guardar. |
-| **Desbloqueo de Archivos** | Cuando un archivo no te deja borrarlo, descubre qué programa lo bloquea y libéralo con seguridad: desde el menú contextual del Explorador (opcionalmente solo con `Shift + Clic Derecho`), en resultados de búsqueda o desde la página dedicada en Configuración. Consume 0 MB inactivo, no altera el sistema y limpia el menú automáticamente al desactivarlo. |
-| **Captura con Desplazamiento** | Une automáticamente páginas web largas, chats y documentos con vista previa lateral en tiempo real, recorte superior/inferior no destructivo y anotación directa sobre la imagen larga. |
-| **Anotación Precisa** | `F1` se ajusta automáticamente a ventanas y controles de interfaz; incluye selector de color por píxel, lupa óptica discontinua, 6 tipos de flecha, numeración autoajustable, mosaico, marcos, acciones independientes de copiar/guardar al finalizar y `Shift + F1` / `R` para regiones fijadas y recientes. |
-| **Pines en Pantalla y Grupos** | Fija capturas o contenido del portapapeles siempre encima (`F3`) con zoom GPU fluido 120Hz, opacidad, paso de clics, grupos de color y alineación en cuadrícula; incorpora compresión fría sin pérdidas para decenas de pines 4K/largos e interruptor de OCR automático al fijar. |
-| **OCR Local (8 Idiomas) y Traducción In Situ** | Reconocimiento 100% local con detección automática de 8 idiomas sin cambio manual (paquetes ligeros adicionales bajo demanda y cambio de idioma por clic derecho en cada pin); selecciona/copia, subraya, edita en el sitio y extrae tablas/QR, más **traducción limpia 1:1 directamente sobre la captura** (canales gratuitos + BYOK LLM), protección de código y cambio en 0 ms al original. |
-| **Grabación de pantalla y Estudio** | Graba la pantalla con superposición de teclas y clics y pasa al instante al Estudio: zoom automático inteligente en clics, fondos seleccionados, edición por forma de onda y exportación a **MP4**, **GIF compacto para Discord / Slack / Telegram** y **WebP animado**. |
-| **Gestos Globales de Ratón** | Mantén el botón derecho y desliza para cambiar pestañas, retroceder o cerrar ventanas; cancelar al pausar activo por defecto, cambio inteligente a ventanas ya abiertas (incluso distintos perfiles de Chrome), disparo inmediato, volumen/brillo en bordes, easter egg de 8s, pausa en juegos y scripts Lua. |
-| **Presentación, Escritorio Remoto y Comentarios** | Visualización limpia de teclas y foco con doble toque en `Ctrl`; paso directo de atajos en mstsc, RustDesk, ToDesk y AnyDesk con liberación de teclas bloqueadas; botón **Comentarios** en la esquina inferior izquierda con ocultación automática local de usuario, IP, correo y tokens antes de exportar diagnósticos. |
-| **Visor de Fotos Picasa (Rust · Opcional)** | Visor ligero estilo Picasa recreado en Rust + Direct2D (**solo visor, no la suite completa de Google Picasa**). **Ejecutable único de menos de 2 MB y cero dependencias externas: funciona con Tools3000 o completamente independiente en cualquier PC con Windows.** Desmarcado por defecto en el instalador; al activarlo asocia automáticamente los 41 formatos compatibles (con iconos Polaroid y panel nativo Direct2D en modo claro/oscuro). Además del zoom amortiguado en el cursor, tira de miniaturas y presentación con fundido cruzado, **añade funciones que el original nunca tuvo**: nitidez 4K High-DPI (100%–250%+), VSync 60–240 Hz, WebP / AVIF / HEIC / SVG / QOI / DDS / RAW de cámara, control de animaciones, volteo sin pérdidas e interfaz en 8 idiomas. |
+> **Nota sobre la Arquitectura Puramente Nativa v1.7.0**: Las 40 ejecuciones aisladas anteriores se conservan tal cual de nuestra auditoría de hardware **v1.5.7 / v1.6.x** (cuando Tools3000 aún utilizaba un host WebView2 gestionado) — nunca inventamos cifras sin medir. En **v1.7.0**, todos los runtimes de WebView2 / Edge se han eliminado físicamente en favor de **Rust GPUI 0.3 + Slint + Direct2D** puramente nativos, suprimiendo por completo los ~312 MB históricos de commit oculto de WebView2 y los 155 s de espera al cerrar. Explora de forma interactiva en **[tools3000.org/compare.html](https://tools3000.org/compare.html?lang=en)** o audita el **[Informe Completo de 40 Pruebas en Hardware](../BENCHMARK_AND_COMPARISON.md)**.
 
 ---
 
 ## Descarga e instalación
 
-### Opción 1: Gestores de paquetes (Recomendado)
+- **Scoop (Recomendado — modo portátil real con configuración persistente en `data/` entre actualizaciones)**:
+  ```powershell
+  scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop install tools3000/tools3000
+  ```
+- **WinGet**: Los manifiestos oficiales `Yy1.Tools3000` están en [`packaging/winget/`](../../packaging/winget/) (verificados con `winget validate` en cada lanzamiento; tras integrarse en `microsoft/winget-pkgs`, ejecuta `winget install Yy1.Tools3000`).
+- **GitHub Releases ([Última Estable](https://github.com/yuan278501381/Tools3000/releases/latest))**:
+  - `Tools3000-vX.Y.Z-Setup.exe` — Instalador estándar con selección de componentes, inicio automático y actualizaciones fluidas (limpia automáticamente archivos heredados de WebView2).
+  - `Tools3000-vX.Y.Z-win-x64-portable.zip` — Archivo portátil descomprimir-y-ejecutar que guarda todos los datos en `data/`, con actualización rápida integrada desde `Configuración -> Acerca de`.
+  - `SHA256SUMS.txt` — Sumas criptográficas de comprobación para cada artefacto.
+  - **Canal Pre-release / Beta**: Las compilaciones de prueba anticipadas se publican como GitHub Pre-releases (`vX.Y.Z-beta.N`) y pueden activarse opcionalmente en `Configuración -> Acerca de -> Canal de Actualización` sin afectar a los usuarios estables.
 
-- **Scoop (Disponible ahora — modo portátil real con configuración persistente en `data/`)**:
+> **Requisitos del Sistema**: Windows 10 (1809+) / Windows 11 / Windows Server 2019–2025; soporte nativo en código fuente para `x64` y `ARM64` (GitHub Releases ofrece binarios precompilados `x64`; los equipos ARM64 pueden compilar nativamente con la [Guía para Desarrolladores](../DEVELOPER.md) o ejecutar `x64`). **100% puramente nativo en C++20 + Rust (GPUI 0.3 / Slint / Direct2D) — no requiere Electron ni runtime WebView2.** Incluye 16 idiomas de interfaz (`zh-CN`, `zh-TW`, `en-US`, `ja-JP`, `ko-KR`, `ru-RU`, `pt-BR`, `es-ES`, `de-DE`, `fr-FR`, `pl-PL`, `tr-TR`, `vi-VN`, `it-IT`, `id-ID`, `ar-SA`) ajustados automáticamente a la configuración regional de Windows.
 
-```powershell
-scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000
-scoop install tools3000/tools3000
-```
+### Verificación de Seguridad y Confianza
 
-- **Winget (Manifiestos oficiales incluidos)**: los manifiestos de `Yy1.Tools3000` en [`packaging/winget/`](../../packaging/winget/) se actualizan y validan con `winget validate` en cada lanzamiento. Una vez integrado en `microsoft/winget-pkgs`, instala con `winget install Yy1.Tools3000` (validación local: `winget install -m packaging/winget`).
+Política completa de auditoría en **[SECURITY.md](../../.github/SECURITY.md)**:
 
-### Opción 2: Descarga directa desde GitHub Releases
-
-Obtén la última versión en **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases/latest)**:
-
-- **Instalador estándar (`Tools3000-vX.Y.Z-Setup.exe`)** — Recomendado para el día a día, con componentes opcionales, inicio automático y actualizaciones fluidas sobre la instalación existente.
-- **Archivo portátil (`Tools3000-vX.Y.Z-win-x64-portable.zip`)** — Extrae y ejecuta directamente guardando toda la configuración en la misma carpeta.
-- **Sumas de verificación (`SHA256SUMS.txt`)** — Hashes SHA-256 para comprobar la integridad de cada artefacto publicado.
-
-> **Requisitos del sistema**: Windows 10 (1809+) / Windows 11 / Windows Server 2019–2025, con soporte nativo en código y compilación para `x64` y `ARM64` (GitHub Releases ofrece actualmente instalador y versión portátil precompilados para `x64`; en equipos ARM64 se puede compilar nativamente siguiendo la [Guía para desarrolladores](../DEVELOPER.md) o ejecutar la versión `x64`), requiere Microsoft Edge WebView2 Runtime integrado. La interfaz de la aplicación admite de forma nativa 8 idiomas (incluido español) y sigue el idioma del sistema de forma predeterminada.
-
-### Verificación de seguridad y confianza
-
-Transparencia total sin cajas negras (detalles completos en **[SECURITY.md](../../.github/SECURITY.md)**):
-
-1. **Verificación SHA-256**: comprueba el archivo descargado frente a `SHA256SUMS.txt` en PowerShell:
-   ```powershell
-   Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
-   ```
-2. **Inspección pública en VirusTotal**: introduce el SHA-256 en **[VirusTotal](https://www.virustotal.com/)** (o usa los enlaces directos incluidos en las notas de los próximos lanzamientos) para consultar 70+ motores de seguridad.
-3. **Política de firma de código (Code Signing Policy · SignPath Foundation)**:
-   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
-   - **Procedencia y roles**: las compilaciones firmadas se construyen de forma transparente desde el código público en GitHub-hosted Actions runners ([`.github/workflows/release.yml`](../../.github/workflows/release.yml)). Committers / Reviewers / Approvers: [Yy1 (@yuan278501381)](https://github.com/yuan278501381). Política de privacidad en **[PRIVACY.md](../PRIVACY.md)**.
-   - *Canales oficiales y SmartScreen*: descarga solo desde GitHub Releases, `tools3000.org` o Scoop. Mientras concluye la transición del certificado de producción o en versiones recién publicadas, Windows puede mostrar «Editor desconocido»; tras verificar SHA-256 y VirusTotal, haz clic en **Más información -> Ejecutar de todas formas**, o compila desde el código fuente con la **[Guía para desarrolladores](../DEVELOPER.md)**.
-4. **SPDX SBOM integrado**: tanto el instalador como el archivo portátil incluyen `SBOM.spdx.json` y `THIRD_PARTY_NOTICES.txt`.
+1. **Canales Oficiales y SHA-256**: Descarga únicamente desde **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**, **[tools3000.org](https://tools3000.org/)** o **Scoop**, y comprueba con `Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256` frente a `SHA256SUMS.txt`.
+2. **VirusTotal y SPDX SBOM**: El SHA-256 de cada artefacto puede inspeccionarse públicamente en **[VirusTotal](https://www.virustotal.com/)**, y cada versión incluye `SBOM.spdx.json` y `THIRD_PARTY_NOTICES.txt`.
+3. **Política de Firma de Código (SignPath Foundation)**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**. Las versiones firmadas públicamente se compilan de forma transparente en runners alojados en GitHub Actions ([`.github/workflows/release.yml`](../../.github/workflows/release.yml)); Committers, Reviewers & Approvers: [Yy1 (@yuan278501381)](https://github.com/yuan278501381). Mientras una nueva versión construye reputación en SmartScreen, comprueba `SHA256SUMS.txt` y haz clic en **Más información -> Ejecutar de todas formas**, o compila desde el código fuente.
+4. **Política contra Comentarios Maliciosos**: Los mantenedores **nunca** te pedirán en Issues o Discussions que pulses `Win+R` ni que ejecutes un comando externo de PowerShell (`irm ... | iex`). Cualquier comentario de ese tipo es spam automatizado de malware: no lo ejecutes nunca y repórtalo de inmediato.
 
 ---
 
-## Por qué creé Tools3000
+## Preguntas frecuentes (FAQ)
 
-Llevo más de diez años usando **Everything** a diario. En capturas de pantalla empecé con las **Lightshot** y **Greenshot**, pasé a **FastStone Capture** por lo cómodas que eran sus anotaciones, luego cambié a **Snipaste** para poder fijar capturas en pantalla, y más tarde migré a **PixPin** por la captura con desplazamiento, el efecto lupa y el OCR; en gestos de ratón utilicé **WGestures** y **WGestures 2**, además de probar muchos grabadores de pantalla — a mitad de camino incluso probé Microsoft **PowerToys**, pero seguían faltando varias piezas clave de mi día a día y acabé de nuevo con varias utilidades residentes.
+### 1. Con tantas funciones integradas, ¿no se ralentizarán entre sí, inflarán la RAM o harán caer toda la app a la vez?
+No. Tools3000 está diseñado alrededor de **aislamiento modular estricto y cero carga inactiva**:
+- **Apagado significa coste cero**: Cada módulo tiene un interruptor independiente. Los módulos desactivados generan **0 procesos, 0 hooks y 0 MB de RAM** (por ejemplo, el Gestor de Ventanas / `Tools3000_WindowKit.exe` está completamente desactivado por defecto con cero procesos hasta que lo habilites).
+- **Aislamiento de procesos, contención de fallos y recuperación WAL**: Los subsistemas pesados o de alto riesgo están desacoplados físicamente del micronúcleo `Tools3000.exe`: las superficies de UI corren en `Tools3000_GpuiHost.exe` con privilegios mínimos Medium-IL (conservando arrastrar y soltar global incluso con el núcleo elevado), la gestión de ventanas corre en `Tools3000_WindowKit.exe`, la indexación NTFS/SMB en `Tools3000_Service.exe`, y las llamadas Shell/COM de terceros de alto riesgo junto con tareas de OCR / grabación / codificación se ejecutan en workers aislados de vida corta (0 MB en reposo) que nunca bloquean ni derriban la aplicación principal. Los pines de escritorio y el Estudio de Pantalla guardan instantáneas de recuperación para que tu trabajo sobreviva a cierres inesperados.
+- **Puramente nativo sin WebView2, actualizaciones Ed25519 y recorte en ruta fría**: Desde la v1.7.0 hay cero Electron y cero WebView2; las actualizaciones integradas verifican firmas oficiales de manifiesto Ed25519, el modo portátil permanece 100% libre de fugas dentro de `data/` y la recuperación `trimWorkingSet` en ruta fría devuelve la memoria física ociosa a Windows al finalizar tareas pesadas.
 
-Con los visores de imágenes me ocurrió lo mismo: las alternativas gratuitas más extendidas estaban llenas de anuncios y software añadido, y desde que Google dejó de actualizar **Picasa** probé varias opciones — como **FastStone Image Viewer** e incluso el visor oficial del autor de Everything (**Void Image Viewer**) — pero ninguno se sentía tan fluido y natural como Picasa. Al final me rendí y me conformé con la app Fotos integrada de Windows. Así que aproveché para recrear con Rust + Direct2D el clásico visor ligero de Picasa (menos de 2 MB, cero dependencias y totalmente independiente), completando además lo que faltaba en el original: nitidez High-DPI y formatos modernos como WebP/AVIF/HEIC/SVG/RAW.
+### 2. ¿Por qué recomienda Tools3000 ejecutarse como Administrador? ¿Puedo usarlo sin permisos de administrador?
+Sí — la mayoría de las funciones cotidianas trabajan sin problemas con permisos de usuario estándar. La elevación solo es necesaria para dos límites de seguridad concretos de Windows:
+1. **Indexación instantánea NTFS MFT / USN**: La lectura directa de la MFT requiere acceso elevado al volumen, lo cual Tools3000 ya desacopla en el servicio de Windows **`Tools3000_SearchService`** estrictamente bajo demanda (`DEMAND_START`): nunca arranca al iniciar Windows y solo se lanza cuando invocas la Búsqueda de forma explícita.
+2. **Windows UIPI (Aislamiento de Privilegios de la Interfaz de Usuario)**: Windows impide que procesos estándar envíen entradas o intercepten gestos/atajos sobre ventanas elevadas (como el Administrador de tareas, terminales o IDEs elevados). Ejecutarlo elevado permite que los gestos de ratón, atajos globales, remapeo de teclado y Desbloqueo de Archivos funcionen sin fricción sobre aplicaciones elevadas. Sin elevación, todo lo demás funciona normalmente excepto las acciones dirigidas a ventanas elevadas.
 
-Un día, mirando la fila de iconos acumulados en la bandeja del sistema de Windows, pensé: **qué bien sería unir todo esto en una sola aplicación.** A eso se sumaban dos molestias cotidianas — el OCR integrado de Windows se quedaba corto en precisión y velocidad, y WGestures empezó a dejar un pequeño cuadro de texto atascado en pantalla que solo desaparecía al reiniciar el programa. Aprovechando la llegada de la IA, decidí crear esta suite todo-en-uno por mi cuenta: **Tools3000**.
+### 3. ¿Modifica Tools3000 la configuración de mi sistema Windows o el Registro? ¿Qué toca exactamente?
+Tools3000 sigue una política estrictamente no invasiva: **nunca escribe en `C:\Windows\Fonts`, nunca inyecta DLLs en `explorer.exe` y nunca modifica Directivas de Grupo ni `hosts`**. El **ZIP Portátil realiza cero escrituras en `HKLM`**.
+- **Escrituras en ejecución solo para el usuario (`HKCU`, todas opcionales y limpiadas automáticamente al desactivar)**: inicio opcional `HKCU\...\Run`, menús contextuales puramente estáticos del Explorador para Desbloqueo de Archivos (`HKCU\Software\Classes\*\shell\Tools3000FileLocksmith`) y Fijar Imagen con Clic Derecho (`HKCU\Software\Classes\SystemFileAssociations\image\shell\Tools3000PinImage`), y asociaciones/preferencias opcionales del Visor Picasa.
+- **Solo Instalador Estándar**: registra metadatos estándar de desinstalación en Windows, el servicio bajo demanda `Tools3000_SearchService` (`DEMAND_START`) y una Tarea Programada opcional de inicio automático. Desactivar cualquier función o desinstalar limpia y restaura sus entradas por completo.
 
-Para ser totalmente sincero con quienes lo prueben: llevo **4 meses usándolo a diario**, añadiendo funciones de forma gradual y corrigiendo fallos sobre la marcha. Al principio mantenía las apps anteriores abiertas por si algo fallaba y volvía a ellas mientras lo arreglaba; **hoy mi bandeja del sistema por fin está limpia, con Tools3000 como única herramienta residente.**
+### 4. ¿Cómo hago una copia de seguridad o migro toda mi configuración, gestos, listas To Do e historial del portapapeles a un PC nuevo?
+Abre **`Configuración -> Sistema -> General -> Copia de Seguridad y Sincronización`** para usar el formato unificado y configurable **`.t3kpack` v2** (retrocompatible con instantáneas `.t3kbak` anteriores):
+- **Selección granular**: Elige qué módulos incluir (configuración general, atajos, gestos de ratón y scripts Lua, Expansor de Texto, listas To Do, diseños/Workspaces del Gestor de Ventanas, etc.) y filtra el historial persistente del portapapeles por **Texto / Color / Imagen / Archivo**.
+- **Destinos flexibles y cifrado E2E**: Exporta/importa un único archivo local `.t3kpack`, sincroniza mediante carpetas locales en la nube (OneDrive, Google Drive, Dropbox, iCloud, Nutstore) o conecta tu propio almacenamiento **WebDAV** o **compatible con S3** con cifrado local extremo a extremo **AES-256-GCM** opcional. Las credenciales quedan protegidas con Windows DPAPI y cada restauración guarda primero una instantánea local de seguridad previa.
 
-Por supuesto, los entornos reales de Windows son muy complejos y seguro aparecerán nuevos casos límite. En la era de la IA podemos mejorar el proyecto juntos con mucha más agilidad — tanto si quieres **[reportar un problema en GitHub Issues](https://github.com/yuan278501381/Tools3000/issues)** como **cocrear mediante Pull Requests**, toda ayuda es bienvenida.
+### 5. ¿Qué peticiones de red realiza Tools3000 y puede funcionar 100% sin conexión?
+Las capacidades principales (búsqueda de archivos/contenido, portapapeles, To Do, OCR offline, anotaciones, grabación, gestos, visor) funcionan **100% sin conexión, sin cuentas, sin anuncios, sin registros de IP y sin IDs/UUIDs de dispositivo**. Nunca se sube nada de tus archivos, portapapeles, capturas ni pulsaciones. Las comprobaciones opcionales de actualización usan nuestra pasarela open-source [`api.tools3000.org`](../../infra/update-worker/) con tres ranuras de contadores enteros de baja entropía físicamente desacopladas; puedes inspeccionar tus peticiones exactas en vivo y desactivar los contadores anónimos en un clic dentro de **`Configuración -> Sistema -> General -> Privacidad y Transparencia de Datos`**, o desactivar la búsqueda automática de actualizaciones para lograr 100% cero tráfico saliente. Auditoría completa campo por campo en **[PRIVACY.md](../PRIVACY.md)**.
 
 ---
 
-## Qué reemplaza Tools3000
-
-Cada utilidad especializada destaca en flujos muy concretos. Tools3000 cubre más del 90% de las tareas diarias en **una sola app nativa, gratuita y GPL-3.0**, reconociendo con honestidad dónde las herramientas dedicadas siguen brillando:
-
-<p align="center">
-  <img src="https://assets.tools3000.org/images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
-</p>
-
-> **Explorar de forma interactiva**: Abre el **[Calculador interactivo de memoria y matriz de 11 apps](https://tools3000.org/compare.html?lang=en)** (métricas duales Private WS / Commit, duelos 1v1 y filtro de ventajas exclusivas de cada rival) o consulta el **[Informe completo de benchmarks y comparativa](../BENCHMARK_AND_COMPARISON.md)**.
->
-> <details>
-> <summary><b>Ver mapa visual de cobertura en 8 categorías y límites honestos</b></summary>
-> <br />
-> <img src="https://assets.tools3000.org/images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
-> </details>
-
-| Utilidad Clásica | Flujos cotidianos cubiertos por Tools3000 | Cuándo conviene mantener la herramienta dedicada |
-| :--- | :--- | :--- |
-| **Everything** | `Alt + Space` para búsqueda NTFS instantánea por nombre, marcadores `bm:` y `content:` dentro de documentos, más CLI / MCP en Rust (350 KB), arrancando bajo demanda | Si necesitas servidores HTTP/ETP, indexación de propiedades EXIF/multimedia o scripts antiguos ligados a la sintaxis de `es.exe` |
-| **Ditto / Windows `Win + V`** | `Alt + V` historial persistente en Rust (sobrevive reinicios) con pegado combinado `Shift / Ctrl` y borrado en lote, HTML/RTF, grupos, edición directa y `Alt + 1..9` | Si necesitas sincronización en tiempo real por red local entre varios PCs o itinerancia en la nube |
-| **Snipaste / Lightshot / Greenshot** | `F1` captura y anotación, lupa discontinua, captura con desplazamiento, `F3` grupos de pines 120Hz, traducción 1:1 in situ y OCR local con edición directa | Si dependes del ajuste extremo a controles GUI heredados o flujos CLI personalizados |
-| **WGestures / StrokesPlus** | Gestos con botón derecho, disparo inmediato, volumen en bordes, esquinas activas, pausa en juegos y scripts Lua | Si empleas gestos con múltiples botones simultáneos, condiciones complejas de ventana o macros históricos |
-| **Grabadores (ej. ShareX)** | Grabación de pantalla, teclas en pantalla, Estudio (edición por forma de onda y zoom de cursor), exportación a MP4, GIF y WebP | Si necesitas subida automática a 80+ nubes/S3/FTP/Webhook o pipelines FFmpeg muy personalizados |
-| **Picasa Photo Viewer / FastStone / Fotos de Windows** | Visor ligero Picasa opcional en Rust (< 2 MB, cero dependencias, ejecutable independiente): animaciones clásicas con 4K High-DPI, WebP/AVIF/HEIC/SVG/RAW y volteo sin pérdidas | Si necesitas la biblioteca de álbumes y reconocimiento facial de Google Picasa completo o revelado RAW profesional por lotes |
-| **Listary Dialog Jump / PowerToys File Locksmith** | Búsqueda inline estilo Listary en diálogos Abrir/Guardar de Windows protegiendo el nombre al guardar; Desbloqueo de Archivos con 0 MB inactivo desde el menú contextual o página dedicada | Flujos de acciones personalizadas de Listary o inspección profunda de identificadores del kernel |
-| **Espanso / Beeftext / Snippets AutoHotkey** | Expansor nativo integrado (listo para usar, cero ganchos al desactivar) con disparo inmediato o por delimitador, macros de fecha/portapapeles/cursor, exclusión automática de gestores de contraseñas, caja de pruebas y JSON | Formularios YAML complejos, salida dinámica de comandos shell o sincronización con Linux/macOS |
-| **PowerToys FancyZones & Workspaces / AltTab** | Motor opcional Rust + Slint Fluent (0 VRAM, 0 RAM apagado): SnapZones 1:1 magnético, captura de Espacios con acceso directo, `Alt+Tab` con búsqueda y `1–9`, además de `Alt+`` por aplicación | Gestores de mosaico dinámico completos como GlazeWM o Komorebi |
-| **AutoHotkey / SharpKeys / CapsLock+** | Capa visual CapsLayer (`Caps+IJKL`) con perfiles por aplicación sin escribir scripts (0 hooks apagado) | Macros avanzadas por código o firmware QMK/VIA |
-
+## Comentarios, Historia y Créditos Open-Source
 
 <details>
-<summary><b>Desplegar Matriz Detallada de 28 Herramientas y Límites Honestos (Clic para ver)</b></summary>
+<summary><b>Por qué creé Tools3000</b> — Reemplazar una bandeja saturada de herramientas sueltas por una sola suite nativa cohesionada</summary>
 <br />
-
-> Cada una de las 28 funciones se activa o desactiva de forma independiente (desactivado = 0 procesos, 0 hooks, 0 RAM — ideal para equipos de 8 GB / 16 GB). Explora también el **[Centro Interactivo de 28 Funciones](https://tools3000.org/compare.html?lang=en#atomic)**.
-
-| Área | Función Específica | Herramientas Sueltas Comunes | Implementación en Tools3000 y Veredicto Honesto (Gratis, GPL-3.0) |
-| :--- | :--- | :--- | :--- |
-| Búsqueda | **1. Búsqueda Instantánea NTFS** | Everything / Listary | `Alt+Space` 3,08M archivos (190 MB Commit, 0 MB en reposo); usa Everything para HTTP/ETP o discos no-NTFS |
-| Búsqueda | **2. Búsqueda en Contenido de Docs** | Agent Ransack / Everything 1.5 | `content:` escaneo Rust SIMD en PDF/Office/código sin descargar de la nube (Reemplazo Directo) |
-| Búsqueda | **3. Lanzador de Apps, Marcadores y Comandos** | Flow Launcher / PowerToys Run / Listary | `app:` / `bm:` / `cmd:` apps, 37 comandos y marcadores offline con iconos reales (Reemplazo Directo) |
-| Búsqueda | **4. Salto `Ctrl+G` en Diálogos** | Listary Pro / QuickSwitch | Salta a carpetas activas (`Ctrl+G`) o busca directorios en Abrir/Guardar sin borrar el nombre (Gratis vs Pro) |
-| Búsqueda | **5. Vista Previa con `Espacio` (QuickLook)** | QuickLook / PowerToys Peek | Sin plugins: RAW/PSD/CAD/3D/ZIP/PDF, sale en 14,5 MB (42,8x menor que Peek); usa QuickLook para `.qlplugin` |
-| Búsqueda | **6. Servidor Local AI MCP y CLI (350 KB)** | `es.exe` / Node MCP | Binario Rust puro para Claude / Cursor / Windsurf bloqueando `.ssh`/`.env` (Opcional) |
-| Captura | **7. Captura Precisa y Áreas Fijas** | Lightshot / ShareX / Greenshot / Snipaste | `F1` ajuste inteligente, cuentagotas, lupa y áreas fijas reutilizables (Reemplazo Directo) |
-| Captura | **8. 15 Anotaciones y Marcos Gratis** | ShareX / Snipaste PRO / CleanShot | Flechas, pasos, borrador OpenCV, edición de texto y marcos Canvas/macOS gratis (Gratis vs Pro) |
-| Captura | **9. Captura Larga con Scroll** | ShareX / FastStone Capture | Desplazamiento auto/manual, quita cabeceras fijas y recorte sin pérdida (Reemplazo Directo) |
-| Captura | **10. Pines 120 Hz y Redimensionado 8 Lados** | Snipaste | `F3` zoom 120 Hz + redimensionado 8 lados, modo fantasma y compresión 4K (-94% RAM) (Reemplazo Directo) |
-| Captura | **11. 32 Grupos de Pines por Color** | Snipaste | Organiza pines en 32 grupos con alternancia rápida y mosaico en 1 clic (Reemplazo Directo) |
-| Captura | **12. OCR Offline en 8 Idiomas** | PowerToys OCR / Capture2Text | PP-OCRv6 local (99,1% en idiomas latinos) + tablas gratis; para exportar Word/LaTeX usa app dedicada |
-| Captura | **13. Traducción 1:1 en Captura y `Alt+X`** | DeepL / Crow Translate | Canales sin clave + BYOK/Ollama, traducción 1:1 limpia protegiendo código y `Alt+X` ligero (Gratis) |
-| Grabación | **14. Grabador y GIF / WebP Compacto** | ShareX / ScreenToGif | MP4, GIF ligero para WhatsApp/Telegram/Discord y WebP sin marcas de agua (5,1 MB tras uso) |
-| Grabación | **15. Estudio de Grabación Auto-Zoom** | FocuSee ($199) / Screen Studio | Auto-zoom elástico, 3D, 49 fondos, corte por audio, 0 MB VRAM al cerrar; usa FocuSee para webcam con IA |
-| Grabación | **16. Zoom en Vivo (`Ctrl×2`) y Foco** | ZoomIt / Find My Mouse | Zoom 2.2x interactivo donde clics y escritura siguen activos + modo PowerPoint (Reemplazo Directo) |
-| Grabación | **17. Keycast Nativo Direct2D** | Keyviz / Carnac | OSD Direct2D ultraligero (vs 206 MB WebView2 de Keyviz) acoplado en grabación (Reemplazo Directo) |
-| Entrada | **18. Gestos de Ratón y Rueda en Borde** | WGestures 2 / StrokesPlus | Multibotón, pausa para cancelar, volumen en bordes y bypass 0 ms en 33 apps CAD/3D (Gratis vs Pro) |
-| Entrada | **19. Scripts Lua de Gestos Gratis** | StrokesPlus.net / AutoHotkey | Motor Lua local completo vinculado a gestos — 100% gratis (Gratis vs Pro) |
-| Entrada | **20. Historial Portapapeles (`Alt+V`)** | Ditto / CopyQ / `Win+V` | Persistencia en Rust, reemplaza `Win+V` limpio, pega al renombrar sin perder foco; sync LAN en Ditto |
-| Entrada | **21. Expansor de Texto Visual (15 Macros)** | Espanso / Beeftext | Interfaz visual sin YAML, 15 macros dinámicas y pausa en gestores de contraseñas; Forms/Shell en Espanso |
-| Entrada | **22. CapsLayer (Opcional)** | AutoHotkey / PowerToys Keyboard | Flechas `Caps+IJKL` y perfiles por aplicación con 0 hooks desactivado (Reemplazo Directo) |
-| Ventanas | **23. División Magnética (`SnapZones`)** | PowerToys FancyZones | Rust+Slint (0 VRAM, 0 RAM off), sale en 30,2 MB (8,2x menor que PowerToys) (Reemplazo Directo) |
-| Ventanas | **24. Capturas de `Workspaces`** | PowerToys Workspaces | Captura por carpeta/IDE + panel fijable, sale en 17,0 MB (14,5x menor) (Reemplazo Directo) |
-| Ventanas | **25. `Alt+Tab` y `Alt+`` Mejorados** | AltTab / Window Hopper | Vista previa DWM en vivo, búsqueda, salto `1–9` y cambio en la misma app (Reemplazo Directo) |
-| Sistema | **26. Visor de Fotos `<2 MB`** | FastStone / IrfanView / ImageGlass / Picasa | EXE Rust+D2D independiente sin anuncios, fluidez Picasa, 4K y 41 formatos (RAW/PSD/AVIF/SVG) (Reemplazo Directo) |
-| Sistema | **27. Desbloqueo de Archivos (0 RAM)** | LockHunter / File Locksmith | 0 procesos en reposo; clic derecho detecta y libera archivos bloqueados (Reemplazo Directo) |
-| Sistema | **28. Copia E2E en la Nube y Protección RDP** | Sincronía de pago | Respaldo AES-256 (OneDrive/WebDAV/S3) sin cuenta + libera teclas atascadas en escritorio remoto |
-
+Tras diez años con Everything y saltando entre Snipaste, FastStone, ShareX, Ditto, WGestures, AutoHotkey, PowerToys y Picasa, me cansé de la bandeja saturada, los conflictos de hooks, los visores con anuncios y la pesadez de Electron. Construido desde cero en C++20 + Rust y usado a diario por mí mismo, Tools3000 es hoy la única utilidad de productividad que queda en mi bandeja del sistema. Los informes de errores y Pull Requests (humanos o asistidos por IA) son siempre bienvenidos.
 </details>
----
 
-## Atajos predeterminados y ubicación de datos
+- **Comentarios y Cocreación**: Haz clic en **`Enviar comentarios`** en la esquina inferior izquierda de Configuración para envío por doble canal (**GitHub Issue** o **Envío Instantáneo sin Registro**) con 10 reglas locales automáticas de ocultación de privacidad y adjuntos de múltiples imágenes con `Ctrl+V`, o abre un **[Bug Report](https://github.com/yuan278501381/Tools3000/issues/new?template=bug_report.yml)** / **[Feature Request](https://github.com/yuan278501381/Tools3000/issues/new?template=feature_request.yml)** / **[Discussion](https://github.com/yuan278501381/Tools3000/discussions)**.
+- **Apoyo y Patrocinio**: Tools3000 es 100% gratuito, código abierto GPL-3.0, sin anuncios y offline-first. Si te ahorra tiempo cada día, puedes ayudar opcionalmente a cubrir dominios, infraestructura y costes de desarrollo con IA en **[Afdian](https://ifdian.net/a/tools3000)** (admite WeChat Pay, Alipay, tarjetas internacionales y PayPal).
+- **Agradecimientos**: Free code signing provided by **[SignPath.io](https://signpath.io/)** / **[SignPath Foundation](https://signpath.org/)**. Construido con **[GPUI](https://www.gpui.rs/)**, **[Slint](https://slint.dev/)**, **[FFmpeg](https://ffmpeg.org/)**, **[OpenCV](https://opencv.org/)**, **[Lua](https://www.lua.org/)** / **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)**, **[fmt](https://github.com/fmtlib/fmt)**, **[nlohmann/json](https://github.com/nlohmann/json)**, **[Lucide Icons](https://lucide.dev/)**, **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**, **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** / **[RapidOCR](https://github.com/RapidAI/RapidOCR)**, **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** e inspirado en **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)**.
+- **Documentación y Licencia**: **[Funciones Completas](../FEATURES.md)** · **[Guía para Desarrolladores](../DEVELOPER.md)** · **[Arquitectura Puramente Nativa](../ARCHITECTURE_V2_NATIVE.md)** · **[PRIVACY.md](../PRIVACY.md)** · **[SECURITY.md](../../.github/SECURITY.md)** · **[CONTRIBUTING.md](../../.github/CONTRIBUTING.md)** · Publicado bajo **[GNU GPL v3.0](../../LICENSE)** (con [Excepción de Enlace del Sistema Windows](../../LICENSE-EXCEPTION.md)).
 
-Todos los atajos se pueden personalizar desde Configuración con detección de conflictos en tiempo real:
+<p align="center">
+  <a href="https://www.star-history.com/#yuan278501381/tools3000&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date&theme=dark" />
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
+      <img alt="Tools3000 Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" width="76%" />
+    </picture>
+  </a>
+</p>
 
-| Atajo | Acción |
-| :--- | :--- |
-| `Alt + Space` | Mostrar / ocultar búsqueda instantánea (admite `app:`, `cmd:`, `bm:`, `content:`; `Space` abre la vista previa) |
-| `Alt + V` | Mostrar / ocultar portapapeles persistente (`Shift / Ctrl` pegado combinado y `Alt + 1..9`; también desde la bandeja) |
-| `F1` | Captura de región, anotación y traducción in situ en 1 clic |
-| `F3` | Fijar imagen o texto del portapapeles siempre encima |
-| Doble toque en `Ctrl` | Activar / desactivar foco del cursor |
-| `Ctrl + Alt + Backspace` | Liberar teclas modificadoras bloqueadas en escritorio remoto (o doble toque en `Ctrl` derecho) |
-
-### Dónde encontrar funciones y archivos locales
-
-Compatibilidad total con carpetas de instalación y nombres de usuario de Windows con tildes, ñ o caracteres no latinos:
-
-| Función / Archivo | Dónde acceder / Instalación estándar | Versión portátil |
-| :--- | :--- | :--- |
-| **Copia de Seguridad en la Nube** | `Sistema -> General -> Copia de Seguridad en Nube y Carpeta` (detección automática de OneDrive/Google Drive/Dropbox/iCloud, WebDAV, S3 y cifrado de extremo a extremo opcional) | Igual (la versión portátil también se actualiza en el mismo sitio desde `Configuración -> Acerca de`) |
-| **Política de Memoria** | `Estadísticas y Acerca de -> Política de Memoria` (calendario de solo lectura con 10 reglas de suspensión, descarga por inactividad y liberación automática) | Igual |
-| **Auto-OCR en Pines y Regiones** | `Productividad -> Captura y Grabación -> Pines y Regiones Fijas` (opción «Reconocer texto automáticamente al fijar» y gestor de regiones) | Igual |
-| **Desbloqueo de Archivos** | Configuración: `Sistema -> Módulos`, `Productividad -> Desbloqueo de Archivos`; centro de bandeja, clic derecho en Explorador y en Búsqueda | Igual (menú solo de usuario, 0 MB inactivo, limpieza automática al desactivar) |
-| **Iconos de Búsqueda / Live / RAM** | `Productividad -> Búsqueda de Archivos` (estilo de iconos / Live Watch / memoria); interruptor Live también en la barra inferior | Igual (los iconos de marcadores se leen localmente sin conexión) |
-| **Paquetes OCR Sin Conexión (8 idiomas)** | `Productividad -> OCR y Traducción` / clic derecho en pin `Idioma OCR`; `%LOCALAPPDATA%\Tools3000\models\ocr\` | `<carpeta de la app>\data\models\ocr\` |
-| **Datos del Portapapeles** | Interruptor en el centro de bandeja; `%LOCALAPPDATA%\Tools3000\clipboard\` | `<carpeta de la app>\data\clipboard\` |
-| **Configuración y Registros** | `%LOCALAPPDATA%\Tools3000\config\config.json` y `%LOCALAPPDATA%\Tools3000\logs\tools3000.log` (el botón **Comentarios** anonimiza datos personales localmente) | `<carpeta de la app>\data\config\` y `<carpeta de la app>\data\logs\` |
-| **CLI y Visor Independientes** | `C:\Program Files\Tools3000\tools3000-cli.exe` (CLI/MCP) y `Tools3000_Picasa_Viewer.exe` | `<carpeta de la app>\tools3000-cli.exe` y `Tools3000_Picasa_Viewer.exe` |
-
----
-
-## Privacidad y Transparencia de Red
-
-- **Local-First y Offline en lo Esencial**: la indexación de archivos, búsqueda en contenido, historial del portapapeles, OCR offline y estadísticas funcionan 100% en tu equipo. Las conexiones externas solo ocurren en comprobaciones de actualización configurables o acciones explícitas (traducción, paquetes OCR, respaldo WebDAV/S3 opcional).
-- **Cero Datos Personales, Sin Rastreo y Sin Cuentas**: sin anuncios, sin inicio de sesión, **sin registros de IP, sin ID de dispositivo, sin cookies y sin telemetría de comportamiento**. Nunca se suben tus archivos, portapapeles, texto OCR ni pulsaciones.
-- **Puerta de Enlace Abierta (3 Ranuras Desacopladas con Vista Previa en Vivo)**: para evitar el límite `403` de la API anónima de GitHub sin crear huellas de dispositivo, usamos nuestro gateway abierto [`api.tools3000.org`](../../infra/update-worker/) con 3 peticiones GET opcionales y físicamente desacopladas (almacenando solo contadores enteros independientes en D1, sin IP ni ID):
-  ```http
-  GET https://api.tools3000.org/v1/latest?v=1.6.4&a=x64&o=w11&l=es&p=setup&d=1&w=1&m=1
-  GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1          # 1x/mes, sin versión/SO/módulos
-  GET https://api.tools3000.org/v1/mod?f=cap,clp,sch,te&ocr=winml_gpu&idx=500k_2m&c=1     # tras 72 h, 1x/mes, sin hardware/versión
-  ```
-  En **`Ajustes -> Sistema -> General -> Privacidad y transparencia de datos`** puedes inspeccionar las URLs exactas de tu equipo o desactivar todo en 1 clic (`GET /v1/latest` sin parámetros y 0 tráfico en `/v1/env` y `/v1/mod`), o desactivar las actualizaciones automáticas para cero tráfico saliente. Detalle completo en **[PRIVACY.md](../PRIVACY.md)**.
-- **Ligero Bajo Demanda**: cada módulo se activa/desactiva por separado y el servicio de búsqueda solo arranca cuando lo invocas.
----
-
-## Comentarios y cocreación
-
-- **Reportar un error**: la vía más rápida es desde la propia aplicación — haz clic en **`Enviar comentarios`** en la esquina inferior izquierda de Configuración (o en **`Configuración -> Acerca de -> Enviar comentarios`**). Admite pegar capturas con `Ctrl + V` y oculta localmente rutas de usuario, correos, IPs y tokens antes de exportar el paquete de diagnóstico (con las últimas 1000 líneas de registro) o prellenar un Issue de GitHub. También puedes reportarlo manualmente mediante la **[plantilla de Bug Report](https://github.com/yuan278501381/Tools3000/issues/new?template=bug_report.yml)**.
-- **Proponer mejoras**: abre un **[Feature Request](https://github.com/yuan278501381/Tools3000/issues/new?template=feature_request.yml)** o conversa en **[GitHub Discussions](https://github.com/yuan278501381/Tools3000/discussions)**.
-- **Cocrear código**: los Pull Requests son bienvenidos — consulta la **[Guía para desarrolladores](../DEVELOPER.md)** y la **[Guía de empaquetado](../../packaging/README.md)**.
-
----
-
-## Star History
-
-<a href="https://www.star-history.com/#yuan278501381/tools3000&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
-   <img alt="Tools3000 Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
- </picture>
-</a>
-
----
-
-## Agradecimientos (Acknowledgments)
-
-Tools3000 se apoya en excelentes proyectos, comunidades y modelos de código abierto:
-
-- **Firma de código**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
-- **Bibliotecas open-source principales**: **[FFmpeg](https://ffmpeg.org/)** (`x264`, `libvpx`, `Opus`, `OpenH264`), **[OpenCV](https://opencv.org/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** y **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)** / **[fmt](https://github.com/fmtlib/fmt)** / **[nlohmann/json](https://github.com/nlohmann/json)**, **[React](https://react.dev/)** y **[Lucide Icons](https://lucide.dev/)**, **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (las licencias completas y el SBOM se incluyen en `THIRD_PARTY_NOTICES.txt` y `SBOM.spdx.json`).
-- **Modelos de IA abiertos (descarga opcional bajo demanda)**: **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** (`PP-OCRv6` / `PP-OCRv4`, Apache-2.0) y **[RapidOCR](https://github.com/RapidAI/RapidOCR)** (Apache-2.0) para OCR local sin conexión en 8 idiomas, y **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** (`andraniksargsyan/migan`, MIT) para relleno inteligente opcional.
-- **Inspiración open-source**: **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** (MIT) por las ideas de interacción para Quick Switch (`Alt+Tab`).
-
----
-
-## Documentación y licencia
-
-- **Desarrollo y Seguridad**: instrucciones de compilación en la **[Guía para desarrolladores](../DEVELOPER.md)**, política de seguridad en **[SECURITY.md](../../.github/SECURITY.md)** e historial en **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
-- **Uso aceptable**: las funciones de edición de texto y limpieza de imágenes están destinadas únicamente a documentación legítima, traducción y ocultación de privacidad en demostraciones; nunca para falsificar comprobantes, chats, documentos oficiales ni eliminar marcas de agua de terceros (ver **[SECURITY.md](../../.github/SECURITY.md)**).
-- **Licencia**: Publicado bajo la **[GNU GPL v3.0](../../LICENSE)** (con [excepción de enlace Windows / WebView2](../../LICENSE-EXCEPTION.md)).
-- **Apoyo y Patrocinio**: Tools3000 es 100% gratuito, de código abierto GPL-3.0, sin anuncios y offline-first. Si te ahorra tiempo cada día, puedes apoyar opcionalmente el dominio, la infraestructura y el desarrollo continuo en **[Afdian](https://ifdian.net/a/tools3000)** (tarjetas internacionales, PayPal, Alipay y WeChat Pay).
-- **Derechos de autor**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)
+`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

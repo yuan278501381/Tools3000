@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureState.h"
+#include "capture/CaptureInput.h"
 #include "capture/CaptureToolbarConfig.h"
 #include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureRegionHistory.h"
@@ -8062,7 +8063,7 @@ TEST(PinPasteCoordinatorTest, HexColorClipboardRendersColorSwatch) {
 TEST(ClipboardUtilsTest, ReadImageWithoutPinMetadataZeroesMagic) {
     using namespace tools3000::capture;
     auto putRawDibWithoutMetadata = []() -> bool {
-        for (int retry = 0; retry < 15; ++retry) {
+        for (int retry = 0; retry < 120; ++retry) {
             if (OpenClipboard(nullptr)) {
                 EmptyClipboard();
                 BITMAPINFOHEADER bi{};
@@ -8096,7 +8097,7 @@ TEST(ClipboardUtilsTest, ReadImageWithoutPinMetadataZeroesMagic) {
                 CloseClipboard();
                 return true;
             }
-            Sleep(10);
+            Sleep(15);
         }
         return false;
     };
@@ -8111,7 +8112,7 @@ TEST(ClipboardUtilsTest, ReadImageWithoutPinMetadataZeroesMagic) {
 
     // 验证全 0 Alpha 通道的 32-bit BI_RGB CF_DIB 被系统合成为 CF_DIBV5 时，自动转为不透明 CV_8UC3
     auto putZeroAlphaDib = []() -> bool {
-        for (int retry = 0; retry < 50; ++retry) {
+        for (int retry = 0; retry < 120; ++retry) {
             if (OpenClipboard(nullptr)) {
                 EmptyClipboard();
                 BITMAPINFOHEADER bi{};
@@ -28759,6 +28760,461 @@ TEST(PinSessionStoreTest, MultiMonitorClampPullsDisconnectedDisplayBackIntoVisib
     EXPECT_EQ(r5.bottom - r5.top, 1400);
 }
 
+namespace {
+bool waitUntilPinCondition(const std::function<bool()>& pred, uint32_t timeoutMs = 4000) {
+    const ULONGLONG deadline = GetTickCount64() + static_cast<ULONGLONG>(timeoutMs);
+    while (GetTickCount64() < deadline) {
+        if (pred()) {
+            return true;
+        }
+        Sleep(15);
+    }
+    return pred();
+}
+
+struct ScopedRestorePinsConfigGuard {
+    std::filesystem::path prevCfgPath;
+    std::filesystem::path tempCfgDir;
+
+    explicit ScopedRestorePinsConfigGuard(const wchar_t* tag, bool restorePinsOnStartup) {
+        prevCfgPath = tools3000::core::ConfigManager::instance().configFilePath();
+        tempCfgDir = std::filesystem::temp_directory_path() /
+            (L"Tools3000_PinCrashCfg_" + std::wstring(tag) + L"_" +
+             std::to_wstring(GetCurrentProcessId()) + L"_" +
+             std::to_wstring(GetTickCount64()));
+        std::error_code ec;
+        std::filesystem::remove_all(tempCfgDir, ec);
+        std::filesystem::create_directories(tempCfgDir, ec);
+        tools3000::core::ConfigManager::instance().shutdown();
+        tools3000::core::ConfigManager::instance().initialize(tempCfgDir);
+        tools3000::core::ConfigManager::instance().set<bool>(
+            "/capture/restorePinsOnStartup", restorePinsOnStartup);
+    }
+
+    ~ScopedRestorePinsConfigGuard() {
+        tools3000::core::ConfigManager::instance().shutdown();
+        if (!prevCfgPath.empty()) {
+            tools3000::core::ConfigManager::instance().initialize(
+                prevCfgPath.parent_path(), prevCfgPath.filename().string());
+        }
+        std::error_code ec;
+        std::filesystem::remove_all(tempCfgDir, ec);
+    }
+};
+} // namespace
+
+TEST(PinSessionStoreCrashRecoveryTest, DebounceWindowTightenedTo600MsAndSafeCleanupGuards) {
+    using namespace tools3000::capture;
+
+    // 1. 防抖窗口从 1800ms 收紧至 600ms，大幅缩短崩溃丢数据窗口
+    EXPECT_EQ(PinSessionStore::kDebounceDelayMs, 600u);
+
+    ScopedTempPinSessionDir tmp(L"crash_cleanup_guards");
+    const auto crashDir = PinSessionStore::resolveCrashRecoveryDir(tmp.dir);
+    EXPECT_EQ(crashDir, tmp.dir / PinSessionStore::kCrashRecoverySubDirName);
+    EXPECT_TRUE(PinSessionStore::resolveCrashRecoveryDir({}).empty());
+
+    // 2. 不存在的目录清理幂等成功
+    EXPECT_TRUE(PinSessionStore::clearDirectoryContentsSafe(crashDir));
+
+    // 3. 写入托管检查点 + 残留 .tmp 后，安全清理彻底清空并移除空目录
+    PinSessionSnapshot snap;
+    PinSessionItem item;
+    item.id = "p_guard_1";
+    item.kind = PinSessionItemKind::Image;
+    item.contentRevision = 1;
+    item.image = cv::Mat(6, 6, CV_8UC3, cv::Scalar(15, 90, 210));
+    snap.items.push_back(std::move(item));
+    ASSERT_TRUE(PinSessionStore::saveSessionToDirectory(crashDir, snap));
+    {
+        std::ofstream ofs(crashDir / L"session.json.stale.tmp", std::ios::binary);
+        ofs << "tmp";
+    }
+    ASSERT_TRUE(PinSessionStore::hasNonEmptySessionOnDisk(crashDir));
+    EXPECT_TRUE(PinSessionStore::clearDirectoryContentsSafe(crashDir));
+    EXPECT_FALSE(std::filesystem::exists(crashDir));
+
+    // 4. 若目录内混入非托管用户文件，仅删除托管会话/媒体文件，严防误删用户文件
+    ASSERT_TRUE(PinSessionStore::saveSessionToDirectory(crashDir, snap));
+    const auto userFile = crashDir / L"user_keep.txt";
+    {
+        std::ofstream ofs(userFile, std::ios::binary);
+        ofs << "keep";
+    }
+    EXPECT_TRUE(PinSessionStore::clearDirectoryContentsSafe(crashDir));
+    EXPECT_FALSE(PinSessionStore::hasNonEmptySessionOnDisk(crashDir));
+    EXPECT_FALSE(std::filesystem::exists(crashDir / L"pin_p_guard_1_v1.png"));
+    EXPECT_TRUE(std::filesystem::exists(userFile));
+}
+
+TEST(PinSessionStoreCrashRecoveryTest, DisabledStartupRestoreWritesHotCheckpointAndRecoversAfterUncleanCrash) {
+    using namespace tools3000::capture;
+
+    ScopedRestorePinsConfigGuard cfgGuard(L"unclean_recover", /*restorePinsOnStartup=*/false);
+    ASSERT_FALSE(PinSessionStore::isStartupRestoreEnabled());
+
+    ScopedTempPinSessionDir tmp(L"crash_hot_checkpoint");
+    const auto crashDir = PinSessionStore::resolveCrashRecoveryDir(tmp.dir);
+
+    PinSessionContentKey key1{};
+    key1.contentRevision = 1;
+    key1.origWidth = 8;
+    key1.origHeight = 8;
+
+    PinSessionContentKey key2{};
+    key2.contentRevision = 1;
+    key2.origWidth = 10;
+    key2.origHeight = 6;
+
+    // 阶段 1：restorePinsOnStartup == false 期间创建两张贴图并触发 600ms 防抖保存
+    {
+        PinSessionStore liveStore(tmp.dir, /*bypassTestModeGate=*/true);
+        std::atomic<int> captureCount{0};
+        PinSessionHooks hooks{};
+        hooks.captureSnapshot = [&]() -> PinSessionSnapshot {
+            captureCount.fetch_add(1, std::memory_order_acq_rel);
+            PinSessionSnapshot s;
+            s.schemaVersion = PinSessionStore::kSchemaVersion;
+
+            PinSessionItem p1;
+            p1.id = "p_crash_1";
+            p1.kind = PinSessionItemKind::Image;
+            p1.contentRevision = 1;
+            p1.mediaFile = PinSessionStore::buildMediaFileName(p1.id, 1, p1.kind);
+            p1.x = 120;
+            p1.y = 180;
+            p1.origWidth = 8;
+            p1.origHeight = 8;
+            p1.hasContentKey = true;
+            p1.contentKey = key1;
+            if (!liveStore.lookupCachedPersistedMedia(p1.id, key1).has_value()) {
+                p1.image = cv::Mat(8, 8, CV_8UC3, cv::Scalar(20, 140, 230));
+            }
+            s.items.push_back(std::move(p1));
+
+            PinSessionItem p2;
+            p2.id = "p_crash_2";
+            p2.kind = PinSessionItemKind::Text;
+            p2.contentRevision = 1;
+            p2.mediaFile = PinSessionStore::buildMediaFileName(p2.id, 1, p2.kind);
+            p2.textContentUtf8 = "Crash protected pin note";
+            p2.x = 420;
+            p2.y = 260;
+            p2.origWidth = 10;
+            p2.origHeight = 6;
+            p2.hasContentKey = true;
+            p2.contentKey = key2;
+            if (!liveStore.lookupCachedPersistedMedia(p2.id, key2).has_value()) {
+                p2.image = cv::Mat(6, 10, CV_8UC4, cv::Scalar(240, 240, 240, 255));
+            }
+            s.items.push_back(std::move(p2));
+            return s;
+        };
+        hooks.postToUiThread = [](std::function<void()> fn) {
+            if (fn) fn();
+        };
+        liveStore.initialize(std::move(hooks));
+        liveStore.scheduleSave();
+
+        ASSERT_TRUE(waitUntilPinCondition([&]() {
+            return PinSessionStore::hasNonEmptySessionOnDisk(crashDir) &&
+                   liveStore.lookupCachedPersistedMedia("p_crash_1", key1).has_value();
+        }, 4000));
+
+        // 必须写入 crash_recovery/，绝不写入根 session.json
+        EXPECT_FALSE(std::filesystem::exists(tmp.dir / L"session.json"));
+        EXPECT_TRUE(std::filesystem::exists(crashDir / L"session.json"));
+        EXPECT_GE(captureCount.load(std::memory_order_acquire), 1);
+
+        // 增量缓存命中验证：crash_recovery 目录下同一内容键无需重新克隆像素
+        const auto cached1 = liveStore.lookupCachedPersistedMedia("p_crash_1", key1);
+        ASSERT_TRUE(cached1.has_value());
+        EXPECT_EQ(cached1->first, "pin_p_crash_1_v1.png");
+
+        // 故意不调用 flushSyncAndBeginShutdown() 直接离开作用域，模拟进程意外崩溃！
+    }
+
+    // 崩溃后磁盘上应完整保留 crash_recovery 检查点
+    ASSERT_TRUE(PinSessionStore::hasNonEmptySessionOnDisk(crashDir));
+
+    // 阶段 2：模拟重启并检测到上一会话非正常退出 (previousSessionUnclean == true)
+    {
+        PinSessionStore recoveredStore(tmp.dir, /*bypassTestModeGate=*/true);
+        std::mutex mtx;
+        PinSessionSnapshot appliedSnap;
+        bool appliedCalled = false;
+        bool completedCalled = false;
+        size_t completedCount = 0;
+        bool completedFromCrash = false;
+        std::atomic<int> postRecoverCheckpointSaves{0};
+
+        PinSessionHooks hooks{};
+        hooks.captureSnapshot = [&]() -> PinSessionSnapshot {
+            postRecoverCheckpointSaves.fetch_add(1, std::memory_order_acq_rel);
+            std::lock_guard<std::mutex> lk(mtx);
+            return appliedSnap;
+        };
+        hooks.applyRestoredSession = [&](PinSessionSnapshot&& snap) {
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                appliedSnap = std::move(snap);
+                appliedCalled = true;
+            }
+            recoveredStore.noteAppliedRestoreCount(appliedSnap.items.size());
+        };
+        hooks.postToUiThread = [](std::function<void()> fn) {
+            if (fn) fn();
+        };
+        hooks.onRestoreCompleted = [&](size_t count, bool fromCrash) {
+            std::lock_guard<std::mutex> lk(mtx);
+            completedCalled = true;
+            completedCount = count;
+            completedFromCrash = fromCrash;
+        };
+
+        recoveredStore.initialize(std::move(hooks));
+        ASSERT_TRUE(recoveredStore.startAsyncRestoreIfEnabled(/*previousSessionUnclean=*/true));
+
+        ASSERT_TRUE(waitUntilPinCondition([&]() {
+            std::lock_guard<std::mutex> lk(mtx);
+            return appliedCalled && completedCalled;
+        }, 4000));
+
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            EXPECT_EQ(completedCount, 2u);
+            EXPECT_TRUE(completedFromCrash);
+            ASSERT_EQ(appliedSnap.items.size(), 2u);
+            EXPECT_EQ(appliedSnap.items[0].id, "p_crash_1");
+            EXPECT_EQ(appliedSnap.items[0].x, 120);
+            EXPECT_EQ(appliedSnap.items[0].y, 180);
+            ASSERT_FALSE(appliedSnap.items[0].image.empty());
+            EXPECT_EQ(appliedSnap.items[0].image.at<cv::Vec3b>(2, 2), cv::Vec3b(20, 140, 230));
+            EXPECT_EQ(appliedSnap.items[1].id, "p_crash_2");
+            EXPECT_EQ(appliedSnap.items[1].textContentUtf8, "Crash protected pin note");
+        }
+
+        // 恢复完成后自动刷新热检查点，保障后续若再次崩溃仍不丢贴图
+        EXPECT_TRUE(waitUntilPinCondition([&]() {
+            return postRecoverCheckpointSaves.load(std::memory_order_acquire) >= 1;
+        }, 4000));
+        EXPECT_TRUE(PinSessionStore::hasNonEmptySessionOnDisk(crashDir));
+
+        // 最终优雅退出必须清空 crash_recovery/
+        recoveredStore.flushSyncAndBeginShutdown();
+        EXPECT_FALSE(PinSessionStore::hasNonEmptySessionOnDisk(crashDir));
+        EXPECT_FALSE(std::filesystem::exists(crashDir));
+    }
+}
+
+TEST(PinSessionStoreCrashRecoveryTest, CleanShutdownAndCleanStartupWipeCrashRecoveryWithZeroZombiePins) {
+    using namespace tools3000::capture;
+
+    ScopedTempPinSessionDir tmp(L"crash_clean_exit");
+    const auto crashDir = PinSessionStore::resolveCrashRecoveryDir(tmp.dir);
+
+    // 1. 关闭启动恢复时运行期落盘到 crash_recovery/，优雅退出时必须彻底擦除
+    {
+        PinSessionStore store(tmp.dir, /*bypassTestModeGate=*/true);
+        store.setStartupRestoreEnabledOverrideForTest(false);
+        PinSessionHooks hooks{};
+        hooks.captureSnapshot = []() -> PinSessionSnapshot {
+            PinSessionSnapshot s;
+            PinSessionItem p;
+            p.id = "p_clean_1";
+            p.kind = PinSessionItemKind::Image;
+            p.contentRevision = 1;
+            p.image = cv::Mat(6, 6, CV_8UC3, cv::Scalar(80, 160, 240));
+            s.items.push_back(std::move(p));
+            return s;
+        };
+        hooks.postToUiThread = [](std::function<void()> fn) {
+            if (fn) fn();
+        };
+        store.initialize(std::move(hooks));
+        store.scheduleSave();
+
+        ASSERT_TRUE(waitUntilPinCondition([&]() {
+            return PinSessionStore::hasNonEmptySessionOnDisk(crashDir);
+        }, 4000));
+
+        store.flushSyncAndBeginShutdown();
+        EXPECT_TRUE(store.isShuttingDown());
+        EXPECT_FALSE(PinSessionStore::hasNonEmptySessionOnDisk(crashDir));
+        EXPECT_FALSE(std::filesystem::exists(crashDir));
+
+        // 停机守卫态下后续 closeAll() 触发的 scheduleSave 严禁重建 crash_recovery/
+        store.scheduleSave();
+        Sleep(100);
+        EXPECT_FALSE(std::filesystem::exists(crashDir));
+    }
+
+    // 2. 构造孤儿 crash_recovery/ 检查点，但本次为正常启动 (previousSessionUnclean == false)：
+    //    必须静默清空，绝不复活任何诈尸贴图！
+    PinSessionSnapshot orphanSnap;
+    PinSessionItem orphan;
+    orphan.id = "p_zombie_1";
+    orphan.kind = PinSessionItemKind::Image;
+    orphan.contentRevision = 1;
+    orphan.image = cv::Mat(6, 6, CV_8UC3, cv::Scalar(200, 50, 50));
+    orphanSnap.items.push_back(std::move(orphan));
+    ASSERT_TRUE(PinSessionStore::saveSessionToDirectory(crashDir, orphanSnap));
+    ASSERT_TRUE(PinSessionStore::hasNonEmptySessionOnDisk(crashDir));
+
+    {
+        PinSessionStore cleanStartupStore(tmp.dir, /*bypassTestModeGate=*/true);
+        cleanStartupStore.setStartupRestoreEnabledOverrideForTest(false);
+        std::atomic<bool> applyInvoked{false};
+        std::atomic<bool> completedInvoked{false};
+        PinSessionHooks hooks{};
+        hooks.applyRestoredSession = [&](PinSessionSnapshot&&) {
+            applyInvoked.store(true, std::memory_order_release);
+        };
+        hooks.onRestoreCompleted = [&](size_t, bool) {
+            completedInvoked.store(true, std::memory_order_release);
+        };
+        hooks.postToUiThread = [](std::function<void()> fn) {
+            if (fn) fn();
+        };
+        cleanStartupStore.initialize(std::move(hooks));
+        EXPECT_FALSE(cleanStartupStore.startAsyncRestoreIfEnabled(/*previousSessionUnclean=*/false));
+        EXPECT_FALSE(applyInvoked.load(std::memory_order_acquire));
+        EXPECT_FALSE(completedInvoked.load(std::memory_order_acquire));
+        EXPECT_FALSE(PinSessionStore::hasNonEmptySessionOnDisk(crashDir));
+        EXPECT_FALSE(std::filesystem::exists(crashDir));
+    }
+}
+
+TEST(PinSessionStoreCrashRecoveryTest, EnabledStartupRestorePersistsToBaseDirAndCleansStaleCrashDir) {
+    using namespace tools3000::capture;
+
+    ScopedTempPinSessionDir tmp(L"startup_enabled_base");
+    const auto crashDir = PinSessionStore::resolveCrashRecoveryDir(tmp.dir);
+
+    // 预先写入正常 baseDir 会话与一份陈旧 crash_recovery 检查点
+    PinSessionSnapshot baseSnap;
+    PinSessionItem baseItem;
+    baseItem.id = "p_base_1";
+    baseItem.kind = PinSessionItemKind::Image;
+    baseItem.contentRevision = 1;
+    baseItem.image = cv::Mat(6, 6, CV_8UC3, cv::Scalar(11, 22, 33));
+    baseSnap.items.push_back(std::move(baseItem));
+    ASSERT_TRUE(PinSessionStore::saveSessionToDirectory(tmp.dir, baseSnap));
+
+    PinSessionSnapshot staleCrashSnap;
+    PinSessionItem staleItem;
+    staleItem.id = "p_stale_crash";
+    staleItem.kind = PinSessionItemKind::Image;
+    staleItem.contentRevision = 1;
+    staleItem.image = cv::Mat(6, 6, CV_8UC3, cv::Scalar(99, 88, 77));
+    staleCrashSnap.items.push_back(std::move(staleItem));
+    ASSERT_TRUE(PinSessionStore::saveSessionToDirectory(crashDir, staleCrashSnap));
+
+    PinSessionStore store(tmp.dir, /*bypassTestModeGate=*/true);
+    store.setStartupRestoreEnabledOverrideForTest(true);
+
+    std::mutex mtx;
+    std::string restoredId;
+    bool completedCalled = false;
+    size_t completedCount = 0;
+    bool completedFromCrash = true;
+
+    PinSessionHooks hooks{};
+    hooks.captureSnapshot = [&]() -> PinSessionSnapshot {
+        return baseSnap;
+    };
+    hooks.applyRestoredSession = [&](PinSessionSnapshot&& snap) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (!snap.items.empty()) {
+            restoredId = snap.items[0].id;
+        }
+        store.noteAppliedRestoreCount(snap.items.size());
+    };
+    hooks.onRestoreCompleted = [&](size_t count, bool fromCrash) {
+        std::lock_guard<std::mutex> lk(mtx);
+        completedCalled = true;
+        completedCount = count;
+        completedFromCrash = fromCrash;
+    };
+    hooks.postToUiThread = [](std::function<void()> fn) {
+        if (fn) fn();
+    };
+
+    store.initialize(std::move(hooks));
+    ASSERT_TRUE(store.startAsyncRestoreIfEnabled(/*previousSessionUnclean=*/false));
+    ASSERT_TRUE(waitUntilPinCondition([&]() {
+        std::lock_guard<std::mutex> lk(mtx);
+        return completedCalled;
+    }, 4000));
+
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        EXPECT_EQ(restoredId, "p_base_1");
+        EXPECT_EQ(completedCount, 1u);
+        EXPECT_FALSE(completedFromCrash);
+    }
+    EXPECT_FALSE(std::filesystem::exists(crashDir));
+
+    store.flushSyncAndBeginShutdown();
+    EXPECT_TRUE(PinSessionStore::hasNonEmptySessionOnDisk(tmp.dir));
+    EXPECT_FALSE(std::filesystem::exists(crashDir));
+}
+
+TEST(PinSessionStoreCrashRecoveryTest, DynamicSettingToggleMigratesLivePinsSafelyWithoutPrematureMediaLoss) {
+    using namespace tools3000::capture;
+
+    ScopedTempPinSessionDir tmp(L"dynamic_toggle");
+    const auto crashDir = PinSessionStore::resolveCrashRecoveryDir(tmp.dir);
+
+    PinSessionItem livePin;
+    livePin.id = "p_toggle_1";
+    livePin.kind = PinSessionItemKind::Image;
+    livePin.contentRevision = 1;
+    livePin.image = cv::Mat(8, 8, CV_8UC3, cv::Scalar(44, 155, 222));
+
+    PinSessionStore store(tmp.dir, /*bypassTestModeGate=*/true);
+    store.setStartupRestoreEnabledOverrideForTest(true);
+
+    PinSessionHooks hooks{};
+    hooks.captureSnapshot = [&]() -> PinSessionSnapshot {
+        PinSessionSnapshot s;
+        s.items.push_back(livePin);
+        return s;
+    };
+    hooks.postToUiThread = [](std::function<void()> fn) {
+        if (fn) fn();
+    };
+    store.initialize(std::move(hooks));
+    store.scheduleSave();
+
+    ASSERT_TRUE(waitUntilPinCondition([&]() {
+        return PinSessionStore::hasNonEmptySessionOnDisk(tmp.dir);
+    }, 4000));
+    EXPECT_FALSE(std::filesystem::exists(crashDir));
+
+    // 1. 动态由 true -> false：切换瞬间绝不提前删 baseDir，落盘 crash_recovery/ 成功后安全归零 baseDir
+    store.setStartupRestoreEnabledOverrideForTest(false);
+    store.onStartupRestoreSettingChanged(false);
+    EXPECT_TRUE(PinSessionStore::hasNonEmptySessionOnDisk(tmp.dir));
+
+    ASSERT_TRUE(waitUntilPinCondition([&]() {
+        return PinSessionStore::hasNonEmptySessionOnDisk(crashDir) &&
+               !PinSessionStore::hasNonEmptySessionOnDisk(tmp.dir);
+    }, 4000));
+
+    // 2. 动态由 false -> true：写回 baseDir 成功后自动清理 crash_recovery/
+    store.setStartupRestoreEnabledOverrideForTest(true);
+    store.onStartupRestoreSettingChanged(true);
+    EXPECT_TRUE(PinSessionStore::hasNonEmptySessionOnDisk(crashDir));
+
+    ASSERT_TRUE(waitUntilPinCondition([&]() {
+        return PinSessionStore::hasNonEmptySessionOnDisk(tmp.dir) &&
+               !std::filesystem::exists(crashDir);
+    }, 4000));
+
+    store.flushSyncAndBeginShutdown();
+}
+
 TEST(RecordEncoderPolicyTest, VendorPruningCircuitBreakerDowngradeAndDeadline) {
     using namespace tools3000::capture;
 
@@ -30022,8 +30478,8 @@ TEST(PinZoomPolicyTest, AsyncModifiersDirectFinePathAccumulatorAndZeroDriftAncho
     const auto afterTimeout = anchorSess.resolve(draggedRc, cursorX, cursorY, true, tick + 600);
     EXPECT_FALSE(afterTimeout.reusedSession);
 
-    // 6. 防密集落盘防回退：PinSessionStore 缩放防抖窗口 >= 1500ms
-    EXPECT_GE(PinSessionStore::kDebounceDelayMs, 1500u);
+    // 6. 防密集落盘与崩溃检查点均衡防回退：PinSessionStore 防抖窗口为 600ms（兼顾防刷盘与低崩溃丢失窗）
+    EXPECT_EQ(PinSessionStore::kDebounceDelayMs, 600u);
 
     // 7. 全区间 float32 往返防死锁防回退 (#393)：10% -> 500% -> 10% 共 980 步每格严格变化 ±1%（曾因 1.02f 精度在 102% 死锁）
     float floatScale = 0.10f;
@@ -32296,4 +32752,101 @@ TEST(RegionWorkflowAutoConfirmOnReleaseTest, AutoConfirmEscapeValveAndNonPolluti
     qrWf.steps = {"qr_decode"};
     qrWf.outputAction = "copy_clipboard";
     EXPECT_FALSE(region_workflow_detail::shouldEmitRegionWorkflowProgressToast(qrWf));
+}
+
+TEST(CaptureInputQrDebounceAndSerialWorkerTest, DebouncePolicyLazySingleThreadReuseAndImmediateCancel) {
+    using tools3000::capture::CaptureInput;
+    using tools3000::capture::SelectionAsyncSerialWorker;
+
+    // 1. 200ms 选区稳定防抖策略真值表
+    EXPECT_EQ(CaptureInput::kSelectionQrDebounceMs, 200u);
+    EXPECT_TRUE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(true, true, false, false, false));
+    EXPECT_FALSE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(false, true, false, false, false));
+    EXPECT_FALSE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(true, false, false, false, false));
+    EXPECT_FALSE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(true, true, true, false, false));
+    EXPECT_FALSE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(true, true, false, true, false));
+    EXPECT_FALSE(CaptureInput::shouldDispatchSelectionQrAfterDebounce(true, true, false, false, true));
+
+    // 2. 惰性启动：未投递任何任务前绝不创建工作线程
+    SelectionAsyncSerialWorker worker;
+    EXPECT_FALSE(worker.hasStartedWorker());
+
+    // 3. 单一串行复用线程 + 正在执行任务被 cancelQr 立即中止
+    std::mutex idMutex;
+    std::vector<std::thread::id> seenThreadIds;
+    std::atomic<int> activeCount{0};
+    std::atomic<int> maxConcurrent{0};
+    std::atomic<bool> firstStarted{false};
+    std::atomic<bool> firstObservedCancel{false};
+    std::atomic<bool> secondCompleted{false};
+
+    worker.submitQr([&](const SelectionAsyncSerialWorker::CancelPredicate& shouldCancel) {
+        const int cur = activeCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+        int prevMax = maxConcurrent.load(std::memory_order_acquire);
+        while (cur > prevMax && !maxConcurrent.compare_exchange_weak(prevMax, cur)) {}
+        {
+            std::lock_guard<std::mutex> lock(idMutex);
+            seenThreadIds.push_back(std::this_thread::get_id());
+        }
+        firstStarted.store(true, std::memory_order_release);
+        for (int i = 0; i < 400; ++i) {
+            if (shouldCancel()) {
+                firstObservedCancel.store(true, std::memory_order_release);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        activeCount.fetch_sub(1, std::memory_order_acq_rel);
+    });
+
+    const auto startDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!firstStarted.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < startDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(firstStarted.load(std::memory_order_acquire));
+    EXPECT_TRUE(worker.hasStartedWorker());
+
+    // 提交新选区任务应自动递增代号取消前一个在途任务，并在同一串行线程上执行新任务
+    worker.submitQr([&](const SelectionAsyncSerialWorker::CancelPredicate& shouldCancel) {
+        const int cur = activeCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+        int prevMax = maxConcurrent.load(std::memory_order_acquire);
+        while (cur > prevMax && !maxConcurrent.compare_exchange_weak(prevMax, cur)) {}
+        {
+            std::lock_guard<std::mutex> lock(idMutex);
+            seenThreadIds.push_back(std::this_thread::get_id());
+        }
+        if (!shouldCancel()) {
+            secondCompleted.store(true, std::memory_order_release);
+        }
+        activeCount.fetch_sub(1, std::memory_order_acq_rel);
+    });
+
+    const auto doneDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!secondCompleted.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < doneDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    EXPECT_TRUE(firstObservedCancel.load(std::memory_order_acquire));
+    EXPECT_TRUE(secondCompleted.load(std::memory_order_acquire));
+    EXPECT_EQ(maxConcurrent.load(std::memory_order_acquire), 1);
+    {
+        std::lock_guard<std::mutex> lock(idMutex);
+        ASSERT_EQ(seenThreadIds.size(), 2u);
+        EXPECT_EQ(seenThreadIds[0], seenThreadIds[1]);
+    }
+    worker.shutdown();
+    EXPECT_FALSE(worker.hasStartedWorker());
+
+    // 4. OcrEngine::detectQrCodes 协作式取消重载：取消标志置位立即返回空集
+    cv::Mat whiteImg(256, 256, CV_8UC3, cv::Scalar(255, 255, 255));
+    std::atomic<int> cancelChecks{0};
+    const auto cancelledQr = tools3000::ocr::OcrEngine::detectQrCodes(
+        whiteImg,
+        [&cancelChecks]() {
+            cancelChecks.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        });
+    EXPECT_TRUE(cancelledQr.empty());
+    EXPECT_GE(cancelChecks.load(std::memory_order_relaxed), 1);
 }

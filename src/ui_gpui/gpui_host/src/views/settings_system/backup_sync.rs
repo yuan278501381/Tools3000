@@ -6,6 +6,280 @@
 use super::*;
 use crate::ipc_errors::friendly_backend_error;
 
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn validate_ymd_hms(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> Option<(i32, u32, u32, u32, u32, u32)> {
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    let max_day = days_in_month(year, month);
+    if day == 0 || day > max_day || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    Some((year, month, day, hour, minute, second.min(59)))
+}
+
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let y = year as i64 - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = month as i64;
+    let d = day as i64;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year as i32, m as u32, d as u32)
+}
+
+fn shift_datetime_minutes(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    delta_minutes: i32,
+) -> Option<(i32, u32, u32, u32, u32, u32)> {
+    let (y, m, d, h, min, s) = validate_ymd_hms(year, month, day, hour, minute, second)?;
+    let total_secs = days_from_civil(y, m, d)
+        .checked_mul(86_400)?
+        .checked_add((h as i64) * 3_600 + (min as i64) * 60 + (s as i64))?
+        .checked_add((delta_minutes as i64) * 60)?;
+    let day_idx = total_secs.div_euclid(86_400);
+    let sec_of_day = total_secs.rem_euclid(86_400);
+    let (ny, nm, nd) = civil_from_days(day_idx);
+    let nh = (sec_of_day / 3_600) as u32;
+    let nmin = ((sec_of_day % 3_600) / 60) as u32;
+    let ns = (sec_of_day % 60) as u32;
+    Some((ny, nm, nd, nh, nmin, ns))
+}
+
+fn parse_ascii_u32_exact(s: &str, expected_len: usize) -> Option<u32> {
+    if s.len() != expected_len || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u32>().ok()
+}
+
+fn parse_tz_offset_minutes(tz: &str) -> Option<i32> {
+    let t = tz.trim();
+    if t.eq_ignore_ascii_case("Z")
+        || t.eq_ignore_ascii_case("GMT")
+        || t.eq_ignore_ascii_case("UTC")
+        || t.eq_ignore_ascii_case("UT")
+    {
+        return Some(0);
+    }
+    let bytes = t.as_bytes();
+    let sign = match bytes.first().copied()? {
+        b'+' => 1i32,
+        b'-' => -1i32,
+        _ => return None,
+    };
+    let rest = &t[1..];
+    let (hh, mm) = if rest.len() == 5 && rest.as_bytes()[2] == b':' {
+        (parse_ascii_u32_exact(&rest[0..2], 2)?, parse_ascii_u32_exact(&rest[3..5], 2)?)
+    } else if rest.len() == 4 {
+        (parse_ascii_u32_exact(&rest[0..2], 2)?, parse_ascii_u32_exact(&rest[2..4], 2)?)
+    } else {
+        return None;
+    };
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    Some(sign * ((hh as i32) * 60 + (mm as i32)))
+}
+
+fn parse_iso8601_to_utc(s: &str) -> Option<(i32, u32, u32, u32, u32, u32)> {
+    // 格式: YYYY-MM-DD[T|t| ]HH:MM:SS[.frac](Z|z|±HH:MM|±HHMM)
+    // 仅转换携带显式时区后缀的 ISO 时间戳，确保已格式化本地时间具备幂等性绝不二次偏移
+    if s.len() < 20 || !s.is_ascii() {
+        return None;
+    }
+    let b = s.as_bytes();
+    if b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let year = parse_ascii_u32_exact(&s[0..4], 4)? as i32;
+    let month = parse_ascii_u32_exact(&s[5..7], 2)?;
+    let day = parse_ascii_u32_exact(&s[8..10], 2)?;
+    let hour = parse_ascii_u32_exact(&s[11..13], 2)?;
+    let minute = parse_ascii_u32_exact(&s[14..16], 2)?;
+    let second = parse_ascii_u32_exact(&s[17..19], 2)?;
+
+    let mut rest = &s[19..];
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let frac_len = after_dot.bytes().take_while(|c| c.is_ascii_digit()).count();
+        if frac_len == 0 {
+            return None;
+        }
+        rest = &after_dot[frac_len..];
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    let offset_min = parse_tz_offset_minutes(rest)?;
+    shift_datetime_minutes(year, month, day, hour, minute, second, -offset_min)
+}
+
+fn parse_english_month(mon: &str) -> Option<u32> {
+    if mon.len() != 3 || !mon.is_ascii() {
+        return None;
+    }
+    match mon.to_ascii_lowercase().as_str() {
+        "jan" => Some(1),
+        "feb" => Some(2),
+        "mar" => Some(3),
+        "apr" => Some(4),
+        "may" => Some(5),
+        "jun" => Some(6),
+        "jul" => Some(7),
+        "aug" => Some(8),
+        "sep" => Some(9),
+        "oct" => Some(10),
+        "nov" => Some(11),
+        "dec" => Some(12),
+        _ => None,
+    }
+}
+
+fn parse_http_rfc1123_or_2822_to_utc(s: &str) -> Option<(i32, u32, u32, u32, u32, u32)> {
+    // 格式: [Wed, ]23 Dec 2026 06:26:09 GMT (兼容 UTC / UT / ±HHMM / ±HH:MM)
+    let without_dow = match s.find(',') {
+        Some(idx) => {
+            let dow = s[..idx].trim();
+            let valid_dow = matches!(
+                dow.to_ascii_lowercase().as_str(),
+                "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun"
+            );
+            if !valid_dow {
+                return None;
+            }
+            s[idx + 1..].trim()
+        }
+        None => s,
+    };
+    let parts: Vec<&str> = without_dow.split_whitespace().collect();
+    if parts.len() != 5 {
+        return None;
+    }
+    if !(1..=2).contains(&parts[0].len()) || !parts[0].bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let day = parts[0].parse::<u32>().ok()?;
+    let month = parse_english_month(parts[1])?;
+    let year = parse_ascii_u32_exact(parts[2], 4)? as i32;
+
+    let time_s = parts[3];
+    if time_s.len() != 8 || time_s.as_bytes()[2] != b':' || time_s.as_bytes()[5] != b':' {
+        return None;
+    }
+    let hour = parse_ascii_u32_exact(&time_s[0..2], 2)?;
+    let minute = parse_ascii_u32_exact(&time_s[3..5], 2)?;
+    let second = parse_ascii_u32_exact(&time_s[6..8], 2)?;
+    let offset_min = parse_tz_offset_minutes(parts[4])?;
+    shift_datetime_minutes(year, month, day, hour, minute, second, -offset_min)
+}
+
+fn parse_utc_iso_or_http_to_utc_components(raw: &str) -> Option<(i32, u32, u32, u32, u32, u32)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    parse_iso8601_to_utc(trimmed).or_else(|| parse_http_rfc1123_or_2822_to_utc(trimmed))
+}
+
+/// 纯函数：将 UTC 日期时间分量按给定分钟偏移（如东八区 `+480`、西五区 `-300`）转换为 `YYYY-MM-DD HH:MM:SS`
+#[cfg(test)]
+pub(crate) fn format_utc_components_with_offset_minutes(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    offset_minutes: i32,
+) -> Option<String> {
+    let (ly, lm, ld, lh, lmin, ls) =
+        shift_datetime_minutes(year, month, day, hour, minute, second, offset_minutes)?;
+    Some(format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        ly, lm, ld, lh, lmin, ls
+    ))
+}
+
+#[cfg(test)]
+pub(crate) fn format_utc_iso_or_http_with_offset_minutes(raw: &str, offset_minutes: i32) -> String {
+    let Some((y, m, d, h, min, s)) = parse_utc_iso_or_http_to_utc_components(raw) else {
+        return raw.to_string();
+    };
+    format_utc_components_with_offset_minutes(y, m, d, h, min, s, offset_minutes)
+        .unwrap_or_else(|| raw.to_string())
+}
+
+fn format_utc_components_to_local(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+) -> Option<String> {
+    use chrono::{Datelike, Local, NaiveDate, Timelike, Utc};
+    let naive = NaiveDate::from_ymd_opt(year, month, day)?.and_hms_opt(hour, minute, second)?;
+    let local = chrono::DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc).with_timezone(&Local);
+    Some(format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        local.year(),
+        local.month(),
+        local.day(),
+        local.hour(),
+        local.minute(),
+        local.second()
+    ))
+}
+
+/// 全站时间本地时区格式化 SSOT（Issue #461）：
+/// 支持标准 ISO-8601 UTC（含毫秒与显式偏移）及 WebDAV/S3 RFC-1123/2822 HTTP 日期，
+/// 精准转换至操作系统当前本地时区（自动处理夏令时与任意东西时区）并输出 `YYYY-MM-DD HH:MM:SS`；
+/// 无法解析或无时区标记的文本安全原样返回，永不 panic。
+pub(crate) fn format_utc_iso_or_http_to_local(raw: &str) -> String {
+    let Some((y, m, d, h, min, s)) = parse_utc_iso_or_http_to_utc_components(raw) else {
+        return raw.to_string();
+    };
+    format_utc_components_to_local(y, m, d, h, min, s).unwrap_or_else(|| raw.to_string())
+}
+
 /// 8 个可从后端 `backup_meta` 明文水合的懒加载输入槽位（密文口令槽位绝不回填）
 pub(in crate::views::settings_view) const BACKUP_HYDRATABLE_SLOTS: [LazyInputSlot; 8] = [
     LazyInputSlot::BackupFolder,
@@ -657,7 +931,8 @@ impl SettingsAppView {
         let last_synced_at = meta_settings
             .and_then(|s| s.get("lastSyncedAtIso"))
             .and_then(Value::as_str)
-            .unwrap_or("");
+            .map(format_utc_iso_or_http_to_local)
+            .unwrap_or_default();
         let is_conflict = sync_state == "conflict";
         let remote_machine = self
             .backup_sync_status
@@ -670,7 +945,8 @@ impl SettingsAppView {
             .as_ref()
             .and_then(|v| v.get("remoteLatestModifiedAt"))
             .and_then(Value::as_str)
-            .unwrap_or("");
+            .map(format_utc_iso_or_http_to_local)
+            .unwrap_or_default();
         let remote_version = self
             .backup_sync_status
             .as_ref()
@@ -680,7 +956,7 @@ impl SettingsAppView {
         let remote_time_with_ver = if !remote_time.is_empty() && !remote_version.is_empty() {
             format!("{} · v{}", remote_time, remote_version.trim_start_matches('v'))
         } else if !remote_time.is_empty() {
-            remote_time.to_string()
+            remote_time
         } else if !remote_version.is_empty() {
             format!("v{}", remote_version.trim_start_matches('v'))
         } else {
@@ -734,7 +1010,7 @@ impl SettingsAppView {
                                     .child(if !last_synced_at.is_empty() {
                                         i18n::tr_zh_fmt_str(
                                             "最近同步：{{time}} · 智能判断本机推送或云端拉取，新设备不误覆盖旧配置",
-                                            &[("time", last_synced_at)],
+                                            &[("time", last_synced_at.as_str())],
                                         )
                                     } else {
                                         i18n::tr_zh_str("智能比对本机与云端差异，新电脑首次同步优先拉取，冲突时由你决定方向")
@@ -1127,5 +1403,103 @@ mod tests {
             "provider": "folder",
             "folderPath": ""
         })));
+    }
+
+    #[test]
+    fn format_utc_components_handles_utc_plus8_minus5_cross_day_month_year_and_leap() {
+        // Issue #461 核心回归：东八区 (+480) 06:26:09Z -> 14:26:09
+        assert_eq!(
+            format_utc_components_with_offset_minutes(2026, 12, 23, 6, 26, 9, 480).as_deref(),
+            Some("2026-12-23 14:26:09")
+        );
+        // 西五区 (-300) 03:15:42Z -> 前一日 22:15:42（跨日回退）
+        assert_eq!(
+            format_utc_components_with_offset_minutes(2026, 12, 23, 3, 15, 42, -300).as_deref(),
+            Some("2026-12-22 22:15:42")
+        );
+        // 东八区跨月跨年：2026-12-31 18:30:00Z -> 2027-01-01 02:30:00
+        assert_eq!(
+            format_utc_components_with_offset_minutes(2026, 12, 31, 18, 30, 0, 480).as_deref(),
+            Some("2027-01-01 02:30:00")
+        );
+        // 西五区跨年回退：2026-01-01 02:00:00Z -> 2025-12-31 21:00:00
+        assert_eq!(
+            format_utc_components_with_offset_minutes(2026, 1, 1, 2, 0, 0, -300).as_deref(),
+            Some("2025-12-31 21:00:00")
+        );
+        // 闰年 2024-02-28 20:00:00Z +8h -> 2024-02-29 04:00:00
+        assert_eq!(
+            format_utc_components_with_offset_minutes(2024, 2, 28, 20, 0, 0, 480).as_deref(),
+            Some("2024-02-29 04:00:00")
+        );
+        // 非闰年 2026-02-28 20:00:00Z +8h -> 2026-03-01 04:00:00
+        assert_eq!(
+            format_utc_components_with_offset_minutes(2026, 2, 28, 20, 0, 0, 480).as_deref(),
+            Some("2026-03-01 04:00:00")
+        );
+        // 闰年 2 月 29 日西五区跨回 28 日
+        assert_eq!(
+            format_utc_components_with_offset_minutes(2024, 3, 1, 1, 30, 0, -300).as_deref(),
+            Some("2024-02-29 20:30:00")
+        );
+        // 印度半小时时区 (+330)
+        assert_eq!(
+            format_utc_components_with_offset_minutes(2026, 6, 15, 18, 45, 5, 330).as_deref(),
+            Some("2026-06-16 00:15:05")
+        );
+        // 非法日期（2026 非闰年 2 月 29 日）安全返回 None
+        assert_eq!(
+            format_utc_components_with_offset_minutes(2026, 2, 29, 10, 0, 0, 480),
+            None
+        );
+    }
+
+    #[test]
+    fn format_utc_iso_or_http_parses_iso_millis_offsets_rfc1123_and_preserves_invalid() {
+        // 标准 ISO-8601 UTC
+        assert_eq!(
+            format_utc_iso_or_http_with_offset_minutes("2026-12-23T06:26:09Z", 480),
+            "2026-12-23 14:26:09"
+        );
+        // 带毫秒 ISO-8601 UTC
+        assert_eq!(
+            format_utc_iso_or_http_with_offset_minutes("2026-12-23T06:26:09.123Z", 480),
+            "2026-12-23 14:26:09"
+        );
+        // 带显式 +00:00 偏移
+        assert_eq!(
+            format_utc_iso_or_http_with_offset_minutes("2026-12-23T06:26:09+00:00", 480),
+            "2026-12-23 14:26:09"
+        );
+        // 带显式 +08:00 偏移转西五区 (-300)：14:26:09+08:00 == 06:26:09Z == 01:26:09-05:00
+        assert_eq!(
+            format_utc_iso_or_http_with_offset_minutes("2026-12-23T14:26:09+08:00", -300),
+            "2026-12-23 01:26:09"
+        );
+        // WebDAV / S3 RFC-1123 GMT
+        assert_eq!(
+            format_utc_iso_or_http_with_offset_minutes("Wed, 23 Dec 2026 06:26:09 GMT", 480),
+            "2026-12-23 14:26:09"
+        );
+        // RFC-2822 单数字日与数字偏移
+        assert_eq!(
+            format_utc_iso_or_http_with_offset_minutes("Tue, 5 May 2026 23:50:00 +0000", 480),
+            "2026-05-06 07:50:00"
+        );
+        // 幂等性守卫：已格式化本地时间不带时区后缀，绝不二次偏移
+        assert_eq!(
+            format_utc_iso_or_http_with_offset_minutes("2026-12-23 14:26:09", 480),
+            "2026-12-23 14:26:09"
+        );
+        // 非法或空字符串原样返回不 panic
+        for raw in ["", "not-a-date", "2026-02-30T10:00:00Z", "Wed, 99 Foo 2026 00:00:00 GMT"] {
+            assert_eq!(format_utc_iso_or_http_with_offset_minutes(raw, 480), raw);
+            assert_eq!(format_utc_iso_or_http_to_local(raw), raw);
+        }
+        // 运行时本地时区 API 烟测：返回合法 19 字符 YYYY-MM-DD HH:MM:SS 且不含 T/Z
+        let local_out = format_utc_iso_or_http_to_local("2026-12-23T06:26:09Z");
+        assert_eq!(local_out.len(), 19);
+        assert!(!local_out.contains('T') && !local_out.contains('Z'));
+        assert_eq!(&local_out[10..11], " ");
     }
 }

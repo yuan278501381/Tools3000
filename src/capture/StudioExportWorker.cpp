@@ -14,12 +14,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <sstream>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace tools3000::capture {
@@ -41,6 +43,37 @@ struct ExportProgressPacket {
     int32_t errorBytes = 0; // DoneFail 时紧随本包之后的 UTF-8 错误摘要字节数（<= 1024）
 };
 
+template <typename T>
+T safeJsonField(const json& obj, const char* key, const T& fallback) {
+    if (!obj.is_object()) return fallback;
+    const auto it = obj.find(key);
+    if (it == obj.end() || it->is_null()) return fallback;
+    try {
+        T val = it->get<T>();
+        if constexpr (std::is_floating_point_v<T>) {
+            if (!std::isfinite(val)) return fallback;
+        }
+        return val;
+    } catch (...) {
+        return fallback;
+    }
+}
+
+template <typename T>
+bool safeJsonArrayElement(const json& arr, size_t idx, T& outVal) {
+    if (!arr.is_array() || idx >= arr.size() || arr[idx].is_null()) return false;
+    try {
+        T val = arr[idx].get<T>();
+        if constexpr (std::is_floating_point_v<T>) {
+            if (!std::isfinite(val)) return false;
+        }
+        outVal = std::move(val);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 json watermarkToJson(const WatermarkConfig& wm) {
     return json{
         {"enabled", wm.enabled},
@@ -60,17 +93,17 @@ json watermarkToJson(const WatermarkConfig& wm) {
 WatermarkConfig watermarkFromJson(const json& j) {
     WatermarkConfig wm{};
     if (!j.is_object()) return wm;
-    wm.enabled = j.value("enabled", wm.enabled);
-    wm.mode = static_cast<WatermarkMode>(j.value("mode", static_cast<int>(wm.mode)));
-    wm.imagePathUtf8 = j.value("imagePathUtf8", wm.imagePathUtf8);
-    wm.textTemplate = j.value("textTemplate", wm.textTemplate);
-    wm.anchor = static_cast<WatermarkAnchor>(j.value("anchor", static_cast<int>(wm.anchor)));
-    wm.customNormX = j.value("customNormX", wm.customNormX);
-    wm.customNormY = j.value("customNormY", wm.customNormY);
-    wm.scale = j.value("scale", wm.scale);
-    wm.opacity = j.value("opacity", wm.opacity);
-    wm.marginRatio = j.value("marginRatio", wm.marginRatio);
-    wm.policyForced = j.value("policyForced", wm.policyForced);
+    wm.enabled = safeJsonField<bool>(j, "enabled", wm.enabled);
+    wm.mode = static_cast<WatermarkMode>(safeJsonField<int>(j, "mode", static_cast<int>(wm.mode)));
+    wm.imagePathUtf8 = safeJsonField<std::string>(j, "imagePathUtf8", wm.imagePathUtf8);
+    wm.textTemplate = safeJsonField<std::string>(j, "textTemplate", wm.textTemplate);
+    wm.anchor = static_cast<WatermarkAnchor>(safeJsonField<int>(j, "anchor", static_cast<int>(wm.anchor)));
+    wm.customNormX = safeJsonField<float>(j, "customNormX", wm.customNormX);
+    wm.customNormY = safeJsonField<float>(j, "customNormY", wm.customNormY);
+    wm.scale = safeJsonField<float>(j, "scale", wm.scale);
+    wm.opacity = safeJsonField<float>(j, "opacity", wm.opacity);
+    wm.marginRatio = safeJsonField<float>(j, "marginRatio", wm.marginRatio);
+    wm.policyForced = safeJsonField<bool>(j, "policyForced", wm.policyForced);
     return wm;
 }
 
@@ -86,27 +119,35 @@ std::filesystem::path createTempJobFilePath() {
 
 } // namespace
 
-std::string serializeStudioExportJobJson(const StudioExportJobPayload& job) {
-    json j;
-    j["schemaVersion"] = 1;
-    j["rawInputPathUtf8"] = job.rawInputPathUtf8;
-    j["finalOutputPathUtf8"] = job.finalOutputPathUtf8;
-    j["traceId"] = job.traceId;
-
-    // 1. ExportOptions
-    j["exportOpts"] = json{
-        {"format", static_cast<int>(job.exportOpts.format)},
-        {"resolution", static_cast<int>(job.exportOpts.resolution)},
-        {"fps", job.exportOpts.fps},
-        {"quality", static_cast<int>(job.exportOpts.quality)},
-        {"baseBitrateMbps", job.exportOpts.baseBitrateMbps},
-        {"gifShowProgressBar", job.exportOpts.gifShowProgressBar},
-        {"gifLoopCount", job.exportOpts.gifLoopCount},
+nlohmann::json studioExportOptionsToJson(const StudioExportOptions& opts) {
+    return json{
+        {"format", static_cast<int>(opts.format)},
+        {"resolution", static_cast<int>(opts.resolution)},
+        {"fps", opts.fps},
+        {"quality", static_cast<int>(opts.quality)},
+        {"baseBitrateMbps", opts.baseBitrateMbps},
+        {"gifShowProgressBar", opts.gifShowProgressBar},
+        {"gifLoopCount", opts.gifLoopCount},
     };
+}
 
-    // 2. RenderConfig
-    const auto& c = job.config;
-    j["config"] = json{
+void studioExportOptionsFromJson(const nlohmann::json& j, StudioExportOptions& outOpts) {
+    outOpts = {};
+    if (!j.is_object()) return;
+    outOpts.format = static_cast<StudioExportFormat>(
+        safeJsonField<int>(j, "format", static_cast<int>(outOpts.format)));
+    outOpts.resolution = static_cast<StudioExportResolution>(
+        safeJsonField<int>(j, "resolution", static_cast<int>(outOpts.resolution)));
+    outOpts.fps = safeJsonField<int>(j, "fps", outOpts.fps);
+    outOpts.quality = static_cast<StudioExportQuality>(
+        safeJsonField<int>(j, "quality", static_cast<int>(outOpts.quality)));
+    outOpts.baseBitrateMbps = safeJsonField<int>(j, "baseBitrateMbps", outOpts.baseBitrateMbps);
+    outOpts.gifShowProgressBar = safeJsonField<bool>(j, "gifShowProgressBar", outOpts.gifShowProgressBar);
+    outOpts.gifLoopCount = safeJsonField<int>(j, "gifLoopCount", outOpts.gifLoopCount);
+}
+
+nlohmann::json studioRenderConfigToJson(const StudioRenderConfig& c) {
+    return json{
         {"autoZoomEnabled", c.autoZoomEnabled},
         {"zoomMode", static_cast<int>(c.zoomMode)},
         {"typingAutoZoom", c.typingAutoZoom},
@@ -136,9 +177,47 @@ std::string serializeStudioExportJobJson(const StudioExportJobPayload& job) {
         {"exportSrtSidecar", c.exportSrtSidecar},
         {"watermark", watermarkToJson(c.watermark)},
     };
+}
 
-    // 3. Timeline
-    const auto& t = job.timeline;
+void studioRenderConfigFromJson(const nlohmann::json& c, StudioRenderConfig& dst) {
+    dst = {};
+    if (!c.is_object()) return;
+    dst.autoZoomEnabled = safeJsonField<bool>(c, "autoZoomEnabled", dst.autoZoomEnabled);
+    dst.zoomMode = static_cast<StudioZoomMode>(safeJsonField<int>(c, "zoomMode", static_cast<int>(dst.zoomMode)));
+    dst.typingAutoZoom = safeJsonField<bool>(c, "typingAutoZoom", dst.typingAutoZoom);
+    dst.defaultZoomFactor = safeJsonField<float>(c, "defaultZoomFactor", dst.defaultZoomFactor);
+    dst.zoomPacing = safeJsonField<float>(c, "zoomPacing", dst.zoomPacing);
+    dst.autoZoomSensitivity = safeJsonField<float>(c, "autoZoomSensitivity", dst.autoZoomSensitivity);
+    dst.focusSpotlightDim = safeJsonField<float>(c, "focusSpotlightDim", dst.focusSpotlightDim);
+    dst.lockCameraWhileZoomed = safeJsonField<bool>(c, "lockCameraWhileZoomed", dst.lockCameraWhileZoomed);
+    dst.motionBlurEnabled = safeJsonField<bool>(c, "motionBlurEnabled", dst.motionBlurEnabled);
+    dst.smoothCursorEnabled = safeJsonField<bool>(c, "smoothCursorEnabled", dst.smoothCursorEnabled);
+    dst.cursorScale = safeJsonField<float>(c, "cursorScale", dst.cursorScale);
+    dst.cursorHighlightHalo = safeJsonField<bool>(c, "cursorHighlightHalo", dst.cursorHighlightHalo);
+    dst.showClickRipple = safeJsonField<bool>(c, "showClickRipple", dst.showClickRipple);
+    dst.clickEffectStyle = static_cast<StudioClickEffectStyle>(
+        safeJsonField<int>(c, "clickEffectStyle", static_cast<int>(dst.clickEffectStyle)));
+    dst.autoFrameEnabled = safeJsonField<bool>(c, "autoFrameEnabled", dst.autoFrameEnabled);
+    dst.aspectRatio = static_cast<StudioAspectRatio>(
+        safeJsonField<int>(c, "aspectRatio", static_cast<int>(dst.aspectRatio)));
+    dst.backgroundTheme = static_cast<BeautyBackgroundType>(
+        safeJsonField<int>(c, "backgroundTheme", static_cast<int>(dst.backgroundTheme)));
+    dst.backgroundPresetKey = safeJsonField<std::string>(c, "backgroundPresetKey", dst.backgroundPresetKey);
+    dst.customBackgroundPath = safeJsonField<std::string>(c, "customBackgroundPath", dst.customBackgroundPath);
+    dst.paddingRatio = safeJsonField<float>(c, "paddingRatio", dst.paddingRatio);
+    dst.insetBorderWidth = safeJsonField<float>(c, "insetBorderWidth", dst.insetBorderWidth);
+    dst.insetBorderColorHex = safeJsonField<std::string>(c, "insetBorderColorHex", dst.insetBorderColorHex);
+    dst.backgroundBlur = safeJsonField<float>(c, "backgroundBlur", dst.backgroundBlur);
+    dst.cornerRadius = safeJsonField<float>(c, "cornerRadius", dst.cornerRadius);
+    dst.shadowIntensity = safeJsonField<float>(c, "shadowIntensity", dst.shadowIntensity);
+    dst.autoCaptionsEnabled = safeJsonField<bool>(c, "autoCaptionsEnabled", dst.autoCaptionsEnabled);
+    dst.exportSrtSidecar = safeJsonField<bool>(c, "exportSrtSidecar", dst.exportSrtSidecar);
+    if (const auto wIt = c.find("watermark"); wIt != c.end()) {
+        dst.watermark = watermarkFromJson(*wIt);
+    }
+}
+
+nlohmann::json studioTimelineToJson(const StudioTimelineData& t) {
     json cursorArr = json::array();
     for (const auto& s : t.cursorSamples) {
         cursorArr.push_back(json::array({s.ptsMs, s.x, s.y, static_cast<int>(s.kind), s.leftDown ? 1 : 0, s.rightDown ? 1 : 0}));
@@ -187,7 +266,7 @@ std::string serializeStudioExportJobJson(const StudioExportJobPayload& job) {
         });
     }
 
-    j["timeline"] = json{
+    return json{
         {"regionX", t.regionX},
         {"regionY", t.regionY},
         {"sourceWidth", t.sourceWidth},
@@ -203,8 +282,196 @@ std::string serializeStudioExportJobJson(const StudioExportJobPayload& job) {
         {"cutSegments", std::move(cutArr)},
         {"annotations", std::move(annArr)},
     };
+}
 
-    return j.dump();
+void studioTimelineFromJson(const nlohmann::json& t, StudioTimelineData& dst) {
+    dst = {};
+    if (!t.is_object()) return;
+    dst.regionX = safeJsonField<int>(t, "regionX", dst.regionX);
+    dst.regionY = safeJsonField<int>(t, "regionY", dst.regionY);
+    dst.sourceWidth = safeJsonField<int>(t, "sourceWidth", dst.sourceWidth);
+    dst.sourceHeight = safeJsonField<int>(t, "sourceHeight", dst.sourceHeight);
+    dst.fps = safeJsonField<int>(t, "fps", dst.fps);
+    dst.durationMs = safeJsonField<int64_t>(t, "durationMs", dst.durationMs);
+
+    if (const auto arr = t.find("cursorSamples"); arr != t.end() && arr->is_array()) {
+        dst.cursorSamples.reserve(arr->size());
+        for (const auto& row : *arr) {
+            if (!row.is_array() || row.size() < 6) continue;
+            StudioCursorSample s{};
+            int kindInt = 0;
+            int leftInt = 0;
+            int rightInt = 0;
+            if (!safeJsonArrayElement(row, 0, s.ptsMs) ||
+                !safeJsonArrayElement(row, 1, s.x) ||
+                !safeJsonArrayElement(row, 2, s.y) ||
+                !safeJsonArrayElement(row, 3, kindInt) ||
+                !safeJsonArrayElement(row, 4, leftInt) ||
+                !safeJsonArrayElement(row, 5, rightInt)) {
+                continue;
+            }
+            s.kind = static_cast<StudioCursorKind>(kindInt);
+            s.leftDown = leftInt != 0;
+            s.rightDown = rightInt != 0;
+            dst.cursorSamples.push_back(s);
+        }
+    }
+    if (const auto arr = t.find("clickEvents"); arr != t.end() && arr->is_array()) {
+        dst.clickEvents.reserve(arr->size());
+        for (const auto& row : *arr) {
+            if (!row.is_array() || row.size() < 4) continue;
+            int64_t ptsMs = 0;
+            float x = 0.0f;
+            float y = 0.0f;
+            int isRight = 0;
+            if (!safeJsonArrayElement(row, 0, ptsMs) ||
+                !safeJsonArrayElement(row, 1, x) ||
+                !safeJsonArrayElement(row, 2, y) ||
+                !safeJsonArrayElement(row, 3, isRight)) {
+                continue;
+            }
+            dst.clickEvents.push_back({ptsMs, x, y, isRight != 0});
+        }
+    }
+    if (const auto arr = t.find("focusEvents"); arr != t.end() && arr->is_array()) {
+        dst.focusEvents.reserve(arr->size());
+        for (const auto& row : *arr) {
+            if (!row.is_array() || row.size() < 3) continue;
+            int64_t ptsMs = 0;
+            float x = 0.0f;
+            float y = 0.0f;
+            if (!safeJsonArrayElement(row, 0, ptsMs) ||
+                !safeJsonArrayElement(row, 1, x) ||
+                !safeJsonArrayElement(row, 2, y)) {
+                continue;
+            }
+            dst.focusEvents.push_back({ptsMs, x, y});
+        }
+    }
+    if (const auto arr = t.find("windowEvents"); arr != t.end() && arr->is_array()) {
+        dst.windowEvents.reserve(arr->size());
+        for (const auto& row : *arr) {
+            if (!row.is_array() || row.size() < 6) continue;
+            int64_t ptsMs = 0;
+            uint64_t winId = 0;
+            float x = 0.0f;
+            float y = 0.0f;
+            float w = 0.0f;
+            float h = 0.0f;
+            if (!safeJsonArrayElement(row, 0, ptsMs) ||
+                !safeJsonArrayElement(row, 1, winId) ||
+                !safeJsonArrayElement(row, 2, x) ||
+                !safeJsonArrayElement(row, 3, y) ||
+                !safeJsonArrayElement(row, 4, w) ||
+                !safeJsonArrayElement(row, 5, h)) {
+                continue;
+            }
+            dst.windowEvents.push_back({ptsMs, winId, x, y, w, h});
+        }
+    }
+    if (const auto arr = t.find("captions"); arr != t.end() && arr->is_array()) {
+        dst.captions.reserve(arr->size());
+        for (const auto& obj : *arr) {
+            if (!obj.is_object()) continue;
+            dst.captions.push_back({
+                safeJsonField<int64_t>(obj, "startMs", 0),
+                safeJsonField<int64_t>(obj, "endMs", 0),
+                safeJsonField<std::string>(obj, "text", {}),
+            });
+        }
+    }
+    if (const auto arr = t.find("zoomSegments"); arr != t.end() && arr->is_array()) {
+        dst.zoomSegments.reserve(arr->size());
+        for (const auto& obj : *arr) {
+            if (!obj.is_object()) continue;
+            StudioZoomSegment z{};
+            z.startMs = safeJsonField<int64_t>(obj, "startMs", z.startMs);
+            z.endMs = safeJsonField<int64_t>(obj, "endMs", z.endMs);
+            z.focusX = safeJsonField<float>(obj, "focusX", z.focusX);
+            z.focusY = safeJsonField<float>(obj, "focusY", z.focusY);
+            z.targetZoom = safeJsonField<float>(obj, "targetZoom", z.targetZoom);
+            z.enabled = safeJsonField<bool>(obj, "enabled", z.enabled);
+            z.manualInserted = safeJsonField<bool>(obj, "manualInserted", z.manualInserted);
+            dst.zoomSegments.push_back(z);
+        }
+    }
+    if (const auto arr = t.find("cutSegments"); arr != t.end() && arr->is_array()) {
+        dst.cutSegments.reserve(arr->size());
+        for (const auto& obj : *arr) {
+            if (!obj.is_object()) continue;
+            StudioCutSegment cs{};
+            cs.startMs = safeJsonField<int64_t>(obj, "startMs", cs.startMs);
+            cs.endMs = safeJsonField<int64_t>(obj, "endMs", cs.endMs);
+            cs.speedFactor = safeJsonField<float>(obj, "speedFactor", cs.speedFactor);
+            cs.enabled = safeJsonField<bool>(obj, "enabled", cs.enabled);
+            dst.cutSegments.push_back(cs);
+        }
+    }
+    if (const auto arr = t.find("annotations"); arr != t.end() && arr->is_array()) {
+        dst.annotations.reserve(arr->size());
+        for (const auto& obj : *arr) {
+            if (!obj.is_object()) continue;
+            StudioAnnotationItem a{};
+            a.kind = static_cast<StudioAnnotationKind>(
+                safeJsonField<int>(obj, "kind", static_cast<int>(a.kind)));
+            a.startMs = safeJsonField<int64_t>(obj, "startMs", a.startMs);
+            a.endMs = safeJsonField<int64_t>(obj, "endMs", a.endMs);
+            a.x0 = safeJsonField<float>(obj, "x0", a.x0);
+            a.y0 = safeJsonField<float>(obj, "y0", a.y0);
+            a.x1 = safeJsonField<float>(obj, "x1", a.x1);
+            a.y1 = safeJsonField<float>(obj, "y1", a.y1);
+            a.colorHex = safeJsonField<std::string>(obj, "colorHex", a.colorHex);
+            a.text = safeJsonField<std::string>(obj, "text", a.text);
+            a.strokeWidth = safeJsonField<float>(obj, "strokeWidth", a.strokeWidth);
+            a.enabled = safeJsonField<bool>(obj, "enabled", a.enabled);
+            a.customStepText = safeJsonField<bool>(obj, "customStepText", a.customStepText);
+            dst.annotations.push_back(std::move(a));
+        }
+    }
+}
+
+nlohmann::json studioClipsToJson(const std::vector<StudioVideoClip>& clips) {
+    json arr = json::array();
+    for (const auto& c : clips) {
+        arr.push_back(json{
+            {"srcStartMs", c.srcStartMs},
+            {"srcEndMs", c.srcEndMs},
+            {"speed", c.speed},
+        });
+    }
+    return arr;
+}
+
+void studioClipsFromJson(const nlohmann::json& j, std::vector<StudioVideoClip>& outClips) {
+    outClips.clear();
+    if (!j.is_array()) return;
+    outClips.reserve(j.size());
+    for (const auto& obj : j) {
+        if (!obj.is_object()) continue;
+        StudioVideoClip clip{};
+        clip.srcStartMs = safeJsonField<int64_t>(obj, "srcStartMs", -1);
+        clip.srcEndMs = safeJsonField<int64_t>(obj, "srcEndMs", -1);
+        const float rawSpeed = safeJsonField<float>(obj, "speed", 1.0f);
+        clip.speed = (std::isfinite(rawSpeed) && rawSpeed > 0.05f)
+            ? std::clamp(rawSpeed, 0.25f, 4.0f)
+            : 1.0f;
+        if (clip.srcStartMs < 0 || clip.srcEndMs <= clip.srcStartMs) {
+            continue;
+        }
+        outClips.push_back(clip);
+    }
+}
+
+std::string serializeStudioExportJobJson(const StudioExportJobPayload& job) {
+    json j;
+    j["schemaVersion"] = 1;
+    j["rawInputPathUtf8"] = job.rawInputPathUtf8;
+    j["finalOutputPathUtf8"] = job.finalOutputPathUtf8;
+    j["traceId"] = job.traceId;
+    j["exportOpts"] = studioExportOptionsToJson(job.exportOpts);
+    j["config"] = studioRenderConfigToJson(job.config);
+    j["timeline"] = studioTimelineToJson(job.timeline);
+    return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 bool deserializeStudioExportJobJson(const std::string& jsonText, StudioExportJobPayload& outJob) {
@@ -214,162 +481,21 @@ bool deserializeStudioExportJobJson(const std::string& jsonText, StudioExportJob
         return false;
     }
 
-    outJob.rawInputPathUtf8 = j.value("rawInputPathUtf8", std::string{});
-    outJob.finalOutputPathUtf8 = j.value("finalOutputPathUtf8", std::string{});
-    outJob.traceId = j.value("traceId", std::string{});
+    outJob.rawInputPathUtf8 = safeJsonField<std::string>(j, "rawInputPathUtf8", {});
+    outJob.finalOutputPathUtf8 = safeJsonField<std::string>(j, "finalOutputPathUtf8", {});
+    outJob.traceId = safeJsonField<std::string>(j, "traceId", {});
     if (outJob.rawInputPathUtf8.empty() || outJob.finalOutputPathUtf8.empty()) {
         return false;
     }
 
     if (const auto it = j.find("exportOpts"); it != j.end() && it->is_object()) {
-        const auto& eo = *it;
-        outJob.exportOpts.format = static_cast<StudioExportFormat>(eo.value("format", static_cast<int>(outJob.exportOpts.format)));
-        outJob.exportOpts.resolution = static_cast<StudioExportResolution>(eo.value("resolution", static_cast<int>(outJob.exportOpts.resolution)));
-        outJob.exportOpts.fps = eo.value("fps", outJob.exportOpts.fps);
-        outJob.exportOpts.quality = static_cast<StudioExportQuality>(eo.value("quality", static_cast<int>(outJob.exportOpts.quality)));
-        outJob.exportOpts.baseBitrateMbps = eo.value("baseBitrateMbps", outJob.exportOpts.baseBitrateMbps);
-        outJob.exportOpts.gifShowProgressBar = eo.value("gifShowProgressBar", outJob.exportOpts.gifShowProgressBar);
-        outJob.exportOpts.gifLoopCount = eo.value("gifLoopCount", outJob.exportOpts.gifLoopCount);
+        studioExportOptionsFromJson(*it, outJob.exportOpts);
     }
-
     if (const auto it = j.find("config"); it != j.end() && it->is_object()) {
-        const auto& c = *it;
-        auto& dst = outJob.config;
-        dst.autoZoomEnabled = c.value("autoZoomEnabled", dst.autoZoomEnabled);
-        dst.zoomMode = static_cast<StudioZoomMode>(c.value("zoomMode", static_cast<int>(dst.zoomMode)));
-        dst.typingAutoZoom = c.value("typingAutoZoom", dst.typingAutoZoom);
-        dst.defaultZoomFactor = c.value("defaultZoomFactor", dst.defaultZoomFactor);
-        dst.zoomPacing = c.value("zoomPacing", dst.zoomPacing);
-        dst.autoZoomSensitivity = c.value("autoZoomSensitivity", dst.autoZoomSensitivity);
-        dst.focusSpotlightDim = c.value("focusSpotlightDim", dst.focusSpotlightDim);
-        dst.lockCameraWhileZoomed = c.value("lockCameraWhileZoomed", dst.lockCameraWhileZoomed);
-        dst.motionBlurEnabled = c.value("motionBlurEnabled", dst.motionBlurEnabled);
-        dst.smoothCursorEnabled = c.value("smoothCursorEnabled", dst.smoothCursorEnabled);
-        dst.cursorScale = c.value("cursorScale", dst.cursorScale);
-        dst.cursorHighlightHalo = c.value("cursorHighlightHalo", dst.cursorHighlightHalo);
-        dst.showClickRipple = c.value("showClickRipple", dst.showClickRipple);
-        dst.clickEffectStyle = static_cast<StudioClickEffectStyle>(c.value("clickEffectStyle", static_cast<int>(dst.clickEffectStyle)));
-        dst.autoFrameEnabled = c.value("autoFrameEnabled", dst.autoFrameEnabled);
-        dst.aspectRatio = static_cast<StudioAspectRatio>(c.value("aspectRatio", static_cast<int>(dst.aspectRatio)));
-        dst.backgroundTheme = static_cast<BeautyBackgroundType>(c.value("backgroundTheme", static_cast<int>(dst.backgroundTheme)));
-        dst.backgroundPresetKey = c.value("backgroundPresetKey", dst.backgroundPresetKey);
-        dst.customBackgroundPath = c.value("customBackgroundPath", dst.customBackgroundPath);
-        dst.paddingRatio = c.value("paddingRatio", dst.paddingRatio);
-        dst.insetBorderWidth = c.value("insetBorderWidth", dst.insetBorderWidth);
-        dst.insetBorderColorHex = c.value("insetBorderColorHex", dst.insetBorderColorHex);
-        dst.backgroundBlur = c.value("backgroundBlur", dst.backgroundBlur);
-        dst.cornerRadius = c.value("cornerRadius", dst.cornerRadius);
-        dst.shadowIntensity = c.value("shadowIntensity", dst.shadowIntensity);
-        dst.autoCaptionsEnabled = c.value("autoCaptionsEnabled", dst.autoCaptionsEnabled);
-        dst.exportSrtSidecar = c.value("exportSrtSidecar", dst.exportSrtSidecar);
-        if (const auto wIt = c.find("watermark"); wIt != c.end()) {
-            dst.watermark = watermarkFromJson(*wIt);
-        }
+        studioRenderConfigFromJson(*it, outJob.config);
     }
-
     if (const auto it = j.find("timeline"); it != j.end() && it->is_object()) {
-        const auto& t = *it;
-        auto& dst = outJob.timeline;
-        dst.regionX = t.value("regionX", dst.regionX);
-        dst.regionY = t.value("regionY", dst.regionY);
-        dst.sourceWidth = t.value("sourceWidth", dst.sourceWidth);
-        dst.sourceHeight = t.value("sourceHeight", dst.sourceHeight);
-        dst.fps = t.value("fps", dst.fps);
-        dst.durationMs = t.value("durationMs", dst.durationMs);
-
-        if (const auto arr = t.find("cursorSamples"); arr != t.end() && arr->is_array()) {
-            dst.cursorSamples.reserve(arr->size());
-            for (const auto& row : *arr) {
-                if (!row.is_array() || row.size() < 6) continue;
-                StudioCursorSample s{};
-                s.ptsMs = row[0].get<int64_t>();
-                s.x = row[1].get<float>();
-                s.y = row[2].get<float>();
-                s.kind = static_cast<StudioCursorKind>(row[3].get<int>());
-                s.leftDown = row[4].get<int>() != 0;
-                s.rightDown = row[5].get<int>() != 0;
-                dst.cursorSamples.push_back(s);
-            }
-        }
-        if (const auto arr = t.find("clickEvents"); arr != t.end() && arr->is_array()) {
-            dst.clickEvents.reserve(arr->size());
-            for (const auto& row : *arr) {
-                if (!row.is_array() || row.size() < 4) continue;
-                dst.clickEvents.push_back({row[0].get<int64_t>(), row[1].get<float>(), row[2].get<float>(), row[3].get<int>() != 0});
-            }
-        }
-        if (const auto arr = t.find("focusEvents"); arr != t.end() && arr->is_array()) {
-            dst.focusEvents.reserve(arr->size());
-            for (const auto& row : *arr) {
-                if (!row.is_array() || row.size() < 3) continue;
-                dst.focusEvents.push_back({row[0].get<int64_t>(), row[1].get<float>(), row[2].get<float>()});
-            }
-        }
-        if (const auto arr = t.find("windowEvents"); arr != t.end() && arr->is_array()) {
-            dst.windowEvents.reserve(arr->size());
-            for (const auto& row : *arr) {
-                if (!row.is_array() || row.size() < 6) continue;
-                dst.windowEvents.push_back({
-                    row[0].get<int64_t>(), row[1].get<uint64_t>(),
-                    row[2].get<float>(), row[3].get<float>(),
-                    row[4].get<float>(), row[5].get<float>(),
-                });
-            }
-        }
-        if (const auto arr = t.find("captions"); arr != t.end() && arr->is_array()) {
-            dst.captions.reserve(arr->size());
-            for (const auto& obj : *arr) {
-                if (!obj.is_object()) continue;
-                dst.captions.push_back({obj.value("startMs", int64_t{0}), obj.value("endMs", int64_t{0}), obj.value("text", std::string{})});
-            }
-        }
-        if (const auto arr = t.find("zoomSegments"); arr != t.end() && arr->is_array()) {
-            dst.zoomSegments.reserve(arr->size());
-            for (const auto& obj : *arr) {
-                if (!obj.is_object()) continue;
-                StudioZoomSegment z{};
-                z.startMs = obj.value("startMs", z.startMs);
-                z.endMs = obj.value("endMs", z.endMs);
-                z.focusX = obj.value("focusX", z.focusX);
-                z.focusY = obj.value("focusY", z.focusY);
-                z.targetZoom = obj.value("targetZoom", z.targetZoom);
-                z.enabled = obj.value("enabled", z.enabled);
-                z.manualInserted = obj.value("manualInserted", z.manualInserted);
-                dst.zoomSegments.push_back(z);
-            }
-        }
-        if (const auto arr = t.find("cutSegments"); arr != t.end() && arr->is_array()) {
-            dst.cutSegments.reserve(arr->size());
-            for (const auto& obj : *arr) {
-                if (!obj.is_object()) continue;
-                StudioCutSegment cs{};
-                cs.startMs = obj.value("startMs", cs.startMs);
-                cs.endMs = obj.value("endMs", cs.endMs);
-                cs.speedFactor = obj.value("speedFactor", cs.speedFactor);
-                cs.enabled = obj.value("enabled", cs.enabled);
-                dst.cutSegments.push_back(cs);
-            }
-        }
-        if (const auto arr = t.find("annotations"); arr != t.end() && arr->is_array()) {
-            dst.annotations.reserve(arr->size());
-            for (const auto& obj : *arr) {
-                if (!obj.is_object()) continue;
-                StudioAnnotationItem a{};
-                a.kind = static_cast<StudioAnnotationKind>(obj.value("kind", static_cast<int>(a.kind)));
-                a.startMs = obj.value("startMs", a.startMs);
-                a.endMs = obj.value("endMs", a.endMs);
-                a.x0 = obj.value("x0", a.x0);
-                a.y0 = obj.value("y0", a.y0);
-                a.x1 = obj.value("x1", a.x1);
-                a.y1 = obj.value("y1", a.y1);
-                a.colorHex = obj.value("colorHex", a.colorHex);
-                a.text = obj.value("text", a.text);
-                a.strokeWidth = obj.value("strokeWidth", a.strokeWidth);
-                a.enabled = obj.value("enabled", a.enabled);
-                a.customStepText = obj.value("customStepText", a.customStepText);
-                dst.annotations.push_back(std::move(a));
-            }
-        }
+        studioTimelineFromJson(*it, outJob.timeline);
     }
 
     return true;

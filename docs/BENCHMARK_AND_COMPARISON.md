@@ -4,8 +4,8 @@
 > - **30 秒快速决策（普通用户）**：先看下方三张矢量信息图 + [交互式托盘算账与对比中心 (`tools3000.org/compare.html`)](https://tools3000.org/compare.html) + [第 2 节：一图看懂留谁换谁](#2-30-秒选型指南一软平替与保留边界)
 > - **研究型深度审计（极客与架构师）**：直达 [第 3 节：11 款软件全景功能对比矩阵](#3-11-款软件-7-大核心功能域全景对比矩阵) + [第 4 节：40 组单软件物理隔离实测原账与双口径披露](#4-实机物理隔离内存基准与双口径全量原账)
 >
-> **基线诚实声明与 v1.7.0 纯原生零 WebView2 架构定型说明**：
-> - **v1.7.0 纯原生架构现状（零 WebView2）**：自 **`Tools3000 v1.7.0`** 起，全仓已 100% 物理移除所有 Microsoft Edge WebView2 运行时与旧版 React `ui/` 前端，全面收敛至 **C++20 + Rust（GPUI 0.3 / Slint / Direct2D）纯原生架构**，并新增 16 语种界面（含阿拉伯语 RTL）、50 语种离线 OCR、原生待办清单（To Do）、独立多引擎翻译窗与三键摇杆手势。原 `v1.5.x–v1.6.x` 时期黑匣子自检暴露的「冷启隐藏 WebView2 预热 ~312 MB Commit」与「155s WebView2 冷毁等待」已彻底成为历史，稳态常驻负担进一步降低（详见 [v1.7.0 纯原生架构实录](ARCHITECTURE_V2_NATIVE.md)）。
+> **基线诚实声明与 v1.7.18 纯原生零 WebView2 架构定型说明**：
+> - **v1.7.18 纯原生架构现状（零 WebView2）**：自 `Tools3000 v1.7.0` 起，全仓已 100% 物理移除所有 Microsoft Edge WebView2 运行时与旧版 React `ui/` 前端，全面收敛至 **C++20 + Rust（GPUI 0.3 / Slint / Direct2D）纯原生架构**。现行 **`Tools3000 v1.7.18`** 已进一步实装：16 语种界面（含阿拉伯语 RTL）、50 语种离线 OCR（慢 GPU 自动降级 + 文本区一键译文）、**SMB/NAS 网络盘 / UNC 共享 / 自定义目录 / 无盘符 NTFS 挂载卷索引**、**Directory Opus 13 Everything 1.4 IPC**、**滚动截图 2.0（纵向/横向/全向回头补帧 + 视口雷达）与原生拼图工作台**、细线/撕裂美化外壳、**贴图原地二次标注与 WAL 崩溃自动恢复**、录屏演播室 500ms 无损工程崩溃恢复、**动作流 2.0 与应用专属超级面板（全场景框选松手一步直达 + `Alt+左键` 透明直框）**、**文本扩展器通配/正则动态触发与脚本 stdout 注入**、**鼠标与键盘多应用分组映射（含 `F13–F24`）**、8 热区多屏触发角、WPS 文件对话框助手、剪贴板回收站与分分类密度、Picasa 原生打印、原生待办清单（To Do）、独立多引擎翻译窗，以及 **Medium-IL UI 宿主 + 进程外短命 Shell/COM 防连坐隔离 + 零泄漏真便携模式**。原 `v1.5.x–v1.6.x` 时期黑匣子自检暴露的「冷启隐藏 WebView2 预热 ~312 MB Commit」与「155s WebView2 冷毁等待」已彻底成为历史（详见 [纯原生架构实录](ARCHITECTURE_V2_NATIVE.md)）。
 > - **40 组实机内存原账（v1.5.7 / v1.6.x 历史基准档案，零删改、绝不编造新跑分）**：本文下方全部内存、显存与磁盘数值严格保留 **2026-11-28/29 单软件物理隔离实机实测**（`#1~#36` 采自 `v1.5.7` 治理版 WebView2 时期 Commit `ddc4d24`，`#37~#40` 补测 Tools3000 SnapZones / Workspaces vs PowerToys 0.102，308.5 万真实 NTFS 对象，**40 组原始记录一字不改保留**）；在完成新一轮纯原生跨竞品全量实测前，我们严守诚实工程原则，绝不臆测或伪造任何未实测的跑分数字。
 > - **版权与协议**：Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors | GNU GPL-3.0 License
 
@@ -44,16 +44,16 @@
 
 Tools3000 采用**模块化独立启停微内核**——每一个模块关闭即彻底卸载（`0` 进程 / `0` 钩子 / `0` 内存），因此你既可以一软清空托盘，也可以只开自己需要的模块，与任意老牌神器和平共存：
 
-| 效率赛道 | 标杆竞品 | Tools3000 v1.7.0 已覆盖核心体验（全部免费开源 · 纯原生零 WebView2） | 什么时候建议继续保留专精单品（诚实边界） |
+| 效率赛道 | 标杆竞品 | Tools3000 v1.7.18 已覆盖核心体验（全部免费开源 · 纯原生零 WebView2） | 什么时候建议继续保留专精单品（诚实边界） |
 | :--- | :--- | :--- | :--- |
-| **文件与全文秒搜** | Everything 1.4/1.5 | 308 万 NTFS 毫秒搜（服务本体 Commit 仅 `190.4 MB` 比 Everything 省 47.9%）、完整 Everything 语法、原生全拼/首字母、全文搜索 v2（150+ 语义胶囊 + 云占位零水合）、离线书签真实 Favicon、网页搜索、350 KB 本地 MCP、9 款第三方文件管理器全域适配 | 需要 **HTTP/ETP/Server 局域网共享搜索**、**FAT32/NAS/云盘非 NTFS 索引**、**Everything 1.5 全盘 EXIF/哈希持久化预索引与 `dupe:` 查重**，或强依赖 `es.exe` 旧脚本时保留 Everything |
-| **截图、标注与贴图** | Snipaste / PixPin | 15 类矢量标注（含空心锥形箭头、智能橡皮擦、智能消除与原位无痕改字）、全景滚动长截屏（1:1 高清裁切放大带）、32 组 120Hz 阻尼贴图（含 GIF 播放、贴图回收站与 4K 无损冷压缩）、双互斥美化外壳 | 需要 **macOS / Linux 跨平台一致体验**（Snipaste/PixPin）、**跨屏/水平长截图与 PDF 导出实时画质预览**（PixPin），或成熟 CLI/JS 外部脚本编排时保留 |
-| **离线 OCR 与翻译** | PixPin / PowerToys | 50 语种 PP-OCRv6 本地离线识字（Win10 三级容灾 + 10 分钟 GPU 自愈冷却）+ 可选自定义多模态识图、3 连 OCR 读盘仅 `0.12 MB`（比 PixPin 省 1,000 倍）、**免费 1:1 无痕原位截图翻译、划词快译与独立多引擎翻译窗（支持 Claude/BYOK/Ollama/术语表）**、红章穿透与表格 Markdown/CSV 导出 | 需要一键 **文档版面还原导出 Word (.docx) / 数学公式离线转 LaTeX** 时保留 PixPin Pro |
-| **录屏与演播室** | FocuSee ($199) / PixPin | 临界阻尼弹簧自动跟焦、3D 运镜、49 款高定背景、声波剪辑、18 类标注隐私打码、离线语音字幕 `.srt`，**免费无水印导出 MP4/GIF/WebP**，演播室峰值比 FocuSee 省 `737 MB`、退场 `5.1 MB / 0 MB` 显存 | 需要 **摄像头画中画 AI 抠像/美颜/虚拟形象**、**成片隐形提词器**、**AI 去静音去口癖** 或 **云端带密码视频托管链接** 时保留 FocuSee |
-| **空格快速预览** | QuickLook 4.5 / Peek | 默认关闭零冲突；v1.7.0 纯原生 GPUI 重构，开箱免装插件直览图/RAW/PSD/CAD/3D/Office/PPTX/PDF/压缩包/字体/代码/流式音视频（兼容酷呆桌面）；预览图一键转桌面贴图 | 需要 **`.qlplugin` 社区插件市场**、**SQLite/数字证书/Minidump/CHM 运维预览**、**全页 PDF / 压缩包单文件提取**，或 **DOpus/TC/Files 第三方管理器空格直连** 时保留 QuickLook |
-| **剪贴板历史** | Ditto 3.25 / Win+V | 纯 Rust 5,000 条原子持久化、去重与简洁分组栏、**原生接管 `Win+V` 抑制误弹开始菜单**、**桌面与文件管理器重命名零失焦双击/拖放原位直填**、彩色来源图标、跨应用拖贴、图片一键识字译图 | 需要 **局域网多机加密同步（Friends）**、**ChaiScript OnCopy/OnPaste 自动化脚本**、**Special Paste 文本变换（大小写/POSIX/GUID）** 或 **正则搜历史** 时保留 Ditto |
-| **鼠标手势与按键** | WGestures 2 / Keyviz | 多键与三键摇杆（4 套场景预设）/边缘滚轮/触发角/`t3k.*` Lua 脚本 100% 免费、修饰键临时放行、内置 **33 款 CAD/EDA/3D 软件右键 0ms 原生直通**、原生 D2D 按键回显 + 电影级交互缩放 + PPT 演示护航 | 需要 **触发角碰撞/点击/画线与纯摩擦边** 或 macOS 同步保留 WGestures 2；需要 **3D 机械键帽皮肤与鼠标+键盘组合回显（`Alt+Drag`）** 保留 Keyviz |
-| **短语、窗口、待办与系统** | Espanso / PowerToys | 现代 GUI 文本扩展 + **中日韩全半角标点智能等价** + 15 动态宏；默认 0 RAM 的 Rust+Slint 磁吸分屏（拖拽滚轮切布局）/ 校验防复位工作区 / UWP 兼容 `Alt+Tab`；原生待办清单 To Do + 超级面板 + 对话框快跳 + 文件解锁 + `<2 MB` 看图器 + `.t3kpack` 加密备份 | 需要 **交互式 Form 表单/Shell 脚本注入/正则触发/跨系统 YAML** 保留 Espanso；需要 **无界鼠标 / Hosts / 环境变量 / 注册表 / EXIF 改名** 时仅开 PowerToys 对应单项互补 |
+| **文件与全文秒搜** | Everything 1.4/1.5 | 308 万 NTFS 毫秒搜（服务本体 Commit 仅 `190.4 MB` 比 Everything 省 47.9%）+ **SMB/NAS 网络盘、UNC 共享、自定义目录与无盘符 NTFS 挂载卷**（离线快照缓存、热路径零网络阻塞）+ **Directory Opus 13 Everything 1.4 IPC**、完整 Everything 语法、原生全拼/首字母、快捷启动台与自定义多级快捷方式目录、资源管理器直接打字直搜、全文搜索 v2（150+ 语义胶囊 + 云占位零水合）、离线书签真实 Favicon、网页搜索、350 KB 本地 MCP、**WPS / WinRAR / Windows 文件对话框助手** | 需要 **HTTP/ETP/Server 局域网共享搜索**、**EFU 离线文件列表**、**Everything 1.5 全盘 EXIF/哈希持久化预索引与 `dupe:` 查重**，或强依赖 `es.exe` 旧脚本时保留 Everything |
+| **截图、标注与贴图** | Snipaste / PixPin | 15 类矢量标注（含实心/空心锥形箭头、智能橡皮擦、双击空白直复、智能消除与原位无痕改字）、**滚动截图 2.0（纵向/横向/全向回头补帧 + 4 边静栏剥离 + 迷你视口雷达 + 1:1 裁切放大镜）与原生拼图工作台**、32 组 120Hz 无边框/分组贴图（含**原地二次标注**、`Alt+滚轮` 1% 精调、GIF 播放、`Shift+F3` 贴图回收站、**WAL 崩溃自动恢复**与 4K 无损冷压缩）、**细线/撕裂边缘与画布/macOS 美化外壳** | 需要 **macOS / Linux 跨平台一致体验**（Snipaste/PixPin）、**PDF 导出实时画质预览**（PixPin Pro），或成熟 CLI/JS 外部脚本编排时保留 |
+| **离线 OCR 与翻译** | PixPin / PowerToys | 50 语种 PP-OCRv6 本地离线识字（**慢 GPU 自动降级** + 计算后端与驻留策略 + Win10 三级容灾 + **右侧文本区一键译文切换**）+ 可选自定义多模态识图、3 连 OCR 读盘仅 `0.12 MB`（比 PixPin 省 1,000 倍）、**全场景框选松手一步直达**、**免费 1:1 无痕原位截图翻译、划词快译与独立多引擎翻译窗（支持 Claude/BYOK/Ollama/术语表/Anki）**、红章穿透与表格 Markdown/CSV 导出 | 需要一键 **文档版面还原导出 Word (.docx) / 数学公式离线转 LaTeX** 时保留 PixPin Pro |
+| **录屏与演播室** | FocuSee ($199) / PixPin | 临界阻尼弹簧自动跟焦、3D 运镜、49 款高定背景、声波剪辑、18 类标注隐私打码、离线语音字幕 `.srt`、无缝 1px 双主题演播室与 **500ms 无损工程自动存档崩溃恢复**，**免费无水印导出 MP4/GIF/WebP**，演播室峰值比 FocuSee 省 `737 MB`、退场 `5.1 MB / 0 MB` 显存 | 需要 **摄像头画中画 AI 抠像/美颜/虚拟形象**、**成片隐形提词器**、**AI 去静音去口癖** 或 **云端带密码视频托管链接** 时保留 FocuSee |
+| **空格快速预览** | QuickLook 4.5 / Peek | 默认关闭零冲突；纯原生 GPUI 架构，开箱免装插件直览图/RAW/PSD/CAD/3D/Office/PPTX/PDF/压缩包/字体/代码/流式音视频，原生支持 **Explorer / 桌面 / 搜索 / Directory Opus 13 / 360 桌面助手 / 酷呆桌面**（逐项独立开关）；预览图一键转桌面贴图 | 需要 **`.qlplugin` 社区插件市场**、**SQLite/数字证书/Minidump/CHM 运维预览**、**全页 PDF / 压缩包单文件提取**，或 **Total Commander / Files 等其他三方管理器空格直连** 时保留 QuickLook |
+| **剪贴板历史** | Ditto 3.25 / Win+V | 纯 Rust 5,000 条原子持久化、**剪贴板回收站（软删除后悔药）**、固定锚点保护、可选**按分类独立记忆列表密度**、去重与简洁分组栏、**原生接管 `Win+V` 抑制误弹开始菜单**、**桌面与文件管理器重命名零失焦双击/拖放原位直填**、彩色来源图标、跨应用拖贴、图片一键识字译图 | 需要 **局域网多机加密同步（Friends）**、**ChaiScript OnCopy/OnPaste 自动化脚本**、**Special Paste 文本变换（大小写/POSIX/GUID）** 或 **正则搜历史** 时保留 Ditto |
+| **鼠标手势与按键** | WGestures 2 / Keyviz | 多键、**手势空间包围盒截图/静默 OCR**、三键摇杆（4 套场景预设）、边缘滚轮、**8 热区多屏触发角（Studio Display 舞台）**、`t3k.*` Lua 脚本 100% 免费、修饰键临时放行、内置 **33 款 CAD/EDA/3D 软件右键 0ms 原生直通**、原生 D2D 按键回显 + 电影级交互缩放 + PPT 演示护航 | 需要 **触发角碰撞/点击/画线与纯摩擦边** 或 macOS 同步保留 WGestures 2；需要 **3D 机械键帽皮肤与鼠标+键盘组合回显（`Alt+Drag`）** 保留 Keyviz |
+| **短语、动作流、键鼠与系统** | Espanso / PowerToys | 现代 GUI 文本扩展 + **中日韩全半角标点等价 + 15 动态宏 + 通配符/正则动态触发 + 内置 Lua 5.5 / PowerShell / Python / Node.js / AHK 外部脚本 stdout 注入**；**动作流 2.0 与应用专属超级面板（框选松手一步直达 + `Alt+左键` 透明直框）**；**鼠标与键盘多应用分组映射（含 `F13–F24` 与 `Caps+IJKL`）**；默认 0 RAM 的 Rust+Slint 磁吸分屏（滚轮切布局）/ 校验防复位工作区 / UWP 兼容 `Alt+Tab`；原生待办 To Do + 文件解锁 + `<2 MB` 看图器（**原生打印**）+ **Medium-IL 宿主 + 进程外 Shell/COM 隔离 + 零泄漏真便携** + `.t3kpack` 加密备份 | 需要 **交互式 YAML Form 表单弹窗或 Linux/macOS 跨系统同步** 保留 Espanso；需要 **无界鼠标 / Hosts / 环境变量 / 注册表 / EXIF 改名** 时仅开 PowerToys 对应单项互补 |
 
 ---
 
@@ -65,7 +65,7 @@ Tools3000 采用**模块化独立启停微内核**——每一个模块关闭即
 
 | 维度 | Tools3000 | Everything | Snipaste | PixPin | FocuSee | QuickLook | WGestures 2 | Ditto | Keyviz | Espanso | PowerToys |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **核验版本** | `v1.7.0` *(40 组内存原账采自 v1.5.7)* | `1.4.1.1032` + `1.5α` | `2.11.3` | `3.6.6.0` | `2.0.0.4` / `2.4.x` | `4.5.0` | `2.9.1` | `3.25.113` | `2.1.2` | `2.4.1` | `0.102` |
+| **核验版本** | `v1.7.18` *(40 组内存原账采自 v1.5.7)* | `1.4.1.1032` + `1.5α` | `2.11.3` | `3.6.6.0` | `2.0.0.4` / `2.4.x` | `4.5.0` | `2.9.1` | `3.25.113` | `2.1.2` | `2.4.1` | `0.102` |
 | **授权与费用** | `[FREE]` GPL-3.0 | `[FREE]` 闭源免费 *(Server 商用付费)* | `[PRO]` 个人免费 / PRO `$19.99` | `[PRO]` 基础免费 / 终身 `~¥195` | `[PRO]` 试用带水印 / 买断 `$199.99` | `[FREE]` GPL-3.0 | `[PRO]` 免费仅预设 / 买断 `¥36.99` | `[FREE]` GPL-3.0 | `[FREE]` GPL-3.0 | `[FREE]` GPL-3.0 | `[FREE]` MIT |
 | **技术栈（实证）** | **C++20 + Rust (GPUI 0.3 / Slint / D2D) · 0 WV2** *(内存原账采自 v1.5.7 WV2 期)* | C / Win32 | C++ / Qt | C++ / Qt + CPU OCR | C++ / Qt / GPU | C# / .NET WPF | C# / WinForms | C++ / MFC + SQLite | Tauri + WebView2 | Rust | .NET 10 + WinUI3 + WV2 |
 | **安装目录体积** | **`96.9 MB`** *(含 AI+FFmpeg)* | `132.4 MB` *(含 DB)* | `48.9 MB` | `181.0 MB` | `492.0 MB` | `266.9 MB` | `77.1 MB` | `13.0 MB` | `12.8 MB` *(+系统 WV2)* | `19.5 MB` | `1,012.9 MB` |
@@ -75,73 +75,76 @@ Tools3000 采用**模块化独立启停微内核**——每一个模块关闭即
 
 ### 3.2 赛道 1：文件搜索、全文检索与启动器
 
-| 细分能力 | Tools3000 v1.5.8 | Everything 1.4 / 1.5α | PowerToys 0.102 |
+| 细分能力 | Tools3000 v1.7.18 | Everything 1.4 / 1.5α | PowerToys 0.102 |
 | :--- | :--- | :--- | :--- |
 | 百万级 NTFS MFT + USN 毫秒搜 | `[FREE]` 服务本体 Commit 仅 `190.4M`，按需启动 | `[FREE]` 行业标杆，Commit `365.5M` | `[PLUGIN]` 原生走 Windows 索引，需第三方插件 |
+| **SMB/NAS 网络盘、UNC 共享、自定义目录与无盘符 NTFS 挂载卷** | `[FREE]` 原生支持 SMB/NAS、UNC 共享、自定义目录与无盘符 NTFS 挂载卷（离线快照缓存、热路径零网络阻塞）+ **Directory Opus 13 Everything 1.4 IPC** | `[FREE]` ReFS / 文件夹定时扫描 / NAS / EFU 离线列表 / 1.5 云盘 | `[PARTIAL]` 依赖 Windows Search |
 | 原生中文全拼与拼音首字母 | `[FREE]` 原生内置 `PinyinEngine` | `[PLUGIN]` 需社区 `IbEverythingExt` (1.5 插件) | `—` |
 | 文档全文内容检索（PDF/Office/代码） | `[FREE]` v2：6 提取器 + 4 档排序 + 150+ 语义胶囊 + 云占位零水合 | `[PARTIAL]` 1.4 无索引慢扫；1.5α 支持指定目录内容索引 | `—` |
-| 离线浏览器书签 + 真实 Favicon | `[FREE]` `bm:`/`b:` 自动发现 Chromium 系多 Profile | `—` | `[PLUGIN]` CmdPal 扩展市场安装 |
+| 离线浏览器书签 + 真实 Favicon + 快捷启动台 | `[FREE]` `bm:`/`b:` 自动发现 Chromium 系多 Profile + 自定义多级快捷方式目录 + 资源管理器直接打字直搜 | `—` | `[PLUGIN]` CmdPal 扩展市场安装 |
 | 350 KB 零依赖本地 AI MCP Server | `[FREE]` 纯 Rust 只读 MCP（防泄露屏蔽 `.ssh`/`.env`）+ CLI | `[PARTIAL]` 成熟 `es.exe` CLI & SDK，无官方 MCP | `—` |
-| 全域第三方文件管理器防「没有注册类」 | `[FREE]` 内置 9 款探测器 + Medium-IL 提权降权 + 自定义模板 | `[PARTIAL]` 需手工修改 Open Path 命令行 | `—` |
+| 全域第三方文件管理器 & 文件对话框快跳 | `[FREE]` 9 款管理器探测器 + Medium-IL 宿主与进程外 Shell/COM 隔离 + **Windows / WPS / WinRAR 文件对话框 `Ctrl+G` 快跳** | `[PARTIAL]` 需手工修改 Open Path 命令行；无对话框快跳 | `—` |
 | **HTTP / ETP / LAN 局域网索引服务器** | `—` *(纯本机隐私优先)* | `[FREE]` 1.4 免费 HTTP/ETP；1.5 Server (商用付费) | `—` |
-| **非 NTFS 卷（FAT32/NAS/云盘/EFU）** | `—` *(当前仅本地 NTFS)* | `[FREE]` ReFS / 文件夹定时扫描 / NAS / EFU / 1.5 云盘 | `[PARTIAL]` 依赖 Windows Search |
+| **EFU 离线文件列表 / ReFS / 云盘虚拟卷** | `—` *(专注本地 NTFS + SMB/NAS/UNC 与自定义目录)* | `[FREE]` 原生支持 EFU 离线列表、ReFS 与 1.5 虚拟文件夹 | `[PARTIAL]` 依赖 Windows Search |
 | **全盘 EXIF/哈希预索引与 `dupe:` 查重** | `[PARTIAL]` 35+ 视口惰性列，不做全盘预索引与查重 | `[PARTIAL]` 1.4 `dupe:`；1.5α 全属性预索引与多列查重 | `—` |
 | **正则批量重命名 & 扩展插件生态** | `—` *(内置 37 命令 + Lua)* | `[FREE]` `Shift+F2` 批量重命名 + IPC 广泛被启动器集成 | `[FREE]` PowerRename (EXIF) + CmdPal 扩展市场 |
 
 ### 3.3 赛道 2：截图、标注、长截图与桌面贴图
 
-| 细分能力 | Tools3000 v1.5.8 | Snipaste 2.11.3 | PixPin 3.6.6 | PowerToys 0.102 |
+| 细分能力 | Tools3000 v1.7.18 | Snipaste 2.11.3 | PixPin 3.6.6 | PowerToys 0.102 |
 | :--- | :--- | :--- | :--- | :--- |
-| UI 元素智能吸附与像素放大镜 | `[FREE]` 智能吸附 + 8 色值格式 + 虚线放大镜 + `R` 选区复用 | `[FREE]` 行业标杆控件吸附 + `WASD` 逐像素 + HDR | `[FREE]` 智能吸附 + 滚轮切父子控件 | `[PARTIAL]` 分离式 Color Picker / Screen Ruler |
-| 矢量标注 + 智能消除 + 原位改字 | `[FREE]` 15 类工具含聚光灯/放大镜/OpenCV 消除/原位改字 | `[PARTIAL]` 常规免费；高级编辑/完整撤销树/阴影 `[PRO]` | `[PRO]` 基础+聚光灯免费；AI 擦除与进阶交互 `[PRO]` | `—` |
-| 智能滚动长截图 | `[FREE]` 自动+手动拼接 + 剥离固定栏 + 磁盘溢写防 OOM | `—` *(长期缺失)* | `[FREE]` 垂直/水平 + 3.6 跨屏长图 *(自动裁剪 `[PRO]`)* | `—` |
-| 美化外壳（渐变画布 / macOS 窗口） | `[FREE]` 双互斥形态：8 主题画布衬底 + 零背景 macOS 窗 | `[PRO]` 仅带阴影复制 `[PRO]` | `[FREE]` 阴影/圆角/水印 | `—` |
-| 桌面贴图分组、穿透与内存治理 | `[FREE]` 120Hz + 32 色组 + 穿透 + 4K 冷压缩 + 实景选字 | `[FREE]` 贴图鼻祖：多模态/逐帧 GIF/分组/缩略图折叠 | `[FREE]` 3.6 多窗口贴图 + LaTeX + 贴图直接划词 | `[PARTIAL]` Crop And Lock 实时窗口镜像 |
-| **跨屏长图 / PDF 导出画质预览 / JS CLI** | `[PARTIAL]` 垂直单区长图；支持 Lua 无独立截图 CLI 串联 | `[PRO]` 成熟 CLI (`--hold`/`--block`/多输出 `[PRO]`) | `[PRO]` 跨屏长图/JS 自动化免费；PDF+预览 `[PRO]` | `—` |
+| UI 元素智能吸附与像素放大镜 | `[FREE]` 智能吸附 + HDR 色调映射 + CAD 安全探测 + 8 色值格式 + 虚线放大镜 + `R` 选区复用 | `[FREE]` 行业标杆控件吸附 + `WASD` 逐像素 + HDR | `[FREE]` 智能吸附 + 滚轮切父子控件 | `[PARTIAL]` 分离式 Color Picker / Screen Ruler |
+| 矢量标注 + 智能消除 + 原位改字 + 拼图 | `[FREE]` 15 类工具含实心/空心锥形箭头、智能橡皮擦、双击空白直复、OpenCV 消除、原位改字与**原生拼图工作台** | `[PARTIAL]` 常规免费；高级编辑/完整撤销树/阴影 `[PRO]` | `[PRO]` 基础+聚光灯免费；AI 擦除与进阶交互 `[PRO]` | `—` |
+| 智能滚动长截图 | `[FREE]` **滚动截图 2.0**：纵向/横向/全向回头补帧 + 4 边静栏剥离 + 迷你视口雷达 + 1:1 裁切放大镜 + 磁盘溢写防 OOM | `—` *(长期缺失)* | `[FREE]` 垂直/水平 + 3.6 跨屏长图 *(自动裁剪 `[PRO]`)* | `—` |
+| 美化外壳（渐变画布 / macOS / 细线 / 撕裂） | `[FREE]` 画布衬底 + macOS 窗 + **细线（4px/6px）与撕裂边缘美化外壳**全免费 | `[PRO]` 仅带阴影复制 `[PRO]` | `[FREE]` 阴影/圆角/水印 | `—` |
+| 桌面贴图分组、穿透、崩溃恢复与内存治理 | `[FREE]` 120Hz + 无边框模式 + **原地二次标注** + `Alt+滚轮` 1% 精调 + 32 色组 + GIF 播放 + **WAL 崩溃恢复** + `Shift+F3` 回收站 + 4K 冷压缩 | `[FREE]` 贴图鼻祖：多模态/逐帧 GIF/分组/缩略图折叠 | `[FREE]` 3.6 多窗口贴图 + LaTeX + 贴图直接划词 | `[PARTIAL]` Crop And Lock 实时窗口镜像 |
+| **PDF 导出画质预览 / 独立截图 CLI 串联** | `[PARTIAL]` 滚动截图 2.0 已覆盖全向拼接；无 PDF 导出画质预览与独立截图 CLI 串联 | `[PRO]` 成熟 CLI (`--hold`/`--block`/多输出 `[PRO]`) | `[PRO]` JS 自动化免费；跨屏长图免费；PDF+预览 `[PRO]` | `—` |
 
 ### 3.4 赛道 3：离线 OCR 与截图/划词翻译
 
-| 细分能力 | Tools3000 v1.5.8 | PixPin 3.6.6 | Snipaste 2.11.3 | PowerToys 0.102 |
+| 细分能力 | Tools3000 v1.7.18 | PixPin 3.6.6 | Snipaste 2.11.3 | PowerToys 0.102 |
 | :--- | :--- | :--- | :--- | :--- |
-| 免费高精度本地离线 OCR（含多语种） | `[FREE]` PP-OCRv6 GPU/CPU + Win10 三级容灾 + 8 语种包 | `[PARTIAL]` 中文/通用离线免费；日/韩/欧多语种 `[PRO]` | `[PRO]` 2.11 新增，全锁 `[PRO]` *(含云端 API)* | `[FREE]` 系统 `Windows.Media.Ocr` *(复杂排版弱)* |
-| 1:1 无痕原位截图翻译 & 划词快译 | `[FREE]` 免 Key 双源 + BYOK(OpenAI/DeepSeek/Ollama/DeepL) | `[PRO]` 19+ 语种 AI 截图翻译 `[PRO]` | `—` | `—` |
-| 红章穿透 / 去阴影 / 去摩尔纹 / 表格重建 | `[FREE]` 全部内置免费 | `[PRO]` 表格导出 Excel/CSV `[PRO]` | `—` | `—` |
+| 免费高精度本地离线 OCR（含多语种） | `[FREE]` **50 语种 PP-OCRv6**（慢 GPU 自动降级 + 计算后端/驻留策略 + 文本区一键译文 + 可选多模态识图） | `[PARTIAL]` 中文/通用离线免费；日/韩/欧多语种 `[PRO]` | `[PRO]` 2.11 新增，全锁 `[PRO]` *(含云端 API)* | `[FREE]` 系统 `Windows.Media.Ocr` *(复杂排版弱)* |
+| 1:1 无痕原位截图翻译、划词快译 & 多引擎翻译窗 | `[FREE]` **框选松手一步直达** + 免 Key 双源 + **独立 GPUI 多引擎翻译窗（`Alt+Shift+T`，Claude/BYOK/Ollama/术语表/Anki）** | `[PRO]` 19+ 语种 AI 截图翻译 `[PRO]` | `—` | `—` |
+| 红章穿透 / 去阴影 / 去摩尔纹 / 表格重建 | `[FREE]` 全部内置免费（含 Markdown / CSV 表格导出） | `[PRO]` 表格导出 Excel/CSV `[PRO]` | `—` | `—` |
 | 3 连高压 OCR 读盘与算力 | `[FREE]` DirectML GPU：CPU `1.4%`、读盘 **`0.12 MB`** *(保活 120s 占 VRAM 后归零)* | `[PARTIAL]` 0 显存 CPU，但峰值高 `132M`、CPU `2.59%`、读盘 **`121.5 MB`** | `—` | `[PARTIAL]` 热键被 Win11 抢占 |
 | **文档还原 Word/MD & 数学公式转 LaTeX** | `—` | `[PRO]` 3.6 杀手锏：转 Word/PDF/MD/Excel/LaTeX `[PRO]` | `—` | `—` |
 
 ### 3.5 赛道 4：录屏、动图与自动运镜演播室
 
-| 细分能力 | Tools3000 v1.5.8 | FocuSee 2.0–2.4 | PixPin 3.6.6 | PowerToys 0.102 |
+| 细分能力 | Tools3000 v1.7.18 | FocuSee 2.0–2.4 | PixPin 3.6.6 | PowerToys 0.102 |
 | :--- | :--- | :--- | :--- | :--- |
-| 免费无水印导 MP4 / 紧凑 GIF / WebP | `[FREE]` 100% 无水印导出 H.264/H.265/VP9/GIF/WebP | `[PRO]` 试用强加水印；去水印 `$49.99/yr` 或 `$199.99` | `[FREE]` 无水印导 GIF/WebP/APNG/MP4 | `[FREE]` ZoomIt 极简免费录屏 |
-| 自动鼠标跟焦 + 3D 运镜 + 高定画布背景 | `[FREE]` 弹簧运镜 + 3D 透视 + 49 款背景 + 动态模糊 | `[PRO]` 核心王牌 *(含输入缩放 + 社媒比例)* | `—` | `[PARTIAL]` ZoomIt 手动实时 LiveZoom |
-| 时间轴裁剪、隐私打码与语音字幕 | `[FREE]` 波纹剪辑/倍速 + 18 类标注打码 + 离线 `.srt` | `[PRO]` 多点模糊 + 55 语种 AI 字幕 *(耗 AI Credits)* | `[PARTIAL]` 仅边录边标注，无后期时间轴 | `—` |
+| 免费无水印导 MP4 / 紧凑 GIF / WebP | `[FREE]` 100% 无水印导出 H.264/H.265/VP9/GIF（一键贴图）/WebP | `[PRO]` 试用强加水印；去水印 `$49.99/yr` 或 `$199.99` | `[FREE]` 无水印导 GIF/WebP/APNG/MP4 | `[FREE]` ZoomIt 极简免费录屏 |
+| 自动鼠标跟焦 + 3D 运镜 + 高定画布背景 | `[FREE]` 弹簧运镜 + 3D 透视 + 49 款背景 + 动态模糊 + 无缝 1px 双主题演播室 | `[PRO]` 核心王牌 *(含输入缩放 + 社媒比例)* | `—` | `[PARTIAL]` ZoomIt 手动实时 LiveZoom |
+| 时间轴裁剪、隐私打码、语音字幕与崩溃恢复 | `[FREE]` 波纹剪辑/倍速 + 18 类标注打码 + 离线 `.srt` + **500ms 无损工程自动存档崩溃恢复** | `[PRO]` 多点模糊 + 55 语种 AI 字幕 *(耗 AI Credits)* | `[PARTIAL]` 仅边录边标注，无后期时间轴 | `—` |
 | 演播室实测峰值与显存归零 | `[FREE]` 峰值 `397.5M` / 退场 **`5.1M / 0.0M VRAM`** | `[PARTIAL]` 峰值 `1,134.1M` / 退场 `150.6M + 112.6M VRAM` | `[PARTIAL]` 峰值 `606–677M` / 退场 `147–255M` | `—` |
 | **摄像头画中画 AI 抠像 / 隐形提词器 / AI 去口癖 / 云托管** | `—` *(专注纯本地屏幕+音频)* | `[PRO]` 完整支持动态画中画、抠像美颜、提词器、AI 粗剪与加密链接 | `[PRO]` 支持摄像头画中画叠加 `[PRO]` | `—` |
 
 ### 3.6 赛道 5：空格快速预览 & 赛道 6：剪贴板历史
 
-| 细分能力 | Tools3000 v1.5.8 | QuickLook 4.5.0 | PowerToys 0.102 | Ditto 3.25.113 |
+| 细分能力 | Tools3000 v1.7.18 | QuickLook 4.5.0 | PowerToys 0.102 | Ditto 3.25.113 |
 | :--- | :--- | :--- | :--- | :--- |
-| 开箱免插件直览 RAW/PSD/CAD/3D/字体/压缩包/Office | `[FREE]` 全部内置开箱即用 *(默认关闭零冲突)* | `[PLUGIN]` 核心内置；Office/3D/EPUB 需 `.qlplugin` | `[PARTIAL]` 缺压缩包树、字体试打与 3D 网格 | `—` |
+| 开箱免插件直览 RAW/PSD/CAD/3D/字体/压缩包/Office | `[FREE]` 纯原生 GPUI 全部内置开箱即用 *(默认关闭零冲突)* | `[PLUGIN]` 核心内置；Office/3D/EPUB 需 `.qlplugin` | `[PARTIAL]` 缺压缩包树、字体试打与 3D 网格 | `—` |
 | 空格预览退场物理内存 (+30s WS) | `[FREE]` **`14.46 MB`** *(+5s 仅 `9.29M`)* | `[PARTIAL]` 峰值 `220M`，退场 `89.29 MB` *(高 6.2x)* | `[PARTIAL]` 峰值 `761M`，退场 `619.30 MB` *(高 42.8x)* | `—` |
-| **`.qlplugin` 生态 / SQLite·证书·Minidump / 三方管理器空格** | `[PARTIAL]` PDF 限前 6 页、仅支持 Explorer/桌面/搜索 | `[FREE]` 4.5 内置极客查看器 + 全页 PDF + DOpus/TC/Files | `[PARTIAL]` 支持全页 PDF，仅 Explorer/桌面 | `—` |
-| 跨重启剪贴板 + `Win+V` 原生接管 | `[FREE]` 纯 Rust 原子存储 + v1.5.8 无锁录 `Win+V` 不弹开始菜单 | `—` | `[PARTIAL]` Advanced Paste 无持久化历史库 | `[PARTIAL]` SQLite 无限历史；默认 `Ctrl+`` |
-| **重命名零失焦双击/拖放原位直填 + 图片一键 OCR/贴图** | `[FREE]` v1.5.8 独家无焦点浮窗双态 + 桌面/管理器直填 | `—` | `—` | `[PARTIAL]` 弹窗默认抢焦致重命名取消；无 OCR 联动 |
+| 主流文件管理器与桌面助手空格直连 | `[FREE]` 原生适配 **Explorer / 桌面 / 搜索 / Directory Opus 13 / 360 桌面助手 / 酷呆桌面** *(逐项开关)* | `[FREE]` 原生对接 Explorer / 对话框 / Everything / DOpus / OneCommander / Files / TC | `[PARTIAL]` 仅 Explorer / 桌面 | `—` |
+| **`.qlplugin` 生态 / SQLite·证书·Minidump / 全页 PDF / TC** | `[PARTIAL]` PDF 限前 6 页、XLSX 限 200 行、压缩包只读；无 `.qlplugin` 生态、TC 与 SQLite/证书/Minidump | `[FREE]` 4.5 内置极客查看器 + 全页 PDF + 单文件提取 + TC + `.qlplugin` 市场 | `[PARTIAL]` 支持全页 PDF，无 SQLite/证书/压缩包预览 | `—` |
+| 跨重启剪贴板 + `Win+V` 原生接管 + 回收站与密度 | `[FREE]` 纯 Rust 5,000 条原子存储 + **回收站后悔药** + 固定坐标防覆写 + 可选**分分类密度** + 无锁接管 `Win+V` 不弹开始菜单 | `—` | `[PARTIAL]` Advanced Paste 无持久化历史库 | `[PARTIAL]` SQLite 无限历史；默认 `Ctrl+`` |
+| **重命名零失焦双击/拖放原位直填 + 图片一键 OCR/贴图** | `[FREE]` 独家无焦点浮窗双态 + 桌面/管理器重命名双击或拖入原位替换 | `—` | `—` | `[PARTIAL]` 弹窗默认抢焦致重命名取消；无 OCR 联动 |
 | **局域网 P2P 同步 (Friends) / ChaiScript / Special Paste / AI 转换** | `[PARTIAL]` 富文本/纯文本 + 多选有序合并 | `—` | `[FREE]` Advanced Paste 支持 MD/JSON + AI/Ollama 转换 | `[FREE]` Friends 加密同步 + ChaiScript + Special Paste + 正则 |
 
-### 3.7 赛道 7：鼠标手势、按键回显、文本扩展与窗口/系统套件
+### 3.7 赛道 7：鼠标手势、动作流、按键回显、文本扩展与窗口/系统套件
 
-| 细分能力 | Tools3000 v1.5.8 | WGestures 2.9.1 | Keyviz 2.1.2 | Espanso 2.4.1 | PowerToys 0.102 |
+| 细分能力 | Tools3000 v1.7.18 | WGestures 2.9.1 | Keyviz 2.1.2 | Espanso 2.4.1 | PowerToys 0.102 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| 自定义多键鼠标手势 + 滚轮 + Lua 脚本 | `[FREE]` 100% 免费 + 内置 **33 款 CAD/3D 0ms 直通** | `[PRO]` 免费仅预设；自定义与 Lua 需买断 `¥36.99` | `—` | `—` | `—` |
-| **多模态触发角（碰撞/画线）与纯摩擦边** | `[PARTIAL]` 触发角仅停留触发 *(含共享内角保护)* | `[PRO]` 碰撞/点击/滚轮/画线 + 纯摩擦边 + 区分左右修饰键 | `—` | `—` | `—` |
+| 自定义多键/摇杆鼠标手势 + 8 热区触发角 + Lua 脚本 | `[FREE]` 多键 + **手势包围盒截屏/OCR** + 三键摇杆（4 预设）+ **8 热区多屏触发角（Studio Display 舞台）** + **33 款 CAD/3D 0ms 直通** + Lua 全免费 | `[PRO]` 免费仅预设；自定义与 Lua 需买断 `¥36.99` | `—` | `—` | `—` |
+| **多模态触发角（碰撞/画线）与纯摩擦边** | `[PARTIAL]` 8 热区触发角与贴边感应岛支持停留触发 *(含共享内角保护)*；无纯摩擦边 | `[PRO]` 碰撞/点击/滚轮/画线 + 纯摩擦边 + 区分左右修饰键 | `—` | `—` | `—` |
 | 低占用按键回显 + 电影级交互缩放 | `[FREE]` 原生 D2D 极低占用 + 录屏停靠 + PPT 护航 + 交互缩放 | `—` | `[PARTIAL]` Tauri+WV2 常驻 `206.1M` (7 进程) | `—` | `[PARTIAL]` 聚光灯 + ZoomIt，无按键 OSD |
 | **3D 机械键帽皮肤 & 键鼠和弦 (`Alt+Drag`)** | `—` *(平面胶囊；点击水波纹由聚光灯独立绘制)* | `—` | `[FREE]` 立体机械/悬浮键帽 + 鼠标组合 + OBS 源 | `—` | `—` |
-| 可视化 GUI 文本扩展 + 中日韩全半角标点兼容 | `[FREE]` GUI 沙盒 + 15 动态宏 + 中文标点智能等价 | `—` | `—` | `[PARTIAL]` 纯 YAML 无 GUI；中文 IME 易冲突 | `—` |
-| **Form 表单弹窗 / Shell 脚本注入 / 正则触发** | `—` | `—` | `—` | `[FREE]` Form + Choice + Shell/Python + 正则 + Hub | `—` |
-| 窗口分屏 / 工作区面板 / `Alt+Tab` / 对话框快跳 / 文件解锁 | `[FREE]` Rust+Slint 默认 0 RAM + 工作区面板 (v1.5.8) + UWP 兼容 + 加密云同步 + `<2MB` 看图器 | `—` | `—` | `—` | `[PARTIAL]` FancyZones + Workspaces + Locksmith *(较重)* |
-| **系统运维长尾（无界鼠标 / Hosts / 环境变量 / 注册表 / 显示器）** | `[PARTIAL]` CapsLayer 引导层 + 远控防卡键 | `—` | `—` | `—` | `[FREE]` 31 项微软官方系统工具护城河 |
+| 可视化 GUI 文本扩展 + 中日韩全半角标点兼容 | `[FREE]` GUI 沙盒 + 15 动态宏 + 中文标点智能等价 + 零钩子关闭 | `—` | `—` | `[PARTIAL]` 纯 YAML 无 GUI；中文 IME 易冲突 | `—` |
+| **通配符/正则动态触发 & 外部脚本 stdout 注入** | `[FREE]` **`v1.7.18` 原生支持通配符/正则动态触发 + 内置 Lua 5.5 (`<1ms`) 与 PowerShell/Python/Node.js/AHK v2 脚本执行 + 实时沙盒** | `—` | `—` | `[FREE]` 原生支持正则触发 + Shell/Python 注入 | `—` |
+| **交互式 YAML Form 表单弹窗 & 跨 Linux/macOS 同步** | `—` *(专注 Windows 本机动态触发与脚本注入)* | `—` | `—` | `[FREE]` Form + Choice 表单 + Hub 包市场 + 跨系统 YAML 同步 | `—` |
+| 动作流 2.0、键鼠多应用映射、窗口套件、看图与隔离架构 | `[FREE]` **动作流 2.0 与应用专属超级面板（框选一步直达 + `Alt+左键` 透明直框）** + **鼠标与键盘多应用分组映射（含 `F13–F24`）** + Rust+Slint 窗口管理 + 原生 To Do + `<2MB` 看图器（**原生打印**）+ **Medium-IL 宿主 + 进程外 Shell/COM 隔离 + 零泄漏真便携** + `.t3kpack` 加密同步 | `—` | `—` | `—` | `[PARTIAL]` FancyZones + Workspaces + Locksmith *(较重)* |
+| **系统运维长尾（无界鼠标 / Hosts / 环境变量 / 注册表 / 显示器）** | `[PARTIAL]` 鼠标与键盘多应用分组映射 + 远控防卡键 | `—` | `—` | `—` | `[FREE]` 31 项微软官方系统工具护城河 |
 
 ---
 
@@ -159,8 +162,8 @@ Tools3000 采用**模块化独立启停微内核**——每一个模块关闭即
 ### 4.2 8 条实验前提、边界与诚实自我披露
 
 1. **64 GB 内存环境与 WS/Commit 双口径**：充裕内存下 OS 不主动强行换出工作集；Tools3000 主动调用冷路径 `trimWorkingSet` 归还物理内存，未释放虚拟页转入 Standby/压缩内存（体现在 `Commit` 为 `383 ~ 1,004 MB`），因此全篇双口径并列透明公开。
-2. **数据基线与架构演进分离透明**：`#1~#36` 采集于 `2026-11-28`（`v1.5.7` 治理版 WebView2 时期），`#37~#40` 于 `2026-11-29` 在同一物理机补测窗口分屏与工作区（Tools3000 SnapZones / Workspaces vs PowerToys 0.102 FancyZones / Workspaces），全部 **40 组** 零修改保留；而现行 **`v1.7.0`** 已全面移除 WebView2 并完成 C++20 + Rust GPUI 0.3 / Slint 纯原生重构（在未重跑完整跨竞品矩阵前，本文绝不虚构任何未实测数据）。
-3. **冷却窗说明（v1.5.7 历史档案）**：在 `v1.5.7` 实测时 Tools3000 冷启测完整 `180s`（覆盖当时 155s WebView2 冷毁与 60s 服务修剪）；自 `v1.7.0` 彻底移除 WebView2 后，155s 浏览器子进程冷毁等待已彻底消除。竞品在 `30~60s` 内呈水平直线无主动收缩。
+2. **数据基线与架构演进分离透明**：`#1~#36` 采集于 `2026-11-28`（`v1.5.7` 治理版 WebView2 时期），`#37~#40` 于 `2026-11-29` 在同一物理机补测窗口分屏与工作区（Tools3000 SnapZones / Workspaces vs PowerToys 0.102 FancyZones / Workspaces），全部 **40 组** 零修改保留；而自 `v1.7.0` 起至现行 **`v1.7.18`** 已全面物理移除 WebView2 并完成 C++20 + Rust GPUI 0.3 / Slint 纯原生重构、Medium-IL UI 宿主与进程外短命 Shell/COM 隔离（在未重跑完整跨竞品矩阵前，本文绝不虚构任何未实测数据）。
+3. **冷却窗说明（v1.5.7 历史档案）**：在 `v1.5.7` 实测时 Tools3000 冷启测完整 `180s`（覆盖当时 155s WebView2 冷毁与 60s 服务修剪）；自 `v1.7.0` 彻底移除 WebView2 后（现行 `v1.7.18`），155s 浏览器子进程冷毁等待已彻底消除。竞品在 `30~60s` 内呈水平直线无主动收缩。
 4. **异构 OCR 取舍**：Tools3000 DirectML GPU OCR 峰值低 `132M`、CPU 少一半、3 连读盘省 `1,012` 倍（`0.12M` vs `121.5M`），但保活 `120s` 期间占 `698~826M` 显存与 `~1.08 GB` Commit（在紧随其后的 `UC04` / `UC08` 实测中两次捕捉到满期彻底归零）。
 5. **FocuSee 镜像对比**：Tools3000 与 FocuSee `UC09a` 均为 15 秒录屏 + 进演播室预览退出（FocuSee 导出付费）；PixPin `UC09a/b` 与 Tools3000 `UC09b` 均包含完整编码导出。
 6. **PowerToys 审计洁癖**：Win11 Build 26300 原生抢占 `Win+Shift+T`，导致 `PowerToys.PowerOCR` 未被激活，该空采行已主动审计剔除。

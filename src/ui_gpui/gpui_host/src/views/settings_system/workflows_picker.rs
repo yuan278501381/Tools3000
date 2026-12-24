@@ -46,33 +46,13 @@ pub(super) enum WorkflowDataType {
 }
 
 impl WorkflowDataType {
-    /// 短类型徽标（用于步骤流转标签，如 `图 -> 文` / `Img -> Txt`）
-    pub(super) fn short_label(self) -> String {
-        match self {
-            Self::Text => i18n::t_or_str("workflows.type_short_text", "文", "Txt"),
-            Self::Image => i18n::t_or_str("workflows.type_short_image", "图", "Img"),
-            Self::Files => i18n::t_or_str("workflows.type_short_files", "文件", "Files"),
-            Self::Any => i18n::t_or_str("workflows.type_short_any", "任意", "Any"),
-        }
-    }
-
-    /// 完整可读类型名（用于提示栏与类型不匹配说明）
+    /// 完整可读类型名（用于类型不匹配警示说明）
     pub(super) fn full_label(self) -> String {
         match self {
             Self::Text => i18n::t_or_str("workflows.type_full_text", "文本", "Text"),
             Self::Image => i18n::t_or_str("workflows.type_full_image", "图像", "Image"),
             Self::Files => i18n::t_or_str("workflows.type_full_files", "文件", "Files"),
             Self::Any => i18n::t_or_str("workflows.type_full_any", "任意内容", "Any"),
-        }
-    }
-
-    /// 类型语义指示点色调（克制区分文本/图像/文件/任意）
-    pub(super) fn dot_color(self, pal: GpuiPalette) -> Hsla {
-        match self {
-            Self::Text => pal.accent,
-            Self::Image => pal.success,
-            Self::Files => pal.warning,
-            Self::Any => pal.text_muted,
         }
     }
 
@@ -216,15 +196,6 @@ pub(super) struct WorkflowTemplate {
     pub steps: &'static [&'static str],
     pub output_action: &'static str,
     pub mouse_drag_trigger: &'static str,
-}
-
-/// 修饰键 + 鼠标透明直框触发器配置项（领域九·第二步）
-#[derive(Clone, Copy, Debug)]
-pub(super) struct MouseDragTriggerOption {
-    pub id: &'static str,
-    pub title: BiText,
-    pub badge: BiText,
-    pub recommended: bool,
 }
 
 use StepCategory as SC;
@@ -511,52 +482,6 @@ pub(super) const WORKFLOW_TEMPLATES: &[WorkflowTemplate] = &[
     },
 ];
 
-/// 修饰键 + 鼠标透明直框触发选项（领域九·第二步，对应 C++ `mouseDragTrigger`）
-pub(super) const MOUSE_DRAG_TRIGGER_OPTIONS: &[MouseDragTriggerOption] = &[
-    MouseDragTriggerOption {
-        id: "",
-        title: BiText::new("workflows.drag_opt_none", "未启用", "Disabled"),
-        badge: BiText::new("workflows.drag_opt_none", "未启用", "Disabled"),
-        recommended: false,
-    },
-    MouseDragTriggerOption {
-        id: "alt+right",
-        title: BiText::new("workflows.drag_opt_alt_right", "Alt + 右键拖拽（推荐）", "Alt + Right Drag (Recommended)"),
-        badge: BiText::new("workflows.drag_badge_alt_right", "Alt + 右键拖拽", "Alt + Right Drag"),
-        recommended: true,
-    },
-    MouseDragTriggerOption {
-        id: "ctrl+right",
-        title: BiText::new("workflows.drag_opt_ctrl_right", "Ctrl + 右键拖拽", "Ctrl + Right Drag"),
-        badge: BiText::new("workflows.drag_opt_ctrl_right", "Ctrl + 右键拖拽", "Ctrl + Right Drag"),
-        recommended: false,
-    },
-    MouseDragTriggerOption {
-        id: "shift+right",
-        title: BiText::new("workflows.drag_opt_shift_right", "Shift + 右键拖拽", "Shift + Right Drag"),
-        badge: BiText::new("workflows.drag_opt_shift_right", "Shift + 右键拖拽", "Shift + Right Drag"),
-        recommended: false,
-    },
-    MouseDragTriggerOption {
-        id: "ctrl+alt+left",
-        title: BiText::new("workflows.drag_opt_ctrl_alt_left", "Ctrl + Alt + 左键拖拽", "Ctrl + Alt + Left Drag"),
-        badge: BiText::new("workflows.drag_opt_ctrl_alt_left", "Ctrl + Alt + 左键拖拽", "Ctrl + Alt + Left Drag"),
-        recommended: false,
-    },
-    MouseDragTriggerOption {
-        id: "x1",
-        title: BiText::new("workflows.drag_opt_x1", "侧键 X1 拖拽", "Side Button X1 Drag"),
-        badge: BiText::new("workflows.drag_opt_x1", "侧键 X1 拖拽", "Side Button X1 Drag"),
-        recommended: false,
-    },
-    MouseDragTriggerOption {
-        id: "x2",
-        title: BiText::new("workflows.drag_opt_x2", "侧键 X2 拖拽", "Side Button X2 Drag"),
-        badge: BiText::new("workflows.drag_opt_x2", "侧键 X2 拖拽", "Side Button X2 Drag"),
-        recommended: false,
-    },
-];
-
 // ═════════════════════════════════════════════════════════════════════════════
 // 纯函数强类型推导、兼容性校验、推荐排序与搜索匹配引擎
 // ═════════════════════════════════════════════════════════════════════════════
@@ -580,13 +505,6 @@ pub(super) fn find_step_meta(step_id: &str) -> Option<&'static StepCatalogItem> 
 pub(super) fn find_output_meta(output_id: &str) -> Option<&'static OutputCatalogItem> {
     let key = output_id.trim();
     OUTPUT_CATALOG.iter().find(|it| it.id == key)
-}
-
-pub(super) fn find_mouse_drag_option(trigger_id: &str) -> Option<&'static MouseDragTriggerOption> {
-    let key = trigger_id.trim().to_ascii_lowercase();
-    MOUSE_DRAG_TRIGGER_OPTIONS
-        .iter()
-        .find(|opt| !opt.id.is_empty() && opt.id == key)
 }
 
 pub(super) fn input_source_output_type(input_source: &str) -> WorkflowDataType {
@@ -743,13 +661,6 @@ pub(super) fn workflow_token_label(tok: &str) -> Option<String> {
     None
 }
 
-pub(super) fn step_has_inline_params(step_id: &str) -> bool {
-    matches!(
-        canonical_step_id(step_id),
-        "regex_replace" | "wrap_template" | "lua_inline" | "external_script"
-    )
-}
-
 pub(super) fn is_capture_workflow(input_source: &str, steps: &[String]) -> bool {
     input_source.trim() == "region_capture"
         || steps.iter().any(|s| {
@@ -792,73 +703,61 @@ fn fmt_tpl(tmpl: &str, args: &[(&str, &str)]) -> String {
     tools3000_settings_model::i18n::format_interpolated(tmpl, args, is_rtl())
 }
 
-fn render_io_type_badge(
-    in_ty: WorkflowDataType,
-    out_ty: WorkflowDataType,
-    is_compatible: bool,
+/// 渲染三段式纵向因果流锚点行（左侧编号圆点 + 极细连线，右侧阶段头与操作体，自动支持 RTL 逻辑镜像）
+fn render_causal_stage(
+    step_num: &'static str,
+    is_last: bool,
+    header_el: Div,
+    content_el: Div,
     pal: GpuiPalette,
 ) -> Div {
-    let arrow = if is_rtl() { "arrow-left" } else { "arrow-right" };
-    let border_col = if is_compatible { pal.border_hairline } else { pal.warning };
-    let text_col = if is_compatible { pal.text_muted } else { pal.warning };
     h_dir()
-        .flex_shrink_0()
-        .px(px(8.0))
-        .py(px(1.5))
-        .gap(px(3.5))
-        .items_center()
-        .rounded(px(999.0))
-        .bg(pal.control_track)
-        .border_1()
-        .border_color(border_col)
-        .child(div().size(px(5.0)).rounded_full().flex_shrink_0().bg(in_ty.dot_color(pal)))
+        .w_full()
+        .min_w_0()
+        .gap(px(10.0))
+        .items_stretch()
         .child(
-            div()
-                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(text_col)
-                .whitespace_nowrap()
-                .child(in_ty.short_label()),
-        )
-        .child(lucide_svg(arrow, 10.5).text_color(text_col))
-        .child(div().size(px(5.0)).rounded_full().flex_shrink_0().bg(out_ty.dot_color(pal)))
-        .child(
-            div()
-                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if is_compatible { pal.text_secondary } else { pal.warning })
-                .whitespace_nowrap()
-                .child(out_ty.short_label()),
-        )
-}
-
-fn render_single_type_pill(prefix: SharedString, ty: WorkflowDataType, pal: GpuiPalette) -> Div {
-    h_dir()
-        .flex_shrink_0()
-        .px(px(8.5))
-        .py(px(2.0))
-        .gap(px(5.0))
-        .items_center()
-        .rounded(px(999.0))
-        .bg(pal.control_track)
-        .border_1()
-        .border_color(pal.border_hairline)
-        .child(div().size(px(6.0)).rounded_full().flex_shrink_0().bg(ty.dot_color(pal)))
-        .child(
-            div()
-                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(pal.text_muted)
-                .whitespace_nowrap()
-                .child(prefix),
+            v_flex()
+                .w(px(20.0))
+                .flex_shrink_0()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(20.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(pal.accent_soft)
+                        .border_1()
+                        .border_color(pal.accent_border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.accent_text)
+                        .tabular_nums()
+                        .child(step_num),
+                )
+                .when(!is_last, |rail| {
+                    rail.child(
+                        div()
+                            .w(px(1.5))
+                            .flex_1()
+                            .min_h(px(10.0))
+                            .my(px(4.0))
+                            .rounded_full()
+                            .bg(pal.divider),
+                    )
+                }),
         )
         .child(
-            div()
-                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(pal.text_primary)
-                .whitespace_nowrap()
-                .child(ty.full_label()),
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(8.0))
+                .pb(px(if is_last { 2.0 } else { 14.0 }))
+                .child(header_el)
+                .child(content_el),
         )
 }
 
@@ -980,12 +879,14 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
-        if let Some(existing) = self.text_inputs.get(key) {
-            return existing.clone();
-        }
         let ph = placeholder.resolve_shared();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
+        if let Some(existing) = self.text_inputs.get(key).cloned() {
+            self.sync_cached_input_placeholder(key, &existing, ph, window, cx);
+            return existing;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph.clone()));
         self.text_inputs.insert(key.to_string(), input.clone());
+        self.text_input_placeholders.insert(key.to_string(), ph);
         input
     }
 
@@ -1027,12 +928,6 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let drag_trigger = wf
-            .and_then(|v| v.get("mouseDragTrigger"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
         let pattern = wf.and_then(|v| v.get("stepPattern")).and_then(Value::as_str).unwrap_or("").to_string();
         let replacement = wf.and_then(|v| v.get("stepReplacement")).and_then(Value::as_str).unwrap_or("").to_string();
         let icon = wf
@@ -1042,7 +937,6 @@ impl SettingsAppView {
             .unwrap_or("zap")
             .to_string();
 
-        self.ui_strings.insert("wf_draft_mouse_drag".into(), drag_trigger);
         self.ui_strings.insert("wf_draft_icon".into(), icon);
         self.ui_strings.insert("wf_picker_mode".into(), String::new());
         self.ui_strings.insert("wf_picker_cat".into(), StepCategory::Recommended.id().to_string());
@@ -1066,6 +960,7 @@ impl SettingsAppView {
             cx,
         );
         rep_inp.update(cx, |s, cx| s.set_value(replacement, window, cx));
+        self.load_workflow_drag_draft(wf, window, cx);
     }
 
     pub(super) fn collect_workflow_extended_payload(
@@ -1073,11 +968,7 @@ impl SettingsAppView {
         input_source: &str,
         cx: &Context<Self>,
     ) -> (String, String, String, String) {
-        let drag_trigger = if input_source.trim() == "region_capture" {
-            self.ui_strings.get("wf_draft_mouse_drag").cloned().unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let drag_trigger = self.collect_workflow_drag_trigger(input_source);
         let step_pattern = self
             .text_inputs
             .get("wf-step-pattern")
@@ -1117,8 +1008,10 @@ impl SettingsAppView {
         self.ui_strings.insert("wf_picker_mode".into(), String::new());
         self.ui_strings.insert("wf_picker_query".into(), String::new());
         self.ui_flags.insert("wf_picker_show_all".into(), false);
+        self.ui_flags.insert("wf_templates_open".into(), false);
+        self.ui_flags.insert("wf_category_open".into(), false);
 
-        for key in ["wf-picker-search", "wf-step-pattern", "wf-step-replacement"] {
+        for key in ["wf-picker-search", "wf-step-pattern", "wf-step-replacement", "wf-drag-blacklist"] {
             if let Some(inp) = self.text_inputs.get(key).cloned() {
                 inp.update(cx, |s, cx| s.set_value("", window, cx));
             }
@@ -1140,81 +1033,47 @@ impl SettingsAppView {
         cx.notify();
     }
 
-    fn render_wf_templates_bar(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> Div {
-        let heading = i18n::t_or("workflows.templates_heading", "快捷模板一键填好", "Quick Start Templates");
-        let hint = i18n::t_or("workflows.templates_hint", "点击即自动填入触发源、步骤链与兼容输出，再按需微调", "One click fills trigger, steps, and compatible output");
-        v_flex()
+    /// 顶栏按需展开的紧凑 6 套快捷模板条（点选任一模板自动填充并收起）
+    pub(super) fn render_wf_templates_bar(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> Div {
+        h_dir()
             .w_full()
-            .p(px(10.0))
+            .p(px(9.0))
             .rounded(px(R_CONTROL))
             .bg(pal.surface_elevated)
             .border_1()
-            .border_color(pal.border_hairline)
-            .gap(px(7.0))
-            .child(
+            .border_color(pal.accent_border)
+            .gap(px(6.0))
+            .flex_wrap()
+            .items_center()
+            .children(WORKFLOW_TEMPLATES.iter().map(|tpl| {
+                let name_s = tpl.name.resolve();
+                let tip_s = tpl.summary.resolve();
                 h_dir()
-                    .w_full()
+                    .id(SharedString::from(format!("wf-tpl-{}", tpl.id)))
+                    .h(crate::typography::spx(BTN_H_COMPACT))
+                    .px(px(9.5))
+                    .rounded(px(R_CONTROL))
+                    .gap(px(5.5))
                     .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .child(
-                        h_dir()
-                            .gap(px(5.5))
-                            .items_center()
-                            .child(lucide_svg("sparkles", 13.0).text_color(pal.accent_text))
-                            .child(
-                                div()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_primary)
-                                    .child(heading),
-                            ),
-                    )
+                    .cursor_pointer()
+                    .bg(pal.surface_bg)
+                    .border_1()
+                    .border_color(pal.border_hairline)
+                    .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
+                    .tooltip(move |w, cx| Tooltip::new(tip_s.clone()).build(w, cx))
+                    .child(lucide_svg(tpl.icon, 12.5).text_color(pal.accent_text))
                     .child(
                         div()
                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text_muted)
-                            .child(hint),
-                    ),
-            )
-            .child(
-                h_dir()
-                    .w_full()
-                    .gap(px(6.0))
-                    .flex_wrap()
-                    .items_center()
-                    .children(WORKFLOW_TEMPLATES.iter().map(|tpl| {
-                        let name_s = tpl.name.resolve();
-                        let tip_s = tpl.summary.resolve();
-                        h_dir()
-                            .id(SharedString::from(format!("wf-tpl-{}", tpl.id)))
-                            .h(crate::typography::spx(BTN_H_COMPACT))
-                            .px(px(9.5))
-                            .rounded(px(R_CONTROL))
-                            .gap(px(5.5))
-                            .items_center()
-                            .cursor_pointer()
-                            .bg(pal.surface_bg)
-                            .border_1()
-                            .border_color(pal.border_hairline)
-                            .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
-                            .tooltip(move |w, cx| Tooltip::new(tip_s.clone()).build(w, cx))
-                            .child(lucide_svg(tpl.icon, 12.5).text_color(pal.accent_text))
-                            .child(
-                                div()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_primary)
-                                    .whitespace_nowrap()
-                                    .child(name_s),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.apply_workflow_template(tpl, window, cx);
-                            }))
-                    })),
-            )
+                            .text_color(pal.text_primary)
+                            .whitespace_nowrap()
+                            .child(name_s),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_workflow_template(tpl, window, cx);
+                    }))
+            }))
     }
 
     fn render_wf_picker_drawer(
@@ -1241,46 +1100,36 @@ impl SettingsAppView {
         let upstream_ty = compute_pipeline_type_at(draft_input, draft_steps, target_idx);
         let (filtered_steps, hidden_count) =
             query_picker_steps(picker_cat, upstream_ty, picker_query, picker_show_all);
-        let picker_title = match picker_mode {
-            PickerMode::Append => {
-                let n = (steps_len + 1).to_string();
-                let tmpl = i18n::t_or_str("workflows.picker_title_add", "选择第 {{index}} 步处理积木", "Choose Step {{index}}");
-                fmt_tpl(&tmpl, &[("index", n.as_str())])
-            }
+        let replace_tag = match picker_mode {
             PickerMode::Replace(idx) => {
                 let n = (idx + 1).to_string();
-                let tmpl = i18n::t_or_str("workflows.picker_title_replace", "更换第 {{index}} 步处理积木", "Replace Step {{index}}");
-                fmt_tpl(&tmpl, &[("index", n.as_str())])
+                let tmpl = i18n::t_or_str("", "替换第 {{index}} 步", "Replace #{{index}}");
+                Some(fmt_tpl(&tmpl, &[("index", n.as_str())]))
             }
-            PickerMode::Closed => String::new(),
+            _ => None,
         };
         let search_active = !picker_query.trim().is_empty();
-        let match_count_s = filtered_steps.len().to_string();
-        let match_count_lbl = fmt_tpl(
-            &i18n::t_or_str("workflows.picker_match_count", "{{count}} 项可选", "{{count}} available"),
-            &[("count", match_count_s.as_str())],
-        );
         let hidden_count_s = hidden_count.to_string();
-        let upstream_full = upstream_ty.full_label();
         let hidden_hint_lbl = fmt_tpl(
             &i18n::t_or_str(
-                "workflows.picker_hidden_incompatible",
-                "已自动过滤 {{count}} 项与当前上游（{{type}}）不兼容的步骤",
-                "Filtered {{count}} steps incompatible with upstream ({{type}})",
+                "",
+                "已隐藏 {{count}} 项不兼容步骤",
+                "{{count}} incompatible hidden",
             ),
-            &[("count", hidden_count_s.as_str()), ("type", upstream_full.as_str())],
+            &[("count", hidden_count_s.as_str())],
         );
 
         let grid_el: AnyElement = if filtered_steps.is_empty() {
             let empty_hint = i18n::t_or(
-                "workflows.picker_empty_hint",
-                "当前筛选下暂无兼容步骤，可切换分类或点击「显示全部步骤」查看",
-                "No compatible steps match this filter. Switch category or show all steps.",
+                "",
+                "暂无匹配步骤，可切换分类或查看全部",
+                "No matching steps. Switch category or show all.",
             );
-            let show_all_lbl = i18n::t_or("workflows.picker_show_all_btn", "显示全部步骤", "Show All Steps");
+            let show_all_lbl = i18n::t_or("", "显示全部", "Show All");
             h_dir()
                 .w_full()
-                .p(px(12.0))
+                .px(px(10.0))
+                .py(px(9.0))
                 .rounded(px(R_CONTROL))
                 .bg(pal.surface_elevated)
                 .border_1()
@@ -1310,9 +1159,9 @@ impl SettingsAppView {
         } else {
             let cols = if is_narrow { 1usize } else { 2usize };
             let needs_tmpl = i18n::t_or_str("workflows.picker_needs_type", "需 {{type}}", "Needs {{type}}");
-            let mut grid = v_flex().w_full().gap(px(6.0));
+            let mut grid = v_flex().w_full().gap(px(5.5));
             for chunk in filtered_steps.chunks(cols) {
-                let mut row = h_dir().w_full().gap(px(6.0)).items_stretch();
+                let mut row = h_dir().w_full().gap(px(5.5)).items_stretch();
                 for &(item, compat) in chunk {
                     let step_id = item.id;
                     let exp = item.input_type.full_label();
@@ -1323,8 +1172,8 @@ impl SettingsAppView {
                             .flex_1()
                             .min_w_0()
                             .px(px(10.0))
-                            .py(px(8.0))
-                            .gap(px(3.5))
+                            .py(px(7.5))
+                            .gap(px(2.5))
                             .rounded(px(R_CONTROL))
                             .cursor_pointer()
                             .bg(pal.surface_elevated)
@@ -1345,7 +1194,7 @@ impl SettingsAppView {
                                             .min_w_0()
                                             .gap(px(6.0))
                                             .items_center()
-                                            .child(lucide_svg(item.icon, 13.5).flex_shrink_0().text_color(
+                                            .child(lucide_svg(item.icon, 13.0).flex_shrink_0().text_color(
                                                 if compat { pal.accent_text } else { pal.text_muted },
                                             ))
                                             .child(
@@ -1358,27 +1207,21 @@ impl SettingsAppView {
                                                     .child(item.title.resolve()),
                                             ),
                                     )
-                                    .child(
-                                        h_dir()
-                                            .flex_shrink_0()
-                                            .gap(px(4.0))
-                                            .items_center()
-                                            .when(!compat, |r| {
-                                                r.child(
-                                                    div()
-                                                        .px(px(7.5))
-                                                        .py(px(1.5))
-                                                        .rounded(px(999.0))
-                                                        .bg(pal.control_track)
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .whitespace_nowrap()
-                                                        .text_color(pal.warning)
-                                                        .child(needs_lbl),
-                                                )
-                                            })
-                                            .child(render_io_type_badge(item.input_type, item.output_type, compat, pal)),
-                                    ),
+                                    .when(!compat, |r| {
+                                        r.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px(px(7.0))
+                                                .py(px(1.0))
+                                                .rounded(px(999.0))
+                                                .bg(pal.control_track)
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .whitespace_nowrap()
+                                                .text_color(pal.warning)
+                                                .child(needs_lbl),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -1427,83 +1270,54 @@ impl SettingsAppView {
             grid.into_any_element()
         };
 
-        let close_lbl = i18n::t_or("workflows.picker_close", "收起", "Close");
-        let up_prefix = i18n::t_or("workflows.picker_upstream_prefix", "上游：", "Upstream:");
+        let close_tip = i18n::t_or("workflows.picker_close", "收起", "Close");
         let footer_msg = if picker_show_all {
-            i18n::t_or_str("workflows.picker_showing_all_hint", "正在显示全部步骤（不兼容步骤已标注所需输入类型）", "Showing all steps (incompatible items show required input type)")
+            i18n::t_or_str("", "已显示全部步骤", "Showing all steps")
         } else {
             hidden_hint_lbl
         };
         let toggle_lbl = if picker_show_all {
             i18n::t_or("workflows.picker_only_compat_btn", "仅显示兼容", "Compatible Only")
         } else {
-            i18n::t_or("workflows.picker_show_all_btn", "显示全部步骤", "Show All Steps")
+            i18n::t_or("", "显示全部", "Show All")
         };
 
         Some(
             v_flex()
                 .w_full()
                 .min_w_0()
-                .p(px(12.0))
+                .p(px(10.0))
                 .rounded(px(R_CARD))
                 .bg(pal.surface_bg)
                 .border_1()
                 .border_color(pal.accent_border)
-                .gap(px(10.0))
+                .gap(px(8.0))
+                // Command-K 顶行：搜索框 + 唯一收起按钮
                 .child(
                     h_dir()
                         .w_full()
                         .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(px(8.0))
+                        .gap(px(7.0))
+                        .child(lucide_svg("search", 13.5).text_color(pal.text_muted))
+                        .child(div().flex_1().min_w_0().child(t3k_input(search_inp, BTN_H_COMPACT).cleanable(true)))
+                        .when_some(replace_tag, |row, tag| row.child(micro_tag(tag, true, pal)))
                         .child(
-                            h_dir()
-                                .gap(px(7.0))
-                                .items_center()
-                                .flex_wrap()
-                                .child(lucide_svg("layers", 14.0).text_color(pal.accent_text))
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_primary)
-                                        .child(picker_title),
-                                )
-                                .child(render_single_type_pill(up_prefix, upstream_ty, pal)),
-                        )
-                        .child(
-                            h_dir()
-                                .gap(px(6.0))
-                                .items_center()
-                                .child(micro_tag(match_count_lbl, false, pal))
-                                .child(
-                                    std_button("wf-picker-close", close_lbl, BTN_H_COMPACT)
-                                        .ghost()
-                                        .icon(t3k_btn_icon("x"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.ui_strings.insert("wf_picker_mode".into(), String::new());
-                                            this.ui_strings.insert("wf_picker_query".into(), String::new());
-                                            if let Some(inp) = this.text_inputs.get("wf-picker-search").cloned() {
-                                                inp.update(cx, |s, cx| s.set_value("", window, cx));
-                                            }
-                                            cx.notify();
-                                        })),
-                                ),
+                            icon_button("wf-picker-close", "x", close_tip, 26.0)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.ui_strings.insert("wf_picker_mode".into(), String::new());
+                                    this.ui_strings.insert("wf_picker_query".into(), String::new());
+                                    if let Some(inp) = this.text_inputs.get("wf-picker-search").cloned() {
+                                        inp.update(cx, |s, cx| s.set_value("", window, cx));
+                                    }
+                                    cx.notify();
+                                })),
                         ),
                 )
+                // 紧凑分类条
                 .child(
                     h_dir()
                         .w_full()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(lucide_svg("search", 14.0).text_color(pal.text_muted))
-                        .child(div().flex_1().min_w_0().child(t3k_input(search_inp, BTN_H_STANDARD).cleanable(true))),
-                )
-                .child(
-                    h_dir()
-                        .w_full()
-                        .gap(px(5.0))
+                        .gap(px(4.5))
                         .flex_wrap()
                         .items_center()
                         .children(StepCategory::ALL.iter().map(|&cat| {
@@ -1511,17 +1325,17 @@ impl SettingsAppView {
                             let cat_id = cat.id().to_string();
                             h_dir()
                                 .id(SharedString::from(format!("wf-pcat-{}", cat.id())))
-                                .h(crate::typography::spx(BTN_H_COMPACT))
-                                .px(px(9.5))
+                                .h(crate::typography::spx(26.0))
+                                .px(px(8.5))
                                 .rounded(px(R_CONTROL))
-                                .gap(px(5.0))
+                                .gap(px(4.5))
                                 .items_center()
                                 .cursor_pointer()
                                 .bg(if active { pal.control_active } else { pal.control_track })
                                 .border_1()
                                 .border_color(if active { pal.accent_border } else { pal.border_hairline })
                                 .hover(move |s| s.bg(pal.surface_elevated))
-                                .child(lucide_svg(cat.icon(), 12.5).text_color(if active {
+                                .child(lucide_svg(cat.icon(), 12.0).text_color(if active {
                                     pal.accent_text
                                 } else {
                                     pal.text_muted
@@ -1551,7 +1365,7 @@ impl SettingsAppView {
                     box_c.child(
                         h_dir()
                             .w_full()
-                            .pt(px(4.0))
+                            .pt(px(5.0))
                             .border_t_1()
                             .border_color(pal.border_hairline)
                             .items_center()
@@ -1580,88 +1394,7 @@ impl SettingsAppView {
         )
     }
 
-    fn render_wf_drag_trigger_box(
-        &self,
-        draft_mouse_drag: &str,
-        pal: GpuiPalette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let heading = i18n::t_or(
-            "workflows.drag_trigger_heading",
-            "4. 修饰键 + 鼠标透明直框触发（无暗罩闪动）",
-            "4. Modifier + Transparent Mouse Drag Trigger (No Dim Overlay)",
-        );
-        let tag = i18n::t_or("workflows.drag_trigger_tag", "免切全屏暗罩 · 松手即执行", "No Dim Flash · Runs on Release");
-        let desc = i18n::t_or(
-            "workflows.drag_trigger_desc",
-            "按住组合键并拖拽鼠标即可在桌面直接拉出透明选框，松开鼠标瞬间执行本动作流",
-            "Hold the selected trigger and drag directly on screen to draw a transparent box; releases straight into this workflow",
-        );
-        v_flex()
-            .w_full()
-            .p(px(11.0))
-            .rounded(px(R_CONTROL))
-            .bg(pal.surface_elevated)
-            .border_1()
-            .border_color(if !draft_mouse_drag.is_empty() { pal.accent_border } else { pal.border_hairline })
-            .gap(px(8.0))
-            .child(
-                h_dir()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .child(
-                        h_dir()
-                            .gap(px(6.0))
-                            .items_center()
-                            .child(lucide_svg("crosshair", 14.0).text_color(pal.accent_text))
-                            .child(
-                                div()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_primary)
-                                    .child(heading),
-                            ),
-                    )
-                    .child(micro_tag(tag, !draft_mouse_drag.is_empty(), pal)),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .text_start_dir()
-                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(pal.text_muted)
-                    .child(desc),
-            )
-            .child(
-                h_dir()
-                    .w_full()
-                    .gap(px(5.5))
-                    .flex_wrap()
-                    .items_center()
-                    .children(MOUSE_DRAG_TRIGGER_OPTIONS.iter().map(|opt| {
-                        let opt_id = opt.id;
-                        let active = draft_mouse_drag == opt_id;
-                        let v_s = opt_id.to_string();
-                        let chip_id = if opt_id.is_empty() {
-                            "wf-drag-none".to_string()
-                        } else {
-                            format!("wf-drag-{}", opt_id.replace('+', "-"))
-                        };
-                        selectable_chip(SharedString::from(chip_id), opt.title.resolve(), active, pal)
-                            .when(opt.recommended && !active, |chip| chip.border_color(pal.accent_border))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ui_strings.insert("wf_draft_mouse_drag".into(), v_s.clone());
-                                cx.notify();
-                            }))
-                    })),
-            )
-    }
-
-    /// 渲染动作流可视化编排器主体（模板速建 + 触发源 + 紧凑步骤流水线 + 分组选择器 + 兼容输出 + 透明直框）
+    /// 渲染三段式纵向因果流水线（① 触发来源 → ② 处理步骤 → ③ 输出结果，一屏零滚动低噪呈现）
     pub(super) fn render_workflow_composer_body(
         &mut self,
         draft_input: &str,
@@ -1674,7 +1407,7 @@ impl SettingsAppView {
     ) -> AnyElement {
         let picker_search_inp = self.get_or_create_wf_input(
             "wf-picker-search",
-            BiText::new("workflows.picker_search_placeholder", "搜索积木（支持中英文 / 拼音 / 步骤 ID，如 换行、json、qr）...", "Search steps (name, keyword, or ID, e.g. wrap, json, qr)..."),
+            BiText::new("", "搜索步骤（如 换行、翻译、json、识字）...", "Search steps (e.g. wrap, translate, json, ocr)..."),
             window,
             cx,
         );
@@ -1719,9 +1452,7 @@ impl SettingsAppView {
         let picker_cat = StepCategory::from_id(self.ui_strings.get("wf_picker_cat").map(String::as_str).unwrap_or("recommended"));
         let picker_query = self.ui_strings.get("wf_picker_query").cloned().unwrap_or_default();
         let picker_show_all = self.ui_flags.get("wf_picker_show_all").copied().unwrap_or(false);
-        let draft_mouse_drag = self.ui_strings.get("wf_draft_mouse_drag").cloned().unwrap_or_default();
 
-        let templates_bar = self.render_wf_templates_bar(pal, cx);
         let picker_drawer_el = self.render_wf_picker_drawer(
             picker_mode,
             picker_cat,
@@ -1734,11 +1465,6 @@ impl SettingsAppView {
             is_narrow,
             cx,
         );
-        let drag_box_el = if draft_input == "region_capture" {
-            Some(self.render_wf_drag_trigger_box(&draft_mouse_drag, pal, cx))
-        } else {
-            None
-        };
 
         let input_opts: [(&'static str, &'static str, String); 5] = [
             ("selected_text", "type", super::workflows::workflow_token_zh("selected_text")),
@@ -1755,8 +1481,8 @@ impl SettingsAppView {
             .filter(|out| is_output_compatible(final_type, out.id))
             .collect();
 
-        let steps_heading = fmt_tpl(
-            &i18n::t_or_str("workflows.form_steps_label", "2. 处理步骤（共 {{count}} 步）", "2. Processing Steps ({{count}})"),
+        let steps_count_tag = fmt_tpl(
+            &i18n::t_or_str("", "{{count}} 步", "{{count}}"),
             &[("count", steps_len_s.as_str())],
         );
         let mismatch_tmpl = i18n::t_or_str(
@@ -1764,430 +1490,365 @@ impl SettingsAppView {
             "类型不匹配：需要 {{need}}（当前上游为 {{got}}）",
             "Type mismatch: expects {{need}} (upstream is {{got}})",
         );
-        let params_tag_lbl = i18n::t_or("workflows.step_configurable_tag", "可配参数", "Params");
-        let swap_lbl = i18n::t_or("workflows.step_btn_swap", "更换", "Change");
-        let swapping_lbl = i18n::t_or("workflows.step_btn_swapping", "选择中", "Picking");
+        let swap_tip = i18n::t_or("workflows.step_btn_swap", "更换", "Replace");
         let up_tip = i18n::t_or("workflows.step_move_up", "上移", "Move Up");
         let down_tip = i18n::t_or("workflows.step_move_down", "下移", "Move Down");
         let rm_tip = i18n::t_or("workflows.step_remove_tip", "移除此步骤", "Remove Step");
-        let zero_steps_hint = i18n::t_or(
-            "workflows.form_zero_steps_hint",
-            "直通模式：当前无中间处理步骤，捕获内容将直接送往完成输出",
-            "Direct pass-through: captured content goes straight to the output action",
-        );
+        let add_step_lbl = i18n::t_or("", "添加处理步骤", "Add Step");
+        let passthrough_note = i18n::t_or("", "留空则直通输出", "Leave empty for pass-through");
 
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(px(12.0))
-            .child(templates_bar)
-            // 1. 触发场景
+        let stage1_header = h_dir()
+            .h(px(20.0))
+            .items_center()
             .child(
+                div()
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_secondary)
+                    .child(i18n::t_or("", "触发来源", "Trigger")),
+            );
+        let stage1_content = h_dir()
+            .w_full()
+            .gap(px(6.0))
+            .flex_wrap()
+            .items_center()
+            .children(input_opts.iter().map(|(val, ico, lbl)| {
+                let val = *val;
+                let active = draft_input == val;
+                let v_s = val.to_string();
                 h_dir()
-                    .w_full()
-                    .gap(px(8.0))
-                    .flex_wrap()
+                    .id(SharedString::from(format!("wf-in-{val}")))
+                    .h(crate::typography::spx(BTN_H_COMPACT))
+                    .px(px(10.0))
+                    .rounded(px(R_CONTROL))
+                    .gap(px(5.5))
                     .items_center()
+                    .cursor_pointer()
+                    .bg(if active { pal.surface_bg } else { pal.control_track })
+                    .border_1()
+                    .border_color(if active { pal.accent_border } else { pal.border_hairline })
+                    .hover(move |s| s.bg(pal.surface_elevated).border_color(pal.border_subtle))
+                    .child(lucide_svg(ico, 13.0).text_color(if active { pal.accent_text } else { pal.text_muted }))
                     .child(
                         div()
-                            .min_w(px(80.0))
-                            .flex_shrink_0()
                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text_muted)
-                            .child(i18n::t_or("workflows.form_input_label", "1. 触发场景", "1. Trigger Context")),
+                            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                            .text_color(if active { pal.text_primary } else { pal.text_secondary })
+                            .whitespace_nowrap()
+                            .child(lbl.clone()),
                     )
-                    .child(
-                        h_dir().gap(px(5.5)).flex_wrap().items_center().children(
-                            input_opts.iter().map(|(val, ico, lbl)| {
-                                let val = *val;
-                                let active = draft_input == val;
-                                let v_s = val.to_string();
-                                h_dir()
-                                    .id(SharedString::from(format!("wf-in-{val}")))
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .px(px(9.5))
-                                    .rounded(px(R_CONTROL))
-                                    .gap(px(5.5))
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .bg(if active { pal.surface_bg } else { pal.control_track })
-                                    .border_1()
-                                    .border_color(if active { pal.accent_border } else { pal.border_hairline })
-                                    .hover(move |s| s.bg(pal.surface_elevated))
-                                    .child(lucide_svg(ico, 12.5).text_color(if active { pal.accent_text } else { pal.text_muted }))
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                            .text_color(if active { pal.text_primary } else { pal.text_secondary })
-                                            .whitespace_nowrap()
-                                            .child(lbl.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(6.5))
-                                            .py(px(1.0))
-                                            .rounded(px(999.0))
-                                            .bg(pal.surface_elevated)
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .whitespace_nowrap()
-                                            .text_color(pal.text_muted)
-                                            .child(input_source_output_type(val).short_label()),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.wf_new_input = val;
-                                        this.ui_strings.insert("wf_draft_input".into(), v_s.clone());
-                                        this.reconcile_workflow_draft_output();
-                                        cx.notify();
-                                    }))
-                            }),
-                        ),
-                    ),
-            )
-            // 2. 紧凑步骤流水线 + 渐进式分组选择器
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.wf_new_input = val;
+                        this.ui_strings.insert("wf_draft_input".into(), v_s.clone());
+                        this.reconcile_workflow_draft_output();
+                        cx.notify();
+                    }))
+            }));
+
+        let stage2_header = h_dir()
+            .h(px(20.0))
+            .items_center()
+            .gap(px(7.0))
             .child(
+                div()
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_secondary)
+                    .child(i18n::t_or("", "处理步骤", "Steps")),
+            )
+            .when(steps_len > 0, |row| {
+                row.child(micro_tag(steps_count_tag, false, pal))
+            });
+
+        let add_step_trigger = h_dir()
+            .id("wf-add-step-btn")
+            .h(crate::typography::spx(BTN_H_STANDARD))
+            .px(px(12.0))
+            .rounded(px(R_CONTROL))
+            .gap(px(6.0))
+            .items_center()
+            .cursor_pointer()
+            .bg(pal.surface_elevated)
+            .border_1()
+            .border_color(pal.border_subtle)
+            .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
+            .child(lucide_svg("plus", 13.5).text_color(pal.accent_text))
+            .child(
+                div()
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_primary)
+                    .whitespace_nowrap()
+                    .child(add_step_lbl),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.ui_strings.insert("wf_picker_mode".into(), PickerMode::Append.encode());
+                this.ui_strings.insert("wf_picker_cat".into(), StepCategory::Recommended.id().to_string());
+                this.ui_strings.insert("wf_picker_query".into(), String::new());
+                this.ui_flags.insert("wf_picker_show_all".into(), false);
+                if let Some(inp) = this.text_inputs.get("wf-picker-search").cloned() {
+                    inp.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                cx.notify();
+            }));
+
+        let stage2_content = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(6.0))
+            .children(draft_steps.iter().enumerate().map(|(s_idx, cur_step)| {
+                let canon = canonical_step_id(cur_step);
+                let (in_ty, _out_ty) = step_io_types(cur_step);
+                let upstream_ty = compute_pipeline_type_at(draft_input, draft_steps, s_idx);
+                let step_compat = WorkflowDataType::accepts(in_ty, upstream_ty);
+                let step_icon = find_step_meta(canon).map(|m| m.icon).unwrap_or("zap");
+                let is_replacing_this = picker_mode == PickerMode::Replace(s_idx);
+                let need_s = in_ty.full_label();
+                let got_s = upstream_ty.full_label();
+                let mismatch_tip = fmt_tpl(&mismatch_tmpl, &[("need", need_s.as_str()), ("got", got_s.as_str())]);
+
+                let inline_param_el: Option<AnyElement> = match canon {
+                    "regex_replace" if !regex_params_rendered => {
+                        regex_params_rendered = true;
+                        Some(render_regex_inline_params(&pat_inp, &rep_inp, is_narrow, pal))
+                    }
+                    "wrap_template" if !wrap_params_rendered => {
+                        wrap_params_rendered = true;
+                        Some(render_wrap_inline_params(&pat_inp, &rep_inp, is_narrow, pal, cx))
+                    }
+                    "lua_inline" => lua_editor_slot.take(),
+                    "external_script" => ext_editor_slot.take(),
+                    _ => None,
+                };
+
                 v_flex()
                     .w_full()
+                    .px(px(10.0))
+                    .py(px(6.5))
+                    .rounded(px(R_CONTROL))
+                    .bg(pal.surface_elevated)
+                    .border_1()
+                    .border_color(if is_replacing_this {
+                        pal.accent_border
+                    } else if !step_compat {
+                        pal.warning
+                    } else {
+                        pal.border_hairline
+                    })
                     .gap(px(7.0))
                     .child(
                         h_dir()
                             .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
-                            .flex_wrap()
                             .gap(px(8.0))
                             .child(
                                 h_dir()
-                                    .gap(px(8.0))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(7.0))
                                     .items_center()
                                     .flex_wrap()
                                     .child(
                                         div()
+                                            .size(px(18.0))
+                                            .rounded_full()
+                                            .flex_shrink_0()
+                                            .bg(pal.control_track)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_muted)
-                                            .child(steps_heading),
+                                            .text_color(pal.text_secondary)
+                                            .tabular_nums()
+                                            .child((s_idx + 1).to_string()),
                                     )
+                                    .child(lucide_svg(step_icon, 13.5).flex_shrink_0().text_color(
+                                        if step_compat { pal.accent_text } else { pal.warning },
+                                    ))
                                     .child(
                                         div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_muted)
-                                            .child(i18n::t_or(
-                                                "workflows.form_steps_compact_hint",
-                                                "每步自动推导上下游数据类型，支持 0 步直通或串联最多 8 步",
-                                                "Types flow step-to-step; supports 0-step pass-through or up to 8 steps",
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                std_button(
-                                    "wf-add-step-btn",
-                                    if picker_mode == PickerMode::Append {
-                                        i18n::t_or("workflows.picker_close_add", "收起选择器", "Hide Picker")
-                                    } else {
-                                        i18n::t_or("workflows.form_add_step", "添加步骤", "Add Step")
-                                    },
-                                    BTN_H_COMPACT,
-                                )
-                                .outline()
-                                .flex_shrink_0()
-                                .disabled(steps_len >= 8 && picker_mode != PickerMode::Append)
-                                .icon(t3k_btn_icon(if picker_mode == PickerMode::Append { "x" } else { "plus" }))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let cur_m = PickerMode::parse(this.ui_strings.get("wf_picker_mode").map(String::as_str).unwrap_or(""));
-                                    let next_m = if cur_m == PickerMode::Append { PickerMode::Closed } else { PickerMode::Append };
-                                    this.ui_strings.insert("wf_picker_mode".into(), next_m.encode());
-                                    this.ui_strings.insert("wf_picker_cat".into(), StepCategory::Recommended.id().to_string());
-                                    this.ui_strings.insert("wf_picker_query".into(), String::new());
-                                    this.ui_flags.insert("wf_picker_show_all".into(), false);
-                                    if let Some(inp) = this.text_inputs.get("wf-picker-search").cloned() {
-                                        inp.update(cx, |s, cx| s.set_value("", window, cx));
-                                    }
-                                    cx.notify();
-                                })),
-                            ),
-                    )
-                    .when(draft_steps.is_empty(), |col| {
-                        col.child(
-                            h_dir()
-                                .w_full()
-                                .px(px(11.0))
-                                .py(px(8.5))
-                                .rounded(px(R_CONTROL))
-                                .bg(pal.surface_elevated)
-                                .border_1()
-                                .border_color(pal.border_hairline)
-                                .items_center()
-                                .gap(px(6.5))
-                                .child(lucide_svg("zap", 13.5).text_color(pal.accent_text))
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(zero_steps_hint),
-                                ),
-                        )
-                    })
-                    .children(draft_steps.iter().enumerate().map(|(s_idx, cur_step)| {
-                        let canon = canonical_step_id(cur_step);
-                        let (in_ty, out_ty) = step_io_types(cur_step);
-                        let upstream_ty = compute_pipeline_type_at(draft_input, draft_steps, s_idx);
-                        let step_compat = WorkflowDataType::accepts(in_ty, upstream_ty);
-                        let step_icon = find_step_meta(canon).map(|m| m.icon).unwrap_or("zap");
-                        let is_replacing_this = picker_mode == PickerMode::Replace(s_idx);
-                        let need_s = in_ty.full_label();
-                        let got_s = upstream_ty.full_label();
-                        let mismatch_tip = fmt_tpl(&mismatch_tmpl, &[("need", need_s.as_str()), ("got", got_s.as_str())]);
-
-                        let inline_param_el: Option<AnyElement> = match canon {
-                            "regex_replace" if !regex_params_rendered => {
-                                regex_params_rendered = true;
-                                Some(render_regex_inline_params(&pat_inp, &rep_inp, is_narrow, pal))
-                            }
-                            "wrap_template" if !wrap_params_rendered => {
-                                wrap_params_rendered = true;
-                                Some(render_wrap_inline_params(&pat_inp, &rep_inp, is_narrow, pal, cx))
-                            }
-                            "lua_inline" => lua_editor_slot.take(),
-                            "external_script" => ext_editor_slot.take(),
-                            _ => None,
-                        };
-
-                        v_flex()
-                            .w_full()
-                            .px(px(11.0))
-                            .py(px(8.0))
-                            .rounded(px(R_CONTROL))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(if is_replacing_this {
-                                pal.accent_border
-                            } else if !step_compat {
-                                pal.warning
-                            } else {
-                                pal.border_hairline
-                            })
-                            .gap(px(8.0))
-                            .child(
-                                h_dir()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_between()
-                                    .flex_wrap()
-                                    .gap(px(8.0))
-                                    .child(
-                                        h_dir()
-                                            .flex_1()
-                                            .min_w(px(180.0))
-                                            .gap(px(7.5))
-                                            .items_center()
-                                            .flex_wrap()
-                                            .child(
-                                                div()
-                                                    .size(px(20.0))
-                                                    .rounded_full()
-                                                    .flex_shrink_0()
-                                                    .bg(pal.accent_soft)
-                                                    .border_1()
-                                                    .border_color(pal.accent_border)
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.accent_text)
-                                                    .tabular_nums()
-                                                    .child((s_idx + 1).to_string()),
-                                            )
-                                            .child(lucide_svg(step_icon, 13.5).flex_shrink_0().text_color(pal.accent_text))
-                                            .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_primary)
-                                                    .child(super::workflows::workflow_token_zh(cur_step)),
-                                            )
-                                            .child(render_io_type_badge(in_ty, out_ty, step_compat, pal))
-                                            .when(step_has_inline_params(cur_step), |r| {
-                                                r.child(micro_tag(params_tag_lbl.clone(), false, pal))
-                                            })
-                                            .when(!step_compat, |r| {
-                                                r.child(
+                                            .text_color(pal.text_primary)
+                                            .child(super::workflows::workflow_token_zh(cur_step)),
+                                    )
+                                    .when(!step_compat, |r| {
+                                        r.child(
+                                            h_dir()
+                                                .flex_shrink_0()
+                                                .px(px(7.5))
+                                                .py(px(1.5))
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .rounded(px(999.0))
+                                                .bg(pal.control_track)
+                                                .border_1()
+                                                .border_color(pal.warning)
+                                                .child(lucide_svg("circle-alert", 11.5).text_color(pal.warning))
+                                                .child(
                                                     div()
-                                                        .px(px(8.0))
-                                                        .py(px(1.5))
-                                                        .rounded(px(999.0))
-                                                        .bg(pal.control_track)
-                                                        .border_1()
-                                                        .border_color(pal.warning)
                                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .whitespace_nowrap()
                                                         .text_color(pal.warning)
                                                         .child(mismatch_tip),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        h_dir()
-                                            .flex_shrink_0()
-                                            .gap(px(4.0))
-                                            .items_center()
-                                            .child(
-                                                std_button(
-                                                    SharedString::from(format!("wf-st-swap-{s_idx}")),
-                                                    if is_replacing_this { swapping_lbl.clone() } else { swap_lbl.clone() },
-                                                    BTN_H_COMPACT,
-                                                )
-                                                .outline()
-                                                .icon(t3k_btn_icon("repeat"))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    let cur_m = PickerMode::parse(this.ui_strings.get("wf_picker_mode").map(String::as_str).unwrap_or(""));
-                                                    let next_m = if cur_m == PickerMode::Replace(s_idx) { PickerMode::Closed } else { PickerMode::Replace(s_idx) };
-                                                    this.ui_strings.insert("wf_picker_mode".into(), next_m.encode());
-                                                    this.ui_strings.insert("wf_picker_cat".into(), StepCategory::Recommended.id().to_string());
-                                                    this.ui_strings.insert("wf_picker_query".into(), String::new());
-                                                    this.ui_flags.insert("wf_picker_show_all".into(), false);
-                                                    if let Some(inp) = this.text_inputs.get("wf-picker-search").cloned() {
-                                                        inp.update(cx, |s, cx| s.set_value("", window, cx));
-                                                    }
-                                                    cx.notify();
-                                                })),
-                                            )
-                                            .when(s_idx > 0, |r| {
-                                                r.child(
-                                                    icon_button(SharedString::from(format!("wf-st-up-{s_idx}")), "arrow-up", up_tip.clone(), 26.0)
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            let mut steps = this.read_workflow_draft_steps();
-                                                            if s_idx > 0 && s_idx < steps.len() {
-                                                                steps.swap(s_idx - 1, s_idx);
-                                                                this.ui_values.insert("wf_draft_steps".into(), json!(steps));
-                                                                this.ui_strings.insert("wf_picker_mode".into(), String::new());
-                                                                this.reconcile_workflow_draft_output();
-                                                                cx.notify();
-                                                            }
-                                                        })),
-                                                )
-                                            })
-                                            .when(s_idx + 1 < steps_len, |r| {
-                                                r.child(
-                                                    icon_button(SharedString::from(format!("wf-st-dn-{s_idx}")), "arrow-down", down_tip.clone(), 26.0)
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            let mut steps = this.read_workflow_draft_steps();
-                                                            if s_idx + 1 < steps.len() {
-                                                                steps.swap(s_idx, s_idx + 1);
-                                                                this.ui_values.insert("wf_draft_steps".into(), json!(steps));
-                                                                this.ui_strings.insert("wf_picker_mode".into(), String::new());
-                                                                this.reconcile_workflow_draft_output();
-                                                                cx.notify();
-                                                            }
-                                                        })),
-                                                )
-                                            })
-                                            .child(
-                                                sys_flat_trash_button(SharedString::from(format!("wf-st-rm-{s_idx}")), rm_tip.clone(), pal)
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        let mut steps = this.read_workflow_draft_steps();
-                                                        if s_idx < steps.len() {
-                                                            steps.remove(s_idx);
-                                                            this.ui_values.insert("wf_draft_steps".into(), json!(steps));
-                                                            this.ui_strings.insert("wf_picker_mode".into(), String::new());
-                                                            this.reconcile_workflow_draft_output();
-                                                            cx.notify();
-                                                        }
-                                                    })),
-                                            ),
-                                    ),
+                                                ),
+                                        )
+                                    }),
                             )
-                            .when_some(inline_param_el, |card, param_ui| card.child(param_ui))
-                    }))
-                    .when_some(picker_drawer_el, |col, drawer| col.child(drawer)),
-            )
-            // 3. 智能兼容完成输出
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(7.0))
-                    .child(
-                        h_dir()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
                             .child(
                                 h_dir()
-                                    .gap(px(8.0))
+                                    .flex_shrink_0()
+                                    .gap(px(2.0))
                                     .items_center()
-                                    .flex_wrap()
                                     .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_muted)
-                                            .child(i18n::t_or("workflows.form_output_label", "3. 完成输出", "3. Output Action")),
+                                        icon_button(
+                                            SharedString::from(format!("wf-st-swap-{s_idx}")),
+                                            "repeat",
+                                            swap_tip.clone(),
+                                            26.0,
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            let cur_m = PickerMode::parse(this.ui_strings.get("wf_picker_mode").map(String::as_str).unwrap_or(""));
+                                            let next_m = if cur_m == PickerMode::Replace(s_idx) { PickerMode::Closed } else { PickerMode::Replace(s_idx) };
+                                            this.ui_strings.insert("wf_picker_mode".into(), next_m.encode());
+                                            this.ui_strings.insert("wf_picker_cat".into(), StepCategory::Recommended.id().to_string());
+                                            this.ui_strings.insert("wf_picker_query".into(), String::new());
+                                            this.ui_flags.insert("wf_picker_show_all".into(), false);
+                                            if let Some(inp) = this.text_inputs.get("wf-picker-search").cloned() {
+                                                inp.update(cx, |s, cx| s.set_value("", window, cx));
+                                            }
+                                            cx.notify();
+                                        })),
                                     )
-                                    .child(render_single_type_pill(
-                                        i18n::t_or("workflows.output_final_type_prefix", "末端产出：", "Output Type:"),
-                                        final_type,
-                                        pal,
-                                    )),
-                            )
-                            .child(
+                                    .when(s_idx > 0, |r| {
+                                        r.child(
+                                            icon_button(SharedString::from(format!("wf-st-up-{s_idx}")), "arrow-up", up_tip.clone(), 26.0)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let mut steps = this.read_workflow_draft_steps();
+                                                    if s_idx > 0 && s_idx < steps.len() {
+                                                        steps.swap(s_idx - 1, s_idx);
+                                                        this.ui_values.insert("wf_draft_steps".into(), json!(steps));
+                                                        this.ui_strings.insert("wf_picker_mode".into(), String::new());
+                                                        this.reconcile_workflow_draft_output();
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        )
+                                    })
+                                    .when(s_idx + 1 < steps_len, |r| {
+                                        r.child(
+                                            icon_button(SharedString::from(format!("wf-st-dn-{s_idx}")), "arrow-down", down_tip.clone(), 26.0)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let mut steps = this.read_workflow_draft_steps();
+                                                    if s_idx + 1 < steps.len() {
+                                                        steps.swap(s_idx, s_idx + 1);
+                                                        this.ui_values.insert("wf_draft_steps".into(), json!(steps));
+                                                        this.ui_strings.insert("wf_picker_mode".into(), String::new());
+                                                        this.reconcile_workflow_draft_output();
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        sys_flat_trash_button(SharedString::from(format!("wf-st-rm-{s_idx}")), rm_tip.clone(), pal)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut steps = this.read_workflow_draft_steps();
+                                                if s_idx < steps.len() {
+                                                    steps.remove(s_idx);
+                                                    this.ui_values.insert("wf_draft_steps".into(), json!(steps));
+                                                    this.ui_strings.insert("wf_picker_mode".into(), String::new());
+                                                    this.reconcile_workflow_draft_output();
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .when_some(inline_param_el, |card, param_ui| card.child(param_ui))
+            }))
+            .when(picker_mode == PickerMode::Closed && steps_len < 8, |col| {
+                col.child(
+                    h_dir()
+                        .w_full()
+                        .gap(px(10.0))
+                        .items_center()
+                        .flex_wrap()
+                        .child(add_step_trigger)
+                        .when(draft_steps.is_empty(), |row| {
+                            row.child(
                                 div()
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child(i18n::t_or("workflows.output_auto_filtered_hint", "已自动筛选与当前输出类型兼容的落点", "Automatically filtered to compatible outputs")),
-                            ),
-                    )
+                                    .child(passthrough_note),
+                            )
+                        }),
+                )
+            })
+            .when_some(picker_drawer_el, |col, drawer| col.child(drawer));
+
+        let stage3_header = h_dir()
+            .h(px(20.0))
+            .items_center()
+            .child(
+                div()
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_secondary)
+                    .child(i18n::t_or("", "输出结果", "Output")),
+            );
+        let stage3_content = h_dir()
+            .w_full()
+            .gap(px(6.0))
+            .flex_wrap()
+            .items_center()
+            .children(compatible_outputs.into_iter().map(|out| {
+                let val = out.id;
+                let active = draft_output == val;
+                let v_s = val.to_string();
+                let tip_s = out.hint.resolve();
+                h_dir()
+                    .id(SharedString::from(format!("wf-out-{val}")))
+                    .h(crate::typography::spx(BTN_H_COMPACT))
+                    .px(px(10.0))
+                    .rounded(px(R_CONTROL))
+                    .gap(px(5.5))
+                    .items_center()
+                    .cursor_pointer()
+                    .bg(if active { pal.surface_bg } else { pal.control_track })
+                    .border_1()
+                    .border_color(if active { pal.accent_border } else { pal.border_hairline })
+                    .hover(move |s| s.bg(pal.surface_elevated).border_color(pal.border_subtle))
+                    .tooltip(move |w, cx| Tooltip::new(tip_s.clone()).build(w, cx))
+                    .child(lucide_svg(out.icon, 13.0).text_color(if active { pal.accent_text } else { pal.text_muted }))
                     .child(
-                        h_dir()
-                            .w_full()
-                            .gap(px(6.0))
-                            .flex_wrap()
-                            .items_center()
-                            .children(compatible_outputs.into_iter().map(|out| {
-                                let val = out.id;
-                                let active = draft_output == val;
-                                let v_s = val.to_string();
-                                let tip_s = out.hint.resolve();
-                                h_dir()
-                                    .id(SharedString::from(format!("wf-out-{val}")))
-                                    .h(crate::typography::spx(BTN_H_COMPACT))
-                                    .px(px(9.5))
-                                    .rounded(px(R_CONTROL))
-                                    .gap(px(5.5))
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .bg(if active { pal.surface_bg } else { pal.control_track })
-                                    .border_1()
-                                    .border_color(if active { pal.accent_border } else { pal.border_hairline })
-                                    .hover(move |s| s.bg(pal.surface_elevated))
-                                    .tooltip(move |w, cx| Tooltip::new(tip_s.clone()).build(w, cx))
-                                    .child(lucide_svg(out.icon, 12.5).text_color(if active { pal.accent_text } else { pal.text_muted }))
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                            .text_color(if active { pal.text_primary } else { pal.text_secondary })
-                                            .whitespace_nowrap()
-                                            .child(out.title.resolve()),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.wf_new_output = val;
-                                        this.ui_strings.insert("wf_draft_output".into(), v_s.clone());
-                                        cx.notify();
-                                    }))
-                            })),
-                    ),
-            )
-            // 4. 修饰键 + 鼠标透明直框触发器（仅 region_capture 场景展示）
-            .when_some(drag_box_el, |col, box_ui| col.child(box_ui))
+                        div()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                            .text_color(if active { pal.text_primary } else { pal.text_secondary })
+                            .whitespace_nowrap()
+                            .child(out.title.resolve()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.wf_new_output = val;
+                        this.ui_strings.insert("wf_draft_output".into(), v_s.clone());
+                        cx.notify();
+                    }))
+            }));
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .child(render_causal_stage("1", false, stage1_header, stage1_content, pal))
+            .child(render_causal_stage("2", false, stage2_header, stage2_content, pal))
+            .child(render_causal_stage("3", true, stage3_header, stage3_content, pal))
             .into_any_element()
     }
 }
@@ -2285,7 +1946,7 @@ mod tests {
             assert!(is_output_compatible(cur_ty, tpl.output_action), "Template {} output {} incompatible with {:?}", tpl.id, tpl.output_action, cur_ty);
             if !tpl.mouse_drag_trigger.is_empty() {
                 assert_eq!(tpl.input_source, "region_capture");
-                assert!(find_mouse_drag_option(tpl.mouse_drag_trigger).is_some());
+                assert!(super::workflows_drag::find_mouse_drag_option(tpl.mouse_drag_trigger).is_some());
             }
         }
     }

@@ -1947,5 +1947,22 @@
   "Recognized {0} chars, but clipboard copy failed": "{0} caracteres reconocidos, pero falló la copia al portapapeles",
   "Gesture Drawn Region": "Región dibujada por gesto",
   "Draw-to-Select Screenshot": "Captura por marco de gesto",
-  "Draw-to-OCR Silent Copy": "OCR silencioso con copia por gesto"
+  "Draw-to-OCR Silent Copy": "OCR silencioso con copia por gesto",
+  "Recovered {0} pin(s) from unexpected shutdown": "Se recuperaron {0} pines tras un cierre inesperado",
+  "Restored unfinished Recording Studio session": "Se restauró una sesión pendiente del Estudio de grabación",
+  "原位翻译||Translate": "Traducción in situ",
+  "译文||Translate": "Traducción",
+  "原文||Original": "Original",
+  "翻译中...||Translating...": "Traduciendo...",
+  "Translating current text...": "Traduciendo el texto actual...",
+  "Showing translation — click to view original": "Mostrando traducción — haz clic para ver el original",
+  "Translate text in place": "Traducir texto in situ",
+  "Translating text...": "Traduciendo texto...",
+  "Switched to original": "Cambiado al original",
+  "Showing translation": "Mostrando traducción",
+  "Translation failed": "Error al traducir, inténtalo de nuevo más tarde",
+  "No text to translate": "No hay texto para traducir",
+  "Text translation failed — please retry or test connection in Settings": "Error al traducir el texto — reintenta o prueba la conexión en Configuración",
+  "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Las teclas de letras, números y símbolos no se pueden asignar solas; combínalas con Ctrl, Alt, Win o Shift",
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Los atajos solo con Shift interfieren con la escritura normal; combínalos con Ctrl, Alt, Win o confirma la asignación forzada"
 }

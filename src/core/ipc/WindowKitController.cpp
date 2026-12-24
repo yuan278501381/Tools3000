@@ -38,6 +38,31 @@ constexpr DWORD kGracefulShutdownTimeoutMs = 1500;
 constexpr int kCrashWindowSeconds = 30;
 constexpr size_t kMaxCrashesInWindow = 2;
 
+void ensurePortableDataRootEnvironment() noexcept {
+    try {
+        const DWORD existingLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
+        if (existingLen > 1) {
+            std::vector<wchar_t> existingBuf(existingLen, L'\0');
+            const DWORD copied = GetEnvironmentVariableW(
+                L"TOOLS3000_DATA_ROOT", existingBuf.data(), existingLen);
+            if (copied > 0 && copied < existingLen) {
+                const std::filesystem::path existingPath(std::wstring(existingBuf.data(), copied));
+                if (existingPath.is_absolute()) {
+                    return;
+                }
+            }
+        }
+        if (!tools3000::core::WinUtils::isPortableMode()) {
+            return;
+        }
+        const auto dataDir = tools3000::core::WinUtils::getAppDataDirectory();
+        if (!dataDir.empty() && dataDir.is_absolute()) {
+            (void)SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", dataDir.c_str());
+        }
+    } catch (...) {
+    }
+}
+
 std::filesystem::path makeUniqueOneShotTempPath(const wchar_t* prefix) {
     static std::atomic<uint64_t> s_seq{0};
     const uint64_t seq = s_seq.fetch_add(1, std::memory_order_relaxed);
@@ -1429,6 +1454,8 @@ bool WindowKitController::launchManagedProcessLocked(const std::string& traceId)
     SharedInputCoherence::instance().ensureHostCreated();
     SharedInputCoherence::instance().clearQuickSwitchFlags();
 
+    ensurePortableDataRootEnvironment();
+
     const auto exePath = resolveBinaryPath();
     const auto cfgPath = resolveRuntimeConfigPath();
     std::wstring cmdLine = L"\"";
@@ -1506,30 +1533,27 @@ void WindowKitController::startWatchdogLocked() {
         ResetEvent(m_watchdogWakeEvent);
     }
     m_watchdogRunning.store(true, std::memory_order_release);
-    m_watchdogThread = std::thread(&WindowKitController::watchdogLoop, this);
+    m_watchdogThread.startChained([this]() { watchdogLoop(); });
 }
 
 void WindowKitController::stopWatchdog() {
-    std::thread toJoin;
     HANDLE wakeToClose = nullptr;
     {
         std::lock_guard wLock(m_watchdogLifecycleMutex);
-        if (!m_watchdogRunning.exchange(false, std::memory_order_acq_rel)) {
+        const bool wasRunning = m_watchdogRunning.exchange(false, std::memory_order_acq_rel);
+        if (m_watchdogWakeEvent) {
+            SetEvent(m_watchdogWakeEvent);
+        }
+        m_watchdogCv.notify_all();
+        if (!wasRunning && !m_watchdogThread.joinable()) {
             if (m_watchdogWakeEvent) {
                 CloseHandle(m_watchdogWakeEvent);
                 m_watchdogWakeEvent = nullptr;
             }
             return;
         }
-        if (m_watchdogWakeEvent) {
-            SetEvent(m_watchdogWakeEvent);
-        }
-        m_watchdogCv.notify_all();
-        toJoin = std::move(m_watchdogThread);
     }
-    if (toJoin.joinable() && toJoin.get_id() != std::this_thread::get_id()) {
-        toJoin.join();
-    }
+    m_watchdogThread.join();
     {
         std::lock_guard wLock(m_watchdogLifecycleMutex);
         if (!m_watchdogRunning.load(std::memory_order_acquire) && m_watchdogWakeEvent) {
@@ -1543,6 +1567,13 @@ void WindowKitController::stopWatchdog() {
 }
 
 void WindowKitController::watchdogLoop() {
+    struct WatchdogRunningGuard {
+        std::atomic<bool>& running;
+        ~WatchdogRunningGuard() noexcept {
+            running.store(false, std::memory_order_release);
+        }
+    } runningGuard{m_watchdogRunning};
+
     while (m_watchdogRunning.load(std::memory_order_acquire)) {
         HANDLE waitHandle = nullptr;
         HANDLE wakeEvent = nullptr;
@@ -2409,6 +2440,8 @@ nlohmann::json WindowKitController::runBoundedOneShotCli(
     std::error_code ec;
     std::filesystem::create_directories(outputFile.parent_path(), ec);
     std::filesystem::remove(outputFile, ec);
+
+    ensurePortableDataRootEnvironment();
 
     const auto exePath = resolveBinaryPath();
     std::wstring cmdLine = L"\"";

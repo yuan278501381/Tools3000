@@ -8,15 +8,205 @@
 #include "capture/CaptureDetectionMotion.h"
 #include "core/utils/WindowImeGuard.h"
 #include <windows.h>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
+#include <thread>
 
 namespace tools3000::capture {
 
 enum class ScrollMode;
 
+/// 单一惰性复用串行工作线程：收敛选区自动 QR 扫描与文字批注 OCR 至唯一后台线程，
+/// 支持按原子代号实时取消在途任务、最新任务覆盖旧挂起任务，彻底杜绝并发撞击 OpenCV 扩张 ConcRT 代理池。
+class SelectionAsyncSerialWorker final {
+public:
+    using CancelPredicate = std::function<bool()>;
+    using QrTaskFn = std::function<void(const CancelPredicate&)>;
+    using OcrTaskFn = std::function<void(const CancelPredicate&)>;
+
+    SelectionAsyncSerialWorker() = default;
+    ~SelectionAsyncSerialWorker() { shutdown(); }
+
+    SelectionAsyncSerialWorker(const SelectionAsyncSerialWorker&) = delete;
+    SelectionAsyncSerialWorker& operator=(const SelectionAsyncSerialWorker&) = delete;
+
+    bool hasStartedWorker() const noexcept {
+        return m_workerStarted.load(std::memory_order_acquire);
+    }
+
+    uint64_t qrGeneration() const noexcept {
+        return m_qrGen.load(std::memory_order_acquire);
+    }
+
+    uint64_t ocrGeneration() const noexcept {
+        return m_ocrGen.load(std::memory_order_acquire);
+    }
+
+    uint64_t cancelQr() noexcept {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_pendingQr.reset();
+        return m_qrGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    }
+
+    uint64_t cancelOcr() noexcept {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_pendingOcr.reset();
+        return m_ocrGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    }
+
+    uint64_t submitQr(QrTaskFn task) {
+        if (!task) return cancelQr();
+        uint64_t gen = 0;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_stopping.load(std::memory_order_acquire)) {
+                return m_qrGen.load(std::memory_order_acquire);
+            }
+            gen = m_qrGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+            m_pendingQr = PendingQr{gen, std::move(task)};
+            ensureWorkerStartedLocked();
+        }
+        m_cv.notify_one();
+        return gen;
+    }
+
+    uint64_t submitOcr(OcrTaskFn task) {
+        if (!task) return cancelOcr();
+        uint64_t gen = 0;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_stopping.load(std::memory_order_acquire)) {
+                return m_ocrGen.load(std::memory_order_acquire);
+            }
+            gen = m_ocrGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+            m_pendingOcr = PendingOcr{gen, std::move(task)};
+            ensureWorkerStartedLocked();
+        }
+        m_cv.notify_one();
+        return gen;
+    }
+
+    void shutdown() noexcept {
+        std::thread workerToJoin;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_stopping.store(true, std::memory_order_release);
+            m_qrGen.fetch_add(1, std::memory_order_acq_rel);
+            m_ocrGen.fetch_add(1, std::memory_order_acq_rel);
+            m_pendingQr.reset();
+            m_pendingOcr.reset();
+            if (m_workerThread.joinable()) {
+                workerToJoin = std::move(m_workerThread);
+            }
+        }
+        m_cv.notify_all();
+        if (workerToJoin.joinable()) {
+            try {
+                workerToJoin.join();
+            } catch (...) {
+            }
+        }
+        m_workerStarted.store(false, std::memory_order_release);
+    }
+
+private:
+    struct PendingQr {
+        uint64_t gen = 0;
+        QrTaskFn fn;
+    };
+    struct PendingOcr {
+        uint64_t gen = 0;
+        OcrTaskFn fn;
+    };
+
+    void ensureWorkerStartedLocked() {
+        if (m_workerThread.joinable()) return;
+        m_workerThread = std::thread(&SelectionAsyncSerialWorker::workerLoop, this);
+        m_workerStarted.store(true, std::memory_order_release);
+    }
+
+    void workerLoop() {
+        for (;;) {
+            std::optional<PendingOcr> ocrTask;
+            std::optional<PendingQr> qrTask;
+            {
+                std::unique_lock<std::mutex> lock(m_mutex);
+                m_cv.wait(lock, [this]() {
+                    return m_stopping.load(std::memory_order_acquire) ||
+                           m_pendingOcr.has_value() ||
+                           m_pendingQr.has_value();
+                });
+                if (m_stopping.load(std::memory_order_acquire)) {
+                    break;
+                }
+                if (m_pendingOcr.has_value()) {
+                    ocrTask = std::move(m_pendingOcr);
+                    m_pendingOcr.reset();
+                } else if (m_pendingQr.has_value()) {
+                    qrTask = std::move(m_pendingQr);
+                    m_pendingQr.reset();
+                }
+            }
+
+            if (ocrTask && ocrTask->fn) {
+                const uint64_t expectedGen = ocrTask->gen;
+                CancelPredicate isCancelled = [this, expectedGen]() noexcept {
+                    return m_stopping.load(std::memory_order_acquire) ||
+                           m_ocrGen.load(std::memory_order_acquire) != expectedGen;
+                };
+                if (!isCancelled()) {
+                    try {
+                        ocrTask->fn(isCancelled);
+                    } catch (...) {
+                    }
+                }
+            } else if (qrTask && qrTask->fn) {
+                const uint64_t expectedGen = qrTask->gen;
+                CancelPredicate isCancelled = [this, expectedGen]() noexcept {
+                    return m_stopping.load(std::memory_order_acquire) ||
+                           m_qrGen.load(std::memory_order_acquire) != expectedGen;
+                };
+                if (!isCancelled()) {
+                    try {
+                        qrTask->fn(isCancelled);
+                    } catch (...) {
+                    }
+                }
+            }
+        }
+    }
+
+    mutable std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::thread m_workerThread;
+    std::atomic<bool> m_workerStarted{false};
+    std::atomic<bool> m_stopping{false};
+    std::atomic<uint64_t> m_qrGen{0};
+    std::atomic<uint64_t> m_ocrGen{0};
+    std::optional<PendingQr> m_pendingQr;
+    std::optional<PendingOcr> m_pendingOcr;
+};
+
 class CaptureInput {
 public:
+    static constexpr UINT kSelectionQrDebounceMs = 200u;
+
+    /// 纯策略函数：判定防抖定时器到期后是否仍允许派发选区自动 QR 扫描
+    static constexpr bool shouldDispatchSelectionQrAfterDebounce(
+        bool hasPending,
+        bool overlayActive,
+        bool isRecordRegion,
+        bool dragging,
+        bool adjustingSelection) noexcept {
+        return hasPending && overlayActive && !isRecordRegion && !dragging && !adjustingSelection;
+    }
+
+    CaptureInput() = default;
+    ~CaptureInput();
     void initialize(HWND hwnd, CaptureState& state, CaptureRenderer& renderer,
                     std::function<void()> cancelCb,
                     std::function<void(CaptureCompletion)> confirmCb);
@@ -90,8 +280,10 @@ private:
     
     void prepareMarkupBase();
     void rebuildMarkupBase();
+    void cancelPendingQrScan(HWND hwnd) noexcept;
     void clearSelectionQrState() noexcept;
     void scheduleSelectionQrScan();
+    void handleSelectionQrDebounceTimer(HWND hwnd);
     void triggerExplicitQrScan();
     void ensureSelectionOcrForTextMarkup();
     float syncTextElementWrapWidth(MarkupElement& elem) const;
@@ -165,6 +357,10 @@ private:
     bool m_lastNotifiedTextEditing = false;
     bool m_lastTextCaretVisible = true;
     uint32_t m_lastEditedElementId = 0;
+
+    bool m_hasPendingQrScan = false;
+    cv::Rect m_pendingQrScanRect{};
+    SelectionAsyncSerialWorker m_selectionSerialWorker;
 };
 
 } // namespace tools3000::capture

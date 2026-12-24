@@ -396,7 +396,8 @@ std::string undoPngPredictor(
     const std::string& raw,
     int columns,
     int colors,
-    int bitsPerComponent
+    int bitsPerComponent,
+    const CancellationCheck& isCancelled
 ) {
     if (columns <= 0) columns = 1;
     if (colors <= 0) colors = 1;
@@ -423,6 +424,9 @@ std::string undoPngPredictor(
     std::vector<uint8_t> curRow(rowBytes, 0);
 
     for (size_t r = 0; r < numRows; ++r) {
+        if (((r & 0x3FFu) == 0) && isCancelled && isCancelled()) {
+            return {};
+        }
         const uint8_t* src = reinterpret_cast<const uint8_t*>(raw.data() + r * stride);
         const uint8_t filterType = src[0];
         const uint8_t* rowIn = src + 1;
@@ -821,7 +825,7 @@ void parsePdfContentStream(
     size_t pos = 0;
     size_t iterCount = 0;
     while (pos < content.size() && outText.size() < MaxPdfExtractedChars) {
-        if (((++iterCount & 0xFFFu) == 0) && isCancelled && isCancelled()) {
+        if (((++iterCount & 0x3FFu) == 0) && isCancelled && isCancelled()) {
             return;
         }
 
@@ -871,7 +875,7 @@ void parsePdfContentStream(
             lastArrayOperand.clear();
             int arrayDepth = 1;
             while (pos < content.size() && arrayDepth > 0) {
-                if (((++iterCount & 0xFFFu) == 0) && isCancelled && isCancelled()) {
+                if (((++iterCount & 0x3FFu) == 0) && isCancelled && isCancelled()) {
                     return;
                 }
                 const uint8_t ac = static_cast<uint8_t>(content[pos]);
@@ -1274,6 +1278,7 @@ void harvestFontToUnicodeLinks(
                     std::string_view arrView = rawPdfOrObjStream.substr(p, arrLimit - p);
                     size_t ap = 0;
                     while (ap < arrView.size()) {
+                        if (((++iter & 0x3FFu) == 0) && isCancelled && isCancelled()) return;
                         uint32_t streamObj = 0;
                         if (parseIndirectObjRef(arrView, ap, streamObj)) {
                             streamObjToResourceOwnerObj[streamObj] = resourceOwner;
@@ -1517,7 +1522,11 @@ bool PdfExtractor::extractPdfTextFromMemory(
                     const int columns = parseDictIntValue(dictView, "/Columns", 1);
                     const int colors = parseDictIntValue(dictView, "/Colors", 1);
                     const int bpc = parseDictIntValue(dictView, "/BitsPerComponent", 8);
-                    payload = undoPngPredictor(payload, columns, colors, bpc);
+                    payload = undoPngPredictor(payload, columns, colors, bpc, isCancelled);
+                    if (isCancelled && isCancelled()) {
+                        outText.clear();
+                        return false;
+                    }
                 }
             }
         } else {

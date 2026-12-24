@@ -747,6 +747,7 @@ impl SearchAppView {
                             || view.folder_picker_open
                             || view.settings_fetch_singleflight.is_in_flight()
                             || view.db_stats_fetch_in_flight
+                            || view.live_watch_guard.has_any_in_flight(Instant::now())
                             || !view.icon_in_flight.is_empty()
                             || !view.viewport.pages_in_flight.is_empty()
                         {
@@ -940,6 +941,12 @@ impl SearchAppView {
                     error,
                     silent,
                 } => {
+                    let now_vp = Instant::now();
+                    let ready_for_pending_live =
+                        self.live_watch_guard.finish_viewport_open(seq, now_vp);
+                    if silent {
+                        self.last_live_refresh_at = now_vp;
+                    }
                     if seq < self.query_seq {
                         if session_id != 0 && is_ipc_connected() {
                             call_rpc_fire_and_forget(
@@ -1050,6 +1057,10 @@ impl SearchAppView {
                         }
                     }
                     need_icon_prefetch = true;
+                    // 若本次在途期间累计了后台索引变更且此时已空闲满足节流，合并触发最多 1 次最新刷新
+                    if ready_for_pending_live && !had_error {
+                        self.try_dispatch_deferred_live_refresh(now_vp, cx);
+                    }
                 }
                 AsyncUiUpdate::ViewportPageLoaded {
                     seq,
@@ -1281,6 +1292,7 @@ impl SearchAppView {
                     }
                 }
                 AsyncUiUpdate::QueryCancelled { seq } => {
+                    let _ = self.live_watch_guard.finish_viewport_open(seq, Instant::now());
                     // 仅当被取消的是当前最新活跃代际时才接管收尾与单次自愈，绝不让转圈态永久挂死
                     if seq == self.query_seq && (self.searching || self.progressive_scan.is_some()) {
                         self.searching = false;
@@ -1308,6 +1320,7 @@ impl SearchAppView {
                     generation,
                     total_indexed,
                 } => {
+                    self.live_watch_guard.finish_generation_poll();
                     if total_indexed > 0 {
                         self.total_indexed = total_indexed;
                     }
@@ -1318,37 +1331,27 @@ impl SearchAppView {
                         let prev = self.last_index_generation;
                         self.last_index_generation = Some(generation);
                         if let Some(p) = prev {
-                            // 当用户正在向下翻阅列表、拖拽滚动条或已选中条目时，绝不静默重开服务端会话抽走脚下分页！
-                            let user_browsing_deep = self.vscroll_row_pos > 1.0
-                                || self.vscroll_drag.is_some()
-                                || self.selected_idx.is_some();
-                            let is_large_viewport = self.viewport.active
-                                && self.viewport.service_total > 10_000;
-                            let min_interval = if is_large_viewport {
-                                Duration::from_secs(30)
-                            } else {
-                                Duration::from_secs(6)
-                            };
-                            let throttle_ok = !user_browsing_deep
-                                && self.last_live_refresh_at.elapsed() >= min_interval;
-                            if p != generation
+                            let now_gen = Instant::now();
+                            let eligible_for_live = self.is_live_refresh_eligible();
+                            let throttle_ok =
+                                now_gen.saturating_duration_since(self.last_live_refresh_at)
+                                    >= self.live_refresh_min_interval();
+                            if p != generation && eligible_for_live {
+                                match self
+                                    .live_watch_guard
+                                    .on_generation_changed(now_gen, throttle_ok)
+                                {
+                                    LiveWatchGenerationAction::DispatchNow => {
+                                        self.last_live_refresh_at = now_gen;
+                                        self.trigger_search_internal(None, true, cx);
+                                    }
+                                    LiveWatchGenerationAction::DeferredUntilIdle => {}
+                                }
+                            } else if eligible_for_live
                                 && throttle_ok
-                                && self.window_visible
-                                && self.settings.live_refresh_enabled
-                                && (!self.query.trim().is_empty()
-                                    || self.settings.empty_query_show_all
-                                    || self.category != "all")
-                                && !self.searching
-                                && !self.service_initializing
-                                && !is_effective_content_search(
-                                    &self.query,
-                                    self.category,
-                                    self.search_mode,
-                                )
-                                && !is_local_only_prefix_query(&self.query, self.category)
+                                && self.live_watch_guard.has_dirty_pending()
                             {
-                                self.last_live_refresh_at = Instant::now();
-                                self.trigger_search_internal(None, true, cx);
+                                self.try_dispatch_deferred_live_refresh(now_gen, cx);
                             }
                         }
                     }
@@ -1837,6 +1840,55 @@ impl SearchAppView {
         });
     }
 
+    pub(super) fn live_refresh_min_interval(&self) -> Duration {
+        let is_large_viewport = self.viewport.active && self.viewport.service_total > 10_000;
+        if is_large_viewport {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(6)
+        }
+    }
+
+    pub(super) fn is_live_refresh_eligible(&self) -> bool {
+        // 当用户正在向下翻阅列表、拖拽滚动条或已选中条目时，绝不静默重开服务端会话抽走脚下分页！
+        let user_browsing_deep = self.vscroll_row_pos > 1.0
+            || self.vscroll_drag.is_some()
+            || self.selected_idx.is_some();
+        !user_browsing_deep
+            && self.window_visible
+            && self.settings.live_refresh_enabled
+            && (!self.query.trim().is_empty()
+                || self.settings.empty_query_show_all
+                || self.category != "all")
+            && !self.searching
+            && !self.service_initializing
+            && self.context_menu.is_none()
+            && self.inline_rename.is_none()
+            && !is_effective_content_search(&self.query, self.category, self.search_mode)
+            && !is_local_only_prefix_query(&self.query, self.category)
+    }
+
+    pub(super) fn try_dispatch_deferred_live_refresh(
+        &mut self,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.live_watch_guard.has_dirty_pending()
+            || self.live_watch_guard.has_viewport_open_in_flight(now)
+            || !self.is_live_refresh_eligible()
+            || now.saturating_duration_since(self.last_live_refresh_at)
+                < self.live_refresh_min_interval()
+        {
+            return false;
+        }
+        if self.live_watch_guard.consume_dirty_pending() {
+            self.last_live_refresh_at = now;
+            self.trigger_search_internal(None, true, cx);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn start_live_watch_loop(&mut self, cx: &mut Context<Self>) {
         if !is_ipc_connected() {
             return;
@@ -1850,6 +1902,7 @@ impl SearchAppView {
                 let mut queue_opt = None;
                 let ok = this
                     .update(cx, |view, cx| {
+                        let now = Instant::now();
                         let visible =
                             view.window_visible && is_own_window_visible(SEARCH_WINDOW_TITLE);
                         if !visible && !view.warm_trimmed_after_hide {
@@ -1858,6 +1911,9 @@ impl SearchAppView {
                                     view.trim_warm_hidden_caches(cx);
                                 }
                             }
+                        }
+                        if visible && view.try_dispatch_deferred_live_refresh(now, cx) {
+                            return;
                         }
                         if visible
                             && view.settings.live_refresh_enabled
@@ -1873,6 +1929,7 @@ impl SearchAppView {
                                 view.search_mode,
                             )
                             && !is_local_only_prefix_query(&view.query, view.category)
+                            && view.live_watch_guard.begin_generation_poll(now)
                         {
                             should_poll = true;
                             queue_opt = Some(view.async_queue.clone());
@@ -2208,6 +2265,7 @@ impl SearchAppView {
         self.progressive_scan = None;
         self.content_scan_paused = None;
         self.scan_progress = None;
+        self.live_watch_guard.clear_dirty_pending();
         if was_running && is_ipc_connected() {
             call_rpc_fire_and_forget("search", "search.cancel", json!({}));
         }
@@ -2485,6 +2543,8 @@ impl SearchAppView {
                 }
                 let payload = self.build_viewport_open_payload(&backend_q);
                 let q_slot = self.async_queue.clone();
+                self.live_watch_guard
+                    .begin_viewport_open(my_seq, Instant::now());
                 self.ensure_async_pump(cx);
                 call_rpc("search", "search.openViewport", payload, move |val| {
                     Self::handle_viewport_open_rpc_response(val, my_seq, silent, &q_slot);

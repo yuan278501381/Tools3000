@@ -1172,13 +1172,13 @@ impl TodoAppView {
     }
 
     /// 渲染主画布底部输入框上方的 0ms 离线 NLP 实时胶囊提示条
+    /// （#474 抗抖动：读取已提交快照 `composer_snapshot.nlp_text`，在 IME 组字态下完全冻结高度不顶移输入框）
     pub(super) fn render_bottom_nlp_preview(
         &self,
         pal: GpuiPalette,
-        cx: &Context<Self>,
+        _cx: &Context<Self>,
     ) -> Option<impl IntoElement> {
-        let raw = self.new_task_input.read(cx).value();
-        let trimmed = raw.trim();
+        let trimmed = self.composer_snapshot.nlp_text.trim();
         if trimmed.is_empty() {
             return None;
         }

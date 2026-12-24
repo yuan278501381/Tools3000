@@ -1111,9 +1111,10 @@ void RemoteMasterEngine::onRemoteForegroundLost(HWND hwnd) {
     const bool wasSuspended = HotkeyManager::instance().isRemoteSuspended() ||
                               KeyboardHook::instance().isRemoteSuspended();
     applyRemoteSuspendedState(false);
-    // 防御极端场景下远程桌面/WSLg 引发的系统 WH_KEYBOARD_LL 静默脱钩：恢复时零开销按心跳自愈
+    // 离开远控前台并非本地键盘事件：只校验 WH_KEYBOARD_LL 句柄与专用输入线程消息泵结构健康，
+    // 绝不以 idleMs >= 3000 把远控期间的正常闲置误判为死钩（若真被内核静默摘钩，下一次 WM_HOTKEY 仍会瞬间自愈）
     if (wasSuspended && !m_mockActive.load(std::memory_order_acquire)) {
-        KeyboardHook::instance().ensureHealthyOnExternalTrigger();
+        KeyboardHook::instance().ensureHealthyOnFocusRestore();
         if (m_hotkeyTunnelAtomic.load(std::memory_order_relaxed)) {
             const bool zh = isUiLanguageChinese();
             EventBus::instance().publish(ShowToastEvent{
@@ -1243,12 +1244,15 @@ void RemoteMasterEngine::flushModifiers(HWND targetHwnd, bool manualRescue) {
     const bool middleDown = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
 
     // 注入中立 VK_F24 脉冲，彻底中和后续释放 Alt (VK_LMENU/VK_RMENU) 触发的 SC_KEYMENU 菜单模态死锁
+    constexpr ULONG_PTR kInternalKbTag = 0x54334B42u;
     INPUT neutral[2]{};
     neutral[0].type = INPUT_KEYBOARD;
     neutral[0].ki.wVk = VK_F24;
+    neutral[0].ki.dwExtraInfo = kInternalKbTag;
     neutral[1].type = INPUT_KEYBOARD;
     neutral[1].ki.wVk = VK_F24;
     neutral[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    neutral[1].ki.dwExtraInfo = kInternalKbTag;
     SendInput(2, neutral, sizeof(INPUT));
 
     // 1. 原子化 SendInput 发送 8 组修饰键 KEYUP 及实际处于物理按下态的鼠标键释放脉冲（杜绝未按右键时误弹右键菜单）
