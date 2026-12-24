@@ -90,7 +90,11 @@ pub(in self) use capture_recording_studio::format_monitor_device_label;
 pub(in self) use capture_toolbar::DEFAULT_CAPTURE_ACTION_SHORTCUTS;
 pub(in self) use ocr_translate::is_bilibili_index_url;
 #[cfg(test)]
-use capture::{append_capture_filename_token, preview_capture_filename_template};
+use capture::{
+    append_capture_filename_token, preview_capture_filename_template,
+    preview_capture_saveas_filename_template, resolve_capture_saveas_filename_preview,
+    CAPTURE_FILENAME_TOKENS,
+};
 #[cfg(test)]
 use capture_history::{collect_history_source_apps, filter_history_indices};
 #[cfg(test)]
@@ -493,6 +497,74 @@ mod tests {
             "Tools3000_{seq}"
         );
         assert_eq!(append_capture_filename_token("", "{date}"), "{date}");
+
+        // 6. {w}/{h}/{width}/{height}/{title} 占位符展开与完整芯片表对齐后端
+        assert_eq!(
+            preview_capture_filename_template("Shot_{title}_{w}x{h}_{seq}", "png"),
+            "Shot_main.cpp_1920x1080_001.png"
+        );
+        assert_eq!(
+            preview_capture_filename_template("Shot_{width}x{height}", "webp"),
+            "Shot_1920x1080.webp"
+        );
+        let tokens: Vec<&str> = CAPTURE_FILENAME_TOKENS.iter().map(|t| t.0).collect();
+        assert_eq!(
+            tokens,
+            vec!["{datetime}", "{date}", "{time}", "{app}", "{window}", "{w}", "{h}", "{seq}"]
+        );
+    }
+
+    #[test]
+    fn preview_capture_saveas_filename_template_handles_inheritance_override_tokens_and_sanitization() {
+        // 1. 空串 / 纯空白继承自定义 filenameTemplate
+        assert_eq!(
+            preview_capture_saveas_filename_template("", "Shot_{app}_{w}x{h}_{seq}", "png"),
+            "Shot_Code_1920x1080_001.png"
+        );
+        assert_eq!(
+            resolve_capture_saveas_filename_preview("   ", "Shot_{date}_{title}", "jpg"),
+            ("Shot_20261216_main.cpp.jpg".to_string(), true)
+        );
+
+        // 2. 空串且 autoSaveTemplate 也为空/空白时回退默认模板
+        assert_eq!(
+            preview_capture_saveas_filename_template("", "", "webp"),
+            "Tools3000_20261216_193045.webp"
+        );
+        assert_eq!(
+            resolve_capture_saveas_filename_preview("  ", "   ", ".PNG"),
+            ("Tools3000_20261216_193045.png".to_string(), true)
+        );
+
+        // 3. 独立覆盖模板（非继承态）并正确展开 {w}/{h}/{title}
+        assert_eq!(
+            resolve_capture_saveas_filename_preview(
+                "Export_{title}_{w}x{h}_{time}",
+                "Shot_{date}",
+                "png",
+            ),
+            ("Export_main.cpp_1920x1080_193045.png".to_string(), false)
+        );
+
+        // 4. 非法路径字符、控制字符与保留设备名清洗
+        let sanitized = preview_capture_saveas_filename_template(
+            "SaveAs:{title}/bad\\<*?>\"|{w}x{h}\t...",
+            "Ignored_{date}",
+            "png",
+        );
+        assert!(sanitized.ends_with(".png"));
+        for bad in ['\\', '/', ':', '*', '?', '"', '<', '>', '|', '\t'] {
+            assert!(
+                !sanitized.contains(bad),
+                "sanitized save-as filename '{sanitized}' must not contain '{bad:?}'"
+            );
+        }
+        assert!(sanitized.contains("main.cpp"));
+        assert!(sanitized.contains("1920x1080"));
+        assert_eq!(
+            preview_capture_saveas_filename_template("NUL", "Shot_{date}", "png"),
+            "NUL_capture.png"
+        );
     }
 
     #[test]

@@ -974,7 +974,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F desktop150 = D2D1::SizeF(2304.0f, 1440.0f);
     rebuildCaptureToolbar(screenshot, D2D1::RectF(180.0f, 120.0f, 1600.0f, 980.0f),
                           desktop150);
-    EXPECT_EQ(screenshot.toolbarButtons.size(), 20u);
+    EXPECT_EQ(screenshot.toolbarButtons.size(), 21u);
     EXPECT_EQ(screenshot.secondaryToolbarButtons.size(), 4u); // 方案二：边框/填充独立属性色卡芯片 + 粗细 + 圆角
     EXPECT_EQ(screenshot.selectionSideButtons.size(), 4u);
     bool hasScrollBtn = false;
@@ -1015,7 +1015,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F compact = D2D1::SizeF(1000.0f, 700.0f);
     rebuildCaptureToolbar(wrapped, D2D1::RectF(80.0f, 100.0f, 850.0f, 480.0f), compact);
     EXPECT_GT(wrapped.toolbarOverflowCount, 0u);
-    EXPECT_EQ(wrapped.toolbarButtons.size() + wrapped.toolbarOverflowCount, 20u);
+    EXPECT_EQ(wrapped.toolbarButtons.size() + wrapped.toolbarOverflowCount, 21u);
     ASSERT_GE(wrapped.toolbarButtons.size(), 3u);
     const auto& menu = wrapped.toolbarButtons[wrapped.toolbarButtons.size() - 3];
     EXPECT_EQ(menu.command, ToolbarCommand::ToggleToolbarCustomizer);
@@ -1081,7 +1081,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F desktop500 = D2D1::SizeF(7680.0f, 4320.0f);
     rebuildCaptureToolbar(extreme, D2D1::RectF(500.0f, 400.0f, 7000.0f, 3600.0f),
                           desktop500);
-    EXPECT_EQ(extreme.toolbarButtons.size(), 20u);
+    EXPECT_EQ(extreme.toolbarButtons.size(), 21u);
     check_toolbar_inside_surface(extreme, desktop500);
 }
 
@@ -9039,7 +9039,7 @@ TEST(CaptureMagnifierTest, FirstClassToolbarAndOffsetCalloutLoupe) {
     const D2D1_RECT_F sel = D2D1::RectF(160.0f, 120.0f, 1280.0f, 820.0f);
     rebuildCaptureToolbar(state, sel, surface);
 
-    ASSERT_EQ(state.toolbarButtons.size(), 20u);
+    ASSERT_EQ(state.toolbarButtons.size(), 21u);
     ASSERT_FALSE(state.secondaryToolbarButtons.empty());
 
     bool hasShapeToggle = false;
@@ -18074,7 +18074,7 @@ TEST(CaptureQuickSaveRegressionTest, ToolbarLayoutDpi100And150ContainsZeroOverla
         const D2D1_RECT_F narrowSel = D2D1::RectF(120.0f, 120.0f, 220.0f, 220.0f);
         rebuildCaptureToolbar(state, narrowSel, surface);
 
-        ASSERT_EQ(state.toolbarButtons.size() + state.toolbarOverflowCount, 20u);
+        ASSERT_EQ(state.toolbarButtons.size() + state.toolbarOverflowCount, 21u);
         check_toolbar_inside_surface(state, surface);
 
         int copyIdx = -1;
@@ -26792,21 +26792,21 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
         }
     } guard{hadOrder, hadHidden, savedOrder, savedHidden, tempDir};
 
-    // 1. 权威 24 项默认顺序与归一化纯函数不变量（含截图现场一键水印开关 + 历史 "shape" 无损展开）
+    // 1. 权威 25 项默认顺序与归一化纯函数不变量（含截图现场一键水印开关、选区比例预设 + 历史 "shape" 无损展开）
     const auto& defOrder = defaultCaptureToolbarOrder();
-    ASSERT_EQ(defOrder.size(), 24u);
+    ASSERT_EQ(defOrder.size(), 25u);
     const std::vector<std::string> expectedDefault = {
         "rect", "ellipse", "line", "pen", "arrow", "text", "number",
         "magnifier", "mosaic", "spotlight", "inpaint", "eraser",
         "undo", "redo",
-        "ocr", "translate", "qrcode", "pin", "scroll", "record", "beauty", "watermark",
+        "ocr", "translate", "qrcode", "pin", "scroll", "record", "beauty", "watermark", "aspect_ratio",
         "copy", "save"
     };
     EXPECT_EQ(defOrder, expectedDefault);
 
     // 去重、过滤非法/锁定项、历史 "shape" 原地展开为 rect/ellipse/line、自动补齐遗漏项
     const auto normOrder = normalizeCaptureToolbarOrder({"copy", "cancel", "unknown_xyz", "pen", "copy", "confirm"});
-    ASSERT_EQ(normOrder.size(), 24u);
+    ASSERT_EQ(normOrder.size(), 25u);
     EXPECT_EQ(normOrder[0], "copy");
     EXPECT_EQ(normOrder[1], "pen");
     EXPECT_EQ(normOrder[2], "rect");
@@ -26815,7 +26815,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     EXPECT_EQ(normOrder.back(), "save");
 
     const auto legacyMigratedOrder = normalizeCaptureToolbarOrder({"arrow", "shape"});
-    ASSERT_EQ(legacyMigratedOrder.size(), 24u);
+    ASSERT_EQ(legacyMigratedOrder.size(), 25u);
     EXPECT_EQ(legacyMigratedOrder[0], "arrow");
     EXPECT_EQ(legacyMigratedOrder[1], "rect");
     EXPECT_EQ(legacyMigratedOrder[2], "ellipse");
@@ -26833,7 +26833,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     EXPECT_EQ(legacyHidden[2], "line");
     EXPECT_EQ(legacyHidden[3], "spotlight");
 
-    // 2. 显式全显示布局必须 100% 匹配 24 项 + 3 锁定尾钮 (Customize/Cancel/Confirm) = 27 项与 3 条分组分隔线
+    // 2. 显式全显示布局必须 100% 匹配 25 项 + 3 锁定尾钮 (Customize/Cancel/Confirm) = 28 项与 3 条分组分隔线
     cfg.remove(kCaptureToolbarOrderConfigKey);
     ASSERT_TRUE(cfg.set(kCaptureToolbarHiddenConfigKey, nlohmann::json::array()));
 
@@ -26844,7 +26844,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
     rebuildCaptureToolbar(state, selRect, surface);
 
-    ASSERT_EQ(state.toolbarButtons.size(), 27u);
+    ASSERT_EQ(state.toolbarButtons.size(), 28u);
     EXPECT_EQ(state.toolbarButtons[0].command, ToolbarCommand::SelectTool);
     EXPECT_EQ(state.toolbarButtons[0].tool, MarkupTool::Rectangle);
     EXPECT_FALSE(state.toolbarButtons[0].hasDropdown);
@@ -26861,16 +26861,18 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     EXPECT_TRUE(state.toolbarButtons[14].isSeparatorBefore);
     EXPECT_EQ(state.toolbarButtons[21].command, ToolbarCommand::ToggleCaptureWatermark);
     EXPECT_FALSE(state.toolbarButtons[21].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[22].command, ToolbarCommand::Copy);
-    EXPECT_TRUE(state.toolbarButtons[22].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[23].command, ToolbarCommand::QuickSave);
-    EXPECT_FALSE(state.toolbarButtons[23].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[24].command, ToolbarCommand::ToggleToolbarCustomizer);
+    EXPECT_EQ(state.toolbarButtons[22].command, ToolbarCommand::ToggleAspectRatioPopup);
+    EXPECT_FALSE(state.toolbarButtons[22].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[23].command, ToolbarCommand::Copy);
+    EXPECT_TRUE(state.toolbarButtons[23].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[24].command, ToolbarCommand::QuickSave);
     EXPECT_FALSE(state.toolbarButtons[24].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[25].command, ToolbarCommand::Cancel);
+    EXPECT_EQ(state.toolbarButtons[25].command, ToolbarCommand::ToggleToolbarCustomizer);
     EXPECT_FALSE(state.toolbarButtons[25].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[26].command, ToolbarCommand::Confirm);
+    EXPECT_EQ(state.toolbarButtons[26].command, ToolbarCommand::Cancel);
     EXPECT_FALSE(state.toolbarButtons[26].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[27].command, ToolbarCommand::Confirm);
+    EXPECT_FALSE(state.toolbarButtons[27].isSeparatorBefore);
 
     // 校验橡皮擦升级后的无障碍名称与 Tooltip 文案清晰直白
     const auto& eraserBtn = state.toolbarButtons[11];
@@ -26884,17 +26886,17 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
                         std::vector<std::string>{"undo", "redo", "copy", "save", "cancel", "confirm"}));
     // 故意不手动清 toolbarLayoutValid，验证 rebuildCaptureToolbar 自动检测配置变化热刷新
     rebuildCaptureToolbar(state, selRect, surface);
-    ASSERT_EQ(state.toolbarButtons.size(), 23u);
+    ASSERT_EQ(state.toolbarButtons.size(), 24u);
     EXPECT_FALSE(state.toolbarButtons.front().isSeparatorBefore);
     EXPECT_EQ(state.toolbarButtons[11].tool, MarkupTool::Eraser);
     EXPECT_EQ(state.toolbarButtons[12].command, ToolbarCommand::ExtractText);
     EXPECT_TRUE(state.toolbarButtons[12].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[20].command, ToolbarCommand::ToggleToolbarCustomizer);
-    EXPECT_TRUE(state.toolbarButtons[20].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[21].command, ToolbarCommand::Cancel);
-    EXPECT_FALSE(state.toolbarButtons[21].isSeparatorBefore);
-    EXPECT_EQ(state.toolbarButtons[22].command, ToolbarCommand::Confirm);
+    EXPECT_EQ(state.toolbarButtons[21].command, ToolbarCommand::ToggleToolbarCustomizer);
+    EXPECT_TRUE(state.toolbarButtons[21].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[22].command, ToolbarCommand::Cancel);
     EXPECT_FALSE(state.toolbarButtons[22].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[23].command, ToolbarCommand::Confirm);
+    EXPECT_FALSE(state.toolbarButtons[23].isSeparatorBefore);
 
     // 4. 自定义重排 + 隐藏全部标注组（测试第 0 项不出现首部脏竖线 & 自定义排序严格生效）
     ASSERT_TRUE(cfg.set(kCaptureToolbarOrderConfigKey,
@@ -26902,7 +26904,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     ASSERT_TRUE(cfg.set(kCaptureToolbarHiddenConfigKey,
                         std::vector<std::string>{"shape", "pen", "arrow", "text", "number", "magnifier",
                                                  "mosaic", "inpaint", "eraser", "undo", "redo",
-                                                 "translate", "qrcode", "scroll", "record", "beauty", "watermark"}));
+                                                 "translate", "qrcode", "scroll", "record", "beauty", "watermark", "aspect_ratio"}));
     rebuildCaptureToolbar(state, selRect, surface);
     ASSERT_EQ(state.toolbarButtons.size(), 7u);
     EXPECT_EQ(state.toolbarButtons[0].command, ToolbarCommand::QuickSave);
@@ -26920,7 +26922,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     EXPECT_EQ(state.toolbarButtons[6].command, ToolbarCommand::Confirm);
     EXPECT_FALSE(state.toolbarButtons[6].isSeparatorBefore);
 
-    // 5. 极限场景：隐藏全部 24 项可定制工具时，仍永久保留 Customize / Cancel / Confirm 且首项无竖线
+    // 5. 极限场景：隐藏全部 25 项可定制工具时，仍永久保留 Customize / Cancel / Confirm 且首项无竖线
     ASSERT_TRUE(cfg.set(kCaptureToolbarHiddenConfigKey, defOrder));
     rebuildCaptureToolbar(state, selRect, surface);
     ASSERT_EQ(state.toolbarButtons.size(), 3u);
@@ -26936,9 +26938,9 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     cfg.set(kCaptureToolbarHiddenConfigKey, nlohmann::json::array());
     rebuildCaptureToolbar(state, selRect, surface);
     const D2D1_RECT_F vp = D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f);
-    openToolbarCustomizerPopover(state, state.toolbarButtons[24].rect, surface, &vp);
+    openToolbarCustomizerPopover(state, state.toolbarButtons[25].rect, surface, &vp);
     ASSERT_TRUE(state.toolbarCustomizer.visible);
-    ASSERT_EQ(state.toolbarCustomizer.rows.size(), 24u);
+    ASSERT_EQ(state.toolbarCustomizer.rows.size(), 25u);
     EXPECT_GE(state.toolbarCustomizer.panelRect.left, 0.0f);
     EXPECT_LE(state.toolbarCustomizer.panelRect.right, 1920.0f);
 
@@ -27989,6 +27991,8 @@ TEST(CaptureToolbarConfigTest, ResolveCustomToolIdMappingCoversAllCustomizableSl
     EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::ScrollCapture)), "scroll");
     EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::StartRecord)), "record");
     EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::ToggleBeautyShell)), "beauty");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::ToggleCaptureWatermark)), "watermark");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::ToggleAspectRatioPopup)), "aspect_ratio");
     EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::Copy)), "copy");
     EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::QuickSave)), "save");
 
@@ -33021,4 +33025,299 @@ TEST(CaptureInputQrDebounceAndSerialWorkerTest, DebouncePolicyLazySingleThreadRe
         });
     EXPECT_TRUE(cancelledQr.empty());
     EXPECT_GE(cancelChecks.load(std::memory_order_relaxed), 1);
+}
+
+TEST(CaptureSaveAsTemplateInheritanceTest, Issue483InheritsAutoSaveTemplateMigratesLegacyDefaultAndExpandsTokens) {
+    using namespace tools3000::capture;
+
+    // 1. 留空或纯空白 saveAsFilenameTemplate 时 100% 沿用自动保存模板，且 {app}/{title}/{w}x{h} 与快速保存完全一致
+    FilenameTemplateContext ctx{};
+    ctx.localTime.tm_year = 2026 - 1900;
+    ctx.localTime.tm_mon = 10 - 1;
+    ctx.localTime.tm_mday = 18;
+    ctx.localTime.tm_hour = 9;
+    ctx.localTime.tm_min = 42;
+    ctx.localTime.tm_sec = 5;
+    ctx.appName = "Code.exe";
+    ctx.windowTitle = "main.cpp - Tools3000";
+    ctx.sequenceNumber = 12;
+    ctx.defaultPrefix = "Tools3000";
+    ctx.width = 1280;
+    ctx.height = 720;
+
+    const std::string autoTmpl = "Cap_{app}_{title}_{w}x{h}_{seq}";
+    const std::string quickName = formatCaptureFilename(autoTmpl, ctx, "png");
+    const std::string saveAsEmpty = formatSaveAsCaptureFilename("", autoTmpl, ctx, "png");
+    const std::string saveAsSpaces = formatSaveAsCaptureFilename("   \t ", autoTmpl, ctx, "png");
+    EXPECT_EQ(quickName, "Cap_Code_main.cpp_Tools3000_1280x720_012.png");
+    EXPECT_EQ(saveAsEmpty, quickName);
+    EXPECT_EQ(saveAsSpaces, quickName);
+
+    // 显式配置了独立的 saveAsFilenameTemplate 时优先尊重另存为模板
+    EXPECT_EQ(
+        formatSaveAsCaptureFilename("Export_{width}x{height}_{date}", autoTmpl, ctx, "webp"),
+        "Export_1280x720_20261018.webp");
+
+    // 2. 旧版被默认写盘的 "Tools3000_{datetime}" 一次性无损迁移为空串（不覆写用户自定义值，迁移后允许显式重设）
+    EXPECT_TRUE(shouldMigrateLegacySaveAsTemplate(false, "Tools3000_{datetime}"));
+    EXPECT_TRUE(shouldMigrateLegacySaveAsTemplate(false, "  tools3000_{datetime} "));
+    EXPECT_FALSE(shouldMigrateLegacySaveAsTemplate(false, "MySaveAs_{date}"));
+    EXPECT_FALSE(shouldMigrateLegacySaveAsTemplate(true, "Tools3000_{datetime}"));
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    std::filesystem::path tempDir;
+    if (cfg.configFilePath().empty()) {
+        tempDir = std::filesystem::temp_directory_path() /
+            ("Tools3000_SaveAsMig_" + std::to_string(GetCurrentProcessId()) +
+             "_" + std::to_string(GetTickCount64()));
+        ASSERT_TRUE(std::filesystem::create_directory(tempDir));
+        ASSERT_TRUE(cfg.initialize(tempDir));
+    }
+    const bool hadTmpl = cfg.has(kCaptureFilenameTemplateConfigKey);
+    const bool hadSaveAs = cfg.has(kCaptureSaveAsFilenameTemplateConfigKey);
+    const bool hadMig = cfg.has(kCaptureSaveAsTemplateMigratedV1Key);
+    const std::string oldTmpl = cfg.get<std::string>(kCaptureFilenameTemplateConfigKey, "");
+    const std::string oldSaveAs = cfg.get<std::string>(kCaptureSaveAsFilenameTemplateConfigKey, "");
+    const bool oldMig = cfg.get<bool>(kCaptureSaveAsTemplateMigratedV1Key, false);
+    struct RestoreSaveAsCfg {
+        bool hadTmpl, hadSaveAs, hadMig, oldMig;
+        std::string oldTmpl, oldSaveAs;
+        std::filesystem::path tempDir;
+        ~RestoreSaveAsCfg() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            if (hadTmpl) c.set<std::string>(kCaptureFilenameTemplateConfigKey, oldTmpl);
+            else c.remove(kCaptureFilenameTemplateConfigKey);
+            if (hadSaveAs) c.set<std::string>(kCaptureSaveAsFilenameTemplateConfigKey, oldSaveAs);
+            else c.remove(kCaptureSaveAsFilenameTemplateConfigKey);
+            if (hadMig) c.set<bool>(kCaptureSaveAsTemplateMigratedV1Key, oldMig);
+            else c.remove(kCaptureSaveAsTemplateMigratedV1Key);
+            if (!tempDir.empty()) {
+                c.shutdown();
+                std::error_code ec;
+                std::filesystem::remove_all(tempDir, ec);
+            }
+        }
+    } guard{hadTmpl, hadSaveAs, hadMig, oldMig, oldTmpl, oldSaveAs, tempDir};
+
+    // 模拟老配置：用户自定义了 filenameTemplate，但旧版设置把 saveAsFilenameTemplate 写成了默认串
+    ASSERT_TRUE(cfg.set<std::string>(kCaptureFilenameTemplateConfigKey, "Custom_{app}_{w}x{h}"));
+    ASSERT_TRUE(cfg.set<std::string>(kCaptureSaveAsFilenameTemplateConfigKey, "Tools3000_{datetime}"));
+    cfg.remove(kCaptureSaveAsTemplateMigratedV1Key);
+
+    EXPECT_EQ(loadConfiguredSaveAsFilenameTemplate(cfg), "");
+    EXPECT_TRUE(cfg.get<bool>(kCaptureSaveAsTemplateMigratedV1Key, false));
+    EXPECT_EQ(
+        formatConfiguredSaveAsFilenameNow(cfg, "Tools3000", "png", "chrome.exe", "Docs", 800, 600),
+        "Custom_chrome_800x600.png");
+
+    // 迁移完成后，若用户主动重新把另存为模板设为 "Tools3000_{datetime}"，不再被二次清空
+    ASSERT_TRUE(cfg.set<std::string>(kCaptureSaveAsFilenameTemplateConfigKey, "Tools3000_{datetime}"));
+    EXPECT_EQ(loadConfiguredSaveAsFilenameTemplate(cfg), "Tools3000_{datetime}");
+
+    // 3. 贴图无备注时沿用自定义模板并透传宽高与来源信息；有备注时继续优先按备注命名
+    EXPECT_EQ(
+        PinFileNamingPolicy::buildPinExportFilename(
+            "", "", "Pin_{app}_{w}x{h}", "Tools3000", "png", "msedge.exe", "Tab", 640, 480),
+        "Pin_msedge_640x480.png");
+    EXPECT_EQ(
+        PinFileNamingPolicy::buildPinExportFilename(
+            "接口文档", "", "Pin_{app}_{w}x{h}", "Tools3000", "png", "msedge.exe", "Tab", 640, 480),
+        "接口文档.png");
+}
+
+TEST(CaptureElementDetectionStabilizerTest, Issue476DeadzoneFrozenCacheAndOscillationHysteresis) {
+    using namespace tools3000::capture;
+
+    // 1. 第 1 层：像素空间死区（框内 < 4 DIP 复用旧框；移出框外即使 1~2px 立即解除死区 0ms 响应）
+    const RECT videoCard{100, 100, 380, 330};
+    EXPECT_TRUE(isWithinDetectionSpatialDeadzone(
+        POINT{202, 201}, POINT{200, 200}, POINT{202, 201}, videoCard, true, 1.0f));
+    EXPECT_FALSE(isWithinDetectionSpatialDeadzone(
+        POINT{205, 200}, POINT{200, 200}, POINT{205, 200}, videoCard, true, 1.0f));
+    // 150% DPI 下 4 DIP = 6px：5px 微抖仍处于死区内
+    EXPECT_TRUE(isWithinDetectionSpatialDeadzone(
+        POINT{205, 200}, POINT{200, 200}, POINT{205, 200}, videoCard, true, 1.5f));
+    // 光标已离开当前锁定框右边界 (381 > 380)：即使仅位移 2px 也绝不阻拦，立即触发新探测
+    EXPECT_FALSE(isWithinDetectionSpatialDeadzone(
+        POINT{381, 200}, POINT{379, 200}, POINT{381, 200}, videoCard, true, 1.0f));
+
+    // 2. 第 2 层：冻屏会话 4x4 px 量化网格点命中 LRU 缓存（含负坐标副屏与新会话清空）
+    FrozenPointDetectionCache cache(/*gridCellPx=*/4, /*maxEntries=*/3);
+    auto makeCand = [](RECT rc) {
+        DetectedElementCandidate c{};
+        c.rect = rc;
+        c.kind = DetectedCandidateKind::UiaElement;
+        return std::vector<DetectedElementCandidate>{c};
+    };
+    const std::uintptr_t browserKey = 0x1001u;
+    const std::uintptr_t otherWinKey = 0x2002u;
+    cache.put(browserKey, POINT{500, 300}, makeCand(videoCard));
+    std::vector<DetectedElementCandidate> hit;
+    ASSERT_TRUE(cache.lookup(browserKey, POINT{503, 303}, hit));
+    ASSERT_EQ(hit.size(), 1u);
+    EXPECT_EQ(hit.front().rect.left, videoCard.left);
+    // 不同窗口键隔离 & 相邻网格桶未命中
+    EXPECT_FALSE(cache.lookup(otherWinKey, POINT{500, 300}, hit));
+    EXPECT_FALSE(cache.lookup(browserKey, POINT{504, 300}, hit));
+    // 负坐标多屏欧几里得向下取整：-1 与 -4 同属 -1 桶，不与 +1 折叠
+    cache.put(browserKey, POINT{-1, -2}, makeCand(RECT{0, 0, 100, 100}));
+    EXPECT_TRUE(cache.lookup(browserKey, POINT{-4, -3}, hit));
+    EXPECT_FALSE(cache.lookup(browserKey, POINT{1, 1}, hit));
+    // LRU 容量上限驱逐最旧项，且刚命中的项被提升保活
+    cache.put(browserKey, POINT{10, 10}, makeCand(RECT{10, 10, 80, 80}));
+    EXPECT_TRUE(cache.lookup(browserKey, POINT{500, 300}, hit)); // touch {500,300}
+    cache.put(browserKey, POINT{20, 20}, makeCand(RECT{20, 20, 90, 90})); // evicts {-1,-2}
+    EXPECT_EQ(cache.size(), 3u);
+    EXPECT_TRUE(cache.lookup(browserKey, POINT{500, 300}, hit));
+    EXPECT_FALSE(cache.lookup(browserKey, POINT{-1, -2}, hit));
+    // 新会话清空缓存
+    cache.clear();
+    EXPECT_EQ(cache.size(), 0u);
+    EXPECT_FALSE(cache.lookup(browserKey, POINT{500, 300}, hit));
+
+    // 3. 第 3 层：多层级边界迟滞抗抖状态机
+    DetectionOscillationFilter filter{};
+    const RECT cardA{100, 100, 380, 330};       // 视频卡片容器 (280x230)
+    const RECT coverB{100, 100, 380, 260};      // 内部封面图 (280x160)
+    const RECT hoverMaskC{102, 102, 378, 258};  // 悬浮预览遮罩 (IoU > 0.94 with coverB)
+    const RECT siblingCardD{400, 100, 680, 330};// 右侧独立兄弟视频卡片 (无重叠)
+
+    // 首帧锁定卡片 A，随后进入封面图 B（经过 200ms 正常切入）
+    filter.recordCommit(browserKey, cardA, POINT{200, 200}, 1000.0);
+    {
+        OscillationFilterInput enterB{browserKey, coverB, POINT{200, 180}, POINT{200, 180}, 1.0f, 1200.0, false};
+        EXPECT_EQ(filter.evaluate(enterB), OscillationFilterDecision::Accept);
+        filter.recordCommit(browserKey, coverB, POINT{200, 180}, 1200.0);
+    }
+    // 40ms 后轻微移鼠 UIA 抖回卡片 A (A -> B -> A 振荡) -> 抑制保持 B，绝不跳闪！
+    {
+        OscillationFilterInput bounceA{browserKey, cardA, POINT{201, 181}, POINT{201, 181}, 1.0f, 1240.0, false};
+        EXPECT_EQ(filter.evaluate(bounceA), OscillationFilterDecision::HoldCurrent);
+    }
+    // 即使超过 150ms，封面图 B 与悬浮遮罩 C 近乎重合 (IoU > 0.85) 且光标仍在两者内部 -> 保持 B 不跳闪！
+    {
+        OscillationFilterInput maskJitter{browserKey, hoverMaskC, POINT{204, 182}, POINT{204, 182}, 1.0f, 1500.0, false};
+        EXPECT_EQ(filter.evaluate(maskJitter), OscillationFilterDecision::HoldCurrent);
+    }
+    // 光标滑向右侧独立兄弟卡片 D -> 0 延迟立刻瞬切 Accept！
+    {
+        OscillationFilterInput toSibling{browserKey, siblingCardD, POINT{420, 180}, POINT{420, 180}, 1.0f, 1250.0, false};
+        EXPECT_EQ(filter.evaluate(toSibling), OscillationFilterDecision::Accept);
+    }
+    // 用户主动按 Tab / 滚轮切换父子层级 -> 即使仍在 40ms 保护窗口内也必须 0 延迟 Accept！
+    {
+        OscillationFilterInput userTab{browserKey, cardA, POINT{201, 181}, POINT{201, 181}, 1.0f, 1240.0, true};
+        EXPECT_EQ(filter.evaluate(userTab), OscillationFilterDecision::Accept);
+    }
+    // 跨顶层窗口 -> 0 延迟立刻瞬切 Accept！
+    {
+        OscillationFilterInput crossWin{otherWinKey, cardA, POINT{201, 181}, POINT{201, 181}, 1.0f, 1240.0, false};
+        EXPECT_EQ(filter.evaluate(crossWin), OscillationFilterDecision::Accept);
+    }
+}
+
+TEST(CaptureAspectRatioQuickPickerTest, Issue478PopupLayoutCenterAnchoredResizeOrientationSwapAndToolbarEntry) {
+    using namespace tools3000::capture;
+
+    // 1. 全部 11 档比例预设比例值、短标签与横竖配对互换契约
+    EXPECT_FLOAT_EQ(resolveAspectRatioValue(AspectRatioPreset::Free), 0.0f);
+    EXPECT_NEAR(resolveAspectRatioValue(AspectRatioPreset::Ratio_16_9), 16.0f / 9.0f, 1e-4f);
+    EXPECT_NEAR(resolveAspectRatioValue(AspectRatioPreset::Ratio_16_10), 1.6f, 1e-4f);
+    EXPECT_NEAR(resolveAspectRatioValue(AspectRatioPreset::Ratio_21_9), 21.0f / 9.0f, 1e-4f);
+    EXPECT_NEAR(resolveAspectRatioValue(AspectRatioPreset::Ratio_3_2), 1.5f, 1e-4f);
+    EXPECT_NEAR(resolveAspectRatioValue(AspectRatioPreset::Ratio_9_16), 9.0f / 16.0f, 1e-4f);
+    EXPECT_NEAR(resolveAspectRatioValue(AspectRatioPreset::Ratio_3_4), 0.75f, 1e-4f);
+    EXPECT_NEAR(resolveAspectRatioValue(AspectRatioPreset::Ratio_2_3), 2.0f / 3.0f, 1e-4f);
+    EXPECT_EQ(swapAspectRatioPreset(AspectRatioPreset::Ratio_16_9), AspectRatioPreset::Ratio_9_16);
+    EXPECT_EQ(swapAspectRatioPreset(AspectRatioPreset::Ratio_9_16), AspectRatioPreset::Ratio_16_9);
+    EXPECT_EQ(swapAspectRatioPreset(AspectRatioPreset::Ratio_4_3), AspectRatioPreset::Ratio_3_4);
+    EXPECT_EQ(swapAspectRatioPreset(AspectRatioPreset::Ratio_3_2), AspectRatioPreset::Ratio_2_3);
+    EXPECT_EQ(swapAspectRatioPreset(AspectRatioPreset::Ratio_1_1), AspectRatioPreset::Ratio_1_1);
+
+    // 2. 比例预设气泡弹窗几何布局：常规、贴底/贴右边角、150% DPI 与避让二级栏均严守边界且 0 重叠
+    const D2D1_SIZE_F surface{1920.0f, 1080.0f};
+    const D2D1_RECT_F vp{0.0f, 0.0f, 1920.0f, 1080.0f};
+    const D2D1_RECT_F bottomEdgeAnchor{1760.0f, 1020.0f, 1910.0f, 1056.0f};
+    const D2D1_RECT_F topEdgeAnchor{20.0f, 10.0f, 160.0f, 46.0f};
+    const D2D1_RECT_F avoidBar{10.0f, 52.0f, 600.0f, 92.0f};
+
+    for (const auto& lay : {
+             computeAspectRatioPopupLayout(D2D1::RectF(400.0f, 200.0f, 490.0f, 232.0f), surface, 1.0f, &vp),
+             computeAspectRatioPopupLayout(bottomEdgeAnchor, surface, 1.5f, &vp),
+             computeAspectRatioPopupLayout(topEdgeAnchor, surface, 1.25f, &vp, &avoidBar)}) {
+        EXPECT_GE(lay.panelRect.left, vp.left);
+        EXPECT_GE(lay.panelRect.top, vp.top);
+        EXPECT_LE(lay.panelRect.right, vp.right);
+        EXPECT_LE(lay.panelRect.bottom, vp.bottom);
+
+        // Swap 按钮与全部 11 枚预设单元格均严格落在面板内且彼此两两零重叠
+        std::vector<D2D1_RECT_F> boxes;
+        boxes.push_back(lay.swapButtonRect);
+        for (const auto& itemRc : lay.itemRects) {
+            boxes.push_back(itemRc);
+        }
+        for (std::size_t i = 0; i < boxes.size(); ++i) {
+            const auto& a = boxes[i];
+            EXPECT_GT(a.right - a.left, 20.0f);
+            EXPECT_GT(a.bottom - a.top, 16.0f);
+            EXPECT_GE(a.left, lay.panelRect.left);
+            EXPECT_GE(a.top, lay.panelRect.top);
+            EXPECT_LE(a.right, lay.panelRect.right);
+            EXPECT_LE(a.bottom, lay.panelRect.bottom);
+            for (std::size_t j = i + 1; j < boxes.size(); ++j) {
+                const auto& b = boxes[j];
+                const bool disjoint = (a.right <= b.left + 0.01f) || (b.right <= a.left + 0.01f) ||
+                                      (a.bottom <= b.top + 0.01f) || (b.bottom <= a.top + 0.01f);
+                EXPECT_TRUE(disjoint) << "AspectRatioPopup boxes overlapped: " << i << " vs " << j;
+            }
+        }
+        // Free 单元格跨 2 列，宽度显著大于单列 1:1 单元格
+        const auto& freeRc = lay.itemRects[static_cast<std::size_t>(AspectRatioPreset::Free)];
+        const auto& sqRc = lay.itemRects[static_cast<std::size_t>(AspectRatioPreset::Ratio_1_1)];
+        EXPECT_GT(freeRc.right - freeRc.left, (sqRc.right - sqRc.left) * 1.8f);
+    }
+
+    // 3. 选中比例后中心锚定重算选区与屏幕边界防压扁钳制
+    {
+        const RECT wideSel{200, 200, 1000, 800}; // 800x600 (center 600, 500)
+        const RECT sq = computeSelectionRectForAspectRatio(wideSel, AspectRatioPreset::Ratio_1_1, 1920.0f, 1080.0f);
+        EXPECT_EQ(sq.right - sq.left, 600);
+        EXPECT_EQ(sq.bottom - sq.top, 600);
+        EXPECT_NEAR((sq.left + sq.right) * 0.5, 600.0, 1.0);
+        EXPECT_NEAR((sq.top + sq.bottom) * 0.5, 500.0, 1.0);
+
+        // 贴边极小画布钳制：比例仍严格保持 9:16 不越界
+        const RECT nearEdge{1800, 0, 1920, 1080};
+        const RECT portrait = computeSelectionRectForAspectRatio(nearEdge, AspectRatioPreset::Ratio_9_16, 1920.0f, 1080.0f);
+        EXPECT_GE(portrait.left, 0);
+        EXPECT_GE(portrait.top, 0);
+        EXPECT_LE(portrait.right, 1920);
+        EXPECT_LE(portrait.bottom, 1080);
+        const double actualRatio = static_cast<double>(portrait.right - portrait.left) /
+                                   static_cast<double>(portrait.bottom - portrait.top);
+        EXPECT_NEAR(actualRatio, 9.0 / 16.0, 0.02);
+
+        // 一键互换横竖方向：800x400 -> 400x800（中心保持在 600, 500）
+        const RECT landscape{200, 300, 1000, 700};
+        const RECT swapped = computeSwappedOrientationSelectionRect(landscape, 1920.0f, 1080.0f);
+        EXPECT_EQ(swapped.right - swapped.left, 400);
+        EXPECT_EQ(swapped.bottom - swapped.top, 800);
+        EXPECT_NEAR((swapped.left + swapped.right) * 0.5, 600.0, 1.0);
+        EXPECT_NEAR((swapped.top + swapped.bottom) * 0.5, 500.0, 1.0);
+    }
+
+    // 4. 工具栏配置与无障碍语义覆盖 "aspect_ratio" 新工具项
+    EXPECT_TRUE(isCustomizableCaptureToolbarToolId("aspect_ratio"));
+    EXPECT_EQ(captureToolbarToolGroup("aspect_ratio"), 2);
+    EXPECT_EQ(captureToolbarToolDisplayName("aspect_ratio", true), L"选区比例");
+    EXPECT_EQ(captureToolbarToolDisplayName("aspect_ratio", false), L"Aspect Ratio");
+    ToolbarButton aspectBtn{};
+    aspectBtn.command = ToolbarCommand::ToggleAspectRatioPopup;
+    CaptureState st{};
+    EXPECT_FALSE(isToolbarButtonSelected(aspectBtn, st));
+    st.aspectRatio = AspectRatioPreset::Ratio_16_9;
+    EXPECT_TRUE(isToolbarButtonSelected(aspectBtn, st));
+    st.aspectRatio = AspectRatioPreset::Free;
+    st.aspectRatioPopup.visible = true;
+    EXPECT_TRUE(isToolbarButtonSelected(aspectBtn, st));
 }

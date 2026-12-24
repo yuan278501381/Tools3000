@@ -218,6 +218,20 @@ struct CtcDecodeOutput {
     std::vector<CtcDecodedChar> chars;
 };
 
+struct DetProbMapDiagnostics {
+    bool isEmpty = true;
+    bool hasNonFinite = false;
+    float minVal = 0.0f;
+    float maxVal = 0.0f;
+    float meanVal = 0.0f;
+    size_t totalPixels = 0;
+    size_t aboveBinaryThreshPixels = 0;
+
+    [[nodiscard]] constexpr float dynamicRange() const noexcept {
+        return maxVal - minVal;
+    }
+};
+
 class DeepOcrEngine {
 public:
     static DeepOcrEngine& instance();
@@ -297,7 +311,18 @@ public:
     /// 查询当前实际激活的深度推理后端 ("winml_dml_gpu" | "winml_cpu" | "opencv_dnn_cpu" | "none")
     std::string lastActiveBackendName() const;
 
-    /// 校验自检探针 DBNet 概率图是否有限且存在有效文字响应峰值（纯算法，可离线单测）
+    /// 提取 DBNet 概率图健康诊断快照（空/非有限/最小最大均值/前景像素统计，纯算法，可离线单测）
+    static DetProbMapDiagnostics analyzeDetProbabilityMap(
+        const cv::Mat& probMap,
+        float binaryThresh = DeepOcrConstants::kDetBinaryThresh) noexcept;
+
+    /// 构建含高对比度文字笔画特征的轻量合成 Canary 自检图（96x320，宽高均为 32 的倍数，与 CPU 动态 32 对齐完全一致）
+    static cv::Mat buildSyntheticOcrCanaryImage();
+
+    /// 检测输入图像是否显著包含高对比度文字笔画边缘特征（用于区分空白/渐变图与真文字图，实现运行时 Canary 复检零误杀）
+    static bool hasStrongTextLikeEdgeContrast(const cv::Mat& bgr);
+
+    /// 校验自检探针 DBNet 概率图是否有限、非恒定且存在有效文字响应峰值（纯算法，可离线单测）
     static bool validateDetProbeProbabilityMap(
         const cv::Mat& probMap,
         float* outMaxProb,
@@ -521,7 +546,8 @@ private:
         WinMlContext& ctx,
         bool forGpu,
         const std::vector<std::string>& dictKeys,
-        std::string& outReason);
+        std::string& outReason,
+        DetProbMapDiagnostics* outDetDiag = nullptr);
     void precompileFixedBucketsLocked();
     void touchActivityAndScheduleIdleUnload();
     void idleUnloadWorkerLoop(std::stop_token stopToken);

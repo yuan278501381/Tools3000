@@ -320,7 +320,7 @@ if (Test-Path $configPath) {
 
 $searchHotkeyStr    = if ($config.hotkeys -and $config.hotkeys.'Toggle Search') { $config.hotkeys.'Toggle Search' } else { "Alt+Space" }
 $captureHotkeyStr   = if ($config.hotkeys -and $config.hotkeys.Screenshot)      { $config.hotkeys.Screenshot }      else { "Ctrl+Shift+A" }
-$recordHotkeyStr    = if ($config.hotkeys -and $config.hotkeys.Record)          { $config.hotkeys.Record }          else { "Ctrl+Shift+R" }
+$recordHotkeyStr    = if ($config.hotkeys -and $config.hotkeys.Record)          { $config.hotkeys.Record }          else { "Alt+Shift+R" }
 Write-Host ("动态快捷键映射: [搜索: {0}] [截图: {1}] [录屏: {2}]" -f $searchHotkeyStr, $captureHotkeyStr, $recordHotkeyStr) -ForegroundColor DarkGray
 
 try {

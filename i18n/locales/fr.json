@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Joue un son d'obturateur lorsque la capture est enregistrée",
     "feedbackSoundQuickSave": "Son d'enregistrement rapide",
     "feedbackSoundQuickSaveDesc": "Joue un son d'obturateur lors de l'enregistrement rapide (Ctrl+Maj+S)",
+    "saveAsTemplatePlaceholder": "Laisser vide pour hériter de la règle d'enregistrement auto (ex. Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Suivre l'enregistrement auto",
+    "saveAsFollowAutoSaveTip": "Effacer le modèle personnalisé et hériter de la règle d'enregistrement automatique",
+    "saveAsInheritsBadge": "Hérite de l'enregistrement auto",
+    "saveAsCustomBadge": "Règle personnalisée",
+    "filenameTemplateResetTip": "Restaurer le modèle par défaut Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Personnaliser la barre de capture (Ordre et visibilite)",
       "subtitle": "Glissez pour reordonner les outils, masquez les boutons inutilises et previsualisez en direct",
@@ -11314,5 +11320,20 @@
     "luaTimeoutErr": "Délai du script Lua dépassé (interrompu par la protection 5 s)",
     "luaSampleMdList": "Liste numérotée Markdown",
     "shapeZ": "Forme Z"
+  },
+  "hotkeys": {
+    "appConflictBadge": "Conflit avec des apps courantes",
+    "switchToRecommended": "Utiliser {{combo}}",
+    "advisoryModalTitle": "Avis de conflit avec les raccourcis courants",
+    "advisoryCtrlShiftR": "Entre en conflit avec le rechargement forcé du navigateur (y compris gestes souris tiers), le remplacement global IDE et la rotation antihoraire de la visionneuse",
+    "advisoryCtrlShiftO": "Entre en conflit avec le gestionnaire de favoris, Aller au symbole dans VS Code et l’OCR de la visionneuse",
+    "advisoryCtrlShiftP": "Entre en conflit avec la palette de commandes VS Code / Cursor / DevTools et la boîte d’impression système",
+    "advisoryCtrlShiftT": "Entre en conflit avec le raccourci Rouvrir l’onglet fermé des navigateurs",
+    "advisoryCtrlShiftN": "Entre en conflit avec la fenêtre privée du navigateur et Nouveau dossier dans l’Explorateur",
+    "advisoryCtrlShiftI": "Entre en conflit avec les outils de développement (DevTools) des navigateurs et apps Electron",
+    "advisoryCtrlShiftS": "Entre en conflit avec la capture web du navigateur et Enregistrer sous dans les éditeurs",
+    "advisoryCtrlShiftF": "Entre en conflit avec la recherche globale dans les fichiers sous VS Code et JetBrains",
+    "advisoryCtrlShiftC": "Entre en conflit avec Inspecter l’élément du navigateur et Copier dans le terminal",
+    "advisoryCtrlShiftV": "Entre en conflit avec le raccourci universel Coller en texte brut"
   }
 }

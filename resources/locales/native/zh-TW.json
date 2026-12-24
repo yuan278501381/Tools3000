@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "錄影編碼器初始化失敗，請切換錄製格式或重試",
   "Recording Format": "錄影格式設定",
   "Recording Frame Rate": "錄影影格率設定",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "正在錄影中，請點擊頂部紅色停止按鈕或按 Ctrl+Shift+R 結束儲存",
   "Recording Not Exported": "尚未匯出錄影內容",
   "Recording Paste Queue": "正在錄製貼上佇列",
   "Recording paused": "錄影已暫停",
@@ -1964,5 +1963,11 @@
   "No text to translate": "無可翻譯文字",
   "Text translation failed — please retry or test connection in Settings": "文字翻譯失敗，請稍後重試或在設定中測試翻譯連線",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "字母、數字與符號鍵不可單獨綁定，請搭配 Ctrl、Alt、Win 或 Shift 使用",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "僅搭配 Shift 的快捷鍵會干擾正常輸入，請搭配 Ctrl、Alt、Win，或經確認後強制綁定"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "僅搭配 Shift 的快捷鍵會干擾正常輸入，請搭配 Ctrl、Alt、Win，或經確認後強制綁定",
+  "Aspect Ratio": "選區比例",
+  "Ratio": "比例",
+  "Swap": "互換",
+  "Swapped selection orientation": "已互換選區橫豎方向",
+  "Recording in progress — click the red Stop button or press {0}": "正在錄影中，請點擊頂部紅色停止按鈕或按 {0} 結束儲存",
+  "Recording in progress — click the red Stop button to stop and save": "正在錄影中，請點擊頂部紅色停止按鈕結束儲存"
 }

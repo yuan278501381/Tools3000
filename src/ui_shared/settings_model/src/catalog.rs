@@ -191,9 +191,9 @@ pub const CAPTURE_DEFAULT_HOTKEYS: &[(&str, &str)] = &[
     ("Pin Toggle", "Ctrl+Alt+Shift+X"),
     ("Pin Hide All", "Ctrl+Alt+Shift+H"),
     ("Pin Arrange", "Ctrl+Alt+Shift+G"),
-    ("OCR", "Ctrl+Shift+O"),
+    ("OCR", "Alt+Shift+O"),
     ("Open Translator", "Alt+Shift+T"),
-    ("Record", "Ctrl+Shift+R"),
+    ("Record", "Alt+Shift+R"),
     ("Quick Fullscreen Record", ""),
 ];
 
@@ -1214,6 +1214,8 @@ mod tests {
         assert_eq!(resolve_hotkey_display_name("Open Translator", false), "Open Translator Window");
         assert_eq!(classify_hotkey_domain_and_rank("Open Translator").0, HotkeyDomainId::PinOcr);
         assert_eq!(default_capture_hotkey("Open Translator"), Some("Alt+Shift+T"));
+        assert_eq!(default_capture_hotkey("Record"), Some("Alt+Shift+R"));
+        assert_eq!(default_capture_hotkey("OCR"), Some("Alt+Shift+O"));
     }
 
     #[test]

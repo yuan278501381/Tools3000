@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Toca um som de obturador ao salvar a captura com sucesso",
     "feedbackSoundQuickSave": "Som de salvamento rápido",
     "feedbackSoundQuickSaveDesc": "Toca um som de obturador ao salvar rapidamente (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "Deixe em branco para herdar a regra de salvamento automático (ex.: Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Seguir salvamento automático",
+    "saveAsFollowAutoSaveTip": "Limpar modelo personalizado e voltar a herdar a regra de salvamento automático",
+    "saveAsInheritsBadge": "Herda regra de salvamento automático",
+    "saveAsCustomBadge": "Regra personalizada",
+    "filenameTemplateResetTip": "Restaurar modelo padrão Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Personalizar barra de captura (Ordem e visibilidade)",
       "subtitle": "Arraste para reordenar ferramentas, oculte botoes pouco usados e visualize ao vivo",
@@ -11314,5 +11320,20 @@
     "luaTimeoutErr": "Tempo limite do script Lua excedido (interrompido pela proteção de 5s)",
     "luaSampleMdList": "Lista numerada Markdown",
     "shapeZ": "Forma Z"
+  },
+  "hotkeys": {
+    "appConflictBadge": "Conflito com apps comuns",
+    "switchToRecommended": "Usar {{combo}}",
+    "advisoryModalTitle": "Aviso de conflito com atalhos de apps comuns",
+    "advisoryCtrlShiftR": "Conflita com recarregamento forçado do navegador (incluindo gestos de mouse externos), substituição global em IDEs e rotação no visualizador",
+    "advisoryCtrlShiftO": "Conflita com o gerenciador de favoritos do navegador, Ir para Símbolo no VS Code e OCR do visualizador",
+    "advisoryCtrlShiftP": "Conflita com a Paleta de Comandos do VS Code / Cursor / DevTools e o diálogo de impressão do sistema",
+    "advisoryCtrlShiftT": "Conflita com o atalho Reabrir Aba Fechada dos navegadores",
+    "advisoryCtrlShiftN": "Conflita com janela anônima do navegador e Nova Pasta no Explorador de Arquivos",
+    "advisoryCtrlShiftI": "Conflita com as Ferramentas do Desenvolvedor (DevTools) em navegadores e apps Electron",
+    "advisoryCtrlShiftS": "Conflita com captura web do navegador e Salvar Como em editores",
+    "advisoryCtrlShiftF": "Conflita com a busca global em arquivos no VS Code e JetBrains",
+    "advisoryCtrlShiftC": "Conflita com Inspecionar Elemento no navegador e Copiar no terminal",
+    "advisoryCtrlShiftV": "Conflita com o atalho universal Colar como Texto Sem Formatação"
   }
 }

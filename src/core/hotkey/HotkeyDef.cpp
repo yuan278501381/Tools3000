@@ -84,7 +84,7 @@ std::string HotkeyDef::toString() const {
         }
         return {};
     }
-    if (virtualKey == 0) return {};
+    if (virtualKey == 0 || !isValidHotkeyMainVirtualKey(virtualKey)) return {};
     std::string result;
     auto mods = static_cast<UINT>(modifiers);
     if (mods & MOD_CONTROL) {
@@ -380,11 +380,17 @@ std::optional<HotkeyDef> HotkeyDef::fromString(const std::string& str) {
         return def;
     }
 
-    // 4. 十六进制 0xXX 形式
+    // 4. 十六进制 0xXX 形式（严格拒绝所有 Windows 保留/未分配虚键与非完整十六进制串，如 0xE8 / 0xFC / 0xFF）
     if (s.starts_with("0x") || s.starts_with("0X")) {
         try {
-            const auto value = std::stoul(s.substr(2), nullptr, 16);
-            if (value == 0 || value > 0xFF) return std::nullopt;
+            const std::string hexPart = s.substr(2);
+            if (hexPart.empty()) return std::nullopt;
+            size_t parsedChars = 0;
+            const auto value = std::stoul(hexPart, &parsedChars, 16);
+            if (parsedChars != hexPart.size()) return std::nullopt;
+            if (value == 0 || value > 0xFF || !isValidHotkeyMainVirtualKey(static_cast<UINT>(value))) {
+                return std::nullopt;
+            }
             def.virtualKey = static_cast<UINT>(value);
             return def;
         } catch (...) {

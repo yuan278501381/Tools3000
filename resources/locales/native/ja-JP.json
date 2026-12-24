@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "録画エンコーダーの初期化に失敗しました。形式を切り替えるか再試行してください",
   "Recording Format": "録画形式設定",
   "Recording Frame Rate": "録画フレームレート設定",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "録画中です。上部の赤い停止ボタンまたは Ctrl+Shift+R で終了・保存します",
   "Recording Not Exported": "録画が未書き出しです",
   "Recording Paste Queue": "貼り付けキュー記録中",
   "Recording paused": "録画を一時停止しました",
@@ -1964,5 +1963,11 @@
   "No text to translate": "翻訳するテキストがありません",
   "Text translation failed — please retry or test connection in Settings": "テキスト翻訳に失敗しました。再試行するか設定で接続をテストしてください",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "文字・数字・記号キーは単独で割り当てできません。Ctrl、Alt、Win、または Shift と組み合わせてください",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Shift のみのショートカットは通常の入力を妨げます。Ctrl、Alt、Win と組み合わせるか、確認のうえ強制割り当てしてください"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Shift のみのショートカットは通常の入力を妨げます。Ctrl、Alt、Win と組み合わせるか、確認のうえ強制割り当てしてください",
+  "Aspect Ratio": "縦横比",
+  "Ratio": "比率",
+  "Swap": "反転",
+  "Swapped selection orientation": "選択範囲の縦横を入れ替えました",
+  "Recording in progress — click the red Stop button or press {0}": "録画中 — 上部の赤い停止ボタンをクリックするか {0} を押して保存終了します",
+  "Recording in progress — click the red Stop button to stop and save": "録画中 — 上部の赤い停止ボタンをクリックして保存終了します"
 }

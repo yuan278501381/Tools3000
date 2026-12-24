@@ -166,6 +166,59 @@ struct PinFoldThumbnailPolicy {
         return POINT{posX, posY};
     }
 
+    /// 计算折叠态展开为完整贴图时的目标屏幕矩形（纯几何策略 SSOT）：
+    /// - 若 !foldedMoved 且 savedUnfoldedRect 有效（宽高 > 0）：100% 恢复到 savedUnfoldedRect.left / top（零漂移），
+    ///   并按 targetWorkArea 全四边（left/top/right/bottom）安全夹紧；
+    /// - 若 foldedMoved（用户拖拽或方向键微调过折叠缩略图）或原展开矩形无效：
+    ///   以当前缩略图几何中心为锚点就地展开，并对 targetWorkArea 全四边安全夹紧（完美兼容多屏负坐标与超屏大图）。
+    static RECT computeUnfoldWindowRect(
+        const RECT& currentFoldRect,
+        const RECT& savedUnfoldedRect,
+        bool foldedMoved,
+        SIZE targetSize,
+        const RECT& targetWorkArea) noexcept {
+        const int targetW = (std::max)(1, static_cast<int>(targetSize.cx));
+        const int targetH = (std::max)(1, static_cast<int>(targetSize.cy));
+
+        const bool hasSavedUnfolded =
+            (savedUnfoldedRect.right > savedUnfoldedRect.left) &&
+            (savedUnfoldedRect.bottom > savedUnfoldedRect.top);
+
+        int posX = 0;
+        int posY = 0;
+        if (!foldedMoved && hasSavedUnfolded) {
+            posX = static_cast<int>(savedUnfoldedRect.left);
+            posY = static_cast<int>(savedUnfoldedRect.top);
+        } else {
+            const int foldW = (std::max)(0, static_cast<int>(currentFoldRect.right - currentFoldRect.left));
+            const int foldH = (std::max)(0, static_cast<int>(currentFoldRect.bottom - currentFoldRect.top));
+            const int centerX = static_cast<int>(currentFoldRect.left) + foldW / 2;
+            const int centerY = static_cast<int>(currentFoldRect.top) + foldH / 2;
+            posX = centerX - targetW / 2;
+            posY = centerY - targetH / 2;
+        }
+
+        const int workW = static_cast<int>(targetWorkArea.right - targetWorkArea.left);
+        const int workH = static_cast<int>(targetWorkArea.bottom - targetWorkArea.top);
+        if (workW > 0 && workH > 0) {
+            if (workW >= targetW) {
+                posX = std::clamp(posX,
+                                  static_cast<int>(targetWorkArea.left),
+                                  static_cast<int>(targetWorkArea.right) - targetW);
+            } else {
+                posX = static_cast<int>(targetWorkArea.left);
+            }
+            if (workH >= targetH) {
+                posY = std::clamp(posY,
+                                  static_cast<int>(targetWorkArea.top),
+                                  static_cast<int>(targetWorkArea.bottom) - targetH);
+            } else {
+                posY = static_cast<int>(targetWorkArea.top);
+            }
+        }
+        return RECT{posX, posY, posX + targetW, posY + targetH};
+    }
+
     /// Corner 模式纯几何策略：从源图像中裁切“截图一角”矩形（零 OpenCV/D2D 依赖，100% 兼容 #368）。
     static PinFoldCropPlan computeSourceCropPlan(
         int imgW,

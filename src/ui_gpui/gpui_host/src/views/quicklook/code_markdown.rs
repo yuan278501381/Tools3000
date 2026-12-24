@@ -11,6 +11,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::{
@@ -216,7 +217,7 @@ fn is_keyword(lang: CodeLang, word: &str) -> bool {
 
 /// 统计全文所有匹配页内查找词的行索引（大小写不敏感）
 pub fn find_matching_line_indices(lines: &[String], query: &str) -> Vec<usize> {
-    let q = query.trim().to_ascii_lowercase();
+    let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Vec::new();
     }
@@ -233,37 +234,61 @@ pub fn find_matching_line_indices(lines: &[String], query: &str) -> Vec<usize> {
         .collect()
 }
 
-/// 构建单行词法着色 + 页内查找高亮的 `StyledText`（单行超 4KB 自动熔断）
-pub fn build_highlighted_code_line(
-    line: &str,
-    lang: CodeLang,
+/// 在给定文本片段上计算页内查找命中高亮槽位（严格按 UTF-8 字符边界）
+fn compute_find_bg_slots(
+    text: &str,
     find_query: &str,
     is_active_match_line: bool,
-    pal: GpuiPalette,
-) -> StyledText {
-    let text = if line.is_empty() { " " } else { line };
-    let colors = syntax_colors(pal);
-    let font = gpui_kit::Font {
-        family: cached_mono_font_family(),
-        weight: FontWeight::MEDIUM,
-        ..Default::default()
-    };
-
-    if line.len() > MAX_HIGHLIGHT_LINE_BYTES || line.is_empty() {
-        return StyledText::new(SharedString::from(text.to_string())).with_runs(vec![TextRun {
-            len: text.len(),
-            font,
-            color: colors.normal,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        }]);
+    colors: SyntaxColors,
+) -> Vec<Option<gpui_kit::Hsla>> {
+    let n = text.len();
+    let mut bg_slots: Vec<Option<gpui_kit::Hsla>> = vec![None; n];
+    let q_trim = find_query.trim();
+    if q_trim.is_empty() || n == 0 {
+        return bg_slots;
     }
+    let low_line = text.to_lowercase();
+    let low_q = q_trim.to_lowercase();
+    if low_line.len() == n {
+        let mut from = 0usize;
+        let hi_bg = if is_active_match_line {
+            colors.find_active_bg
+        } else {
+            colors.find_bg
+        };
+        while from < low_line.len() {
+            let Some(rel) = low_line[from..].find(&low_q) else {
+                break;
+            };
+            let s = from + rel;
+            let e = (s + low_q.len()).min(n);
+            if text.is_char_boundary(s) && text.is_char_boundary(e) {
+                for slot in &mut bg_slots[s..e] {
+                    *slot = Some(hi_bg);
+                }
+            }
+            from = e.max(from + 1);
+            while from < low_line.len() && !low_line.is_char_boundary(from) {
+                from += 1;
+            }
+        }
+    }
+    bg_slots
+}
 
-    // 1. 先按语言生成每个字节的前景色槽位
+/// 对单条完整逻辑行计算逐字节词法前景色槽位（超出 4KB 自动熔断为常规色）
+fn compute_syntax_fg_slots(
+    line: &str,
+    lang: CodeLang,
+    pal: GpuiPalette,
+    colors: SyntaxColors,
+) -> Vec<gpui_kit::Hsla> {
     let bytes = line.as_bytes();
     let n = bytes.len();
     let mut fg_slots = vec![colors.normal; n];
+    if n == 0 || n > MAX_HIGHLIGHT_LINE_BYTES {
+        return fg_slots;
+    }
 
     // 整行特殊规则：Diff / Log / 注释行
     let trimmed_start = line.trim_start();
@@ -277,7 +302,11 @@ pub fn build_highlighted_code_line(
         }
     } else if lang == CodeLang::Log {
         let up = line.to_ascii_uppercase();
-        if up.contains("[ERROR]") || up.contains("[CRITICAL]") || up.contains(" ERROR ") || up.contains("FATAL") {
+        if up.contains("[ERROR]")
+            || up.contains("[CRITICAL]")
+            || up.contains(" ERROR ")
+            || up.contains("FATAL")
+        {
             fg_slots.fill(hex_rgb(if pal.dark { 0xFCA5A5 } else { 0xDC2626 }));
         } else if up.contains("[WARN]") || up.contains(" WARN ") || up.contains("WARNING") {
             fg_slots.fill(hex_rgb(if pal.dark { 0xFCD34D } else { 0xB45309 }));
@@ -300,7 +329,11 @@ pub fn build_highlighted_code_line(
         while i < n {
             let b = bytes[i];
             // 行内注释
-            if b == b'/' && i + 1 < n && bytes[i + 1] == b'/' && !matches!(lang, CodeLang::Python | CodeLang::Sql) {
+            if b == b'/'
+                && i + 1 < n
+                && bytes[i + 1] == b'/'
+                && !matches!(lang, CodeLang::Python | CodeLang::Sql)
+            {
                 fg_slots[i..].fill(colors.comment);
                 break;
             }
@@ -316,7 +349,12 @@ pub fn build_highlighted_code_line(
             if b == b'#' && matches!(lang, CodeLang::Cpp | CodeLang::Rust | CodeLang::CSharp) {
                 let start = i;
                 i += 1;
-                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'[' || bytes[i] == b'!') {
+                while i < n
+                    && (bytes[i].is_ascii_alphanumeric()
+                        || bytes[i] == b'_'
+                        || bytes[i] == b'['
+                        || bytes[i] == b'!')
+                {
                     i += 1;
                 }
                 fg_slots[start..i].fill(colors.macro_attr);
@@ -391,63 +429,80 @@ pub fn build_highlighted_code_line(
         }
     }
 
-    // 2. 叠加页内查找背景高亮（安全字符边界）
-    let mut bg_slots: Vec<Option<gpui_kit::Hsla>> = vec![None; n];
-    let q_trim = find_query.trim();
-    if !q_trim.is_empty() {
-        let low_line = line.to_lowercase();
-        let low_q = q_trim.to_lowercase();
-        if low_line.len() == line.len() {
-            let mut from = 0usize;
-            let hi_bg = if is_active_match_line {
-                colors.find_active_bg
-            } else {
-                colors.find_bg
-            };
-            while from < low_line.len() {
-                let Some(rel) = low_line[from..].find(&low_q) else {
-                    break;
-                };
-                let s = from + rel;
-                let e = (s + low_q.len()).min(n);
-                if line.is_char_boundary(s) && line.is_char_boundary(e) {
-                    for slot in &mut bg_slots[s..e] {
-                        *slot = Some(hi_bg);
-                    }
-                }
-                from = e.max(from + 1);
-                while from < low_line.len() && !low_line.is_char_boundary(from) {
-                    from += 1;
-                }
-            }
-        }
+    fg_slots
+}
+
+/// 构建完整逻辑行中指定 UTF-8 安全字节切片的词法着色 + 查找高亮 `StyledText`。
+///
+/// 软折行场景下保留整行词法上下文（跨折行字符串/注释着色 100% 连续无损）；
+/// 超 4KB 巨长单行词法熔断后仍对目标切片保留页内搜索高亮，避免 O(整行) 渲染卡顿。
+pub fn build_highlighted_code_segment(
+    full_line: &str,
+    seg_range: Range<usize>,
+    lang: CodeLang,
+    find_query: &str,
+    is_active_match_line: bool,
+    pal: GpuiPalette,
+) -> StyledText {
+    let colors = syntax_colors(pal);
+    let font = gpui_kit::Font {
+        family: cached_mono_font_family(),
+        weight: FontWeight::MEDIUM,
+        ..Default::default()
+    };
+
+    let start = seg_range.start.min(full_line.len());
+    let end = seg_range.end.min(full_line.len()).max(start);
+    if start == end || !full_line.is_char_boundary(start) || !full_line.is_char_boundary(end) {
+        return StyledText::new(SharedString::from(" ")).with_runs(vec![TextRun {
+            len: 1,
+            font,
+            color: colors.normal,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }]);
     }
 
-    // 3. 合并相邻同色区间为最少 TextRun（严格在 UTF-8 字符边界切分）
+    let seg = &full_line[start..end];
+    let seg_len = seg.len();
+
+    let (fg_slice_owned, bg_slice_owned) = if full_line.len() > MAX_HIGHLIGHT_LINE_BYTES {
+        (
+            vec![colors.normal; seg_len],
+            compute_find_bg_slots(seg, find_query, is_active_match_line, colors),
+        )
+    } else {
+        let fg_all = compute_syntax_fg_slots(full_line, lang, pal, colors);
+        let bg_all = compute_find_bg_slots(full_line, find_query, is_active_match_line, colors);
+        (fg_all[start..end].to_vec(), bg_all[start..end].to_vec())
+    };
+
+    // 合并相邻同色区间为最少 TextRun（严格在 UTF-8 字符边界切分）
     let mut runs = Vec::new();
-    let mut seg_start = 0usize;
-    let mut cur_fg = fg_slots[0];
-    let mut cur_bg = bg_slots[0];
-    for (byte_idx, _) in line.char_indices().skip(1) {
-        let fg = fg_slots[byte_idx];
-        let bg = bg_slots[byte_idx];
+    let mut run_start = 0usize;
+    let mut cur_fg = fg_slice_owned[0];
+    let mut cur_bg = bg_slice_owned[0];
+    for (byte_idx, _) in seg.char_indices().skip(1) {
+        let fg = fg_slice_owned[byte_idx];
+        let bg = bg_slice_owned[byte_idx];
         if fg != cur_fg || bg != cur_bg {
             runs.push(TextRun {
-                len: byte_idx - seg_start,
+                len: byte_idx - run_start,
                 font: font.clone(),
                 color: cur_fg,
                 background_color: cur_bg,
                 underline: None,
                 strikethrough: None,
             });
-            seg_start = byte_idx;
+            run_start = byte_idx;
             cur_fg = fg;
             cur_bg = bg;
         }
     }
-    if seg_start < n {
+    if run_start < seg_len {
         runs.push(TextRun {
-            len: n - seg_start,
+            len: seg_len - run_start,
             font,
             color: cur_fg,
             background_color: cur_bg,
@@ -456,7 +511,18 @@ pub fn build_highlighted_code_line(
         });
     }
 
-    StyledText::new(SharedString::from(line.to_string())).with_runs(runs)
+    StyledText::new(SharedString::from(seg.to_string())).with_runs(runs)
+}
+
+/// 构建单行词法着色 + 页内查找高亮的 `StyledText`（单行超 4KB 自动熔断）
+pub fn build_highlighted_code_line(
+    line: &str,
+    lang: CodeLang,
+    find_query: &str,
+    is_active_match_line: bool,
+    pal: GpuiPalette,
+) -> StyledText {
+    build_highlighted_code_segment(line, 0..line.len(), lang, find_query, is_active_match_line, pal)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1004,6 +1070,7 @@ where
                                 .children(code_lines.into_iter().map(|ln| {
                                     div()
                                         .w_full()
+                                        .min_w_0()
                                         .font_family(cached_mono_font_family())
                                         .text_size(crate::typography::fpx((font_size - 0.5).max(12.0)))
                                         .line_height(crate::typography::spx(19.0))
@@ -1178,5 +1245,40 @@ mod tests {
         assert!(!text_first_strong_is_rtl("1. 中文文档自动左对齐"));
         assert!(text_first_strong_is_rtl("مرحباً بكم في Tools3000"));
         assert!(text_first_strong_is_rtl("123 العربية أولاً"));
+    }
+
+    #[test]
+    fn soft_wrapped_code_segment_preserves_syntax_and_find_highlight_context() {
+        let pal = GpuiPalette::from_tokens(true, "blue");
+        let colors = syntax_colors(pal);
+        let full = "let msg = \"prefix_part_inside_string_and_suffix_target_word\";";
+        let fg = compute_syntax_fg_slots(full, CodeLang::Rust, pal, colors);
+        let bg = compute_find_bg_slots(full, "target", true, colors);
+
+        // 字符串内部跨越折行切点仍保持 string 语义颜色
+        let suffix_pos = full.find("suffix_target_word").expect("suffix pos");
+        let target_pos = full.find("target").expect("target pos");
+        assert_eq!(fg[suffix_pos], colors.string);
+        assert_eq!(bg[target_pos], Some(colors.find_active_bg));
+
+        // 切段构建 StyledText 不 panic，含越界/空切片与超 4KB 巨长行安全降级
+        let _seg = build_highlighted_code_segment(
+            full,
+            suffix_pos..full.len(),
+            CodeLang::Rust,
+            "target",
+            true,
+            pal,
+        );
+        let _empty = build_highlighted_code_segment(full, 0..0, CodeLang::Rust, "target", false, pal);
+        let huge = format!("{}{}", "a".repeat(5000), "needle_here");
+        let _huge_seg = build_highlighted_code_segment(
+            &huge,
+            4990..huge.len(),
+            CodeLang::Plain,
+            "needle",
+            true,
+            pal,
+        );
     }
 }

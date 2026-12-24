@@ -36,7 +36,86 @@ namespace OcrComputePolicyConstants {
     inline constexpr int64_t  kSlowGpuRuntimeRecThresholdMs   = 6000;   // 少行图识别阶段耗时 >= 6000ms
     inline constexpr int64_t  kSlowGpuRuntimeTotalThresholdMs = 10000;  // 少行图端到端总耗时 >= 10000ms
     inline constexpr size_t   kSlowGpuRuntimeMaxStrips        = 4u;     // 仅针对 <= 4 条文本行的短图
+
+    // DBNet 语义 Canary 探针校验与运行时零误杀退化复检阈值（Issue #477 防回退单一事实源）
+    inline constexpr float    kDetProbeMinPeakProb            = 0.35f;  // 合成高对比文字图最低有效概率峰值
+    inline constexpr float    kDetProbeMinDynamicRange        = 0.05f;  // 最低空间动态范围 (max - min)，拦截全恒定退化概率图
+    inline constexpr float    kRuntimeCanarySuspiciousMaxProb = 0.05f;  // 运行期 0 quads 时疑似全零/静默退化的峰值上限
+    inline constexpr int      kTextContrastMinImageDim        = 24;     // 触发高对比度文字边缘特征检测的最小边长
+    inline constexpr int      kTextContrastMaxAnalysisSide    = 640;    // 降采样分析最长边上限（保障冷路径 <1ms 开销且保留小字清晰度）
+    inline constexpr int      kTextContrastMinDynamicRange    = 48;     // 灰度动态范围底线（过滤纯白/纯黑/柔和低反差背景）
+    inline constexpr int      kTextContrastStrongEdgeDelta    = 40;     // 强水平相邻明暗跳变阈值 (|I(x+1)-I(x-1)|)
+    inline constexpr int      kTextContrastMinRowTransitions  = 6;      // 单扫描行呈现文字笔画特征的最少强水平跳变次数
+    inline constexpr int      kTextContrastMinActiveRows      = 3;      // 至少具备高频文字跳变的扫描行数
+    inline constexpr float    kTextContrastMinStrongEdgeRatio = 0.0015f;// 强水平边缘像素最小全图占比
 } // namespace OcrComputePolicyConstants
+
+/// WinML 推理会话职责分类（用于统一管理模型生命周期策略）
+enum class WinMlSessionRole : uint8_t {
+    Det = 0,
+    Rec = 1,
+    Cls = 2,
+    ServerRec = 3,
+    ExtRec = 4,
+};
+
+/// 统一决策 WinML LearningModelSessionOptions::CloseModelOnSessionCreation 策略（SSOT 纯函数）：
+/// - CPU 路径 (!usingDirectMlGpu) 严禁启用 CloseModelOnSessionCreation(true) 或提前置空模型：
+///   实机验证（Issue #477, Windows Server 2022 / 无合格 DirectML GPU / RDP），提前关闭或置空模型会破坏
+///   WinML CPU 会话与模型权重生命周期，导致后续会话复取返回 nullptr 或静默产出全 0 概率图。
+/// - DirectML GPU 路径同样必须保持模型打开，以支持多档固定形状分桶按需编译、LRU 驱逐重建以及
+///   GPU 失败时无缝回退至 CPU 会话（如 ServerRec GPU -> CPU 回退）。
+/// - 物理与虚拟内存回收统一由 120s 闲置自动卸载、独立 OCR Worker 进程退出及 ~WinMlContext() 先 Session 后 Model
+///   逆序析构机制保障，绝不以破坏正确性换取瞬时内存。
+[[nodiscard]] inline constexpr bool shouldCloseWinMlModelOnSessionCreation(
+    bool usingDirectMlGpu,
+    WinMlSessionRole role) noexcept {
+    (void)usingDirectMlGpu;
+    (void)role;
+    return false;
+}
+
+/// 判断有限非空 DBNet 概率图是否退化为无空间对比度的恒定常量图（例如全 0.0 或全 0.85/1.0）
+[[nodiscard]] inline constexpr bool isDegenerateConstantDetProbMap(
+    const DetProbMapDiagnostics& diag) noexcept {
+    return !diag.isEmpty && !diag.hasNonFinite &&
+           diag.dynamicRange() < OcrComputePolicyConstants::kDetProbeMinDynamicRange;
+}
+
+/// 运行时 0 quads 零误杀哨兵动作
+enum class RuntimeZeroQuadAction : uint8_t {
+    None = 0,
+    RunOneShotCanaryRecheck = 1,
+    ImmediateBackendFault = 2,
+};
+
+/// 评估 WinML 生产检测产出 0 quads 时的运行时兜底动作（纯函数，零误杀）：
+/// - 非 WinML 后端（OpenCV DNN）直接返回 None；
+/// - 概率图为空或含 NaN/Inf 时，无论输入内容为何均属于物理不合法输出，立即返回 ImmediateBackendFault；
+/// - 空白/纯色/渐变图（inputHasStrongTextContrast == false）绝不触发复检或拉黑，返回 None；
+/// - 高对比度含文字边缘特征图出现疑似全零或恒定退化概率图且本调用尚未复检过时，返回 RunOneShotCanaryRecheck，
+///   由确定性合成文字 Canary 图裁决引擎健康状态（健康则保留 WinML 零误杀，故障则无缝自动降级 OpenCV DNN）。
+[[nodiscard]] inline constexpr RuntimeZeroQuadAction evaluateRuntimeZeroQuadGuard(
+    bool usingWinMl,
+    bool inputHasStrongTextContrast,
+    const DetProbMapDiagnostics& diag,
+    bool canaryAlreadyCheckedInCall) noexcept {
+    if (!usingWinMl) {
+        return RuntimeZeroQuadAction::None;
+    }
+    if (diag.isEmpty || diag.hasNonFinite) {
+        return RuntimeZeroQuadAction::ImmediateBackendFault;
+    }
+    if (canaryAlreadyCheckedInCall || !inputHasStrongTextContrast) {
+        return RuntimeZeroQuadAction::None;
+    }
+    const bool suspiciousZeroOrFlat =
+        (diag.maxVal <= OcrComputePolicyConstants::kRuntimeCanarySuspiciousMaxProb) ||
+        isDegenerateConstantDetProbMap(diag);
+    return suspiciousZeroOrFlat
+        ? RuntimeZeroQuadAction::RunOneShotCanaryRecheck
+        : RuntimeZeroQuadAction::None;
+}
 
 /// 探针期是否触发 CPU 基准对比测速（常规健康 GPU 编译 < 6s 且推理 < 2.5s 时零额外开销）
 [[nodiscard]] inline constexpr bool isGpuProbeSlowCandidate(

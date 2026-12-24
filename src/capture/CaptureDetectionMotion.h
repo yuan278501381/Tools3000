@@ -66,12 +66,21 @@ inline constexpr double kFastSweepIdleSettleMs = 20.0;        // 鼠标完全停
 inline constexpr double kVelocityDecayWindowMs = 80.0;        // 超过 80ms 无移动则认为瞬时速率已衰减归零
 inline constexpr double kVelocityResetGapMs = 120.0;          // 两次采样间隔 > 120ms 时直接重启测速基线
 
-// 第 3 层 (#403)：温和悬停时间防抖 (40ms Hover Debounce) 与滚轮层级短距锁定滞回 (12 DIP)
+// 第 3 层 (#403 / #476)：温和悬停时间防抖 (40ms Hover Debounce)、像素空间死区 (4 DIP) 与滚轮层级短距锁定滞回 (12 DIP)
 inline constexpr UINT kHoverProbeDebounceMs = 40u;
 inline constexpr float kHoverDebounceSpeedDipPerSec = 420.0f;
-inline constexpr float kHoverMicroJitterDip = 3.0f;
+inline constexpr float kHoverMicroJitterDip = 4.0f;
+inline constexpr float kSpatialDeadzoneDip = 4.0f;
 inline constexpr float kHierarchyUnlockDistanceDip = 12.0f;
 inline constexpr int kHierarchyLockGuardMarginDip = 6;
+
+// 第 4 层 (#476)：多层级边界迟滞抗抖滤波器（专治视频网站卡片嵌套层 A->B->A 频闪，兄弟卡片 0ms 瞬切）
+inline constexpr double kOscillationGuardWindowMs = 150.0;
+inline constexpr double kOscillationNearCoincidentIoU = 0.85;
+inline constexpr double kOscillationNestedContainmentThreshold = 0.85;
+inline constexpr double kOscillationSiblingDisjointIoU = 0.25;
+inline constexpr double kOscillationPrevMatchIoU = 0.85;
+inline constexpr float kOscillationBoundaryMarginDip = 6.0f;
 
 enum class CursorDetectionAction {
     ApplySyncImmediately,
@@ -231,19 +240,22 @@ struct CursorVelocityTracker {
     return (containedRatio >= kExpansionContainmentThreshold) || isCoarseOrContainer;
 }
 
-/// 仲裁单次候选提交：同顶层窗口内从精细控件大幅扩张跌入容器/文档区时走 135ms 缝隙桥接滞后，
+/// 仲裁单次候选提交：同顶层窗口内从精细控件大幅扩张跌入容器/文档区时走缝隙桥接滞后，
 /// 跨窗切换、首帧无框、进入更小控件或同级兄弟元素切换全部 0ms 立即提交。
 [[nodiscard]] inline RefinedCandidateDecision decideRefinedCandidateCommit(
     bool sameTopWindow,
     const RECT& currentRect,
-    const std::vector<DetectedElementCandidate>& nextCandidates) noexcept {
+    const std::vector<DetectedElementCandidate>& nextCandidates,
+    std::size_t selectedIndex = 0) noexcept {
     if (!sameTopWindow || nextCandidates.empty()) {
         return RefinedCandidateDecision::ApplyImmediately;
     }
     if (currentRect.right <= currentRect.left || currentRect.bottom <= currentRect.top) {
         return RefinedCandidateDecision::ApplyImmediately;
     }
-    const RECT& nextRect = nextCandidates.front().rect;
+    const std::size_t idx = (selectedIndex < nextCandidates.size()) ? selectedIndex : 0;
+    const DetectedElementCandidate& chosen = nextCandidates[idx];
+    const RECT& nextRect = chosen.rect;
     const bool sameRect =
         std::abs(currentRect.left - nextRect.left) <= 2 &&
         std::abs(currentRect.top - nextRect.top) <= 2 &&
@@ -252,7 +264,7 @@ struct CursorVelocityTracker {
     if (sameRect) {
         return RefinedCandidateDecision::ApplyImmediately;
     }
-    if (isSignificantExpansionFallback(currentRect, nextCandidates.front())) {
+    if (isSignificantExpansionFallback(currentRect, chosen)) {
         return RefinedCandidateDecision::DeferExpansionDwell;
     }
     return RefinedCandidateDecision::ApplyImmediately;
@@ -407,6 +419,204 @@ struct CursorVelocityTracker {
     }
     return false;
 }
+
+/// 第 1 层 (#476)：像素空间死区判定（约 4 DIP 按 DPI 缩放）：
+/// 仅当光标仍位于当前锁定高亮框内部、且相对上次真实探测点位移 < 4 DIP 时复用当前锁定框；
+/// 一旦光标滑出当前锁定框边界，即使仅位移 1~2px 也立即解除死区触发新探测，绝不黏滞卡手。
+[[nodiscard]] inline bool isWithinDetectionSpatialDeadzone(
+    POINT currentScreenPt,
+    POINT lastProbedScreenPt,
+    POINT currentClientPt,
+    const RECT& activeDetectedRect,
+    bool hasDetectedHierarchy,
+    float dpiScale) noexcept {
+    if (!hasDetectedHierarchy ||
+        lastProbedScreenPt.x == INT_MIN || lastProbedScreenPt.y == INT_MIN) {
+        return false;
+    }
+    if (activeDetectedRect.right <= activeDetectedRect.left ||
+        activeDetectedRect.bottom <= activeDetectedRect.top) {
+        return false;
+    }
+    if (PtInRect(&activeDetectedRect, currentClientPt) == FALSE) {
+        return false;
+    }
+    const float scale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 5.0f);
+    const double deadzonePx = static_cast<double>(kSpatialDeadzoneDip * scale);
+    const double dx = static_cast<double>(currentScreenPt.x - lastProbedScreenPt.x);
+    const double dy = static_cast<double>(currentScreenPt.y - lastProbedScreenPt.y);
+    return std::hypot(dx, dy) < deadzonePx;
+}
+
+namespace oscillation_detail {
+
+[[nodiscard]] inline int64_t rectArea64(const RECT& r) noexcept {
+    if (r.right <= r.left || r.bottom <= r.top) return 0;
+    return static_cast<int64_t>(r.right - r.left) * static_cast<int64_t>(r.bottom - r.top);
+}
+
+[[nodiscard]] inline int maxEdgeDiff(const RECT& a, const RECT& b) noexcept {
+    const int dl = std::abs(static_cast<int>(a.left - b.left));
+    const int dt = std::abs(static_cast<int>(a.top - b.top));
+    const int dr = std::abs(static_cast<int>(a.right - b.right));
+    const int db = std::abs(static_cast<int>(a.bottom - b.bottom));
+    return (std::max)((std::max)(dl, dt), (std::max)(dr, db));
+}
+
+[[nodiscard]] inline int64_t intersectArea64(const RECT& a, const RECT& b) noexcept {
+    const LONG l = (std::max)(a.left, b.left);
+    const LONG t = (std::max)(a.top, b.top);
+    const LONG r = (std::min)(a.right, b.right);
+    const LONG bm = (std::min)(a.bottom, b.bottom);
+    if (r <= l || bm <= t) return 0;
+    return static_cast<int64_t>(r - l) * static_cast<int64_t>(bm - t);
+}
+
+[[nodiscard]] inline double iou64(const RECT& a, const RECT& b) noexcept {
+    const int64_t aa = rectArea64(a);
+    const int64_t ab = rectArea64(b);
+    if (aa <= 0 || ab <= 0) return 0.0;
+    const int64_t inter = intersectArea64(a, b);
+    if (inter <= 0) return 0.0;
+    const int64_t uni = aa + ab - inter;
+    return uni > 0 ? static_cast<double>(inter) / static_cast<double>(uni) : 0.0;
+}
+
+[[nodiscard]] inline double minContainment64(const RECT& a, const RECT& b) noexcept {
+    const int64_t aa = rectArea64(a);
+    const int64_t ab = rectArea64(b);
+    const int64_t minA = (std::min)(aa, ab);
+    if (minA <= 0) return 0.0;
+    return static_cast<double>(intersectArea64(a, b)) / static_cast<double>(minA);
+}
+
+}  // namespace oscillation_detail
+
+enum class OscillationFilterDecision {
+    Accept,
+    HoldCurrent,
+};
+
+struct OscillationFilterInput {
+    std::uintptr_t topHwndKey = 0;
+    RECT candidateRect{};
+    POINT cursorClientPt{0, 0};
+    POINT cursorScreenPt{0, 0};
+    float dpiScale = 1.0f;
+    double nowMs = 0.0;
+    bool isUserHierarchySwitch = false;
+};
+
+/// 第 3 层 (#476)：多层级边界迟滞抗抖状态机（零 Win32 全局依赖，100% 确定性可单测）
+/// 专治爱奇艺/优酷/B站等视频卡片内嵌套容器（卡片/封面/悬浮遮罩/角标）之间的 A->B->A 高频闪烁；
+/// 移向独立兄弟卡片、移出当前框或用户主动按 Tab/滚轮切换层级时 0ms 瞬切，绝不黏滞。
+struct DetectionOscillationFilter {
+    bool hasCurrent = false;
+    RECT currentRect{};
+    bool hasPrev = false;
+    RECT prevRect{};
+    double lastSwitchMs = 0.0;
+    POINT lastSwitchScreenPt{INT_MIN, INT_MIN};
+    std::uintptr_t lastTopHwndKey = 0;
+
+    void reset() noexcept {
+        hasCurrent = false;
+        currentRect = {};
+        hasPrev = false;
+        prevRect = {};
+        lastSwitchMs = 0.0;
+        lastSwitchScreenPt = {INT_MIN, INT_MIN};
+        lastTopHwndKey = 0;
+    }
+
+    [[nodiscard]] OscillationFilterDecision evaluate(const OscillationFilterInput& in) const noexcept {
+        using namespace oscillation_detail;
+        if (in.isUserHierarchySwitch || !hasCurrent) {
+            return OscillationFilterDecision::Accept;
+        }
+        if (rectArea64(currentRect) <= 0 || rectArea64(in.candidateRect) <= 0) {
+            return OscillationFilterDecision::Accept;
+        }
+        if (in.topHwndKey != lastTopHwndKey) {
+            return OscillationFilterDecision::Accept;
+        }
+        // 光标已滑出当前锁定框（例如移往相邻兄弟卡片）-> 0 延迟立刻瞬切
+        if (PtInRect(&currentRect, in.cursorClientPt) == FALSE) {
+            return OscillationFilterDecision::Accept;
+        }
+        // 完全相同的矩形无任何视觉跳变，直接放行；1~2px 内缩遮罩边框抖动交由下方近重合迟滞护栏拦截
+        if (maxEdgeDiff(currentRect, in.candidateRect) == 0) {
+            return OscillationFilterDecision::Accept;
+        }
+
+        const double iou = iou64(currentRect, in.candidateRect);
+        const double containment = minContainment64(currentRect, in.candidateRect);
+
+        // 无重叠 / 低重合的独立兄弟区域 -> 0 延迟立刻瞬切
+        if (iou <= kOscillationSiblingDisjointIoU &&
+            containment < kOscillationNestedContainmentThreshold) {
+            return OscillationFilterDecision::Accept;
+        }
+
+        const double elapsedMs = (in.nowMs >= lastSwitchMs) ? (in.nowMs - lastSwitchMs) : 0.0;
+        const bool withinGuardWindow = (lastSwitchMs > 0.0 && elapsedMs < kOscillationGuardWindowMs);
+
+        // 规则 A：A -> B -> A 往返振荡抑制（短窗口内跳回刚离开的重叠父/子框）
+        if (withinGuardWindow && hasPrev) {
+            const bool returnsToPrev =
+                iou64(in.candidateRect, prevRect) >= kOscillationPrevMatchIoU ||
+                maxEdgeDiff(in.candidateRect, prevRect) <= 4;
+            const bool prevOverlappedCur =
+                iou64(currentRect, prevRect) >= 0.45 ||
+                minContainment64(currentRect, prevRect) >= kOscillationNestedContainmentThreshold;
+            if (returnsToPrev && prevOverlappedCur) {
+                return OscillationFilterDecision::HoldCurrent;
+            }
+        }
+
+        // 规则 B：近乎重合的叠层（如视频封面图 vs 悬浮预览/播放遮罩，IoU > 0.85），
+        // 且光标仍落在当前框内并在窄边界迟滞带内微移 -> 保持稳定框不跳闪
+        const float scale = std::clamp(in.dpiScale > 0.0f ? in.dpiScale : 1.0f, 1.0f, 5.0f);
+        const double marginPx = static_cast<double>(kOscillationBoundaryMarginDip * scale);
+        if (iou > kOscillationNearCoincidentIoU) {
+            const bool smallMove =
+                lastSwitchScreenPt.x != INT_MIN &&
+                std::hypot(static_cast<double>(in.cursorScreenPt.x - lastSwitchScreenPt.x),
+                           static_cast<double>(in.cursorScreenPt.y - lastSwitchScreenPt.y)) <= marginPx;
+            const bool insideBoth = (PtInRect(&in.candidateRect, in.cursorClientPt) != FALSE);
+            if (withinGuardWindow || smallMove || insideBoth) {
+                return OscillationFilterDecision::HoldCurrent;
+            }
+        }
+
+        // 规则 C：强包含嵌套层（卡片容器 <-> 封面/遮罩/角标）在短窗口内连续跳变 -> 保持当前框防闪
+        if (withinGuardWindow && containment >= kOscillationNestedContainmentThreshold) {
+            return OscillationFilterDecision::HoldCurrent;
+        }
+
+        return OscillationFilterDecision::Accept;
+    }
+
+    void recordCommit(std::uintptr_t topHwndKey,
+                      const RECT& committedRect,
+                      POINT screenPt,
+                      double nowMs,
+                      bool resetHistory = false) noexcept {
+        using namespace oscillation_detail;
+        if (resetHistory || !hasCurrent || topHwndKey != lastTopHwndKey) {
+            hasPrev = false;
+            prevRect = {};
+        } else if (maxEdgeDiff(currentRect, committedRect) > 2) {
+            prevRect = currentRect;
+            hasPrev = true;
+        }
+        currentRect = committedRect;
+        hasCurrent = (rectArea64(committedRect) > 0);
+        lastTopHwndKey = topHwndKey;
+        lastSwitchMs = nowMs;
+        lastSwitchScreenPt = screenPt;
+    }
+};
 
 }  // namespace tools3000::capture
 

@@ -157,6 +157,11 @@ std::optional<GestureAction> resolveEffectiveAction(
     const std::optional<GestureProfile>& globalProfile,
     const std::string& gestureCode);
 
+/// 一次性安全迁移（Issue #481）：仅当已保存的 "browser" Profile 仍包含旧出厂误覆写的
+/// `D-R -> SendKeys Ctrl+V (粘贴/Paste)` 时将其移除，让浏览器 D-R 自然继承全局默认的「关闭标签页」；
+/// 绝不误删用户自己修改或重新绑定的任何 D-R 规则。
+bool migrateLegacyBrowserProfileDR(GestureProfile& browserProfile);
+
 }  // namespace tools3000::gesture
 
 #endif  // TOOLS3000_GESTURE_GESTUREPROFILE_H

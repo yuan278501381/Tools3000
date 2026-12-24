@@ -2152,9 +2152,9 @@ bool savePinnedImage(HWND owner, const cv::Mat& image, std::string_view noteUtf8
     const std::wstring defaultName = tools3000::core::WinUtils::utf8ToWstring(
         PinFileNamingPolicy::buildPinExportFilename(
             noteUtf8,
-            cfg.get<std::string>("/capture/saveAsFilenameTemplate", "Tools3000_{datetime}"),
-            cfg.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}"),
-            "Tools3000", "png"));
+            loadConfiguredSaveAsFilenameTemplate(cfg),
+            cfg.get<std::string>(kCaptureFilenameTemplateConfigKey, kDefaultCaptureFilenameTemplate),
+            "Tools3000", "png", {}, {}, image.cols, image.rows));
 
     tools3000::core::FileDialogRequest req;
     req.mode = tools3000::core::FileDialogMode::SaveFile;

@@ -53,6 +53,7 @@ void renderEraserAndBrushCursorOverlay(ID2D1RenderTarget* rt,
         state.isAdjustingSelection ||
         state.isDraggingToolbar ||
         state.isSizeMenuOpen ||
+        state.aspectRatioPopup.visible ||
         state.dropdownMenu.type != DropdownType::None ||
         state.stylePopover.type != StylePopoverType::None ||
         state.sliderPopup.type != SliderPopupType::None ||
@@ -235,27 +236,17 @@ void CaptureRenderer::drawDynamicMagnifier(CaptureState& state) {
     }
 
     if (clipGeo) {
-        ComPtr<ID2D1Layer> layer;
-        if (SUCCEEDED(m_renderTarget->CreateLayer(layer.GetAddressOf())) && layer) {
+        if (!m_loupeClipLayer) {
+            m_renderTarget->CreateLayer(m_loupeClipLayer.GetAddressOf());
+        }
+        if (m_loupeClipLayer) {
             m_renderTarget->PushLayer(D2D1::LayerParameters(
-                D2D1::InfiniteRect(), clipGeo.Get(),
+                dstRect, clipGeo.Get(),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 D2D1::IdentityMatrix(),
-                1.0f, nullptr, D2D1_LAYER_OPTIONS_NONE), layer.Get());
+                1.0f, nullptr, D2D1_LAYER_OPTIONS_NONE), m_loupeClipLayer.Get());
 
-            if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
-                drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
-                                dstRect, srcRect, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, true);
-            } else if (m_screenBitmap) {
-                ComPtr<ID2D1DeviceContext> d2dDc;
-                if (SUCCEEDED(m_renderTarget.As(&d2dDc)) && d2dDc) {
-                    d2dDc->DrawBitmap(m_screenBitmap.Get(), &dstRect, 1.0f,
-                                      D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &srcRect);
-                } else {
-                    m_renderTarget->DrawBitmap(m_screenBitmap.Get(), dstRect, 1.0f,
-                                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, srcRect);
-                }
-            }
+            drawScreenSubRegion(dstRect, srcRect, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, true);
             m_renderTarget->PopLayer();
         }
 
@@ -317,7 +308,7 @@ void CaptureRenderer::drawSelectionLoupe(float cx, float cy, CaptureState& state
     const float totalH = loupeBoxH + panelH;
     const float outerRadius = 12.0f * scale;
 
-    auto size = m_renderTarget->GetSize();
+    auto size = logicalCanvasSize();
     D2D1_RECT_F monRect{}, workRect{};
     resolveMonitorBoundsInCanvas(cx, cy, size, monRect, workRect);
     const D2D1_RECT_F hostRect =
@@ -352,36 +343,36 @@ void CaptureRenderer::drawSelectionLoupe(float cx, float cy, CaptureState& state
     float lx = fullLoupeRect.left;
     float ly = fullLoupeRect.top;
 
-    // 0. 轻盈向下自然微投影（仅在底部提供柔和悬浮层次，杜绝四周浓黑阴影包裹）
-    ComPtr<ID2D1SolidColorBrush> shadowOuter, shadowInner;
-    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.08f), shadowOuter.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f), shadowInner.GetAddressOf());
-    if (shadowOuter) {
+    // 0. 轻盈向下自然微投影（复用会话级共享画刷，0 每帧 Brush 创建）
+    if (m_loupeShadowOuterBrush) {
         D2D1_RECT_F s1 = D2D1::RectF(fullLoupeRect.left - 1.2f * scale, fullLoupeRect.top + 3.0f * scale,
                                      fullLoupeRect.right + 1.2f * scale, fullLoupeRect.bottom + 6.0f * scale);
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(s1, outerRadius + 1.2f * scale, outerRadius + 1.2f * scale), shadowOuter.Get());
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(s1, outerRadius + 1.2f * scale, outerRadius + 1.2f * scale), m_loupeShadowOuterBrush.Get());
     }
-    if (shadowInner) {
+    if (m_loupeShadowInnerBrush) {
         D2D1_RECT_F s2 = D2D1::RectF(fullLoupeRect.left, fullLoupeRect.top + 1.5f * scale,
                                      fullLoupeRect.right, fullLoupeRect.bottom + 3.0f * scale);
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(s2, outerRadius, outerRadius), shadowInner.Get());
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(s2, outerRadius, outerRadius), m_loupeShadowInnerBrush.Get());
     }
 
-    // 启用圆角几何裁剪层，使上半区像素网格与下半区信息舱融合为一体式圆角微晶光学舱
+    // 复用会话级 m_loupeClipLayer 圆角几何裁剪层，彻底消灭每帧 GPU 离屏层新建/销毁开销
     ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
-    ComPtr<ID2D1Layer> clipLayer;
     bool pushedClip = false;
     if (m_d2dFactory &&
         SUCCEEDED(m_d2dFactory->CreateRoundedRectangleGeometry(
             D2D1::RoundedRect(fullLoupeRect, outerRadius, outerRadius), clipGeo.GetAddressOf())) &&
-        clipGeo &&
-        SUCCEEDED(m_renderTarget->CreateLayer(clipLayer.GetAddressOf())) && clipLayer) {
-        m_renderTarget->PushLayer(
-            D2D1::LayerParameters(fullLoupeRect, clipGeo.Get(),
-                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(),
-                1.0f, nullptr, D2D1_LAYER_OPTIONS_NONE),
-            clipLayer.Get());
-        pushedClip = true;
+        clipGeo) {
+        if (!m_loupeClipLayer) {
+            m_renderTarget->CreateLayer(m_loupeClipLayer.GetAddressOf());
+        }
+        if (m_loupeClipLayer) {
+            m_renderTarget->PushLayer(
+                D2D1::LayerParameters(fullLoupeRect, clipGeo.Get(),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(),
+                    1.0f, nullptr, D2D1_LAYER_OPTIONS_NONE),
+                m_loupeClipLayer.Get());
+            pushedClip = true;
+        }
     }
 
     D2D1_RECT_F dst = D2D1::RectF(lx, ly, lx + loupeBoxW, ly + loupeBoxH);
@@ -389,87 +380,74 @@ void CaptureRenderer::drawSelectionLoupe(float cx, float cy, CaptureState& state
     float srcHalfY = gridCountY / 2.0f;
     D2D1_RECT_F src = D2D1::RectF(cx - srcHalfX, cy - srcHalfY, cx + srcHalfX, cy + srcHalfY);
 
-    if (m_screenBitmap) {
-        m_renderTarget->DrawBitmap(m_screenBitmap.Get(), dst, 1.0f,
-            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, src);
-    } else if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
-        ComPtr<ID2D1SolidColorBrush> oobBrush;
-        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), oobBrush.GetAddressOf());
-        if (oobBrush) {
-            m_renderTarget->FillRectangle(dst, oobBrush.Get());
-        }
-        drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
-                        dst, src, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, false);
+    if (m_blackBrush) {
+        m_renderTarget->FillRectangle(dst, m_blackBrush.Get());
     }
+    drawScreenSubRegion(dst, src, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, false);
 
-    // 1. 细腻半透明像素网格线
-    ComPtr<ID2D1SolidColorBrush> gridBrush;
-    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.76f, 0.80f, 0.86f, 0.24f), gridBrush.GetAddressOf());
-    if (gridBrush) {
-        for (int i = 0; i <= gridCountY; ++i) {
-            float lineOffset = i * zoom * scale;
-            m_renderTarget->DrawLine(D2D1::Point2F(lx, ly + lineOffset), D2D1::Point2F(lx + loupeBoxW, ly + lineOffset), gridBrush.Get(), 0.75f);
-        }
-        for (int i = 0; i <= gridCountX; ++i) {
-            float lineOffset = i * zoom * scale;
-            m_renderTarget->DrawLine(D2D1::Point2F(lx + lineOffset, ly), D2D1::Point2F(lx + lineOffset, ly + loupeBoxH), gridBrush.Get(), 0.75f);
+    // 1. 细腻半透明像素网格线（单次预烘焙纹理 DrawBitmap 替代 42 次逐行 DrawLine）
+    if (m_loupeGridBitmap && std::abs(m_loupeGridScale - scale) < 0.01f) {
+        m_renderTarget->DrawBitmap(m_loupeGridBitmap.Get(), dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    } else {
+        ComPtr<ID2D1SolidColorBrush> gridBrush;
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.76f, 0.80f, 0.86f, 0.24f), gridBrush.GetAddressOf());
+        if (gridBrush) {
+            for (int i = 0; i <= gridCountY; ++i) {
+                float lineOffset = i * zoom * scale;
+                m_renderTarget->DrawLine(D2D1::Point2F(lx, ly + lineOffset), D2D1::Point2F(lx + loupeBoxW, ly + lineOffset), gridBrush.Get(), 0.75f);
+            }
+            for (int i = 0; i <= gridCountX; ++i) {
+                float lineOffset = i * zoom * scale;
+                m_renderTarget->DrawLine(D2D1::Point2F(lx + lineOffset, ly), D2D1::Point2F(lx + lineOffset, ly + loupeBoxH), gridBrush.Get(), 0.75f);
+            }
         }
     }
 
-    // 2. 中心十字柔雾紫晶准星带
-    ComPtr<ID2D1SolidColorBrush> loupeCrosshair;
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeCrosshairBand, loupeCrosshair.GetAddressOf());
-
+    // 2. 中心十字柔雾紫晶准星带（复用预创建画刷）
     float pixelSz = zoom * scale;
     float mcx = lx + (gridCountX / 2) * pixelSz;
     float mcy = ly + (gridCountY / 2) * pixelSz;
 
-    if (loupeCrosshair) {
-        m_renderTarget->FillRectangle(D2D1::RectF(mcx, ly, mcx + pixelSz, mcy), loupeCrosshair.Get());
-        m_renderTarget->FillRectangle(D2D1::RectF(mcx, mcy + pixelSz, mcx + pixelSz, ly + loupeBoxH), loupeCrosshair.Get());
-        m_renderTarget->FillRectangle(D2D1::RectF(lx, mcy, mcx, mcy + pixelSz), loupeCrosshair.Get());
-        m_renderTarget->FillRectangle(D2D1::RectF(mcx + pixelSz, mcy, lx + loupeBoxW, mcy + pixelSz), loupeCrosshair.Get());
+    if (m_loupeCrosshairBrush) {
+        m_renderTarget->FillRectangle(D2D1::RectF(mcx, ly, mcx + pixelSz, mcy), m_loupeCrosshairBrush.Get());
+        m_renderTarget->FillRectangle(D2D1::RectF(mcx, mcy + pixelSz, mcx + pixelSz, ly + loupeBoxH), m_loupeCrosshairBrush.Get());
+        m_renderTarget->FillRectangle(D2D1::RectF(lx, mcy, mcx, mcy + pixelSz), m_loupeCrosshairBrush.Get());
+        m_renderTarget->FillRectangle(D2D1::RectF(mcx + pixelSz, mcy, lx + loupeBoxW, mcy + pixelSz), m_loupeCrosshairBrush.Get());
     }
 
-    // 3. 基础画刷定义（高通透曜石纯黑信息舱 + 100% 纯白高对比度文字与实心键帽）
-    ComPtr<ID2D1SolidColorBrush> whiteBrush, blackBrush, whiteTextBrush, secondaryTextBrush, tagAccentBrush, loupePanelBrush;
-    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), whiteBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.94f), blackBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupePrimaryText, whiteTextBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeSecondaryText, secondaryTextBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupePrimaryText, tagAccentBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeInfoBg, loupePanelBrush.GetAddressOf());
+    ID2D1SolidColorBrush* whiteBrush = m_whiteBrush.Get();
+    ID2D1SolidColorBrush* blackBrush = m_blackBrush.Get();
+    ID2D1SolidColorBrush* whiteTextBrush = m_loupePrimaryTextBrush.Get();
+    ID2D1SolidColorBrush* secondaryTextBrush = m_loupeSecondaryTextBrush.Get();
+    ID2D1SolidColorBrush* tagAccentBrush = m_loupePrimaryTextBrush.Get();
+    ID2D1SolidColorBrush* loupePanelBrush = m_loupeInfoBgBrush.Get();
 
     // 4. 中心单像素目标双层高反差锁定框
     if (whiteBrush && blackBrush) {
         D2D1_RECT_F centerCell = D2D1::RectF(mcx, mcy, mcx + pixelSz, mcy + pixelSz);
-        m_renderTarget->DrawRectangle(centerCell, blackBrush.Get(), 2.2f);
-        m_renderTarget->DrawRectangle(centerCell, whiteBrush.Get(), 1.25f);
+        m_renderTarget->DrawRectangle(centerCell, blackBrush, 2.2f);
+        m_renderTarget->DrawRectangle(centerCell, whiteBrush, 1.25f);
     }
 
-    // 5. 下半区高对比曜石纯黑信息舱（与左下角快捷键 HUD 家族统一，明亮清脆）
+    // 5. 下半区高对比曜石纯黑信息舱
     D2D1_RECT_F panelRect = D2D1::RectF(lx, ly + loupeBoxH, lx + loupeBoxW, ly + totalH);
     if (loupePanelBrush) {
-        m_renderTarget->FillRectangle(panelRect, loupePanelBrush.Get());
+        m_renderTarget->FillRectangle(panelRect, loupePanelBrush);
     }
 
     // 上下半区交界处：微晶亮白发丝分隔线
-    ComPtr<ID2D1SolidColorBrush> seamHairline;
-    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f), seamHairline.GetAddressOf());
-    if (seamHairline) {
+    if (m_loupeSeamBrush) {
         m_renderTarget->DrawLine(
             D2D1::Point2F(dst.left, dst.bottom),
             D2D1::Point2F(dst.right, dst.bottom),
-            seamHairline.Get(), 1.0f * scale);
+            m_loupeSeamBrush.Get(), 1.0f * scale);
     }
 
-    // 6. 三行大气仪表排版（色晶+色值+格式徽章 / 坐标 / 纯白实心键帽引导栏）
+    // 6. 三行大气仪表排版（按当前激活色值格式单次格式化，0 冗余色域换算与堆分配）
     IDWriteTextFormat* primaryFmt = m_hudPrimaryFormat ? m_hudPrimaryFormat.Get() : m_infoTextFormat.Get();
     IDWriteTextFormat* badgeFmt = m_hudBadgeFormat ? m_hudBadgeFormat.Get() : m_infoTextFormat.Get();
     if (hasColor && primaryFmt && badgeFmt && m_dwriteFactory) {
-        auto formats = getAllColorFormats(r, g, b);
-        size_t curIdx = static_cast<size_t>(state.colorFormat) % formats.size();
-        const auto& curEntry = formats[curIdx];
+        const auto curEntry = formatSingleColorFormat(state.colorFormat, r, g, b);
 
         const float padX = 10.0f * scale;
         const float innerLeft = lx + padX;
@@ -483,13 +461,12 @@ void CaptureRenderer::drawSelectionLoupe(float cx, float cy, CaptureState& state
         const float swatchTop = row1Top + (row1H - swatchSz) * 0.5f;
         const D2D1_RECT_F swatchRect = D2D1::RectF(innerLeft, swatchTop, innerLeft + swatchSz, swatchTop + swatchSz);
 
-        ComPtr<ID2D1SolidColorBrush> colorBox, swatchBorder;
+        ComPtr<ID2D1SolidColorBrush> colorBox;
         m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, 1.0f), colorBox.GetAddressOf());
-        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.42f), swatchBorder.GetAddressOf());
         if (colorBox) {
             auto swatchRounded = D2D1::RoundedRect(swatchRect, 4.5f * scale, 4.5f * scale);
             m_renderTarget->FillRoundedRectangle(swatchRounded, colorBox.Get());
-            if (swatchBorder) m_renderTarget->DrawRoundedRectangle(swatchRounded, swatchBorder.Get(), 1.0f * scale);
+            if (m_loupeSwatchBorderBrush) m_renderTarget->DrawRoundedRectangle(swatchRounded, m_loupeSwatchBorderBrush.Get(), 1.0f * scale);
         }
 
         // 右侧格式标签小胶囊 (HEX / RGB / HSL...)
@@ -498,14 +475,11 @@ void CaptureRenderer::drawSelectionLoupe(float cx, float cy, CaptureState& state
         const float tagH = 18.0f * scale;
         const float tagTop = row1Top + (row1H - tagH) * 0.5f;
         const D2D1_RECT_F tagRect = D2D1::RectF(innerRight - tagW, tagTop, innerRight, tagTop + tagH);
-        ComPtr<ID2D1SolidColorBrush> tagBg, tagBorder;
-        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f), tagBg.GetAddressOf());
-        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f), tagBorder.GetAddressOf());
-        if (tagBg) m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(tagRect, 4.5f * scale, 4.5f * scale), tagBg.Get());
-        if (tagBorder) m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(tagRect, 4.5f * scale, 4.5f * scale), tagBorder.Get(), 0.9f * scale);
+        if (m_loupeTagBgBrush) m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(tagRect, 4.5f * scale, 4.5f * scale), m_loupeTagBgBrush.Get());
+        if (m_loupeTagBorderBrush) m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(tagRect, 4.5f * scale, 4.5f * scale), m_loupeTagBorderBrush.Get(), 0.9f * scale);
         if (tagAccentBrush) {
             TextFormatScope scope(badgeFmt, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            m_renderTarget->DrawTextW(tagStr.c_str(), static_cast<UINT32>(tagStr.size()), badgeFmt, tagRect, tagAccentBrush.Get());
+            m_renderTarget->DrawTextW(tagStr.c_str(), static_cast<UINT32>(tagStr.size()), badgeFmt, tagRect, tagAccentBrush);
         }
 
         // 色值文本（长格式如 CMYK / RGBA 自动平滑使用紧凑字号，确保单行零折行零截断）
@@ -518,7 +492,7 @@ void CaptureRenderer::drawSelectionLoupe(float cx, float cy, CaptureState& state
             TextFormatScope scope(valFmt, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
             m_renderTarget->DrawTextW(
                 valStr.c_str(), static_cast<UINT32>(valStr.size()), valFmt,
-                valRect, whiteTextBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                valRect, whiteTextBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
 
         // 第 2 行：精准像素坐标
@@ -530,10 +504,10 @@ void CaptureRenderer::drawSelectionLoupe(float cx, float cy, CaptureState& state
             m_renderTarget->DrawTextW(
                 coordText.c_str(), static_cast<UINT32>(coordText.size()), badgeFmt,
                 D2D1::RectF(innerLeft, row2Top, innerLeft + innerW, row2Top + row2H),
-                secondaryTextBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                secondaryTextBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
 
-        // 第 3 行：PixPin 同款 100% 纯白实心圆角小键帽 + 纯白清晰说明 / 复制成功翡翠绿胶囊
+        // 第 3 行：纯白实心圆角小键帽 + 纯白清晰说明 / 复制成功翡翠绿胶囊
         const bool toast = (state.loupeToastUntil != 0 && GetTickCount() < state.loupeToastUntil);
         const std::wstring fallbackOk = tools3000::core::trWCstrFor(zh, L"已复制到剪贴板", L"Copied to clipboard");
         const std::wstring cleanedToast = std::wstring(
@@ -562,9 +536,8 @@ void CaptureRenderer::drawSelectionLoupe(float cx, float cy, CaptureState& state
                     footerTextRect, footerTextBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         } else {
-            ComPtr<ID2D1SolidColorBrush> keycapBgBrush, keycapTextBrush;
-            m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeKeycapBg, keycapBgBrush.GetAddressOf());
-            m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeKeycapText, keycapTextBrush.GetAddressOf());
+            ID2D1SolidColorBrush* keycapBgBrush = m_loupeKeycapBgBrush.Get();
+            ID2D1SolidColorBrush* keycapTextBrush = m_loupeKeycapTextBrush.Get();
 
             const std::wstring k1 = L"Shift";
             const std::wstring d1 = tools3000::core::trWCstrFor(zh, L"切换格式", L"Fmt");
@@ -586,17 +559,17 @@ void CaptureRenderer::drawSelectionLoupe(float cx, float cy, CaptureState& state
                 const D2D1_RECT_F capRect = D2D1::RectF(curX, capY, curX + kw, capY + capH);
                 if (keycapBgBrush) {
                     m_renderTarget->FillRoundedRectangle(
-                        D2D1::RoundedRect(capRect, 3.8f * scale, 3.8f * scale), keycapBgBrush.Get());
+                        D2D1::RoundedRect(capRect, 3.8f * scale, 3.8f * scale), keycapBgBrush);
                 }
                 if (keycapTextBrush) {
                     TextFormatScope cScope(badgeFmt, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
-                    m_renderTarget->DrawTextW(kText.c_str(), static_cast<UINT32>(kText.size()), badgeFmt, capRect, keycapTextBrush.Get());
+                    m_renderTarget->DrawTextW(kText.c_str(), static_cast<UINT32>(kText.size()), badgeFmt, capRect, keycapTextBrush);
                 }
                 curX += kw + gapIn;
                 if (whiteTextBrush) {
                     const D2D1_RECT_F descRect = D2D1::RectF(curX, row3Top, curX + dw + 2.0f * scale, row3Top + row3H);
                     TextFormatScope dScope(badgeFmt, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
-                    m_renderTarget->DrawTextW(desc.c_str(), static_cast<UINT32>(desc.size()), badgeFmt, descRect, whiteTextBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    m_renderTarget->DrawTextW(desc.c_str(), static_cast<UINT32>(desc.size()), badgeFmt, descRect, whiteTextBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
                 curX += dw + gapGroup;
             };
@@ -673,7 +646,7 @@ void CaptureRenderer::drawQrChip(const D2D1_RECT_F& selRect, CaptureState& state
     const float openBtnW = isUrl ? (16.0f * scale + measureSingleLineW(openTagW, 7.0f) + 12.0f * scale) : 0.0f;
     const float sepGap = 5.0f * scale;
 
-    auto surfaceSize = m_renderTarget->GetSize();
+    auto surfaceSize = logicalCanvasSize();
     const float margin = 6.0f * scale;
     const float rawChipW = 24.0f * scale + textW + pad +
                            (hasMulti ? (cycleW + 4.0f * scale) : 0.0f) +
@@ -861,7 +834,7 @@ void CaptureRenderer::drawQrResultPopup(const D2D1_RECT_F& selRect, CaptureState
 
     const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
     const bool zh = isCaptureUiChinese();
-    const auto surfaceSize = m_renderTarget->GetSize();
+    const auto surfaceSize = logicalCanvasSize();
     const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, selRect, surfaceSize);
     const float margin = 10.0f * scale;
     const float maxPanelW = (std::max)(220.0f * scale, (vp.right - vp.left) - margin * 2.0f);
@@ -1118,15 +1091,15 @@ void CaptureRenderer::drawQrResultPopup(const D2D1_RECT_F& selRect, CaptureState
 
 void CaptureRenderer::drawCrosshair(float x, float y, CaptureState* pState) {
     if (!m_renderTarget) return;
-    auto size = m_renderTarget->GetSize();
-    ComPtr<ID2D1SolidColorBrush> crossShadow;
-    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.22f), crossShadow.GetAddressOf());
-    if (crossShadow) {
-        m_renderTarget->DrawLine(D2D1::Point2F(x, 0), D2D1::Point2F(x, size.height), crossShadow.Get(), 2.0f);
-        m_renderTarget->DrawLine(D2D1::Point2F(0, y), D2D1::Point2F(size.width, y), crossShadow.Get(), 2.0f);
+    const auto size = logicalCanvasSize();
+    D2D1_RECT_F monRect{}, workRect{};
+    resolveMonitorBoundsInCanvas(x, y, size, monRect, workRect);
+    if (m_crossShadowBrush) {
+        m_renderTarget->DrawLine(D2D1::Point2F(x, monRect.top), D2D1::Point2F(x, monRect.bottom), m_crossShadowBrush.Get(), 2.0f);
+        m_renderTarget->DrawLine(D2D1::Point2F(monRect.left, y), D2D1::Point2F(monRect.right, y), m_crossShadowBrush.Get(), 2.0f);
     }
-    m_renderTarget->DrawLine(D2D1::Point2F(x, 0), D2D1::Point2F(x, size.height), m_crosshairBrush.Get(), 1.0f);
-    m_renderTarget->DrawLine(D2D1::Point2F(0, y), D2D1::Point2F(size.width, y), m_crosshairBrush.Get(), 1.0f);
+    m_renderTarget->DrawLine(D2D1::Point2F(x, monRect.top), D2D1::Point2F(x, monRect.bottom), m_crosshairBrush.Get(), 1.0f);
+    m_renderTarget->DrawLine(D2D1::Point2F(monRect.left, y), D2D1::Point2F(monRect.right, y), m_crosshairBrush.Get(), 1.0f);
 
     if (pState && m_infoTextFormat) {
         int px = static_cast<int>(x);
@@ -1149,17 +1122,17 @@ void CaptureRenderer::drawCrosshair(float x, float y, CaptureState* pState) {
             };
 
             const D2D1_POINT_2F quadOrigins[] = {
-                {x + 14.0f * scale, y - badgeH - 8.0f * scale},          // 1. 右上象限 (默认)
-                {x - badgeW - 14.0f * scale, y - badgeH - 8.0f * scale}, // 2. 左上象限
-                {x - badgeW - 14.0f * scale, y + 14.0f * scale},         // 3. 左下象限
-                {x + 14.0f * scale, y + 14.0f * scale},                  // 4. 右下象限
+                {x + 14.0f * scale, y - badgeH - 8.0f * scale},
+                {x - badgeW - 14.0f * scale, y - badgeH - 8.0f * scale},
+                {x - badgeW - 14.0f * scale, y + 14.0f * scale},
+                {x + 14.0f * scale, y + 14.0f * scale},
             };
 
-            float badgeX = std::clamp(quadOrigins[0].x, margin, (std::max)(margin, size.width - badgeW - margin));
-            float badgeY = std::clamp(quadOrigins[0].y, margin, (std::max)(margin, size.height - badgeH - margin));
+            float badgeX = std::clamp(quadOrigins[0].x, monRect.left + margin, (std::max)(monRect.left + margin, monRect.right - badgeW - margin));
+            float badgeY = std::clamp(quadOrigins[0].y, monRect.top + margin, (std::max)(monRect.top + margin, monRect.bottom - badgeH - margin));
             for (const auto& orig : quadOrigins) {
-                if (orig.x < margin || orig.x + badgeW > size.width - margin ||
-                    orig.y < margin || orig.y + badgeH > size.height - margin) {
+                if (orig.x < monRect.left + margin || orig.x + badgeW > monRect.right - margin ||
+                    orig.y < monRect.top + margin || orig.y + badgeH > monRect.bottom - margin) {
                     continue;
                 }
                 D2D1_RECT_F cand = D2D1::RectF(orig.x, orig.y, orig.x + badgeW, orig.y + badgeH);
@@ -1175,19 +1148,15 @@ void CaptureRenderer::drawCrosshair(float x, float y, CaptureState* pState) {
             auto badgeRound = D2D1::RoundedRect(badgeRect, 6.0f * scale, 6.0f * scale);
 
             const auto pal = FloatingGlassBar::resolveThemePalette();
-            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBrush, bgBrush, borderBrush, textBrush, colorChipBrush;
-            m_renderTarget->CreateSolidColorBrush(
-                D2D1::ColorF(0.06f, 0.09f, 0.16f, pal.isDark ? 0.24f : 0.09f), shadowBrush.GetAddressOf());
-            m_renderTarget->CreateSolidColorBrush(pal.panelBg, bgBrush.GetAddressOf());
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> borderBrush, colorChipBrush;
             m_renderTarget->CreateSolidColorBrush(pal.panelBorder, borderBrush.GetAddressOf());
-            m_renderTarget->CreateSolidColorBrush(pal.primaryText, textBrush.GetAddressOf());
             m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, 1.0f), colorChipBrush.GetAddressOf());
 
-            if (shadowBrush) {
+            if (m_loupeShadowInnerBrush) {
                 auto shRect = D2D1::RectF(badgeRect.left, badgeRect.top + 1.5f * scale, badgeRect.right, badgeRect.bottom + 2.5f * scale);
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(shRect, 6.0f * scale, 6.0f * scale), shadowBrush.Get());
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(shRect, 6.0f * scale, 6.0f * scale), m_loupeShadowInnerBrush.Get());
             }
-            if (bgBrush) m_renderTarget->FillRoundedRectangle(badgeRound, bgBrush.Get());
+            if (m_infoBgBrush) m_renderTarget->FillRoundedRectangle(badgeRound, m_infoBgBrush.Get());
             if (borderBrush) m_renderTarget->DrawRoundedRectangle(badgeRound, borderBrush.Get(), 1.0f * scale);
 
             float chipSz = 9.0f * scale;
@@ -1197,10 +1166,12 @@ void CaptureRenderer::drawCrosshair(float x, float y, CaptureState* pState) {
             if (colorChipBrush) m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(chipRect, 2.0f * scale, 2.0f * scale), colorChipBrush.Get());
             if (borderBrush) m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(chipRect, 2.0f * scale, 2.0f * scale), borderBrush.Get(), 0.8f * scale);
 
-            TextFormatScope crossScope(crossFmt, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
-            m_renderTarget->DrawTextW(hudText.c_str(), static_cast<UINT32>(hudText.size()), crossFmt,
-                D2D1::RectF(chipX + chipSz + 5.0f * scale, badgeY, badgeX + badgeW - 4.0f * scale, badgeY + badgeH),
-                textBrush.Get());
+            if (m_infoTextBrush) {
+                TextFormatScope crossScope(crossFmt, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+                m_renderTarget->DrawTextW(hudText.c_str(), static_cast<UINT32>(hudText.size()), crossFmt,
+                    D2D1::RectF(chipX + chipSz + 5.0f * scale, badgeY, badgeX + badgeW - 4.0f * scale, badgeY + badgeH),
+                    m_infoTextBrush.Get());
+            }
         }
     }
 }
@@ -1471,7 +1442,7 @@ void CaptureRenderer::drawHistoryRecallBar(CaptureState& state) {
     const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
     D2D1_RECT_F monRect{}, workRect{};
     resolveMonitorBoundsInCanvas(0.5f * static_cast<float>(state.dragStart.x + state.dragEnd.x),
-        0.5f * static_cast<float>(state.dragStart.y + state.dragEnd.y), m_renderTarget->GetSize(), monRect, workRect);
+        0.5f * static_cast<float>(state.dragStart.y + state.dragEnd.y), logicalCanvasSize(), monRect, workRect);
     const D2D1_RECT_F hostRect = (workRect.right - workRect.left > 240.0f) ? workRect : monRect;
 
     IDWriteTextFormat* labelFmt = m_hudBadgeFormat ? m_hudBadgeFormat.Get() : m_infoTextFormat.Get();
@@ -1919,14 +1890,23 @@ void CaptureRenderer::renderLongImageStudio(CaptureState& state) {
     drawQrChip(anchorRect, state);
     drawToolbar(anchorRect, state);
     drawSizeMenu(state.sizeHudRect, state);
+    drawAspectRatioPopup(state);
     drawQrResultPopup(anchorRect, state);
     updateShortcutHintAvoidance(state);
     drawFloatingToast(state);
 }
 
-void CaptureRenderer::render(CaptureState& state) {
+void CaptureRenderer::render(CaptureState& state, HWND onlyViewportHwnd) {
+    if (!m_viewports.empty() && !m_useLayeredDcTarget) {
+        const float loupeScale = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;
+        ensureLoupeGridBitmap(loupeScale);
+        renderAllDirtyViewports(state, onlyViewportHwnd);
+        return;
+    }
+
     if (!m_renderTarget && m_hwnd && IsWindow(m_hwnd)) {
         if (!createRenderResources(state)) return;
+        createSharedHotBrushes();
         const cv::Mat& activeImg = state.activeBaseImage();
         if (!activeImg.empty()) {
             updateScreenBitmap(activeImg);
@@ -1945,65 +1925,75 @@ void CaptureRenderer::render(CaptureState& state) {
             m_useLayeredDcTarget = savedLayered;
             m_markupCacheDirty = true;
             m_needsRender = true;
-            invalidate();
+            invalidate(true);
         }
     };
 
     applyThemeColors();
+    const FloatingGlassBar::ScopedDisplayPalette scopedPalette(&m_cachedThemePalette);
     if (m_useLayeredDcTarget) {
         if (!beginLayeredFrame(state)) return;
     } else {
         m_lastFloatingToastRect = {};
         m_renderTarget->BeginDraw();
-        m_renderTarget->Clear(D2D1::ColorF(0, 0, 0, 0));
     }
-
-    auto finishFrame = [&]() {
-        recoverFromDeviceLoss(endAndPresentFrame(state));
-    };
 
     const FloatingGlassBar::GlassBackdropContext glassBackdropCtx{
         m_d2dFactory.Get(),
         m_blurredBackdropBitmap.Get(),
-        m_renderTarget->GetSize(),
+        logicalCanvasSize(),
     };
     const FloatingGlassBar::ScopedGlassBackdrop glassBackdropScope(
         (m_blurredBackdropBitmap && !state.isLongImageMode())
             ? &glassBackdropCtx
             : nullptr);
 
-    if (state.isLongImageMode()) {
-        renderLongImageStudio(state);
-        finishFrame();
-        return;
-    }
+    renderLogicalScene(state, nullptr);
+    updateShortcutHintAvoidance(state);
+    recoverFromDeviceLoss(endAndPresentFrame(state));
+}
 
-    // 绘制冻结的屏幕（单纹理快路径或超宽多 4K / 8192 上限显卡二维瓦片回退；非模态贴图编辑保持桌面 100% 透明不铺底）
-    if (!state.modelessPinEdit) {
-        if (m_screenBitmap) {
-            auto size = m_renderTarget->GetSize();
-            m_renderTarget->DrawBitmap(m_screenBitmap.Get(),
-                                       D2D1::RectF(0, 0, size.width, size.height));
-        } else if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
-            auto size = m_renderTarget->GetSize();
-            const D2D1_RECT_F fullDst = D2D1::RectF(0.0f, 0.0f, size.width, size.height);
-            const D2D1_RECT_F fullSrc = D2D1::RectF(
-                0.0f, 0.0f, static_cast<float>(m_screenTilesW), static_cast<float>(m_screenTilesH));
-            drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
-                            fullDst, fullSrc, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+void CaptureRenderer::renderLogicalScene(CaptureState& state, const MonitorViewportSurface* activeVp) {
+    if (!m_renderTarget) return;
+
+    const auto applyLogicalTransform = [&]() {
+        if (activeVp && (activeVp->spec.logicalOffsetX != 0 || activeVp->spec.logicalOffsetY != 0)) {
+            m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(
+                -static_cast<float>(activeVp->spec.logicalOffsetX),
+                -static_cast<float>(activeVp->spec.logicalOffsetY)));
+        } else {
+            m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
         }
+    };
+
+    if (state.isLongImageMode()) {
+        m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
+        renderLongImageStudio(state);
+        return;
     }
 
     state.loupeHudRect = D2D1::RectF(0, 0, 0, 0);
     state.hierarchyBadgeRect = D2D1::RectF(0, 0, 0, 0);
 
+    const auto ovState = static_cast<int>(state.state.load());
+    const bool isPreselectIdle =
+        !state.collage.active() &&
+        !(ovState == static_cast<int>(OverlayState::Selecting) && state.dragging) &&
+        !(ovState == static_cast<int>(OverlayState::Selected) || ovState == static_cast<int>(OverlayState::Marking));
+
+    if (!state.modelessPinEdit) {
+        m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
+        // 预选悬停态直接贴一次性 GPU 烘焙好的单屏静态暗底，彻底跳过每帧全屏 50% 半透混合！
+        drawViewportScreenBase(activeVp, /*dimmed=*/isPreselectIdle);
+    }
+
+    applyLogicalTransform();
+
     if (state.collage.active()) {
         drawCollage(state);
-        finishFrame();
         return;
     }
-    if ((int)state.state.load() == (int)OverlayState::Selecting && state.dragging) {
-        // 正在拖拽选区
+    if (ovState == static_cast<int>(OverlayState::Selecting) && state.dragging) {
         float x1 = static_cast<float>(std::min(state.dragStart.x, state.dragEnd.x));
         float y1 = static_cast<float>(std::min(state.dragStart.y, state.dragEnd.y));
         float x2 = static_cast<float>(std::max(state.dragStart.x, state.dragEnd.x));
@@ -2021,10 +2011,8 @@ void CaptureRenderer::render(CaptureState& state) {
         drawSmartAlignmentGuides(selRect, state);
         drawSelection(selRect, state);
         drawSizeInfo(selRect, state);
-        // 拖拽中也显示取色放大镜，便于像素级对齐选区边缘
         drawSelectionLoupe(static_cast<float>(state.currentCursor.x), static_cast<float>(state.currentCursor.y), state);
-    } else if ((int)state.state.load() == (int)OverlayState::Selected || (int)state.state.load() == (int)OverlayState::Marking) {
-        // 选区已确认
+    } else if (ovState == static_cast<int>(OverlayState::Selected) || ovState == static_cast<int>(OverlayState::Marking)) {
         float x1 = static_cast<float>(std::min(state.dragStart.x, state.dragEnd.x));
         float y1 = static_cast<float>(std::min(state.dragStart.y, state.dragEnd.y));
         float x2 = static_cast<float>(std::max(state.dragStart.x, state.dragEnd.x));
@@ -2037,7 +2025,6 @@ void CaptureRenderer::render(CaptureState& state) {
             drawDimOverlay(selRect, state);
         }
 
-        // 如果启用了美化外壳模式，必须在标注之前绘制底板与圆角原图，作为底层画布，绝不可覆盖标注！
         if (state.beautyShell.enabled && state.mode != OverlayMode::RecordRegion) {
             drawBeautyShellPreview(selRect, state);
         }
@@ -2058,20 +2045,18 @@ void CaptureRenderer::render(CaptureState& state) {
         drawQrChip(selRect, state);
         drawToolbar(selRect, state);
         drawSizeMenu(state.sizeHudRect, state);
+        drawAspectRatioPopup(state);
         drawQrResultPopup(selRect, state);
         if (state.historyMode) {
             drawHistoryRecallBar(state);
         }
     } else {
-        // 防御纵深：非模态贴图编辑态始终为全透明穿透层，绝不允许在任何异常状态回落时铺绘 m_dimBrush 全屏/局部黑幕
         if (state.modelessPinEdit) {
             state.sizeHudRect = D2D1::RectF(0, 0, 0, 0);
-            finishFrame();
             return;
         }
-        // 空闲/选区前 — 全屏变暗 + 十字准星 + 窗口高亮
-        auto size = m_renderTarget->GetSize();
-        float scale = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;
+        const auto size = logicalCanvasSize();
+        const float scale = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;
         {
             const float curFx = static_cast<float>(state.currentCursor.x);
             const float curFy = static_cast<float>(state.currentCursor.y);
@@ -2097,11 +2082,6 @@ void CaptureRenderer::render(CaptureState& state) {
         }
         state.sizeHudRect = D2D1::RectF(0, 0, 0, 0);
 
-        m_renderTarget->FillRectangle(
-            D2D1::RectF(0, 0, size.width, size.height), m_dimBrush.Get()
-        );
-
-        // 检测光标下的窗口并高亮其边界（采用 Windows 11 现代圆角贴合与 Spring 阻尼平滑过渡）
         bool hasDetectedWindow = (state.animDetectedWindowRect.right > state.animDetectedWindowRect.left &&
                                   state.animDetectedWindowRect.bottom > state.animDetectedWindowRect.top) ||
                                  (state.detectedWindow.right > state.detectedWindow.left &&
@@ -2118,47 +2098,38 @@ void CaptureRenderer::render(CaptureState& state) {
                     static_cast<float>(state.detectedWindow.bottom)
                 );
             }
-            
+
             float r = state.detectedWindowCornerRadius * scale;
             auto roundedWin = D2D1::RoundedRect(winRect, r, r);
 
-            // 窗口区域采用圆角几何裁剪透出原始画面（复用会话级 m_markupClipLayer，彻底消灭 1000Hz 预选悬停每帧新建/销毁 GPU 离屏层纹理）
+            // 窗口区域精确限定 contentBounds = winRect（彻底消灭原 D2D1::InfiniteRect() 54MB 离屏层带宽浪费！）
             if (hasScreenContent() && m_d2dFactory) {
-                ComPtr<ID2D1RoundedRectangleGeometry> geo;
-                if (SUCCEEDED(m_d2dFactory->CreateRoundedRectangleGeometry(roundedWin, geo.GetAddressOf())) && geo) {
-                    if (!m_markupClipLayer) {
-                        m_renderTarget->CreateLayer(m_markupClipLayer.GetAddressOf());
-                    }
-                    if (m_markupClipLayer) {
-                        m_renderTarget->PushLayer(
-                            D2D1::LayerParameters(D2D1::InfiniteRect(), geo.Get(),
-                                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(),
-                                1.0f, nullptr, D2D1_LAYER_OPTIONS_NONE),
-                            m_markupClipLayer.Get());
-                        if (m_screenBitmap) {
-                            m_renderTarget->DrawBitmap(m_screenBitmap.Get(), winRect, 1.0f,
-                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &winRect);
-                        } else if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
-                            drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
-                                            winRect, winRect, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                if (r > 0.5f) {
+                    ComPtr<ID2D1RoundedRectangleGeometry> geo;
+                    if (SUCCEEDED(m_d2dFactory->CreateRoundedRectangleGeometry(roundedWin, geo.GetAddressOf())) && geo) {
+                        if (!m_markupClipLayer) {
+                            m_renderTarget->CreateLayer(m_markupClipLayer.GetAddressOf());
                         }
-                        m_renderTarget->PopLayer();
+                        if (m_markupClipLayer) {
+                            m_renderTarget->PushLayer(
+                                D2D1::LayerParameters(winRect, geo.Get(),
+                                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(),
+                                    1.0f, nullptr, D2D1_LAYER_OPTIONS_NONE),
+                                m_markupClipLayer.Get());
+                            drawScreenSubRegion(winRect, winRect, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, false);
+                            m_renderTarget->PopLayer();
+                        }
                     }
+                } else {
+                    drawScreenSubRegion(winRect, winRect, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, false);
                 }
             }
-            // 全天候无色偏双层白晶圆角高亮外框（细腻石板外衬 + 纯白晶主线，白底/暗底皆清晰锐利）
-            {
-                ComPtr<ID2D1SolidColorBrush> winOutlineShadow;
-                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.28f), winOutlineShadow.GetAddressOf());
-                if (winOutlineShadow) {
-                    m_renderTarget->DrawRoundedRectangle(roundedWin, winOutlineShadow.Get(), 3.0f * scale);
-                }
-                m_renderTarget->DrawRoundedRectangle(roundedWin, m_borderBrush.Get(), 1.8f * scale);
+            if (m_winOutlineShadowBrush) {
+                m_renderTarget->DrawRoundedRectangle(roundedWin, m_winOutlineShadowBrush.Get(), 3.0f * scale);
             }
-            // 显示窗口尺寸与圆角提示
+            m_renderTarget->DrawRoundedRectangle(roundedWin, m_borderBrush.Get(), 1.8f * scale);
             drawSizeInfo(winRect, state);
 
-            // 动态渲染温润雪瓷白层级提示徽章 (如 "[2/4] 控件: 搜索框 (680x42)")，自动躲避尺寸胶囊、取色放大镜与鼠标光标
             if (GetTickCount() < state.hierarchyBadgeFadeOutUntil && !state.hierarchyBadgeText.empty() && m_dwriteFactory && m_infoTextFormat) {
                 float badgeH = 34.0f * scale;
                 float padH = 16.0f * scale;
@@ -2283,7 +2254,6 @@ void CaptureRenderer::render(CaptureState& state) {
                    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
         };
 
-        // 录屏取景态顶部悬浮模式舱（选区域 / 选窗口 / 选全屏）与普通首次截图微晶引导胶囊
         drawRecordModeDock(state);
         drawFirstRunGuide(state);
 
@@ -2302,7 +2272,6 @@ void CaptureRenderer::render(CaptureState& state) {
         if (state.options.showCrosshair && !cursorOverRecordUi) {
             drawCrosshair(curFx, curFy, &state);
         }
-        // 预选悬停时显示像素级取色放大镜（坐标 + RGB/HEX，按 C 复制）
         if (!cursorOverRecordUi) {
             drawSelectionLoupe(curFx, curFy, state);
         }
@@ -2311,13 +2280,7 @@ void CaptureRenderer::render(CaptureState& state) {
         }
     }
 
-    // 全阶段实时同步左下角快捷键 HUD 几何避让（含 Selecting 悬停/拖拽与 Selected/Marking 标注阶段）
-    updateShortcutHintAvoidance(state);
-
-    // 渲染微晶浮层数值反馈 (Toast)
     drawFloatingToast(state);
-
-    finishFrame();
 }
 
 void CaptureRenderer::drawOutlinedText(ID2D1RenderTarget* rt,

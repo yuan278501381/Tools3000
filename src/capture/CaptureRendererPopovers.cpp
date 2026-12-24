@@ -132,7 +132,7 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
     float menuH = padY * 2.0f + totalItemsH + embeddedSliderH;
 
     const auto& anchor = state.dropdownMenu.anchorButtonRect;
-    auto rtSize = m_renderTarget->GetSize();
+    auto rtSize = logicalCanvasSize();
     const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, anchor, rtSize);
     const float edgePad = 4.0f * scale;
     const float minMenuX = vp.left + edgePad;
@@ -533,7 +533,7 @@ void CaptureRenderer::drawStylePopover(CaptureState& state) {
     if (state.stylePopover.type == StylePopoverType::None || !m_renderTarget) return;
 
     const float scale = resolveToolbarUiRenderScale(state);
-    layoutStylePopover(state, m_renderTarget->GetSize(), scale);
+    layoutStylePopover(state, logicalCanvasSize(), scale);
     const auto& pop = state.stylePopover;
     if (pop.popupRect.right <= pop.popupRect.left || pop.popupRect.bottom <= pop.popupRect.top) return;
 

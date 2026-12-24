@@ -8,6 +8,7 @@
 mod app;
 mod assoc_dialog;
 mod cache;
+mod caption_pill;
 mod constants;
 mod decode;
 mod folder;

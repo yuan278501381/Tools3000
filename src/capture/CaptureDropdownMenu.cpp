@@ -997,6 +997,7 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
     state.sliderPopup.isDragging = false;
     state.openSubmenu = SubmenuType::None;
     state.isSizeMenuOpen = false;
+    state.aspectRatioPopup.reset();
     state.sizeInlineEdit.reset();
     state.qrResultPopup.reset();
     if (state.stylePopover.type != StylePopoverType::None) {
@@ -2259,6 +2260,7 @@ bool hasAnyCapturePopupOpen(const CaptureState& state) noexcept {
            state.sliderPopup.type != SliderPopupType::None ||
            state.openSubmenu != SubmenuType::None ||
            state.isSizeMenuOpen ||
+           state.aspectRatioPopup.visible ||
            state.qrResultPopup.visible;
 }
 
@@ -2276,6 +2278,7 @@ void closeAllCapturePopups(CaptureState& state, bool restoreDropdownPreview) {
     state.sliderPopup.isDragging = false;
     state.openSubmenu = SubmenuType::None;
     state.isSizeMenuOpen = false;
+    state.aspectRatioPopup.reset();
     state.sizeInlineEdit.reset();
     state.qrResultPopup.reset();
     state.hoverMenu.active = false;

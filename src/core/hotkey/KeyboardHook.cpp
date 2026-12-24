@@ -28,6 +28,7 @@ constexpr uint8_t kPhysBitRWin   = KeyboardHook::kPhysBitRWin;
 constexpr ULONG_PTR kInternalRemapperInjectedTag = 0x54334B52u;    // "T3KR"
 constexpr ULONG_PTR kInternalPasteQueueInjectedTag = 0x54335051u;  // "T3PQ"
 constexpr ULONG_PTR kInternalTextExpanderInjectedTag = 0x54334B54u; // "T3KT"
+constexpr ULONG_PTR kInternalWindowKitFgUnlockTag = 0x54334647u;   // "T3FG"
 constexpr ULONG_PTR kTestInjectedExtraInfoTag = 0x54455354u;       // "TEST"
 // 仅在进程内 KeyboardHook::injectTestKeyEvent 同步直调 lowLevelKeyboardProc 期间为 true：
 // 严格区分“纯单元测试合成事件（仅读 m_testModifierMask，免疫宿主机物理按键）”与“实机 E2E 通过 OS SendInput 注入的带 TEST 标签按键（需读取 OS GetAsyncKeyState）”。
@@ -474,7 +475,8 @@ bool KeyboardHook::isInternalSyntheticKeyboardExtraInfo(ULONG_PTR extraInfo) noe
     return extraInfo == kInternalKeyboardExtraInfoTag ||
            extraInfo == kInternalRemapperInjectedTag ||
            extraInfo == kInternalPasteQueueInjectedTag ||
-           extraInfo == kInternalTextExpanderInjectedTag;
+           extraInfo == kInternalTextExpanderInjectedTag ||
+           extraInfo == kInternalWindowKitFgUnlockTag;
 }
 
 void KeyboardHook::suppressWinStartMenu() noexcept {
@@ -829,109 +831,6 @@ void KeyboardHook::uninstallInternal(bool clearDesiredInstalled) {
     }
 }
 
-void KeyboardHook::setPaused(bool paused) {
-    m_paused.store(paused, std::memory_order_relaxed);
-    if (paused) {
-        m_physicalModBits.store(0, std::memory_order_release);
-        m_softReleasedModMask.store(0, std::memory_order_release);
-        m_softReleasedTickMs.store(0, std::memory_order_release);
-        m_pendingModifierVk.store(0, std::memory_order_relaxed);
-        m_comboTriggered.store(false, std::memory_order_relaxed);
-        m_doubleTapResetPending.store(true, std::memory_order_release);
-        {
-            std::lock_guard hookLock(m_hookHotkeyMutex);
-            m_pressedHookVks.clear();
-        }
-        {
-            std::lock_guard ctxLock(m_contextConsumeMutex);
-            m_consumedContextVks.clear();
-            m_hasConsumedContextVk.store(false, std::memory_order_release);
-        }
-        clearConsumedTextExpanderVks();
-    }
-}
-
-bool KeyboardHook::isPaused() const {
-    return m_paused.load(std::memory_order_relaxed);
-}
-
-void KeyboardHook::setFullscreenSuspended(bool suspended) {
-    const bool prev = m_fullscreenSuspended.exchange(suspended, std::memory_order_acq_rel);
-    if (prev == suspended) {
-        return;
-    }
-    if (suspended) {
-        m_physicalModBits.store(0, std::memory_order_release);
-        m_softReleasedModMask.store(0, std::memory_order_release);
-        m_softReleasedTickMs.store(0, std::memory_order_release);
-        m_pendingModifierVk.store(0, std::memory_order_relaxed);
-        m_comboTriggered.store(false, std::memory_order_relaxed);
-        m_doubleTapResetPending.store(true, std::memory_order_release);
-        {
-            std::lock_guard hookLock(m_hookHotkeyMutex);
-            m_pressedHookVks.clear();
-            m_pressedHookVkTickMs.clear();
-        }
-        {
-            std::lock_guard ctxLock(m_contextConsumeMutex);
-            m_consumedContextVks.clear();
-            m_hasConsumedContextVk.store(false, std::memory_order_release);
-        }
-        clearConsumedTextExpanderVks();
-    }
-}
-
-bool KeyboardHook::isFullscreenSuspended() const {
-    return m_fullscreenSuspended.load(std::memory_order_relaxed);
-}
-
-void KeyboardHook::setRemoteSuspended(bool suspended) {
-    m_remoteSuspended.store(suspended, std::memory_order_relaxed);
-    if (suspended) {
-        m_physicalModBits.store(0, std::memory_order_release);
-        m_softReleasedModMask.store(0, std::memory_order_release);
-        m_softReleasedTickMs.store(0, std::memory_order_release);
-        m_pendingModifierVk.store(0, std::memory_order_relaxed);
-        m_comboTriggered.store(false, std::memory_order_relaxed);
-        m_doubleTapResetPending.store(true, std::memory_order_release);
-        {
-            std::lock_guard hookLock(m_hookHotkeyMutex);
-            m_pressedHookVks.clear();
-        }
-        {
-            std::lock_guard ctxLock(m_contextConsumeMutex);
-            m_consumedContextVks.clear();
-            m_hasConsumedContextVk.store(false, std::memory_order_release);
-        }
-        clearConsumedTextExpanderVks();
-    }
-}
-
-bool KeyboardHook::isRemoteSuspended() const {
-    return m_remoteSuspended.load(std::memory_order_relaxed);
-}
-
-void KeyboardHook::setCaptureOverlayVisible(bool visible) noexcept {
-    m_captureOverlayVisible.store(visible, std::memory_order_release);
-}
-
-void KeyboardHook::setScrollCaptureOverlayVisible(bool visible) noexcept {
-    m_scrollCaptureOverlayVisible.store(visible, std::memory_order_release);
-}
-
-bool KeyboardHook::isAnyCaptureOverlayVisible() const noexcept {
-    return m_captureOverlayVisible.load(std::memory_order_acquire) ||
-           m_scrollCaptureOverlayVisible.load(std::memory_order_acquire);
-}
-
-void KeyboardHook::setScreenAnnotatorDrawing(bool drawing) noexcept {
-    m_screenAnnotatorDrawing.store(drawing, std::memory_order_release);
-}
-
-bool KeyboardHook::isScreenAnnotatorDrawing() const noexcept {
-    return m_screenAnnotatorDrawing.load(std::memory_order_acquire);
-}
-
 bool KeyboardHook::injectTestKeyEvent(DWORD vkCode, UINT scanCode, bool isKeyUp, DWORD flags) {
     if (GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", nullptr, 0) == 0) {
         return false;
@@ -974,6 +873,19 @@ bool KeyboardHook::dispatchKeyEventForTesting(DWORD vkCode, UINT scanCode, bool 
     kbd.dwExtraInfo = kTestInjectedExtraInfoTag;
 
     const WPARAM wParam = isKeyUp ? WM_KEYUP : WM_KEYDOWN;
+    return lowLevelKeyboardProc(HC_ACTION, wParam, reinterpret_cast<LPARAM>(&kbd)) != 0;
+}
+
+bool KeyboardHook::dispatchRawKeyEventForTesting(DWORD vkCode, UINT scanCode, bool isKeyUp, DWORD flags, ULONG_PTR extraInfo) {
+    KBDLLHOOKSTRUCT kbd{};
+    kbd.vkCode = vkCode;
+    kbd.scanCode = (scanCode != 0) ? scanCode : MapVirtualKeyW(vkCode, MAPVK_VK_TO_VSC);
+    kbd.flags = flags | (isKeyUp ? LLKHF_UP : 0);
+    kbd.time = GetTickCount();
+    kbd.dwExtraInfo = extraInfo;
+
+    const WPARAM wParam = isKeyUp ? WM_KEYUP : WM_KEYDOWN;
+    ScopedDirectUnitTestInject directInjectGuard;
     return lowLevelKeyboardProc(HC_ACTION, wParam, reinterpret_cast<LPARAM>(&kbd)) != 0;
 }
 
@@ -1494,6 +1406,11 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                 return latencyGuard.callNextHook(self.m_hookHandle.load(std::memory_order_relaxed));
             }
             const DWORD vk = data->vkCode;
+            // Issue #482 防污染硬门禁：严禁任何 Windows 保留/未分配掩码虚键（如 0xE8 / 0xFC / 0xFF / 0x00 / VK_PACKET）
+            // 污染录制结果或破坏单按 Win 录制状态机，立即原样透传放行。
+            if (isReservedOrUnassignedVirtualKey(static_cast<UINT>(vk))) {
+                return latencyGuard.callNextHook(self.m_hookHandle.load(std::memory_order_relaxed));
+            }
             const bool isKeyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
             const bool isKeyUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
             const bool allowSystemCombos = self.m_nativeCaptureSystemCombos.load(std::memory_order_acquire);
@@ -1578,7 +1495,31 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                 if (wasConsumed) {
                     return 1;
                 }
-            } else if (isKeyDown && !KeyTranslator::isModifierKey(vk)) {
+            } else if (isKeyDown && !KeyTranslator::isModifierKey(vk) &&
+                       isValidHotkeyMainVirtualKey(static_cast<UINT>(vk))) {
+                // 录制态长按连击去重：若该主键刚刚已被录制态消费且尚未松手，直接吞噬 Auto-Repeat，
+                // 绝不重复派发组合键或重复发射 suppressWinStartMenu() 掩码脉冲。
+                if (self.m_hasNativeCaptureConsumedVks.load(std::memory_order_acquire)) {
+                    const uint64_t nowMs = GetTickCount64();
+                    bool alreadyConsumedDown = false;
+                    {
+                        std::lock_guard capLock(self.m_nativeCaptureMutex);
+                        if (const auto it = self.m_nativeCaptureConsumedVks.find(vk);
+                            it != self.m_nativeCaptureConsumedVks.end()) {
+                            if (nowMs >= it->second && (nowMs - it->second) <= kNativeCaptureConsumedKeyUpTtlMs) {
+                                alreadyConsumedDown = true;
+                            } else {
+                                self.m_nativeCaptureConsumedVks.erase(it);
+                                self.m_hasNativeCaptureConsumedVks.store(
+                                    !self.m_nativeCaptureConsumedVks.empty(), std::memory_order_release);
+                            }
+                        }
+                    }
+                    if (alreadyConsumedDown) {
+                        return 1;
+                    }
+                }
+
                 const bool hasWin = isolatedDirectTestMods
                     ? ((self.m_nativeCapturePendingSoloWinVk.load(std::memory_order_acquire) != 0) || ((testMods & 0x08) != 0))
                     : (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
@@ -1603,7 +1544,8 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     const bool acceptable = allowSystemCombos
                         ? !captured.isEmpty()
                         : (!captured.isEmpty() && captured.isSafe(/*allowDangerousCommon=*/true));
-                    if (acceptable) {
+                    const std::string capturedStr = acceptable ? captured.toString() : std::string{};
+                    if (acceptable && !capturedStr.empty()) {
                         {
                             std::lock_guard capLock(self.m_nativeCaptureMutex);
                             self.m_nativeCaptureConsumedVks[vk] = GetTickCount64();
@@ -1616,7 +1558,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                         if (hasAlt && !hasWin && !isUnitTestSyntheticCapture) {
                             suppressAltMenuActivation();
                         }
-                        dispatchCapturedCombo(captured.toString());
+                        dispatchCapturedCombo(capturedStr);
                         return 1;
                     }
                 }
@@ -1646,6 +1588,10 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
             const bool s_allowInjectedKeyboard =
                 s_allowInjectedKeyboardEnv || self.m_allowInjectedKeyboardForTest.load(std::memory_order_relaxed);
             if (data) {
+                // 第三方软件/外设注入的未分配掩码虚键（如 0xE8 / 0xFC / 0xFF）不参与热键、双击状态机、统计与回显
+                if (isReservedOrUnassignedVirtualKey(static_cast<UINT>(data->vkCode))) {
+                    return latencyGuard.callNextHook(self.m_hookHandle.load(std::memory_order_relaxed));
+                }
                 const bool isExternalInjected = (data->flags & LLKHF_INJECTED) != 0;
                 const bool allowConservativeInputLayer = !isExternalInjected || s_allowInjectedKeyboard;
                 const bool isUnitTestSynthetic = (data->dwExtraInfo == kTestInjectedExtraInfoTag);

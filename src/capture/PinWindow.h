@@ -204,6 +204,7 @@ public:
     /// 折叠 / 展开贴图 (微晶迷你胶囊, 快捷键 M)
     void toggleFold(const POINT* triggerClientPt = nullptr);
     bool isFolded() const { return m_folded; }
+    bool hasFoldedMoved() const noexcept { return m_foldedMoved; }
 
     /// 贴图内直接像素取色（默认 HEX，complementaryFormat=true 输出 rgb(r, g, b)），写入剪贴板并展示 1.6s 微晶色块 Toast
     bool pickColorAtClientPoint(POINT clientPt, bool complementaryFormat = false);
@@ -723,6 +724,7 @@ private:
     bool m_hadSelectionOnLeftPress = false;
     bool m_leftPressMovedBeyondThreshold = false;
     bool m_leftPressStartedOnCanvas = false;
+    bool m_dragDidMoveWindow = false;
     bool m_clickToolbarPinned = false;
     POINT m_lastRightClickClientPt{0, 0};
 
@@ -763,6 +765,7 @@ private:
     bool m_inverted = false;
     bool m_grayscale = false;
     bool m_folded = false;
+    bool m_foldedMoved = false;
     int m_groupId = 0;
     RECT m_unfoldedRect{};
     cv::Mat m_colorBackup;

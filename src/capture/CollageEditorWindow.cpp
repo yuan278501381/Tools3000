@@ -4,11 +4,13 @@
 
 #include "capture/CollageEditorWindow.h"
 #include "core/utils/SharedGpuContext.h"
+#include "capture/CaptureFilenameTemplate.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/FloatingGlassBar.h"
 #include "capture/PinWindow.h"
 #include "capture/ScreenCapture.h"
+#include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
@@ -473,11 +475,17 @@ void CollageEditorWindow::actionSaveAs() {
     cv::Mat exported = composeExportImage();
     if (exported.empty()) return;
     const bool zh = core::isUiLanguageChinese();
+    auto& cfg = core::ConfigManager::instance();
+    const std::string defNameUtf8 = formatSaveAsCaptureFilenameNow(
+        loadConfiguredSaveAsFilenameTemplate(cfg),
+        cfg.get<std::string>(kCaptureFilenameTemplateConfigKey, kDefaultCaptureFilenameTemplate),
+        "Tools3000_Collage", "png", {}, {}, exported.cols, exported.rows);
     core::FileDialogRequest req{};
     req.mode = core::FileDialogMode::SaveFile;
     req.ownerHwnd = m_hwnd;
-    req.defaultFileName = L"Tools3000_Collage.png";
+    req.defaultFileName = core::WinUtils::utf8ToWstring(defNameUtf8);
     req.defaultExtension = L"png";
+    req.initialDirectory = resolveConfiguredCaptureSaveDirectory();
     req.filters = {
         {L"PNG (*.png)", L"*.png"},
         {L"JPEG (*.jpg)", L"*.jpg"},

@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Phát âm thanh màn trập khi lưu ảnh chụp màn hình thành công",
     "feedbackSoundQuickSave": "Âm thanh lưu nhanh",
     "feedbackSoundQuickSaveDesc": "Phát âm thanh màn trập khi lưu nhanh (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "Để trống để kế thừa quy tắc tự động lưu (vd: Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Theo quy tắc tự động lưu",
+    "saveAsFollowAutoSaveTip": "Xóa mẫu riêng và kế thừa lại quy tắc đặt tên tệp tự động lưu",
+    "saveAsInheritsBadge": "Kế thừa quy tắc tự động lưu",
+    "saveAsCustomBadge": "Quy tắc riêng",
+    "filenameTemplateResetTip": "Khôi phục mẫu mặc định Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Tuy chinh thanh cong cu chup (Thu tu & Hien thi)",
       "subtitle": "Keo de sap xep nut, an cong cu it dung va xem truoc thanh noi theo thoi gian thuc",
@@ -11314,5 +11320,20 @@
     "luaTimeoutErr": "Kịch bản Lua quá thời gian (đã ngắt bởi lớp bảo vệ 5 giây)",
     "luaSampleMdList": "Đánh số danh sách Markdown",
     "shapeZ": "Hình chữ Z"
+  },
+  "hotkeys": {
+    "appConflictBadge": "Dễ trùng phím ứng dụng phổ biến",
+    "switchToRecommended": "Dùng {{combo}}",
+    "advisoryModalTitle": "Cảnh báo trùng phím tắt ứng dụng phổ biến",
+    "advisoryCtrlShiftR": "Dễ trùng với tải lại bỏ bộ đệm của trình duyệt (gồm cử chỉ chuột bên thứ ba), thay thế toàn dự án IDE và xoay ngược chiều trong trình xem ảnh",
+    "advisoryCtrlShiftO": "Dễ trùng với trình quản lý dấu trang, Đi tới ký hiệu trong VS Code và OCR trình xem ảnh",
+    "advisoryCtrlShiftP": "Dễ trùng với Bảng lệnh VS Code / Cursor / DevTools và hộp thoại in hệ thống",
+    "advisoryCtrlShiftT": "Dễ trùng với phím Mở lại thẻ vừa đóng trên trình duyệt",
+    "advisoryCtrlShiftN": "Dễ trùng với cửa sổ ẩn danh trình duyệt và Tạo thư mục mới trong File Explorer",
+    "advisoryCtrlShiftI": "Dễ trùng với Công cụ nhà phát triển (DevTools) trên trình duyệt và ứng dụng Electron",
+    "advisoryCtrlShiftS": "Dễ trùng với chụp trang web của trình duyệt và Lưu thành trong trình soạn thảo",
+    "advisoryCtrlShiftF": "Dễ trùng với tìm kiếm toàn bộ tệp trong VS Code và JetBrains",
+    "advisoryCtrlShiftC": "Dễ trùng với Kiểm tra phần tử trên trình duyệt và Sao chép trong terminal",
+    "advisoryCtrlShiftV": "Dễ trùng với phím Dán dạng văn bản thuần phổ dụng"
   }
 }

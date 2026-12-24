@@ -8,6 +8,7 @@
 #include "capture/CaptureHoverMenuPolicy.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureMarkupPreferences.h"
+#include "capture/CaptureSelectionGeometry.h"
 #include "capture/CaptureStylePopover.h"
 #include "capture/CaptureToolbarConfig.h"
 #include "capture/CaptureToolbarCustomizer.h"
@@ -341,7 +342,7 @@ void applySliderPopupPointerDragValue(CaptureState& state,
 void CaptureInput::rebuildToolbarButtons(const D2D1_RECT_F& selectionRect) {
     if (!m_renderer->getRenderTarget()) return;
     rebuildCaptureToolbar(*m_state, m_state->toolbarAnchorRect(selectionRect),
-                          m_renderer->getRenderTarget()->GetSize());
+                          m_renderer->logicalCanvasSize());
 }
 
 void CaptureInput::beginToolbarButtonPress(HWND hwnd, const ToolbarButton& button, int buttonIndex,
@@ -483,7 +484,7 @@ void CaptureInput::handleToolbarRightClick(HWND hwnd, POINT rpt) {
     if (m_state->mode != OverlayMode::Screenshot) return;
     {
         closeAllCapturePopups(*m_state, false);
-        const D2D1_SIZE_F surf = (m_renderer && m_renderer->getRenderTarget()) ? m_renderer->getRenderTarget()->GetSize() : D2D1::SizeF(1920.0f, 1080.0f);
+        const D2D1_SIZE_F surf = (m_renderer && m_renderer->getRenderTarget()) ? m_renderer->logicalCanvasSize() : D2D1::SizeF(1920.0f, 1080.0f);
         const D2D1_RECT_F vp = resolveCaptureViewportBounds(*m_state, anchorRc, surf);
         openToolbarCustomizerPopover(*m_state, anchorRc, surf, &vp);
         updateHoverCursor(rpt);
@@ -685,8 +686,8 @@ void CaptureInput::updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isA
             return;
         }
 
-        // 当前无弹窗（尺寸菜单正在打开时不打扰）
-        if (!m_state->isSizeMenuOpen) {
+        // 当前无弹窗（尺寸菜单或选区比例弹窗正在打开时不打扰）
+        if (!m_state->isSizeMenuOpen && !m_state->aspectRatioPopup.visible) {
             const bool alreadyPendingSame = hm.pendingOpen &&
                 isSameHoverMenuTrigger(*hoveredBtn, hm.pendingOpenCmd, hm.pendingOpenIntParam, hm.pendingOpenTool);
             if (!alreadyPendingSame) {
@@ -827,6 +828,170 @@ void CaptureInput::commitDropdownSelection(DropdownType type, int id) {
         }
         m_renderer->invalidate();
     }
+}
+
+void CaptureInput::applyAspectRatioPreset(HWND hwnd, AspectRatioPreset preset, bool showToast) {
+    (void)hwnd;
+    if (!m_state) return;
+    m_state->aspectRatio = preset;
+    if (preset != AspectRatioPreset::Free) {
+        enforceAspectRatioOnCurrentSelection();
+    }
+    m_state->aspectRatioPopup.reset();
+    m_state->hasLockedToolbarAnchor = false;
+    m_state->toolbarLayoutValid = false;
+    if (showToast) {
+        const bool zh = tools3000::core::isUiLanguageChinese();
+        m_state->loupeToastUntil = GetTickCount() + 1500;
+        if (preset == AspectRatioPreset::Free) {
+            m_state->loupeToastMessage = tools3000::core::trWCstrFor(
+                zh, L"已解除比例锁定（自由模式）", L"Aspect ratio unlocked (Free)");
+        } else {
+            m_state->loupeToastMessage =
+                std::wstring(tools3000::core::trWCstrFor(zh, L"选区比例: ", L"Aspect Ratio: ")) +
+                aspectRatioShortLabel(preset, zh);
+        }
+    }
+    if (m_renderer) {
+        m_renderer->invalidate();
+    }
+}
+
+void CaptureInput::swapSelectionOrientation(HWND hwnd) {
+    (void)hwnd;
+    if (!m_state) return;
+    float maxW = 1.0e6f, maxH = 1.0e6f;
+    if (m_state->isLongImageMode()) {
+        maxW = static_cast<float>(m_state->longCanvas.docWidth);
+        maxH = static_cast<float>(m_state->longCanvas.docHeight);
+    } else if (m_state->modelessPinEdit && !m_state->pinEditBaseImage.empty()) {
+        maxW = static_cast<float>(m_state->pinEditBaseImage.cols);
+        maxH = static_cast<float>(m_state->pinEditBaseImage.rows);
+    } else if (m_renderer && m_renderer->getRenderTarget()) {
+        const auto s = m_renderer->logicalCanvasSize();
+        maxW = s.width;
+        maxH = s.height;
+    }
+
+    const RECT curSel{
+        (std::min)(m_state->dragStart.x, m_state->dragEnd.x),
+        (std::min)(m_state->dragStart.y, m_state->dragEnd.y),
+        (std::max)(m_state->dragStart.x, m_state->dragEnd.x),
+        (std::max)(m_state->dragStart.y, m_state->dragEnd.y)
+    };
+    const AspectRatioPreset swappedPreset = swapAspectRatioPreset(m_state->aspectRatio);
+    m_state->aspectRatio = swappedPreset;
+    const RECT nextSel = (swappedPreset != AspectRatioPreset::Free)
+        ? computeSelectionRectForAspectRatio(curSel, swappedPreset, maxW, maxH, 8.0f)
+        : computeSwappedOrientationSelectionRect(curSel, maxW, maxH, 8.0f);
+    m_state->dragStart = {nextSel.left, nextSel.top};
+    m_state->dragEnd = {nextSel.right, nextSel.bottom};
+    prepareMarkupBase();
+    m_state->hasLockedToolbarAnchor = false;
+    m_state->toolbarLayoutValid = false;
+
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    m_state->loupeToastUntil = GetTickCount() + 1500;
+    if (swappedPreset != AspectRatioPreset::Free) {
+        m_state->loupeToastMessage =
+            std::wstring(tools3000::core::trWCstrFor(zh, L"选区比例: ", L"Aspect Ratio: ")) +
+            aspectRatioShortLabel(swappedPreset, zh);
+    } else {
+        m_state->loupeToastMessage = tools3000::core::trWCstrFor(
+            zh, L"已互换选区横竖方向", L"Swapped selection orientation");
+    }
+    if (m_renderer) {
+        m_renderer->invalidate();
+    }
+}
+
+void CaptureInput::openOrToggleAspectRatioPopup(const D2D1_RECT_F& anchorRect) {
+    if (!m_state) return;
+    const bool sameAnchor =
+        m_state->aspectRatioPopup.visible &&
+        std::abs(m_state->aspectRatioPopup.anchorRect.left - anchorRect.left) <= 2.0f &&
+        std::abs(m_state->aspectRatioPopup.anchorRect.top - anchorRect.top) <= 2.0f;
+    if (sameAnchor) {
+        m_state->aspectRatioPopup.reset();
+        if (m_renderer) m_renderer->invalidate();
+        return;
+    }
+
+    closeAllCapturePopups(*m_state, true);
+    m_state->aspectRatioPopup.visible = true;
+    m_state->aspectRatioPopup.anchorRect = anchorRect;
+
+    const D2D1_SIZE_F surfaceSize = (m_renderer && m_renderer->getRenderTarget())
+        ? m_renderer->logicalCanvasSize()
+        : D2D1::SizeF(1920.0f, 1080.0f);
+    const D2D1_RECT_F vp = resolveCaptureViewportBounds(*m_state, anchorRect, surfaceSize);
+    const float scale = resolveCaptureToolbarUiScale(*m_state, vp);
+    const D2D1_RECT_F* avoidBar = (m_state->secondaryToolbarRect.right > m_state->secondaryToolbarRect.left)
+        ? &m_state->secondaryToolbarRect
+        : nullptr;
+    const auto lay = computeAspectRatioPopupLayout(anchorRect, surfaceSize, scale, &vp, avoidBar);
+    m_state->aspectRatioPopup.panelRect = lay.panelRect;
+    m_state->aspectRatioPopup.swapButtonRect = lay.swapButtonRect;
+    m_state->aspectRatioPopup.itemRects = lay.itemRects;
+    m_state->aspectRatioPopup.scale = lay.scale;
+    if (m_renderer) m_renderer->invalidate();
+}
+
+bool CaptureInput::handleAspectRatioPopupClick(HWND hwnd, POINT point) {
+    if (!m_state || !m_state->aspectRatioPopup.visible) return false;
+    const float px = static_cast<float>(point.x);
+    const float py = static_cast<float>(point.y);
+    const auto inR = [&](const D2D1_RECT_F& r) noexcept {
+        return r.right > r.left && r.bottom > r.top &&
+               px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
+    };
+
+    const auto& pop = m_state->aspectRatioPopup;
+    if (inR(pop.swapButtonRect)) {
+        swapSelectionOrientation(hwnd);
+        return true;
+    }
+    for (std::size_t i = 0; i < pop.itemRects.size(); ++i) {
+        if (inR(pop.itemRects[i])) {
+            applyAspectRatioPreset(hwnd, static_cast<AspectRatioPreset>(i), true);
+            return true;
+        }
+    }
+    if (inR(pop.panelRect)) {
+        return true;
+    }
+    const D2D1_RECT_F prevAnchor = pop.anchorRect;
+    m_state->aspectRatioPopup.reset();
+    if (m_renderer) m_renderer->invalidate();
+    return inR(prevAnchor);
+}
+
+bool CaptureInput::updateAspectRatioPopupHover(POINT point) {
+    if (!m_state || !m_state->aspectRatioPopup.visible) return false;
+    const float px = static_cast<float>(point.x);
+    const float py = static_cast<float>(point.y);
+    const auto inR = [&](const D2D1_RECT_F& r) noexcept {
+        return r.right > r.left && r.bottom > r.top &&
+               px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
+    };
+    auto& pop = m_state->aspectRatioPopup;
+    const bool nextSwap = inR(pop.swapButtonRect);
+    int nextPreset = -1;
+    if (!nextSwap) {
+        for (std::size_t i = 0; i < pop.itemRects.size(); ++i) {
+            if (inR(pop.itemRects[i])) {
+                nextPreset = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    if (nextSwap != pop.hoveredSwap || nextPreset != pop.hoveredPreset) {
+        pop.hoveredSwap = nextSwap;
+        pop.hoveredPreset = nextPreset;
+        if (m_renderer) m_renderer->invalidate();
+        return true;
+    }
+    return false;
 }
 
 } // namespace tools3000::capture

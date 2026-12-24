@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "Kayıt kodlayıcısı başlatılamadı. Lütfen biçimi değiştirin veya tekrar deneyin",
   "Recording Format": "Kayıt Biçimi",
   "Recording Frame Rate": "Kayıt Kare Hızı",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "Kayıt sürüyor — kırmızı Durdur düğmesine tıklayın veya Ctrl+Shift+R tuşlarına basın",
   "Recording Not Exported": "Kayıt Dışa Aktarılmadı",
   "Recording Paste Queue": "Yapıştırma Kuyruğu Kaydediliyor",
   "Recording paused": "Kayıt duraklatıldı",
@@ -1964,5 +1963,11 @@
   "No text to translate": "Çevrilecek metin yok",
   "Text translation failed — please retry or test connection in Settings": "Metin çevirisi başarısız oldu — tekrar deneyin veya Ayarlar'da bağlantıyı test edin",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Harf, rakam ve sembol tuşları tek başına atanamaz; Ctrl, Alt, Win veya Shift ile birlikte kullanın",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Yalnızca Shift içeren kısayollar normal yazmayı engeller; Ctrl, Alt, Win ile birleştirin veya zorla atamayı onaylayın"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Yalnızca Shift içeren kısayollar normal yazmayı engeller; Ctrl, Alt, Win ile birleştirin veya zorla atamayı onaylayın",
+  "Aspect Ratio": "En Boy Oranı",
+  "Ratio": "Oran",
+  "Swap": "Değiştir",
+  "Swapped selection orientation": "Seçim yönü değiştirildi",
+  "Recording in progress — click the red Stop button or press {0}": "Kayıt devam ediyor — kırmızı Durdur düğmesine tıklayın veya {0} tuşlarına basın",
+  "Recording in progress — click the red Stop button to stop and save": "Kayıt devam ediyor — bitirmek ve kaydetmek için kırmızı Durdur düğmesine tıklayın"
 }

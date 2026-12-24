@@ -22,6 +22,7 @@ pub mod image_canvas;
 pub mod office_pdf;
 pub mod scroll_view;
 pub mod structured_views;
+pub mod text_layout;
 pub mod types;
 
 use std::collections::{HashMap, HashSet};
@@ -31,7 +32,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    div, point, px, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, Image,
+    div, px, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, Image,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Render, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
@@ -39,7 +40,7 @@ use gpui_kit::{
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollbarAxis;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, TitleBar};
+use gpui_kit::component::{v_flex, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
@@ -50,12 +51,10 @@ use crate::i18n::{
     self, h_dir, icon_arrow_back, icon_chevron_back, icon_chevron_forward, is_rtl, ltr_isolate,
     RtlStyledExt,
 };
-use crate::theme_bridge::{
-    cached_mono_font_family, find_accent_spec, hex_alpha, GpuiPalette,
-};
+use crate::theme_bridge::{cached_mono_font_family, find_accent_spec, GpuiPalette};
 use crate::ui_primitives::{
     desktop_status_bar, flat_divider, segmented_item, segmented_track, t3k_input,
-    titlebar_clickable, truncated_text_with_tooltip, BTN_H_COMPACT, R_CHIP, R_CONTROL,
+    titlebar_clickable, truncated_text_with_tooltip, BTN_H_COMPACT, R_CHIP,
 };
 use crate::views::quicklook::audio_player::NativeAudioPlayer;
 use crate::views::quicklook::helpers::{
@@ -67,8 +66,7 @@ use crate::views::quicklook::cad_3d_canvas::{
     build_dxf_canvas_view, build_mesh_3d_canvas_view, DxfViewState, Model3dViewState,
 };
 use crate::views::quicklook::code_markdown::{
-    build_highlighted_code_line, find_matching_line_indices, parse_markdown_blocks,
-    render_markdown_document, CodeLang, MdBlock,
+    find_matching_line_indices, parse_markdown_blocks, render_markdown_document, CodeLang, MdBlock,
 };
 use crate::views::quicklook::image_canvas::{
     build_image_stage_view, build_tall_image_scroll_view, load_and_transform_image_bg, ImageBgMode,
@@ -79,11 +77,17 @@ use crate::views::quicklook::office_pdf::{
 };
 use crate::views::quicklook::scroll_view::{
     apply_keyboard_scroll, compute_find_match_scroll_offset_y, is_tall_scroll_image,
-    ql_overlay_scrollbar, ql_scroll_frame, reset_scroll_handle, ScrollNavCommand,
+    ql_overlay_scrollbar, ql_scroll_frame, reset_scroll_handle, reset_scroll_x,
+    set_scroll_offset_xy, ScrollNavCommand,
 };
 use crate::views::quicklook::structured_views::{
     render_archive_browser_view, render_audio_player_view, render_binary_inspector_view,
     render_folder_browser_view, render_font_preview_view, render_video_preview_view, FolderSortBy,
+};
+use crate::views::quicklook::text_layout::{
+    apply_code_shift_wheel, compute_scroll_offset_after_wrap_toggle, render_code_editor_stage,
+    should_default_word_wrap, CodeEditorRenderParams, CodeLayoutCache, CodePanDragState,
+    CODE_VIEW_TOP_PAD_PX,
 };
 use crate::views::quicklook::types::{
     compute_quicklook_titlebar_layout, compute_quicklook_window_size_dip,
@@ -173,6 +177,9 @@ pub struct QuickLookAppView {
 
     // 代码 / Markdown / HTML / CSV / Hex 视图状态
     code_lines: Vec<String>,
+    code_layout_cache: CodeLayoutCache,
+    preserve_code_prefs_on_next_payload: bool,
+    code_pan: CodePanDragState,
     md_blocks: Vec<MdBlock>,
     embed_image_cache: HashMap<usize, Arc<Image>>,
     csv_sheet: Option<SpreadsheetSheet>,
@@ -314,6 +321,9 @@ impl QuickLookAppView {
             image_page_idx: 0,
             last_img_click_at: None,
             code_lines: Vec::new(),
+            code_layout_cache: CodeLayoutCache::default(),
+            preserve_code_prefs_on_next_payload: false,
+            code_pan: CodePanDragState::default(),
             md_blocks: Vec::new(),
             embed_image_cache: HashMap::new(),
             csv_sheet: None,
@@ -498,6 +508,9 @@ impl QuickLookAppView {
         self.image_flip_v = false;
         self.image_page_idx = 0;
         self.code_lines.clear();
+        self.code_layout_cache.clear();
+        self.preserve_code_prefs_on_next_payload = false;
+        self.code_pan.reset();
         self.md_blocks.clear();
         self.embed_image_cache.clear();
         self.csv_sheet = None;
@@ -567,6 +580,7 @@ impl QuickLookAppView {
         if self.current_path.is_empty() || !is_ipc_connected() {
             return;
         }
+        self.preserve_code_prefs_on_next_payload = true;
         let seq = self.load_seq;
         let req_path = self.current_path.clone();
         let tx = self.async_tx.clone();
@@ -696,8 +710,16 @@ impl QuickLookAppView {
 
     fn apply_loaded_payload(&mut self, payload: QuickLookPayload, cx: &mut Context<Self>) {
         let seq = self.load_seq;
+        let preserve_prefs = self.preserve_code_prefs_on_next_payload;
+        self.preserve_code_prefs_on_next_payload = false;
         self.loading = false;
         self.payload = payload;
+        self.code_layout_cache.clear();
+        self.code_pan.reset();
+        if !preserve_prefs {
+            self.word_wrap =
+                should_default_word_wrap(&self.payload.file_type, &self.payload.extension);
+        }
 
         // 1. 按媒体比例自动贴合窗口尺寸（不抢用户手动缩放态）
         if !self.user_resized_in_session {
@@ -893,6 +915,7 @@ impl QuickLookAppView {
         if !self.visible {
             self.code_lines.clear();
             self.code_lines.shrink_to_fit();
+            self.code_layout_cache.clear();
             self.md_blocks.clear();
             self.md_blocks.shrink_to_fit();
             self.csv_sheet = None;
@@ -1065,22 +1088,85 @@ impl QuickLookAppView {
         )
     }
 
-    fn scroll_to_active_find_match(&self) {
+    fn effective_stage_size(&self) -> (f32, f32) {
+        let w = self.last_known_win_size.0.max(780.0);
+        let h = (self.last_known_win_size.1 - 70.0 - if self.find_bar_open { 38.0 } else { 0.0 })
+            .max(180.0);
+        (w, h)
+    }
+
+    fn ensure_code_layout_ready(&mut self, viewport_w: f32) {
+        let eff_font = f32::from(crate::typography::fpx(self.code_font_size));
+        self.code_layout_cache.ensure(
+            self.load_seq,
+            &self.code_lines,
+            self.word_wrap,
+            self.show_line_numbers,
+            viewport_w,
+            eff_font,
+        );
+    }
+
+    fn toggle_word_wrap(&mut self, cx: &mut Context<Self>) {
+        let (stage_w, stage_h) = self.effective_stage_size();
+        let cur_off = self.content_scroll.offset();
+        let cur_x: f32 = cur_off.x.into();
+        let cur_y: f32 = cur_off.y.into();
+
+        // 切换前锚定视口顶部原始物理行，切换后精准映射至新视觉行并强制归零/钳制水平偏移
+        self.ensure_code_layout_ready(stage_w);
+        let anchor_source_line = self.code_layout_cache.current().top_visible_source_line(cur_y);
+
+        self.word_wrap = !self.word_wrap;
+        self.code_pan.reset();
+
+        self.ensure_code_layout_ready(stage_w);
+        let (next_x, next_y) = compute_scroll_offset_after_wrap_toggle(
+            anchor_source_line,
+            cur_x,
+            self.code_layout_cache.current(),
+            stage_w,
+            stage_h,
+        );
+        set_scroll_offset_xy(&self.content_scroll, next_x, next_y);
+        cx.notify();
+    }
+
+    fn scroll_to_active_find_match(&mut self) {
         if !self.is_code_editor_active() {
             return;
         }
         let Some(&line_idx) = self.find_matches.get(self.find_active_idx) else {
             return;
         };
-        let max_y: f32 = self.content_scroll.max_offset().y.into();
+        let (stage_w, stage_h) = self.effective_stage_size();
+        self.ensure_code_layout_ready(stage_w);
+        let layout = self.code_layout_cache.current();
+        let handle_max_y: f32 = self.content_scroll.max_offset().y.into();
+        let max_y = handle_max_y.max(layout.estimated_max_offset_y(stage_h));
         if max_y <= 0.5 {
             return;
         }
-        let vp_h: f32 = self.content_scroll.bounds().size.height.into();
-        let line_h = (self.code_font_size * 1.56).max(20.0);
-        let target_y = compute_find_match_scroll_offset_y(line_idx, line_h, 8.0, vp_h, max_y);
-        let cur_x = self.content_scroll.offset().x;
-        self.content_scroll.set_offset(point(cur_x, px(target_y)));
+        let handle_vp_h: f32 = self.content_scroll.bounds().size.height.into();
+        let vp_h = if handle_vp_h >= 40.0 {
+            handle_vp_h
+        } else {
+            stage_h
+        };
+        let vis_idx = layout.visual_row_for_source_line(line_idx);
+        let target_y = compute_find_match_scroll_offset_y(
+            vis_idx,
+            layout.line_height_px,
+            CODE_VIEW_TOP_PAD_PX,
+            vp_h,
+            max_y,
+        );
+        let cur_x: f32 = if self.word_wrap {
+            0.0
+        } else {
+            self.content_scroll.offset().x.into()
+        };
+        set_scroll_offset_xy(&self.content_scroll, cur_x, target_y);
     }
 
     fn open_default_and_hide(&mut self, cx: &mut Context<Self>) {
@@ -1531,8 +1617,11 @@ impl QuickLookAppView {
                     self.pdf_zoom = (self.pdf_zoom + 0.2).clamp(0.5, 2.5);
                     cx.notify();
                     cx.stop_propagation();
-                } else if ctrl && matches!(ft, "code" | "markdown" | "document" | "html") {
+                } else if ctrl && (self.is_code_editor_active() || matches!(ft, "markdown" | "document")) {
                     self.code_font_size = (self.code_font_size + 1.0).clamp(12.0, 24.0);
+                    if self.word_wrap {
+                        reset_scroll_x(&self.content_scroll);
+                    }
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -1546,8 +1635,11 @@ impl QuickLookAppView {
                     self.pdf_zoom = (self.pdf_zoom - 0.2).clamp(0.5, 2.5);
                     cx.notify();
                     cx.stop_propagation();
-                } else if ctrl && matches!(ft, "code" | "markdown" | "document" | "html") {
+                } else if ctrl && (self.is_code_editor_active() || matches!(ft, "markdown" | "document")) {
                     self.code_font_size = (self.code_font_size - 1.0).clamp(12.0, 24.0);
+                    if self.word_wrap {
+                        reset_scroll_x(&self.content_scroll);
+                    }
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -1565,6 +1657,9 @@ impl QuickLookAppView {
                     cx.stop_propagation();
                 } else if ctrl {
                     self.code_font_size = 13.0;
+                    if self.word_wrap {
+                        reset_scroll_x(&self.content_scroll);
+                    }
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -1606,15 +1701,17 @@ impl QuickLookAppView {
             k if (k.eq_ignore_ascii_case("w") && !ctrl && !alt)
                 || (alt && k.eq_ignore_ascii_case("z")) =>
             {
-                if matches!(ft, "code" | "html" | "markdown" | "csv") {
-                    self.word_wrap = !self.word_wrap;
-                    cx.notify();
+                if self.is_code_editor_active() {
+                    self.toggle_word_wrap(cx);
                     cx.stop_propagation();
                 }
             }
             k if k.eq_ignore_ascii_case("l") && !ctrl && !alt => {
-                if matches!(ft, "code" | "html" | "markdown" | "csv") {
+                if self.is_code_editor_active() {
                     self.show_line_numbers = !self.show_line_numbers;
+                    if self.word_wrap {
+                        reset_scroll_x(&self.content_scroll);
+                    }
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -1627,6 +1724,8 @@ impl QuickLookAppView {
                     "binary" => self.show_hex_dump = !self.show_hex_dump,
                     _ => return,
                 }
+                self.code_pan.reset();
+                reset_scroll_handle(&self.content_scroll);
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -1649,145 +1748,53 @@ impl QuickLookAppView {
         )
     }
 
-    fn render_code_editor_view(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
-        let lang = CodeLang::from_ext(&self.payload.extension);
+    fn render_code_editor_view(
+        &self,
+        stage_w: f32,
+        stage_h: f32,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let active_match_line = self.find_matches.get(self.find_active_idx).copied();
-        let line_count = self.code_lines.len();
-        let render_limit = line_count.min(1800);
-        let gutter_w = if line_count >= 10000 {
-            62.0
-        } else if line_count >= 1000 {
-            52.0
-        } else {
-            44.0
-        };
-        let font_sz = self.code_font_size;
-        let line_h = (font_sz * 1.56).max(20.0);
-
-        ql_scroll_frame(
-            "ql-code-scrollbar",
-            &self.content_scroll,
-            if self.word_wrap {
-                ScrollbarAxis::Vertical
-            } else {
-                ScrollbarAxis::Both
+        let view_ent = cx.entity().downgrade();
+        render_code_editor_stage(
+            CodeEditorRenderParams {
+                layout: self.code_layout_cache.current(),
+                extension: &self.payload.extension,
+                truncated: self.payload.truncated,
+                show_line_numbers: self.show_line_numbers,
+                font_size: self.code_font_size,
+                find_query: &self.find_query,
+                active_match_line,
+                viewport_w: stage_w,
+                viewport_h: stage_h,
+                scroll_handle: &self.content_scroll,
+                pal,
             },
-            pal,
-            v_flex()
-                .id("ql-code-scroll")
-                .size_full()
-                .overflow_scroll()
-                .track_scroll(&self.content_scroll)
-                .bg(pal.surface_bg)
-                .py(px(8.0))
-                .pb(px(16.0))
-                .pr(px(12.0))
-                .children((0..render_limit).map(|i| {
-                let ln = &self.code_lines[i];
-                let is_active = active_match_line == Some(i);
-                let row_bg = if is_active {
-                    hex_alpha(0xF59E0B, if pal.dark { 0x24 } else { 0x1D })
-                } else {
-                    gpui_kit::transparent_black()
-                };
-                h_flex()
-                    .w_full()
-                    .min_h(px(line_h))
-                    .px(px(10.0))
-                    .gap(px(12.0))
-                    .items_start()
-                    .bg(row_bg)
-                    .when(self.show_line_numbers, |r| {
-                        r.child(
-                            div()
-                                .w(px(gutter_w))
-                                .flex_shrink_0()
-                                .text_right()
-                                .font_family(cached_mono_font_family())
-                                .text_size(crate::typography::fpx((font_sz - 1.0).max(12.0)))
-                                .line_height(crate::typography::spx(line_h))
-                                .text_color(pal.text_muted)
-                                .child(format!("{}", i + 1)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .when(!self.word_wrap, |d| d.whitespace_nowrap())
-                            .font_family(cached_mono_font_family())
-                            .text_size(crate::typography::fpx(font_sz))
-                            .line_height(crate::typography::spx(line_h))
-                            .child(build_highlighted_code_line(
-                                ln,
-                                lang,
-                                &self.find_query,
-                                is_active,
-                                pal,
-                            )),
-                    )
-            }))
-            .when(line_count > render_limit || self.payload.truncated, |col| {
-                let rendered_s = render_limit.to_string();
-                let total_s = line_count.to_string();
-                col.child(
-                    h_dir()
-                        .m(px(12.0))
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .gap(px(10.0))
-                        .rounded(px(R_CONTROL))
-                        .bg(pal.surface_elevated)
-                        .border_1()
-                        .border_color(pal.border_hairline)
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_start_dir()
-                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .text_color(pal.text_secondary)
-                                .child(if self.payload.truncated {
-                                    i18n::tr_zh(
-                                        "大文件预览已保护性截断，可按需加载更大片段或按 Enter 打开完整文件",
-                                    )
-                                } else {
-                                    i18n::tr_zh_fmt(
-                                        "已渲染前 {{rendered}} / {{total}} 行（支持 Ctrl+F 全文搜索）",
-                                        &[
-                                            ("rendered", rendered_s.as_str()),
-                                            ("total", total_s.as_str()),
-                                        ],
-                                    )
-                                }),
-                        )
-                        .when(self.payload.truncated && is_ipc_connected(), |r| {
-                            r.child(
-                                h_dir()
-                                    .id("ql-code-load-more")
-                                    .flex_shrink_0()
-                                    .h(px(25.0))
-                                    .px(px(10.0))
-                                    .rounded(px(R_CHIP))
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .bg(pal.accent_soft)
-                                    .border_1()
-                                    .border_color(pal.accent_border)
-                                    .on_click(cx.listener(|this, _, _, cx| this.reload_large_text(cx)))
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.accent_text)
-                                            .whitespace_nowrap()
-                                            .child(i18n::tr_zh("加载更多至 2 MB")),
-                                    ),
-                            )
-                        }),
-                )
-                }),
+            cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                let (consumed, changed) =
+                    apply_code_shift_wheel(&this.content_scroll, this.word_wrap, ev);
+                if changed {
+                    cx.notify();
+                }
+                if consumed {
+                    cx.stop_propagation();
+                }
+            }),
+            cx.listener(|this, ev: &gpui_kit::MouseDownEvent, _, _| {
+                this.code_pan.handle_mouse_down(this.word_wrap, ev, &this.content_scroll);
+            }),
+            cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.code_pan.handle_mouse_move(this.word_wrap, ev, &this.content_scroll) {
+                    cx.notify();
+                }
+            }),
+            cx.listener(|this, _ev: &MouseUpEvent, _, _| this.code_pan.reset()),
+            move |cx| {
+                if let Some(ent) = view_ent.upgrade() {
+                    let _ = ent.update(cx, |this, cx| this.reload_large_text(cx));
+                }
+            },
         )
     }
 
@@ -2382,7 +2389,7 @@ impl QuickLookAppView {
                         .into_any_element()
                 }
             }
-            "code" => self.render_code_editor_view(pal, cx).into_any_element(),
+            "code" => self.render_code_editor_view(stage_w, stage_h, pal, cx).into_any_element(),
             "html" => {
                 if self.html_text_mode {
                     let plain = strip_html_tags_readable(&self.payload.content);
@@ -2411,12 +2418,12 @@ impl QuickLookAppView {
                     )
                     .into_any_element()
                 } else {
-                    self.render_code_editor_view(pal, cx).into_any_element()
+                    self.render_code_editor_view(stage_w, stage_h, pal, cx).into_any_element()
                 }
             }
             "markdown" | "document" => {
                 if self.markdown_source_mode && self.payload.file_type == "markdown" {
-                    self.render_code_editor_view(pal, cx).into_any_element()
+                    self.render_code_editor_view(stage_w, stage_h, pal, cx).into_any_element()
                 } else {
                     let view_entity = cx.entity().downgrade();
                     ql_scroll_frame(
@@ -2453,7 +2460,7 @@ impl QuickLookAppView {
             }
             "csv" => {
                 if self.csv_source_mode {
-                    self.render_code_editor_view(pal, cx).into_any_element()
+                    self.render_code_editor_view(stage_w, stage_h, pal, cx).into_any_element()
                 } else if let Some(ref sh) = self.csv_sheet {
                     let view_entity = cx.entity().downgrade();
                     let sheets = std::slice::from_ref(sh);
@@ -2478,7 +2485,7 @@ impl QuickLookAppView {
                     )
                     .into_any_element()
                 } else {
-                    self.render_code_editor_view(pal, cx).into_any_element()
+                    self.render_code_editor_view(stage_w, stage_h, pal, cx).into_any_element()
                 }
             }
             "spreadsheet" => {
@@ -2864,14 +2871,7 @@ impl Render for QuickLookAppView {
 
         let stage_h = (vp_h - 70.0 - if self.find_bar_open { 38.0 } else { 0.0 }).max(180.0);
         let is_img = self.is_image_like();
-        let ft = self.payload.file_type.as_str();
-        let can_search_bar = matches!(
-            ft,
-            "code" | "markdown" | "document" | "html" | "csv" | "spreadsheet" | "folder" | "archive"
-        );
-        let has_mode_pill = matches!(ft, "markdown" | "csv" | "html");
-        let has_code_tools =
-            matches!(ft, "code" | "html") || (ft == "markdown" && self.markdown_source_mode);
+        let has_code_tools = self.is_code_editor_active();
         let show_back = !self.nav_stack.is_empty();
         let badge_label = self.payload.type_badge_label();
         let eff_vp_w = if vp_w >= 200.0 {
@@ -2879,6 +2879,15 @@ impl Render for QuickLookAppView {
         } else {
             self.last_known_win_size.0.max(780.0)
         };
+        if has_code_tools {
+            self.ensure_code_layout_ready(eff_vp_w);
+        }
+        let ft = self.payload.file_type.as_str();
+        let can_search_bar = matches!(
+            ft,
+            "code" | "markdown" | "document" | "html" | "csv" | "spreadsheet" | "folder" | "archive"
+        );
+        let has_mode_pill = matches!(ft, "markdown" | "csv" | "html");
         let tb = compute_quicklook_titlebar_layout(QuickLookTitlebarInput {
             viewport_w: eff_vp_w,
             is_image: is_img,
@@ -3054,6 +3063,8 @@ impl Render for QuickLookAppView {
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.markdown_source_mode = !this.markdown_source_mode;
+                                            this.code_pan.reset();
+                                            reset_scroll_handle(&this.content_scroll);
                                             cx.notify();
                                         })),
                                     ))
@@ -3073,6 +3084,8 @@ impl Render for QuickLookAppView {
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.csv_source_mode = !this.csv_source_mode;
+                                            this.code_pan.reset();
+                                            reset_scroll_handle(&this.content_scroll);
                                             cx.notify();
                                         })),
                                     ))
@@ -3092,6 +3105,8 @@ impl Render for QuickLookAppView {
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.html_text_mode = !this.html_text_mode;
+                                            this.code_pan.reset();
+                                            reset_scroll_handle(&this.content_scroll);
                                             cx.notify();
                                         })),
                                     ))
@@ -3226,16 +3241,15 @@ impl Render for QuickLookAppView {
                                         .on_click(cx.listener(|this, _, _, cx| this.ocr_current_image(cx))),
                                     ))
                                 })
-                                // 代码/文本专属：换行 / 行号 / 页内搜索
-                                .when(matches!(ft, "code" | "html") || (ft == "markdown" && self.markdown_source_mode), |r| {
+                                // 代码/文本专属：换行 / 行号 / 页内搜索（严格与 is_code_editor_active 同源）
+                                .when(has_code_tools, |r| {
                                     r.child(titlebar_clickable(
                                         ql_icon_btn("ql-code-wrap", "wrap-text", self.word_wrap, pal)
                                             .tooltip(|w, cx| {
                                                 Tooltip::new(i18n::tr_zh("切换自动换行 (W)")).build(w, cx)
                                             })
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.word_wrap = !this.word_wrap;
-                                                cx.notify();
+                                                this.toggle_word_wrap(cx);
                                             })),
                                     ))
                                     .child(titlebar_clickable(
@@ -3245,6 +3259,9 @@ impl Render for QuickLookAppView {
                                             })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.show_line_numbers = !this.show_line_numbers;
+                                                if this.word_wrap {
+                                                    reset_scroll_x(&this.content_scroll);
+                                                }
                                                 cx.notify();
                                             })),
                                     ))
@@ -3390,7 +3407,7 @@ impl Render for QuickLookAppView {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .child(self.render_main_stage(vp_w, stage_h, pal, cx))
+                    .child(self.render_main_stage(eff_vp_w, stage_h, pal, cx))
                     // 逻辑起始端悬浮「上一个文件」按钮（LTR 靠左 chevron-left / RTL 靠右 chevron-right）
                     .child(
                         div()

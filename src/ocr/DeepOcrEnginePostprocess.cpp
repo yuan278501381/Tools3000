@@ -5,6 +5,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ocr/DeepOcrEngineInternal.h"
+#include "ocr/OcrComputePolicy.h"
 
 #include <opencv2/imgproc.hpp>
 
@@ -2362,64 +2363,6 @@ void DeepOcrEngine::normalizeStructuredJsonPunctuation(OcrResult& item) {
         }
         item.text = std::move(rebuilt);
     }
-}
-
-bool DeepOcrEngine::validateDetProbeProbabilityMap(
-    const cv::Mat& probMap,
-    float* outMaxProb,
-    std::string& outReason) {
-    outReason.clear();
-    if (outMaxProb) *outMaxProb = 0.0f;
-    if (probMap.empty() || probMap.type() != CV_32FC1) {
-        outReason = "det_prob_empty_or_bad_type";
-        return false;
-    }
-    float maxVal = -1.0f;
-    for (int y = 0; y < probMap.rows; ++y) {
-        const float* row = probMap.ptr<float>(y);
-        for (int x = 0; x < probMap.cols; ++x) {
-            const float v = row[x];
-            if (!std::isfinite(v)) {
-                outReason = "det_prob_non_finite";
-                return false;
-            }
-            if (v > maxVal) maxVal = v;
-        }
-    }
-    if (outMaxProb) *outMaxProb = maxVal;
-    constexpr float kMinProbePeakProb = 0.35f;
-    if (maxVal < kMinProbePeakProb) {
-        char buf[64]{};
-        std::snprintf(buf, sizeof(buf), "det_prob_peak_too_low=%.4f", maxVal);
-        outReason = buf;
-        return false;
-    }
-    return true;
-}
-
-bool DeepOcrEngine::validateRecProbeDecodedOutput(
-    const CtcDecodeOutput& decoded,
-    std::string& outReason) {
-    outReason.clear();
-    size_t nonSpaceChars = 0;
-    for (const auto& ch : decoded.chars) {
-        if (!ch.utf8Char.empty() && ch.utf8Char != " " && ch.utf8Char != "\t") {
-            ++nonSpaceChars;
-        }
-    }
-    constexpr size_t kMinProbeDecodedChars = 2u;
-    constexpr float kMinProbeConfidence = 0.30f;
-    if (nonSpaceChars < kMinProbeDecodedChars) {
-        outReason = "rec_decoded_too_short=" + std::to_string(nonSpaceChars);
-        return false;
-    }
-    if (!std::isfinite(decoded.confidence) || decoded.confidence < kMinProbeConfidence) {
-        char buf[64]{};
-        std::snprintf(buf, sizeof(buf), "rec_low_confidence=%.3f", decoded.confidence);
-        outReason = buf;
-        return false;
-    }
-    return true;
 }
 
 } // namespace tools3000::ocr

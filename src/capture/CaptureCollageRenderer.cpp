@@ -10,7 +10,7 @@ using namespace renderer_detail;
 
 void CaptureRenderer::drawCollage(CaptureState& state) {
     auto& c = state.collage;
-    const auto surface = m_renderTarget->GetSize();
+    const auto surface = logicalCanvasSize();
     const auto frame = state.frozenScreen.size();
     const float s = state.dpiScale;
     m_renderTarget->FillRectangle(D2D1::RectF(0, 0, surface.width, surface.height), m_dimBrush.Get());

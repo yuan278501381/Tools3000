@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "Échec de l’initialisation de l’encodeur vidéo. Changez de format ou réessayez",
   "Recording Format": "Format d'enregistrement",
   "Recording Frame Rate": "Fréquence d'images",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "Enregistrement en cours — cliquez sur le bouton rouge Arrêter ou appuyez sur Ctrl+Shift+R",
   "Recording Not Exported": "Enregistrement non exporté",
   "Recording Paste Queue": "Enregistrement de la file de collage",
   "Recording paused": "Enregistrement en pause",
@@ -1964,5 +1963,11 @@
   "No text to translate": "Aucun texte à traduire",
   "Text translation failed — please retry or test connection in Settings": "Échec de la traduction du texte — réessayez ou testez la connexion dans les Paramètres",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Les touches de lettres, chiffres et symboles ne peuvent pas être liées seules ; combinez-les avec Ctrl, Alt, Win ou Maj",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Les raccourcis utilisant uniquement Maj gênent la saisie normale ; combinez-les avec Ctrl, Alt, Win ou confirmez le forçage"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Les raccourcis utilisant uniquement Maj gênent la saisie normale ; combinez-les avec Ctrl, Alt, Win ou confirmez le forçage",
+  "Aspect Ratio": "Format",
+  "Ratio": "Ratio",
+  "Swap": "Inverser",
+  "Swapped selection orientation": "Orientation de la sélection inversée",
+  "Recording in progress — click the red Stop button or press {0}": "Enregistrement en cours — cliquez sur le bouton rouge Arrêter ou appuyez sur {0}",
+  "Recording in progress — click the red Stop button to stop and save": "Enregistrement en cours — cliquez sur le bouton rouge Arrêter pour terminer et enregistrer"
 }

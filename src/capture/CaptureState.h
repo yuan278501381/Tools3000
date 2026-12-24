@@ -110,6 +110,7 @@ enum class ToolbarCommand {
     ToggleEffectBrushMode,   // 切换马赛克/模糊/智能消除绘制形态（0=矩形框, 1=自由涂抹画笔）
     ToggleToolbarCustomizer, // 打开/关闭截图工具栏现场就地自定义浮卡（永久锁定不可隐藏）
     ToggleCaptureWatermark,  // 截屏现场一键开关全局截图水印 (#377-6)
+    ToggleAspectRatioPopup,  // 截屏主工具栏快速选区比例预设弹窗 (#478)
     StartCollage,
 };
 
@@ -119,6 +120,12 @@ enum class AspectRatioPreset {
     Ratio_4_3,    // 4:3
     Ratio_1_1,    // 1:1
     Ratio_Golden, // 黄金比例 (1.618:1)
+    Ratio_3_2,    // 3:2
+    Ratio_16_10,  // 16:10
+    Ratio_21_9,   // 21:9
+    Ratio_9_16,   // 9:16
+    Ratio_3_4,    // 3:4
+    Ratio_2_3,    // 2:3
     COUNT
 };
 
@@ -678,6 +685,8 @@ inline std::string_view resolveCaptureToolbarCustomId(const ToolbarButton& btn) 
             return "beauty";
         case ToolbarCommand::ToggleCaptureWatermark:
             return "watermark";
+        case ToolbarCommand::ToggleAspectRatioPopup:
+            return "aspect_ratio";
         case ToolbarCommand::Copy:
             return "copy";
         case ToolbarCommand::QuickSave:
@@ -958,6 +967,31 @@ public:
     std::vector<D2D1_RECT_F> monitorCanvasRects;
     // Effective DPI plus global automatic/manual scale, sampled alongside the canvas bounds.
     std::vector<float> monitorUiScales;
+    // 覆盖层逻辑画布在系统虚拟桌面上的原点与总尺寸（Per-Monitor 多窗口模式单一事实源）
+    POINT logicalCanvasOrigin{0, 0};
+    SIZE logicalCanvasSize{0, 0};
+    bool hasLogicalCanvasBounds = false;
+
+    POINT resolveLogicalOrigin(HWND fallbackHwnd = nullptr) const noexcept {
+        if (hasLogicalCanvasBounds) {
+            return logicalCanvasOrigin;
+        }
+        RECT winRc{};
+        if (fallbackHwnd && IsWindow(fallbackHwnd) && GetWindowRect(fallbackHwnd, &winRc)) {
+            return POINT{winRc.left, winRc.top};
+        }
+        return POINT{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
+    }
+
+    POINT logicalToScreenPoint(POINT logicalPt, HWND fallbackHwnd = nullptr) const noexcept {
+        const POINT org = resolveLogicalOrigin(fallbackHwnd);
+        return POINT{logicalPt.x + org.x, logicalPt.y + org.y};
+    }
+
+    POINT screenToLogicalPoint(POINT screenPt, HWND fallbackHwnd = nullptr) const noexcept {
+        const POINT org = resolveLogicalOrigin(fallbackHwnd);
+        return POINT{screenPt.x - org.x, screenPt.y - org.y};
+    }
     // 仅供无头自动化回归测试注入快捷键提示卡在画布坐标系中的位置（生产态恒为 false）
     bool hasOverrideShortcutHintBounds = false;
     D2D1_RECT_F overrideShortcutHintBounds{};
@@ -1062,10 +1096,34 @@ public:
     bool showUnitInHud = true;
     bool doubleClickCopyWhileMarking = true; // 标注拖拽型工具激活态下双击空白区直接复制截图（默认开启）
     bool isSizeHudHovered = false;
+    bool isSizeHudAspectHovered = false;
     bool isSizeMenuOpen = false;
     D2D1_RECT_F sizeHudRect{};
     D2D1_RECT_F sizeHudAspectBadgeRect{};
     D2D1_RECT_F sizeMenuRect{};
+
+    /// 选区比例预设气泡弹窗状态（由尺寸胶囊比例徽章、主工具栏与侧边栏共享）(#478)
+    struct AspectRatioPopupState {
+        bool visible = false;
+        D2D1_RECT_F anchorRect{};
+        D2D1_RECT_F panelRect{};
+        D2D1_RECT_F swapButtonRect{};
+        std::array<D2D1_RECT_F, static_cast<size_t>(AspectRatioPreset::COUNT)> itemRects{};
+        int hoveredPreset = -1;
+        bool hoveredSwap = false;
+        float scale = 1.0f;
+
+        void reset() noexcept {
+            visible = false;
+            anchorRect = {};
+            panelRect = {};
+            swapButtonRect = {};
+            itemRects = {};
+            hoveredPreset = -1;
+            hoveredSwap = false;
+        }
+    };
+    AspectRatioPopupState aspectRatioPopup{};
     D2D1_RECT_F loupeHudRect{};
     D2D1_RECT_F hierarchyBadgeRect{};
     int lastSizeHudEdge = -1; ///< 用于 HUD 自动躲避防抖动迟滞跟踪的上一次布局边缘

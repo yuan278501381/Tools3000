@@ -16,6 +16,7 @@
 #include "capture/CaptureState.h"
 #include <windows.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace tools3000::capture {
@@ -27,8 +28,185 @@ namespace tools3000::capture {
         case AspectRatioPreset::Ratio_4_3:    return 4.0f / 3.0f;
         case AspectRatioPreset::Ratio_1_1:    return 1.0f;
         case AspectRatioPreset::Ratio_Golden: return 1.61803398875f;
+        case AspectRatioPreset::Ratio_3_2:    return 3.0f / 2.0f;
+        case AspectRatioPreset::Ratio_16_10:  return 16.0f / 10.0f;
+        case AspectRatioPreset::Ratio_21_9:   return 21.0f / 9.0f;
+        case AspectRatioPreset::Ratio_9_16:   return 9.0f / 16.0f;
+        case AspectRatioPreset::Ratio_3_4:    return 3.0f / 4.0f;
+        case AspectRatioPreset::Ratio_2_3:    return 2.0f / 3.0f;
         default:                              return 0.0f;
     }
+}
+
+/// 选区比例弹窗展示顺序（3 列 × 4 行，第 0 项自由跨 2 列，11 项零空洞对称排布）(#478)
+inline constexpr std::array<AspectRatioPreset, static_cast<std::size_t>(AspectRatioPreset::COUNT)>
+kAspectRatioPopupDisplayOrder = {
+    AspectRatioPreset::Free,
+    AspectRatioPreset::Ratio_1_1,
+    AspectRatioPreset::Ratio_4_3,
+    AspectRatioPreset::Ratio_3_2,
+    AspectRatioPreset::Ratio_16_9,
+    AspectRatioPreset::Ratio_16_10,
+    AspectRatioPreset::Ratio_21_9,
+    AspectRatioPreset::Ratio_Golden,
+    AspectRatioPreset::Ratio_9_16,
+    AspectRatioPreset::Ratio_3_4,
+    AspectRatioPreset::Ratio_2_3,
+};
+
+/// 预设比例简短标签（用于尺寸胶囊微标与气泡网格单元格）
+[[nodiscard]] inline const wchar_t* aspectRatioShortLabel(AspectRatioPreset preset, bool chinese) noexcept {
+    switch (preset) {
+        case AspectRatioPreset::Ratio_16_9:   return L"16:9";
+        case AspectRatioPreset::Ratio_4_3:    return L"4:3";
+        case AspectRatioPreset::Ratio_1_1:    return L"1:1";
+        case AspectRatioPreset::Ratio_Golden: return L"1.618:1";
+        case AspectRatioPreset::Ratio_3_2:    return L"3:2";
+        case AspectRatioPreset::Ratio_16_10:  return L"16:10";
+        case AspectRatioPreset::Ratio_21_9:   return L"21:9";
+        case AspectRatioPreset::Ratio_9_16:   return L"9:16";
+        case AspectRatioPreset::Ratio_3_4:    return L"3:4";
+        case AspectRatioPreset::Ratio_2_3:    return L"2:3";
+        case AspectRatioPreset::Free:
+        default:
+            return chinese ? L"自由比例" : L"Free";
+    }
+}
+
+/// 互换横竖比例预设（16:9 <-> 9:16, 4:3 <-> 3:4, 3:2 <-> 2:3；无配对项保持不变）(#478)
+[[nodiscard]] inline AspectRatioPreset swapAspectRatioPreset(AspectRatioPreset preset) noexcept {
+    switch (preset) {
+        case AspectRatioPreset::Ratio_16_9: return AspectRatioPreset::Ratio_9_16;
+        case AspectRatioPreset::Ratio_9_16: return AspectRatioPreset::Ratio_16_9;
+        case AspectRatioPreset::Ratio_4_3:  return AspectRatioPreset::Ratio_3_4;
+        case AspectRatioPreset::Ratio_3_4:  return AspectRatioPreset::Ratio_4_3;
+        case AspectRatioPreset::Ratio_3_2:  return AspectRatioPreset::Ratio_2_3;
+        case AspectRatioPreset::Ratio_2_3:  return AspectRatioPreset::Ratio_3_2;
+        default:                            return preset;
+    }
+}
+
+/// 选中指定比例预设后按中心锚定重算选区，并严格钳制于画布 [0, maxW] x [0, maxH] 内同时严守比例不压扁 (#478)
+[[nodiscard]] inline RECT computeSelectionRectForAspectRatio(
+    const RECT& currentRect,
+    AspectRatioPreset preset,
+    float maxW,
+    float maxH,
+    float minSize = 8.0f) noexcept {
+    float l = static_cast<float>((std::min)(currentRect.left, currentRect.right));
+    float t = static_cast<float>((std::min)(currentRect.top, currentRect.bottom));
+    float r = static_cast<float>((std::max)(currentRect.left, currentRect.right));
+    float b = static_cast<float>((std::max)(currentRect.top, currentRect.bottom));
+    const float w = r - l;
+    const float h = b - t;
+    const float targetRatio = resolveAspectRatioValue(preset);
+    if (targetRatio <= 0.0f || w < 1.0f || h < 1.0f) {
+        return RECT{
+            static_cast<LONG>(std::lround(l)), static_cast<LONG>(std::lround(t)),
+            static_cast<LONG>(std::lround(r)), static_cast<LONG>(std::lround(b))
+        };
+    }
+
+    const float safeMin = (std::max)(1.0f, minSize);
+    const float boundW = (maxW > 0.0f) ? maxW : 1.0e6f;
+    const float boundH = (maxH > 0.0f) ? maxH : 1.0e6f;
+    const float cx = (l + r) * 0.5f;
+    const float cy = (t + b) * 0.5f;
+
+    float newW = w;
+    float newH = h;
+    if (w / h > targetRatio) {
+        newW = h * targetRatio;
+    } else {
+        newH = w / targetRatio;
+    }
+
+    const float minW = (std::max)(safeMin, safeMin * targetRatio);
+    const float minH = (std::max)(safeMin, safeMin / targetRatio);
+    if (newW < minW) {
+        newW = minW;
+        newH = newW / targetRatio;
+    }
+    if (newH < minH) {
+        newH = minH;
+        newW = newH * targetRatio;
+    }
+
+    if (newW > boundW) {
+        newW = boundW;
+        newH = newW / targetRatio;
+    }
+    if (newH > boundH) {
+        newH = boundH;
+        newW = newH * targetRatio;
+    }
+
+    l = cx - newW * 0.5f;
+    r = cx + newW * 0.5f;
+    if (l < 0.0f) { r -= l; l = 0.0f; }
+    if (r > boundW) { l -= (r - boundW); r = boundW; if (l < 0.0f) l = 0.0f; }
+
+    t = cy - newH * 0.5f;
+    b = cy + newH * 0.5f;
+    if (t < 0.0f) { b -= t; t = 0.0f; }
+    if (b > boundH) { t -= (b - boundH); b = boundH; if (t < 0.0f) t = 0.0f; }
+
+    return RECT{
+        static_cast<LONG>(std::lround(l)),
+        static_cast<LONG>(std::lround(t)),
+        static_cast<LONG>(std::lround(r)),
+        static_cast<LONG>(std::lround(b))
+    };
+}
+
+/// 一键互换当前选区宽高方向（中心锚定 + 边界等比钳制）(#478)
+[[nodiscard]] inline RECT computeSwappedOrientationSelectionRect(
+    const RECT& currentRect,
+    float maxW,
+    float maxH,
+    float minSize = 8.0f) noexcept {
+    const float l0 = static_cast<float>((std::min)(currentRect.left, currentRect.right));
+    const float t0 = static_cast<float>((std::min)(currentRect.top, currentRect.bottom));
+    const float r0 = static_cast<float>((std::max)(currentRect.left, currentRect.right));
+    const float b0 = static_cast<float>((std::max)(currentRect.top, currentRect.bottom));
+    const float w0 = r0 - l0;
+    const float h0 = b0 - t0;
+    if (w0 < 1.0f || h0 < 1.0f) {
+        return currentRect;
+    }
+    const float boundW = (maxW > 0.0f) ? maxW : 1.0e6f;
+    const float boundH = (maxH > 0.0f) ? maxH : 1.0e6f;
+    const float cx = (l0 + r0) * 0.5f;
+    const float cy = (t0 + b0) * 0.5f;
+
+    float newW = (std::max)(minSize, h0);
+    float newH = (std::max)(minSize, w0);
+    const float swappedRatio = newW / newH;
+    if (newW > boundW) {
+        newW = boundW;
+        newH = newW / swappedRatio;
+    }
+    if (newH > boundH) {
+        newH = boundH;
+        newW = newH * swappedRatio;
+    }
+
+    float l = cx - newW * 0.5f;
+    float r = cx + newW * 0.5f;
+    if (l < 0.0f) { r -= l; l = 0.0f; }
+    if (r > boundW) { l -= (r - boundW); r = boundW; if (l < 0.0f) l = 0.0f; }
+
+    float t = cy - newH * 0.5f;
+    float b = cy + newH * 0.5f;
+    if (t < 0.0f) { b -= t; t = 0.0f; }
+    if (b > boundH) { t -= (b - boundH); b = boundH; if (t < 0.0f) t = 0.0f; }
+
+    return RECT{
+        static_cast<LONG>(std::lround(l)),
+        static_cast<LONG>(std::lround(t)),
+        static_cast<LONG>(std::lround(r)),
+        static_cast<LONG>(std::lround(b))
+    };
 }
 
 /// 将坐标点夹取到合法画布范围内；当 maxW/maxH <= 0 时不做边界裁剪。

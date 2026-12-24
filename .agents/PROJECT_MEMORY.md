@@ -6,6 +6,26 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-24] v1.7.19 多显示器每屏独立硬件翻转截屏 (`#484`)、贴图折叠拖拽连续性、`#483` 实时模板卡片、To Do 侧栏呼吸感与 Master-Detail 一致性、Picasa 全天候黑曜石微晶胶囊及 7 项社区领域闭环 (`feat/v1.7.19-domain-fixes-and-aspect-preset`)
+- **1. `#484` 多显示器每屏独立 DirectFlip 硬件截屏架构 (`CaptureMultiMonitorPolicy.h`, `CaptureOverlayMultiMonitor.cpp`, `CaptureRendererMultiMonitor.cpp`, `CaptureOverlay.{h,cpp}`, `CaptureRenderer*.{h,cpp}`, `CaptureInput*.cpp`, `FloatingGlassBar.h`, `test_capture_multi_monitor.inc`)**:
+  - **根因**：全屏不透明截屏窗口携带 `WS_EX_LAYERED` 强行阻断 DXGI Flip-Model DirectFlip，叠合三屏异构 `5280×2560` 单张 `54 MB` 巨型 SwapChain、每帧全屏 `PushLayer(InfiniteRect)` + `FillRectangle` 软件暗化合成、每帧重查 `ConfigManager`/注册表与全虚拟屏含 40%+ 死区 `BitBlt`，导致移动光标严重掉帧；
+  - **架构终局**：① 所有不透明截屏视口彻底移除 `WS_EX_LAYERED`（仅非模态贴图透明编辑保留）并拦截 `WM_ERASEBKGND -> 1` 解锁 DirectFlip；② 按物理显示器创建独立 `HWND`（统一复用 `L"Tools3000_CaptureOverlay"` 类名天然兼容全仓 12+ 避让/检测子系统）与独立 `IDXGISwapChain1(FLIP_DISCARD | FRAME_LATENCY_WAITABLE_OBJECT)`，共用单一 `ID2D1DeviceContext` 仅切换 `SetTarget` 与逻辑平移矩阵；③ `freezeScreen()` 按 `EnumDisplayMonitors` 切片抓屏跳过死区；④ 会话期 GPU 一次性预烘焙每屏暗化底图与放大镜网格、复用 `m_loupeClipLayer`、热画刷与 `ScopedDisplayPalette` RAII 零注册表热路径读取；⑤ 按屏脏区规划器（静止副屏 0 绘制/0 Present）+ `Present1` 局部脏矩 + 随当前屏刷新率自适应节拍；
+  - **关键暗坑**：`CaptureOverlay::staticWndProc` 已在源视口 `hwnd` 上完成最多 32 条 `WM_MOUSEMOVE` 合批并折算逻辑画布坐标，因此 `CaptureInputMouse.cpp` 内层 `PeekMessageW` 合批必须以 `!m_state->hasLogicalCanvasBounds` 护栏保护，否则在负坐标左侧副屏上会吞掉未折算的局部客户区坐标导致光标跳变。
+- **2. 贴图折叠态全模式拖拽死锁根治与空间连续性 (`PinInputController.h`, `PinFoldThumbnailPolicy.h`, `PinWindow.h`, `PinFoldPreview.cpp`, `PinWindowInput.cpp`, `test_pin_fold_drag.inc`)**:
+  - **根因**：`pinToolbarTriggerMode == "click"` 模式下，折叠态左键按下误入单击切换工具栏状态机导致无法拖拽；
+  - **终局**：`Hover` / `Click` / `Never` 三模式统一 4 DIP 拖拽阈值（折叠态直接开启拖窗，仅双击展开），补齐 `IDC_SIZEALL` 折叠光标、拖拽时取消悬停轻预览、松手防工具栏闪现，且记录移动标志实现「未移动原位零漂移还原、移动/键盘微调后按目标屏工作区四边夹取并同步跨屏 DPI 展开」。
+- **3. `#483` 设置页「另存为文件名模板」实时编辑卡片 (`settings_media/capture.rs`, `settings_view.rs`, 16 份 `i18n/locales/*.json`)**:
+  - 与「自动保存文件名模板」统一交互规格（280ms 防抖自动保存、8 枚变量标签含 `{w}`/`{h}`、实时联动预览与「沿用自动保存规则」角标、一键「跟随自动保存」复位、独立 `ElementId` 防冲突），并压紧 `settings_view.rs` 稳守 `8200` 行架构棘轮。
+- **4. To Do 侧栏呼吸感与 Context-Scoped Master-Detail 选态 SSOT (`views/todo/{layout_state,selection_state,mod,detail_pane,popovers,ledger_view,attachments}.rs`)**:
+  - `DEFAULT_SIDEBAR_WIDTH_DIP` 由 `236` 扩至 `280px`（下限 `252px`），通过 `layout_version = 2` 无感平滑升级老用户旧宽配置；新增 `selection_state.rs` 单一事实源（`plan_view_switch_selection` / `reconcile_selected_task_for_context` / `activate_view` / `flush_selected_task_drafts`），任何左侧视图切换或任务离队事件先冲刷未保存草稿再原子清空选中并收起右栏，配套 6 组矩阵单测；`todo/mod.rs` 严守 `5050` 行棘轮（`5047L`）。
+- **5. Picasa 看图器全天候黑曜石微晶胶囊 (`src/viewer/src/{caption_pill,constants,ui_layout,renderer,main}.rs`)**:
+  - 抽出独立 `caption_pill.rs`（使 `renderer.rs` 降至 `5079L <= 5450L` 棘轮），将裸白文件名+双黑影重构为高对比度深色微晶玻璃胶囊（统一缩放徽章/Toast/拖拽手柄/罗盘 HUD）及保后缀二分截断，纯白/纯黑照片均实测 `>11:1` 对比度并配 2 组 GPU 离屏回归单测。
+- **6. 全局热键命名空间治理与主流应用冲突预警引擎 (`HotkeyPolicy.h`, `CaptureBindings.cpp`, `PluginEntry.cpp`, `ShortcutHintOverlay.cpp`, `settings_model/src/{hotkey_advisory,catalog}.rs`, `settings_system/hotkeys.rs`, `settings_modals/{hotkey_exclusion,onboarding}.rs`, 16+14 套多语言词典)**:
+  - **根因实证**：第三方鼠标手势在浏览器画「倒V」发送浏览器强制刷新 `Ctrl+Shift+R`，被 Windows `RegisterHotKey` 上默认常驻的 Tools3000 `Record = Ctrl+Shift+R` 无差别截胡（包含物理按键与 `SendInput` 注入键），同时波及全浏览器强制刷新、JetBrains 全局替换、VS Code 重构与自家 Picasa 逆时针旋转；`OCR = Ctrl+Shift+O` 亦与浏览器书签/VS Code 跳转符号冲突。
+  - **架构终局**：① 默认键撤离 `Ctrl+Shift+<字母>` 前台应用领地，`Record` 迁至 `Alt+Shift+R`、`OCR` 迁至 `Alt+Shift+O`（老用户显式已落盘自定义键保持不篡改，录屏停止 Toast 改为动态读取当前真实绑定消除硬编码）；② 新增 `hotkey_advisory.rs`（与 C++ `isMainstreamAppConflictChord` 1:1 对齐）建立 10 组主流浏览器/IDE 冲突知识库，自动豁免 `session_only / WhileRecording` 会话热键，并通过 `recommend_safe_hotkey_for_conflict` 避开已占用键提供全站一键安全换键，单热键避让弹窗同步补齐常用浏览器一键预设，且以单测永久锁死出厂截图热键零落入主流冲突区。
+- **7. 社区 7 项领域问题同期闭环 (`#471`, `#476`, `#477`, `#478`, `#479`, `#481`, `#482`)**:
+  - 含 `#477` WinML CPU 会话提前关闭导致 0 区域静默失败根治与 OpenCV DNN 自动兜底、`#482` `Win+V` 录制屏蔽 `0xE8` 保留虚键与掩码脉冲、`#481` 22 款主流浏览器通用手势自动路由与安全迁移、`#479` QuickLook 软折行引擎与 5 通道横滚、`#478` 双入口 11 档选区比例预设弹窗、`#476` 网页视频卡片 3 层抗抖稳定器。
+
 ### [2026-12-24] v1.7.18 主进程零 CLR/Shell 扩展与句柄卫生治理、L1/L2 OCP 资源门禁与自动基准引擎，以及 #473/#474/#475 领域闭环 (`feat/shell-worker-and-crash-recovery`)
 - **1. 主进程零 `.NET CLR` / 零三方 Shell 扩展净化 (`LnkBinaryParser.h`, `OutOfProcessShellWorker.{h,cpp}`, `WinUtilsShell.cpp`, `WinUtilsShellShortcuts.cpp`, `SearchPlugin.cpp`, `SearchPropertyExtractor.cpp`, `QuickLookWindow.cpp`, `OutOfProcessFileDialog.{h,cpp}`)**:
   - **根因实证**：在 `Tools3000.exe` 进程内调用 `SHGetFileInfoW(SHGFI_ICON)`、`SHGetPropertyStoreFromParsingName` 或进程内 `IFileOpenDialog`/`IFileSaveDialog`，会被 Windows Shell 拉入百度网盘等托管外壳扩展（`YunShellExtV164.dll` + 8 枚 `.NET CLR` 运行时 DLL），拖入 GC/Finalizer/CLR 线程池并永久推高主进程句柄与工作集；

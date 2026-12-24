@@ -11,6 +11,7 @@
 
 #include <windows.h>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <optional>
 #include <regex>
@@ -73,13 +74,19 @@ struct ScopeRule {
 };
 
 /// 作用域规则引擎
+/// 优先级：窗口句柄 > 窗口标题 > 窗口类名 > 桌面/任务栏 > 显式进程规则 > 内置浏览器通用("browser") > 全局默认("")
+
+/// 纯函数：判定进程名（支持完整路径、大小写不敏感、兼容带/不带 .exe 后缀）是否属于主流桌面浏览器。
+/// 与前端 GPUI `BROWSER_PROCESS_NAMES` 保持 100% 同构单一事实源 (Issue #481)。
+bool isKnownBrowserProcessName(std::wstring_view processName) noexcept;
+
 class ScopeRuleEngine {
 public:
     /// 评估给定窗口应使用哪个手势配置
     /// @return profileName (空字符串表示使用全局默认配置, nullopt 表示手势被禁用)
     std::optional<std::string> evaluate(HWND hwnd) const;
 
-    /// 纯上下文评估入口（支持无窗口句柄单元测试直接验证桌面/任务栏、窗口标题与自定义禁用优先级）
+    /// 纯上下文评估入口（支持无窗口句柄单元测试直接验证桌面/任务栏、窗口标题、浏览器兜底与自定义禁用优先级）
     std::optional<std::string> evaluateWindow(
         HWND hwnd,
         const std::wstring& processName,
@@ -87,6 +94,15 @@ public:
         bool isDesktop = false,
         bool isTaskbar = false,
         const std::wstring& windowTitle = L"") const;
+
+    /// 启用/关闭内置「浏览器通用 ("browser")」兜底路由（当 GestureEngine 存在 "browser" Profile 时启用；
+    /// 状态变化时自动失效评估缓存，严禁抢占用户显式配置的禁用/专属进程/类名/标题规则）。
+    void setBrowserFallbackEnabled(bool enabled);
+    bool isBrowserFallbackEnabled() const;
+
+    /// 判断窗口是否显式命中用户配置的 ScopeRule(UseProfile)，排除内置 "browser" / 桌面 / 任务栏兜底，
+    /// 避免浏览器全屏视频或普通桌面被误判为「用户显式覆盖了全屏/远控免打扰」。
+    bool hasExplicitProfileRule(HWND hwnd) const;
 
     /// 当前是否配置了至少一条启用的窗口标题匹配规则（用于避免无标题规则时的轮询开销）
     bool hasTitleRules() const;
@@ -130,6 +146,7 @@ public:
 
 private:
     std::vector<ScopeRule> m_rules;
+    bool m_browserFallbackEnabled = false;
 
     std::optional<std::string> evaluateUnlocked(
         HWND hwnd,
@@ -138,7 +155,8 @@ private:
         bool isTaskbar,
         const std::wstring* knownProcessName,
         const std::wstring* knownWindowTitle = nullptr,
-        bool* outUnresolvedProcessLookup = nullptr) const;
+        bool* outUnresolvedProcessLookup = nullptr,
+        bool allowBrowserFallback = true) const;
 
     /// 清除所有缓存（规则变更时调用）
     void invalidateCache() const;

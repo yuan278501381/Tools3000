@@ -6366,3 +6366,309 @@ TEST(OcrResultWindowLoadingSessionTest, HideAndCleanupInvalidateInFlightLoadingT
     win.cleanup();
     EXPECT_FALSE(win.isLoadingSessionActive(tok3));
 }
+
+#include <limits>
+#include "ocr/OcrComputePolicy.h"
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #477 防回退单测：WinML CPU 模型生命周期保护、语义 Canary 退化校验与运行时零误杀兜底
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(OcrIssue477WinMlCpuGuardTest, SessionCloseModelPolicyAlwaysKeepsModelsOpenOnCpuAndGpu) {
+    using namespace tools3000::ocr;
+
+    constexpr std::array<WinMlSessionRole, 5> kAllRoles = {
+        WinMlSessionRole::Det,
+        WinMlSessionRole::Rec,
+        WinMlSessionRole::Cls,
+        WinMlSessionRole::ServerRec,
+        WinMlSessionRole::ExtRec,
+    };
+
+    // CPU 路径 (!usingDirectMlGpu) 严禁启用 CloseModelOnSessionCreation(true) 或提前置空模型；
+    // DirectML GPU 路径同样必须保持模型打开以支持多桶按需编译、LRU 重建与失败回退。
+    for (const WinMlSessionRole role : kAllRoles) {
+        EXPECT_FALSE(shouldCloseWinMlModelOnSessionCreation(/*usingDirectMlGpu=*/false, role));
+        EXPECT_FALSE(shouldCloseWinMlModelOnSessionCreation(/*usingDirectMlGpu=*/true, role));
+    }
+}
+
+TEST(OcrIssue477WinMlCpuGuardTest, DetProbMapDiagnosticsAndDegenerateDistributionValidation) {
+    using namespace tools3000::ocr;
+
+    std::string reason;
+    float maxProb = 0.0f;
+
+    // 1. 空图与错误矩阵类型必须拦截
+    {
+        const cv::Mat emptyMat;
+        const auto diag = DeepOcrEngine::analyzeDetProbabilityMap(emptyMat);
+        EXPECT_TRUE(diag.isEmpty);
+        EXPECT_FALSE(DeepOcrEngine::validateDetProbeProbabilityMap(emptyMat, &maxProb, reason));
+        EXPECT_EQ(reason, "det_prob_empty_or_bad_type");
+
+        const cv::Mat wrongType(32, 64, CV_8UC1, cv::Scalar(128));
+        EXPECT_TRUE(DeepOcrEngine::analyzeDetProbabilityMap(wrongType).isEmpty);
+        EXPECT_FALSE(DeepOcrEngine::validateDetProbeProbabilityMap(wrongType, &maxProb, reason));
+        EXPECT_EQ(reason, "det_prob_empty_or_bad_type");
+    }
+
+    // 2. 全零概率图（复现 Issue #477 静默返回 0 quads 典型故障输出）
+    {
+        const cv::Mat zeroProb(32, 64, CV_32FC1, cv::Scalar(0.0f));
+        const auto diag = DeepOcrEngine::analyzeDetProbabilityMap(zeroProb);
+        EXPECT_FALSE(diag.isEmpty);
+        EXPECT_FALSE(diag.hasNonFinite);
+        EXPECT_FLOAT_EQ(diag.minVal, 0.0f);
+        EXPECT_FLOAT_EQ(diag.maxVal, 0.0f);
+        EXPECT_FLOAT_EQ(diag.meanVal, 0.0f);
+        EXPECT_EQ(diag.aboveBinaryThreshPixels, 0u);
+        EXPECT_TRUE(isDegenerateConstantDetProbMap(diag));
+        EXPECT_FALSE(DeepOcrEngine::validateDetProbeProbabilityMap(zeroProb, &maxProb, reason));
+        EXPECT_NE(reason.find("peak_too_low"), std::string::npos);
+    }
+
+    // 3. NaN / +Inf / -Inf 非有限输出必须立即判定为异常
+    {
+        cv::Mat nanProb(32, 64, CV_32FC1, cv::Scalar(0.02f));
+        nanProb.at<float>(10, 12) = 0.90f;
+        nanProb.at<float>(16, 20) = std::numeric_limits<float>::quiet_NaN();
+        const auto diag = DeepOcrEngine::analyzeDetProbabilityMap(nanProb);
+        EXPECT_FALSE(diag.isEmpty);
+        EXPECT_TRUE(diag.hasNonFinite);
+        EXPECT_FALSE(DeepOcrEngine::validateDetProbeProbabilityMap(nanProb, &maxProb, reason));
+        EXPECT_EQ(reason, "det_prob_non_finite");
+
+        cv::Mat infProb(32, 64, CV_32FC1, cv::Scalar(0.02f));
+        infProb.at<float>(4, 8) = std::numeric_limits<float>::infinity();
+        EXPECT_TRUE(DeepOcrEngine::analyzeDetProbabilityMap(infProb).hasNonFinite);
+        EXPECT_FALSE(DeepOcrEngine::validateDetProbeProbabilityMap(infProb, &maxProb, reason));
+        EXPECT_EQ(reason, "det_prob_non_finite");
+    }
+
+    // 4. 恒定非零值退化概率图（无任何空间对比度，如驱动异常输出全 0.85f / 全 1.0f）
+    {
+        const cv::Mat constantHigh(32, 64, CV_32FC1, cv::Scalar(0.85f));
+        const auto diag = DeepOcrEngine::analyzeDetProbabilityMap(constantHigh);
+        EXPECT_FALSE(diag.isEmpty);
+        EXPECT_FALSE(diag.hasNonFinite);
+        EXPECT_TRUE(isDegenerateConstantDetProbMap(diag));
+        EXPECT_FALSE(DeepOcrEngine::validateDetProbeProbabilityMap(constantHigh, &maxProb, reason));
+        EXPECT_NE(reason.find("det_prob_constant_map"), std::string::npos);
+    }
+
+    // 5. 低峰值弱噪声图（未达文字检测峰底线）
+    {
+        cv::Mat weakProb(32, 64, CV_32FC1, cv::Scalar(0.01f));
+        weakProb.at<float>(8, 16) = 0.20f;
+        EXPECT_FALSE(DeepOcrEngine::validateDetProbeProbabilityMap(weakProb, &maxProb, reason));
+        EXPECT_NE(reason.find("peak_too_low"), std::string::npos);
+    }
+
+    // 6. 正常健康峰值分布（低概率背景 + 高响应文字区域）必须判定为健康
+    {
+        cv::Mat healthyProb(32, 64, CV_32FC1, cv::Scalar(0.02f));
+        healthyProb(cv::Rect(12, 10, 36, 8)).setTo(cv::Scalar(0.88f));
+        const auto diag = DeepOcrEngine::analyzeDetProbabilityMap(healthyProb);
+        EXPECT_FALSE(diag.isEmpty);
+        EXPECT_FALSE(diag.hasNonFinite);
+        EXPECT_FALSE(isDegenerateConstantDetProbMap(diag));
+        EXPECT_NEAR(diag.minVal, 0.02f, 1e-4f);
+        EXPECT_NEAR(diag.maxVal, 0.88f, 1e-4f);
+        EXPECT_EQ(diag.aboveBinaryThreshPixels, static_cast<size_t>(36 * 8));
+        EXPECT_TRUE(DeepOcrEngine::validateDetProbeProbabilityMap(healthyProb, &maxProb, reason));
+        EXPECT_NEAR(maxProb, 0.88f, 1e-4f);
+    }
+
+    // 7. 4D 连续张量 [1, 1, H, W] 兼容统计校验
+    {
+        const int dims4[4] = {1, 1, 16, 32};
+        cv::Mat prob4d(4, dims4, CV_32FC1, cv::Scalar(0.01f));
+        prob4d.ptr<float>()[5 * 32 + 10] = 0.92f;
+        const auto diag4d = DeepOcrEngine::analyzeDetProbabilityMap(prob4d);
+        EXPECT_FALSE(diag4d.isEmpty);
+        EXPECT_FALSE(diag4d.hasNonFinite);
+        EXPECT_NEAR(diag4d.maxVal, 0.92f, 1e-4f);
+        EXPECT_EQ(diag4d.aboveBinaryThreshPixels, 1u);
+    }
+}
+
+TEST(OcrIssue477WinMlCpuGuardTest, SyntheticCanaryContrastAndZeroFalsePositiveRuntimeGuard) {
+    using namespace tools3000::ocr;
+
+    // 1. 合成 Canary 自检图必须是 32 对齐高对比度文字图，且稳定命中高对比度文字边缘特征
+    const cv::Mat canary = DeepOcrEngine::buildSyntheticOcrCanaryImage();
+    ASSERT_FALSE(canary.empty());
+    EXPECT_EQ(canary.cols % DeepOcrConstants::kDetStrideAlign, 0);
+    EXPECT_EQ(canary.rows % DeepOcrConstants::kDetStrideAlign, 0);
+    EXPECT_TRUE(DeepOcrEngine::hasStrongTextLikeEdgeContrast(canary));
+
+    // 深底浅字代码截图同样命中高对比度文字边缘特征
+    cv::Mat darkTextImg(128, 448, CV_8UC3, cv::Scalar(22, 24, 30));
+    cv::putText(darkTextImg, "WinML CPU Guard 477", cv::Point(20, 78),
+                cv::FONT_HERSHEY_SIMPLEX, 1.1, cv::Scalar(220, 224, 232), 2, cv::LINE_AA);
+    EXPECT_TRUE(DeepOcrEngine::hasStrongTextLikeEdgeContrast(darkTextImg));
+
+    // 2. 纯白、纯黑、平滑渐变、单一实心色块与极小图绝不得误触发文字对比度特征
+    const cv::Mat blankWhite(160, 320, CV_8UC3, cv::Scalar(255, 255, 255));
+    const cv::Mat blankBlack(160, 320, CV_8UC3, cv::Scalar(0, 0, 0));
+    cv::Mat smoothGradient(160, 320, CV_8UC3);
+    for (int y = 0; y < smoothGradient.rows; ++y) {
+        for (int x = 0; x < smoothGradient.cols; ++x) {
+            const uint8_t v = static_cast<uint8_t>((x * 255) / (smoothGradient.cols - 1));
+            smoothGradient.at<cv::Vec3b>(y, x) = cv::Vec3b(v, v, v);
+        }
+    }
+    cv::Mat solidBoxOnly(160, 320, CV_8UC3, cv::Scalar(250, 250, 250));
+    cv::rectangle(solidBoxOnly, cv::Rect(60, 40, 200, 80), cv::Scalar(20, 20, 20), cv::FILLED);
+    const cv::Mat tinyImg(16, 16, CV_8UC3, cv::Scalar(255, 255, 255));
+
+    EXPECT_FALSE(DeepOcrEngine::hasStrongTextLikeEdgeContrast(blankWhite));
+    EXPECT_FALSE(DeepOcrEngine::hasStrongTextLikeEdgeContrast(blankBlack));
+    EXPECT_FALSE(DeepOcrEngine::hasStrongTextLikeEdgeContrast(smoothGradient));
+    EXPECT_FALSE(DeepOcrEngine::hasStrongTextLikeEdgeContrast(solidBoxOnly));
+    EXPECT_FALSE(DeepOcrEngine::hasStrongTextLikeEdgeContrast(tinyImg));
+
+    // 3. 运行时零误杀哨兵状态机矩阵校验
+    DetProbMapDiagnostics allZeroDiag{};
+    allZeroDiag.isEmpty = false;
+    allZeroDiag.hasNonFinite = false;
+    allZeroDiag.minVal = 0.0f;
+    allZeroDiag.maxVal = 0.0f;
+    allZeroDiag.meanVal = 0.0f;
+    allZeroDiag.totalPixels = 2048;
+
+    // 3a. 空白图（纯白/纯黑）输出全零概率图 -> 绝不触发 Canary 复检、绝不误拉黑 WinML！
+    EXPECT_EQ(
+        evaluateRuntimeZeroQuadGuard(
+            /*usingWinMl=*/true,
+            /*inputHasStrongTextContrast=*/false,
+            allZeroDiag,
+            /*canaryAlreadyCheckedInCall=*/false),
+        RuntimeZeroQuadAction::None);
+
+    // 3b. 高对比度含字图输出全零概率图 -> 触发一次性 Canary 复检（而非盲目拉黑）
+    EXPECT_EQ(
+        evaluateRuntimeZeroQuadGuard(
+            /*usingWinMl=*/true,
+            /*inputHasStrongTextContrast=*/true,
+            allZeroDiag,
+            /*canaryAlreadyCheckedInCall=*/false),
+        RuntimeZeroQuadAction::RunOneShotCanaryRecheck);
+
+    // 3c. 同次调用已经完成一次性 Canary 复检 -> 绝不重复复检
+    EXPECT_EQ(
+        evaluateRuntimeZeroQuadGuard(
+            /*usingWinMl=*/true,
+            /*inputHasStrongTextContrast=*/true,
+            allZeroDiag,
+            /*canaryAlreadyCheckedInCall=*/true),
+        RuntimeZeroQuadAction::None);
+
+    // 3d. 高对比度图输出恒定非零退化概率图 -> 触发一次性 Canary 复检
+    DetProbMapDiagnostics flatConstDiag = allZeroDiag;
+    flatConstDiag.minVal = 0.72f;
+    flatConstDiag.maxVal = 0.72f;
+    flatConstDiag.meanVal = 0.72f;
+    EXPECT_EQ(
+        evaluateRuntimeZeroQuadGuard(
+            /*usingWinMl=*/true,
+            /*inputHasStrongTextContrast=*/true,
+            flatConstDiag,
+            /*canaryAlreadyCheckedInCall=*/false),
+        RuntimeZeroQuadAction::RunOneShotCanaryRecheck);
+
+    // 3e. 高对比度图输出正常低置信局部响应（非退化、非零）-> 不浪费复检
+    DetProbMapDiagnostics normalLowDiag = allZeroDiag;
+    normalLowDiag.minVal = 0.0f;
+    normalLowDiag.maxVal = 0.22f;
+    normalLowDiag.meanVal = 0.01f;
+    EXPECT_EQ(
+        evaluateRuntimeZeroQuadGuard(
+            /*usingWinMl=*/true,
+            /*inputHasStrongTextContrast=*/true,
+            normalLowDiag,
+            /*canaryAlreadyCheckedInCall=*/false),
+        RuntimeZeroQuadAction::None);
+
+    // 3f. 空概率图或 NaN 概率图 -> 无论输入是否空白均直接判定 ImmediateBackendFault
+    DetProbMapDiagnostics emptyDiag{};
+    EXPECT_EQ(
+        evaluateRuntimeZeroQuadGuard(true, false, emptyDiag, false),
+        RuntimeZeroQuadAction::ImmediateBackendFault);
+
+    DetProbMapDiagnostics nanDiag = allZeroDiag;
+    nanDiag.hasNonFinite = true;
+    EXPECT_EQ(
+        evaluateRuntimeZeroQuadGuard(true, false, nanDiag, false),
+        RuntimeZeroQuadAction::ImmediateBackendFault);
+
+    // 3g. 非 WinML 后端（OpenCV DNN）恒返回 None
+    EXPECT_EQ(
+        evaluateRuntimeZeroQuadGuard(false, true, allZeroDiag, false),
+        RuntimeZeroQuadAction::None);
+    EXPECT_EQ(
+        evaluateRuntimeZeroQuadGuard(false, true, nanDiag, false),
+        RuntimeZeroQuadAction::None);
+}
+
+TEST(OcrIssue477WinMlCpuGuardTest, WinMlCpuRepeatedExtractionAndBlankImageZeroFalseBlacklist) {
+    using namespace tools3000::ocr;
+
+    // 纯离线契约前置断言（无模型环境同样恒运行并 PASS）
+    const cv::Mat canary = DeepOcrEngine::buildSyntheticOcrCanaryImage();
+    ASSERT_FALSE(canary.empty());
+    EXPECT_TRUE(DeepOcrEngine::hasStrongTextLikeEdgeContrast(canary));
+
+    auto& deep = DeepOcrEngine::instance();
+    if (!deep.isModelInstalled()) {
+        return;
+    }
+
+    struct ScopedCpuTestGuard {
+        DeepOcrEngine& eng;
+        ~ScopedCpuTestGuard() {
+            OcrWorkerClient::instance().setTestOverride(false);
+            eng.setComputeBackendOverrideForWorker("");
+            eng.setForceOpenCvDnnForTest(false);
+            eng.resetCpuSafeModeForTest();
+            eng.releaseLoadedModels();
+        }
+    } guard{deep};
+
+    // 在进程内强制走 CPU 路径（优先 winml_cpu，若本机 WinML CPU 不可用则自动降级 opencv_dnn_cpu），
+    // 验证首次自检后的第 1 次与第 2 次真实推理均绝不出现 0 quads 静默失效，且空白图不会误拉黑健康后端。
+    OcrWorkerClient::instance().setTestOverride(false);
+    deep.releaseLoadedModels();
+    deep.resetCpuSafeModeForTest();
+    deep.setForceOpenCvDnnForTest(false);
+    deep.setComputeBackendOverrideForWorker("cpu");
+
+    const auto lines1 = deep.extractText(canary);
+    EXPECT_FALSE(deep.lastExtractFailed());
+    ASSERT_FALSE(lines1.empty());
+    const std::string backend1 = deep.lastActiveBackendName();
+    EXPECT_TRUE(backend1 == "winml_cpu" || backend1 == "opencv_dnn_cpu") << backend1;
+
+    // 二次复用已建 CPU 会话（Issue #477 复现核心场景：此前第 1 次就因 detModel=nullptr 返回 0 quads）
+    const auto lines2 = deep.extractText(canary);
+    EXPECT_FALSE(deep.lastExtractFailed());
+    ASSERT_FALSE(lines2.empty());
+    std::string joined2;
+    for (const auto& ln : lines2) joined2 += ln.text;
+    EXPECT_NE(joined2.find("2026"), std::string::npos) << joined2;
+    EXPECT_EQ(deep.lastActiveBackendName(), backend1);
+
+    // 真实纯白空白图：应正常返回 0 lines，但绝不报错、绝不误将健康 winml_cpu 降级/拉黑！
+    const cv::Mat blankWhite(160, 320, CV_8UC3, cv::Scalar(255, 255, 255));
+    const auto blankLines = deep.extractText(blankWhite);
+    EXPECT_FALSE(deep.lastExtractFailed());
+    EXPECT_TRUE(blankLines.empty());
+    EXPECT_EQ(deep.lastActiveBackendName(), backend1);
+
+    // 空白图之后继续识别正常文字图，保持同一健康后端并正常出字
+    const auto lines3 = deep.extractText(canary);
+    EXPECT_FALSE(deep.lastExtractFailed());
+    ASSERT_FALSE(lines3.empty());
+    EXPECT_EQ(deep.lastActiveBackendName(), backend1);
+}

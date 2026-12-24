@@ -45,6 +45,7 @@ struct ColorFormatEntry {
 };
 
 std::vector<ColorFormatEntry> getAllColorFormats(int r, int g, int b);
+ColorFormatEntry formatSingleColorFormat(ColorFormatType type, int r, int g, int b);
 
 /// DirectWrite 文本格式作用域保护 RAII（单一事实源收敛至 core/utils/DWriteLayoutUtils.h）
 using TextFormatScope = tools3000::core::DWriteTextFormatScope;

@@ -33,7 +33,14 @@ struct FilenameTemplateContext {
     std::string windowTitle;               // 来源窗口标题（自动限长 48 字符），空时回退 "Screen"
     int sequenceNumber = 1;                // 当日或会话 3 位零填充递增序号 (001, 002...)
     std::string defaultPrefix = "Tools3000"; // 截图默认 "Tools3000"，录屏默认 "Tools3000_Rec"
+    int width = 0;                         // 截图/图像宽度像素（{w}/{width} 占位符）
+    int height = 0;                        // 截图/图像高度像素（{h}/{height} 占位符）
 };
+
+inline constexpr const char* kDefaultCaptureFilenameTemplate = "Tools3000_{datetime}";
+inline constexpr const char* kCaptureFilenameTemplateConfigKey = "/capture/filenameTemplate";
+inline constexpr const char* kCaptureSaveAsFilenameTemplateConfigKey = "/capture/saveAsFilenameTemplate";
+inline constexpr const char* kCaptureSaveAsTemplateMigratedV1Key = "/capture/saveAsTemplateMigratedV1";
 
 namespace filename_template_detail {
 
@@ -289,12 +296,15 @@ inline std::string sanitizeExtension(std::string_view extension) {
 
 /// 渲染自定义自动保存文件名（含扩展名，保证绝对安全、零路径穿越、零重扩展名）
 /// 支持占位符:
-///   {date}     -> YYYYMMDD
-///   {time}     -> HHMMSS
-///   {datetime} -> YYYYMMDD_HHMMSS
-///   {app}      -> 净化后的进程名（去 .exe，空回退 Desktop）
-///   {window}   -> 净化后的窗口标题（限 48 字符，空回退 Screen）
-///   {seq}      -> 3 位零填充递增序号 (001, 002...)
+///   {date}       -> YYYYMMDD
+///   {time}       -> HHMMSS
+///   {datetime}   -> YYYYMMDD_HHMMSS
+///   {app}        -> 净化后的进程名（去 .exe，空回退 Desktop）
+///   {window}     -> 净化后的窗口标题（限 48 字符，空回退 Screen）
+///   {title}      -> {window} 别名（来源窗口标题）
+///   {w}/{width}  -> 图像宽度像素
+///   {h}/{height} -> 图像高度像素
+///   {seq}        -> 3 位零填充递增序号 (001, 002...)
 [[nodiscard]] inline std::string formatCaptureFilename(
     std::string_view tmpl,
     const FilenameTemplateContext& ctx,
@@ -323,6 +333,8 @@ inline std::string sanitizeExtension(std::string_view extension) {
     char seqBuf[24]{};
     std::snprintf(seqBuf, sizeof(seqBuf), "%03d", (std::max)(1, ctx.sequenceNumber));
     const std::string seqStr(seqBuf);
+    const std::string widthStr = std::to_string((std::max)(0, ctx.width));
+    const std::string heightStr = std::to_string((std::max)(0, ctx.height));
 
     std::string safePrefix = sanitizeFilenameToken(ctx.defaultPrefix, 32);
     if (safePrefix.empty()) {
@@ -358,8 +370,18 @@ inline std::string sanitizeExtension(std::string_view extension) {
                     i = closePos + 1;
                     continue;
                 }
-                if (token == "window") {
+                if (token == "window" || token == "title") {
                     expanded += windowToken;
+                    i = closePos + 1;
+                    continue;
+                }
+                if (token == "w" || token == "width") {
+                    expanded += widthStr;
+                    i = closePos + 1;
+                    continue;
+                }
+                if (token == "h" || token == "height") {
+                    expanded += heightStr;
                     i = closePos + 1;
                     continue;
                 }
@@ -469,6 +491,40 @@ inline std::string sanitizeExtension(std::string_view extension) {
     return formatCaptureFilename(effectiveTmpl, ctx, extension);
 }
 
+/// 判定旧版被默认落盘的 "Tools3000_{datetime}" 是否需要一次性迁移为空串（以继承 /capture/filenameTemplate）(#483)
+[[nodiscard]] inline bool shouldMigrateLegacySaveAsTemplate(
+    bool alreadyMigrated,
+    std::string_view storedSaveAsTemplate) noexcept {
+    if (alreadyMigrated) {
+        return false;
+    }
+    while (!storedSaveAsTemplate.empty() &&
+           filename_template_detail::isAsciiSpace(static_cast<unsigned char>(storedSaveAsTemplate.front()))) {
+        storedSaveAsTemplate.remove_prefix(1);
+    }
+    while (!storedSaveAsTemplate.empty() &&
+           filename_template_detail::isAsciiSpace(static_cast<unsigned char>(storedSaveAsTemplate.back()))) {
+        storedSaveAsTemplate.remove_suffix(1);
+    }
+    return filename_template_detail::asciiEqualsIgnoreCase(
+        storedSaveAsTemplate, kDefaultCaptureFilenameTemplate);
+}
+
+/// 幂等一次性迁移并读取另存为命名模板（空串 = 自动沿用 /capture/filenameTemplate）(#483)
+template <typename ConfigT>
+[[nodiscard]] inline std::string loadConfiguredSaveAsFilenameTemplate(ConfigT& cfg) {
+    const bool migrated = cfg.template get<bool>(kCaptureSaveAsTemplateMigratedV1Key, false);
+    std::string val = cfg.template get<std::string>(kCaptureSaveAsFilenameTemplateConfigKey, "");
+    if (!migrated) {
+        if (shouldMigrateLegacySaveAsTemplate(false, val)) {
+            val.clear();
+            cfg.template set<std::string>(kCaptureSaveAsFilenameTemplateConfigKey, "");
+        }
+        cfg.template set<bool>(kCaptureSaveAsTemplateMigratedV1Key, true);
+    }
+    return val;
+}
+
 /// 使用当前系统本地时间构造另存为默认文件名（UTF-8），供各另存为弹窗一行复用
 [[nodiscard]] inline std::string formatSaveAsCaptureFilenameNow(
     std::string_view configuredSaveAsTemplate,
@@ -476,7 +532,9 @@ inline std::string sanitizeExtension(std::string_view extension) {
     std::string_view defaultPrefix,
     std::string_view extension,
     std::string_view appName = {},
-    std::string_view windowTitle = {}) {
+    std::string_view windowTitle = {},
+    int width = 0,
+    int height = 0) {
     const auto now = std::chrono::system_clock::now();
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
     const std::time_t tt = std::chrono::system_clock::to_time_t(now);
@@ -489,7 +547,25 @@ inline std::string sanitizeExtension(std::string_view extension) {
     ctx.windowTitle = std::string(windowTitle);
     ctx.sequenceNumber = nextDailySequenceNumber(&lt);
     ctx.defaultPrefix = std::string(defaultPrefix);
+    ctx.width = width;
+    ctx.height = height;
     return formatSaveAsCaptureFilename(configuredSaveAsTemplate, fallbackAutoSaveTemplate, ctx, extension);
+}
+
+/// 读取配置（含 #483 一次性旧默认值迁移）并生成另存为默认文件名 (SSOT 便捷入口)
+template <typename ConfigT>
+[[nodiscard]] inline std::string formatConfiguredSaveAsFilenameNow(
+    ConfigT& cfg,
+    std::string_view defaultPrefix,
+    std::string_view extension,
+    std::string_view appName = {},
+    std::string_view windowTitle = {},
+    int width = 0,
+    int height = 0) {
+    return formatSaveAsCaptureFilenameNow(
+        loadConfiguredSaveAsFilenameTemplate(cfg),
+        cfg.template get<std::string>(kCaptureFilenameTemplateConfigKey, kDefaultCaptureFilenameTemplate),
+        defaultPrefix, extension, appName, windowTitle, width, height);
 }
 
 /// 在目标目录中解析不重名文件路径：若目标文件已存在，依次在扩展名前追加 _2 / _3 ... 防止覆写

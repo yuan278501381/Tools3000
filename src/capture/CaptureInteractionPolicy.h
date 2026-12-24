@@ -341,6 +341,9 @@ inline DoubleClickIntent resolveDoubleClickIntent(
     if (state.isSizeMenuOpen && isPointInsideRectF(pt, state.sizeMenuRect)) {
         return DoubleClickIntent::ForwardPointerDown;
     }
+    if (state.aspectRatioPopup.visible && isPointInsideRectF(pt, state.aspectRatioPopup.panelRect)) {
+        return DoubleClickIntent::ForwardPointerDown;
+    }
     if (isPointInsideRectF(pt, state.sizeHudRect) ||
         (!state.detectedQrText.empty() && isPointInsideRectF(pt, state.qrChipRect))) {
         return DoubleClickIntent::ConsumeNoOp;

@@ -4,7 +4,7 @@
 
 use super::*;
 
-/// 截图自动保存默认文件名模板与 6 枚支持占位符（1:1 对齐 C++ 后端命名模板引擎）
+/// 截图自动保存默认文件名模板与 8 枚支持占位符（1:1 对齐 C++ CaptureFilenameTemplate.h 命名模板引擎）
 pub(super) const DEFAULT_CAPTURE_FILENAME_TEMPLATE: &str = "Tools3000_{datetime}";
 
 pub(super) const CAPTURE_FILENAME_TOKENS: &[(&str, &str, &str)] = &[
@@ -13,6 +13,8 @@ pub(super) const CAPTURE_FILENAME_TOKENS: &[(&str, &str, &str)] = &[
     ("{time}", "时间", "Time"),
     ("{app}", "来源应用", "Source App"),
     ("{window}", "窗口标题", "Window Title"),
+    ("{w}", "宽度", "Width"),
+    ("{h}", "高度", "Height"),
     ("{seq}", "序号", "Sequence"),
 ];
 
@@ -86,7 +88,7 @@ pub(super) fn sanitize_capture_filename_stem(raw: &str) -> String {
     stem
 }
 
-/// 实时渲染截图自动保存文件名模板预览（模拟 20261216_193045 / Code / main.cpp / 001 并按 Windows 规则清洗非法字符）
+/// 实时渲染截图自动保存文件名模板预览（模拟 20261216_193045 / Code / main.cpp / 1920x1080 / 001 并按 Windows 规则清洗非法字符）
 pub(super) fn preview_capture_filename_template(tmpl: &str, ext: &str) -> String {
     let source = if tmpl.trim().is_empty() {
         DEFAULT_CAPTURE_FILENAME_TEMPLATE
@@ -107,7 +109,9 @@ pub(super) fn preview_capture_filename_template(tmpl: &str, ext: &str) -> String
                         "date" => Some("20261216"),
                         "time" => Some("193045"),
                         "app" => Some("Code"),
-                        "window" => Some("main.cpp"),
+                        "window" | "title" => Some("main.cpp"),
+                        "w" | "width" => Some("1920"),
+                        "h" | "height" => Some("1080"),
                         "seq" => Some("001"),
                         _ => None,
                     };
@@ -144,6 +148,39 @@ pub(super) fn preview_capture_filename_template(tmpl: &str, ext: &str) -> String
     } else {
         format!("{stem}{dot_ext}")
     }
+}
+
+/// 解析「另存为默认文件名模板」实时预览结果及是否处于继承自动保存规则态
+///
+/// 语义 1:1 对齐 C++ `CaptureFilenameTemplate.h::formatSaveAsCaptureFilename`：
+/// - `saveas_tmpl` 去空白后为空时，返回 `(preview, true)`，沿用 `auto_save_tmpl`（若亦为空则回退 `DEFAULT_CAPTURE_FILENAME_TEMPLATE`）；
+/// - `saveas_tmpl` 非空时，返回 `(preview, false)`，独立按 `saveas_tmpl` 渲染预览。
+pub(super) fn resolve_capture_saveas_filename_preview(
+    saveas_tmpl: &str,
+    auto_save_tmpl: &str,
+    ext: &str,
+) -> (String, bool) {
+    let trimmed_saveas = saveas_tmpl.trim();
+    if trimmed_saveas.is_empty() {
+        let effective = if auto_save_tmpl.trim().is_empty() {
+            DEFAULT_CAPTURE_FILENAME_TEMPLATE
+        } else {
+            auto_save_tmpl.trim()
+        };
+        (preview_capture_filename_template(effective, ext), true)
+    } else {
+        (preview_capture_filename_template(trimmed_saveas, ext), false)
+    }
+}
+
+/// 实时渲染「另存为默认文件名模板」预览文件名（空串自动继承 `auto_save_tmpl` 或默认模板）
+#[cfg(test)]
+pub(super) fn preview_capture_saveas_filename_template(
+    saveas_tmpl: &str,
+    auto_save_tmpl: &str,
+    ext: &str,
+) -> String {
+    resolve_capture_saveas_filename_preview(saveas_tmpl, auto_save_tmpl, ext).0
 }
 
 
@@ -506,7 +543,35 @@ impl SettingsAppView {
             )
     }
 
-    /// 截图自动保存文件名模板专属高定编辑器（输入框实时双向同步 + 6 枚微晶占位符芯片 + 实时等宽预览 + 一键重置默认）
+    /// 判断设置项是否接入同源截图文件名模板高定编辑器
+    pub(in crate::views::settings_view) fn is_capture_filename_template_setting(id: &str) -> bool {
+        matches!(id, "cap-filename-tmpl" | "cap-saveas-tmpl")
+    }
+
+    /// 递增并返回指定截图文件名模板项的独立防抖序列号（互不干扰，避免快速切换编辑相互吞掉保存）
+    pub(in crate::views::settings_view) fn bump_capture_template_debounce_seq(
+        &mut self,
+        id: &str,
+    ) -> u64 {
+        if id == "cap-saveas-tmpl" {
+            self.cap_saveas_tmpl_debounce_seq = self.cap_saveas_tmpl_debounce_seq.wrapping_add(1);
+            self.cap_saveas_tmpl_debounce_seq
+        } else {
+            self.cap_tmpl_debounce_seq = self.cap_tmpl_debounce_seq.wrapping_add(1);
+            self.cap_tmpl_debounce_seq
+        }
+    }
+
+    /// 读取指定截图文件名模板项的当前独立防抖序列号
+    pub(in crate::views::settings_view) fn capture_template_debounce_seq(&self, id: &str) -> u64 {
+        if id == "cap-saveas-tmpl" {
+            self.cap_saveas_tmpl_debounce_seq
+        } else {
+            self.cap_tmpl_debounce_seq
+        }
+    }
+
+    /// 截图自动保存 / 另存为文件名模板同源高定编辑器（输入框实时防抖自动保存 + 8 枚微晶占位符芯片 + 继承态实时联动预览 + 一键重置/跟随）
     pub(in crate::views::settings_view) fn render_capture_filename_template_editor(
         &mut self,
         def: &'static SettingDef,
@@ -515,6 +580,7 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let is_saveas = def.id == "cap-saveas-tmpl";
         let inp_entity = self.ensure_setting_input(def, cur_str, window, cx);
         let live_tmpl = inp_entity.read(cx).value().to_string();
         let cur_fmt = self
@@ -524,8 +590,65 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .unwrap_or("png")
             .to_string();
-        let preview_file = preview_capture_filename_template(&live_tmpl, &cur_fmt);
-        let is_default = live_tmpl.trim() == DEFAULT_CAPTURE_FILENAME_TEMPLATE;
+
+        // 另存为模板留空时 0ms 实时联动读取自动保存模板（含用户在上一行尚未防抖落盘的实时草稿）
+        let (preview_file, is_inheriting) = if is_saveas {
+            let domain_auto_tmpl = self
+                .domains
+                .get("capture")
+                .and_then(|c| c.get("filenameTemplate"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let live_auto_tmpl = self
+                .text_inputs
+                .get("cap-filename-tmpl")
+                .map(|inp| {
+                    let ui_val = inp.read(cx).value().to_string();
+                    let last_synced = self
+                        .text_input_last_backend
+                        .get("cap-filename-tmpl")
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    if ui_val != last_synced {
+                        ui_val
+                    } else {
+                        domain_auto_tmpl.to_string()
+                    }
+                })
+                .unwrap_or_else(|| domain_auto_tmpl.to_string());
+            resolve_capture_saveas_filename_preview(&live_tmpl, &live_auto_tmpl, &cur_fmt)
+        } else {
+            (preview_capture_filename_template(&live_tmpl, &cur_fmt), false)
+        };
+
+        let is_reset_disabled = if is_saveas {
+            is_inheriting
+        } else {
+            live_tmpl.trim() == DEFAULT_CAPTURE_FILENAME_TEMPLATE
+        };
+        let reset_label = if is_saveas {
+            i18n::t_or(
+                "capture.saveAsFollowAutoSave",
+                "跟随自动保存",
+                "Follow Auto-Save",
+            )
+        } else {
+            i18n::t_or("", "重置默认", "Reset Default")
+        };
+        let reset_tip = if is_saveas {
+            i18n::t_or(
+                "capture.saveAsFollowAutoSaveTip",
+                "清空独立模板，重新沿用自动保存文件名规则",
+                "Clear custom template and inherit the auto-save filename rule",
+            )
+        } else {
+            i18n::t_or(
+                "capture.filenameTemplateResetTip",
+                "恢复默认模板 Tools3000_{datetime}",
+                "Restore default template Tools3000_{datetime}",
+            )
+        };
+        let reset_icon_name = if is_saveas { "link-2" } else { "rotate-ccw" };
         let mono_font = cached_mono_font_family();
         let inp_for_reset = inp_entity.clone();
 
@@ -533,7 +656,7 @@ impl SettingsAppView {
             .w_full()
             .min_w_0()
             .gap(px(8.0))
-            // 1. 模板输入框 + 一键重置默认
+            // 1. 模板输入框 + 一键重置默认 / 跟随自动保存
             .child(
                 h_dir()
                     .w_full()
@@ -551,26 +674,31 @@ impl SettingsAppView {
                     )
                     .child(
                         std_button(
-                            "cap-tmpl-reset-default",
-                            i18n::t_or("", "重置默认", "Reset Default"),
+                            SharedString::from(format!("cap-tmpl-reset-{}", def.id)),
+                            reset_label,
                             BTN_H_STANDARD,
                         )
                         .outline()
                         .flex_shrink_0()
-                        .disabled(is_default)
-                        .icon(t3k_btn_icon("rotate-ccw"))
+                        .disabled(is_reset_disabled)
+                        .icon(t3k_btn_icon(reset_icon_name))
+                        .tooltip(reset_tip)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            let dft = DEFAULT_CAPTURE_FILENAME_TEMPLATE.to_string();
-                            this.cap_tmpl_debounce_seq =
-                                this.cap_tmpl_debounce_seq.wrapping_add(1);
+                            let target = if is_saveas {
+                                String::new()
+                            } else {
+                                DEFAULT_CAPTURE_FILENAME_TEMPLATE.to_string()
+                            };
+                            this.bump_capture_template_debounce_seq(def.id);
                             this.text_input_last_backend
-                                .insert(def.id.to_string(), dft.clone());
-                            inp_for_reset.update(cx, |st, cx| st.set_value(dft.clone(), window, cx));
-                            this.commit_setting(def, json!(dft), cx);
+                                .insert(def.id.to_string(), target.clone());
+                            inp_for_reset
+                                .update(cx, |st, cx| st.set_value(target.clone(), window, cx));
+                            this.commit_setting(def, json!(target), cx);
                         })),
                     ),
             )
-            // 2. 6 枚可点击微晶占位符芯片（点击即追加并立即保存）
+            // 2. 8 枚可点击微晶占位符芯片（点击即追加并立即保存，ID 按 def.id 严格隔离防碰撞）
             .child(
                 h_dir()
                     .w_full()
@@ -589,7 +717,7 @@ impl SettingsAppView {
                                 &[("token", tok), ("desc", chip_desc.as_ref())],
                             );
                             h_dir()
-                                .id(SharedString::from(format!("cap-tmpl-tok-{ti}")))
+                                .id(SharedString::from(format!("cap-tmpl-tok-{}-{ti}", def.id)))
                                 .h(crate::typography::spx(BTN_H_COMPACT))
                                 .px(crate::typography::spx(8.0))
                                 .rounded(px(R_CHIP))
@@ -605,8 +733,7 @@ impl SettingsAppView {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let cur = inp_chip.read(cx).value().to_string();
                                     let next = append_capture_filename_token(&cur, tok);
-                                    this.cap_tmpl_debounce_seq =
-                                        this.cap_tmpl_debounce_seq.wrapping_add(1);
+                                    this.bump_capture_template_debounce_seq(def.id);
                                     this.text_input_last_backend
                                         .insert(def.id.to_string(), next.clone());
                                     inp_chip.update(cx, |st, cx| {
@@ -632,7 +759,7 @@ impl SettingsAppView {
                         },
                     )),
             )
-            // 3. 实时等宽预览微晶条
+            // 3. 实时等宽预览微晶条（另存为模式清晰区分「沿用自动保存规则」与「独立规则」状态）
             .child(
                 h_dir()
                     .w_full()
@@ -652,7 +779,36 @@ impl SettingsAppView {
                             .min_w_0()
                             .gap(px(6.0))
                             .items_center()
-                            .child(lucide_svg("file-text", 13.0).text_color(pal.text_muted))
+                            .child(
+                                lucide_svg(
+                                    if is_inheriting { "link-2" } else { "file-text" },
+                                    13.0,
+                                )
+                                .text_color(if is_inheriting {
+                                    pal.accent_text
+                                } else {
+                                    pal.text_muted
+                                }),
+                            )
+                            .when(is_saveas, |row| {
+                                row.child(micro_tag(
+                                    if is_inheriting {
+                                        i18n::t_or_str(
+                                            "capture.saveAsInheritsBadge",
+                                            "沿用自动保存规则",
+                                            "Inherits Auto-Save Rule",
+                                        )
+                                    } else {
+                                        i18n::t_or_str(
+                                            "capture.saveAsCustomBadge",
+                                            "独立规则",
+                                            "Custom Rule",
+                                        )
+                                    },
+                                    is_inheriting,
+                                    pal,
+                                ))
+                            })
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -664,7 +820,10 @@ impl SettingsAppView {
                             .child({
                                 let preview_tip = SharedString::from(preview_file.clone());
                                 div()
-                                    .id("cap-tmpl-live-preview")
+                                    .id(SharedString::from(format!(
+                                        "cap-tmpl-live-preview-{}",
+                                        def.id
+                                    )))
                                     .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()

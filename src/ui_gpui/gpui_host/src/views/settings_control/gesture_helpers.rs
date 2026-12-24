@@ -1548,24 +1548,30 @@ pub(super) fn disable_all_rocker_mappings(mappings: &[Value]) -> (Vec<Value>, us
     (next, disabled_count)
 }
 
-/// 常见桌面浏览器进程名白名单（首次新建浏览器专属 Profile 时预置网页滚顶/滚底，不动全局默认 U/D）
+/// 常见桌面浏览器进程名白名单（与 C++ `isKnownBrowserProcessName` 1:1 严格同构，Issue #481）
 const BROWSER_PROCESS_NAMES: &[&str] = &[
-    "msedge.exe",
     "chrome.exe",
+    "msedge.exe",
     "firefox.exe",
     "brave.exe",
-    "vivaldi.exe",
     "opera.exe",
+    "vivaldi.exe",
     "arc.exe",
     "zen.exe",
-    "360chrome.exe",
-    "360chromex.exe",
-    "qqbrowser.exe",
-    "centbrowser.exe",
     "waterfox.exe",
     "floorp.exe",
     "librewolf.exe",
     "thorium.exe",
+    "chromium.exe",
+    "360chrome.exe",
+    "360chromex.exe",
+    "360se.exe",
+    "qqbrowser.exe",
+    "sogouexplorer.exe",
+    "quark.exe",
+    "centbrowser.exe",
+    "yandex.exe",
+    "iexplore.exe",
 ];
 
 pub(super) fn is_browser_process_name(proc_name: &str) -> bool {
@@ -1727,12 +1733,39 @@ mod gesture_rules_app_profile_tests {
 
     #[test]
     fn browser_process_detection_covers_edge_chrome_and_ignores_non_browsers() {
-        assert!(is_browser_process_name("msedge.exe"));
-        assert!(is_browser_process_name("MSEDGE"));
-        assert!(is_browser_process_name("chrome.exe"));
-        assert!(is_browser_process_name("firefox.exe"));
+        for browser in [
+            "msedge.exe",
+            "MSEDGE",
+            "chrome.exe",
+            "firefox.exe",
+            "brave.exe",
+            "opera.exe",
+            "vivaldi.exe",
+            "arc.exe",
+            "zen.exe",
+            "waterfox.exe",
+            "floorp.exe",
+            "librewolf.exe",
+            "thorium.exe",
+            "chromium.exe",
+            "360chrome.exe",
+            "360chromex.exe",
+            "360se.exe",
+            "qqbrowser.exe",
+            "sogouexplorer.exe",
+            "quark.exe",
+            "centbrowser.exe",
+            "yandex.exe",
+            "iexplore.exe",
+        ] {
+            assert!(
+                is_browser_process_name(browser),
+                "expected known browser to match: {browser}"
+            );
+        }
         assert!(!is_browser_process_name("code.exe"));
         assert!(!is_browser_process_name("notepad.exe"));
+        assert!(!is_browser_process_name("explorer.exe"));
         assert!(!is_browser_process_name(""));
     }
 

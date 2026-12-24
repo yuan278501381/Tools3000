@@ -194,6 +194,13 @@ bool makePrimaryButtonSpecForId(std::string_view id,
                LineStyle::Solid, ArrowStyle::Standard, wmOn, false, false, sepBefore};
         return true;
     }
+    if (id == "aspect_ratio") {
+        out = {ToolbarCommand::ToggleAspectRatioPopup, MarkupTool::Rectangle, {}, L"", 32.0f,
+               static_cast<int>(state.aspectRatio), LineStyle::Solid, ArrowStyle::Standard,
+               state.aspectRatio != AspectRatioPreset::Free || state.aspectRatioPopup.visible,
+               false, false, sepBefore};
+        return true;
+    }
     if (id == "copy") {
         out = {ToolbarCommand::Copy, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
                LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};

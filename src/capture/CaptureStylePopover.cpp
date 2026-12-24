@@ -243,6 +243,7 @@ void openStylePopover(CaptureState& state,
     state.sliderPopup.isDragging = false;
     state.openSubmenu = SubmenuType::None;
     state.isSizeMenuOpen = false;
+    state.aspectRatioPopup.reset();
 
     state.stylePopover.type = type;
     state.stylePopover.anchorButtonRect = anchorRect;

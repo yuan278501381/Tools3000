@@ -12192,3 +12192,282 @@ TEST(GestureIssue445SpatialBoundsTest, BuiltinCommandsCodecZeroGhostingGuardAndE
         EXPECT_DOUBLE_EQ(receivedOcrDpi, 1.5);
     }
 }
+
+// -----------------------------------------------------------------------------
+// Issue #481 防回退：鼠标手势「浏览器通用 ("browser")」兜底路由、7 级优先级覆盖、
+// 仅在 browser 配置 Middle+Click 的触发掩码与执行闭环，以及旧出厂 D-R=Ctrl+V 安全迁移
+// -----------------------------------------------------------------------------
+TEST(BrowserGenericProfileRoutingTest, RecognizesBrowsersAndHonorsSevenLevelPriority) {
+    using namespace tools3000::gesture;
+
+    // 1. 统一主流浏览器白名单识别（大小写不敏感、兼容带/不带 .exe 与完整路径）
+    for (const wchar_t* proc : {
+             L"chrome.exe", L"CHROME.EXE", L"chrome",
+             L"msedge.exe", L"MSEDGE",
+             L"C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+             L"brave.exe", L"opera.exe", L"vivaldi.exe", L"arc.exe", L"zen.exe",
+             L"waterfox.exe", L"floorp.exe", L"librewolf.exe", L"thorium.exe",
+             L"chromium.exe", L"360chrome.exe", L"360chromex.exe", L"360se.exe",
+             L"qqbrowser.exe", L"sogouexplorer.exe", L"quark.exe",
+             L"centbrowser.exe", L"yandex.exe", L"iexplore.exe"}) {
+        EXPECT_TRUE(isKnownBrowserProcessName(proc)) << "expected browser match";
+    }
+    for (const wchar_t* nonBrowser : {L"", L"   ", L"notepad.exe", L"code.exe", L"explorer.exe", L"devenv.exe"}) {
+        EXPECT_FALSE(isKnownBrowserProcessName(nonBrowser));
+    }
+
+    // 2. ScopeRuleEngine 7 级优先级验证
+    ScopeRuleEngine mgr;
+    EXPECT_FALSE(mgr.isBrowserFallbackEnabled());
+    // 默认关闭回退时，无显式规则的浏览器返回 ""（全局默认）
+    const auto beforeEnable = mgr.evaluateWindow(nullptr, L"chrome.exe", L"Chrome_WidgetWin_1");
+    ASSERT_TRUE(beforeEnable.has_value());
+    EXPECT_TRUE(beforeEnable->empty());
+
+    // 启用浏览器通用兜底后，Chrome / Edge / Firefox / Brave / 360chrome 命中 "browser"，非浏览器命中 ""
+    mgr.setBrowserFallbackEnabled(true);
+    EXPECT_TRUE(mgr.isBrowserFallbackEnabled());
+    for (const wchar_t* browserProc : {L"chrome.exe", L"msedge.exe", L"firefox.exe", L"brave.exe", L"360chrome.exe"}) {
+        const auto res = mgr.evaluateWindow(nullptr, browserProc, L"Chrome_WidgetWin_1");
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(*res, "browser");
+    }
+    for (const wchar_t* nonBrowserProc : {L"notepad.exe", L"code.exe"}) {
+        const auto res = mgr.evaluateWindow(nullptr, nonBrowserProc, L"Notepad");
+        ASSERT_TRUE(res.has_value());
+        EXPECT_TRUE(res->empty());
+    }
+
+    // 桌面与任务栏特殊目标优先于内置浏览器兜底
+    const auto desktopRes = mgr.evaluateWindow(nullptr, L"explorer.exe", L"Progman", true, false);
+    ASSERT_TRUE(desktopRes.has_value());
+    EXPECT_EQ(*desktopRes, "special_desktop");
+
+    // 3. 用户对 chrome.exe 添加显式禁用规则 -> 优先返回 nullopt，绝不被 "browser" 绕过
+    ScopeRule disableChrome;
+    disableChrome.id = "issue481_disable_chrome";
+    disableChrome.processName = "chrome.exe";
+    disableChrome.matchMode = MatchMode::Exact;
+    disableChrome.effect = RuleEffect::Disable;
+    mgr.addRule(disableChrome);
+    EXPECT_FALSE(mgr.evaluateWindow(nullptr, L"chrome.exe", L"Chrome_WidgetWin_1").has_value());
+
+    // 4. 用户对 msedge.exe 添加专属配置集 app_msedge.exe -> 优先返回 "app_msedge.exe"，绝不被 "browser" 截胡
+    ScopeRule edgeCustom;
+    edgeCustom.id = "issue481_edge_custom";
+    edgeCustom.processName = "msedge.exe";
+    edgeCustom.matchMode = MatchMode::Exact;
+    edgeCustom.effect = RuleEffect::UseProfile;
+    edgeCustom.profileName = "app_msedge.exe";
+    mgr.addRule(edgeCustom);
+    const auto edgeRes = mgr.evaluateWindow(nullptr, L"msedge.exe", L"Chrome_WidgetWin_1");
+    ASSERT_TRUE(edgeRes.has_value());
+    EXPECT_EQ(*edgeRes, "app_msedge.exe");
+
+    // 其他浏览器（如 firefox.exe）继续命中 "browser"
+    const auto ffRes = mgr.evaluateWindow(nullptr, L"firefox.exe", L"MozillaWindowClass");
+    ASSERT_TRUE(ffRes.has_value());
+    EXPECT_EQ(*ffRes, "browser");
+
+    // 5. 窗口标题规则优先于内置 "browser"
+    ScopeRule githubTitle;
+    githubTitle.id = "issue481_github_title";
+    githubTitle.windowTitle = "*GitHub*";
+    githubTitle.matchMode = MatchMode::Wildcard;
+    githubTitle.effect = RuleEffect::UseProfile;
+    githubTitle.profileName = "app_github";
+    mgr.addRule(githubTitle);
+    const auto ghRes = mgr.evaluateWindow(nullptr, L"firefox.exe", L"MozillaWindowClass", false, false, L"Tools3000 - GitHub");
+    ASSERT_TRUE(ghRes.has_value());
+    EXPECT_EQ(*ghRes, "app_github");
+
+    // 6. 关闭浏览器回退后（如删除 browser profile），firefox.exe 退回 ""
+    mgr.setBrowserFallbackEnabled(false);
+    const auto afterDisable = mgr.evaluateWindow(nullptr, L"firefox.exe", L"MozillaWindowClass", false, false, L"New Tab");
+    ASSERT_TRUE(afterDisable.has_value());
+    EXPECT_TRUE(afterDisable->empty());
+}
+
+TEST(BrowserGenericProfileRoutingTest, MiddleClickInBrowserProfileExecutesAndLegacyDRMigrationIsSafe) {
+    using namespace tools3000::gesture;
+    using tools3000::core::BuiltinCommand;
+
+    // 1. 新建 createBrowserProfile() 不再覆写 D-R，保留 R-D；浏览器中 D-R 平滑继承 default 的关闭标签页
+    const GestureProfile defaultProf = GestureProfile::createDefaultGlobal();
+    const GestureProfile freshBrowser = GestureProfile::createBrowserProfile();
+    EXPECT_TRUE(freshBrowser.hasGesture("R-D"));
+    EXPECT_FALSE(freshBrowser.hasGesture("D-R"));
+    const auto inheritedDR = resolveEffectiveMapping(freshBrowser, defaultProf, "D-R");
+    EXPECT_EQ(inheritedDR.origin, EffectiveMappingOrigin::GlobalInherited);
+    ASSERT_TRUE(inheritedDR.mapping.has_value());
+    EXPECT_EQ(inheritedDR.mapping->action.keyStroke.toString(), "Ctrl+W");
+
+    // 2. migrateLegacyBrowserProfileDR 精准清理出厂旧 D-R = Ctrl+V（中/英），绝不误删用户自定义 D-R
+    {
+        GestureProfile legacyZh("browser");
+        GestureMapping legacyPaste;
+        legacyPaste.gestureCode = "D-R";
+        legacyPaste.action.type = ActionType::SendKeys;
+        legacyPaste.action.name = "粘贴";
+        legacyPaste.action.description = "粘贴 (浏览器 Profile 中下右映射为粘贴)";
+        legacyPaste.action.keyStroke = KeyStroke::fromString("Ctrl+V");
+        legacyZh.addMapping(legacyPaste);
+        EXPECT_TRUE(migrateLegacyBrowserProfileDR(legacyZh));
+        EXPECT_FALSE(legacyZh.hasGesture("D-R"));
+        EXPECT_FALSE(migrateLegacyBrowserProfileDR(legacyZh));
+    }
+    {
+        GestureProfile legacyEn("browser");
+        GestureMapping legacyPaste;
+        legacyPaste.gestureCode = "D-R";
+        legacyPaste.action.type = ActionType::SendKeys;
+        legacyPaste.action.name = "Paste";
+        legacyPaste.action.description = "Paste from clipboard";
+        legacyPaste.action.keyStroke = KeyStroke::fromString("Ctrl+V");
+        legacyEn.addMapping(legacyPaste);
+        EXPECT_TRUE(migrateLegacyBrowserProfileDR(legacyEn));
+        EXPECT_FALSE(legacyEn.hasGesture("D-R"));
+    }
+    {
+        // 用户自定义的 D-R（改了快捷键或改了名称/描述）必须 100% 保留
+        GestureProfile customBrowser("browser");
+        GestureMapping customDR;
+        customDR.gestureCode = "D-R";
+        customDR.action.type = ActionType::SendKeys;
+        customDR.action.name = "我的自定义粘贴";
+        customDR.action.description = "My custom browser paste";
+        customDR.action.keyStroke = KeyStroke::fromString("Ctrl+V");
+        customBrowser.addMapping(customDR);
+        EXPECT_FALSE(migrateLegacyBrowserProfileDR(customBrowser));
+        EXPECT_TRUE(customBrowser.hasGesture("D-R"));
+    }
+
+    // 3. 端到端 GestureEngine：仅在 "browser" 配置 Middle+Click，验证触发掩码同步、浏览器执行与 profile 增删联动
+    ScopedAuditDummyWindow browserDummy(L"GestureBrowserProfileTest481", 0, 140, 140, 420, 300);
+    HWND testHwnd = browserDummy.hwnd;
+    ASSERT_NE(testHwnd, nullptr);
+    ShowWindow(testHwnd, SW_SHOWNOACTIVATE);
+
+    auto& engine = GestureEngine::instance();
+    auto& bus = tools3000::core::BuiltinCommandBus::instance();
+    auto& config = tools3000::core::ConfigManager::instance();
+    const auto prevProfiles = engine.getProfiles();
+    const auto prevRules = engine.scopeRules().getRules();
+    const bool prevPaused = engine.isPaused();
+    const bool prevBypass = engine.autoBypassFullscreen();
+    const bool prevTrail = engine.trailVisible();
+    const std::string prevTrigger = engine.triggerButton();
+
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000BrowserProfile481_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+
+    struct ScopedCleanup {
+        GestureEngine& eng;
+        tools3000::core::BuiltinCommandBus& cmdBus;
+        tools3000::core::ConfigManager& cfg;
+        std::vector<GestureProfile> savedProfiles;
+        std::vector<ScopeRule> savedRules;
+        bool savedPaused = false;
+        bool savedBypass = true;
+        bool savedTrail = true;
+        std::string savedTrigger = "right";
+        std::filesystem::path dir;
+        ~ScopedCleanup() {
+            cmdBus.unregisterHandler(BuiltinCommand::CloseTab);
+            eng.cancelActiveGesture();
+            eng.setSuppressReinjectForTesting(false);
+            eng.setPaused(savedPaused);
+            eng.setAutoBypassFullscreen(savedBypass);
+            eng.setTrailVisible(savedTrail);
+            eng.setTriggerButton(savedTrigger);
+            const auto restorePkg = GestureEngine::buildProfileExportPackage(savedProfiles, savedRules);
+            (void)eng.importProfilePackageJson(restorePkg, "replace", false);
+            eng.syncTriggerMask();
+            cfg.shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{engine, bus, config, prevProfiles, prevRules, prevPaused, prevBypass, prevTrail, prevTrigger, tempRoot};
+
+    // 3a. 配置文件一次性幂等迁移验证
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
+    GestureProfile oldDiskBrowser("browser");
+    GestureMapping oldDiskPaste;
+    oldDiskPaste.gestureCode = "D-R";
+    oldDiskPaste.action.type = ActionType::SendKeys;
+    oldDiskPaste.action.name = "粘贴";
+    oldDiskPaste.action.description = "粘贴 (浏览器 Profile 中下右映射为粘贴)";
+    oldDiskPaste.action.keyStroke = KeyStroke::fromString("Ctrl+V");
+    oldDiskBrowser.addMapping(oldDiskPaste);
+    ASSERT_TRUE(config.set<nlohmann::json>("/gesture/profiles", nlohmann::json::array({
+        GestureProfile::createDefaultGlobal().toJson(),
+        oldDiskBrowser.toJson()
+    })));
+    ASSERT_TRUE(config.flush());
+
+    engine.loadFromConfig();
+    EXPECT_TRUE(engine.scopeRules().isBrowserFallbackEnabled());
+    const auto migratedBrowser = engine.getProfile("browser");
+    ASSERT_TRUE(migratedBrowser.has_value());
+    EXPECT_FALSE(migratedBrowser->hasGesture("D-R"));
+    EXPECT_TRUE(config.get<bool>("/gesture/browserProfileDRFixV1719Migrated", false));
+
+    // 3b. 仅在 "browser" 配置 Middle+Click -> BuiltinCommand::CloseTab（default 无 Middle+Click）
+    std::atomic<int> closeTabHits{0};
+    bus.registerHandler(BuiltinCommand::CloseTab, [&closeTabHits]() {
+        closeTabHits.fetch_add(1, std::memory_order_relaxed);
+    });
+
+    GestureProfile cleanDefault("default");
+    GestureProfile browserWithMidClick("browser");
+    browserWithMidClick.setTriggerState("middle", TriggerModeState::Enabled);
+    GestureMapping midClickMap;
+    midClickMap.gestureCode = "Middle+Click";
+    midClickMap.enabled = true;
+    midClickMap.action.type = ActionType::BuiltinCommand;
+    midClickMap.action.builtinCmd = BuiltinCommand::CloseTab;
+    midClickMap.action.name = "Close Tab";
+    browserWithMidClick.addMapping(midClickMap);
+
+    engine.cancelActiveGesture();
+    engine.setSuppressReinjectForTesting(true);
+    engine.setPaused(false);
+    engine.setRecordingMode(false);
+    engine.setAutoBypassFullscreen(false);
+    engine.setTrailVisible(false);
+    engine.setTriggerButton("right");
+    engine.scopeRules().clearRules();
+    engine.setProfile("default", cleanDefault);
+    engine.setProfile("browser", browserWithMidClick);
+
+    // computeTriggerMask() 必须因 "browser" 启用了 middle/Middle+Click 而自动拉起 Middle 触发位
+    EXPECT_NE(engine.computeTriggerMask() & GestureTriggerMask::Middle, 0u);
+    EXPECT_TRUE(engine.testRecognizeCode("Middle+Click", "browser").matched);
+    EXPECT_FALSE(engine.testRecognizeCode("Middle+Click", "default").matched);
+
+    // 绑定测试窗口路由到 "browser" 验证真实中键单击事件完整执行 CloseTab
+    ScopeRule routeTestWndToBrowser;
+    routeTestWndToBrowser.id = "issue481_route_test_wnd";
+    routeTestWndToBrowser.windowHandle = testHwnd;
+    routeTestWndToBrowser.effect = RuleEffect::UseProfile;
+    routeTestWndToBrowser.profileName = "browser";
+    engine.scopeRules().addRule(routeTestWndToBrowser);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    EXPECT_TRUE(engine.handleMouseEventForTesting(MouseEvent{
+        MouseEventType::MiddleDown, {220, 220}, t0, testHwnd, 0, ScreenEdgeZone::None, true}));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(MouseEvent{
+        MouseEventType::MiddleUp, {220, 220}, t0 + std::chrono::milliseconds(30), testHwnd, 0, ScreenEdgeZone::None, false}));
+    pumpPendingThreadMessagesForGestureTest();
+    EXPECT_EQ(closeTabHits.load(), 1);
+
+    // 3c. 删除 / 恢复 "browser" profile 时同步联动 ScopeRuleEngine::isBrowserFallbackEnabled()
+    EXPECT_TRUE(engine.removeProfile("browser"));
+    EXPECT_FALSE(engine.scopeRules().isBrowserFallbackEnabled());
+    engine.setProfile("browser", browserWithMidClick);
+    EXPECT_TRUE(engine.scopeRules().isBrowserFallbackEnabled());
+}

@@ -77,6 +77,19 @@ public:
         D2D1_SIZE_F canvasSize{};
     };
 
+    /// RAII 作用域：在一次截屏渲染帧内复用已缓存的动态微晶调色板（0 每帧配置/注册表读取）
+    class ScopedDisplayPalette {
+    public:
+        explicit ScopedDisplayPalette(const ThemePalette* palette) noexcept
+            : m_previous(exchangeDisplayPalette(palette)) {}
+        ~ScopedDisplayPalette() { exchangeDisplayPalette(m_previous); }
+        ScopedDisplayPalette(const ScopedDisplayPalette&) = delete;
+        ScopedDisplayPalette& operator=(const ScopedDisplayPalette&) = delete;
+
+    private:
+        const ThemePalette* m_previous = nullptr;
+    };
+
     /// RAII 作用域：在一次截屏渲染帧内自动为所有 FloatingGlassBar 浮岛激活真毛玻璃折射
     class ScopedGlassBackdrop {
     public:

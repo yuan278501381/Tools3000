@@ -45,6 +45,7 @@ extern "C" {
 #include "capture/CornerRadiusHelper.h"
 #include "capture/HudAvoidanceEngine.h"
 #include "capture/CaptureOverlayFocusPolicy.h"
+#include "capture/CaptureMultiMonitorPolicy.h"
 #include "capture/PinFoldThumbnailPolicy.h"
 #include "capture/PinFoldSaliency.h"
 #include "capture/PinFoldPeekWindow.h"
@@ -1610,3 +1611,6 @@ TEST(PinToolbarTriggerModeTest, ConfigDefaultAndFloatingBarStickyContract) {
         EXPECT_EQ(cDec.sticky, mode == PinToolbarTriggerMode::Click);
     }
 }
+
+#include "test_pin_fold_drag.inc"
+#include "test_capture_multi_monitor.inc"

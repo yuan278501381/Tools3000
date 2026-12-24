@@ -9,6 +9,7 @@ use gpui_kit::{
     div, px, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     Styled as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 
 use crate::assets_icons::lucide_svg;
 use crate::i18n::{self, h_dir};
@@ -45,6 +46,7 @@ pub(super) fn ql_icon_btn(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id)
+        .relative()
         .size(px(26.0))
         .flex_shrink_0()
         .rounded(px(R_CHIP))
@@ -54,13 +56,26 @@ pub(super) fn ql_icon_btn(
         .cursor_pointer()
         .bg(if active { pal.accent_soft } else { gpui_kit::transparent_black() })
         .border_1()
-        .border_color(if active { pal.accent_border } else { gpui_kit::transparent_black() })
-        .hover(|s| s.bg(pal.wash_strong))
+        .border_color(if active { pal.accent } else { gpui_kit::transparent_black() })
+        .hover(move |s| s.bg(if active { pal.accent_soft } else { pal.wash_strong }))
         .child(lucide_svg(icon_name, 13.5).text_color(if active {
             pal.accent_text
         } else {
             pal.text_secondary
         }))
+        // 开启态底部 2px 主题强调亮条，确保「自动换行 / 行号 / 置顶」等开关状态一眼高对比可辨
+        .when(active, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .bottom(px(1.5))
+                    .left(px(6.0))
+                    .right(px(6.0))
+                    .h(px(2.0))
+                    .rounded(px(99.0))
+                    .bg(pal.accent),
+            )
+        })
 }
 
 pub(super) fn ql_tool_pill(

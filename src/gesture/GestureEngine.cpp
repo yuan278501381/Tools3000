@@ -533,6 +533,7 @@ GestureEngine::GestureEngine() {
     m_profiles["browser"] = GestureProfile::createBrowserProfile();
     m_profiles["special_desktop"] = GestureProfile::createDesktopProfile();
     m_profiles["special_taskbar"] = GestureProfile::createTaskbarProfile();
+    syncBrowserFallbackRuleState();
 }
 
 bool GestureEngine::start() {
@@ -2105,6 +2106,7 @@ GestureEngine::ProfilePackageImportResult GestureEngine::importProfilePackageJso
         }
     }
 
+    syncBrowserFallbackRuleState();
     syncTriggerMask();
     refreshForegroundBypass();
 
@@ -2116,6 +2118,7 @@ GestureEngine::ProfilePackageImportResult GestureEngine::importProfilePackageJso
         m_enableRockerGestures.store(prevEnableRocker, std::memory_order_release);
         m_scopeRules.clearRules();
         m_scopeRules.addRules(prevRules);
+        syncBrowserFallbackRuleState();
         syncTriggerMask();
         refreshForegroundBypass();
         result.error = "failed to persist imported gesture profiles";
@@ -2241,6 +2244,7 @@ void GestureEngine::setProfile(const std::string& name, const GestureProfile& pr
         m_enableRockerGestures.store(true, std::memory_order_release);
         LOG_INFO("Gesture rocker auto-enabled after adding/enabling rocker rule in profile={}", name);
     }
+    syncBrowserFallbackRuleState();
     syncTriggerMask();
     m_scopeRules.invalidateCaches();
     refreshForegroundBypass();
@@ -2273,6 +2277,7 @@ bool GestureEngine::removeProfile(const std::string& name) {
         removed = m_profiles.erase(name) > 0;
     }
     if (removed) {
+        syncBrowserFallbackRuleState();
         syncTriggerMask();
         m_scopeRules.invalidateCaches();
         refreshForegroundBypass();
@@ -4901,9 +4906,16 @@ void GestureEngine::cancelTracking() {
 }
 
 bool GestureEngine::hasExplicitUserProfile(HWND hwnd) const {
-    if (!hwnd) return false;
-    const auto profileName = m_scopeRules.evaluate(hwnd);
-    return profileName.has_value() && !profileName->empty();
+    return m_scopeRules.hasExplicitProfileRule(hwnd);
+}
+
+void GestureEngine::syncBrowserFallbackRuleState() {
+    bool hasBrowserProfile = false;
+    {
+        std::shared_lock lock(m_profileMutex);
+        hasBrowserProfile = m_profiles.contains("browser");
+    }
+    m_scopeRules.setBrowserFallbackEnabled(hasBrowserProfile);
 }
 
 std::optional<GestureProfile> GestureEngine::resolveProfile(HWND hwnd) const {
@@ -5095,6 +5107,14 @@ void GestureEngine::loadFromConfig() {
         config.set<bool>("/gesture/goldenPresetsV170Migrated", true);
         if (migratedGolden) persistMigratedProfiles();
     }
+    if (!config.get<bool>("/gesture/browserProfileDRFixV1719Migrated", false)) {
+        bool migratedBrowserDR = false;
+        if (auto itBrowser = loadedProfiles.find("browser"); itBrowser != loadedProfiles.end()) {
+            migratedBrowserDR = migrateLegacyBrowserProfileDR(itBrowser->second);
+        }
+        config.set<bool>("/gesture/browserProfileDRFixV1719Migrated", true);
+        if (migratedBrowserDR) persistMigratedProfiles();
+    }
 
     // 加载用户自定义自由形状 (/gesture/customShapes)
     std::vector<CustomGestureShape> loadedShapes;
@@ -5116,6 +5136,7 @@ void GestureEngine::loadFromConfig() {
         m_profiles = std::move(loadedProfiles);
         m_customShapes = std::move(loadedShapes);
     }
+    syncBrowserFallbackRuleState();
     syncTriggerMask();
     LOG_INFO("从配置加载手势配置集, 数量={}", loadedCount);
 

@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "Gagal menginisialisasi encoder perekaman. Ganti format atau coba lagi",
   "Recording Format": "Format Perekaman",
   "Recording Frame Rate": "Laju Bingkai Perekaman",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "Perekaman sedang berlangsung — klik tombol Henti merah atau tekan Ctrl+Shift+R",
   "Recording Not Exported": "Rekaman Belum Diekspor",
   "Recording Paste Queue": "Merekam Antrean Tempel",
   "Recording paused": "Perekaman dijeda",
@@ -1964,5 +1963,11 @@
   "No text to translate": "Tidak ada teks untuk diterjemahkan",
   "Text translation failed — please retry or test connection in Settings": "Terjemahan teks gagal — coba lagi atau uji koneksi di Pengaturan",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Tombol huruf, angka, dan simbol tidak dapat ditetapkan sendiri; gabungkan dengan Ctrl, Alt, Win, atau Shift",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Pintasan khusus Shift mengganggu pengetikan normal; gabungkan dengan Ctrl, Alt, Win, atau konfirmasi penimpaan"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Pintasan khusus Shift mengganggu pengetikan normal; gabungkan dengan Ctrl, Alt, Win, atau konfirmasi penimpaan",
+  "Aspect Ratio": "Rasio Aspek",
+  "Ratio": "Rasio",
+  "Swap": "Tukar",
+  "Swapped selection orientation": "Orientasi pilihan ditukar",
+  "Recording in progress — click the red Stop button or press {0}": "Perekaman sedang berlangsung — klik tombol Henti merah atau tekan {0}",
+  "Recording in progress — click the red Stop button to stop and save": "Perekaman sedang berlangsung — klik tombol Henti merah untuk berhenti dan menyimpan"
 }

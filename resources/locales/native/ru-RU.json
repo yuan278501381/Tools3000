@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "Не удалось инициализировать кодировщик записи. Смените формат или повторите попытку",
   "Recording Format": "Формат записи",
   "Recording Frame Rate": "Частота кадров записи",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "Идёт запись — нажмите красную кнопку «Стоп» или Ctrl+Shift+R",
   "Recording Not Exported": "Запись не экспортирована",
   "Recording Paste Queue": "Запись очереди вставки",
   "Recording paused": "Запись на паузе",
@@ -1964,5 +1963,11 @@
   "No text to translate": "Нет текста для перевода",
   "Text translation failed — please retry or test connection in Settings": "Ошибка перевода текста — повторите попытку или проверьте подключение в настройках",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Буквы, цифры и символы нельзя назначать отдельно; используйте их вместе с Ctrl, Alt, Win или Shift",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Сочетания только с Shift мешают обычному вводу; используйте Ctrl, Alt, Win или подтвердите принудительную привязку"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Сочетания только с Shift мешают обычному вводу; используйте Ctrl, Alt, Win или подтвердите принудительную привязку",
+  "Aspect Ratio": "Соотношение",
+  "Ratio": "Пропорц.",
+  "Swap": "Поменять",
+  "Swapped selection orientation": "Ориентация области изменена",
+  "Recording in progress — click the red Stop button or press {0}": "Идёт запись — нажмите красную кнопку «Стоп» или {0}",
+  "Recording in progress — click the red Stop button to stop and save": "Идёт запись — нажмите красную кнопку «Стоп», чтобы завершить и сохранить"
 }

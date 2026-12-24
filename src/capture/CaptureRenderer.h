@@ -4,15 +4,19 @@
 
 #include "capture/CaptureState.h"
 #include "capture/CaptureDisplayPalette.h"
+#include "capture/CaptureMultiMonitorPolicy.h"
+#include "capture/FloatingGlassBar.h"
 #include <windows.h>
 #include <d2d1.h>
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
+#include <dxgi1_3.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 #include <unordered_map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tools3000::capture {
@@ -20,17 +24,34 @@ namespace tools3000::capture {
 class CaptureRenderer {
 public:
     static constexpr UINT kLayeredPresentMsg = WM_APP + 0x35;
+    static constexpr UINT_PTR kFramePacingTimerId = 0x5CE9;
 
     bool initialize(HWND hwnd, CaptureState& state, bool useLayeredPerPixelAlpha = false);
+    bool initializeViewports(
+        HWND primaryHwnd,
+        const std::vector<std::pair<HWND, CaptureMonitorViewportSpec>>& viewports,
+        const CaptureMultiMonitorPlan& plan,
+        CaptureState& state,
+        bool useLayeredPerPixelAlpha = false);
     void shutdown();
     /// Release HWND/render-target resources while retaining thread-safe,
     /// device-independent factories for the next capture.
     void releaseWindowResources();
     bool updateDpiScale(float scale);
     void applyThemeColors();
-    void invalidateDisplayPalette() { m_displayPalette.invalidate(); invalidate(); }
+    void invalidateDisplayPalette() {
+        m_displayPalette.invalidate();
+        m_themeColorsInitialized = false;
+        markAllViewportsDirty();
+        invalidate(true);
+    }
     bool isLayeredPerPixelAlpha() const noexcept { return m_useLayeredDcTarget; }
     void clearLayeredPresentPosted() noexcept { m_layeredPresentPosted = false; }
+    bool isMultiViewportActive() const noexcept { return m_viewports.size() > 1; }
+    D2D1_SIZE_F logicalCanvasSize() const noexcept;
+    void setDisplayRefreshHz(uint32_t hz) noexcept;
+    void markAllViewportsDirty() noexcept;
+    void flushPendingPacedRender(CaptureState& state);
 
     /// 纯静态几何算法：计算非模态贴图编辑分层透明窗本帧可见内容包围盒与需要提交的脏矩形（可供单元测试直接验证）
     static RECT computeLayeredDirtyRect(
@@ -42,19 +63,8 @@ public:
         const D2D1_RECT_F* toastRect = nullptr,
         RECT* outCurrentBounds = nullptr) noexcept;
     
-    void render(CaptureState& state);
-    void invalidate() {
-        m_needsRender = true;
-        if (!m_hwnd) return;
-        if (m_useLayeredDcTarget) {
-            if (!m_layeredPresentPosted) {
-                m_layeredPresentPosted = true;
-                PostMessageW(m_hwnd, kLayeredPresentMsg, 0, 0);
-            }
-        } else {
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-        }
-    }
+    void render(CaptureState& state, HWND onlyViewportHwnd = nullptr);
+    void invalidate(bool urgent = true);
     bool needsRender() const { return m_needsRender; }
     void clearNeedsRender() { m_needsRender = false; }
     bool updateScreenBitmap(const cv::Mat& image);
@@ -89,6 +99,7 @@ private:
     void drawSelection(const D2D1_RECT_F& rect, CaptureState& state);
     void drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state);
     void drawSizeMenu(const D2D1_RECT_F& hudRect, CaptureState& state);
+    void drawAspectRatioPopup(CaptureState& state);
     void drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState& state);
     void drawSubmenu(CaptureState& state);
     void drawSliderPopup(CaptureState& state);
@@ -119,8 +130,49 @@ private:
         Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
     };
 
-    bool hasScreenContent() const noexcept { return m_screenBitmap != nullptr || !m_screenTiles.empty(); }
+    struct MonitorViewportSurface {
+        HWND hwnd = nullptr;
+        CaptureMonitorViewportSpec spec{};
+        Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain;
+        HANDLE frameLatencyWaitableObject = nullptr;
+        Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap;
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> screenBitmap;
+        Microsoft::WRL::ComPtr<ID2D1Bitmap1> dimmedScreenBitmap;
+        std::vector<BitmapTile> screenTiles;
+        int screenTilesW = 0;
+        int screenTilesH = 0;
+        bool hasPresentedOnce = false;
+        bool dirty = true;
+    };
+
+    bool hasScreenContent() const noexcept {
+        if (m_screenBitmap != nullptr || !m_screenTiles.empty()) return true;
+        for (const auto& vp : m_viewports) {
+            if (vp.screenBitmap != nullptr || !vp.screenTiles.empty()) return true;
+        }
+        return false;
+    }
     bool hasHistoryContent() const noexcept { return m_historyBitmap != nullptr || !m_historyTiles.empty(); }
+    void createSharedHotBrushes();
+    void releaseViewportSurfaces() noexcept;
+    bool createMultiViewportTargets(
+        const std::vector<std::pair<HWND, CaptureMonitorViewportSpec>>& viewports,
+        CaptureState& state);
+    bool uploadMultiViewportBitmaps(const cv::Mat& bgra, D2D1_ALPHA_MODE alphaMode);
+    bool bakeViewportDimmedBitmap(MonitorViewportSurface& vp);
+    void ensureLoupeGridBitmap(float scale);
+    void renderLogicalScene(CaptureState& state, const MonitorViewportSurface* activeVp);
+    void renderAllDirtyViewports(CaptureState& state, HWND onlyViewportHwnd);
+    void drawViewportScreenBase(const MonitorViewportSurface* vp, bool dimmed);
+    void drawScreenSubRegion(
+        const D2D1_RECT_F& dstLogical,
+        const D2D1_RECT_F& srcLogical,
+        D2D1_BITMAP_INTERPOLATION_MODE interp,
+        bool highQualityCubic = false);
+    CaptureFrameVisualBounds collectFrameVisualBounds(const CaptureState& state) const;
+    HRESULT presentViewportSwapChain(
+        MonitorViewportSurface& vp,
+        const CaptureViewportDirtyPlan& dirtyPlan) noexcept;
     void resolveMonitorBoundsInCanvas(float canvasX, float canvasY, D2D1_SIZE_F surfaceSize,
                                       D2D1_RECT_F& outMonitorRect, D2D1_RECT_F& outWorkRect) const;
     bool rebuildBitmapTiles(const cv::Mat& bgra, D2D1_ALPHA_MODE alphaMode,
@@ -196,6 +248,39 @@ private:
     int m_historyTilesW = 0;
     int m_historyTilesH = 0;
     Microsoft::WRL::ComPtr<ID2D1Layer> m_markupClipLayer;
+    Microsoft::WRL::ComPtr<ID2D1Layer> m_loupeClipLayer;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> m_loupeGridBitmap;
+    float m_loupeGridScale = 0.0f;
+    std::vector<MonitorViewportSurface> m_viewports;
+    std::vector<CaptureMonitorViewportSpec> m_viewportSpecsCache;
+    POINT m_logicalOrigin{0, 0};
+    float m_logicalCanvasW = 0.0f;
+    float m_logicalCanvasH = 0.0f;
+    CaptureFrameVisualBounds m_prevFrameVisualBounds;
+    bool m_hasPrevFrameVisualBounds = false;
+    bool m_allViewportsDirty = true;
+    uint32_t m_displayRefreshHz = 60u;
+    int64_t m_lastPresentQpc = 0;
+    bool m_framePacingTimerPending = false;
+    std::vector<RECT> m_lastShortcutAvoidRects;
+    bool m_hasLastShortcutAvoidRects = false;
+    FloatingGlassBar::ThemePalette m_cachedThemePalette{};
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_whiteBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_blackBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeInfoBgBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupePrimaryTextBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeSecondaryTextBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeCrosshairBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeSeamBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeKeycapBgBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeKeycapTextBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeShadowOuterBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeShadowInnerBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_crossShadowBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_winOutlineShadowBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeTagBgBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeTagBorderBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeSwatchBorderBrush;
     std::vector<BitmapTile> m_screenTiles;
     int m_screenTilesW = 0;
     int m_screenTilesH = 0;

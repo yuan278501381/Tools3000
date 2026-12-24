@@ -133,6 +133,19 @@ pub fn reset_scroll_handle(handle: &ScrollHandle) {
     handle.set_offset(point(px(0.0), px(0.0)));
 }
 
+/// 仅将指定 `ScrollHandle` 的水平滚动偏移归零（保留当前纵向滚动位置）
+#[inline]
+pub fn reset_scroll_x(handle: &ScrollHandle) {
+    let cur_y = handle.offset().y;
+    handle.set_offset(point(px(0.0), cur_y));
+}
+
+/// 将指定 `ScrollHandle` 安全设置并钳制到有效 `(x, y)` 区间
+#[inline]
+pub fn set_scroll_offset_xy(handle: &ScrollHandle, x: f32, y: f32) {
+    handle.set_offset(point(px(x.min(0.0)), px(y.min(0.0))));
+}
+
 /// 对 `ScrollHandle` 应用键盘导航指令；返回是否产生了滚动偏移
 pub fn apply_keyboard_scroll(handle: &ScrollHandle, cmd: ScrollNavCommand) -> bool {
     let max_off = handle.max_offset();

@@ -532,7 +532,8 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ToolWatermark, rect, brush, scale);
             return;
         }
-        case ToolbarCommand::SideCycleAspectRatio: {
+        case ToolbarCommand::SideCycleAspectRatio:
+        case ToolbarCommand::ToggleAspectRatioPopup: {
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::PropAspectRatio, rect, brush, scale);
             return;
         }
@@ -997,7 +998,7 @@ void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
     const float toastW = (std::max)(textW + dotZone + padH * 2.0f, 148.0f * scale);
     const float toastH = (std::max)(textH + padV * 2.0f, 40.0f * scale);
 
-    const auto rtSize = m_renderTarget->GetSize();
+    const auto rtSize = logicalCanvasSize();
     D2D1_RECT_F monRect{}, workRect{};
     resolveMonitorBoundsInCanvas(
         static_cast<float>(state.currentCursor.x),
@@ -1031,6 +1032,7 @@ void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
             if (state.isLongImageMode()) pushDownIfOverlaps(state.longCanvas.topHeaderRect);
             pushDownIfOverlaps(state.sizeHudRect);
             if (state.isSizeMenuOpen) pushDownIfOverlaps(state.sizeMenuRect);
+            if (state.aspectRatioPopup.visible) pushDownIfOverlaps(state.aspectRatioPopup.panelRect);
             pushDownIfOverlaps(state.primaryToolbarRect);
             pushDownIfOverlaps(state.secondaryToolbarRect);
             if (state.dropdownMenu.type != DropdownType::None) {

@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "تشغيل صوت غالق الكاميرا عند حفظ التقاط الشاشة بنجاح",
     "feedbackSoundQuickSave": "صوت الحفظ السريع",
     "feedbackSoundQuickSaveDesc": "تشغيل صوت غالق الكاميرا عند الحفظ السريع (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "اتركه فارغاً لاتباع قاعدة الحفظ التلقائي (مثل Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "اتباع الحفظ التلقائي",
+    "saveAsFollowAutoSaveTip": "مسح القالب المخصص والعودة إلى اتباع قاعدة تسمية الحفظ التلقائي",
+    "saveAsInheritsBadge": "يتبع قاعدة الحفظ التلقائي",
+    "saveAsCustomBadge": "قاعدة مخصصة",
+    "filenameTemplateResetTip": "استعادة القالب الافتراضي Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "تخصيص شريط أدوات الالتقاط (الترتيب والإظهار)",
       "subtitle": "اسحب لإعادة ترتيب الأدوات وأخفِ الأزرار قليلة الاستخدام مع معاينة فورية لشريط الأدوات العائم",
@@ -11314,5 +11320,20 @@
     "luaTimeoutErr": "انتهت مهلة نص Lua البرمجي (تم الإيقاف بواسطة حماية المهلة 5 ثوانٍ)",
     "luaSampleMdList": "ترقيم قائمة Markdown",
     "shapeZ": "شكل Z"
+  },
+  "hotkeys": {
+    "appConflictBadge": "تعارض مع تطبيقات شائعة",
+    "switchToRecommended": "استخدم {{combo}}",
+    "advisoryModalTitle": "تنبيه تعارض مع اختصارات التطبيقات الشائعة",
+    "advisoryCtrlShiftR": "يتعارض مع التحديث الإجباري في المتصفح (بما في ذلك إيماءات الماوس الخارجية) والاستبدال العام في بيئات التطوير وتدوير العارض عكس عقارب الساعة",
+    "advisoryCtrlShiftO": "يتعارض مع مدير الإشارات المرجعية في المتصفح والانتقال إلى الرمز في VS Code والتعرف على النص في العارض",
+    "advisoryCtrlShiftP": "يتعارض مع لوحة أوامر VS Code / Cursor / DevTools ومربع حوار الطباعة في النظام",
+    "advisoryCtrlShiftT": "يتعارض مع اختصار إعادة فتح التبويب المغلق في المتصفحات",
+    "advisoryCtrlShiftN": "يتعارض مع نافذة التصفح المتخفي ومجلد جديد في مستكشف الملفات",
+    "advisoryCtrlShiftI": "يتعارض مع أدوات المطورين (DevTools) في المتصفحات وتطبيقات Electron",
+    "advisoryCtrlShiftS": "يتعارض مع التقاط الويب في المتصفح وحفظ باسم في المحررات",
+    "advisoryCtrlShiftF": "يتعارض مع البحث الشامل في الملفات داخل VS Code وJetBrains",
+    "advisoryCtrlShiftC": "يتعارض مع فحص العنصر في المتصفح والنسخ في الطرفية",
+    "advisoryCtrlShiftV": "يتعارض مع الاختصار العام للصق كنص عادي"
   }
 }

@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Odtwarza dźwięk migawki po udanym zapisie",
     "feedbackSoundQuickSave": "Dźwięk szybkiego zapisu",
     "feedbackSoundQuickSaveDesc": "Odtwarza dźwięk migawki podczas szybkiego zapisu (Ctrl+Shift+S)",
+    "saveAsTemplatePlaceholder": "Pozostaw puste, aby dziedziczyć regułę autozapisu (np. Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Zgodnie z autozapisem",
+    "saveAsFollowAutoSaveTip": "Wyczyść własny szablon i ponownie dziedzicz regułę nazewnictwa autozapisu",
+    "saveAsInheritsBadge": "Dziedziczy regułę autozapisu",
+    "saveAsCustomBadge": "Własna reguła",
+    "filenameTemplateResetTip": "Przywróć domyślny szablon Tools3000_{datetime}",
     "toolbarCustomizer": {
       "title": "Personalizacja paska zrzutu (Kolejnosc i widocznosc)",
       "subtitle": "Przeciagaj narzedzia, ukrywaj rzadko uzywane przyciski i ogladaj podglad paska na zywo",
@@ -11314,5 +11320,20 @@
     "luaTimeoutErr": "Przekroczono czas wykonania skryptu Lua (przerwano po 5 s)",
     "luaSampleMdList": "Numerowana lista Markdown",
     "shapeZ": "Kształt Z"
+  },
+  "hotkeys": {
+    "appConflictBadge": "Konflikt z popularnymi aplikacjami",
+    "switchToRecommended": "Użyj {{combo}}",
+    "advisoryModalTitle": "Porada dotycząca konfliktu skrótów aplikacji",
+    "advisoryCtrlShiftR": "Koliduje z twardym odświeżaniem przeglądarki (w tym zewnętrznymi gestami myszy), zamianą w plikach IDE oraz obrotem w lewo w przeglądarce zdjęć",
+    "advisoryCtrlShiftO": "Koliduje z menedżerem zakładek, Przejdź do symbolu w VS Code oraz OCR w przeglądarce zdjęć",
+    "advisoryCtrlShiftP": "Koliduje z paletą poleceń VS Code / Cursor / DevTools oraz systemowym oknem drukowania",
+    "advisoryCtrlShiftT": "Koliduje ze skrótem Ponownie otwórz zamkniętą kartę w przeglądarkach",
+    "advisoryCtrlShiftN": "Koliduje z oknem incognito przeglądarki oraz skrótem Nowy folder w Eksploratorze",
+    "advisoryCtrlShiftI": "Koliduje z narzędziami deweloperskimi (DevTools) w przeglądarkach i aplikacjach Electron",
+    "advisoryCtrlShiftS": "Koliduje z przechwytywaniem strony w przeglądarce oraz Zapisz jako w edytorach",
+    "advisoryCtrlShiftF": "Koliduje z globalnym wyszukiwaniem w plikach w VS Code i JetBrains",
+    "advisoryCtrlShiftC": "Koliduje z inspektorem elementów przeglądarki oraz kopiowaniem w terminalu",
+    "advisoryCtrlShiftV": "Koliduje z uniwersalnym skrótem Wklej jako zwykły tekst"
   }
 }

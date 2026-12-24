@@ -265,6 +265,7 @@ impl TodoAppView {
                     .compose_input
                     .update(cx, |s, cx| s.set_value("", window, cx));
                 self.status_notice = Some(i18n::tr_zh_str("已写入来龙去脉记账本"));
+                self.reconcile_selected_task_context(Some(window), cx);
             }
             Err(e) => self.report_store_error(&e),
         }
@@ -296,6 +297,7 @@ impl TodoAppView {
                     .resolve_input
                     .update(cx, |s, cx| s.set_value("", window, cx));
                 self.status_notice = Some(i18n::tr_zh_str("已标记解决并自动更新任务状态"));
+                self.reconcile_selected_task_context(Some(window), cx);
             }
             Err(e) => self.report_store_error(&e),
         }

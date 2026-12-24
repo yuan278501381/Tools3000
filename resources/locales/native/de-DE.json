@@ -1119,7 +1119,6 @@
   "Recording encoder initialization failed. Please switch format or retry": "Aufnahme-Encoder konnte nicht initialisiert werden. Bitte Format wechseln oder erneut versuchen",
   "Recording Format": "Aufnahmeformat",
   "Recording Frame Rate": "Aufnahme-Bildrate",
-  "Recording in progress — click the red Stop button or press Ctrl+Shift+R": "Aufnahme läuft — auf die rote Stopp-Schaltfläche klicken oder Ctrl+Shift+R drücken",
   "Recording Not Exported": "Aufnahme nicht exportiert",
   "Recording Paste Queue": "Einfüge-Warteschlange wird aufgezeichnet",
   "Recording paused": "Aufnahme pausiert",
@@ -1964,5 +1963,11 @@
   "No text to translate": "Kein Text zum Übersetzen",
   "Text translation failed — please retry or test connection in Settings": "Textübersetzung fehlgeschlagen — bitte erneut versuchen oder Verbindung in den Einstellungen testen",
   "Letter, digit, and symbol keys cannot be bound alone; combine with Ctrl, Alt, Win, or Shift": "Buchstaben-, Ziffern- und Symboltasten können nicht allein belegt werden; kombiniere sie mit Strg, Alt, Win oder Umschalt",
-  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Kürzel nur mit Umschalt stören die normale Eingabe; kombiniere sie mit Strg, Alt, Win oder bestätige die erzwungene Belegung"
+  "Shift-only shortcuts interfere with normal typing; combine with Ctrl, Alt, Win, or confirm override": "Kürzel nur mit Umschalt stören die normale Eingabe; kombiniere sie mit Strg, Alt, Win oder bestätige die erzwungene Belegung",
+  "Aspect Ratio": "Seitenverhältnis",
+  "Ratio": "Format",
+  "Swap": "Tauschen",
+  "Swapped selection orientation": "Ausrichtungsformat der Auswahl getauscht",
+  "Recording in progress — click the red Stop button or press {0}": "Aufnahme läuft — auf die rote Stopp-Schaltfläche klicken oder {0} drücken",
+  "Recording in progress — click the red Stop button to stop and save": "Aufnahme läuft — auf die rote Stopp-Schaltfläche klicken, um zu beenden und zu speichern"
 }

@@ -799,7 +799,10 @@ void registerConfigHandlers(MessageBridge& bridge) {
             return {{"success", true}, {"name", name}, {"shortcut", ""}};
         }
         const auto parsed = HotkeyDef::fromString(text);
-        if (!parsed) return {{"success", false}, {"error", "invalid hotkey"}};
+        if (!parsed) {
+            LOG_WARN("hotkey.rebind rejected invalid or reserved shortcut: name={}, raw={}", name, text);
+            return {{"success", false}, {"error", "invalid hotkey"}};
+        }
 
         const HotkeySafetyLevel safety = HotkeyManager::classifySafety(*parsed);
         if (safety == HotkeySafetyLevel::HardBlocked) {
@@ -922,9 +925,16 @@ void registerConfigHandlers(MessageBridge& bridge) {
     });
     // 注册原生钩子辅助录键推送通道（捕获 Win+V / Win+E / Win+Shift+S 等系统保留键并零弹窗直推前端）
     KeyboardHook::instance().setNativeCaptureCallback([](const std::string& hotkeyStr) {
-        if (!hotkeyStr.empty()) {
-            MessageBridge::instance().pushEvent("hotkey:nativeKeyCaptured", {{"hotkey", hotkeyStr}});
+        if (hotkeyStr.empty()) {
+            return;
         }
+        // 二次防污染守卫：仅允许推送合法可解析的热键或动作录制专用单 "Win"，彻底拦截 0xE8 / 0xFC / 0xFF 等脏值
+        const bool isValid = (hotkeyStr == "Win") || HotkeyDef::fromString(hotkeyStr).has_value();
+        if (!isValid) {
+            LOG_WARN("KeyboardHook native capture dropped invalid or reserved shortcut: raw={}", hotkeyStr);
+            return;
+        }
+        MessageBridge::instance().pushEvent("hotkey:nativeKeyCaptured", {{"hotkey", hotkeyStr}});
     });
     bridge.registerHandler("hotkey.setPaused", [](const json& params) -> json {
         const bool paused = params.value("paused", false);

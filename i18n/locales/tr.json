@@ -897,6 +897,12 @@
     "feedbackSoundSaveDesc": "Ekran görüntüsü başarıyla kaydedildiğinde perde sesi çalar",
     "feedbackSoundQuickSave": "Hızlı kaydetme sesi",
     "feedbackSoundQuickSaveDesc": "Hızlı kaydetme (Ctrl+Shift+S) sırasında perde sesi çalar",
+    "saveAsTemplatePlaceholder": "Otomatik kaydetme kuralını devralmak için boş bırakın (örn. Tools3000_{datetime})",
+    "saveAsFollowAutoSave": "Otomatik Kaydetmeyi İzle",
+    "saveAsFollowAutoSaveTip": "Özel şablonu temizleyip otomatik kaydetme dosya adı kuralını yeniden devral",
+    "saveAsInheritsBadge": "Otomatik Kaydetme Kuralını Devralır",
+    "saveAsCustomBadge": "Özel Kural",
+    "filenameTemplateResetTip": "Varsayılan Tools3000_{datetime} şablonunu geri yükle",
     "toolbarCustomizer": {
       "title": "Yakalama Arac Cubugunu Ozellestir (Sira ve Gorunurluk)",
       "subtitle": "Araclari surukleyerek siralayin, nadir kullanilanlari gizleyin ve canli onizleyin",
@@ -11314,5 +11320,20 @@
     "luaTimeoutErr": "Lua betiği zaman aşımına uğradı (5 sn koruma ile durduruldu)",
     "luaSampleMdList": "Markdown numaralı liste",
     "shapeZ": "Z Şekli"
+  },
+  "hotkeys": {
+    "appConflictBadge": "Yaygın uygulama kısayoluyla çakışır",
+    "switchToRecommended": "{{combo}} kullan",
+    "advisoryModalTitle": "Yaygın Uygulama Kısayolu Çakışma Önerisi",
+    "advisoryCtrlShiftR": "Tarayıcı zorla yenileme (üçüncü taraf fare hareketleri dahil), IDE dosyalarda değiştirme ve görüntüleyici sola döndürme ile çakışır",
+    "advisoryCtrlShiftO": "Tarayıcı yer imi yöneticisi, VS Code Sembole Git ve görüntüleyici OCR ile çakışır",
+    "advisoryCtrlShiftP": "VS Code / Cursor / DevTools Komut Paleti ve sistem yazdırma iletişim kutusu ile çakışır",
+    "advisoryCtrlShiftT": "Tarayıcıların Kapatılan Sekmeyi Yeniden Aç kısayolu ile çakışır",
+    "advisoryCtrlShiftN": "Tarayıcı gizli penceresi ve Dosya Gezgini Yeni Klasör kısayolu ile çakışır",
+    "advisoryCtrlShiftI": "Tarayıcı ve Electron uygulamalarındaki Geliştirici Araçları (DevTools) ile çakışır",
+    "advisoryCtrlShiftS": "Tarayıcı web yakalama ve düzenleyicilerdeki Farklı Kaydet ile çakışır",
+    "advisoryCtrlShiftF": "VS Code ve JetBrains genel dosya içi arama ile çakışır",
+    "advisoryCtrlShiftC": "Tarayıcı Öğeyi İncele ve terminal Kopyala kısayolu ile çakışır",
+    "advisoryCtrlShiftV": "Evrensel Düz Metin Olarak Yapıştır kısayolu ile çakışır"
   }
 }

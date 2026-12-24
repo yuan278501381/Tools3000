@@ -158,9 +158,9 @@ impl SettingsAppView {
         let hk_clip = self.resolve_live_onboarding_hotkey(&["Toggle Clipboard", "Clipboard"], "Alt+V");
         let hk_cap = self.resolve_live_onboarding_hotkey(&["Screenshot", "Capture"], "F1");
         let hk_pin = self.resolve_live_onboarding_hotkey(&["Pin Paste", "Paste as Pin"], "F3");
-        let hk_ocr = self.resolve_live_onboarding_hotkey(&["OCR", "Text OCR"], "Ctrl+Shift+O");
+        let hk_ocr = self.resolve_live_onboarding_hotkey(&["OCR", "Text OCR"], "Alt+Shift+O");
         let hk_tr = self.resolve_live_onboarding_hotkey(&["Translate Selection", "Quick Translate"], "Alt+X");
-        let hk_rec = self.resolve_live_onboarding_hotkey(&["Record", "Screen Record"], "Ctrl+Shift+R");
+        let hk_rec = self.resolve_live_onboarding_hotkey(&["Record", "Screen Record"], "Alt+Shift+R");
         let hk_dlg = self.resolve_live_onboarding_hotkey(&["Dialog Quick Jump"], "Ctrl+G");
         let hk_q_next = self.resolve_live_onboarding_hotkey(&["Paste Queue Next"], "Alt+Q");
         let hk_q_rec = self.resolve_live_onboarding_hotkey(&["Toggle Paste Queue Recording"], "Alt+Shift+Q");

@@ -83,7 +83,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             ensureCursorVisible();
             POINT pt{};
             GetCursorPos(&pt);
-            ScreenToClient(hwnd, &pt);
+            if (m_state->hasLogicalCanvasBounds) {
+                pt = m_state->screenToLogicalPoint(pt, hwnd);
+            } else {
+                ScreenToClient(hwnd, &pt);
+            }
             updateHoverCursor(pt);
             return TRUE;
         }
@@ -346,7 +350,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     cancelSizeInlineEdit();
                 }
 
-                // 1. 严格按渲染 Z 序自顶向下检测已展开弹出层（尺寸菜单 / 下拉菜单 / 样式子菜单），优先级高于底层 HUD 与二维码胶囊
+                // 1. 严格按渲染 Z 序自顶向下检测已展开弹出层（选区比例弹窗 / 尺寸菜单 / 下拉菜单 / 样式子菜单），优先级高于底层 HUD 与二维码胶囊
+                if (m_state->aspectRatioPopup.visible && handleAspectRatioPopupClick(hwnd, point)) {
+                    return 0;
+                }
                 if (m_state->isSizeMenuOpen) {
                     auto mr = m_state->sizeMenuRect;
                     if (px >= mr.left && px <= mr.right && py >= mr.top && py <= mr.bottom) {
@@ -757,20 +764,13 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
 
-                // 2.4. 检测是否点击尺寸胶囊（HUD）：命中比例锁定微晶徽章时一键解锁回自由模式，否则展开尺寸菜单
+                // 2.4. 检测是否点击尺寸胶囊（HUD）：命中比例预设微晶徽章直接展开比例气泡弹窗，否则展开尺寸菜单 (#478)
                 auto hr = m_state->sizeHudRect;
                 if (px >= hr.left && px <= hr.right && py >= hr.top && py <= hr.bottom) {
                     const auto& ar = m_state->sizeHudAspectBadgeRect;
-                    if (m_state->aspectRatio != AspectRatioPreset::Free &&
-                        ar.right > ar.left && ar.bottom > ar.top &&
+                    if (ar.right > ar.left && ar.bottom > ar.top &&
                         px >= ar.left && px <= ar.right && py >= ar.top && py <= ar.bottom) {
-                        m_state->aspectRatio = AspectRatioPreset::Free;
-                        m_state->sizeHudAspectBadgeRect = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
-                        closeAllCapturePopups(*m_state, true);
-                        m_state->toolbarLayoutValid = false;
-                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                            tools3000::core::trWCstr(L"已解除比例锁定（自由模式）", L"Aspect ratio unlocked (Free)")});
-                        m_renderer->invalidate();
+                        openOrToggleAspectRatioPopup(ar);
                         return 0;
                     }
                     const bool willOpen = !m_state->isSizeMenuOpen;
@@ -1475,8 +1475,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
         case WM_MOUSEMOVE: {
             if (!this) break;
 
-            // 高回报率鼠标严格保序合并：仅当队头鼠标消息确为 WM_MOUSEMOVE 且非画笔涂鸦/非工具栏按压态时吸收
-            if (CaptureToolbarPressState::canCoalesceMouseMove(
+            // 高回报率鼠标严格保序合并：若已由 CaptureOverlay::staticWndProc 在原触发窗口完成多屏合并与坐标归一化，
+            // 严禁在此再次对主宿主队列吸收未经平移的原生局部坐标。
+            if (!m_state->hasLogicalCanvasBounds &&
+                CaptureToolbarPressState::canCoalesceMouseMove(
                     m_state->isMarking && m_state->currentTool == MarkupTool::Pen, m_state->pressedToolbarButton.active)) {
                 MSG nextMouse{}, coalesced{};
                 for (int drained = 0; drained < 32 &&
@@ -1499,11 +1501,20 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_state->dragging ||
                 m_state->isDraggingToolbar;
             if (followCursorDpi) {
-                POINT screenPoint = m_state->currentCursor;
-                ClientToScreen(hwnd, &screenPoint);
+                POINT screenPoint = m_state->logicalToScreenPoint(m_state->currentCursor, hwnd);
                 HMONITOR hMon = MonitorFromPoint(screenPoint, MONITOR_DEFAULTTONEAREST);
                 if (hMon != m_lastDpiMonitor) {
                     m_lastDpiMonitor = hMon;
+                    MONITORINFOEXW miEx{};
+                    miEx.cbSize = sizeof(miEx);
+                    if (hMon && GetMonitorInfoW(hMon, &miEx)) {
+                        DEVMODEW dm{};
+                        dm.dmSize = sizeof(dm);
+                        if (EnumDisplaySettingsW(miEx.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+                            dm.dmDisplayFrequency >= 30u && dm.dmDisplayFrequency <= 480u) {
+                            m_renderer->setDisplayRefreshHz(dm.dmDisplayFrequency);
+                        }
+                    }
                     const float newScale = tools3000::core::WinUtils::getUiScaleForMonitor(hMon);
                     if (std::abs(newScale - m_state->dpiScale) >= 0.01f) {
                         m_state->dpiScale = newScale;
@@ -1989,7 +2000,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 ShortcutHintOverlay::instance().hide();
                 float canvasMaxW = 0.0f, canvasMaxH = 0.0f;
                 if (m_renderer && m_renderer->getRenderTarget()) {
-                    const auto sz = m_renderer->getRenderTarget()->GetSize();
+                    const auto sz = m_renderer->logicalCanvasSize();
                     canvasMaxW = sz.width;
                     canvasMaxH = sz.height;
                 } else if (!m_state->frozenScreen.empty()) {
@@ -2011,7 +2022,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_state->dragStart, m_state->currentCursor, m_state->aspectRatio, canvasMaxW, canvasMaxH);
                 }
                 m_state->lastMousePos = m_state->currentCursor;
-                m_renderer->invalidate();
+                m_renderer->invalidate(false);
             } else {
                 if ((int)m_state->state.load() == (int)OverlayState::Selecting && !m_state->dragging) {
                     if (m_state->mode == OverlayMode::RecordRegion) {
@@ -2049,11 +2060,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         }
                     }
                     if (m_state->options.autoDetectWindow) {
-                        POINT screenPt = {m_state->currentCursor.x + GetSystemMetrics(SM_XVIRTUALSCREEN), m_state->currentCursor.y + GetSystemMetrics(SM_YVIRTUALSCREEN)};
+                        POINT screenPt = m_state->logicalToScreenPoint(m_state->currentCursor, hwnd);
                         const float effScale = std::clamp(m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f, 1.0f, 5.0f);
-                        const int microJitterPx = (std::max)(3, static_cast<int>(std::lround(kHoverMicroJitterDip * effScale)));
-                        const bool withinMicroJitter = !m_state->detectedWindowHierarchy.empty() && m_lastDetectScreenPt.x != INT_MIN &&
-                            (std::abs(screenPt.x - m_lastDetectScreenPt.x) + std::abs(screenPt.y - m_lastDetectScreenPt.y)) < microJitterPx;
+                        const bool withinMicroJitter = isWithinDetectionSpatialDeadzone(
+                            screenPt, m_lastDetectScreenPt, m_state->currentCursor,
+                            m_state->detectedWindow, !m_state->detectedWindowHierarchy.empty(), effScale);
                         bool preserveHierarchy = withinMicroJitter ||
                             (m_state->currentCursor.x == m_state->lastMousePos.x && m_state->currentCursor.y == m_state->lastMousePos.y && !m_state->detectedWindowHierarchy.empty());
                         if (!preserveHierarchy && m_state->detectedWindowHierarchyUserLocked) {
@@ -2069,11 +2080,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             if (m_cursorVelocity.fastSweeping && hasActiveVisualRect) {
                                 cancelPendingHoverDebounce(hwnd);
                                 const bool alreadyWaitingSettle = m_hasPendingFastSweepProbe;
-                                m_pendingFastSweepScreenPt = screenPt; m_hasPendingFastSweepProbe = true; m_lastDetectScreenPt = screenPt;
+                                m_pendingFastSweepScreenPt = screenPt; m_hasPendingFastSweepProbe = true;
                                 if (!alreadyWaitingSettle && hwnd && IsWindow(hwnd)) SetTimer(hwnd, DETECT_FAST_SWEEP_SETTLE_TIMER_ID, kFastSweepSettleMs, nullptr);
                             } else if (shouldDebounceHoverProbe(speed, effScale, hasActiveVisualRect, m_lastHoverProbeMs > 0.0 ? (nowMs - m_lastHoverProbeMs) : -1.0)) {
                                 cancelPendingFastSweepProbe(hwnd);
-                                m_pendingHoverDebounceScreenPt = screenPt; m_hasPendingHoverDebounce = true; m_lastDetectScreenPt = screenPt;
+                                m_pendingHoverDebounceScreenPt = screenPt; m_hasPendingHoverDebounce = true;
                                 if (hwnd && IsWindow(hwnd)) SetTimer(hwnd, DETECT_HOVER_DEBOUNCE_TIMER_ID, kHoverProbeDebounceMs, nullptr);
                             } else {
                                 cancelPendingFastSweepProbe(hwnd); cancelPendingHoverDebounce(hwnd);
@@ -2082,7 +2093,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             }
                         }
                     } else {
-                        cancelAllDetectionStabilizers(hwnd); m_cursorVelocity.reset();
+                        cancelAllDetectionStabilizers(hwnd); m_cursorVelocity.reset(); m_oscillationFilter.reset();
                         m_state->detectedWindow = {}; m_state->detectedWindowCornerRadius = 0.0f;
                         m_state->animDetectedWindowRect = {}; m_state->targetDetectedWindowRect = {};
                         m_state->isHierarchyAnimating = false; m_state->hierarchyAnimFastExpansion = false; m_lastHierarchyAnimQpc = 0;
@@ -2093,6 +2104,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
                 // 多项二级菜单「鼠标移过即显、移出即隐」控制器（严格安全走廊防抖）
                 updateHoverMenuStateOnMouseMove(hwnd, m_state->currentCursor, false);
+
+                // 探测选区比例预设弹窗悬停态 (#478)
+                if (m_state->aspectRatioPopup.visible) {
+                    updateAspectRatioPopupHover(m_state->currentCursor);
+                }
 
                 // 探测多码二维码结果浮窗悬停态
                 if (m_state->qrResultPopup.visible &&
@@ -2154,7 +2170,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_renderer->invalidate();
                     }
                 }
-                m_renderer->invalidate();        // 十字准星/动态放大镜跟随光标
+                m_renderer->invalidate(false);        // 十字准星/动态放大镜跟随光标（走刷新率步调，永不灌爆 GPU 队列）
             }
 
             m_state->lastMousePos = m_state->currentCursor;
@@ -2429,7 +2445,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             const POINT releasePt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             float canvasMaxW = 0.0f, canvasMaxH = 0.0f;
             if (m_renderer && m_renderer->getRenderTarget()) {
-                const auto sz = m_renderer->getRenderTarget()->GetSize();
+                const auto sz = m_renderer->logicalCanvasSize();
                 canvasMaxW = sz.width;
                 canvasMaxH = sz.height;
             } else if (!m_state->frozenScreen.empty()) {

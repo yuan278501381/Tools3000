@@ -1,0 +1,114 @@
+# Tools3000 v1.7.19 Release Notes | 官方正式版发布说明
+
+**[English](#english-release-highlights)** · **[简体中文说明](#本次重点更新与体验改进)** · **[Upgrade / 升级方式](#升级方式)**
+
+---
+
+## English Release Highlights
+
+Welcome to **Tools3000 v1.7.19** (compared against **v1.7.18**). This release delivers a ground-up **Multi-Monitor Hardware-Accelerated Capture Overlay**, **Smart Folded Pin Thumbnails with Hover Quick-Peek & Smooth Dragging**, **One-Click Capture Aspect Ratio Presets**, **To Do Sidebar & Master-Detail Context Polish**, **Picasa All-Weather Obsidian Caption Pill**, and targeted fixes for **CPU Offline OCR**, **`Win+V` Shortcut Recording**, **Browser Universal Mouse Gestures**, **QuickLook Long-Line Word Wrap & Horizontal Scroll**, **Save As Live Filename Template Editor**, and **Web Video Card Detection Anti-Flicker**:
+
+1. **Multi-Monitor Capture Smoothness & Per-Display Hardware Flip Engine (`#484`)**
+   - **Per-Monitor Independent DirectFlip Overlays**: Replaced the single giant layered virtual-desktop overlay with independent hardware-accelerated flip-model swapchains per physical display—eliminating compositor bottlenecks on dual/triple or mixed horizontal/vertical high-DPI setups.
+   - **Zero-Dead-Void Freeze, Pre-Baked GPU Backdrop & Dirty-Monitor Rendering**: Screen freeze now captures only real physical display areas (skipping unused virtual-desktop voids), pre-bakes the dimmed backdrop and loupe grid on GPU once per session, skips untouched secondary displays during cursor movement, and adapts frame pacing to the active monitor's refresh rate.
+
+2. **Smart Folded Pin Thumbnails, Hover Quick-Peek & Seamless Dragging (`#471`)**
+   - **Content-Aware Adaptive Thumbnail**: Folded desktop pins now default to **Smart Full Thumbnail (Recommended)**—automatically framing full images cleanly with adaptive card proportions, trimming excessive solid/transparent margins, or centering salient regions on ultra-tall/ultra-wide captures without hiding what each pin is. You can switch anytime between **Smart Full Thumbnail**, **Full Image (No Crop)**, and **Corner Crop (Snipaste Style)** under *Settings -> Screen Capture -> Pin Live Text & Behavior*.
+   - **Click-Through Hover Quick-Peek & Reliable Dragging**: Hovering briefly (~0.35s) over any folded pin floats a crisp, click-through full-image preview card beside it without stealing focus; dragging folded pins now works seamlessly across all toolbar trigger modes (`Hover`, `Click`, `Never`) with clear move cursor affordance, zero-drift unfold when untouched, and automatic screen-bound clamping after moving.
+
+3. **One-Click Capture Aspect Ratio Presets (`#478`)**
+   - **Dual Quick-Pick Entries**: Both the selection top **Size Pill** (via a clickable ratio badge) and a customizable **Aspect Ratio** button on the capture toolbar now open a shared frosted-glass **Aspect Ratio Preset Popover** with **11 presets** (`Free`, `1:1`, `4:3`, `3:2`, `16:9`, `16:10`, `21:9`, `1.618:1`, `9:16`, `3:4`, `2:3`) plus one-click **Swap Orientation**—immediately reshaping active selections around their center within screen bounds.
+
+4. **Unified Save As Filename Template Inheritance & Live Editor (`#483`)**
+   - **Consistent Naming Across Quick Save & Save As**: Leaving the **Save As Filename Template** blank (now the default, with one-time automatic migration of the legacy hardcoded default) automatically inherits your custom **Quick Save Filename Template** across region capture, pinned images, scrolling capture, collage, in-place translation, and capture history—expanding `{app}`, `{title}`, `{w}`, and `{h}` tokens identically.
+   - **Live Template Editor in Settings**: Upgraded the Save As template setting into an instant-save editor with 8 clickable token chips (`{w}`, `{h}`, `{app}`, `{title}`, etc.), real-time live preview with an *"Inherits quick-save rule"* badge, and a one-click *"Follow quick-save"* reset button.
+
+5. **To Do Breathing-Room Sidebar & Master-Detail Consistency**
+   - **Wider, Airier Navigation Sidebar**: Expanded the default To Do sidebar width and item spacing so longer list names and counts read cleanly without visual crowding, while smoothly upgrading saved layouts for existing users.
+   - **Context-Scoped Task Detail Pane**: Switching lists or smart views—or when the selected task leaves the current view due to filtering, moving, or deletion—now automatically flushes unsaved edits and closes the right-hand detail pane so the detail view always matches the active list.
+
+6. **Picasa Photo Viewer All-Weather Obsidian Caption Pill**
+   - **High-Contrast Readability on Both Light & Dark Photos**: Replaced bare white text over light photos with an all-weather obsidian micro-glass caption pill (plus unified zoom badge, toast, drag handle, and compass HUD) and extension-preserving smart filename truncation—keeping filenames, resolutions, and index numbers crisp on pure white and pure black backgrounds alike.
+
+7. **Offline CPU OCR Reliability Fix & Automatic OpenCV DNN Fallback (`#477` — thanks `@holt22003`)**
+   - **Fixed Silent Empty Results on CPU-Only / Server / RDP Machines**: Resolved a regression introduced in v1.7.10 where Windows ML CPU sessions closed model weights immediately upon creation, causing offline PP-OCR to silently return zero text regions (`0 quads`) without logging a warning.
+   - **Semantic Canary Self-Check & Seamless Fallback**: Upgraded startup self-checks to verify real session reuse and output probability map health, with a zero-false-positive runtime guard that automatically falls back to OpenCV DNN if a WinML CPU session ever returns degenerate all-zero output.
+
+8. **Reliable `Win+V` Shortcut Recording & Reserved-Key Guard (`#482` — thanks `@LiangDongXing-cn`)**
+   - **No More `Win+0xE8` Corruption**: Hardened the low-level hotkey recorder, serializer, IPC handler, and Settings UI to filter out Windows reserved/unassigned virtual keys (`0xE8`, `0xFC`, `0xFF`, etc.) and internal menu-suppression pulses—so recording `Win+V` (or `Win+S` / `Win+Shift+S`) cleanly saves and takes over `Win+V` without popping up the Windows Clipboard panel or leaking mask keys.
+
+9. **Global Hotkey Namespace Cleanup & Mainstream App Conflict Advisory**
+   - **Conflict-Free Default Hotkeys for Screen Recording & OCR**: Moved the default global shortcuts for **Record / Stop** (`Ctrl+Shift+R` -> **`Alt+Shift+R`**) and **OCR Capture** (`Ctrl+Shift+O` -> **`Alt+Shift+O`**) out of the browser/IDE `Ctrl+Shift+<letter>` zone—preventing accidental screen recording triggers when hard-reloading browsers (including third-party mouse gestures such as inverted-V), replacing across files in IDEs, opening bookmarks, jumping to symbols in VS Code, or rotating/OCR-ing inside Picasa Viewer. Existing user custom bindings are preserved untouched.
+   - **Mainstream App Conflict Advisory & One-Click Safe Rebind**: Added an intelligent conflict advisory engine in *Settings -> Shortcuts*, individual shortcut rows, and the *Per-Shortcut App Exclusions* modal (now also including one-click browser quick-presets) for 10 common browser/IDE `Ctrl+Shift+*` chords—automatically exempting session-only shortcuts (such as `Record Pause`) and offering a collision-free one-click switch to a recommended safe shortcut.
+
+10. **Browser Universal Mouse Gesture Profile Fix (`#481`)**
+   - **Automatic Routing Across 22 Mainstream Browsers**: Fixed an issue where rules configured under *Mouse Gesture -> Browser Universal* did not activate in Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Arc, 360/QQ/Quark, and other mainstream browsers.
+   - **Deterministic Priority & Safe Migration**: Explicit per-app disable rules and dedicated single-browser profiles continue to take precedence over *Browser Universal*, while legacy out-of-the-box `D-R = Paste` overrides are cleanly retired so existing users keep their global `D-R` (Close Tab) workflow intact.
+
+11. **QuickLook Long-Line Word Wrap & Five-Way Horizontal Scrolling (`#479` — thanks `@17351590701`)**
+    - **Working Soft Word Wrap & Plain-Text Default**: Fixed an issue where clicking **Word Wrap** on long-line `.txt` files had no effect and truncated lines. Plain text, logs, and Markdown files (`.txt`, `.log`, `.md`) now open with Word Wrap enabled by default, using lossless soft-wrapping with aligned line numbers, preserved syntax/`Ctrl+F` highlighting across wrapped segments, and viewport virtualization up to 200,000 visual rows.
+    - **Smooth Horizontal Scrolling When Unwrapped**: Turning off Word Wrap now unlocks full horizontal scrolling via a persistent horizontal scrollbar, `Shift + Mouse Wheel`, touchpad horizontal gestures, `Left/Right` arrow keys, and click-and-drag panning.
+
+12. **Web Video Card Element Detection Anti-Flicker (`#476` — thanks `@0o-0`)**
+    - **Three-Layer Stability Filter**: Added a 4 DIP in-box spatial deadzone, frozen-screen quantized point-hit LRU cache, and 150ms nested-layer hysteresis filter to eliminate rapid highlight box flickering over nested video cards on sites like iQiyi, Youku, and Bilibili—while keeping zero-delay switching to sibling cards or via `Tab`/scroll-wheel hierarchy cycling.
+
+**Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.19-Setup.exe` / `Tools3000-v1.7.19-win-x64-portable.zip`, or run `scoop update tools3000`.
+
+---
+
+## 本次重点更新与体验改进
+
+欢迎升级至 **Tools3000 v1.7.19**（以已正式发布的 **v1.7.18** 为对比基线）。本次版本全面重塑了 **多显示器截屏硬件加速流畅度**、**贴图折叠智能缩略图与丝滑拖拽**、**截图选区比例快速选择**、**To Do 侧栏呼吸感与详情一致性**、**Picasa 看图器全天候黑曜石微晶文件名胶囊**，并集中修复了 **CPU 离线 OCR 无结果**、**`Win+V` 录制变 `Win+0xE8`**、**浏览器通用手势不生效**、**QuickLook 长文本折行与横滚**、**另存为自定义命名继承与实时编辑器** 及 **视频网站卡片识别闪烁** 等高频问题：
+
+### 1. 多显示器截屏流畅度底层重构与每屏独立硬件加速（`#484`）
+- **每显示器独立原生硬件翻转视口**：废除跨屏单张巨型分层窗口，为每块物理显示器分配独立无分层硬件翻转（DirectFlip）交换链，彻底解除双屏、三屏及横竖异构高分屏下截图移动光标、拖拽选区与缩放放大镜时的卡顿瓶颈。
+- **零死区物理屏切片抓屏与按屏脏区域重绘**：冻屏抓拍按真实物理显示器切片，跳过多屏异构排布产生的巨型空白死区；暗化遮罩与放大镜网格在 GPU 侧一次性预烘焙，光标所在屏之外的静止副屏 0 重复绘制，帧节拍随当前屏刷新率自适应调度。
+
+### 2. 贴图折叠内容感知智能缩略图、悬停轻预览与折叠态丝滑拖拽（`#471`）
+- **智能完整缩略（默认推荐）**：贴图折叠后不再只裁切局部一角导致多张贴图难以分辨，默认升级为自适应比例圆角卡片，常规图完整清晰展示并自动裁去大面积纯色/透明留白，超长图/超宽图自动聚焦主体内容；亦可在「设置 -> 截图与贴图 -> 贴图选字与交互」随时切换为 **完整原图（零裁切）** 或 **局部一角（Snipaste 风格）**。
+- **悬停轻预览与全模式折叠拖拽**：鼠标停留在折叠缩略图上片刻（约 0.35 秒）即在旁侧浮出不抢焦点、可点透的高清完整预览卡片；同时彻底打通折叠态在「鼠标滑过 / 单击显示 / 不显示」全部工具栏触发模式下的拖拽移动体验，补充四向移动光标提示、未移动原位零漂移展开与跨屏移动后四边防越界展开。
+
+### 3. 截图选区比例预设快速选择（`#478`）
+- **尺寸胶囊 + 主工具栏双入口一键直选**：点击选区顶部尺寸胶囊右侧的「比例」微晶角标，或点击截图主工具栏新增的「选区比例」按钮（支持在工具栏自定义中自由排序/显隐），即可弹出原生微晶玻璃 **11 档比例预设气泡**（`自由比例`、`1:1`、`4:3`、`3:2`、`16:9`、`16:10`、`21:9`、`1.618:1`、`9:16`、`3:4`、`2:3`）及 **一键横竖互换**，选中后立即以选区中心锚定重算并在屏幕边界内自动防越界。
+
+### 4. 统一「另存为」继承用户自定义命名与实时模板编辑器（`#483`）
+- **快速保存与另存为命名规则一处生效**：将「另存为文件名模板」默认值统一改为空字符串（留空自动沿用快速保存自定义模板，并为历史版本已写入旧默认值 `Tools3000_{datetime}` 的用户执行一次性无损迁移），截屏选区、贴图、长截图、拼图、原位翻译与截图历史另存为全入口一致展开 `{app}`、`{title}`、`{w}`、`{h}` 等全部模板占位符。
+- **设置页实时模板编辑卡片**：将「另存为文件名模板」升级为与快速保存一致的实时编辑体验，支持 280ms 防抖自动保存、8 枚一键插入变量标签、实时预览（含「沿用自动保存规则」联动角标）及一键「跟随自动保存」复位。
+
+### 5. To Do 侧栏呼吸感优化与列表/详情上下文一致性
+- **更宽敞舒适的左侧导航栏**：适度加宽 To Do 左侧列表栏默认宽度与内边距留白，让中文长清单名与任务计数清晰舒展不再拥挤，并平滑升级老用户已持久化布局。
+- **切换列表同步收起右侧详情栏**：在右侧查看任务详情期间，切换左侧任意清单或智能视图（或当前任务因搜索过滤、删除、移动离开当前列表）时，系统将自动安全保存未提交草稿并即时收起右侧详情面板，杜绝左侧清单与右侧任务详情错位。
+
+### 6. Picasa 看图器全天候黑曜石微晶文件名胶囊
+- **亮暗照片全场景清晰可读**：针对浅色/纯白照片底部裸白文件名难以辨认的痛点，将底部文件名、分辨率与序号信息栏（及缩放徽章、提示气泡、拖拽手柄、罗盘 HUD）统一升级为高对比度黑曜石微晶玻璃胶囊，配合保留扩展名的居中智能省略算法，无论纯白高亮图还是深色暗景图均锐利清晰。
+
+### 7. 无显卡 / 远程桌面环境 CPU 离线 OCR 彻底修复与自动兜底（`#477` 感谢 `@holt22003`）
+- **修复 WinML CPU 后端静默提示「未识别文字」**：根治自 v1.7.10 起在无 DirectML GPU、Windows Server 或 RDP 远程会话下，CPU 推理会话创建后提前释放模型权重导致复取会话失败、静默返回 0 区域的问题。
+- **语义自检探针与零误杀自动回退**：升级自检探针校验真实会话复取与输出概率图分布健康度，并在运行时对异常全零/退化输出自动无缝降级至 OpenCV DNN CPU 引擎（对真实纯白/纯黑空白图零误判）。
+
+### 8. 修复 `Win+V` 快捷键录制存成 `Win+0xE8` 导致接管半失效（`#482` 感谢 `@LiangDongXing-cn`）
+- **全链路屏蔽保留虚键与内部掩码**：在底层键盘钩子录制态、快捷键解析序列化、IPC 落盘与设置页录制器建立 4 重防线，彻底拦截 Windows 未分配保留虚键（`0xE8`、`0xFC`、`0xFF` 等）及内部开始菜单抑制脉冲；现录制 `Win+V`（及 `Win+S`、`Win+Shift+S`）不会误弹系统面板、不会写入 `0xE8` 脏值，且保存后稳定接管。
+
+### 9. 全局热键命名空间治理：录屏 / OCR 默认键撤离浏览器与 IDE 冲突区 + 冲突预警一键换键
+- **默认录屏与 OCR 热键迁入无冲突领地**：将默认常驻全局快捷键 **「录制 / 停止」**（`Ctrl+Shift+R` -> **`Alt+Shift+R`**）与 **「截屏文字识别 OCR」**（`Ctrl+Shift+O` -> **`Alt+Shift+O`**）迁出浏览器/IDE 高频 `Ctrl+Shift+<字母>` 黄金领地，彻底避免在浏览器按 `Ctrl+Shift+R` 强制刷新（含第三方鼠标手势画「倒V」触发强制刷新）、IDE 全局替换/符号跳转、浏览器书签管理及 Picasa 看图器内逆时针旋转时被误截胡唤起录屏或 OCR；老用户已保存的自定义键位绝不静默篡改，录屏进行中提示亦动态显示真实快捷键。
+- **主流应用快捷键冲突预警与一键安全换键**：在「设置 -> 快捷键中心」、各子页快捷键设置行及「单热键应用避让」弹窗（新增常用浏览器一键勾选）中，对 10 组主流浏览器/IDE 高频常驻 `Ctrl+Shift+*` 组合提供温和冲突预警（自动豁免「仅会话生效」热键），并支持防二次内部碰撞的 **一键改用推荐安全键**。
+
+### 10. 修复鼠标手势「浏览器通用」在 Chrome / Edge 中无法生效（`#481`）
+- **打通 22 款主流浏览器自动路由**：修复「鼠标手势 -> 浏览器通用」配置集缺少进程匹配路由导致单独设置（如中键单击关闭标签页）在 Chrome、Edge、Firefox 等浏览器不生效的问题，完整覆盖 Chrome / Edge / Firefox / Brave / Opera / Vivaldi / Arc / Zen / 360 / QQ / 夸克等 22 款主流浏览器。
+- **严格分层优先级与习惯保护**：用户单独为某款浏览器设置的「禁用/免打扰」或「单应用专属规则」始终优先于「浏览器通用」；同时自动清理旧出厂残留的 `D-R = 粘贴` 覆写，保护老用户在浏览器内继续沿用全局 `D-R` 关闭标签页习惯。
+
+### 11. 修复 QuickLook 空格预览长行 TXT 自动换行失效与无法横向滚动（`#479` 感谢 `@17351590701`）
+- **真软折行引擎与纯文本默认折行**：彻底修复超长文本行点击「自动换行」无响应及右侧内容截断的问题；`.txt`、`.log`、`.md` 等纯文本与文档文件首次空格预览默认开启自动换行，支持行号对齐、跨折行边界无损词法与 `Ctrl+F` 搜索高亮，以及最高 20 万视觉行流畅虚拟滚动。
+- **关闭折行后五通道丝滑横滚**：关闭自动换行查看代码或日志时，完整支持 **底部水平滚动条拖拽**、**`Shift + 鼠标滚轮`**、**触控板横向滑动**、**键盘左右方向键** 以及 **正文左键拖拽平移**，切换折行时自动锚定当前阅读行不跳位。
+
+### 12. 修复截图识别爱奇艺 / 优酷 / B站等网页视频卡片时高频闪烁（`#476` 感谢 `@0o-0`）
+- **三层智能抗抖稳定器**：在截图智能元素识别链路中引入 4 DIP 框内空间死区、冻屏会话 `4x4 px` 量化点命中 LRU 缓存以及 150ms 多层级迟滞抗抖状态机，彻底消除鼠标轻微移动时在视频卡片容器、封面图与悬浮遮罩之间来回跳闪的问题；滑向相邻兄弟卡片或按 `Tab`/滚轮切换父子层级依然保持零延迟瞬切。
+
+---
+
+## 升级方式
+
+- **应用内一键升级（`v1.7.18` 及以上用户推荐）**：打开 `设置 -> 洞察与关于 -> 关于 -> 检查更新`，一键完成升级；
+- **标准安装版手动覆盖**：下载 `Tools3000-v1.7.19-Setup.exe` 直接覆盖安装（100% 保留全部配置、热键、手势、剪贴板历史、待办与离线模型）；
+- **绿色便携版**：下载 `Tools3000-v1.7.19-win-x64-portable.zip` 解压覆盖程序目录（保留 `data/` 目录即可）；
+- **Scoop 用户**：在终端执行 `scoop update tools3000`。
