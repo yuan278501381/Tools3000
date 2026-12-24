@@ -477,8 +477,8 @@ impl SettingsAppView {
         }
     }
 
-    /// 渲染弹窗顶部「提交新反馈 / 我的反馈 (N)」分段切换条（含未读徽章）
-    pub(super) fn render_feedback_tab_strip(
+    /// 渲染嵌于弹窗顶栏右侧的紧凑「提交新反馈 / 我的反馈 (N)」分段切换条（含未读徽章）
+    pub(super) fn render_feedback_tab_strip_inline(
         &mut self,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
@@ -505,11 +505,11 @@ impl SettingsAppView {
                        unread_badge: usize| {
             h_dir()
                 .id(id)
-                .h(px(28.0))
-                .px(px(11.0))
-                .rounded(px(R_CONTROL))
+                .h(px(26.0))
+                .px(px(9.5))
+                .rounded(px(R_CONTROL - 1.0))
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(5.0))
                 .cursor_pointer()
                 .when(active, |d| {
                     d.bg(pal.surface_bg)
@@ -518,7 +518,7 @@ impl SettingsAppView {
                         .shadow(pill_shadows(pal.dark))
                 })
                 .when(!active, |d| d.hover(move |s| s.bg(pal.wash)))
-                .child(lucide_svg(icon, 13.0).text_color(if active {
+                .child(lucide_svg(icon, 12.5).text_color(if active {
                     pal.accent_text
                 } else {
                     pal.text_muted
@@ -558,41 +558,34 @@ impl SettingsAppView {
                 })
         };
 
-        h_dir()
+        segmented_track(pal)
             .flex_shrink_0()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
             .child(
-                segmented_track(pal)
-                    .child(
-                        tab_btn(
-                            "fb-tab-submit",
-                            "message-square-plus",
-                            i18n::t_or("", "提交新反馈", "New Feedback"),
-                            !is_history,
-                            0,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ui_strings
-                                .insert(FB_ACTIVE_TAB_KEY.into(), FB_TAB_SUBMIT.into());
-                            this.ui_flags.remove(FB_HISTORY_CLEAR_CONFIRM_KEY);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        tab_btn(
-                            "fb-tab-history",
-                            "message-square-text",
-                            my_label,
-                            is_history,
-                            unread,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.switch_to_feedback_history_tab(cx);
-                        })),
-                    ),
+                tab_btn(
+                    "fb-tab-submit",
+                    "message-square-plus",
+                    i18n::t_or("", "提交新反馈", "New Feedback"),
+                    !is_history,
+                    0,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ui_strings
+                        .insert(FB_ACTIVE_TAB_KEY.into(), FB_TAB_SUBMIT.into());
+                    this.ui_flags.remove(FB_HISTORY_CLEAR_CONFIRM_KEY);
+                    cx.notify();
+                })),
+            )
+            .child(
+                tab_btn(
+                    "fb-tab-history",
+                    "message-square-text",
+                    my_label,
+                    is_history,
+                    unread,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.switch_to_feedback_history_tab(cx);
+                })),
             )
             .into_any_element()
     }
@@ -762,6 +755,7 @@ impl SettingsAppView {
                                         BTN_H_COMPACT,
                                     )
                                     .outline()
+                                    .loading(refreshing)
                                     .disabled(refreshing)
                                     .icon(t3k_btn_icon("refresh-cw"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1010,12 +1004,17 @@ impl SettingsAppView {
                         let reply_time_short = format_feedback_timestamp_short(&item.latest_reply_at);
                         let has_reply = !item.latest_reply_body.trim().is_empty();
                         let type_label = localized_feedback_type_label(&item.feedback_type);
+                        let status_stripe_color = match status_kind {
+                            FeedbackStatusKind::Resolved => pal.success,
+                            FeedbackStatusKind::Replied => pal.accent,
+                            FeedbackStatusKind::InProgress => pal.warning,
+                            FeedbackStatusKind::NotPlanned => pal.border_subtle,
+                        };
 
-                        v_flex()
+                        h_dir()
                             .id(card_id)
                             .w_full()
                             .min_w_0()
-                            .p(px(12.0))
                             .rounded(px(R_CARD))
                             .bg(pal.surface_bg)
                             .border_1()
@@ -1024,7 +1023,21 @@ impl SettingsAppView {
                             } else {
                                 pal.border_hairline
                             })
-                            .gap(px(8.0))
+                            .overflow_hidden()
+                            .items_stretch()
+                            // 左侧语义状态色条（3.5px 竖条，一眼区分已解决 / 作者回复 / 处理中 / 暂不计划）
+                            .child(
+                                div()
+                                    .w(px(3.5))
+                                    .flex_shrink_0()
+                                    .bg(status_stripe_color),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .p(px(11.5))
+                                    .gap(px(7.5))
                             // 顶行：单号 + 状态胶囊 + 类型/提交时间 + 操作按钮
                             .child(
                                 h_dir()
@@ -1161,21 +1174,30 @@ impl SettingsAppView {
                                     .text_color(pal.text_primary)
                                     .child(item.title),
                             )
-                            // 底行：最新维护者/人类回复微卡 或 待处理提示
+                            // 底行：作者最新回复高亮摘要卡 或 待处理提示
                             .child(if has_reply {
                                 let author_text = if item.latest_reply_author.is_empty() {
                                     i18n::t_or_str("", "项目维护者", "Maintainer")
                                 } else {
                                     format!("@{}", item.latest_reply_author)
                                 };
+                                let is_author = item.latest_reply_is_maintainer;
                                 h_dir()
                                     .w_full()
                                     .min_w_0()
                                     .p(px(9.5))
                                     .rounded(px(R_CONTROL))
-                                    .bg(pal.surface_elevated)
+                                    .bg(if is_author {
+                                        pal.accent_soft
+                                    } else {
+                                        pal.surface_elevated
+                                    })
                                     .border_1()
-                                    .border_color(pal.border_hairline)
+                                    .border_color(if is_author {
+                                        pal.accent_border
+                                    } else {
+                                        pal.border_hairline
+                                    })
                                     .gap(px(8.5))
                                     .items_stretch()
                                     .child(
@@ -1183,7 +1205,7 @@ impl SettingsAppView {
                                             .w(px(3.0))
                                             .flex_shrink_0()
                                             .rounded(px(99.0))
-                                            .bg(if item.latest_reply_is_maintainer {
+                                            .bg(if is_author {
                                                 pal.accent
                                             } else {
                                                 pal.border_subtle
@@ -1209,19 +1231,19 @@ impl SettingsAppView {
                                                             .text_color(pal.text_primary)
                                                             .child(ltr_isolate(&author_text)),
                                                     )
-                                                    .when(item.latest_reply_is_maintainer, |row| {
+                                                    .when(is_author, |row| {
                                                         row.child(
                                                             div()
-                                                                .px(px(6.0))
+                                                                .px(px(6.5))
                                                                 .py(px(1.0))
                                                                 .rounded(px(99.0))
-                                                                .bg(pal.accent_soft)
+                                                                .bg(pal.surface_bg)
                                                                 .border_1()
                                                                 .border_color(pal.accent_border)
                                                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(pal.accent_text)
-                                                                .child(i18n::t_or("", "作者", "Author")),
+                                                                .child(i18n::t_or("", "作者回复", "Author Reply")),
                                                         )
                                                     })
                                                     .when(!reply_time_short.is_empty(), |row| {
@@ -1243,7 +1265,11 @@ impl SettingsAppView {
                                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .line_height(crate::typography::spx(18.0))
-                                                    .text_color(pal.text_secondary)
+                                                    .text_color(if is_author {
+                                                        pal.text_primary
+                                                    } else {
+                                                        pal.text_secondary
+                                                    })
                                                     .child(item.latest_reply_body),
                                             ),
                                     )
@@ -1271,6 +1297,7 @@ impl SettingsAppView {
                                     )
                                     .into_any_element()
                             })
+                            )
                     }))
                     .into_any_element()
             })

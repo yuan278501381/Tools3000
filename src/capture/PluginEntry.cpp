@@ -1866,6 +1866,7 @@ public:
                 {"pinDoubleClickAction", PinWindow::doubleClickActionToString(PinWindow::parseDoubleClickAction(config.get<std::string>("/capture/pinDoubleClickAction", "edit")))},
                 {"pinFoldThumbnailMode", PinWindow::foldThumbnailModeToString(PinWindow::parseFoldThumbnailMode(config.get<std::string>("/capture/pinFoldThumbnailMode", "smart")))},
                 {"pinFoldHoverPeek", config.get<bool>("/capture/pinFoldHoverPeek", true)},
+                {"pinZoomAnchorMode", PinWindow::zoomAnchorModeToString(PinWindow::configuredZoomAnchorMode())},
                 {"pinMiddleClickAction", PinWindow::middleClickActionToString(
                     config.get<bool>("/capture/pinMiddleClickClose", false)
                         ? PinWindow::MiddleClickAction::Close
@@ -2034,31 +2035,24 @@ public:
         });
 
         mb.registerHandler("capture.updateSettings", [runOnUiThread, persistAndBroadcastRegionHistory](const nlohmann::json& params) -> nlohmann::json {
-            static const std::unordered_set<std::string> formats = {"png", "jpg", "jpeg", "webp", "bmp"};
-            static const std::unordered_set<std::string> themes = {
-                "studio_slate", "paper_chalk", "silk_mist", "midnight_graphite", "pure_minimal",
-                "aurora_purple", "sunrise_coral", "emerald_sea", "obsidian_dark", "minimal_light",
-                "airy_glacier", "dusk_mountains", "misty_lake_dawn"
+            const auto inSv = [](std::initializer_list<std::string_view> list, std::string_view v) noexcept {
+                for (const auto item : list) {
+                    if (item == v) return true;
+                }
+                return false;
             };
-            static const std::unordered_set<std::string> beautyStyles = {
-                "canvas", "macos_window", "minimal_frame", "torn_edge"
+            const auto failJson = [](std::string_view msg) -> nlohmann::json {
+                return {{"success", false}, {"error", std::string(msg)}};
             };
-            static const std::unordered_set<std::string> beautyMacThemes = {"auto", "light", "dark"};
-            static const std::unordered_set<std::string> sizeUnits = {"px", "dp"};
-            static const std::unordered_set<std::string> regionKeys = {"", "R", "`", "F2", "F4"};
-            static const std::unordered_set<std::string> captureActionShortcutKeys = {
+            static constexpr std::array<const char*, 5> captureActionShortcutKeys = {
                 "shortcutPin", "shortcutOcr", "shortcutTranslate", "shortcutQrCode", "shortcutScrollCapture"
             };
-            static const std::unordered_set<std::string> pinDoubleClickActions = {"edit", "fold", "close"};
-            static const std::unordered_set<std::string> pinFoldThumbnailModes = {"smart", "full", "corner"};
-            static const std::unordered_set<std::string> pinMiddleClickActions = {"reset_scale", "close", "fold"};
-            static const std::unordered_set<std::string> pinInteractionModes = {"text_first", "drag_first"};
-            static const std::unordered_set<std::string> pinToolbarTriggerModes = {"hover", "click", "never"};
-            // 上游新增：贴图窗口边框样式与顶部贴图分组栏显示模式枚举
-            static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only", "none"};
-            static const std::unordered_set<std::string> pinGroupBarModes = {"off", "auto_peek", "always"};
-            static const std::unordered_set<std::string> afterSelectionActions = {"toolbar", "copy", "pin", "ocr", "translate"};
-            static const std::unordered_set<std::string> elementDetectGranularities = {"standard", "fine"};
+            const auto isCaptureShortcutKey = [](std::string_view k) noexcept {
+                for (const char* sc : captureActionShortcutKeys) {
+                    if (k == sc) return true;
+                }
+                return false;
+            };
             // 布尔开关集合：音效开关键名取自原生单一事实源，避免与 UI 列表漂移
             static const std::unordered_set<std::string> boolKeys = [] {
                 std::unordered_set<std::string> keys = {
@@ -2075,65 +2069,69 @@ public:
                 }
                 return keys;
             }();
-            if (!params.is_object() || params.empty()) return {{"success", false}, {"error", "no settings supplied"}};
+            if (!params.is_object() || params.empty()) return failJson("no settings supplied");
             const auto currentWm = tools3000::capture::WatermarkRenderer::loadGlobalCaptureConfig();
             for (const auto& [key, value] : params.items()) {
-                if (key == "format" && (!value.is_string() || !formats.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid image format"}};
+                if (key == "format" && (!value.is_string() || !inSv({"png", "jpg", "jpeg", "webp", "bmp"}, value.get_ref<const std::string&>())))
+                    return failJson("invalid image format");
                 if (key == "quality" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > 100))
-                    return {{"success", false}, {"error", "quality must be between 1 and 100"}};
+                    return failJson("quality must be between 1 and 100");
                 if (key == "saveDirectory" && (!value.is_string() || value.get_ref<const std::string&>().size() > 32767))
-                    return {{"success", false}, {"error", "invalid save directory"}};
+                    return failJson("invalid save directory");
                 if (key == "filenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
-                    return {{"success", false}, {"error", "invalid filenameTemplate"}};
+                    return failJson("invalid filenameTemplate");
                 if (key == "saveAsFilenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
-                    return {{"success", false}, {"error", "invalid saveAsFilenameTemplate"}};
+                    return failJson("invalid saveAsFilenameTemplate");
                 if (key == "captureDelaySeconds" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > 10))
-                    return {{"success", false}, {"error", "captureDelaySeconds must be between 1 and 10"}};
-                if (key == "beautyShellTheme" && (!value.is_string() || !themes.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid beauty shell theme"}};
-                if (key == "beautyShellStyle" && (!value.is_string() || !beautyStyles.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid beauty shell style"}};
-                if (key == "beautyShellMacTheme" && (!value.is_string() || !beautyMacThemes.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid beauty shell mac theme"}};
+                    return failJson("captureDelaySeconds must be between 1 and 10");
+                if (key == "beautyShellTheme" && (!value.is_string() || !inSv({
+                    "studio_slate", "paper_chalk", "silk_mist", "midnight_graphite", "pure_minimal",
+                    "aurora_purple", "sunrise_coral", "emerald_sea", "obsidian_dark", "minimal_light",
+                    "airy_glacier", "dusk_mountains", "misty_lake_dawn"
+                }, value.get_ref<const std::string&>())))
+                    return failJson("invalid beauty shell theme");
+                if (key == "beautyShellStyle" && (!value.is_string() || !inSv({"canvas", "macos_window", "minimal_frame", "torn_edge"}, value.get_ref<const std::string&>())))
+                    return failJson("invalid beauty shell style");
+                if (key == "beautyShellMacTheme" && (!value.is_string() || !inSv({"auto", "light", "dark"}, value.get_ref<const std::string&>())))
+                    return failJson("invalid beauty shell mac theme");
                 if (key == "beautyShellPadding" && (!value.is_number_integer() || value.get<int>() < kBeautyPaddingAuto || value.get<int>() > 128))
-                    return {{"success", false}, {"error", "beauty shell padding must be -1 (auto) or between 0 and 128"}};
+                    return failJson("beauty shell padding must be -1 (auto) or between 0 and 128");
                 if (key == "beautyShellRadius" && (!value.is_number_integer() || value.get<int>() < 0 || value.get<int>() > 64))
-                    return {{"success", false}, {"error", "beauty shell radius must be between 0 and 64"}};
+                    return failJson("beauty shell radius must be between 0 and 64");
                 if (key == "beautyShellTornEdges" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > static_cast<int>(kBeautyTornAll)))
-                    return {{"success", false}, {"error", "beauty shell torn edges mask must be between 1 and 15"}};
+                    return failJson("beauty shell torn edges mask must be between 1 and 15");
                 if (key == "watermarkEnabled" && currentWm.policyForced && value.is_boolean() && !value.get<bool>())
-                    return {{"success", false}, {"error", "watermark is enforced by enterprise policy"}};
+                    return failJson("watermark is enforced by enterprise policy");
                 if (key == "watermarkMode" && (!value.is_number_integer() || value.get<int>() < 0 || value.get<int>() > 2))
-                    return {{"success", false}, {"error", "invalid watermark mode"}};
+                    return failJson("invalid watermark mode");
                 if (key == "watermarkAnchor" && (!value.is_number_integer() || value.get<int>() < 0 || value.get<int>() > 5))
-                    return {{"success", false}, {"error", "invalid watermark anchor"}};
+                    return failJson("invalid watermark anchor");
                 if (key == "watermarkImagePath" && (!value.is_string() || value.get_ref<const std::string&>().size() > 32767))
-                    return {{"success", false}, {"error", "invalid watermark image path"}};
+                    return failJson("invalid watermark image path");
                 if (key == "watermarkText" && (!value.is_string() || value.get_ref<const std::string&>().size() > 512))
-                    return {{"success", false}, {"error", "invalid watermark text"}};
+                    return failJson("invalid watermark text");
                 if (key == "watermarkScale" && (!value.is_number() || value.get<double>() < 0.30 || value.get<double>() > 3.0))
-                    return {{"success", false}, {"error", "invalid watermark scale"}};
+                    return failJson("invalid watermark scale");
                 if (key == "watermarkOpacity" && (!value.is_number() || value.get<double>() < 0.04 || value.get<double>() > 1.0))
-                    return {{"success", false}, {"error", "invalid watermark opacity"}};
-                if (key == "sizeUnit" && (!value.is_string() || !sizeUnits.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid size unit"}};
+                    return failJson("invalid watermark opacity");
+                if (key == "sizeUnit" && (!value.is_string() || !inSv({"px", "dp"}, value.get_ref<const std::string&>())))
+                    return failJson("invalid size unit");
                 if (key == "regionHistoryLimit" && (!value.is_number_integer() ||
                     value.get<int>() < static_cast<int>(CaptureRegionHistory::kMinConfigurableEntries) ||
                     value.get<int>() > static_cast<int>(CaptureRegionHistory::kMaxConfigurableEntries)))
-                    return {{"success", false}, {"error", "regionHistoryLimit must be between 0 and 50"}};
-                if (key == "regionHistoryKey" && (!value.is_string() || !regionKeys.contains(
-                    CaptureRegionHistory::normalizeCycleKeyName(value.get<std::string>()))))
-                    return {{"success", false}, {"error", "invalid region history shortcut key"}};
-                if (captureActionShortcutKeys.contains(key)) {
+                    return failJson("regionHistoryLimit must be between 0 and 50");
+                if (key == "regionHistoryKey" && (!value.is_string() || !inSv({"", "R", "`", "F2", "F4"},
+                    CaptureRegionHistory::normalizeCycleKeyName(value.get_ref<const std::string&>()))))
+                    return failJson("invalid region history shortcut key");
+                if (isCaptureShortcutKey(key)) {
                     if (!value.is_string()) {
-                        return {{"success", false}, {"error", "invalid capture shortcut"}};
+                        return failJson("invalid capture shortcut");
                     }
                     bool shortcutValid = false;
                     const auto parsedShortcut = parseCaptureActionShortcut(
                         value.get_ref<const std::string&>(), &shortcutValid);
                     if (!shortcutValid) {
-                        return {{"success", false}, {"error", "invalid capture shortcut: " + key}};
+                        return failJson("invalid capture shortcut: " + key);
                     }
                     const std::string cfgPath = "/capture/" + key;
                     if (const auto* cmd = bindings::commandByConfigPath(cfgPath)) {
@@ -2156,52 +2154,52 @@ public:
                         }
                     }
                 }
-                if (key == "pinDoubleClickAction" && (!value.is_string() || !pinDoubleClickActions.contains(value.get<std::string>()))) return {{"success", false}, {"error", "invalid pinDoubleClickAction"}};
-                if (key == "pinFoldThumbnailMode" && (!value.is_string() || !pinFoldThumbnailModes.contains(value.get<std::string>()))) return {{"success", false}, {"error", "invalid pinFoldThumbnailMode"}};
-                if (key == "pinMiddleClickAction" && (!value.is_string() || !pinMiddleClickActions.contains(value.get<std::string>()))) return {{"success", false}, {"error", "invalid pinMiddleClickAction"}};
-                if (key == "pinInteractionMode" && (!value.is_string() || !pinInteractionModes.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid pinInteractionMode"}};
-                if (key == "pinToolbarTriggerMode" && (!value.is_string() || !pinToolbarTriggerModes.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid pinToolbarTriggerMode"}};
-                if (key == "pinBorderStyle" && (!value.is_string() || !pinBorderStyles.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid pinBorderStyle"}};
-                if (key == "pinGroupBarMode" && (!value.is_string() || !pinGroupBarModes.contains(value.get<std::string>())))
-                    return {{"success", false}, {"error", "invalid pinGroupBarMode"}};
-                if (key == "afterSelectionAction" && (!value.is_string() || !afterSelectionActions.contains(value.get<std::string>()))) return {{"success", false}, {"error", "invalid afterSelectionAction"}};
-                if (key == "elementDetectGranularity" && (!value.is_string() || !elementDetectGranularities.contains(value.get<std::string>()))) return {{"success", false}, {"error", "invalid elementDetectGranularity"}};
+                if (key == "pinDoubleClickAction" && (!value.is_string() || !inSv({"edit", "fold", "close"}, value.get_ref<const std::string&>()))) return failJson("invalid pinDoubleClickAction");
+                if (key == "pinFoldThumbnailMode" && (!value.is_string() || !inSv({"smart", "full", "corner"}, value.get_ref<const std::string&>()))) return failJson("invalid pinFoldThumbnailMode");
+                if (key == "pinZoomAnchorMode" && (!value.is_string() || !inSv({"cursor", "center", "top_left"}, value.get_ref<const std::string&>()))) return failJson("invalid pinZoomAnchorMode");
+                if (key == "pinMiddleClickAction" && (!value.is_string() || !inSv({"reset_scale", "close", "fold"}, value.get_ref<const std::string&>()))) return failJson("invalid pinMiddleClickAction");
+                if (key == "pinInteractionMode" && (!value.is_string() || !inSv({"text_first", "drag_first"}, value.get_ref<const std::string&>())))
+                    return failJson("invalid pinInteractionMode");
+                if (key == "pinToolbarTriggerMode" && (!value.is_string() || !inSv({"hover", "click", "never"}, value.get_ref<const std::string&>())))
+                    return failJson("invalid pinToolbarTriggerMode");
+                if (key == "pinBorderStyle" && (!value.is_string() || !inSv({"soft_glow", "vivid_glow", "shadow_only", "none"}, value.get_ref<const std::string&>())))
+                    return failJson("invalid pinBorderStyle");
+                if (key == "pinGroupBarMode" && (!value.is_string() || !inSv({"off", "auto_peek", "always"}, value.get_ref<const std::string&>())))
+                    return failJson("invalid pinGroupBarMode");
+                if (key == "afterSelectionAction" && (!value.is_string() || !inSv({"toolbar", "copy", "pin", "ocr", "translate"}, value.get_ref<const std::string&>()))) return failJson("invalid afterSelectionAction");
+                if (key == "elementDetectGranularity" && (!value.is_string() || !inSv({"standard", "fine"}, value.get_ref<const std::string&>()))) return failJson("invalid elementDetectGranularity");
                 if (key == "toolbarOrder" || key == "toolbarHidden") {
                     if (!value.is_array() || value.size() > 64) {
-                        return {{"success", false}, {"error", "invalid " + key}};
+                        return failJson("invalid " + key);
                     }
                     for (const auto& item : value) {
                         if (!item.is_string() || item.get_ref<const std::string&>().size() > 64) {
-                            return {{"success", false}, {"error", "invalid " + key + " item"}};
+                            return failJson("invalid " + key + " item");
                         }
                     }
                 }
                 if (boolKeys.contains(key) && !value.is_boolean())
-                    return {{"success", false}, {"error", key + " must be boolean"}};
-                if (key != "format" && key != "quality" && key != "saveDirectory" &&
-                    key != "filenameTemplate" && key != "saveAsFilenameTemplate" && key != "captureDelaySeconds" &&
-                    key != "beautyShellTheme" && key != "beautyShellStyle" && key != "beautyShellMacTheme" &&
-                    key != "beautyShellPadding" && key != "beautyShellRadius" && key != "beautyShellTornEdges" &&
-                    key != "watermarkMode" && key != "watermarkAnchor" && key != "watermarkImagePath" &&
-                    key != "watermarkText" && key != "watermarkScale" && key != "watermarkOpacity" &&
-                    key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
-                    key != "pinDoubleClickAction" && key != "pinFoldThumbnailMode" && key != "pinMiddleClickAction" &&
-                    key != "pinInteractionMode" && key != "pinToolbarTriggerMode" && key != "pinBorderStyle" &&
-                    key != "pinGroupBarMode" &&
-                    key != "afterSelectionAction" && key != "elementDetectGranularity" &&
-                    key != "toolbarOrder" && key != "toolbarHidden" &&
-                    !captureActionShortcutKeys.contains(key) &&
+                    return failJson(key + " must be boolean");
+                if (!inSv({
+                        "format", "quality", "saveDirectory", "filenameTemplate", "saveAsFilenameTemplate",
+                        "captureDelaySeconds", "beautyShellTheme", "beautyShellStyle", "beautyShellMacTheme",
+                        "beautyShellPadding", "beautyShellRadius", "beautyShellTornEdges",
+                        "watermarkMode", "watermarkAnchor", "watermarkImagePath", "watermarkText",
+                        "watermarkScale", "watermarkOpacity", "sizeUnit", "regionHistoryLimit",
+                        "regionHistoryKey", "pinDoubleClickAction", "pinFoldThumbnailMode",
+                        "pinZoomAnchorMode", "pinMiddleClickAction", "pinInteractionMode",
+                        "pinToolbarTriggerMode", "pinBorderStyle", "pinGroupBarMode",
+                        "afterSelectionAction", "elementDetectGranularity", "toolbarOrder", "toolbarHidden"
+                    }, key) &&
+                    !isCaptureShortcutKey(key) &&
                     !boolKeys.contains(key))
-                    return {{"success", false}, {"error", "unsupported setting: " + key}};
+                    return failJson("unsupported setting: " + key);
             }
             nlohmann::json normalizedParams = params;
             if (normalizedParams.contains("contextMenuPinImage")) {
                 const bool wantMenu = normalizedParams.at("contextMenuPinImage").get<bool>();
                 if (!PinImageContextMenu::syncExplorerContextMenu(wantMenu)) {
-                    return {{"success", false}, {"error", "failed to update Explorer context menu"}};
+                    return failJson("failed to update Explorer context menu");
                 }
             }
             if (normalizedParams.contains("pinMiddleClickAction") && !normalizedParams.contains("pinMiddleClickClose")) {
@@ -2271,7 +2269,7 @@ public:
                     normalizedParams.contains("pinToolbarShowAnnotate") || normalizedParams.contains("pinToolbarShowOcr") ||
                     normalizedParams.contains("pinToolbarShowTranslate") || normalizedParams.contains("pinToolbarTriggerMode") ||
                     normalizedParams.contains("pinInteractionMode") || normalizedParams.contains("pinFoldThumbnailMode") ||
-                    normalizedParams.contains("pinFoldHoverPeek")) {
+                    normalizedParams.contains("pinFoldHoverPeek") || normalizedParams.contains("pinZoomAnchorMode")) {
                     runOnUiThread([shadowPatched, borderPatched, borderStylePatched]() {
                         PinWindow::syncGlobalVisualsFromConfig(shadowPatched, borderPatched, borderStylePatched);
                     });

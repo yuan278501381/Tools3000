@@ -340,7 +340,20 @@ void PinWindow::toggleFold(const POINT* triggerClientPt) {
         PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
         GetWindowRect(m_hwnd, &m_unfoldedRect);
-        (void)prepareFoldPreviewCache(triggerClientPt);
+        const PinZoomAnchorMode anchorMode = configuredZoomAnchorMode();
+        POINT synthesizedCursorClientPt{};
+        const POINT* effectiveTriggerPt = triggerClientPt;
+        if (anchorMode == PinZoomAnchorMode::Cursor &&
+            effectiveTriggerPt == nullptr &&
+            IsWindowVisible(m_hwnd)) {
+            POINT screenPt{};
+            if (GetCursorPos(&screenPt) && PtInRect(&m_unfoldedRect, screenPt)) {
+                synthesizedCursorClientPt.x = screenPt.x - m_unfoldedRect.left;
+                synthesizedCursorClientPt.y = screenPt.y - m_unfoldedRect.top;
+                effectiveTriggerPt = &synthesizedCursorClientPt;
+            }
+        }
+        (void)prepareFoldPreviewCache(effectiveTriggerPt);
         m_folded = true;
         m_foldedMoved = false;
         m_dragDidMoveWindow = false;
@@ -356,7 +369,7 @@ void PinWindow::toggleFold(const POINT* triggerClientPt) {
         HMONITOR mon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
         const RECT workArea = tools3000::core::dpi::workArea(mon);
         const POINT foldOrigin = PinFoldThumbnailPolicy::computeFoldWindowOrigin(
-            m_unfoldedRect, foldSz, triggerClientPt, workArea);
+            m_unfoldedRect, foldSz, effectiveTriggerPt, workArea, anchorMode);
         SetWindowPos(m_hwnd, nullptr, foldOrigin.x, foldOrigin.y, foldW, foldH, SWP_NOZORDER | SWP_NOACTIVATE);
         resizeRenderTarget(static_cast<UINT>(foldW), static_cast<UINT>(foldH));
         if (!m_usePerPixelAlpha) {

@@ -1622,11 +1622,11 @@ impl SettingsAppView {
                                                     .when(hk_recording_hc, |b| b.primary())
                                                     .when(!hk_recording_hc, |b| b.outline())
                                                     .icon(t3k_btn_icon("keyboard"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                    .on_click(cx.listener(|this, _, window, cx| {
                                                         if this.inline_hotkey_target.as_deref() == Some("hc-hotkey") {
                                                             this.cancel_hotkey_recording(cx);
                                                         } else {
-                                                            this.begin_inline_hotkey_recording("hc-hotkey", true, cx);
+                                                            this.begin_inline_hotkey_recording("hc-hotkey", true, window, cx);
                                                         }
                                                     })),
                                                 ),

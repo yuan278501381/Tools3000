@@ -667,21 +667,104 @@ struct DecodedScreenshotAttachment {
     std::string displayName;
     std::string zipEntryName;
     std::string ext;
+    std::string mimeType;
+    std::string kind;           ///< "image" | "clip"
+    double durationSec = 0.0;
     std::string rawBytes;
     std::string dataUri;
 };
 
-std::string detectImageExtFromDataUriHeader(std::string_view header) {
+std::string resolveFeedbackMediaMimeByExt(std::string_view ext) {
+    if (ext == ".png") return "image/png";
+    if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+    if (ext == ".webp") return "image/webp";
+    if (ext == ".gif") return "image/gif";
+    if (ext == ".mp4") return "video/mp4";
+    if (ext == ".webm") return "video/webm";
+    return {};
+}
+
+bool isFeedbackClipMime(std::string_view mime) noexcept {
+    return mime == "image/gif" || mime == "video/mp4" || mime == "video/webm";
+}
+
+bool isAnimatedWebpPayload(const uint8_t* data, size_t len) noexcept {
+    if (!data || len < 30u) return false;
+    if (std::memcmp(data, "RIFF", 4) != 0 || std::memcmp(data + 8, "WEBP", 4) != 0) return false;
+    if (std::memcmp(data + 12, "VP8X", 4) == 0 && (data[20] & 0x02u) != 0u) return true;
+    size_t off = 12u;
+    const size_t limit = (std::min)(len - 8u, static_cast<size_t>(4096u));
+    while (off <= limit) {
+        if (std::memcmp(data + off, "ANIM", 4) == 0) return true;
+        const uint32_t sz = static_cast<uint32_t>(data[off + 4]) |
+                            (static_cast<uint32_t>(data[off + 5]) << 8) |
+                            (static_cast<uint32_t>(data[off + 6]) << 16) |
+                            (static_cast<uint32_t>(data[off + 7]) << 24);
+        const size_t next = off + 8u + static_cast<size_t>(sz) + static_cast<size_t>(sz & 1u);
+        if (next <= off) break;
+        off = next;
+    }
+    return false;
+}
+
+bool matchesFeedbackMediaMagic(std::string_view mime, const uint8_t* data, size_t len) noexcept {
+    if (!data || len == 0) return false;
+    if (mime == "image/png") {
+        return len >= 8u &&
+               data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 &&
+               data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A && data[7] == 0x0A;
+    }
+    if (mime == "image/jpeg") {
+        return len >= 3u && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
+    }
+    if (mime == "image/webp") {
+        return len >= 12u &&
+               data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46 &&
+               data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50;
+    }
+    if (mime == "image/gif") {
+        return len >= 6u &&
+               data[0] == 0x47 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x38 &&
+               (data[4] == 0x37 || data[4] == 0x39) && data[5] == 0x61;
+    }
+    if (mime == "video/mp4") {
+        if (len < 12u) return false;
+        if (data[4] != 0x66 || data[5] != 0x74 || data[6] != 0x79 || data[7] != 0x70) {
+            return false;
+        }
+        const uint32_t boxSize = (static_cast<uint32_t>(data[0]) << 24) |
+                                 (static_cast<uint32_t>(data[1]) << 16) |
+                                 (static_cast<uint32_t>(data[2]) << 8) |
+                                 static_cast<uint32_t>(data[3]);
+        if (boxSize == 1u) return len >= 16u;
+        return boxSize == 0u || (boxSize >= 8u && boxSize <= len);
+    }
+    if (mime == "video/webm") {
+        return len >= 4u && data[0] == 0x1A && data[1] == 0x45 && data[2] == 0xDF && data[3] == 0xA3;
+    }
+    return false;
+}
+
+std::string detectMimeFromDataUriHeader(std::string_view header) {
     std::string lower(header);
     std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
-    if (lower.find("jpeg") != std::string::npos || lower.find("jpg") != std::string::npos) {
-        return ".jpg";
-    }
-    if (lower.find("webp") != std::string::npos) {
-        return ".webp";
-    }
+    if (lower.find("video/mp4") != std::string::npos) return "video/mp4";
+    if (lower.find("video/webm") != std::string::npos) return "video/webm";
+    if (lower.find("image/gif") != std::string::npos) return "image/gif";
+    if (lower.find("jpeg") != std::string::npos || lower.find("jpg") != std::string::npos) return "image/jpeg";
+    if (lower.find("webp") != std::string::npos) return "image/webp";
+    return "image/png";
+}
+
+std::string detectImageExtFromDataUriHeader(std::string_view header) {
+    const std::string mime = detectMimeFromDataUriHeader(header);
+    if (mime == "video/mp4") return ".mp4";
+    if (mime == "video/webm") return ".webm";
+    if (mime == "image/gif") return ".gif";
+    if (mime == "image/jpeg") return ".jpg";
+    if (mime == "image/webp") return ".webp";
     return ".png";
 }
 
@@ -720,29 +803,50 @@ std::string formatHumanByteSize(size_t bytes) {
 std::vector<DecodedScreenshotAttachment> collectDecodedScreenshots(const FeedbackSubmissionInput& input) {
     std::vector<DecodedScreenshotAttachment> out;
     size_t totalBytes = 0;
+    size_t imageCount = 0;
+    size_t clipCount = 0;
 
     if (!input.screenshots.empty()) {
-        const size_t limit = (std::min)(input.screenshots.size(), FeedbackDiagnosticService::kMaxScreenshotAttachments);
+        const size_t limit = (std::min)(input.screenshots.size(), FeedbackDiagnosticService::kMaxMediaAttachments);
         out.reserve(limit);
-        for (size_t i = 0; i < input.screenshots.size() && out.size() < FeedbackDiagnosticService::kMaxScreenshotAttachments; ++i) {
+        for (size_t i = 0; i < input.screenshots.size() && out.size() < FeedbackDiagnosticService::kMaxMediaAttachments; ++i) {
             const auto& att = input.screenshots[i];
             if (att.dataUri.empty()) continue;
             const size_t comma = att.dataUri.find(',');
             if (comma == std::string::npos) continue;
             const std::string header = att.dataUri.substr(0, comma);
+            const std::string mime = detectMimeFromDataUriHeader(header);
+            const bool isClip = isFeedbackClipMime(mime) || WinUtils::toLower(att.kind) == "clip";
+            if (isClip && clipCount >= FeedbackDiagnosticService::kMaxClipAttachments) continue;
+            if (!isClip && imageCount >= FeedbackDiagnosticService::kMaxScreenshotAttachments) continue;
+
             std::string decoded = decodeBase64Payload(std::string_view(att.dataUri).substr(comma + 1u));
+            const size_t singleLimit = isClip
+                ? FeedbackDiagnosticService::kMaxClipAttachmentBytes
+                : FeedbackDiagnosticService::kMaxScreenshotAttachmentBytes;
             if (decoded.empty() ||
-                decoded.size() > FeedbackDiagnosticService::kMaxScreenshotAttachmentBytes ||
-                totalBytes + decoded.size() > FeedbackDiagnosticService::kMaxTotalScreenshotBytes) {
+                decoded.size() > singleLimit ||
+                totalBytes + decoded.size() > FeedbackDiagnosticService::kMaxTotalMediaBytes) {
+                continue;
+            }
+            if (!matchesFeedbackMediaMagic(
+                    mime, reinterpret_cast<const uint8_t*>(decoded.data()), decoded.size())) {
                 continue;
             }
             const std::string ext = detectImageExtFromDataUriHeader(header);
-            const std::string zipName = "screenshot_" + std::to_string(out.size() + 1u) + ext;
+            const std::string zipName = isClip
+                ? ("clip_" + std::to_string(clipCount + 1u) + ext)
+                : ("screenshot_" + std::to_string(imageCount + 1u) + ext);
+            if (isClip) ++clipCount;
+            else ++imageCount;
             totalBytes += decoded.size();
             out.push_back(DecodedScreenshotAttachment{
                 sanitizeAttachmentDisplayName(att.name, zipName),
                 zipName,
                 ext,
+                mime,
+                isClip ? "clip" : "image",
+                att.durationSec,
                 std::move(decoded),
                 att.dataUri
             });
@@ -755,13 +859,16 @@ std::vector<DecodedScreenshotAttachment> collectDecodedScreenshots(const Feedbac
         const size_t comma = input.screenshotDataUri.find(',');
         if (comma != std::string::npos) {
             const std::string header = input.screenshotDataUri.substr(0, comma);
+            const std::string mime = detectMimeFromDataUriHeader(header);
             std::string decoded = decodeBase64Payload(
                 std::string_view(input.screenshotDataUri).substr(comma + 1u));
-            if (!decoded.empty() && decoded.size() <= 8u * 1024u * 1024u) {
+            if (!decoded.empty() && decoded.size() <= FeedbackDiagnosticService::kMaxTotalMediaBytes) {
                 const std::string ext = detectImageExtFromDataUriHeader(header);
-                const std::string zipName = "screenshot" + ext;
+                const bool isClip = isFeedbackClipMime(mime);
+                const std::string zipName = (isClip ? "clip" : "screenshot") + ext;
                 out.push_back(DecodedScreenshotAttachment{
-                    zipName, zipName, ext, std::move(decoded), input.screenshotDataUri
+                    zipName, zipName, ext, mime, isClip ? "clip" : "image", 0.0,
+                    std::move(decoded), input.screenshotDataUri
                 });
             }
         }
@@ -770,16 +877,16 @@ std::vector<DecodedScreenshotAttachment> collectDecodedScreenshots(const Feedbac
         std::error_code ec;
         if (std::filesystem::is_regular_file(imgPath, ec)) {
             const auto sz = std::filesystem::file_size(imgPath, ec);
-            if (!ec && sz > 0 && sz <= 8u * 1024u * 1024u) {
+            if (!ec && sz > 0 && sz <= FeedbackDiagnosticService::kMaxTotalMediaBytes) {
                 std::ifstream ifs(imgPath, std::ios::binary);
                 if (ifs) {
                     std::string imgBytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
                     std::string ext = WinUtils::toLower(WinUtils::wstringToUtf8(imgPath.extension().wstring()));
                     if (ext.empty()) ext = ".png";
-                    const std::string zipName = "screenshot" + ext;
-                    std::string mime = "image/png";
-                    if (ext == ".jpg" || ext == ".jpeg") mime = "image/jpeg";
-                    else if (ext == ".webp") mime = "image/webp";
+                    std::string mime = resolveFeedbackMediaMimeByExt(ext);
+                    if (mime.empty()) mime = "image/png";
+                    const bool isClip = isFeedbackClipMime(mime);
+                    const std::string zipName = (isClip ? "clip" : "screenshot") + ext;
                     const std::string b64 = encodeBase64Payload(
                         reinterpret_cast<const uint8_t*>(imgBytes.data()), imgBytes.size());
                     const std::string dataUri = b64.empty() ? std::string{} : ("data:" + mime + ";base64," + b64);
@@ -787,6 +894,9 @@ std::vector<DecodedScreenshotAttachment> collectDecodedScreenshots(const Feedbac
                         sanitizeAttachmentDisplayName(WinUtils::wstringToUtf8(imgPath.filename().wstring()), zipName),
                         zipName,
                         ext,
+                        mime,
+                        isClip ? "clip" : "image",
+                        0.0,
                         std::move(imgBytes),
                         dataUri
                     });
@@ -822,7 +932,7 @@ bool postJsonToRelayEndpoint(const std::string& endpointUrl,
                                      WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return false;
-    WinHttpSetTimeouts(hSession, 5000, 8000, 15000, 20000);
+    WinHttpSetTimeouts(hSession, 5000, 10000, 30000, 35000);
 
     HINTERNET hConnect = WinHttpConnect(hSession, host, uc.nPort, 0);
     if (!hConnect) {
@@ -1222,6 +1332,8 @@ FeedbackBundlePreview FeedbackDiagnosticService::buildDiagnosticPreview(
             attArr.push_back({
                 {"zipName", att.zipEntryName},
                 {"name", nameRed.redactedText},
+                {"kind", att.kind},
+                {"mimeType", att.mimeType},
                 {"byteSize", att.rawBytes.size()}
             });
         }
@@ -1231,13 +1343,30 @@ FeedbackBundlePreview FeedbackDiagnosticService::buildDiagnosticPreview(
 
     md << "### Environment Snapshot\n```json\n" << preview.environment.dump(2, ' ', false, json::error_handler_t::replace) << "\n```\n\n";
     if (!decodedAttachments.empty()) {
-        md << "### Attached Screenshots (" << decodedAttachments.size() << ")\n";
+        std::vector<const DecodedScreenshotAttachment*> imageAtts;
+        std::vector<const DecodedScreenshotAttachment*> clipAtts;
         for (const auto& att : decodedAttachments) {
-            const auto nameRed = redactSensitiveText(att.displayName);
-            md << "- `" << att.zipEntryName << "` (" << nameRed.redactedText
-               << ", " << formatHumanByteSize(att.rawBytes.size()) << ")\n";
+            if (att.kind == "clip") clipAtts.push_back(&att);
+            else imageAtts.push_back(&att);
         }
-        md << "\n";
+        if (!imageAtts.empty()) {
+            md << "### Attached Screenshots (" << imageAtts.size() << ")\n";
+            for (const auto* att : imageAtts) {
+                const auto nameRed = redactSensitiveText(att->displayName);
+                md << "- `" << att->zipEntryName << "` (" << nameRed.redactedText
+                   << ", " << formatHumanByteSize(att->rawBytes.size()) << ")\n";
+            }
+            md << "\n";
+        }
+        if (!clipAtts.empty()) {
+            md << "### Attached Screen Recording\n";
+            for (const auto* att : clipAtts) {
+                const auto nameRed = redactSensitiveText(att->displayName);
+                md << "- `" << att->zipEntryName << "` (" << nameRed.redactedText
+                   << ", " << formatHumanByteSize(att->rawBytes.size()) << ")\n";
+            }
+            md << "\n";
+        }
     }
     if (!alertLines.empty()) {
         md << "### Warnings & Errors\n```text\n";
@@ -1443,16 +1572,21 @@ FeedbackSubmitOutcome FeedbackDiagnosticService::submitFeedback(const FeedbackSu
 
             json relayShots = json::array();
             size_t relayShotChars = 0;
-            constexpr size_t kMaxRelayScreenshotsChars = 8u * 1024u * 1024u;
+            constexpr size_t kMaxRelayScreenshotsChars = 11u * 1024u * 1024u + 512u * 1024u;
             for (const auto& att : decodedAttachments) {
                 if (!att.dataUri.empty() && relayShotChars + att.dataUri.size() <= kMaxRelayScreenshotsChars) {
                     relayShotChars += att.dataUri.size();
-                    relayShots.push_back({
+                    json item = {
                         {"name", att.zipEntryName},
                         {"originalName", redactSensitiveText(att.displayName).redactedText},
+                        {"kind", att.kind},
                         {"size", att.rawBytes.size()},
                         {"dataUri", att.dataUri}
-                    });
+                    };
+                    if (att.durationSec > 0.0) {
+                        item["durationSec"] = att.durationSec;
+                    }
+                    relayShots.push_back(std::move(item));
                 }
             }
             const std::string legacySingleUri =
@@ -1716,8 +1850,8 @@ std::vector<FeedbackScreenshotAttachment> FeedbackDiagnosticService::loadImageFi
     if (outSkippedUnsupported) *outSkippedUnsupported = 0;
 
     const size_t effectiveMaxCount = (maxCount > 0)
-        ? (std::min)(maxCount, kMaxScreenshotAttachments)
-        : kMaxScreenshotAttachments;
+        ? (std::min)(maxCount, kMaxMediaAttachments)
+        : kMaxMediaAttachments;
     const size_t effectiveMaxPerFile = (maxPerFileBytes > 0)
         ? maxPerFileBytes
         : kMaxScreenshotAttachmentBytes;
@@ -1725,18 +1859,22 @@ std::vector<FeedbackScreenshotAttachment> FeedbackDiagnosticService::loadImageFi
     std::vector<FeedbackScreenshotAttachment> results;
     results.reserve((std::min)(filePaths.size(), effectiveMaxCount));
     size_t totalDecodedBytes = 0;
+    size_t imageCount = 0;
+    size_t clipCount = 0;
 
     for (const auto& imgPath : filePaths) {
         if (results.size() >= effectiveMaxCount) break;
         if (imgPath.empty()) continue;
 
         const std::string ext = WinUtils::toLower(WinUtils::wstringToUtf8(imgPath.extension().wstring()));
-        std::string mime;
-        if (ext == ".png") mime = "image/png";
-        else if (ext == ".jpg" || ext == ".jpeg") mime = "image/jpeg";
-        else if (ext == ".webp") mime = "image/webp";
-        else {
+        const std::string mime = resolveFeedbackMediaMimeByExt(ext);
+        if (mime.empty()) {
             if (outSkippedUnsupported) ++(*outSkippedUnsupported);
+            continue;
+        }
+        const bool isClip = isFeedbackClipMime(mime);
+        if ((isClip && clipCount >= kMaxClipAttachments) ||
+            (!isClip && imageCount >= kMaxScreenshotAttachments)) {
             continue;
         }
 
@@ -1756,7 +1894,7 @@ std::vector<FeedbackScreenshotAttachment> FeedbackDiagnosticService::loadImageFi
             continue;
         }
         if (sz.QuadPart > effectiveMaxPerFile ||
-            totalDecodedBytes + static_cast<size_t>(sz.QuadPart) > kMaxTotalScreenshotBytes) {
+            totalDecodedBytes + static_cast<size_t>(sz.QuadPart) > kMaxTotalMediaBytes) {
             if (outSkippedOversized) ++(*outSkippedOversized);
             continue;
         }
@@ -1774,15 +1912,28 @@ std::vector<FeedbackScreenshotAttachment> FeedbackDiagnosticService::loadImageFi
             continue;
         }
         bytes.resize(got);
+        // 短录屏（GIF / MP4 / WebM）在此强制校验文件魔数，防止伪装后缀；静态图片保持按扩展名兼容加载（打包与网关端二次校验魔数）
+        if (isClip && !matchesFeedbackMediaMagic(mime, bytes.data(), bytes.size())) {
+            if (outSkippedUnsupported) ++(*outSkippedUnsupported);
+            continue;
+        }
+        const bool isEffectiveClip = isClip || (mime == "image/webp" && isAnimatedWebpPayload(bytes.data(), bytes.size()));
+        if (isEffectiveClip && clipCount >= kMaxClipAttachments) {
+            continue;
+        }
         const std::string b64 = encodeBase64Payload(bytes.data(), bytes.size());
         if (b64.empty()) continue;
 
         totalDecodedBytes += bytes.size();
+        if (isEffectiveClip) ++clipCount;
+        else ++imageCount;
         FeedbackScreenshotAttachment att{};
-        att.name = sanitizeAttachmentDisplayName(WinUtils::wstringToUtf8(imgPath.filename().wstring()),
-                                                 "screenshot_" + std::to_string(results.size() + 1u) + ext);
+        att.name = sanitizeAttachmentDisplayName(
+            WinUtils::wstringToUtf8(imgPath.filename().wstring()),
+            (isEffectiveClip ? "clip_" : "screenshot_") + std::to_string(isEffectiveClip ? clipCount : imageCount) + ext);
         att.dataUri = "data:" + mime + ";base64," + b64;
         att.byteSize = bytes.size();
+        att.kind = isEffectiveClip ? "clip" : "image";
         results.push_back(std::move(att));
     }
     return results;
@@ -1827,10 +1978,7 @@ ClipboardImageAttachment FeedbackDiagnosticService::readClipboardImageAsDataUri(
                     if (DragQueryFileW(drop, 0, filePathW.data(), len + 1) > 0) {
                         const std::filesystem::path imgPath(filePathW);
                         const std::string ext = WinUtils::toLower(WinUtils::wstringToUtf8(imgPath.extension().wstring()));
-                        std::string mime;
-                        if (ext == ".png") mime = "image/png";
-                        else if (ext == ".jpg" || ext == ".jpeg") mime = "image/jpeg";
-                        else if (ext == ".webp") mime = "image/webp";
+                        const std::string mime = resolveFeedbackMediaMimeByExt(ext);
 
                         if (!mime.empty()) {
                             clipGuard.close();
@@ -1838,10 +1986,13 @@ ClipboardImageAttachment FeedbackDiagnosticService::readClipboardImageAsDataUri(
                             if (std::filesystem::is_regular_file(imgPath, ec) && !ec) {
                                 const auto fsz = std::filesystem::file_size(imgPath, ec);
                                 if (!ec && fsz > 0) {
+                                    const bool isClip = isFeedbackClipMime(mime);
                                     if (fsz > effectiveLimit) {
                                         result.tooLarge = true;
                                         result.byteSize = static_cast<size_t>(fsz);
                                         result.fileName = WinUtils::wstringToUtf8(imgPath.filename().wstring());
+                                        result.kind = isClip ? "clip" : "image";
+                                        result.mimeType = mime;
                                         return result;
                                     }
                                     std::ifstream ifs(imgPath, std::ios::binary);
@@ -1851,13 +2002,18 @@ ClipboardImageAttachment FeedbackDiagnosticService::readClipboardImageAsDataUri(
                                         const size_t got = static_cast<size_t>(ifs.gcount());
                                         if (got > 0) {
                                             bytes.resize(got);
-                                            const std::string b64 = encodeBase64Payload(bytes.data(), bytes.size());
-                                            if (!b64.empty()) {
-                                                result.ok = true;
-                                                result.dataUri = "data:" + mime + ";base64," + b64;
-                                                result.fileName = WinUtils::wstringToUtf8(imgPath.filename().wstring());
-                                                result.byteSize = bytes.size();
-                                                return result;
+                                            if (matchesFeedbackMediaMagic(mime, bytes.data(), bytes.size())) {
+                                                const bool isEffectiveClip = isClip || (mime == "image/webp" && isAnimatedWebpPayload(bytes.data(), bytes.size()));
+                                                const std::string b64 = encodeBase64Payload(bytes.data(), bytes.size());
+                                                if (!b64.empty()) {
+                                                    result.ok = true;
+                                                    result.dataUri = "data:" + mime + ";base64," + b64;
+                                                    result.fileName = WinUtils::wstringToUtf8(imgPath.filename().wstring());
+                                                    result.byteSize = bytes.size();
+                                                    result.kind = isEffectiveClip ? "clip" : "image";
+                                                    result.mimeType = mime;
+                                                    return result;
+                                                }
                                             }
                                         }
                                     }
@@ -1963,6 +2119,8 @@ ClipboardImageAttachment FeedbackDiagnosticService::readClipboardImageAsDataUri(
     result.dataUri = "data:image/png;base64," + b64;
     result.fileName = "clipboard-screenshot.png";
     result.byteSize = pngBytes;
+    result.kind = "image";
+    result.mimeType = "image/png";
     return result;
 }
 

@@ -20,6 +20,15 @@ import worker, {
   MODULE_CATALOG,
   FEEDBACK_ASSET_CHUNK_CHARS,
   FEEDBACK_MAX_ISSUE_BODY_CHARS,
+  FEEDBACK_MAX_BODY_BYTES,
+  FEEDBACK_MAX_SINGLE_IMAGE_BYTES,
+  FEEDBACK_MAX_TOTAL_MEDIA_BYTES,
+  FEEDBACK_MAX_CLIPS,
+  isAnimatedWebpBytes,
+  matchesMediaMagicBytes,
+  parseSingleByteRange,
+  renderFeedbackWatchHtml,
+  buildFeedbackIssueMarkdown,
   getUtcCalendarBuckets,
   extractStatMutations,
   extractStatIncrements,
@@ -3106,4 +3115,306 @@ test('aggregateStatsRows exposes 12-week ISO weeklySeries, dauDayBeforeYesterday
   assert.ok(html.includes('前日: 125'));
   assert.ok(html.includes('上上周: 410'));
   assert.equal(/\p{Extended_Pictographic}/u.test(html), false);
+});
+
+test('short clip media magic bytes, animated WebP detection, and RFC 9110 Range parser enforce strict security contracts', () => {
+  assert.equal(FEEDBACK_MAX_BODY_BYTES, 12 * 1024 * 1024);
+  assert.equal(FEEDBACK_MAX_SINGLE_IMAGE_BYTES, 5 * 1024 * 1024);
+  assert.equal(FEEDBACK_MAX_TOTAL_MEDIA_BYTES, 8 * 1024 * 1024);
+  assert.equal(FEEDBACK_MAX_CLIPS, 1);
+
+  // GIF87a & GIF89a
+  assert.equal(matchesMediaMagicBytes('image/gif', new TextEncoder().encode('GIF89a\x01\x00\x01\x00')), true);
+  assert.equal(matchesMediaMagicBytes('image/gif', new TextEncoder().encode('GIF87a\x01\x00\x01\x00')), true);
+  assert.equal(matchesMediaMagicBytes('image/gif', new TextEncoder().encode('GIF99a\x01\x00\x01\x00')), false);
+
+  // MP4 ISO BMFF ftyp box
+  const validMp4 = new Uint8Array([
+    0x00, 0x00, 0x00, 0x14, // box size = 20
+    0x66, 0x74, 0x79, 0x70, // "ftyp"
+    0x69, 0x73, 0x6F, 0x6D, // "isom"
+    0x00, 0x00, 0x02, 0x00,
+    0x69, 0x73, 0x6F, 0x6D,
+  ]);
+  assert.equal(matchesMediaMagicBytes('video/mp4', validMp4), true);
+  assert.equal(matchesMediaMagicBytes('video/mp4', new TextEncoder().encode('<html>not mp4</html>')), false);
+  // Box size claiming larger than buffer must fail
+  const forgedMp4 = new Uint8Array(validMp4);
+  forgedMp4[3] = 0xFF;
+  assert.equal(matchesMediaMagicBytes('video/mp4', forgedMp4), false);
+
+  // WebM EBML header
+  assert.equal(matchesMediaMagicBytes('video/webm', new Uint8Array([0x1A, 0x45, 0xDF, 0xA3, 0x01, 0x00])), true);
+  assert.equal(matchesMediaMagicBytes('video/webm', new Uint8Array([0x00, 0x45, 0xDF, 0xA3, 0x01, 0x00])), false);
+
+  // Animated WebP (VP8X animation bit 0x02)
+  const animWebp = new Uint8Array(32);
+  animWebp.set([0x52, 0x49, 0x46, 0x46, 0x18, 0, 0, 0, 0x57, 0x45, 0x42, 0x50], 0);
+  animWebp.set([0x56, 0x50, 0x38, 0x58, 0x0A, 0, 0, 0, 0x02], 12);
+  assert.equal(isAnimatedWebpBytes(animWebp), true);
+  const staticWebp = new Uint8Array(animWebp);
+  staticWebp[20] = 0x00;
+  assert.equal(isAnimatedWebpBytes(staticWebp), false);
+
+  // Single byte Range parsing
+  assert.deepEqual(parseSingleByteRange('', 100), { mode: 'none' });
+  assert.deepEqual(parseSingleByteRange('bytes=0-9', 100), { mode: 'partial', start: 0, end: 9 });
+  assert.deepEqual(parseSingleByteRange('bytes=90-', 100), { mode: 'partial', start: 90, end: 99 });
+  assert.deepEqual(parseSingleByteRange('bytes=-16', 100), { mode: 'partial', start: 84, end: 99 });
+  assert.deepEqual(parseSingleByteRange('bytes=0-9999', 100), { mode: 'partial', start: 0, end: 99 });
+  assert.deepEqual(parseSingleByteRange('bytes=100-120', 100), { mode: 'unsatisfiable' });
+  assert.deepEqual(parseSingleByteRange('bytes=20-10', 100), { mode: 'unsatisfiable' });
+  assert.deepEqual(parseSingleByteRange('bytes=0-1,4-5', 100), { mode: 'ignore' });
+});
+
+test('POST /v1/feedback supports 5 static images + 1 GIF/MP4 clip, inline GIF Markdown, MP4 watch page, and HTTP Range 206/416', async () => {
+  const db = createFeedbackMockD1();
+  const pending = [];
+  const ctx = { waitUntil(p) { pending.push(p); } };
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const gifBytes = new Uint8Array([
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+    0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B,
+  ]);
+  const gifDataUri = `data:image/gif;base64,${Buffer.from(gifBytes).toString('base64')}`;
+
+  const mp4Bytes = new Uint8Array(256);
+  mp4Bytes.set([
+    0x00, 0x00, 0x00, 0x18,
+    0x66, 0x74, 0x79, 0x70,
+    0x69, 0x73, 0x6F, 0x6D,
+    0x00, 0x00, 0x02, 0x00,
+    0x69, 0x73, 0x6F, 0x6D,
+    0x61, 0x76, 0x63, 0x31,
+  ], 0);
+  for (let i = 24; i < mp4Bytes.length; i++) {
+    mp4Bytes[i] = i & 0xFF;
+  }
+  const mp4DataUri = `data:video/mp4;base64,${Buffer.from(mp4Bytes).toString('base64')}`;
+
+  // 1. Reject 2 clips in one submission -> 400 too_many_clips
+  const chTwo = `t3k-${nowSec - 5}`;
+  const ncTwo = await solvePow(chTwo, 4);
+  const twoClipResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/feedback', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-tools3000-pow-challenge': chTwo,
+        'x-tools3000-pow-nonce': ncTwo,
+      },
+      body: JSON.stringify({
+        type: 'bug',
+        title: 'Two clips rejected',
+        attachments: [
+          { name: 'a.gif', kind: 'clip', dataUri: gifDataUri },
+          { name: 'b.mp4', kind: 'clip', dataUri: mp4DataUri },
+        ],
+      }),
+    }),
+    { STATS_DB: db, FEEDBACK_GITHUB_TOKEN: 'ghp_real_test_token' },
+    ctx
+  );
+  assert.equal(twoClipResp.status, 400);
+  assert.deepEqual(await twoClipResp.json(), { ok: false, error: 'too_many_clips' });
+
+  // 2. Submit 5 static PNGs + 1 GIF clip via attachments[] -> GitHub Issue embeds GIF inline with ![clip](...)
+  const capturedBodies = [];
+  const origFetch = globalThis.fetch;
+  try {
+    let issueSeq = 500;
+    globalThis.fetch = async (_url, init) => {
+      capturedBodies.push(JSON.parse(String(init?.body || '{}')).body || '');
+      issueSeq += 1;
+      return new Response(JSON.stringify({
+        number: issueSeq,
+        html_url: `https://github.com/yuan278501381/Tools3000/issues/${issueSeq}`,
+      }), { status: 201, headers: { 'content-type': 'application/json' } });
+    };
+
+    const chGif = `t3k-${nowSec - 3}`;
+    const ncGif = await solvePow(chGif, 4);
+    const gifResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/feedback', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-tools3000-pow-challenge': chGif,
+          'x-tools3000-pow-nonce': ncGif,
+        },
+        body: JSON.stringify({
+          type: 'bug',
+          title: '5 screenshots plus 1 GIF repro clip',
+          attachments: [
+            { name: 's1.png', kind: 'image', dataUri: VALID_1X1_PNG_DATA_URI },
+            { name: 's2.png', kind: 'image', dataUri: VALID_1X1_PNG_DATA_URI },
+            { name: 's3.png', kind: 'image', dataUri: VALID_1X1_PNG_DATA_URI },
+            { name: 's4.png', kind: 'image', dataUri: VALID_1X1_PNG_DATA_URI },
+            { name: 's5.png', kind: 'image', dataUri: VALID_1X1_PNG_DATA_URI },
+            { name: 'repro.gif', kind: 'clip', durationSec: 7.5, dataUri: gifDataUri },
+          ],
+        }),
+      }),
+      { STATS_DB: db, FEEDBACK_GITHUB_TOKEN: 'ghp_real_test_token' },
+      ctx
+    );
+    assert.equal(gifResp.status, 201);
+    const gifJson = await gifResp.json();
+    assert.equal(gifJson.attachedScreenshots, 5);
+    assert.equal(gifJson.attachedClips, 1);
+
+    const gifIssueMd = capturedBodies[0];
+    assert.ok(gifIssueMd.includes('### Screenshots (5)'));
+    assert.ok(gifIssueMd.includes('### Screen Recording / 复现短录屏'));
+    assert.match(gifIssueMd, /!\[clip\]\(https:\/\/api\.tools3000\.org\/v1\/feedback\/asset\/[a-f0-9]{32}\)/);
+    assert.ok(gifIssueMd.includes('7.5s'));
+    assert.equal(/\p{Extended_Pictographic}/u.test(gifIssueMd), false);
+
+    // 3. Submit MP4 clip via screenshots[] (backward-compatible carrier) -> Markdown links to /v1/feedback/watch/:id
+    const chMp4 = `t3k-${nowSec - 1}`;
+    const ncMp4 = await solvePow(chMp4, 4);
+    const mp4Resp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/feedback', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-tools3000-pow-challenge': chMp4,
+          'x-tools3000-pow-nonce': ncMp4,
+        },
+        body: JSON.stringify({
+          type: 'performance',
+          title: 'Stutter repro video',
+          screenshots: [
+            { name: 'stutter_demo.mp4', kind: 'clip', durationSec: 11.2, dataUri: mp4DataUri },
+          ],
+        }),
+      }),
+      { STATS_DB: db, FEEDBACK_GITHUB_TOKEN: 'ghp_real_test_token' },
+      ctx
+    );
+    assert.equal(mp4Resp.status, 201);
+    const mp4Json = await mp4Resp.json();
+    assert.equal(mp4Json.attachedScreenshots, 0);
+    assert.equal(mp4Json.attachedClips, 1);
+
+    const mp4IssueMd = capturedBodies[1];
+    assert.ok(mp4IssueMd.includes('### Screen Recording / 复现短录屏'));
+    const watchMatch = mp4IssueMd.match(/https:\/\/api\.tools3000\.org\/v1\/feedback\/watch\/([a-f0-9]{32})/);
+    assert.ok(watchMatch, 'MP4 clip must link to /v1/feedback/watch/:id');
+    const mp4AssetId = watchMatch[1];
+    assert.ok(mp4IssueMd.includes(`https://api.tools3000.org/v1/feedback/asset/${mp4AssetId}?download=1`));
+    assert.equal(/\p{Extended_Pictographic}/u.test(mp4IssueMd), false);
+
+    // 4. Verify HTTP Range 206 Partial Content, suffix range, HEAD range, and 416 Range Not Satisfiable on /v1/feedback/asset/:id
+    const fullMp4Resp = await worker.fetch(
+      new Request(`https://api.tools3000.org/v1/feedback/asset/${mp4AssetId}`),
+      { STATS_DB: db },
+      ctx
+    );
+    assert.equal(fullMp4Resp.status, 200);
+    assert.equal(fullMp4Resp.headers.get('accept-ranges'), 'bytes');
+    assert.equal(fullMp4Resp.headers.get('content-type'), 'video/mp4');
+    assert.equal(fullMp4Resp.headers.get('content-length'), '256');
+
+    const rangeResp = await worker.fetch(
+      new Request(`https://api.tools3000.org/v1/feedback/asset/${mp4AssetId}`, {
+        headers: { Range: 'bytes=16-47' },
+      }),
+      { STATS_DB: db },
+      ctx
+    );
+    assert.equal(rangeResp.status, 206);
+    assert.equal(rangeResp.headers.get('accept-ranges'), 'bytes');
+    assert.equal(rangeResp.headers.get('content-range'), 'bytes 16-47/256');
+    assert.equal(rangeResp.headers.get('content-length'), '32');
+    const rangeBuf = new Uint8Array(await rangeResp.arrayBuffer());
+    assert.deepEqual(rangeBuf, mp4Bytes.subarray(16, 48));
+
+    const suffixRangeResp = await worker.fetch(
+      new Request(`https://api.tools3000.org/v1/feedback/asset/${mp4AssetId}`, {
+        headers: { Range: 'bytes=-16' },
+      }),
+      { STATS_DB: db },
+      ctx
+    );
+    assert.equal(suffixRangeResp.status, 206);
+    assert.equal(suffixRangeResp.headers.get('content-range'), 'bytes 240-255/256');
+    assert.deepEqual(new Uint8Array(await suffixRangeResp.arrayBuffer()), mp4Bytes.subarray(240, 256));
+
+    const headRangeResp = await worker.fetch(
+      new Request(`https://api.tools3000.org/v1/feedback/asset/${mp4AssetId}`, {
+        method: 'HEAD',
+        headers: { Range: 'bytes=0-31' },
+      }),
+      { STATS_DB: db },
+      ctx
+    );
+    assert.equal(headRangeResp.status, 206);
+    assert.equal(headRangeResp.headers.get('content-length'), '32');
+    assert.equal((await headRangeResp.arrayBuffer()).byteLength, 0);
+
+    const oobRangeResp = await worker.fetch(
+      new Request(`https://api.tools3000.org/v1/feedback/asset/${mp4AssetId}`, {
+        headers: { Range: 'bytes=500-600' },
+      }),
+      { STATS_DB: db },
+      ctx
+    );
+    assert.equal(oobRangeResp.status, 416);
+    assert.equal(oobRangeResp.headers.get('content-range'), 'bytes */256');
+
+    const dlMp4Resp = await worker.fetch(
+      new Request(`https://api.tools3000.org/v1/feedback/asset/${mp4AssetId}?download=1`),
+      { STATS_DB: db },
+      ctx
+    );
+    assert.equal(dlMp4Resp.status, 200);
+    assert.match(dlMp4Resp.headers.get('content-disposition') || '', /^attachment; filename="tools3000_feedback_[a-f0-9]{12}\.mp4"$/);
+
+    // 5. Verify zero-tracking isolated HTML5 watch page (/v1/feedback/watch/:id)
+    const watchResp = await worker.fetch(
+      new Request(`https://api.tools3000.org/v1/feedback/watch/${mp4AssetId}`),
+      { STATS_DB: db },
+      ctx
+    );
+    assert.equal(watchResp.status, 200);
+    assert.equal(watchResp.headers.get('content-type'), 'text/html; charset=utf-8');
+    assert.equal(watchResp.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(watchResp.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(watchResp.headers.get('x-tools3000-zero-pii'), 'true');
+    assert.ok((watchResp.headers.get('content-security-policy') || '').includes("media-src 'self'"));
+    const watchHtml = await watchResp.text();
+    assert.ok(watchHtml.includes(`<video controls playsinline preload="metadata" src="/v1/feedback/asset/${mp4AssetId}"></video>`));
+    assert.ok(watchHtml.includes(`href="/v1/feedback/asset/${mp4AssetId}?download=1"`));
+    assert.ok(watchHtml.includes('referrerpolicy="no-referrer"'));
+    assert.ok(watchHtml.includes('prefers-color-scheme: dark'));
+    assert.equal(/\p{Extended_Pictographic}/u.test(watchHtml), false);
+
+    // Non-GET/HEAD -> 405; invalid id -> 404; expired asset -> 404
+    const postWatch = await worker.fetch(
+      new Request(`https://api.tools3000.org/v1/feedback/watch/${mp4AssetId}`, { method: 'POST' }),
+      { STATS_DB: db },
+      ctx
+    );
+    assert.equal(postWatch.status, 405);
+    const badWatch = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/feedback/watch/invalid-id'),
+      { STATS_DB: db },
+      ctx
+    );
+    assert.equal(badWatch.status, 404);
+    db.tables.assets.get(mp4AssetId).expires_at = nowSec - 10;
+    const expiredWatch = await worker.fetch(
+      new Request(`https://api.tools3000.org/v1/feedback/watch/${mp4AssetId}`),
+      { STATS_DB: db },
+      ctx
+    );
+    assert.equal(expiredWatch.status, 404);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  await Promise.all(pending);
 });

@@ -29433,10 +29433,14 @@ TEST(PinFoldThumbnailPolicyTest, Issue368CornerCropAnchorTransparentFallbackAndS
     EXPECT_EQ(foldMid.x, 200 + 300 - 28);
     EXPECT_EQ(foldMid.y, 150 + 200 - 28);
 
-    // 非双击（键盘 M）保持左上角锚点
+    // 非双击（键盘 M）无光标点时：默认 Cursor 模式优雅退化至贴图中心，TopLeft 模式保持左上角锚点
     const POINT foldKey = Policy::computeFoldWindowOrigin(unfolded, sz100, nullptr, workArea);
-    EXPECT_EQ(foldKey.x, 200);
-    EXPECT_EQ(foldKey.y, 150);
+    EXPECT_EQ(foldKey.x, 200 + 300 - 28);
+    EXPECT_EQ(foldKey.y, 150 + 200 - 28);
+    const POINT foldKeyTopLeft = Policy::computeFoldWindowOrigin(
+        unfolded, sz100, nullptr, workArea, tools3000::capture::PinZoomAnchorMode::TopLeft);
+    EXPECT_EQ(foldKeyTopLeft.x, 200);
+    EXPECT_EQ(foldKeyTopLeft.y, 150);
 
     // 3. 普通 4K 大图局部一角裁切（围绕双击落点取 1.45x 温和取景窗）
     const POINT clickCorner{400, 300};
@@ -30852,6 +30856,15 @@ TEST(PinWindowShadowAndPluginBridgeRegressionTest, GlobalShowShadowIdempotencyWa
         // 2. 水印默认值与 0.04 透明度下限前后端对齐校验
         const auto capDefaults = invokeRpc(9801, "capture.getSettings", nlohmann::json::object());
         EXPECT_NEAR(capDefaults.value("watermarkOpacity", 0.0), 0.14, 1e-5);
+        EXPECT_EQ(capDefaults.value("pinZoomAnchorMode", ""), "cursor");
+        EXPECT_FALSE(invokeRpc(98011, "capture.updateSettings", {{"pinZoomAnchorMode", "bottom_right"}}).value("success", true));
+        EXPECT_FALSE(invokeRpc(98012, "capture.updateSettings", {{"pinZoomAnchorMode", 123}}).value("success", true));
+        EXPECT_TRUE(invokeRpc(98013, "capture.updateSettings", {{"pinZoomAnchorMode", "center"}}).value("success", false));
+        EXPECT_EQ(invokeRpc(98014, "capture.getSettings", nlohmann::json::object()).value("pinZoomAnchorMode", ""), "center");
+        EXPECT_TRUE(invokeRpc(98015, "capture.updateSettings", {{"pinZoomAnchorMode", "top_left"}}).value("success", false));
+        EXPECT_EQ(invokeRpc(98016, "capture.getSettings", nlohmann::json::object()).value("pinZoomAnchorMode", ""), "top_left");
+        EXPECT_TRUE(invokeRpc(98017, "capture.updateSettings", {{"pinZoomAnchorMode", "cursor"}}).value("success", false));
+        EXPECT_EQ(invokeRpc(98018, "capture.getSettings", nlohmann::json::object()).value("pinZoomAnchorMode", ""), "cursor");
         const auto recDefaults = invokeRpc(9802, "recording.getSettings", nlohmann::json::object());
         EXPECT_EQ(recDefaults.value("studioWatermarkText", ""), "{user} · {date} {time}");
 
@@ -33341,4 +33354,256 @@ TEST(CaptureAspectRatioQuickPickerTest, Issue478PopupLayoutCenterAnchoredResizeO
     st.aspectRatio = AspectRatioPreset::Free;
     st.aspectRatioPopup.visible = true;
     EXPECT_TRUE(isToolbarButtonSelected(aspectBtn, st));
+}
+
+TEST(PinZoomAnchorPolicyTest, ThreeAnchorModesCoverWheelFineSetScaleFoldOutOfBoundsAndWorkAreaClamp) {
+    using namespace tools3000::capture;
+
+    // 1. 枚举解析与序列化 SSOT：非法值与空串统一回退默认 Cursor
+    EXPECT_EQ(parsePinZoomAnchorMode(""), PinZoomAnchorMode::Cursor);
+    EXPECT_EQ(parsePinZoomAnchorMode("cursor"), PinZoomAnchorMode::Cursor);
+    EXPECT_EQ(parsePinZoomAnchorMode("center"), PinZoomAnchorMode::Center);
+    EXPECT_EQ(parsePinZoomAnchorMode("top_left"), PinZoomAnchorMode::TopLeft);
+    EXPECT_EQ(parsePinZoomAnchorMode("invalid_mode"), PinZoomAnchorMode::Cursor);
+    EXPECT_STREQ(pinZoomAnchorModeToString(PinZoomAnchorMode::Cursor), "cursor");
+    EXPECT_STREQ(pinZoomAnchorModeToString(PinZoomAnchorMode::Center), "center");
+    EXPECT_STREQ(pinZoomAnchorModeToString(PinZoomAnchorMode::TopLeft), "top_left");
+
+    // 2. computeZoomAnchorForMode：3 档模式 + 光标图内/图外/缺失退化校验
+    const double left = 200.0, top = 100.0, w = 800.0, h = 600.0;
+    {
+        // Cursor 且光标在图内 (400, 250) -> rel (0.25, 0.25)
+        const auto a = computeZoomAnchorForMode(PinZoomAnchorMode::Cursor, left, top, w, h, 400.0, 250.0, true);
+        EXPECT_DOUBLE_EQ(a.anchorX, 400.0);
+        EXPECT_DOUBLE_EQ(a.anchorY, 250.0);
+        EXPECT_DOUBLE_EQ(a.relX, 0.25);
+        EXPECT_DOUBLE_EQ(a.relY, 0.25);
+
+        // Cursor 且光标落在贴图外 (50, 50) -> 优雅退化至贴图几何中心 (600, 400, 0.5, 0.5)
+        const auto out = computeZoomAnchorForMode(PinZoomAnchorMode::Cursor, left, top, w, h, 50.0, 50.0, true);
+        EXPECT_DOUBLE_EQ(out.anchorX, 600.0);
+        EXPECT_DOUBLE_EQ(out.anchorY, 400.0);
+        EXPECT_DOUBLE_EQ(out.relX, 0.5);
+        EXPECT_DOUBLE_EQ(out.relY, 0.5);
+
+        // Cursor 且 hasCursorPt=false -> 优雅退化至贴图几何中心
+        const auto noPt = computeZoomAnchorForMode(PinZoomAnchorMode::Cursor, left, top, w, h, 400.0, 250.0, false);
+        EXPECT_DOUBLE_EQ(noPt.anchorX, 600.0);
+        EXPECT_DOUBLE_EQ(noPt.anchorY, 400.0);
+        EXPECT_DOUBLE_EQ(noPt.relX, 0.5);
+        EXPECT_DOUBLE_EQ(noPt.relY, 0.5);
+
+        // Center：无论光标是否在图内，始终锚定几何中心
+        const auto cen = computeZoomAnchorForMode(PinZoomAnchorMode::Center, left, top, w, h, 400.0, 250.0, true);
+        EXPECT_DOUBLE_EQ(cen.anchorX, 600.0);
+        EXPECT_DOUBLE_EQ(cen.anchorY, 400.0);
+        EXPECT_DOUBLE_EQ(cen.relX, 0.5);
+        EXPECT_DOUBLE_EQ(cen.relY, 0.5);
+
+        // TopLeft：无论光标是否在图内，始终锚定左上角 (left, top, 0, 0)
+        const auto tl = computeZoomAnchorForMode(PinZoomAnchorMode::TopLeft, left, top, w, h, 400.0, 250.0, true);
+        EXPECT_DOUBLE_EQ(tl.anchorX, 200.0);
+        EXPECT_DOUBLE_EQ(tl.anchorY, 100.0);
+        EXPECT_DOUBLE_EQ(tl.relX, 0.0);
+        EXPECT_DOUBLE_EQ(tl.relY, 0.0);
+    }
+
+    // 3. PinZoomAnchorSession（Alt + 滚轮精细微调轨）：3 档模式零漂移 + 模式热切自动失效旧会话
+    {
+        PinZoomPolicy::PinZoomAnchorSession sess{};
+        PinZoomPolicy::PinDirectZoomRect rc{200, 100, 800, 600};
+
+        // TopLeft 模式连续微调 15 步：左上角 0px 绝对稳守，即使光标移动也不漂移
+        double curScale = 1.0;
+        uint64_t tick = 1000;
+        for (int i = 0; i < 15; ++i) {
+            tick += 30;
+            const auto step = PinZoomPolicy::computePinWheelZoomTarget(curScale, -120, true, 800, 600);
+            const auto a = sess.resolve(rc, 500.0 + i * 15.0, 350.0 + i * 10.0, true, tick, PinZoomAnchorMode::TopLeft);
+            EXPECT_EQ(a.reusedSession, i > 0);
+            curScale = step.targetScale;
+            const int nw = static_cast<int>(std::llround(800.0 * curScale));
+            const int nh = static_cast<int>(std::llround(600.0 * curScale));
+            const int nl = static_cast<int>(std::llround(a.anchorX)) - static_cast<int>(std::llround(nw * a.relX));
+            const int nt = static_cast<int>(std::llround(a.anchorY)) - static_cast<int>(std::llround(nh * a.relY));
+            EXPECT_EQ(nl, 200);
+            EXPECT_EQ(nt, 100);
+            rc = {nl, nt, nw, nh};
+            sess.recordAppliedRect(nl, nt, nw, nh);
+        }
+
+        // 热切到 Center 模式：立即废弃旧 TopLeft 会话并锁定新几何中心对称微调
+        const double lockedCx = rc.left + rc.width * 0.5;
+        const double lockedCy = rc.top + rc.height * 0.5;
+        for (int i = 0; i < 15; ++i) {
+            tick += 30;
+            const auto step = PinZoomPolicy::computePinWheelZoomTarget(curScale, 120, true, 800, 600);
+            const auto a = sess.resolve(rc, 210.0 + i * 20.0, 110.0 + i * 10.0, true, tick, PinZoomAnchorMode::Center);
+            EXPECT_EQ(a.reusedSession, i > 0);
+            curScale = step.targetScale;
+            const int nw = static_cast<int>(std::llround(800.0 * curScale));
+            const int nh = static_cast<int>(std::llround(600.0 * curScale));
+            const int nl = static_cast<int>(std::llround(a.anchorX)) - static_cast<int>(std::llround(nw * a.relX));
+            const int nt = static_cast<int>(std::llround(a.anchorY)) - static_cast<int>(std::llround(nh * a.relY));
+            rc = {nl, nt, nw, nh};
+            sess.recordAppliedRect(nl, nt, nw, nh);
+        }
+        EXPECT_NEAR(rc.left + rc.width * 0.5, lockedCx, 1.0);
+        EXPECT_NEAR(rc.top + rc.height * 0.5, lockedCy, 1.0);
+    }
+
+    // 4. computeScaledWindowOriginForMode（setScale：快捷键 +/-/0、右键比例、中键复位）+ 工作区防越界
+    {
+        const PinZoomPolicy::PinDirectZoomRect work{0, 0, 1920, 1080};
+        const PinZoomPolicy::PinDirectZoomRect cur{400, 200, 400, 300}; // center (600, 350)
+
+        // 缩小至 50% (200x150)：
+        // - Cursor 在右下象限 (700, 425) -> rel (0.75, 0.75) -> newOrigin = llround(700 - 150, 425 - 112.5) = (550, 313)
+        const auto shrinkCursor = computeScaledWindowOriginForMode(
+            PinZoomAnchorMode::Cursor, cur, 200, 150, 700.0, 425.0, true, &work);
+        EXPECT_EQ(shrinkCursor.left, 550);
+        EXPECT_EQ(shrinkCursor.top, 313);
+        // 缩小后光标 (700, 425) 严格仍在 [550, 750] x [313, 463] 内
+        EXPECT_GE(700, shrinkCursor.left);
+        EXPECT_LE(700, shrinkCursor.left + 200);
+        EXPECT_GE(425, shrinkCursor.top);
+        EXPECT_LE(425, shrinkCursor.top + 150);
+
+        // - Cursor 光标在图外 (10, 10) -> 优雅退化至贴图中心 (600 - 100, 350 - 75) = (500, 275)
+        const auto shrinkCursorOut = computeScaledWindowOriginForMode(
+            PinZoomAnchorMode::Cursor, cur, 200, 150, 10.0, 10.0, true, &work);
+        EXPECT_EQ(shrinkCursorOut.left, 500);
+        EXPECT_EQ(shrinkCursorOut.top, 275);
+
+        // - Center：始终中心对称 (500, 275)
+        const auto shrinkCenter = computeScaledWindowOriginForMode(
+            PinZoomAnchorMode::Center, cur, 200, 150, 700.0, 425.0, true, &work);
+        EXPECT_EQ(shrinkCenter.left, 500);
+        EXPECT_EQ(shrinkCenter.top, 275);
+
+        // - TopLeft：始终锁守左上角 (400, 200)
+        const auto shrinkTopLeft = computeScaledWindowOriginForMode(
+            PinZoomAnchorMode::TopLeft, cur, 200, 150, 700.0, 425.0, true, &work);
+        EXPECT_EQ(shrinkTopLeft.left, 400);
+        EXPECT_EQ(shrinkTopLeft.top, 200);
+
+        // 贴边放大防飞出工作区：贴图在右下角 (1700, 900, 200, 150)，按 100% 复位到 (600x450)
+        const PinZoomPolicy::PinDirectZoomRect nearCorner{1700, 900, 200, 150};
+        for (const auto mode : {PinZoomAnchorMode::Cursor, PinZoomAnchorMode::Center, PinZoomAnchorMode::TopLeft}) {
+            const auto clamped = computeScaledWindowOriginForMode(
+                mode, nearCorner, 600, 450, 1890.0, 1040.0, true, &work);
+            EXPECT_GE(clamped.left, work.left);
+            EXPECT_GE(clamped.top, work.top);
+            EXPECT_LE(clamped.left + 600, work.left + work.width);
+            EXPECT_LE(clamped.top + 450, work.top + work.height);
+        }
+
+        // 负坐标左副屏工作区钳制：[-1920, 0) x [0, 1080)
+        const PinZoomPolicy::PinDirectZoomRect leftMonitor{-1920, 0, 1920, 1080};
+        const PinZoomPolicy::PinDirectZoomRect leftEdgePin{-1900, 20, 200, 150};
+        const auto clampedLeftMon = computeScaledWindowOriginForMode(
+            PinZoomAnchorMode::Center, leftEdgePin, 600, 450, -1800.0, 95.0, true, &leftMonitor);
+        EXPECT_EQ(clampedLeftMon.left, -1920);
+        EXPECT_EQ(clampedLeftMon.top, 0);
+
+        // 超出屏幕尺寸的 300% 巨幅放大：保持锚点不跳回左上角，且仍与工作区保底重叠不飞出屏外
+        const auto hugeZoom = computeScaledWindowOriginForMode(
+            PinZoomAnchorMode::Cursor, cur, 3000, 2250, 600.0, 350.0, true, &work);
+        EXPECT_EQ(hugeZoom.left, 600 - 1500);
+        EXPECT_EQ(hugeZoom.top, 350 - 1125);
+        EXPECT_GT(hugeZoom.left + 3000, work.left);
+        EXPECT_LT(hugeZoom.left, work.left + work.width);
+    }
+
+    // 5. PinFoldThumbnailPolicy::computeFoldWindowOrigin：3 档模式 + 光标图内保命中/图外退化/工作区防越界
+    {
+        const RECT unfolded{200, 150, 800, 550}; // 600x400, center (500, 350)
+        const SIZE thumb{80, 60};
+        const RECT workArea{0, 0, 1920, 1080};
+
+        // Cursor 模式 + 光标在贴图内部偏右下 (520, 340) -> 屏幕 (720, 490)
+        const POINT cursorInside{520, 340};
+        const POINT foldCursor = PinFoldThumbnailPolicy::computeFoldWindowOrigin(
+            unfolded, thumb, &cursorInside, workArea, PinZoomAnchorMode::Cursor);
+        EXPECT_EQ(foldCursor.x, 720 - 40);
+        EXPECT_EQ(foldCursor.y, 490 - 30);
+        // 关键体验保证：缩略图收起后，鼠标光标严格仍停留在缩略图内部（可直接拖拽/双击展开）
+        EXPECT_GE(720, foldCursor.x);
+        EXPECT_LE(720, foldCursor.x + thumb.cx);
+        EXPECT_GE(490, foldCursor.y);
+        EXPECT_LE(490, foldCursor.y + thumb.cy);
+
+        // Cursor 模式 + 光标贴近贴图极边角 (4, 4) -> 屏幕 (204, 154)，钳制在展开矩形内但光标仍停在缩略图内
+        const POINT cursorCorner{4, 4};
+        const POINT foldCorner = PinFoldThumbnailPolicy::computeFoldWindowOrigin(
+            unfolded, thumb, &cursorCorner, workArea, PinZoomAnchorMode::Cursor);
+        EXPECT_EQ(foldCorner.x, 200);
+        EXPECT_EQ(foldCorner.y, 150);
+        EXPECT_GE(204, foldCorner.x);
+        EXPECT_LE(204, foldCorner.x + thumb.cx);
+        EXPECT_GE(154, foldCorner.y);
+        EXPECT_LE(154, foldCorner.y + thumb.cy);
+
+        // Cursor 模式 + 光标在贴图外 (-40, 100) 或 nullptr -> 优雅退化至贴图几何中心 (500-40, 350-30) = (460, 320)
+        const POINT cursorOutside{-40, 100};
+        const POINT foldOut = PinFoldThumbnailPolicy::computeFoldWindowOrigin(
+            unfolded, thumb, &cursorOutside, workArea, PinZoomAnchorMode::Cursor);
+        EXPECT_EQ(foldOut.x, 460);
+        EXPECT_EQ(foldOut.y, 320);
+        const POINT foldNull = PinFoldThumbnailPolicy::computeFoldWindowOrigin(
+            unfolded, thumb, nullptr, workArea, PinZoomAnchorMode::Cursor);
+        EXPECT_EQ(foldNull.x, 460);
+        EXPECT_EQ(foldNull.y, 320);
+
+        // Center 模式：即使传入了非中心触发点，仍严格收起到贴图几何中心 (460, 320)
+        const POINT foldCenter = PinFoldThumbnailPolicy::computeFoldWindowOrigin(
+            unfolded, thumb, &cursorInside, workArea, PinZoomAnchorMode::Center);
+        EXPECT_EQ(foldCenter.x, 460);
+        EXPECT_EQ(foldCenter.y, 320);
+
+        // TopLeft 模式：即使传入了触发点，仍严格收起到左上角 (200, 150)
+        const POINT foldTopLeft = PinFoldThumbnailPolicy::computeFoldWindowOrigin(
+            unfolded, thumb, &cursorInside, workArea, PinZoomAnchorMode::TopLeft);
+        EXPECT_EQ(foldTopLeft.x, 200);
+        EXPECT_EQ(foldTopLeft.y, 150);
+
+        // 工作区边界钳制：半截拖出左/上边缘的贴图在 TopLeft 模式下安全钳制进工作区
+        const RECT offscreenUnfolded{-30, -20, 570, 380};
+        const POINT foldClamped = PinFoldThumbnailPolicy::computeFoldWindowOrigin(
+            offscreenUnfolded, thumb, nullptr, workArea, PinZoomAnchorMode::TopLeft);
+        EXPECT_EQ(foldClamped.x, 0);
+        EXPECT_EQ(foldClamped.y, 0);
+    }
+
+    // 6. ConfigManager 集成读取默认值与热切换验证（零重启实时生效）
+    {
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        const bool hadKey = cfg.has("/capture/pinZoomAnchorMode");
+        const std::string prevVal = hadKey ? cfg.get<std::string>("/capture/pinZoomAnchorMode", "cursor") : "";
+        struct RestoreAnchorCfg {
+            bool had = false;
+            std::string prev;
+            ~RestoreAnchorCfg() {
+                auto& c = tools3000::core::ConfigManager::instance();
+                if (had) {
+                    c.set<std::string>("/capture/pinZoomAnchorMode", prev);
+                } else {
+                    c.remove("/capture/pinZoomAnchorMode");
+                }
+            }
+        } guard{hadKey, prevVal};
+
+        cfg.remove("/capture/pinZoomAnchorMode");
+        EXPECT_EQ(parsePinZoomAnchorMode(cfg.get<std::string>("/capture/pinZoomAnchorMode", "cursor")),
+                  PinZoomAnchorMode::Cursor);
+        cfg.set<std::string>("/capture/pinZoomAnchorMode", "center");
+        EXPECT_EQ(parsePinZoomAnchorMode(cfg.get<std::string>("/capture/pinZoomAnchorMode", "cursor")),
+                  PinZoomAnchorMode::Center);
+        cfg.set<std::string>("/capture/pinZoomAnchorMode", "top_left");
+        EXPECT_EQ(parsePinZoomAnchorMode(cfg.get<std::string>("/capture/pinZoomAnchorMode", "cursor")),
+                  PinZoomAnchorMode::TopLeft);
+        cfg.set<std::string>("/capture/pinZoomAnchorMode", "corrupted_value");
+        EXPECT_EQ(parsePinZoomAnchorMode(cfg.get<std::string>("/capture/pinZoomAnchorMode", "cursor")),
+                  PinZoomAnchorMode::Cursor);
+    }
 }

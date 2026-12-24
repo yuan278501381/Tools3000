@@ -3581,7 +3581,7 @@ impl SettingsAppView {
                                                 Tooltip::new(i18n::tr_zh("点击录制或修改同应用窗口速切快捷键 (Esc 取消)"))
                                                     .build(w, cx)
                                             })
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_click(cx.listener(|this, _, window, cx| {
                                                 if this.inline_hotkey_target.as_deref()
                                                     == Some("wm-hk:sameAppHotkey")
                                                 {
@@ -3590,6 +3590,7 @@ impl SettingsAppView {
                                                     this.begin_inline_hotkey_recording(
                                                         "wm-hk:sameAppHotkey",
                                                         false,
+                                                        window,
                                                         cx,
                                                     );
                                                 }
@@ -4445,12 +4446,12 @@ impl SettingsAppView {
                             .tooltip(|w, cx| {
                                 Tooltip::new(i18n::tr_zh("点击录制或修改快捷键 (Esc 取消)")).build(w, cx)
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 let tid = format!("wm-hk:{hk_key}");
                                 if this.inline_hotkey_target.as_deref() == Some(tid.as_str()) {
                                     this.cancel_hotkey_recording(cx);
                                 } else {
-                                    this.begin_inline_hotkey_recording(tid, false, cx);
+                                    this.begin_inline_hotkey_recording(tid, false, window, cx);
                                 }
                             }))
                             .child(if is_rec {

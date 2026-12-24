@@ -114,13 +114,16 @@ public:
     /// 异步派发控制动作（PostMessageW 零阻塞；供 IPC windowManager.execAction 及全局热键复用）
     nlohmann::json execAction(const std::string& actionName, const nlohmann::json& arg = nullptr);
 
-    /// 同步全屏游戏免打扰 / 远程桌面沉浸直通状态位（仅在状态变化且进程活跃时 PostMessageW）
+    /// 同步全屏游戏免打扰 / 远程桌面沉浸直通状态位（仅更新 bit 0/1，保留 bit 2 录制静音位）
     void syncMutedFlags(bool fullscreenMuted, bool remoteMuted);
 
-    /// 独立原子更新远程桌面沉浸直通静音位（仅修改 bit 1，保留 bit 0 全屏位，供 RemoteMasterEngine 状态变更即时推送）
+    /// 独立原子更新远程桌面沉浸直通静音位（仅修改 bit 1，保留 bit 0 全屏位与 bit 2 录制静音位）
     void setRemoteMuted(bool remoteMuted);
 
-    /// 读取当前有效静音标志位掩码（bit 0=全屏静音, bit 1=远控静音；供诊断观测与单元测试核验）
+    /// 独立原子更新快捷键/拖框静默录制静音位（仅修改 bit 2，防止录制 Alt+左键/右键时被 Alt-Drag 拖走窗口）
+    void setRecordingMuted(bool recordingMuted);
+
+    /// 读取当前有效静音标志位掩码（bit 0=全屏静音, bit 1=远控静音, bit 2=录制静音；供诊断观测与单元测试核验）
     uint32_t getMutedFlags() const noexcept;
 
     /// 同步宿主外观主题、语言或日志级别变更
@@ -234,6 +237,7 @@ private:
     HWND findManagedControlWindowLocked() const noexcept;
     HWND waitForManagedControlWindowLocked(DWORD maxWaitMs) const noexcept;
     bool postControlMessageLocked(UINT msg, WPARAM wp, LPARAM lp, bool waitIfJustStarted = false) const noexcept;
+    void updateMutedFlagBits(uint32_t clearMask, uint32_t setMask);
 
     void startWatchdogLocked();
     void stopWatchdog();

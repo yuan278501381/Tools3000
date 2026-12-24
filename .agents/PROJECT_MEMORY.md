@@ -6,6 +6,21 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-25] v1.7.20 纯云发版防呆收口、动作流热键/拖框静默录制根治、启动器全窗拖放突破 GPUI 键盘模态盲区、贴图统一光标锚点与反馈弹窗短录屏闭环 (`feat/v1.7.20-cloud-only-launcher-workflow-pin-feedback`)
+- **1. 纯云发版物理防呆铁律 (`scripts/ReleaseHelpers.ps1`, `scripts/release.ps1`, `.github/workflows/release.yml`, `tests/cat-tia/engine.test.mjs`)**：
+  - **事故复盘与暗坑**：本地 `-Promote` 晋升路径不含云端 Ed25519 私钥，发布的 Stable Release 缺少 `SHA256SUMS.txt.sig` 与 SLSA Build Provenance，导致存量 `v1.7.13–v1.7.18` 标准安装版应用内更新命中 `UpdateTrustPolicy` 确定性 `signatureInvalid (signer_mismatch)` 熔断。
+  - **架构终局**：物理删除 `scripts/ReleasePromotion.ps1` 与 `release_stage_manifest.json`，纯共享辅助函数收口至 `scripts/ReleaseHelpers.ps1`；`scripts/release.ps1` 彻底移除 `-Promote` 并代码级硬拦截任何本机直发 Stable 正式版操作，仅保留 `-StageOnly -Install`（本地试跑）与新增 `-CloudRelease`（自动 `--no-ff` 合入 `main`、清理短分支并调用 `gh workflow run release.yml --ref main -f publish_release=true` 由官方托管云环境原子签发 4 件套 + SLSA）。
+- **2. 动作流与设置中心热键/拖框录制四重根治 (`settings_view.rs`, `settings_hotkey.rs`, `workflows*.rs`, `MouseHook.cpp`, `WindowKitController.{h,cpp}`, `MessageBridgeConfigHandlers.cpp`, `NativeUiHostClient.cpp`)**：
+  - **核心暗坑**：① `SettingsAppView` 原本缺少 `root_focus_handle` 与 `.track_focus(...)`，点击「设热键」未将键盘焦点拉回根容器，导致普通组合键 `on_key_down` 静默丢失；② 内联全局热键分支缺 `detect_solo_modifier` 双击修饰键（`Double+Ctrl/Alt/Shift`）支持；③ 录制期 `hotkey.setPaused` 未同步暂停全局 `MouseHook`（鼠标手势/拖框/改键）与 `WindowKit` Alt-Drag，导致按 `Alt+右键`/`Ctrl+中键` 被手势截胡画线；
+  - **架构终局**：补齐 `SettingsAppView::root_focus_handle` + `Focusable` + 全站 17 处录键点强制 `window.focus`；为内联全局热键抽取 `inline_hotkey_supports_double_modifier_tap` 与 `advance_double_modifier_tap` SSOT；`WindowKitController` 新增正交 bit 2 (`0x04u`, `setRecordingMuted`) 经统一 `updateMutedFlagBits` CAS 与 `MouseHook::setPaused` 协同静音（含 UI 断连自动恢复兜底），并将框选型动作流「设拖框」槽放回卡片右侧主操作区。
+- **3. 启动器拖放击破 `gpui-pre-0.3.16` 键盘输入模态核弹盲区 (`views/search/{render,pinned_categories,pinned_items,pinned_editor_modal,mod,tests}.rs`, `window_shell.rs`)**：
+  - **框架级隐藏暗坑**：在 `gpui-pre-0.3.16` 中，用键盘呼出/操作窗口后 `last_input_modality` 为 `Keyboard`；随后 Windows OLE 拖入文件仅发 `PlatformInput::FileDrop`（不发 `WM_MOUSEMOVE`），框架漏重置 `last_input_modality`，使光标虽显示 `+` 但松手时 `hitbox.is_hovered(window)` 恒返回 `false`，所有 `.on_drop` 静默哑火。
+  - **应用层无侵入根治**：将外部文件拖放提升至全窗根容器 `search-root`，以 Capture 阶段 `on_drag_move::<ExternalPaths>`（不依赖 `is_hovered`）+ `on_mouse_up_out(Left)` 兜底消费 + 原子 `take()` & 160ms `ExternalDropDedupGate` 去重闸门实现键盘/鼠标双态 100% 必中，配全窗高亮光环与落点引导浮层、分类胶囊直拖归类、重复项脉冲定位及 `UipiDropBridgeRegistry` 幂等自愈重挂。
+- **4. 贴图缩放与折叠收起统一基点 SSOT (`PinZoomPolicy.h`, `PinFoldThumbnailPolicy.h`, `PinWindow*.{h,cpp}`, `PluginEntry.cpp`, `capture_pin_anchor.rs`)**：
+  - 统一配置 `/capture/pinZoomAnchorMode`（`"cursor"` 默认 / `"center"` / `"top_left"`）同步驱动滚轮缩放、`Alt+滚轮` 精细微调、`setScale`（移除可见态硬编码 `SWP_NOMOVE`）与 `toggleFold`（非双击入口主动采样 `GetCursorPos`），光标在图外自动平滑退化为贴图中心并四边夹紧工作区；顺手将 `PluginEntry.cpp` 16 处静态 `unordered_set` 收敛为无堆分配 `inSv` 消除 MSVC `C1128` 节数超限。
+- **5. 反馈弹窗深度减负重塑与自录短片全链路托管 (`infra/update-worker/src/index.js`, `FeedbackDiagnosticService.{h,cpp}`, `FeedbackMediaRpc.h`, `feedback*.rs`, `drop_bridge.rs`)**：
+  - 顶栏单排收口、移除重复步骤条、提交方式压缩为单行默认推荐免登录直提、次要字段默认折叠，首屏直显多媒体附件托盘；扩展支持用户通过选文件/拖放/`Ctrl+V` 贴入自录 `.mp4`/`.webm`/`.gif`/动图 `.webp`（最多 5 图 + 1 短片、单文件 `<= 5 MB`、总计 `<= 8 MB`、D1 512 KiB 分片 90 天零成本托管、HTTP `Range` 206 拖动播放与零追踪 `/v1/feedback/watch/:id` 播放页，GIF/动图 WebP 在 GitHub Issue 原位自动播放）；同步将 `src/main.cpp` 瘦身至 `6007L`。
+
 ### [2026-12-24] v1.7.19 多显示器每屏独立硬件翻转截屏 (`#484`)、贴图折叠拖拽连续性、`#483` 实时模板卡片、To Do 侧栏呼吸感与 Master-Detail 一致性、Picasa 全天候黑曜石微晶胶囊及 7 项社区领域闭环 (`feat/v1.7.19-domain-fixes-and-aspect-preset`)
 - **1. `#484` 多显示器每屏独立 DirectFlip 硬件截屏架构 (`CaptureMultiMonitorPolicy.h`, `CaptureOverlayMultiMonitor.cpp`, `CaptureRendererMultiMonitor.cpp`, `CaptureOverlay.{h,cpp}`, `CaptureRenderer*.{h,cpp}`, `CaptureInput*.cpp`, `FloatingGlassBar.h`, `test_capture_multi_monitor.inc`)**:
   - **根因**：全屏不透明截屏窗口携带 `WS_EX_LAYERED` 强行阻断 DXGI Flip-Model DirectFlip，叠合三屏异构 `5280×2560` 单张 `54 MB` 巨型 SwapChain、每帧全屏 `PushLayer(InfiniteRect)` + `FillRectangle` 软件暗化合成、每帧重查 `ConfigManager`/注册表与全虚拟屏含 40%+ 死区 `BitBlt`，导致移动光标严重掉帧；

@@ -21,6 +21,16 @@ impl Render for SearchAppView {
             self.schedule_auto_record_history(cx);
         }
         let _ = self.drain_async_updates(cx);
+        if self.pending_external_drop.is_some() && !cx.has_active_drag() {
+            self.pending_external_drop = None;
+        }
+        if self
+            .highlighted_pinned_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.highlighted_pinned_item_ids.clear();
+            self.highlighted_pinned_until = None;
+        }
         if std::mem::take(&mut self.pending_hide_after_open) {
             self.maybe_hide_after_open(window, cx);
         }
@@ -319,6 +329,7 @@ impl Render for SearchAppView {
             _ => None,
         };
 
+        let root_drop_border = pal.accent;
         v_flex()
             .id("search-root")
             .track_focus(&self.results_focus)
@@ -329,6 +340,31 @@ impl Render for SearchAppView {
             .when(self.column_resize_drag.is_some(), |el| {
                 el.cursor_col_resize()
             })
+            // 全窗级外部文件拖放接管（标准 OLE `.drag_over`/`.on_drop` + Capture 级 `on_drag_move`/`on_mouse_up_out`
+            // 双保险，彻底绕过 GPUI 0.3.16 `last_input_modality == Keyboard` 盲区与 `.occlude()` 截断）
+            .drag_over::<gpui_kit::ExternalPaths>(move |s, _, _, _| {
+                s.border_color(root_drop_border)
+            })
+            .on_drag_move::<gpui_kit::ExternalPaths>(cx.listener(
+                |this, ev: &gpui_kit::DragMoveEvent<gpui_kit::ExternalPaths>, _, cx| {
+                    let same_paths = this
+                        .pending_external_drop
+                        .as_ref()
+                        .is_some_and(|st| st.paths.as_slice() == ev.drag(cx).paths());
+                    if same_paths {
+                        this.handle_external_drag_move_keep_paths(None, cx);
+                    } else {
+                        let paths = ev.drag(cx).paths().to_vec();
+                        this.handle_external_drag_move(&paths, None, cx);
+                    }
+                },
+            ))
+            .on_file_drop_exit(cx.listener(|this, _, _, cx| {
+                this.clear_pending_external_drop(cx);
+            }))
+            .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                this.consume_external_file_drop(Some(paths.paths()), None, window, cx);
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 this.handle_column_resize_move(ev, cx);
                 this.handle_column_reorder_move(ev, cx);
@@ -357,6 +393,12 @@ impl Render for SearchAppView {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, window, cx| {
+                    if cx.has_active_drag() && this.pending_external_drop.is_some() {
+                        this.consume_external_file_drop(None, None, window, cx);
+                        cx.stop_active_drag(window);
+                        cx.stop_propagation();
+                        return;
+                    }
                     this.finish_column_resize(cx);
                     this.finish_column_reorder(cx);
                     this.finish_category_drag(window, cx);
@@ -1735,5 +1777,6 @@ impl Render for SearchAppView {
             .when(self.hscroll_drag.is_some(), |root| {
                 root.child(self.render_hscroll_drag_scrim(cx))
             })
+            .children(self.render_external_file_drop_overlay(pal))
     }
 }

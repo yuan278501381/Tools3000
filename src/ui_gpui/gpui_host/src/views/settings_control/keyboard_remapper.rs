@@ -356,11 +356,11 @@ impl SettingsAppView {
                                                     .when(rec_pt, |b| b.primary())
                                                     .when(!rec_pt, |b| b.outline())
                                                     .icon(t3k_btn_icon("keyboard"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                    .on_click(cx.listener(|this, _, window, cx| {
                                                         if this.inline_hotkey_target.as_deref() == Some("rm-pt") {
                                                             this.cancel_hotkey_recording(cx);
                                                         } else {
-                                                            this.begin_inline_hotkey_recording("rm-pt", true, cx);
+                                                            this.begin_inline_hotkey_recording("rm-pt", true, window, cx);
                                                         }
                                                     })),
                                                 ),
@@ -1381,11 +1381,11 @@ impl SettingsAppView {
                                                             .when(rec_from, |b| b.primary())
                                                             .when(!rec_from, |b| b.outline())
                                                             .icon(t3k_btn_icon("keyboard"))
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
                                                                 if this.inline_hotkey_target.as_deref() == Some("rm-from") {
                                                                     this.cancel_hotkey_recording(cx);
                                                                 } else {
-                                                                    this.begin_inline_hotkey_recording("rm-from", tab_now != "shortcut", cx);
+                                                                    this.begin_inline_hotkey_recording("rm-from", tab_now != "shortcut", window, cx);
                                                                 }
                                                             })),
                                                         ),
@@ -1489,11 +1489,11 @@ impl SettingsAppView {
                                                             .when(rec_to, |b| b.primary())
                                                             .when(!rec_to, |b| b.outline())
                                                             .icon(t3k_btn_icon("keyboard"))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                            .on_click(cx.listener(|this, _, window, cx| {
                                                                 if this.inline_hotkey_target.as_deref() == Some("rm-to") {
                                                                     this.cancel_hotkey_recording(cx);
                                                                 } else {
-                                                                    this.begin_inline_hotkey_recording("rm-to", true, cx);
+                                                                    this.begin_inline_hotkey_recording("rm-to", true, window, cx);
                                                                 }
                                                             })),
                                                         ),
@@ -1543,11 +1543,11 @@ impl SettingsAppView {
                                                             .when(rec_to, |b| b.primary())
                                                             .when(!rec_to, |b| b.outline())
                                                             .icon(t3k_btn_icon("keyboard"))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                            .on_click(cx.listener(|this, _, window, cx| {
                                                                 if this.inline_hotkey_target.as_deref() == Some("rm-to") {
                                                                     this.cancel_hotkey_recording(cx);
                                                                 } else {
-                                                                    this.begin_inline_hotkey_recording("rm-to", false, cx);
+                                                                    this.begin_inline_hotkey_recording("rm-to", false, window, cx);
                                                                 }
                                                             })),
                                                         ),

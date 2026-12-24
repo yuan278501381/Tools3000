@@ -465,6 +465,103 @@ pub(super) fn inline_hotkey_allows_system_combos(target: &str) -> bool {
     matches!(target, "gst-hotkey" | "hc-hotkey" | "rm-to" | "rm-pt")
 }
 
+/// 判断内联快捷键录制目标是否允许 `Double+Ctrl` / `Double+Alt` / `Double+Shift` 双击修饰键录制：
+/// 仅对全局触发热键类内联目标（`!allow_single_key` 且属于 `workflow:*` / `wm-hk:*` / `ql-hk:*` / `setting:*`）开放，
+/// 严格排除键盘映射组合键输出目标（`rm-to` / `rm-from`），避免把单次输出组合键误录为双击修饰键。
+pub(super) fn inline_hotkey_supports_double_modifier_tap(
+    target: &str,
+    allow_single_key: bool,
+) -> bool {
+    if allow_single_key {
+        return false;
+    }
+    target.starts_with("workflow:")
+        || target.starts_with("wm-hk:")
+        || target.starts_with("ql-hk:")
+        || target.starts_with("setting:")
+}
+
+/// 双击修饰键窗口时长（毫秒）：与全局热键录制及 C++ HotkeyManager 双击判定保持 450ms 对齐
+pub(super) const DOUBLE_MODIFIER_TAP_WINDOW_MS: u64 = 450;
+
+/// 双击修饰键纯函数状态推进：
+/// - 450ms 内连续两次相同修饰键：返回 `(Some("Double+<Mod>"), None)`；
+/// - 首次按下、切换修饰键或超时：返回 `(None, Some((mod_name, now)))`。
+pub(super) fn advance_double_modifier_tap(
+    prev: Option<(&'static str, std::time::Instant)>,
+    mod_name: &'static str,
+    now: std::time::Instant,
+) -> (Option<String>, Option<(&'static str, std::time::Instant)>) {
+    if let Some((prev_mod, prev_at)) = prev {
+        if prev_mod == mod_name
+            && now.duration_since(prev_at)
+                <= std::time::Duration::from_millis(DOUBLE_MODIFIER_TAP_WINDOW_MS)
+        {
+            return (Some(format!("Double+{mod_name}")), None);
+        }
+    }
+    (None, Some((mod_name, now)))
+}
+
+/// 统一静默录制态 RPC 载荷（SSOT：同时协调键盘热键、原生钩子辅助录键、鼠标手势/拖框/改键与 WindowKit Alt-Drag 静音）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct RecordingPauseState {
+    pub paused: bool,
+    pub native_capture: bool,
+    pub allow_system_combos: bool,
+    pub pause_mouse_hooks: bool,
+}
+
+impl RecordingPauseState {
+    pub(super) fn to_rpc_params(self) -> serde_json::Value {
+        serde_json::json!({
+            "paused": self.paused,
+            "nativeCapture": self.native_capture,
+            "allowSystemCombos": self.allow_system_combos,
+            "pauseMouseHooks": self.pause_mouse_hooks,
+        })
+    }
+}
+
+/// 根据当前设置窗口激活态与全部录制会话状态推导唯一权威的后端静默录制状态。
+/// 铁律：窗口失焦 (`!window_active`) 时无条件返回全 false，彻底防止切窗后全局热键或鼠标手势永久锁死。
+pub(super) fn compute_recording_pause_state(
+    window_active: bool,
+    recording_hotkey: Option<&str>,
+    inline_hotkey_target: Option<&str>,
+    wf_recording_drag_active: bool,
+    wf_editor_drag_zone_active: bool,
+) -> RecordingPauseState {
+    if !window_active {
+        return RecordingPauseState::default();
+    }
+    if recording_hotkey.is_some() {
+        return RecordingPauseState {
+            paused: true,
+            native_capture: true,
+            allow_system_combos: false,
+            pause_mouse_hooks: true,
+        };
+    }
+    if let Some(target) = inline_hotkey_target {
+        return RecordingPauseState {
+            paused: true,
+            native_capture: true,
+            allow_system_combos: inline_hotkey_allows_system_combos(target),
+            pause_mouse_hooks: true,
+        };
+    }
+    if wf_recording_drag_active || wf_editor_drag_zone_active {
+        return RecordingPauseState {
+            paused: true,
+            native_capture: false,
+            allow_system_combos: false,
+            pause_mouse_hooks: true,
+        };
+    }
+    RecordingPauseState::default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,5 +728,144 @@ mod tests {
             );
         }
         assert_eq!(classify_global_hotkey_safety("Win+V"), HotkeySafetyTier::Safe);
+    }
+
+    #[test]
+    fn inline_global_targets_support_double_modifier_taps_and_reject_non_global_targets() {
+        // 1. 动作流、窗口管理、QuickLook 与全局 setting 热键 (!allow_single_key) 支持 Double+Ctrl/Alt/Shift
+        for target in [
+            "workflow:preset.zh_convert_replace",
+            "workflow:custom_1",
+            "wm-hk:sameAppHotkey",
+            "wm-hk:openWorkspaceHub",
+            "ql-hk:toggle",
+            "setting:rem-shortcut",
+        ] {
+            assert!(
+                inline_hotkey_supports_double_modifier_tap(target, false),
+                "expected double-modifier support for global target {target}"
+            );
+            assert!(
+                !inline_hotkey_supports_double_modifier_tap(target, true),
+                "single-key mode must not hijack solo modifiers for {target}"
+            );
+        }
+
+        // 2. 改键输入/输出组合键与截图单键动作目标不启用双击修饰键
+        for target in ["rm-to", "rm-from", "rm-pt", "gst-hotkey", "hc-hotkey", "mr-combo"] {
+            assert!(
+                !inline_hotkey_supports_double_modifier_tap(target, false),
+                "non-global target {target} must not emit Double+<Mod>"
+            );
+            assert!(!inline_hotkey_supports_double_modifier_tap(target, true));
+        }
+
+        // 3. 双击状态机：450ms 内连按两次相同修饰键触发 Double+Ctrl/Alt/Shift，切换键或超时不误触发
+        let t0 = std::time::Instant::now();
+        for (raw_key, expected_mod, expected_combo) in [
+            ("control", "Ctrl", "Double+Ctrl"),
+            ("alt", "Alt", "Double+Alt"),
+            ("shift", "Shift", "Double+Shift"),
+        ] {
+            let ev = mk_key_ev(raw_key, false, false, false, false);
+            assert_eq!(detect_solo_modifier(&ev), Some(expected_mod));
+
+            let (first_combo, pending) = advance_double_modifier_tap(None, expected_mod, t0);
+            assert_eq!(first_combo, None);
+            assert_eq!(pending.map(|(m, _)| m), Some(expected_mod));
+
+            let (second_combo, cleared) = advance_double_modifier_tap(
+                pending,
+                expected_mod,
+                t0 + std::time::Duration::from_millis(220),
+            );
+            assert_eq!(second_combo.as_deref(), Some(expected_combo));
+            assert!(cleared.is_none());
+            assert!(is_valid_recorded_hotkey_combo(expected_combo));
+            assert_eq!(classify_global_hotkey_safety(expected_combo), HotkeySafetyTier::Safe);
+        }
+
+        // 超时 (>450ms) 或切换不同修饰键不会误触发双击
+        let (_, pending_ctrl) = advance_double_modifier_tap(None, "Ctrl", t0);
+        let (switched, pending_alt) = advance_double_modifier_tap(
+            pending_ctrl,
+            "Alt",
+            t0 + std::time::Duration::from_millis(120),
+        );
+        assert_eq!(switched, None);
+        assert_eq!(pending_alt.map(|(m, _)| m), Some("Alt"));
+
+        let (expired, pending_again) = advance_double_modifier_tap(
+            pending_alt,
+            "Alt",
+            t0 + std::time::Duration::from_millis(700),
+        );
+        assert_eq!(expired, None);
+        assert_eq!(pending_again.map(|(m, _)| m), Some("Alt"));
+    }
+
+    #[test]
+    fn recording_pause_state_coordinates_mouse_hooks_and_always_releases_on_blur_or_cancel() {
+        // 1. 空闲态全关
+        let idle = compute_recording_pause_state(true, None, None, false, false);
+        assert_eq!(idle, RecordingPauseState::default());
+        assert_eq!(
+            idle.to_rpc_params(),
+            serde_json::json!({
+                "paused": false,
+                "nativeCapture": false,
+                "allowSystemCombos": false,
+                "pauseMouseHooks": false,
+            })
+        );
+
+        // 2. 全局热键录制：暂停热键 + 开启原生捕获 + 同步静默鼠标钩子
+        let global_hk = compute_recording_pause_state(true, Some("Super Panel"), None, false, false);
+        assert!(global_hk.paused);
+        assert!(global_hk.native_capture);
+        assert!(!global_hk.allow_system_combos);
+        assert!(global_hk.pause_mouse_hooks);
+
+        // 3. 动作流内联热键录制：同步静默鼠标钩子（防止 Alt+右键 被手势截胡），且不允许劫持系统组合键
+        let wf_hk = compute_recording_pause_state(
+            true,
+            None,
+            Some("workflow:preset.zh_convert_replace"),
+            false,
+            false,
+        );
+        assert!(wf_hk.paused);
+        assert!(wf_hk.native_capture);
+        assert!(!wf_hk.allow_system_combos);
+        assert!(wf_hk.pause_mouse_hooks);
+
+        // 动作发送器内联录键：保留 allowSystemCombos=true 且同样静默鼠标钩子
+        let gst_hk = compute_recording_pause_state(true, None, Some("gst-hotkey"), false, false);
+        assert!(gst_hk.allow_system_combos);
+        assert!(gst_hk.pause_mouse_hooks);
+
+        // 4. 动作流卡片拖框录制 / 编辑器拖框感应区激活：静默热键与鼠标钩子，不开启键盘 nativeCapture
+        let card_drag = compute_recording_pause_state(true, None, None, true, false);
+        assert_eq!(
+            card_drag,
+            RecordingPauseState {
+                paused: true,
+                native_capture: false,
+                allow_system_combos: false,
+                pause_mouse_hooks: true,
+            }
+        );
+        let editor_drag = compute_recording_pause_state(true, None, None, false, true);
+        assert_eq!(editor_drag, card_drag);
+
+        // 5. 窗口失焦：无论任何录制态活跃，无条件释放为全 false 防止锁死系统输入
+        assert_eq!(
+            compute_recording_pause_state(false, Some("Super Panel"), None, true, true),
+            RecordingPauseState::default()
+        );
+        assert_eq!(
+            compute_recording_pause_state(false, None, Some("workflow:x"), true, true),
+            RecordingPauseState::default()
+        );
     }
 }

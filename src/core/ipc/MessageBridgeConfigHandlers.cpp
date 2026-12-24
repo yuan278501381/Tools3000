@@ -11,6 +11,7 @@
 #include "core/config/TrayClickPolicy.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
+#include "core/hotkey/MouseHook.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/DpiUtils.h"
@@ -941,13 +942,17 @@ void registerConfigHandlers(MessageBridge& bridge) {
         const bool paused = params.value("paused", false);
         const bool nativeCapture = paused && params.value("nativeCapture", false);
         const bool allowSystemCombos = nativeCapture && params.value("allowSystemCombos", false);
+        const bool pauseMouseHooks = params.value("pauseMouseHooks", paused);
         HotkeyManager::instance().setPaused(paused);
         KeyboardHook::instance().setNativeCaptureActive(nativeCapture, allowSystemCombos);
+        MouseHook::instance().setPaused(pauseMouseHooks);
+        WindowKitController::instance().setRecordingMuted(pauseMouseHooks);
         return {
             {"success", true},
             {"paused", paused},
             {"nativeCapture", nativeCapture},
-            {"allowSystemCombos", allowSystemCombos}
+            {"allowSystemCombos", allowSystemCombos},
+            {"pauseMouseHooks", pauseMouseHooks}
         };
     });
     bridge.registerHandler("hotkey.getExclusions", [](const json&) -> json {

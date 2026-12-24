@@ -403,96 +403,40 @@ test('7. WorkspaceLock.ps1 跨进程内核互斥锁 Fail-Fast 与父子令牌合
   }
 });
 
-test('8. ReleasePromotion.ps1 密码学暂存凭证 Fail-Closed 防篡改与分叉拦截门禁', () => {
-  const tmp = makeTempDir('promote');
-  const promoScript = path.join(REPO_ROOT, 'scripts', 'ReleasePromotion.ps1');
+test('8. 云发版防呆硬门禁：彻底移除本地 -Promote 晋升逻辑且拦截本机直发 Stable 正式版', () => {
+  const releaseScript = path.join(REPO_ROOT, 'scripts', 'release.ps1');
+  const legacyPromoScript = path.join(REPO_ROOT, 'scripts', 'ReleasePromotion.ps1');
+  const helpersScript = path.join(REPO_ROOT, 'scripts', 'ReleaseHelpers.ps1');
+
+  assert.equal(fs.existsSync(legacyPromoScript), false, 'ReleasePromotion.ps1 必须已物理移除');
+  assert.equal(fs.existsSync(helpersScript), true, 'ReleaseHelpers.ps1 纯辅助引擎必须存在');
+
+  const releaseSrc = fs.readFileSync(releaseScript, 'utf8');
+  assert.doesNotMatch(releaseSrc, /\[switch\]\$Promote\b/, 'release.ps1 严禁保留 -Promote 参数');
+  assert.doesNotMatch(releaseSrc, /release_stage_manifest\.json/, 'release.ps1 严禁生成或读取本地晋升凭证');
+  assert.match(releaseSrc, /\[switch\]\$CloudRelease\b/, 'release.ps1 必须提供 -CloudRelease 云发版入口');
+  assert.match(releaseSrc, /gh workflow run release\.yml/, '-CloudRelease 必须触发 GitHub Actions release.yml');
+
+  // 实测直接调用 scripts/release.ps1（未传 -StageOnly / -LocalOnly / -PreRelease / -CloudRelease）必须在入口立即拦截
+  let failedAsExpected = false;
+  let errOut = '';
   try {
-    const setupRel = 'release_assets/Tools3000-v1.6.22-Setup.exe';
-    const zipRel = 'release_assets/Tools3000-v1.6.22-win-x64-portable.zip';
-    const sumsRel = 'release_assets/SHA256SUMS.txt';
-    const binRel = 'deploy_dist/Tools3000.exe';
-    const manifestRel = 'release_assets/release_stage_manifest.json';
-
-    writeFile(path.join(tmp, setupRel), 'FAKE-SIGNED-SETUP-PAYLOAD-1.6.22');
-    writeFile(path.join(tmp, zipRel), 'FAKE-SIGNED-PORTABLE-PAYLOAD-1.6.22');
-    writeFile(path.join(tmp, binRel), 'FAKE-MAIN-EXE-PAYLOAD-1.6.22');
-
-    const psCode = `
-      $ErrorActionPreference = 'Stop'
-      . "${promoScript}"
-      $root = "${tmp}"
-      $setupAbs = Join-Path $root "${setupRel}"
-      $zipAbs = Join-Path $root "${zipRel}"
-      $sumsAbs = Join-Path $root "${sumsRel}"
-      $manifestAbs = Join-Path $root "${manifestRel}"
-
-      $hSetup = Get-FileSha256Lower -FilePath $setupAbs
-      $hZip = Get-FileSha256Lower -FilePath $zipAbs
-      @("$hSetup  Tools3000-v1.6.22-Setup.exe", "$hZip  Tools3000-v1.6.22-win-x64-portable.zip") | Out-File -FilePath $sumsAbs -Encoding utf8
-
-      $null = Write-ReleaseStageManifest \`
-        -ProjectRoot $root \`
-        -ManifestPath $manifestAbs \`
-        -TargetVersion '1.6.22' \`
-        -TargetTag 'v1.6.22' \`
-        -SourceBranch 'feat/demo' \`
-        -HeadCommit 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \`
-        -CodeTreeHash 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \`
-        -SetupExeRelPath '${setupRel}' \`
-        -PortableZipRelPath '${zipRel}' \`
-        -ChecksumsRelPath '${sumsRel}' \`
-        -BinaryRelPaths @('${binRel}')
-
-      $ok = Test-ReleaseStageManifest -ProjectRoot $root -ManifestPath $manifestAbs \`
-        -CurrentHeadCommit 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \`
-        -CurrentTreeHash 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \`
-        -CurrentVersion '1.6.22' -MainIsAncestorOfHead $true
-      if (-not $ok.Valid) { throw "Expected valid manifest, got: $($ok.Reason)" }
-
-      # 1. 源码树变动 1 位必须拒绝
-      $badTree = Test-ReleaseStageManifest -ProjectRoot $root -ManifestPath $manifestAbs \`
-        -CurrentHeadCommit 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \`
-        -CurrentTreeHash 'cccccccccccccccccccccccccccccccccccccccc' \`
-        -CurrentVersion '1.6.22' -MainIsAncestorOfHead $true
-      if ($badTree.Valid) { throw "Expected tree mismatch rejection" }
-
-      # 2. main 分支已领先分叉必须拒绝
-      $badMain = Test-ReleaseStageManifest -ProjectRoot $root -ManifestPath $manifestAbs \`
-        -CurrentHeadCommit 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \`
-        -CurrentTreeHash 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \`
-        -CurrentVersion '1.6.22' -MainIsAncestorOfHead $false
-      if ($badMain.Valid) { throw "Expected diverged main rejection" }
-
-      # 3. 版本号不一致必须拒绝
-      $badVer = Test-ReleaseStageManifest -ProjectRoot $root -ManifestPath $manifestAbs \`
-        -CurrentHeadCommit 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \`
-        -CurrentTreeHash 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \`
-        -CurrentVersion '1.6.23' -MainIsAncestorOfHead $true
-      if ($badVer.Valid) { throw "Expected version mismatch rejection" }
-
-      # 4. 篡改安装包 1 个字节必须拒绝
-      [System.IO.File]::WriteAllText($setupAbs, 'FAKE-SIGNED-SETUP-PAYLOAD-1.6.2X', [System.Text.Encoding]::UTF8)
-      $badHash = Test-ReleaseStageManifest -ProjectRoot $root -ManifestPath $manifestAbs \`
-        -CurrentHeadCommit 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \`
-        -CurrentTreeHash 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \`
-        -CurrentVersion '1.6.22' -MainIsAncestorOfHead $true
-      if ($badHash.Valid) { throw "Expected 1-byte tamper rejection" }
-
-      Write-Host "PROMOTE_GUARD_ALL_OK"
-    `;
-    const out = execFileSync('pwsh.exe', ['-NoProfile', '-Command', psCode], {
+    execFileSync('pwsh.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', releaseScript], {
       encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    assert.match(out, /PROMOTE_GUARD_ALL_OK/);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+  } catch (err) {
+    failedAsExpected = true;
+    errOut = `${err.stdout || ''}\n${err.stderr || ''}`;
   }
+  assert.equal(failedAsExpected, true, '本机直发 Stable 正式版必须被硬门禁阻断');
+  assert.match(errOut, /CloudRelease|release\.yml|SHA256SUMS\.txt\.sig/, '拦截信息应明确指引走云发版流水线');
 });
 
-test('9. ReleasePromotion 版本零跳号复用、Release Notes 幂等校验表、Git CA 自适应与脚本语法校验', () => {
-  const tmp = makeTempDir('promo_helpers');
-  const promoScript = path.join(REPO_ROOT, 'scripts', 'ReleasePromotion.ps1');
+test('9. ReleaseHelpers 版本零跳号复用、Release Notes 幂等校验表、Git CA 自适应与脚本语法校验', () => {
+  const tmp = makeTempDir('release_helpers');
+  const helpersScript = path.join(REPO_ROOT, 'scripts', 'ReleaseHelpers.ps1');
   const releaseScript = path.join(REPO_ROOT, 'scripts', 'release.ps1');
   const dummyCa = path.join(tmp, 'corp_ca.pem');
   const notesFile = path.join(tmp, 'RELEASE_NOTES_v1.6.22.md');
@@ -502,7 +446,7 @@ test('9. ReleasePromotion 版本零跳号复用、Release Notes 幂等校验表�
 
     const psCode = `
       $ErrorActionPreference = 'Stop'
-      . "${promoScript}"
+      . "${helpersScript}"
 
       # 1. 常规升档（VERSION == 最新 Tag -> Patch +1）
       $r1 = Resolve-StageTargetVersion -CurrentVersion '1.6.21' -Bump 'Patch' -LatestGitTag 'v1.6.21' -ExplicitBumpProvided $false -CurrentTagAlreadyExists $true
@@ -532,8 +476,8 @@ test('9. ReleasePromotion 版本零跳号复用、Release Notes 幂等校验表�
       $gNoCa = @(Get-GitNetworkExtraArgs -CaInfoPath '')
       if ($gNoCa.Count -ne 0) { throw "Expected empty args without CA" }
 
-      # 6. PowerShell AST 零语法错误校验 (release.ps1 + ReleasePromotion.ps1)
-      foreach ($sp in @("${promoScript}", "${releaseScript}")) {
+      # 6. PowerShell AST 零语法错误校验 (release.ps1 + ReleaseHelpers.ps1)
+      foreach ($sp in @("${helpersScript}", "${releaseScript}")) {
         $tokens = $null; $errs = $null
         $null = [System.Management.Automation.Language.Parser]::ParseFile($sp, [ref]$tokens, [ref]$errs)
         if ($errs -and $errs.Count -gt 0) {
@@ -541,13 +485,13 @@ test('9. ReleasePromotion 版本零跳号复用、Release Notes 幂等校验表�
         }
       }
 
-      Write-Host "PROMOTE_HELPERS_ALL_OK"
+      Write-Host "RELEASE_HELPERS_ALL_OK"
     `;
     const out = execFileSync('pwsh.exe', ['-NoProfile', '-Command', psCode], {
       encoding: 'utf8',
       windowsHide: true,
     });
-    assert.match(out, /PROMOTE_HELPERS_ALL_OK/);
+    assert.match(out, /RELEASE_HELPERS_ALL_OK/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

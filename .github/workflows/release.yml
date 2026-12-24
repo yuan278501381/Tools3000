@@ -1084,7 +1084,7 @@ jobs:
           PORTABLE_SHA256: ${{ steps.checksums.outputs.portable_sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
-          . .\scripts\ReleasePromotion.ps1
+          . .\scripts\ReleaseHelpers.ps1
 
           $SetupLeaf = $env:SETUP_FILENAME
           $PortableLeaf = $env:PORTABLE_FILENAME

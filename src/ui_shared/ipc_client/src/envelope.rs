@@ -344,6 +344,8 @@ mod tests {
         assert!(should_handoff_foreground_for_rpc("config.export"));
         assert!(should_handoff_foreground_for_rpc("config.import"));
         assert!(should_handoff_foreground_for_rpc("system.pickForegroundWindow"));
+        assert!(should_handoff_foreground_for_rpc("feedback.pickImageFiles"));
+        assert!(should_handoff_foreground_for_rpc("feedback.pickMediaFiles"));
         assert!(should_handoff_foreground_for_rpc("tray.action"));
         assert!(!should_handoff_foreground_for_rpc("search.getIndexGeneration"));
         assert!(!should_handoff_foreground_for_rpc("general.getSettings"));

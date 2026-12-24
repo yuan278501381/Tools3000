@@ -73,6 +73,7 @@ pub(in self) use crate::ui_primitives::{
 
 mod capture;
 mod capture_history;
+mod capture_pin_anchor;
 mod capture_recording_studio;
 pub(super) mod capture_toolbar;
 mod clipboard;

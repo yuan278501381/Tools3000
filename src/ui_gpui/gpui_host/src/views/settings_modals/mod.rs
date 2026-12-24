@@ -3,8 +3,10 @@
 //
 // 职责切分：
 //   - whats_new.rs        : 双语结构化更新日志弹窗与行内 Markdown AST 渲染
-//   - feedback_helpers.rs : 反馈弹窗协议常量、步骤条与多图附件编解码缓存
-//   - feedback.rs         : 4 态反馈弹窗、多图画廊、脱敏核验与双轨提交
+//   - feedback_helpers.rs : 反馈弹窗协议常量、步骤流与多媒体附件编解码缓存
+//   - feedback_media.rs   : 反馈多媒体拖放/选文件/剪贴板消费与附件托盘 UI
+//   - feedback_result.rs  : 脱敏核验子视图与双轨提交结果视图
+//   - feedback.rs         : 极简高呼吸感反馈弹窗总控（表单 + 顶底栏）
 //   - onboarding.rs       : 5 步全景向导弹窗
 //   - window_picker.rs    : 原生屏幕准星抓窗、运行中窗口与预设软件拾取器
 //   - hotkey_exclusion.rs : 单条全局热键按应用自动避让管理器
@@ -69,6 +71,8 @@ mod data_dir_migration;
 mod feedback;
 mod feedback_helpers;
 mod feedback_history;
+mod feedback_media;
+mod feedback_result;
 mod hotkey_exclusion;
 mod onboarding;
 mod whats_new;
@@ -657,16 +661,16 @@ mod tests {
 
     #[test]
     fn feedback_channel_defaults_and_flow_stepper_plan_cover_all_routes() {
-        // 默认通道必须是 GitHub Issue（双向沟通），异常/空白值均安全归一到 github
-        assert_eq!(normalize_feedback_channel(None), FeedbackSubmitChannel::Github);
-        assert_eq!(normalize_feedback_channel(Some("")), FeedbackSubmitChannel::Github);
-        assert_eq!(normalize_feedback_channel(Some("GITHUB")), FeedbackSubmitChannel::Github);
-        assert_eq!(normalize_feedback_channel(Some("unknown")), FeedbackSubmitChannel::Github);
+        // 方案 4A：默认通道为免登录一键直提（Relay），显式传 github 才切换至 GitHub Issue
+        assert_eq!(normalize_feedback_channel(None), FeedbackSubmitChannel::Relay);
+        assert_eq!(normalize_feedback_channel(Some("")), FeedbackSubmitChannel::Relay);
+        assert_eq!(normalize_feedback_channel(Some("unknown")), FeedbackSubmitChannel::Relay);
         assert_eq!(normalize_feedback_channel(Some(" relay ")), FeedbackSubmitChannel::Relay);
+        assert_eq!(normalize_feedback_channel(Some("GITHUB")), FeedbackSubmitChannel::Github);
         assert_eq!(FeedbackSubmitChannel::Github.as_str(), "github");
         assert_eq!(FeedbackSubmitChannel::Relay.as_str(), "relay");
 
-        // GitHub + 无日志无截图 => 单步直达（1 步）
+        // GitHub + 无日志无附件 => 单步直达（1 步）
         let gh_direct = resolve_feedback_flow_plan(FeedbackSubmitChannel::Github, false, 0);
         assert_eq!(gh_direct, FeedbackFlowPlan::GithubSingleDirect);
         assert_eq!(gh_direct.total_steps(), 1);
@@ -679,7 +683,7 @@ mod tests {
             FeedbackStepperMode::SingleDirect { completed: true }
         );
 
-        // GitHub + 有日志或有截图 => 2 步（打包复制 -> 打开 GitHub 粘贴提交）
+        // GitHub + 有日志或有媒体附件 => 2 步（打包复制 -> 打开 GitHub 粘贴提交）
         let gh_logs = resolve_feedback_flow_plan(FeedbackSubmitChannel::Github, true, 0);
         let gh_shots = resolve_feedback_flow_plan(FeedbackSubmitChannel::Github, false, 2);
         assert_eq!(gh_logs, FeedbackFlowPlan::GithubTwoStep);
@@ -694,8 +698,8 @@ mod tests {
             FeedbackStepperMode::TwoStep { step1_done: true }
         );
 
-        // Relay 免登录一键直提 => 无论有无日志/截图均 1 步直提；若离线降级到本地包则切入第 2 步待发布态
-        for (logs, shots) in [(false, 0), (true, 0), (false, 3), (true, 5)] {
+        // Relay 免登录一键直提 => 无论有无日志/附件均 1 步直提；若离线降级到本地包则切入第 2 步待发布态
+        for (logs, shots) in [(false, 0), (true, 0), (false, 3), (true, 6)] {
             let relay_plan = resolve_feedback_flow_plan(FeedbackSubmitChannel::Relay, logs, shots);
             assert_eq!(relay_plan, FeedbackFlowPlan::RelaySingleStep);
             assert_eq!(relay_plan.total_steps(), 1);
@@ -718,6 +722,70 @@ mod tests {
                 FeedbackStepperMode::TwoStep { step1_done: true }
             );
         }
+    }
+
+    #[test]
+    fn feedback_clip_storage_payload_and_magic_validation_work_end_to_end() {
+        let mut store = HashMap::new();
+        assert!(load_feedback_clip(&store).is_none());
+
+        let mp4_clip = FeedbackClipItem {
+            name: "repro.mp4".into(),
+            size: 1_500_000,
+            data_uri: "data:video/mp4;base64,AAAAFGZ0eXBpc29tAAACAGlzb20=".into(),
+            mime_type: "video/mp4".into(),
+            duration_sec: 8.5,
+        };
+        assert_eq!(mp4_clip.format_badge(), "MP4");
+        assert!(!mp4_clip.is_previewable_image());
+
+        let gif_clip = FeedbackClipItem {
+            name: "repro.gif".into(),
+            size: 400_000,
+            data_uri: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7".into(),
+            mime_type: "image/gif".into(),
+            duration_sec: 4.0,
+        };
+        assert_eq!(gif_clip.format_badge(), "GIF");
+        assert!(gif_clip.is_previewable_image());
+
+        save_feedback_clip(&mut store, Some(&mp4_clip));
+        let loaded = load_feedback_clip(&store).expect("saved clip loads back");
+        assert_eq!(loaded.name, "repro.mp4");
+        assert_eq!(loaded.size, 1_500_000);
+
+        let shots = vec![FeedbackScreenshotItem {
+            name: "shot1.png".into(),
+            size: 200_000,
+            data_uri: "data:image/png;base64,AAAA".into(),
+        }];
+        assert_eq!(total_feedback_media_bytes(&shots, Some(&loaded)), 1_700_000);
+
+        let (media_arr, first_uri) = build_feedback_media_payload(&shots, Some(&loaded));
+        assert_eq!(media_arr.len(), 2);
+        assert_eq!(media_arr[0]["kind"], "image");
+        assert_eq!(media_arr[1]["kind"], "clip");
+        assert_eq!(media_arr[1]["mimeType"], "video/mp4");
+        assert_eq!(first_uri, "data:image/png;base64,AAAA");
+
+        // Magic bytes validation across GIF, MP4, WebM, animated WebP
+        assert!(matches_feedback_media_magic("image/gif", b"GIF89a\x01\x00"));
+        assert!(matches_feedback_media_magic("video/webm", &[0x1A, 0x45, 0xDF, 0xA3, 0x01]));
+        let valid_mp4 = [0x00, 0x00, 0x00, 0x10, b'f', b't', b'y', b'p', b'i', b's', b'o', b'm', 0, 0, 0, 0];
+        assert!(matches_feedback_media_magic("video/mp4", &valid_mp4));
+        assert!(!matches_feedback_media_magic("video/mp4", b"<html>evil</html>"));
+
+        let mut anim_webp = vec![0u8; 32];
+        anim_webp[0..4].copy_from_slice(b"RIFF");
+        anim_webp[8..12].copy_from_slice(b"WEBP");
+        anim_webp[12..16].copy_from_slice(b"VP8X");
+        anim_webp[20] = 0x02;
+        assert!(is_animated_webp_bytes(&anim_webp));
+        anim_webp[20] = 0x00;
+        assert!(!is_animated_webp_bytes(&anim_webp));
+
+        save_feedback_clip(&mut store, None);
+        assert!(load_feedback_clip(&store).is_none());
     }
 
     #[test]

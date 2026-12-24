@@ -1449,6 +1449,7 @@ void PinWindow::refreshAllVisualsAndGroupBar() {
     }
     for (auto& pin : s_instances) {
         if (!pin || !pin->isAlive() || !pin->m_hwnd) continue;
+        pin->m_directZoomAnchor.reset();
         if (triggerMode != PinToolbarTriggerMode::Click) {
             pin->m_clickToolbarPinned = false;
         }
@@ -3233,7 +3234,7 @@ std::shared_ptr<PinWindow> PinWindow::undoLastClosed() {
                                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 }
                 if (std::abs(safeScale - 1.0f) > 0.005f) {
-                    restored->setScale(safeScale);
+                    restored->setScale(safeScale, /*fineMode=*/false, /*preserveOrigin=*/true);
                 }
             }
         }

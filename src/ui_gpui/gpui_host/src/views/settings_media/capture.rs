@@ -208,7 +208,6 @@ pub(super) const PIN_GROUP_PRESET_COLORS: &[(&str, &str, u32)] = &[
     ("#D946EF", "品红紫", 0xD946EF),
 ];
 
-
 impl SettingsAppView {
     // ═══════════════════════════════════════════════════════════════════════════
     // 2. 截图与录屏工作台 (capture) — 4 子页签全真补齐
@@ -2324,6 +2323,8 @@ impl SettingsAppView {
 
         v_flex()
             .gap(px(12.0))
+            // 贴图缩放与折叠收起基点偏好（单一事实源 /capture/pinZoomAnchorMode，3 档单行分段器即时生效）
+            .child(self.render_pin_zoom_anchor_card(pal, is_narrow, cx))
             // 低频高级管理工作台默认折叠为紧凑摘要条，释放首屏直显下方「贴图全局快捷键」与「贴图核心行为」
             .child(collapsible_section_card(
                 "cap-regions-toggle",
@@ -2370,5 +2371,4 @@ impl SettingsAppView {
                 pin_groups_body,
             ))
     }
-
 }

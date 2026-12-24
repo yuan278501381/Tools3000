@@ -1596,6 +1596,30 @@ pub const fn should_install_elevated_uipi_drop_bridge(process_elevated: bool) ->
     process_elevated
 }
 
+/// UIPI `WM_DROPFILES` 桥接器已挂接 HWND 幂等注册表（纯状态机，保障重复挂接仅刷新回调、销毁后自动回收）
+#[derive(Default)]
+pub(crate) struct UipiDropBridgeRegistry {
+    installed_hwnds: std::collections::HashSet<isize>,
+}
+
+impl UipiDropBridgeRegistry {
+    /// 登记一个 HWND：若首次登记返回 `true`（需要执行 `SetWindowSubclass`）；若已登记返回 `false`（仅刷新回调）。
+    pub(crate) fn register_if_absent(&mut self, raw_hwnd: isize) -> bool {
+        if raw_hwnd == 0 {
+            return false;
+        }
+        self.installed_hwnds.insert(raw_hwnd)
+    }
+
+    pub(crate) fn is_installed(&self, raw_hwnd: isize) -> bool {
+        raw_hwnd != 0 && self.installed_hwnds.contains(&raw_hwnd)
+    }
+
+    pub(crate) fn unregister(&mut self, raw_hwnd: isize) -> bool {
+        self.installed_hwnds.remove(&raw_hwnd)
+    }
+}
+
 /// 为处于管理员提权状态的 GPUI 窗口挂载 UIPI 穿透文件拖放桥（WM_DROPFILES）：
 /// - 非管理员态（Medium IL 标准架构）：100% 保留 GPUI 原生 OLE `.on_drop::<ExternalPaths>` 零干扰；
 /// - 管理员提权回退态：Windows UIPI 默认拦截普通桌面/资源管理器向高权限窗发起的 OLE Drag&Drop；
@@ -1603,6 +1627,8 @@ pub const fn should_install_elevated_uipi_drop_bridge(process_elevated: bool) ->
 ///   与窗口级 (`ChangeWindowMessageFilterEx`) 显式放行 `WM_DROPFILES` / `WM_COPYDATA` /
 ///   `WM_COPYGLOBALDATA(0x0049)` 并挂载 `DragAcceptFiles` + 子类化接收器，
 ///   保障极端降权回退态下拖入 `.exe` / `.lnk` / 文件夹依然不漏消息。
+/// - 幂等自检重入保护：同一 HWND 已安装时仅原子刷新回调并返回 `true`，绝不重复 `SetWindowSubclass`；
+///   `WM_NCDESTROY` 时自动从注册表清理，窗口重建后可无缝重新挂接。
 pub fn install_elevated_uipi_drop_bridge<F>(expected_title: &str, on_drop: F) -> bool
 where
     F: Fn(Vec<std::path::PathBuf>) + Send + Sync + 'static,
@@ -1635,6 +1661,7 @@ where
 
     type DropCb = Arc<dyn Fn(Vec<std::path::PathBuf>) + Send + Sync + 'static>;
     static CALLBACKS: OnceLock<Mutex<HashMap<isize, DropCb>>> = OnceLock::new();
+    static INSTALLED_HWNDS: OnceLock<Mutex<UipiDropBridgeRegistry>> = OnceLock::new();
 
     unsafe extern "system" fn elevated_drop_subclass_proc(
         hwnd: HWND,
@@ -1681,6 +1708,11 @@ where
                     g.remove(&raw);
                 }
             }
+            if let Some(reg) = INSTALLED_HWNDS.get() {
+                if let Ok(mut g) = reg.lock() {
+                    g.unregister(raw);
+                }
+            }
             let _ = RemoveWindowSubclass(
                 hwnd,
                 Some(elevated_drop_subclass_proc),
@@ -1696,7 +1728,14 @@ where
         g.insert(raw, Arc::new(on_drop));
     }
 
-    unsafe {
+    let registry = INSTALLED_HWNDS.get_or_init(|| Mutex::new(UipiDropBridgeRegistry::default()));
+    if let Ok(g) = registry.lock() {
+        if g.is_installed(raw) {
+            return true;
+        }
+    }
+
+    let subclass_ok = unsafe {
         // 撤销 GPUI 原生注册的高权限 OLE IDropTarget，确保系统切换至已放行 UIPI 的 WM_DROPFILES 通道
         if let Ok(ole32) = GetModuleHandleA(PCSTR(b"ole32.dll\0".as_ptr())) {
             if let Some(proc_fn) = GetProcAddress(ole32, PCSTR(b"RevokeDragDrop\0".as_ptr())) {
@@ -1721,6 +1760,18 @@ where
             0,
         )
         .as_bool()
+    };
+
+    if subclass_ok {
+        if let Ok(mut g) = registry.lock() {
+            g.register_if_absent(raw);
+        }
+        true
+    } else {
+        if let Ok(mut g) = map.lock() {
+            g.remove(&raw);
+        }
+        false
     }
 }
 
@@ -1816,6 +1867,31 @@ mod tests {
         assert!(!should_install_elevated_uipi_drop_bridge(false));
         assert!(should_install_elevated_uipi_drop_bridge(true));
         assert_eq!(UIPI_DROP_ALLOWED_MESSAGES, [0x0233, 0x004A, 0x0049]);
+    }
+
+    #[test]
+    fn uipi_drop_bridge_registry_is_idempotent_and_recovers_after_destroy() {
+        let mut reg = UipiDropBridgeRegistry::default();
+        assert!(!reg.register_if_absent(0));
+        assert!(!reg.is_installed(0));
+
+        // 首次安装返回 true，同 HWND 重复安装返回 false（防止重复 SetWindowSubclass）
+        let hwnd_a: isize = 0x001A_2B3C;
+        let hwnd_b: isize = 0x004D_5E6F;
+        assert!(reg.register_if_absent(hwnd_a));
+        assert!(reg.is_installed(hwnd_a));
+        assert!(!reg.register_if_absent(hwnd_a));
+
+        // 独立 HWND 互不干扰
+        assert!(reg.register_if_absent(hwnd_b));
+        assert!(reg.is_installed(hwnd_b));
+
+        // WM_NCDESTROY 回收后可安全重新挂接（覆盖窗口销毁重建场景）
+        assert!(reg.unregister(hwnd_a));
+        assert!(!reg.is_installed(hwnd_a));
+        assert!(reg.is_installed(hwnd_b));
+        assert!(reg.register_if_absent(hwnd_a));
+        assert!(reg.is_installed(hwnd_a));
     }
 
     #[test]

@@ -147,6 +147,27 @@ pub fn friendly_backend_error(raw: &str) -> String {
             "Offline OCR requires a screen capture region, image file, or clipboard image.",
         );
     }
+    if lower.contains("too_many_clips") {
+        return i18n::t_or_str(
+            "",
+            "单次反馈最多附带 1 段短录屏，请先移除已有短片",
+            "Only 1 short clip can be attached per feedback. Remove the existing clip first.",
+        );
+    }
+    if lower.contains("screenshots_total_too_large") {
+        return i18n::t_or_str(
+            "",
+            "多媒体附件总体积超过 8 MB 上限，请移除部分截图或压短录屏后再提交",
+            "Total media attachments exceed the 8 MB limit. Remove a screenshot or shorten the clip.",
+        );
+    }
+    if lower.contains("screenshot_too_large") {
+        return i18n::t_or_str(
+            "",
+            "单个附件超过 5 MB 上限，短录屏建议压短至 10~15 秒或转为 GIF / WebP 后再粘贴",
+            "Attachment exceeds the 5 MB limit; trim videos to 10-15s or convert to GIF/WebP first.",
+        );
+    }
     if lower.contains("timeout") {
         return i18n::t_or_str(
             "",

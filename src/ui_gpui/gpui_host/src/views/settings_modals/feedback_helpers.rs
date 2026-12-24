@@ -1,18 +1,23 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// settings_modals/feedback_helpers.rs — 反馈弹窗协议常量、步骤条与多图附件编解码缓存
+// settings_modals/feedback_helpers.rs — 反馈弹窗协议常量、通道策略与多媒体附件编解码缓存
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
 
 pub(super) const FEEDBACK_MAX_IMAGES: usize = 5;
-pub(super) const FEEDBACK_MAX_IMAGE_BYTES: usize = 6 * 1024 * 1024;
+pub(super) const FEEDBACK_MAX_CLIPS: usize = 1;
+pub(super) const FEEDBACK_MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+pub(super) const FEEDBACK_MAX_CLIP_BYTES: usize = 5 * 1024 * 1024;
+pub(super) const FEEDBACK_MAX_TOTAL_MEDIA_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const FB_SCREENSHOTS_JSON_KEY: &str = "fb_screenshots_json";
+pub(super) const FB_CLIP_JSON_KEY: &str = "fb_clip_json";
 pub(super) const FEEDBACK_THUMB_CACHE_MAX: usize = 16;
 pub(super) const FB_SUBMIT_CHANNEL_KEY: &str = "fb_submit_channel";
 pub(super) const FB_CHANNEL_GITHUB: &str = "github";
 pub(super) const FB_CHANNEL_RELAY: &str = "relay";
 pub(super) const FB_AUTO_OPENED_URL_KEY: &str = "fb_auto_opened_url";
 pub(super) const FB_ISSUE_OPENED_KEY: &str = "fb_issue_opened";
+pub(super) const FB_EXTRAS_EXPANDED_KEY: &str = "fb_extras_expanded";
 
 /// 校验并解析反馈标题：标题与详细说明至少填写一项；标题留空时自动取详细说明前 36 字作为标题
 pub(super) fn resolve_feedback_submission_title(raw_title: &str, desc: &str) -> Result<String, &'static str> {
@@ -28,7 +33,7 @@ pub(super) fn resolve_feedback_submission_title(raw_title: &str, desc: &str) -> 
     }
 }
 
-/// 问题反馈提交双通道枚举（默认 GitHub Issue 双向沟通，可选免登录加密网关一键直提）
+/// 问题反馈提交双通道枚举（默认推荐免登录加密网关一键直提，可选 GitHub Issue 个人账号发布）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FeedbackSubmitChannel {
     Github,
@@ -44,12 +49,12 @@ impl FeedbackSubmitChannel {
     }
 }
 
-/// 反馈表单提交路径规划（由提交通道 + 是否附带日志/截图纯函数决定，驱动步骤条与主按钮诚实文案）
+/// 反馈表单提交路径规划（由提交通道 + 是否附带日志/多媒体附件决定，驱动主按钮诚实文案）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FeedbackFlowPlan {
-    /// GitHub 通道且含日志或截图：2 步（脱敏打包并复制 → 前往 GitHub 粘贴提交）
+    /// GitHub 通道且含日志或附件：2 步（脱敏打包并复制 -> 前往 GitHub 粘贴提交）
     GithubTwoStep,
-    /// GitHub 通道且无日志无截图：1 步直达（自动预填并拉起浏览器）
+    /// GitHub 通道且无日志无附件：1 步直达（自动预填并拉起浏览器）
     GithubSingleDirect,
     /// 免登录一键直提：1 步闭环（本地脱敏并经官方网关自动代建公开 Issue）
     RelaySingleStep,
@@ -65,7 +70,8 @@ impl FeedbackFlowPlan {
     }
 }
 
-/// 顶部动态进度条状态机（覆盖表单态、第 2 步待粘贴态、单步直达态与免登录直提完成态）
+/// 提交进度状态枚举（覆盖表单态、第 2 步待粘贴态、单步直达态与免登录直提完成态）
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FeedbackStepperMode {
     TwoStep { step1_done: bool },
@@ -75,20 +81,20 @@ pub(super) enum FeedbackStepperMode {
 
 pub(super) fn normalize_feedback_channel(raw: Option<&str>) -> FeedbackSubmitChannel {
     match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some(FB_CHANNEL_RELAY) => FeedbackSubmitChannel::Relay,
-        _ => FeedbackSubmitChannel::Github,
+        Some(FB_CHANNEL_GITHUB) => FeedbackSubmitChannel::Github,
+        _ => FeedbackSubmitChannel::Relay,
     }
 }
 
 pub(super) fn resolve_feedback_flow_plan(
     channel: FeedbackSubmitChannel,
     include_logs: bool,
-    screenshots_count: usize,
+    media_count: usize,
 ) -> FeedbackFlowPlan {
     match channel {
         FeedbackSubmitChannel::Relay => FeedbackFlowPlan::RelaySingleStep,
         FeedbackSubmitChannel::Github => {
-            if include_logs || screenshots_count > 0 {
+            if include_logs || media_count > 0 {
                 FeedbackFlowPlan::GithubTwoStep
             } else {
                 FeedbackFlowPlan::GithubSingleDirect
@@ -97,6 +103,7 @@ pub(super) fn resolve_feedback_flow_plan(
     }
 }
 
+#[cfg(test)]
 pub(super) fn resolve_feedback_stepper_mode(
     plan: FeedbackFlowPlan,
     result: Option<&Value>,
@@ -181,300 +188,147 @@ pub(super) fn pbt_keycap(label: &str, pal: GpuiPalette) -> Div {
         )
 }
 
-/// 反馈弹窗顶部动态步骤指示器（2 步精准 Stepper / 单步直达条 / 免登录 1 步直提条）
-pub(super) fn render_feedback_stepper(mode: FeedbackStepperMode, pal: GpuiPalette) -> AnyElement {
-    let white = Hsla::from(rgb(0xFFFFFF));
-    match mode {
-        FeedbackStepperMode::TwoStep { step1_done } => {
-            let step1_circle = div()
-                .size(px(20.0))
-                .rounded(px(99.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(if step1_done { pal.success } else { pal.accent })
-                .child(if step1_done {
-                    lucide_svg("check", 12.0)
-                        .text_color(white)
-                        .into_any_element()
-                } else {
-                    div()
-                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(white)
-                        .child("1")
-                        .into_any_element()
-                });
+/// 绘制高分屏像素对齐虚线边框覆盖层（专用于多媒体拖放托盘空态）
+pub(super) fn render_dashed_border_overlay(stroke_color: Hsla) -> impl IntoElement {
+    canvas(
+        |_bounds, _w, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window, _cx| {
+            let ox: f32 = bounds.origin.x.into();
+            let oy: f32 = bounds.origin.y.into();
+            let w: f32 = bounds.size.width.into();
+            let h: f32 = bounds.size.height.into();
+            if w < 16.0 || h < 16.0 {
+                return;
+            }
+            let thickness = 1.25_f32;
+            let dash = 6.0_f32;
+            let gap = 4.5_f32;
+            let step = dash + gap;
+            let pad = 6.0_f32;
 
-            let step2_circle = div()
-                .size(px(20.0))
-                .rounded(px(99.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(if step1_done {
-                    pal.accent
-                } else {
-                    pal.control_track
-                })
-                .when(!step1_done, |d| {
-                    d.border_1().border_color(pal.border_subtle)
-                })
-                .child(
-                    div()
-                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if step1_done { white } else { pal.text_muted })
-                        .child("2"),
-                );
-
-            let line_color = if step1_done {
-                hex_alpha(0x16A34A, if pal.dark { 0xA8 } else { 0x8A })
-            } else {
-                pal.border_subtle
-            };
-
-            h_dir()
-                .flex_shrink_0()
-                .w_full()
-                .min_w_0()
-                .px(px(11.0))
-                .py(px(7.0))
-                .rounded(px(R_CONTROL))
-                .bg(pal.surface_elevated)
-                .border_1()
-                .border_color(if step1_done {
-                    hex_alpha(0x16A34A, if pal.dark { 0x48 } else { 0x30 })
-                } else {
-                    pal.border_hairline
-                })
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    h_dir()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(6.5))
-                        .child(step1_circle)
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if step1_done {
-                                    pal.success
-                                } else {
-                                    pal.text_primary
-                                })
-                                .child(i18n::t_or(
-                                    "",
-                                    "填写问题与脱敏打包",
-                                    "Fill & Sanitize Bundle",
-                                )),
-                        ),
-                )
-                .child(
-                    h_dir()
-                        .flex_1()
-                        .min_w(px(16.0))
-                        .items_center()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .h(px(2.0))
-                                .rounded(px(99.0))
-                                .bg(line_color),
+            // 上下水平虚线
+            let mut x = ox + pad;
+            let max_x = ox + w - pad;
+            while x < max_x {
+                let seg_w = (max_x - x).min(dash);
+                if seg_w >= 2.0 {
+                    window.paint_quad(
+                        gpui_kit::fill(
+                            Bounds::new(point(px(x), px(oy)), gpui_kit::size(px(seg_w), px(thickness))),
+                            stroke_color,
                         )
-                        .child(
-                            lucide_svg(icon_chevron_forward(), 13.0).text_color(if step1_done {
-                                pal.accent_text
-                            } else {
-                                pal.text_muted
-                            }),
-                        ),
-                )
-                .child(
-                    h_dir()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(6.5))
-                        .child(step2_circle)
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .font_weight(if step1_done {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if step1_done {
-                                    pal.text_primary
-                                } else {
-                                    pal.text_muted
-                                })
-                                .child(i18n::t_or(
-                                    "",
-                                    "前往 GitHub 粘贴提交",
-                                    "Paste & Submit on GitHub",
-                                )),
-                        ),
-                )
-                .into_any_element()
-        }
-        FeedbackStepperMode::SingleDirect { completed } => {
-            let bg = if completed {
-                hex_alpha(0x16A34A, if pal.dark { 0x22 } else { 0x12 })
-            } else {
-                pal.accent_soft
-            };
-            let border = if completed {
-                hex_alpha(0x16A34A, if pal.dark { 0x54 } else { 0x38 })
-            } else {
-                pal.accent_border
-            };
-            h_dir()
-                .flex_shrink_0()
-                .w_full()
-                .min_w_0()
-                .px(px(11.0))
-                .py(px(7.0))
-                .rounded(px(R_CONTROL))
-                .bg(bg)
-                .border_1()
-                .border_color(border)
-                .items_center()
-                .gap(px(7.5))
-                .child(
-                    div()
-                        .size(px(19.0))
-                        .rounded(px(99.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(if completed { pal.success } else { pal.accent })
-                        .child(if completed {
-                            lucide_svg("check", 11.5)
-                                .text_color(white)
-                                .into_any_element()
-                        } else {
-                            div()
-                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(white)
-                                .child("1")
-                                .into_any_element()
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_start_dir()
-                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if completed {
-                            pal.success
-                        } else {
-                            pal.text_primary
-                        })
-                        .child(if completed {
-                            i18n::t_or(
-                                "",
-                                "单步直达 · 已在浏览器打开预填的 GitHub Issue，直接点击 Submit 即可",
-                                "1-Step Direct · Opened prefilled GitHub Issue in browser — just click Submit",
-                            )
-                        } else {
-                            i18n::t_or(
-                                "",
-                                "单步直达 · 表单内容将自动预填进 GitHub Issue，打开即可提交",
-                                "1-Step Direct · Form content auto-prefills a GitHub Issue ready to submit",
-                            )
-                        }),
-                )
-                .into_any_element()
-        }
-        FeedbackStepperMode::SingleRelay { completed } => {
-            let bg = if completed {
-                hex_alpha(0x16A34A, if pal.dark { 0x22 } else { 0x12 })
-            } else {
-                pal.accent_soft
-            };
-            let border = if completed {
-                hex_alpha(0x16A34A, if pal.dark { 0x54 } else { 0x38 })
-            } else {
-                pal.accent_border
-            };
-            h_dir()
-                .flex_shrink_0()
-                .w_full()
-                .min_w_0()
-                .px(px(11.0))
-                .py(px(7.0))
-                .rounded(px(R_CONTROL))
-                .bg(bg)
-                .border_1()
-                .border_color(border)
-                .items_center()
-                .gap(px(7.5))
-                .child(
-                    div()
-                        .size(px(19.0))
-                        .rounded(px(99.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(if completed { pal.success } else { pal.accent })
-                        .child(
-                            lucide_svg(if completed { "check" } else { "zap" }, 11.5)
-                                .text_color(white),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_start_dir()
-                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if completed {
-                            pal.success
-                        } else {
-                            pal.text_primary
-                        })
-                        .child(if completed {
-                            i18n::t_or(
-                                "",
-                                "1 步直提已完成 · 已通过官方加密网关自动创建公开 Issue",
-                                "1-Step Instant Submit Completed · Public issue created via official encrypted relay",
-                            )
-                        } else {
-                            i18n::t_or(
-                                "",
-                                "1 步直提 · 自动本地脱敏并经官方网关代建公开 Issue，无需登录与手动粘贴",
-                                "1-Step Instant Submit · Local redaction & auto-created public issue via official relay — no login or manual paste",
-                            )
-                        }),
-                )
-                .into_any_element()
-        }
-    }
+                        .corner_radii(px(1.0)),
+                    );
+                    window.paint_quad(
+                        gpui_kit::fill(
+                            Bounds::new(
+                                point(px(x), px(oy + h - thickness)),
+                                gpui_kit::size(px(seg_w), px(thickness)),
+                            ),
+                            stroke_color,
+                        )
+                        .corner_radii(px(1.0)),
+                    );
+                }
+                x += step;
+            }
+            // 左右垂直虚线
+            let mut y = oy + pad;
+            let max_y = oy + h - pad;
+            while y < max_y {
+                let seg_h = (max_y - y).min(dash);
+                if seg_h >= 2.0 {
+                    window.paint_quad(
+                        gpui_kit::fill(
+                            Bounds::new(point(px(ox), px(y)), gpui_kit::size(px(thickness), px(seg_h))),
+                            stroke_color,
+                        )
+                        .corner_radii(px(1.0)),
+                    );
+                    window.paint_quad(
+                        gpui_kit::fill(
+                            Bounds::new(
+                                point(px(ox + w - thickness), px(y)),
+                                gpui_kit::size(px(thickness), px(seg_h)),
+                            ),
+                            stroke_color,
+                        )
+                        .corner_radii(px(1.0)),
+                    );
+                }
+                y += step;
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
-/// 单条问题反馈多图附件契约（序列化为 `[{"name":"...","size":123,"dataUri":"data:image/..."}]`）
+/// 单条静态截图附件契约（序列化存储于 `fb_screenshots_json`，与 settings_view.rs 100% 兼容）
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct FeedbackScreenshotItem {
     pub(super) name: String,
     pub(super) size: u64,
     pub(super) data_uri: String,
+}
+
+/// 单条复现短录屏附件契约（支持 GIF / 动图 WebP / MP4 / WebM，独立存储于 `fb_clip_json`，单次最多 1 段）
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FeedbackClipItem {
+    pub(super) name: String,
+    pub(super) size: u64,
+    pub(super) data_uri: String,
+    #[serde(default)]
+    pub(super) mime_type: String,
+    #[serde(default)]
+    pub(super) duration_sec: f64,
+}
+
+impl FeedbackClipItem {
+    pub(super) fn effective_mime(&self) -> &str {
+        if !self.mime_type.trim().is_empty() {
+            return self.mime_type.as_str();
+        }
+        detect_mime_from_data_uri(&self.data_uri)
+    }
+
+    pub(super) fn format_badge(&self) -> &'static str {
+        match self.effective_mime() {
+            "image/gif" => "GIF",
+            "image/webp" => "WEBP",
+            "video/mp4" => "MP4",
+            "video/webm" => "WEBM",
+            _ => "CLIP",
+        }
+    }
+
+    pub(super) fn is_previewable_image(&self) -> bool {
+        matches!(self.effective_mime(), "image/gif" | "image/webp")
+    }
+}
+
+pub(super) fn detect_mime_from_data_uri(uri: &str) -> &'static str {
+    let head = uri.split_once(";base64,").map(|(h, _)| h).unwrap_or(uri);
+    let low = head.to_ascii_lowercase();
+    if low.contains("video/mp4") {
+        "video/mp4"
+    } else if low.contains("video/webm") {
+        "video/webm"
+    } else if low.contains("image/gif") {
+        "image/gif"
+    } else if low.contains("image/webp") {
+        "image/webp"
+    } else if low.contains("image/jpeg") || low.contains("image/jpg") {
+        "image/jpeg"
+    } else {
+        "image/png"
+    }
+}
+
+pub(super) fn is_clip_mime(mime: &str) -> bool {
+    matches!(mime, "image/gif" | "video/mp4" | "video/webm")
 }
 
 /// 反馈弹窗缩略图有界解码缓存（与全局软件图标缓存物理隔离，关窗即释放，每帧 0 重复 Base64 解码）
@@ -527,7 +381,6 @@ pub(super) fn load_feedback_screenshots(ui_strings: &HashMap<String, String>) ->
                 .collect();
         }
     }
-    // 向下兼容旧版单图状态键
     if let Some(legacy_uri) = ui_strings
         .get("fb_screenshot_uri")
         .map(|s| s.trim())
@@ -573,6 +426,45 @@ pub(super) fn save_feedback_screenshots(
         ui_strings.insert("fb_screenshot_name".into(), first.name.clone());
         ui_strings.insert("fb_screenshot_size".into(), first.size.to_string());
     }
+}
+
+/// 读取当前附加的复现短录屏（最多 1 段）
+pub(super) fn load_feedback_clip(ui_strings: &HashMap<String, String>) -> Option<FeedbackClipItem> {
+    let raw = ui_strings
+        .get(FB_CLIP_JSON_KEY)
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())?;
+    let parsed: FeedbackClipItem = serde_json::from_str(raw).ok()?;
+    if parsed.data_uri.trim().is_empty() {
+        return None;
+    }
+    Some(parsed)
+}
+
+/// 持久化或清除短录屏附件
+pub(super) fn save_feedback_clip(
+    ui_strings: &mut HashMap<String, String>,
+    clip: Option<&FeedbackClipItem>,
+) {
+    match clip {
+        Some(c) if !c.data_uri.trim().is_empty() => {
+            if let Ok(serialized) = serde_json::to_string(c) {
+                ui_strings.insert(FB_CLIP_JSON_KEY.into(), serialized);
+            }
+        }
+        _ => {
+            ui_strings.remove(FB_CLIP_JSON_KEY);
+        }
+    }
+}
+
+/// 计算当前全部多媒体附件的总原始字节数（图片 + 短录屏）
+pub(super) fn total_feedback_media_bytes(
+    images: &[FeedbackScreenshotItem],
+    clip: Option<&FeedbackClipItem>,
+) -> u64 {
+    let img_sum: u64 = images.iter().map(|i| i.size).sum();
+    img_sum + clip.map(|c| c.size).unwrap_or(0)
 }
 
 /// 为重复粘贴/追加的同名附件生成清晰递增序号（如 `clipboard-screenshot-2.png`）
@@ -628,29 +520,54 @@ pub(super) fn append_feedback_screenshot(
     Ok((items.len(), final_name))
 }
 
-/// 构造 `feedback.submit` / `feedback.preview` 请求双轨截图载荷（新 `screenshots` 数组 + 兼容首图 `screenshotDataUri`）
-pub(super) fn build_feedback_screenshots_payload(items: &[FeedbackScreenshotItem]) -> (Vec<Value>, String) {
-    let arr: Vec<Value> = items
+/// 构造 `feedback.submit` / `feedback.preview` 统一多媒体载荷（5 张截图 + 1 段短录屏，100% 向下兼容）
+pub(super) fn build_feedback_media_payload(
+    images: &[FeedbackScreenshotItem],
+    clip: Option<&FeedbackClipItem>,
+) -> (Vec<Value>, String) {
+    let mut arr: Vec<Value> = images
         .iter()
         .take(FEEDBACK_MAX_IMAGES)
         .map(|it| {
             json!({
                 "name": it.name,
                 "fileName": it.name,
+                "kind": "image",
                 "size": it.size,
                 "byteSize": it.size,
                 "dataUri": it.data_uri,
             })
         })
         .collect();
-    let first_uri = items
+    if let Some(c) = clip {
+        let mut obj = json!({
+            "name": c.name,
+            "fileName": c.name,
+            "kind": "clip",
+            "mimeType": c.effective_mime(),
+            "size": c.size,
+            "byteSize": c.size,
+            "dataUri": c.data_uri,
+        });
+        if c.duration_sec > 0.0 {
+            obj["durationSec"] = json!(c.duration_sec);
+        }
+        arr.push(obj);
+    }
+    let first_uri = images
         .first()
         .map(|it| it.data_uri.clone())
+        .or_else(|| clip.map(|c| c.data_uri.clone()))
         .unwrap_or_default();
     (arr, first_uri)
 }
 
-/// 无额外第三方依赖的轻量标准 Base64 编码器（专供本地拖放反馈截图封装 Data URI）
+#[cfg(test)]
+pub(super) fn build_feedback_screenshots_payload(items: &[FeedbackScreenshotItem]) -> (Vec<Value>, String) {
+    build_feedback_media_payload(items, None)
+}
+
+/// 无额外第三方依赖的轻量标准 Base64 编码器
 pub(super) fn encode_base64_standard(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -703,31 +620,98 @@ pub(super) fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// 将反馈截图 Data URI 实时解析为 GPUI Image 缩略图对象（供附件区高保真预览）
+/// 将反馈图片/动图 Data URI 解析为 GPUI Image 缩略图对象（视频返回 None，走矢量胶片封面）
 pub(super) fn decode_feedback_data_uri_image(uri: &str) -> Option<Arc<Image>> {
     let (header, b64) = uri.split_once(";base64,")?;
-    let fmt = if header.contains("png") {
+    let low = header.to_ascii_lowercase();
+    if low.contains("video/") {
+        return None;
+    }
+    let fmt = if low.contains("png") {
         ImageFormat::Png
-    } else if header.contains("jpeg") || header.contains("jpg") {
+    } else if low.contains("jpeg") || low.contains("jpg") {
         ImageFormat::Jpeg
-    } else if header.contains("webp") {
+    } else if low.contains("webp") {
         ImageFormat::Webp
-    } else if header.contains("bmp") {
+    } else if low.contains("bmp") {
         ImageFormat::Bmp
-    } else if header.contains("gif") {
+    } else if low.contains("gif") {
         ImageFormat::Gif
     } else {
         ImageFormat::Png
     };
     let bytes = decode_base64_standard(b64)?;
-    if bytes.is_empty() || bytes.len() > FEEDBACK_MAX_IMAGE_BYTES {
+    if bytes.is_empty() || bytes.len() > FEEDBACK_MAX_CLIP_BYTES {
         return None;
     }
     Some(Arc::new(Image::from_bytes(fmt, bytes)))
 }
 
-/// 从本地路径读取图片并编码为 Data URI（<= 6 MB 安全边界）
-pub(super) fn load_local_image_as_data_uri(path: &Path) -> Result<(String, String, u64), String> {
+/// 检测 WebP 二进制是否为动图（VP8X Animation 位或 ANIM 块）
+pub(super) fn is_animated_webp_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 30 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return false;
+    }
+    if &bytes[12..16] == b"VP8X" && (bytes[20] & 0x02) != 0 {
+        return true;
+    }
+    let mut offset = 12usize;
+    let limit = bytes.len().saturating_sub(8).min(4096);
+    while offset <= limit {
+        if &bytes[offset..offset + 4] == b"ANIM" {
+            return true;
+        }
+        let sz = u32::from_le_bytes([
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+        ]) as usize;
+        let padded = sz.saturating_add(sz & 1);
+        let next = offset.saturating_add(8).saturating_add(padded);
+        if next <= offset {
+            break;
+        }
+        offset = next;
+    }
+    false
+}
+
+/// 校验本地文件魔数，与边缘网关与 C++ 打包层保持 100% 同构
+pub(super) fn matches_feedback_media_magic(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n",
+        "image/jpeg" => bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF,
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "image/gif" => bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a"),
+        "video/mp4" => {
+            if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+                return false;
+            }
+            let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+            if box_size == 1 {
+                bytes.len() >= 16
+            } else {
+                box_size == 0 || (box_size >= 8 && box_size <= bytes.len())
+            }
+        }
+        "video/webm" => bytes.len() >= 4 && bytes[0..4] == [0x1A, 0x45, 0xDF, 0xA3],
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum FeedbackLoadedMedia {
+    Image {
+        uri: String,
+        name: String,
+        size: u64,
+    },
+    Clip(FeedbackClipItem),
+}
+
+/// 从本地路径读取图片或短录屏并编码为 Data URI（支持 PNG/JPG/WebP/GIF/MP4/WebM，单文件 <= 5 MB）
+pub(super) fn load_local_media_as_data_uri(path: &Path) -> Result<FeedbackLoadedMedia, String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -737,40 +721,76 @@ pub(super) fn load_local_image_as_data_uri(path: &Path) -> Result<(String, Strin
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
-        "bmp" => "image/bmp",
         "gif" => "image/gif",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
         _ => {
             return Err(i18n::t_or_str(
                 "",
-                "仅支持 PNG / JPG / WebP / BMP / GIF 格式的图片文件",
-                "Only PNG, JPG, WebP, BMP, and GIF image files are supported",
+                "仅支持 PNG / JPG / WebP 截图，以及 GIF / MP4 / WebM 短录屏",
+                "Only PNG, JPG, WebP images and GIF, MP4, WebM short clips are supported",
             ))
         }
     };
     let bytes = std::fs::read(path).map_err(|_| {
         i18n::t_or_str(
             "",
-            "无法读取该图片文件，请检查路径权限",
-            "Failed to read the image file; please check path permissions",
+            "无法读取该文件，请检查路径权限",
+            "Failed to read the file; please check path permissions",
         )
     })?;
     if bytes.is_empty() {
-        return Err(i18n::t_or_str("", "图片文件为空，无法附加", "Image file is empty and cannot be attached"));
-    }
-    if bytes.len() > FEEDBACK_MAX_IMAGE_BYTES {
         return Err(i18n::t_or_str(
             "",
-            "所选图片超过 6 MB 上限，请压缩或裁剪后再附加",
-            "Selected image exceeds the 6 MB limit; please compress or crop it first",
+            "所选文件为空，无法附加",
+            "Selected file is empty and cannot be attached",
         ));
     }
+    let is_clip = is_clip_mime(mime) || (mime == "image/webp" && is_animated_webp_bytes(&bytes));
+    let single_limit = if is_clip {
+        FEEDBACK_MAX_CLIP_BYTES
+    } else {
+        FEEDBACK_MAX_IMAGE_BYTES
+    };
+    if bytes.len() > single_limit {
+        return Err(if is_clip {
+            i18n::t_or_str(
+                "",
+                "所选短录屏超过 5 MB 上限，建议压短至 10~15 秒或转为 GIF / WebP 后再粘贴",
+                "Selected video/clip exceeds the 5 MB limit; trim it to 10-15s or convert to GIF/WebP first",
+            )
+        } else {
+            i18n::t_or_str(
+                "",
+                "所选图片超过 5 MB 上限，请压缩或裁剪后再附加",
+                "Selected image exceeds the 5 MB limit; please compress or crop it first",
+            )
+        });
+    }
+    if !matches_feedback_media_magic(mime, &bytes) {
+        return Err(i18n::t_or_str(
+            "",
+            "文件内容与扩展名不匹配或已损坏，无法附加",
+            "File content does not match its format or is corrupted",
+        ));
+    }
+    let default_name = if is_clip { "clip.gif" } else { "attachment.png" };
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("attachment.png")
+        .unwrap_or(default_name)
         .to_string();
     let sz = bytes.len() as u64;
     let uri = format!("data:{mime};base64,{}", encode_base64_standard(&bytes));
-    Ok((uri, name, sz))
+    if is_clip {
+        Ok(FeedbackLoadedMedia::Clip(FeedbackClipItem {
+            name,
+            size: sz,
+            data_uri: uri,
+            mime_type: mime.to_string(),
+            duration_sec: 0.0,
+        }))
+    } else {
+        Ok(FeedbackLoadedMedia::Image { uri, name, size: sz })
+    }
 }
-

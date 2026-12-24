@@ -2613,7 +2613,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 if (effectiveMid == PinWindow::MiddleClickAction::Close) {
                     self->close();
                 } else if (effectiveMid == PinWindow::MiddleClickAction::Fold) {
-                    self->toggleFold();
+                    const POINT midClientPt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                    self->toggleFold(self->m_folded ? nullptr : &midClientPt);
                 } else {
                     self->focusWindow();
                     self->resetScale();

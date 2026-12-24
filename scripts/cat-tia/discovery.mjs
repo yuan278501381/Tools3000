@@ -849,7 +849,7 @@ export function discoverAllUnits(projectRoot, { arch = 'x64', config = 'Release'
         ...walkFiles(path.join(projectRoot, 'scripts', 'cat-tia')),
         ...walkFiles(catTiaTestDir),
         path.join(projectRoot, 'scripts', 'WorkspaceLock.ps1'),
-        path.join(projectRoot, 'scripts', 'ReleasePromotion.ps1'),
+        path.join(projectRoot, 'scripts', 'ReleaseHelpers.ps1'),
         path.join(projectRoot, 'scripts', 'release.ps1'),
         path.join(projectRoot, 'scripts', 'test.ps1'),
       ].filter((p) => fs.existsSync(p));
