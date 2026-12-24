@@ -2365,6 +2365,26 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 横向自动滚动已到达右边界, frame={}",
             "[{}] Horizontal auto-scroll reached right boundary, frame={}"
         }},
+        {"已发起自定义数据目录冷迁移: mode={}, source={}, target={}", {
+            "[{}] 已发起自定义数据目录冷迁移: mode={}, source={}, target={}",
+            "[{}] Initiated custom data directory cold migration: mode={}, source={}, target={}"
+        }},
+        {"拉起自定义数据目录冷迁移子进程失败: err={}", {
+            "[{}] 拉起自定义数据目录冷迁移子进程失败: err={}",
+            "[{}] Failed to spawn custom data directory cold migration worker: err={}"
+        }},
+        {"自定义数据目录冷迁移完成: mode={}, target={}, files={}, bytes={}", {
+            "[{}] 自定义数据目录冷迁移完成: mode={}, target={}, files={}, bytes={}",
+            "[{}] Custom data directory cold migration completed: mode={}, target={}, files={}, bytes={}"
+        }},
+        {"自定义数据目录冷迁移失败: mode={}, errorCode={}, error={}", {
+            "[{}] 自定义数据目录冷迁移失败: mode={}, errorCode={}, error={}",
+            "[{}] Custom data directory cold migration failed: mode={}, errorCode={}, error={}"
+        }},
+        {"自定义数据目录当前不可用，已临时回退至默认目录: configured={}, active={}", {
+            "[{}] 自定义数据目录当前不可用，已临时回退至默认目录: configured={}, active={}",
+            "[{}] Configured custom data directory is unavailable; temporarily falling back to default directory: configured={}, active={}"
+        }},
     };
     return catalog;
 }

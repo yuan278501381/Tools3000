@@ -223,6 +223,76 @@ public static class Tools3000UninstallShellNotify {
 
 # 3. 默认清理全部个人数据；可用 -KeepPersonalData 明确保留
 if (-not $KeepPersonalData) {
+    # 3a. 若用户配置了 HKCU\Software\Tools3000\DataDir 自定义数据目录，仅按白名单安全清理托管条目并回收空目录
+    $CustomDataRegPath = "HKCU:\Software\Tools3000"
+    if (Test-Path -LiteralPath $CustomDataRegPath) {
+        $CustomDataDirRaw = (Get-ItemProperty -LiteralPath $CustomDataRegPath -Name "DataDir" -ErrorAction SilentlyContinue).DataDir
+        if (-not [string]::IsNullOrWhiteSpace($CustomDataDirRaw)) {
+            $CustomDir = $CustomDataDirRaw.Trim().Trim('"').Replace('/', '\').TrimEnd('\')
+            $IsSafeCustomDir = ($CustomDir.Length -gt 3) -and
+                               ($CustomDir -match '^[A-Za-z]:\\') -and
+                               (-not $CustomDir.StartsWith('\\'))
+            if ($IsSafeCustomDir) {
+                $ProtectedSubtrees = @(
+                    $env:SystemRoot,
+                    $env:ProgramFiles,
+                    ${env:ProgramFiles(x86)},
+                    $env:ProgramData
+                ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.TrimEnd('\') }
+                foreach ($Prot in $ProtectedSubtrees) {
+                    if ($CustomDir.Equals($Prot, [System.StringComparison]::OrdinalIgnoreCase) -or
+                        $CustomDir.StartsWith("$Prot\", [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $IsSafeCustomDir = $false
+                        break
+                    }
+                }
+                if ($IsSafeCustomDir -and -not [string]::IsNullOrWhiteSpace($env:USERPROFILE) -and
+                    $CustomDir.Equals($env:USERPROFILE.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $IsSafeCustomDir = $false
+                }
+            }
+            if ($IsSafeCustomDir -and (Test-Path -LiteralPath $CustomDir -PathType Container)) {
+                Write-CliLog "正在按白名单安全清理自定义数据目录: $CustomDir" "INFO"
+                $WhitelistedDirs = @(
+                    "config", "clipboard", "todo", "pins", "gestures", "translate", "ocr",
+                    "models", "cache", "backups", "logs", "exports", "crashdumps", "crashes",
+                    "temp", "search", "plugins", "history", "screenshots", "recordings",
+                    "thumbnails", "studio", "data", "stats", "locales", "updates", "feedback",
+                    "folder_indexes", "studio_recovery", "webview2_data"
+                )
+                $WhitelistedFiles = @(
+                    "tools3000.db", "tools3000.db.delta", "feedback_history.json",
+                    "search_history.json", "run_history.json", "todo_layout.json",
+                    "config.json", "config.json.bak", "launcher_frecency.json",
+                    "Run History.csv", "Search History.csv"
+                )
+                foreach ($Sub in $WhitelistedDirs) {
+                    $TargetSub = Join-Path $CustomDir $Sub
+                    if (Test-Path -LiteralPath $TargetSub) {
+                        Remove-Item -LiteralPath $TargetSub -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                }
+                foreach ($FileName in $WhitelistedFiles) {
+                    $TargetFile = Join-Path $CustomDir $FileName
+                    if (Test-Path -LiteralPath $TargetFile -PathType Leaf) {
+                        Remove-Item -LiteralPath $TargetFile -Force -ErrorAction SilentlyContinue
+                    }
+                }
+                $Remaining = @(Get-ChildItem -LiteralPath $CustomDir -Force -ErrorAction SilentlyContinue)
+                if ($Remaining.Count -eq 0) {
+                    Remove-Item -LiteralPath $CustomDir -Force -ErrorAction SilentlyContinue
+                }
+            } elseif (-not $IsSafeCustomDir) {
+                Write-CliLog "自定义数据目录指向受保护路径，已跳过目录清理: $CustomDir" "WARN"
+            }
+            Remove-ItemProperty -LiteralPath $CustomDataRegPath -Name "DataDir" -ErrorAction SilentlyContinue
+            $RegKeyObj = Get-Item -LiteralPath $CustomDataRegPath -ErrorAction SilentlyContinue
+            if ($RegKeyObj -and $RegKeyObj.SubKeyCount -eq 0 -and $RegKeyObj.ValueCount -eq 0) {
+                Remove-Item -LiteralPath $CustomDataRegPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     $PersonalDataDirs = @(
         (Join-Path $env:LOCALAPPDATA "Tools3000"),
         (Join-Path $env:APPDATA "Tools3000"),

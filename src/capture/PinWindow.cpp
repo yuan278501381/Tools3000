@@ -416,7 +416,8 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
                                              std::vector<MarkupElement> markupElements,
                                              bool autoStartLiveOcr,
                                              std::vector<PinOcrBlock> precomputedTextBlocks,
-                                             float initialScale) {
+                                             float initialScale,
+                                             bool activateOnShow) {
     if (image.empty()) return nullptr;
 
     auto pin = std::shared_ptr<PinWindow>(new PinWindow());
@@ -490,10 +491,12 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
         pin->m_ocrReady = true;
     }
 
-    ShowWindow(pin->m_hwnd, SW_SHOW);
+    ShowWindow(pin->m_hwnd, activateOnShow ? SW_SHOW : SW_SHOWNOACTIVATE);
     s_instances.push_back(pin);
     s_allHidden = false;
-    pin->focusWindow();
+    if (activateOnShow) {
+        pin->focusWindow();
+    }
     pin->render();
     syncPinZOrderPool(pin->m_hwnd);
     refreshGroupBar();
@@ -2557,7 +2560,10 @@ std::shared_ptr<PinWindow> PinWindow::createWithAutoFit(
     const POINT* refPt,
     const CaptureRegion* preferredRegion,
     int padX,
-    int padY) {
+    int padY,
+    const RECT* avoidRect,
+    int cascadeIndex,
+    bool activateOnShow) {
     if (image.empty()) return nullptr;
     POINT cursorPt{};
     if (refPt) {
@@ -2565,8 +2571,15 @@ std::shared_ptr<PinWindow> PinWindow::createWithAutoFit(
     } else {
         GetCursorPos(&cursorPt);
     }
+    const bool hasAvoidRect =
+        avoidRect && (avoidRect->right > avoidRect->left) && (avoidRect->bottom > avoidRect->top);
     POINT monitorRefPt = cursorPt;
-    if (preferredRegion && preferredRegion->width > 0 && preferredRegion->height > 0) {
+    if (hasAvoidRect) {
+        monitorRefPt = POINT{
+            (avoidRect->left + avoidRect->right) / 2,
+            (avoidRect->top + avoidRect->bottom) / 2
+        };
+    } else if (preferredRegion && preferredRegion->width > 0 && preferredRegion->height > 0) {
         monitorRefPt = POINT{
             preferredRegion->x + preferredRegion->width / 2,
             preferredRegion->y + preferredRegion->height / 2
@@ -2577,14 +2590,26 @@ std::shared_ptr<PinWindow> PinWindow::createWithAutoFit(
     const CaptureRegion* effectiveRegion = fit.fitted ? nullptr : preferredRegion;
     const int effectivePadX = fit.fitted ? 0 : padX;
     const int effectivePadY = fit.fitted ? 0 : padY;
-    const POINT spawnPos = calculateSmartSpawnPosition(
-        fit.targetWidth, fit.targetHeight, &cursorPt, effectiveRegion, effectivePadX, effectivePadY);
+    POINT spawnPos{};
+    if (hasAvoidRect || cascadeIndex >= 0) {
+        HMONITOR mon = hasAvoidRect
+            ? MonitorFromRect(avoidRect, MONITOR_DEFAULTTONEAREST)
+            : MonitorFromPoint(monitorRefPt, MONITOR_DEFAULTTONEAREST);
+        const RECT work = tools3000::core::dpi::workArea(mon);
+        const float dpiScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
+        const RECT safeAvoid = hasAvoidRect ? *avoidRect : RECT{0, 0, 0, 0};
+        spawnPos = computeCascadedPinOrigin(
+            fit.targetWidth, fit.targetHeight, work, safeAvoid, cascadeIndex, dpiScale);
+    } else {
+        spawnPos = calculateSmartSpawnPosition(
+            fit.targetWidth, fit.targetHeight, &cursorPt, effectiveRegion, effectivePadX, effectivePadY);
+    }
     auto pin = create(
         image, spawnPos.x, spawnPos.y,
         /*cardCornerRadius=*/0.0f, /*sourceText=*/{},
         /*cleanBaseImage=*/{}, /*markupElements=*/{},
         /*autoStartLiveOcr=*/true, /*precomputedTextBlocks=*/{},
-        fit.scale);
+        fit.scale, activateOnShow);
     if (pin && fit.fitted) {
         pin->showAutoFitHudBadge();
         LOG_INFO("PinWindow: auto-fitted oversized pin ({}x{} -> {}x{}, scale={:.3f})",
@@ -2788,14 +2813,21 @@ POINT PinWindow::calculateSmartSpawnPosition(int imageWidth, int imageHeight, co
     return spawnPos;
 }
 
-std::shared_ptr<PinWindow> PinWindow::createFromText(const std::wstring& text) {
+std::shared_ptr<PinWindow> PinWindow::createFromText(const std::wstring& text,
+                                                     const RECT* avoidRect,
+                                                     int cascadeIndex,
+                                                     bool activateOnShow) {
     if (text.empty()) return nullptr;
     const size_t firstNonWs = text.find_first_not_of(L" \t\r\n");
     if (firstNonWs == std::wstring::npos) return nullptr;
 
+    const bool hasAvoidRect =
+        avoidRect && (avoidRect->right > avoidRect->left) && (avoidRect->bottom > avoidRect->top);
     POINT pt{};
     GetCursorPos(&pt);
-    HMONITOR curMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    HMONITOR curMon = hasAvoidRect
+        ? MonitorFromRect(avoidRect, MONITOR_DEFAULTTONEAREST)
+        : MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     const float monScale = std::clamp(tools3000::core::WinUtils::getUiScaleForMonitor(curMon), 1.0f, 3.5f);
 
     cv::Mat img;
@@ -2826,29 +2858,40 @@ std::shared_ptr<PinWindow> PinWindow::createFromText(const std::wstring& text) {
     }
     if (img.empty()) return nullptr;
 
+    const POINT fitRefPt = hasAvoidRect
+        ? POINT{(avoidRect->left + avoidRect->right) / 2, (avoidRect->top + avoidRect->bottom) / 2}
+        : pt;
     const PinAutoFitResult fit = resolveAutoFitForMonitor(
-        img.cols, img.rows, &pt, PinSpawnOrigin::TextCard);
+        img.cols, img.rows, &fitRefPt, PinSpawnOrigin::TextCard);
 
-    PinSpawnInput spawnIn;
-    spawnIn.imageWidth = fit.targetWidth;
-    spawnIn.imageHeight = fit.targetHeight;
-    spawnIn.cursor = pt;
-    spawnIn.workArea = tools3000::core::dpi::workArea(curMon);
-    spawnIn.virtualScreen = RECT{
-        GetSystemMetrics(SM_XVIRTUALSCREEN),
-        GetSystemMetrics(SM_YVIRTUALSCREEN),
-        GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
-        GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)
-    };
-    spawnIn.stackVerticallyOnIntersect = true;
-    spawnIn.stackGap = tools3000::core::dpi::scaleMetric(8, monScale);
-    for (const auto& pin : s_instances) {
-        if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindowVisible(pin->m_hwnd)) continue;
-        RECT rc{};
-        GetWindowRect(pin->m_hwnd, &rc);
-        spawnIn.existingPins.push_back(rc);
+    POINT spawnPos{};
+    if (hasAvoidRect || cascadeIndex >= 0) {
+        const RECT safeAvoid = hasAvoidRect ? *avoidRect : RECT{0, 0, 0, 0};
+        spawnPos = computeCascadedPinOrigin(
+            fit.targetWidth, fit.targetHeight,
+            tools3000::core::dpi::workArea(curMon), safeAvoid, cascadeIndex, monScale);
+    } else {
+        PinSpawnInput spawnIn;
+        spawnIn.imageWidth = fit.targetWidth;
+        spawnIn.imageHeight = fit.targetHeight;
+        spawnIn.cursor = pt;
+        spawnIn.workArea = tools3000::core::dpi::workArea(curMon);
+        spawnIn.virtualScreen = RECT{
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)
+        };
+        spawnIn.stackVerticallyOnIntersect = true;
+        spawnIn.stackGap = tools3000::core::dpi::scaleMetric(8, monScale);
+        for (const auto& pin : s_instances) {
+            if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindowVisible(pin->m_hwnd)) continue;
+            RECT rc{};
+            GetWindowRect(pin->m_hwnd, &rc);
+            spawnIn.existingPins.push_back(rc);
+        }
+        spawnPos = PinSpawnCalculator::calculate(spawnIn);
     }
-    const POINT spawnPos = PinSpawnCalculator::calculate(spawnIn);
 
     std::vector<PinOcrBlock> preBlocks;
     preBlocks.reserve(cardTextBlocks.size());
@@ -2865,7 +2908,7 @@ std::shared_ptr<PinWindow> PinWindow::createFromText(const std::wstring& text) {
     LOG_INFO_L("文本贴图：{}x{} @ ({},{})", "Text pin: {}x{} @ ({},{})",
                img.cols, img.rows, spawnPos.x, spawnPos.y);
     auto pin = create(img, spawnPos.x, spawnPos.y, cardCornerRadius, std::move(cardSourceText),
-                      {}, {}, true, std::move(preBlocks), fit.scale);
+                      {}, {}, true, std::move(preBlocks), fit.scale, activateOnShow);
     if (pin && fit.fitted) {
         pin->showAutoFitHudBadge();
     }

@@ -1741,107 +1741,439 @@ pub fn recognize_sandbox_stroke(points: &[(f32, f32)], min_segment_px: f32) -> S
         .join("-")
 }
 
-/// 渲染交互式手势练习沙盒 GPU 画布（支持自定义配色、线宽、描边、光晕与隐形轨迹预览）
+/// 填充平滑圆角矩形（用于微缩桌面应用窗口轮廓与任务栏）
+fn paint_rounded_rect_fill(
+    window: &mut Window,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    color: Hsla,
+) {
+    if w <= 0.5 || h <= 0.5 || color.a <= 0.003 {
+        return;
+    }
+    let rad = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    let k = rad * 0.5522848;
+    let mut pb = PathBuilder::fill();
+    pb.move_to(point(px(x + rad), px(y)));
+    pb.line_to(point(px(x + w - rad), px(y)));
+    if rad > 0.1 {
+        pb.cubic_bezier_to(
+            point(px(x + w), px(y + rad)),
+            point(px(x + w - rad + k), px(y)),
+            point(px(x + w), px(y + rad - k)),
+        );
+    }
+    pb.line_to(point(px(x + w), px(y + h - rad)));
+    if rad > 0.1 {
+        pb.cubic_bezier_to(
+            point(px(x + w - rad), px(y + h)),
+            point(px(x + w), px(y + h - rad + k)),
+            point(px(x + w - rad + k), px(y + h)),
+        );
+    }
+    pb.line_to(point(px(x + rad), px(y + h)));
+    if rad > 0.1 {
+        pb.cubic_bezier_to(
+            point(px(x), px(y + h - rad)),
+            point(px(x + rad - k), px(y + h)),
+            point(px(x), px(y + h - rad + k)),
+        );
+    }
+    pb.line_to(point(px(x), px(y + rad)));
+    if rad > 0.1 {
+        pb.cubic_bezier_to(
+            point(px(x + rad), px(y)),
+            point(px(x), px(y + rad - k)),
+            point(px(x + rad - k), px(y)),
+        );
+    }
+    pb.close();
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// 描边平滑圆角矩形
+fn paint_rounded_rect_stroke(
+    window: &mut Window,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    stroke_w: f32,
+    color: Hsla,
+) {
+    if w <= 0.5 || h <= 0.5 || color.a <= 0.003 {
+        return;
+    }
+    let rad = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    let k = rad * 0.5522848;
+    let mut pb = stroke_round(stroke_w);
+    pb.move_to(point(px(x + rad), px(y)));
+    pb.line_to(point(px(x + w - rad), px(y)));
+    if rad > 0.1 {
+        pb.cubic_bezier_to(
+            point(px(x + w), px(y + rad)),
+            point(px(x + w - rad + k), px(y)),
+            point(px(x + w), px(y + rad - k)),
+        );
+    }
+    pb.line_to(point(px(x + w), px(y + h - rad)));
+    if rad > 0.1 {
+        pb.cubic_bezier_to(
+            point(px(x + w - rad), px(y + h)),
+            point(px(x + w), px(y + h - rad + k)),
+            point(px(x + w - rad + k), px(y + h)),
+        );
+    }
+    pb.line_to(point(px(x + rad), px(y + h)));
+    if rad > 0.1 {
+        pb.cubic_bezier_to(
+            point(px(x), px(y + h - rad)),
+            point(px(x + rad - k), px(y + h)),
+            point(px(x), px(y + h - rad + k)),
+        );
+    }
+    pb.line_to(point(px(x), px(y + rad)));
+    if rad > 0.1 {
+        pb.cubic_bezier_to(
+            point(px(x + rad), px(y)),
+            point(px(x), px(y + rad - k)),
+            point(px(x + rad - k), px(y)),
+        );
+    }
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// 绘制真实微缩桌面语境（柔和主题壁纸微光 + 拟真半透明应用窗口顶栏与圆角轮廓 + 微缩任务栏）
+fn paint_mini_desktop_backdrop(
+    window: &mut Window,
+    x0: f32,
+    y0: f32,
+    w: f32,
+    h: f32,
+    dark_bg: bool,
+    pal: GpuiPalette,
+) {
+    // 1. 柔和双源主题壁纸微光（零位图纯矢量多层叠韵，告别纯灰/纯黑测试盒）
+    let accent = pal.accent;
+    let secondary_h = (accent.h + 0.10) % 1.0;
+    let glow_a_base = if dark_bg { 0.042 } else { 0.028 };
+    let glow_b_base = if dark_bg { 0.032 } else { 0.020 };
+    for step in 0..5 {
+        let frac = 1.0 - step as f32 * 0.17;
+        let r_a = (w.min(h) * 0.72 * frac).max(16.0);
+        paint_circle_fill(
+            window,
+            x0 + w * 0.18,
+            y0 + h * 0.16,
+            r_a,
+            hsla(accent.h, (accent.s * 0.85).min(0.9), if dark_bg { 0.56 } else { 0.62 }, glow_a_base),
+        );
+        let r_b = (w.min(h) * 0.62 * frac).max(14.0);
+        paint_circle_fill(
+            window,
+            x0 + w * 0.84,
+            y0 + h * 0.80,
+            r_b,
+            hsla(secondary_h, (accent.s * 0.65).min(0.75), if dark_bg { 0.52 } else { 0.66 }, glow_b_base),
+        );
+    }
+
+    // 2. 拟真半透明现代桌面应用窗口（居中展示真实软件工作区语境）
+    let taskbar_h = 15.0f32.min(h * 0.085);
+    let win_w = (w * 0.74).clamp(180.0, 560.0).min((w - 28.0).max(80.0));
+    let win_h = (h - taskbar_h - 32.0).clamp(96.0, 178.0);
+    let wx = x0 + (w - win_w) * 0.5;
+    let wy = y0 + ((h - taskbar_h - win_h) * 0.44).max(12.0);
+    let title_h = 24.0f32;
+
+    // 轻盈窗口底层投影
+    paint_rounded_rect_fill(
+        window,
+        wx,
+        wy + 4.0,
+        win_w,
+        win_h,
+        10.0,
+        hsla(0.0, 0.0, 0.0, if dark_bg { 0.34 } else { 0.07 }),
+    );
+    // 半透明窗口主壳
+    let win_bg = if dark_bg {
+        hsla(222.0 / 360.0, 0.18, 0.15, 0.86)
+    } else {
+        hsla(0.0, 0.0, 1.0, 0.84)
+    };
+    let win_border = if dark_bg {
+        hsla(0.0, 0.0, 1.0, 0.11)
+    } else {
+        hsla(220.0 / 360.0, 0.20, 0.25, 0.11)
+    };
+    paint_rounded_rect_fill(window, wx, wy, win_w, win_h, 10.0, win_bg);
+    paint_rounded_rect_stroke(window, wx, wy, win_w, win_h, 10.0, 1.0, win_border);
+
+    // 窗口顶栏与底部分隔线
+    let bar_bg = if dark_bg {
+        hsla(0.0, 0.0, 1.0, 0.035)
+    } else {
+        hsla(220.0 / 360.0, 0.25, 0.50, 0.045)
+    };
+    paint_rounded_rect_fill(window, wx + 1.0, wy + 1.0, win_w - 2.0, title_h, 9.0, bar_bg);
+    let div_col = if dark_bg {
+        hsla(0.0, 0.0, 1.0, 0.07)
+    } else {
+        hsla(220.0 / 360.0, 0.20, 0.30, 0.08)
+    };
+    paint_polyline_round(
+        window,
+        0.0,
+        0.0,
+        &[(wx + 1.0, wy + title_h), (wx + win_w - 1.0, wy + title_h)],
+        1.0,
+        div_col,
+    );
+
+    // 顶栏左侧：精简标签页胶囊；右侧：克制窗口控制微标
+    let tab_bg = if dark_bg {
+        hsla(0.0, 0.0, 1.0, 0.08)
+    } else {
+        hsla(0.0, 0.0, 1.0, 0.90)
+    };
+    paint_rounded_rect_fill(window, wx + 10.0, wy + 6.0, 62.0, 12.0, 4.0, tab_bg);
+    paint_rounded_rect_fill(
+        window,
+        wx + 78.0,
+        wy + 7.5,
+        44.0,
+        9.0,
+        3.5,
+        if dark_bg { hsla(0.0, 0.0, 1.0, 0.04) } else { hsla(220.0 / 360.0, 0.16, 0.40, 0.06) },
+    );
+    let ctrl_col = if dark_bg {
+        hsla(0.0, 0.0, 1.0, 0.24)
+    } else {
+        hsla(220.0 / 360.0, 0.18, 0.32, 0.26)
+    };
+    for i in 0..3 {
+        let cx_d = wx + win_w - 14.0 - i as f32 * 13.0;
+        paint_circle_fill(window, cx_d, wy + title_h * 0.5, 2.2, ctrl_col);
+    }
+
+    // 窗口内部左侧迷你导航与右侧克制文档骨架（低对比，绝不干扰前景手势轨迹）
+    let side_w = (win_w * 0.22).clamp(48.0, 96.0);
+    paint_polyline_round(
+        window,
+        0.0,
+        0.0,
+        &[(wx + side_w, wy + title_h + 1.0), (wx + side_w, wy + win_h - 2.0)],
+        1.0,
+        div_col,
+    );
+    let skel_a = if dark_bg {
+        hsla(0.0, 0.0, 1.0, 0.065)
+    } else {
+        hsla(220.0 / 360.0, 0.20, 0.35, 0.075)
+    };
+    let skel_b = if dark_bg {
+        hsla(0.0, 0.0, 1.0, 0.038)
+    } else {
+        hsla(220.0 / 360.0, 0.20, 0.35, 0.045)
+    };
+    for r in 0..4 {
+        let ry = wy + title_h + 12.0 + r as f32 * 16.0;
+        if ry + 7.0 < wy + win_h - 8.0 {
+            let rw = side_w - 20.0 - (r % 2) as f32 * 10.0;
+            paint_rounded_rect_fill(
+                window,
+                wx + 10.0,
+                ry,
+                rw.max(16.0),
+                6.0,
+                3.0,
+                if r == 0 { with_alpha(accent, if dark_bg { 0.22 } else { 0.16 }) } else { skel_a },
+            );
+        }
+    }
+    let body_x = wx + side_w + 14.0;
+    let body_w = (win_w - side_w - 28.0).max(40.0);
+    for (idx, frac) in [0.46f32, 0.88, 0.72, 0.60].iter().enumerate() {
+        let ry = wy + title_h + 14.0 + idx as f32 * 18.0;
+        if ry + 8.0 < wy + win_h - 10.0 {
+            paint_rounded_rect_fill(
+                window,
+                body_x,
+                ry,
+                body_w * *frac,
+                if idx == 0 { 8.0 } else { 6.0 },
+                3.0,
+                if idx == 0 { skel_a } else { skel_b },
+            );
+        }
+    }
+
+    // 3. 底部微缩任务栏条
+    let tb_y = y0 + h - taskbar_h;
+    let tb_bg = if dark_bg {
+        hsla(222.0 / 360.0, 0.20, 0.10, 0.72)
+    } else {
+        hsla(0.0, 0.0, 1.0, 0.70)
+    };
+    paint_rounded_rect_fill(window, x0, tb_y, w, taskbar_h, 0.0, tb_bg);
+    paint_polyline_round(
+        window,
+        0.0,
+        0.0,
+        &[(x0, tb_y), (x0 + w, tb_y)],
+        1.0,
+        div_col,
+    );
+    let icon_gap = 12.0f32;
+    let start_ix = x0 + w * 0.5 - icon_gap * 1.5;
+    for i in 0..4 {
+        let ic = if i == 0 {
+            with_alpha(accent, if dark_bg { 0.78 } else { 0.72 })
+        } else {
+            ctrl_col
+        };
+        paint_rounded_rect_fill(
+            window,
+            start_ix + i as f32 * icon_gap - 3.5,
+            tb_y + (taskbar_h - 6.0) * 0.5,
+            7.0,
+            6.0,
+            2.0,
+            ic,
+        );
+    }
+}
+
+/// 生成「效果预览」态居中平滑 L 形 (`D-R`) 示范轨迹（自动适配画布尺寸，保证位于微缩应用窗口中央）
+pub fn build_desktop_demo_stroke_points(w: f32, h: f32) -> Vec<(f32, f32)> {
+    let raw = build_refined_stroke_points(&[(0.0, 1.0), (1.0, 0.0)]);
+    let demo_w = (w * 0.34).clamp(110.0, 220.0);
+    let demo_h = (h * 0.42).clamp(72.0, 118.0);
+    let off_x = (w - demo_w) * 0.46;
+    let off_y = (h - demo_h) * 0.42;
+    fit_polyline_to_box_insets(&raw, demo_w, demo_h, 8.0, 8.0, 8.0, 8.0)
+        .into_iter()
+        .map(|(x, y)| (x + off_x, y + off_y))
+        .collect()
+}
+
+/// 绘制核心轨迹（光晕 + 可选高对比外描边 + 圆帽抗锯齿主轨 + 起点同心锚点 + 终点方向箭头）
+fn paint_styled_trail_polyline(
+    window: &mut Window,
+    x0: f32,
+    y0: f32,
+    points: &[(f32, f32)],
+    style: SandboxTrailStyle,
+    pal: GpuiPalette,
+) {
+    if points.len() < 2 {
+        return;
+    }
+    let anchor_core = if style.dark_bg {
+        Hsla::from(rgb(0x161B26))
+    } else {
+        Hsla::from(rgb(0xFFFFFF))
+    };
+    let stroke_w = style.stroke_width.clamp(1.0, 12.0);
+    let outline_w = style.outline_width.clamp(0.0, 4.0);
+    let start = points[0];
+    let sx = x0 + start.0;
+    let sy = y0 + start.1;
+    let (_, end_pt, end_tan) = sample_polyline_progress_with_tangent(points, 1.0);
+    let ex = x0 + end_pt.0;
+    let ey = y0 + end_pt.1;
+
+    if style.show_trail {
+        paint_polyline_round(
+            window,
+            x0,
+            y0,
+            points,
+            (stroke_w * 2.4).max(stroke_w + 5.0),
+            style.glow_color,
+        );
+        if outline_w > 0.1 {
+            paint_polyline_round(
+                window,
+                x0,
+                y0,
+                points,
+                stroke_w + outline_w * 2.0,
+                style.outline_color,
+            );
+        }
+        paint_polyline_round(window, x0, y0, points, stroke_w, style.stroke_color);
+        let sr = (stroke_w * 0.75 + 2.6).clamp(3.6, 7.5);
+        paint_circle_fill(window, sx, sy, sr, anchor_core);
+        paint_ring_smooth(window, sx, sy, sr, 1.7, style.stroke_color);
+        let arrow_arm = (stroke_w * 1.55 + 4.2).clamp(6.0, 13.0);
+        paint_circle_fill(window, ex, ey, sr * 1.45, style.glow_color);
+        paint_directional_arrowhead(
+            window,
+            ex,
+            ey,
+            end_tan,
+            arrow_arm,
+            stroke_w.clamp(2.0, 5.5),
+            style.stroke_color,
+        );
+    } else {
+        let faint = with_alpha(pal.accent, if style.dark_bg { 0.28 } else { 0.22 });
+        paint_polyline_round(window, x0, y0, points, 1.8, faint);
+        paint_circle_fill(window, sx, sy, 3.0, faint);
+        paint_circle_fill(window, ex, ey, 3.2, with_alpha(pal.accent, 0.45));
+    }
+}
+
+/// 渲染现代「微缩桌面双态预览与试画舞台」GPU 画布：
+/// - `preview_demo == true` 时在拟真半透明应用窗口上渲染平滑 C1 圆角 `↓ →` 示范轨迹与起止方向箭头；
+/// - `preview_demo == false` 时在同一微缩桌面语境上实时绘制用户自由试画轨迹并回写画布原点。
+pub fn paint_gesture_desktop_stage_canvas(
+    points: Vec<(f32, f32)>,
+    preview_demo: bool,
+    style: SandboxTrailStyle,
+    origin_cell: Rc<Cell<(f32, f32)>>,
+    pal: GpuiPalette,
+) -> impl IntoElement {
+    canvas(
+        |_bounds, _w, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window, _cx| {
+            let x0 = f32::from(bounds.origin.x);
+            let y0 = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width).max(64.0);
+            let h = f32::from(bounds.size.height).max(64.0);
+            origin_cell.set((x0, y0));
+
+            paint_mini_desktop_backdrop(window, x0, y0, w, h, style.dark_bg, pal);
+
+            if preview_demo {
+                let demo_pts = build_desktop_demo_stroke_points(w, h);
+                paint_styled_trail_polyline(window, x0, y0, &demo_pts, style, pal);
+            } else {
+                paint_styled_trail_polyline(window, x0, y0, &points, style, pal);
+            }
+        },
+    )
+    .size_full()
+}
+
+/// 渲染交互式手势练习沙盒 GPU 画布（向后兼容包装，复用微缩桌面双态舞台）
 pub fn paint_sandbox_trail_canvas(
     points: Vec<(f32, f32)>,
     style: SandboxTrailStyle,
     origin_cell: Rc<Cell<(f32, f32)>>,
     pal: GpuiPalette,
 ) -> impl IntoElement {
-    let dot_col = if style.dark_bg {
-        hsla(0.0, 0.0, 1.0, 0.085)
-    } else {
-        hsla(220.0 / 360.0, 0.24, 0.44, 0.13)
-    };
-    let anchor_core = if style.dark_bg {
-        Hsla::from(rgb(0x16171B))
-    } else {
-        Hsla::from(rgb(0xF8FAFC))
-    };
-
-    canvas(
-        |_bounds, _w, _cx| (),
-        move |bounds: Bounds<Pixels>, _, window, _cx| {
-            let x0 = f32::from(bounds.origin.x);
-            let y0 = f32::from(bounds.origin.y);
-            let w = f32::from(bounds.size.width).max(32.0);
-            let h = f32::from(bounds.size.height).max(32.0);
-            origin_cell.set((x0, y0));
-
-            // 均匀工作室点阵背景
-            let step = 22.0f32;
-            let cols = ((w / step).floor() as usize).clamp(4, 48);
-            let rows = ((h / step).floor() as usize).clamp(3, 20);
-            for r in 0..rows {
-                let py = y0 + (r as f32 + 0.5) * (h / rows as f32);
-                for c in 0..cols {
-                    let px_c = x0 + (c as f32 + 0.5) * (w / cols as f32);
-                    paint_circle_fill(window, px_c, py, 1.0, dot_col);
-                }
-            }
-
-            if points.len() < 2 {
-                return;
-            }
-
-            let stroke_w = style.stroke_width.clamp(1.0, 12.0);
-            let outline_w = style.outline_width.clamp(0.0, 4.0);
-            let start = points[0];
-            let sx = x0 + start.0;
-            let sy = y0 + start.1;
-            let (_, end_pt, end_tan) = sample_polyline_progress_with_tangent(&points, 1.0);
-            let ex = x0 + end_pt.0;
-            let ey = y0 + end_pt.1;
-
-            if style.show_trail {
-                // 1. 柔和外光晕
-                paint_polyline_round(
-                    window,
-                    x0,
-                    y0,
-                    &points,
-                    (stroke_w * 2.4).max(stroke_w + 5.0),
-                    style.glow_color,
-                );
-                // 2. 可选高对比外描边
-                if outline_w > 0.1 {
-                    paint_polyline_round(
-                        window,
-                        x0,
-                        y0,
-                        &points,
-                        stroke_w + outline_w * 2.0,
-                        style.outline_color,
-                    );
-                }
-                // 3. 抗锯齿圆帽主轨迹
-                paint_polyline_round(window, x0, y0, &points, stroke_w, style.stroke_color);
-                // 4. 起点同心锚点
-                let sr = (stroke_w * 0.75 + 2.6).clamp(3.6, 7.5);
-                paint_circle_fill(window, sx, sy, sr, anchor_core);
-                paint_ring_smooth(window, sx, sy, sr, 1.7, style.stroke_color);
-                // 5. 终点方向箭头 + 柔光笔尖
-                let arrow_arm = (stroke_w * 1.55 + 4.2).clamp(6.0, 13.0);
-                paint_circle_fill(window, ex, ey, sr * 1.45, style.glow_color);
-                paint_directional_arrowhead(
-                    window,
-                    ex,
-                    ey,
-                    end_tan,
-                    arrow_arm,
-                    stroke_w.clamp(2.0, 5.5),
-                    style.stroke_color,
-                );
-            } else {
-                // 隐形手势模式：极轻柔参考淡线提示当前笔迹
-                let faint = with_alpha(pal.accent, if style.dark_bg { 0.24 } else { 0.18 });
-                paint_polyline_round(window, x0, y0, &points, 1.8, faint);
-                paint_circle_fill(window, sx, sy, 3.0, faint);
-                paint_circle_fill(window, ex, ey, 3.2, with_alpha(pal.accent, 0.42));
-            }
-        },
-    )
-    .size_full()
+    paint_gesture_desktop_stage_canvas(points, false, style, origin_cell, pal)
 }
 
 #[cfg(test)]
@@ -2078,5 +2410,17 @@ mod tests {
             classify_stroke_stage_layout(mid_r_l.trigger_button, mid_r_l.suffix),
             StrokeStageLayout::LeadingTriggerStrokeAndSuffix
         );
+    }
+
+    #[test]
+    fn desktop_demo_stroke_stays_centered_inside_stage_bounds() {
+        let pts = build_desktop_demo_stroke_points(680.0, 240.0);
+        assert!(pts.len() >= 4);
+        for &(x, y) in &pts {
+            assert!(x > 40.0 && x < 640.0, "demo x out of stage: {x}");
+            assert!(y > 20.0 && y < 220.0, "demo y out of stage: {y}");
+        }
+        assert!(pts.last().unwrap().0 > pts.first().unwrap().0);
+        assert!(pts.last().unwrap().1 > pts.first().unwrap().1);
     }
 }

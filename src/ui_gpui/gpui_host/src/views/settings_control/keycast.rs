@@ -3,6 +3,74 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
+use crate::ui_primitives::collapsible_section_card;
+use tools3000_settings_model::SettingsViewMode;
+
+/// 按键回显精选外观预设（一键批量下发背景/文字/修饰键颜色与透明度）
+struct KeycastStylePreset {
+    id: &'static str,
+    name: String,
+    desc: String,
+    bg: &'static str,
+    text: &'static str,
+    mod_bg: &'static str,
+    mod_text: &'static str,
+    opacity: i64,
+    mod_opacity: i64,
+}
+
+fn keycast_style_presets() -> [KeycastStylePreset; 4] {
+    [
+        KeycastStylePreset {
+            id: "dark_classic",
+            name: i18n::t_or_str("", "深色经典", "Dark Classic"),
+            desc: i18n::t_or_str("", "深邃半透炭黑胶囊，百搭全场景", "Sleek dark frosted capsule for any background"),
+            bg: "#1c1c22",
+            text: "#FFFFFF",
+            mod_bg: "auto",
+            mod_text: "auto",
+            opacity: 80,
+            mod_opacity: 50,
+        },
+        KeycastStylePreset {
+            id: "light_frosted",
+            name: i18n::t_or_str("", "浅色磨砂", "Light Frosted"),
+            desc: i18n::t_or_str("", "清透浅白胶囊配深墨字，浅色界面清爽", "Crisp light capsule with ink text for bright desktops"),
+            bg: "#F8FAFC",
+            text: "#0F172A",
+            mod_bg: "auto",
+            mod_text: "auto",
+            opacity: 92,
+            mod_opacity: 85,
+        },
+        KeycastStylePreset {
+            id: "theme_follow",
+            name: i18n::t_or_str("", "主题跟随", "Theme Accent"),
+            desc: i18n::t_or_str("", "文字与修饰键自动同步当前主题强调色", "Syncs keycap and modifier tint with your app accent"),
+            bg: "#141824",
+            text: "auto",
+            mod_bg: "auto",
+            mod_text: "auto",
+            opacity: 84,
+            mod_opacity: 60,
+        },
+        KeycastStylePreset {
+            id: "high_contrast",
+            name: i18n::t_or_str("", "高对比演示", "High-Contrast Stage"),
+            desc: i18n::t_or_str("", "醒目琥珀黄黑撞色，大屏投屏远距清晰", "Bold amber-on-obsidian contrast for large-screen demos"),
+            bg: "#0B0D12",
+            text: "#FACC15",
+            mod_bg: "#F59E0B",
+            mod_text: "#0B0D12",
+            opacity: 94,
+            mod_opacity: 92,
+        },
+    ]
+}
+
+const KEYCAST_QUICK_COLORS: &[&str] = &[
+    "auto", "#1c1c22", "#F8FAFC", "#0F172A", "#FFFFFF", "#3B82F6", "#10B981", "#F59E0B", "#F43F5E",
+];
 
 impl SettingsAppView {
     // ═════════════════════════════════════════════════════════════════════════
@@ -279,7 +347,21 @@ impl SettingsAppView {
                 )
         };
 
-        elevated_card(pal)
+        let first_anim = kdom
+            .and_then(|v| v.get("firstKeyAnim"))
+            .and_then(Value::as_str)
+            .unwrap_or("slide")
+            .to_string();
+        let row_cascade = kdom
+            .and_then(|v| v.get("rowCascadeAnim"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let exit_drift = kdom
+            .and_then(|v| v.get("exitDriftAnim"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        let stage_card = elevated_card(pal)
             .p(px(16.0))
             .gap(px(12.0))
             // 顶栏标题 + 桌面测试 + 恢复默认
@@ -383,7 +465,7 @@ impl SettingsAppView {
                     );
                 aluminum_monitor_mockup(mon_w, mon_h, caption, screen_body, pal)
             })
-            // 实时视觉参数摘要（已移除冗余 6 方位重复芯片栏，直接点选上方虚拟显示器方位点切换）
+            // 实时视觉参数摘要
             .child(
                 h_dir()
                     .w_full()
@@ -403,7 +485,381 @@ impl SettingsAppView {
                         false,
                         pal,
                     )),
+            );
+
+        // 外观风格预设一键选择卡（4 套高颜值配色与透明度直达，彻底取代冗长色板墙）
+        let presets_card = elevated_card(pal)
+            .p(px(16.0))
+            .gap(px(10.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start_dir()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_start_dir()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_primary)
+                            .child(i18n::t_or("", "外观风格预设", "Appearance Presets")),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_start_dir()
+                            .whitespace_normal()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_muted)
+                            .child(i18n::t_or(
+                                "",
+                                "一键套用精选配色与透明度，无需逐项微调色板",
+                                "Apply curated color and opacity themes in one click",
+                            )),
+                    ),
             )
+            .child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(8.0))
+                    .flex_wrap()
+                    .children(keycast_style_presets().into_iter().map(|pre| {
+                        let matched = bg_str.eq_ignore_ascii_case(pre.bg)
+                            && txt_str.eq_ignore_ascii_case(pre.text)
+                            && mod_bg_str.eq_ignore_ascii_case(pre.mod_bg)
+                            && mod_txt_str.eq_ignore_ascii_case(pre.mod_text);
+                        let p_bg_hex = parse_hex_color(pre.bg).unwrap_or(0x1C1C22);
+                        let p_txt_hex = if pre.text.eq_ignore_ascii_case("auto") {
+                            accent_hex
+                        } else {
+                            parse_hex_color(pre.text).unwrap_or(0xFFFFFF)
+                        };
+                        let p_mod_hex = if pre.mod_bg.eq_ignore_ascii_case("auto") {
+                            accent_hex
+                        } else {
+                            parse_hex_color(pre.mod_bg).unwrap_or(accent_hex)
+                        };
+                        let p_name = pre.name;
+                        let p_desc = pre.desc;
+                        let toast_name = p_name.clone();
+                        let bg_v = pre.bg;
+                        let txt_v = pre.text;
+                        let mbg_v = pre.mod_bg;
+                        let mtxt_v = pre.mod_text;
+                        let opa_v = pre.opacity;
+                        let mopa_v = pre.mod_opacity;
+
+                        v_flex()
+                            .id(SharedString::from(format!("kc-preset-{}", pre.id)))
+                            .flex_1()
+                            .min_w(px(164.0))
+                            .p(px(10.0))
+                            .gap(px(6.0))
+                            .rounded(px(R_CONTROL))
+                            .cursor_pointer()
+                            .bg(if matched { pal.accent_soft } else { pal.surface_elevated })
+                            .border(px(if matched { 1.5 } else { 1.0 }))
+                            .border_color(if matched { pal.accent } else { pal.border_hairline })
+                            .hover(move |s| s.border_color(pal.accent_border))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let dom = this.domains.entry("keycast".into()).or_insert_with(|| json!({}));
+                                write_dotted_value(dom, "backgroundColor", json!(bg_v));
+                                write_dotted_value(dom, "textColor", json!(txt_v));
+                                write_dotted_value(dom, "modifierKeycapColor", json!(mbg_v));
+                                write_dotted_value(dom, "modifierTextColor", json!(mtxt_v));
+                                write_dotted_value(dom, "opacity", json!(opa_v));
+                                write_dotted_value(dom, "modifierKeycapOpacity", json!(mopa_v));
+                                this.invoke_host_action_and_refresh(
+                                    "keycast.updateSettings",
+                                    json!({
+                                        "backgroundColor": bg_v,
+                                        "textColor": txt_v,
+                                        "modifierKeycapColor": mbg_v,
+                                        "modifierTextColor": mtxt_v,
+                                        "opacity": opa_v,
+                                        "modifierKeycapOpacity": mopa_v,
+                                    }),
+                                    fmt_bilingual(
+                                        "已套用按键回显预设「{{name}}」",
+                                        "Applied keycast preset \"{{name}}\"",
+                                        &[("name", &toast_name)],
+                                    ),
+                                    "keycast",
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                h_dir()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .child(
+                                        h_flex()
+                                            .px(px(6.0))
+                                            .py(px(3.0))
+                                            .gap(px(4.0))
+                                            .items_center()
+                                            .rounded(px(5.0))
+                                            .bg(calibrated_rgb(p_bg_hex))
+                                            .border_1()
+                                            .border_color(pal.border_subtle)
+                                            .child(
+                                                div()
+                                                    .size(px(10.0))
+                                                    .rounded(px(3.0))
+                                                    .bg(calibrated_rgb(p_mod_hex)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(calibrated_rgb(p_txt_hex))
+                                                    .child("K"),
+                                            ),
+                                    )
+                                    .when(matched, |row| {
+                                        row.child(lucide_svg("check", 13.0).text_color(pal.accent_text))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if matched { pal.accent_text } else { pal.text_primary })
+                                    .child(p_name),
+                            )
+                            .child(
+                                div()
+                                    .whitespace_normal()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_muted)
+                                    .child(p_desc),
+                            )
+                    })),
+            );
+
+        // 可折叠自定义配色与入场动效（Simple/Standard 默认收折，Advanced 可展开）
+        let custom_exp = self
+            .ui_flags
+            .get("kc_custom_style_exp")
+            .copied()
+            .unwrap_or(matches!(self.view_mode, SettingsViewMode::Advanced));
+        let custom_body: Option<AnyElement> = if custom_exp {
+            let color_rows: [(&'static str, String, &str); 4] = [
+                ("backgroundColor", i18n::t_or_str("", "浮层背景色", "Capsule Background"), bg_str),
+                ("textColor", i18n::t_or_str("", "键帽文字色", "Keycap Text"), txt_str),
+                ("modifierKeycapColor", i18n::t_or_str("", "修饰键底色", "Modifier Fill"), mod_bg_str),
+                ("modifierTextColor", i18n::t_or_str("", "修饰键文字", "Modifier Text"), mod_txt_str),
+            ];
+            let anim_choices: [(&'static str, String); 4] = [
+                ("slide", i18n::t_or_str("", "滑动", "Slide")),
+                ("scale", i18n::t_or_str("", "缩放", "Scale")),
+                ("fade", i18n::t_or_str("", "淡入", "Fade")),
+                ("bounce", i18n::t_or_str("", "弹跳", "Bounce")),
+            ];
+            Some(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .p(px(14.0))
+                    .gap(px(10.0))
+                    .children(color_rows.into_iter().map(|(field, label, cur_val)| {
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_secondary)
+                                    .child(label),
+                            )
+                            .child(
+                                h_dir()
+                                    .gap(px(5.0))
+                                    .flex_wrap()
+                                    .items_center()
+                                    .children(KEYCAST_QUICK_COLORS.iter().enumerate().map(|(ci, hex)| {
+                                        let is_auto = *hex == "auto";
+                                        let active = cur_val.eq_ignore_ascii_case(hex);
+                                        let dot_hex = if is_auto {
+                                            accent_hex
+                                        } else {
+                                            parse_hex_color(hex).unwrap_or(accent_hex)
+                                        };
+                                        let hex_val = *hex;
+                                        div()
+                                            .id(SharedString::from(format!("kc-qcol-{field}-{ci}")))
+                                            .size(px(22.0))
+                                            .rounded(px(99.0))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .bg(calibrated_rgb(dot_hex))
+                                            .border(px(if active { 2.0 } else { 1.0 }))
+                                            .border_color(if active { pal.accent } else { pal.border_strong })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let dom = this.domains.entry("keycast".into()).or_insert_with(|| json!({}));
+                                                write_dotted_value(dom, field, json!(hex_val));
+                                                this.invoke_host_action_and_refresh(
+                                                    "keycast.updateSettings",
+                                                    json!({ field: hex_val }),
+                                                    i18n::t_or_str("", "已更新按键回显样式", "Updated keycast style"),
+                                                    "keycast",
+                                                    cx,
+                                                );
+                                            }))
+                                            .when(is_auto, |d| {
+                                                d.child(lucide_svg("sparkles", 11.0).text_color(pal.on_accent))
+                                            })
+                                    })),
+                            )
+                    }))
+                    .child(flat_divider(pal))
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(10.0))
+                            .child(
+                                h_dir()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child(i18n::t_or("", "首行入场动效", "First-Row Motion")),
+                                    )
+                                    .child(segmented_track(pal).children(anim_choices.into_iter().map(
+                                        |(aid, albl)| {
+                                            segmented_item(
+                                                SharedString::from(format!("kc-qanim-{aid}")),
+                                                albl,
+                                                first_anim == aid,
+                                                24.0,
+                                                pal,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let dom = this.domains.entry("keycast".into()).or_insert_with(|| json!({}));
+                                                write_dotted_value(dom, "firstKeyAnim", json!(aid));
+                                                this.invoke_host_action_and_refresh(
+                                                    "keycast.updateSettings",
+                                                    json!({ "firstKeyAnim": aid }),
+                                                    i18n::t_or_str("", "已更新按键回显样式", "Updated keycast style"),
+                                                    "keycast",
+                                                    cx,
+                                                );
+                                            }))
+                                        },
+                                    ))),
+                            )
+                            .child(
+                                h_dir()
+                                    .gap(px(12.0))
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(
+                                        h_dir()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(i18n::t_or("", "换行级联上推", "Row Cascade")),
+                                            )
+                                            .child(
+                                                Switch::new("kc-qsw-cascade")
+                                                    .checked(row_cascade)
+                                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                                        let dom = this.domains.entry("keycast".into()).or_insert_with(|| json!({}));
+                                                        write_dotted_value(dom, "rowCascadeAnim", json!(*checked));
+                                                        this.invoke_host_action_and_refresh(
+                                                            "keycast.updateSettings",
+                                                            json!({ "rowCascadeAnim": *checked }),
+                                                            i18n::t_or_str("", "已更新按键回显样式", "Updated keycast style"),
+                                                            "keycast",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    )
+                                    .child(
+                                        h_dir()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(i18n::t_or("", "飘升淡出", "Exit Drift")),
+                                            )
+                                            .child(
+                                                Switch::new("kc-qsw-exit")
+                                                    .checked(exit_drift)
+                                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                                        let dom = this.domains.entry("keycast".into()).or_insert_with(|| json!({}));
+                                                        write_dotted_value(dom, "exitDriftAnim", json!(*checked));
+                                                        this.invoke_host_action_and_refresh(
+                                                            "keycast.updateSettings",
+                                                            json!({ "exitDriftAnim": *checked }),
+                                                            i18n::t_or_str("", "已更新按键回显样式", "Updated keycast style"),
+                                                            "keycast",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(14.0))
+            .child(stage_card)
+            .child(presets_card)
+            .child(collapsible_section_card(
+                "kc-custom-style-toggle",
+                "palette",
+                i18n::t_or("", "自定义配色与入场动效", "Custom Colors & Entrance Motion"),
+                Some(i18n::t_or(
+                    "",
+                    "按需微调背景色、键帽文字、修饰键色板及入场动画风格",
+                    "Fine-tune capsule colors, modifier tints, and entrance animations",
+                )),
+                None,
+                custom_exp,
+                pal,
+                cx.listener(move |this, _, _, cx| {
+                    this.ui_flags.insert("kc_custom_style_exp".into(), !custom_exp);
+                    cx.notify();
+                }),
+                custom_body,
+            ))
     }
 
 }

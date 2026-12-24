@@ -1052,15 +1052,15 @@ impl SettingsAppView {
                         },
                     ),
             )
-            // 多设备一键手动同步工作栏（Issue #94）
+            // 同步状态摘要与冲突裁决条（无重复操作按钮）
             .child(self.render_manual_sync_bar(pal, cx))
-            // 操作按钮条（「立即备份」自动先保存含最新 scope 的草稿再触发备份）
+            // 统一单排 4 枚语义清晰操作按钮（保存配置 / 测试连接 / 立即上传备份 / 从云端恢复）
             .child(
                 h_dir()
                     .gap(px(6.0))
                     .flex_wrap()
                     .child(
-                        std_button("bak-save-btn", i18n::tr_zh_str("保存备份配置"), BTN_H_STANDARD)
+                        std_button("bak-save-btn", i18n::t_or("", "保存配置", "Save Settings"), BTN_H_STANDARD)
                             .outline()
                             .icon(t3k_btn_icon("check"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1090,8 +1090,8 @@ impl SettingsAppView {
                             })),
                     )
                     .child(
-                        std_button("bak-run-now-btn", i18n::tr_zh_str("立即备份"), BTN_H_STANDARD)
-                            .outline()
+                        std_button("bak-run-now-btn", i18n::t_or("", "立即上传备份", "Upload Backup"), BTN_H_STANDARD)
+                            .primary()
                             .icon(t3k_btn_icon("upload"))
                             .disabled(self.backup_sync_busy || !self.has_any_backup_scope_selected())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1099,9 +1099,10 @@ impl SettingsAppView {
                             })),
                     )
                     .child(
-                        std_button("bak-list-snaps", i18n::tr_zh_str("拉取云端快照"), BTN_H_STANDARD)
-                            .ghost()
-                            .icon(t3k_btn_icon("history"))
+                        std_button("bak-list-snaps", i18n::t_or("", "从云端恢复", "Restore from Cloud"), BTN_H_STANDARD)
+                            .outline()
+                            .icon(t3k_btn_icon("download"))
+                            .disabled(self.backup_sync_busy || !self.has_any_backup_scope_selected())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let payload = this.build_backup_payload(cx);
                                 this.fetch_rpc_into("_backup_snapshots", "backup.listSnapshots", payload, cx);
@@ -1118,15 +1119,35 @@ impl SettingsAppView {
                         .pt(px(4.0))
                         .child(flat_divider(pal))
                         .child(
-                            div()
+                            h_dir()
+                                .w_full()
                                 .py(px(8.0))
-                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.text_muted)
-                                .child(i18n::tr_zh_fmt_str(
-                                    "可用云端快照 ({{count}})",
-                                    &[("count", &self.backup_snapshots.len().to_string())],
-                                )),
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_muted)
+                                        .child(i18n::tr_zh_fmt_str(
+                                            "可用云端快照 ({{count}})",
+                                            &[("count", &self.backup_snapshots.len().to_string())],
+                                        )),
+                                )
+                                .child(
+                                    std_button(
+                                        "bak-pull-latest-btn",
+                                        i18n::t_or("", "一键合并最新", "Merge Latest"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .ghost()
+                                    .icon(t3k_btn_icon("download"))
+                                    .disabled(self.backup_sync_busy || !self.has_any_backup_scope_selected())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.trigger_manual_sync("pull_latest", window, cx);
+                                    })),
+                                ),
                         )
                         .children(self.backup_snapshots.iter().enumerate().map(|(i, snap)| {
                             let sid = snap

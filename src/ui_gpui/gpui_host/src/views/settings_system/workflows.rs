@@ -1570,6 +1570,11 @@ impl SettingsAppView {
                             self.render_card_drag_conflict_bar(idx, &wf, info, pal, cx)
                         });
 
+                        let id_more_toggle = id.clone();
+                        let row_more_open = is_drag_recording
+                            || self.ui_strings.get("wf_expanded_actions_id").map(String::as_str)
+                                == Some(id.as_str());
+
                         v_flex()
                             .w_full()
                             .min_w_0()
@@ -1587,12 +1592,11 @@ impl SettingsAppView {
                                     .flex_wrap()
                                     .gap_x(px(14.0))
                                     .gap_y(px(10.0))
-                            // 左侧：图标 + 标题 + 轻盈全圆角微晶场景胶囊 + 弱元标记 + 描述 + 自然语言步骤流
+                            // 左侧：图标 + 标题 + 轻盈全圆角微晶场景胶囊 + 弱元标记 + 完整可读简介 + 自然语言步骤流
                             .child(
                                 v_flex()
                                     .flex_1()
-                                    .min_w(px(260.0))
-                                    .overflow_hidden()
+                                    .min_w(px(280.0))
                                     .gap(px(6.0))
                                     .child(
                                         h_dir()
@@ -1603,13 +1607,13 @@ impl SettingsAppView {
                                             .items_center()
                                             .flex_wrap()
                                             .child(lucide_svg(icon_name, 14.5).flex_shrink_0().text_color(pal.accent_text))
-                                            .child(truncated_text_with_tooltip(
-                                                SharedString::from(format!("wf-name-{idx}")),
-                                                name,
-                                                crate::typography::TYPE_BODY,
-                                                FontWeight::SEMIBOLD,
-                                                pal.text_primary,
-                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child(name),
+                                            )
                                             // 轻盈全圆角微晶场景胶囊（Linear / Raycast 静谧低噪风格）
                                             .child(
                                                 h_dir()
@@ -1717,148 +1721,96 @@ impl SettingsAppView {
                                     )
                                     .when(!desc.is_empty(), |c| {
                                         c.child(
-                                            truncated_text_with_tooltip(
-                                                SharedString::from(format!("wf-desc-{idx}")),
-                                                desc,
-                                                crate::typography::TYPE_CAPTION,
-                                                FontWeight::MEDIUM,
-                                                pal.text_muted,
-                                            )
-                                            .w_full(),
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .whitespace_normal()
+                                                .text_start_dir()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .line_height(crate::typography::lh_caption_px())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(desc),
                                         )
                                     })
                                     .child(flow_el),
                             )
-                            // 右侧：专属快捷键录键槽 + 开关 + 试跑对比/框选体验 + 复制改写/编辑/删除
+                            // 右侧主控件区（严格收敛为最多 3 个主控件：热键胶囊 + 启用开关 + 更多操作折叠按钮）
                             .child(
                                 h_dir()
                                     .flex_shrink_0()
-                                    .gap(px(6.0))
+                                    .gap(px(8.0))
                                     .items_center()
-                                    .flex_wrap()
-                                    // 行内专属快捷键录键槽
+                                    // 1. 专属快捷键录键胶囊
                                     .child(
-                                        h_dir()
-                                            .gap(px(4.0))
-                                            .items_center()
+                                        div()
+                                            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
                                             .child(
-                                                div()
-                                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                                                        cx.stop_propagation();
-                                                    })
-                                                    .child(
-                                                        hotkey_recorder_slot(
-                                                            SharedString::from(format!("wf-row-hk-{idx}")),
-                                                            row_hk_rec,
-                                                            row_hk_conflict,
-                                                            pal,
-                                                        )
-                                                        .tooltip(move |w, cx| Tooltip::new(hk_tip.clone()).build(w, cx))
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.ui_strings.remove("wf_recording_drag_id");
-                                                            if let Some(hk_name) = linked_hk_name {
-                                                                if row_hk_rec {
-                                                                    this.cancel_hotkey_recording(cx);
-                                                                } else {
-                                                                    this.begin_hotkey_recording(hk_name.into(), cx);
-                                                                }
-                                                            } else if row_hk_rec {
-                                                                this.cancel_hotkey_recording(cx);
-                                                            } else {
-                                                                this.begin_inline_hotkey_recording(
-                                                                    target_rec.clone(),
-                                                                    false,
-                                                                    cx,
-                                                                );
-                                                            }
-                                                        }))
-                                                        .child(if row_hk_rec {
-                                                            sys_hotkey_recording_prompt(
-                                                                i18n::t_or(
-                                                                    "workflows.recording_short",
-                                                                    "请按键...",
-                                                                    "Press keys...",
-                                                                ),
-                                                                pal,
-                                                            )
-                                                            .into_any_element()
-                                                        } else if row_hk.is_empty() {
-                                                            h_dir()
-                                                                .px(px(4.0))
-                                                                .gap(px(4.5))
-                                                                .items_center()
-                                                                .child(
-                                                                    lucide_svg("keyboard", 12.5)
-                                                                        .text_color(pal.text_muted),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                                        .font_weight(FontWeight::MEDIUM)
-                                                                        .text_color(pal.text_muted)
-                                                                        .whitespace_nowrap()
-                                                                        .child(i18n::t_or(
-                                                                            "workflows.set_key_compact",
-                                                                            "设热键",
-                                                                            "Set Key",
-                                                                        )),
-                                                                )
-                                                                .into_any_element()
+                                                hotkey_recorder_slot(
+                                                    SharedString::from(format!("wf-row-hk-{idx}")),
+                                                    row_hk_rec,
+                                                    row_hk_conflict,
+                                                    pal,
+                                                )
+                                                .tooltip(move |w, cx| Tooltip::new(hk_tip.clone()).build(w, cx))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.ui_strings.remove("wf_recording_drag_id");
+                                                    if let Some(hk_name) = linked_hk_name {
+                                                        if row_hk_rec {
+                                                            this.cancel_hotkey_recording(cx);
                                                         } else {
-                                                            kbd_combo(&row_hk, pal).into_any_element()
-                                                        }),
-                                                    ),
-                                            )
-                                            .when(!row_hk.is_empty(), |hk_row| {
-                                                hk_row.child(
-                                                    sys_flat_trash_button(
-                                                        SharedString::from(format!("wf-row-hk-clr-{idx}")),
+                                                            this.begin_hotkey_recording(hk_name.into(), cx);
+                                                        }
+                                                    } else if row_hk_rec {
+                                                        this.cancel_hotkey_recording(cx);
+                                                    } else {
+                                                        this.begin_inline_hotkey_recording(
+                                                            target_rec.clone(),
+                                                            false,
+                                                            cx,
+                                                        );
+                                                    }
+                                                }))
+                                                .child(if row_hk_rec {
+                                                    sys_hotkey_recording_prompt(
                                                         i18n::t_or(
-                                                            "workflows.clear_workflow_hotkey_tip",
-                                                            "清空该动作流快捷键",
-                                                            "Clear workflow shortcut",
+                                                            "workflows.recording_short",
+                                                            "请按键...",
+                                                            "Press keys...",
                                                         ),
                                                         pal,
                                                     )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(hk_name) = linked_hk_name {
-                                                            this.apply_hotkey_binding(hk_name, "", cx);
-                                                        } else {
-                                                            for it in &mut this.workflows_catalog {
-                                                                if it.get("id").and_then(Value::as_str)
-                                                                    == Some(id_clr_hk.as_str())
-                                                                {
-                                                                    if let Some(obj) = it.as_object_mut() {
-                                                                        obj.insert("hotkey".into(), json!(""));
-                                                                    }
-                                                                }
-                                                            }
-                                                            let cleared_msg = wf_tf(
-                                                                "workflows.cleared_workflow_hotkey_toast",
-                                                                "已清空「{{name}}」快捷键",
-                                                                "Cleared shortcut for \"{{name}}\"",
-                                                                &[("name", name_clr_hk.as_str())],
-                                                            );
-                                                            if is_ipc_connected() {
-                                                                this.invoke_host_action_and_refresh(
-                                                                    "workflow.setHotkey",
-                                                                    json!({ "id": id_clr_hk, "hotkey": "" }),
-                                                                    cleared_msg,
-                                                                    "workflows",
-                                                                    cx,
-                                                                );
-                                                            } else {
-                                                                this.toast_text = Some((cleared_msg, false));
-                                                                cx.notify();
-                                                            }
-                                                        }
-                                                    })),
-                                                )
-                                            }),
+                                                    .into_any_element()
+                                                } else if row_hk.is_empty() {
+                                                    h_dir()
+                                                        .px(px(4.0))
+                                                        .gap(px(4.5))
+                                                        .items_center()
+                                                        .child(
+                                                            lucide_svg("keyboard", 12.5)
+                                                                .text_color(pal.text_muted),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_muted)
+                                                                .whitespace_nowrap()
+                                                                .child(i18n::t_or(
+                                                                    "workflows.set_key_compact",
+                                                                    "设热键",
+                                                                    "Set Key",
+                                                                )),
+                                                        )
+                                                        .into_any_element()
+                                                } else {
+                                                    kbd_combo(&row_hk, pal).into_any_element()
+                                                }),
+                                            ),
                                     )
-                                    // 框选动作流一等公民：交互式「设拖框触发」录制槽（预设与自定义全覆盖）
-                                    .when_some(drag_slot_el, |ops, slot| ops.child(slot))
-                                    // 启停开关
+                                    // 2. 启停开关
                                     .child(
                                         Switch::new(SharedString::from(format!("wf-sw-{idx}")))
                                             .checked(enabled)
@@ -1881,174 +1833,287 @@ impl SettingsAppView {
                                                 );
                                             })),
                                     )
-                                    // 框选体验 / 试跑对比按钮
-                                    .child(if is_capture_flow {
-                                        std_button(
-                                            SharedString::from(format!("wf-run-{idx}")),
-                                            i18n::t_or("workflows.btn_try_capture", "框选体验", "Try Capture"),
-                                            BTN_H_COMPACT,
-                                        )
-                                        .outline()
-                                        .flex_shrink_0()
-                                        .disabled(!enabled)
-                                        .icon(t3k_btn_icon("scan-text"))
-                                        .when(!enabled, |b| {
-                                            b.tooltip(i18n::t_or(
-                                                "workflows.disabled_try_tip",
-                                                "该动作流已停用，请先开启开关后再体验",
-                                                "This workflow is disabled. Turn on the switch first to try it.",
-                                            ))
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.invoke_host_action(
-                                                "workflow.execute",
-                                                json!({ "id": id_run }),
-                                                i18n::tr_zh_fmt_str(
-                                                    "已执行动作流「{{name_run}}」",
-                                                    &[("name_run", name_run.as_str())],
-                                                ),
-                                                cx,
-                                            );
-                                        }))
-                                    } else {
-                                        let btn = std_button(
-                                            SharedString::from(format!("wf-run-{idx}")),
-                                            if is_sandbox_active {
-                                                i18n::t_or("workflows.btn_dry_run_active", "试跑中", "Testing")
-                                            } else {
-                                                i18n::t_or("workflows.btn_dry_run", "试跑对比", "Try It")
-                                            },
-                                            BTN_H_COMPACT,
-                                        )
-                                        .flex_shrink_0()
-                                        .disabled(!enabled)
-                                        .icon(t3k_btn_icon("play"))
-                                        .when(!enabled, |b| {
-                                            b.tooltip(i18n::t_or(
-                                                "workflows.disabled_try_tip",
-                                                "该动作流已停用，请先开启开关后再体验",
-                                                "This workflow is disabled. Turn on the switch first to try it.",
-                                            ))
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.ui_strings.insert("wf_sandbox_id".into(), id_run.clone());
-                                            let cur_sample = this
-                                                .lazy_input_value(super::LazyInputSlot::WfSampleText, cx);
-                                            let effective_sample = if cur_sample.trim().is_empty() {
-                                                let def_s = wf_default_sample_for_steps(&steps_run).to_string();
-                                                this.lazy_input(super::LazyInputSlot::WfSampleText)
-                                                    .update(cx, |s, cx| s.set_value(def_s.clone(), window, cx));
-                                                def_s
-                                            } else {
-                                                cur_sample
-                                            };
-                                            this.scroll_main_to_top();
-                                            this.trigger_workflow_dry_run(
-                                                &id_run,
-                                                &steps_run,
-                                                &out_run,
-                                                &effective_sample,
-                                                cx,
-                                            );
-                                        }));
-                                        if is_sandbox_active {
-                                            btn.primary()
+                                    // 3. 更多操作切换按钮（···）
+                                    .child({
+                                        let more_tip = if row_more_open {
+                                            i18n::t_or("", "收起更多操作", "Hide actions")
                                         } else {
-                                            btn.outline()
-                                        }
-                                    })
-                                    // 鼠标手势直达绑定按钮（底层复用 ExecuteWorkflow = 55 SSOT）
-                                    .child(
-                                        std_button(
-                                            SharedString::from(format!("wf-bind-gesture-{idx}")),
-                                            i18n::t_or("workflows.btn_bind_gesture", "设手势触发", "Gesture"),
-                                            BTN_H_COMPACT,
-                                        )
-                                        .ghost()
-                                        .flex_shrink_0()
-                                        .icon(t3k_btn_icon("mouse-pointer-click"))
-                                        .tooltip(i18n::t_or(
-                                            "workflows.btn_bind_gesture_tooltip",
-                                            "前往「鼠标手势」为该动作流绑定手势轨迹触发（复用统一动作流执行指令）",
-                                            "Open Mouse Gestures to bind a gesture trail to trigger this workflow",
-                                        ))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.navigate("gesture", None, cx);
-                                        })),
-                                    )
-                                    // 内置预设：复制改写；自定义动作流：编辑 + 删除
-                                    .when(is_builtin, |r| {
-                                        r.child(
+                                            i18n::t_or("", "更多操作（试跑 / 手势 / 编辑）", "More actions (test / gesture / edit)")
+                                        };
+                                        div()
+                                            .id(SharedString::from(format!("wf-more-{idx}")))
+                                            .size(crate::typography::spx(BTN_H_COMPACT))
+                                            .flex_shrink_0()
+                                            .rounded(crate::typography::spx(R_CONTROL))
+                                            .bg(if row_more_open { pal.accent_soft } else { pal.surface_elevated })
+                                            .border_1()
+                                            .border_color(if row_more_open { pal.accent_border } else { pal.border_hairline })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(pal.wash).border_color(pal.border_strong))
+                                            .tooltip(move |w, cx| Tooltip::new(more_tip.clone()).build(w, cx))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let same = this
+                                                    .ui_strings
+                                                    .get("wf_expanded_actions_id")
+                                                    .map(String::as_str)
+                                                    == Some(id_more_toggle.as_str());
+                                                if same {
+                                                    this.ui_strings.remove("wf_expanded_actions_id");
+                                                } else {
+                                                    this.ui_strings.insert(
+                                                        "wf_expanded_actions_id".into(),
+                                                        id_more_toggle.clone(),
+                                                    );
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                lucide_svg("ellipsis", crate::typography::scale_dim(14.5))
+                                                    .text_color(if row_more_open { pal.accent_text } else { pal.text_secondary }),
+                                            )
+                                    }),
+                            ),
+                            )
+                            // 点击「···」展开的轻量行内操作条（收纳试跑对比 / 拖框触发 / 设手势触发 / 复制改写 / 编辑 / 删除 / 清空热键）
+                            .when(row_more_open, |card| {
+                                card.child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .px(px(10.0))
+                                        .py(px(7.5))
+                                        .rounded(px(R_CONTROL))
+                                        .bg(pal.surface_elevated)
+                                        .border_1()
+                                        .border_color(pal.border_hairline)
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .flex_wrap()
+                                        // 框选体验 / 试跑对比
+                                        .child(if is_capture_flow {
                                             std_button(
-                                                SharedString::from(format!("wf-dup-{idx}")),
-                                                i18n::t_or("workflows.btn_duplicate", "复制改写", "Duplicate"),
+                                                SharedString::from(format!("wf-run-{idx}")),
+                                                i18n::t_or("workflows.btn_try_capture", "框选体验", "Try Capture"),
                                                 BTN_H_COMPACT,
                                             )
                                             .outline()
                                             .flex_shrink_0()
-                                            .icon(t3k_btn_icon("copy"))
-                                            .tooltip(i18n::t_or("workflows.btn_duplicate_tooltip", "复制为自定义动作流以自由修改步骤", "Duplicate as a custom workflow to freely customize steps"))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                let copy_suffix = i18n::t_or_str("workflows.duplicate_copy_suffix", "副本", "Copy");
-                                                let copy_name = format!("{name_dup} {copy_suffix}");
-                                                this.ui_strings.remove("wf_editing_id");
-                                                this.ui_flags.insert("wf_duplicating_preset".into(), true);
-                                                this.ui_strings.insert("wf_draft_input".into(), inp_dup.clone());
-                                                this.ui_strings.insert("wf_draft_output".into(), out_dup.clone());
-                                                this.ui_values.insert("wf_draft_steps".into(), json!(steps_dup));
-                                                this.lazy_input(super::LazyInputSlot::WfName).update(cx, |s, cx| s.set_value(copy_name, window, cx));
-                                                let de = desc_dup.clone();
-                                                this.lazy_input(super::LazyInputSlot::WfDesc).update(cx, |s, cx| s.set_value(de, window, cx));
-                                                this.load_workflow_script_draft(Some(&wf_for_dup), window, cx);
-                                                this.load_workflow_extended_draft(Some(&wf_for_dup), window, cx);
-                                                this.load_workflow_category_draft(Some(&wf_for_dup), window, cx);
-                                                this.reconcile_workflow_draft_output();
-                                                this.reset_workflow_modal_open_state();
-                                                this.wf_create_open = true;
-                                                this.toast_text = Some((wf_tf("workflows.duplicate_loaded_toast", "已基于「{{name}}」创建副本草稿，可自由增删步骤后保存", "Duplicated \"{{name}}\" into the editor. Customize steps and save.", &[("name", name_dup.as_str())]), false));
-                                                cx.notify();
-                                            })),
-                                        )
-                                    })
-                                    .when(!is_builtin, |r| {
-                                        r.child(
-                                            std_button(SharedString::from(format!("wf-edit-{idx}")), i18n::tr_zh_str("编辑"), BTN_H_COMPACT)
-                                            .outline().flex_shrink_0().icon(t3k_btn_icon("pencil"))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.ui_strings.insert("wf_editing_id".into(), id_edit.clone());
-                                                this.ui_flags.insert("wf_duplicating_preset".into(), false);
-                                                this.ui_strings.insert("wf_draft_input".into(), inp_edit.clone());
-                                                this.ui_strings.insert("wf_draft_output".into(), out_edit.clone());
-                                                this.ui_values.insert("wf_draft_steps".into(), json!(steps_edit));
-                                                let ne = name_edit.clone(); let de = desc_edit.clone();
-                                                this.lazy_input(super::LazyInputSlot::WfName).update(cx, |s, cx| s.set_value(ne, window, cx));
-                                                this.lazy_input(super::LazyInputSlot::WfDesc).update(cx, |s, cx| s.set_value(de, window, cx));
-                                                this.load_workflow_script_draft(Some(&wf_for_edit), window, cx);
-                                                this.load_workflow_extended_draft(Some(&wf_for_edit), window, cx);
-                                                this.load_workflow_category_draft(Some(&wf_for_edit), window, cx);
-                                                this.reconcile_workflow_draft_output();
-                                                this.reset_workflow_modal_open_state();
-                                                this.wf_create_open = true;
-                                                this.toast_text = Some((i18n::tr_zh_fmt_str("已载入动作流「{{name_edit}}」，修改后点击「保存修改」生效", &[("name_edit", name_edit.as_str())]), false));
-                                                cx.notify();
-                                            })),
-                                        )
-                                    })
-                                    .when(!is_builtin, |r| {
-                                        r.child(
-                                            sys_flat_trash_button(SharedString::from(format!("wf-del-{idx}")), i18n::tr_zh_str("删除自定义动作流"), pal)
+                                            .disabled(!enabled)
+                                            .icon(t3k_btn_icon("scan-text"))
+                                            .when(!enabled, |b| {
+                                                b.tooltip(i18n::t_or(
+                                                    "workflows.disabled_try_tip",
+                                                    "该动作流已停用，请先开启开关后再体验",
+                                                    "This workflow is disabled. Turn on the switch first to try it.",
+                                                ))
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_confirm_modal(
-                                                    i18n::tr_zh_str("确认删除自定义动作流"),
-                                                    i18n::tr_zh_fmt_str("确定要永久删除自定义动作流「{{name_del}}」吗？删除后将立即从上下文超级面板中移除，无法撤销。", &[("name_del", name_del.as_str())]),
-                                                    i18n::tr_zh_str("确认删除"), true, "workflow.delete", json!({ "id": id_del }),
-                                                    i18n::tr_zh_fmt_str("已删除自定义动作流「{{name_del}}」", &[("name_del", name_del.as_str())]), "workflows", cx,
+                                                this.invoke_host_action(
+                                                    "workflow.execute",
+                                                    json!({ "id": id_run }),
+                                                    i18n::tr_zh_fmt_str(
+                                                        "已执行动作流「{{name_run}}」",
+                                                        &[("name_run", name_run.as_str())],
+                                                    ),
+                                                    cx,
                                                 );
+                                            }))
+                                        } else {
+                                            let btn = std_button(
+                                                SharedString::from(format!("wf-run-{idx}")),
+                                                if is_sandbox_active {
+                                                    i18n::t_or("workflows.btn_dry_run_active", "试跑中", "Testing")
+                                                } else {
+                                                    i18n::t_or("workflows.btn_dry_run", "试跑对比", "Try It")
+                                                },
+                                                BTN_H_COMPACT,
+                                            )
+                                            .flex_shrink_0()
+                                            .disabled(!enabled)
+                                            .icon(t3k_btn_icon("play"))
+                                            .when(!enabled, |b| {
+                                                b.tooltip(i18n::t_or(
+                                                    "workflows.disabled_try_tip",
+                                                    "该动作流已停用，请先开启开关后再体验",
+                                                    "This workflow is disabled. Turn on the switch first to try it.",
+                                                ))
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.ui_strings.insert("wf_sandbox_id".into(), id_run.clone());
+                                                let cur_sample = this
+                                                    .lazy_input_value(super::LazyInputSlot::WfSampleText, cx);
+                                                let effective_sample = if cur_sample.trim().is_empty() {
+                                                    let def_s = wf_default_sample_for_steps(&steps_run).to_string();
+                                                    this.lazy_input(super::LazyInputSlot::WfSampleText)
+                                                        .update(cx, |s, cx| s.set_value(def_s.clone(), window, cx));
+                                                    def_s
+                                                } else {
+                                                    cur_sample
+                                                };
+                                                this.scroll_main_to_top();
+                                                this.trigger_workflow_dry_run(
+                                                    &id_run,
+                                                    &steps_run,
+                                                    &out_run,
+                                                    &effective_sample,
+                                                    cx,
+                                                );
+                                            }));
+                                            if is_sandbox_active {
+                                                btn.primary()
+                                            } else {
+                                                btn.outline()
+                                            }
+                                        })
+                                        // 框选动作流：交互式「设拖框触发」录制槽
+                                        .when_some(drag_slot_el, |ops, slot| ops.child(slot))
+                                        // 鼠标手势直达绑定
+                                        .child(
+                                            std_button(
+                                                SharedString::from(format!("wf-bind-gesture-{idx}")),
+                                                i18n::t_or("workflows.btn_bind_gesture", "设手势触发", "Gesture"),
+                                                BTN_H_COMPACT,
+                                            )
+                                            .ghost()
+                                            .flex_shrink_0()
+                                            .icon(t3k_btn_icon("mouse-pointer-click"))
+                                            .tooltip(i18n::t_or(
+                                                "workflows.btn_bind_gesture_tooltip",
+                                                "前往「鼠标手势」为该动作流绑定手势轨迹触发（复用统一动作流执行指令）",
+                                                "Open Mouse Gestures to bind a gesture trail to trigger this workflow",
+                                            ))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.navigate("gesture", None, cx);
                                             })),
                                         )
-                                    }),
-                            ),
-                            )
+                                        // 内置预设：复制改写；自定义动作流：编辑 + 删除
+                                        .when(is_builtin, |r| {
+                                            r.child(
+                                                std_button(
+                                                    SharedString::from(format!("wf-dup-{idx}")),
+                                                    i18n::t_or("workflows.btn_duplicate", "复制改写", "Duplicate"),
+                                                    BTN_H_COMPACT,
+                                                )
+                                                .outline()
+                                                .flex_shrink_0()
+                                                .icon(t3k_btn_icon("copy"))
+                                                .tooltip(i18n::t_or("workflows.btn_duplicate_tooltip", "复制为自定义动作流以自由修改步骤", "Duplicate as a custom workflow to freely customize steps"))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    let copy_suffix = i18n::t_or_str("workflows.duplicate_copy_suffix", "副本", "Copy");
+                                                    let copy_name = format!("{name_dup} {copy_suffix}");
+                                                    this.ui_strings.remove("wf_editing_id");
+                                                    this.ui_flags.insert("wf_duplicating_preset".into(), true);
+                                                    this.ui_strings.insert("wf_draft_input".into(), inp_dup.clone());
+                                                    this.ui_strings.insert("wf_draft_output".into(), out_dup.clone());
+                                                    this.ui_values.insert("wf_draft_steps".into(), json!(steps_dup));
+                                                    this.lazy_input(super::LazyInputSlot::WfName).update(cx, |s, cx| s.set_value(copy_name, window, cx));
+                                                    let de = desc_dup.clone();
+                                                    this.lazy_input(super::LazyInputSlot::WfDesc).update(cx, |s, cx| s.set_value(de, window, cx));
+                                                    this.load_workflow_script_draft(Some(&wf_for_dup), window, cx);
+                                                    this.load_workflow_extended_draft(Some(&wf_for_dup), window, cx);
+                                                    this.load_workflow_category_draft(Some(&wf_for_dup), window, cx);
+                                                    this.reconcile_workflow_draft_output();
+                                                    this.reset_workflow_modal_open_state();
+                                                    this.wf_create_open = true;
+                                                    this.toast_text = Some((wf_tf("workflows.duplicate_loaded_toast", "已基于「{{name}}」创建副本草稿，可自由增删步骤后保存", "Duplicated \"{{name}}\" into the editor. Customize steps and save.", &[("name", name_dup.as_str())]), false));
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        })
+                                        .when(!is_builtin, |r| {
+                                            r.child(
+                                                std_button(SharedString::from(format!("wf-edit-{idx}")), i18n::tr_zh_str("编辑"), BTN_H_COMPACT)
+                                                .outline().flex_shrink_0().icon(t3k_btn_icon("pencil"))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.ui_strings.insert("wf_editing_id".into(), id_edit.clone());
+                                                    this.ui_flags.insert("wf_duplicating_preset".into(), false);
+                                                    this.ui_strings.insert("wf_draft_input".into(), inp_edit.clone());
+                                                    this.ui_strings.insert("wf_draft_output".into(), out_edit.clone());
+                                                    this.ui_values.insert("wf_draft_steps".into(), json!(steps_edit));
+                                                    let ne = name_edit.clone(); let de = desc_edit.clone();
+                                                    this.lazy_input(super::LazyInputSlot::WfName).update(cx, |s, cx| s.set_value(ne, window, cx));
+                                                    this.lazy_input(super::LazyInputSlot::WfDesc).update(cx, |s, cx| s.set_value(de, window, cx));
+                                                    this.load_workflow_script_draft(Some(&wf_for_edit), window, cx);
+                                                    this.load_workflow_extended_draft(Some(&wf_for_edit), window, cx);
+                                                    this.load_workflow_category_draft(Some(&wf_for_edit), window, cx);
+                                                    this.reconcile_workflow_draft_output();
+                                                    this.reset_workflow_modal_open_state();
+                                                    this.wf_create_open = true;
+                                                    this.toast_text = Some((i18n::tr_zh_fmt_str("已载入动作流「{{name_edit}}」，修改后点击「保存修改」生效", &[("name_edit", name_edit.as_str())]), false));
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        })
+                                        .when(!row_hk.is_empty(), |r| {
+                                            r.child(
+                                                std_button(
+                                                    SharedString::from(format!("wf-row-hk-clr-{idx}")),
+                                                    i18n::t_or("", "清空热键", "Clear Key"),
+                                                    BTN_H_COMPACT,
+                                                )
+                                                .ghost()
+                                                .flex_shrink_0()
+                                                .icon(t3k_btn_icon("x"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(hk_name) = linked_hk_name {
+                                                        this.apply_hotkey_binding(hk_name, "", cx);
+                                                    } else {
+                                                        for it in &mut this.workflows_catalog {
+                                                            if it.get("id").and_then(Value::as_str)
+                                                                == Some(id_clr_hk.as_str())
+                                                            {
+                                                                if let Some(obj) = it.as_object_mut() {
+                                                                    obj.insert("hotkey".into(), json!(""));
+                                                                }
+                                                            }
+                                                        }
+                                                        let cleared_msg = wf_tf(
+                                                            "workflows.cleared_workflow_hotkey_toast",
+                                                            "已清空「{{name}}」快捷键",
+                                                            "Cleared shortcut for \"{{name}}\"",
+                                                            &[("name", name_clr_hk.as_str())],
+                                                        );
+                                                        if is_ipc_connected() {
+                                                            this.invoke_host_action_and_refresh(
+                                                                "workflow.setHotkey",
+                                                                json!({ "id": id_clr_hk, "hotkey": "" }),
+                                                                cleared_msg,
+                                                                "workflows",
+                                                                cx,
+                                                            );
+                                                        } else {
+                                                            this.toast_text = Some((cleared_msg, false));
+                                                            cx.notify();
+                                                        }
+                                                    }
+                                                })),
+                                            )
+                                        })
+                                        .when(!is_builtin, |r| {
+                                            r.child(
+                                                std_button(
+                                                    SharedString::from(format!("wf-del-{idx}")),
+                                                    i18n::tr_zh_str("删除"),
+                                                    BTN_H_COMPACT,
+                                                )
+                                                .ghost()
+                                                .flex_shrink_0()
+                                                .icon(t3k_btn_icon("trash-2"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.open_confirm_modal(
+                                                        i18n::tr_zh_str("确认删除自定义动作流"),
+                                                        i18n::tr_zh_fmt_str("确定要永久删除自定义动作流「{{name_del}}」吗？删除后将立即从上下文超级面板中移除，无法撤销。", &[("name_del", name_del.as_str())]),
+                                                        i18n::tr_zh_str("确认删除"), true, "workflow.delete", json!({ "id": id_del }),
+                                                        i18n::tr_zh_fmt_str("已删除自定义动作流「{{name_del}}」", &[("name_del", name_del.as_str())]), "workflows", cx,
+                                                    );
+                                                })),
+                                            )
+                                        }),
+                                )
+                            })
                             .when_some(drag_panel_el, |card, panel| card.child(panel))
                             .when_some(drag_conflict_el, |card, bar| card.child(bar))
                     })),

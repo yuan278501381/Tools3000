@@ -49,6 +49,7 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // 消费本地异步 RPC 回调（不改 settings_view.rs）
+        self.consume_data_dir_rpc_results(cx);
         if let Some(res) = self.domains.remove("__fm_browse_draft") {
             if res.get("accepted").and_then(Value::as_bool).unwrap_or(false) {
                 if let Some(exe) = res.get("exePath").and_then(Value::as_str).map(str::trim) {
@@ -127,39 +128,38 @@ impl SettingsAppView {
         let active_accent_label = i18n::tr_zh_str(find_accent_spec(canonical_accent).label_zh);
         let backdrop_cap = probe_backdrop_capabilities();
 
-        let data_dir = self
-            .domains
-            .get("general")
-            .and_then(|v| v.get("dataDirectory"))
-            .and_then(Value::as_str)
-            .or_else(|| self.system_info.get("dataDirectory").and_then(Value::as_str))
-            .unwrap_or("%APPDATA%\\Tools3000")
-            .to_string();
-        let is_portable = self
-            .system_info
-            .get("isPortable")
-            .and_then(Value::as_bool)
-            .or_else(|| self.domains.get("general").and_then(|v| v.get("isPortable")).and_then(Value::as_bool))
-            .unwrap_or(false);
+        let data_dir_info = self.resolve_data_dir_display_info();
+        let data_dir = data_dir_info.data_dir.clone();
+        let is_portable = data_dir_info.is_portable;
 
         let is_simple = matches!(self.view_mode, SettingsViewMode::Simple);
+        let is_advanced = matches!(self.view_mode, SettingsViewMode::Advanced);
         let open_fm = !is_simple || self.ui_flags.get("gen_simple_open_fm").copied().unwrap_or(false);
-        let open_i18n = !is_simple || self.ui_flags.get("gen_simple_open_i18n").copied().unwrap_or(false);
+        // 自定义语言包管理器仅在高级模式下展示（Standard/Simple 默认隐藏）
+        let open_i18n = is_advanced;
         let open_engine = !is_simple || self.ui_flags.get("gen_simple_open_engine").copied().unwrap_or(false);
-        let open_privacy = !is_simple || self.ui_flags.get("gen_simple_open_privacy").copied().unwrap_or(false);
+        // 隐私载荷预览在 Simple/Standard 模式下默认折叠为克制摘要行；仅 Advanced 默认展开或由用户点击展开
+        let open_privacy = self
+            .ui_flags
+            .get("gen_privacy_preview_open")
+            .copied()
+            .unwrap_or(is_advanced);
         let open_excl = !is_simple || self.ui_flags.get("gen_simple_open_excl").copied().unwrap_or(false);
 
         // 预先构建高阶工作台卡片，彻底避免闭包内重复借用 &mut self
         let fm_card_el = open_fm.then(|| self.render_file_manager_card(pal, is_narrow, window, cx).into_any_element());
         let i18n_card_el = open_i18n.then(|| self.render_custom_lang_packs_card(pal, is_narrow, cx).into_any_element());
         let engine_card_el = open_engine.then(|| {
-            self.render_engine_and_data_dir_card(pal, is_portable, data_dir.clone(), cx)
+            self.render_engine_and_data_dir_card(pal, &data_dir_info, cx)
                 .into_any_element()
         });
-        let privacy_card_el = open_privacy.then(|| self.render_privacy_transparency_card(pal, is_narrow, cx).into_any_element());
+        let privacy_body_el = open_privacy.then(|| {
+            self.render_privacy_transparency_body(pal, is_narrow, cx)
+                .into_any_element()
+        });
         let excl_card_el = open_excl.then(|| self.render_global_exclusions_card(pal, cx).into_any_element());
 
-        // Simple 模式下用于折叠摘要行的实时状态文案
+        // 折叠摘要行的实时状态文案
         let fm_summary = self
             .file_manager_config
             .pointer("/effective/displayName")
@@ -167,16 +167,21 @@ impl SettingsAppView {
             .filter(|s| !s.trim().is_empty())
             .map(|s| i18n::tr_zh_fmt_str("当前：{{s}}", &[("s", &format!("{}", s))]))
             .unwrap_or_else(|| i18n::tr_zh_str("自动跟随系统默认"));
-        let i18n_summary = i18n::tr_zh_fmt_str("已安装 {{count}} 个语言包", &[("count", &format!("{}", self.custom_lang_packs.len()))]);
-        let engine_summary = format!(
-            "{} · {}",
-            if self.diag.warp_env_hint_applied {
-                i18n::tr_zh_str("WARP 软渲染")
-            } else {
-                i18n::tr_zh_str("D3D11 硬件加速")
-            },
-            if is_portable { i18n::tr_zh_str("便携模式") } else { i18n::tr_zh_str("标准模式") }
-        );
+        let engine_summary = if is_advanced {
+            format!(
+                "{} · {}",
+                if self.diag.warp_env_hint_applied {
+                    i18n::tr_zh_str("WARP 软渲染")
+                } else {
+                    i18n::tr_zh_str("D3D11 硬件加速")
+                },
+                if is_portable { i18n::tr_zh_str("便携模式") } else { i18n::tr_zh_str("标准模式") }
+            )
+        } else if is_portable {
+            i18n::tr_zh_str("便携模式")
+        } else {
+            i18n::tr_zh_str("标准模式")
+        };
         let privacy_ping_on = self
             .privacy_ping_preview
             .get("anonymousPingEnabled")
@@ -204,10 +209,33 @@ impl SettingsAppView {
         } else if !privacy_ping_on {
             i18n::tr_zh_str("匿名心跳已关闭 · 仅检查更新")
         } else {
-            i18n::tr_zh_str("4 槽物理脱钩透明运行")
+            i18n::t_or_str("", "透明运行中 · 零设备标识", "Transparent · Zero device ID")
         };
         let excl_summary = i18n::tr_zh_fmt_str("{{count}} 个免打扰进程", &[("count", &format!("{}", self.global_exclusions.len()))]);
         let data_dir_quick = data_dir.clone();
+        let privacy_collapsible_card = collapsible_section_card(
+            "gen-privacy-toggle",
+            "shield",
+            i18n::t_or("", "隐私与数据透明", "Privacy & Data Transparency"),
+            Some(i18n::t_or(
+                "",
+                "对外网络请求完全公开可核查，零设备 ID、零个人文件内容",
+                "All outbound network payloads are transparent with zero device IDs or personal files",
+            )),
+            Some(SharedString::from(privacy_summary)),
+            open_privacy,
+            pal,
+            cx.listener(move |this, _, _, cx| {
+                let cur = this
+                    .ui_flags
+                    .get("gen_privacy_preview_open")
+                    .copied()
+                    .unwrap_or(is_advanced);
+                this.ui_flags.insert("gen_privacy_preview_open".into(), !cur);
+                cx.notify();
+            }),
+            privacy_body_el,
+        );
 
         let mut page = v_flex()
             .gap(px(16.0))
@@ -583,7 +611,7 @@ impl SettingsAppView {
             );
 
         if is_simple {
-            // Simple 模式：首屏聚焦外观与常用快捷入口，低频高阶工作台折叠为可按需展开的摘要行
+            // Simple 模式：首屏聚焦外观与常用快捷入口，低频工作台折叠为可按需展开的摘要行
             let rows: Vec<(
                 &'static str,
                 &'static str,
@@ -601,28 +629,12 @@ impl SettingsAppView {
                     fm_card_el,
                 ),
                 (
-                    "gen_simple_open_i18n",
-                    "globe",
-                    i18n::tr_zh_str("自定义语言包管理器 (.t3klang.json)"),
-                    i18n_summary,
-                    open_i18n,
-                    i18n_card_el,
-                ),
-                (
                     "gen_simple_open_engine",
-                    "cpu",
+                    "hard-drive",
                     i18n::tr_zh_str("运行模式与数据目录"),
                     engine_summary,
                     open_engine,
                     engine_card_el,
-                ),
-                (
-                    "gen_simple_open_privacy",
-                    "shield",
-                    i18n::tr_zh_str("隐私与数据透明 · 4 槽脱钩心跳预览"),
-                    privacy_summary,
-                    open_privacy,
-                    privacy_card_el,
                 ),
                 (
                     "gen_simple_open_excl",
@@ -687,14 +699,6 @@ impl SettingsAppView {
                                                 })),
                                         )
                                         .child(
-                                            std_button("gen-q-perf", i18n::tr_zh_str("性能与内存"), BTN_H_COMPACT)
-                                                .outline()
-                                                .icon(t3k_btn_icon("memory-stick"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.navigate("performance", None, cx);
-                                                })),
-                                        )
-                                        .child(
                                             std_button("gen-q-datadir", i18n::tr_zh_str("打开数据目录"), BTN_H_COMPACT)
                                                 .ghost()
                                                 .icon(t3k_btn_icon("folder-open"))
@@ -717,65 +721,34 @@ impl SettingsAppView {
                     v_flex()
                         .gap(px(8.0))
                         .child(
-                            h_dir()
-                                .id(SharedString::from(format!("gen-srow-{flag_key}")))
-                                .w_full()
-                                .px(px(14.0))
-                                .py(px(10.5))
-                                .rounded(px(R_CARD))
-                                .bg(pal.surface_bg)
-                                .border_1()
-                                .border_color(if is_open { pal.accent } else { pal.border_subtle })
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.0))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(pal.wash).border_color(pal.border_strong))
+                            elevated_card(pal).child(
+                                collapsible_section_header(
+                                    SharedString::from(format!("gen-srow-{flag_key}")),
+                                    icon_name,
+                                    title,
+                                    None,
+                                    Some(SharedString::from(summary)),
+                                    is_open,
+                                    pal,
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let cur = this.ui_flags.get(flag_key).copied().unwrap_or(false);
                                     this.ui_flags.insert(flag_key.to_string(), !cur);
                                     cx.notify();
-                                }))
-                                .child(
-                                    h_dir()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(px(9.0))
-                                        .items_center()
-                                        .child(lucide_svg(icon_name, 14.5).text_color(pal.text_secondary))
-                                        .child(truncated_text_with_tooltip(
-                                            SharedString::from(format!("gen-stitle-{flag_key}")),
-                                            title,
-                                            13.0,
-                                            FontWeight::SEMIBOLD,
-                                            pal.text_primary,
-                                        )),
-                                )
-                                .child(
-                                    h_dir()
-                                        .flex_shrink_0()
-                                        .gap(px(8.0))
-                                        .items_center()
-                                        .child(status_pill(pal.text_muted, summary, pal))
-                                        .child(
-                                            lucide_svg(
-                                                if is_open { "chevron-down" } else { icon_chevron_forward() },
-                                                14.0,
-                                            )
-                                            .text_color(pal.text_muted),
-                                        ),
-                                ),
+                                })),
+                            ),
                         )
                         .when_some(card_opt, |c, el| c.child(el)),
                 );
             }
+            page = page.child(privacy_collapsible_card);
         } else {
-            // Standard / Advanced 模式：完整直显全部系统工作台
+            // Standard / Advanced 模式：语言包仅 Advanced 可见，隐私载荷在 Standard 下默认折叠
             page = page
                 .when_some(fm_card_el, |c, el| c.child(el))
                 .when_some(i18n_card_el, |c, el| c.child(el))
                 .when_some(engine_card_el, |c, el| c.child(el))
-                .when_some(privacy_card_el, |c, el| c.child(el))
+                .child(privacy_collapsible_card)
                 .when_some(excl_card_el, |c, el| c.child(el));
         }
 
@@ -832,10 +805,10 @@ impl SettingsAppView {
     fn render_engine_and_data_dir_card(
         &self,
         pal: GpuiPalette,
-        is_portable: bool,
-        data_dir: String,
+        info: &super::super::settings_modals::DataDirDisplayInfo,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let is_advanced = matches!(self.view_mode, SettingsViewMode::Advanced);
         elevated_card(pal)
             .p(px(16.0))
             .gap(px(12.0))
@@ -861,74 +834,60 @@ impl SettingsAppView {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("运行环境与数据目录")),
                                     )
-                                    .child(status_pill(
-                                        if is_portable { pal.accent } else { pal.success },
-                                        if is_portable { i18n::tr_zh_str("便携模式") } else { i18n::tr_zh_str("标准安装模式") },
-                                        pal,
-                                    )),
+                                    .child(self.render_data_dir_mode_pills(pal, info)),
                             )
-                            .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(i18n::tr_zh_fmt_str("{{name}} · {{v2}} · 当前宿主内存 {{size}} MB", &[("name", &format!("{}", self.diag.gpu.primary_adapter_name)), ("v2", &format!("{}", if self.diag.warp_env_hint_applied {
-                                    i18n::tr_zh_str("WARP 软渲染")
-                                } else {
-                                    i18n::tr_zh_str("D3D11 硬件加速")
-                                })), ("size", &format!("{:.1}", current_working_set_mb()))]))),
-                    )
-                    .child(
-                        h_dir()
-                            .flex_shrink_0()
-                            .gap(px(8.0))
-                            .items_center()
-                            .flex_wrap()
                             .child(
-                                std_button("gen-goto-perf", i18n::tr_zh_str("性能与内存"), BTN_H_COMPACT)
-                                    .outline()
-                                    .icon(t3k_btn_icon("memory-stick"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.navigate("performance", None, cx);
-                                    })),
+                                div()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_muted)
+                                    .child(if is_advanced {
+                                        i18n::tr_zh_fmt_str(
+                                            "{{name}} · {{v2}} · 当前宿主内存 {{size}} MB",
+                                            &[
+                                                ("name", &format!("{}", self.diag.gpu.primary_adapter_name)),
+                                                (
+                                                    "v2",
+                                                    &format!(
+                                                        "{}",
+                                                        if self.diag.warp_env_hint_applied {
+                                                            i18n::tr_zh_str("WARP 软渲染")
+                                                        } else {
+                                                            i18n::tr_zh_str("D3D11 硬件加速")
+                                                        }
+                                                    ),
+                                                ),
+                                                ("size", &format!("{:.1}", current_working_set_mb())),
+                                            ],
+                                        )
+                                    } else {
+                                        i18n::t_or_str(
+                                            "",
+                                            "管理本机安装形态以及配置、剪贴板、截图历史等数据存放位置",
+                                            "Manage installation mode and local storage folder for settings, clipboard & captures",
+                                        )
+                                    }),
                             ),
-                    ),
+                    )
+                    .when(is_advanced, |hdr| {
+                        hdr.child(
+                            h_dir()
+                                .flex_shrink_0()
+                                .gap(px(8.0))
+                                .items_center()
+                                .flex_wrap()
+                                .child(
+                                    std_button("gen-goto-perf", i18n::tr_zh_str("性能与内存"), BTN_H_COMPACT)
+                                        .outline()
+                                        .icon(t3k_btn_icon("memory-stick"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.navigate("performance", None, cx);
+                                        })),
+                                ),
+                        )
+                    }),
             )
             .child(flat_divider(pal))
-            .child(
-                h_dir()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .child(
-                        h_dir()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(7.0))
-                            .items_center()
-                            .child(lucide_svg("hard-drive", 14.0).text_color(pal.text_muted))
-                            .child(
-                                truncated_text_with_tooltip(
-                                    "gen-datadir-text",
-                                    i18n::tr_zh_fmt_str("配置与数据目录：{{data_dir}}", &[("data_dir", &format!("{}", data_dir))]),
-                                    12.2,
-                                    FontWeight::MEDIUM,
-                                    pal.text_secondary,
-                                )
-                                .flex_1(),
-                            ),
-                    )
-                    .child(
-                        std_button("gen-open-datadir", i18n::tr_zh_str("打开数据目录"), BTN_H_COMPACT)
-                            .ghost()
-                            .flex_shrink_0()
-                            .icon(t3k_btn_icon("folder-open"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.invoke_host_action(
-                                    "system.openFolder",
-                                    json!({ "path": data_dir }),
-                                    i18n::tr_zh_str("已打开 Tools3000 配置与数据目录"),
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
+            .child(self.render_data_dir_controls_section(pal, info, cx))
     }
 
     fn render_file_manager_card(
@@ -2004,8 +1963,8 @@ impl SettingsAppView {
             })
     }
 
-    /// 可视化重构「隐私与数据透明 — 3 槽脱钩心跳预览卡」（彻底消灭原始 JSON！）
-    fn render_privacy_transparency_card(
+    /// 可视化渲染「隐私与数据透明」展开主体（供 `collapsible_section_card` 按需装载）
+    fn render_privacy_transparency_body(
         &self,
         pal: GpuiPalette,
         is_narrow: bool,
@@ -2374,19 +2333,12 @@ impl SettingsAppView {
             i18n::tr_zh_str("零剪贴板与屏幕截图内容"),
             i18n::tr_zh_str("零搜索关键词与本地文件名"),
             i18n::tr_zh_str("零第三方追踪 SDK 与 Cookie"),
-            i18n::tr_zh_str("4 槽物理脱钩不可交叉关联"),
+            i18n::t_or_str("", "独立无状态请求，不可交叉关联", "Isolated stateless requests, never cross-linked"),
             i18n::tr_zh_str("100% 开源可审计且可随时关闭"),
         ];
 
-        let (header_badge_col, header_badge_lbl) = if !check_updates_enabled {
-            (pal.success, i18n::tr_zh_str("离线零请求保护"))
-        } else if !anonymous_ping_enabled {
-            (pal.success, i18n::tr_zh_str("匿名心跳已关闭"))
-        } else {
-            (pal.success, i18n::tr_zh_str("4 槽透明运行中"))
-        };
-
-        elevated_card(pal)
+        v_flex()
+            .w_full()
             .p(px(16.0))
             .gap(px(12.0))
             .child(
@@ -2396,30 +2348,16 @@ impl SettingsAppView {
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(
-                        v_flex()
+                        div()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(2.0))
-                            .child(
-                                h_dir()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .flex_wrap()
-                                    .child(lucide_svg("shield", 15.0).text_color(pal.success))
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_str("隐私与数据透明 · 4 槽脱钩心跳预览")),
-                                    )
-                                    .child(status_pill(header_badge_col, header_badge_lbl, pal)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .text_color(pal.text_muted)
-                                    .child(i18n::tr_zh_str("全部对外网络载荷完全透明公开，4 条无状态短请求彼此隔离，无法追踪任何个人身份")),
-                            ),
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .text_color(pal.text_muted)
+                            .child(i18n::t_or(
+                                "",
+                                "下方展示本机对外发起的实际无状态请求载荷，请求彼此隔离，无法追踪个人身份",
+                                "Live outbound stateless request payloads shown below; each request is isolated and cannot track identity",
+                            )),
                     )
                     .child(
                         h_dir()
@@ -2437,7 +2375,14 @@ impl SettingsAppView {
                                             json!({}),
                                             cx,
                                         );
-                                        this.toast_text = Some((i18n::tr_zh_str("已刷新 4 槽脱钩心跳透明预览"), false));
+                                        this.toast_text = Some((
+                                            i18n::t_or_str(
+                                                "",
+                                                "已刷新隐私与网络请求透明预览",
+                                                "Refreshed privacy & network payload preview",
+                                            ),
+                                            false,
+                                        ));
                                         cx.notify();
                                     })),
                             )

@@ -136,6 +136,7 @@ using tools3000::gesture::HotCornerEngine;
 #include "test_shell_integration_manager.inc"
 #include "test_quicklook_file_dialog.inc"
 #include "test_chinese_script_converter.inc"
+#include "test_data_dir_migration.inc"
 
 TEST(ScreenWindowPickerTest, FiltersAllTools3000SuiteProcessesCaseInsensitively) {
     EXPECT_TRUE(ScreenWindowPicker::isTools3000SuiteProcess(L"Tools3000.exe"));

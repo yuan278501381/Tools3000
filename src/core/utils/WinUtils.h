@@ -64,7 +64,28 @@ public:
     /// 判断是否处于绿色便携模式 (Portable Mode)
     static bool isPortableMode();
 
-    /// 获取应用数据根目录（测试隔离变量、便携目录、LocalAppData，按此优先级）
+    /// 获取标准安装模式默认数据根目录（%LOCALAPPDATA%\Tools3000，不创建目录）
+    static std::filesystem::path getDefaultStandardDataDirectory();
+
+    /// 读取 HKCU\Software\Tools3000\DataDir 中配置的自定义数据目录（空或缺失返回 std::nullopt）
+    static std::optional<std::filesystem::path> readConfiguredCustomDataDirectory();
+
+    /// 判断当前是否正在使用 HKCU 自定义数据目录（便携模式或离线回退态一律返回 false）
+    static bool isUsingCustomDataDirectory();
+
+    /// 判断是否因自定义数据目录离线或不可写而触发了临时回退至默认目录
+    static bool isCustomDataDirectoryFallbackActive();
+
+    /// 清除自定义数据目录可达性缓存（供单元测试隔离与迁移后刷新使用）
+    static void invalidateCustomDataDirectoryCache() noexcept;
+
+    /// 单元测试专用：隔离覆盖自定义数据目录 HKCU 注册表子键（传空串恢复默认 Software\Tools3000）
+    static void setCustomDataDirectoryRegistrySubKeyForTesting(const std::wstring& subKey);
+
+    /// 判定给定顶层目录/文件名（忽略大小写）是否属于 Tools3000 托管数据白名单条目
+    static bool isKnownTools3000DataEntry(const std::wstring& lowerName) noexcept;
+
+    /// 获取应用数据根目录（测试隔离变量、便携目录、HKCU 自定义目录、LocalAppData，按此优先级）
     static std::filesystem::path getAppDataDirectory();
 
     /// 判断给定路径所在物理磁盘是否为机械旋转磁盘 (HDD)，结果按盘符无锁缓存以保证 0 重复 I/O

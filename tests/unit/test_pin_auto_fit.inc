@@ -459,3 +459,199 @@ TEST(PinAutoFitIntegrationTest, LiveOversizedImageFilePinAutoFitsAndIpcToggleRou
     EXPECT_EQ(rawRc.right - rawRc.left, oversizeW);
     EXPECT_EQ(rawRc.bottom - rawRc.top, oversizeH);
 }
+
+TEST(PinAutoFitPolicyTest, CascadedPinOriginAvoidsOpenClipboardRectOnLargerSideAndFansOut) {
+    using namespace tools3000::capture;
+
+    const RECT work{0, 0, 1920, 1040};
+
+    // 1. 剪贴板面板靠左：右侧空间更大 -> 贴图落在 avoidRect.right + 16px，并沿 (+28, +28) 连续 6 步扇形展开且零重叠
+    const RECT clipLeft{100, 180, 520, 740};
+    for (int i = 0; i < 6; ++i) {
+        const POINT pt = computeCascadedPinOrigin(400, 300, work, clipLeft, i, 1.0f);
+        EXPECT_EQ(pt.x, 520 + 16 + i * 28);
+        EXPECT_EQ(pt.y, 180 + i * 28);
+        EXPECT_GE(pt.x, clipLeft.right + 16);
+        EXPECT_LE(pt.x + 400, work.right);
+        EXPECT_LE(pt.y + 300, work.bottom);
+    }
+    // 第 6 步循环绕回槽位 0
+    const POINT wrapPt = computeCascadedPinOrigin(400, 300, work, clipLeft, 6, 1.0f);
+    EXPECT_EQ(wrapPt.x, 536);
+    EXPECT_EQ(wrapPt.y, 180);
+
+    // 2. 剪贴板面板靠右：左侧空间更大 -> 贴图落在 avoidRect.left - 16px - pinW，并向 (-28, +28) 扇形展开且绝不入侵剪贴板
+    const RECT clipRight{1300, 180, 1820, 740};
+    for (int i = 0; i < 6; ++i) {
+        const POINT pt = computeCascadedPinOrigin(400, 300, work, clipRight, i, 1.0f);
+        EXPECT_EQ(pt.x, 1300 - 16 - 400 - i * 28);
+        EXPECT_EQ(pt.y, 180 + i * 28);
+        EXPECT_LE(pt.x + 400, clipRight.left - 16);
+        EXPECT_GE(pt.x, work.left);
+        EXPECT_LE(pt.y + 300, work.bottom);
+    }
+
+    // 3. 150% DPI：gap=24px, step=42px 等比缩放
+    const POINT dpi0 = computeCascadedPinOrigin(400, 300, work, clipLeft, 0, 1.5f);
+    const POINT dpi2 = computeCascadedPinOrigin(400, 300, work, clipLeft, 2, 1.5f);
+    EXPECT_EQ(dpi0.x, 520 + 24);
+    EXPECT_EQ(dpi0.y, 180);
+    EXPECT_EQ(dpi2.x, 520 + 24 + 84);
+    EXPECT_EQ(dpi2.y, 180 + 84);
+
+    // 4. 宽贴图在剪贴板左右两侧均无法容纳 -> 优雅居中回退并保留对角级联
+    const RECT clipCenter{580, 180, 1340, 740};
+    const POINT wide0 = computeCascadedPinOrigin(900, 500, work, clipCenter, 0, 1.0f);
+    const POINT wide1 = computeCascadedPinOrigin(900, 500, work, clipCenter, 1, 1.0f);
+    EXPECT_EQ(wide0.x, (1920 - 900) / 2);
+    EXPECT_EQ(wide0.y, (1040 - 500) / 2);
+    EXPECT_EQ(wide1.x, wide0.x + 28);
+    EXPECT_EQ(wide1.y, wide0.y + 28);
+
+    // 5. 空 avoidRect 与负 cascadeIndex 防御
+    const RECT emptyAvoid{0, 0, 0, 0};
+    const POINT negIdx = computeCascadedPinOrigin(400, 300, work, emptyAvoid, -3, 1.0f);
+    EXPECT_EQ(negIdx.x, (1920 - 400) / 2);
+    EXPECT_EQ(negIdx.y, (1040 - 300) / 2);
+
+    // 6. 紧贴工作区下缘与右缘时严格钳制在 workArea 内，不掉出屏幕
+    const RECT clipNearBottom{50, 880, 470, 1020};
+    const POINT clamped = computeCascadedPinOrigin(1300, 300, work, clipNearBottom, 5, 1.0f);
+    EXPECT_GE(clamped.x, clipNearBottom.right + 16);
+    EXPECT_LE(clamped.x + 1300, work.right);
+    EXPECT_GE(clamped.y, work.top);
+    EXPECT_LE(clamped.y + 300, work.bottom);
+
+    // 7. 副屏负坐标原生支持
+    const RECT negWork{-1920, 0, 0, 1040};
+    const RECT negClip{-1820, 160, -1400, 720};
+    const POINT negPt0 = computeCascadedPinOrigin(400, 300, negWork, negClip, 0, 1.0f);
+    const POINT negPt1 = computeCascadedPinOrigin(400, 300, negWork, negClip, 1, 1.0f);
+    EXPECT_EQ(negPt0.x, -1400 + 16);
+    EXPECT_EQ(negPt0.y, 160);
+    EXPECT_EQ(negPt1.x, -1400 + 16 + 28);
+    EXPECT_EQ(negPt1.y, 160 + 28);
+    EXPECT_LE(negPt1.x + 400, negWork.right);
+}
+
+TEST(PinAutoFitPolicyTest, CascadeTrackerAdvancesWithin4SecondsAndResetsAfterIdle) {
+    using namespace tools3000::capture;
+
+    PinCascadeTracker tracker;
+    EXPECT_EQ(tracker.nextSlot(1000), 0);
+    EXPECT_EQ(tracker.nextSlot(1500), 1);
+    EXPECT_EQ(tracker.nextSlot(2200), 2);
+    EXPECT_EQ(tracker.nextSlot(3000), 3);
+    EXPECT_EQ(tracker.nextSlot(3800), 4);
+    EXPECT_EQ(tracker.nextSlot(4500), 5);
+    EXPECT_EQ(tracker.nextSlot(5000), 0); // 6 步循环
+    EXPECT_EQ(tracker.nextSlot(9000), 1); // 恰好 4000ms 仍在连续会话内
+    EXPECT_EQ(tracker.nextSlot(13001), 0); // 4001ms 超过空闲阈值自动归零
+    EXPECT_EQ(tracker.nextSlot(13200), 1);
+    tracker.reset();
+    EXPECT_EQ(tracker.nextSlot(13300), 0);
+}
+
+TEST(PinAutoFitIntegrationTest, PreserveCallerFocusAvoidsClipboardRectCascadesAndDoesNotStealFocus) {
+    using namespace tools3000::capture;
+
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    // 在当前工作区左侧创建模拟「保持打开的剪贴板」宿主窗口
+    POINT cursorPt{};
+    GetCursorPos(&cursorPt);
+    HMONITOR curMon = MonitorFromPoint(cursorPt, MONITOR_DEFAULTTONEAREST);
+    const RECT work = tools3000::core::dpi::workArea(curMon);
+    const RECT mockClipRect{
+        work.left + 40,
+        work.top + 120,
+        work.left + 320,
+        work.top + 520
+    };
+
+    HWND hostHwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW, L"STATIC", L"MockClipboardHost",
+        WS_POPUP | WS_VISIBLE,
+        mockClipRect.left, mockClipRect.top,
+        mockClipRect.right - mockClipRect.left,
+        mockClipRect.bottom - mockClipRect.top,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(hostHwnd, nullptr);
+
+    struct CleanupGuard {
+        HWND host = nullptr;
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        ~CleanupGuard() {
+            while (HWND existing = FindWindowW(L"Tools3000_PinWindow", nullptr)) {
+                SendMessageW(existing, WM_KEYDOWN, VK_DELETE, 0);
+                if (IsWindow(existing)) DestroyWindow(existing);
+            }
+            if (host && IsWindow(host)) DestroyWindow(host);
+            if (plugin) plugin->shutdown();
+            if (mod) FreeLibrary(mod);
+        }
+    } guard{hostHwnd, hMod, capturePlugin};
+
+    while (HWND existing = FindWindowW(L"Tools3000_PinWindow", nullptr)) {
+        SendMessageW(existing, WM_KEYDOWN, VK_DELETE, 0);
+        if (IsWindow(existing)) DestroyWindow(existing);
+    }
+
+    SetForegroundWindow(hostHwnd);
+
+    auto collectPins = []() {
+        std::vector<HWND> pins;
+        HWND cur = nullptr;
+        while ((cur = FindWindowExW(nullptr, cur, L"Tools3000_PinWindow", nullptr)) != nullptr) {
+            pins.push_back(cur);
+        }
+        return pins;
+    };
+
+    tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinTextEvent{
+        "#3B82F6", 0, "", "", /*preserveCallerFocus=*/true, mockClipRect});
+    const auto afterFirst = collectPins();
+    ASSERT_EQ(afterFirst.size(), 1u);
+    HWND pin1 = afterFirst[0];
+    EXPECT_NE(GetForegroundWindow(), pin1);
+
+    RECT rc1{};
+    ASSERT_TRUE(GetWindowRect(pin1, &rc1));
+    EXPECT_GE(rc1.left, mockClipRect.right);
+
+    tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinTextEvent{
+        "#10B981", 0, "", "", /*preserveCallerFocus=*/true, mockClipRect});
+    const auto afterSecond = collectPins();
+    ASSERT_EQ(afterSecond.size(), 2u);
+    HWND pin2 = (afterSecond[0] == pin1) ? afterSecond[1] : afterSecond[0];
+    EXPECT_NE(GetForegroundWindow(), pin2);
+
+    RECT rc2{};
+    ASSERT_TRUE(GetWindowRect(pin2, &rc2));
+    EXPECT_GE(rc2.left, mockClipRect.right);
+    // 连续第 2 张贴图必须相对第 1 张沿对角级联错开，不死叠在同一像素
+    EXPECT_GT(rc2.left, rc1.left);
+    EXPECT_GT(rc2.top, rc1.top);
+}

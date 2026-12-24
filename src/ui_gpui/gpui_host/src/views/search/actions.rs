@@ -64,12 +64,12 @@ impl SearchAppView {
         } else if self.search_mode == "both" {
             i18n::tr_zh_str("智能混合搜索（文件名 + 全文正文同步检索）")
         } else {
-            let hint = SEARCH_CATEGORIES
+            let (hint_zh, hint_en) = SEARCH_CATEGORIES
                 .iter()
                 .find(|c| c.id == self.category)
                 .map(|c| c.placeholder_hint)
                 .unwrap_or(SEARCH_CATEGORIES[0].placeholder_hint);
-            i18n::tr_zh_str(hint)
+            i18n::t_or_str("", hint_zh, hint_en)
         };
         self.query_input.update(cx, |st, cx| {
             st.set_placeholder(placeholder, window, cx);
@@ -182,7 +182,8 @@ impl SearchAppView {
         });
     }
 
-    pub(super) fn ordered_categories(&self) -> Vec<CategorySpec> {
+    /// 返回全部 14 个分类（按用户排序，不剔除隐藏项；供设置抽屉勾选管理使用）
+    pub(super) fn all_ordered_categories(&self) -> Vec<CategorySpec> {
         let mut out = Vec::with_capacity(SEARCH_CATEGORIES.len());
         for cid in &self.settings.category_order {
             if let Some(spec) = SEARCH_CATEGORIES.iter().find(|c| c.id == cid.as_str()) {
@@ -195,6 +196,21 @@ impl SearchAppView {
             }
         }
         out
+    }
+
+    /// 返回当前可见的有序分类（自动剔除 `hidden_categories`，`all` 永不隐藏）
+    pub(super) fn ordered_categories(&self) -> Vec<CategorySpec> {
+        self.all_ordered_categories()
+            .into_iter()
+            .filter(|c| {
+                c.id == "all"
+                    || !self
+                        .settings
+                        .hidden_categories
+                        .iter()
+                        .any(|h| h.eq_ignore_ascii_case(c.id))
+            })
+            .collect()
     }
 
     pub(super) fn set_search_mode(&mut self, mode: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -856,8 +872,9 @@ impl SearchAppView {
         self.settings.disabled_result_types.clear();
         self.settings.density = "standard";
         self.settings.icon_style = "native".into();
-        self.settings.empty_query_show_all = true;
-        self.local_empty_query_override = Some((true, Instant::now()));
+        self.settings.empty_query_show_all = false;
+        self.settings.empty_query_mode = "quick_launch".into();
+        self.local_empty_query_override = Some((false, Instant::now()));
         self.settings.show_inline_snippets = true;
         self.settings.show_pinned_items_on_empty = true;
         self.settings.show_pinned_on_empty = false;
@@ -869,6 +886,8 @@ impl SearchAppView {
         self.settings.exclude_git_and_modules = true;
         self.settings.exclude_hidden = false;
         self.settings.exclude_system = false;
+        self.settings.exclude_system_metadata = true;
+        self.settings.hidden_categories.clear();
         self.settings.pinyin_enabled = true;
         self.settings.case_sensitive = false;
         self.settings.match_path = false;
@@ -893,6 +912,7 @@ impl SearchAppView {
             "iconStyle": "native",
             "excludeHidden": false,
             "excludeSystem": false,
+            "excludeSystemMetadata": true,
             "pinyinEnabled": true,
             "caseSensitive": false,
             "matchPath": false,
@@ -906,11 +926,14 @@ impl SearchAppView {
             "uiPreferences": {
                 "searchMode": "name",
                 "density": "standard",
-                "emptyQueryShowAll": true,
+                "emptyQueryMode": "quick_launch",
+                "emptyQueryShowAll": false,
                 "showInlineSnippets": true,
                 "showPinnedOnEmpty": false,
                 "showHistoryOnEmpty": false,
                 "excludeGitAndModules": true,
+                "excludeSystemMetadata": true,
+                "hiddenCategories": [],
                 "sortField": "relevance",
                 "sortDirection": "desc",
             }
@@ -925,13 +948,16 @@ impl SearchAppView {
     pub(super) fn open_prefs_drawer(&mut self, tab: Option<&'static str>, cx: &mut Context<Self>) {
         if let Some(t) = tab {
             self.prefs_active_tab = t;
-            self.prefs_scroll_handle
-                .set_offset(gpui_kit::point(px(0.0), px(0.0)));
         }
+        // 每次打开抽屉均无条件将滚动条复位至顶部，彻底根治再次打开时顶部露出半截残影
+        self.prefs_scroll_handle
+            .set_offset(gpui_kit::point(px(0.0), px(0.0)));
         self.prefs_drawer_open = true;
         self.syntax_help_open = false;
         self.history_dropdown_open = false;
         self.pinned_popover_open = false;
+        self.cat_more_menu_open = false;
+        self.status_menu_open = false;
         self.column_menu = None;
         if !self.settings.prefs_hint_seen {
             self.settings.prefs_hint_seen = true;
@@ -1911,6 +1937,16 @@ impl SearchAppView {
             }
             if self.result_order_drag.is_some() {
                 self.cancel_result_order_drag(cx);
+                return true;
+            }
+            if self.cat_more_menu_open {
+                self.cat_more_menu_open = false;
+                cx.notify();
+                return true;
+            }
+            if self.status_menu_open {
+                self.status_menu_open = false;
+                cx.notify();
                 return true;
             }
             if self.cat_context_menu.is_some() {

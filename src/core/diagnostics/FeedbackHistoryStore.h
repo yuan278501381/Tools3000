@@ -81,6 +81,7 @@ public:
     static constexpr size_t kMaxGatewayBatchIds = 20u;
     static constexpr size_t kMaxDirectGitHubFallbackIds = 8u;
     static constexpr int64_t kRefreshCooldownSeconds = 300;
+    static constexpr int64_t kForcedRefreshMaxGatewayAgeSeconds = 15;
     static constexpr const char* kDefaultStatusEndpoint = "https://api.tools3000.org/v1/feedback/status";
 
     /// 单测注入的远端状态拉取回调类型：返回 {ok, source, errorMessage, updatesMap}
@@ -125,6 +126,25 @@ public:
 
     /// 纯函数：将 Markdown 评论正文精简为简洁可读摘要
     static std::string summarizeReplyBody(const std::string& rawBody, size_t maxChars = 280u);
+
+    /// 纯函数：构造边缘状态查询 URL（force=true 时追加 &fresh=1 绕过 300s 边缘缓存）
+    static std::string buildGatewayStatusUrl(const std::string& statusEndpoint,
+                                             const std::vector<int>& issueNumbers,
+                                             bool force);
+
+    /// 纯函数：解析 ISO-8601 UTC 时间字符串为 Unix epoch 秒（支持可选小数秒与 Z/±HH:MM 偏移）
+    static bool parseUtcIso8601EpochSeconds(const std::string& isoUtc, int64_t& outEpochSec);
+
+    /// 纯函数：判定强制刷新时边缘网关返回的 checkedAt 快照是否已过旧（默认 > 15s）
+    static bool isGatewaySnapshotStaleForForcedRefresh(
+        const std::string& checkedAtIso,
+        int64_t nowEpochSec = 0,
+        int64_t maxAgeSeconds = kForcedRefreshMaxGatewayAgeSeconds);
+
+    /// 纯函数：解析边缘网关 JSON 响应并在 force=true 下执行 checkedAt 新鲜度校验
+    static RemoteFetchResult parseGatewayResponsePayload(const std::string& body,
+                                                         bool force,
+                                                         int64_t nowEpochSec = 0);
 
     /// 测试专用：重定向本地存储路径（传空路径恢复默认 AppData 路径）
     static void setStoragePathForTesting(const std::filesystem::path& pathOverride);

@@ -70,6 +70,24 @@
           "preferGpu": true
         }
       }
+    },
+    "all_on_mp4_record": {
+      "label": "全开(MP4录屏)",
+      "extends": "all_on",
+      "configPatch": {
+        "recording": {
+          "format": "mp4_h264"
+        }
+      }
+    },
+    "all_on_gif_record": {
+      "label": "全开(GIF录屏)",
+      "extends": "all_on",
+      "configPatch": {
+        "recording": {
+          "format": "gif"
+        }
+      }
     }
   },
   "scenarios": [
@@ -160,9 +178,8 @@
       ],
       "setupSteps": [
         {
-          "action": "open_asset",
+          "action": "open_calibrated_image",
           "asset": "01_ocr_standard/01_clean_ui_1920x1080.png",
-          "viewer": "picasa",
           "waitMs": 900
         }
       ],
@@ -178,12 +195,9 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 160,
-          "y1": 120,
-          "x2": 1440,
-          "y2": 840,
+          "action": "drag_target_rect",
+          "targetWidth": 1920,
+          "targetHeight": 1080,
           "steps": 10
         },
         {
@@ -216,6 +230,12 @@
           "timeoutMs": 3000
         }
       ],
+      "validityAssertions": {
+        "kind": "pin_or_clipboard_image",
+        "expectedWidth": 1920,
+        "expectedHeight": 1080,
+        "tolerancePx": 16
+      },
       "leakCheck": {
         "enabled": true,
         "warmupIterations": 2,
@@ -249,9 +269,8 @@
       ],
       "setupSteps": [
         {
-          "action": "open_asset",
+          "action": "open_calibrated_image",
           "asset": "01_ocr_standard/01_clean_ui_1920x1080.png",
-          "viewer": "picasa",
           "waitMs": 800
         }
       ],
@@ -285,6 +304,10 @@
           "timeoutMs": 3000
         }
       ],
+      "validityAssertions": {
+        "kind": "clipboard_fullscreen",
+        "tolerancePx": 16
+      },
       "leakCheck": {
         "enabled": true,
         "warmupIterations": 2,
@@ -386,9 +409,8 @@
       ],
       "setupSteps": [
         {
-          "action": "open_asset",
+          "action": "open_calibrated_image",
           "asset": "01_ocr_standard/01_clean_ui_1920x1080.png",
-          "viewer": "picasa",
           "waitMs": 900
         }
       ],
@@ -404,12 +426,9 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 100,
-          "y1": 80,
-          "x2": 1500,
-          "y2": 860,
+          "action": "drag_target_rect",
+          "targetWidth": 1920,
+          "targetHeight": 1080,
           "steps": 8
         },
         {
@@ -431,6 +450,14 @@
           "ms": 600
         },
         {
+          "action": "send_keys",
+          "keys": "Ctrl+C"
+        },
+        {
+          "action": "sleep",
+          "ms": 150
+        },
+        {
           "action": "post_app_msg",
           "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
@@ -442,6 +469,10 @@
           "timeoutMs": 3000
         }
       ],
+      "validityAssertions": {
+        "kind": "ocr_window_or_log",
+        "minChars": 20
+      },
       "leakCheck": {
         "enabled": true,
         "warmupIterations": 2,
@@ -471,9 +502,8 @@
       ],
       "setupSteps": [
         {
-          "action": "open_asset",
+          "action": "open_calibrated_image",
           "asset": "01_ocr_standard/01_clean_ui_1920x1080.png",
-          "viewer": "picasa",
           "waitMs": 900
         }
       ],
@@ -489,12 +519,9 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 100,
-          "y1": 80,
-          "x2": 1500,
-          "y2": 860,
+          "action": "drag_target_rect",
+          "targetWidth": 1920,
+          "targetHeight": 1080,
           "steps": 8
         },
         {
@@ -516,6 +543,14 @@
           "ms": 600
         },
         {
+          "action": "send_keys",
+          "keys": "Ctrl+C"
+        },
+        {
+          "action": "sleep",
+          "ms": 150
+        },
+        {
           "action": "post_app_msg",
           "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
@@ -527,6 +562,10 @@
           "timeoutMs": 3000
         }
       ],
+      "validityAssertions": {
+        "kind": "ocr_window_or_log",
+        "minChars": 20
+      },
       "leakCheck": {
         "enabled": true,
         "warmupIterations": 2,
@@ -560,9 +599,8 @@
       ],
       "steps": [
         {
-          "action": "open_asset",
+          "action": "open_calibrated_image",
           "asset": "01_ocr_standard/02_table_code_1920x1080.png",
-          "viewer": "picasa",
           "waitMs": 800
         },
         {
@@ -576,12 +614,7 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 100,
-          "y1": 80,
-          "x2": 1500,
-          "y2": 860,
+          "action": "drag_target_rect",
           "steps": 8
         },
         {
@@ -603,6 +636,14 @@
           "ms": 600
         },
         {
+          "action": "send_keys",
+          "keys": "Ctrl+C"
+        },
+        {
+          "action": "sleep",
+          "ms": 150
+        },
+        {
           "action": "post_app_msg",
           "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
@@ -614,9 +655,8 @@
           "timeoutMs": 3000
         },
         {
-          "action": "open_asset",
+          "action": "open_calibrated_image",
           "asset": "01_ocr_standard/09_real_photo_zh_poster.jpg",
-          "viewer": "picasa",
           "waitMs": 800
         },
         {
@@ -630,12 +670,7 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 100,
-          "y1": 80,
-          "x2": 1500,
-          "y2": 860,
+          "action": "drag_target_rect",
           "steps": 8
         },
         {
@@ -655,6 +690,14 @@
         {
           "action": "sleep",
           "ms": 600
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+C"
+        },
+        {
+          "action": "sleep",
+          "ms": 150
         },
         {
           "action": "post_app_msg",
@@ -668,9 +711,8 @@
           "timeoutMs": 3000
         },
         {
-          "action": "open_asset",
+          "action": "open_calibrated_image",
           "asset": "01_ocr_standard/04_tilt_document_2000x1500.png",
-          "viewer": "picasa",
           "waitMs": 800
         },
         {
@@ -684,12 +726,7 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 100,
-          "y1": 80,
-          "x2": 1500,
-          "y2": 860,
+          "action": "drag_target_rect",
           "steps": 8
         },
         {
@@ -709,6 +746,14 @@
         {
           "action": "sleep",
           "ms": 600
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+C"
+        },
+        {
+          "action": "sleep",
+          "ms": 150
         },
         {
           "action": "post_app_msg",
@@ -722,6 +767,10 @@
           "timeoutMs": 3000
         }
       ],
+      "validityAssertions": {
+        "kind": "ocr_window_or_log",
+        "minChars": 20
+      },
       "leakCheck": {
         "enabled": true,
         "warmupIterations": 2,
@@ -753,9 +802,8 @@
       ],
       "steps": [
         {
-          "action": "open_asset",
+          "action": "open_calibrated_image",
           "asset": "01_ocr_standard/02_table_code_1920x1080.png",
-          "viewer": "picasa",
           "waitMs": 800
         },
         {
@@ -769,12 +817,7 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 100,
-          "y1": 80,
-          "x2": 1500,
-          "y2": 860,
+          "action": "drag_target_rect",
           "steps": 8
         },
         {
@@ -796,6 +839,14 @@
           "ms": 600
         },
         {
+          "action": "send_keys",
+          "keys": "Ctrl+C"
+        },
+        {
+          "action": "sleep",
+          "ms": 150
+        },
+        {
           "action": "post_app_msg",
           "class": "Tools3000_OcrResult",
           "msg": "WM_CLOSE"
@@ -807,9 +858,8 @@
           "timeoutMs": 3000
         },
         {
-          "action": "open_asset",
+          "action": "open_calibrated_image",
           "asset": "01_ocr_standard/09_real_photo_zh_poster.jpg",
-          "viewer": "picasa",
           "waitMs": 800
         },
         {
@@ -823,12 +873,7 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 100,
-          "y1": 80,
-          "x2": 1500,
-          "y2": 860,
+          "action": "drag_target_rect",
           "steps": 8
         },
         {
@@ -848,6 +893,14 @@
         {
           "action": "sleep",
           "ms": 600
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+C"
+        },
+        {
+          "action": "sleep",
+          "ms": 150
         },
         {
           "action": "post_app_msg",
@@ -861,9 +914,8 @@
           "timeoutMs": 3000
         },
         {
-          "action": "open_asset",
+          "action": "open_calibrated_image",
           "asset": "01_ocr_standard/04_tilt_document_2000x1500.png",
-          "viewer": "picasa",
           "waitMs": 800
         },
         {
@@ -877,12 +929,7 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 100,
-          "y1": 80,
-          "x2": 1500,
-          "y2": 860,
+          "action": "drag_target_rect",
           "steps": 8
         },
         {
@@ -902,6 +949,14 @@
         {
           "action": "sleep",
           "ms": 600
+        },
+        {
+          "action": "send_keys",
+          "keys": "Ctrl+C"
+        },
+        {
+          "action": "sleep",
+          "ms": 150
         },
         {
           "action": "post_app_msg",
@@ -915,6 +970,10 @@
           "timeoutMs": 3000
         }
       ],
+      "validityAssertions": {
+        "kind": "ocr_window_or_log",
+        "minChars": 20
+      },
       "leakCheck": {
         "enabled": true,
         "warmupIterations": 2,
@@ -945,10 +1004,10 @@
       ],
       "setupSteps": [
         {
-          "action": "open_asset",
+          "action": "open_calibrated_stage",
           "asset": "02_capture_scroll_rec/capture_workload_stage.html",
-          "anchor": "#scroll-stage",
-          "waitMs": 1200
+          "mode": "scroll",
+          "waitMs": 1400
         }
       ],
       "steps": [
@@ -963,12 +1022,8 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 220,
-          "y1": 160,
-          "x2": 1180,
-          "y2": 820,
+          "action": "drag_target_rect",
+          "insetPx": 8,
           "steps": 8
         },
         {
@@ -980,14 +1035,28 @@
           "keys": "Ctrl+L"
         },
         {
-          "action": "mouse_wheel",
+          "action": "sleep",
+          "ms": 350
+        },
+        {
+          "action": "scroll_stage_to_bottom",
           "delta": -240,
-          "repeat": 12,
-          "intervalMs": 180
+          "maxSteps": 60,
+          "intervalMs": 220
+        },
+        {
+          "action": "sleep",
+          "ms": 400
         },
         {
           "action": "send_keys",
           "keys": "Enter"
+        },
+        {
+          "action": "wait_window",
+          "class": "Tools3000_ScrollCaptureOverlay",
+          "visible": false,
+          "timeoutMs": 6000
         },
         {
           "action": "wait_window",
@@ -996,6 +1065,11 @@
           "timeoutMs": 5000
         }
       ],
+      "validityAssertions": {
+        "kind": "scroll_capture_output",
+        "minWidth": 800,
+        "minHeight": 4200
+      },
       "leakCheck": {
         "enabled": true,
         "warmupIterations": 2,
@@ -1010,7 +1084,7 @@
       "id": "UC09a",
       "scenarioName": "UC09a-进阶:15秒动态1080p录屏(MP4)",
       "measureMode": "Phase",
-      "profile": "all_on",
+      "profile": "all_on_mp4_record",
       "skipLongIdle": true,
       "tags": ["record", "mp4", "baseline", "leak"],
       "assets": [
@@ -1028,10 +1102,12 @@
       ],
       "setupSteps": [
         {
-          "action": "open_asset",
+          "action": "open_calibrated_stage",
           "asset": "02_capture_scroll_rec/capture_workload_stage.html",
-          "anchor": "#video-stage",
-          "waitMs": 1200
+          "mode": "video",
+          "targetW": 1920,
+          "targetH": 1080,
+          "waitMs": 1400
         }
       ],
       "steps": [
@@ -1046,13 +1122,14 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 160,
-          "y1": 120,
-          "x2": 1440,
-          "y2": 840,
+          "action": "drag_target_rect",
+          "targetWidth": 1920,
+          "targetHeight": 1080,
           "steps": 8
+        },
+        {
+          "action": "sleep",
+          "ms": 200
         },
         {
           "action": "send_keys",
@@ -1068,7 +1145,7 @@
         },
         {
           "action": "sleep",
-          "ms": 2000
+          "ms": 2500
         },
         {
           "action": "post_app_msg",
@@ -1076,6 +1153,15 @@
           "msg": "WM_CLOSE"
         }
       ],
+      "validityAssertions": {
+        "kind": "recording_output",
+        "expectedExtension": ".mp4",
+        "expectedWidth": 1920,
+        "expectedHeight": 1080,
+        "tolerancePx": 16,
+        "minDurationSec": 13.0,
+        "minFileBytes": 65536
+      },
       "leakCheck": {
         "enabled": true,
         "warmupIterations": 2,
@@ -1090,7 +1176,7 @@
       "id": "UC09b",
       "scenarioName": "UC09b-进阶:15秒动态1080p录屏(GIF)",
       "measureMode": "Phase",
-      "profile": "all_on",
+      "profile": "all_on_gif_record",
       "skipLongIdle": true,
       "tags": ["record", "gif", "baseline", "leak"],
       "assets": [
@@ -1104,10 +1190,12 @@
       ],
       "setupSteps": [
         {
-          "action": "open_asset",
+          "action": "open_calibrated_stage",
           "asset": "02_capture_scroll_rec/capture_workload_stage.html",
-          "anchor": "#video-stage",
-          "waitMs": 1200
+          "mode": "video",
+          "targetW": 1920,
+          "targetH": 1080,
+          "waitMs": 1400
         }
       ],
       "steps": [
@@ -1122,13 +1210,14 @@
           "timeoutMs": 4000
         },
         {
-          "action": "drag_client",
-          "class": "Tools3000_CaptureOverlay",
-          "x1": 160,
-          "y1": 120,
-          "x2": 1440,
-          "y2": 840,
+          "action": "drag_target_rect",
+          "targetWidth": 1920,
+          "targetHeight": 1080,
           "steps": 8
+        },
+        {
+          "action": "sleep",
+          "ms": 200
         },
         {
           "action": "send_keys",
@@ -1144,9 +1233,17 @@
         },
         {
           "action": "sleep",
-          "ms": 2500
+          "ms": 3000
         }
       ],
+      "validityAssertions": {
+        "kind": "recording_output",
+        "expectedExtension": ".gif",
+        "expectedWidth": 1920,
+        "expectedHeight": 1080,
+        "tolerancePx": 16,
+        "minFileBytes": 65536
+      },
       "leakCheck": {
         "enabled": true,
         "warmupIterations": 2,

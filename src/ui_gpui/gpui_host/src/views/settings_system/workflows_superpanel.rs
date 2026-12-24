@@ -396,71 +396,74 @@ impl SettingsAppView {
 
         let vis_s = visible_count.to_string();
         let tot_s = total_count.to_string();
+        let expanded = self
+            .ui_flags
+            .get("wf_sp_builtins_open")
+            .copied()
+            .unwrap_or(false);
 
-        elevated_card(pal)
-            .p(px(15.0))
-            .gap(px(10.0))
-            .child(
-                h_dir()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(220.0))
-                            .gap(px(2.0))
+        let body = expanded.then(|| {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .p(px(15.0))
+                .gap(px(10.0))
+                .when(hidden_count > 0, |col| {
+                    col.child(
+                        h_dir()
+                            .w_full()
+                            .items_center()
+                            .justify_end()
                             .child(
-                                h_dir()
-                                    .gap(px(7.0))
-                                    .items_center()
-                                    .child(lucide_svg("eye", 14.0).text_color(pal.accent_text))
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child(i18n::tr_zh("超级面板内置项显隐管理")),
-                                    )
-                                    .child(micro_tag(
-                                        i18n::tr_zh_fmt_str(
-                                            "显示 {{visible}} / {{total}}",
-                                            &[("visible", vis_s.as_str()), ("total", tot_s.as_str())],
-                                        ),
-                                        hidden_count == 0,
-                                        pal,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_muted)
-                                    .child(i18n::tr_zh(
-                                        "按需隐藏不常用的系统内置项，让超级面板仅保留你高频使用的快捷动作",
-                                    )),
+                                std_button(
+                                    "sp-builtins-show-all",
+                                    i18n::tr_zh_str("全部显示"),
+                                    BTN_H_COMPACT,
+                                )
+                                .ghost()
+                                .flex_shrink_0()
+                                .icon(t3k_btn_icon("refresh-cw"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.workflow_script_ui.super_panel_hidden_ids.clear();
+                                    this.persist_superpanel_hidden_builtins(cx);
+                                })),
                             ),
                     )
-                    .when(hidden_count > 0, |hdr| {
-                        hdr.child(
-                            std_button(
-                                "sp-builtins-show-all",
-                                i18n::tr_zh_str("全部显示"),
-                                BTN_H_COMPACT,
-                            )
-                            .ghost()
-                            .flex_shrink_0()
-                            .icon(t3k_btn_icon("refresh-cw"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.workflow_script_ui.super_panel_hidden_ids.clear();
-                                this.persist_superpanel_hidden_builtins(cx);
-                            })),
-                        )
-                    }),
-            )
-            .child(v_flex().w_full().min_w_0().gap(px(7.0)).children(rows))
+                })
+                .child(v_flex().w_full().min_w_0().gap(px(7.0)).children(rows))
+                .into_any_element()
+        });
+
+        collapsible_section_card(
+            "wf-sp-builtins-toggle",
+            "eye",
+            fmt_bilingual(
+                "管理内置快捷项 ({{count}})",
+                "Manage Built-in Quick Items ({{count}})",
+                &[("count", tot_s.as_str())],
+            ),
+            Some(i18n::t_or(
+                "",
+                "按需隐藏不常用的系统内置项，让超级面板仅保留你高频使用的快捷动作",
+                "Hide unused built-in items so the Super Panel keeps only your frequent actions",
+            )),
+            Some(SharedString::from(i18n::tr_zh_fmt_str(
+                "显示 {{visible}} / {{total}}",
+                &[("visible", vis_s.as_str()), ("total", tot_s.as_str())],
+            ))),
+            expanded,
+            pal,
+            cx.listener(|this, _, _, cx| {
+                let cur = this
+                    .ui_flags
+                    .get("wf_sp_builtins_open")
+                    .copied()
+                    .unwrap_or(false);
+                this.ui_flags.insert("wf_sp_builtins_open".into(), !cur);
+                cx.notify();
+            }),
+            body,
+        )
     }
 }
 

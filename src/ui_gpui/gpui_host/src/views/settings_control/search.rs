@@ -6,6 +6,7 @@ use super::search_folders::{
     derive_folder_label, folder_volume_key, format_count_with_commas, normalize_indexed_folder_path,
 };
 use super::*;
+use tools3000_settings_model::SettingsViewMode;
 
 pub(super) const MAX_CUSTOM_EXCLUDED_PATHS: usize = 48;
 
@@ -79,45 +80,51 @@ impl SettingsAppView {
                                         calm_dot_badge(
                                             i18n::t_or_str(
                                                 "",
-                                                "按需待机 · 0 MB 零驻留",
-                                                "On-Demand · 0 MB Standby",
+                                                "按需待机 · 0 MB",
+                                                "On-Demand · 0 MB",
                                             ),
                                             pal.text_muted,
                                             pal,
                                         )
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(220.0))
-                                            .text_start_dir()
-                                            .whitespace_normal()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_muted)
-                                            .child(i18n::t_or(
-                                                "",
-                                                "7 类结果拖拽排序与网页搜索引擎请在搜索窗右上角设置中实时同步微调",
-                                                "Adjust 7-category ordering & web search engines live in the Search window settings",
-                                            )),
-                                    ),
+                                    }),
                             )
                             .child(
-                                std_button(
-                                    "srch-gen-open-now",
-                                    i18n::t_or("", "立即呼出搜索", "Open Search"),
-                                    BTN_H_COMPACT,
-                                )
-                                .flex_shrink_0()
-                                .primary()
-                                .icon(t3k_btn_icon("search"))
-                                .on_click(|_, _, _| {
-                                    push_host_command(HostUiCommand::ShowSearch {
-                                        initial_query: None,
-                                        folder_scope: None,
-                                        is_toggle: false,
-                                    });
-                                }),
+                                h_dir()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        std_button(
+                                            "srch-gen-open-syntax",
+                                            i18n::t_or("", "语法速查", "Syntax Guide"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .flex_shrink_0()
+                                        .ghost()
+                                        .icon(t3k_btn_icon("file-text"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.active_sub_tab = "syntax".to_string();
+                                            this.page_anim_seq = this.page_anim_seq.wrapping_add(1);
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "srch-gen-open-now",
+                                            i18n::t_or("", "打开搜索窗", "Open Search"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .flex_shrink_0()
+                                        .primary()
+                                        .icon(t3k_btn_icon("search"))
+                                        .on_click(|_, _, _| {
+                                            push_host_command(HostUiCommand::ShowSearch {
+                                                initial_query: None,
+                                                folder_scope: None,
+                                                is_toggle: false,
+                                            });
+                                        }),
+                                    ),
                             ),
                     );
                 v_flex()
@@ -165,13 +172,15 @@ impl SettingsAppView {
                     .and_then(Value::as_str)
                     .unwrap_or("standby");
                 let run_mode_zh = match raw_run_mode {
-                    "scm_system" => i18n::tr_zh_str("Windows 系统服务 (SCM)"),
+                    "scm_system" => i18n::t_or_str("", "系统高速服务", "System Index Service"),
                     "portable_process" => i18n::tr_zh_str("便携独立子进程"),
-                    _ if scm_installed => i18n::tr_zh_str("Windows 系统服务 (待机)"),
+                    _ if scm_installed => {
+                        i18n::t_or_str("", "系统高速服务 (待机)", "System Index Service (Standby)")
+                    }
                     _ => i18n::tr_zh_str("便携按需待机"),
                 };
 
-                // 5 态架构诊断描述（彻底消灭 scm_system / portable_process 裸英文枚举）
+                // 5 态架构诊断描述（彻底消灭 scm_system / portable_process / DEMAND_START 黑话）
                 let (diag_title, diag_desc, diag_tone, highlight_install_mft) = if running {
                     match index_backend {
                         "directory_walk" => (
@@ -198,8 +207,8 @@ impl SettingsAppView {
                         i18n::tr_zh_str("Windows 系统 MFT 服务已就绪 · 按需待机"),
                         i18n::t_or_str(
                             "",
-                            "严格遵循 DEMAND_START 生命周期，未呼出搜索前保持 0 MB 物理内存零驻留；首次呼出毫秒唤醒。",
-                            "Strictly obeys DEMAND_START: keeps 0 MB resident memory before search is opened, and wakes in milliseconds on first use.",
+                            "严格按需启动，未呼出搜索前保持 0 MB 零驻留；首次呼出毫秒唤醒。",
+                            "Starts strictly on demand with 0 MB resident memory before first use; wakes in milliseconds.",
                         ),
                         pal.success,
                         false,
@@ -352,8 +361,8 @@ impl SettingsAppView {
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::t_or(
                                                         "",
-                                                        "严格按需启动 (DEMAND_START)，未呼出搜索前零后台内存驻留",
-                                                        "Strictly DEMAND_START with zero background RAM before search is invoked",
+                                                        "严格按需启动，未呼出搜索前保持零后台内存占用",
+                                                        "Starts strictly on demand with zero background RAM before search is opened",
                                                     )),
                                             ),
                                     )
@@ -371,141 +380,152 @@ impl SettingsAppView {
                                 diag_desc,
                                 pal,
                             ))
-                            // 操作按钮栏
+                            // 主操作栏：仅保留 3 个高频主按钮（启动/停止、重建索引、释放内存），杜绝 7 按钮挤压折行
                             .child(
                                 h_dir()
-                                    .gap(px(6.0))
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_between()
                                     .flex_wrap()
+                                    .gap(px(8.0))
                                     .child(
-                                        std_button("srch-btn-start", i18n::tr_zh_str("启动服务"), BTN_H_STANDARD)
-                                            .when(!highlight_install_mft, |b| b.primary())
-                                            .when(highlight_install_mft, |b| b.outline())
-                                            .icon(t3k_btn_icon("play"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if !is_ipc_connected() {
-                                                    this.toast_text = Some((
-                                                        i18n::tr_zh_str("当前为独立预览模式，请通过 Tools3000.exe 主程序启动索引服务"),
-                                                        true,
-                                                    ));
-                                                    cx.notify();
-                                                    return;
-                                                }
-                                                let q_toast = this.pending_toasts.clone();
-                                                let q_act = this.pending_action_results.clone();
-                                                let dirty = this.async_dirty.clone();
-                                                call_rpc("settings", "search.windowShown", json!({}), move |_| {
-                                                    call_rpc("settings", "search.warmup", json!({}), move |val| {
-                                                        let err_raw = val
-                                                            .get("error")
-                                                            .or_else(|| val.get("errorMessage"))
-                                                            .and_then(Value::as_str)
-                                                            .unwrap_or("");
-                                                        let msg = if !err_raw.is_empty() {
-                                                            (friendly_backend_error(err_raw), true)
-                                                        } else {
-                                                            (i18n::tr_zh_str("已按需拉起全盘 NTFS 索引服务"), false)
-                                                        };
-                                                        if let Ok(mut g) = q_toast.lock() {
-                                                            g.push(msg);
+                                        h_dir()
+                                            .gap(px(8.0))
+                                            .flex_wrap()
+                                            .items_center()
+                                            .child(if running {
+                                                std_button("srch-btn-stop", i18n::tr_zh_str("停止服务"), BTN_H_STANDARD)
+                                                    .outline()
+                                                    .icon(t3k_btn_icon("power"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.invoke_host_action_and_refresh(
+                                                            "search.stopService",
+                                                            json!({}),
+                                                            i18n::tr_zh_str("已停止索引服务并释放全部工作集内存"),
+                                                            "search",
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .into_any_element()
+                                            } else {
+                                                std_button("srch-btn-start", i18n::tr_zh_str("启动服务"), BTN_H_STANDARD)
+                                                    .primary()
+                                                    .icon(t3k_btn_icon("play"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if !is_ipc_connected() {
+                                                            this.toast_text = Some((
+                                                                i18n::tr_zh_str("当前为独立预览模式，请通过 Tools3000.exe 主程序启动索引服务"),
+                                                                true,
+                                                            ));
+                                                            cx.notify();
+                                                            return;
                                                         }
-                                                        if let Ok(mut g) = q_act.lock() {
-                                                            g.push(("_refresh_page:search".to_string(), val));
-                                                        }
-                                                        dirty.store(true, Ordering::Release);
-                                                    });
-                                                });
-                                                this.notify_async_dirty();
-                                            })),
+                                                        let q_toast = this.pending_toasts.clone();
+                                                        let q_act = this.pending_action_results.clone();
+                                                        let dirty = this.async_dirty.clone();
+                                                        call_rpc("settings", "search.windowShown", json!({}), move |_| {
+                                                            call_rpc("settings", "search.warmup", json!({}), move |val| {
+                                                                let err_raw = val
+                                                                    .get("error")
+                                                                    .or_else(|| val.get("errorMessage"))
+                                                                    .and_then(Value::as_str)
+                                                                    .unwrap_or("");
+                                                                let msg = if !err_raw.is_empty() {
+                                                                    (friendly_backend_error(err_raw), true)
+                                                                } else {
+                                                                    (i18n::tr_zh_str("已按需拉起全盘 NTFS 索引服务"), false)
+                                                                };
+                                                                if let Ok(mut g) = q_toast.lock() {
+                                                                    g.push(msg);
+                                                                }
+                                                                if let Ok(mut g) = q_act.lock() {
+                                                                    g.push(("_refresh_page:search".to_string(), val));
+                                                                }
+                                                                dirty.store(true, Ordering::Release);
+                                                            });
+                                                        });
+                                                        this.notify_async_dirty();
+                                                    }))
+                                                    .into_any_element()
+                                            })
+                                            .child(
+                                                std_button("srch-btn-rebuild", i18n::tr_zh_str("重建索引"), BTN_H_STANDARD)
+                                                    .outline()
+                                                    .icon(t3k_btn_icon("rotate-ccw"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.invoke_host_action_and_refresh(
+                                                            "search.rebuildIndex",
+                                                            json!({}),
+                                                            i18n::tr_zh_str("已开始重新构建全盘文件索引"),
+                                                            "search",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                            .child(
+                                                std_button("srch-btn-trim", i18n::tr_zh_str("释放内存"), BTN_H_STANDARD)
+                                                    .outline()
+                                                    .disabled(!running)
+                                                    .icon(t3k_btn_icon("memory-stick"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.invoke_host_action_and_refresh(
+                                                            "search.trimMemory",
+                                                            json!({}),
+                                                            i18n::tr_zh_str("已收缩索引服务物理工作集内存"),
+                                                            "search",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
                                     )
+                                    // 次级轻量运维动作（刷新状态 / 按需安装系统高速服务）
                                     .child(
-                                        std_button("srch-btn-install-mft", i18n::tr_zh_str("安装系统 MFT 服务 (一次性 UAC)"), BTN_H_STANDARD)
-                                            .when(highlight_install_mft, |b| b.primary())
-                                            .when(!highlight_install_mft, |b| b.outline())
-                                            .icon(t3k_btn_icon("shield"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.invoke_host_action_and_refresh(
-                                                    "search.installSystemService",
-                                                    json!({}),
-                                                    i18n::tr_zh_str("已完成 Windows 系统 MFT 索引服务注册（保持按需启动零驻留）"),
-                                                    "search",
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        std_button("srch-btn-refresh", i18n::tr_zh_str("刷新状态"), BTN_H_STANDARD)
-                                            .outline()
-                                            .icon(t3k_btn_icon("refresh-cw"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.fetch_rpc_into("_search_status", "search.getServiceStatus", json!({}), cx);
-                                                this.fetch_rpc_into("_search_drives", "search.getDrives", json!({}), cx);
-                                                this.fetch_rpc_into("_search_cli", "search.getExternalCliInfo", json!({}), cx);
-                                                this.toast_text = Some((i18n::tr_zh_str("已刷新索引服务与磁盘实时状态"), false));
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        std_button("srch-btn-trim", i18n::tr_zh_str("释放内存"), BTN_H_STANDARD)
-                                            .outline()
-                                            .disabled(!running)
-                                            .icon(t3k_btn_icon("memory-stick"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.invoke_host_action_and_refresh(
-                                                    "search.trimMemory",
-                                                    json!({}),
-                                                    i18n::tr_zh_str("已收缩索引服务物理工作集内存"),
-                                                    "search",
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        std_button("srch-btn-stop", i18n::tr_zh_str("停止服务"), BTN_H_STANDARD)
-                                            .outline()
-                                            .disabled(!running)
-                                            .icon(t3k_btn_icon("power"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.invoke_host_action_and_refresh(
-                                                    "search.stopService",
-                                                    json!({}),
-                                                    i18n::tr_zh_str("已停止索引服务并释放全部工作集内存"),
-                                                    "search",
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        std_button("srch-btn-rebuild", i18n::tr_zh_str("重建索引"), BTN_H_STANDARD)
-                                            .outline()
-                                            .icon(t3k_btn_icon("rotate-ccw"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.invoke_host_action_and_refresh(
-                                                    "search.rebuildIndex",
-                                                    json!({}),
-                                                    i18n::tr_zh_str("已开始重新构建全盘文件索引"),
-                                                    "search",
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        std_button(
-                                            "srch-btn-open",
-                                            i18n::t_or_str("", "呼出搜索", "Open Search"),
-                                            BTN_H_STANDARD,
-                                        )
-                                            .ghost()
-                                            .icon(t3k_btn_icon("search"))
-                                            .on_click(|_, _, _| {
-                                                push_host_command(HostUiCommand::ShowSearch {
-                                                    initial_query: None,
-                                                    folder_scope: None,
-                                                    is_toggle: false,
-                                                });
-                                            }),
+                                        h_dir()
+                                            .flex_shrink_0()
+                                            .gap(px(6.0))
+                                            .flex_wrap()
+                                            .items_center()
+                                            .when(
+                                                highlight_install_mft
+                                                    || matches!(self.view_mode, SettingsViewMode::Advanced),
+                                                |row| {
+                                                    row.child(
+                                                        std_button(
+                                                            "srch-btn-install-mft",
+                                                            i18n::t_or("", "安装高速索引服务", "Install Fast Index Service"),
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .when(highlight_install_mft, |b| b.outline())
+                                                        .when(!highlight_install_mft, |b| b.ghost())
+                                                        .icon(t3k_btn_icon("shield"))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.invoke_host_action_and_refresh(
+                                                                "search.installSystemService",
+                                                                json!({}),
+                                                                i18n::tr_zh_str("已完成 Windows 系统 MFT 索引服务注册（保持按需启动零驻留）"),
+                                                                "search",
+                                                                cx,
+                                                            );
+                                                        })),
+                                                    )
+                                                },
+                                            )
+                                            .child(
+                                                std_button("srch-btn-refresh", i18n::tr_zh_str("刷新状态"), BTN_H_COMPACT)
+                                                    .ghost()
+                                                    .icon(t3k_btn_icon("refresh-cw"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.fetch_rpc_into("_search_status", "search.getServiceStatus", json!({}), cx);
+                                                        this.fetch_rpc_into("_search_drives", "search.getDrives", json!({}), cx);
+                                                        this.fetch_rpc_into("_search_cli", "search.getExternalCliInfo", json!({}), cx);
+                                                        this.toast_text = Some((i18n::tr_zh_str("已刷新索引服务与磁盘实时状态"), false));
+                                                        cx.notify();
+                                                    })),
+                                            ),
                                     ),
                             )
-                            // 内嵌 4 列等宽服务遥测槽（与新版内存策略页美学 100% 统一，告别 4 张零散大白卡）
+                            // 内嵌 4 列等宽服务遥测槽（全面人话化，告别英文黑话）
                             .child({
                                 let ws_val = if running {
                                     format_bytes_human(ws_bytes)
@@ -544,9 +564,9 @@ impl SettingsAppView {
                                     )
                                 };
                                 let vol_sub = if scm_installed {
-                                    i18n::tr_zh_str("SCM 系统服务已安装")
+                                    i18n::t_or_str("", "系统服务已就绪", "System service ready")
                                 } else {
-                                    i18n::tr_zh_str("未注册系统服务")
+                                    i18n::t_or_str("", "便携免安装模式", "Portable mode")
                                 };
                                 let make_slot = |lbl: String, val: String, sub: Option<String>, accent: bool, divider: bool| {
                                     v_flex()
@@ -610,14 +630,14 @@ impl SettingsAppView {
                                     .when(is_narrow, |d| d.flex_col())
                                     .when(!is_narrow, |d| d.flex_row_dir())
                                     .child(make_slot(
-                                        i18n::tr_zh_str("物理工作集 (Working Set)"),
+                                        i18n::t_or_str("", "物理内存占用", "Physical Memory"),
                                         ws_val,
                                         Some(ws_sub),
                                         running,
                                         false,
                                     ))
                                     .child(make_slot(
-                                        i18n::tr_zh_str("专用提交内存 (Private)"),
+                                        i18n::t_or_str("", "专用内存占用", "Private Memory"),
                                         priv_val,
                                         Some(i18n::tr_zh_str("进程独占虚拟提交量")),
                                         false,
@@ -1475,7 +1495,7 @@ impl SettingsAppView {
                                             })),
                                     )
                                     .child(
-                                        std_button("srch-excl-add", i18n::tr_zh_str("归一化加入"), BTN_H_STANDARD)
+                                        std_button("srch-excl-add", i18n::t_or("", "添加排除", "Add Exclusion"), BTN_H_STANDARD)
                                             .flex_shrink_0()
                                             .outline()
                                             .icon(t3k_btn_icon("plus"))
@@ -1502,7 +1522,11 @@ impl SettingsAppView {
                                                     let msg = if capped {
                                                         i18n::tr_zh_fmt_str("已添加 {{added}} 个目录（已达 {{MAX_CUSTOM_EXCLUDED_PATHS}} 条上限，多余条目已忽略）", &[("added", &format!("{}", added)), ("MAX_CUSTOM_EXCLUDED_PATHS", &format!("{}", MAX_CUSTOM_EXCLUDED_PATHS))])
                                                     } else {
-                                                        i18n::tr_zh_fmt_str("已归一化添加 {{added}} 个排除索引目录", &[("added", &format!("{}", added))])
+                                                        fmt_bilingual(
+                                                            "已添加 {{added}} 个排除索引目录",
+                                                            "Added {{added}} excluded folder(s)",
+                                                            &[("added", &format!("{}", added))],
+                                                        )
                                                     };
                                                     this.invoke_host_action_and_refresh(
                                                         "search.saveSettings",

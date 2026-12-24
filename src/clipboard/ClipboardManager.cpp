@@ -1342,6 +1342,7 @@ ClipboardSettings ClipboardManager::loadSettings() const {
     loaded.hidePinnedInOtherCategories = cfg.get<bool>("/clipboard/hidePinnedInOtherCategories", false);
     loaded.hideOnBlur = cfg.get<bool>("/clipboard/hideOnBlur", true);
     loaded.hideOnPaste = cfg.get<bool>("/clipboard/hideOnPaste", true);
+    loaded.hideOnPin = cfg.get<bool>("/clipboard/hideOnPin", true);
     loaded.keepOpenAfterDrag = cfg.get<bool>("/clipboard/keepOpenAfterDrag", true);
     loaded.singleClickPaste = cfg.get<bool>("/clipboard/singleClickPaste", false);
     loaded.autoFocusSearchOnShow = cfg.get<bool>("/clipboard/autoFocusSearchOnShow", false);
@@ -1435,7 +1436,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"captureImages", clamped.captureImages}, {"captureFiles", clamped.captureFiles},
             {"dedupEnabled", clamped.dedupEnabled}, {"promoteOnPaste", clamped.promoteOnPaste},
             {"hidePinnedInOtherCategories", clamped.hidePinnedInOtherCategories},
-            {"hideOnBlur", clamped.hideOnBlur}, {"hideOnPaste", clamped.hideOnPaste},
+            {"hideOnBlur", clamped.hideOnBlur}, {"hideOnPaste", clamped.hideOnPaste}, {"hideOnPin", clamped.hideOnPin},
             {"keepOpenAfterDrag", clamped.keepOpenAfterDrag}, {"singleClickPaste", clamped.singleClickPaste},
             {"autoFocusSearchOnShow", clamped.autoFocusSearchOnShow},
             {"listDensity", clamped.listDensity}, {"rememberDensityPerCategory", clamped.rememberDensityPerCategory},
@@ -1477,6 +1478,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"hidePinnedInOtherCategories", clamped.hidePinnedInOtherCategories},
             {"hideOnBlur", clamped.hideOnBlur},
             {"hideOnPaste", clamped.hideOnPaste},
+            {"hideOnPin", clamped.hideOnPin},
             {"keepOpenAfterDrag", clamped.keepOpenAfterDrag},
             {"singleClickPaste", clamped.singleClickPaste},
             {"autoFocusSearchOnShow", clamped.autoFocusSearchOnShow},

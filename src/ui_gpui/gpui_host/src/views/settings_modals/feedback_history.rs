@@ -20,6 +20,11 @@ pub(in crate::views::settings_view) const FB_HISTORY_AUTO_REFRESHED_KEY: &str =
     "fb_history_auto_refreshed";
 pub(in crate::views::settings_view) const FB_HISTORY_CLEAR_CONFIRM_KEY: &str =
     "fb_history_clear_confirm";
+const FB_HISTORY_MANUAL_REFRESH_PENDING_KEY: &str = "fb_history_manual_refresh_pending";
+const FB_HISTORY_BEFORE_DIGEST_KEY: &str = "fb_history_before_digest";
+const FB_HISTORY_SYNC_NOTICE_KEY: &str = "fb_history_sync_notice";
+const FB_HISTORY_SYNC_NOTICE_IS_ERR_KEY: &str = "fb_history_sync_notice_is_err";
+const FB_HISTORY_SYNC_NOTICE_SEQ_KEY: &str = "fb_history_sync_notice_seq";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FeedbackStatusKind {
@@ -63,7 +68,95 @@ pub(super) struct ParsedFeedbackHistory {
     pub(super) items: Vec<TrackedFeedbackRecord>,
     pub(super) unread_count: usize,
     pub(super) last_checked_at: String,
+    pub(super) refreshed: bool,
+    pub(super) source: String,
     pub(super) error_message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ManualRefreshFeedback {
+    Updated { message: String },
+    UpToDate { message: String },
+    Failed { message: String },
+}
+
+/// 生成反馈进度列表的稳定内容摘要，用于比对手动刷新前后是否出现状态或回复变化
+pub(super) fn feedback_history_digest(items: &[TrackedFeedbackRecord]) -> String {
+    let mut out = String::new();
+    for item in items {
+        use std::fmt::Write;
+        let _ = write!(
+            out,
+            "{}|{}|{}|{}|{}|{}\n",
+            item.issue_number,
+            item.state,
+            item.state_reason,
+            item.comments_count,
+            item.latest_reply_at,
+            item.latest_reply_body
+        );
+    }
+    out
+}
+
+/// 根据手动「刷新进度」前后快照状态生成清晰温和的反馈提示；若收到非刷新类缓存回包则返回 None 继续等待
+pub(super) fn evaluate_manual_refresh_feedback(
+    before_digest: &str,
+    after: &ParsedFeedbackHistory,
+) -> Option<ManualRefreshFeedback> {
+    if after.source.eq_ignore_ascii_case("error") || !after.error_message.trim().is_empty() {
+        let trimmed_err = after.error_message.trim();
+        let message = if !trimmed_err.is_empty() {
+            let reason = friendly_backend_error(trimmed_err);
+            let tmpl = i18n::t_or(
+                "",
+                "进度同步失败（{{reason}}），请稍后重试",
+                "Failed to sync progress ({{reason}}); please try again later",
+            );
+            tools3000_settings_model::i18n::format_interpolated(
+                tmpl.as_ref(),
+                &[("reason", reason.as_str())],
+                is_rtl(),
+            )
+        } else {
+            i18n::t_or(
+                "",
+                "进度同步失败，请检查网络后重试",
+                "Failed to sync progress — please check your network and try again",
+            )
+            .to_string()
+        };
+        return Some(ManualRefreshFeedback::Failed { message });
+    }
+
+    if after.refreshed
+        || after.source.eq_ignore_ascii_case("gateway")
+        || after.source.eq_ignore_ascii_case("github")
+    {
+        let after_digest = feedback_history_digest(&after.items);
+        let has_changes = (!before_digest.is_empty() && after_digest != before_digest)
+            || (before_digest.is_empty() && after.unread_count > 0);
+        if has_changes {
+            return Some(ManualRefreshFeedback::Updated {
+                message: i18n::t_or(
+                    "",
+                    "已同步最新进度，发现新的回复或状态更新",
+                    "Synced latest progress — new replies or status updates found",
+                )
+                .to_string(),
+            });
+        }
+        return Some(ManualRefreshFeedback::UpToDate {
+            message: i18n::t_or(
+                "",
+                "已同步最新进度，当前暂无新进展",
+                "Synced latest progress — no new updates yet",
+            )
+            .to_string(),
+        });
+    }
+
+    None
 }
 
 pub(super) fn classify_feedback_status(
@@ -206,6 +299,15 @@ pub(super) fn parse_feedback_history_value(val: Option<&Value>) -> ParsedFeedbac
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let refreshed = obj
+        .get("refreshed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let source = obj
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let error_message = obj
         .get("errorMessage")
         .and_then(Value::as_str)
@@ -216,6 +318,8 @@ pub(super) fn parse_feedback_history_value(val: Option<&Value>) -> ParsedFeedbac
         items,
         unread_count,
         last_checked_at,
+        refreshed,
+        source,
         error_message,
     }
 }
@@ -247,10 +351,18 @@ impl SettingsAppView {
             == Some(FB_TAB_HISTORY)
     }
 
+    fn clear_feedback_history_sync_feedback(&mut self) {
+        self.ui_flags.remove(FB_HISTORY_MANUAL_REFRESH_PENDING_KEY);
+        self.ui_strings.remove(FB_HISTORY_BEFORE_DIGEST_KEY);
+        self.ui_strings.remove(FB_HISTORY_SYNC_NOTICE_KEY);
+        self.ui_flags.remove(FB_HISTORY_SYNC_NOTICE_IS_ERR_KEY);
+    }
+
     /// 统一打开反馈弹窗：若有未读进展直达「我的反馈」并自动标记已读，否则默认进入「提交新反馈」
     pub(in crate::views::settings_view) fn open_feedback_modal(&mut self, cx: &mut Context<Self>) {
         self.feedback_result = None;
         self.ui_flags.remove(FB_HISTORY_CLEAR_CONFIRM_KEY);
+        self.clear_feedback_history_sync_feedback();
         let snap = parse_feedback_history_value(self.domains.get(FB_HISTORY_DOMAIN_KEY));
         if snap.unread_count > 0 {
             self.ui_strings
@@ -278,6 +390,7 @@ impl SettingsAppView {
         self.ui_strings
             .insert(FB_ACTIVE_TAB_KEY.into(), FB_TAB_HISTORY.into());
         self.ui_flags.remove(FB_HISTORY_CLEAR_CONFIRM_KEY);
+        self.clear_feedback_history_sync_feedback();
         self.ui_flags.insert("fb_preview_open".into(), false);
         let snap = parse_feedback_history_value(self.domains.get(FB_HISTORY_DOMAIN_KEY));
         if snap.unread_count > 0 {
@@ -295,6 +408,20 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) {
         if !is_ipc_connected() {
+            if force {
+                let msg = i18n::t_or(
+                    "",
+                    "进度同步失败，请检查网络后重试",
+                    "Failed to sync progress — please check your network and try again",
+                )
+                .to_string();
+                self.toast_text = Some((msg.clone(), true));
+                self.ui_strings
+                    .insert(FB_HISTORY_SYNC_NOTICE_KEY.into(), msg);
+                self.ui_flags
+                    .insert(FB_HISTORY_SYNC_NOTICE_IS_ERR_KEY.into(), true);
+                cx.notify();
+            }
             return;
         }
         if self
@@ -304,6 +431,17 @@ impl SettingsAppView {
             .unwrap_or(false)
         {
             return;
+        }
+        if force {
+            let current = parse_feedback_history_value(self.domains.get(FB_HISTORY_DOMAIN_KEY));
+            self.ui_strings.insert(
+                FB_HISTORY_BEFORE_DIGEST_KEY.into(),
+                feedback_history_digest(&current.items),
+            );
+            self.ui_flags
+                .insert(FB_HISTORY_MANUAL_REFRESH_PENDING_KEY.into(), true);
+            self.ui_strings.remove(FB_HISTORY_SYNC_NOTICE_KEY);
+            self.ui_flags.remove(FB_HISTORY_SYNC_NOTICE_IS_ERR_KEY);
         }
         self.ui_flags.insert(FB_HISTORY_REFRESHING_KEY.into(), true);
         self.fetch_rpc_into(
@@ -473,6 +611,76 @@ impl SettingsAppView {
             .get(FB_HISTORY_REFRESHING_KEY)
             .copied()
             .unwrap_or(false);
+        if !refreshing
+            && self
+                .ui_flags
+                .get(FB_HISTORY_MANUAL_REFRESH_PENDING_KEY)
+                .copied()
+                .unwrap_or(false)
+        {
+            if parsed.source.eq_ignore_ascii_case("empty") {
+                self.clear_feedback_history_sync_feedback();
+            } else {
+                let before_digest = self
+                    .ui_strings
+                    .get(FB_HISTORY_BEFORE_DIGEST_KEY)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(feedback) = evaluate_manual_refresh_feedback(&before_digest, &parsed) {
+                    self.ui_flags.remove(FB_HISTORY_MANUAL_REFRESH_PENDING_KEY);
+                    self.ui_strings.remove(FB_HISTORY_BEFORE_DIGEST_KEY);
+                    let (msg, is_err) = match feedback {
+                        ManualRefreshFeedback::Updated { message }
+                        | ManualRefreshFeedback::UpToDate { message } => (message, false),
+                        ManualRefreshFeedback::Failed { message } => (message, true),
+                    };
+                    self.toast_text = Some((msg.clone(), is_err));
+                    self.ui_strings
+                        .insert(FB_HISTORY_SYNC_NOTICE_KEY.into(), msg);
+                    self.ui_flags
+                        .insert(FB_HISTORY_SYNC_NOTICE_IS_ERR_KEY.into(), is_err);
+                    let next_seq = self
+                        .ui_strings
+                        .get(FB_HISTORY_SYNC_NOTICE_SEQ_KEY)
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0)
+                        .wrapping_add(1);
+                    let seq_str = next_seq.to_string();
+                    self.ui_strings
+                        .insert(FB_HISTORY_SYNC_NOTICE_SEQ_KEY.into(), seq_str.clone());
+                    if !is_err {
+                        cx.spawn(async move |weak, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(4000))
+                                .await;
+                            let _ = weak.update(cx, |this, cx| {
+                                if this
+                                    .ui_strings
+                                    .get(FB_HISTORY_SYNC_NOTICE_SEQ_KEY)
+                                    .map(String::as_str)
+                                    == Some(seq_str.as_str())
+                                {
+                                    this.ui_strings.remove(FB_HISTORY_SYNC_NOTICE_KEY);
+                                    this.ui_flags.remove(FB_HISTORY_SYNC_NOTICE_IS_ERR_KEY);
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                }
+            }
+        }
+        let sync_notice = self
+            .ui_strings
+            .get(FB_HISTORY_SYNC_NOTICE_KEY)
+            .cloned()
+            .unwrap_or_default();
+        let sync_notice_is_err = self
+            .ui_flags
+            .get(FB_HISTORY_SYNC_NOTICE_IS_ERR_KEY)
+            .copied()
+            .unwrap_or(false);
         let clear_confirm = self
             .ui_flags
             .get(FB_HISTORY_CLEAR_CONFIRM_KEY)
@@ -571,6 +779,7 @@ impl SettingsAppView {
                                     .icon(t3k_btn_icon("trash-2"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.ui_flags.remove(FB_HISTORY_CLEAR_CONFIRM_KEY);
+                                        this.clear_feedback_history_sync_feedback();
                                         if is_ipc_connected() {
                                             this.fetch_rpc_into(
                                                 FB_HISTORY_DOMAIN_KEY,
@@ -610,38 +819,77 @@ impl SettingsAppView {
                             }),
                     ),
             )
+            // 手动刷新完成后的清晰温和内联状态提示条（弹窗打开时主窗口右下角 Toast 处于隐藏态，此处确保用户直观感知结果）
+            .when(
+                !sync_notice.is_empty() && !sync_notice_is_err && parsed.error_message.is_empty(),
+                |col| {
+                    col.child(
+                        h_dir()
+                            .w_full()
+                            .px(px(11.0))
+                            .py(px(8.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(hex_alpha(0x16A34A, if pal.dark { 0x24 } else { 0x12 }))
+                            .border_1()
+                            .border_color(hex_alpha(0x16A34A, if pal.dark { 0x54 } else { 0x3A }))
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(lucide_svg("check-circle-2", 14.0).text_color(pal.success))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_start_dir()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(sync_notice.clone()),
+                            ),
+                    )
+                },
+            )
             // 网络拉取失败时的非阻断提示条
-            .when(!parsed.error_message.is_empty(), |col| {
-                let err_hint = friendly_backend_error(&parsed.error_message);
-                col.child(
-                    h_dir()
-                        .w_full()
-                        .px(px(11.0))
-                        .py(px(8.0))
-                        .rounded(px(R_CONTROL))
-                        .bg(hex_alpha(0xD97706, if pal.dark { 0x24 } else { 0x12 }))
-                        .border_1()
-                        .border_color(hex_alpha(0xD97706, if pal.dark { 0x54 } else { 0x3A }))
-                        .items_center()
-                        .gap(px(7.0))
-                        .child(lucide_svg("circle-alert", 14.0).text_color(pal.warning))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .text_start_dir()
-                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.text_secondary)
-                                .child(fmt_bilingual(
-                                    "进度同步暂未完成，当前展示上次缓存记录（{{reason}}）",
-                                    "Progress sync could not complete; showing last cached records ({{reason}})",
-                                    &[("reason", &err_hint)],
-                                )),
-                        ),
-                )
-            })
+            .when(
+                !parsed.error_message.is_empty()
+                    || (sync_notice_is_err && !sync_notice.is_empty()),
+                |col| {
+                    let banner_text = if !parsed.error_message.is_empty() {
+                        let err_hint = friendly_backend_error(&parsed.error_message);
+                        fmt_bilingual(
+                            "进度同步暂未完成，当前展示上次缓存记录（{{reason}}）",
+                            "Progress sync could not complete; showing last cached records ({{reason}})",
+                            &[("reason", &err_hint)],
+                        )
+                    } else {
+                        sync_notice.clone()
+                    };
+                    col.child(
+                        h_dir()
+                            .w_full()
+                            .px(px(11.0))
+                            .py(px(8.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(hex_alpha(0xD97706, if pal.dark { 0x24 } else { 0x12 }))
+                            .border_1()
+                            .border_color(hex_alpha(0xD97706, if pal.dark { 0x54 } else { 0x3A }))
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(lucide_svg("circle-alert", 14.0).text_color(pal.warning))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_start_dir()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(banner_text),
+                            ),
+                    )
+                },
+            )
             // 空态或记录列表
             .child(if parsed.items.is_empty() {
                 v_flex()
@@ -1087,6 +1335,7 @@ impl SettingsAppView {
                         )
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.clear_feedback_history_sync_feedback();
                             this.clear_feedback_heavy_cache();
                             this.active_modal = None;
                             cx.notify();
@@ -1192,5 +1441,115 @@ mod tests {
         assert_eq!(parsed.unread_count, 1);
         assert_eq!(parsed.items[0].status_kind(), FeedbackStatusKind::Replied);
         assert_eq!(parsed.items[1].status_kind(), FeedbackStatusKind::InProgress);
+    }
+
+    #[test]
+    fn manual_refresh_feedback_reports_updates_up_to_date_and_errors() {
+        let before_raw = json!({
+            "ok": true,
+            "refreshed": false,
+            "source": "cache",
+            "items": [
+                {
+                    "issueNumber": 497,
+                    "trackingId": "#497",
+                    "title": "[Feature] 示例反馈",
+                    "state": "open",
+                    "stateReason": "",
+                    "commentsCount": 0
+                }
+            ]
+        });
+        let before = parse_feedback_history_value(Some(&before_raw));
+        let before_digest = feedback_history_digest(&before.items);
+
+        // 并发缓存回包（非刷新结果）返回 None，不误触发提示
+        assert_eq!(
+            evaluate_manual_refresh_feedback(&before_digest, &before),
+            None
+        );
+
+        // 刷新成功且发现 Issue #497 新回复与 not_planned 状态更新
+        let after_updated_raw = json!({
+            "ok": true,
+            "refreshed": true,
+            "throttled": false,
+            "source": "github",
+            "items": [
+                {
+                    "issueNumber": 497,
+                    "trackingId": "#497",
+                    "title": "[Feature] 示例反馈",
+                    "state": "closed",
+                    "stateReason": "not_planned",
+                    "commentsCount": 1,
+                    "latestReplyAuthor": "yuan278501381",
+                    "latestReplyIsMaintainer": true,
+                    "latestReplyBody": "暂不纳入当前计划",
+                    "latestReplyAt": "2026-12-24T13:35:00Z",
+                    "hasUnread": true
+                }
+            ]
+        });
+        let after_updated = parse_feedback_history_value(Some(&after_updated_raw));
+        assert!(after_updated.refreshed);
+        assert_eq!(after_updated.source, "github");
+        assert_eq!(
+            after_updated.items[0].status_kind(),
+            FeedbackStatusKind::NotPlanned
+        );
+        match evaluate_manual_refresh_feedback(&before_digest, &after_updated) {
+            Some(ManualRefreshFeedback::Updated { message }) => assert!(!message.is_empty()),
+            other => panic!("expected Updated feedback, got {:?}", other),
+        }
+
+        // 刷新成功但内容未变化
+        let after_same_raw = json!({
+            "ok": true,
+            "refreshed": true,
+            "source": "gateway",
+            "items": [
+                {
+                    "issueNumber": 497,
+                    "trackingId": "#497",
+                    "title": "[Feature] 示例反馈",
+                    "state": "open",
+                    "stateReason": "",
+                    "commentsCount": 0
+                }
+            ]
+        });
+        let after_same = parse_feedback_history_value(Some(&after_same_raw));
+        match evaluate_manual_refresh_feedback(&before_digest, &after_same) {
+            Some(ManualRefreshFeedback::UpToDate { message }) => assert!(!message.is_empty()),
+            other => panic!("expected UpToDate feedback, got {:?}", other),
+        }
+
+        // 网络失败给出明确错误提示（有/无 errorMessage 两种情况）
+        let after_err_raw = json!({
+            "ok": false,
+            "refreshed": false,
+            "source": "error",
+            "errorMessage": "network_unavailable",
+            "items": []
+        });
+        let after_err = parse_feedback_history_value(Some(&after_err_raw));
+        match evaluate_manual_refresh_feedback(&before_digest, &after_err) {
+            Some(ManualRefreshFeedback::Failed { message }) => assert!(!message.is_empty()),
+            other => panic!("expected Failed feedback, got {:?}", other),
+        }
+
+        let after_err_empty_raw = json!({
+            "ok": false,
+            "refreshed": false,
+            "source": "error",
+            "errorMessage": "",
+            "items": []
+        });
+        let after_err_empty = parse_feedback_history_value(Some(&after_err_empty_raw));
+        match evaluate_manual_refresh_feedback(&before_digest, &after_err_empty) {
+            Some(ManualRefreshFeedback::Failed { message }) => assert!(!message.is_empty()),
+            other => panic!("expected Failed feedback for empty error, got {:?}", other),
+        }
     }
 }

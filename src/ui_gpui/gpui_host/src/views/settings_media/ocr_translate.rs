@@ -204,10 +204,9 @@ impl SettingsAppView {
             )
             // 2. 统一翻译服务与通道工作台（单一事实源：免费聚合双源 + 已配置槽位 + 分组目录 + 多引擎并行对照）
             .child(self.render_translate_profiles_card(pal, is_narrow, window, cx))
-            // 3. AI 翻译风格预设与专业术语表高定卡片
+            // 3. AI 翻译风格预设高定卡片
             .child({
                 let prompt_area_save = custom_prompt_area.clone();
-                let glossary_area_save = glossary_area.clone();
                 let is_custom_prompt = active_prompt_preset.eq_ignore_ascii_case("custom");
                 elevated_card(pal)
                     .p(px(16.0))
@@ -234,18 +233,11 @@ impl SettingsAppView {
                                             .text_color(pal.text_primary)
                                             .child(i18n::t_or(
                                                 "",
-                                                "AI 翻译风格与专业术语表",
-                                                "AI Translation Style & Custom Glossary",
+                                                "AI 翻译风格预设",
+                                                "AI Translation Style Preset",
                                             )),
                                     ),
-                            )
-                            .when(glossary_line_count > 0, |r| {
-                                let badge = i18n::tr_zh_fmt_str(
-                                    "已配置 {{count}} 条术语",
-                                    &[("count", &glossary_line_count.to_string())],
-                                );
-                                r.child(status_pill(pal.accent, badge, pal))
-                            }),
+                            ),
                     )
                     // 6 档场景预设分段芯片
                     .child(
@@ -389,90 +381,117 @@ impl SettingsAppView {
                                 ),
                         )
                     })
-                    .child(flat_divider(pal))
-                    // 专业术语表
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(px(7.0))
-                            .child(
-                                h_dir()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_between()
-                                    .flex_wrap()
-                                    .gap(px(8.0))
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .items_start_dir()
-                                            .gap(px(1.5))
-                                            .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(
-                                                        crate::typography::TYPE_BODY,
-                                                    ))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_primary)
-                                                    .child(i18n::t_or(
-                                                        "",
-                                                        "专业术语表（强制统一译名）",
-                                                        "Custom Glossary (Enforce Exact Terms)",
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(
-                                                        crate::typography::TYPE_CAPTION,
-                                                    ))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_muted)
-                                                    .child(i18n::t_or(
-                                                        "",
-                                                        "每行一条映射，格式为「术语 = 译文」（以 # 开头视为注释），例如：Workspace = 工作区",
-                                                        "One entry per line using 'Term = Translation' (lines starting with # are comments), e.g. Workspace = Project Space",
-                                                    )),
-                                            ),
+            })
+            // 4. 专业术语表独立折叠卡（未填术语时默认折叠显著减重翻译页纵高，已填时默认展开）
+            .child({
+                let glossary_open = self
+                    .ui_flags
+                    .get("tr_glossary_open")
+                    .copied()
+                    .unwrap_or(glossary_line_count > 0);
+                let glossary_area_save = glossary_area.clone();
+                let glossary_badge = if glossary_line_count > 0 {
+                    SharedString::from(fmt_bilingual(
+                        "{{count}} 条术语",
+                        "{{count}} terms",
+                        &[("count", &glossary_line_count.to_string())],
+                    ))
+                } else {
+                    i18n::t_or("", "未填写", "Empty")
+                };
+                let glossary_body = glossary_open.then(|| {
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .p(px(16.0))
+                        .gap(px(10.0))
+                        .child(
+                            h_dir()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(crate::typography::fpx(
+                                            crate::typography::TYPE_CAPTION,
+                                        ))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(i18n::t_or(
+                                            "",
+                                            "每行一条映射，格式为「术语 = 译文」（以 # 开头视为注释），例如：Workspace = 工作区",
+                                            "One entry per line using 'Term = Translation' (lines starting with # are comments), e.g. Workspace = Project Space",
+                                        )),
+                                )
+                                .child(
+                                    std_button(
+                                        "tr-save-glossary",
+                                        i18n::t_or("", "保存术语表", "Save Glossary"),
+                                        BTN_H_COMPACT,
                                     )
-                                    .child(
-                                        std_button(
-                                            "tr-save-glossary",
-                                            i18n::t_or("", "保存术语表", "Save Glossary"),
-                                            BTN_H_COMPACT,
-                                        )
-                                        .outline()
-                                        .flex_shrink_0()
-                                        .icon(t3k_btn_icon("check"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let val =
-                                                glossary_area_save.read(cx).value().to_string();
-                                            this.text_input_last_backend.insert(
-                                                "tr-glossary-area".into(),
-                                                val.clone(),
-                                            );
-                                            let dom = this
-                                                .domains
-                                                .entry("translate".to_string())
-                                                .or_insert_with(|| json!({}));
-                                            write_dotted_value(dom, "glossaryText", json!(val));
-                                            this.invoke_host_action_and_refresh(
-                                                "translate.updateSettings",
-                                                json!({ "glossaryText": val }),
-                                                i18n::t_or_str(
-                                                    "",
-                                                    "已保存专业术语表",
-                                                    "Saved custom translation glossary",
-                                                ),
-                                                "ocr",
-                                                cx,
-                                            );
-                                        })),
-                                    ),
-                            )
-                            .child(div().w_full().min_w_0().child(t3k_textarea(&glossary_area))),
-                    )
+                                    .outline()
+                                    .flex_shrink_0()
+                                    .icon(t3k_btn_icon("check"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let val =
+                                            glossary_area_save.read(cx).value().to_string();
+                                        this.text_input_last_backend.insert(
+                                            "tr-glossary-area".into(),
+                                            val.clone(),
+                                        );
+                                        let dom = this
+                                            .domains
+                                            .entry("translate".to_string())
+                                            .or_insert_with(|| json!({}));
+                                        write_dotted_value(dom, "glossaryText", json!(val));
+                                        this.invoke_host_action_and_refresh(
+                                            "translate.updateSettings",
+                                            json!({ "glossaryText": val }),
+                                            i18n::t_or_str(
+                                                "",
+                                                "已保存专业术语表",
+                                                "Saved custom translation glossary",
+                                            ),
+                                            "ocr",
+                                            cx,
+                                        );
+                                    })),
+                                ),
+                        )
+                        .child(div().w_full().min_w_0().child(t3k_textarea(&glossary_area)))
+                        .into_any_element()
+                });
+                collapsible_section_card(
+                    "tr-glossary-toggle",
+                    "book-open",
+                    i18n::t_or(
+                        "",
+                        "专业术语表（强制统一译名）",
+                        "Custom Glossary (Enforce Exact Terms)",
+                    ),
+                    Some(i18n::t_or(
+                        "",
+                        "配置 AI 翻译固定词条对照，按需点击展开编辑",
+                        "Define fixed terminology mappings for AI translation; click to expand",
+                    )),
+                    Some(glossary_badge),
+                    glossary_open,
+                    pal,
+                    cx.listener(move |this, _, _, cx| {
+                        let cur = this
+                            .ui_flags
+                            .get("tr_glossary_open")
+                            .copied()
+                            .unwrap_or(glossary_line_count > 0);
+                        this.ui_flags.insert("tr_glossary_open".into(), !cur);
+                        cx.notify();
+                    }),
+                    glossary_body,
+                )
             })
     }
 

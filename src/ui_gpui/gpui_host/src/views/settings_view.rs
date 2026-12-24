@@ -40,8 +40,8 @@ use tools3000_settings_model::{
     default_active_plugins, default_sub_tab, default_value, evaluate_dependency,
     evaluate_dependency_hints, find_page_by_id, float_stepper_from_hundredths,
     float_stepper_to_hundredths, is_modified,
-    is_page_visible_in_sidebar, is_setting_locked, normalize_plugin_id, normalize_setting_value,
-    plugin_id_for_master_toggle, query_settings, resolve_domain_value,
+    is_page_visible_in_sidebar_for_mode, is_setting_locked, normalize_plugin_id,
+    normalize_setting_value, plugin_id_for_master_toggle, query_settings, resolve_domain_value,
     resolve_hotkey_display_name_i18n, write_dotted_value, ControlKind, DependencyEval,
     PageCategory, QueryFilter, SettingDef, SettingsViewMode, PAGES, PAGE_TABS,
 };
@@ -64,9 +64,9 @@ use crate::ui_primitives::{
     desktop_status_bar, elevated_card, flat_divider, floating_shadows, get_cached_process_icon,
     hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt,
     kbd_combo,
-    kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading, segmented_item,
+    kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows,
     segmented_track, t3k_btn_icon, t3k_button, t3k_input, t3k_input_bare,
-    truncated_text_with_tooltip, T3kButton,
+    T3kButton,
     TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL, TAB_H_STANDARD,
     TITLEBAR_H,
 };
@@ -78,6 +78,8 @@ pub(super) mod settings_modals;
 mod settings_topbar;
 #[path = "settings_sticky.rs"]
 mod settings_sticky;
+#[path = "settings_choice_dropdown.rs"]
+mod settings_choice_dropdown;
 #[path = "settings_hotkey.rs"]
 mod settings_hotkey;
 #[path = "settings_domain_sync.rs"]
@@ -108,6 +110,9 @@ mod pages_wm_tabs;
 use self::settings_sticky::{
     build_hidden_advanced_preview_summary, collect_disabled_search_hit_pages,
     compute_effective_modified_count, group_visible_settings_into_sections, SettingsStickyTracker,
+};
+use self::settings_choice_dropdown::{
+    matches_performance_search_query, CHOICE_DROPDOWN_THRESHOLD,
 };
 use self::settings_topbar::{localized_material_label, TopBarPopover};
 
@@ -234,6 +239,7 @@ pub(super) enum ActiveModal {
     HotkeyExclusion {
         hotkey_name: String,
     },
+    DataDirMigration(settings_modals::DataDirMigrationModalState),
 }
 
 /// 精确规范化 WindowManager 动作名（严格对齐 C++ WindowKitController 蛇形协议）
@@ -429,6 +435,7 @@ pub(super) fn tab_icon_name(icon_id: &str) -> &'static str {
         "globe" => "globe",
         "download" => "download",
         "mouse" => "mouse",
+        "pencil" => "pencil",
         "palette" => "palette",
         "sliders-horizontal" => "sliders-horizontal",
         "layout-grid" => "layout-grid",
@@ -618,64 +625,6 @@ pub(super) fn parse_hex_color(raw: &str) -> Option<u32> {
     } else {
         None
     }
-}
-
-/// 通用扁平精密指标小卡（r_8 + 1px 细线 + 0 阴影 + 截断悬停全文 Tooltip，供系统页与工具页复用）
-pub(super) fn metric_tile(
-    label: impl Into<String>,
-    value: impl Into<String>,
-    sub: Option<String>,
-    accent_value: bool,
-    pal: GpuiPalette,
-) -> Div {
-    let lbl = label.into();
-    let val = value.into();
-    let id_seed = format!("{lbl}-{val}");
-    v_flex()
-        .flex_1()
-        .min_w(px(124.0))
-        .overflow_hidden()
-        .items_start_dir()
-        .px(px(14.0))
-        .py(px(11.0))
-        .rounded(px(R_CARD))
-        .bg(pal.surface_bg)
-        .border_1()
-        .border_color(pal.border_subtle)
-        .gap(px(3.0))
-        .child(
-            truncated_text_with_tooltip(
-                SharedString::from(format!("mt-lbl-{id_seed}")),
-                lbl,
-                crate::typography::TYPE_CAPTION,
-                FontWeight::MEDIUM,
-                pal.text_muted,
-            )
-            .w_full(),
-        )
-        .child(
-            truncated_text_with_tooltip(
-                SharedString::from(format!("mt-val-{id_seed}")),
-                val,
-                crate::typography::TYPE_TITLE,
-                FontWeight::SEMIBOLD,
-                if accent_value { pal.accent_text } else { pal.text_primary },
-            )
-            .tabular_nums()
-            .w_full(),
-        )
-        .when_some(sub, |col, s| {
-            col.child(
-                truncated_text_with_tooltip(
-                    SharedString::from(format!("mt-sub-{id_seed}")),
-                    s,
-                    11.8,
-                    FontWeight::MEDIUM,
-                    pal.text_muted,
-                )
-                .w_full(),
-            )
-        })
 }
 
 /// 格式化字节数为人类可读单位
@@ -2008,11 +1957,41 @@ impl SettingsAppView {
         self.stats_trend_hover_idx = None;
         self.ws_hovered_app_idx = None;
         self.active_topbar_popover = None;
+        self.close_choice_dropdown(cx);
         if target == "todo" {
             self.refresh_todo_local_state();
         }
         self.fetch_domain_for_page(target, cx);
         self.prefetch_process_icons_for_current_state(cx);
+        cx.notify();
+    }
+
+    pub(super) fn set_view_mode(
+        &mut self,
+        next_vm: SettingsViewMode,
+        persist_ipc: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_topbar_popover = None;
+        self.close_choice_dropdown(cx);
+        self.view_mode = next_vm;
+        self.advanced_expanded = matches!(next_vm, SettingsViewMode::Advanced);
+        // 「性能与内存」仅在高级模式显示于侧栏；切回简洁/标准模式时平滑跳回常规设置防悬空
+        if self.active_page == "performance" && !matches!(next_vm, SettingsViewMode::Advanced) {
+            self.navigate("general", None, cx);
+        } else if self.active_page == "search"
+            && self.active_sub_tab == "integrations"
+            && !matches!(next_vm, SettingsViewMode::Advanced)
+        {
+            self.active_sub_tab = "general".to_string();
+        }
+        if persist_ipc && is_ipc_connected() {
+            call_rpc_fire_and_forget(
+                "settings",
+                "config.set",
+                json!({ "key": "/settings/viewMode", "value": next_vm.as_str() }),
+            );
+        }
         cx.notify();
     }
 
@@ -3179,8 +3158,14 @@ impl SettingsAppView {
                         .or_else(|| v.get("value").and_then(Value::as_str))
                         .unwrap_or("");
                     if !raw.is_empty() {
-                        self.view_mode = SettingsViewMode::from_str(raw);
-                        self.advanced_expanded = matches!(self.view_mode, SettingsViewMode::Advanced);
+                        let next_vm = SettingsViewMode::from_str(raw);
+                        self.view_mode = next_vm;
+                        self.advanced_expanded = matches!(next_vm, SettingsViewMode::Advanced);
+                        if self.active_page == "performance"
+                            && !matches!(next_vm, SettingsViewMode::Advanced)
+                        {
+                            self.navigate("general", None, cx);
+                        }
                     }
                 }
                 "_plugins" => {
@@ -5099,10 +5084,14 @@ impl SettingsAppView {
                 self.fetch_rpc_into("_stats_locks", "stats.getKeyboardLockStates", json!({}), cx);
             }
         }
-        // 1.5 顶栏弹出浮卡打开时按 Esc 优先优雅关闭
+        // 1.5 顶栏弹出浮卡或设置下拉器打开时按 Esc 优先优雅关闭
         if self.active_topbar_popover.is_some() && key == "escape" {
             self.active_topbar_popover = None;
             cx.notify();
+            return;
+        }
+        if self.open_choice_dropdown_id().is_some() && key == "escape" {
+            self.close_choice_dropdown(cx);
             return;
         }
         // 1.52 翻译页内「添加翻译服务」分组面板打开时按 Esc 关闭
@@ -5172,6 +5161,16 @@ impl SettingsAppView {
                                 hotkey_name: hk_name.to_string(),
                             });
                         } else {
+                            self.active_modal = None;
+                        }
+                    }
+                    ActiveModal::DataDirMigration(_) => {
+                        if !self
+                            .ui_flags
+                            .get(settings_modals::FLAG_DATA_DIR_MIGRATING)
+                            .copied()
+                            .unwrap_or(false)
+                        {
                             self.active_modal = None;
                         }
                     }
@@ -5560,51 +5559,8 @@ impl SettingsAppView {
         }
     }
 
-    // ── 通用 10 类设置控件引擎 (0 截断、0 假只读、支持单行恢复默认) ─────────
-    fn render_setting_row(
-        &mut self,
-        def: &'static SettingDef,
-        pal: GpuiPalette,
-        is_first: bool,
-        is_last: bool,
-        is_narrow: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        self.render_setting_row_impl(def, pal, is_first, is_last, is_narrow, false, window, cx)
-    }
-
-    /// 供专属结构化页签按 Schema ID 精准复用统一 SettingRow（共享修改标记、恢复默认、策略锁与依赖门禁，杜绝重复实现）
-    pub(super) fn render_setting_row_by_id(
-        &mut self,
-        setting_id: &str,
-        pal: GpuiPalette,
-        is_first: bool,
-        is_narrow: bool,
-        suppress_child_indent: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let def = tools3000_settings_model::find_setting_by_id(setting_id)?;
-        if matches!(evaluate_dependency(&self.domains, def), DependencyEval::Hidden) {
-            return None;
-        }
-        Some(
-            self.render_setting_row_impl(
-                def,
-                pal,
-                is_first,
-                false,
-                is_narrow,
-                suppress_child_indent,
-                window,
-                cx,
-            )
-            .into_any_element(),
-        )
-    }
-
-    fn render_setting_row_impl(
+    // ── 通用 10 类设置控件引擎 (0 截断、0 假只读、支持单行恢复默认与依赖横幅收敛) ──
+    pub(super) fn render_setting_row_impl(
         &mut self,
         def: &'static SettingDef,
         pal: GpuiPalette,
@@ -5612,6 +5568,7 @@ impl SettingsAppView {
         is_last: bool,
         is_narrow: bool,
         suppress_child_indent: bool,
+        suppress_dep_pill: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -5725,16 +5682,26 @@ impl SettingsAppView {
                     .sum::<usize>()
             })
             .sum();
-        // 统一单选控件美学：2~4 项常规短/中选项一律居右精致分段器，彻底废除占满整行的笨重宽框圆点卡片；
-        // 仅在多语种超长文案或 >=5 项时平滑退化为轻盈分段换行或中性微晶胶囊，确保全站高度一致。
+        // 统一单选控件美学：
+        // - 2~4 项短/中选项：居右精致分段器；
+        // - 5~6 项：紧凑中性微晶胶囊芯片组；
+        // - >= 7 项：紧凑单行下拉触发按钮（对齐右栏）+ 点击就地展开滚轴列表，彻底消灭芯片墙。
+        let choice_use_dropdown =
+            def.kind == ControlKind::Choice && def.choices.len() >= CHOICE_DROPDOWN_THRESHOLD;
+        let choice_dropdown_open = choice_use_dropdown
+            && !is_row_disabled
+            && self.open_choice_dropdown_id() == Some(def.id);
         let choice_use_inline_segmented = def.kind == ControlKind::Choice
             && def.choices.len() <= 4
             && max_choice_visual_units <= 20
             && total_choice_visual_units <= 54;
         let stacked_control = is_narrow
-            || (def.kind == ControlKind::Choice && !choice_use_inline_segmented)
+            || (def.kind == ControlKind::Choice
+                && !choice_use_inline_segmented
+                && !choice_use_dropdown)
             || matches!(def.kind, ControlKind::PathPicker | ControlKind::ColorPicker)
             || (def.kind == ControlKind::TextInput && !is_inline_hk);
+        let mut choice_dropdown_panel: Option<AnyElement> = None;
 
         let control_el = match def.kind {
             ControlKind::Toggle => {
@@ -5817,7 +5784,7 @@ impl SettingsAppView {
                 let formatted = if unit == "x" {
                     format!("{display_f:.2}x")
                 } else if unit == "%" {
-                    format!("{:.0}% ({display_f:.2})", display_f * 100.0)
+                    format!("{:.0}%", display_f * 100.0)
                 } else if unit.is_empty() {
                     format!("{display_f:.2}")
                 } else {
@@ -5871,73 +5838,19 @@ impl SettingsAppView {
                     .into_any_element()
             }
             ControlKind::Choice => {
-                // 全站统一单选视觉语言：
-                // - 2~4 项：统一使用精致滑轨分段器（常规与标题同行居右；超长多语种自动折行且不撑成巨型圆点方框）
-                // - >=5 项：使用统一克制中性微晶胶囊流（selectable_chip），彻底消灭同页 3 种单选形态割裂
-                let cur_s = val
-                    .as_str()
-                    .map(|s| s.to_string())
-                    .or_else(|| val.as_i64().map(|n| n.to_string()))
-                    .or_else(|| val.as_f64().map(|f| format!("{f}")))
-                    .unwrap_or_default();
-                if def.choices.len() <= 4 {
-                    segmented_track(pal)
-                        .flex_wrap()
-                        .when(!choice_use_inline_segmented || is_narrow, |el| el.max_w_full())
-                        .children(def.choices.iter().enumerate().map(|(idx, opt)| {
-                            let active = cur_s.eq_ignore_ascii_case(opt.value)
-                                || (cur_s.parse::<f64>().ok().zip(opt.value.parse::<f64>().ok()))
-                                    .map(|(a, b)| (a - b).abs() < 1e-6)
-                                    .unwrap_or(false);
-                            let next_val = opt.value;
-                            let opt_label = choice_labels
-                                .get(idx)
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| {
-                                    i18n::t_or_str(opt.label_key, opt.fallback_zh, opt.fallback_en)
-                                });
-                            segmented_item(
-                                SharedString::from(format!("ch-{}-{idx}", def.id)),
-                                opt_label,
-                                active,
-                                24.0,
-                                pal,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.commit_setting(def, json!(next_val), cx);
-                            }))
-                        }))
-                        .into_any_element()
-                } else {
-                    h_dir()
-                        .w_full()
-                        .gap(px(6.0))
-                        .flex_wrap()
-                        .items_center()
-                        .children(def.choices.iter().enumerate().map(|(idx, opt)| {
-                            let active = cur_s.eq_ignore_ascii_case(opt.value)
-                                || (cur_s.parse::<f64>().ok().zip(opt.value.parse::<f64>().ok()))
-                                    .map(|(a, b)| (a - b).abs() < 1e-6)
-                                    .unwrap_or(false);
-                            let next_val = opt.value;
-                            let opt_label = choice_labels
-                                .get(idx)
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| {
-                                    i18n::t_or_str(opt.label_key, opt.fallback_zh, opt.fallback_en)
-                                });
-                            selectable_chip(
-                                SharedString::from(format!("ch-{}-{idx}", def.id)),
-                                opt_label,
-                                active,
-                                pal,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.commit_setting(def, json!(next_val), cx);
-                            }))
-                        }))
-                        .into_any_element()
-                }
+                let (el, panel) = self.render_choice_control(
+                    def,
+                    &val,
+                    &choice_labels,
+                    choice_use_dropdown,
+                    choice_dropdown_open,
+                    choice_use_inline_segmented,
+                    is_narrow,
+                    pal,
+                    cx,
+                );
+                choice_dropdown_panel = panel;
+                el
             }
             ControlKind::TextInput => {
                 let cur_str = resolve_setting_display_string(&val);
@@ -6407,23 +6320,24 @@ impl SettingsAppView {
                                 ),
                         )
                     })
-                    .when(!policy_locked, |r| {
-                        r.when_some(dep_disabled_hint, |r2, hint| {
+                    .when(!policy_locked && !suppress_dep_pill, |r| {
+                        r.when_some(dep_disabled_hint.clone(), |r2, hint| {
                             r2.child(
-                                div()
-                                    .px(px(8.0))
-                                    .py(px(1.5))
+                                h_dir()
+                                    .gap(px(4.0))
+                                    .items_center()
                                     .max_w_full()
-                                    .rounded(px(999.0))
-                                    .bg(pal.control_track)
-                                    .border_1()
-                                    .border_color(pal.border_hairline)
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .whitespace_normal()
-                                    .text_start_dir()
-                                    .text_color(pal.text_muted)
-                                    .child(hint),
+                                    .child(lucide_svg("info", 11.5).flex_shrink_0().text_color(pal.text_muted))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .text_start_dir()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(hint),
+                                    ),
                             )
                         })
                     }),
@@ -6446,7 +6360,8 @@ impl SettingsAppView {
         let is_compact_segmented_choice =
             def.kind == ControlKind::Choice && def.choices.len() <= 4;
 
-        // 当企业策略锁定或前置父开关关闭时，包裹交互屏蔽盾并柔和降透明，杜绝误点绕过
+        // 当企业策略锁定或前置父开关关闭时，包裹交互屏蔽盾并柔和降透明（保留悬停因果 Tooltip）
+        let shield_tip = dep_disabled_hint.clone();
         let wrapped_control = if is_row_disabled {
             let inner = div()
                 .relative()
@@ -6461,6 +6376,9 @@ impl SettingsAppView {
                         .absolute()
                         .inset_0()
                         .occlude()
+                        .when_some(shield_tip, |s, tip| {
+                            s.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        })
                         .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
@@ -6483,67 +6401,48 @@ impl SettingsAppView {
         let row_group = SharedString::from(format!("setting-row-{}", def.id));
         let hover_highlight = matches!(def.kind, ControlKind::HotkeyRow) && !is_row_disabled;
 
-        if stacked_control {
-            v_flex()
-                .group(row_group)
-                .w_full()
-                .min_w_0()
-                .relative()
-                .when(!rtl, |row| row.pl(px(start_pad)).pr(px(16.0)))
-                .when(rtl, |row| row.pr(px(start_pad)).pl(px(16.0)))
-                .py(px(12.0))
-                .when(!is_first, |row| row.border_t_1().border_color(pal.divider))
-                .when(is_row_disabled, |row| row.bg(pal.wash))
-                .when(hover_highlight, |row| row.hover(move |s| s.bg(pal.wash)))
-                .gap(px(11.0))
-                .when(is_child_row, |row| {
-                    row.child(
-                        div()
-                            .absolute()
-                            .when(!rtl, |d| d.left(px(14.0)))
-                            .when(rtl, |d| d.right(px(14.0)))
-                            .top(px(8.0))
-                            .bottom(px(8.0))
-                            .w(px(2.0))
-                            .rounded(px(2.0))
-                            .bg(pal.border_subtle),
-                    )
-                })
-                .child(label_block)
-                .child(wrapped_control)
-                .into_any_element()
+        let mut shell = v_flex()
+            .group(row_group)
+            .w_full()
+            .min_w_0()
+            .relative()
+            .when(!rtl, |row| row.pl(px(start_pad)).pr(px(16.0)))
+            .when(rtl, |row| row.pr(px(start_pad)).pl(px(16.0)))
+            .py(px(12.0))
+            .when(!is_first, |row| row.border_t_1().border_color(pal.divider))
+            .when(is_row_disabled, |row| row.bg(pal.wash))
+            .when(hover_highlight, |row| row.hover(move |s| s.bg(pal.wash)))
+            .when(is_child_row, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .when(!rtl, |d| d.left(px(14.0)))
+                        .when(rtl, |d| d.right(px(14.0)))
+                        .top(px(8.0))
+                        .bottom(px(8.0))
+                        .w(px(2.0))
+                        .rounded(px(2.0))
+                        .bg(pal.border_subtle),
+                )
+            });
+
+        shell = if stacked_control {
+            shell.gap(px(11.0)).child(label_block).child(wrapped_control)
         } else {
-            h_dir()
-                .group(row_group)
-                .w_full()
-                .min_w_0()
-                .relative()
-                .when(!rtl, |row| row.pl(px(start_pad)).pr(px(16.0)))
-                .when(rtl, |row| row.pr(px(start_pad)).pl(px(16.0)))
-                .py(px(12.0))
-                .when(!is_first, |row| row.border_t_1().border_color(pal.divider))
-                .when(is_row_disabled, |row| row.bg(pal.wash))
-                .when(hover_highlight, |row| row.hover(move |s| s.bg(pal.wash)))
-                .items_center()
-                .justify_between()
-                .gap(px(16.0))
-                .when(is_child_row, |row| {
-                    row.child(
-                        div()
-                            .absolute()
-                            .when(!rtl, |d| d.left(px(14.0)))
-                            .when(rtl, |d| d.right(px(14.0)))
-                            .top(px(8.0))
-                            .bottom(px(8.0))
-                            .w(px(2.0))
-                            .rounded(px(2.0))
-                            .bg(pal.border_subtle),
-                    )
-                })
-                .child(label_block)
-                .child(wrapped_control)
-                .into_any_element()
-        }
+            shell.child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .child(label_block)
+                    .child(wrapped_control),
+            )
+        };
+        shell
+            .when_some(choice_dropdown_panel, |col, panel| col.child(panel))
+            .into_any_element()
     }
 
     // ── Linear × macOS × Arke 静谧精致导航侧栏（232px 展开态 / 52px 紧凑图标导轨，全面支持 RTL 镜像） ──
@@ -6556,7 +6455,7 @@ impl SettingsAppView {
         let rtl = is_rtl();
         let visible_pages: Vec<_> = PAGES
             .iter()
-            .filter(|p| is_page_visible_in_sidebar(p, &self.active_plugins))
+            .filter(|p| is_page_visible_in_sidebar_for_mode(p, &self.active_plugins, self.view_mode))
             .collect();
         let groups: [(PageCategory, SharedString); 3] = [
             (PageCategory::System, i18n::t_or("", "系统", "System")),
@@ -6693,25 +6592,25 @@ impl SettingsAppView {
 
         let clear_search_tip = i18n::t_or_str("common.clear", "清空搜索", "Clear search");
 
-        // 展开态 232px 静谧精密侧栏（RTL 自动镜像至右侧 + 逻辑末端 1px 细分隔线，随全局 UI 缩放同步）
+        // 展开态 248px 静谧精密侧栏（RTL 自动镜像至右侧 + 逻辑末端 1px 细分隔线，随全局 UI 缩放同步）
         v_flex()
-            .w(spx(232.0))
+            .w(spx(248.0))
             .h_full()
             .flex_shrink_0()
             .bg(pal.sidebar_bg)
             .border_end_1()
             .border_color(pal.border_hairline)
-            .pt(spx(6.0))
-            .gap(spx(8.0))
+            .pt(spx(8.0))
+            .gap(spx(10.0))
             // 1. 对标 WebView2 侧栏顶部清透搜索框（内置 Ctrl+K 柔和提示徽章）
             .child(
-                div().w_full().px(spx(10.0)).child(
+                div().w_full().px(spx(12.0)).child(
                     h_dir()
-                        .h(spx(32.0))
+                        .h(spx(34.0))
                         .w_full()
                         .items_center()
-                        .gap(spx(6.0))
-                        .px(spx(9.0))
+                        .gap(spx(6.5))
+                        .px(spx(10.0))
                         .rounded(spx(8.0))
                         .bg(pal.surface_bg)
                         .border_1()
@@ -6757,18 +6656,18 @@ impl SettingsAppView {
                         }),
                 ),
             )
-            // 2. 24 页世界级黄金排版导航列表（支持全语种截断 + 悬停完整标题 Tooltip）
+            // 2. 24 页世界级黄金排版导航列表（保持 3 大原生分组，12px 呼吸外留白 + 35px 舒展行高 + 胶囊内嵌微指示条）
             .child(
                 v_flex().flex_1().min_h_0().child(
-                    v_flex().w_full().flex_shrink_0().px(px(10.0)).pb(px(10.0)).children(groups.into_iter().enumerate().map(|(g_idx, (grp, title))| {
+                    v_flex().w_full().flex_shrink_0().px(spx(12.0)).pb(spx(12.0)).children(groups.into_iter().enumerate().map(|(g_idx, (grp, title))| {
                         let items: Vec<_> = visible_pages.iter().copied().filter(|p| p.category == grp).collect();
-                        v_flex().flex_shrink_0().gap(px(2.0))
+                        v_flex().flex_shrink_0().gap(spx(2.5))
                             .when(g_idx > 0, |c| {
-                                c.mt(px(12.0))
+                                c.mt(spx(16.0))
                                     .child(
                                         div()
-                                            .mx(px(10.0))
-                                            .mb(px(6.0))
+                                            .mx(spx(10.0))
+                                            .mb(spx(8.0))
                                             .h(px(1.0))
                                             .bg(pal.divider),
                                     )
@@ -6776,8 +6675,8 @@ impl SettingsAppView {
                             .child(
                                 div()
                                     .w_full()
-                                    .px(px(12.0))
-                                    .pb(px(4.0))
+                                    .px(spx(12.0))
+                                    .pb(spx(5.0))
                                     .text_start_dir()
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -6793,17 +6692,17 @@ impl SettingsAppView {
                                 h_dir()
                                     .id(SharedString::from(format!("nav-{}", page.id)))
                                     .relative()
-                                    .h(spx(34.0))
+                                    .h(spx(35.0))
                                     .flex_shrink_0()
                                     .px(spx(12.0))
-                                    .rounded(spx(8.0))
+                                    .rounded(spx(9.0))
                                     .items_center()
-                                    .gap(spx(10.0))
+                                    .gap(spx(10.5))
                                     .cursor_pointer()
                                     .when(active, |el| {
                                         el.bg(pal.nav_active_bg)
                                             .border_1()
-                                            .border_color(pal.border_subtle)
+                                            .border_color(pal.border_hairline)
                                             .shadow(pill_shadows(pal.dark))
                                     })
                                     .when(!active, |el| {
@@ -6820,12 +6719,12 @@ impl SettingsAppView {
                                         row.child(
                                             div()
                                                 .absolute()
-                                                .when(!rtl, |d| d.left(px(0.0)))
-                                                .when(rtl, |d| d.right(px(0.0)))
-                                                .top(px(9.0))
-                                                .w(px(3.0))
-                                                .h(px(16.0))
-                                                .rounded(px(2.0))
+                                                .when(!rtl, |d| d.left(spx(3.5)))
+                                                .when(rtl, |d| d.right(spx(3.5)))
+                                                .top(spx(9.5))
+                                                .w(px(2.5))
+                                                .h(spx(16.0))
+                                                .rounded(px(99.0))
                                                 .bg(pal.accent),
                                         )
                                     })
@@ -6859,9 +6758,9 @@ impl SettingsAppView {
                     .child(
                         h_dir()
                             .w_full()
-                            .h(spx(34.0))
-                            .px(spx(8.0))
-                            .gap(spx(4.0))
+                            .h(spx(40.0))
+                            .px(spx(12.0))
+                            .gap(spx(6.0))
                             .items_center()
                             .child(
                                 h_dir()
@@ -7056,9 +6955,16 @@ impl Render for SettingsAppView {
         let ipc_online = is_ipc_connected();
         let settings_i18n = i18n::current_settings_i18n();
         let page_meta = find_page_by_id(&self.active_page).unwrap_or(&PAGES[0]);
+        let is_advanced_vm = matches!(self.view_mode, SettingsViewMode::Advanced);
         let page_tabs: Vec<_> = PAGE_TABS
             .iter()
-            .filter(|t| t.page_id == self.active_page)
+            .filter(|t| {
+                t.page_id == self.active_page
+                    && (t.page_id != "search"
+                        || is_advanced_vm
+                        || (t.id != "integrations"
+                            && (t.id != "syntax" || self.active_sub_tab == "syntax")))
+            })
             .collect();
         let cur_sub_tab = if page_tabs.is_empty() { "" } else { self.active_sub_tab.as_str() };
         let searching = !self.search_query.trim().is_empty();
@@ -7113,33 +7019,23 @@ impl Render for SettingsAppView {
             );
         let suppress_schema_sections = !searching && !self.modified_only && is_custom_wm_tab;
 
-        // 先构建通用设置卡片列表（需要 &mut self 惰性创建 TextInput 实体）
-        let mut rendered_section_cards = Vec::new();
-        if !suppress_schema_sections {
-            rendered_section_cards.reserve(grouped_sections.len());
-            for (sec_zh, sec_en, defs) in grouped_sections {
-                let defs_len = defs.len();
-                let mut rows = Vec::with_capacity(defs_len);
-                for (i, def) in defs.into_iter().enumerate() {
-                    let extra = self.render_wheel_selector_after_setting(def.id, pal, cx);
-                    let is_last = i + 1 == defs_len && extra.is_none();
-                    rows.push(
-                        self.render_setting_row(def, pal, i == 0, is_last, is_narrow, window, cx)
-                            .into_any_element(),
-                    );
-                    if let Some(extra) = extra {
-                        rows.push(extra);
-                    }
-                }
-                let sec_title = i18n::t_or_str("", sec_zh, sec_en);
-                rendered_section_cards.push(
-                    v_flex()
-                        .gap(px(8.0))
-                        .child(section_heading(sec_title, pal))
-                        .child(elevated_card(pal).overflow_hidden().children(rows)),
-                );
-            }
-        }
+        let perf_passthrough_card = if searching
+            && !matches!(self.view_mode, SettingsViewMode::Advanced)
+            && matches_performance_search_query(&self.search_query)
+        {
+            self.render_performance_search_passthrough_card(pal, cx)
+        } else {
+            None
+        };
+        let has_perf_passthrough = perf_passthrough_card.is_some();
+        let has_disabled_hits = !disabled_hit_pages.is_empty();
+
+        // 先构建通用设置卡片列表（统一按连续禁用子组注入顶部单条 dependent_group_banner）
+        let rendered_section_cards = if suppress_schema_sections {
+            Vec::new()
+        } else {
+            self.build_rendered_section_cards(grouped_sections, pal, is_narrow, window, cx)
+        };
 
         let workbench_el = if !searching && !self.modified_only {
             self.render_page_workbench(pal, is_narrow, window, cx)
@@ -7266,6 +7162,8 @@ impl Render for SettingsAppView {
                         })),
                 )
             })
+            // 高级模式专属页面搜索穿透卡片（「性能与内存」在非高级模式下仍可通过 Ctrl+K 搜到并直达）
+            .when_some(perf_passthrough_card, |c, card| c.child(card))
             // 按页面主次决定专属工作台与核心设置卡呈现顺序，彻底消除主次倒置
             .children(top_section_cards)
             .when_some(workbench_el, |c, el| c.child(el))
@@ -7313,7 +7211,12 @@ impl Render for SettingsAppView {
                 },
             )
             // 空搜索结果友好提示
-            .when(searching && query_res.ordered_visible_items.is_empty(), |c| {
+            .when(
+                searching
+                    && query_res.ordered_visible_items.is_empty()
+                    && !has_disabled_hits
+                    && !has_perf_passthrough,
+                |c| {
                 c.child(
                     elevated_card(pal)
                         .p(px(28.0))
@@ -7531,7 +7434,10 @@ impl Render for SettingsAppView {
             .relative()
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
-            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| { this.cancel_hotkey_recording_from_outside_mouse_down(cx); }))
+            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.cancel_hotkey_recording_from_outside_mouse_down(cx);
+                this.close_choice_dropdown(cx);
+            }))
             .on_mouse_down(gpui_kit::MouseButton::Middle, cx.listener(|this, ev, _, cx| this.handle_inline_mouse_shortcut_down(ev, cx)))
             .on_mouse_down(gpui_kit::MouseButton::Navigate(gpui_kit::NavigationDirection::Back), cx.listener(|this, ev, _, cx| this.handle_inline_mouse_shortcut_down(ev, cx)))
             .on_mouse_down(gpui_kit::MouseButton::Navigate(gpui_kit::NavigationDirection::Forward), cx.listener(|this, ev, _, cx| this.handle_inline_mouse_shortcut_down(ev, cx)))
@@ -7703,6 +7609,7 @@ impl Render for SettingsAppView {
                                                                 .px(px(14.0))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.cancel_hotkey_recording(cx);
+                                                                    this.close_choice_dropdown(cx);
                                                                     this.active_sub_tab = next_t.clone();
                                                                     this.modified_only = false;
                                                                     this.sticky.clear();

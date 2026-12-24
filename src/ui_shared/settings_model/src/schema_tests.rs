@@ -171,6 +171,7 @@
             "clip-excl-apps",
             "srch-apps",
             "srch-bm",
+            "dlg-type-exp",
         ] {
             assert!(
                 find_setting_by_id(removed).is_none(),
@@ -283,7 +284,7 @@
         assert_eq!(int_std.hidden_advanced_count, 0);
         assert!(int_std.primary_items.iter().any(|d| d.id == "srch-ev-compat"));
 
-        // dialog_enhancer/behavior 在 Standard 下仅藏 2 项 (dlg-type-dlg, dlg-type-exp)，护栏提升直显
+        // dialog_enhancer/behavior 在 Standard 下仅藏 1 项 (dlg-type-dlg)，护栏提升直显；重复的 dlg-type-exp 已移除
         let dlg_std = query_settings(
             &domains,
             &i18n,
@@ -299,7 +300,7 @@
         );
         assert_eq!(dlg_std.hidden_advanced_count, 0);
         assert!(dlg_std.primary_items.iter().any(|d| d.id == "dlg-type-dlg"));
-        assert!(dlg_std.primary_items.iter().any(|d| d.id == "dlg-type-exp"));
+        assert!(find_setting_by_id("dlg-type-exp").is_none());
 
         // general 在 Standard 下待藏 4 项 (>= 3)，仍保持渐进折叠
         let gen_std = query_settings(
@@ -1763,4 +1764,163 @@
         }
         assert!(page_search_aliases("keyboard_remapper").contains("键盘映射"));
         assert!(page_search_aliases("keyboard_remapper").contains("keyboard remapper"));
+    }
+
+    #[test]
+    fn issue_472_clipboard_hide_on_pin_schema_contract() {
+        let def = find_setting_by_id("clip-hide-pin").expect("clip-hide-pin must exist");
+        assert_eq!(def.page_id, "clipboard");
+        assert_eq!(def.tab_id, "behavior");
+        assert_eq!(def.level, SettingLevel::Standard);
+        assert_eq!(def.kind, ControlKind::Toggle);
+        assert_eq!(def.domain, "clipboard");
+        assert_eq!(def.field_path, "hideOnPin");
+        assert_eq!(def.rpc_method, "clipboard.updateSettings");
+        assert_eq!(default_value(def), json!(true));
+        assert_eq!(def.fallback_zh, "贴图到屏幕后自动关闭面板");
+        assert_eq!(def.fallback_en, "Hide After Pin to Screen");
+        assert_eq!(def.desc_fallback_zh, "关闭后可连续把多条历史图片或文本贴到屏幕对照");
+        assert_eq!(
+            def.desc_fallback_en,
+            "Keep clipboard open while pinning multiple items to screen"
+        );
+        let (method, payload) = build_domain_update_rpc(def, json!(false)).unwrap();
+        assert_eq!(
+            (method.as_str(), payload),
+            ("clipboard.updateSettings", json!({ "hideOnPin": false }))
+        );
+
+        let domains = HashMap::new();
+        let i18n = SettingsI18n::from_tag("zh-CN");
+        let res = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "clipboard",
+                sub_tab: "behavior",
+                view_mode: SettingsViewMode::Standard,
+                ..Default::default()
+            },
+        );
+        let ids: Vec<&str> = res.ordered_visible_items.iter().map(|d| d.id).collect();
+        let paste_idx = ids
+            .iter()
+            .position(|&id| id == "clip-hide-paste")
+            .expect("clip-hide-paste visible");
+        assert_eq!(
+            ids.get(paste_idx + 1),
+            Some(&"clip-hide-pin"),
+            "clip-hide-pin must sit directly below clip-hide-paste"
+        );
+    }
+
+    #[test]
+    fn performance_page_visibility_and_default_view_mode_contracts() {
+        assert_eq!(SettingsViewMode::default(), SettingsViewMode::Standard);
+        assert_eq!(SettingsViewMode::from_str(""), SettingsViewMode::Standard);
+
+        let perf_page = find_page_by_id("performance").expect("performance page must exist");
+        let gen_page = find_page_by_id("general").expect("general page must exist");
+        let cap_page = find_page_by_id("capture").expect("capture page must exist");
+
+        let mut active_set = HashSet::new();
+        active_set.insert("capture".to_string());
+        let active_slice = vec!["capture".to_string()];
+
+        // 兼容 &HashSet<String> 与 &[String] 两种调用形态
+        assert!(!is_page_visible_in_sidebar_for_mode(perf_page, &active_set, SettingsViewMode::Simple));
+        assert!(!is_page_visible_in_sidebar_for_mode(perf_page, &active_set, SettingsViewMode::Standard));
+        assert!(is_page_visible_in_sidebar_for_mode(perf_page, &active_set, SettingsViewMode::Advanced));
+        assert!(!is_page_visible_in_sidebar_for_mode(perf_page, active_slice.as_slice(), SettingsViewMode::Simple));
+        assert!(!is_page_visible_in_sidebar_for_mode(perf_page, active_slice.as_slice(), SettingsViewMode::Standard));
+        assert!(is_page_visible_in_sidebar_for_mode(perf_page, active_slice.as_slice(), SettingsViewMode::Advanced));
+
+        // 常规页与已启用工具页在三档模式下均可见，未启用工具页始终隐藏
+        for vm in [SettingsViewMode::Simple, SettingsViewMode::Standard, SettingsViewMode::Advanced] {
+            assert!(is_page_visible_in_sidebar_for_mode(gen_page, &active_set, vm));
+            assert!(is_page_visible_in_sidebar_for_mode(cap_page, active_slice.as_slice(), vm));
+            assert!(!is_page_visible_in_sidebar_for_mode(
+                find_page_by_id("todo").unwrap(),
+                active_slice.as_slice(),
+                vm,
+            ));
+        }
+
+        // 旧签名向后兼容
+        assert!(is_page_visible_in_sidebar(perf_page, &active_set));
+    }
+
+    #[test]
+    fn spotlight_three_sub_tabs_cover_all_spotlight_settings() {
+        let tabs: Vec<&str> = PAGE_TABS
+            .iter()
+            .filter(|t| t.page_id == "spotlight")
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(tabs, vec!["focus", "annotator", "mouse_fx"]);
+        assert_eq!(default_sub_tab("spotlight"), "focus");
+
+        let spot_defs: Vec<&SettingDef> = SETTINGS_SCHEMA
+            .iter()
+            .filter(|d| d.page_id == "spotlight")
+            .collect();
+        assert_eq!(spot_defs.len(), 18);
+        for def in &spot_defs {
+            assert!(
+                tabs.contains(&def.tab_id),
+                "spotlight setting '{}' has invalid tab_id '{}'",
+                def.id,
+                def.tab_id
+            );
+        }
+        assert_eq!(find_setting_by_id("spot-hk-trigger").unwrap().tab_id, "focus");
+        assert_eq!(find_setting_by_id("spot-zoom-lvl").unwrap().tab_id, "focus");
+        assert_eq!(find_setting_by_id("spot-hk-annotator").unwrap().tab_id, "annotator");
+        assert_eq!(find_setting_by_id("spot-annotator-hl-opacity").unwrap().tab_id, "annotator");
+        assert_eq!(find_setting_by_id("spot-l-col").unwrap().tab_id, "mouse_fx");
+        assert_eq!(find_setting_by_id("spot-trail-cmode").unwrap().tab_id, "mouse_fx");
+    }
+
+    #[test]
+    fn schema_jargon_cleanup_dedup_and_level_calibration_contracts() {
+        // 1. 资源管理器直接打字搜单一事实源
+        assert!(find_setting_by_id("dlg-type-exp").is_none());
+        assert!(find_setting_by_id("dlg-type-dlg").is_some());
+        assert!(find_setting_by_id("srch-explorer-type").is_some());
+
+        // 2. 清理工程黑话与泄露枚举数字 / dp 单位 / s2t 编码
+        for def in SETTINGS_SCHEMA {
+            assert!(!def.fallback_zh.contains("CF_HDROP"), "{} leaked CF_HDROP", def.id);
+            assert!(!def.fallback_en.contains("CF_HDROP"), "{} leaked CF_HDROP", def.id);
+            assert!(!def.desc_fallback_zh.contains("(0)"), "{} leaked enum (0)", def.id);
+            assert!(!def.desc_fallback_zh.contains("(1)"), "{} leaked enum (1)", def.id);
+            assert!(!def.desc_fallback_zh.contains("(2)"), "{} leaked enum (2)", def.id);
+            assert_ne!(def.unit, "dp", "{} still uses dp unit instead of px", def.id);
+            for opt in def.choices {
+                for forbidden in ["s2t", "t2s", "s2twp", "tw2sp", "s2hk", "hk2s"] {
+                    assert!(
+                        !opt.fallback_zh.contains(forbidden) && !opt.fallback_en.contains(forbidden),
+                        "{} choice '{}' leaked '{}'",
+                        def.id,
+                        opt.value,
+                        forbidden
+                    );
+                }
+            }
+        }
+
+        // 3. 核验细碎微调项均合理收归 Advanced 级
+        for adv_id in [
+            "clip-hide-pin-other",
+            "clip-keep-drag",
+            "clip-single-click",
+            "clip-minimal",
+            "wm-qs-borders",
+            "wm-qs-lgicons",
+            "ocr-compute-backend",
+            "ocr-worker-idle",
+        ] {
+            let def = find_setting_by_id(adv_id).unwrap_or_else(|| panic!("missing {adv_id}"));
+            assert_eq!(def.level, SettingLevel::Advanced, "{adv_id} must be Advanced");
+        }
     }

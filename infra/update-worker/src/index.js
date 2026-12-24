@@ -2731,6 +2731,7 @@ async function handleFeedbackAssetGet(request, pathname, env, ctx) {
 
 export const FEEDBACK_STATUS_MAX_IDS = 20;
 export const FEEDBACK_STATUS_CACHE_TTL_SEC = 300;
+export const FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC = 10;
 const FEEDBACK_STATUS_REPLY_MAX_CHARS = 280;
 const FEEDBACK_STATUS_ID_RE = /^[1-9]\d{0,6}$/;
 const FEEDBACK_MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -2853,7 +2854,9 @@ export function pickLatestHumanReply(comments, ownerLogin = DEFAULT_OWNER) {
 
 /**
  * 零 PII 只读反馈进度批量查询：按公开 Issue 编号聚合作者回复与关闭状态，
- * 优先走边缘缓存（5 分钟），避免免登录客户端直接触发 GitHub 匿名限流。
+ * 默认走 5 分钟主边缘缓存；当客户端携带 `?fresh=1` 或 `Cache-Control: no-cache`
+ * 触发手动实时刷新时，绕过 300s 主缓存并启用独立 10 秒防刷微缓存保护 GitHub Token，
+ * 穿透拉取后将最新状态同步回写覆盖主 300s 缓存键。
  */
 export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl = fetch) {
   const ids = parseFeedbackStatusIds(url.searchParams.get('ids') || '');
@@ -2863,19 +2866,31 @@ export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl 
     });
   }
 
+  const freshParam = (url.searchParams.get('fresh') || '').trim().toLowerCase();
+  const reqCacheControl = (request.headers.get('cache-control') || '').toLowerCase();
+  const wantFresh = freshParam === '1'
+    || freshParam === 'true'
+    || /\bno-cache\b/.test(reqCacheControl);
+
   const normalizedKey = ids.join(',');
-  const useEdgeCache = fetchImpl === fetch && typeof caches !== 'undefined' && caches.default;
-  const cacheReq = useEdgeCache
+  const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  const mainCacheReq = edgeCache
     ? new Request(`https://api.tools3000.org/__internal/feedback-status-v1?ids=${normalizedKey}`)
     : null;
+  const freshCacheReq = edgeCache
+    ? new Request(`https://api.tools3000.org/__internal/feedback-status-fresh-v1?ids=${normalizedKey}`)
+    : null;
 
-  if (useEdgeCache && cacheReq) {
-    const hit = await caches.default.match(cacheReq);
-    if (hit) {
-      if (request.method === 'HEAD') {
-        return new Response(null, { status: hit.status, headers: hit.headers });
+  if (edgeCache) {
+    const readCacheReq = wantFresh ? freshCacheReq : mainCacheReq;
+    if (readCacheReq) {
+      const hit = await edgeCache.match(readCacheReq);
+      if (hit) {
+        if (request.method === 'HEAD') {
+          return new Response(null, { status: hit.status, headers: hit.headers });
+        }
+        return hit;
       }
-      return hit;
     }
   }
 
@@ -2995,31 +3010,52 @@ export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl 
     );
   }
 
-  const payload = {
-    ok: true,
-    items,
-    checkedAt: new Date().toISOString(),
-    cacheTtlSeconds: FEEDBACK_STATUS_CACHE_TTL_SEC,
+  const checkedAt = new Date().toISOString();
+  const buildStatusResponse = (ttlSec) => {
+    const payload = {
+      ok: true,
+      items,
+      checkedAt,
+      cacheTtlSeconds: ttlSec,
+    };
+    const headers = {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': `public, max-age=${ttlSec}`,
+      'access-control-allow-origin': '*',
+      'x-tools3000-zero-pii': 'true',
+    };
+    return {
+      headers,
+      response: new Response(JSON.stringify(payload), { status: 200, headers }),
+    };
   };
-  const headers = {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': `public, max-age=${FEEDBACK_STATUS_CACHE_TTL_SEC}`,
-    'access-control-allow-origin': '*',
-    'x-tools3000-zero-pii': 'true',
-  };
-  const response = new Response(JSON.stringify(payload), { status: 200, headers });
 
-  if (useEdgeCache && cacheReq && upstreamFailures === 0) {
-    const putPromise = caches.default.put(cacheReq, response.clone()).catch(() => undefined);
-    if (ctx && typeof ctx.waitUntil === 'function') {
-      ctx.waitUntil(putPromise);
+  const mainEntry = buildStatusResponse(FEEDBACK_STATUS_CACHE_TTL_SEC);
+  const freshEntry = wantFresh
+    ? buildStatusResponse(FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC)
+    : null;
+
+  if (edgeCache && upstreamFailures === 0) {
+    const putTasks = [];
+    if (mainCacheReq) {
+      putTasks.push(edgeCache.put(mainCacheReq, mainEntry.response.clone()).catch(() => undefined));
+    }
+    if (wantFresh && freshCacheReq && freshEntry) {
+      putTasks.push(edgeCache.put(freshCacheReq, freshEntry.response.clone()).catch(() => undefined));
+    }
+    if (putTasks.length > 0) {
+      const allPuts = Promise.all(putTasks);
+      if (ctx && typeof ctx.waitUntil === 'function') {
+        ctx.waitUntil(allPuts);
+      }
     }
   }
 
+  const activeEntry = freshEntry || mainEntry;
   if (request.method === 'HEAD') {
-    return new Response(null, { status: 200, headers });
+    return new Response(null, { status: 200, headers: activeEntry.headers });
   }
-  return response;
+  return activeEntry.response;
 }
 
 /**
@@ -3055,7 +3091,7 @@ export default {
         headers: {
           'access-control-allow-origin': '*',
           'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
-          'access-control-allow-headers': 'Content-Type, X-Tools3000-Pow-Challenge, X-Tools3000-Pow-Nonce, Authorization',
+          'access-control-allow-headers': 'Content-Type, X-Tools3000-Pow-Challenge, X-Tools3000-Pow-Nonce, Authorization, Cache-Control',
           'access-control-max-age': '86400',
         },
       });
@@ -3092,28 +3128,14 @@ export default {
     }
 
     if (pathname === '/v1/feedback/status') {
-      if (pathname === '/v1/admin/refresh-release') {
-      if (request.method !== 'POST') {
-        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
-      }
-      return await handleAdminRefreshRelease(request, url, env, ctx);
-    }
-
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
         return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
       }
       return await handleFeedbackStatusGet(request, url, env, ctx);
     }
 
     if (pathname.startsWith('/v1/feedback/asset/')) {
-      if (pathname === '/v1/admin/refresh-release') {
-      if (request.method !== 'POST') {
-        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
-      }
-      return await handleAdminRefreshRelease(request, url, env, ctx);
-    }
-
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
         return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
       }
       return await handleFeedbackAssetGet(request, pathname, env, ctx);

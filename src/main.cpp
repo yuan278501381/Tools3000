@@ -100,6 +100,7 @@
 #include "ui/QuickLookWindow.h"
 #include "ui/ShellActionCliDispatcher.h"
 #include "ui/ConfigDomainSyncHostWiring.h"
+#include "ui/DataDirMigrationRpc.h"
 #include "core/utils/OfficeAndPdfPreview.h"
 #include "ui/QuickLookPreviewHost.h"
 #include "ui/QuickTranslatePopupWindow.h"
@@ -948,6 +949,7 @@ MultiImagePickOutcome pickFeedbackImageFilesOutOfProcess(size_t maxCount) {
 // ─────────────────────────────────────────────────────────────────────────────
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                     LPWSTR /*lpCmdLine*/, int /*nCmdShow*/) {
+    if (const auto migRc = tools3000::ui::tryRunDataDirMigrationWorkerFromCmdLine(); migRc.has_value()) return *migRc;
     // 独立短命重型任务 Worker 子进程模式 (--worker=file-dialog|shell-action|shell-menu|preview-host|ocr|studio-export|record-encode|media-probe)
     // 跳过单实例互斥锁、全局钩子、托盘与主日志锁，由 OS 在退场后 100% 物理+虚拟双归零。
     if (const auto workerMode = commandLineStringValue(L"--worker="); workerMode.has_value() && !workerMode->empty()) {
@@ -3446,6 +3448,7 @@ void initializeSubsystems(HWND hwnd) {
         return {{"success", true}};
     });
     tools3000::core::registerFeedbackHistoryRpcHandlers();
+    tools3000::ui::registerDataDirMigrationRpcHandlers(hwnd, TIMER_ID_EXIT_FOR_UPDATE);
 
     // 注册导出诊断日志 IPC 处理器（模态保存框 + 磁盘合并解压必须在异步池执行，严禁阻塞 UI 消息泵）
     tools3000::core::MessageBridge::instance().markMethodAsync("app.exportLogs");
@@ -4417,6 +4420,7 @@ void initializeSubsystems(HWND hwnd) {
                 {"hidePinnedInOtherCategories", s.hidePinnedInOtherCategories},
                 {"hideOnBlur", s.hideOnBlur},
                 {"hideOnPaste", s.hideOnPaste},
+                {"hideOnPin", s.hideOnPin},
                 {"dedupEnabled", s.dedupEnabled},
                 {"promoteOnPaste", s.promoteOnPaste},
                 {"keepOpenAfterDrag", s.keepOpenAfterDrag},
@@ -4472,6 +4476,7 @@ void initializeSubsystems(HWND hwnd) {
             if (params.contains("hideOnPaste") && params["hideOnPaste"].is_boolean()) {
                 s.hideOnPaste = params["hideOnPaste"].get<bool>();
             }
+            if (params.contains("hideOnPin") && params["hideOnPin"].is_boolean()) s.hideOnPin = params["hideOnPin"].get<bool>();
             if (params.contains("dedupEnabled") && params["dedupEnabled"].is_boolean()) s.dedupEnabled = params["dedupEnabled"].get<bool>();
             if (params.contains("promoteOnPaste") && params["promoteOnPaste"].is_boolean()) s.promoteOnPaste = params["promoteOnPaste"].get<bool>();
             if (params.contains("keepOpenAfterDrag") && params["keepOpenAfterDrag"].is_boolean()) {
@@ -5222,6 +5227,7 @@ void initializeSubsystems(HWND hwnd) {
 
     // 7. UI Overlay 初始化
     tools3000::ui::ToastOverlay::instance().initialize(GetModuleHandleW(nullptr));
+    tools3000::ui::notifyDataDirMigrationOrFallbackOnStartup();
     tools3000::ui::PasteQueueOverlay::instance().initialize(GetModuleHandleW(nullptr));
     {
         auto& pqOverlay = tools3000::ui::PasteQueueOverlay::instance();

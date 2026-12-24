@@ -282,7 +282,7 @@ bool readExactPipeOverlapped(
     return true;
 }
 
-/// 便携模式下将权威数据根目录写入当前进程环境 `TOOLS3000_DATA_ROOT`，
+/// 便携模式或自定义数据目录模式下将权威数据根目录写入当前进程环境 `TOOLS3000_DATA_ROOT`，
 /// 确保 `CreateProcessWithTokenW(inheritCallerEnvironment=true)` 与 `CreateProcessW` 均精准透传给子进程。
 void ensureChildDataRootEnvironment() noexcept {
     try {
@@ -298,7 +298,8 @@ void ensureChildDataRootEnvironment() noexcept {
                 }
             }
         }
-        if (!tools3000::core::WinUtils::isPortableMode()) {
+        if (!tools3000::core::WinUtils::isPortableMode() &&
+            !tools3000::core::WinUtils::isUsingCustomDataDirectory()) {
             return;
         }
         const auto dataDir = tools3000::core::WinUtils::getAppDataDirectory();

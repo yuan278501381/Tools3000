@@ -45,6 +45,7 @@ mod search_properties;
 mod search_column_modals;
 #[path = "../search_overlays.rs"]
 mod search_overlays;
+#[allow(dead_code)]
 #[path = "../search_web_rank.rs"]
 mod search_web_rank;
 
@@ -56,6 +57,7 @@ mod model;
 mod pinned_categories;
 mod pinned_items;
 mod pinned_launch_guard;
+mod prefs_tabs;
 mod query_guards;
 mod query_pipeline;
 mod render;
@@ -103,7 +105,8 @@ pub(in self) use model::{
     localize_index_phase, parse_u64_field, remove_custom_content_format_entry,
     render_highlighted_text, render_snippet_highlighted_text, toggle_drive_selection,
     rename_stem_end, rename_without_overwrite, visual_category_for_ext, visual_for_category, CategorySpec, RemoteSearchSyncSnapshot,
-    SyntaxGuideItem, HOME_QUICK_EXAMPLES, SEARCH_CATEGORIES, SYNTAX_GUIDE_ITEMS, SYNTAX_TABS,
+    SyntaxGuideItem, HOME_QUICK_EXAMPLES, PRIMARY_CATEGORY_VISIBLE_LIMIT, SEARCH_CATEGORIES,
+    SYNTAX_GUIDE_ITEMS, SYNTAX_TABS,
 };
 pub(in self) use query_pipeline::{
     apply_local_window_topmost, build_results_csv_utf8_bom, detect_explicit_category_from_query,
@@ -155,7 +158,7 @@ pub(in self) use crate::typography::{
 };
 pub(in self) use crate::ui_primitives::{
     clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows, kbd_cap_compact,
-    kbd_combo_compact, menu_shortcut_hint, pulsing_status_pill, svg_squircle, t3k_btn_icon,
+    kbd_combo_compact, menu_shortcut_hint, svg_squircle, t3k_btn_icon,
     t3k_button, t3k_input, t3k_input_bare, t3k_textarea, titlebar_clickable, tools3000_brand_logo,
     BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY, TITLEBAR_H,
 };
@@ -337,6 +340,9 @@ pub struct SearchAppView {
     prefs_drawer_open: bool,
     prefs_active_tab: &'static str,
     prefs_expanded_format_cats: HashSet<&'static str>,
+    prefs_layout_section_expanded: bool,
+    cat_more_menu_open: bool,
+    status_menu_open: bool,
     syntax_completion_idx: usize,
     syntax_completion_dismissed_query: String,
     history_dropdown_open: bool,
@@ -504,8 +510,9 @@ impl SearchAppView {
             .and_then(normalize_folder_scope_path);
 
         let query_input = cx.new(|cx| {
+            let (hint_zh, hint_en) = SEARCH_CATEGORIES[0].placeholder_hint;
             let mut st = InputState::new(window, cx).placeholder(
-                i18n::tr_zh_str(SEARCH_CATEGORIES[0].placeholder_hint),
+                i18n::t_or_str("", hint_zh, hint_en),
             );
             if !init_q.is_empty() {
                 st = st.default_value(init_q.clone());
@@ -773,6 +780,8 @@ impl SearchAppView {
                 && this.pinned_editor_modal.is_none()
                 && !this.pinned_popover_open
                 && !this.prefs_drawer_open
+                && !this.cat_more_menu_open
+                && !this.status_menu_open
                 && !this.folder_picker_open
                 && !is_foreground_exempt_from_search_blur()
             {
@@ -789,6 +798,24 @@ impl SearchAppView {
                 InputEvent::Change => {
                     let next = state.read(cx).value().to_string();
                     if next != this.query {
+                        // 空框直接键入 `?` / `？` 时，立即丝滑呼出语法速查浮层并保持搜索框干净
+                        if this.query.is_empty()
+                            && (next == "?" || next == "？")
+                            && this.active_web_engine_id.is_none()
+                            && this.folder_scope.is_none()
+                        {
+                            this.syntax_help_open = true;
+                            this.prefs_drawer_open = false;
+                            this.history_dropdown_open = false;
+                            this.pinned_popover_open = false;
+                            this.cat_more_menu_open = false;
+                            this.status_menu_open = false;
+                            state.update(cx, |st, cx| {
+                                st.set_value(String::new(), window, cx);
+                            });
+                            cx.notify();
+                            return;
+                        }
                         // 网页搜索引擎前缀触发（如 `bi ` / `g ` / `bd 关键词` / `gh:gpui`）
                         if this.active_web_engine_id.is_none()
                             && this.category == "all"
@@ -1018,6 +1045,9 @@ impl SearchAppView {
             prefs_drawer_open: std::env::args().any(|a| a == "--search-prefs"),
             prefs_active_tab: "view",
             prefs_expanded_format_cats: HashSet::new(),
+            prefs_layout_section_expanded: false,
+            cat_more_menu_open: false,
+            status_menu_open: false,
             syntax_completion_idx: 0,
             syntax_completion_dismissed_query: String::new(),
             history_dropdown_open: false,
@@ -1248,6 +1278,8 @@ impl SearchAppView {
         self.pinned_category_ctx_menu = None;
         self.pinned_category_modal = None;
         self.cat_context_menu = None;
+        self.cat_more_menu_open = false;
+        self.status_menu_open = false;
         self.history_dropdown_open = false;
         self.pinned_popover_open = false;
         notify_search_window_shown_only();
@@ -1897,11 +1929,23 @@ mod tests {
 
     #[test]
     fn categories_and_syntax_guide_cover_full_production_specs() {
-        assert_eq!(SEARCH_CATEGORIES.len(), 13);
-        assert_eq!(SEARCH_CATEGORIES[3].id, "system");
-        assert_eq!(SEARCH_CATEGORIES[3].prefix, "cmd:");
-        assert_eq!(SEARCH_CATEGORIES[4].id, "shortcut");
-        assert_eq!(SEARCH_CATEGORIES[4].prefix, "lnk:");
+        assert_eq!(SEARCH_CATEGORIES.len(), 14);
+        assert_eq!(PRIMARY_CATEGORY_VISIBLE_LIMIT, 7);
+        let primary_ids: Vec<&str> = SEARCH_CATEGORIES
+            .iter()
+            .take(PRIMARY_CATEGORY_VISIBLE_LIMIT)
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(
+            primary_ids,
+            vec!["all", "app", "file", "folder", "bookmark", "system", "content"]
+        );
+        let sys = SEARCH_CATEGORIES.iter().find(|c| c.id == "system").unwrap();
+        assert_eq!(sys.prefix, "cmd:");
+        let lnk = SEARCH_CATEGORIES.iter().find(|c| c.id == "shortcut").unwrap();
+        assert_eq!(lnk.prefix, "lnk:");
+        assert_eq!(detect_explicit_category_from_query("file:report"), Some("file"));
+        assert_eq!(strip_leading_category_prefix("file:report"), "report");
         assert!(is_local_only_prefix_query("env", "system"));
         assert_eq!(
             compose_backend_query("env", "system", None, None),
@@ -1992,6 +2036,11 @@ mod tests {
     #[test]
     fn empty_home_sections_are_hidden_by_default_and_configurable() {
         let def = SearchUserSettings::default();
+        assert!(!def.empty_query_show_all);
+        assert_eq!(def.empty_query_mode, "quick_launch");
+        assert!(def.exclude_system_metadata);
+        assert!(!def.style_preset_chosen);
+        assert!(def.hidden_categories.is_empty());
         assert!(!def.show_pinned_on_empty);
         assert!(!def.show_history_on_empty);
         assert!(!def.keep_window_resident);
@@ -2350,13 +2399,24 @@ mod tests {
         assert!(!should_reject_viewport_open_for_empty_start_page("", true, "all", false));
         assert!(!should_reject_viewport_open_for_empty_start_page("", false, "shortcut", false));
 
-        // 3. RemoteSearchSyncSnapshot 必须感知 empty_query_show_all 与启动页子开关变更
+        // 3. RemoteSearchSyncSnapshot 必须感知 empty_query_show_all、exclude_system_metadata、hidden_categories 与启动页子开关变更
         let mut s_all = SearchUserSettings::default();
+        s_all.empty_query_show_all = true;
         let snap_all = RemoteSearchSyncSnapshot::capture(&s_all, "name", "all");
         s_all.empty_query_show_all = false;
         let snap_start = RemoteSearchSyncSnapshot::capture(&s_all, "name", "all");
         assert!(snap_all.needs_requery(&snap_start));
         assert!(snap_all.needs_redraw(&snap_start));
+
+        let mut s_meta = s_all.clone();
+        s_meta.exclude_system_metadata = false;
+        assert!(snap_start.needs_requery(&RemoteSearchSyncSnapshot::capture(&s_meta, "name", "all")));
+
+        let mut s_hid = s_all.clone();
+        s_hid.hidden_categories = vec!["code".into()];
+        let snap_hid = RemoteSearchSyncSnapshot::capture(&s_hid, "name", "all");
+        assert!(!snap_start.needs_requery(&snap_hid));
+        assert!(snap_start.needs_redraw(&snap_hid));
 
         let mut s_pin = s_all.clone();
         s_pin.show_pinned_on_empty = true;

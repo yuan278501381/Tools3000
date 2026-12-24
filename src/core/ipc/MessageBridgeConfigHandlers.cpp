@@ -1096,7 +1096,17 @@ void registerConfigHandlers(MessageBridge& bridge) {
             {"keycastEnabled", config.get<bool>("/general/keycastEnabled", true)},
             {"showOnboarding", config.get<bool>("/general/showOnboarding", false)},
             {"isPortableMode", WinUtils::isPortableMode()},
-            {"dataDirectory", WinUtils::wstringToUtf8(WinUtils::getAppDataDirectory().wstring())},
+            {"dataDirectory", WinUtils::pathToUtf8(WinUtils::getAppDataDirectory())},
+            {"defaultDataDirectory", WinUtils::pathToUtf8(WinUtils::getDefaultStandardDataDirectory())},
+            {"isCustomDataDir", WinUtils::isUsingCustomDataDirectory()},
+            {"customDataDirFallbackActive", WinUtils::isCustomDataDirectoryFallbackActive()},
+            {"configuredCustomDataDirectory", []() -> std::string {
+                if (WinUtils::isPortableMode()) {
+                    return {};
+                }
+                const auto configured = WinUtils::readConfiguredCustomDataDirectory();
+                return configured.has_value() ? WinUtils::pathToUtf8(*configured) : std::string{};
+            }()},
             {"language", config.get<std::string>("/general/language", "auto")},
             {"systemLanguage", UiI18n::getSystemLanguageTag()},
             {"rawSystemLanguage", UiI18n::getRawSystemLocaleTag()},
@@ -1184,7 +1194,9 @@ void registerConfigHandlers(MessageBridge& bridge) {
             "smart", "strict_all", "gesture_only", "off"
         };
         static const std::unordered_set<std::string> readOnlyKeys = {
-            "elevated", "isPortableMode", "dataDirectory", "activeCustomPackId", "isRtl",
+            "elevated", "isPortableMode", "dataDirectory", "defaultDataDirectory",
+            "isCustomDataDir", "customDataDirFallbackActive", "configuredCustomDataDirectory",
+            "activeCustomPackId", "isRtl",
             "systemLanguage", "rawSystemLanguage", "resolvedLanguage", "automaticRegion", "resolvedRegion"
         };
         static const std::unordered_set<std::string> accents = {

@@ -78,6 +78,7 @@
 
 #include "test_uia_helpers.h"
 #include "test_ui_lifecycle.inc"
+#include "test_ui_clipboard.inc"
 #include "test_screen_annotator.inc"
 #include "test_zh_convert_ui.inc"
 

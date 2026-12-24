@@ -784,6 +784,310 @@ async function executeE2eUnit(unit, { projectRoot, exePath }) {
   };
 }
 
+/**
+ * 将待执行的 Cache-Miss 单元列表按 E2E 共享会话规则分组：
+ *   - 具备非 isolated 的 e2eSession 且属于 desktop-exclusive 池的 E2E 单元，
+ *     按 sessionName 归并为一个 Single Session Batch（批次内按 order / id 排序）；
+ *   - 其余所有单元（isolated E2E / C++ / Rust / Gates / Node）保持独立单单元调度。
+ */
+function groupExecutionEntries(toRunEntries) {
+  const scheduledItems = [];
+  const sessionBatches = new Map();
+
+  for (const entry of toRunEntries) {
+    const u = entry.unit;
+    const isSharedE2e =
+      u &&
+      u.kind === 'e2e' &&
+      u.resourcePool === RESOURCE_POOL.DESKTOP_EXCLUSIVE &&
+      u.e2eSession &&
+      u.e2eSession !== 'isolated';
+
+    if (!isSharedE2e) {
+      scheduledItems.push({
+        type: 'single',
+        entry,
+        resourcePool: u.resourcePool,
+      });
+      continue;
+    }
+
+    const sessionName = u.e2eSession;
+    let batch = sessionBatches.get(sessionName);
+    if (!batch) {
+      batch = {
+        type: 'e2e-session',
+        sessionName,
+        configProfile: u.e2eProfile || sessionName,
+        entries: [],
+        resourcePool: RESOURCE_POOL.DESKTOP_EXCLUSIVE,
+      };
+      sessionBatches.set(sessionName, batch);
+      scheduledItems.push(batch);
+    }
+    batch.entries.push(entry);
+  }
+
+  for (const batch of sessionBatches.values()) {
+    batch.entries.sort((a, b) => (a.unit.order ?? 100) - (b.unit.order ?? 100) || a.unit.id.localeCompare(b.unit.id));
+  }
+
+  return scheduledItems;
+}
+
+/**
+ * 执行同领域共享会话 E2E 批次：单宿主 + 单 Hygiene Sidecar + 单 PostExitOrphanCheck，
+ * 并解析单 Spec 级 JSON 报告供 CAT-TIA 独立记录每个 Spec 的通过凭证。
+ */
+async function executeE2eSessionBatch(batchItem, { projectRoot, exePath }) {
+  const { sessionName, configProfile, entries } = batchItem;
+  const resolvedExe = exePath
+    ? path.resolve(projectRoot, exePath)
+    : path.join(projectRoot, 'deploy_dist', 'Tools3000.exe');
+  const binDir = path.dirname(resolvedExe);
+  const runnerPath = path.join(projectRoot, 'scripts', 'e2e', 'harness', 'Run-T3kE2ESession.ps1');
+
+  const failAll = (errMsg) => ({
+    passed: false,
+    sessionName,
+    totalDurationMs: 0,
+    hostRestarts: 0,
+    hygieneFailed: false,
+    perEntryResults: entries.map((entry) => ({
+      entry,
+      passed: false,
+      durationMs: 0,
+      passedCount: 0,
+      stdout: '',
+      stderr: errMsg,
+    })),
+  });
+
+  if (!fs.existsSync(resolvedExe)) {
+    return failAll(`[ERROR] 找不到待测主程序二进制: ${resolvedExe}（无法执行 E2E 会话 ${sessionName}）`);
+  }
+  if (!fs.existsSync(runnerPath)) {
+    return failAll(`[ERROR] 找不到共享会话执行器: ${runnerPath}`);
+  }
+
+  const hygieneHelper = path.join(projectRoot, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1');
+  const enableHygiene =
+    process.platform === 'win32' &&
+    fs.existsSync(hygieneHelper) &&
+    process.env.TOOLS3000_DISABLE_E2E_HYGIENE !== '1';
+
+  const preExistingPids = enableHygiene ? capturePreExistingTools3000Pids() : [];
+  const safeSessionTag = sessionName.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const sessionTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `t3k_e2e_session_${safeSessionTag}_`));
+  const specListPath = path.join(sessionTmpDir, 'specs.json');
+  const resultJsonPath = path.join(sessionTmpDir, 'session-result.json');
+  const stopFlagPath = path.join(sessionTmpDir, 'stop.flag');
+  const sidecarReportPath = path.join(sessionTmpDir, 'sidecar.json');
+  const postReportPath = path.join(sessionTmpDir, 'post-exit.json');
+  const customReportPath = path.join(sessionTmpDir, 'e2e-inline.json');
+
+  fs.writeFileSync(
+    specListPath,
+    JSON.stringify(entries.map((e) => e.unit.scriptAbs), null, 2),
+    'utf8'
+  );
+
+  let sidecarChild = null;
+  if (enableHygiene) {
+    const sidecarArgs = [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      hygieneHelper,
+      '-Mode',
+      'WatchE2eSidecar',
+      '-Profile',
+      'E2eActive',
+      '-BinDirectory',
+      binDir,
+      '-StopSignalFile',
+      stopFlagPath,
+      '-ReportPath',
+      sidecarReportPath,
+      '-EmitJson',
+    ];
+    if (preExistingPids.length > 0) {
+      sidecarArgs.push('-ExcludePids', preExistingPids.join(','));
+    }
+    try {
+      sidecarChild = spawn('pwsh.exe', sidecarArgs, {
+        cwd: projectRoot,
+        stdio: ['ignore', 'ignore', 'ignore'],
+        windowsHide: true,
+      });
+    } catch {
+      sidecarChild = null;
+    }
+  }
+
+  let res;
+  let reportJson = null;
+  let hygieneStdout = '';
+  let hygieneStderr = '';
+  let hygieneFailed = false;
+
+  try {
+    const childEnv = {
+      TOOLS3000_CAT_TIA_MANAGED: '1',
+    };
+    if (enableHygiene) {
+      childEnv.TOOLS3000_HYGIENE_AUDIT_HELPER = hygieneHelper;
+      childEnv.TOOLS3000_HYGIENE_REPORT_FILE = customReportPath;
+    }
+
+    const sessionTimeoutMs = Math.max(DEFAULT_SPAWN_TIMEOUT_MS, entries.length * 120_000);
+    res = await spawnCapture(
+      'pwsh.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        runnerPath,
+        '-SessionName',
+        sessionName,
+        '-ConfigProfile',
+        configProfile,
+        '-ExePath',
+        resolvedExe,
+        '-SpecListFile',
+        specListPath,
+        '-ResultJsonPath',
+        resultJsonPath,
+      ],
+      {
+        cwd: projectRoot,
+        env: childEnv,
+        timeoutMs: sessionTimeoutMs,
+      }
+    );
+
+    reportJson = readJsonSafe(resultJsonPath);
+
+    if (enableHygiene) {
+      await stopSidecarGracefully(sidecarChild, stopFlagPath, 3500);
+      sidecarChild = null;
+
+      const sidecarJson = readJsonSafe(sidecarReportPath);
+      if (sidecarJson) {
+        for (const w of sidecarJson.warnings || []) {
+          hygieneStdout += `\n${w}`;
+        }
+        if (sidecarJson.passed === false) {
+          hygieneFailed = true;
+          hygieneStderr += `\n[ERROR] [CAT-TIA/Hygiene] E2E 会话 (${sessionName}) 运行期内核资源卫生审计拦截 ${(sidecarJson.violations || []).length} 项违规:`;
+          for (const v of sidecarJson.violations || []) {
+            hygieneStderr += `\n  - ${v}`;
+          }
+        }
+      }
+
+      await new Promise((r) => setTimeout(r, 500));
+      const postArgs = [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        hygieneHelper,
+        '-Mode',
+        'PostExitOrphanCheck',
+        '-Profile',
+        'E2eActive',
+        '-BinDirectory',
+        binDir,
+        '-ReportPath',
+        postReportPath,
+        '-KillOrphans',
+        '-EmitJson',
+      ];
+      if (preExistingPids.length > 0) {
+        postArgs.push('-ExcludePids', preExistingPids.join(','));
+      }
+      const postRes = await spawnCapture('pwsh.exe', postArgs, {
+        cwd: projectRoot,
+        timeoutMs: 25_000,
+      });
+      const postJson = readJsonSafe(postReportPath);
+      if (postJson) {
+        for (const w of postJson.warnings || []) {
+          hygieneStdout += `\n${w}`;
+        }
+        if (postJson.passed === false) {
+          hygieneFailed = true;
+          hygieneStderr += `\n[ERROR] [CAT-TIA/Hygiene] E2E 会话 (${sessionName}) 退出后孤儿进程门禁拦截 ${(postJson.violations || []).length} 项违规:`;
+          for (const v of postJson.violations || []) {
+            hygieneStderr += `\n  - ${v}`;
+          }
+        }
+      } else if (postRes.code !== 0) {
+        hygieneStdout += `\n[WARN] [CAT-TIA/Hygiene] PostExitOrphanCheck 未产出 JSON (code=${postRes.code})`;
+      }
+    }
+  } finally {
+    if (sidecarChild && sidecarChild.exitCode === null) {
+      try { killProcessTree(sidecarChild.pid); } catch {}
+    }
+    try { fs.rmSync(sessionTmpDir, { recursive: true, force: true }); } catch {}
+  }
+
+  const rawResults = Array.isArray(reportJson?.results) ? reportJson.results : [];
+  const byId = new Map();
+  const byPath = new Map();
+  for (const r of rawResults) {
+    if (r?.id) byId.set(String(r.id), r);
+    if (r?.scriptPath) byPath.set(path.resolve(String(r.scriptPath)).toLowerCase(), r);
+  }
+
+  const perEntryResults = entries.map((entry) => {
+    const matched =
+      byId.get(entry.unit.e2eId) ||
+      byPath.get(path.resolve(entry.unit.scriptAbs).toLowerCase()) ||
+      null;
+
+    if (!matched) {
+      return {
+        entry,
+        passed: false,
+        durationMs: 0,
+        passedCount: 0,
+        stdout: `${res?.stdout || ''}${hygieneStdout}`,
+        stderr:
+          `${res?.stderr || ''}\n[ERROR] [CAT-TIA] 会话报告未包含 Spec "${entry.unit.id}" (runnerExit=${res?.code ?? 'unknown'})${hygieneStderr}`,
+      };
+    }
+
+    const specPassed = Boolean(matched.passed) && !hygieneFailed;
+    return {
+      entry,
+      passed: specPassed,
+      durationMs: Number(matched.durationMs) || 0,
+      passedCount: specPassed ? (Number(matched.passedCount) || 1) : 0,
+      stdout: `${matched.stdout || ''}${hygieneStdout}`,
+      stderr: `${matched.stderr || ''}${hygieneStderr}`,
+    };
+  });
+
+  const allPassed =
+    !hygieneFailed &&
+    res?.code === 0 &&
+    perEntryResults.every((r) => r.passed);
+
+  return {
+    passed: allPassed,
+    sessionName,
+    totalDurationMs: Number(reportJson?.totalDurationMs) || res?.durationMs || 0,
+    hostRestarts: Number(reportJson?.hostRestarts) || 0,
+    hygieneFailed,
+    perEntryResults,
+  };
+}
+
 function formatAge(ageMs) {
   const sec = Math.round(ageMs / 1000);
   if (sec < 60) return `${sec}s 前`;
@@ -824,6 +1128,7 @@ async function main() {
         kind: u.kind,
         tier: u.tier,
         resourcePool: u.resourcePool,
+        e2eSession: u.e2eSession || null,
         inputFileCount: u.inputFiles.length,
         tlogMode: u.tlogMode || null,
       })),
@@ -836,7 +1141,9 @@ async function main() {
       console.log(`[INFO] [CAT-TIA] 环境指纹: ${envFp.baseEnvKey} (Arch=${opts.arch}, Config=${opts.config}, OcrModels=${envFp.ocrModelsFingerprint})`);
       console.log(`[INFO] [CAT-TIA] 自发现测试单元 (${units.length} 个):`);
       for (const u of units) {
-        const extra = u.tlogMode ? ` [${u.tlogMode}]` : '';
+        const extra = u.tlogMode
+          ? ` [${u.tlogMode}]`
+          : (u.e2eSession ? ` [session=${u.e2eSession}]` : '');
         console.log(`  - ${u.id.padEnd(28)} kind=${u.kind.padEnd(11)} pool=${u.resourcePool.padEnd(17)} files=${u.inputFiles.length}${extra}`);
       }
     }
@@ -940,6 +1247,10 @@ async function main() {
     ];
     if (u.kind === 'e2e') {
       extraTokens.push(`args=${u.argsTemplate}`);
+      if (u.e2eSession && u.e2eSession !== 'isolated') {
+        extraTokens.push(`session=${u.e2eSession}`);
+        extraTokens.push(`profile=${u.e2eProfile || u.e2eSession}`);
+      }
     }
     if (unmappedTokens.length > 0) {
       extraTokens.push(...unmappedTokens);
@@ -1002,6 +1313,7 @@ async function main() {
         kind: e.unit.kind,
         action: e.action,
         resourcePool: e.unit.resourcePool,
+        e2eSession: e.unit.e2eSession || null,
         digest: e.digest.slice(0, 12),
         fileCount: e.fileCount,
         tlogMode: e.unit.tlogMode || null,
@@ -1017,11 +1329,12 @@ async function main() {
         console.log(`[INFO] [CAT-TIA] 检测到 ${impact.meaningfulChanges.length} 个业务变更文件 (conservativeFallback=${impact.conservativeFallback})`);
       }
       for (const e of planEntries) {
+        const sessionTag = e.unit.e2eSession ? `, session=${e.unit.e2eSession}` : '';
         if (e.action === 'cache-hit') {
           const cnt = e.receipt.passedCount !== null ? `passed=${e.receipt.passedCount}, ` : '';
-          console.log(`  [CACHE HIT] ${e.unit.id.padEnd(28)} (${cnt}verified ${formatAge(e.receipt.ageMs)}, digest=${e.digest.slice(0, 10)})`);
+          console.log(`  [CACHE HIT] ${e.unit.id.padEnd(28)} (${cnt}verified ${formatAge(e.receipt.ageMs)}${sessionTag}, digest=${e.digest.slice(0, 10)})`);
         } else {
-          console.log(`  [RUN]       ${e.unit.id.padEnd(28)} (pool=${e.unit.resourcePool}, files=${e.fileCount}, digest=${e.digest.slice(0, 10)})`);
+          console.log(`  [RUN]       ${e.unit.id.padEnd(28)} (pool=${e.unit.resourcePool}${sessionTag}, files=${e.fileCount}, digest=${e.digest.slice(0, 10)})`);
         }
       }
     }
@@ -1056,10 +1369,73 @@ async function main() {
     return;
   }
 
-  // 5. 资源池隔离并发执行所有 Cache Miss 单元
+  // 5. 资源池隔离并发执行所有 Cache Miss 单元（同领域非 isolated E2E 自动归并共享会话）
+  const scheduleItems = groupExecutionEntries(toRun);
   const scheduled = await scheduleWithResourcePools(
-    toRun.map((entry) => ({ ...entry, resourcePool: entry.unit.resourcePool })),
-    async (entry) => {
+    scheduleItems,
+    async (item) => {
+      if (item.type === 'e2e-session') {
+        const specIds = item.entries.map((e) => e.unit.e2eId).join(', ');
+        if (!opts.json) {
+          console.log(
+            `[START]     ${(`session:${item.sessionName}`).padEnd(28)} (pool=${item.resourcePool}, specs=${item.entries.length}: ${specIds})`
+          );
+        }
+        const batchRes = await executeE2eSessionBatch(item, {
+          projectRoot: opts.projectRoot,
+          exePath: opts.exePath,
+        });
+
+        for (const r of batchRes.perEntryResults) {
+          const u = r.entry.unit;
+          if (r.passed) {
+            store.record({
+              unitId: u.id,
+              inputDigest: r.entry.digest,
+              envKey: r.entry.envKey,
+              durationMs: r.durationMs,
+              passedCount: r.passedCount ?? null,
+              fileCount: r.entry.fileCount,
+              gitHead,
+              meta: {
+                kind: u.kind,
+                e2eSession: item.sessionName,
+              },
+            });
+          }
+          if (!opts.json) {
+            const sec = (r.durationMs / 1000).toFixed(2);
+            const cntText = r.passedCount !== null && r.passedCount !== undefined ? ` | passed=${r.passedCount}` : '';
+            if (r.passed) {
+              console.log(
+                `[PASS]      ${u.id.padEnd(28)} (${sec}s${cntText}, session=${item.sessionName}, digest=${r.entry.digest.slice(0, 10)})`
+              );
+              if (opts.verbose && r.stdout?.trim()) {
+                process.stdout.write(r.stdout.trimEnd() + '\n');
+              }
+            } else {
+              console.error(`[FAIL]      ${u.id.padEnd(28)} (${sec}s${cntText}, session=${item.sessionName})`);
+              if (r.stdout?.trim()) process.stdout.write(r.stdout.trimEnd() + '\n');
+              if (r.stderr?.trim()) process.stderr.write(r.stderr.trimEnd() + '\n');
+            }
+          }
+        }
+
+        if (!opts.json) {
+          const totalSec = (batchRes.totalDurationMs / 1000).toFixed(2);
+          const okCnt = batchRes.perEntryResults.filter((x) => x.passed).length;
+          console.log(
+            `[INFO]      ${(`session:${item.sessionName}`).padEnd(28)} (${okCnt}/${batchRes.perEntryResults.length} passed, total=${totalSec}s, restarts=${batchRes.hostRestarts})`
+          );
+        }
+        return {
+          type: 'e2e-session',
+          passed: batchRes.passed,
+          perEntryResults: batchRes.perEntryResults,
+        };
+      }
+
+      const entry = item.entry;
       const u = entry.unit;
       if (!opts.json) {
         console.log(`[START]     ${u.id.padEnd(28)} (pool=${u.resourcePool})`);
@@ -1115,8 +1491,22 @@ async function main() {
     { failFast: opts.failFast }
   );
 
-  // 6. 汇总结果与防漏统计
-  const failed = scheduled.filter((r) => !r || !r.passed);
+  // 6. 汇总结果与防漏统计（将共享会话批次展平为单单元结果，保持计数 100% 精确对账）
+  const flatResults = [];
+  for (const r of scheduled) {
+    if (r?.type === 'e2e-session' && Array.isArray(r.perEntryResults)) {
+      flatResults.push(...r.perEntryResults);
+    } else if (r?.item?.type === 'e2e-session' && Array.isArray(r.item.entries)) {
+      for (const e of r.item.entries) {
+        flatResults.push({ entry: e, passed: false, durationMs: 0, passedCount: 0 });
+      }
+    } else if (r?.item?.type === 'single' && r.item.entry) {
+      flatResults.push({ entry: r.item.entry, passed: false, durationMs: 0, passedCount: 0 });
+    } else {
+      flatResults.push(r);
+    }
+  }
+  const failed = flatResults.filter((r) => !r || !r.passed);
   const totalWallMs = Date.now() - wallStart;
   const totalSavedMs = hits.reduce((acc, e) => acc + (e.receipt.durationMs || 0), 0);
 
@@ -1126,7 +1516,7 @@ async function main() {
       cppVerifiedTests += e.receipt.passedCount;
     }
   }
-  for (const r of scheduled) {
+  for (const r of flatResults) {
     if (r?.entry?.unit?.kind === 'cpp' && r.passed && typeof r.passedCount === 'number') {
       cppVerifiedTests += r.passedCount;
     }
@@ -1162,7 +1552,7 @@ async function main() {
   process.exit(failed.length === 0 ? 0 : 1);
 }
 
-export { killProcessTree, spawnCapture };
+export { killProcessTree, spawnCapture, groupExecutionEntries };
 
 const isDirectEntry = Boolean(process.argv[1]) &&
   path.resolve(process.argv[1]) === path.resolve(__filename);

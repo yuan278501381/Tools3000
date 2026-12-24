@@ -361,11 +361,11 @@ impl SettingsAppView {
                 .child(brand_cluster)
                 .child(toggle_btn)
         } else {
-            // 展开态（方案 B）：最小宽度对齐下方侧栏边界线，并在长语种权限词下自然弹性扩展避免重叠
+            // 展开态（方案 B）：最小宽度对齐下方 248px 侧栏边界线，并在长语种权限词下自然弹性扩展避免重叠
             h_dir()
-                .min_w(spx(214.0))
+                .min_w(spx(230.0))
                 .flex_shrink_0()
-                .gap(spx(8.0))
+                .gap(spx(10.0))
                 .items_center()
                 .justify_between()
                 .child(brand_cluster)
@@ -458,17 +458,7 @@ impl SettingsAppView {
                         .px(px(9.0))
                         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.active_topbar_popover = None;
-                            this.view_mode = next_vm;
-                            this.advanced_expanded = matches!(next_vm, SettingsViewMode::Advanced);
-                            if is_ipc_connected() {
-                                call_rpc_fire_and_forget(
-                                    "settings",
-                                    "config.set",
-                                    json!({ "key": "/settings/viewMode", "value": next_vm.as_str() }),
-                                );
-                            }
-                            cx.notify();
+                            this.set_view_mode(next_vm, true, cx);
                         }))
                     },
                 )),

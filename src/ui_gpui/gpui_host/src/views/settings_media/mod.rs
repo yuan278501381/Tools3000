@@ -50,7 +50,7 @@ pub(in self) use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub(in self) use super::{
-    fmt_bilingual, format_bytes_human, icon_button, metric_tile, parse_hex_color, selectable_chip,
+    fmt_bilingual, format_bytes_human, icon_button, parse_hex_color, selectable_chip,
     std_button, LazyInputSlot, SettingsAppView,
 };
 pub(in self) use crate::assets_icons::lucide_svg;
@@ -60,7 +60,8 @@ pub(in self) use crate::ipc_errors::friendly_backend_error;
 pub(in self) use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 pub(in self) use crate::typography::TypographyExt;
 pub(in self) use crate::ui_primitives::{
-    app_icon_badge, elevated_card, entity_chip_remove_btn, find_offline_pack_spec, flat_divider,
+    app_icon_badge, collapsible_section_card, collapsible_section_header, elevated_card,
+    entity_chip_remove_btn, find_offline_pack_spec, flat_divider,
     get_cached_process_icon, gradient_hero_card, kbd_cap, kbd_combo,
     kbd_combo_compact, micro_tag, notice_banner, offline_model_manifest_panel, pill_shadows,
     pulsing_status_pill, removable_entity_chip_custom_icon, removable_entity_chip_with_icon,

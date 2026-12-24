@@ -402,6 +402,9 @@ pub(super) fn detect_explicit_category_from_query(raw: &str) -> Option<&'static 
     if norm.starts_with("folder:") || norm.starts_with("dir:") {
         return Some("folder");
     }
+    if norm.starts_with("file:") || norm.starts_with("files:") {
+        return Some("file");
+    }
     if norm.starts_with("doc:") {
         return Some("doc");
     }
@@ -429,8 +432,8 @@ pub(super) fn strip_leading_category_prefix(raw: &str) -> String {
     let lower = norm.to_ascii_lowercase();
     for pfx in [
         "settings:", "shortcuts:", "shortcut:", "setting:", "content:", "archive:", "folder:",
-        "video:", "audio:", "image:", "code:", "app:", "cmd:", "set:", "doc:", "pic:", "img:",
-        "dir:", "zip:", "lnk:", "bm:", "快捷方式:",
+        "video:", "audio:", "image:", "files:", "file:", "code:", "app:", "cmd:", "set:", "doc:",
+        "pic:", "img:", "dir:", "zip:", "lnk:", "bm:", "快捷方式:",
     ] {
         if lower.starts_with(pfx) {
             return norm[pfx.len()..].trim_start().to_string();

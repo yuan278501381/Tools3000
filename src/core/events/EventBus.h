@@ -228,6 +228,8 @@ struct ActionPinImageFileEvent {
     uint64_t clipboardItemId = 0;
     std::string initialNoteUtf8;
     std::string imageHash;
+    bool preserveCallerFocus = false;
+    RECT avoidRect{0, 0, 0, 0};
 };
 
 /// 请求将文本或色值悬浮贴图到桌面（不污染系统剪贴板，自动识别色卡与可划选文字卡片，跨模块零耦合桥接）
@@ -236,6 +238,8 @@ struct ActionPinTextEvent {
     uint64_t clipboardItemId = 0;
     std::string initialNoteUtf8;
     std::string imageHash;
+    bool preserveCallerFocus = false;
+    RECT avoidRect{0, 0, 0, 0};
 };
 
 /// 请求唤起 GPUI 原生独立翻译窗口（可选携带初始原文与自动触发翻译）

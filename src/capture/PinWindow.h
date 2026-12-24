@@ -65,7 +65,8 @@ public:
                                              std::vector<MarkupElement> markupElements = {},
                                              bool autoStartLiveOcr = true,
                                              std::vector<PinOcrBlock> precomputedTextBlocks = {},
-                                             float initialScale = 1.0f);
+                                             float initialScale = 1.0f,
+                                             bool activateOnShow = true);
 
     /// 将剪贴板内容（图像 / 文本 / #颜色 / 动画 GIF）智能贴成浮空贴图
     static std::shared_ptr<PinWindow> createFromClipboard();
@@ -92,7 +93,10 @@ public:
     static cv::Mat renderTextToImage(const std::wstring& text);
 
     /// 直接从纯文本或色值字符串创建高清悬浮贴图（零剪贴板污染，自动识别色卡与可划选文字卡片）
-    static std::shared_ptr<PinWindow> createFromText(const std::wstring& text);
+    static std::shared_ptr<PinWindow> createFromText(const std::wstring& text,
+                                                     const RECT* avoidRect = nullptr,
+                                                     int cascadeIndex = -1,
+                                                     bool activateOnShow = true);
 
     /// 根据图像大小与来源上下文，智能计算世界级最佳贴图生成坐标
     /// 若剪贴板图像与最近一次截图匹配，则精确贴在原截图坐标；
@@ -211,7 +215,10 @@ public:
         const POINT* refPt = nullptr,
         const CaptureRegion* preferredRegion = nullptr,
         int padX = 0,
-        int padY = 0);
+        int padY = 0,
+        const RECT* avoidRect = nullptr,
+        int cascadeIndex = -1,
+        bool activateOnShow = true);
 
     /// 恢复 1:1 原始物理缩放比例 (快捷键 0 / 鼠标中键)
     void resetScale();

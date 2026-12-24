@@ -882,14 +882,17 @@ struct DirectProbeSummary {
         cursorLocalPt.x >= frameRect.left && cursorLocalPt.x < frameRect.right &&
         cursorLocalPt.y >= frameRect.top && cursorLocalPt.y < frameRect.bottom;
     if (inFrame) {
+        // 仅当实际命中标题栏控件 (kTitleBar)（含因高度 < 32 DIP 被标准模式跳过而上浮至 WindowFrame 的
+        // 细长标题栏）时才启用整窗优先；严禁把“同步粗框仅含 WindowFrame 导致 baseIdx == frameIdx”
+        // 误判为窗口外缘磁吸，否则会在 Chrome / Electron 窗口内部击穿防抖与异步等待导致标准区块频闪。
         const int baseIdx = resolveDefaultHierarchyIndex(candidates, granularity, dpiScale);
-        if (baseIdx == frameIdx) {
-            return true;
-        }
-        if (baseIdx >= 0 && static_cast<std::size_t>(baseIdx) < candidates.size()) {
-            const auto& baseCand = candidates[static_cast<std::size_t>(baseIdx)];
-            if (baseCand.kind == DetectedCandidateKind::UiaElement &&
-                baseCand.uiaControlType == uia_control_type::kTitleBar) {
+        const int scanLimit = (baseIdx >= 0 && static_cast<std::size_t>(baseIdx) < candidates.size())
+            ? baseIdx
+            : -1;
+        for (int i = 0; i <= scanLimit; ++i) {
+            const auto& cand = candidates[static_cast<std::size_t>(i)];
+            if (cand.kind == DetectedCandidateKind::UiaElement &&
+                cand.uiaControlType == uia_control_type::kTitleBar) {
                 return true;
             }
         }

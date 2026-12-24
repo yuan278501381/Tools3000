@@ -46,7 +46,8 @@ pub(in self) use crate::theme_bridge::{
     normalize_accent_id, GpuiPalette, ACCENT_PRESETS, MATERIAL_PRESETS,
 };
 pub(in self) use crate::ui_primitives::{
-    app_icon_badge, closing_motto_banner, elevated_card, flat_divider, get_cached_process_icon,
+    app_icon_badge, closing_motto_banner, collapsible_section_card, collapsible_section_header,
+    elevated_card, flat_divider, format_hotkey_exclusion_tooltip, get_cached_process_icon,
     gradient_hero_card, hotkey_empty_prompt, hotkey_exclusion_trigger, hotkey_recorder_slot,
     hotkey_recording_prompt, inset_nav_row, kbd_cap,
     kbd_combo, material_preview_swatch, notice_banner, section_heading, segmented_item,

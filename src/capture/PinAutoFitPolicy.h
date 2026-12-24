@@ -55,6 +55,10 @@ inline constexpr int kMinViewportPx = 240;
 inline constexpr float kFittedScaleThreshold = 0.995f;
 inline constexpr float kMinDpiScale = 1.0f;
 inline constexpr float kMaxDpiScale = 3.5f;
+inline constexpr int kCascadeAvoidGapDip = 16;
+inline constexpr int kCascadeStepDip = 28;
+inline constexpr int kCascadeCycleLength = 6;
+inline constexpr uint64_t kCascadeResetIdleMs = 4000u;
 } // namespace PinAutoFitConstants
 
 /// 计算新建贴图的初始缩放比例与目标显示尺寸。
@@ -151,6 +155,114 @@ inline constexpr float kMaxDpiScale = 3.5f;
         return PinBorderStyle::SoftGlow;
     }
     return globalStyle;
+}
+
+/// 计算连续贴图的智能避让与对角级联弹出原点 (#472)：
+/// - 当 avoidRect 非空（如保持打开的历史剪贴板面板）时，优先选择工作区中水平净空更大的一侧
+///   （avoidRect 右侧 +16 DIP 或左侧 -16 DIP）落位，避免新建贴图遮挡剪贴板面板；
+/// - 若贴图过宽在左右两侧均无法容纳，则优雅回退至工作区居中；
+/// - 施加 6 步循环对角级联偏移（步长 = round(28 * dpiScale)，左侧向 (-dx, +dy) 展开，右侧/居中向 (+dx, +dy) 展开），
+///   并严格钳制在 workArea 边界（且有避让侧时严防偏移反推覆盖 avoidRect），原生兼容多屏负坐标。
+[[nodiscard]] inline POINT computeCascadedPinOrigin(
+    int pinW,
+    int pinH,
+    const RECT& workArea,
+    const RECT& avoidRect,
+    int cascadeIndex,
+    float dpiScale) noexcept {
+    const float safeDpi = std::clamp(
+        dpiScale, PinAutoFitConstants::kMinDpiScale, PinAutoFitConstants::kMaxDpiScale);
+    const int workW = (std::max)(1, static_cast<int>(workArea.right - workArea.left));
+    const int workH = (std::max)(1, static_cast<int>(workArea.bottom - workArea.top));
+    const int safeW = (std::max)(1, pinW);
+    const int safeH = (std::max)(1, pinH);
+    const int gapPx = static_cast<int>(
+        std::lround(static_cast<double>(PinAutoFitConstants::kCascadeAvoidGapDip) * safeDpi));
+    const int stepPx = static_cast<int>(
+        std::lround(static_cast<double>(PinAutoFitConstants::kCascadeStepDip) * safeDpi));
+    const int slot = (cascadeIndex <= 0) ? 0 : (cascadeIndex % PinAutoFitConstants::kCascadeCycleLength);
+
+    const int minWorkX = static_cast<int>(workArea.left);
+    const int maxWorkX = (safeW >= workW) ? minWorkX : static_cast<int>(workArea.right - safeW);
+    const int minWorkY = static_cast<int>(workArea.top);
+    const int maxWorkY = (safeH >= workH) ? minWorkY : static_cast<int>(workArea.bottom - safeH);
+
+    int baseX = (safeW >= workW) ? minWorkX : (minWorkX + (workW - safeW) / 2);
+    int baseY = (safeH >= workH) ? minWorkY : (minWorkY + (workH - safeH) / 2);
+    int clampMinX = minWorkX;
+    int clampMaxX = maxWorkX;
+    int cascadeDirX = 1;
+
+    const bool hasAvoid = (avoidRect.right > avoidRect.left) && (avoidRect.bottom > avoidRect.top);
+    if (hasAvoid) {
+        const bool intersectsWork =
+            (avoidRect.right > workArea.left) && (avoidRect.left < workArea.right) &&
+            (avoidRect.bottom > workArea.top) && (avoidRect.top < workArea.bottom);
+        if (intersectsWork) {
+            const int avoidL = std::clamp(
+                static_cast<int>(avoidRect.left),
+                static_cast<int>(workArea.left),
+                static_cast<int>(workArea.right));
+            const int avoidR = std::clamp(
+                static_cast<int>(avoidRect.right),
+                static_cast<int>(workArea.left),
+                static_cast<int>(workArea.right));
+            const int freeLeft = (avoidL - minWorkX) - gapPx;
+            const int freeRight = (static_cast<int>(workArea.right) - avoidR) - gapPx;
+
+            if (freeRight >= freeLeft && freeRight >= safeW) {
+                baseX = avoidR + gapPx;
+                baseY = std::clamp(static_cast<int>(avoidRect.top), minWorkY, maxWorkY);
+                clampMinX = baseX;
+                clampMaxX = (std::max)(clampMinX, maxWorkX);
+                cascadeDirX = 1;
+            } else if (freeLeft >= safeW) {
+                baseX = avoidL - gapPx - safeW;
+                baseY = std::clamp(static_cast<int>(avoidRect.top), minWorkY, maxWorkY);
+                clampMinX = minWorkX;
+                clampMaxX = (std::max)(clampMinX, baseX);
+                cascadeDirX = -1;
+            }
+        }
+    }
+
+    const int rawX = baseX + cascadeDirX * slot * stepPx;
+    const int rawY = baseY + slot * stepPx;
+    const int finalX = std::clamp(rawX, clampMinX, clampMaxX);
+    const int finalY = std::clamp(rawY, minWorkY, maxWorkY);
+    return POINT{finalX, finalY};
+}
+
+/// 连续剪贴板贴图单调级联序号状态机 (#472)：空闲超过 4s 自动归零重新展开，支持纯单测确定性注入时间片
+class PinCascadeTracker {
+public:
+    [[nodiscard]] int nextSlot(uint64_t nowTickMs) noexcept {
+        if (m_lastTickMs != 0 &&
+            nowTickMs >= m_lastTickMs &&
+            (nowTickMs - m_lastTickMs) <= PinAutoFitConstants::kCascadeResetIdleMs) {
+            const int slot = m_nextIndex;
+            m_nextIndex = (m_nextIndex + 1) % PinAutoFitConstants::kCascadeCycleLength;
+            m_lastTickMs = nowTickMs;
+            return slot;
+        }
+        m_lastTickMs = nowTickMs;
+        m_nextIndex = 1 % PinAutoFitConstants::kCascadeCycleLength;
+        return 0;
+    }
+
+    void reset() noexcept {
+        m_lastTickMs = 0;
+        m_nextIndex = 0;
+    }
+
+private:
+    uint64_t m_lastTickMs = 0;
+    int m_nextIndex = 0;
+};
+
+inline PinCascadeTracker& clipboardPinCascadeTracker() noexcept {
+    static PinCascadeTracker s_tracker;
+    return s_tracker;
 }
 
 } // namespace tools3000::capture

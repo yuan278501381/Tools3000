@@ -1,14 +1,18 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// portable_paths.rs — Tools3000 Rust 全仓便携数据目录单一事实源 (SSOT)
+// portable_paths.rs — Tools3000 Rust 全仓数据目录单一事实源 (SSOT)
 //
 // 优先级与 C++ `WinUtilsPaths.cpp::getAppDataDirectory()` 100% 对齐：
 //   1. 环境变量 `TOOLS3000_DATA_ROOT`（仅接受绝对路径，非空即用并确保目录存在）；
-//   2. 当前可执行文件所在目录 `exe_dir` 探测：
+//   2. 当前可执行文件所在目录 `exe_dir` 便携探测（便携模式 100% 忽略 HKCU 指针）：
 //      - 若存在目录 `.tools3000` -> `exe_dir/.tools3000`
 //      - 若存在目录 `data`       -> `exe_dir/data`
 //      - 若存在目录 `portable_data` -> `exe_dir/portable_data`
 //      - 若存在文件 `portable.flag` 且不存在 `unins000.exe` -> 创建并返回 `exe_dir/data`
-//   3. 标准安装模式回退 `%LOCALAPPDATA%\Tools3000`。
+//   3. 安装版自定义数据目录指针 `HKCU\Software\Tools3000\DataDir`：
+//      - 仅接受合法本地盘符绝对子目录（拒绝空值、相对路径、UNC、设备路径、盘符根目录与 `..`）；
+//      - 目录存在（或 `create_dirs == true` 且目标盘符根目录在线并创建成功）时生效，仍属标准安装模式 (`is_portable = false`)；
+//      - 目标盘离线/不可达时静默安全回退标准安装目录，绝不阻断启动；
+//   4. 标准安装模式回退 `%LOCALAPPDATA%\Tools3000`。
 //
 // 同时提供便携模式旧配置一次性无损复制迁移（`migrate_legacy_file_if_portable` /
 // `migrate_legacy_dir_if_portable`）：仅在目标不存在（或目录为空）且旧系统路径存在时
@@ -17,9 +21,184 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 const MAX_MIGRATE_DIR_DEPTH: usize = 16;
+#[cfg(windows)]
+const MAX_HKCU_DATA_DIR_BYTES: u32 = 65_536;
+
+/// 读取 Windows 安装版自定义数据目录引导指针 `HKCU\Software\Tools3000\DataDir`（零额外依赖原生 FFI）
+pub fn read_hkcu_custom_data_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        const HKEY_CURRENT_USER_RAW: isize = -2147483647_isize; // 0x80000001
+        const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+        const ERROR_SUCCESS: i32 = 0;
+
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn RegGetValueW(
+                hkey: isize,
+                sub_key: *const u16,
+                value: *const u16,
+                flags: u32,
+                pdw_type: *mut u32,
+                pv_data: *mut core::ffi::c_void,
+                pcb_data: *mut u32,
+            ) -> i32;
+        }
+
+        let sub_key: Vec<u16> = "Software\\Tools3000\0".encode_utf16().collect();
+        let val_name: Vec<u16> = "DataDir\0".encode_utf16().collect();
+        let mut cb_bytes: u32 = 0;
+        // SAFETY: sub_key/val_name 为 NUL 结尾有效 UTF-16 字符串，首次查询仅获取所需字节长度。
+        let status_len = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER_RAW,
+                sub_key.as_ptr(),
+                val_name.as_ptr(),
+                RRF_RT_REG_SZ,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                &mut cb_bytes,
+            )
+        };
+        if status_len != ERROR_SUCCESS || cb_bytes < 2 || cb_bytes > MAX_HKCU_DATA_DIR_BYTES {
+            return None;
+        }
+
+        let mut wide_buf = vec![0u16; (cb_bytes as usize).div_ceil(2)];
+        let mut cb_read = (wide_buf.len() * 2) as u32;
+        // SAFETY: wide_buf 容量为 cb_read 字节，RegGetValueW 写入 NUL 结尾 UTF-16LE 字符串。
+        let status_read = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER_RAW,
+                sub_key.as_ptr(),
+                val_name.as_ptr(),
+                RRF_RT_REG_SZ,
+                core::ptr::null_mut(),
+                wide_buf.as_mut_ptr().cast(),
+                &mut cb_read,
+            )
+        };
+        if status_read != ERROR_SUCCESS {
+            return None;
+        }
+
+        let mut wchar_len = ((cb_read as usize) / 2).min(wide_buf.len());
+        while wchar_len > 0 && wide_buf[wchar_len - 1] == 0 {
+            wchar_len -= 1;
+        }
+        if wchar_len == 0 {
+            return None;
+        }
+        let os = OsString::from_wide(&wide_buf[..wchar_len]);
+        trim_os_path(os.as_os_str())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// 校验安装版自定义数据目录语法合法性：
+/// 仅接受本地盘符绝对子目录（拒绝空路径、相对路径、UNC、设备路径、盘符根目录及 `..` 遍历），
+/// 并返回规整后的路径与大写盘符字母。
+fn parse_valid_local_custom_data_dir(raw: &OsStr) -> Option<(PathBuf, char)> {
+    let trimmed_raw = trim_os_path(raw)?;
+    let trimmed = if let Some(s) = trimmed_raw.to_str() {
+        let unquoted = s
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .map(str::trim)
+            .unwrap_or(s);
+        if unquoted.is_empty() {
+            return None;
+        }
+        PathBuf::from(unquoted)
+    } else {
+        trimmed_raw
+    };
+    let raw_str = trimmed.to_string_lossy();
+    // 显式拒绝 UNC / 设备命名空间（含正斜杠双开头）
+    if raw_str.starts_with("//") || raw_str.starts_with("\\\\.\\") {
+        return None;
+    }
+
+    let mut drive_letter: Option<char> = None;
+    let mut has_root_dir = false;
+    let mut has_normal = false;
+
+    for comp in trimmed.components() {
+        match comp {
+            Component::Prefix(prefix_comp) => match prefix_comp.kind() {
+                Prefix::Disk(d) | Prefix::VerbatimDisk(d) if d.is_ascii_alphabetic() => {
+                    drive_letter = Some((d as char).to_ascii_uppercase());
+                }
+                _ => return None,
+            },
+            Component::RootDir => has_root_dir = true,
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir => return None,
+        }
+    }
+
+    let drive = drive_letter?;
+    if !has_root_dir || !has_normal {
+        return None;
+    }
+
+    // 与 WinUtilsPaths.cpp 一致：短路径下的 `\\?\X:\...` 剥离扩展前缀保持干净展示
+    let normalized = if let Some(s) = trimmed.to_str() {
+        if let Some(stripped) = s.strip_prefix("\\\\?\\") {
+            let b = stripped.as_bytes();
+            if b.len() >= 4
+                && b[0].is_ascii_alphabetic()
+                && b[1] == b':'
+                && (b[2] == b'\\' || b[2] == b'/')
+                && stripped.len() < 260
+            {
+                PathBuf::from(stripped)
+            } else {
+                trimmed
+            }
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+
+    Some((normalized, drive))
+}
+
+fn validate_and_prepare_custom_data_dir(raw: &OsStr, create_dirs: bool) -> Option<PathBuf> {
+    let (candidate, drive_letter) = parse_valid_local_custom_data_dir(raw)?;
+    if candidate.is_dir() {
+        return Some(candidate);
+    }
+    if candidate.exists() {
+        // 目标路径被普通文件占用，安全拒绝并回退标准目录
+        return None;
+    }
+    if !create_dirs {
+        return None;
+    }
+    let drive_root = PathBuf::from(format!("{drive_letter}:\\"));
+    if !drive_root.is_dir() {
+        // 目标盘符离线/未挂载，安全回退 %LOCALAPPDATA%\Tools3000
+        return None;
+    }
+    if fs::create_dir_all(&candidate).is_ok() && candidate.is_dir() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
 
 /// 便携数据目录解析结果
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,10 +262,11 @@ fn standard_local_appdata_dir_from_raw(local_app_data: Option<&OsStr>) -> Option
     Some(base.join("Tools3000"))
 }
 
-/// 纯上下文解析内核（便于并发隔离单测验证全部优先级组合，不触碰全局环境变量）
-pub fn resolve_data_dir_with_context(
+/// 纯上下文解析内核（支持注入 HKCU 自定义安装数据目录指针，便于并发隔离单测验证全部优先级组合）
+pub fn resolve_data_dir_with_context_ex(
     override_root: Option<&OsStr>,
     exe_dir: Option<&Path>,
+    custom_data_dir: Option<&OsStr>,
     local_app_data: Option<&OsStr>,
     create_dirs: bool,
 ) -> Option<DataDirResolution> {
@@ -112,7 +292,7 @@ pub fn resolve_data_dir_with_context(
         }
     }
 
-    // 2. 可执行文件同级目录便携标记检测（与 WinUtilsPaths.cpp 严格一致）
+    // 2. 可执行文件同级目录便携标记检测（与 WinUtilsPaths.cpp 严格一致，100% 忽略 HKCU 指针）
     if let Some(dir) = exe_dir {
         if let Some(portable_dir) = detect_portable_dir_from_exe_dir(dir, create_dirs) {
             return Some(DataDirResolution {
@@ -122,7 +302,17 @@ pub fn resolve_data_dir_with_context(
         }
     }
 
-    // 3. 标准安装模式回退 %LOCALAPPDATA%\Tools3000
+    // 3. 标准安装模式自定义数据目录（HKCU\Software\Tools3000\DataDir）
+    if let Some(custom_dir) =
+        custom_data_dir.and_then(|raw| validate_and_prepare_custom_data_dir(raw, create_dirs))
+    {
+        return Some(DataDirResolution {
+            data_dir: custom_dir,
+            is_portable: false,
+        });
+    }
+
+    // 4. 标准安装模式回退 %LOCALAPPDATA%\Tools3000
     let std_dir = standard_dir?;
     Some(DataDirResolution {
         data_dir: std_dir,
@@ -130,14 +320,37 @@ pub fn resolve_data_dir_with_context(
     })
 }
 
+/// 纯上下文解析内核（向后兼容 4 参版本，未传入自定义 HKCU 指针）
+pub fn resolve_data_dir_with_context(
+    override_root: Option<&OsStr>,
+    exe_dir: Option<&Path>,
+    local_app_data: Option<&OsStr>,
+    create_dirs: bool,
+) -> Option<DataDirResolution> {
+    resolve_data_dir_with_context_ex(override_root, exe_dir, None, local_app_data, create_dirs)
+}
+
 fn resolve_current_resolution(create_dirs: bool) -> Option<DataDirResolution> {
     let override_root = std::env::var_os("TOOLS3000_DATA_ROOT");
     let exe_path = std::env::current_exe().ok();
     let exe_dir = exe_path.as_deref().and_then(|p| p.parent());
     let local_app_data = std::env::var_os("LOCALAPPDATA");
-    resolve_data_dir_with_context(
+    let has_abs_override = override_root
+        .as_deref()
+        .and_then(trim_os_path)
+        .is_some_and(|p| p.is_absolute());
+    let is_exe_portable = exe_dir
+        .and_then(|d| detect_portable_dir_from_exe_dir(d, false))
+        .is_some();
+    let custom_data_dir = if has_abs_override || is_exe_portable {
+        None
+    } else {
+        read_hkcu_custom_data_dir()
+    };
+    resolve_data_dir_with_context_ex(
         override_root.as_deref(),
         exe_dir,
+        custom_data_dir.as_deref().map(Path::as_os_str),
         local_app_data.as_deref(),
         create_dirs,
     )
@@ -533,5 +746,141 @@ mod tests {
             r#"{"tasks":[2]}"#
         );
         assert!(!portable_root.join("todo").join("extra.json").exists());
+    }
+
+    fn find_nonexistent_drive_letter() -> char {
+        for letter in ('Q'..='Z').rev() {
+            let root = PathBuf::from(format!("{letter}:\\"));
+            if !root.exists() {
+                return letter;
+            }
+        }
+        'Z'
+    }
+
+    #[test]
+    fn hkcu_custom_data_dir_respects_priority_and_stays_standard_mode() {
+        let sb = TempSandbox::new("hkcu_priority");
+        let installed_exe = sb.root.join("installed_app");
+        let portable_exe = sb.root.join("portable_app");
+        let local_app = sb.root.join("local_appdata");
+        let env_root = sb.root.join("env_override_root");
+        let hkcu_existing = sb.root.join("hkcu_custom_data");
+        let hkcu_to_create = sb.root.join("hkcu_created_on_demand");
+
+        fs::create_dir_all(&installed_exe).unwrap();
+        fs::create_dir_all(portable_exe.join("data")).unwrap();
+        fs::create_dir_all(&local_app).unwrap();
+        fs::create_dir_all(&hkcu_existing).unwrap();
+
+        // 1. TOOLS3000_DATA_ROOT 优先级高于便携模式与 HKCU 自定义目录
+        let r_env = resolve_data_dir_with_context_ex(
+            Some(env_root.as_os_str()),
+            Some(&portable_exe),
+            Some(hkcu_existing.as_os_str()),
+            Some(local_app.as_os_str()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(r_env.data_dir, env_root);
+        assert!(r_env.is_portable);
+
+        // 2. 便携模式 100% 忽略 HKCU 自定义指针
+        let r_port = resolve_data_dir_with_context_ex(
+            None,
+            Some(&portable_exe),
+            Some(hkcu_existing.as_os_str()),
+            Some(local_app.as_os_str()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(r_port.data_dir, portable_exe.join("data"));
+        assert!(r_port.is_portable);
+
+        // 3. 标准安装模式下，存在的 HKCU 自定义目录生效，且仍为标准安装模式 (is_portable == false)
+        let r_custom = resolve_data_dir_with_context_ex(
+            None,
+            Some(&installed_exe),
+            Some(hkcu_existing.as_os_str()),
+            Some(local_app.as_os_str()),
+            false,
+        )
+        .unwrap();
+        assert_eq!(r_custom.data_dir, hkcu_existing);
+        assert!(!r_custom.is_portable);
+
+        // 4. 在线本地盘符下尚不存在的目标目录：create_dirs == true 时自动创建并生效；create_dirs == false 时安全回退
+        let r_no_create = resolve_data_dir_with_context_ex(
+            None,
+            Some(&installed_exe),
+            Some(hkcu_to_create.as_os_str()),
+            Some(local_app.as_os_str()),
+            false,
+        )
+        .unwrap();
+        assert_eq!(r_no_create.data_dir, local_app.join("Tools3000"));
+        assert!(!r_no_create.is_portable);
+        assert!(!hkcu_to_create.exists());
+
+        let r_created = resolve_data_dir_with_context_ex(
+            None,
+            Some(&installed_exe),
+            Some(hkcu_to_create.as_os_str()),
+            Some(local_app.as_os_str()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(r_created.data_dir, hkcu_to_create);
+        assert!(!r_created.is_portable);
+        assert!(hkcu_to_create.is_dir());
+    }
+
+    #[test]
+    fn hkcu_custom_data_dir_rejects_invalid_and_offline_paths_with_clean_fallback() {
+        let sb = TempSandbox::new("hkcu_reject");
+        let installed_exe = sb.root.join("installed_app");
+        let local_app = sb.root.join("local_appdata");
+        let file_blocker = sb.root.join("occupied_file");
+        fs::create_dir_all(&installed_exe).unwrap();
+        fs::create_dir_all(&local_app).unwrap();
+        fs::write(&file_blocker, b"not a directory").unwrap();
+
+        let std_expected = local_app.join("Tools3000");
+        let offline_drive = find_nonexistent_drive_letter();
+        let offline_path = format!("{offline_drive}:\\Tools3000Data");
+
+        let invalid_candidates: Vec<OsString> = vec![
+            OsString::from(""),
+            OsString::from("   "),
+            OsString::from("relative\\Tools3000Data"),
+            OsString::from("D:relative_without_root"),
+            OsString::from("C:\\"),
+            OsString::from("D:/"),
+            OsString::from("D:\\.\\"),
+            OsString::from("\\\\server\\share\\Tools3000Data"),
+            OsString::from("//server/share/Tools3000Data"),
+            OsString::from("\\\\?\\UNC\\server\\share\\Tools3000Data"),
+            OsString::from("\\\\.\\C:\\Tools3000Data"),
+            OsString::from("C:\\Tools3000\\..\\Escape"),
+            file_blocker.into_os_string(),
+            OsString::from(offline_path),
+        ];
+
+        for bad in &invalid_candidates {
+            let res = resolve_data_dir_with_context_ex(
+                None,
+                Some(&installed_exe),
+                Some(bad.as_os_str()),
+                Some(local_app.as_os_str()),
+                true,
+            )
+            .expect("must fall back cleanly to LOCALAPPDATA");
+            assert_eq!(
+                res.data_dir, std_expected,
+                "invalid/offline custom dir {:?} must fall back to standard dir",
+                bad
+            );
+            assert!(!res.is_portable);
+        }
     }
 }

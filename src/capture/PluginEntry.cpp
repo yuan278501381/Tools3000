@@ -3830,8 +3830,9 @@ public:
                 if (ev.text.empty()) return;
                 const std::wstring textW = tools3000::core::WinUtils::utf8ToWstring(ev.text);
                 if (textW.empty()) return;
-                auto runPin = [textW, clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.initialNoteUtf8]() {
-                    auto pin = tools3000::capture::PinWindow::createFromText(textW);
+                auto runPin = [textW, clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.initialNoteUtf8, keepFocus = ev.preserveCallerFocus, avoid = ev.avoidRect]() {
+                    const int slot = keepFocus ? tools3000::capture::clipboardPinCascadeTracker().nextSlot(GetTickCount64()) : -1;
+                    auto pin = tools3000::capture::PinWindow::createFromText(textW, keepFocus ? &avoid : nullptr, slot, !keepFocus);
                     if (!pin) {
                         const bool isZh = tools3000::core::isUiLanguageChinese();
                         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
@@ -3855,7 +3856,7 @@ public:
             [](const tools3000::core::ActionPinImageFileEvent& ev) {
                 if (ev.path.empty()) return;
                 std::thread([path = ev.path, autoOcr = ev.autoOcr, autoTranslate = ev.autoTranslate,
-                             openOcrWorkbench = ev.openOcrWorkbench,
+                             openOcrWorkbench = ev.openOcrWorkbench, keepFocus = ev.preserveCallerFocus, avoid = ev.avoidRect,
                              clipId = ev.clipboardItemId, hash = ev.imageHash, note = ev.initialNoteUtf8]() {
                     try {
                         const auto filePath = std::filesystem::path(tools3000::core::WinUtils::utf8ToWstring(path));
@@ -3920,8 +3921,9 @@ public:
                             return;
                         }
                         tools3000::core::MainThreadDispatcher::instance().post(
-                            [img = std::move(image), autoOcr, autoTranslate, clipId, hash, note]() {
-                                const auto pin = tools3000::capture::PinWindow::createWithAutoFit(img, tools3000::capture::PinSpawnOrigin::ImageFile);
+                            [img = std::move(image), autoOcr, autoTranslate, clipId, hash, note, keepFocus, avoid]() {
+                                const int slot = keepFocus ? tools3000::capture::clipboardPinCascadeTracker().nextSlot(GetTickCount64()) : -1;
+                                const auto pin = tools3000::capture::PinWindow::createWithAutoFit(img, tools3000::capture::PinSpawnOrigin::ImageFile, nullptr, nullptr, 0, 0, keepFocus ? &avoid : nullptr, slot, !keepFocus);
                                 if (pin) {
                                     if (clipId > 0 || !hash.empty() || !note.empty()) {
                                         pin->setNoteOrigin(clipId, hash, note, /*broadcastSync=*/false);

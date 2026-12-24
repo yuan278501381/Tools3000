@@ -65,6 +65,7 @@ pub(in self) use crate::ui_primitives::{
     R_CONTROL, R_OVERLAY,
 };
 
+mod data_dir_migration;
 mod feedback;
 mod feedback_helpers;
 mod feedback_history;
@@ -74,6 +75,10 @@ mod whats_new;
 mod window_picker;
 
 pub(in self) use feedback_helpers::*;
+pub(in crate::views) use data_dir_migration::DataDirMigrationModalState;
+pub(in crate::views::settings_view) use data_dir_migration::{
+    DataDirDisplayInfo, FLAG_DATA_DIR_MIGRATING,
+};
 pub(in crate::views::settings_view) use feedback_history::{
     FB_HISTORY_AUTO_REFRESHED_KEY, FB_HISTORY_DOMAIN_KEY, FB_HISTORY_REFRESHING_KEY,
 };
@@ -119,6 +124,7 @@ fn app_icon_for_process(proc_name: &str) -> &'static str {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::views::settings_view) enum ModalSizeTier {
     Compact,
+    Dialog,
     Standard,
     Rich,
     Onboarding,
@@ -135,7 +141,12 @@ pub(in crate::views::settings_view) fn resolve_modal_bounds(
 ) -> (f32, f32) {
     let safe_w = (vp_w - 32.0).max(360.0);
     let safe_h = (vp_h - 32.0).max(320.0);
-    if expanded && !matches!(tier, ModalSizeTier::Compact | ModalSizeTier::Onboarding) {
+    if expanded
+        && !matches!(
+            tier,
+            ModalSizeTier::Compact | ModalSizeTier::Dialog | ModalSizeTier::Onboarding
+        )
+    {
         return (
             ((vp_w - 32.0).min(vp_w * 0.94)).clamp(480.0, safe_w),
             ((vp_h - 32.0).min(vp_h * 0.92)).clamp(360.0, safe_h),
@@ -143,6 +154,10 @@ pub(in crate::views::settings_view) fn resolve_modal_bounds(
     }
     let (target_w, target_h) = match tier {
         ModalSizeTier::Compact => ((vp_w * 0.38).clamp(420.0, 520.0), 420.0),
+        ModalSizeTier::Dialog => (
+            (vp_w * 0.48).clamp(520.0, 620.0),
+            (vp_h * 0.84).clamp(480.0, 720.0),
+        ),
         ModalSizeTier::Standard => (
             (vp_w * 0.62).clamp(620.0, 920.0),
             (vp_h * 0.78).clamp(500.0, 840.0),
@@ -226,12 +241,14 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.consume_data_dir_rpc_results(cx);
         let modal = self.active_modal.clone()?;
         let is_whats_new = matches!(modal, ActiveModal::WhatsNew);
         let is_feedback = matches!(modal, ActiveModal::Feedback);
         let is_onboarding = matches!(modal, ActiveModal::Onboarding { .. });
         let is_hk_excl = matches!(modal, ActiveModal::HotkeyExclusion { .. });
         let is_wp = matches!(modal, ActiveModal::WindowPicker { .. });
+        let is_data_dir_migration = matches!(modal, ActiveModal::DataDirMigration(_));
         let modal_expanded = *self.ui_flags.get("modal_expanded").unwrap_or(&false);
         let vp = window.viewport_size();
         let vp_w = f32::from(vp.width);
@@ -361,6 +378,11 @@ impl SettingsAppView {
                 self.render_hotkey_exclusion_modal(hotkey_name, pal, window, cx)
                     .into_any_element(),
             ),
+            ActiveModal::DataDirMigration(state) => (
+                ModalSizeTier::Dialog,
+                self.render_data_dir_migration_modal(state, pal, cx)
+                    .into_any_element(),
+            ),
         };
 
         let (max_w_px, effective_max_h) = resolve_modal_bounds(tier, vp_w, vp_h, modal_expanded);
@@ -378,6 +400,15 @@ impl SettingsAppView {
                 .justify_center()
                 .p(px(20.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if is_data_dir_migration
+                        && this
+                            .ui_flags
+                            .get(FLAG_DATA_DIR_MIGRATING)
+                            .copied()
+                            .unwrap_or(false)
+                    {
+                        return;
+                    }
                     if is_whats_new && is_ipc_connected() {
                         call_rpc_fire_and_forget("settings", "app.markChangelogSeen", json!({}));
                     }

@@ -698,8 +698,8 @@ impl SettingsAppView {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child(fmt_bilingual(
-                                "支持 4 个屏幕角落 + 4 条屏幕边缘共 8 大热区，每个热区均可分别绑定悬停、左/右/中键点击及上下滚轮共 6 种交互模态（共 {{count}} 项内置动作、组合键、应用、终端或 Lua）",
-                                "Configure 8 screen zones (4 corners + 4 edges) across 6 triggers (hover, left/right/middle click, wheel up/down) with {{count}} built-in commands, shortcuts, apps, shell, or Lua",
+                                "点击下方显示器任意角落或边缘热区，按悬停、点击或滚轮绑定动作（含 {{count}} 项内置命令）",
+                                "Select any screen corner or edge below to bind actions on hover, click, or scroll ({{count}} built-in commands)",
                                 &[("count", &active_cmd_cnt.to_string())],
                             )),
                     ),

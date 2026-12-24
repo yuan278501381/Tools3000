@@ -348,3 +348,65 @@ TEST(CaptureDetectionStabilityTest, WindowFrameEdgeMagnetSchmittTriggerHysteresi
     EXPECT_FALSE(isWithinDetectionSpatialDeadzone(
         POINT{1673, 500}, POINT{1675, 500}, POINT{1673, 500}, frameRc, true, dpi150, &frameRc, /*wasWindowFrameEdgeSnapped=*/true));
 }
+
+TEST(CaptureDetectionStabilityTest, StandardModeCoarseSyncInteriorNeverFalselyTriggersWindowFrameEdgeSnap) {
+    using namespace tools3000::capture;
+
+    // 精确复现 Antigravity Electron / Chrome 网页内部在「标准区块 (Standard)」模式下闪烁、
+    // 而「精细控件 (Fine)」模式不闪烁的致命回归：
+    //   当 querySync 在现代无边框 Electron/Chrome 窗口内部仅返回 [WindowFrame, MonitorDisplay] 时，
+    //   baseIdx == frameIdx，但光标位于窗口正中央（远离 10 DIP 外缘带、非标题栏、非非客户区间隙）。
+    //   shouldPreferWindowFrameByDefault 必须返回 false，严禁把窗口内部误判为整窗外缘磁吸而击穿
+    //   KeepActiveAwaitAsync / 抗抖 / 扩张滞后导致每次移动都在 0ms 秒闪整窗！
+    const float dpi150 = 1.5f;
+    const RECT frameRc{0, 0, 2304, 1440};
+    const RECT displayRc{0, 0, 2304, 1440};
+    const std::vector<DetectedElementCandidate> coarseSyncStack{
+        {frameRc, L"窗口: Antigravity (2304x1440)", 0.0f, DetectedCandidateKind::WindowFrame, 20, true, 0},
+        {displayRc, L"屏幕 (2304x1440)", 0.0f, DetectedCandidateKind::MonitorDisplay, 10, true, 0},
+    };
+
+    // 1. 窗口正中央 interior 点：Standard 与 Fine 模式的 preferWindowFrame 均必须为 false！
+    const POINT centerPt{1152, 720};
+    EXPECT_FALSE(shouldPreferWindowFrameByDefault(
+        coarseSyncStack, ElementDetectGranularity::Standard, centerPt, dpi150, nullptr, false));
+    const auto stdCenter = resolveHierarchySelectionTarget(
+        coarseSyncStack, ElementDetectGranularity::Standard, dpi150, centerPt, nullptr, false);
+    EXPECT_FALSE(stdCenter.preferWindowFrame);
+    EXPECT_FALSE(stdCenter.hitViaOuterSlop);
+
+    // 因此 CaptureInput 同窗粗框决策必须落入 KeepActiveAwaitAsync（稳守当前精细聊天块，绝不 0ms 闪整窗）
+    CursorDetectionContext ctx{};
+    ctx.allowAsyncRefine = true;
+    ctx.hasValidOverlayHwnd = true;
+    ctx.hasTopWindow = true;
+    ctx.sameTopWindow = true;
+    ctx.hasActiveVisualRect = true;
+    ctx.hasAsyncRefinedActive = true;
+    ctx.syncOnlyCoarseWindow = isCoarseWindowOnlyCandidates(coarseSyncStack);
+    EXPECT_TRUE(ctx.syncOnlyCoarseWindow);
+    EXPECT_EQ(decideCursorDetectionTransition(ctx), CursorDetectionAction::KeepActiveAwaitAsync);
+
+    // 2. 即使光标移动到窗口真正的外缘 10 DIP 带内 (x = 5 <= 15px @ 150% DPI)，
+    //    #488 整窗边缘磁吸依然在 Standard 模式下精准生效，Fine 模式仍保持 false
+    const POINT leftEdgePt{5, 720};
+    const auto stdEdge = resolveHierarchySelectionTarget(
+        coarseSyncStack, ElementDetectGranularity::Standard, dpi150, leftEdgePt, nullptr, false);
+    EXPECT_TRUE(stdEdge.preferWindowFrame);
+    EXPECT_EQ(stdEdge.index, 0);
+
+    const auto fineEdge = resolveHierarchySelectionTarget(
+        coarseSyncStack, ElementDetectGranularity::Fine, dpi150, leftEdgePt, nullptr, false);
+    EXPECT_FALSE(fineEdge.preferWindowFrame);
+
+    // 3. 当异步 UIA 真的命中非客户区标题栏控件 (kTitleBar) 时，Standard 模式仍优先吸附 WindowFrame
+    const std::vector<DetectedElementCandidate> titleBarStack{
+        {RECT{0, 0, 2304, 48}, L"工具栏: TitleBar", 0.0f, DetectedCandidateKind::UiaElement, 66, true, uia_control_type::kTitleBar},
+        {frameRc, L"窗口: Antigravity", 0.0f, DetectedCandidateKind::WindowFrame, 20, true, 0},
+        {displayRc, L"屏幕", 0.0f, DetectedCandidateKind::MonitorDisplay, 10, true, 0},
+    };
+    const auto stdTitle = resolveHierarchySelectionTarget(
+        titleBarStack, ElementDetectGranularity::Standard, dpi150, POINT{800, 36}, nullptr, false);
+    EXPECT_TRUE(stdTitle.preferWindowFrame);
+    EXPECT_EQ(stdTitle.index, 1);
+}

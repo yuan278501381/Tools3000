@@ -32,7 +32,7 @@ use gpui_kit::{
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
 use tools3000_settings_model::{
-    find_setting_by_id, resolve_domain_value, write_dotted_value,
+    find_setting_by_id, resolve_domain_value, write_dotted_value, SettingsViewMode,
 };
 
 use super::pages_control::{
@@ -320,6 +320,75 @@ fn wm_hotkey_empty_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -> Di
         .child(text.into())
 }
 
+/// 边框实时预览统一底部栏（供置顶边框与焦点高亮边框复用，消除 90 行重复模板）
+#[allow(clippy::too_many_arguments)]
+fn wm_border_preview_footer(
+    btn_id: &'static str,
+    btn_label: impl Into<SharedString>,
+    btn_icon: &'static str,
+    color_hex: u32,
+    summary_text: impl Into<SharedString>,
+    on_preview: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    pal: GpuiPalette,
+) -> AnyElement {
+    h_dir()
+        .w_full().min_w_0().px(px(16.0)).py(px(10.0))
+        .border_t_1().border_color(pal.divider).bg(pal.surface_elevated).rounded_b(px(R_CARD - 1.0))
+        .items_center().justify_between().flex_wrap().gap(px(8.0))
+        .child(
+            h_dir().gap(px(7.0)).items_center().flex_1().min_w(px(160.0))
+                .child(div().size(px(12.0)).flex_shrink_0().rounded(px(99.0)).bg(calibrated_rgb(color_hex)).border_1().border_color(pal.border_strong))
+                .child(div().min_w_0().text_start_dir().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child(summary_text.into())),
+        )
+        .child(std_button(btn_id, btn_label, BTN_H_COMPACT).flex_shrink_0().outline().icon(t3k_btn_icon(btn_icon)).on_click(on_preview))
+        .into_any_element()
+}
+
+/// 可折叠手风琴功能头行（当总开关开启时点击左侧区域切换展开/收起；关闭时永远保持单行简洁头卡）
+#[allow(clippy::too_many_arguments)]
+fn wm_accordion_header_row(
+    toggle_id: &'static str,
+    icon_name: &'static str,
+    title: impl Into<SharedString>,
+    desc: impl Into<SharedString>,
+    summary_badge: Option<SharedString>,
+    enabled: bool,
+    expanded: bool,
+    on_toggle: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    right_controls: AnyElement,
+    pal: GpuiPalette,
+) -> AnyElement {
+    h_dir()
+        .w_full().min_w_0().px(px(16.0)).py(px(12.0))
+        .items_center().justify_between().flex_wrap().gap(px(10.0))
+        .child(
+            h_dir().id(toggle_id).flex_1().min_w(px(200.0)).gap(px(10.0)).items_center()
+                .when(enabled, |row| row.cursor_pointer().on_click(on_toggle))
+                .child(
+                    div().size(px(28.0)).flex_shrink_0().rounded(px(R_CONTROL))
+                        .bg(if enabled { pal.accent_soft } else { pal.control_track })
+                        .border_1().border_color(if enabled { pal.accent_border } else { pal.border_hairline })
+                        .flex().items_center().justify_center()
+                        .child(lucide_svg(icon_name, 14.5).text_color(if enabled { pal.accent_text } else { pal.text_muted })),
+                )
+                .child(
+                    v_flex().flex_1().min_w_0().items_start_dir().gap(px(2.0))
+                        .child(
+                            h_dir().w_full().min_w_0().gap(px(7.0)).items_center().flex_wrap()
+                                .child(div().text_start_dir().text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_primary).child(title.into()))
+                                .when(enabled, |row| row.when_some(summary_badge, |r, b| r.child(micro_tag(b, false, pal)))),
+                        )
+                        .child(div().w_full().min_w_0().text_start_dir().whitespace_normal().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(pal.text_muted).child(desc.into())),
+                ),
+        )
+        .child(
+            h_dir().flex_shrink_0().gap(px(8.0)).items_center()
+                .child(right_controls)
+                .when(enabled, |r| r.child(lucide_svg(if expanded { "chevron-up" } else { "chevron-down" }, 14.5).flex_shrink_0().text_color(pal.text_muted))),
+        )
+        .into_any_element()
+}
+
 /// 统一功能头卡片横幅（左图标 + 标题 + 说明，右可选快捷按钮 + 模块独立开关），1:1 对标 WebView2 `.wm-feature-head`
 fn wm_feature_header_row(
     icon_name: &'static str,
@@ -395,6 +464,38 @@ impl SettingsAppView {
         if let Some(def) = find_setting_by_id(setting_id) {
             self.commit_setting(def, json!(checked), cx);
         }
+    }
+
+    /// 统一修改工作区中指定应用对象并同步持久化（消除 9 处重复样板代码）
+    fn mutate_workspace_app_and_save(
+        &mut self,
+        saved_workspaces: &[Value],
+        wsid: &str,
+        app_idx: usize,
+        mutate: impl FnOnce(&mut serde_json::Map<String, Value>),
+        toast: String,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = saved_workspaces.to_vec();
+        if let Some(aobj) = next
+            .iter_mut()
+            .find(|w| w.get("id").and_then(Value::as_str) == Some(wsid))
+            .and_then(|w| w.get_mut("apps"))
+            .and_then(Value::as_array_mut)
+            .and_then(|arr| arr.get_mut(app_idx))
+            .and_then(Value::as_object_mut)
+        {
+            mutate(aobj);
+        }
+        let dom = self.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
+        write_dotted_value(dom, "settings.workspaces.items", json!(next));
+        self.invoke_host_action_and_refresh(
+            "windowManager.updateSettings",
+            json!({ "settings": { "workspaces": { "items": next } } }),
+            toast,
+            "window_manager",
+            cx,
+        );
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -2802,7 +2903,7 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 展开精细微调抽屉（含管理员/置顶/窗口状态/分区槽位/透明度/精确窗口坐标/启动参数）
+            // 展开精细微调抽屉（含管理员/置顶/窗口状态/分区槽位/透明度/可折叠高级坐标/启动参数）
             .when(is_expanded, |row_box| {
                 let all_w_adm = saved_workspaces.to_vec();
                 let all_w_aot = saved_workspaces.to_vec();
@@ -2819,6 +2920,9 @@ impl SettingsAppView {
                 let wid_6 = wsid.to_string();
                 let wid_7 = wsid.to_string();
 
+                let coord_flag_key = format!("ws_app_coord_exp:{wsid}:{ai}");
+                let coord_expanded = *self.ui_flags.get(&coord_flag_key).unwrap_or(&false);
+
                 let build_coord_stepper = |coord_key: &'static str,
                                            coord_lbl: String,
                                            cur_v: i64,
@@ -2827,12 +2931,50 @@ impl SettingsAppView {
                                            max_v: i64,
                                            cx: &mut Context<Self>|
                  -> AnyElement {
-                    let all_dec = saved_workspaces.to_vec();
-                    let all_inc = saved_workspaces.to_vec();
-                    let wid_dec = wsid.to_string();
-                    let wid_inc = wsid.to_string();
-                    let coord_lbl_dec = coord_lbl.clone();
-                    let coord_lbl_inc = coord_lbl.clone();
+                    let make_step_btn = |delta: i64, suffix: &'static str, sym: &'static str, cx: &mut Context<Self>| {
+                        let all_w = saved_workspaces.to_vec();
+                        let wid_s = wsid.to_string();
+                        let lbl_s = coord_lbl.clone();
+                        std_button(
+                            SharedString::from(format!("ws-ed-c-{ai}-{coord_key}-{suffix}")),
+                            sym,
+                            24.0,
+                        )
+                        .flex_shrink_0()
+                        .w(crate::typography::spx(24.0))
+                        .px(px(0.0))
+                        .outline()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let nv = (cur_v + delta).clamp(min_v, max_v);
+                            this.mutate_workspace_app_and_save(
+                                &all_w,
+                                &wid_s,
+                                ai,
+                                |aobj| {
+                                    let mut rc = aobj
+                                        .get("rect")
+                                        .and_then(Value::as_object)
+                                        .cloned()
+                                        .unwrap_or_else(|| {
+                                            serde_json::Map::from_iter([
+                                                ("x".into(), json!(rect_x)),
+                                                ("y".into(), json!(rect_y)),
+                                                ("w".into(), json!(rect_w)),
+                                                ("h".into(), json!(rect_h)),
+                                            ])
+                                        });
+                                    rc.insert(coord_key.into(), json!(nv));
+                                    aobj.insert("rect".into(), Value::Object(rc));
+                                    aobj.remove("relRect");
+                                },
+                                i18n::tr_zh_fmt_str(
+                                    "已微调窗口坐标 {{axis}}={{value}}",
+                                    &[("axis", &lbl_s), ("value", &nv.to_string())],
+                                ),
+                                cx,
+                            );
+                        }))
+                    };
                     h_dir()
                         .gap(px(4.0))
                         .items_center()
@@ -2841,111 +2983,11 @@ impl SettingsAppView {
                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_muted)
-                                .child(coord_lbl),
+                                .child(coord_lbl.clone()),
                         )
-                        .child(
-                            std_button(
-                                SharedString::from(format!("ws-ed-c-{ai}-{coord_key}-dec")),
-                                "-",
-                                24.0,
-                            )
-                            .flex_shrink_0()
-                            .w(crate::typography::spx(24.0))
-                            .px(px(0.0))
-                            .outline()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let nv = (cur_v - step).clamp(min_v, max_v);
-                                let mut next = all_dec.clone();
-                                if let Some(aobj) = next
-                                    .iter_mut()
-                                    .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_dec.as_str()))
-                                    .and_then(|w| w.get_mut("apps"))
-                                    .and_then(Value::as_array_mut)
-                                    .and_then(|arr| arr.get_mut(ai))
-                                    .and_then(Value::as_object_mut)
-                                {
-                                    let mut rc = aobj
-                                        .get("rect")
-                                        .and_then(Value::as_object)
-                                        .cloned()
-                                        .unwrap_or_else(|| {
-                                            let mut m = serde_json::Map::new();
-                                            m.insert("x".into(), json!(rect_x));
-                                            m.insert("y".into(), json!(rect_y));
-                                            m.insert("w".into(), json!(rect_w));
-                                            m.insert("h".into(), json!(rect_h));
-                                            m
-                                        });
-                                    rc.insert(coord_key.into(), json!(nv));
-                                    aobj.insert("rect".into(), Value::Object(rc));
-                                    aobj.remove("relRect");
-                                }
-                                let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                write_dotted_value(dom, "settings.workspaces.items", json!(next));
-                                this.invoke_host_action_and_refresh(
-                                    "windowManager.updateSettings",
-                                    json!({ "settings": { "workspaces": { "items": next } } }),
-                                    i18n::tr_zh_fmt_str(
-                                        "已微调窗口坐标 {{axis}}={{value}}",
-                                        &[("axis", &coord_lbl_dec), ("value", &nv.to_string())],
-                                    ),
-                                    "window_manager",
-                                    cx,
-                                );
-                            })),
-                        )
+                        .child(make_step_btn(-step, "dec", "-", cx))
                         .child(micro_tag(ltr_isolate(&format!("{cur_v}")).to_string(), false, pal))
-                        .child(
-                            std_button(
-                                SharedString::from(format!("ws-ed-c-{ai}-{coord_key}-inc")),
-                                "+",
-                                24.0,
-                            )
-                            .flex_shrink_0()
-                            .w(crate::typography::spx(24.0))
-                            .px(px(0.0))
-                            .outline()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let nv = (cur_v + step).clamp(min_v, max_v);
-                                let mut next = all_inc.clone();
-                                if let Some(aobj) = next
-                                    .iter_mut()
-                                    .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_inc.as_str()))
-                                    .and_then(|w| w.get_mut("apps"))
-                                    .and_then(Value::as_array_mut)
-                                    .and_then(|arr| arr.get_mut(ai))
-                                    .and_then(Value::as_object_mut)
-                                {
-                                    let mut rc = aobj
-                                        .get("rect")
-                                        .and_then(Value::as_object)
-                                        .cloned()
-                                        .unwrap_or_else(|| {
-                                            let mut m = serde_json::Map::new();
-                                            m.insert("x".into(), json!(rect_x));
-                                            m.insert("y".into(), json!(rect_y));
-                                            m.insert("w".into(), json!(rect_w));
-                                            m.insert("h".into(), json!(rect_h));
-                                            m
-                                        });
-                                    rc.insert(coord_key.into(), json!(nv));
-                                    aobj.insert("rect".into(), Value::Object(rc));
-                                    aobj.remove("relRect");
-                                }
-                                let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                write_dotted_value(dom, "settings.workspaces.items", json!(next));
-                                this.invoke_host_action_and_refresh(
-                                    "windowManager.updateSettings",
-                                    json!({ "settings": { "workspaces": { "items": next } } }),
-                                    i18n::tr_zh_fmt_str(
-                                        "已微调窗口坐标 {{axis}}={{value}}",
-                                        &[("axis", &coord_lbl_inc), ("value", &nv.to_string())],
-                                    ),
-                                    "window_manager",
-                                    cx,
-                                );
-                            })),
-                        )
+                        .child(make_step_btn(step, "inc", "+", cx))
                         .into_any_element()
                 };
 
@@ -2982,24 +3024,13 @@ impl SettingsAppView {
                                                     Switch::new(SharedString::from(format!("ws-ed-adm-{ai}")))
                                                         .checked(run_admin)
                                                         .on_change(cx.listener(move |this, v, _, cx| {
-                                                            let mut next = all_w_adm.clone();
-                                                            if let Some(aobj) = next
-                                                                .iter_mut()
-                                                                .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_1.as_str()))
-                                                                .and_then(|w| w.get_mut("apps"))
-                                                                .and_then(Value::as_array_mut)
-                                                                .and_then(|arr| arr.get_mut(ai))
-                                                                .and_then(Value::as_object_mut)
-                                                            {
-                                                                aobj.insert("runAsAdmin".into(), json!(*v));
-                                                            }
-                                                            let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                                            write_dotted_value(dom, "settings.workspaces.items", json!(next));
-                                                            this.invoke_host_action_and_refresh(
-                                                                "windowManager.updateSettings",
-                                                                json!({ "settings": { "workspaces": { "items": next } } }),
+                                                            let val = *v;
+                                                            this.mutate_workspace_app_and_save(
+                                                                &all_w_adm,
+                                                                &wid_1,
+                                                                ai,
+                                                                |a| { a.insert("runAsAdmin".into(), json!(val)); },
                                                                 i18n::tr_zh_str("已更新管理员启动选项"),
-                                                                "window_manager",
                                                                 cx,
                                                             );
                                                         })),
@@ -3020,24 +3051,13 @@ impl SettingsAppView {
                                                     Switch::new(SharedString::from(format!("ws-ed-aot-{ai}")))
                                                         .checked(aot)
                                                         .on_change(cx.listener(move |this, v, _, cx| {
-                                                            let mut next = all_w_aot.clone();
-                                                            if let Some(aobj) = next
-                                                                .iter_mut()
-                                                                .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_2.as_str()))
-                                                                .and_then(|w| w.get_mut("apps"))
-                                                                .and_then(Value::as_array_mut)
-                                                                .and_then(|arr| arr.get_mut(ai))
-                                                                .and_then(Value::as_object_mut)
-                                                            {
-                                                                aobj.insert("alwaysOnTop".into(), json!(*v));
-                                                            }
-                                                            let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                                            write_dotted_value(dom, "settings.workspaces.items", json!(next));
-                                                            this.invoke_host_action_and_refresh(
-                                                                "windowManager.updateSettings",
-                                                                json!({ "settings": { "workspaces": { "items": next } } }),
+                                                            let val = *v;
+                                                            this.mutate_workspace_app_and_save(
+                                                                &all_w_aot,
+                                                                &wid_2,
+                                                                ai,
+                                                                |a| { a.insert("alwaysOnTop".into(), json!(val)); },
                                                                 i18n::tr_zh_str("已更新启动后置顶选项"),
-                                                                "window_manager",
                                                                 cx,
                                                             );
                                                         })),
@@ -3082,28 +3102,18 @@ impl SettingsAppView {
                                                     pal,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let mut next = all_w_st.clone();
-                                                    if let Some(aobj) = next
-                                                        .iter_mut()
-                                                        .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_st.as_str()))
-                                                        .and_then(|w| w.get_mut("apps"))
-                                                        .and_then(Value::as_array_mut)
-                                                        .and_then(|arr| arr.get_mut(ai))
-                                                        .and_then(Value::as_object_mut)
-                                                    {
-                                                        aobj.insert("maximized".into(), json!(st_id == "maximized"));
-                                                        aobj.insert("minimized".into(), json!(st_id == "minimized"));
-                                                    }
-                                                    let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                                    write_dotted_value(dom, "settings.workspaces.items", json!(next));
-                                                    this.invoke_host_action_and_refresh(
-                                                        "windowManager.updateSettings",
-                                                        json!({ "settings": { "workspaces": { "items": next } } }),
+                                                    this.mutate_workspace_app_and_save(
+                                                        &all_w_st,
+                                                        &wid_st,
+                                                        ai,
+                                                        |a| {
+                                                            a.insert("maximized".into(), json!(st_id == "maximized"));
+                                                            a.insert("minimized".into(), json!(st_id == "minimized"));
+                                                        },
                                                         i18n::tr_zh_fmt_str(
                                                             "已将窗口状态设为：{{state}}",
                                                             &[("state", &st_lbl_toast)],
                                                         ),
-                                                        "window_manager",
                                                         cx,
                                                     );
                                                 }))
@@ -3142,28 +3152,18 @@ impl SettingsAppView {
                                             .outline()
                                             .disabled(zidx < 0)
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut next = all_w_zdec.clone();
-                                                if let Some(aobj) = next
-                                                    .iter_mut()
-                                                    .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_3.as_str()))
-                                                    .and_then(|w| w.get_mut("apps"))
-                                                    .and_then(Value::as_array_mut)
-                                                    .and_then(|arr| arr.get_mut(ai))
-                                                    .and_then(Value::as_object_mut)
-                                                {
-                                                    if zidx <= 0 {
-                                                        aobj.remove("zoneIndex");
-                                                    } else {
-                                                        aobj.insert("zoneIndex".into(), json!(zidx - 1));
-                                                    }
-                                                }
-                                                let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, "settings.workspaces.items", json!(next));
-                                                this.invoke_host_action_and_refresh(
-                                                    "windowManager.updateSettings",
-                                                    json!({ "settings": { "workspaces": { "items": next } } }),
+                                                this.mutate_workspace_app_and_save(
+                                                    &all_w_zdec,
+                                                    &wid_3,
+                                                    ai,
+                                                    |a| {
+                                                        if zidx <= 0 {
+                                                            a.remove("zoneIndex");
+                                                        } else {
+                                                            a.insert("zoneIndex".into(), json!(zidx - 1));
+                                                        }
+                                                    },
                                                     i18n::tr_zh_str("已更新应用分屏分区槽位"),
-                                                    "window_manager",
                                                     cx,
                                                 );
                                             })),
@@ -3193,25 +3193,13 @@ impl SettingsAppView {
                                             .outline()
                                             .disabled(zidx >= max_zone_idx)
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut next = all_w_zinc.clone();
-                                                if let Some(aobj) = next
-                                                    .iter_mut()
-                                                    .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_4.as_str()))
-                                                    .and_then(|w| w.get_mut("apps"))
-                                                    .and_then(Value::as_array_mut)
-                                                    .and_then(|arr| arr.get_mut(ai))
-                                                    .and_then(Value::as_object_mut)
-                                                {
-                                                    let next_z = if zidx < 0 { 0 } else { (zidx + 1).min(max_zone_idx) };
-                                                    aobj.insert("zoneIndex".into(), json!(next_z));
-                                                }
-                                                let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, "settings.workspaces.items", json!(next));
-                                                this.invoke_host_action_and_refresh(
-                                                    "windowManager.updateSettings",
-                                                    json!({ "settings": { "workspaces": { "items": next } } }),
+                                                let next_z = if zidx < 0 { 0 } else { (zidx + 1).min(max_zone_idx) };
+                                                this.mutate_workspace_app_and_save(
+                                                    &all_w_zinc,
+                                                    &wid_4,
+                                                    ai,
+                                                    |a| { a.insert("zoneIndex".into(), json!(next_z)); },
                                                     i18n::tr_zh_str("已更新应用分屏分区槽位"),
-                                                    "window_manager",
                                                     cx,
                                                 );
                                             })),
@@ -3240,27 +3228,15 @@ impl SettingsAppView {
                                             .disabled(opa_pct <= 25)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let next_o = (opa_pct - 5).clamp(25, 100);
-                                                let mut next = all_w_odec.clone();
-                                                if let Some(aobj) = next
-                                                    .iter_mut()
-                                                    .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_5.as_str()))
-                                                    .and_then(|w| w.get_mut("apps"))
-                                                    .and_then(Value::as_array_mut)
-                                                    .and_then(|arr| arr.get_mut(ai))
-                                                    .and_then(Value::as_object_mut)
-                                                {
-                                                    aobj.insert("opacityPercent".into(), json!(next_o));
-                                                }
-                                                let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, "settings.workspaces.items", json!(next));
-                                                this.invoke_host_action_and_refresh(
-                                                    "windowManager.updateSettings",
-                                                    json!({ "settings": { "workspaces": { "items": next } } }),
+                                                this.mutate_workspace_app_and_save(
+                                                    &all_w_odec,
+                                                    &wid_5,
+                                                    ai,
+                                                    |a| { a.insert("opacityPercent".into(), json!(next_o)); },
                                                     i18n::tr_zh_fmt_str(
                                                         "已将启动透明度设为 {{percent}}%",
                                                         &[("percent", &next_o.to_string())],
                                                     ),
-                                                    "window_manager",
                                                     cx,
                                                 );
                                             })),
@@ -3281,52 +3257,96 @@ impl SettingsAppView {
                                             .disabled(opa_pct >= 100)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let next_o = (opa_pct + 5).clamp(25, 100);
-                                                let mut next = all_w_oinc.clone();
-                                                if let Some(aobj) = next
-                                                    .iter_mut()
-                                                    .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_6.as_str()))
-                                                    .and_then(|w| w.get_mut("apps"))
-                                                    .and_then(Value::as_array_mut)
-                                                    .and_then(|arr| arr.get_mut(ai))
-                                                    .and_then(Value::as_object_mut)
-                                                {
-                                                    aobj.insert("opacityPercent".into(), json!(next_o));
-                                                }
-                                                let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, "settings.workspaces.items", json!(next));
-                                                this.invoke_host_action_and_refresh(
-                                                    "windowManager.updateSettings",
-                                                    json!({ "settings": { "workspaces": { "items": next } } }),
+                                                this.mutate_workspace_app_and_save(
+                                                    &all_w_oinc,
+                                                    &wid_6,
+                                                    ai,
+                                                    |a| { a.insert("opacityPercent".into(), json!(next_o)); },
                                                     i18n::tr_zh_fmt_str(
                                                         "已将启动透明度设为 {{percent}}%",
                                                         &[("percent", &next_o.to_string())],
                                                     ),
-                                                    "window_manager",
                                                     cx,
                                                 );
                                             })),
                                         ),
                                 ),
                         )
-                        // 行 3：精确窗口坐标微调 (左 / 顶 / 宽 / 高)
+                        // 行 3：轻量可折叠「高级坐标微调」（默认折叠，点击展开 4 轴步进器）
                         .child(
-                            h_dir()
+                            v_flex()
                                 .w_full()
                                 .min_w_0()
-                                .gap(px(10.0))
-                                .items_center()
-                                .flex_wrap()
+                                .gap(px(8.0))
                                 .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .child(i18n::tr_zh("窗口坐标")),
+                                    h_dir()
+                                        .id(SharedString::from(format!("ws-ed-coord-toggle-{ai}")))
+                                        .w_full()
+                                        .min_w_0()
+                                        .px(px(8.0))
+                                        .py(px(5.0))
+                                        .rounded(px(R_CONTROL))
+                                        .bg(pal.surface_bg)
+                                        .border_1()
+                                        .border_color(pal.border_hairline)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(pal.wash))
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.ui_flags
+                                                .insert(coord_flag_key.clone(), !coord_expanded);
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            h_dir()
+                                                .gap(px(8.0))
+                                                .items_center()
+                                                .child(
+                                                    lucide_svg("sliders-horizontal", 12.5)
+                                                        .flex_shrink_0()
+                                                        .text_color(pal.text_muted),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.text_secondary)
+                                                        .child(i18n::t_or("", "高级坐标微调", "Advanced Coordinates")),
+                                                )
+                                                .child(micro_tag(
+                                                    ltr_isolate(&format!(
+                                                        "X {rect_x} · Y {rect_y} · {rect_w}×{rect_h}"
+                                                    ))
+                                                    .to_string(),
+                                                    false,
+                                                    pal,
+                                                )),
+                                        )
+                                        .child(
+                                            lucide_svg(
+                                                if coord_expanded { "chevron-up" } else { "chevron-down" },
+                                                13.0,
+                                            )
+                                            .flex_shrink_0()
+                                            .text_color(pal.text_muted),
+                                        ),
                                 )
-                                .child(build_coord_stepper("x", i18n::tr_zh_str("左"), rect_x, 20, -15360, 15360, cx))
-                                .child(build_coord_stepper("y", i18n::tr_zh_str("顶"), rect_y, 20, -8640, 8640, cx))
-                                .child(build_coord_stepper("w", i18n::tr_zh_str("宽"), rect_w, 40, 160, 15360, cx))
-                                .child(build_coord_stepper("h", i18n::tr_zh_str("高"), rect_h, 40, 120, 8640, cx)),
+                                .when(coord_expanded, |box_col| {
+                                    box_col.child(
+                                        h_dir()
+                                            .w_full()
+                                            .min_w_0()
+                                            .gap(px(10.0))
+                                            .items_center()
+                                            .flex_wrap()
+                                            .child(build_coord_stepper("x", i18n::tr_zh_str("左"), rect_x, 20, -15360, 15360, cx))
+                                            .child(build_coord_stepper("y", i18n::tr_zh_str("顶"), rect_y, 20, -8640, 8640, cx))
+                                            .child(build_coord_stepper("w", i18n::tr_zh_str("宽"), rect_w, 40, 160, 15360, cx))
+                                            .child(build_coord_stepper("h", i18n::tr_zh_str("高"), rect_h, 40, 120, 8640, cx)),
+                                    )
+                                }),
                         )
                         // 行 4：启动命令行参数 + 保存
                         .when_some(arg_inp_opt, |box_col, inp| {
@@ -3362,24 +3382,12 @@ impl SettingsAppView {
                                         .outline()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             let av = inp_for_save.read(cx).value().trim().to_string();
-                                            let mut next = all_w_arg.clone();
-                                            if let Some(aobj) = next
-                                                .iter_mut()
-                                                .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_7.as_str()))
-                                                .and_then(|w| w.get_mut("apps"))
-                                                .and_then(Value::as_array_mut)
-                                                .and_then(|arr| arr.get_mut(ai))
-                                                .and_then(Value::as_object_mut)
-                                            {
-                                                aobj.insert("args".into(), json!(av));
-                                            }
-                                            let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                            write_dotted_value(dom, "settings.workspaces.items", json!(next));
-                                            this.invoke_host_action_and_refresh(
-                                                "windowManager.updateSettings",
-                                                json!({ "settings": { "workspaces": { "items": next } } }),
+                                            this.mutate_workspace_app_and_save(
+                                                &all_w_arg,
+                                                &wid_7,
+                                                ai,
+                                                |a| { a.insert("args".into(), json!(av)); },
                                                 i18n::tr_zh_str("已保存该应用启动参数"),
-                                                "window_manager",
                                                 cx,
                                             );
                                         })),
@@ -3853,100 +3861,73 @@ impl SettingsAppView {
             .unwrap_or(10);
         let mm_en = Self::wm_feature_enabled(wm_dom_snap, "multiMonitor");
 
-        // 按需预先渲染各卡片内部的标准 Schema 行（每项关闭时自动隐藏子配置，页面零冗余）
-        let aot_rows: Vec<AnyElement> = if aot_en {
-            [
-                ("wm-aot-brd", true),
-                ("wm-aot-thick", false),
-                ("wm-aot-col", false),
-            ]
-            .into_iter()
-            .filter_map(|(sid, flat)| {
-                self.render_setting_row_by_id(sid, pal, false, is_narrow, flat, window, cx)
-            })
-            .collect()
-        } else {
-            Vec::new()
-        };
+        let is_adv = matches!(self.view_mode, SettingsViewMode::Advanced);
+        let aot_open = aot_en && self.ui_flags.get("wm_util_exp_aot").copied().unwrap_or(is_adv);
+        let opa_open = opa_en && self.ui_flags.get("wm_util_exp_opa").copied().unwrap_or(is_adv);
+        let altdrag_open =
+            altdrag_en && self.ui_flags.get("wm_util_exp_altdrag").copied().unwrap_or(is_adv);
+        let focus_open =
+            focus_en && self.ui_flags.get("wm_util_exp_focus").copied().unwrap_or(is_adv);
+        let mm_open = mm_en && self.ui_flags.get("wm_util_exp_mm").copied().unwrap_or(is_adv);
+        let altdrag_excl_open = *self.ui_flags.get("wm_altdrag_excl_exp").unwrap_or(&false);
 
-        let opa_rows: Vec<AnyElement> = if opa_en {
-            ["wm-opa-step", "wm-opa-min", "wm-opa-whl"]
-                .into_iter()
-                .filter_map(|sid| {
-                    self.render_setting_row_by_id(sid, pal, false, is_narrow, true, window, cx)
-                })
-                .collect()
-        } else {
-            Vec::new()
+        // 按需预先渲染各卡片内部的标准 Schema 行（手风琴折叠或关闭时零子树开销）
+        let mut build_rows = |open: bool, specs: &[(&str, bool)]| -> Vec<AnyElement> {
+            if !open { return Vec::new(); }
+            specs.iter().filter_map(|&(sid, flat)| self.render_setting_row_by_id(sid, pal, false, is_narrow, flat, window, cx)).collect()
         };
+        let aot_rows = build_rows(aot_open, &[("wm-aot-brd", true), ("wm-aot-thick", false), ("wm-aot-col", false)]);
+        let opa_rows = build_rows(opa_open, &[("wm-opa-step", true), ("wm-opa-min", true), ("wm-opa-whl", true)]);
+        let altdrag_rows = build_rows(altdrag_open, &[("wm-altdrag-mod", true), ("wm-altdrag-snap", true)]);
+        let focus_rows = build_rows(focus_open, &[("wm-focus-thick", true), ("wm-focus-col", true), ("wm-focus-rad", true)]);
+        let mm_rows = build_rows(mm_open, &[("wm-mm-center", true), ("wm-mm-tray", true)]);
 
-        let altdrag_rows: Vec<AnyElement> = if altdrag_en {
-            ["wm-altdrag-mod", "wm-altdrag-snap"]
-                .into_iter()
-                .filter_map(|sid| {
-                    self.render_setting_row_by_id(sid, pal, false, is_narrow, true, window, cx)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let focus_rows: Vec<AnyElement> = if focus_en {
-            ["wm-focus-thick", "wm-focus-col", "wm-focus-rad"]
-                .into_iter()
-                .filter_map(|sid| {
-                    self.render_setting_row_by_id(sid, pal, false, is_narrow, true, window, cx)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let mm_rows: Vec<AnyElement> = if mm_en {
-            ["wm-mm-center", "wm-mm-tray"]
-                .into_iter()
-                .filter_map(|sid| {
-                    self.render_setting_row_by_id(sid, pal, false, is_narrow, true, window, cx)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        // 4.1 窗口置顶 Always on Top
+        // 4.1 窗口置顶 Always on Top（手风琴折叠风格）
         let aot_col_prev = aot_col.clone();
         let aot_col_hex = parse_hex_color(&aot_col).unwrap_or(0x0EA5E9);
         let card_aot = elevated_card(pal)
             .overflow_hidden()
-            .child(wm_feature_header_row(
+            .child(wm_accordion_header_row(
+                "wm-acc-aot",
                 "pin",
                 i18n::tr_zh("窗口置顶 (Always on Top)"),
                 i18n::tr_zh("一键将任意窗口钉在最前方，支持彩色高亮识别边框清晰区分置顶态"),
+                Some(SharedString::from(format!("{} · {}px", aot_col.to_uppercase(), aot_w))),
+                aot_en,
+                aot_open,
+                cx.listener(move |this, _, _, cx| {
+                    this.ui_flags.insert("wm_util_exp_aot".into(), !aot_open);
+                    cx.notify();
+                }),
                 h_dir()
                     .flex_shrink_0()
-                    .flex_wrap()
                     .gap(px(8.0))
                     .items_center()
-                    .child(
-                        std_button("wm-qa-aot", i18n::tr_zh("切换置顶"), BTN_H_COMPACT)
-                            .flex_shrink_0()
-                            .ghost()
-                            .disabled(!aot_en || !exe_available)
-                            .icon(t3k_btn_icon("pin"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.invoke_host_action(
-                                    "windowManager.execAction",
-                                    json!({ "action": "toggle_always_on_top" }),
-                                    i18n::tr_zh_str("已执行窗口置顶切换"),
-                                    cx,
-                                );
-                            })),
-                    )
+                    .when(aot_open, |r| {
+                        r.child(
+                            std_button("wm-qa-aot", i18n::tr_zh("切换置顶"), BTN_H_COMPACT)
+                                .flex_shrink_0()
+                                .ghost()
+                                .disabled(!exe_available)
+                                .icon(t3k_btn_icon("pin"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.invoke_host_action(
+                                        "windowManager.execAction",
+                                        json!({ "action": "toggle_always_on_top" }),
+                                        i18n::tr_zh_str("已执行窗口置顶切换"),
+                                        cx,
+                                    );
+                                })),
+                        )
+                    })
                     .child(
                         Switch::new("wm-util-sw-aot")
                             .checked(aot_en)
                             .disabled(!exe_available)
                             .on_change(cx.listener(|this, v, _, cx| {
+                                if *v {
+                                    this.ui_flags.insert("wm_util_exp_aot".into(), true);
+                                }
                                 this.toggle_wm_schema_switch("wm-aot-en", *v, cx);
                             })),
                     )
@@ -3954,105 +3935,69 @@ impl SettingsAppView {
                 pal,
             ))
             .children(aot_rows)
-            .when(aot_en && aot_show_border, |card| {
-                card.child(
-                    h_dir()
-                        .w_full()
-                        .min_w_0()
-                        .px(px(16.0))
-                        .py(px(10.0))
-                        .border_t_1()
-                        .border_color(pal.divider)
-                        .bg(pal.surface_elevated)
-                        .rounded_b(px(R_CARD - 1.0))
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .child(
-                            h_dir()
-                                .gap(px(7.0))
-                                .items_center()
-                                .flex_1()
-                                .min_w(px(160.0))
-                                .child(
-                                    div()
-                                        .size(px(12.0))
-                                        .flex_shrink_0()
-                                        .rounded(px(99.0))
-                                        .bg(calibrated_rgb(aot_col_hex))
-                                        .border_1()
-                                        .border_color(pal.border_strong),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_start_dir()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(i18n::tr_zh_fmt(
-                                            "当前置顶边框样式：{{color}} · {{width}}px",
-                                            &[
-                                                ("color", &aot_col.to_uppercase()),
-                                                ("width", &aot_w.to_string()),
-                                            ],
-                                        )),
-                                ),
-                        )
-                        .child(
-                            std_button("wm-prev-aot-border", i18n::tr_zh("实时预览置顶边框"), BTN_H_COMPACT)
-                                .flex_shrink_0()
-                                .outline()
-                                .icon(t3k_btn_icon("eye"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.invoke_host_action(
-                                        "windowManager.previewBorderStyle",
-                                        json!({
-                                            "kind": "alwaysOnTop",
-                                            "borderColor": aot_col_prev,
-                                            "borderWidth": aot_w,
-                                        }),
-                                        i18n::tr_zh_str("已在当前窗口实时演示置顶边框效果"),
-                                        cx,
-                                    );
-                                })),
-                        ),
-                )
+            .when(aot_open && aot_show_border, |card| {
+                card.child(wm_border_preview_footer(
+                    "wm-prev-aot-border",
+                    i18n::tr_zh("实时预览置顶边框"),
+                    "eye",
+                    aot_col_hex,
+                    i18n::tr_zh_fmt("当前置顶边框样式：{{color}} · {{width}}px", &[("color", &aot_col.to_uppercase()), ("width", &aot_w.to_string())]),
+                    cx.listener(move |this, _, _, cx| {
+                        this.invoke_host_action(
+                            "windowManager.previewBorderStyle",
+                            json!({ "kind": "alwaysOnTop", "borderColor": aot_col_prev, "borderWidth": aot_w }),
+                            i18n::tr_zh_str("已在当前窗口实时演示置顶边框效果"),
+                            cx,
+                        );
+                    }),
+                    pal,
+                ))
             });
 
-        // 4.2 窗口透明度 Window Opacity
+        // 4.2 窗口透明度 Window Opacity（手风琴折叠风格）
         let card_opacity = elevated_card(pal)
             .overflow_hidden()
-            .child(wm_feature_header_row(
+            .child(wm_accordion_header_row(
+                "wm-acc-opa",
                 "eye",
                 i18n::tr_zh("窗口透明度 (Window Opacity)"),
                 i18n::tr_zh("通过热键或悬停窗口标题栏滚动滚轮，实时调节半透明对比参考"),
+                Some(i18n::t_or("", "已开启", "On")),
+                opa_en,
+                opa_open,
+                cx.listener(move |this, _, _, cx| {
+                    this.ui_flags.insert("wm_util_exp_opa".into(), !opa_open);
+                    cx.notify();
+                }),
                 h_dir()
                     .flex_shrink_0()
-                    .flex_wrap()
                     .gap(px(8.0))
                     .items_center()
-                    .child(
-                        std_button("wm-qa-opareset", i18n::tr_zh("重置透明度"), BTN_H_COMPACT)
-                            .flex_shrink_0()
-                            .ghost()
-                            .disabled(!opa_en || !exe_available)
-                            .icon(t3k_btn_icon("rotate-ccw"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.invoke_host_action(
-                                    "windowManager.execAction",
-                                    json!({ "action": "opacity_reset" }),
-                                    i18n::tr_zh_str("已重置前台窗口不透明度为 100%"),
-                                    cx,
-                                );
-                            })),
-                    )
+                    .when(opa_open, |r| {
+                        r.child(
+                            std_button("wm-qa-opareset", i18n::tr_zh("重置透明度"), BTN_H_COMPACT)
+                                .flex_shrink_0()
+                                .ghost()
+                                .disabled(!exe_available)
+                                .icon(t3k_btn_icon("rotate-ccw"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.invoke_host_action(
+                                        "windowManager.execAction",
+                                        json!({ "action": "opacity_reset" }),
+                                        i18n::tr_zh_str("已重置前台窗口不透明度为 100%"),
+                                        cx,
+                                    );
+                                })),
+                        )
+                    })
                     .child(
                         Switch::new("wm-util-sw-opa")
                             .checked(opa_en)
                             .disabled(!exe_available)
                             .on_change(cx.listener(|this, v, _, cx| {
+                                if *v {
+                                    this.ui_flags.insert("wm_util_exp_opa".into(), true);
+                                }
                                 this.toggle_wm_schema_switch("wm-opa-en", *v, cx);
                             })),
                     )
@@ -4061,66 +4006,89 @@ impl SettingsAppView {
             ))
             .children(opa_rows);
 
-        // 4.3 任意位置拖拽与缩放 Alt-Drag（内嵌排除应用名单）
+        // 4.3 任意位置拖拽与缩放 Alt-Drag（手风琴折叠 + 排除应用名单默认折叠摘要条）
         let alt_excl_add = altdrag_excluded_apps.to_vec();
         let alt_excl_all = altdrag_excluded_apps.to_vec();
         let alt_excl_inp_save = wm_altdrag_excl_inp.clone();
+        let alt_excl_cnt_s = altdrag_excluded_apps.len().to_string();
         let card_altdrag = elevated_card(pal)
             .overflow_hidden()
-            .child(wm_feature_header_row(
+            .child(wm_accordion_header_row(
+                "wm-acc-altdrag",
                 "mouse-pointer-click",
                 i18n::tr_zh("任意位置拖拽与缩放 (Alt-Drag)"),
                 i18n::tr_zh("按住修饰键在窗口任意位置左键拖拽移动，右键从最近边角缩放窗口尺寸"),
+                Some(SharedString::from(super::fmt_bilingual(
+                    "{{count}} 款排除",
+                    "{{count}} excluded",
+                    &[("count", &alt_excl_cnt_s)],
+                ))),
+                altdrag_en,
+                altdrag_open,
+                cx.listener(move |this, _, _, cx| {
+                    this.ui_flags
+                        .insert("wm_util_exp_altdrag".into(), !altdrag_open);
+                    cx.notify();
+                }),
                 Switch::new("wm-util-sw-altdrag")
                     .checked(altdrag_en)
                     .disabled(!exe_available)
                     .on_change(cx.listener(|this, v, _, cx| {
+                        if *v {
+                            this.ui_flags.insert("wm_util_exp_altdrag".into(), true);
+                        }
                         this.toggle_wm_schema_switch("wm-altdrag-en", *v, cx);
                     }))
                     .into_any_element(),
                 pal,
             ))
             .children(altdrag_rows)
-            .when(altdrag_en, |card| {
+            .when(altdrag_open, |card| {
                 card.child(
                     v_flex()
                         .w_full()
                         .min_w_0()
-                        .px(px(16.0))
-                        .py(px(12.0))
                         .border_t_1()
                         .border_color(pal.divider)
-                        .gap(px(10.0))
                         .child(
                             h_dir()
+                                .id("wm-altdrag-excl-toggle")
                                 .w_full()
                                 .min_w_0()
+                                .px(px(16.0))
+                                .py(px(10.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(pal.wash))
                                 .items_center()
                                 .justify_between()
-                                .flex_wrap()
                                 .gap(px(8.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ui_flags
+                                        .insert("wm_altdrag_excl_exp".into(), !altdrag_excl_open);
+                                    cx.notify();
+                                }))
                                 .child(
-                                    v_flex()
+                                    h_dir()
                                         .flex_1()
-                                        .min_w(px(180.0))
-                                        .items_start_dir()
-                                        .gap(px(2.0))
+                                        .min_w_0()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .child(lucide_svg("shield", 14.0).flex_shrink_0().text_color(pal.text_muted))
                                         .child(
                                             div()
-                                                .w_full()
-                                                .text_start_dir()
                                                 .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .child(i18n::tr_zh_fmt(
                                                     "排除应用名单 ({{count}})",
-                                                    &[("count", &altdrag_excluded_apps.len().to_string())],
+                                                    &[("count", &alt_excl_cnt_s)],
                                                 )),
                                         )
                                         .child(
                                             div()
-                                                .w_full()
-                                                .text_start_dir()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
                                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
@@ -4128,125 +4096,58 @@ impl SettingsAppView {
                                         ),
                                 )
                                 .child(
-                                    std_button(
-                                        "wm-altdrag-excl-pick",
-                                        i18n::tr_zh("从屏幕抓取 / 选择应用"),
-                                        BTN_H_COMPACT,
+                                    lucide_svg(
+                                        if altdrag_excl_open { "chevron-up" } else { "chevron-down" },
+                                        14.0,
                                     )
                                     .flex_shrink_0()
-                                    .outline()
-                                    .icon(t3k_btn_icon("crosshair"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_window_picker_modal(
-                                            "wm_altdrag_excl",
-                                            i18n::tr_zh_str("选择 Alt 拖拽排除应用"),
-                                            cx,
-                                        );
-                                    })),
+                                    .text_color(pal.text_muted),
                                 ),
                         )
-                        .child(
-                            h_dir()
-                                .w_full()
-                                .min_w_0()
-                                .items_center()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(180.0))
-                                        .child(t3k_input(wm_altdrag_excl_inp, BTN_H_STANDARD).cleanable(true)),
-                                )
-                                .child(
-                                    std_button("wm-altdrag-excl-add", i18n::tr_zh("添加排除"), BTN_H_STANDARD)
-                                        .flex_shrink_0()
-                                        .outline()
-                                        .icon(t3k_btn_icon("plus"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            let norm = normalize_exe_name(
-                                                &alt_excl_inp_save.read(cx).value(),
-                                            );
-                                            if norm.is_empty() {
-                                                this.toast_text = Some((
-                                                    i18n::tr_zh_str("请输入要排除的进程名（如 blender.exe）"),
-                                                    true,
-                                                ));
-                                                cx.notify();
-                                                return;
-                                            }
-                                            let mut next = alt_excl_add.clone();
-                                            if !next.iter().any(|x| x.eq_ignore_ascii_case(&norm)) {
-                                                next.push(norm);
-                                            }
-                                            alt_excl_inp_save
-                                                .update(cx, |s, cx| s.set_value("", window, cx));
-                                            let dom = this
-                                                .domains
-                                                .entry("window_manager".into())
-                                                .or_insert_with(|| json!({}));
-                                            write_dotted_value(
-                                                dom,
-                                                "settings.altDrag.excludedApps",
-                                                json!(next),
-                                            );
-                                            this.invoke_host_action_and_refresh(
-                                                "windowManager.updateSettings",
-                                                json!({ "settings": { "altDrag": { "excludedApps": next } } }),
-                                                i18n::tr_zh_str("已更新 Alt 拖拽排除应用名单"),
-                                                "window_manager",
-                                                cx,
-                                            );
-                                        })),
-                                ),
-                        )
-                        .when(!altdrag_excluded_apps.is_empty(), |box_col| {
+                        .when(altdrag_excl_open, |box_col| {
                             box_col.child(
-                                h_dir()
+                                v_flex()
                                     .w_full()
                                     .min_w_0()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
-                                    .children(altdrag_excluded_apps.iter().enumerate().map(
-                                        |(i, app)| {
-                                            let app_rm = app.clone();
-                                            let list_now = alt_excl_all.clone();
-                                            h_dir()
-                                                .h(px(26.0))
-                                                .pl(px(if is_rtl() { 4.0 } else { 8.0 }))
-                                                .pr(px(if is_rtl() { 8.0 } else { 4.0 }))
-                                                .gap(px(5.0))
-                                                .items_center()
-                                                .rounded(px(R_CONTROL))
-                                                .bg(pal.surface_elevated)
-                                                .border_1()
-                                                .border_color(pal.border_hairline)
-                                                .child(
-                                                    lucide_svg("shield", 12.0)
-                                                        .flex_shrink_0()
-                                                        .text_color(pal.text_muted),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_primary)
-                                                        .child(ltr_isolate(app)),
-                                                )
-                                                .child(
-                                                    icon_button(
-                                                        SharedString::from(format!(
-                                                            "wm-altdrag-excl-del-{i}"
-                                                        )),
-                                                        "x",
-                                                        i18n::tr_zh("移除排除应用"),
-                                                        20.0,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        let mut next = list_now.clone();
-                                                        next.retain(|x| {
-                                                            !x.eq_ignore_ascii_case(&app_rm)
-                                                        });
+                                    .px(px(16.0))
+                                    .pb(px(12.0))
+                                    .gap(px(10.0))
+                                    .child(
+                                        h_dir()
+                                            .w_full()
+                                            .min_w_0()
+                                            .items_center()
+                                            .flex_wrap()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(180.0))
+                                                    .child(t3k_input(wm_altdrag_excl_inp, BTN_H_STANDARD).cleanable(true)),
+                                            )
+                                            .child(
+                                                std_button("wm-altdrag-excl-add", i18n::tr_zh("添加排除"), BTN_H_STANDARD)
+                                                    .flex_shrink_0()
+                                                    .outline()
+                                                    .icon(t3k_btn_icon("plus"))
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        let norm = normalize_exe_name(
+                                                            &alt_excl_inp_save.read(cx).value(),
+                                                        );
+                                                        if norm.is_empty() {
+                                                            this.toast_text = Some((
+                                                                i18n::tr_zh_str("请输入要排除的进程名（如 blender.exe）"),
+                                                                true,
+                                                            ));
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        let mut next = alt_excl_add.clone();
+                                                        if !next.iter().any(|x| x.eq_ignore_ascii_case(&norm)) {
+                                                            next.push(norm);
+                                                        }
+                                                        alt_excl_inp_save
+                                                            .update(cx, |s, cx| s.set_value("", window, cx));
                                                         let dom = this
                                                             .domains
                                                             .entry("window_manager".into())
@@ -4259,125 +4160,192 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "windowManager.updateSettings",
                                                             json!({ "settings": { "altDrag": { "excludedApps": next } } }),
-                                                            i18n::tr_zh_str("已从 Alt 拖拽排除名单移除该应用"),
+                                                            i18n::tr_zh_str("已更新 Alt 拖拽排除应用名单"),
                                                             "window_manager",
                                                             cx,
                                                         );
                                                     })),
+                                            )
+                                            .child(
+                                                std_button(
+                                                    "wm-altdrag-excl-pick",
+                                                    i18n::tr_zh("从屏幕抓取 / 选择应用"),
+                                                    BTN_H_STANDARD,
                                                 )
-                                        },
-                                    )),
+                                                .flex_shrink_0()
+                                                .outline()
+                                                .icon(t3k_btn_icon("crosshair"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_window_picker_modal(
+                                                        "wm_altdrag_excl",
+                                                        i18n::tr_zh_str("选择 Alt 拖拽排除应用"),
+                                                        cx,
+                                                    );
+                                                })),
+                                            ),
+                                    )
+                                    .when(!altdrag_excluded_apps.is_empty(), |inner| {
+                                        inner.child(
+                                            h_dir()
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap(px(6.0))
+                                                .flex_wrap()
+                                                .children(altdrag_excluded_apps.iter().enumerate().map(
+                                                    |(i, app)| {
+                                                        let app_rm = app.clone();
+                                                        let list_now = alt_excl_all.clone();
+                                                        h_dir()
+                                                            .h(px(26.0))
+                                                            .pl(px(if is_rtl() { 4.0 } else { 8.0 }))
+                                                            .pr(px(if is_rtl() { 8.0 } else { 4.0 }))
+                                                            .gap(px(5.0))
+                                                            .items_center()
+                                                            .rounded(px(R_CONTROL))
+                                                            .bg(pal.surface_elevated)
+                                                            .border_1()
+                                                            .border_color(pal.border_hairline)
+                                                            .child(
+                                                                lucide_svg("shield", 12.0)
+                                                                    .flex_shrink_0()
+                                                                    .text_color(pal.text_muted),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_primary)
+                                                                    .child(ltr_isolate(app)),
+                                                            )
+                                                            .child(
+                                                                icon_button(
+                                                                    SharedString::from(format!(
+                                                                        "wm-altdrag-excl-del-{i}"
+                                                                    )),
+                                                                    "x",
+                                                                    i18n::tr_zh("移除排除应用"),
+                                                                    20.0,
+                                                                )
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    let mut next = list_now.clone();
+                                                                    next.retain(|x| {
+                                                                        !x.eq_ignore_ascii_case(&app_rm)
+                                                                    });
+                                                                    let dom = this
+                                                                        .domains
+                                                                        .entry("window_manager".into())
+                                                                        .or_insert_with(|| json!({}));
+                                                                    write_dotted_value(
+                                                                        dom,
+                                                                        "settings.altDrag.excludedApps",
+                                                                        json!(next),
+                                                                    );
+                                                                    this.invoke_host_action_and_refresh(
+                                                                        "windowManager.updateSettings",
+                                                                        json!({ "settings": { "altDrag": { "excludedApps": next } } }),
+                                                                        i18n::tr_zh_str("已从 Alt 拖拽排除名单移除该应用"),
+                                                                        "window_manager",
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                            )
+                                                    },
+                                                )),
+                                        )
+                                    }),
                             )
                         }),
                 )
             });
 
-        // 4.4 活动窗口焦点高亮边框 Focus Border
+        // 4.4 活动窗口焦点高亮边框 Focus Border（手风琴折叠风格）
         let focus_col_prev = focus_col.clone();
         let focus_col_hex = parse_hex_color(&focus_col).unwrap_or(0x8B5CF6);
         let card_focus = elevated_card(pal)
             .overflow_hidden()
-            .child(wm_feature_header_row(
+            .child(wm_accordion_header_row(
+                "wm-acc-focus",
                 "crosshair",
                 i18n::tr_zh("活动窗口焦点高亮边框 (Focus Border)"),
                 i18n::tr_zh("多屏密集办公时，为当前键盘焦点所在活动窗口绘制清晰克制的强调色外框"),
+                Some(SharedString::from(format!("{} · {}px", focus_col.to_uppercase(), focus_w))),
+                focus_en,
+                focus_open,
+                cx.listener(move |this, _, _, cx| {
+                    this.ui_flags
+                        .insert("wm_util_exp_focus".into(), !focus_open);
+                    cx.notify();
+                }),
                 Switch::new("wm-util-sw-focus")
                     .checked(focus_en)
                     .disabled(!exe_available)
                     .on_change(cx.listener(|this, v, _, cx| {
+                        if *v {
+                            this.ui_flags.insert("wm_util_exp_focus".into(), true);
+                        }
                         this.toggle_wm_schema_switch("wm-focus-en", *v, cx);
                     }))
                     .into_any_element(),
                 pal,
             ))
             .children(focus_rows)
-            .when(focus_en, |card| {
-                card.child(
-                    h_dir()
-                        .w_full()
-                        .min_w_0()
-                        .px(px(16.0))
-                        .py(px(10.0))
-                        .border_t_1()
-                        .border_color(pal.divider)
-                        .bg(pal.surface_elevated)
-                        .rounded_b(px(R_CARD - 1.0))
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .child(
-                            h_dir()
-                                .gap(px(7.0))
-                                .items_center()
-                                .flex_1()
-                                .min_w(px(160.0))
-                                .child(
-                                    div()
-                                        .size(px(12.0))
-                                        .flex_shrink_0()
-                                        .rounded(px(99.0))
-                                        .bg(calibrated_rgb(focus_col_hex))
-                                        .border_1()
-                                        .border_color(pal.border_strong),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_start_dir()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(i18n::tr_zh_fmt(
-                                            "当前焦点边框：{{color}} · {{width}}px · 圆角 {{radius}}px",
-                                            &[
-                                                ("color", &focus_col.to_uppercase()),
-                                                ("width", &focus_w.to_string()),
-                                                ("radius", &focus_rad.to_string()),
-                                            ],
-                                        )),
-                                ),
-                        )
-                        .child(
-                            std_button("wm-prev-focus-border", i18n::tr_zh("实时预览焦点边框"), BTN_H_COMPACT)
-                                .flex_shrink_0()
-                                .outline()
-                                .icon(t3k_btn_icon("sparkles"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.invoke_host_action(
-                                        "windowManager.previewBorderStyle",
-                                        json!({
-                                            "kind": "focus",
-                                            "borderColor": focus_col_prev,
-                                            "borderWidth": focus_w,
-                                            "cornerRadius": focus_rad,
-                                        }),
-                                        i18n::tr_zh_str("已在当前窗口实时演示焦点高亮边框效果"),
-                                        cx,
-                                    );
-                                })),
-                        ),
-                )
+            .when(focus_open, |card| {
+                card.child(wm_border_preview_footer(
+                    "wm-prev-focus-border",
+                    i18n::tr_zh("实时预览焦点边框"),
+                    "sparkles",
+                    focus_col_hex,
+                    i18n::tr_zh_fmt(
+                        "当前焦点边框：{{color}} · {{width}}px · 圆角 {{radius}}px",
+                        &[("color", &focus_col.to_uppercase()), ("width", &focus_w.to_string()), ("radius", &focus_rad.to_string())],
+                    ),
+                    cx.listener(move |this, _, _, cx| {
+                        this.invoke_host_action(
+                            "windowManager.previewBorderStyle",
+                            json!({ "kind": "focus", "borderColor": focus_col_prev, "borderWidth": focus_w, "cornerRadius": focus_rad }),
+                            i18n::tr_zh_str("已在当前窗口实时演示焦点高亮边框效果"),
+                            cx,
+                        );
+                    }),
+                    pal,
+                ))
             });
 
-        // 4.5 多屏协同与托盘收纳 Multi-Monitor & Tray
+        // 4.5 多屏协同与托盘收纳 Multi-Monitor & Tray（手风琴折叠风格）
         let card_mm = elevated_card(pal)
             .overflow_hidden()
-            .child(wm_feature_header_row(
+            .child(wm_accordion_header_row(
+                "wm-acc-mm",
                 "monitor",
                 i18n::tr_zh("多屏协同与托盘收纳 (Multi-Monitor & Tray)"),
                 i18n::tr_zh("新窗口居中于鼠标所在屏、跨屏快速抛窗、任意窗口收纳至托盘以及屏外窗口一键救援"),
+                Some(i18n::t_or("", "4 项快捷操作", "4 quick actions")),
+                mm_en,
+                mm_open,
+                cx.listener(move |this, _, _, cx| {
+                    this.ui_flags.insert("wm_util_exp_mm".into(), !mm_open);
+                    cx.notify();
+                }),
                 Switch::new("wm-util-sw-mm")
                     .checked(mm_en)
                     .disabled(!exe_available)
                     .on_change(cx.listener(|this, v, _, cx| {
+                        if *v {
+                            this.ui_flags.insert("wm_util_exp_mm".into(), true);
+                        }
                         this.toggle_wm_schema_switch("wm-mm-en", *v, cx);
                     }))
                     .into_any_element(),
                 pal,
             ))
             .children(mm_rows)
-            .when(mm_en, |card| {
+            .when(mm_open, |card| {
+                let mm_quick_actions: [(&str, &str, &str, &str, &str); 4] = [
+                    ("wm-qa-nextmon", "移至下一显示器", "monitor", "move_next_monitor", "已将窗口移至下一台显示器"),
+                    ("wm-qa-nextzone", "移至下一分屏分区", "layout-grid", "move_next_zone", "已将窗口移至下一个分屏分区"),
+                    ("wm-qa-rescue", "救援屏外失踪窗口", "rotate-ccw", "rescue_offscreen", "已将全部屏外窗口拉回当前可见显示器"),
+                    ("wm-qa-restore-tray", "还原全部托盘窗口", "app-window", "restore_all_tray", "已还原全部收纳到托盘的窗口"),
+                ];
                 card.child(
                     h_dir()
                         .w_full()
@@ -4388,62 +4356,20 @@ impl SettingsAppView {
                         .border_color(pal.divider)
                         .gap(px(8.0))
                         .flex_wrap()
-                        .child(
-                            std_button("wm-qa-nextmon", i18n::tr_zh("移至下一显示器"), BTN_H_COMPACT)
+                        .children(mm_quick_actions.into_iter().map(|(bid, lbl, ic, act, toast)| {
+                            std_button(bid, i18n::tr_zh(lbl), BTN_H_COMPACT)
                                 .flex_shrink_0()
                                 .outline()
-                                .icon(t3k_btn_icon("monitor"))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .icon(t3k_btn_icon(ic))
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.invoke_host_action(
                                         "windowManager.execAction",
-                                        json!({ "action": "move_next_monitor" }),
-                                        i18n::tr_zh_str("已将窗口移至下一台显示器"),
+                                        json!({ "action": act }),
+                                        i18n::tr_zh_str(toast),
                                         cx,
                                     );
-                                })),
-                        )
-                        .child(
-                            std_button("wm-qa-nextzone", i18n::tr_zh("移至下一分屏分区"), BTN_H_COMPACT)
-                                .flex_shrink_0()
-                                .outline()
-                                .icon(t3k_btn_icon("layout-grid"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.invoke_host_action(
-                                        "windowManager.execAction",
-                                        json!({ "action": "move_next_zone" }),
-                                        i18n::tr_zh_str("已将窗口移至下一个分屏分区"),
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
-                            std_button("wm-qa-rescue", i18n::tr_zh("救援屏外失踪窗口"), BTN_H_COMPACT)
-                                .flex_shrink_0()
-                                .outline()
-                                .icon(t3k_btn_icon("rotate-ccw"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.invoke_host_action(
-                                        "windowManager.execAction",
-                                        json!({ "action": "rescue_offscreen" }),
-                                        i18n::tr_zh_str("已将全部屏外窗口拉回当前可见显示器"),
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
-                            std_button("wm-qa-restore-tray", i18n::tr_zh("还原全部托盘窗口"), BTN_H_COMPACT)
-                                .flex_shrink_0()
-                                .outline()
-                                .icon(t3k_btn_icon("app-window"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.invoke_host_action(
-                                        "windowManager.execAction",
-                                        json!({ "action": "restore_all_tray" }),
-                                        i18n::tr_zh_str("已还原全部收纳到托盘的窗口"),
-                                        cx,
-                                    );
-                                })),
-                        ),
+                                }))
+                        })),
                 )
             });
 

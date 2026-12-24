@@ -68,6 +68,7 @@ struct ClipboardSettings {
     bool hidePinnedInOtherCategories = false;
     bool hideOnBlur = true;
     bool hideOnPaste = true;
+    bool hideOnPin = true;
     bool keepOpenAfterDrag = true;
     bool singleClickPaste = false;
     bool autoFocusSearchOnShow = false;
@@ -386,6 +387,7 @@ public:
             {"hidePinnedInOtherCategories", s.hidePinnedInOtherCategories},
             {"hideOnBlur", s.hideOnBlur},
             {"hideOnPaste", s.hideOnPaste},
+            {"hideOnPin", s.hideOnPin},
             {"dedupEnabled", s.dedupEnabled},
             {"promoteOnPaste", s.promoteOnPaste},
             {"keepOpenAfterDrag", s.keepOpenAfterDrag},

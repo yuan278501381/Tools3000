@@ -510,7 +510,21 @@ impl SettingsAppView {
                 )
             });
 
-        let show_tech_meta = !matches!(self.view_mode, SettingsViewMode::Simple);
+        let show_tech_meta = matches!(self.view_mode, SettingsViewMode::Advanced);
+        let ql_adapters_open = self
+            .ui_flags
+            .get("plg_ql_adapters_open")
+            .copied()
+            .unwrap_or(false);
+        let ql_enabled_cnt = ql_adapters
+            .iter()
+            .filter(|(k, _, default_on)| {
+                self.quicklook_adapters
+                    .get(*k)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(*default_on)
+            })
+            .count();
 
         let mut matched_any = false;
         for (dom_id, dom_title) in domains {
@@ -879,14 +893,84 @@ impl SettingsAppView {
                                             ),
                                     )
                                 })
-                                // QuickLook 8 项场景适配与右键预览入口芯片（模块停用时同步灰显并附因果提示）
+                                // QuickLook 场景适配与右键预览入口芯片（默认折叠为单行摘要条，按需点击展开）
                                 .when(row.norm_id == "quick_look", |col| {
+                                    let count_lbl = fmt_bilingual(
+                                        "{{enabled}}/{{total}} 已启用",
+                                        "{{enabled}}/{{total}} active",
+                                        &[
+                                            ("enabled", &ql_enabled_cnt.to_string()),
+                                            ("total", &ql_adapters.len().to_string()),
+                                        ],
+                                    );
                                     col.child(
                                         v_flex()
                                             .when(is_rtl(), |d| d.pr(px(42.0)))
                                             .when(!is_rtl(), |d| d.pl(px(42.0)))
                                             .gap(px(6.0))
-                                            .when(!row_enabled, |box_c| {
+                                            .child(
+                                                h_dir()
+                                                    .id("ql-adapters-toggle")
+                                                    .px(px(10.0))
+                                                    .py(px(6.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .bg(pal.surface_elevated)
+                                                    .border_1()
+                                                    .border_color(if ql_adapters_open {
+                                                        pal.accent_border
+                                                    } else {
+                                                        pal.border_hairline
+                                                    })
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(px(8.0))
+                                                    .cursor_pointer()
+                                                    .hover(move |s| s.bg(pal.wash).border_color(pal.border_strong))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        let cur = this
+                                                            .ui_flags
+                                                            .get("plg_ql_adapters_open")
+                                                            .copied()
+                                                            .unwrap_or(false);
+                                                        this.ui_flags.insert("plg_ql_adapters_open".into(), !cur);
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        h_dir()
+                                                            .gap(px(6.5))
+                                                            .items_center()
+                                                            .child(lucide_svg("sliders-horizontal", 13.0).text_color(pal.text_secondary))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(pal.text_primary)
+                                                                    .child(fmt_bilingual(
+                                                                        "支持场景与适配 ({{total}})",
+                                                                        "Supported Adapters ({{total}})",
+                                                                        &[("total", &ql_adapters.len().to_string())],
+                                                                    )),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        h_dir()
+                                                            .gap(px(6.0))
+                                                            .items_center()
+                                                            .child(status_pill(
+                                                                if row_enabled { pal.text_secondary } else { pal.text_muted },
+                                                                count_lbl,
+                                                                pal,
+                                                            ))
+                                                            .child(
+                                                                lucide_svg(
+                                                                    if ql_adapters_open { "chevron-up" } else { "chevron-down" },
+                                                                    13.5,
+                                                                )
+                                                                .text_color(pal.text_muted),
+                                                            ),
+                                                    ),
+                                            )
+                                            .when(ql_adapters_open && !row_enabled, |box_c| {
                                                 box_c.child(
                                                     h_dir()
                                                         .gap(px(6.0))
@@ -901,66 +985,62 @@ impl SettingsAppView {
                                                         ),
                                                 )
                                             })
-                                            .child(
-                                                h_dir()
-                                                    .gap(px(6.0))
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                            .text_color(pal.text_muted)
-                                                            .child(i18n::tr_zh_str("场景适配与右键预览：")),
-                                                    )
-                                                    .children(ql_adapters.iter().map(|(k, lbl, default_on)| {
-                                                        let on = self
-                                                            .quicklook_adapters
-                                                            .get(*k)
-                                                            .and_then(Value::as_bool)
-                                                            .unwrap_or(*default_on);
-                                                        let k_str = (*k).to_string();
-                                                        let lbl_str = lbl.clone();
-                                                        crate::ui_primitives::neutral_checkbox_tile(
-                                                            SharedString::from(format!("ql-ad-{k}")),
-                                                            SharedString::from(lbl.clone()),
-                                                            row_enabled && on,
-                                                            !row_enabled,
-                                                            pal,
-                                                        )
-                                                        .when(!row_enabled, |el| {
-                                                            el.tooltip(|w, cx| {
-                                                                    Tooltip::new(
-                                                                        i18n::tr_zh_str("QuickLook 模块已停用，请先启用模块后再调整适配器"),
-                                                                    )
-                                                                    .build(w, cx)
-                                                                })
-                                                        })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            if !row_enabled {
-                                                                this.toast_text = Some((
-                                                                    i18n::tr_zh_str("请先启用「空格快速预览 (QuickLook)」模块"),
-                                                                    true,
-                                                                ));
-                                                                cx.notify();
-                                                                return;
-                                                            }
-                                                            let next_val = !on;
-                                                            if let Some(obj) = this.quicklook_adapters.as_object_mut() {
-                                                                obj.insert(k_str.clone(), json!(next_val));
-                                                            } else {
-                                                                this.quicklook_adapters =
-                                                                    json!({ k_str.clone(): next_val });
-                                                            }
-                                                            this.invoke_host_action_and_refresh(
-                                                                "quicklook.updateSettings",
-                                                                json!({ "adapters": { k_str.clone(): next_val } }),
-                                                                i18n::tr_zh_fmt_str("{{v1}} QuickLook 适配：{{lbl_str}}", &[("v1", &format!("{}", if next_val { i18n::tr_zh_str("已启用") } else { i18n::tr_zh_str("已关闭") })), ("lbl_str", &format!("{}", lbl_str))]),
-                                                                "plugins",
-                                                                cx,
-                                                            );
-                                                        }))
-                                                    })),
-                                            ),
+                                            .when(ql_adapters_open, |box_c| {
+                                                box_c.child(
+                                                    h_dir()
+                                                        .gap(px(6.0))
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .children(ql_adapters.iter().map(|(k, lbl, default_on)| {
+                                                            let on = self
+                                                                .quicklook_adapters
+                                                                .get(*k)
+                                                                .and_then(Value::as_bool)
+                                                                .unwrap_or(*default_on);
+                                                            let k_str = (*k).to_string();
+                                                            let lbl_str = lbl.clone();
+                                                            crate::ui_primitives::neutral_checkbox_tile(
+                                                                SharedString::from(format!("ql-ad-{k}")),
+                                                                SharedString::from(lbl.clone()),
+                                                                row_enabled && on,
+                                                                !row_enabled,
+                                                                pal,
+                                                            )
+                                                            .when(!row_enabled, |el| {
+                                                                el.tooltip(|w, cx| {
+                                                                        Tooltip::new(
+                                                                            i18n::tr_zh_str("QuickLook 模块已停用，请先启用模块后再调整适配器"),
+                                                                        )
+                                                                        .build(w, cx)
+                                                                    })
+                                                            })
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                if !row_enabled {
+                                                                    this.toast_text = Some((
+                                                                        i18n::tr_zh_str("请先启用「空格快速预览 (QuickLook)」模块"),
+                                                                        true,
+                                                                    ));
+                                                                    cx.notify();
+                                                                    return;
+                                                                }
+                                                                let next_val = !on;
+                                                                if let Some(obj) = this.quicklook_adapters.as_object_mut() {
+                                                                    obj.insert(k_str.clone(), json!(next_val));
+                                                                } else {
+                                                                    this.quicklook_adapters =
+                                                                        json!({ k_str.clone(): next_val });
+                                                                }
+                                                                this.invoke_host_action_and_refresh(
+                                                                    "quicklook.updateSettings",
+                                                                    json!({ "adapters": { k_str.clone(): next_val } }),
+                                                                    i18n::tr_zh_fmt_str("{{v1}} QuickLook 适配：{{lbl_str}}", &[("v1", &format!("{}", if next_val { i18n::tr_zh_str("已启用") } else { i18n::tr_zh_str("已关闭") })), ("lbl_str", &format!("{}", lbl_str))]),
+                                                                    "plugins",
+                                                                    cx,
+                                                                );
+                                                            }))
+                                                        })),
+                                                )
+                                            }),
                                     )
                                 })
                                 // 可折叠技术元数据与权限抽屉（Simple 模式默认隐藏）

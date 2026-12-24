@@ -838,44 +838,43 @@ impl SettingsAppView {
                             );
                         })),
                     )
-                    .child(
-                        inset_nav_row(
-                            "about-nav-perf",
-                            "memory-stick",
-                            i18n::t_or("", "内存治理与性能策略", "Memory Governance & Performance"),
-                            i18n::t_or(
-                                "",
-                                "查看实时工作集占用与跨硬件自动回收阈值",
-                                "Inspect live working set & hardware-adaptive reclaim thresholds",
-                            ),
-                            None,
-                            true,
-                            false,
-                            pal,
+                    .when(matches!(self.view_mode, SettingsViewMode::Advanced), |card| {
+                        card.child(
+                            inset_nav_row(
+                                "about-nav-perf",
+                                "memory-stick",
+                                i18n::t_or("", "内存治理与性能策略", "Memory Governance & Performance"),
+                                i18n::t_or(
+                                    "",
+                                    "查看实时工作集占用与跨硬件自动回收阈值",
+                                    "Inspect live working set & hardware-adaptive reclaim thresholds",
+                                ),
+                                None,
+                                true,
+                                false,
+                                pal,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.navigate("performance", None, cx);
+                            })),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.navigate("performance", None, cx);
-                        })),
-                    )
+                    })
                     .child(
-                        inset_nav_row(
+                        collapsible_section_header(
                             "about-toggle-stack",
                             "layers",
                             i18n::t_or("", "技术栈与开源组件", "Tech Stack & Open Source"),
-                            i18n::t_or(
+                            Some(i18n::t_or(
                                 "",
                                 "C++20 · Rust · GPUI 0.3 · ONNX Runtime 等核心架构",
                                 "C++20 · Rust · GPUI 0.3 · ONNX Runtime & core architecture",
-                            ),
-                            Some(if stack_open {
-                                i18n::t_or("", "收起 · 16 项", "Collapse · 16")
-                            } else {
-                                i18n::t_or("", "16 项", "16 items")
-                            }),
-                            true,
-                            false,
+                            )),
+                            Some(i18n::t_or("", "16 项", "16 items")),
+                            stack_open,
                             pal,
                         )
+                        .border_t_1()
+                        .border_color(pal.divider)
                         .on_click(cx.listener(|this, _, _, cx| {
                             let cur = this.ui_flags.get("about_stack_open").copied().unwrap_or(false);
                             this.ui_flags.insert("about_stack_open".into(), !cur);

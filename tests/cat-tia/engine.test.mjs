@@ -35,7 +35,7 @@ import {
   parseTargetTlogInputs,
 } from '../../scripts/cat-tia/discovery.mjs';
 import { scheduleWithResourcePools } from '../../scripts/cat-tia/scheduler.mjs';
-import { killProcessTree, spawnCapture } from '../../scripts/cat-tia/engine.mjs';
+import { killProcessTree, spawnCapture, groupExecutionEntries } from '../../scripts/cat-tia/engine.mjs';
 import { MAX_RECEIPTS_PER_UNIT, RESOURCE_POOL } from '../../scripts/cat-tia/constants.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -725,5 +725,130 @@ test('10. 双仓资产边界静态门禁：精准拦截 docs/images、禁用媒�
     assert.match(badRes.output, /README\.md:1/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('11. 共享会话 E2E 自发现、默认 isolated 兼容、Fail-Closed Harness 依赖绑定与会话分组', () => {
+  const tmp = makeTempDir('e2e_session');
+  try {
+    const harnessPsm1 = path.join(tmp, 'scripts', 'e2e', 'harness', 'T3kE2EHarness.psm1');
+    const runnerPs1 = path.join(tmp, 'scripts', 'e2e', 'harness', 'Run-T3kE2ESession.ps1');
+    writeFile(harnessPsm1, '# harness v1\n');
+    writeFile(runnerPs1, '# runner v1\n');
+
+    // 1. 传统独立脚本（未声明 @t3k-e2e-session）-> 默认必须为 isolated 且不绑定 harness
+    writeFile(
+      path.join(tmp, 'scripts', 'test_legacy_isolated.ps1'),
+      [
+        '# @t3k-e2e-id: legacy-lifecycle',
+        '# @t3k-e2e-tier: release',
+        '# @t3k-e2e-order: 10',
+        'Write-Host "ok"',
+      ].join('\n')
+    );
+
+    // 2. 递归子目录 scripts/e2e/specs/ 中的多领域共享会话 spec
+    writeFile(
+      path.join(tmp, 'scripts', 'e2e', 'specs', 'pin-a.e2e.ps1'),
+      [
+        '# @t3k-e2e-id: pin-alpha',
+        '# @t3k-e2e-session: capture-studio',
+        '# @t3k-e2e-profile: capture-studio',
+        '# @t3k-e2e-tier: release',
+        '# @t3k-e2e-order: 42',
+        'function Invoke-T3kE2ESpec { param($Session) }',
+      ].join('\n')
+    );
+    writeFile(
+      path.join(tmp, 'scripts', 'e2e', 'specs', 'nested', 'pin-b.e2e.ps1'),
+      [
+        '# @t3k-e2e-id: pin-beta',
+        '# @t3k-e2e-session: capture-studio',
+        '# @t3k-e2e-tier: release',
+        '# @t3k-e2e-order: 41',
+        'function Invoke-T3kE2ESpec { param($Session) }',
+      ].join('\n')
+    );
+    writeFile(
+      path.join(tmp, 'scripts', 'e2e', 'specs', 'input-zoom.e2e.ps1'),
+      [
+        '# @t3k-e2e-id: input-zoom',
+        '# @t3k-e2e-session: input-control',
+        '# @t3k-e2e-tier: release',
+        '# @t3k-e2e-order: 26',
+        'function Invoke-T3kE2ESpec { param($Session) }',
+      ].join('\n')
+    );
+
+    // 3. 薄包装器（无 @t3k-e2e-id）绝不能被重复发现
+    writeFile(
+      path.join(tmp, 'scripts', 'test_wrapper_only.ps1'),
+      '# thin wrapper without id\nWrite-Host "delegate"\n'
+    );
+
+    const units = discoverE2eUnits(tmp, {}, new Map());
+    assert.equal(units.length, 4, `应精确发现 4 个 E2E 单元，实际=${units.map((u) => u.id).join(',')}`);
+
+    const legacy = units.find((u) => u.id === 'e2e:legacy-lifecycle');
+    const pinAlpha = units.find((u) => u.id === 'e2e:pin-alpha');
+    const pinBeta = units.find((u) => u.id === 'e2e:pin-beta');
+    const inputZoom = units.find((u) => u.id === 'e2e:input-zoom');
+
+    assert.equal(legacy.e2eSession, 'isolated', '未声明 @t3k-e2e-session 的旧脚本必须默认 isolated');
+    assert.equal(legacy.inputFiles.includes(harnessPsm1), false, 'isolated 脚本不应多余绑定共享 harness');
+
+    assert.equal(pinAlpha.e2eSession, 'capture-studio');
+    assert.equal(pinBeta.e2eSession, 'capture-studio');
+    assert.equal(pinBeta.e2eProfile, 'capture-studio', '省略 @t3k-e2e-profile 时应默认继承 session 名');
+    assert.equal(inputZoom.e2eSession, 'input-control');
+
+    // Fail-Closed 校验：所有共享会话 spec 必须自动绑定 T3kE2EHarness.psm1 与 Run-T3kE2ESession.ps1
+    for (const sharedUnit of [pinAlpha, pinBeta, inputZoom]) {
+      assert.ok(
+        sharedUnit.inputFiles.some((f) => path.resolve(f) === path.resolve(harnessPsm1)),
+        `${sharedUnit.id} 必须 Fail-Closed 纳管 T3kE2EHarness.psm1`
+      );
+      assert.ok(
+        sharedUnit.inputFiles.some((f) => path.resolve(f) === path.resolve(runnerPs1)),
+        `${sharedUnit.id} 必须 Fail-Closed 纳管 Run-T3kE2ESession.ps1`
+      );
+    }
+
+    // 分组逻辑校验：isolated 独立调度，同 session 归并为单批次且批次内按 order 排序
+    const mockEntries = [
+      { unit: legacy, digest: 'd1', envKey: 'e1', fileCount: 1 },
+      { unit: inputZoom, digest: 'd2', envKey: 'e1', fileCount: 3 },
+      { unit: pinAlpha, digest: 'd3', envKey: 'e1', fileCount: 3 },
+      { unit: pinBeta, digest: 'd4', envKey: 'e1', fileCount: 3 },
+    ];
+    const grouped = groupExecutionEntries(mockEntries);
+    assert.equal(grouped.length, 3, '1 个 isolated + 2 个不同 session 应分为 3 个调度项');
+    assert.equal(grouped[0].type, 'single');
+    assert.equal(grouped[0].entry.unit.id, 'e2e:legacy-lifecycle');
+
+    assert.equal(grouped[1].type, 'e2e-session');
+    assert.equal(grouped[1].sessionName, 'input-control');
+    assert.deepEqual(grouped[1].entries.map((e) => e.unit.id), ['e2e:input-zoom']);
+
+    assert.equal(grouped[2].type, 'e2e-session');
+    assert.equal(grouped[2].sessionName, 'capture-studio');
+    assert.deepEqual(
+      grouped[2].entries.map((e) => e.unit.id),
+      ['e2e:pin-beta', 'e2e:pin-alpha'],
+      '同一 session 批次内部必须按 @t3k-e2e-order 升序排列'
+    );
+
+    // 重复 @t3k-e2e-id 必须显式报错拦截，杜绝静默覆盖
+    writeFile(
+      path.join(tmp, 'scripts', 'e2e', 'specs', 'dup.e2e.ps1'),
+      '# @t3k-e2e-id: pin-alpha\n# @t3k-e2e-session: capture-studio\n'
+    );
+    assert.throws(
+      () => discoverE2eUnits(tmp, {}, new Map()),
+      /重复的 @t3k-e2e-id/,
+      '重复 @t3k-e2e-id 必须被 Fail-Closed 拦截'
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
