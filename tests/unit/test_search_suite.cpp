@@ -446,6 +446,12 @@ TEST(SearchServicePortablePathsTest, PortableDataRootRedirectsDbAndHistoryAwayFr
         return s;
     };
 
+    auto toCanonicalLowerPath = [&](const std::filesystem::path& p) {
+        std::error_code canonEc;
+        const std::filesystem::path canonical = std::filesystem::weakly_canonical(p, canonEc);
+        return toLowerAsciiPath((!canonEc && !canonical.empty()) ? canonical.wstring() : p.wstring());
+    };
+
     const std::filesystem::path tempRoot =
         std::filesystem::temp_directory_path() /
         (L"Tools3000_ServicePortablePathTest_" + std::to_wstring(GetCurrentProcessId()) +
@@ -462,26 +468,28 @@ TEST(SearchServicePortablePathsTest, PortableDataRootRedirectsDbAndHistoryAwayFr
         ScopedEnvRestore envGuard(L"TOOLS3000_DATA_ROOT");
         ASSERT_TRUE(SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", tempRoot.c_str()));
 
-        const std::wstring normRoot = toLowerAsciiPath(tempRoot.wstring());
+        // GitHub Runner 等环境 %TEMP% 可能为 8.3 短路径 (RUNNER~1)，而 DatabaseManager::init 会经
+        // GetFinalPathNameByHandleW 规范化为长路径 (runneradmin)；统一按 weakly_canonical 对比。
+        const std::wstring normRoot = toCanonicalLowerPath(tempRoot);
 
         // 1. DatabaseManager 默认路径必须严格落盘在便携数据目录下，绝不落入 systemprofile
         tools3000::service::db::DatabaseManager dbMgr;
         dbMgr.init(L"");
-        const std::wstring resolvedDb = toLowerAsciiPath(dbMgr.getDbPath());
-        EXPECT_NE(resolvedDb.find(normRoot), std::wstring::npos);
+        const std::wstring resolvedDb = toCanonicalLowerPath(dbMgr.getDbPath());
+        EXPECT_NE(resolvedDb.find(normRoot), std::wstring::npos) << "resolvedDb=" << dbMgr.getDbPath().c_str();
         EXPECT_EQ(resolvedDb.find(L"\\system32\\config\\systemprofile\\"), std::wstring::npos);
         EXPECT_TRUE(resolvedDb.ends_with(L"\\tools3000.db"));
 
         // 2. SearchHistoryManager 默认初始化与同用户客户端绑定均落盘到 <portableRoot>\service_user_data
         auto& searchMgr = tools3000::service::db::SearchHistoryManager::instance();
         searchMgr.init(L"");
-        const std::wstring resolvedSearchInit = toLowerAsciiPath(searchMgr.getFilePath());
+        const std::wstring resolvedSearchInit = toCanonicalLowerPath(searchMgr.getFilePath());
         EXPECT_NE(resolvedSearchInit.find(normRoot), std::wstring::npos);
         EXPECT_NE(resolvedSearchInit.find(L"\\service_user_data\\search history.csv"), std::wstring::npos);
         EXPECT_EQ(resolvedSearchInit.find(L"\\system32\\config\\systemprofile\\"), std::wstring::npos);
 
         ASSERT_TRUE(searchMgr.bindClientUserContext(nullptr, /*isSameUserProcessSid=*/true, L""));
-        const std::wstring resolvedSearchBound = toLowerAsciiPath(searchMgr.getFilePath());
+        const std::wstring resolvedSearchBound = toCanonicalLowerPath(searchMgr.getFilePath());
         EXPECT_NE(resolvedSearchBound.find(normRoot), std::wstring::npos);
         EXPECT_NE(resolvedSearchBound.find(L"\\service_user_data\\search history.csv"), std::wstring::npos);
         searchMgr.recordSearch(L"portable_search_probe");
@@ -491,13 +499,13 @@ TEST(SearchServicePortablePathsTest, PortableDataRootRedirectsDbAndHistoryAwayFr
         // 3. RunHistoryManager 默认初始化与同用户客户端绑定均落盘到 <portableRoot>\service_user_data
         auto& runMgr = tools3000::service::db::RunHistoryManager::instance();
         runMgr.init(L"");
-        const std::wstring resolvedRunInit = toLowerAsciiPath(runMgr.getFilePath());
+        const std::wstring resolvedRunInit = toCanonicalLowerPath(runMgr.getFilePath());
         EXPECT_NE(resolvedRunInit.find(normRoot), std::wstring::npos);
         EXPECT_NE(resolvedRunInit.find(L"\\service_user_data\\run history.csv"), std::wstring::npos);
         EXPECT_EQ(resolvedRunInit.find(L"\\system32\\config\\systemprofile\\"), std::wstring::npos);
 
         ASSERT_TRUE(runMgr.bindClientUserContext(nullptr, /*isSameUserProcessSid=*/true, L""));
-        const std::wstring resolvedRunBound = toLowerAsciiPath(runMgr.getFilePath());
+        const std::wstring resolvedRunBound = toCanonicalLowerPath(runMgr.getFilePath());
         EXPECT_NE(resolvedRunBound.find(normRoot), std::wstring::npos);
         EXPECT_NE(resolvedRunBound.find(L"\\service_user_data\\run history.csv"), std::wstring::npos);
         runMgr.recordRun(L"D:\\Portable\\demo.exe");
