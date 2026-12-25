@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "대상 폴더를 찾을 수 없거나 드라이브가 오프라인 상태입니다. 경로를 확인하세요.",
     "errGenericInspectFailed": "대상 폴더를 사용할 수 없습니다. 다른 로컬 폴더를 선택하세요.",
     "errGenericMigrateFailed": "데이터 폴더 전환을 시작하지 못했습니다. 원본 데이터는 100% 그대로 유지됩니다."
+  },
+  "filterBar": {
+    "trigger": "필터",
+    "clearAll": "필터 지우기",
+    "showAll": "모두 보기",
+    "resolvedAlertEmpty": "이 필터의 문제가 모두 해결되었습니다",
+    "filteredEmpty": "현재 필터 조건에 일치하는 항목이 없습니다",
+    "dimStatus": "상태",
+    "dimDomain": "영역",
+    "dimStarred": "즐겨찾기",
+    "allDomains": "모든 영역",
+    "allApps": "모든 앱",
+    "starredOnly": "즐겨찾기만",
+    "pendingRestart": "재시작 필요",
+    "loadError": "로드 오류",
+    "externalConflict": "외부 충돌"
   }
 }

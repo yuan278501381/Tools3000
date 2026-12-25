@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "Không tìm thấy thư mục đích hoặc ổ đĩa đang ngoại tuyến. Vui lòng kiểm tra đường dẫn.",
     "errGenericInspectFailed": "Thư mục đích không khả dụng. Vui lòng chọn thư mục cục bộ khác.",
     "errGenericMigrateFailed": "Không thể bắt đầu đổi thư mục dữ liệu. Dữ liệu gốc vẫn được giữ nguyên 100%."
+  },
+  "filterBar": {
+    "trigger": "Lọc",
+    "clearAll": "Xóa bộ lọc",
+    "showAll": "Hiển thị tất cả",
+    "resolvedAlertEmpty": "Mọi vấn đề trong bộ lọc này đã được xử lý",
+    "filteredEmpty": "Không có mục nào khớp với bộ lọc hiện tại",
+    "dimStatus": "Trạng thái",
+    "dimDomain": "Nhóm chức năng",
+    "dimStarred": "Yêu thích",
+    "allDomains": "Tất cả nhóm",
+    "allApps": "Tất cả ứng dụng",
+    "starredOnly": "Chỉ mục yêu thích",
+    "pendingRestart": "Cần khởi động lại",
+    "loadError": "Lỗi tải",
+    "externalConflict": "Xung đột bên ngoài"
   }
 }

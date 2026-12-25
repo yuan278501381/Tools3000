@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "No se encontró la carpeta de destino o la unidad está sin conexión. Comprueba que la ruta sea accesible.",
     "errGenericInspectFailed": "La carpeta de destino no está disponible. Selecciona otra carpeta local.",
     "errGenericMigrateFailed": "Error al iniciar el cambio de carpeta de datos. Tus datos originales permanecen 100% intactos."
+  },
+  "filterBar": {
+    "trigger": "Filtrar",
+    "clearAll": "Limpiar filtros",
+    "showAll": "Mostrar todo",
+    "resolvedAlertEmpty": "Todos los problemas de este filtro se han resuelto",
+    "filteredEmpty": "Ningún elemento coincide con los filtros actuales",
+    "dimStatus": "Estado",
+    "dimDomain": "Dominio",
+    "dimStarred": "Favoritos",
+    "allDomains": "Todos los dominios",
+    "allApps": "Todas las aplicaciones",
+    "starredOnly": "Solo favoritos",
+    "pendingRestart": "Reinicio necesario",
+    "loadError": "Error de carga",
+    "externalConflict": "Conflicto externo"
   }
 }

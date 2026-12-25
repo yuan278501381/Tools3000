@@ -24,8 +24,9 @@ use tools3000_win32_shell::{
     apply_dwm_surface_backdrop, apply_dwm_surface_backdrop_force, apply_window_rect_two_stage,
     cleanup_dwm_backdrop_cache, force_foreground_window, force_hide_hwnd,
     install_gpui_maximize_backdrop_guard, is_any_mouse_button_down, is_cursor_outside_hwnd,
-    is_hwnd_flagged_full_monitor, probe_windows_gpu_environment, set_window_topmost,
-    window_dpi_scale, DwmBackdropMode, GpuAdapterClass, GpuEnvironmentReport, RenderFallbackPolicy,
+    is_hwnd_flagged_full_monitor, probe_windows_gpu_environment,
+    record_external_dwm_backdrop_mode, set_window_topmost, window_dpi_scale, DwmBackdropMode,
+    GpuAdapterClass, GpuEnvironmentReport, RenderFallbackPolicy,
 };
 use crate::theme_bridge::{
     current_surface_material, desired_gpui_background_appearance,
@@ -319,6 +320,16 @@ pub fn sync_all_app_windows_backdrop(dark: bool, material: SurfaceMaterial) {
     }
     for &popup_title in MATERIAL_POPUP_WINDOW_TITLES {
         let _ = sync_own_popup_backdrop_by_title(popup_title, dark, material);
+    }
+}
+
+/// 当 GPUI 主窗跨「Opaque <-> Translucent」边界直接写入 Win32 `DWMWA_SYSTEMBACKDROP_TYPE` 时，
+/// 同步校准全部已打开主窗的 `dwm_backdrop_cache.mode`，杜绝缓存失步引发的重复写入或材质降级覆盖。
+pub fn record_main_windows_external_dwm_backdrop_mode(mode: DwmBackdropMode) {
+    for &title in MAIN_APP_WINDOW_TITLES {
+        if let Some(hwnd) = find_own_window_by_title(title) {
+            record_external_dwm_backdrop_mode(hwnd, mode);
+        }
     }
 }
 

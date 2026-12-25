@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "Zielordner nicht gefunden oder Laufwerk offline. Bitte prüfen Sie die Erreichbarkeit.",
     "errGenericInspectFailed": "Der Zielordner ist nicht verfügbar. Bitte wählen Sie einen anderen lokalen Ordner.",
     "errGenericMigrateFailed": "Wechsel des Datenordners konnte nicht gestartet werden. Ihre Originaldaten bleiben zu 100% erhalten."
+  },
+  "filterBar": {
+    "trigger": "Filtern",
+    "clearAll": "Filter zurücksetzen",
+    "showAll": "Alle anzeigen",
+    "resolvedAlertEmpty": "Alle Probleme in diesem Filter wurden behoben",
+    "filteredEmpty": "Keine Einträge entsprechen den aktuellen Filtern",
+    "dimStatus": "Status",
+    "dimDomain": "Bereich",
+    "dimStarred": "Favoriten",
+    "allDomains": "Alle Bereiche",
+    "allApps": "Alle Apps",
+    "starredOnly": "Nur Favoriten",
+    "pendingRestart": "Neustart erforderlich",
+    "loadError": "Ladefehler",
+    "externalConflict": "Externer Konflikt"
   }
 }

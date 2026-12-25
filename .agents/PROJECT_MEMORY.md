@@ -6,6 +6,14 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-25] 材质切换零闪烁修复与全站声明式筛选诊断框架 `FacetFilterBar` (`feat/facet-filter-framework-and-zero-flash`)
+- **1. 材质切换瞬闪根因与零闪烁根治 (`theme_bridge.rs`, `win32_shell/chrome.rs`, `window_shell.rs`, `main.rs`)**：
+  - 经字节级比对 `gpui-pre-windows 0.3.16` 与 `gpui_platform_windows 0.3.0`，确认非 GPUI 升级回归；真实根因在于 `sync_main_windows_gpui_background_appearance` 无幂等边界守卫（半透互切仍反复调 `win.set_background_appearance(MicaBackdrop)` 强写 `DWMSBT_MAINWINDOW=2` 造成 DWM 乒乓闪，且绕过 `win32_shell::dwm_backdrop_cache` 导致半透切明暗时亚克力/深层云母被静默降级为云母），以及 `DeferDwmAfterOpaqueFrame` 先调 `SetWindowCompositionAttribute(ACCENT_DISABLED)` 后写 `DWMSBT_NONE`。
+  - **终局修复**：按 `WindowId` 追踪已知 `WindowBackgroundAppearance`，新增纯函数 `should_sync_gpui_background_appearance` 仅在真正跨越 `Opaque <-> !Opaque` 边界时才调用一次 `set_background_appearance`（`MicaAlt` 直映 `MicaAltBackdrop`），半透互切（云母/深层云母/亚克力）与实底互切（瓷纸/暖纸）**0 次 GPUI 重写**；新增 `win32_shell::record_external_dwm_backdrop_mode` + DIP 回调保持 `dwm_backdrop_cache` 单一事实源；`Translucent -> Opaque` 严格按「先 `DWMSBT_NONE` -> 再 `Opaque` -> 仅发生真实跃迁才 `refresh_windows`」收口，保留实底 ClearType 同时消除瞬闪。
+- **2. 全站声明式筛选与异常诊断框架 `FacetFilterBar` (`filter_bar.rs`, `settings_choice_dropdown.rs`, 4 页首批落地 + 16 语种词典)**：
+  - **领域抽象（模式 B · VS Code / Raycast 极致极简）**：提炼纯函数裁决引擎 `resolve_facet_bar_plan` 与 3 种声明式可见性策略（`Always` / `WhenNonEmpty` / `AlertWhenNonEmpty`）：常态无异常且未筛选时 **0 行胶囊墙、0 红点噪音**，仅在工具栏保留 1 枚紧凑「筛选」根级 Portal 下拉（100% 复用 `floating_dropdown` 整行对齐、自动上下翻转、常驻滚槽与 RTL 镜像）；一旦存在真实问题（`内部冲突` / `外部冲突` / `加载异常` / `待重启`）立即按严重度高亮浮现；支持 **Active-Sticky 归零保护 + 统一收口条** 与 **单分桶同义反复自动隐藏**（如全部模块均已启用时自动隐去冗余筛选按钮）。
+  - **OCP 零样板接入**：通过 `SettingsAppView::facet_portal_host`（`FacetPortalHost` + `build_page_facet_bar`），现有与未来任何新设置页均无需修改 `settings_view.rs`，数行声明即可全量接入。首批已落地迁移 **快捷键一览 (`hotkeys.rs`)、功能模块 (`plugins.rs`)、截图历史 (`capture_history.rs`)、鼠标手势规则 (`gesture_rules.rs` / `gesture_shapes.rs`)**，同步全量 16 语种 `filterBar.*` 词典并通过 `tools3000_win32_shell` (25/25)、`tools3000_gpui_host` (391/391)、10 重静态门禁与 150% HiDPI 实机截屏验证。
+
 ### [2026-12-25] GPUI 阶段 1 稳定主线升级：`gpui-kit 1.1.0` + 官方独立 `gpui 0.3.0` (`chore/upgrade-gpui-kit-1-1`)
 - **1. 升级动因与路线权衡（阶段 1 官方主线先行，阶段 2 数据驱动再评估 `gpui-fast`）**：
   - `gpui-pre` 快照在 `0.3.16` 正式停更；`gpui-kit 1.0/1.1` 进入 SemVer 1.x 稳定期并将默认后端切换至 Zed 官方独立 crate `gpui =0.3.0` + `gpui_platform =0.3.0`（在 `default-features = false` 下沿用兼容性特性名 `"gpui-pre"` 路由至官方 `gpui 0.3.0`，零额外 `x11`/`web-threads` 依赖，且 `build.rs` 原本未嵌 `RT_MANIFEST`，0 `CVT1100` 冲突）。

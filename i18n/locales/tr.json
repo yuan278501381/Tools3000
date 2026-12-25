@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "Hedef klasör bulunamadı veya sürücü çevrimdışı. Yolun erişilebilir olduğunu doğrulayın.",
     "errGenericInspectFailed": "Hedef klasör kullanılamıyor. Lütfen başka bir yerel klasör seçin.",
     "errGenericMigrateFailed": "Veri dizini değişikliği başlatılamadı. Özgün verileriniz %100 korunmaktadır."
+  },
+  "filterBar": {
+    "trigger": "Filtrele",
+    "clearAll": "Filtreleri temizle",
+    "showAll": "Tümünü göster",
+    "resolvedAlertEmpty": "Bu filtredeki tüm sorunlar çözüldü",
+    "filteredEmpty": "Mevcut filtrelerle eşleşen öğe yok",
+    "dimStatus": "Durum",
+    "dimDomain": "Alan",
+    "dimStarred": "Favoriler",
+    "allDomains": "Tüm alanlar",
+    "allApps": "Tüm uygulamalar",
+    "starredOnly": "Yalnızca favoriler",
+    "pendingRestart": "Yeniden başlatma gerekli",
+    "loadError": "Yükleme hatası",
+    "externalConflict": "Harici çakışma"
   }
 }

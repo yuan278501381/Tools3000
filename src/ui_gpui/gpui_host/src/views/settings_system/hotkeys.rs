@@ -2,6 +2,9 @@
 // settings_system/hotkeys.rs — 快捷键中心与功能内上下文快捷键工作台 (hotkeys)
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::rc::Rc;
+
+use crate::filter_bar::{FacetBarMode, FacetDimensionSpec, FacetOptionSpec, FacetTone};
 use super::*;
 
 /// 将 HotkeyDomainSpec.icon 映射为 assets_icons.rs 真实内置图标名
@@ -189,15 +192,102 @@ impl SettingsAppView {
         let cnt_unbound = all_hk_rows.iter().filter(|r| r.shortcut.is_empty()).count();
         let cnt_contextual = 7usize;
 
-        let health_pills: Vec<(&'static str, String, Hsla)> = vec![
-            ("all", i18n::tr_zh_fmt_str("全部 ({{count}})", &[("count", &format!("{}", cnt_all_global + cnt_contextual))]), pal.accent),
-            ("active", i18n::tr_zh_fmt_str("生效中 ({{cnt_active}})", &[("cnt_active", &format!("{}", cnt_active))]), pal.success),
-            ("session_only", i18n::tr_zh_fmt_str("仅会话生效 ({{cnt_session}})", &[("cnt_session", &format!("{}", cnt_session))]), pal.warning),
-            ("conflict_internal", i18n::tr_zh_fmt_str("内部冲突 ({{cnt_conf_int}})", &[("cnt_conf_int", &format!("{}", cnt_conf_int))]), pal.danger),
-            ("conflict_external", i18n::tr_zh_fmt_str("外部冲突 ({{cnt_conf_ext}})", &[("cnt_conf_ext", &format!("{}", cnt_conf_ext))]), pal.danger),
-            ("unbound", i18n::tr_zh_fmt_str("未绑定 ({{cnt_unbound}})", &[("cnt_unbound", &format!("{}", cnt_unbound))]), pal.text_muted),
-            ("contextual", i18n::tr_zh_fmt_str("功能内快捷键 ({{cnt_contextual}})", &[("cnt_contextual", &format!("{}", cnt_contextual))]), pal.accent),
+        // 按 7 域统计实时条数（全局热键 + 同域功能内快捷键）
+        let mut domain_counts: HashMap<&'static str, usize> = HashMap::new();
+        for (dom_spec, rows) in group_hotkey_names(&all_hk_rows, |r| &r.raw_name) {
+            *domain_counts.entry(hotkey_domain_key(dom_spec.id)).or_insert(0) += rows.len();
+        }
+        for dk in ["core", "pin_ocr", "pin_ocr", "pin_ocr", "dialog", "dialog", "dialog"] {
+            *domain_counts.entry(dk).or_insert(0) += 1;
+        }
+
+        let mut domain_options = vec![FacetOptionSpec::always(
+            "all",
+            i18n::t_or("filterBar.allDomains", "全部功能域", "All domains"),
+            Some(cnt_all_global + cnt_contextual),
+        )];
+        for spec in HOTKEY_DOMAIN_SPECS {
+            let dk = hotkey_domain_key(spec.id);
+            let cnt = domain_counts.get(dk).copied().unwrap_or(0);
+            domain_options.push(FacetOptionSpec::when_non_empty(
+                dk,
+                i18n::t_or("", spec.title_zh, spec.title_en),
+                cnt,
+            ));
+        }
+
+        let facet_dims = vec![
+            FacetDimensionSpec::new(
+                "health",
+                i18n::t_or("filterBar.dimStatus", "状态", "Status"),
+                "all",
+                health_filter.clone(),
+                vec![
+                    FacetOptionSpec::always(
+                        "all",
+                        i18n::tr_zh("全部"),
+                        Some(cnt_all_global + cnt_contextual),
+                    ),
+                    FacetOptionSpec::alert(
+                        "conflict_internal",
+                        i18n::tr_zh("内部冲突"),
+                        cnt_conf_int,
+                        FacetTone::Danger,
+                    ),
+                    FacetOptionSpec::alert(
+                        "conflict_external",
+                        i18n::t_or("filterBar.externalConflict", "外部冲突", "External conflict"),
+                        cnt_conf_ext,
+                        FacetTone::Danger,
+                    ),
+                    FacetOptionSpec::when_non_empty("active", i18n::tr_zh("生效中"), cnt_active),
+                    FacetOptionSpec::when_non_empty(
+                        "session_only",
+                        i18n::tr_zh("仅会话生效"),
+                        cnt_session,
+                    )
+                    .with_tone(FacetTone::Warning),
+                    FacetOptionSpec::when_non_empty("unbound", i18n::tr_zh("未绑定"), cnt_unbound),
+                    FacetOptionSpec::when_non_empty(
+                        "contextual",
+                        i18n::tr_zh("功能内快捷键"),
+                        cnt_contextual,
+                    ),
+                ],
+            ),
+            FacetDimensionSpec::new(
+                "domain",
+                i18n::t_or("filterBar.dimDomain", "功能域", "Domain"),
+                "all",
+                self.hotkey_filter_domain,
+                domain_options,
+            ),
         ];
+
+        let mut facet_ui = self.build_page_facet_bar(
+            "hotkeys",
+            facet_dims,
+            FacetBarMode::ExceptionOnlyWithMenu,
+            BTN_H_COMPACT,
+            pal,
+            cx,
+            Rc::new(|dim_id, val, this, _window, cx| {
+                match dim_id {
+                    "health" => {
+                        this.ui_strings.insert("hk_health_filter".into(), val);
+                    }
+                    "domain" => {
+                        this.hotkey_filter_domain = HOTKEY_DOMAIN_SPECS
+                            .iter()
+                            .map(|s| hotkey_domain_key(s.id))
+                            .find(|&k| k == val.as_str())
+                            .unwrap_or("all");
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            }),
+        );
 
         // 过滤全局热键并按 SSOT 7 域分组
         let filtered_hk: Vec<HotkeyRowData> = all_hk_rows
@@ -226,7 +316,7 @@ impl SettingsAppView {
 
         let mut root = v_flex()
             .gap(px(14.0))
-            // 1. 顶部搜索与全局操作条
+            // 1. 顶部搜索 + 极简「筛选」Portal 下拉 + 全局操作条（常态 0 胶囊墙，问题出现自动浮现）
             .child(
                 h_dir()
                     .items_center()
@@ -234,11 +324,19 @@ impl SettingsAppView {
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(
-                        div()
+                        h_dir()
                             .flex_1()
                             .min_w(px(220.0))
-                            .max_w(px(380.0))
-                            .child(t3k_input(&search_inp, BTN_H_COMPACT).cleanable(true)),
+                            .max_w(px(460.0))
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(180.0))
+                                    .child(t3k_input(&search_inp, BTN_H_COMPACT).cleanable(true)),
+                            )
+                            .when_some(facet_ui.trigger.take(), |bar, el| bar.child(el)),
                     )
                     .child(
                         h_dir()
@@ -272,80 +370,8 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 2. 7 维可点击健康统计筛选胶囊条
-            .child(
-                h_dir()
-                    .gap(px(6.0))
-                    .flex_wrap()
-                    .children(health_pills.into_iter().map(|(fid, lbl, dot_col)| {
-                        let active = health_filter == fid;
-                        let next_f = fid.to_string();
-                        h_dir()
-                            .id(SharedString::from(format!("hk-health-{fid}")))
-                            .h(crate::typography::spx(BTN_H_COMPACT))
-                            .px(crate::typography::spx(11.0))
-                            .rounded(px(999.0))
-                            .gap(px(6.0))
-                            .items_center()
-                            .cursor_pointer()
-                            .bg(if active { pal.surface_bg } else { pal.surface_elevated })
-                            .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
-                            .when(!active, |el| {
-                                el.border_1()
-                                    .border_color(pal.border_hairline)
-                                    .hover(move |s| s.bg(pal.wash))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ui_strings.insert("hk_health_filter".into(), next_f.clone());
-                                cx.notify();
-                            }))
-                            .child(div().size(px(6.5)).rounded(px(999.0)).bg(dot_col))
-                            .child(
-                                div()
-                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                    .font_weight(if active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(if active { pal.accent_text } else { pal.text_secondary })
-                                    .child(lbl),
-                            )
-                    })),
-            );
-
-        // 3. 7 域快速跳转分段条（同步联动全局快捷键与下方功能内上下文快捷键）
-        root = root.child(
-            h_dir()
-                .gap(px(5.0))
-                .flex_wrap()
-                .child(
-                    selectable_chip(
-                        "hk-dom-all",
-                        i18n::tr_zh_str("全部 7 域"),
-                        self.hotkey_filter_domain == "all",
-                        pal,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.hotkey_filter_domain = "all";
-                        cx.notify();
-                    })),
-                )
-                .children(HOTKEY_DOMAIN_SPECS.iter().map(|spec| {
-                    let dk = hotkey_domain_key(spec.id);
-                    let active = self.hotkey_filter_domain == dk;
-                    selectable_chip(
-                        SharedString::from(format!("hk-dom-{dk}")),
-                        i18n::t_or_str("", spec.title_zh, spec.title_en),
-                        active,
-                        pal,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.hotkey_filter_domain = dk;
-                        cx.notify();
-                    }))
-                })),
-        );
+            // 2. 按需浮现的异常诊断与当前激活筛选条（常态健康且未筛选时 0 像素隐身）
+            .when_some(facet_ui.signal_strip.take(), |col, el| col.child(el));
 
         // 4. 7 域有序分组全局热键卡片（自然流式随外层主页面滚动，无固定高度二次滚动框）
         if health_filter != "contextual" {
@@ -677,17 +703,21 @@ impl SettingsAppView {
             }
 
             if rendered_groups == 0 {
-                root = root.child(
-                    elevated_card(pal)
-                        .p(px(24.0))
-                        .items_center()
-                        .child(
-                            div()
-                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                .text_color(pal.text_muted)
-                                .child(i18n::tr_zh_str("当前筛选条件下暂无匹配的全局快捷键")),
-                        ),
-                );
+                if facet_ui.plan.active_filter_count > 0 && query.is_empty() {
+                    root = root.child(facet_ui.render_empty_banner(pal));
+                } else {
+                    root = root.child(
+                        elevated_card(pal)
+                            .p(px(24.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                    .text_color(pal.text_muted)
+                                    .child(i18n::tr_zh_str("当前筛选条件下暂无匹配的全局快捷键")),
+                            ),
+                    );
+                }
             }
         }
 

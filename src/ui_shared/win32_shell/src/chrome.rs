@@ -1766,6 +1766,21 @@ pub fn cleanup_dwm_backdrop_cache(hwnd: HWND) {
     set_hwnd_full_monitor_covered(hwnd, false);
 }
 
+/// 同步校准每 HWND DWM 缓存中的 `mode` 字段（不重置 `dark` / `zero_margins` 初始化态）：
+/// 当外部框架（如 GPUI `set_background_appearance`）直接向 Win32 写入 `DWMWA_SYSTEMBACKDROP_TYPE` 时调用，
+/// 既防止紧随其后的 `apply_dwm_surface_backdrop` 对相同材质重复写入（引发双写闪烁），
+/// 也防止目标为亚克力 (`Acrylic`) 而 GPUI 写了云母 (`Mica`) 时缓存误判一致而漏写亚克力。
+pub fn record_external_dwm_backdrop_mode(hwnd: HWND, mode: DwmBackdropMode) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    if let Ok(mut map) = dwm_backdrop_cache().lock() {
+        if let Some(state) = map.get_mut(&(hwnd.0 as isize)) {
+            state.mode = mode;
+        }
+    }
+}
+
 /// 查询指定 HWND 当前是否处于有效的 Win11 硬件半透材质态 (`Mica` / `MicaAlt` / `Acrylic`)
 pub fn has_active_translucent_backdrop(hwnd: HWND) -> bool {
     if hwnd.0.is_null() {

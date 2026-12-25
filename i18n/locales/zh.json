@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "未找到目标目录或目标磁盘已离线，请确认路径可用",
     "errGenericInspectFailed": "目标目录不可用，请选择其他本地文件夹",
     "errGenericMigrateFailed": "启动数据目录切换失败，原数据 100% 保留不受影响"
+  },
+  "filterBar": {
+    "trigger": "筛选",
+    "clearAll": "清除筛选",
+    "showAll": "查看全部",
+    "resolvedAlertEmpty": "该类异常已全部处理完成",
+    "filteredEmpty": "当前筛选条件下暂无匹配项",
+    "dimStatus": "状态",
+    "dimDomain": "功能域",
+    "dimStarred": "收藏",
+    "allDomains": "全部功能域",
+    "allApps": "全部应用",
+    "starredOnly": "仅收藏",
+    "pendingRestart": "待重启",
+    "loadError": "加载异常",
+    "externalConflict": "外部冲突"
   }
 }

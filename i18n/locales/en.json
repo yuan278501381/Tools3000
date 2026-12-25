@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "Target folder not found or drive is offline. Please verify the path is accessible.",
     "errGenericInspectFailed": "The selected target folder is unavailable. Please choose another local folder.",
     "errGenericMigrateFailed": "Failed to start switching the data directory. Your original data remains 100% intact."
+  },
+  "filterBar": {
+    "trigger": "Filter",
+    "clearAll": "Clear filters",
+    "showAll": "Show all",
+    "resolvedAlertEmpty": "All issues in this filter have been resolved",
+    "filteredEmpty": "No items match the current filters",
+    "dimStatus": "Status",
+    "dimDomain": "Domain",
+    "dimStarred": "Favorites",
+    "allDomains": "All domains",
+    "allApps": "All apps",
+    "starredOnly": "Starred only",
+    "pendingRestart": "Restart required",
+    "loadError": "Load error",
+    "externalConflict": "External conflict"
   }
 }

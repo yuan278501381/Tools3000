@@ -2,6 +2,9 @@
 // settings_media/capture_history.rs — 截图历史缩略图网格与多维筛选工作台 (history)
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::rc::Rc;
+
+use crate::filter_bar::{FacetBarMode, FacetDimensionSpec, FacetOptionSpec};
 use super::*;
 
 /// 截图历史条目元数据视图（统一解析 id / 尺寸 / 路径 / 来源应用 / 窗口标题 / 收藏态）
@@ -277,22 +280,68 @@ impl SettingsAppView {
         .collect();
 
         let cols: usize = if is_narrow { 2 } else { 3 };
-        let total_cnt_s = total_cnt.to_string();
-        let starred_cnt_s = starred_cnt.to_string();
-        let tab_all_lbl = fmt_bilingual(
-            "全部 ({{count}})",
-            "All ({{count}})",
-            &[("count", total_cnt_s.as_str())],
-        );
-        let tab_starred_lbl = fmt_bilingual(
-            "仅收藏 ({{count}})",
-            "Starred ({{count}})",
-            &[("count", starred_cnt_s.as_str())],
+        let mut app_options = vec![FacetOptionSpec::always(
+            "",
+            i18n::t_or("filterBar.allApps", "全部应用", "All apps"),
+            None,
+        )];
+        for (app_name, cnt) in &source_apps {
+            app_options.push(
+                FacetOptionSpec::when_non_empty(
+                    app_name.clone(),
+                    SharedString::from(app_name.clone()),
+                    *cnt,
+                )
+                .with_icon("app-window"),
+            );
+        }
+        let history_facet_ui = self.build_page_facet_bar(
+            "capture_history",
+            vec![
+                FacetDimensionSpec::new(
+                    "starred",
+                    i18n::t_or("filterBar.dimStarred", "收藏", "Favorites"),
+                    "all",
+                    if self.history_starred_only { "starred" } else { "all" },
+                    vec![
+                        FacetOptionSpec::always("all", i18n::tr_zh("全部"), Some(total_cnt)),
+                        FacetOptionSpec::when_non_empty(
+                            "starred",
+                            i18n::t_or("filterBar.starredOnly", "仅收藏", "Starred only"),
+                            starred_cnt,
+                        )
+                        .with_icon("star"),
+                    ],
+                ),
+                FacetDimensionSpec::new(
+                    "app",
+                    i18n::tr_zh("来源应用"),
+                    "",
+                    effective_app_filter.clone(),
+                    app_options,
+                ),
+            ],
+            FacetBarMode::ExceptionOnlyWithMenu,
+            BTN_H_STANDARD,
+            pal,
+            cx,
+            Rc::new(|dim_id, val, this, _window, cx| {
+                match dim_id {
+                    "starred" => {
+                        this.history_starred_only = val == "starred";
+                    }
+                    "app" => {
+                        this.history_app_filter = val;
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            }),
         );
 
         v_flex()
             .gap(px(12.0))
-            // 顶部高级筛选工具栏：搜索 + 全部/仅收藏分段切换 + 刷新/清空
+            // 顶部极简筛选工具栏：搜索 + 统一「筛选」Portal 下拉（收藏/来源应用）+ 刷新/清空
             .child(
                 h_dir()
                     .w_full()
@@ -312,40 +361,7 @@ impl SettingsAppView {
                                 .cleanable(true),
                             ),
                     )
-                    .child(
-                        segmented_track(pal)
-                            .flex_shrink_0()
-                            .child(
-                                segmented_item(
-                                    "hist-seg-all",
-                                    tab_all_lbl,
-                                    !self.history_starred_only,
-                                    26.0,
-                                    pal,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.history_starred_only {
-                                        this.history_starred_only = false;
-                                        cx.notify();
-                                    }
-                                })),
-                            )
-                            .child(
-                                segmented_item(
-                                    "hist-seg-starred",
-                                    tab_starred_lbl,
-                                    self.history_starred_only,
-                                    26.0,
-                                    pal,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if !this.history_starred_only {
-                                        this.history_starred_only = true;
-                                        cx.notify();
-                                    }
-                                })),
-                            ),
-                    )
+                    .when_some(history_facet_ui.trigger, |bar, el| bar.child(el))
                     .child(
                         std_button("hist-refresh", i18n::tr_zh_str("刷新历史"), BTN_H_STANDARD)
                             .outline()
@@ -376,118 +392,8 @@ impl SettingsAppView {
                             })),
                     ),
             )
-            // 来源应用动态过滤芯片条（仅当历史中存在至少 1 条非空 sourceApp 时显现）
-            .when(!source_apps.is_empty(), |col| {
-                let all_apps_active = effective_app_filter.is_empty();
-                col.child(
-                    h_dir()
-                        .w_full()
-                        .min_w_0()
-                        .gap(px(6.0))
-                        .flex_wrap()
-                        .items_center()
-                        .child(
-                            h_dir()
-                                .flex_shrink_0()
-                                .gap(px(4.5))
-                                .items_center()
-                                .child(lucide_svg("app-window", 12.5).text_color(pal.text_muted))
-                                .child(
-                                    div()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .child(i18n::t_or("", "来源应用", "Source App")),
-                                ),
-                        )
-                        .child(
-                            selectable_chip(
-                                "hist-app-all",
-                                i18n::t_or_str("", "全部应用", "All Apps"),
-                                all_apps_active,
-                                pal,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if !this.history_app_filter.is_empty() {
-                                    this.history_app_filter.clear();
-                                    cx.notify();
-                                }
-                            })),
-                        )
-                        .children(source_apps.iter().enumerate().map(|(ai, (app_name, cnt))| {
-                            let active = !all_apps_active
-                                && effective_app_filter.eq_ignore_ascii_case(app_name);
-                            let app_target = app_name.clone();
-                            let chip_lbl = format!("{app_name} ({cnt})");
-                            h_dir()
-                                .id(SharedString::from(format!("hist-app-{ai}")))
-                                .h(crate::typography::spx(BTN_H_COMPACT))
-                                .max_w_full()
-                                .overflow_hidden()
-                                .px(px(9.0))
-                                .rounded(px(R_CONTROL))
-                                .gap(px(5.5))
-                                .items_center()
-                                .cursor_pointer()
-                                .bg(if active {
-                                    pal.surface_bg
-                                } else {
-                                    pal.control_track
-                                })
-                                .border_1()
-                                .border_color(if active {
-                                    pal.accent_border
-                                } else {
-                                    pal.border_hairline
-                                })
-                                .when(!active, |el| {
-                                    el.hover(move |s| {
-                                        s.bg(pal.surface_elevated)
-                                            .border_color(pal.border_subtle)
-                                            .text_color(pal.text_primary)
-                                    })
-                                })
-                                .child(app_icon_badge(
-                                    get_cached_process_icon(app_name),
-                                    "app-window",
-                                    14.0,
-                                    if active { pal.accent_text } else { pal.text_muted },
-                                ))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(if active {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(if active {
-                                            pal.text_primary
-                                        } else {
-                                            pal.text_secondary
-                                        })
-                                        .child(chip_lbl),
-                                )
-                                .when(active, |el| {
-                                    el.child(
-                                        lucide_svg("check", 11.5)
-                                            .flex_shrink_0()
-                                            .text_color(pal.accent_text),
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.history_app_filter.eq_ignore_ascii_case(&app_target) {
-                                        this.history_app_filter.clear();
-                                    } else {
-                                        this.history_app_filter = app_target.clone();
-                                    }
-                                    cx.notify();
-                                }))
-                        })),
-                )
-            })
+            // 按需浮现当前激活的收藏/来源应用可关闭筛选 Chip（常态 0 行噪音）
+            .when_some(history_facet_ui.signal_strip, |col, el| col.child(el))
             // 方案 B2 因果引导卡：
             // 1) 当「自动复制」与「自动保存」均关闭且历史为空时：说明常规确认截图不会记入历史，提供一键开启；
             // 2) 当至少开启一项输出但关闭了「重启后保留截图历史」时：说明当前为纯内存暂存模式（退出不留磁盘缓存），提供一键开启持久化。

@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "لم يتم العثور على المجلد الوجهة أو أن القرص غير متصل. تحقق من توفر المسار.",
     "errGenericInspectFailed": "المجلد الوجهة غير متاح. يرجى اختيار مجلد محلي آخر.",
     "errGenericMigrateFailed": "فشل بدء تبديل مجلد البيانات. بياناتك الأصلية محفوظة بالكامل بنسبة 100%."
+  },
+  "filterBar": {
+    "trigger": "تصفية",
+    "clearAll": "مسح عوامل التصفية",
+    "showAll": "عرض الكل",
+    "resolvedAlertEmpty": "تم حل جميع المشكلات في عامل التصفية هذا",
+    "filteredEmpty": "لا توجد عناصر تطابق عوامل التصفية الحالية",
+    "dimStatus": "الحالة",
+    "dimDomain": "النطاق",
+    "dimStarred": "المفضلة",
+    "allDomains": "جميع النطاقات",
+    "allApps": "جميع التطبيقات",
+    "starredOnly": "المفضلة فقط",
+    "pendingRestart": "يلزم إعادة التشغيل",
+    "loadError": "خطأ في التحميل",
+    "externalConflict": "تعارض خارجي"
   }
 }

@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "Dossier cible introuvable ou lecteur hors ligne. Vérifiez l'accessibilité du chemin.",
     "errGenericInspectFailed": "Le dossier cible est indisponible. Choisissez un autre dossier local.",
     "errGenericMigrateFailed": "Échec du lancement du changement de dossier. Vos données d'origine restent intactes à 100%."
+  },
+  "filterBar": {
+    "trigger": "Filtrer",
+    "clearAll": "Effacer les filtres",
+    "showAll": "Tout afficher",
+    "resolvedAlertEmpty": "Tous les problèmes de ce filtre ont été résolus",
+    "filteredEmpty": "Aucun élément ne correspond aux filtres actuels",
+    "dimStatus": "Statut",
+    "dimDomain": "Domaine",
+    "dimStarred": "Favoris",
+    "allDomains": "Tous les domaines",
+    "allApps": "Toutes les applications",
+    "starredOnly": "Favoris uniquement",
+    "pendingRestart": "Redémarrage requis",
+    "loadError": "Erreur de chargement",
+    "externalConflict": "Conflit externe"
   }
 }

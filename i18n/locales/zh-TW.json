@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "找不到目標目錄或目標磁碟已離線，請確認路徑可用",
     "errGenericInspectFailed": "目標目錄無法使用，請選擇其他本機資料夾",
     "errGenericMigrateFailed": "啟動資料目錄切換失敗，原始資料 100% 保留不受影響"
+  },
+  "filterBar": {
+    "trigger": "篩選",
+    "clearAll": "清除篩選",
+    "showAll": "檢視全部",
+    "resolvedAlertEmpty": "該類異常已全部處理完成",
+    "filteredEmpty": "目前篩選條件下暫無符合項目",
+    "dimStatus": "狀態",
+    "dimDomain": "功能域",
+    "dimStarred": "收藏",
+    "allDomains": "全部功能域",
+    "allApps": "全部應用程式",
+    "starredOnly": "僅收藏",
+    "pendingRestart": "待重新啟動",
+    "loadError": "載入異常",
+    "externalConflict": "外部衝突"
   }
 }

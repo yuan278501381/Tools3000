@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "Nie znaleziono katalogu docelowego lub dysk jest offline. Sprawdź dostępność ścieżki.",
     "errGenericInspectFailed": "Katalog docelowy jest niedostępny. Wybierz inny folder lokalny.",
     "errGenericMigrateFailed": "Nie udało się rozpocząć zmiany katalogu danych. Oryginalne dane pozostają w 100% zachowane."
+  },
+  "filterBar": {
+    "trigger": "Filtruj",
+    "clearAll": "Wyczyść filtry",
+    "showAll": "Pokaż wszystko",
+    "resolvedAlertEmpty": "Wszystkie problemy w tym filtrze zostały rozwiązane",
+    "filteredEmpty": "Brak elementów pasujących do bieżących filtrów",
+    "dimStatus": "Status",
+    "dimDomain": "Obszar",
+    "dimStarred": "Ulubione",
+    "allDomains": "Wszystkie obszary",
+    "allApps": "Wszystkie aplikacje",
+    "starredOnly": "Tylko ulubione",
+    "pendingRestart": "Wymagany restart",
+    "loadError": "Błąd ładowania",
+    "externalConflict": "Konflikt zewnętrzny"
   }
 }

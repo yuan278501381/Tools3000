@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "Cartella di destinazione non trovata o unità offline. Verifica che il percorso sia accessibile.",
     "errGenericInspectFailed": "La cartella di destinazione non è disponibile. Scegli un'altra cartella locale.",
     "errGenericMigrateFailed": "Impossibile avviare il cambio cartella dati. I dati originali rimangono intatti al 100%."
+  },
+  "filterBar": {
+    "trigger": "Filtra",
+    "clearAll": "Cancella filtri",
+    "showAll": "Mostra tutto",
+    "resolvedAlertEmpty": "Tutti i problemi in questo filtro sono stati risolti",
+    "filteredEmpty": "Nessun elemento corrisponde ai filtri attuali",
+    "dimStatus": "Stato",
+    "dimDomain": "Dominio",
+    "dimStarred": "Preferiti",
+    "allDomains": "Tutti i domini",
+    "allApps": "Tutte le app",
+    "starredOnly": "Solo preferiti",
+    "pendingRestart": "Riavvio richiesto",
+    "loadError": "Errore di caricamento",
+    "externalConflict": "Conflitto esterno"
   }
 }

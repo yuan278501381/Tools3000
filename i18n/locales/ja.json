@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "移行先フォルダが見つからないかドライブがオフラインです。パスを確認してください。",
     "errGenericInspectFailed": "選択した移行先フォルダは使用できません。別のローカルフォルダを選択してください。",
     "errGenericMigrateFailed": "データフォルダ切替の開始に失敗しました。元データは 100% そのまま保持されています。"
+  },
+  "filterBar": {
+    "trigger": "フィルター",
+    "clearAll": "フィルターを解除",
+    "showAll": "すべて表示",
+    "resolvedAlertEmpty": "この分類の問題はすべて解消されました",
+    "filteredEmpty": "現在の条件に一致する項目はありません",
+    "dimStatus": "状態",
+    "dimDomain": "領域",
+    "dimStarred": "お気に入り",
+    "allDomains": "すべての領域",
+    "allApps": "すべてのアプリ",
+    "starredOnly": "お気に入りのみ",
+    "pendingRestart": "再起動が必要",
+    "loadError": "読み込みエラー",
+    "externalConflict": "外部競合"
   }
 }

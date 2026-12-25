@@ -626,3 +626,41 @@ fn live_gpui_guard_posts_single_resync_wm_size_on_minimize_restore_maximize_and_
         let _ = DestroyWindow(hwnd);
     }
 }
+
+#[test]
+fn record_external_dwm_backdrop_mode_syncs_cached_mode_without_resetting_dark_or_margins() {
+    let fake_hwnd = HWND(0x0001_7788usize as *mut core::ffi::c_void);
+    cleanup_dwm_backdrop_cache(fake_hwnd);
+    // 未登记句柄调用必须为安全 no-op（不提前伪造缓存，确保首次 apply 仍会初始化 zero_margins 与 dark）
+    record_external_dwm_backdrop_mode(fake_hwnd, DwmBackdropMode::Mica);
+    assert!(!has_active_translucent_backdrop(fake_hwnd));
+
+    // 登记后仅刷新 mode 字段，dark 与初始化态保持不变
+    if let Ok(mut map) = dwm_backdrop_cache().lock() {
+        map.insert(
+            fake_hwnd.0 as isize,
+            DwmBackdropWindowState {
+                dark: true,
+                mode: DwmBackdropMode::None,
+            },
+        );
+    }
+    record_external_dwm_backdrop_mode(fake_hwnd, DwmBackdropMode::Mica);
+    let state = dwm_backdrop_cache()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&(fake_hwnd.0 as isize)).copied())
+        .expect("cached entry must remain present");
+    assert!(state.dark, "dark flag must remain preserved");
+    assert_eq!(state.mode, DwmBackdropMode::Mica);
+    // 紧随其后切换到 Acrylic 时 diff.need_backdrop_attr 必须为 true，切换到 Mica 则完全 noop（0 双写）
+    let diff_to_mica = compute_dwm_backdrop_diff(Some((state.dark, state.mode)), true, DwmBackdropMode::Mica);
+    assert!(diff_to_mica.is_noop());
+    let diff_to_acrylic =
+        compute_dwm_backdrop_diff(Some((state.dark, state.mode)), true, DwmBackdropMode::Acrylic);
+    assert!(diff_to_acrylic.need_backdrop_attr);
+    assert!(!diff_to_acrylic.need_zero_margins);
+    assert!(!diff_to_acrylic.need_dark_and_border);
+
+    cleanup_dwm_backdrop_cache(fake_hwnd);
+}

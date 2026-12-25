@@ -1034,6 +1034,7 @@ pub struct SettingsAppView {
     pub(super) choice_dropdown_anchors: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     pub(super) choice_dropdown_scroll_handle: ScrollHandle,
     pub(super) choice_dropdown_highlight_idx: Option<usize>,
+    facet_portal_host: settings_choice_dropdown::FacetPortalHost,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1554,6 +1555,7 @@ impl SettingsAppView {
             choice_dropdown_anchors: std::rc::Rc::new(std::cell::RefCell::new(HashMap::new())),
             choice_dropdown_scroll_handle: ScrollHandle::new(),
             choice_dropdown_highlight_idx: None,
+            facet_portal_host: settings_choice_dropdown::FacetPortalHost::new(),
             _subscriptions: subs,
         };
         view.refresh_todo_local_state();
@@ -7030,6 +7032,7 @@ impl SettingsAppView {
 impl Render for SettingsAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::theme_bridge::sync_window_rem_size(window);
+        self.facet_portal_host.clear_frame_portal();
         // 按当前激活页面与模态窗按需懒建输入控件，并自动淘汰非活跃页的输入实体与订阅
         self.ensure_inputs_for_active_context(window, cx);
         // 若导航刚触发了清空搜索（如全局搜索态下点击左侧菜单/IPC 跳页），先同步重置输入实体，避免旧文本反写覆盖
@@ -7891,9 +7894,9 @@ impl Render for SettingsAppView {
                 },
                 |root, pop_el| root.child(pop_el),
             )
-            // 4.5 设置项 >=7 项顶层浮层下拉菜单 Portal（0 布局抖动 / 0 裁切 / 常驻纤细滚动条）
+            // 4.5 设置项下拉器 / 全站声明式筛选菜单顶层 Portal（0 布局抖动 / 0 裁切 / 自动翻转）
             .when_some(
-                self.render_choice_dropdown_overlay(pal, f32::from(viewport_w), f32::from(viewport_h), cx),
+                self.render_inline_dropdown_overlays(pal, f32::from(viewport_w), f32::from(viewport_h), cx),
                 |root, dd_el| root.child(dd_el),
             )
             // 5. 手势规则新建 / 编辑居中悬浮模态窗（独立于列表滚动条，随时点击即在屏幕正中呈现）

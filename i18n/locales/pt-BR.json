@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "Pasta de destino não encontrada ou unidade offline. Verifique se o caminho está disponível.",
     "errGenericInspectFailed": "A pasta de destino não está disponível. Escolha outra pasta local.",
     "errGenericMigrateFailed": "Falha ao iniciar a troca da pasta de dados. Seus dados originais permanecem 100% intactos."
+  },
+  "filterBar": {
+    "trigger": "Filtrar",
+    "clearAll": "Limpar filtros",
+    "showAll": "Mostrar tudo",
+    "resolvedAlertEmpty": "Todos os problemas neste filtro foram resolvidos",
+    "filteredEmpty": "Nenhum item corresponde aos filtros atuais",
+    "dimStatus": "Status",
+    "dimDomain": "Domínio",
+    "dimStarred": "Favoritos",
+    "allDomains": "Todos os domínios",
+    "allApps": "Todos os aplicativos",
+    "starredOnly": "Somente favoritos",
+    "pendingRestart": "Reinicialização necessária",
+    "loadError": "Erro de carregamento",
+    "externalConflict": "Conflito externo"
   }
 }

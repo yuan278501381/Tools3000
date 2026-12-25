@@ -11755,5 +11755,21 @@
     "errTargetNotFound": "Folder tujuan tidak ditemukan atau drive offline. Pastikan jalur dapat diakses.",
     "errGenericInspectFailed": "Folder tujuan tidak tersedia. Pilih folder lokal lainnya.",
     "errGenericMigrateFailed": "Gagal memulai perpindahan folder data. Data asli Anda tetap 100% utuh."
+  },
+  "filterBar": {
+    "trigger": "Filter",
+    "clearAll": "Hapus filter",
+    "showAll": "Tampilkan semua",
+    "resolvedAlertEmpty": "Semua masalah pada filter ini telah terselesaikan",
+    "filteredEmpty": "Tidak ada item yang cocok dengan filter saat ini",
+    "dimStatus": "Status",
+    "dimDomain": "Domain",
+    "dimStarred": "Favorit",
+    "allDomains": "Semua domain",
+    "allApps": "Semua aplikasi",
+    "starredOnly": "Hanya favorit",
+    "pendingRestart": "Perlu mulai ulang",
+    "loadError": "Galat pemuatan",
+    "externalConflict": "Konflik eksternal"
   }
 }
