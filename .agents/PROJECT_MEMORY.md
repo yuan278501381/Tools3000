@@ -20,6 +20,17 @@
 - **5. 对话框默认调整、全仓死代码清零与正式发版前必查项**：
   - `/dialog/directTypeInDialog` 新装默认改为 `false` 并精炼 16 语种通俗说明；清理全仓 Rust `dead_code` 与冗余 `#[allow(dead_code)]`；
   - **`EXPOSE_SEASONAL_DEBUG_CONTROLS` 正式云发版前必回置**：本地调试版保留 `true`（`src/core/utils/SeasonalDecorations.h:36` & `src/ui_gpui/gpui_host/src/views/search/seasonal_decorations.rs:35`），正式云发版前须同步改为 `false`。
+- **6. 全家族浮层玻璃材质统一与扩画布 120FPS 根治 (`CaptureRenderer*.cpp`, `FloatingGlassBar.cpp`, `CaptureCollageRenderer.cpp`, `CollageEditorWindow.cpp`, `RecordingIndicator*.{h,cpp}`, `ScrollCaptureOverlay*.{h,cpp}`, `ModelessCanvasExpandHelper.h`, `CaptureInputMouse.cpp`)**：
+  - **双语境微晶玻璃**：高斯模糊半径调校至 ~18–22px 柔雾并加入 `1.18x` 色彩饱和度提振（Vibrancy）；浅色画布内浮岛补足通透投影权重并叠加 `rgba(255,255,255,0.22)` 暗幕防融边外光晕环；长图精修工作台不再禁用模糊底图，拼图工具栏复用标准 `FloatingGlassBar` 胶囊与系统字体；录屏悬浮条与长截图实时控制栏全面升级至 `WS_EX_LAYERED` + 预乘 `ID2D1DCRenderTarget` + `UpdateLayeredWindow` 柔光真投影（外环阴影 `HTTRANSPARENT` 鼠标穿透），彻底告别 `SetWindowRgn` 硬裁锯齿。
+  - **扩画布 120FPS**：棋盘格由每帧 7,000+ 次 `FillRectangle` 重构为 `20×20` 缓存 `ID2D1Bitmap` + `ID2D1BitmapBrush(WRAP)` 1 次世界坐标平铺；拖拽期缓存 Alpha 标志且 0 次调用 `syncModelessPreviewMarkupBase` / OpenCV CPU 底图重建（直接偏移裁剪绘制 `m_markupCacheTiles`，松手唯一同步 1 次），拖拽投影降档为 2 层并接入刷新率步调合并。
+- **7. `#535` 自动深浅色注册表前置确认弹窗与四元快照无损回滚 (`AutoThemeScheduler.{h,cpp}`, `auto_theme.rs`, `auto_theme_modal.rs`, 16 语种词典)**：
+  - 新装默认切换范围改为零注册表侵入的 `tools3000_only`；切换至「系统任务栏与应用」或「仅 Windows 应用」前必须经高内聚独立弹窗 (`auto_theme_modal.rs`) 明确确认（前后端 Fail-Closed 双保险 `systemRegistryConfirmed`，未确认 0 写入）；开启前持久化保存四元快照（`SystemUsesLightTheme`、`AppsUseLightTheme`、`ColorPrevalence`、`/general/theme`），关闭开关或切回 `tools3000_only` 时按项核验用户未外部手动改写后无损原样还原（保住 Win11 彩色任务栏），并在弹窗与设置页内置 Win11 彩色任务栏避坑一键改用「仅 Windows 应用」。
+- **8. `#464` 历史剪贴板「重新标注」全入口补齐与图标语义分化 (`src/clipboard_ui/**`)**：
+  - 新增标准 Lucide `file-pen-line.svg` 专用于全部「编辑备注」入口；在详情预览栏、图片条目右键菜单及舒适/标准卡片右上角悬停操作条均补齐「重新标注」（统一使用 `pencil` 图标），严守尾端置顶锚点 `dx=0px` 空间不变性红线与 1px 竖线隔离删除。
+- **9. 节日点缀方案 B 极简玻璃质感重塑 (`SeasonalToolbarDecorator.{h,cpp}`, `seasonal_decorations.rs`)**：
+  - 彻底移除圣诞帽等卡通挂件、倒挂底边与深色硬描边雪线，升级为严格圆角内侧双向羽化柔光顶棱（<=4% 视觉权重）与 Antigravity 同款极克制边缘冰霜晶簇/星芒/祥云/弦月暗纹，双端 100% 视觉同源。
+- **10. `#540` 文档内容搜索进程外 IFilter 隔离防崩 (`OutOfProcessIFilterRunner.{h,cpp}`, `IContentExtractor.h`, `WindowsIFilterExtractor.cpp`, `src/service/main.cpp`, `test_search_ifilter_isolation.inc`)**：
+  - 实机取证锁定 `Tools3000_Service.exe` 在 Session 0 主进程加载第三方 COM IFilter 触发 `ucrtbase!abort` (`0xC0000409`) 击毙服务；主进程物理切断 `query.dll`，改为同二进制短命隔离 Worker (`--ifilter-worker`，受 Job Object `KILL_ON_JOB_CLOSE`/`DIE_ON_UNHANDLED_EXCEPTION`/`256 MiB` 上限/`UILIMIT_ALL`、降权令牌、白名单句柄继承与有界超时管控），崩溃/超时自动记入毒丸熔断黑名单并对 OLE2 降级纯内存扫描；`.eml` 改走纯内存、加密 OOXML/PDF 零 COM 跳过，并清零服务层高危 `noexcept` `std::terminate` 隐患。
 
 ### [2026-12-25] v1.7.21 社区领域批处理闭环：P0 崩溃双簇、电源输入隔离 (`#524`)、GPUI 最大化复显撕裂 (`#525`)、快捷短语多态作用域 (`#523`) 与异步剪贴板握手 (`#522`)、To Do AI 备份直达 (`#526`)、反馈媒体安全防线 (`fix/v1-7-21-issues-domain-batch`)
 - **1. `#524` 电源遥测广播 1Hz 切断修饰键根因与 `SystemPowerPolicy` SSOT (`SystemPowerPolicy.h`, `src/main.cpp`, `src/gesture/PluginEntry.cpp`, `src/gesture/MouseHook.h`)**：
