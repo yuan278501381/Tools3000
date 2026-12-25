@@ -5592,6 +5592,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (msg == WM_TIMER) {
         if (tools3000::core::ProcessShutdownCoordinator::instance().isOsShutdownInProgress() &&
             (wParam == tools3000::tray::TrayIcon::TIMER_ID_TRAY_RETRY ||
+             wParam == tools3000::core::HotkeyManager::TIMER_ID_RECONCILE_RETRY ||
              wParam == TIMER_ID_PERIODIC_UPDATE_CHECK ||
              wParam == TIMER_ID_UPDATE_DOWNLOAD_RETRY ||
              wParam == TIMER_ID_FULLSCREEN_GUARD ||
@@ -5666,6 +5667,16 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         }
         if (wParam == tools3000::tray::TrayIcon::TIMER_ID_TRAY_RETRY) {
             tools3000::tray::TrayIcon::instance().ensureCreated(hwnd);
+            return 0;
+        }
+        if (wParam == tools3000::core::HotkeyManager::TIMER_ID_RECONCILE_RETRY) {
+            const auto summary = tools3000::core::HotkeyManager::instance().handleReconcileTimer();
+            if (summary.recovered > 0) {
+                tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {
+                    {"source", "reconcile_timer"},
+                    {"recovered", summary.recovered},
+                });
+            }
             return 0;
         }
     }
@@ -5964,6 +5975,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             KillTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK);
             KillTimer(hwnd, TIMER_ID_UPDATE_DOWNLOAD_RETRY);
             KillTimer(hwnd, tools3000::tray::TrayIcon::TIMER_ID_TRAY_RETRY);
+            KillTimer(hwnd, tools3000::core::HotkeyManager::TIMER_ID_RECONCILE_RETRY);
         };
         cbs.flushLocalState = []() {
             (void)tools3000::core::ConfigManager::instance().flush();
@@ -5983,6 +5995,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         KillTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK);
         KillTimer(hwnd, TIMER_ID_UPDATE_DOWNLOAD_RETRY);
         KillTimer(hwnd, TIMER_ID_CONFIG_DOMAIN_SYNC);
+        KillTimer(hwnd, tools3000::core::HotkeyManager::TIMER_ID_RECONCILE_RETRY);
         if (g_fullscreenWinEventHook) {
             UnhookWinEvent(g_fullscreenWinEventHook);
             g_fullscreenWinEventHook = nullptr;

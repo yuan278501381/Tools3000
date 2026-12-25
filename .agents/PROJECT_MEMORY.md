@@ -6,6 +6,15 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-25] 全局热键期望状态对账引擎、有界退避自愈与手动重检冲突闭环 (`fix/hotkey-desired-state-reconcile`)
+- **1. 实机事故根因复盘（VMware + 外部瞬时占坑导致 ~20 项永久假外部冲突）**：
+  - 旧版 `HotkeyManager` 5 路挂起/恢复（`setRemoteSuspended`、`setPaused`、`syncFullscreenSuspensionLocked`、`syncCaptureModalSuspensionLocked`、`syncAppExclusionsLocked`）均采用脆弱的边沿消费状态机：恢复时立即抹除 `suspendedBy*` 标志并尝试一次性 `RegisterHotKey`，一旦遭遇瞬时 `ERROR_HOTKEY_ALREADY_REGISTERED (1409)`（例如进出 VMware/ToDesk 期间被重启中的三方软件或 `--lifecycle-test-instance` 测试实例短暂占位），即把 `registered` 置为 `false` 且无任何告警日志；后续再次进出挂起态时因挂起分支只标记 `if (entry.registered)`、恢复分支只恢复 `if (entry.suspendedBy*)`，导致这些热键永久锁死在假“外部冲突”态；且设置页「重新检测冲突」按钮仅调用只读 `hotkey.getAll`，无法夺回已释放槽位。
+- **2. 期望状态对账架构终局 (`HotkeyPolicy.h`, `HotkeyManager.{h,cpp}`, `main.cpp`, `MessageBridgeConfigHandlers.cpp`, `hotkeys.rs`, `test_core.inc`)**：
+  - **纯策略 SSOT (`HotkeyPolicy.h`)**：抽取 `HotkeyDesiredBindInput`、`hotkeyIsAnySuspended()`、`hotkeyShouldBeBound()` 与有界退避阶梯 `kHotkeyReconcileBackoffMs = {300, 1200, 3000}` / `nextHotkeyReconcileBackoffMs()`，严格守卫 6 项历史不变量（关闭模块 `featureEnabled=false`、会话外未武装 `armed=false`、空键、内部冲突已有持有者、5 路任一挂起态均绝不越权绑定；进远控/全屏/录制暂停仍 100% 真实调用 `UnregisterHotKey` 保障透传零回归）；
+  - **统一对账与有界退避自愈 (`HotkeyManager.{h,cpp}`, `main.cpp`)**：将 5 路挂起/恢复与 `setHotkeyScope` 统一收敛至 `reconcileAllEntriesLocked()`；挂起恢复遭遇瞬时占用时仅对 `pendingAutoRebind` 条目复用现有消息窗 `TIMER_ID_RECONCILE_RETRY (0x455C)` 排程最多 3 轮一次性短退避（300ms / 1200ms / 3000ms，0 新增线程、0 常驻轮询、稳态 0 定时唤醒），再次进入任一挂起态、全部补齐或 OS 关机时立即 `KillTimer` 停表；3 轮耗尽自动熔断转稳态外部冲突并打印结构化 `LOG_WARN`，后续切出任意挂起态顺手机会式补绑，定时自愈成功时经 DIP 由 `main.cpp` 广播 `hotkeys:changed` 实时同步所有视图；
+  - **手动重检冲突真重绑 (`MessageBridgeConfigHandlers.cpp`, `hotkeys.rs`)**：抽取 `buildHotkeysOverviewJson()` 单一事实源，保持 `hotkey.getAll` 100% 纯只读；新增 `hotkey.reconcile` RPC（默认返回同构热键数组，`includeSummary=true` 返回 `attempted/recovered/failed`），设置页「重新检测冲突」改为调用 `hotkey.reconcile`，无需重启即可一键夺回已释放全局热键；
+  - **6 组全链路防回退测试 (`test_core.inc`)**：覆盖纯策略契约、1:1 远控瞬时抢占 + 3 轮退避熔断 + 手动重检、再入远控取消定时器防偷绑、关闭/未武装/挂起/内部冲突全不变量、`hotkey.reconcile` IPC 以及真实 Win32 `SetTimer`/`WM_TIMER` 端到端自愈与零空闲唤醒验证。
+
 ### [2026-12-25] Issue #501 截屏覆盖层全链路迁移至 DirectComposition 硬件合成管线与 GPU 显示拓扑域级加固 (`fix/issue-501-capture-black-screen`)
 - **1. 截图黑屏四重叠加根因 (`#501`, Win11 26H2 + NVIDIA `621.47`, v1.7.18–v1.7.20)**：
   - ① 全仓仅 `CaptureRenderer.cpp` 与 `CaptureRendererMultiMonitor.cpp` 仍使用裸全屏 `CreateSwapChainForHwnd(DXGI_SWAP_EFFECT_FLIP_DISCARD)`（全仓其余 5 大浮层早已采用 `CreateSwapChainForComposition`），在 Win11 26H2 + NVIDIA 新驱动下裸全屏 Flip-Model HWND 极易落入 DirectFlip/MPO 黑屏通道；

@@ -99,6 +99,14 @@ struct HotkeyConflictInfo {
     std::string conflictWith;           // 冲突的插件或提示说明
 };
 
+/// 期望状态对账（Reconciliation）执行摘要
+struct HotkeyReconcileSummary {
+    size_t attempted = 0;        // 本轮尝试向 OS 补绑的条目数
+    size_t recovered = 0;        // 成功补绑恢复的条目数
+    size_t failed = 0;           // 本轮绑定失败（仍被外部占用或系统错误）的条目数
+    bool retryScheduled = false; // 是否已排程下一轮有界退避定时器
+};
+
 /// 已注册的快捷键信息
 struct HotkeyEntry {
     int id = 0;                 // RegisterHotKey 的 ID
@@ -118,6 +126,7 @@ struct HotkeyEntry {
     bool suspendedByPause = false;      // 是否因快捷键静默录制模式临时卸下
     bool suspendedByApp = false;        // 是否因当前前台应用命中避让规则临时卸下让位
     bool suspendedByCaptureModal = false; // 是否因截图模态遮罩激活临时挂起让位（保障截图内任意自定义键零劫持）
+    bool pendingAutoRebind = false;     // 挂起恢复期遭遇瞬时 OS 占用，正处于有界退避自动重试窗口
     bool fullscreenExempt = false;      // 实时有效全屏豁免态（含插件/capture/autoBypassFullscreen 与用户单条豁免）
     bool userFullscreenExempt = false;  // 用户显式单条全屏豁免态（持久化于 /hotkeys/fullscreenExempt）
     std::string scope = "global";       // 作用域语义: "global" | "recording" | "dialog"
@@ -126,6 +135,9 @@ struct HotkeyEntry {
 
 class TOOLS3000CORE_API HotkeyManager {
 public:
+    /// 复用主消息窗口的瞬时恢复冲突有界退避定时器 ID（零新增后台线程，稳态 0 定时唤醒）
+    static constexpr UINT_PTR TIMER_ID_RECONCILE_RETRY = 0x455C;
+
     static HotkeyManager& instance();
 
     /// 判断快捷键是否可由底层键盘钩子接管
@@ -187,6 +199,13 @@ public:
 
     /// 处理 WM_HOTKEY 消息（在消息循环中调用）
     void handleHotkeyMessage(WPARAM wParam);
+
+    /// 处理 WM_TIMER (TIMER_ID_RECONCILE_RETRY) 有界退避自愈定时器回调（在消息循环中调用）
+    HotkeyReconcileSummary handleReconcileTimer();
+
+    /// 显式执行期望状态对账：对所有“理应绑定但尚未持有 OS 绑定”的热键重新尝试注册。
+    /// 典型场景：用户点击设置页「重新检测冲突」，或在关闭冲突软件后主动夺回已释放的全局热键。
+    HotkeyReconcileSummary reconcileHotkeys(const char* reason = "manual", bool scheduleRetryOnFailure = false);
 
     /// 获取所有已注册快捷键（用于 UI 显示，附带冲突分析）
     std::vector<HotkeyEntry> getAllHotkeys() const;
@@ -311,6 +330,14 @@ private:
     void syncFullscreenSuspensionLocked();
     void syncAppExclusionsLocked();
     void syncCaptureModalSuspensionLocked();
+    void unbindEntryOsHotkeyLocked(HotkeyEntry& entry);
+    void cancelReconcileTimerLocked();
+    bool scheduleNextReconcileTimerLocked();
+    HotkeyReconcileSummary reconcileAllEntriesLocked(
+        const char* reason,
+        bool scheduleRetryOnFailure,
+        bool resetBackoff,
+        bool logAllFailures);
     bool applyHotkeyFeatureEnabledLocked(const std::string& name, bool enabled);
     std::string checkExternalDoubleTapConflictLocked(const HotkeyDef& def) const;
     HotkeyConflictInfo checkInternalConflictLocked(const HotkeyDef& def, const std::string& currentName) const;
@@ -340,6 +367,8 @@ private:
     std::atomic<bool> m_remoteSuspended{false};
     std::atomic<bool> m_captureModalSuspended{false};
     std::atomic<bool> m_captureTextEditingActive{false};
+    uint32_t m_reconcileRetryAttempt = 0;
+    bool m_reconcileTimerArmed = false;
 };
 
 }  // namespace tools3000::core
