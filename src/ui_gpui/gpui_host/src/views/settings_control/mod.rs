@@ -17,7 +17,7 @@
 //   - keyboard_remapper.rs : 键盘映射、冲突保护与 CapsLock 超键层工作台
 //   - dialog_enhancer.rs   : 文件对话框增强工作台
 //   - file_locksmith.rs    : 文件占用解锁诊断工作台
-//   - keycast.rs           : 按键回显 6 方位实时微预览工作台
+//   - keycast.rs           : 按键回显 3x3 九宫格实时定位工作台
 //   - spotlight.rs         : 聚光灯与鼠标特效工作台
 //   - remote_boost.rs      : 远程控制增强工作台
 // ─────────────────────────────────────────────────────────────────────────────

@@ -1653,6 +1653,210 @@ TEST(KeycastOverlayRegressionTest, OnThemeChangedNoSelfDeadlockAndSanitizeNegati
     });
 }
 
+TEST(KeycastNineGridPositionTest, LegacyAndCanonicalPositionNormalization) {
+    using tools3000::keycast::KeycastAnchor;
+    using tools3000::keycast::KeycastOverlay;
+    using tools3000::keycast::KeycastSettings;
+    using tools3000::keycast::KeycastStyle;
+
+    // 1. 全部 9 个规范位置串与连字符/别名向后兼容映射
+    EXPECT_EQ(KeycastStyle::normalizePosition("top_left"), "top_left");
+    EXPECT_EQ(KeycastStyle::normalizePosition("top-left"), "top_left");
+    EXPECT_EQ(KeycastStyle::normalizePosition("top_center"), "top_center");
+    EXPECT_EQ(KeycastStyle::normalizePosition("top-center"), "top_center");
+    EXPECT_EQ(KeycastStyle::normalizePosition("top_right"), "top_right");
+    EXPECT_EQ(KeycastStyle::normalizePosition("top-right"), "top_right");
+    EXPECT_EQ(KeycastStyle::normalizePosition("middle_left"), "middle_left");
+    EXPECT_EQ(KeycastStyle::normalizePosition("middle-left"), "middle_left");
+    EXPECT_EQ(KeycastStyle::normalizePosition("center"), "center");
+    EXPECT_EQ(KeycastStyle::normalizePosition("middle_center"), "center");
+    EXPECT_EQ(KeycastStyle::normalizePosition("middle-center"), "center");
+    EXPECT_EQ(KeycastStyle::normalizePosition("  CENTER  "), "center");
+    EXPECT_EQ(KeycastStyle::normalizePosition("middle_right"), "middle_right");
+    EXPECT_EQ(KeycastStyle::normalizePosition("middle-right"), "middle_right");
+    EXPECT_EQ(KeycastStyle::normalizePosition("bottom_left"), "bottom_left");
+    EXPECT_EQ(KeycastStyle::normalizePosition("bottom-left"), "bottom_left");
+    EXPECT_EQ(KeycastStyle::normalizePosition("bottom_center"), "bottom_center");
+    EXPECT_EQ(KeycastStyle::normalizePosition("bottom-center"), "bottom_center");
+    EXPECT_EQ(KeycastStyle::normalizePosition("bottom_right"), "bottom_right");
+    EXPECT_EQ(KeycastStyle::normalizePosition("bottom-right"), "bottom_right");
+
+    EXPECT_TRUE(KeycastStyle::isValidPositionString("middle-center"));
+    EXPECT_TRUE(KeycastStyle::isValidPositionString("middle_left"));
+    EXPECT_FALSE(KeycastStyle::isValidPositionString("unknown_anchor"));
+    EXPECT_EQ(KeycastStyle::normalizePosition("unknown_anchor"), "top_left");
+
+    // 2. Alt+拖拽 3x3 归一化象限吸附
+    EXPECT_EQ(KeycastStyle::anchorFromNormalizedPoint(0.10f, 0.10f), KeycastAnchor::TopLeft);
+    EXPECT_EQ(KeycastStyle::anchorFromNormalizedPoint(0.50f, 0.15f), KeycastAnchor::TopCenter);
+    EXPECT_EQ(KeycastStyle::anchorFromNormalizedPoint(0.90f, 0.15f), KeycastAnchor::TopRight);
+    EXPECT_EQ(KeycastStyle::anchorFromNormalizedPoint(0.15f, 0.50f), KeycastAnchor::MiddleLeft);
+    EXPECT_EQ(KeycastStyle::anchorFromNormalizedPoint(0.50f, 0.50f), KeycastAnchor::Center);
+    EXPECT_EQ(KeycastStyle::anchorFromNormalizedPoint(0.85f, 0.50f), KeycastAnchor::MiddleRight);
+    EXPECT_EQ(KeycastStyle::anchorFromNormalizedPoint(0.15f, 0.85f), KeycastAnchor::BottomLeft);
+    EXPECT_EQ(KeycastStyle::anchorFromNormalizedPoint(0.50f, 0.85f), KeycastAnchor::BottomCenter);
+    EXPECT_EQ(KeycastStyle::anchorFromNormalizedPoint(0.85f, 0.85f), KeycastAnchor::BottomRight);
+
+    // 3. sanitizeSettings 规范化位置串并夹紧微调偏移
+    KeycastSettings legacy;
+    legacy.position = "middle-center";
+    legacy.offsetX = 999;
+    legacy.offsetY = -999;
+    const KeycastSettings sanitized = KeycastOverlay::sanitizeSettings(legacy);
+    EXPECT_EQ(sanitized.position, "center");
+    EXPECT_EQ(sanitized.offsetX, KeycastStyle::MaxOffsetPx);
+    EXPECT_EQ(sanitized.offsetY, KeycastStyle::MinOffsetPx);
+}
+
+TEST(KeycastNineGridPositionTest, AllNineAnchorsExactNonOverlappingAndClampedAcrossDpis) {
+    using tools3000::keycast::KeycastPlacementRect;
+    using tools3000::keycast::KeycastStyle;
+
+    struct MonitorScenario {
+        const char* name;
+        RECT workArea;
+        float dpiScale;
+    };
+
+    const MonitorScenario scenarios[] = {
+        {"1080p_100dpi", RECT{0, 0, 1920, 1040}, 1.0f},
+        {"1080p_150dpi", RECT{0, 0, 1920, 1020}, 1.5f},
+        {"2k_left_negative_150dpi", RECT{-2560, 0, 0, 1400}, 1.5f},
+    };
+
+    constexpr int kBaseFontSize = 36;
+    auto rectsOverlap = [](const RECT& a, const RECT& b) noexcept -> bool {
+        return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    };
+
+    for (const auto& sc : scenarios) {
+        SCOPED_TRACE(sc.name);
+        std::array<KeycastPlacementRect, 9> placements{};
+        std::array<RECT, 9> capsuleRects{};
+        const float sampleCapsuleWidth = 220.0f * sc.dpiScale;
+
+        for (size_t i = 0; i < KeycastStyle::CanonicalPositions.size(); ++i) {
+            placements[i] = KeycastStyle::computeOverlayPlacement(
+                sc.workArea,
+                sc.dpiScale,
+                kBaseFontSize,
+                KeycastStyle::CanonicalPositions[i],
+                0,
+                0,
+                false,
+                0,
+                0,
+                false);
+
+            // 每个悬浮窗外框必须严格夹紧在工作区内
+            EXPECT_GE(placements[i].x, sc.workArea.left);
+            EXPECT_GE(placements[i].y, sc.workArea.top);
+            EXPECT_LE(placements[i].x + placements[i].width, sc.workArea.right);
+            EXPECT_LE(placements[i].y + placements[i].height, sc.workArea.bottom);
+
+            capsuleRects[i] = KeycastStyle::computeSingleCapsuleScreenRect(
+                placements[i], sampleCapsuleWidth, kBaseFontSize, sc.dpiScale, false);
+
+            // 每个真实按键胶囊矩形必须严格落在工作区内且具备正向面积
+            EXPECT_GE(capsuleRects[i].left, sc.workArea.left);
+            EXPECT_GE(capsuleRects[i].top, sc.workArea.top);
+            EXPECT_LE(capsuleRects[i].right, sc.workArea.right);
+            EXPECT_LE(capsuleRects[i].bottom, sc.workArea.bottom);
+            EXPECT_GT(capsuleRects[i].right, capsuleRects[i].left);
+            EXPECT_GT(capsuleRects[i].bottom, capsuleRects[i].top);
+        }
+
+        // 3x3 网格单调顺序校验：每行 Left < Center < Right，每列 Top < Middle < Bottom
+        for (size_t row = 0; row < 3; ++row) {
+            const size_t base = row * 3;
+            EXPECT_LT(placements[base + 0].x, placements[base + 1].x);
+            EXPECT_LT(placements[base + 1].x, placements[base + 2].x);
+            EXPECT_EQ(placements[base + 0].y, placements[base + 1].y);
+            EXPECT_EQ(placements[base + 1].y, placements[base + 2].y);
+        }
+        for (size_t col = 0; col < 3; ++col) {
+            EXPECT_LT(placements[0 + col].y, placements[3 + col].y);
+            EXPECT_LT(placements[3 + col].y, placements[6 + col].y);
+            EXPECT_EQ(placements[0 + col].x, placements[3 + col].x);
+            EXPECT_EQ(placements[3 + col].x, placements[6 + col].x);
+        }
+
+        // 9 个锚点真实视觉胶囊在工作区内两两严格互不重叠（36 对零交集）
+        for (size_t i = 0; i < capsuleRects.size(); ++i) {
+            for (size_t j = i + 1; j < capsuleRects.size(); ++j) {
+                EXPECT_FALSE(rectsOverlap(capsuleRects[i], capsuleRects[j]))
+                    << "Anchors " << KeycastStyle::CanonicalPositions[i] << " and "
+                    << KeycastStyle::CanonicalPositions[j] << " overlapped";
+            }
+        }
+
+        // 屏幕正中 (center) 锚点的胶囊几何中心必须精确对齐工作区中心
+        const RECT& centerCap = capsuleRects[4];
+        const int workCenterX = (sc.workArea.left + sc.workArea.right) / 2;
+        const int workCenterY = (sc.workArea.top + sc.workArea.bottom) / 2;
+        const int capCenterX = (centerCap.left + centerCap.right) / 2;
+        const int capCenterY = (centerCap.top + centerCap.bottom) / 2;
+        EXPECT_LE(std::abs(capCenterX - workCenterX), 1);
+        EXPECT_LE(std::abs(capCenterY - workCenterY), 1);
+    }
+}
+
+TEST(KeycastNineGridPositionTest, FineOffsetClampingAndPreviewPulseLifecycle) {
+    using tools3000::keycast::KeycastOverlay;
+    using tools3000::keycast::KeycastPlacementRect;
+    using tools3000::keycast::KeycastSettings;
+    using tools3000::keycast::KeycastStyle;
+
+    const RECT work150{0, 0, 1920, 1020};
+    const KeycastPlacementRect centerBase = KeycastStyle::computeOverlayPlacement(
+        work150, 1.5f, 36, "center", 0, 0, false, 0, 0, false);
+    const KeycastPlacementRect centerShifted = KeycastStyle::computeOverlayPlacement(
+        work150, 1.5f, 36, "center", 40, -30, false, 0, 0, false);
+    EXPECT_EQ(centerShifted.x - centerBase.x, 60);
+    EXPECT_EQ(centerShifted.y - centerBase.y, -45);
+
+    // 极端偏移在任意小屏下仍被严格夹紧至工作区内部
+    const RECT compactWork{0, 0, 1280, 720};
+    const KeycastPlacementRect extremePos = KeycastStyle::computeOverlayPlacement(
+        compactWork, 1.0f, 36, "bottom_right", 5000, 5000, false, 0, 0, false);
+    const KeycastPlacementRect extremeNeg = KeycastStyle::computeOverlayPlacement(
+        compactWork, 1.0f, 36, "top_left", -5000, -5000, false, 0, 0, false);
+    EXPECT_GE(extremePos.x, compactWork.left);
+    EXPECT_LE(extremePos.x + extremePos.width, compactWork.right);
+    EXPECT_GE(extremePos.y, compactWork.top);
+    EXPECT_LE(extremePos.y + extremePos.height, compactWork.bottom);
+    EXPECT_EQ(extremeNeg.x, compactWork.left);
+    EXPECT_EQ(extremeNeg.y, compactWork.top);
+
+    // 验证 KeycastOverlay 新配置项更新、实时预览脉冲及重置生命周期安全无异常
+    auto& overlay = KeycastOverlay::instance();
+    KeycastSettings s = overlay.getSettings();
+    s.enabled = true;
+    s.position = "middle-right";
+    s.offsetX = -20;
+    s.offsetY = 30;
+    s.hasCustomPosition = false;
+    overlay.updateSettings(s);
+
+    const KeycastSettings saved = overlay.getSettings();
+    EXPECT_EQ(saved.position, "middle_right");
+    EXPECT_EQ(saved.offsetX, -20);
+    EXPECT_EQ(saved.offsetY, 30);
+
+    EXPECT_NO_THROW({
+        overlay.showPositionPreview("Ctrl + Shift + K", 1500, false);
+        s.enabled = false;
+        overlay.updateSettings(s);
+        overlay.showPositionPreview("Ctrl + Shift + K", 1500, false);
+        overlay.resetDefaults();
+    });
+
+    const KeycastSettings restored = overlay.getSettings();
+    EXPECT_EQ(restored.position, "top_left");
+    EXPECT_EQ(restored.offsetX, 0);
+    EXPECT_EQ(restored.offsetY, 0);
+}
+
 TEST(TrayLifecycleRegressionTest, NotifyIconProbeAndSafeRepeatedDestroy) {
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = DefWindowProcW;
