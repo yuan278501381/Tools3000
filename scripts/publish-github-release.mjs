@@ -27,6 +27,7 @@ export function parseArgs(argv) {
     notesFile: '',
     makeLatest: true,
     preRelease: false,
+    allowUnsignedManifest: false,
     assets: [],
   };
   for (let i = 0; i < argv.length; i++) {
@@ -37,6 +38,7 @@ export function parseArgs(argv) {
       case '--title': opts.title = argv[++i]; break;
       case '--notes-file': opts.notesFile = argv[++i]; break;
       case '--no-latest': opts.makeLatest = false; break;
+      case '--allow-unsigned-manifest': opts.allowUnsignedManifest = true; break;
       case '--prerelease':
         opts.preRelease = true;
         opts.makeLatest = false;
@@ -139,12 +141,27 @@ function resolveGitHubToken() {
   return out;
 }
 
-function guessContentType(fileName) {
+export function guessContentType(fileName) {
   const ext = path.extname(fileName).toLowerCase();
   if (ext === '.exe') return 'application/vnd.microsoft.portable-executable';
   if (ext === '.zip') return 'application/zip';
-  if (ext === '.txt' || ext === '.sha256') return 'text/plain; charset=utf-8';
+  if (ext === '.txt' || ext === '.sha256' || ext === '.sig') return 'text/plain; charset=utf-8';
   return 'application/octet-stream';
+}
+
+/**
+ * 发布前资产完整性门禁：若资产列表包含 SHA256SUMS.txt，则必须同步携带 SHA256SUMS.txt.sig，
+ * 防止在 GitHub Immutable Release 转正锁定后无法补传 Ed25519 签名而阻断全量应用内自动更新。
+ */
+export function validateRequiredReleaseAssets(assetNames, { allowUnsignedManifest = false } = {}) {
+  const normalized = new Set((assetNames || []).map((name) => path.basename(String(name || '')).toLowerCase()));
+  if (normalized.has('sha256sums.txt') && !normalized.has('sha256sums.txt.sig') && !allowUnsignedManifest) {
+    throw new Error(
+      '发布前安全拦截：资产列表包含 SHA256SUMS.txt 但缺少 SHA256SUMS.txt.sig（Ed25519 清单签名）。' +
+      'Immutable GitHub Release 转正后将永久锁定无法补传，并导致应用内自动更新验签失败！' +
+      '请先运行 `node scripts/sign-release-manifest.mjs sign` 生成签名文件并一并传入 --asset。',
+    );
+  }
 }
 
 function hasGhCli() {
@@ -226,6 +243,11 @@ async function main() {
     if (!st.isFile() || st.size <= 0) throw new Error(`资产文件无效或为空: ${abs}`);
     return { abs, name: path.basename(abs), size: st.size };
   });
+
+  validateRequiredReleaseAssets(
+    localAssets.map((a) => a.name),
+    { allowUnsignedManifest: opts.allowUnsignedManifest },
+  );
 
   const token = resolveGitHubToken();
   const apiBase = `https://api.github.com/repos/${opts.repo}`;

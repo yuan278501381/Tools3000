@@ -61,6 +61,22 @@ if ($IsLocalDirectStablePublish) {
     throw "安全拦截：Stable 正式版已禁止从本机直接发布至 GitHub Release（本机产物缺少云端 Ed25519 SHA256SUMS.txt.sig 与 SLSA 证明，会导致存量客户端应用内更新验签熔断）。请使用：1) 本地试跑 pwsh scripts/release.ps1 -StageOnly -Install；2) 正式发版 pwsh scripts/release.ps1 -CloudRelease（走 .github/workflows/release.yml 云端流水线）。"
 }
 
+# 硬门禁：所有本地公开发布路径（如 -PreRelease 公开测试版）在修改 VERSION / Git / Tag 前必须具备 Ed25519 签发能力，
+# 杜绝在 GitHub Immutable Release 转正后缺失 SHA256SUMS.txt.sig 导致应用内自动更新断链。
+$ManifestSigner = Join-Path $ScriptDir "scripts\sign-release-manifest.mjs"
+$RequiresPublishedSig = (-not $StageOnly) -and (-not $CloudRelease) -and (-not $LocalOnly) -and (-not $SkipGitHubPublish)
+if ($RequiresPublishedSig) {
+    if (-not (Test-Path -LiteralPath $ManifestSigner -PathType Leaf)) {
+        throw "安全拦截：找不到官方清单签名脚本 ($ManifestSigner)，禁止公开发布缺少 SHA256SUMS.txt.sig 的版本。"
+    }
+    if (-not (Get-Command "node" -ErrorAction SilentlyContinue)) {
+        throw "安全拦截：未检测到 Node.js，无法执行 scripts/sign-release-manifest.mjs 签发与验签 SHA256SUMS.txt.sig。"
+    }
+    if ([string]::IsNullOrWhiteSpace($env:RELEASE_ED25519_PRIVATE_KEY)) {
+        throw "安全拦截：公开发布（含 -PreRelease 测试版）必须配置环境变量 RELEASE_ED25519_PRIVATE_KEY 以签发 SHA256SUMS.txt.sig（应用内自动更新验签必需）；若仅本地预演请使用 -StageOnly 或 -LocalOnly。"
+    }
+}
+
 . (Join-Path $PSScriptRoot "ReleaseArtifacts.ps1")
 . (Join-Path $PSScriptRoot "ReleaseHelpers.ps1")
 . (Join-Path $PSScriptRoot "WorkspaceLock.ps1")
@@ -719,8 +735,28 @@ Get-ChildItem -Path $ReleaseDir -File | Where-Object { $_.Name -like "Tools3000-
     $HashTableRows += "| ``$($_.Name)`` | ``$Hash`` | [VirusTotal 查验](https://www.virustotal.com/gui/file/$Hash) |"
 }
 $ChecksumFile = "$ReleaseDir\SHA256SUMS.txt"
-$Checksums | Out-File -FilePath $ChecksumFile -Encoding utf8
-Write-Host "[OK] 本地试跑资产 3 件套已就绪并生成 SHA256 校验和" -ForegroundColor Green
+$ChecksumContent = ($Checksums -join "`n") + "`n"
+[System.IO.File]::WriteAllText($ChecksumFile, $ChecksumContent, [System.Text.Encoding]::ASCII)
+
+$ChecksumSigFile = "$ReleaseDir\SHA256SUMS.txt.sig"
+if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_ED25519_PRIVATE_KEY)) {
+    if (-not (Test-Path -LiteralPath $ManifestSigner -PathType Leaf)) {
+        throw "找不到官方清单签名脚本: $ManifestSigner"
+    }
+    if (-not (Get-Command "node" -ErrorAction SilentlyContinue)) {
+        throw "未检测到 Node.js，无法执行 scripts/sign-release-manifest.mjs"
+    }
+    & node $ManifestSigner sign --manifest $ChecksumFile --out $ChecksumSigFile
+    if ($LASTEXITCODE -ne 0) { throw "Ed25519 清单签名失败 (exit=$LASTEXITCODE)！" }
+    & node $ManifestSigner verify --manifest $ChecksumFile --sig $ChecksumSigFile --artifacts-dir $ReleaseDir
+    if ($LASTEXITCODE -ne 0) { throw "Ed25519 清单签名与产物哈希闭环验签失败 (exit=$LASTEXITCODE)！" }
+    Write-Host "[OK] 发布资产 4 件套已就绪并通过 Ed25519 清单签名与 SHA-256 闭环验签" -ForegroundColor Green
+} elseif ($RequiresPublishedSig) {
+    throw "安全拦截：缺少环境变量 RELEASE_ED25519_PRIVATE_KEY，无法生成 SHA256SUMS.txt.sig，拒绝公开发布！"
+} else {
+    $ChecksumSigFile = ""
+    Write-Host "[OK] 本地试跑资产 3 件套已就绪并生成纯 ASCII SHA256 校验和（未配置 RELEASE_ED25519_PRIVATE_KEY，仅限本地试跑/演练）" -ForegroundColor Green
+}
 
 if ($StageOnly) {
     if ($Install) {
@@ -824,7 +860,13 @@ if (-not $LocalOnly) {
 
 # 11. GitHub Release 官方发布 — 强制三步草稿原子流 (draft=true -> 上传逐字节验真 -> PATCH draft=false)
 if (-not $LocalOnly -and -not $SkipGitHubPublish) {
-    Write-Host "[GITHUB] 以不可变三步草稿原子流发布官方 GitHub Release ($TargetTag)..." -ForegroundColor Cyan
+    if ([string]::IsNullOrWhiteSpace($ChecksumSigFile) -or -not (Test-Path -LiteralPath $ChecksumSigFile -PathType Leaf)) {
+        throw "发布前终审失败：缺少官方 Ed25519 签名文件 ($ChecksumSigFile)，禁止发布残缺的不可变 GitHub Release！"
+    }
+    & node $ManifestSigner verify --manifest $ChecksumFile --sig $ChecksumSigFile --artifacts-dir (Split-Path -Parent $ChecksumFile)
+    if ($LASTEXITCODE -ne 0) { throw "发布前终审失败：SHA256SUMS.txt.sig 验签未通过 (exit=$LASTEXITCODE)！" }
+
+    Write-Host "[GITHUB] 以不可变三步草稿原子流发布官方 GitHub Release ($TargetTag, 4 件套含 SHA256SUMS.txt.sig)..." -ForegroundColor Cyan
     $ActualTitle = if (-not [string]::IsNullOrWhiteSpace($ReleaseTitle)) {
         $ReleaseTitle
     } else {
@@ -839,7 +881,8 @@ if (-not $LocalOnly -and -not $SkipGitHubPublish) {
             "--notes-file", $NotesFile,
             "--asset", $TargetSetup,
             "--asset", $TargetZip,
-            "--asset", $ChecksumFile
+            "--asset", $ChecksumFile,
+            "--asset", $ChecksumSigFile
         )
         if ($IsPreRelease) {
             $PublishNodeArgs += @("--prerelease", "--no-latest")
@@ -857,12 +900,12 @@ if (-not $LocalOnly -and -not $SkipGitHubPublish) {
             throw "GitHub Release $TargetTag 已存在；正式发布资产不可覆盖。"
         }
         if ($IsPreRelease) {
-            gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile --draft --prerelease --title $ActualTitle --notes-file $NotesFile
+            gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile $ChecksumSigFile --draft --prerelease --title $ActualTitle --notes-file $NotesFile
             if ($LASTEXITCODE -ne 0) { throw "创建草稿 GitHub Pre-release 失败！" }
             gh release edit $TargetTag --draft=false --prerelease
             if ($LASTEXITCODE -ne 0) { throw "将草稿 GitHub Pre-release 切换为公开测试版失败！" }
         } else {
-            gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile --draft --title $ActualTitle --notes-file $NotesFile
+            gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile $ChecksumSigFile --draft --title $ActualTitle --notes-file $NotesFile
             if ($LASTEXITCODE -ne 0) { throw "创建草稿 GitHub Release 失败！" }
             gh release edit $TargetTag --draft=false --latest
             if ($LASTEXITCODE -ne 0) { throw "将草稿 GitHub Release 切换为正式版失败！" }
@@ -879,7 +922,8 @@ if (-not $LocalOnly -and -not $SkipGitHubPublish) {
             "--tag", $TargetTag,
             "--asset", $TargetSetup,
             "--asset", $TargetZip,
-            "--asset", $ChecksumFile
+            "--asset", $ChecksumFile,
+            "--asset", $ChecksumSigFile
         )
         & node @R2UploadArgs
         if ($LASTEXITCODE -ne 0) {
