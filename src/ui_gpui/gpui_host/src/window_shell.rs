@@ -24,9 +24,10 @@ use tools3000_win32_shell::{
     apply_dwm_surface_backdrop, apply_dwm_surface_backdrop_force, apply_window_rect_two_stage,
     cleanup_dwm_backdrop_cache, force_foreground_window, force_hide_hwnd,
     install_gpui_maximize_backdrop_guard, is_any_mouse_button_down, is_cursor_outside_hwnd,
-    is_hwnd_flagged_full_monitor, probe_windows_gpu_environment,
-    record_external_dwm_backdrop_mode, set_window_topmost, window_dpi_scale, DwmBackdropMode,
-    GpuAdapterClass, GpuEnvironmentReport, RenderFallbackPolicy,
+    is_hwnd_flagged_full_monitor, is_window_maximized, probe_windows_gpu_environment,
+    record_external_dwm_backdrop_mode, set_window_topmost, update_window_normal_placement_silently,
+    window_dpi_scale, DwmBackdropMode, GpuAdapterClass, GpuEnvironmentReport, PhysicalRect,
+    RenderFallbackPolicy,
 };
 use crate::theme_bridge::{
     current_surface_material, desired_gpui_background_appearance,
@@ -525,7 +526,22 @@ pub fn resize_and_center_own_window_dip(
     let phys_h = ((height_dip as f64 * ui_scale * scale).round() as i32).clamp(360.min(max_h), max_h);
     let x = wl + ((wr - wl - phys_w) / 2).max(0);
     let y = wt + ((wb - wt - phys_h) / 2).max(0);
-    apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, false);
+    if is_window_maximized(hwnd) {
+        // 最大化状态下切换预设尺寸：严禁对 WS_MAXIMIZE 窗口直接 SetWindowPos 缩框，先更新还原矩形再异步 SW_RESTORE
+        let normal_rect =
+            PhysicalRect::new(x, y, x.saturating_add(phys_w), y.saturating_add(phys_h));
+        let _ = update_window_normal_placement_silently(hwnd, normal_rect);
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindowAsync(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_RESTORE,
+                );
+            }
+        }
+    } else {
+        apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, false);
+    }
     true
 }
 

@@ -24,13 +24,16 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use crate::hardware_probe::{probe_windows_gpu_environment, GpuAdapterClass, RenderFallbackPolicy};
 use crate::maximize_guard::{
-    clamp_maximized_windowpos_rect, compute_minmax_maximize_bounds, is_immersive_color_set_lparam,
-    is_window_covering_full_monitor, query_maximized_bounds_for_monitor,
-    set_hwnd_full_monitor_covered, window_resize_frame_thickness, PhysicalRect,
+    clamp_maximized_nccalcsize_rect, clamp_maximized_windowpos_rect,
+    compute_minmax_maximize_bounds, is_immersive_color_set_lparam,
+    is_window_covering_full_monitor, query_desired_maximized_outer_rect_for_monitor,
+    query_maximized_bounds_for_monitor, query_primary_monitor_work_origin,
+    screen_rect_to_workspace_rect, set_hwnd_full_monitor_covered,
+    should_heal_shrunken_maximized_window, window_resize_frame_thickness, PhysicalRect,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, SetWindowRgn,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::MARGINS;
@@ -44,14 +47,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
-    IsWindow, IsZoomed, PostMessageW, SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindowAsync, SwitchToThisWindow, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    HWND_NOTOPMOST, HWND_TOPMOST, MINMAXINFO, NCCALCSIZE_PARAMS, SHOW_WINDOW_CMD, SIZE_MAXIMIZED,
-    SIZE_MINIMIZED, SIZE_RESTORED, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_ASYNCWINDOWPOS,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE,
-    SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, WINDOWPOS, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
+    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+    SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos,
+    ShowWindowAsync, SwitchToThisWindow, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT,
+    HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST,
+    HWND_TOPMOST, MINMAXINFO, NCCALCSIZE_PARAMS, SHOW_WINDOW_CMD, SIZE_MAXIMIZED, SIZE_MINIMIZED,
+    SIZE_RESTORED, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
+    SW_SHOW, SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WINDOWPOS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_DWMCOMPOSITIONCHANGED, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_STARTCOMPOSITION, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT,
     WM_NULL, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGING, WS_CAPTION,
@@ -62,6 +66,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const UNIVERSAL_SUBCLASS_ID: usize = 0x7330_0057;
 const GPUI_MAXIMIZE_GUARD_SUBCLASS_ID: usize = 0x7330_0058;
 const GPUI_IME_OBSERVER_SUBCLASS_ID: usize = 0x7330_0059;
+/// 异步自愈异常缩框最大化窗口的私有消息（严禁在 WM_SHOWWINDOW 内同步重入 SetWindowPos）
+const WM_APP_HEAL_MAXIMIZED_GEOM: u32 = WM_APP + 0x3052;
 
 /// 跨线程 `AttachThreadInput` 探活超时上限（毫秒）：超过此阈值视为目标线程繁忙或挂起，严禁挂载输入队列
 pub const ATTACH_THREAD_PROBE_TIMEOUT_MS: u32 = 50;
@@ -209,6 +215,7 @@ impl SwapchainResyncTracker {
 struct GpuiGuardState {
     was_maximized: bool,
     was_full_monitor: bool,
+    pending_maximize_heal: bool,
     resync: SwapchainResyncTracker,
 }
 
@@ -588,7 +595,11 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
                 if let Some((_mon, _work, target_client, _)) =
                     query_maximized_bounds_for_monitor(eff_mon, preserve_backdrop)
                 {
-                    params.rgrc[0] = target_client.into();
+                    let incoming = PhysicalRect::from(params.rgrc[0]);
+                    if let Some(clamped) = clamp_maximized_nccalcsize_rect(incoming, target_client)
+                    {
+                        params.rgrc[0] = clamped.into();
+                    }
                 }
             }
             return LRESULT(0);
@@ -813,24 +824,7 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                     let proposed = PhysicalRect::new(wp.x, wp.y, wp.x + wp.cx, wp.y + wp.cy);
                     let proposed_rc: RECT = proposed.into();
                     let hmon = MonitorFromRect(&proposed_rc, MONITOR_DEFAULTTONEAREST);
-                    let preserve_backdrop = has_active_translucent_backdrop(hwnd);
-                    if let Some((_mon, _work, target_client, _)) =
-                        query_maximized_bounds_for_monitor(hmon, preserve_backdrop)
-                    {
-                        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                        let has_caption =
-                            (style & (WS_CAPTION.0 as isize)) == (WS_CAPTION.0 as isize);
-                        let (fx, fy) = if has_caption {
-                            window_resize_frame_thickness(hwnd)
-                        } else {
-                            (0, 0)
-                        };
-                        let desired_outer = PhysicalRect::new(
-                            target_client.left - fx,
-                            target_client.top - fy,
-                            target_client.right + fx,
-                            target_client.bottom + fy,
-                        );
+                    if let Some(desired_outer) = query_desired_maximized_outer_rect(hwnd, hmon) {
                         if let Some(clamped) =
                             clamp_maximized_windowpos_rect(proposed, desired_outer)
                         {
@@ -844,11 +838,14 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
             }
         }
         WM_NCCALCSIZE => {
-            // 仅在最大化非最小化态介入：直接将 rgrc[0] 精确收敛至目标显示器安全工作区（支持异构 DPI 与多屏负坐标），
-            // 既杜绝覆盖任务栏与 8px 溢出裁切，又解决 GPUI WM_DPICHANGED 跨屏最大化多扣一圈边框的缺陷；
+            // 仅在最大化非最小化态介入：通过 `clamp_maximized_nccalcsize_rect` 强守「只向内裁剪、绝不向外撑破外框」
+            // 几何不变量（Issue #444 & #525）：
+            // - 正常最大化外框（>= 85% 目标工作区尺度）：向内精确收敛至目标显示器安全工作区（含自动隐藏任务栏避让）；
+            // - 异常缩框外框（例如 1950px 外框）：返回 None 透传，物理阻断“外框 1950px vs 客户区 2880px”撕裂与半截原生按钮外露；
             // 非最大化态 100% 透传给 GPUI 原生处理，零干扰窗口圆角、TitleBar 拖拽与 Snap Layouts。
             if wparam.0 != 0 && lparam.0 != 0 && IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
                 let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                let incoming = PhysicalRect::from(params.rgrc[0]);
                 let hmon = MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONEAREST);
                 let eff_mon = if hmon.0.is_null() {
                     MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
@@ -859,8 +856,11 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                 if let Some((_mon, _work, target_client, _)) =
                     query_maximized_bounds_for_monitor(eff_mon, preserve_backdrop)
                 {
-                    params.rgrc[0] = target_client.into();
-                    return LRESULT(0);
+                    if let Some(clamped) = clamp_maximized_nccalcsize_rect(incoming, target_client)
+                    {
+                        params.rgrc[0] = clamped.into();
+                        return LRESULT(0);
+                    }
                 }
             }
         }
@@ -942,6 +942,41 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
             if wparam.0 != 0 {
                 let is_iconic = IsIconic(hwnd).as_bool();
                 let is_zoomed = IsZoomed(hwnd).as_bool();
+                // Issue #525 显现自愈护城河：若隐藏复显时已处于 WS_MAXIMIZE 但真实外框显著小于目标最大化外框，
+                // 投递一次性异步自愈消息（不在 WM_SHOWWINDOW 内同步重入 SetWindowPos），待显示收尾后自动铺满并重同步 SwapChain。
+                if is_zoomed && !is_iconic {
+                    let mut wr = RECT::default();
+                    if GetWindowRect(hwnd, &mut wr).is_ok() {
+                        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                        if let Some(desired_outer) = query_desired_maximized_outer_rect(hwnd, hmon)
+                        {
+                            if should_heal_shrunken_maximized_window(
+                                PhysicalRect::from(wr),
+                                desired_outer,
+                            ) {
+                                let should_post = GPUI_GUARD_STATES.with(|cell| {
+                                    if let Ok(mut map) = cell.try_borrow_mut() {
+                                        if let Some(st) = map.get_mut(&raw) {
+                                            if !st.pending_maximize_heal {
+                                                st.pending_maximize_heal = true;
+                                                return true;
+                                            }
+                                        }
+                                    }
+                                    false
+                                });
+                                if should_post {
+                                    let _ = PostMessageW(
+                                        hwnd,
+                                        WM_APP_HEAL_MAXIMIZED_GEOM,
+                                        WPARAM(0),
+                                        LPARAM(0),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 let mut cr = RECT::default();
                 if GetClientRect(hwnd, &mut cr).is_ok() {
                     let cw = cr.right - cr.left;
@@ -965,8 +1000,78 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                         );
                     }
                 }
+            } else {
+                GPUI_GUARD_STATES.with(|cell| {
+                    if let Ok(mut map) = cell.try_borrow_mut() {
+                        if let Some(st) = map.get_mut(&raw) {
+                            st.pending_maximize_heal = false;
+                        }
+                    }
+                });
             }
             return res;
+        }
+        WM_APP_HEAL_MAXIMIZED_GEOM => {
+            GPUI_GUARD_STATES.with(|cell| {
+                if let Ok(mut map) = cell.try_borrow_mut() {
+                    if let Some(st) = map.get_mut(&raw) {
+                        st.pending_maximize_heal = false;
+                    }
+                }
+            });
+            if IsWindow(hwnd).as_bool() && IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                let mut wr = RECT::default();
+                if GetWindowRect(hwnd, &mut wr).is_ok() {
+                    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    if let Some(desired_outer) = query_desired_maximized_outer_rect(hwnd, hmon) {
+                        if should_heal_shrunken_maximized_window(
+                            PhysicalRect::from(wr),
+                            desired_outer,
+                        ) {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND::default(),
+                                desired_outer.left,
+                                desired_outer.top,
+                                desired_outer.width().max(1),
+                                desired_outer.height().max(1),
+                                SWP_NOZORDER
+                                    | SWP_NOACTIVATE
+                                    | SWP_FRAMECHANGED
+                                    | SWP_ASYNCWINDOWPOS,
+                            );
+                            let mut cr = RECT::default();
+                            if GetClientRect(hwnd, &mut cr).is_ok() {
+                                let cw = cr.right - cr.left;
+                                let ch = cr.bottom - cr.top;
+                                let action = GPUI_GUARD_STATES.with(|cell| {
+                                    if let Ok(mut map) = cell.try_borrow_mut() {
+                                        if let Some(st) = map.get_mut(&raw) {
+                                            return st.resync.on_surface_geometry_event(
+                                                true,
+                                                false,
+                                                true,
+                                                cw,
+                                                ch,
+                                            );
+                                        }
+                                    }
+                                    None
+                                });
+                                if let Some(act) = action {
+                                    let _ = PostMessageW(
+                                        hwnd,
+                                        WM_SIZE,
+                                        WPARAM(act.size_type),
+                                        pack_wm_size_lparam(act.width, act.height),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return LRESULT(0);
         }
         WM_DPICHANGED | WM_DISPLAYCHANGE => {
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -1090,6 +1195,7 @@ pub fn install_gpui_maximize_backdrop_guard(hwnd: HWND) -> bool {
                     GpuiGuardState {
                         was_maximized: init_max,
                         was_full_monitor: init_full,
+                        pending_maximize_heal: false,
                         resync: SwapchainResyncTracker {
                             was_minimized: init_iconic,
                             pending_swapchain_resync: false,
@@ -1236,6 +1342,45 @@ pub fn uninstall_universal_frameless_subclass(hwnd: HWND) {
     }
 }
 
+/// 单一事实源便捷查询：结合本 HWND 的半透 DWM 材质缓存，计算该窗口在目标显示器 `hmon` 上的期望最大化物理外框
+pub fn query_desired_maximized_outer_rect(hwnd: HWND, hmon: HMONITOR) -> Option<PhysicalRect> {
+    let preserve_backdrop = has_active_translucent_backdrop(hwnd);
+    query_desired_maximized_outer_rect_for_monitor(hwnd, hmon, preserve_backdrop)
+}
+
+/// 静默更新窗口的 `WINDOWPLACEMENT::rcNormalPosition`（不改变隐藏窗口的可见性，且不对 `WS_MAXIMIZE` 窗口施加缩框）：
+/// - 对标准顶层非 `WS_EX_TOOLWINDOW` 窗口自动执行「屏幕坐标 -> 主屏工作区坐标」换算，消除顶部/左侧任务栏偏移；
+/// - 窗口当前隐藏时强制以 `SW_HIDE` 写回，确保绝不提前显现或触发同步激活闪屏。
+pub fn update_window_normal_placement_silently(
+    hwnd: HWND,
+    normal_screen_rect: PhysicalRect,
+) -> bool {
+    if hwnd.0.is_null() || !normal_screen_rect.is_valid() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return false;
+    }
+    unsafe {
+        let mut wp = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        if GetWindowPlacement(hwnd, &mut wp).is_err() {
+            return false;
+        }
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let is_tool_window = (ex_style & (WS_EX_TOOLWINDOW.0 as isize)) != 0;
+        let ws_rect = if is_tool_window {
+            normal_screen_rect
+        } else {
+            screen_rect_to_workspace_rect(normal_screen_rect, query_primary_monitor_work_origin())
+        };
+        wp.rcNormalPosition = ws_rect.into();
+        if !IsWindowVisible(hwnd).as_bool() {
+            wp.showCmd = SW_HIDE.0 as u32;
+        }
+        SetWindowPlacement(hwnd, &wp).is_ok()
+    }
+}
+
 pub fn apply_window_rect_two_stage(
     hwnd: HWND,
     x: i32,
@@ -1280,11 +1425,6 @@ pub fn center_window_with_dip_size(
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return None;
     }
-    if is_window_maximized(hwnd) {
-        unsafe {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-        }
-    }
     let scale = window_dpi_scale(hwnd).max(1.0);
     let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     let mut mi = MONITORINFO {
@@ -1308,7 +1448,22 @@ pub fn center_window_with_dip_size(
     let phys_h = ((height_dip.max(360) as f32 * scale).round() as i32).clamp(300, (work_h - margin * 2).max(300));
     let x = work.left + (work_w - phys_w) / 2;
     let y = work.top + (work_h - phys_h) / 2;
-    apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, topmost, true);
+    if is_window_maximized(hwnd) {
+        // 严禁在异步 SW_RESTORE 生效前对 WS_MAXIMIZE 窗口同步 SetWindowPos 缩框
+        let normal_rect =
+            PhysicalRect::new(x, y, x.saturating_add(phys_w), y.saturating_add(phys_h));
+        let _ = update_window_normal_placement_silently(hwnd, normal_rect);
+        if topmost {
+            set_window_topmost(hwnd, true);
+        }
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            }
+        }
+    } else {
+        apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, topmost, true);
+    }
     Some((phys_w as u32, phys_h as u32))
 }
 
