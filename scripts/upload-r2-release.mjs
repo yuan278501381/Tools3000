@@ -25,7 +25,7 @@ export const DEFAULT_R2_BUCKET = 'tools3000-releases';
 export const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 export const DEFAULT_MAX_RETRIES = 3;
 
-const ALLOWED_ASSET_EXTENSIONS = new Set(['.exe', '.zip', '.txt']);
+const ALLOWED_ASSET_EXTENSIONS = new Set(['.exe', '.zip', '.txt', '.sig']);
 
 /**
  * 校验 tag 与文件名安全性并生成 R2 对象键：releases/<tag>/<filename>
@@ -53,6 +53,7 @@ export function resolveAssetContentType(fileName) {
     case '.zip':
       return 'application/zip';
     case '.txt':
+    case '.sig':
       return 'text/plain; charset=utf-8';
     default:
       return 'application/octet-stream';

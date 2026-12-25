@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {
   buildDraftUpdatePayload,
   buildPublishPayload,
+  guessContentType,
   parseArgs,
   parseWindowsProxyServer,
+  validateRequiredReleaseAssets,
 } from './publish-github-release.mjs';
+import { resolveAssetContentType } from './upload-r2-release.mjs';
 
 test('draft update and publish payloads always include explicit tag_name to prevent untagged releases', () => {
   const draftPayload = buildDraftUpdatePayload({
@@ -54,5 +57,36 @@ test('parseArgs auto-marks prerelease tags and preserves assets', () => {
   ]);
   assert.equal(opts.preRelease, true);
   assert.equal(opts.makeLatest, false);
+  assert.equal(opts.allowUnsignedManifest, false);
   assert.deepEqual(opts.assets, ['a.exe', 'b.zip']);
+});
+
+test('validateRequiredReleaseAssets blocks SHA256SUMS.txt without SHA256SUMS.txt.sig', () => {
+  assert.throws(
+    () =>
+      validateRequiredReleaseAssets([
+        'Tools3000-v1.7.19-Setup.exe',
+        'Tools3000-v1.7.19-win-x64-portable.zip',
+        'SHA256SUMS.txt',
+      ]),
+    /SHA256SUMS\.txt\.sig/,
+  );
+
+  assert.doesNotThrow(() =>
+    validateRequiredReleaseAssets([
+      'Tools3000-v1.7.19-Setup.exe',
+      'Tools3000-v1.7.19-win-x64-portable.zip',
+      'SHA256SUMS.txt',
+      'SHA256SUMS.txt.sig',
+    ]),
+  );
+
+  assert.doesNotThrow(() =>
+    validateRequiredReleaseAssets(['SHA256SUMS.txt'], { allowUnsignedManifest: true }),
+  );
+});
+
+test('.sig release manifest signature resolves to UTF-8 text content type for GitHub and R2', () => {
+  assert.equal(guessContentType('SHA256SUMS.txt.sig'), 'text/plain; charset=utf-8');
+  assert.equal(resolveAssetContentType('SHA256SUMS.txt.sig'), 'text/plain; charset=utf-8');
 });

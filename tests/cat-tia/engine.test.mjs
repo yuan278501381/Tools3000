@@ -432,6 +432,23 @@ test('8. 云发版防呆硬门禁：彻底移除本地 -Promote 晋升逻辑且�
   }
   assert.equal(failedAsExpected, true, '本机直发 Stable 正式版必须被硬门禁阻断');
   assert.match(errOut, /CloudRelease|release\.yml|SHA256SUMS\.txt\.sig/, '拦截信息应明确指引走云发版流水线');
+
+  // 实测本地 -PreRelease 在未配置 RELEASE_ED25519_PRIVATE_KEY 时必须在入口即被 Fail-Closed 门禁阻断（防发 3 件套残缺测试版）
+  let preFailedAsExpected = false;
+  let preErrOut = '';
+  try {
+    execFileSync('pwsh.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', releaseScript, '-PreRelease'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: { ...process.env, RELEASE_ED25519_PRIVATE_KEY: '' },
+    });
+  } catch (err) {
+    preFailedAsExpected = true;
+    preErrOut = `${err.stdout || ''}\n${err.stderr || ''}`;
+  }
+  assert.equal(preFailedAsExpected, true, '缺少 RELEASE_ED25519_PRIVATE_KEY 时本地 -PreRelease 必须被入口门禁阻断');
+  assert.match(preErrOut, /RELEASE_ED25519_PRIVATE_KEY|SHA256SUMS\.txt\.sig/, 'Pre-release 拦截信息应明确指出缺失 Ed25519 私钥');
 });
 
 test('9. ReleaseHelpers 版本零跳号复用、Release Notes 幂等校验表、Git CA 自适应与脚本语法校验', () => {
