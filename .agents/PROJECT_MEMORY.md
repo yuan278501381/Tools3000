@@ -6,6 +6,23 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-25] v1.7.21 社区领域批处理闭环：P0 崩溃双簇、电源输入隔离 (`#524`)、GPUI 最大化复显撕裂 (`#525`)、快捷短语多态作用域 (`#523`) 与异步剪贴板握手 (`#522`)、To Do AI 备份直达 (`#526`)、反馈媒体安全防线 (`fix/v1-7-21-issues-domain-batch`)
+- **1. `#524` 电源遥测广播 1Hz 切断修饰键根因与 `SystemPowerPolicy` SSOT (`SystemPowerPolicy.h`, `src/main.cpp`, `src/gesture/PluginEntry.cpp`, `src/gesture/MouseHook.h`)**：
+  - **真根因**：`Plugin_Gesture.dll` 并无 1Hz 定时器；实为部分笔记本/USB-C PD/UPS 驱动以 ~1Hz 广播 `WM_POWERBROADCAST(PBT_APMPOWERSTATUSCHANGE=0x000A)`，`src/main.cpp` 未按 `wParam` 过滤便无条件发布 `CancelTransientUiEvent` + `SystemPowerChangedEvent`，而全仓唯一订阅者 `PluginEntry.cpp` 无条件调用 `WinUtils::emergencyFlushInputState()` 注入 `SendInput(KEYEVENTF_KEYUP)` 切断用户长按的 `Shift`/`Ctrl`/`Win`/`Alt`（因 `EventBus::publish` 0 订阅者不打日志导致关掉手势插件日志归零）。
+  - **终局方案**：新建纯 `constexpr/noexcept` 策略头 `SystemPowerPolicy.h` 严格白名单区分电源真跃迁（`PBT_APMSUSPEND` / `PBT_APMRESUME*`）与遥测（`PBT_APMPOWERSTATUSCHANGE` / `PBT_POWERSETTINGCHANGE`），并同源收口 `WM_WTSSESSION_CHANGE` 仅在 4 类会话退场（`LOCK`/`LOGOFF`/`CONSOLE_DISCONNECT`/`REMOTE_DISCONNECT`）清输入；`PluginEntry.cpp` 叠加 `MouseHook::hasPendingTriggerState()` 精准门控，休眠/退场必清、空闲唤醒绝不向系统误发 `KEYUP`；保留 `Pause Gestures = Ctrl+Alt+Shift+W` 产品既定开关。
+- **2. `#525` GPUI 最大化窗隐藏复显半屏撕裂与原生 `❏ ×` 外露根因 (`window_placement.rs`, `window_shell.rs`, `win32_shell/{maximize_guard,chrome}.rs`)**：
+  - **真根因**：对仍带 `WS_MAXIMIZE` 样式的隐藏窗口，旧 `restore_search_window_placement_and_check_maximized`（及设置中心/翻译窗共用的 `restore_named_window_placement_and_check_maximized`）直接调用 `apply_window_rect_two_stage` 传入还原尺寸（如 `2880x1800@200%` 下 `1950px`），被 `WM_WINDOWPOSCHANGING` 放行缩框后，`WM_NCCALCSIZE` 又因 `IsZoomed==true` 把客户区强行撑回 `2880px`，紧接着 `ShowWindowAsync(SW_SHOWMAXIMIZED)` 见已置位不再扩窗，造成外框 1950px vs 客户区 2880px 撕裂。
+  - **终局方案**：抽离四象限纯决策器 `decide_window_restore_plan` 与 `update_window_normal_placement_silently`（严格用 `SetWindowPlacement` 静默更新工作区坐标系 `rcNormalPosition`，绝不对 `WS_MAXIMIZE` 窗用 `SetWindowPos` 缩为还原尺寸）；`WM_NCCALCSIZE` 落地 `clamp_maximized_nccalcsize_rect` 向内交集不变量（禁止客户区撑出外框 1px）；`WM_SHOWWINDOW` 叠加 `WM_APP_HEAL_MAXIMIZED_GEOM` 异步自愈缩偏最大化窗；保存路径仅采样 `rcNormalPosition` 并保留跨屏混合 DPI 保真。
+- **3. P0 线上崩溃双簇与符号取证基建 (`ViewportSessionStore`, `WindowKitController`, `StatsManager`, `CMakeLists.txt`, `release.yml`, `FeedbackDiagnosticService.cpp`)**：
+  - 实机反汇编定位 v1.7.20 两簇高频崩溃：① `Tools3000_Service.exe` (`+0x8c665`) 因 `ViewportSessionStore::releaseBuffers()` 无锁改写被并发 `fetchPage()` 持有的共享 `ViewportSession::volumes` 触发 UAF；② `Tools3000Core.dll` (`+0x46a51`) 因进程退出/提权短命 `return 0;` 时 `~WindowKitController()` 反向调用已析构的 `HotkeyManager::instance().unregisterHotkey()` 触发 `unordered_map::_Find_last` 空指针解引用；同步修复 CMake Visual Studio 生成器把 `/PDBALTPATH:%_PDB%` 双重转义为 `%%%%_PDB%%%%` 的问题（改用 `$<IF:$<BOOL:$<TARGET_PROPERTY:OUTPUT_NAME>>,...>.pdb`），在 `release.yml` 留存 90 天私有 Release PDB 符号，并豁免四段版本号（如 `1.7.20.0`）不被日志脱敏误判为 IPv4。
+- **4. `#522` 快捷短语异步 `WM_RENDERFORMAT` 剪贴板握手与 `#523` 按应用多态分发 (`TextExpanderTypes.h`, `TextExpanderMatcher.h`, `TextExpanderManager.{h,cpp}`, `text_expander{,_modal}.rs`)**：
+  - `#522` 以 `HWND_MESSAGE` 宿主 + `WM_RENDERFORMAT` 消费回执 + `WM_DESTROYCLIPBOARD` 即刻中止 + 非阻塞状态机（`450ms` 下限 / 消费后 `+220ms` / `1200ms` 兜底）+ 连发原快照继承根治抢跑还原误贴上一条；
+  - `#523` 为单条规则补齐 `AppScopeMode (All/Whitelist/Blacklist)` + `apps`，匹配优先级确定为 `Whitelist > Blacklist > All`（支持专属白名单覆盖全局默认、同触发词跨应用共存与精确冲突拦截），并严守模块级 11 个敏感进程与全局黑名单最高一票否决权。
+- **5. `#526` 待办备份目录直达与 AI 周/月总结 Markdown (`todo_engine/src/summary_export.rs`, `views/todo/backup_export.rs`, `todo_settings.rs`, `src/main.cpp`)**：
+  - 抽象纯数据层周期总结导出引擎（自然周一~周日与自然月、已完成/进行中/逾期分桶），独立待办窗与设置页双向接入导出定位、一键打开备份目录与复制周/月 Markdown；同步将 `main.cpp` 的 `system.openFolder` 目录分支升级至 `WinUtils::openDirectory`（尊重自定义文件管理器且净降 `rawShellExec` 棘轮至 26/27）。
+- **6. 反馈附件纵深安全防线 (`infra/update-worker/src/{media_security,index}.js`, `0003_feedback_security_guard.sql`, `feedback_helpers.rs`)**：
+  - 落地可选 `FEEDBACK_ASSET_ORIGIN` 双向域隔离（主域 308 重定向、未上线前不主动 `wrangler deploy`）、纯字节无损结构洗图与多态尾随载荷硬拦截、像素炸弹上限、D1 SHA-256 哈希黑名单与 GitHub Webhook HMAC 联动清理、以及 Rust 客户端解码前安全预检。
+
 ### [2026-12-25] 材质切换零闪烁修复与全站声明式筛选诊断框架 `FacetFilterBar` (`feat/facet-filter-framework-and-zero-flash`)
 - **1. 材质切换瞬闪根因与零闪烁根治 (`theme_bridge.rs`, `win32_shell/chrome.rs`, `window_shell.rs`, `main.rs`)**：
   - 经字节级比对 `gpui-pre-windows 0.3.16` 与 `gpui_platform_windows 0.3.0`，确认非 GPUI 升级回归；真实根因在于 `sync_main_windows_gpui_background_appearance` 无幂等边界守卫（半透互切仍反复调 `win.set_background_appearance(MicaBackdrop)` 强写 `DWMSBT_MAINWINDOW=2` 造成 DWM 乒乓闪，且绕过 `win32_shell::dwm_backdrop_cache` 导致半透切明暗时亚克力/深层云母被静默降级为云母），以及 `DeferDwmAfterOpaqueFrame` 先调 `SetWindowCompositionAttribute(ACCENT_DISABLED)` 后写 `DWMSBT_NONE`。
