@@ -9,6 +9,7 @@
 #ifndef TOOLS3000_CORE_HOTKEY_HOTKEYPOLICY_H
 #define TOOLS3000_CORE_HOTKEY_HOTKEYPOLICY_H
 
+#include <array>
 #include <cstdint>
 #include <string_view>
 #include <windows.h>
@@ -366,6 +367,44 @@ inline constexpr bool isMainstreamAppConflictChord(
 /// 会话外主动卸下的热键不是冲突。
 inline bool hotkeyLooksExternallyConflicted(bool hasKey, bool armed, bool registered) noexcept {
     return hasKey && armed && !registered;
+}
+
+/// 全局热键期望绑定态判定输入（纯数据，零 Win32 副作用，单一事实源）。
+struct HotkeyDesiredBindInput {
+    bool featureEnabled = false;
+    bool armed = false;
+    bool hasKey = false;
+    bool hasInternalConflict = false;
+    bool suspendedByPause = false;
+    bool suspendedByRemote = false;
+    bool suspendedByFullscreen = false;
+    bool suspendedByCaptureModal = false;
+    bool suspendedByApp = false;
+};
+
+/// 纯函数：判断 5 路正交挂起源中是否存在任一激活项。
+inline constexpr bool hotkeyIsAnySuspended(const HotkeyDesiredBindInput& in) noexcept {
+    return in.suspendedByPause || in.suspendedByRemote ||
+           in.suspendedByFullscreen || in.suspendedByCaptureModal ||
+           in.suspendedByApp;
+}
+
+/// 纯函数：期望状态单一事实源——判定某条热键当前是否理应持有 OS 绑定（RegisterHotKey 或 WH_KEYBOARD_LL）。
+/// 严格守卫全部历史不变量：关闭模块 / 会话外未武装 / 未绑定空键 / 已被同键内部冲突占据 / 任意挂起态均绝不绑定。
+inline constexpr bool hotkeyShouldBeBound(const HotkeyDesiredBindInput& in) noexcept {
+    return in.featureEnabled && in.armed && in.hasKey &&
+           !in.hasInternalConflict && !hotkeyIsAnySuspended(in);
+}
+
+/// 挂起恢复遭遇瞬时 OS 占用 (ERROR_HOTKEY_ALREADY_REGISTERED) 时的有界短退避阶梯（毫秒）。
+/// 最多 3 轮（300ms -> 1200ms -> 3000ms，总窗口 4.5s），稳态 0 轮询、0 新增线程。
+inline constexpr std::array<UINT, 3> kHotkeyReconcileBackoffMs = {300u, 1200u, 3000u};
+
+/// 纯函数：按 0-based 重试序号返回下一次一次性定时器的延迟（毫秒）；超出上限返回 0 表示停止自动重试。
+inline constexpr UINT nextHotkeyReconcileBackoffMs(uint32_t retryAttempt) noexcept {
+    return (retryAttempt < kHotkeyReconcileBackoffMs.size())
+               ? kHotkeyReconcileBackoffMs[retryAttempt]
+               : 0u;
 }
 
 /// 判定在原生录键通道 (WH_KEYBOARD_LL) 下是否应直接截获当前非修饰按键的 KeyDown。

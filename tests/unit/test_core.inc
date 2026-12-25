@@ -21724,6 +21724,523 @@ TEST(SilentMouseRecordingGuardTest, HotkeySetPausedSyncsMouseHookAndWindowKitRec
     EXPECT_EQ(wk.getMutedFlags() & 0x04u, 0u);
 }
 
+TEST(HotkeyPolicyTest, DesiredStateAndBoundedBackoffContract) {
+    using tools3000::core::HotkeyDesiredBindInput;
+    using tools3000::core::hotkeyIsAnySuspended;
+    using tools3000::core::hotkeyShouldBeBound;
+    using tools3000::core::kHotkeyReconcileBackoffMs;
+    using tools3000::core::nextHotkeyReconcileBackoffMs;
+
+    // 1. 仅当功能开启、会话已武装、非空键、无内部冲突且 5 路均未挂起时才应绑定 OS 热键
+    HotkeyDesiredBindInput base{};
+    base.featureEnabled = true;
+    base.armed = true;
+    base.hasKey = true;
+    EXPECT_FALSE(hotkeyIsAnySuspended(base));
+    EXPECT_TRUE(hotkeyShouldBeBound(base));
+
+    auto disabled = base;
+    disabled.featureEnabled = false;
+    EXPECT_FALSE(hotkeyShouldBeBound(disabled));
+
+    auto unarmed = base;
+    unarmed.armed = false;
+    EXPECT_FALSE(hotkeyShouldBeBound(unarmed));
+
+    auto emptyKey = base;
+    emptyKey.hasKey = false;
+    EXPECT_FALSE(hotkeyShouldBeBound(emptyKey));
+
+    auto internalConflict = base;
+    internalConflict.hasInternalConflict = true;
+    EXPECT_FALSE(hotkeyShouldBeBound(internalConflict));
+
+    for (int i = 0; i < 5; ++i) {
+        auto suspended = base;
+        if (i == 0) suspended.suspendedByPause = true;
+        if (i == 1) suspended.suspendedByRemote = true;
+        if (i == 2) suspended.suspendedByFullscreen = true;
+        if (i == 3) suspended.suspendedByCaptureModal = true;
+        if (i == 4) suspended.suspendedByApp = true;
+        EXPECT_TRUE(hotkeyIsAnySuspended(suspended));
+        EXPECT_FALSE(hotkeyShouldBeBound(suspended));
+    }
+
+    // 2. 有界退避阶梯精确 3 轮：300ms -> 1200ms -> 3000ms -> 0（稳态 0 轮询）
+    ASSERT_EQ(kHotkeyReconcileBackoffMs.size(), 3u);
+    EXPECT_EQ(nextHotkeyReconcileBackoffMs(0), 300u);
+    EXPECT_EQ(nextHotkeyReconcileBackoffMs(1), 1200u);
+    EXPECT_EQ(nextHotkeyReconcileBackoffMs(2), 3000u);
+    EXPECT_EQ(nextHotkeyReconcileBackoffMs(3), 0u);
+    EXPECT_EQ(nextHotkeyReconcileBackoffMs(99), 0u);
+}
+
+TEST(HotkeyManagerTest, RemoteRestoreTransientConflictAutoHealsViaBoundedTimerAndManualReconcile) {
+    using tools3000::core::HotkeyDef;
+    using tools3000::core::HotkeyManager;
+    using tools3000::core::ModKey;
+
+    WNDCLASSEXW wcex{sizeof(WNDCLASSEXW)};
+    wcex.lpfnWndProc = DefWindowProcW;
+    wcex.hInstance = GetModuleHandleW(nullptr);
+    wcex.lpszClassName = L"Tools3000_HotkeyReconcileTestWnd";
+    RegisterClassExW(&wcex);
+    HWND hostHwnd = CreateWindowExW(
+        0, wcex.lpszClassName, L"Host", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    HWND rivalHwnd = CreateWindowExW(
+        0, wcex.lpszClassName, L"Rival", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    ASSERT_NE(hostHwnd, nullptr);
+    ASSERT_NE(rivalHwnd, nullptr);
+
+    auto& hm = HotkeyManager::instance();
+    hm.shutdown();
+    hm.initialize(hostHwnd);
+    hm.setFullscreenSuspended(false);
+    hm.setRemoteSuspended(false);
+    hm.setPaused(false);
+    hm.setCaptureModalSuspended(false);
+    hm.setGlobalExcludedApps({});
+
+    const HotkeyDef defA{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F9};
+    const HotkeyDef defB{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F10};
+    const UINT modsA = static_cast<UINT>(defA.modifiers) | MOD_NOREPEAT;
+    const UINT modsB = static_cast<UINT>(defB.modifiers) | MOD_NOREPEAT;
+
+    ASSERT_TRUE(hm.registerHotkey("ReconcileA", defA, []() {}));
+    ASSERT_TRUE(hm.registerHotkey("ReconcileB", defB, []() {}));
+
+    // 1. 进入远控：必须真正调用 UnregisterHotKey 让位（保障远控透传绝不回归）
+    hm.setRemoteSuspended(true);
+    ASSERT_TRUE(RegisterHotKey(rivalHwnd, 0x7901, modsA, defA.virtualKey));
+    ASSERT_TRUE(RegisterHotKey(rivalHwnd, 0x7902, modsB, defB.virtualKey));
+
+    // 2. 离开远控瞬间遇到外部竞争进程占位（1:1 复现 VMware + 外部瞬时占坑）
+    hm.setRemoteSuspended(false);
+    {
+        size_t extConflicts = 0;
+        for (const auto& entry : hm.getAllHotkeys()) {
+            if (entry.name == "ReconcileA" || entry.name == "ReconcileB") {
+                EXPECT_FALSE(entry.registered);
+                EXPECT_TRUE(entry.conflict);
+                EXPECT_EQ(entry.conflictType, "external");
+                ++extConflicts;
+            }
+        }
+        EXPECT_EQ(extConflicts, 2u);
+    }
+
+    // 3. 外部进程释放 ReconcileA（仍占用 ReconcileB），退避定时器第 1 轮自动夺回 ReconcileA 并继续排第 2 轮
+    UnregisterHotKey(rivalHwnd, 0x7901);
+    const auto tick1 = hm.handleReconcileTimer();
+    EXPECT_EQ(tick1.attempted, 2u);
+    EXPECT_EQ(tick1.recovered, 1u);
+    EXPECT_EQ(tick1.failed, 1u);
+    EXPECT_TRUE(tick1.retryScheduled);
+
+    // 验证 ReconcileA 已被主宿主重新占据 OS 槽位
+    const BOOL rivalReclaimA = RegisterHotKey(rivalHwnd, 0x7903, modsA, defA.virtualKey);
+    EXPECT_FALSE(rivalReclaimA);
+    if (rivalReclaimA) UnregisterHotKey(rivalHwnd, 0x7903);
+
+    // 4. ReconcileB 持续被外部常驻占用：第 2 轮继续排第 3 轮，第 3 轮后达到 3 轮上限并熔断停止（稳态 0 唤醒）
+    const auto tick2 = hm.handleReconcileTimer();
+    EXPECT_EQ(tick2.attempted, 1u);
+    EXPECT_EQ(tick2.recovered, 0u);
+    EXPECT_EQ(tick2.failed, 1u);
+    EXPECT_TRUE(tick2.retryScheduled);
+
+    const auto tick3 = hm.handleReconcileTimer();
+    EXPECT_EQ(tick3.attempted, 1u);
+    EXPECT_EQ(tick3.recovered, 0u);
+    EXPECT_EQ(tick3.failed, 1u);
+    EXPECT_FALSE(tick3.retryScheduled);
+
+    // 超出上限后多余定时器回调必须空转零开销
+    const auto tickExtra = hm.handleReconcileTimer();
+    EXPECT_EQ(tickExtra.attempted, 0u);
+    EXPECT_FALSE(tickExtra.retryScheduled);
+
+    // 5. 后续外部软件关闭释放 ReconcileB：手动「重新检测冲突」一键夺回，无需重启 Tools3000
+    UnregisterHotKey(rivalHwnd, 0x7902);
+    const auto manual = hm.reconcileHotkeys("manual_recheck", false);
+    EXPECT_EQ(manual.attempted, 1u);
+    EXPECT_EQ(manual.recovered, 1u);
+    EXPECT_EQ(manual.failed, 0u);
+    EXPECT_FALSE(manual.retryScheduled);
+
+    const BOOL rivalReclaimB = RegisterHotKey(rivalHwnd, 0x7904, modsB, defB.virtualKey);
+    EXPECT_FALSE(rivalReclaimB);
+    if (rivalReclaimB) UnregisterHotKey(rivalHwnd, 0x7904);
+
+    for (const auto& entry : hm.getAllHotkeys()) {
+        if (entry.name == "ReconcileA" || entry.name == "ReconcileB") {
+            EXPECT_TRUE(entry.registered);
+            EXPECT_FALSE(entry.conflict);
+            EXPECT_EQ(entry.conflictType, "none");
+        }
+    }
+
+    hm.shutdown();
+    DestroyWindow(rivalHwnd);
+    DestroyWindow(hostHwnd);
+}
+
+TEST(HotkeyManagerTest, ReenteringRemoteSuspendCancelsRetryTimerAndRecoversOnNextLeave) {
+    using tools3000::core::HotkeyDef;
+    using tools3000::core::HotkeyManager;
+    using tools3000::core::ModKey;
+
+    WNDCLASSEXW wcex{sizeof(WNDCLASSEXW)};
+    wcex.lpfnWndProc = DefWindowProcW;
+    wcex.hInstance = GetModuleHandleW(nullptr);
+    wcex.lpszClassName = L"Tools3000_HotkeyRemoteReenterWnd";
+    RegisterClassExW(&wcex);
+    HWND hostHwnd = CreateWindowExW(
+        0, wcex.lpszClassName, L"Host", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    HWND rivalHwnd = CreateWindowExW(
+        0, wcex.lpszClassName, L"Rival", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    ASSERT_NE(hostHwnd, nullptr);
+    ASSERT_NE(rivalHwnd, nullptr);
+
+    auto& hm = HotkeyManager::instance();
+    hm.shutdown();
+    hm.initialize(hostHwnd);
+    hm.setFullscreenSuspended(false);
+    hm.setRemoteSuspended(false);
+    hm.setPaused(false);
+
+    const HotkeyDef def{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F9};
+    const UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
+    ASSERT_TRUE(hm.registerHotkey("ReenterRemoteKey", def, []() {}));
+
+    // 进远控 -> 外部占坑 -> 离开远控恢复失败进入退避窗口
+    hm.setRemoteSuspended(true);
+    ASSERT_TRUE(RegisterHotKey(rivalHwnd, 0x7911, mods, def.virtualKey));
+    hm.setRemoteSuspended(false);
+
+    // 立刻再次进入远控，随后外部释放槽位：退避定时器必须已被取消，绝不允许在远控期间偷偷重绑
+    hm.setRemoteSuspended(true);
+    UnregisterHotKey(rivalHwnd, 0x7911);
+    const auto staleTick = hm.handleReconcileTimer();
+    EXPECT_EQ(staleTick.attempted, 0u);
+    EXPECT_EQ(staleTick.recovered, 0u);
+
+    const BOOL stillYieldedDuringRemote = RegisterHotKey(rivalHwnd, 0x7912, mods, def.virtualKey);
+    EXPECT_TRUE(stillYieldedDuringRemote);
+    if (stillYieldedDuringRemote) UnregisterHotKey(rivalHwnd, 0x7912);
+
+    // 再次离开远控：自动无感恢复成功
+    hm.setRemoteSuspended(false);
+    const BOOL claimedAfterSecondLeave = RegisterHotKey(rivalHwnd, 0x7913, mods, def.virtualKey);
+    EXPECT_FALSE(claimedAfterSecondLeave);
+    if (claimedAfterSecondLeave) UnregisterHotKey(rivalHwnd, 0x7913);
+
+    for (const auto& entry : hm.getAllHotkeys()) {
+        if (entry.name == "ReenterRemoteKey") {
+            EXPECT_TRUE(entry.registered);
+            EXPECT_FALSE(entry.conflict);
+        }
+    }
+
+    hm.shutdown();
+    DestroyWindow(rivalHwnd);
+    DestroyWindow(hostHwnd);
+}
+
+TEST(HotkeyManagerTest, ReconcilePreservesDisabledUnarmedSuspendedAndInternalConflictInvariants) {
+    using tools3000::core::HotkeyDef;
+    using tools3000::core::HotkeyManager;
+    using tools3000::core::ModKey;
+
+    WNDCLASSEXW wcex{sizeof(WNDCLASSEXW)};
+    wcex.lpfnWndProc = DefWindowProcW;
+    wcex.hInstance = GetModuleHandleW(nullptr);
+    wcex.lpszClassName = L"Tools3000_HotkeyInvariantsWnd";
+    RegisterClassExW(&wcex);
+    HWND hostHwnd = CreateWindowExW(
+        0, wcex.lpszClassName, L"Host", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    HWND probeHwnd = CreateWindowExW(
+        0, wcex.lpszClassName, L"Probe", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    ASSERT_NE(hostHwnd, nullptr);
+    ASSERT_NE(probeHwnd, nullptr);
+
+    auto& hm = HotkeyManager::instance();
+    hm.shutdown();
+    hm.initialize(hostHwnd);
+    hm.setFullscreenSuspended(false);
+    hm.setRemoteSuspended(false);
+    hm.setPaused(false);
+    hm.setCaptureModalSuspended(false);
+    hm.setGlobalExcludedApps({});
+
+    const HotkeyDef disabledDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F7};
+    const HotkeyDef unarmedDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F8};
+    const HotkeyDef excludedDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F9};
+    const HotkeyDef dupDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F10};
+
+    ASSERT_TRUE(hm.registerHotkey("InvDisabled", disabledDef, []() {}));
+    ASSERT_TRUE(hm.setHotkeyFeatureEnabled("InvDisabled", false));
+
+    ASSERT_TRUE(hm.registerHotkey("InvUnarmed", unarmedDef, []() {}));
+    ASSERT_TRUE(hm.setHotkeyArmed("InvUnarmed", false));
+
+    ASSERT_TRUE(hm.registerHotkey("InvAppExcluded", excludedDef, []() {}));
+    hm.setHotkeyExcludedApps("InvAppExcluded", {"ssms.exe"});
+    hm.updateForegroundProcess("ssms.exe");
+
+    ASSERT_TRUE(hm.registerHotkey("InvDup1", dupDef, []() {}));
+    EXPECT_FALSE(hm.registerHotkey("InvDup2", dupDef, []() {}));
+
+    // 执行显式对账：上述 4 类不变量均绝不能被越权绑定，也不得对内部冲突条目重复尝试失败
+    const auto summary = hm.reconcileHotkeys("manual_recheck", false);
+    EXPECT_EQ(summary.attempted, 0u);
+    EXPECT_EQ(summary.recovered, 0u);
+    EXPECT_EQ(summary.failed, 0u);
+    EXPECT_FALSE(summary.retryScheduled);
+
+    // 验证关闭模块、会话未武装、应用排除的 3 条热键均未占用 OS 槽位
+    auto expectFreeInOs = [&](int probeId, const HotkeyDef& d) {
+        const UINT mods = static_cast<UINT>(d.modifiers) | MOD_NOREPEAT;
+        const BOOL ok = RegisterHotKey(probeHwnd, probeId, mods, d.virtualKey);
+        EXPECT_TRUE(ok);
+        if (ok) UnregisterHotKey(probeHwnd, probeId);
+    };
+    expectFreeInOs(0x7921, disabledDef);
+    expectFreeInOs(0x7922, unarmedDef);
+    expectFreeInOs(0x7923, excludedDef);
+
+    // 验证 getAllHotkeys 严格隐藏关闭模块、不误报未武装与排除态外部冲突，且如实标出内部冲突
+    bool sawDisabled = false;
+    bool sawUnarmed = false;
+    bool sawExcluded = false;
+    int internalConflictCount = 0;
+    for (const auto& entry : hm.getAllHotkeys()) {
+        if (entry.name == "InvDisabled") sawDisabled = true;
+        if (entry.name == "InvUnarmed") {
+            sawUnarmed = true;
+            EXPECT_FALSE(entry.armed);
+            EXPECT_FALSE(entry.conflict);
+            EXPECT_EQ(entry.conflictType, "none");
+        }
+        if (entry.name == "InvAppExcluded") {
+            sawExcluded = true;
+            EXPECT_TRUE(entry.suspendedByApp);
+            EXPECT_FALSE(entry.conflict);
+        }
+        if (entry.name == "InvDup1" || entry.name == "InvDup2") {
+            EXPECT_TRUE(entry.conflict);
+            EXPECT_EQ(entry.conflictType, "internal");
+            ++internalConflictCount;
+        }
+    }
+    EXPECT_FALSE(sawDisabled);
+    EXPECT_TRUE(sawUnarmed);
+    EXPECT_TRUE(sawExcluded);
+    EXPECT_EQ(internalConflictCount, 2);
+
+    // 录制静默暂停态下调用对账也绝不偷偷绑定
+    hm.setPaused(true);
+    const auto pausedSummary = hm.reconcileHotkeys("manual_recheck", false);
+    EXPECT_EQ(pausedSummary.attempted, 0u);
+    expectFreeInOs(0x7924, dupDef);
+    hm.setPaused(false);
+
+    hm.setHotkeyExcludedApps("InvAppExcluded", {});
+    hm.updateForegroundProcess("chrome.exe");
+    hm.shutdown();
+    DestroyWindow(probeHwnd);
+    DestroyWindow(hostHwnd);
+}
+
+TEST(HotkeyManagerTest, IpcHotkeyReconcileRebindsAndReturnsFreshOverview) {
+    using tools3000::core::HotkeyDef;
+    using tools3000::core::HotkeyManager;
+    using tools3000::core::MessageBridge;
+    using tools3000::core::ModKey;
+
+    WNDCLASSEXW wcex{sizeof(WNDCLASSEXW)};
+    wcex.lpfnWndProc = DefWindowProcW;
+    wcex.hInstance = GetModuleHandleW(nullptr);
+    wcex.lpszClassName = L"Tools3000_HotkeyIpcReconcileWnd";
+    RegisterClassExW(&wcex);
+    HWND hostHwnd = CreateWindowExW(
+        0, wcex.lpszClassName, L"Host", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    HWND rivalHwnd = CreateWindowExW(
+        0, wcex.lpszClassName, L"Rival", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    ASSERT_NE(hostHwnd, nullptr);
+    ASSERT_NE(rivalHwnd, nullptr);
+
+    auto& bridge = MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+
+    auto& hm = HotkeyManager::instance();
+    hm.shutdown();
+    hm.initialize(hostHwnd);
+    hm.setFullscreenSuspended(false);
+    hm.setRemoteSuspended(false);
+    hm.setPaused(false);
+    hm.setCaptureModalSuspended(false);
+    hm.setGlobalExcludedApps({});
+
+    const HotkeyDef def{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F9};
+    const UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
+
+    // 外部进程先占位，再注册 -> 处于外部冲突状态
+    ASSERT_TRUE(RegisterHotKey(rivalHwnd, 0x7931, mods, def.virtualKey));
+    EXPECT_FALSE(hm.registerHotkey("IpcReconcileKey", def, []() {}));
+
+    // 外部进程退出释放槽位
+    UnregisterHotKey(rivalHwnd, 0x7931);
+
+    // 1. hotkey.getAll 保持 100% 纯只读语义（不产生隐式副作用）
+    const auto getAllResp = nlohmann::json::parse(bridge.handleMessage(
+        R"({"id":950,"method":"hotkey.getAll","params":{}})"));
+    ASSERT_TRUE(getAllResp["result"].is_array());
+    bool sawExternalInGetAll = false;
+    for (const auto& row : getAllResp["result"]) {
+        if (row.value("name", "") == "IpcReconcileKey") {
+            sawExternalInGetAll = true;
+            EXPECT_FALSE(row.value("registered", true));
+            EXPECT_EQ(row.value("conflictType", ""), "external");
+        }
+    }
+    EXPECT_TRUE(sawExternalInGetAll);
+
+    // 2. hotkey.reconcile (includeSummary=true) 真正补绑并返回最新清零结果
+    const auto reconcileResp = nlohmann::json::parse(bridge.handleMessage(
+        R"({"id":951,"method":"hotkey.reconcile","params":{"includeSummary":true}})"));
+    ASSERT_TRUE(reconcileResp["result"].is_object());
+    EXPECT_EQ(reconcileResp["result"].value("attempted", 0u), 1u);
+    EXPECT_EQ(reconcileResp["result"].value("recovered", 0u), 1u);
+    EXPECT_EQ(reconcileResp["result"].value("failed", 1u), 0u);
+    ASSERT_TRUE(reconcileResp["result"]["hotkeys"].is_array());
+    bool sawRecovered = false;
+    for (const auto& row : reconcileResp["result"]["hotkeys"]) {
+        if (row.value("name", "") == "IpcReconcileKey") {
+            sawRecovered = true;
+            EXPECT_TRUE(row.value("registered", false));
+            EXPECT_FALSE(row.value("conflict", true));
+            EXPECT_EQ(row.value("conflictType", ""), "none");
+        }
+    }
+    EXPECT_TRUE(sawRecovered);
+
+    // 3. 默认无参数调用 hotkey.reconcile 返回与 hotkey.getAll 100% 同构的热键数组
+    const auto reconcileArrResp = nlohmann::json::parse(bridge.handleMessage(
+        R"({"id":952,"method":"hotkey.reconcile","params":{}})"));
+    ASSERT_TRUE(reconcileArrResp["result"].is_array());
+
+    hm.shutdown();
+    DestroyWindow(rivalHwnd);
+    DestroyWindow(hostHwnd);
+}
+
+TEST(HotkeyManagerTest, RealWin32TimerMessageAutoHealsAndStopsIdleWakeups) {
+    using tools3000::core::HotkeyDef;
+    using tools3000::core::HotkeyManager;
+    using tools3000::core::ModKey;
+
+    struct TimerProbeState {
+        int timerHits = 0;
+        size_t totalRecovered = 0;
+    } probeState{};
+
+    auto timerWndProc = [](HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) -> LRESULT {
+        if (msg == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+        if (msg == WM_TIMER && wParam == HotkeyManager::TIMER_ID_RECONCILE_RETRY) {
+            if (auto* st = reinterpret_cast<TimerProbeState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA))) {
+                ++st->timerHits;
+                const auto summary = HotkeyManager::instance().handleReconcileTimer();
+                st->totalRecovered += summary.recovered;
+            }
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    };
+
+    WNDCLASSEXW wcex{sizeof(WNDCLASSEXW)};
+    wcex.lpfnWndProc = timerWndProc;
+    wcex.hInstance = GetModuleHandleW(nullptr);
+    wcex.lpszClassName = L"Tools3000_HotkeyRealTimerTestWnd";
+    RegisterClassExW(&wcex);
+    HWND hostHwnd = CreateWindowExW(
+        0, wcex.lpszClassName, L"Host", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, &probeState);
+    HWND rivalHwnd = CreateWindowExW(
+        0, L"STATIC", L"Rival", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    ASSERT_NE(hostHwnd, nullptr);
+    ASSERT_NE(rivalHwnd, nullptr);
+
+    auto& hm = HotkeyManager::instance();
+    hm.shutdown();
+    hm.initialize(hostHwnd);
+    hm.setFullscreenSuspended(false);
+    hm.setRemoteSuspended(false);
+    hm.setPaused(false);
+    hm.setCaptureModalSuspended(false);
+    hm.setGlobalExcludedApps({});
+
+    const HotkeyDef def{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F9};
+    const UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
+    ASSERT_TRUE(hm.registerHotkey("RealTimerKey", def, []() {}));
+
+    // 进远控 -> 外部占位 -> 离开远控触发真实 300ms SetTimer
+    hm.setRemoteSuspended(true);
+    ASSERT_TRUE(RegisterHotKey(rivalHwnd, 0x7941, mods, def.virtualKey));
+    hm.setRemoteSuspended(false);
+
+    // 外部进程很快释放槽位，等待 Windows 内核真实派发 WM_TIMER 触发自动复活
+    UnregisterHotKey(rivalHwnd, 0x7941);
+    const ULONGLONG deadline = GetTickCount64() + 1500ULL;
+    while (probeState.timerHits == 0 && GetTickCount64() < deadline) {
+        MSG msg{};
+        while (PeekMessageW(&msg, hostHwnd, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (probeState.timerHits == 0) {
+            Sleep(15);
+        }
+    }
+
+    EXPECT_EQ(probeState.timerHits, 1);
+    EXPECT_EQ(probeState.totalRecovered, 1u);
+
+    // 验证热键确实已夺回 OS 绑定
+    const BOOL rivalReclaim = RegisterHotKey(rivalHwnd, 0x7942, mods, def.virtualKey);
+    EXPECT_FALSE(rivalReclaim);
+    if (rivalReclaim) UnregisterHotKey(rivalHwnd, 0x7942);
+
+    // 稳态 0 定时唤醒：继续泵消息 450ms，不得再收到第二次 WM_TIMER
+    const ULONGLONG quietUntil = GetTickCount64() + 450ULL;
+    while (GetTickCount64() < quietUntil) {
+        MSG msg{};
+        while (PeekMessageW(&msg, hostHwnd, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(15);
+    }
+    EXPECT_EQ(probeState.timerHits, 1);
+
+    hm.shutdown();
+    DestroyWindow(rivalHwnd);
+    DestroyWindow(hostHwnd);
+}
+
 
 
 

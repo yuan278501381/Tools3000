@@ -621,7 +621,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
     });
 
     // ── 快捷键管理 ───────────────────────────────────────────────────────
-    bridge.registerHandler("hotkey.getAll", [](const json&) -> json {
+    auto buildHotkeysOverviewJson = []() -> json {
         json hotkeys = json::array();
         for (const auto& entry : HotkeyManager::instance().getAllHotkeys()) {
             // 独立开关控制的 Win+S 接管热键仅在已绑定非空时展示，避免默认关闭态污染快捷键一览表
@@ -691,6 +691,30 @@ void registerConfigHandlers(MessageBridge& bridge) {
             if (ra != rb) return ra < rb;
             return na < nb;
         });
+        return hotkeys;
+    };
+    bridge.registerHandler("hotkey.getAll", [buildHotkeysOverviewJson](const json&) -> json {
+        return buildHotkeysOverviewJson();
+    });
+    bridge.registerHandler("hotkey.reconcile", [buildHotkeysOverviewJson](const json& params) -> json {
+        const auto summary = HotkeyManager::instance().reconcileHotkeys(
+            "manual_recheck", /*scheduleRetryOnFailure=*/false);
+        if (summary.recovered > 0) {
+            MessageBridge::instance().pushEvent("hotkeys:changed", {
+                {"source", "manual_recheck"},
+                {"recovered", summary.recovered},
+            });
+        }
+        json hotkeys = buildHotkeysOverviewJson();
+        if (params.is_object() && params.value("includeSummary", false)) {
+            return {
+                {"hotkeys", std::move(hotkeys)},
+                {"attempted", summary.attempted},
+                {"recovered", summary.recovered},
+                {"failed", summary.failed},
+                {"retryScheduled", summary.retryScheduled},
+            };
+        }
         return hotkeys;
     });
     bridge.registerHandler("hotkey.rebind", [](const json& params) -> json {
