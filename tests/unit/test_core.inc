@@ -12,8 +12,11 @@
 #include "core/utils/LnkBinaryParser.h"
 #include "core/utils/OutOfProcessShellWorker.h"
 #include "core/utils/ReapableThreadSlot.h"
+#include "text_expander/TextExpanderClipboardPolicy.h"
 #include "ui/NativeUiHostClient.h"
 #include "ui/SelectionTranslateTrigger.h"
+
+#include <limits>
 
 TEST(WinUtilsTest, SpecialAndSystemWindows) {
     using tools3000::core::WinUtils;
@@ -11463,6 +11466,320 @@ TEST(TextExpanderClipboardRestoreTest, LosslessMultiRoundMultiFormatEmptySensiti
         DWORD restoredSeq = 0;
         EXPECT_FALSE(TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(prevSnap, nonce, restoredSeq));
         EXPECT_EQ(readCurrentUnicode(), userNewCopy);
+    }
+}
+
+TEST(TextExpanderClipboardPolicyTest, AdaptiveDelaysDeadlinesAndScheduleStateMachine) {
+    using namespace tools3000::text_expander;
+
+    // 1. 退格落地自适应延时（含 0、边界钳制与防算术溢出）
+    EXPECT_EQ(computePostBackspaceDelayMs(0u), 0u);
+    EXPECT_EQ(computePostBackspaceDelayMs(1u), 28u);
+    EXPECT_EQ(computePostBackspaceDelayMs(2u), 32u);
+    EXPECT_EQ(computePostBackspaceDelayMs(6u), 48u);
+    EXPECT_EQ(computePostBackspaceDelayMs(11u), 68u);
+    EXPECT_EQ(computePostBackspaceDelayMs(12u), 72u);
+    EXPECT_EQ(computePostBackspaceDelayMs(13u), 72u);
+    EXPECT_EQ(computePostBackspaceDelayMs(128u), 72u);
+    EXPECT_EQ(computePostBackspaceDelayMs((std::numeric_limits<size_t>::max)()), 72u);
+
+    // 2. 消费回执与还原截止时间（未消费兜底 / 450ms 地板防监控抢跑 / 220ms 消费后宽限 / 硬封顶 / 逆序时钟防御）
+    constexpr uint64_t kT0 = 10000u;
+    EXPECT_EQ(computeTargetRestoreDeadlineMs(kT0, false, 0u), kT0 + kUnconsumedFallbackRestoreMs);
+    EXPECT_EQ(computeTargetRestoreDeadlineMs(kT0, false, kT0 + 50u), kT0 + kUnconsumedFallbackRestoreMs);
+    // 粘贴后 5ms 即被第三方监控提前触发 WM_RENDERFORMAT：受 450ms 地板保护绝不抢跑还原
+    EXPECT_EQ(computeTargetRestoreDeadlineMs(kT0, true, kT0 + 5u), kT0 + kMinRestoreFloorAfterPasteMs);
+    EXPECT_EQ(computeTargetRestoreDeadlineMs(kT0, true, kT0 + 229u), kT0 + kMinRestoreFloorAfterPasteMs);
+    EXPECT_EQ(computeTargetRestoreDeadlineMs(kT0, true, kT0 + 230u), kT0 + kMinRestoreFloorAfterPasteMs);
+    // 慢速应用在 300ms 消费：在消费后再留足 220ms 宽限 -> kT0 + 520ms
+    EXPECT_EQ(computeTargetRestoreDeadlineMs(kT0, true, kT0 + 300u), kT0 + 300u + kPostConsumeGraceMs);
+    // 极慢应用在 1150ms 消费：kT0 + 1370ms（低于 1420ms 硬封顶）
+    EXPECT_EQ(computeTargetRestoreDeadlineMs(kT0, true, kT0 + 1150u), kT0 + 1150u + kPostConsumeGraceMs);
+    // 超出兜底窗口的异常晚回执：被硬封顶 kUnconsumedFallbackRestoreMs + kPostConsumeGraceMs 截断
+    EXPECT_EQ(computeTargetRestoreDeadlineMs(kT0, true, kT0 + 1500u),
+              kT0 + kUnconsumedFallbackRestoreMs + kPostConsumeGraceMs);
+    // 异常早于粘贴时刻的回执时间戳：安全钳制至粘贴时刻并走 450ms 地板
+    EXPECT_EQ(computeTargetRestoreDeadlineMs(kT0, true, kT0 - 50u), kT0 + kMinRestoreFloorAfterPasteMs);
+
+    EXPECT_EQ(computeRemainingWaitMs(kT0, kT0 + 100u), 100u);
+    EXPECT_EQ(computeRemainingWaitMs(kT0 + 100u, kT0 + 100u), 0u);
+    EXPECT_EQ(computeRemainingWaitMs(kT0 + 200u, kT0 + 100u), 0u);
+
+    // 3. 挂起还原状态机：连发继承 S0 判定、首次消费推进幂等性、外部覆盖即时撤销
+    EXPECT_TRUE(PendingRestoreSchedule::shouldInheritOriginalSnapshot(true, true));
+    EXPECT_FALSE(PendingRestoreSchedule::shouldInheritOriginalSnapshot(true, false));
+    EXPECT_FALSE(PendingRestoreSchedule::shouldInheritOriginalSnapshot(false, true));
+    EXPECT_FALSE(PendingRestoreSchedule::shouldInheritOriginalSnapshot(false, false));
+
+    PendingRestoreSchedule sched;
+    EXPECT_FALSE(sched.active);
+    EXPECT_FALSE(sched.isReadyToRestore(kT0));
+    EXPECT_EQ(sched.remainingWaitMs(kT0), 0u);
+    EXPECT_FALSE(sched.markConsumed(kT0 + 10u));
+    EXPECT_FALSE(sched.cancelByExternalOverwrite());
+
+    sched.arm("rule_cn_1", 7001u, kT0, false, 0u, false);
+    EXPECT_TRUE(sched.active);
+    EXPECT_EQ(sched.targetRestoreDeadlineMs, kT0 + kUnconsumedFallbackRestoreMs);
+    EXPECT_FALSE(sched.isReadyToRestore(kT0 + 450u));
+    EXPECT_FALSE(sched.isReadyToRestore(kT0 + 1199u));
+    EXPECT_TRUE(sched.isReadyToRestore(kT0 + 1200u));
+    EXPECT_EQ(sched.remainingWaitMs(kT0 + 200u), 1000u);
+
+    // 300ms 收到目标应用 WM_RENDERFORMAT 消费回执 -> deadline 精准收敛到 kT0 + 520ms
+    EXPECT_TRUE(sched.markConsumed(kT0 + 300u));
+    EXPECT_TRUE(sched.consumedByTarget);
+    EXPECT_EQ(sched.consumeLatencyMs(), 300u);
+    EXPECT_EQ(sched.targetRestoreDeadlineMs, kT0 + 520u);
+    EXPECT_FALSE(sched.isReadyToRestore(kT0 + 519u));
+    EXPECT_TRUE(sched.isReadyToRestore(kT0 + 520u));
+    // 重复消费通知保持幂等，不漂移首次消费时刻
+    EXPECT_FALSE(sched.markConsumed(kT0 + 400u));
+    EXPECT_EQ(sched.consumedAtMs, kT0 + 300u);
+    EXPECT_EQ(sched.targetRestoreDeadlineMs, kT0 + 520u);
+
+    // 连发第 2 条短语刷新调度并标记继承原始快照 S0
+    sched.arm("rule_cn_2", 7002u, kT0 + 350u, false, 0u, true);
+    EXPECT_TRUE(sched.active);
+    EXPECT_TRUE(sched.hasInheritedOriginalSnapshot);
+    EXPECT_FALSE(sched.consumedByTarget);
+    EXPECT_EQ(sched.nonce, 7002u);
+    EXPECT_EQ(sched.targetRestoreDeadlineMs, kT0 + 350u + kUnconsumedFallbackRestoreMs);
+
+    // 用户按 Ctrl+C 触发 WM_DESTROYCLIPBOARD -> 立即撤销挂起还原
+    EXPECT_TRUE(sched.cancelByExternalOverwrite());
+    EXPECT_FALSE(sched.active);
+    EXPECT_EQ(sched.nonce, 0u);
+    EXPECT_FALSE(sched.cancelByExternalOverwrite());
+
+    EXPECT_STREQ(restoreCancelReasonName(RestoreCancelReason::ExternalClipboardOverwrite), "external_overwrite");
+    EXPECT_STREQ(restoreCancelReasonName(RestoreCancelReason::NonceMismatchAtRestore), "nonce_mismatch");
+    EXPECT_STREQ(restoreCancelReasonName(RestoreCancelReason::WorkerStopping), "worker_stopping");
+}
+
+TEST(TextExpanderClipboardHandshakeTest, RealWin32DelayedRenderReceiptExternalOverrideAndRapidChainRestore) {
+    using namespace tools3000::text_expander;
+    using tools3000::core::ScopedClipboardSession;
+
+    const UINT fmtExclude = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+    const UINT fmtHistory = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+    const UINT fmtViewerIgnore = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
+    const UINT fmtNonce = RegisterClipboardFormatW(L"Tools3000_TextExpander_Nonce");
+
+    // 保存宿主机原剪贴板，测试结束用真实临时 HWND_MESSAGE 所有者无损恢复
+    const auto hostBackup = TextExpanderManager::captureClipboardSnapshot();
+    struct SafeHostClipboardRestorer {
+        const TextExpanderManager::ClipboardSnapshot& backup;
+        ~SafeHostClipboardRestorer() {
+            if (!backup.captured) return;
+            detail::TemporaryClipboardOwner tempOwner;
+            if (!tempOwner) return;
+            ScopedClipboardSession clip;
+            if (clip.open(tempOwner.hwnd(), 25, 10)) {
+                if (EmptyClipboard() != FALSE) {
+                    (void)detail::writeSnapshotContentsLocked(backup);
+                }
+            }
+        }
+    } hostRestorer{hostBackup};
+
+    auto putUserUnicodeWithRealOwner = [](const std::wstring& text) -> bool {
+        detail::TemporaryClipboardOwner tempOwner;
+        if (!tempOwner) return false;
+        ScopedClipboardSession clip;
+        if (!clip.open(tempOwner.hwnd(), 25, 10)) return false;
+        if (EmptyClipboard() == FALSE) return false;
+        HGLOBAL hMem = detail::allocateUnicodeClipboardMemory(text);
+        if (!hMem || !SetClipboardData(CF_UNICODETEXT, hMem)) {
+            if (hMem) GlobalFree(hMem);
+            return false;
+        }
+        return true;
+    };
+
+    auto readClipboardUnicodeSafe = []() -> std::wstring {
+        ScopedClipboardSession clip;
+        if (!clip.open(nullptr, 40, 10)) return {};
+        std::wstring result;
+        if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+            if (const auto* raw = static_cast<const wchar_t*>(GlobalLock(h))) {
+                result.assign(raw);
+                GlobalUnlock(h);
+            }
+        }
+        return result;
+    };
+
+    const std::wstring originalS0 = L"用户原本复制的上一条内容_Issue522_S0";
+    ASSERT_TRUE(putUserUnicodeWithRealOwner(originalS0));
+    const auto snapS0 = TextExpanderManager::captureClipboardSnapshot();
+    ASSERT_TRUE(snapS0.captured);
+    ASSERT_EQ(snapS0.plainText, originalS0);
+
+    DeferredClipboardOwner owner;
+    ASSERT_TRUE(owner.create());
+    ASSERT_TRUE(owner.isValid());
+
+    // 场景 1：真实 Win32 HWND_MESSAGE 延迟渲染 + 后台慢速消费线程触发 WM_RENDERFORMAT 回执 + 无损还原 S0
+    {
+        const std::wstring phrase1 = L"这是展开后的中文快捷短语_Issue522_第一条";
+        constexpr uint64_t kNonce1 = 980001u;
+        DWORD clipSeq = 0;
+        ASSERT_TRUE(owner.writeUnicodeWithNonce(phrase1, kNonce1, /*useDelayedRendering=*/true, &clipSeq));
+        EXPECT_NE(clipSeq, 0u);
+        EXPECT_EQ(GetClipboardOwner(), owner.hwnd());
+        EXPECT_TRUE(owner.hasDeferredPayload());
+        EXPECT_FALSE(owner.isConsumedAfterPaste());
+        EXPECT_FALSE(owner.isExternalOverwriteDetected());
+        EXPECT_TRUE(IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE);
+        EXPECT_TRUE(IsClipboardFormatAvailable(fmtExclude) != FALSE);
+        EXPECT_TRUE(IsClipboardFormatAvailable(fmtHistory) != FALSE);
+        EXPECT_TRUE(IsClipboardFormatAvailable(fmtViewerIgnore) != FALSE);
+        EXPECT_TRUE(IsClipboardFormatAvailable(fmtNonce) != FALSE);
+
+        const uint64_t pasteMs = GetTickCount64();
+        owner.markPasteDispatched(pasteMs);
+
+        std::atomic<bool> readerDone{false};
+        std::wstring observedByTarget;
+        std::thread targetAppReader([&]() {
+            Sleep(50);
+            observedByTarget = readClipboardUnicodeSafe();
+            readerDone.store(true, std::memory_order_release);
+        });
+
+        owner.pumpMessagesFor(1500u, [&]() { return readerDone.load(std::memory_order_acquire); });
+        targetAppReader.join();
+        owner.pumpPendingMessagesNow();
+
+        EXPECT_EQ(observedByTarget, phrase1);
+        EXPECT_TRUE(owner.isConsumedAfterPaste());
+        EXPECT_FALSE(owner.wasRenderedBeforePaste());
+        EXPECT_FALSE(owner.hasDeferredPayload());
+        EXPECT_EQ(owner.renderFormatCount(), 1u);
+        EXPECT_GE(owner.consumedAtTickMs(), pasteMs);
+
+        PendingRestoreSchedule sched;
+        sched.arm("rule_issue522_1", kNonce1, pasteMs, false, 0u, false);
+        EXPECT_TRUE(sched.markConsumed(owner.consumedAtTickMs()));
+        EXPECT_GE(sched.targetRestoreDeadlineMs, pasteMs + kMinRestoreFloorAfterPasteMs);
+
+        DWORD restoredSeq = 0;
+        ASSERT_TRUE(owner.restoreSnapshotIfNonceMatches(
+            snapS0, kNonce1, /*postponeOnFreshConsume=*/false, restoredSeq));
+        EXPECT_NE(restoredSeq, 0u);
+        EXPECT_EQ(readClipboardUnicodeSafe(), originalS0);
+        EXPECT_FALSE(IsClipboardFormatAvailable(fmtExclude));
+        EXPECT_FALSE(IsClipboardFormatAvailable(fmtNonce));
+    }
+
+    // 场景 2：粘贴热键发出前即被第三方监控读取 -> 物化数据正常返回，但绝不误判为目标消费回执
+    {
+        const std::wstring phrasePre = L"粘贴前第三方监控预读测试文本";
+        constexpr uint64_t kNoncePre = 980002u;
+        ASSERT_TRUE(owner.writeUnicodeWithNonce(phrasePre, kNoncePre, /*useDelayedRendering=*/true));
+
+        std::atomic<bool> monitorDone{false};
+        std::wstring monitorRead;
+        std::thread thirdPartyMonitor([&]() {
+            Sleep(15);
+            monitorRead = readClipboardUnicodeSafe();
+            monitorDone.store(true, std::memory_order_release);
+        });
+
+        owner.pumpMessagesFor(1500u, [&]() { return monitorDone.load(std::memory_order_acquire); });
+        thirdPartyMonitor.join();
+        owner.pumpPendingMessagesNow();
+
+        EXPECT_EQ(monitorRead, phrasePre);
+        EXPECT_TRUE(owner.wasRenderedBeforePaste());
+        EXPECT_FALSE(owner.isConsumedAfterPaste());
+        EXPECT_EQ(owner.renderFormatCount(), 1u);
+
+        DWORD restoredSeq = 0;
+        ASSERT_TRUE(owner.restoreSnapshotIfNonceMatches(snapS0, kNoncePre, false, restoredSeq));
+        EXPECT_EQ(readClipboardUnicodeSafe(), originalS0);
+    }
+
+    // 场景 3：连发第 2 条短语时自身 EmptyClipboard 绝不误报外部覆盖，且继承原始快照 S0 而非第 1 条短语
+    {
+        const std::wstring phraseA = L"连续展开第一条短语_P1";
+        const std::wstring phraseB = L"连续展开第二条短语_P2";
+        constexpr uint64_t kNonceA = 980003u;
+        constexpr uint64_t kNonceB = 980004u;
+
+        ASSERT_TRUE(owner.writeUnicodeWithNonce(phraseA, kNonceA, /*useDelayedRendering=*/true));
+        EXPECT_TRUE(owner.probeNonceMatches(kNonceA));
+        EXPECT_TRUE(PendingRestoreSchedule::shouldInheritOriginalSnapshot(true, owner.probeNonceMatches(kNonceA)));
+
+        ASSERT_TRUE(owner.writeUnicodeWithNonce(phraseB, kNonceB, /*useDelayedRendering=*/true));
+        owner.pumpPendingMessagesNow();
+        EXPECT_FALSE(owner.isExternalOverwriteDetected());
+        EXPECT_TRUE(owner.hasDeferredPayload());
+
+        owner.markPasteDispatched(GetTickCount64());
+        std::atomic<bool> readerDone{false};
+        std::wstring observedB;
+        std::thread reader([&]() {
+            Sleep(25);
+            observedB = readClipboardUnicodeSafe();
+            readerDone.store(true, std::memory_order_release);
+        });
+        owner.pumpMessagesFor(1500u, [&]() { return readerDone.load(std::memory_order_acquire); });
+        reader.join();
+        owner.pumpPendingMessagesNow();
+
+        EXPECT_EQ(observedB, phraseB);
+        EXPECT_TRUE(owner.isConsumedAfterPaste());
+
+        DWORD restoredSeq = 0;
+        ASSERT_TRUE(owner.restoreSnapshotIfNonceMatches(snapS0, kNonceB, false, restoredSeq));
+        EXPECT_EQ(readClipboardUnicodeSafe(), originalS0);
+    }
+
+    // 场景 4：粘贴守护期内用户主动 Ctrl+C 触发真实 WM_DESTROYCLIPBOARD -> 立即撤销还原，100% 保护用户新剪贴板
+    {
+        constexpr uint64_t kNonceExt = 980005u;
+        ASSERT_TRUE(owner.writeUnicodeWithNonce(L"即将被用户新复制覆盖的短语", kNonceExt, /*useDelayedRendering=*/true));
+        owner.markPasteDispatched(GetTickCount64());
+
+        const std::wstring userFreshCopy = L"用户刚刚按Ctrl+C复制的新文本_Protected";
+        std::atomic<bool> writerDone{false};
+        std::atomic<bool> writerOk{false};
+        std::thread externalUserCopy([&]() {
+            Sleep(20);
+            writerOk.store(putUserUnicodeWithRealOwner(userFreshCopy), std::memory_order_release);
+            writerDone.store(true, std::memory_order_release);
+        });
+
+        owner.pumpMessagesFor(1500u, [&]() {
+            return writerDone.load(std::memory_order_acquire) && owner.isExternalOverwriteDetected();
+        });
+        externalUserCopy.join();
+        owner.pumpPendingMessagesNow();
+
+        ASSERT_TRUE(writerOk.load(std::memory_order_acquire));
+        EXPECT_TRUE(owner.isExternalOverwriteDetected());
+        EXPECT_FALSE(owner.hasDeferredPayload());
+
+        DWORD restoredSeq = 0;
+        bool externalOverwriteFlag = false;
+        EXPECT_FALSE(owner.restoreSnapshotIfNonceMatches(
+            snapS0, kNonceExt, false, restoredSeq, nullptr, nullptr, &externalOverwriteFlag));
+        EXPECT_TRUE(externalOverwriteFlag);
+        EXPECT_EQ(readClipboardUnicodeSafe(), userFreshCopy);
+    }
+
+    // 场景 5：destroy() 退场前自动兜底实体化未消费延迟载荷，绝不留空剪贴板
+    {
+        const std::wstring exitPhrase = L"工作线程退出前自动实体化的短语";
+        constexpr uint64_t kNonceExit = 980006u;
+        ASSERT_TRUE(owner.writeUnicodeWithNonce(exitPhrase, kNonceExit, /*useDelayedRendering=*/true));
+        ASSERT_TRUE(owner.hasDeferredPayload());
+        owner.destroy();
+        EXPECT_EQ(owner.hwnd(), nullptr);
+        EXPECT_FALSE(owner.isValid());
+        EXPECT_EQ(readClipboardUnicodeSafe(), exitPhrase);
     }
 }
 
