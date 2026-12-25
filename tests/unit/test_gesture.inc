@@ -12471,3 +12471,689 @@ TEST(BrowserGenericProfileRoutingTest, MiddleClickInBrowserProfileExecutesAndLeg
     engine.setProfile("browser", browserWithMidClick);
     EXPECT_TRUE(engine.scopeRules().isBrowserFallbackEnabled());
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GitHub Issue #499: 鼠标手势画框（>500x500 至 1920x1080）尺度/纵横比不变识别回归防线
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace {
+
+std::vector<TrackPoint> buildIssue499HandDrawnBox(
+    int originX,
+    int originY,
+    int width,
+    int height,
+    double wobbleRatio = 0.018,
+    double tiltDeg = 2.5,
+    double gapRatio = 0.0,
+    double overshootRatio = 0.0,
+    int startCorner = 0,
+    bool counterClockwise = false,
+    double stepPx = 2.5,
+    bool startMidTop = false) {
+    const double rad = tiltDeg * std::numbers::pi / 180.0;
+    const double cs = std::cos(rad);
+    const double sn = std::sin(rad);
+    const double cx = originX + width * 0.5;
+    const double cy = originY + height * 0.5;
+
+    auto rotPt = [&](double lx, double ly) -> std::pair<double, double> {
+        const double rx = lx - width * 0.5;
+        const double ry = ly - height * 0.5;
+        return {cx + rx * cs - ry * sn, cy + rx * sn + ry * cs};
+    };
+
+    const std::array<std::pair<double, double>, 4> base = {{
+        {0.0, 0.0},
+        {static_cast<double>(width), 0.0},
+        {static_cast<double>(width), static_cast<double>(height)},
+        {0.0, static_cast<double>(height)},
+    }};
+
+    std::vector<std::pair<double, double>> seq;
+    if (startMidTop) {
+        seq = {
+            {width * 0.5, 0.0},
+            {static_cast<double>(width), 0.0},
+            {static_cast<double>(width), static_cast<double>(height)},
+            {0.0, static_cast<double>(height)},
+            {0.0, 0.0},
+            {width * 0.5, 0.0},
+        };
+    } else {
+        seq.reserve(6);
+        for (int k = 0; k <= 4; ++k) {
+            const int idx = counterClockwise
+                ? ((startCorner + 4 - (k % 4)) % 4)
+                : ((startCorner + k) % 4);
+            seq.push_back(base[static_cast<size_t>(idx)]);
+        }
+        if (gapRatio > 0.0) {
+            const auto& p3 = seq[3];
+            const auto& p4 = seq[4];
+            seq[4] = {
+                p3.first + (p4.first - p3.first) * (1.0 - gapRatio),
+                p3.second + (p4.second - p3.second) * (1.0 - gapRatio)
+            };
+        } else if (overshootRatio > 0.0) {
+            const auto& p0 = seq[0];
+            const auto& p1 = seq[1];
+            seq.push_back({
+                p0.first + (p1.first - p0.first) * overshootRatio,
+                p0.second + (p1.second - p0.second) * overshootRatio
+            });
+        }
+    }
+
+    const double diag = std::hypot(static_cast<double>(width), static_cast<double>(height));
+    const double amp = wobbleRatio * diag;
+    std::vector<TrackPoint> pts;
+    for (size_t seg = 0; seg + 1 < seq.size(); ++seg) {
+        const double x0 = seq[seg].first;
+        const double y0 = seq[seg].second;
+        const double x1 = seq[seg + 1].first;
+        const double y1 = seq[seg + 1].second;
+        const double segLen = std::hypot(x1 - x0, y1 - y0);
+        if (segLen < 1.0) continue;
+        const double nx = -(y1 - y0) / segLen;
+        const double ny = (x1 - x0) / segLen;
+        const int steps = (std::max)(8, static_cast<int>(std::ceil(segLen / (std::max)(stepPx, 0.5))));
+        for (int i = 0; i < steps; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(steps);
+            const double offset = amp * std::sin(std::numbers::pi * t) +
+                                  (amp * 0.35) * std::sin(3.0 * std::numbers::pi * t);
+            const auto [rx, ry] = rotPt(x0 + (x1 - x0) * t + nx * offset,
+                                        y0 + (y1 - y0) * t + ny * offset);
+            pts.push_back({static_cast<int>(std::lround(rx)), static_cast<int>(std::lround(ry))});
+        }
+    }
+    const auto [ex, ey] = rotPt(seq.back().first, seq.back().second);
+    pts.push_back({static_cast<int>(std::lround(ex)), static_cast<int>(std::lround(ey))});
+    return pts;
+}
+
+std::vector<CompiledNamedShapeTemplate> buildIssue499AllBuiltinShapeTemplates() {
+    GestureProfile prof("default");
+    for (const auto& spec : getBuiltinGestureShapes()) {
+        GestureMapping m{};
+        m.gestureCode = spec.code;
+        m.enabled = true;
+        m.action.type = ActionType::BuiltinCommand;
+        m.action.name = spec.nameEn;
+        m.action.builtinCmd = tools3000::core::BuiltinCommand::TakeScreenshotFromGestureBounds;
+        prof.addMapping(m);
+    }
+    return collectAndCompileNamedShapeTemplates(std::optional<GestureProfile>(prof), std::nullopt, "");
+}
+
+}  // namespace
+
+TEST(GestureIssue499ScaleInvariantBoxTest, RecognizesSmallMediumLargeAndWideWobblyBoxesAcrossAllCornersAndDpi) {
+    const auto compiledAllShapes = buildIssue499AllBuiltinShapeTemplates();
+    ASSERT_EQ(compiledAllShapes.size(), 6u);
+
+    // 1. 全尺度（180x140 到 1920x1080）与极端纵横比（4:1 宽扁 / 1:3.5 窄高），带真实手抖与 2.5~3 度倾角
+    struct SizeCase {
+        const char* label;
+        int w;
+        int h;
+        double dpiScale;
+    };
+    const std::array<SizeCase, 9> sizeCases = {{
+        {"small_180x140",    180,  140, 1.0},
+        {"medium_400x300",   400,  300, 1.0},
+        {"large_600x600",    600,  600, 1.0},
+        {"large_800x600",    800,  600, 1.0},
+        {"large_1000x750",  1000,  750, 1.0},
+        {"xlarge_1600x1000",1600, 1000, 1.0},
+        {"fhd_1920x1080",   1920, 1080, 1.5},
+        {"wide_1600x400",   1600,  400, 1.0},
+        {"tall_400x1400",    400, 1400, 2.0},
+    }};
+
+    for (const auto& sc : sizeCases) {
+        const auto pts = buildIssue499HandDrawnBox(
+            80, 60, sc.w, sc.h, 0.016, 2.5, 0.0, 0.0, 0, false, 2.5);
+
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        cfg.samplingInterval = 2;
+        cfg.maxDirections = 10;
+        cfg.enableScribbleCancel = true;
+        cfg.dpiScale = sc.dpiScale;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : pts) rec.addPoint(p.x, p.y);
+
+        EXPECT_FALSE(rec.isScribbleCanceled()) << "Unexpected scribble cancel on " << sc.label;
+        const auto fin = rec.finalize();
+        ASSERT_TRUE(fin.has_value()) << "Finalize failed on " << sc.label;
+        EXPECT_EQ(fin->code, "R-D-L-U") << "Direction mismatch on " << sc.label;
+        EXPECT_TRUE(fin->hasValidScreenBounds());
+        EXPECT_GE(fin->bboxWidth, sc.w - 30) << sc.label;
+        EXPECT_GE(fin->bboxHeight, sc.h - 30) << sc.label;
+
+        const ScaleInvariantBoxMetrics boxMetrics =
+            analyzeScaleInvariantBox(fin->rawPoints, cfg.minSegmentDistance, sc.dpiScale);
+        EXPECT_TRUE(boxMetrics.isValidBox) << "Unit-box geometry failed on " << sc.label;
+
+        const auto hitShape = matchBestNamedShapeTemplate(
+            fin->rawPoints, compiledAllShapes, 72, cfg.minSegmentDistance, nullptr, sc.dpiScale);
+        ASSERT_TRUE(hitShape.has_value()) << "SHAPE:square failed on " << sc.label;
+        EXPECT_EQ(hitShape->code, "SHAPE:square") << "Wrong shape matched on " << sc.label;
+        EXPECT_GE(hitShape->similarityPercent, 80) << sc.label;
+    }
+
+    // 2. 全部 8 种大尺寸起笔角（顺/逆时针 x 4 角）+ 顶边中点起笔均精准识别
+    struct CornerCase {
+        int startCorner;
+        bool ccw;
+        const char* expectedCode;
+    };
+    const std::array<CornerCase, 8> cornerCases = {{
+        {0, false, "R-D-L-U"},
+        {1, false, "D-L-U-R"},
+        {2, false, "L-U-R-D"},
+        {3, false, "U-R-D-L"},
+        {0, true,  "D-R-U-L"},
+        {3, true,  "R-U-L-D"},
+        {2, true,  "U-L-D-R"},
+        {1, true,  "L-D-R-U"},
+    }};
+    for (const auto& cc : cornerCases) {
+        const auto pts = buildIssue499HandDrawnBox(
+            120, 90, 920, 640, 0.018, 2.8, 0.0, 0.0, cc.startCorner, cc.ccw, 2.5);
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        cfg.enableScribbleCancel = true;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : pts) rec.addPoint(p.x, p.y);
+
+        EXPECT_FALSE(rec.isScribbleCanceled()) << cc.expectedCode;
+        const auto fin = rec.finalize();
+        ASSERT_TRUE(fin.has_value()) << cc.expectedCode;
+        EXPECT_EQ(fin->code, cc.expectedCode);
+
+        const auto hitShape = matchBestNamedShapeTemplate(fin->rawPoints, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitShape.has_value()) << cc.expectedCode;
+        EXPECT_EQ(hitShape->code, "SHAPE:square");
+    }
+
+    // 顶边中点起笔大画框：SHAPE:square 通过单位框边中点原型精准命中
+    {
+        const auto midPts = buildIssue499HandDrawnBox(
+            100, 100, 860, 620, 0.015, 2.0, 0.0, 0.0, 0, false, 2.5, true);
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : midPts) rec.addPoint(p.x, p.y);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto hitMid = matchBestNamedShapeTemplate(rec.points(), compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitMid.has_value());
+        EXPECT_EQ(hitMid->code, "SHAPE:square");
+        EXPECT_GE(hitMid->similarityPercent, 85);
+    }
+}
+
+TEST(GestureIssue499ScaleInvariantBoxTest, ToleratesProportionalClosureGapOvershootRoundedCornersAnd1000HzDenseStream) {
+    const auto compiledAllShapes = buildIssue499AllBuiltinShapeTemplates();
+    const std::vector<ShapeMatchCandidate> dirBoxCandidates = {
+        {"R-D-L-U", "R-D-L-U"},
+        {"D-R-U-L", "D-R-U-L"},
+        {"D-R",     "D-R"},
+        {"R-D-L",   "R-D-L"},
+    };
+    const auto compiledDirBoxes = compileGestureShapeTemplates(dirBoxCandidates);
+
+    // 1. 比例闭合缺口容差：1000x750 与 1400x480 大框末端留 22% 比例缺口，仍准确命中 SHAPE:square 且严格区分 CW / CCW
+    {
+        const auto cwGapPts = buildIssue499HandDrawnBox(
+            100, 80, 1400, 480, 0.015, 2.0, 0.22, 0.0, 0, false, 2.5);
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : cwGapPts) rec.addPoint(p.x, p.y);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto fin = rec.finalize();
+        ASSERT_TRUE(fin.has_value());
+
+        const auto hitShape = matchBestNamedShapeTemplate(fin->rawPoints, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitShape.has_value());
+        EXPECT_EQ(hitShape->code, "SHAPE:square");
+
+        const auto hitDir = matchBestCompiledGestureShape(fin->rawPoints, compiledDirBoxes, 75, 24);
+        ASSERT_TRUE(hitDir.has_value());
+        EXPECT_EQ(hitDir->code, "R-D-L-U");
+    }
+    {
+        const auto ccwGapPts = buildIssue499HandDrawnBox(
+            100, 80, 1100, 620, 0.015, 2.0, 0.20, 0.0, 0, true, 2.5);
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : ccwGapPts) rec.addPoint(p.x, p.y);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto hitDir = matchBestCompiledGestureShape(rec.points(), compiledDirBoxes, 75, 24);
+        ASSERT_TRUE(hitDir.has_value());
+        EXPECT_EQ(hitDir->code, "D-R-U-L");
+    }
+
+    // 2. 比例闭合过冲容差：1000x800 大框收笔越过起笔角 12%（120px 过冲），自动裁噪保留精确 R-D-L-U 并命中 SHAPE:square
+    {
+        const auto overPts = buildIssue499HandDrawnBox(
+            120, 100, 1000, 800, 0.016, 2.0, 0.0, 0.12, 0, false, 2.5);
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : overPts) rec.addPoint(p.x, p.y);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto fin = rec.finalize();
+        ASSERT_TRUE(fin.has_value());
+        EXPECT_EQ(fin->code, "R-D-L-U");
+
+        const auto hitShape = matchBestNamedShapeTemplate(fin->rawPoints, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitShape.has_value());
+        EXPECT_EQ(hitShape->code, "SHAPE:square");
+    }
+
+    // 3. 大圆角手绘大框（18% 边长圆角半径 1000x700）：不被误判为圆形，精准命中 SHAPE:square
+    {
+        std::vector<TrackPoint> roundedPts;
+        const double w = 1000.0;
+        const double h = 700.0;
+        const double r = 700.0 * 0.18;
+        for (int i = 0; i < 40; ++i) roundedPts.push_back({static_cast<int>(std::lround(100 + r + (w - 2 * r) * i / 40.0)), 100});
+        for (int i = 0; i < 16; ++i) {
+            const double a = -std::numbers::pi * 0.5 + (std::numbers::pi * 0.5) * i / 16.0;
+            roundedPts.push_back({static_cast<int>(std::lround(100 + w - r + r * std::cos(a))),
+                                  static_cast<int>(std::lround(100 + r + r * std::sin(a)))});
+        }
+        for (int i = 0; i < 32; ++i) roundedPts.push_back({static_cast<int>(std::lround(100 + w)), static_cast<int>(std::lround(100 + r + (h - 2 * r) * i / 32.0))});
+        for (int i = 0; i < 16; ++i) {
+            const double a = (std::numbers::pi * 0.5) * i / 16.0;
+            roundedPts.push_back({static_cast<int>(std::lround(100 + w - r + r * std::cos(a))),
+                                  static_cast<int>(std::lround(100 + h - r + r * std::sin(a)))});
+        }
+        for (int i = 0; i < 40; ++i) roundedPts.push_back({static_cast<int>(std::lround(100 + w - r - (w - 2 * r) * i / 40.0)), static_cast<int>(std::lround(100 + h))});
+        for (int i = 0; i < 16; ++i) {
+            const double a = std::numbers::pi * 0.5 + (std::numbers::pi * 0.5) * i / 16.0;
+            roundedPts.push_back({static_cast<int>(std::lround(100 + r + r * std::cos(a))),
+                                  static_cast<int>(std::lround(100 + h - r + r * std::sin(a)))});
+        }
+        for (int i = 0; i < 32; ++i) roundedPts.push_back({100, static_cast<int>(std::lround(100 + h - r - (h - 2 * r) * i / 32.0))});
+        for (int i = 0; i <= 16; ++i) {
+            const double a = std::numbers::pi + (std::numbers::pi * 0.5) * i / 16.0;
+            roundedPts.push_back({static_cast<int>(std::lround(100 + r + r * std::cos(a))),
+                                  static_cast<int>(std::lround(100 + r + r * std::sin(a)))});
+        }
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : roundedPts) rec.addPoint(p.x, p.y);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto hitShape = matchBestNamedShapeTemplate(rec.points(), compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitShape.has_value());
+        EXPECT_EQ(hitShape->code, "SHAPE:square");
+        EXPECT_GE(hitShape->similarityPercent, 85);
+    }
+
+    // 4. 1000Hz 高回报率超密点流（2200x1200 周长 6800px，samplingInterval=1 产生 >6800 点突破 kMaxPoints=4096）：
+    //    原地保极值 2x 降采样零截断、零误报复杂度超限、精确保留 1px 级全框包围盒
+    {
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        cfg.samplingInterval = 1;
+        cfg.maxDirections = 10;
+        cfg.enableScribbleCancel = true;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+
+        const int x0 = 100, y0 = 80, x1 = 2300, y1 = 1280;
+        for (int x = x0; x <= x1; ++x) rec.addPoint(x, y0);
+        for (int y = y0 + 1; y <= y1; ++y) rec.addPoint(x1, y);
+        for (int x = x1 - 1; x >= x0; --x) rec.addPoint(x, y1);
+        for (int y = y1 - 1; y >= y0; --y) rec.addPoint(x0, y);
+
+        EXPECT_LE(rec.pointCount(), 4096u);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto fin = rec.finalize();
+        ASSERT_TRUE(fin.has_value());
+        EXPECT_EQ(fin->code, "R-D-L-U");
+        EXPECT_EQ(fin->screenBounds.left, x0);
+        EXPECT_EQ(fin->screenBounds.top, y0);
+        EXPECT_EQ(fin->screenBounds.right, x1);
+        EXPECT_EQ(fin->screenBounds.bottom, y1);
+
+        const RECT rawBounds = rec.rawScreenBounds();
+        EXPECT_EQ(rawBounds.left, x0);
+        EXPECT_EQ(rawBounds.top, y0);
+        EXPECT_EQ(rawBounds.right, x1);
+        EXPECT_EQ(rawBounds.bottom, y1);
+
+        const auto hitShape = matchBestNamedShapeTemplate(fin->rawPoints, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitShape.has_value());
+        EXPECT_EQ(hitShape->code, "SHAPE:square");
+    }
+}
+
+TEST(GestureIssue499ScaleInvariantBoxTest, NegativeControlsZeroFalsePositivesAcrossAllScales) {
+    const auto compiledAllShapes = buildIssue499AllBuiltinShapeTemplates();
+    const std::vector<CompiledNamedShapeTemplate> onlySquareShape = [&]() {
+        GestureProfile prof("default");
+        GestureMapping sq{};
+        sq.gestureCode = "SHAPE:square";
+        sq.enabled = true;
+        sq.action.type = ActionType::BuiltinCommand;
+        sq.action.builtinCmd = tools3000::core::BuiltinCommand::TakeScreenshotFromGestureBounds;
+        prof.addMapping(sq);
+        return collectAndCompileNamedShapeTemplates(std::optional<GestureProfile>(prof), std::nullopt, "");
+    }();
+    const auto compiledOnlyBoxDirs = compileGestureShapeTemplates({
+        {"R-D-L-U", "R-D-L-U"},
+        {"D-R-U-L", "D-R-U-L"},
+    });
+
+    auto densify = [](const std::vector<TrackPoint>& verts, int steps = 40) {
+        std::vector<TrackPoint> pts;
+        for (size_t i = 0; i + 1 < verts.size(); ++i) {
+            for (int k = 0; k < steps; ++k) {
+                const double t = static_cast<double>(k) / static_cast<double>(steps);
+                pts.push_back({
+                    static_cast<int>(std::lround(verts[i].x + (verts[i + 1].x - verts[i].x) * t)),
+                    static_cast<int>(std::lround(verts[i].y + (verts[i + 1].y - verts[i].y) * t))
+                });
+            }
+        }
+        pts.push_back(verts.back());
+        return pts;
+    };
+
+    // 1. L 形（小尺寸与 1000x750 大尺寸）绝不误触发方框
+    for (const auto& lPts : {
+             densify({{100, 100}, {320, 100}, {320, 320}}),
+             densify({{100, 100}, {1100, 100}, {1100, 850}})}) {
+        EXPECT_FALSE(analyzeScaleInvariantBox(lPts, 24, 1.0).isValidBox);
+        EXPECT_FALSE(matchBestNamedShapeTemplate(lPts, onlySquareShape, 72, 24).has_value());
+        EXPECT_FALSE(matchBestCompiledGestureShape(lPts, compiledOnlyBoxDirs, 75, 24).has_value());
+    }
+
+    // 2. U 形（800x600 与 4:1 宽 U 形 1200x300）及仅带 15% 短勾的 C 形绝不误触发方框
+    for (const auto& uPts : {
+             densify({{100, 100}, {900, 100}, {900, 700}, {100, 700}}),
+             densify({{100, 100}, {1300, 100}, {1300, 400}, {100, 400}}),
+             densify({{100, 100}, {1100, 100}, {1100, 850}, {100, 850}, {100, 740}})}) {
+        EXPECT_FALSE(analyzeScaleInvariantBox(uPts, 24, 1.0).isValidBox);
+        EXPECT_FALSE(matchBestNamedShapeTemplate(uPts, onlySquareShape, 72, 24).has_value());
+        EXPECT_FALSE(matchBestCompiledGestureShape(uPts, compiledOnlyBoxDirs, 75, 24).has_value());
+    }
+
+    // 3. 圆形（220x220 / 800x800）与宽椭圆（1200x400）：绝不判定为方框，全量形状库中必须命中 SHAPE:circle
+    auto buildEllipse = [](int cx, int cy, int rx, int ry) {
+        std::vector<TrackPoint> pts;
+        for (int i = 0; i <= 96; ++i) {
+            const double ang = -std::numbers::pi * 0.5 + 2.0 * std::numbers::pi * (static_cast<double>(i) / 96.0);
+            pts.push_back({
+                static_cast<int>(std::lround(cx + rx * std::cos(ang))),
+                static_cast<int>(std::lround(cy + ry * std::sin(ang)))
+            });
+        }
+        return pts;
+    };
+    for (const auto& circlePts : {
+             buildEllipse(400, 400, 110, 110),
+             buildEllipse(500, 500, 400, 400),
+             buildEllipse(700, 400, 600, 200)}) {
+        EXPECT_FALSE(analyzeScaleInvariantBox(circlePts, 24, 1.0).isValidBox);
+        const auto hit = matchBestNamedShapeTemplate(circlePts, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hit.has_value());
+        EXPECT_EQ(hit->code, "SHAPE:circle");
+    }
+
+    // 4. 三角形 / Z 字形 / 菱形 / 笔直长线（含 2.5 度微斜）：绝不误触发方框
+    {
+        const auto triPts = densify({{500, 100}, {900, 800}, {100, 800}, {500, 100}});
+        EXPECT_FALSE(analyzeScaleInvariantBox(triPts, 24, 1.0).isValidBox);
+        const auto hitTri = matchBestNamedShapeTemplate(triPts, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitTri.has_value());
+        EXPECT_EQ(hitTri->code, "SHAPE:triangle");
+
+        const auto zPts = densify({{100, 100}, {900, 100}, {100, 700}, {900, 700}});
+        EXPECT_FALSE(analyzeScaleInvariantBox(zPts, 24, 1.0).isValidBox);
+        const auto hitZ = matchBestNamedShapeTemplate(zPts, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitZ.has_value());
+        EXPECT_EQ(hitZ->code, "SHAPE:z_shape");
+
+        const auto diamondPts = densify({{500, 100}, {900, 500}, {500, 900}, {100, 500}, {500, 100}});
+        EXPECT_FALSE(analyzeScaleInvariantBox(diamondPts, 24, 1.0).isValidBox);
+
+        const auto longLine = densify({{50, 300}, {1650, 370}}, 80);
+        EXPECT_FALSE(analyzeScaleInvariantBox(longLine, 24, 1.0).isValidBox);
+        EXPECT_FALSE(matchBestNamedShapeTemplate(longLine, compiledAllShapes, 72, 24).has_value());
+    }
+
+    // 5. 大尺寸多圈涂抹乱画（1200x900 绕 3 圈）仍被尺度不变 isScribbleCanceled() 坚决作废
+    {
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        cfg.enableScribbleCancel = true;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (int i = 0; i <= 180; ++i) {
+            const double ang = 3.0 * 2.0 * std::numbers::pi * (static_cast<double>(i) / 180.0);
+            const double r = 420.0 - 0.8 * static_cast<double>(i);
+            rec.addPoint(
+                static_cast<int>(std::lround(700.0 + r * std::cos(ang))),
+                static_cast<int>(std::lround(500.0 + r * 0.75 * std::sin(ang))));
+        }
+        EXPECT_TRUE(rec.isScribbleCanceled());
+        EXPECT_FALSE(rec.finalize().has_value());
+        EXPECT_FALSE(analyzeScaleInvariantBox(rec.points(), 24, 1.0).isValidBox);
+    }
+}
+
+TEST(GestureIssue499ScaleInvariantBoxTest, EndToEndEngineLargeBoxDispatchForShapeSquareAndDirectionBox) {
+    using tools3000::core::BuiltinCommand;
+
+    ScopedAuditDummyWindow hostDummy(L"GestureScaleBoxHost499", 0, 100, 100, 520, 380);
+    HWND hostWnd = hostDummy.hwnd;
+    ASSERT_NE(hostWnd, nullptr);
+    ShowWindow(hostWnd, SW_SHOWNOACTIVATE);
+
+    auto& engine = GestureEngine::instance();
+    auto& bus = tools3000::core::BuiltinCommandBus::instance();
+    const auto oldDefaultProfile = engine.getProfile("default");
+    const auto oldRules = engine.scopeRules().getRules();
+    const bool oldPaused = engine.isPaused();
+    const bool oldBypass = engine.autoBypassFullscreen();
+    const bool oldTrail = engine.trailVisible();
+    const int oldTimeout = engine.initialTimeoutMs();
+    const int oldMinSeg = engine.minSegmentDistance();
+    const int oldShapeThresh = engine.shapeMatchThreshold();
+
+    struct ScopedIssue499Cleanup {
+        GestureEngine& eng;
+        tools3000::core::BuiltinCommandBus& cmdBus;
+        std::optional<GestureProfile> savedProf;
+        std::vector<ScopeRule> savedRules;
+        bool savedPaused = false;
+        bool savedBypass = true;
+        bool savedTrail = true;
+        int savedTimeout = 0;
+        int savedMinSeg = 24;
+        int savedShapeThresh = 75;
+        ~ScopedIssue499Cleanup() {
+            cmdBus.unregisterHandler(BuiltinCommand::TakeScreenshotFromGestureBounds);
+            cmdBus.unregisterHandler(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+            eng.cancelActiveGesture();
+            eng.setDpiScaleForTesting(0.0);
+            eng.setSuppressReinjectForTesting(false);
+            eng.setPaused(savedPaused);
+            eng.setAutoBypassFullscreen(savedBypass);
+            eng.setTrailVisible(savedTrail);
+            eng.setInitialTimeoutMs(savedTimeout);
+            eng.setMinSegmentDistance(savedMinSeg);
+            eng.setShapeMatchThreshold(savedShapeThresh);
+            eng.scopeRules().clearRules();
+            for (const auto& r : savedRules) eng.scopeRules().addRule(r);
+            if (savedProf) eng.setProfile("default", *savedProf);
+        }
+    } cleanup{engine, bus, oldDefaultProfile, oldRules, oldPaused, oldBypass, oldTrail, oldTimeout, oldMinSeg, oldShapeThresh};
+
+    std::mutex captureMu;
+    std::optional<RECT> receivedShotBounds;
+    int shotCount = 0;
+    std::optional<RECT> receivedOcrBounds;
+    int ocrCount = 0;
+
+    bus.registerContextHandler(
+        BuiltinCommand::TakeScreenshotFromGestureBounds,
+        [&](const tools3000::core::CommandExecutionContext& ctx) {
+            std::lock_guard lock(captureMu);
+            ++shotCount;
+            receivedShotBounds = ctx.spatialBounds;
+        });
+    bus.registerContextHandler(
+        BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds,
+        [&](const tools3000::core::CommandExecutionContext& ctx) {
+            std::lock_guard lock(captureMu);
+            ++ocrCount;
+            receivedOcrBounds = ctx.spatialBounds;
+        });
+
+    engine.cancelActiveGesture();
+    engine.setSuppressReinjectForTesting(true);
+    engine.setDpiScaleForTesting(1.0);
+    engine.setPaused(false);
+    engine.setRecordingMode(false);
+    engine.setAutoBypassFullscreen(false);
+    engine.setTriggerButton("right");
+    engine.setMinSegmentDistance(24);
+    engine.setShapeMatchThreshold(75);
+    engine.setInitialTimeoutMs(0);
+    engine.setTrailVisible(false);
+    engine.scopeRules().clearRules();
+
+    auto feedMouseStroke = [&](const std::vector<TrackPoint>& pts) {
+        ASSERT_GE(pts.size(), 2u);
+        const auto t0 = std::chrono::steady_clock::now();
+        int ms = 0;
+        EXPECT_TRUE(engine.handleMouseEventForTesting(MouseEvent{
+            MouseEventType::RightDown, {pts.front().x, pts.front().y}, t0, hostWnd, 0, ScreenEdgeZone::None, false}));
+        for (size_t i = 1; i < pts.size(); ++i) {
+            ms += 1;
+            (void)engine.handleMouseEventForTesting(MouseEvent{
+                MouseEventType::Move, {pts[i].x, pts[i].y}, t0 + std::chrono::milliseconds(ms), hostWnd, 0, ScreenEdgeZone::None, false});
+        }
+        EXPECT_TRUE(engine.handleMouseEventForTesting(MouseEvent{
+            MouseEventType::RightUp, {pts.back().x, pts.back().y}, t0 + std::chrono::milliseconds(ms + 5), hostWnd, 0, ScreenEdgeZone::None, false}));
+        pumpPendingThreadMessagesForGestureTest();
+    };
+
+    // 场景 A: 用户将 SHAPE:square 绑定至画框即截图（同时启用默认常规方向手势与 SHAPE:circle）
+    {
+        GestureProfile shapeProf = GestureProfile::createDefaultGlobal();
+        GestureMapping sqShot{};
+        sqShot.id = "issue499-shape-square-shot";
+        sqShot.enabled = true;
+        sqShot.gestureCode = "SHAPE:square";
+        sqShot.action.type = ActionType::BuiltinCommand;
+        sqShot.action.builtinCmd = BuiltinCommand::TakeScreenshotFromGestureBounds;
+        sqShot.action.name = "Draw-to-Select Screenshot";
+        shapeProf.addMapping(sqShot);
+
+        GestureMapping circleNoop{};
+        circleNoop.id = "issue499-shape-circle-ocr";
+        circleNoop.enabled = true;
+        circleNoop.gestureCode = "SHAPE:circle";
+        circleNoop.action.type = ActionType::BuiltinCommand;
+        circleNoop.action.builtinCmd = BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds;
+        circleNoop.action.name = "Circle OCR";
+        shapeProf.addMapping(circleNoop);
+        engine.setProfile("default", shapeProf);
+
+        // A1: 手绘 1000x720 带 3 度倾角微抖大框 -> 精准触发画框即截图
+        feedMouseStroke(buildIssue499HandDrawnBox(100, 80, 1000, 720, 0.018, 3.0, 0.0, 0.0, 0, false, 4.0));
+        {
+            std::lock_guard lock(captureMu);
+            EXPECT_EQ(shotCount, 1);
+            EXPECT_EQ(ocrCount, 0);
+            ASSERT_TRUE(receivedShotBounds.has_value());
+            EXPECT_GE(receivedShotBounds->right - receivedShotBounds->left, 960);
+            EXPECT_GE(receivedShotBounds->bottom - receivedShotBounds->top, 680);
+        }
+
+        // A2: 3.1:1 宽扁 1300x420 大框 -> 同样精准触发画框即截图
+        feedMouseStroke(buildIssue499HandDrawnBox(80, 120, 1300, 420, 0.015, 2.0, 0.0, 0.0, 0, false, 4.0));
+        {
+            std::lock_guard lock(captureMu);
+            EXPECT_EQ(shotCount, 2);
+            EXPECT_EQ(ocrCount, 0);
+            ASSERT_TRUE(receivedShotBounds.has_value());
+            EXPECT_GE(receivedShotBounds->right - receivedShotBounds->left, 1260);
+            EXPECT_GE(receivedShotBounds->bottom - receivedShotBounds->top, 390);
+        }
+
+        // A3: 900x600 开口 U 形 -> 绝不误触发画框截图
+        std::vector<TrackPoint> uStroke;
+        for (int x = 100; x <= 1000; x += 15) uStroke.push_back({x, 100});
+        for (int y = 115; y <= 700; y += 15) uStroke.push_back({1000, y});
+        for (int x = 985; x >= 100; x -= 15) uStroke.push_back({x, 700});
+        feedMouseStroke(uStroke);
+        {
+            std::lock_guard lock(captureMu);
+            EXPECT_EQ(shotCount, 2);
+            EXPECT_EQ(ocrCount, 0);
+        }
+    }
+
+    // 场景 B: 用户直接绑定方向码 R-D-L-U (画框截图) 与 D-R-U-L (画框无感 OCR)
+    {
+        GestureProfile dirProf("default");
+        GestureMapping cwShot{};
+        cwShot.id = "issue499-dir-cw-shot";
+        cwShot.enabled = true;
+        cwShot.gestureCode = "R-D-L-U";
+        cwShot.action.type = ActionType::BuiltinCommand;
+        cwShot.action.builtinCmd = BuiltinCommand::TakeScreenshotFromGestureBounds;
+        cwShot.action.name = "CW Box Screenshot";
+        dirProf.addMapping(cwShot);
+
+        GestureMapping ccwOcr{};
+        ccwOcr.id = "issue499-dir-ccw-ocr";
+        ccwOcr.enabled = true;
+        ccwOcr.gestureCode = "D-R-U-L";
+        ccwOcr.action.type = ActionType::BuiltinCommand;
+        ccwOcr.action.builtinCmd = BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds;
+        ccwOcr.action.name = "CCW Box OCR";
+        dirProf.addMapping(ccwOcr);
+        engine.setProfile("default", dirProf);
+
+        // B1: 1200x780 顺时针手绘大框 + 10% 过冲 -> 命中 R-D-L-U
+        feedMouseStroke(buildIssue499HandDrawnBox(90, 70, 1200, 780, 0.018, 2.5, 0.0, 0.10, 0, false, 4.0));
+        {
+            std::lock_guard lock(captureMu);
+            EXPECT_EQ(shotCount, 3);
+            EXPECT_EQ(ocrCount, 0);
+            ASSERT_TRUE(receivedShotBounds.has_value());
+            EXPECT_GE(receivedShotBounds->right - receivedShotBounds->left, 1160);
+            EXPECT_GE(receivedShotBounds->bottom - receivedShotBounds->top, 740);
+        }
+
+        // B2: 1100x680 逆时针手绘大框 + 18% 比例闭合缺口 -> 命中 D-R-U-L
+        feedMouseStroke(buildIssue499HandDrawnBox(120, 90, 1100, 680, 0.016, 2.5, 0.18, 0.0, 0, true, 4.0));
+        {
+            std::lock_guard lock(captureMu);
+            EXPECT_EQ(shotCount, 3);
+            EXPECT_EQ(ocrCount, 1);
+            ASSERT_TRUE(receivedOcrBounds.has_value());
+            EXPECT_GE(receivedOcrBounds->right - receivedOcrBounds->left, 1060);
+            EXPECT_GE(receivedOcrBounds->bottom - receivedOcrBounds->top, 640);
+        }
+    }
+}

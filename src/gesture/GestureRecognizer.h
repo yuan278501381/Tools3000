@@ -13,6 +13,7 @@
 #define TOOLS3000_GESTURE_GESTURERECOGNIZER_H
 
 #include "core/commands/BuiltinCommandBus.h"
+#include "gesture/GestureScaleInvariantGeometry.h"
 
 #include <array>
 #include <cstdint>
@@ -148,12 +149,6 @@ inline std::optional<std::string> expandSingleDiagonalCode(const std::string& co
     return std::nullopt;
 }
 
-/// 轨迹点
-struct TrackPoint {
-    int x;
-    int y;
-};
-
 /// 手势空间几何上下文（一等公民：正交携带轨迹的物理屏幕坐标包围盒与触发显示器 DPI 缩放因子）
 struct GestureSpatialContext {
     RECT screenBounds{0, 0, 0, 0};
@@ -233,14 +228,25 @@ std::string refineCodeWithPath(const std::string& code,
                                double dpiScale = 1.0,
                                ProfileRecognitionHints hints = {}) noexcept;
 
-/// 形状相似度重采样点数（定长栈上数组，保障热路径零堆分配）
-inline constexpr size_t kGestureShapeSampleCount = 32;
-
-/// 归一化二维形状采样点
-struct ShapeSamplePoint {
-    double x = 0.0;
-    double y = 0.0;
-};
+/// 判定 4 段方向序列是否为合法的正交闭合矩形循环（顺/逆时针 x 4 起笔角 = 8 种）
+inline constexpr bool isClosedOrthoBoxDirections(
+    Direction d0, Direction d1, Direction d2, Direction d3) noexcept {
+    // 顺时针 4 种起笔角: R-D-L-U, D-L-U-R, L-U-R-D, U-R-D-L
+    if ((d0 == Direction::Right && d1 == Direction::Down  && d2 == Direction::Left  && d3 == Direction::Up) ||
+        (d0 == Direction::Down  && d1 == Direction::Left  && d2 == Direction::Up    && d3 == Direction::Right) ||
+        (d0 == Direction::Left  && d1 == Direction::Up    && d2 == Direction::Right && d3 == Direction::Down) ||
+        (d0 == Direction::Up    && d1 == Direction::Right && d2 == Direction::Down  && d3 == Direction::Left)) {
+        return true;
+    }
+    // 逆时针 4 种起笔角: D-R-U-L, R-U-L-D, U-L-D-R, L-D-R-U
+    if ((d0 == Direction::Down  && d1 == Direction::Right && d2 == Direction::Up    && d3 == Direction::Left) ||
+        (d0 == Direction::Right && d1 == Direction::Up    && d2 == Direction::Left  && d3 == Direction::Down) ||
+        (d0 == Direction::Up    && d1 == Direction::Left  && d2 == Direction::Down  && d3 == Direction::Right) ||
+        (d0 == Direction::Left  && d1 == Direction::Down  && d2 == Direction::Right && d3 == Direction::Up)) {
+        return true;
+    }
+    return false;
+}
 
 /// 单个预编译形状原型（折线 + 可选平滑圆弧）
 struct CompiledShapePrototype {
@@ -257,6 +263,7 @@ struct CompiledShapeTemplate {
     std::string bareDirection;
     size_t segmentCount = 0;
     double templateAbsTurnDeg = 0.0;
+    bool isClosedOrthoBox = false;
     std::array<CompiledShapePrototype, 4> prototypes{};
     size_t prototypeCount = 0;
 };
@@ -430,6 +437,14 @@ public:
     const std::vector<TrackPoint>& points() const { return m_points; }
     const RecognizerConfig& config() const { return m_config; }
 
+    /// 返回贯穿全轨迹所有输入点（含高频采样在线降采样前后）的精确物理屏幕包围盒
+    RECT rawScreenBounds() const noexcept {
+        if (!m_hasBounds) {
+            return RECT{0, 0, 0, 0};
+        }
+        return RECT{m_boundsMinX, m_boundsMinY, m_boundsMaxX, m_boundsMaxY};
+    }
+
 private:
     /// 计算两点之间的角度（弧度，0 = 正右，逆时针为正）
     static double calculateAngle(int x1, int y1, int x2, int y2);
@@ -442,6 +457,9 @@ private:
 
     /// 检查从拐点到当前点是否仍落在当前方向的扇区内。
     bool isAdvancing(Direction dir, const TrackPoint& peak, const TrackPoint& current) const noexcept;
+
+    /// 当超长高采样率轨迹触及 kMaxPoints 上限时，原地执行保极值 2x 降采样并同步放大动态采样步长（零堆分配、不丢失尾段与包围盒）
+    void compactPointsInPlace() noexcept;
 
     /// 处理累积的点，提取方向段
     void processPoints();
@@ -459,7 +477,13 @@ private:
     TrackPoint m_peakPoint{0, 0};                  // 当前段沿前进方向的最远极值点 (拐点)
     Direction m_currentDirection = Direction::None; // 当前段方向
     bool m_hasSegmentStart = false;
-    bool m_exceededMaxComplexity = false;          // 段数超 maxDirections 或点数超 kMaxPoints 时置真，视为无效/反悔手势
+    bool m_exceededMaxComplexity = false;          // 原始段数超极端保护上限时置真，视为无效/反悔手势
+    double m_dynamicSampleScale = 1.0;             // 超长轨迹在线降采样倍率（1.0..16.0）
+    bool m_hasBounds = false;
+    int m_boundsMinX = 0;
+    int m_boundsMaxX = 0;
+    int m_boundsMinY = 0;
+    int m_boundsMaxY = 0;
 
     // 增量式方向计算缓存（显式 bool 取代 -1 哨兵，彻底支持多屏负坐标）
     mutable bool m_dirsDirty = true;

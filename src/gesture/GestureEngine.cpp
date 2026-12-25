@@ -83,6 +83,7 @@ std::string toUpperAscii(std::string_view text) {
 }
 
 constexpr double kLeadingInertiaMaxPx = 38.0;
+constexpr double kLeadingInertiaLargeStrokeRatio = 0.12;
 constexpr double kLeadingInertiaMaxRatio = 0.28;
 constexpr double kLeadingInertiaMinSecondSegPx = 60.0;
 
@@ -186,12 +187,13 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
         }
     }
 
-    // 第 2 级：高速连划起笔微惯性回拉裁噪
+    // 第 2 级：高速连划起笔微惯性回拉裁噪（大尺寸轨迹按次段长度 12% 比例放宽上限，严禁固定 38px 阻断大框起笔抖动裁噪）
     if (simplifiedSegments && simplifiedSegments->size() >= 3) {
         const auto& seg0 = (*simplifiedSegments)[0];
         const auto& seg1 = (*simplifiedSegments)[1];
+        const double maxLeadingPx = (std::max)(kLeadingInertiaMaxPx * s, seg1.length * kLeadingInertiaLargeStrokeRatio);
         if (seg0.length > 0.0 &&
-            seg0.length <= kLeadingInertiaMaxPx * s &&
+            seg0.length <= maxLeadingPx &&
             seg1.length >= kLeadingInertiaMinSecondSegPx * s &&
             seg0.length <= seg1.length * kLeadingInertiaMaxRatio) {
             std::vector<Direction> trimmedDirs;
@@ -3011,9 +3013,13 @@ bool GestureEngine::handleStrokeSuffixLocked(const MouseEvent& event) {
         }
     }
     std::optional<GestureSpatialContext> suffixSpatialCtx;
-    if (const RECT bounds = computeTrackPointsScreenBounds(m_recognizer.points());
-        bounds.right > bounds.left && bounds.bottom > bounds.top) {
-        suffixSpatialCtx = GestureSpatialContext{bounds, m_trackingDpiScale};
+    const RECT suffixRawBounds = m_recognizer.rawScreenBounds();
+    const RECT suffixBounds = (suffixRawBounds.right > suffixRawBounds.left &&
+                               suffixRawBounds.bottom > suffixRawBounds.top)
+        ? suffixRawBounds
+        : computeTrackPointsScreenBounds(m_recognizer.points());
+    if (suffixBounds.right > suffixBounds.left && suffixBounds.bottom > suffixBounds.top) {
+        suffixSpatialCtx = GestureSpatialContext{suffixBounds, m_trackingDpiScale};
     }
     executeActionInternal(action, m_gestureStartWindow, m_previousForeground, m_gestureStartPt,
                           event.position, m_gestureEdgeZone != ScreenEdgeZone::None,
@@ -3968,9 +3974,13 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                 const POINT endPt = { event.position.x, event.position.y };
                 m_gestureEndPt = endPt;
                 std::optional<GestureSpatialContext> instantSpatialCtx;
-                if (const RECT bounds = computeTrackPointsScreenBounds(m_recognizer.points());
-                    bounds.right > bounds.left && bounds.bottom > bounds.top) {
-                    instantSpatialCtx = GestureSpatialContext{bounds, m_trackingDpiScale};
+                const RECT instantRawBounds = m_recognizer.rawScreenBounds();
+                const RECT instantBounds = (instantRawBounds.right > instantRawBounds.left &&
+                                            instantRawBounds.bottom > instantRawBounds.top)
+                    ? instantRawBounds
+                    : computeTrackPointsScreenBounds(m_recognizer.points());
+                if (instantBounds.right > instantBounds.left && instantBounds.bottom > instantBounds.top) {
+                    instantSpatialCtx = GestureSpatialContext{instantBounds, m_trackingDpiScale};
                 }
                 executeActionInternal(
                     resolved.mapping->action,
@@ -4097,6 +4107,7 @@ void GestureEngine::endTracking(const MouseEvent& event) {
 
     m_recognizer.addPoint(event.position.x, event.position.y);
     const std::vector<TrackPoint> rawPointsSnap = m_recognizer.points();
+    const RECT rawBoundsSnap = m_recognizer.rawScreenBounds();
     const bool scribbleCanceled = m_recognizer.isScribbleCanceled();
     auto result = m_recognizer.finalize();
     const bool hasValidResult = result && result->isValid();
@@ -4335,6 +4346,8 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         std::optional<GestureSpatialContext> spatialCtx;
         if (hasValidResult && result->hasValidScreenBounds()) {
             spatialCtx = result->spatialContext();
+        } else if (rawBoundsSnap.right > rawBoundsSnap.left && rawBoundsSnap.bottom > rawBoundsSnap.top) {
+            spatialCtx = GestureSpatialContext{rawBoundsSnap, trackingDpiScaleSnap};
         } else if (const RECT fallbackBounds = computeTrackPointsScreenBounds(rawPointsSnap);
                    fallbackBounds.right > fallbackBounds.left && fallbackBounds.bottom > fallbackBounds.top) {
             spatialCtx = GestureSpatialContext{fallbackBounds, trackingDpiScaleSnap};
