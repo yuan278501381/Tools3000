@@ -39,6 +39,13 @@ enum class ContentMode : int {
     ExternalScript = 2,  // 外部脚本引擎（PowerShell / Python / Node / AHK）
 };
 
+/// 单条规则生效应用范围模式
+enum class AppScopeMode : uint8_t {
+    All = 0,        // 全部应用（默认，100% 向下兼容）
+    Whitelist = 1,  // 仅指定应用生效（白名单；优先级最高，允许覆盖全局默认或黑名单规则）
+    Blacklist = 2,  // 排除指定应用（黑名单）
+};
+
 inline constexpr int kExternalScriptMinTimeoutMs = 500;
 inline constexpr int kExternalScriptDefaultTimeoutMs = 3000;
 inline constexpr int kExternalScriptMaxTimeoutMs = 10000;
@@ -67,6 +74,8 @@ struct TextExpanderRule {
     ContentMode contentMode = ContentMode::Text;
     std::string luaScript;
     TextExpanderExternalScript externalScript;
+    AppScopeMode appScopeMode = AppScopeMode::All;
+    std::vector<std::string> apps;
 };
 
 /// 文本扩展器模块配置（默认开启开箱即用；关闭后即刻卸载钩子，零常驻内存）
@@ -238,6 +247,244 @@ inline ContentMode parseContentMode(const nlohmann::json& j, ContentMode fallbac
     return fallback;
 }
 
+inline const char* appScopeModeToString(AppScopeMode mode) noexcept {
+    switch (mode) {
+        case AppScopeMode::Whitelist: return "whitelist";
+        case AppScopeMode::Blacklist: return "blacklist";
+        case AppScopeMode::All:
+        default: return "all";
+    }
+}
+
+inline AppScopeMode parseAppScopeMode(std::string_view raw, AppScopeMode fallback = AppScopeMode::All) noexcept {
+    size_t start = 0;
+    while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start]))) {
+        ++start;
+    }
+    size_t end = raw.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) {
+        --end;
+    }
+    const std::string_view trimmed = raw.substr(start, end - start);
+    auto eqLower = [](std::string_view sv, std::string_view target) noexcept -> bool {
+        if (sv.size() != target.size()) return false;
+        for (size_t i = 0; i < sv.size(); ++i) {
+            if (static_cast<char>(std::tolower(static_cast<unsigned char>(sv[i]))) != target[i]) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (eqLower(trimmed, "whitelist") || eqLower(trimmed, "include") ||
+        eqLower(trimmed, "only") || eqLower(trimmed, "1")) {
+        return AppScopeMode::Whitelist;
+    }
+    if (eqLower(trimmed, "blacklist") || eqLower(trimmed, "exclude") ||
+        eqLower(trimmed, "except") || eqLower(trimmed, "2")) {
+        return AppScopeMode::Blacklist;
+    }
+    if (eqLower(trimmed, "all") || eqLower(trimmed, "global") ||
+        eqLower(trimmed, "any") || eqLower(trimmed, "0")) {
+        return AppScopeMode::All;
+    }
+    return fallback;
+}
+
+inline AppScopeMode parseAppScopeMode(const nlohmann::json& j, AppScopeMode fallback = AppScopeMode::All) {
+    if (j.is_string()) {
+        return parseAppScopeMode(std::string_view(j.get_ref<const std::string&>()), fallback);
+    }
+    if (j.is_number_integer()) {
+        const int v = j.get<int>();
+        if (v == static_cast<int>(AppScopeMode::Whitelist)) return AppScopeMode::Whitelist;
+        if (v == static_cast<int>(AppScopeMode::Blacklist)) return AppScopeMode::Blacklist;
+        if (v == static_cast<int>(AppScopeMode::All)) return AppScopeMode::All;
+    }
+    return fallback;
+}
+
+/// 作用域特异性排序权重（越小越优先）：Whitelist(0) > Blacklist(1) > All(2)
+inline constexpr int appScopeSpecificityRank(AppScopeMode mode) noexcept {
+    switch (mode) {
+        case AppScopeMode::Whitelist: return 0;
+        case AppScopeMode::Blacklist: return 1;
+        case AppScopeMode::All:
+        default: return 2;
+    }
+}
+
+namespace scope_detail {
+
+inline std::string_view stripProcessNameView(std::string_view sv) noexcept {
+    auto trimWs = [](std::string_view s) noexcept -> std::string_view {
+        size_t start = 0;
+        while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+            ++start;
+        }
+        size_t end = s.size();
+        while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+            --end;
+        }
+        return s.substr(start, end - start);
+    };
+    sv = trimWs(sv);
+    if (sv.size() >= 2 && sv.front() == '"' && sv.back() == '"') {
+        sv = trimWs(sv.substr(1, sv.size() - 2));
+    }
+    const size_t slash = sv.find_last_of("\\/");
+    if (slash != std::string_view::npos) {
+        sv = trimWs(sv.substr(slash + 1));
+    }
+    return sv;
+}
+
+inline bool asciiEqualsIgnoreCase(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const unsigned char ca = static_cast<unsigned char>(a[i]);
+        const unsigned char cb = static_cast<unsigned char>(b[i]);
+        if (std::tolower(ca) != std::tolower(cb)) return false;
+    }
+    return true;
+}
+
+/// 零堆分配、绝对 noexcept 的进程名等价判定（兼容大小写、路径前缀与省略 .exe 后缀）
+inline bool processNameEqualsNoexcept(std::string_view a, std::string_view b) noexcept {
+    const std::string_view va = stripProcessNameView(a);
+    const std::string_view vb = stripProcessNameView(b);
+    if (va.empty() || vb.empty()) return false;
+    if (asciiEqualsIgnoreCase(va, vb)) return true;
+
+    constexpr std::string_view kExeSuffix = ".exe";
+    const bool aHasDot = (va.find('.') != std::string_view::npos);
+    const bool bHasDot = (vb.find('.') != std::string_view::npos);
+    if (!aHasDot && bHasDot && vb.size() == va.size() + kExeSuffix.size()) {
+        return asciiEqualsIgnoreCase(vb.substr(0, va.size()), va) &&
+               asciiEqualsIgnoreCase(vb.substr(va.size()), kExeSuffix);
+    }
+    if (!bHasDot && aHasDot && va.size() == vb.size() + kExeSuffix.size()) {
+        return asciiEqualsIgnoreCase(va.substr(0, vb.size()), vb) &&
+               asciiEqualsIgnoreCase(va.substr(vb.size()), kExeSuffix);
+    }
+    return false;
+}
+
+}  // namespace scope_detail
+
+/// 归一化单个进程名：剥除引号与目录前缀、转小写 ASCII，无扩展名时自动补 .exe
+inline std::string normalizeRuleAppName(std::string_view raw) {
+    const std::string_view stripped = scope_detail::stripProcessNameView(raw);
+    if (stripped.empty()) return {};
+    std::string cleaned = toLowerAscii(stripped);
+    if (cleaned.find('.') == std::string::npos) {
+        cleaned += ".exe";
+    }
+    return cleaned;
+}
+
+/// 归一化规则应用列表：去空白、剥路径、小写并保持顺序去重
+inline std::vector<std::string> normalizeRuleApps(const std::vector<std::string>& raw) {
+    std::vector<std::string> out;
+    out.reserve(raw.size());
+    for (const auto& entry : raw) {
+        std::string cleaned = normalizeRuleAppName(entry);
+        if (cleaned.empty()) continue;
+        if (std::find(out.begin(), out.end(), cleaned) == out.end()) {
+            out.push_back(std::move(cleaned));
+        }
+    }
+    return out;
+}
+
+/// 解析逗号/分号/换行（含中文全角逗号与分号）分隔的应用列表字符串
+inline std::vector<std::string> parseRuleAppsString(std::string_view csv) {
+    std::vector<std::string> items;
+    size_t pos = 0;
+    const size_t n = csv.size();
+    while (pos <= n) {
+        size_t sep = pos;
+        size_t sepLen = 0;
+        while (sep < n) {
+            const unsigned char c = static_cast<unsigned char>(csv[sep]);
+            if (c == ',' || c == ';' || c == '\n' || c == '\r') {
+                sepLen = 1;
+                break;
+            }
+            // UTF-8 中文全角逗号 "，" (EF BC 8C) 与全角分号 "；" (EF BC 9B)
+            if (c == 0xEFu && sep + 2 < n &&
+                static_cast<unsigned char>(csv[sep + 1]) == 0xBCu &&
+                (static_cast<unsigned char>(csv[sep + 2]) == 0x8Cu ||
+                 static_cast<unsigned char>(csv[sep + 2]) == 0x9Bu)) {
+                sepLen = 3;
+                break;
+            }
+            ++sep;
+        }
+        const std::string_view part = csv.substr(pos, sep - pos);
+        std::string cleaned = normalizeRuleAppName(part);
+        if (!cleaned.empty()) {
+            items.push_back(std::move(cleaned));
+        }
+        if (sepLen == 0) break;
+        pos = sep + sepLen;
+    }
+    return normalizeRuleApps(items);
+}
+
+/// 判断单条规则是否对指定前台进程生效（严格遵循零堆分配 noexcept，可安全运行于钩子热路径）
+inline bool ruleAppliesToProcess(
+    const TextExpanderRule& rule,
+    std::string_view lowerExeName) noexcept {
+    if (rule.appScopeMode == AppScopeMode::All) {
+        return true;
+    }
+    const std::string_view target = scope_detail::stripProcessNameView(lowerExeName);
+    if (rule.appScopeMode == AppScopeMode::Whitelist) {
+        if (target.empty() || rule.apps.empty()) {
+            return false;
+        }
+        for (const auto& app : rule.apps) {
+            if (scope_detail::processNameEqualsNoexcept(app, target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // AppScopeMode::Blacklist
+    if (target.empty()) {
+        return true;
+    }
+    for (const auto& app : rule.apps) {
+        if (scope_detail::processNameEqualsNoexcept(app, target)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// 多态作用域冲突判定：
+///   - Whitelist vs Whitelist：当且仅当两者 apps 存在交集时冲突（不同应用允许同一触发词共存）；
+///   - Whitelist vs All / Blacklist：不冲突（允许专属白名单覆盖全局默认或黑名单兜底规则）；
+///   - All vs All / All vs Blacklist / Blacklist vs Blacklist：冲突（未排除应用内兜底语义歧义）。
+inline bool rulesHaveScopeConflict(
+    const TextExpanderRule& a,
+    const TextExpanderRule& b) noexcept {
+    if (a.appScopeMode == AppScopeMode::Whitelist && b.appScopeMode == AppScopeMode::Whitelist) {
+        for (const auto& pa : a.apps) {
+            for (const auto& pb : b.apps) {
+                if (scope_detail::processNameEqualsNoexcept(pa, pb)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if (a.appScopeMode == AppScopeMode::Whitelist || b.appScopeMode == AppScopeMode::Whitelist) {
+        return false;
+    }
+    return true;
+}
+
 inline std::string normalizeScriptLanguage(std::string_view raw) {
     const std::string lower = toLowerAscii(trimAscii(raw));
     if (lower == "pwsh" || lower == "ps7") return "pwsh";
@@ -307,6 +554,8 @@ inline nlohmann::json ruleToJson(const TextExpanderRule& rule) {
         {"contentMode", contentModeToString(rule.contentMode)},
         {"luaScript", rule.luaScript},
         {"externalScript", externalScriptToJson(rule.externalScript)},
+        {"appScopeMode", appScopeModeToString(rule.appScopeMode)},
+        {"apps", normalizeRuleApps(rule.apps)},
     };
 }
 
@@ -348,6 +597,22 @@ inline bool ruleFromJson(const nlohmann::json& j, TextExpanderRule& out) {
     } else if (j.contains("hitCount") && j["hitCount"].is_number_integer()) {
         const int v = j["hitCount"].get<int>();
         parsed.hitCount = v > 0 ? static_cast<uint32_t>(v) : 0u;
+    }
+
+    parsed.appScopeMode = j.contains("appScopeMode") ? parseAppScopeMode(j["appScopeMode"]) : AppScopeMode::All;
+    if (j.contains("apps")) {
+        if (j["apps"].is_array()) {
+            std::vector<std::string> rawApps;
+            rawApps.reserve(j["apps"].size());
+            for (const auto& item : j["apps"]) {
+                if (item.is_string()) {
+                    rawApps.push_back(item.get<std::string>());
+                }
+            }
+            parsed.apps = normalizeRuleApps(rawApps);
+        } else if (j["apps"].is_string()) {
+            parsed.apps = parseRuleAppsString(j["apps"].get<std::string>());
+        }
     }
 
     if (parsed.trigger.empty()) return false;

@@ -22904,6 +22904,412 @@ TEST(PluginManagerHotToggleTest, BuiltinHotToggleablePluginsNeverRequireRestartO
     EXPECT_FALSE(PluginManager::computeRestartRequired("third_party_demo", false, false, false));
 }
 
+TEST(TextExpanderPerAppScopeTest, ScopeParsingNormalizationAndRuleAppliesToProcess) {
+    using namespace tools3000::text_expander;
+
+    // 1. AppScopeMode 序列化与多别名解析
+    EXPECT_STREQ(appScopeModeToString(AppScopeMode::All), "all");
+    EXPECT_STREQ(appScopeModeToString(AppScopeMode::Whitelist), "whitelist");
+    EXPECT_STREQ(appScopeModeToString(AppScopeMode::Blacklist), "blacklist");
+
+    EXPECT_EQ(parseAppScopeMode(nlohmann::json("all")), AppScopeMode::All);
+    EXPECT_EQ(parseAppScopeMode(nlohmann::json("whitelist")), AppScopeMode::Whitelist);
+    EXPECT_EQ(parseAppScopeMode(nlohmann::json("INCLUDE")), AppScopeMode::Whitelist);
+    EXPECT_EQ(parseAppScopeMode(nlohmann::json("only")), AppScopeMode::Whitelist);
+    EXPECT_EQ(parseAppScopeMode(nlohmann::json(1)), AppScopeMode::Whitelist);
+    EXPECT_EQ(parseAppScopeMode(nlohmann::json("blacklist")), AppScopeMode::Blacklist);
+    EXPECT_EQ(parseAppScopeMode(nlohmann::json(" exclude ")), AppScopeMode::Blacklist);
+    EXPECT_EQ(parseAppScopeMode(nlohmann::json("except")), AppScopeMode::Blacklist);
+    EXPECT_EQ(parseAppScopeMode(nlohmann::json(2)), AppScopeMode::Blacklist);
+    EXPECT_EQ(parseAppScopeMode(nlohmann::json("unknown"), AppScopeMode::All), AppScopeMode::All);
+
+    // 2. 进程名归一化（去重、小写、剥路径/引号、无 .exe 自动归一）
+    const auto normalized = normalizeRuleApps({
+        "  WeChat.EXE ",
+        "\"C:\\Program Files\\Microsoft VS Code\\Code.exe\"",
+        "wechat.exe",
+        "notepad",
+        "NOTEPAD.EXE",
+        "",
+        "   ",
+    });
+    ASSERT_EQ(normalized.size(), 3u);
+    EXPECT_EQ(normalized[0], "wechat.exe");
+    EXPECT_EQ(normalized[1], "code.exe");
+    EXPECT_EQ(normalized[2], "notepad.exe");
+
+    const auto fromCsv = parseRuleAppsString("WeChat.exe, code; DingTalk.exe\nwechat.exe");
+    ASSERT_EQ(fromCsv.size(), 3u);
+    EXPECT_EQ(fromCsv[0], "wechat.exe");
+    EXPECT_EQ(fromCsv[1], "code.exe");
+    EXPECT_EQ(fromCsv[2], "dingtalk.exe");
+
+    // 3. ruleAppliesToProcess（All / Whitelist / 空 Whitelist 绝不全局触发 / Blacklist / 大小写）
+    TextExpanderRule allRule;
+    allRule.appScopeMode = AppScopeMode::All;
+    EXPECT_TRUE(ruleAppliesToProcess(allRule, ""));
+    EXPECT_TRUE(ruleAppliesToProcess(allRule, "notepad.exe"));
+
+    TextExpanderRule emptyWhiteRule;
+    emptyWhiteRule.appScopeMode = AppScopeMode::Whitelist;
+    emptyWhiteRule.apps.clear();
+    EXPECT_FALSE(ruleAppliesToProcess(emptyWhiteRule, ""));
+    EXPECT_FALSE(ruleAppliesToProcess(emptyWhiteRule, "wechat.exe"));
+    EXPECT_FALSE(ruleAppliesToProcess(emptyWhiteRule, "code.exe"));
+
+    TextExpanderRule whiteRule;
+    whiteRule.appScopeMode = AppScopeMode::Whitelist;
+    whiteRule.apps = {"wechat.exe", "code.exe"};
+    EXPECT_FALSE(ruleAppliesToProcess(whiteRule, ""));
+    EXPECT_TRUE(ruleAppliesToProcess(whiteRule, "wechat.exe"));
+    EXPECT_TRUE(ruleAppliesToProcess(whiteRule, "WECHAT.EXE"));
+    EXPECT_TRUE(ruleAppliesToProcess(whiteRule, "code"));
+    EXPECT_FALSE(ruleAppliesToProcess(whiteRule, "notepad.exe"));
+
+    TextExpanderRule blackRule;
+    blackRule.appScopeMode = AppScopeMode::Blacklist;
+    blackRule.apps = {"notepad.exe"};
+    EXPECT_TRUE(ruleAppliesToProcess(blackRule, ""));
+    EXPECT_FALSE(ruleAppliesToProcess(blackRule, "notepad.exe"));
+    EXPECT_FALSE(ruleAppliesToProcess(blackRule, "NOTEPAD.EXE"));
+    EXPECT_TRUE(ruleAppliesToProcess(blackRule, "wechat.exe"));
+}
+
+TEST(TextExpanderPerAppScopeTest, ScopeConflictMatrixAllowsCrossAppPolymorphismAndOverrides) {
+    using namespace tools3000::text_expander;
+
+    TextExpanderRule rAllA;
+    rAllA.appScopeMode = AppScopeMode::All;
+    TextExpanderRule rAllB;
+    rAllB.appScopeMode = AppScopeMode::All;
+
+    TextExpanderRule rWhiteWechat;
+    rWhiteWechat.appScopeMode = AppScopeMode::Whitelist;
+    rWhiteWechat.apps = {"wechat.exe"};
+
+    TextExpanderRule rWhiteCode;
+    rWhiteCode.appScopeMode = AppScopeMode::Whitelist;
+    rWhiteCode.apps = {"code.exe"};
+
+    TextExpanderRule rWhiteOverlap;
+    rWhiteOverlap.appScopeMode = AppScopeMode::Whitelist;
+    rWhiteOverlap.apps = {"chrome.exe", "CODE.EXE"};
+
+    TextExpanderRule rWhiteNoExt;
+    rWhiteNoExt.appScopeMode = AppScopeMode::Whitelist;
+    rWhiteNoExt.apps = {"wechat"};
+
+    TextExpanderRule rBlackNotepad;
+    rBlackNotepad.appScopeMode = AppScopeMode::Blacklist;
+    rBlackNotepad.apps = {"notepad.exe"};
+
+    TextExpanderRule rBlackChrome;
+    rBlackChrome.appScopeMode = AppScopeMode::Blacklist;
+    rBlackChrome.apps = {"chrome.exe"};
+
+    // 同触发词不同白名单允许共存
+    EXPECT_FALSE(rulesHaveScopeConflict(rWhiteWechat, rWhiteCode));
+    EXPECT_FALSE(rulesHaveScopeConflict(rWhiteCode, rWhiteWechat));
+
+    // 白名单存在交集时冲突（含大小写与无 .exe 归一等价）
+    EXPECT_TRUE(rulesHaveScopeConflict(rWhiteCode, rWhiteOverlap));
+    EXPECT_TRUE(rulesHaveScopeConflict(rWhiteWechat, rWhiteNoExt));
+
+    // 白名单可覆盖全局默认或黑名单兜底，零冲突
+    EXPECT_FALSE(rulesHaveScopeConflict(rWhiteWechat, rAllA));
+    EXPECT_FALSE(rulesHaveScopeConflict(rAllA, rWhiteWechat));
+    EXPECT_FALSE(rulesHaveScopeConflict(rWhiteWechat, rBlackNotepad));
+    EXPECT_FALSE(rulesHaveScopeConflict(rBlackNotepad, rWhiteWechat));
+
+    // 全局与全局、全局与黑名单、黑名单与黑名单均存在兜底歧义 -> 冲突
+    EXPECT_TRUE(rulesHaveScopeConflict(rAllA, rAllB));
+    EXPECT_TRUE(rulesHaveScopeConflict(rAllA, rBlackNotepad));
+    EXPECT_TRUE(rulesHaveScopeConflict(rBlackNotepad, rAllA));
+    EXPECT_TRUE(rulesHaveScopeConflict(rBlackNotepad, rBlackChrome));
+}
+
+TEST(TextExpanderPerAppScopeTest, MatcherPolymorphicDispatchPriorityAndFallback) {
+    using namespace tools3000::text_expander;
+
+    auto feed = [](TextExpanderMatcher& matcher, std::wstring_view input, std::string_view proc) {
+        matcher.clear();
+        std::optional<MatchResult> hit;
+        for (wchar_t ch : input) {
+            hit = matcher.pushChar(ch, proc);
+            if (hit.has_value()) break;
+        }
+        return hit;
+    };
+
+    // 故意把全局 All 排在前面，检验 setRules 的确定性特异性排序：Whitelist > Blacklist > All
+    TextExpanderRule globalSig;
+    globalSig.id = "sig_all";
+    globalSig.trigger = ";sig";
+    globalSig.replacement = "Global Signature";
+    globalSig.appScopeMode = AppScopeMode::All;
+
+    TextExpanderRule wechatSig;
+    wechatSig.id = "sig_wechat";
+    wechatSig.trigger = ";sig";
+    wechatSig.replacement = "WeChat Signature";
+    wechatSig.appScopeMode = AppScopeMode::Whitelist;
+    wechatSig.apps = {"wechat.exe"};
+
+    TextExpanderRule codeSig;
+    codeSig.id = "sig_code";
+    codeSig.trigger = ";sig";
+    codeSig.replacement = "// Code Signature";
+    codeSig.appScopeMode = AppScopeMode::Whitelist;
+    codeSig.apps = {"code.exe"};
+
+    TextExpanderMatcher matcher;
+    matcher.setRules({globalSig, wechatSig, codeSig});
+
+    const auto hitWechat = feed(matcher, L";sig", "wechat.exe");
+    ASSERT_TRUE(hitWechat.has_value());
+    EXPECT_EQ(hitWechat->rule.id, "sig_wechat");
+    EXPECT_EQ(hitWechat->rule.replacement, "WeChat Signature");
+
+    const auto hitCode = feed(matcher, L";sig", "code.exe");
+    ASSERT_TRUE(hitCode.has_value());
+    EXPECT_EQ(hitCode->rule.id, "sig_code");
+    EXPECT_EQ(hitCode->rule.replacement, "// Code Signature");
+
+    const auto hitNotepad = feed(matcher, L";sig", "notepad.exe");
+    ASSERT_TRUE(hitNotepad.has_value());
+    EXPECT_EQ(hitNotepad->rule.id, "sig_all");
+    EXPECT_EQ(hitNotepad->rule.replacement, "Global Signature");
+
+    // 兼容不传 activeProcessLower 的旧调用（回退至全局默认）
+    matcher.clear();
+    std::optional<MatchResult> defaultHit;
+    for (wchar_t ch : std::wstring_view(L";sig")) {
+        defaultHit = matcher.pushChar(ch);
+    }
+    ASSERT_TRUE(defaultHit.has_value());
+    EXPECT_EQ(defaultHit->rule.id, "sig_all");
+
+    // 验证 Blacklist + Whitelist 共存时的确定性优先级（Whitelist 覆盖 Blacklist）
+    TextExpanderRule blackNote;
+    blackNote.id = "note_black";
+    blackNote.trigger = ";note";
+    blackNote.replacement = "Default Except Notepad";
+    blackNote.appScopeMode = AppScopeMode::Blacklist;
+    blackNote.apps = {"notepad.exe"};
+
+    TextExpanderRule whiteWechatNote;
+    whiteWechatNote.id = "note_wechat";
+    whiteWechatNote.trigger = ";note";
+    whiteWechatNote.replacement = "WeChat Custom Note";
+    whiteWechatNote.appScopeMode = AppScopeMode::Whitelist;
+    whiteWechatNote.apps = {"wechat.exe"};
+
+    TextExpanderRule whiteNotepadNote;
+    whiteNotepadNote.id = "note_notepad";
+    whiteNotepadNote.trigger = ";note";
+    whiteNotepadNote.replacement = "Notepad Override Note";
+    whiteNotepadNote.appScopeMode = AppScopeMode::Whitelist;
+    whiteNotepadNote.apps = {"notepad.exe"};
+
+    matcher.setRules({blackNote, whiteWechatNote, whiteNotepadNote});
+
+    const auto noteWechat = feed(matcher, L";note", "wechat.exe");
+    ASSERT_TRUE(noteWechat.has_value());
+    EXPECT_EQ(noteWechat->rule.id, "note_wechat");
+
+    const auto noteNotepad = feed(matcher, L";note", "notepad.exe");
+    ASSERT_TRUE(noteNotepad.has_value());
+    EXPECT_EQ(noteNotepad->rule.id, "note_notepad");
+
+    const auto noteChrome = feed(matcher, L";note", "chrome.exe");
+    ASSERT_TRUE(noteChrome.has_value());
+    EXPECT_EQ(noteChrome->rule.id, "note_black");
+
+    // 验证 matchSampleInput 携带 activeProcessLower 的精确过滤
+    EXPECT_TRUE(TextExpanderMatcher::matchSampleInput(wechatSig, L";sig", "wechat.exe").has_value());
+    EXPECT_FALSE(TextExpanderMatcher::matchSampleInput(wechatSig, L";sig", "code.exe").has_value());
+    EXPECT_FALSE(TextExpanderMatcher::matchSampleInput(wechatSig, L";sig", "").has_value());
+}
+
+TEST(TextExpanderPerAppScopeTest, ManagerUpsertConflictEmptyAppsCsvLegacyJsonAndImportRoundTrip) {
+    using namespace tools3000::text_expander;
+
+    // 1. 老版本 JSON 缺省字段 100% 向下兼容
+    TextExpanderRule legacyRule;
+    ASSERT_TRUE(ruleFromJson(
+        nlohmann::json{{"id", "legacy_1"}, {"trigger", ";old"}, {"replacement", "Old Value"}},
+        legacyRule));
+    EXPECT_EQ(legacyRule.appScopeMode, AppScopeMode::All);
+    EXPECT_TRUE(legacyRule.apps.empty());
+
+    // 2. 新字段序列化/反序列化往返（含字符串逗号兼容）
+    TextExpanderRule csvParsed;
+    ASSERT_TRUE(ruleFromJson(
+        nlohmann::json{
+            {"id", "csv_1"},
+            {"trigger", ";csv"},
+            {"replacement", "CSV Value"},
+            {"appScopeMode", "whitelist"},
+            {"apps", "WeChat.exe, code; wechat.exe"},
+        },
+        csvParsed));
+    EXPECT_EQ(csvParsed.appScopeMode, AppScopeMode::Whitelist);
+    ASSERT_EQ(csvParsed.apps.size(), 2u);
+    EXPECT_EQ(csvParsed.apps[0], "wechat.exe");
+    EXPECT_EQ(csvParsed.apps[1], "code.exe");
+
+    const nlohmann::json serialized = ruleToJson(csvParsed);
+    EXPECT_EQ(serialized.value("appScopeMode", ""), "whitelist");
+    ASSERT_TRUE(serialized.contains("apps") && serialized["apps"].is_array());
+    ASSERT_EQ(serialized["apps"].size(), 2u);
+
+    // 3. 端到端 Manager 隔离测试（使用独立临时规则文件并在结束时恢复原状态）
+    auto& mgr = TextExpanderManager::instance();
+    const nlohmann::json priorExport = mgr.exportRulesJson();
+    const auto tempPath = std::filesystem::temp_directory_path() /
+        (L"tools3000_te_scope_test_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()) + L".json");
+
+    struct ScopeTestGuard {
+        TextExpanderManager& manager;
+        std::filesystem::path tmpFile;
+        nlohmann::json backup;
+        ~ScopeTestGuard() {
+            manager.setRulesFilePathForTesting(
+                tools3000::core::WinUtils::getConfigDirectory() / L"text_expander_rules.json");
+            if (backup.contains("rules") && backup["rules"].is_array()) {
+                (void)manager.importRules({{"rules", backup["rules"]}, {"mode", "replace"}});
+            }
+            std::error_code ec;
+            std::filesystem::remove(tmpFile, ec);
+        }
+    } guard{mgr, tempPath, priorExport};
+
+    mgr.setRulesFilePathForTesting(tempPath);
+    ASSERT_TRUE(mgr.importRules({{"rules", nlohmann::json::array()}, {"mode", "replace"}}).value("success", false));
+
+    // 3a. 空列表白名单 / 黑名单必须拒绝并返回 empty_scope_apps
+    const auto emptyWhite = mgr.upsertRule({
+        {"trigger", ";sig"},
+        {"replacement", "Invalid Empty"},
+        {"appScopeMode", "whitelist"},
+        {"apps", nlohmann::json::array()},
+    });
+    EXPECT_FALSE(emptyWhite.value("success", true));
+    EXPECT_EQ(emptyWhite.value("error", ""), "empty_scope_apps");
+
+    const auto emptyBlack = mgr.upsertRule({
+        {"trigger", ";sig"},
+        {"replacement", "Invalid Empty"},
+        {"appScopeMode", "blacklist"},
+        {"apps", "   "},
+    });
+    EXPECT_FALSE(emptyBlack.value("success", true));
+    EXPECT_EQ(emptyBlack.value("error", ""), "empty_scope_apps");
+
+    // 3b. 创建全局默认 ;sig
+    const auto addAll = mgr.upsertRule({
+        {"trigger", ";sig"},
+        {"replacement", "Global Sig"},
+        {"appScopeMode", "all"},
+    });
+    ASSERT_TRUE(addAll.value("success", false));
+    const std::string allId = addAll["rule"].value("id", "");
+    ASSERT_FALSE(allId.empty());
+
+    // 3c. 同触发词第二个全局或黑名单规则必须被判定为冲突拒绝
+    const auto dupAll = mgr.upsertRule({
+        {"trigger", ";sig"},
+        {"replacement", "Another Global"},
+        {"appScopeMode", "all"},
+    });
+    EXPECT_FALSE(dupAll.value("success", true));
+    EXPECT_EQ(dupAll.value("error", ""), "duplicate_trigger");
+
+    const auto dupBlackVsAll = mgr.upsertRule({
+        {"trigger", ";sig"},
+        {"replacement", "Blacklist Conflict"},
+        {"appScopeMode", "blacklist"},
+        {"apps", nlohmann::json::array({"notepad.exe"})},
+    });
+    EXPECT_FALSE(dupBlackVsAll.value("success", true));
+    EXPECT_EQ(dupBlackVsAll.value("error", ""), "duplicate_trigger");
+
+    // 3d. 同触发词不同白名单允许共存（同时测试逗号分隔字符串与数组两种 apps 载荷）
+    const auto addWechat = mgr.upsertRule({
+        {"trigger", ";sig"},
+        {"replacement", "WeChat Sig"},
+        {"appScopeMode", "whitelist"},
+        {"apps", "WeChat.exe, QQ"},
+    });
+    ASSERT_TRUE(addWechat.value("success", false));
+    const std::string wechatId = addWechat["rule"].value("id", "");
+    ASSERT_FALSE(wechatId.empty());
+    ASSERT_EQ(addWechat["rule"]["apps"].size(), 2u);
+    EXPECT_EQ(addWechat["rule"]["apps"][0], "wechat.exe");
+    EXPECT_EQ(addWechat["rule"]["apps"][1], "qq.exe");
+
+    const auto addCode = mgr.upsertRule({
+        {"trigger", ";sig"},
+        {"replacement", "Code Sig"},
+        {"appScopeMode", "whitelist"},
+        {"apps", nlohmann::json::array({"Code"})},
+    });
+    ASSERT_TRUE(addCode.value("success", false));
+    ASSERT_EQ(addCode["rule"]["apps"].size(), 1u);
+    EXPECT_EQ(addCode["rule"]["apps"][0], "code.exe");
+
+    // 3e. 白名单应用重叠必须被拒绝
+    const auto dupWhiteOverlap = mgr.upsertRule({
+        {"trigger", ";sig"},
+        {"replacement", "Conflicting Code Sig"},
+        {"appScopeMode", "whitelist"},
+        {"apps", nlohmann::json::array({"CODE.EXE", "chrome.exe"})},
+    });
+    EXPECT_FALSE(dupWhiteOverlap.value("success", true));
+    EXPECT_EQ(dupWhiteOverlap.value("error", ""), "duplicate_trigger");
+
+    // 3f. 编辑更新已有白名单规则自身（不与自身冲突）
+    const auto editWechat = mgr.upsertRule({
+        {"id", wechatId},
+        {"trigger", ";sig"},
+        {"replacement", "WeChat Sig Updated"},
+        {"appScopeMode", "whitelist"},
+        {"apps", nlohmann::json::array({"wechat.exe", "dingtalk.exe"})},
+    });
+    ASSERT_TRUE(editWechat.value("success", false));
+    EXPECT_EQ(mgr.listRulesJson().size(), 3u);
+
+    // 3g. 导出并重新导入（replace 模式）：3 条同触发词跨应用规则 100% 完整往返无覆盖
+    const auto exported = mgr.exportRulesJson();
+    ASSERT_EQ(exported["rules"].size(), 3u);
+    const auto reimported = mgr.importRules({{"rules", exported["rules"]}, {"mode", "replace"}});
+    ASSERT_TRUE(reimported.value("success", false));
+    EXPECT_EQ(reimported.value("imported", 0), 3);
+    EXPECT_EQ(mgr.listRulesJson().size(), 3u);
+
+    // 3h. testRuleJson 支持白名单默认试跑与显式 activeProcess 作用域验证
+    const auto testAuto = mgr.testRuleJson({
+        {"rule", editWechat["rule"]},
+        {"sampleInput", ";sig"},
+    });
+    EXPECT_TRUE(testAuto.value("success", false));
+    EXPECT_TRUE(testAuto.value("matched", false));
+    EXPECT_EQ(testAuto.value("output", ""), "WeChat Sig Updated");
+
+    const auto testWrongProc = mgr.testRuleJson({
+        {"rule", editWechat["rule"]},
+        {"sampleInput", ";sig"},
+        {"activeProcess", "notepad.exe"},
+    });
+    EXPECT_TRUE(testWrongProc.value("success", false));
+    EXPECT_FALSE(testWrongProc.value("matched", true));
+
+    // 3i. 删除测试规则
+    EXPECT_TRUE(mgr.deleteRule(wechatId).value("success", false));
+    EXPECT_EQ(mgr.listRulesJson().size(), 2u);
+}
+
 
 
 

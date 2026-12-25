@@ -946,7 +946,8 @@ public:
         }
     }
 
-    /// 重载规则列表：仅保留启用的有效规则，预编译通配符/正则，按 Exact > Wildcard > Regex 与长度降序排序
+    /// 重载规则列表：仅保留启用的有效规则，预编译通配符/正则，按作用域特异性（Whitelist > Blacklist > All）
+    /// 优先，其次 Exact > Wildcard > Regex 与字面长度降序排序
     void setRules(std::vector<TextExpanderRule> rules) {
         m_rules.clear();
         m_rules.reserve(rules.size());
@@ -1005,6 +1006,9 @@ public:
         }
 
         std::stable_sort(m_rules.begin(), m_rules.end(), [](const CompiledRule& a, const CompiledRule& b) {
+            const int scopeA = appScopeSpecificityRank(a.rule.appScopeMode);
+            const int scopeB = appScopeSpecificityRank(b.rule.appScopeMode);
+            if (scopeA != scopeB) return scopeA < scopeB;  // Whitelist(0) > Blacklist(1) > All(2)
             const int rankA = static_cast<int>(a.rule.matchMode);
             const int rankB = static_cast<int>(b.rule.matchMode);
             if (rankA != rankB) return rankA < rankB;  // Exact(0) > Wildcard(1) > Regex(2)
@@ -1016,7 +1020,8 @@ public:
     /// 沙箱试跑辅助：用单条规则草稿对示例输入执行匹配（Delimiter 模式且输入未尾随分隔符时自动试探补空格）
     static std::optional<MatchResult> matchSampleInput(
         TextExpanderRule rule,
-        std::wstring_view sampleInput) {
+        std::wstring_view sampleInput,
+        std::string_view activeProcessLower = {}) {
         if (sampleInput.empty() || rule.trigger.empty()) {
             return std::nullopt;
         }
@@ -1029,7 +1034,7 @@ public:
 
         std::optional<MatchResult> lastHit;
         for (wchar_t ch : sampleInput) {
-            if (auto hit = matcher.pushChar(ch)) {
+            if (auto hit = matcher.pushChar(ch, activeProcessLower)) {
                 lastHit = std::move(hit);
             }
         }
@@ -1037,7 +1042,7 @@ public:
             return lastHit;
         }
         if (rule.mode == TriggerMode::Delimiter && !detail::isDelimiterWide(sampleInput.back())) {
-            if (auto hit = matcher.pushChar(L' ')) {
+            if (auto hit = matcher.pushChar(L' ', activeProcessLower)) {
                 // 自动补探的虚拟空格不算入用户真实退格，仅用于验证规则匹配与捕获组
                 hit->eraseCount = detail::countEditorSteps(hit->matchedText);
                 hit->delimiterChar = L'\0';
@@ -1048,12 +1053,14 @@ public:
         return std::nullopt;
     }
 
-    /// 推送单个键入字符并尝试匹配触发词
-    std::optional<MatchResult> pushChar(wchar_t ch) {
+    /// 推送单个键入字符并尝试匹配触发词（支持传入当前前台小写进程名实现按应用作用域多态分发）
+    std::optional<MatchResult> pushChar(
+        wchar_t ch,
+        std::string_view activeProcessLower = {}) {
         if (ch == L'\0') return std::nullopt;
 
         if (detail::isDelimiterWide(ch)) {
-            if (auto delimHit = matchSuffix(TriggerMode::Delimiter, /*checkWordBoundary=*/true)) {
+            if (auto delimHit = matchSuffix(TriggerMode::Delimiter, /*checkWordBoundary=*/true, activeProcessLower)) {
                 delimHit->eraseCount += 1;  // 连带退格清除刚刚按下的分隔符，若 keepDelimiter=true 在展开输出末尾无损补回
                 delimHit->delimiterChar = detail::canonicalDelimiterChar(ch);
                 delimHit->triggeredByDelimiter = true;
@@ -1063,7 +1070,7 @@ public:
 
             appendToBuffer(ch);
 
-            if (auto immHit = matchSuffix(TriggerMode::Immediate, /*checkWordBoundary=*/false)) {
+            if (auto immHit = matchSuffix(TriggerMode::Immediate, /*checkWordBoundary=*/false, activeProcessLower)) {
                 m_buffer.clear();
                 return immHit;
             }
@@ -1072,7 +1079,7 @@ public:
 
         appendToBuffer(ch);
 
-        if (auto immHit = matchSuffix(TriggerMode::Immediate, /*checkWordBoundary=*/false)) {
+        if (auto immHit = matchSuffix(TriggerMode::Immediate, /*checkWordBoundary=*/false, activeProcessLower)) {
             m_buffer.clear();
             return immHit;
         }
@@ -1461,7 +1468,10 @@ private:
         }
     }
 
-    std::optional<MatchResult> matchSuffix(TriggerMode targetMode, bool checkWordBoundary) const {
+    std::optional<MatchResult> matchSuffix(
+        TriggerMode targetMode,
+        bool checkWordBoundary,
+        std::string_view activeProcessLower = {}) const {
         const size_t bufLen = m_buffer.size();
         if (bufLen == 0) return std::nullopt;
 
@@ -1495,6 +1505,7 @@ private:
 
         for (const auto& entry : m_rules) {
             if (entry.rule.mode != targetMode) continue;
+            if (!ruleAppliesToProcess(entry.rule, activeProcessLower)) continue;
 
             if (entry.rule.matchMode == MatchMode::Exact) {
                 const size_t trigLen = entry.triggerW.size();

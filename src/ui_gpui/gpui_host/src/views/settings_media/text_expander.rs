@@ -138,6 +138,105 @@ pub(super) fn resolve_te_export_file_path() -> PathBuf {
     root.join("exports").join("text_expander_export.json")
 }
 
+pub(super) fn normalize_te_scope_mode(raw: Option<&Value>) -> &'static str {
+    match raw {
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "whitelist" | "include" | "only" | "1" => "whitelist",
+            "blacklist" | "exclude" | "except" | "2" => "blacklist",
+            _ => "all",
+        },
+        Some(Value::Number(n)) if n.as_i64() == Some(1) => "whitelist",
+        Some(Value::Number(n)) if n.as_i64() == Some(2) => "blacklist",
+        _ => "all",
+    }
+}
+
+/// 归一化规则生效进程名（剥引号/目录前缀、转小写；无扩展名时自动补 `.exe`，与 C++ `normalizeRuleAppName` 同源）
+pub(super) fn normalize_te_scope_app_name(raw: &str) -> String {
+    let mut norm = normalize_exe_name(raw);
+    if !norm.is_empty() && !norm.contains('.') {
+        norm.push_str(".exe");
+    }
+    norm
+}
+
+/// 解析逗号/分号/换行分隔的规则生效应用列表并顺序去重
+pub(super) fn parse_te_scope_apps_str(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split([',', ';', '，', '；', '\n', '\r']) {
+        let norm = normalize_te_scope_app_name(part);
+        if !norm.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&norm)) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+/// 从 JSON 数组或字符串字段提取归一化后的规则生效应用列表
+pub(super) fn extract_te_scope_apps(val: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    match val {
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let norm = normalize_te_scope_app_name(s);
+                    if !norm.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&norm)) {
+                        out.push(norm);
+                    }
+                }
+            }
+        }
+        Some(Value::String(s)) => {
+            return parse_te_scope_apps_str(s);
+        }
+        _ => {}
+    }
+    out
+}
+
+pub(super) fn encode_te_scope_apps_draft(apps: &[String]) -> String {
+    apps.join(",")
+}
+
+/// 生成规则列表卡片的应用作用域胶囊文案与悬停完整列表提示；`all` 或空列表返回 `None`（零视觉噪音）
+pub(super) fn te_rule_scope_badge_text(
+    scope_mode: &str,
+    apps: &[String],
+) -> Option<(String, String)> {
+    if scope_mode == "all" || apps.is_empty() {
+        return None;
+    }
+    let full_list = apps.join(", ");
+    let count_str = apps.len().to_string();
+    match scope_mode {
+        "whitelist" => {
+            let badge = if apps.len() == 1 {
+                i18n::tr_zh_fmt_str("仅 {{app}}", &[("app", apps[0].as_str())])
+            } else {
+                i18n::tr_zh_fmt_str("仅 {{count}} 个应用", &[("count", count_str.as_str())])
+            };
+            let tip = i18n::tr_zh_fmt_str(
+                "仅在以下应用生效：{{apps}}",
+                &[("apps", full_list.as_str())],
+            );
+            Some((badge, tip))
+        }
+        "blacklist" => {
+            let badge = if apps.len() == 1 {
+                i18n::tr_zh_fmt_str("排除 {{app}}", &[("app", apps[0].as_str())])
+            } else {
+                i18n::tr_zh_fmt_str("排除 {{count}} 个应用", &[("count", count_str.as_str())])
+            };
+            let tip = i18n::tr_zh_fmt_str(
+                "在以下应用暂停生效：{{apps}}",
+                &[("apps", full_list.as_str())],
+            );
+            Some((badge, tip))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn normalize_te_match_mode(raw: Option<&Value>) -> &'static str {
     match raw {
         Some(Value::String(s)) if s.eq_ignore_ascii_case("wildcard") => "wildcard",
@@ -203,6 +302,12 @@ fn te_ext_lang_badge(lang: &str) -> &'static str {
 pub(super) fn te_friendly_rule_error(code: &str) -> String {
     let trimmed = code.trim();
     match trimmed {
+        "empty_scope_apps" => i18n::tr_zh_str(
+            "请至少添加一个目标应用进程（如 wechat.exe），或切回「全部应用」",
+        ),
+        "duplicate_trigger" => i18n::tr_zh_str(
+            "同一生效应用范围下已存在相同触发词；若需按应用区分不同展开内容，请切换为「仅指定应用」并选择不同软件",
+        ),
         "invalid_regex" => i18n::t_or_str("", "正则表达式语法无效，请检查括号与转义符", "Invalid regex syntax; check brackets and escapes"),
         "wildcard_needs_literal" => i18n::t_or_str("", "通配符触发词必须包含至少一个固定字符（如 date-*）", "Wildcard trigger must include at least one literal character (e.g. date-*)"),
         "empty_lua_script" => i18n::t_or_str("", "请先填写 Lua 脚本代码", "Please enter Lua script code"),
@@ -242,7 +347,23 @@ pub(super) fn build_te_rule_payload(
     ext_code: &str,
     ext_interp_path: &str,
     ext_timeout_ms: i64,
+    app_scope_mode: &str,
+    apps: &[String],
 ) -> Value {
+    let norm_scope = normalize_te_scope_mode(Some(&Value::String(app_scope_mode.to_string())));
+    let norm_apps: Vec<String> = if norm_scope == "all" {
+        Vec::new()
+    } else {
+        apps.iter()
+            .map(|s| normalize_te_scope_app_name(s))
+            .filter(|s| !s.is_empty())
+            .fold(Vec::new(), |mut acc, item| {
+                if !acc.iter().any(|x| x.eq_ignore_ascii_case(&item)) {
+                    acc.push(item);
+                }
+                acc
+            })
+    };
     json!({
         "id": id,
         "trigger": trigger,
@@ -262,6 +383,8 @@ pub(super) fn build_te_rule_payload(
             "interpreterPath": ext_interp_path.trim(),
             "timeoutMs": clamp_te_ext_timeout_ms(ext_timeout_ms),
         },
+        "appScopeMode": norm_scope,
+        "apps": norm_apps,
     })
 }
 
@@ -582,6 +705,7 @@ impl SettingsAppView {
             ext_interp_inp,
             ext_timeout_inp,
             test_sample_inp,
+            scope_app_inp,
         } = self.te_editor_inputs(window, cx);
         let import_area = self.get_or_create_textarea(
             "te-import-json",
@@ -632,11 +756,15 @@ impl SettingsAppView {
                 let lbl = r.get("label").and_then(Value::as_str).unwrap_or("");
                 let lua = r.get("luaScript").and_then(Value::as_str).unwrap_or("");
                 let ext = r.get("externalScript").and_then(|v| v.get("code")).and_then(Value::as_str).unwrap_or("");
+                let apps_match = extract_te_scope_apps(r.get("apps"))
+                    .iter()
+                    .any(|a| a.to_ascii_lowercase().contains(&q));
                 trig.to_ascii_lowercase().contains(&q)
                     || rep.to_ascii_lowercase().contains(&q)
                     || lbl.to_ascii_lowercase().contains(&q)
                     || lua.to_ascii_lowercase().contains(&q)
                     || ext.to_ascii_lowercase().contains(&q)
+                    || apps_match
             })
             .cloned()
             .collect();
@@ -689,11 +817,13 @@ impl SettingsAppView {
         let interp_for_new = ext_interp_inp.clone();
         let timeout_for_new = ext_timeout_inp.clone();
         let sample_for_new = test_sample_inp.clone();
+        let scope_inp_for_new = scope_app_inp.clone();
         let lua_for_list_edit = lua_area;
         let ext_for_list_edit = ext_code_area;
         let interp_for_list_edit = ext_interp_inp;
         let timeout_for_list_edit = ext_timeout_inp;
         let sample_for_list_edit = test_sample_inp;
+        let scope_inp_for_list_edit = scope_app_inp;
 
         v_flex()
             .gap(px(14.0))
@@ -729,6 +859,8 @@ impl SettingsAppView {
                             this.ui_strings.insert("te_draft_match_mode".into(), "exact".into());
                             this.ui_strings.insert("te_draft_content_mode".into(), "text".into());
                             this.ui_strings.insert("te_draft_ext_lang".into(), "powershell".into());
+                            this.ui_strings.insert("te_draft_scope_mode".into(), "all".into());
+                            this.ui_strings.insert("te_draft_scope_apps".into(), String::new());
                             this.ui_strings.remove("te_test_result_json");
                             this.ui_flags.insert("te_test_running".into(), false);
                             this.ui_flags.insert("te_draft_keep_delim".into(), true);
@@ -745,6 +877,7 @@ impl SettingsAppView {
                             interp_for_new.update(cx, |s, cx| s.set_value("", window, cx));
                             timeout_for_new.update(cx, |s, cx| s.set_value("3000", window, cx));
                             sample_for_new.update(cx, |s, cx| s.set_value("", window, cx));
+                            scope_inp_for_new.update(cx, |s, cx| s.set_value("", window, cx));
                             this.reset_text_expander_modal_position();
                             this.te_form_open = true;
                             cx.notify();
@@ -1140,6 +1273,9 @@ impl SettingsAppView {
                             let ext_code = ext_obj.and_then(|v| v.get("code")).and_then(Value::as_str).unwrap_or("").to_string();
                             let ext_interp = ext_obj.and_then(|v| v.get("interpreterPath")).and_then(Value::as_str).unwrap_or("").to_string();
                             let ext_timeout = clamp_te_ext_timeout_ms(ext_obj.and_then(|v| v.get("timeoutMs")).and_then(Value::as_i64).unwrap_or(3000));
+                            let scope_mode = normalize_te_scope_mode(r.get("appScopeMode"));
+                            let scope_apps = extract_te_scope_apps(r.get("apps"));
+                            let scope_badge = te_rule_scope_badge_text(scope_mode, &scope_apps);
                             let hits = r.get("hitCount").and_then(Value::as_u64).unwrap_or(0);
 
                             let id_t = id.clone();
@@ -1152,12 +1288,14 @@ impl SettingsAppView {
                             let lua_e = lua_src.clone();
                             let ext_code_e = ext_code.clone();
                             let ext_interp_e = ext_interp.clone();
+                            let scope_apps_e = encode_te_scope_apps_draft(&scope_apps);
                             let body_ed = body_for_list_edit.clone();
                             let lua_ed = lua_for_list_edit.clone();
                             let ext_ed = ext_for_list_edit.clone();
                             let interp_ed = interp_for_list_edit.clone();
                             let timeout_ed = timeout_for_list_edit.clone();
                             let sample_ed = sample_for_list_edit.clone();
+                            let scope_inp_ed = scope_inp_for_list_edit.clone();
                             let rep_preview = match content_mode {
                                 "lua" => lua_src.replace('\r', "").replace('\n', " ↵ "),
                                 "external_script" => format!("[{}] {}", te_ext_lang_badge(ext_lang), ext_code.replace('\r', "").replace('\n', " ↵ ")),
@@ -1259,6 +1397,69 @@ impl SettingsAppView {
                                                 .when(fw_sens, |r| {
                                                     r.child(inline_code_pill(i18n::tr_zh_str("全半角"), pal))
                                                 })
+                                                .when_some(scope_badge, |r, (badge_txt, tip_txt)| {
+                                                    let is_white = scope_mode == "whitelist";
+                                                    let tip_shared = SharedString::from(tip_txt);
+                                                    r.child(
+                                                        h_dir()
+                                                            .id(SharedString::from(format!(
+                                                                "te-scope-badge-{idx}"
+                                                            )))
+                                                            .flex_shrink_0()
+                                                            .gap(px(4.0))
+                                                            .items_center()
+                                                            .px(px(7.0))
+                                                            .py(px(1.5))
+                                                            .rounded(px(R_CHIP))
+                                                            .bg(if is_white {
+                                                                pal.accent_soft
+                                                            } else {
+                                                                pal.control_track
+                                                            })
+                                                            .border_1()
+                                                            .border_color(if is_white {
+                                                                pal.accent_border
+                                                            } else {
+                                                                pal.border_subtle
+                                                            })
+                                                            .tooltip(move |w, cx| {
+                                                                Tooltip::new(tip_shared.clone())
+                                                                    .build(w, cx)
+                                                            })
+                                                            .child(
+                                                                lucide_svg(
+                                                                    if is_white {
+                                                                        "app-window"
+                                                                    } else {
+                                                                        "shield"
+                                                                    },
+                                                                    11.5,
+                                                                )
+                                                                .text_color(if is_white {
+                                                                    pal.accent_text
+                                                                } else {
+                                                                    pal.text_secondary
+                                                                }),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(
+                                                                        crate::typography::fpx(
+                                                                            crate::typography::TYPE_CAPTION,
+                                                                        ),
+                                                                    )
+                                                                    .font_weight(
+                                                                        FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_color(if is_white {
+                                                                        pal.accent_text
+                                                                    } else {
+                                                                        pal.text_secondary
+                                                                    })
+                                                                    .child(badge_txt),
+                                                            ),
+                                                    )
+                                                })
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
@@ -1318,6 +1519,8 @@ impl SettingsAppView {
                                                 this.ui_strings.insert("te_draft_match_mode".into(), match_mode.to_string());
                                                 this.ui_strings.insert("te_draft_content_mode".into(), content_mode.to_string());
                                                 this.ui_strings.insert("te_draft_ext_lang".into(), ext_lang.to_string());
+                                                this.ui_strings.insert("te_draft_scope_mode".into(), scope_mode.to_string());
+                                                this.ui_strings.insert("te_draft_scope_apps".into(), scope_apps_e.clone());
                                                 this.ui_strings.remove("te_test_result_json");
                                                 this.ui_flags.insert("te_test_running".into(), false);
                                                 this.ui_flags.insert("te_draft_keep_delim".into(), keep_delim);
@@ -1332,6 +1535,7 @@ impl SettingsAppView {
                                                 interp_ed.update(cx, |s, cx| s.set_value(ext_interp_e.clone(), window, cx));
                                                 timeout_ed.update(cx, |s, cx| s.set_value(ext_timeout.to_string(), window, cx));
                                                 sample_ed.update(cx, |s, cx| s.set_value("", window, cx));
+                                                scope_inp_ed.update(cx, |s, cx| s.set_value("", window, cx));
                                                 this.reset_text_expander_modal_position();
                                                 cx.notify();
                                             })),
@@ -1699,10 +1903,80 @@ mod tests {
             "r1", "date-*", "", "Offset Date", true, "delimiter",
             false, false, true, "wildcard", "lua",
             te_lua_template_code("date_offset"), "python", "", "", 50_000,
+            "all", &[],
         );
         assert_eq!(p["matchMode"], json!("wildcard"));
         assert_eq!(p["contentMode"], json!("lua"));
         assert_eq!(p["externalScript"]["timeoutMs"], json!(10_000));
+        assert_eq!(p["appScopeMode"], json!("all"));
+        assert_eq!(p["apps"], json!([]));
         assert!(resolve_te_export_file_path().ends_with("exports\\text_expander_export.json"));
+    }
+
+    #[test]
+    fn issue523_app_scope_helpers_badges_payload_and_errors() {
+        assert_eq!(normalize_te_scope_mode(None), "all");
+        assert_eq!(normalize_te_scope_mode(Some(&json!("whitelist"))), "whitelist");
+        assert_eq!(normalize_te_scope_mode(Some(&json!("include"))), "whitelist");
+        assert_eq!(normalize_te_scope_mode(Some(&json!(1))), "whitelist");
+        assert_eq!(normalize_te_scope_mode(Some(&json!("blacklist"))), "blacklist");
+        assert_eq!(normalize_te_scope_mode(Some(&json!("exclude"))), "blacklist");
+        assert_eq!(normalize_te_scope_mode(Some(&json!(2))), "blacklist");
+
+        assert_eq!(normalize_te_scope_app_name("WeChat.EXE"), "wechat.exe");
+        assert_eq!(
+            normalize_te_scope_app_name("\"C:\\Program Files\\VS Code\\Code.exe\""),
+            "code.exe"
+        );
+        assert_eq!(normalize_te_scope_app_name("notepad"), "notepad.exe");
+        assert_eq!(normalize_te_scope_app_name("   "), "");
+
+        let parsed = parse_te_scope_apps_str("WeChat.exe, code; NOTEPAD，wechat.exe");
+        assert_eq!(parsed, vec!["wechat.exe", "code.exe", "notepad.exe"]);
+        assert_eq!(
+            extract_te_scope_apps(Some(&json!(["Code", "CODE.EXE", "wechat.exe"]))),
+            vec!["code.exe", "wechat.exe"]
+        );
+
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::i18n::set_locale_state("zh-CN", None, None, Some(""), Some(HashMap::new()));
+        assert!(te_rule_scope_badge_text("all", &parsed).is_none());
+        assert!(te_rule_scope_badge_text("whitelist", &[]).is_none());
+
+        let (b1, t1) = te_rule_scope_badge_text("whitelist", &["wechat.exe".into()]).unwrap();
+        assert_eq!(b1, "仅 wechat.exe");
+        assert!(t1.contains("wechat.exe"));
+
+        let (b2, t2) = te_rule_scope_badge_text(
+            "whitelist",
+            &["wechat.exe".into(), "code.exe".into()],
+        )
+        .unwrap();
+        assert_eq!(b2, "仅 2 个应用");
+        assert!(t2.contains("wechat.exe, code.exe"));
+
+        let (b3, t3) = te_rule_scope_badge_text("blacklist", &["notepad.exe".into()]).unwrap();
+        assert_eq!(b3, "排除 notepad.exe");
+        assert!(t3.contains("notepad.exe"));
+
+        let payload = build_te_rule_payload(
+            "r2", ";sig", "WeChat Sig", "Sig", true, "immediate",
+            false, false, true, "exact", "text", "", "powershell", "", "", 3000,
+            "whitelist", &["WeChat".into(), "wechat.exe".into(), "Code.EXE".into()],
+        );
+        assert_eq!(payload["appScopeMode"], json!("whitelist"));
+        assert_eq!(payload["apps"], json!(["wechat.exe", "code.exe"]));
+
+        // all 模式下自动清空 apps 避免脏数据残留
+        let payload_all = build_te_rule_payload(
+            "r3", ";sig", "Global", "Sig", true, "immediate",
+            false, false, true, "exact", "text", "", "powershell", "", "", 3000,
+            "all", &["wechat.exe".into()],
+        );
+        assert_eq!(payload_all["appScopeMode"], json!("all"));
+        assert_eq!(payload_all["apps"], json!([]));
+
+        assert!(te_friendly_rule_error("empty_scope_apps").contains("wechat.exe"));
+        assert!(te_friendly_rule_error("duplicate_trigger").contains("触发词"));
     }
 }

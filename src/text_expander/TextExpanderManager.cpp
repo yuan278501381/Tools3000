@@ -417,6 +417,7 @@ bool hasDuplicateTrigger(
         if (!candidate.id.empty() && existing.id == candidate.id) continue;
         if (existing.mode != candidate.mode) continue;
         if (existing.matchMode != candidate.matchMode) continue;
+        if (!rulesHaveScopeConflict(existing, candidate)) continue;
 
         const std::wstring existW = detail::utf8ToUtf16(existing.trigger);
         if (candidate.matchMode == MatchMode::Regex) {
@@ -479,6 +480,11 @@ bool validateRuleCandidate(const TextExpanderRule& rule, std::string& outError) 
             outError = "empty_external_script";
             return false;
         }
+    }
+
+    if (rule.appScopeMode != AppScopeMode::All && rule.apps.empty()) {
+        outError = "empty_scope_apps";
+        return false;
     }
     return true;
 }
@@ -722,6 +728,11 @@ nlohmann::json TextExpanderManager::upsertRule(const nlohmann::json& params) {
     if (!ruleFromJson(params, candidate)) {
         return {{"success", false}, {"error", "invalid_rule"}};
     }
+    if (candidate.appScopeMode == AppScopeMode::All) {
+        candidate.apps.clear();
+    } else {
+        candidate.apps = normalizeRuleApps(candidate.apps);
+    }
 
     std::string validationError;
     if (!validateRuleCandidate(candidate, validationError)) {
@@ -875,15 +886,16 @@ nlohmann::json TextExpanderManager::importRules(const nlohmann::json& params) {
             parsed.id = generateRuleId();
         }
 
-        // 若同 ID 或同触发词已存在则覆盖更新，否则追加
+        // 若同 ID 或同触发词且作用域冲突的规则已存在则覆盖更新，否则允许跨应用同触发词共存追加
         bool merged = false;
         const std::wstring parsedLower = detail::toLowerWide(detail::utf8ToUtf16(parsed.trigger));
         for (auto& existing : nextRules) {
             const bool sameId = existing.id == parsed.id;
-            const bool sameTrigger = existing.mode == parsed.mode &&
+            const bool sameTriggerConflict = existing.mode == parsed.mode &&
                 existing.matchMode == parsed.matchMode &&
+                rulesHaveScopeConflict(existing, parsed) &&
                 detail::toLowerWide(detail::utf8ToUtf16(existing.trigger)) == parsedLower;
-            if (sameId || sameTrigger) {
+            if (sameId || sameTriggerConflict) {
                 parsed.id = existing.id;
                 existing = parsed;
                 merged = true;
@@ -1051,7 +1063,17 @@ nlohmann::json TextExpanderManager::testRuleJson(const nlohmann::json& params) c
         };
     }
 
-    const auto match = TextExpanderMatcher::matchSampleInput(candidate, sampleW);
+    std::string activeProcessLower;
+    if (params.contains("activeProcess") && params["activeProcess"].is_string()) {
+        activeProcessLower = normalizeRuleAppName(params["activeProcess"].get<std::string>());
+    } else if (params.contains("process") && params["process"].is_string()) {
+        activeProcessLower = normalizeRuleAppName(params["process"].get<std::string>());
+    } else if (candidate.appScopeMode == AppScopeMode::Whitelist && !candidate.apps.empty()) {
+        // 沙箱试跑未显式指定进程时，对白名单规则自动代入其首个白名单应用，便于在编辑器内验证触发与脚本输出
+        activeProcessLower = candidate.apps.front();
+    }
+
+    const auto match = TextExpanderMatcher::matchSampleInput(candidate, sampleW, activeProcessLower);
     if (!match.has_value()) {
         return {
             {"success", true},
@@ -1250,6 +1272,7 @@ void TextExpanderManager::startRuntimeWorkers() {
     m_lastCheckedHwnd = nullptr;
     m_lastCheckedPolicyEpoch = 0;
     m_lastHwndExcluded = false;
+    m_lastHwndExeLower.clear();
     m_lastKeyTickMs = 0;
     m_mouseClicked.store(false, std::memory_order_release);
     m_foregroundDirty.store(true, std::memory_order_release);
@@ -1351,21 +1374,32 @@ bool TextExpanderManager::isProcessExcluded(const std::string& lowerExeName) con
                lowerExeName) != m_settings.excludedProcesses.end();
 }
 
-bool TextExpanderManager::evaluateForegroundWindowExcluded(HWND fgHwnd) {
+bool TextExpanderManager::evaluateForegroundWindowPolicy(HWND fgHwnd, std::string& outExeLower) {
+    outExeLower.clear();
     if (!fgHwnd || !IsWindow(fgHwnd)) {
         return false;
     }
 
-    // 始终放行 Tools3000 自身进程，确保设置页“实时体验沙盒输入框”可直接试敲展开
     DWORD pid = 0;
     GetWindowThreadProcessId(fgHwnd, &pid);
+
+    const std::string exeName = tools3000::core::WinUtils::getProcessNameFromWindow(fgHwnd);
+    if (!exeName.empty()) {
+        outExeLower = normalizeRuleAppName(exeName);
+    }
+
+    // 始终放行 Tools3000 自身进程，确保设置页“实时体验沙盒输入框”可直接试敲展开
     if (pid == GetCurrentProcessId()) {
         return false;
     }
 
-    const std::string exeName = tools3000::core::WinUtils::getProcessNameFromWindow(fgHwnd);
-    if (exeName.empty()) return false;
-    return isProcessExcluded(toLowerAscii(exeName));
+    if (outExeLower.empty()) return false;
+    return isProcessExcluded(outExeLower);
+}
+
+bool TextExpanderManager::evaluateForegroundWindowExcluded(HWND fgHwnd) {
+    std::string ignoredExe;
+    return evaluateForegroundWindowPolicy(fgHwnd, ignoredExe);
 }
 
 bool TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
@@ -1383,6 +1417,8 @@ bool TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
     }
 
     // 2. 检测鼠标点击、窗口切换、或长时间打字停顿，及时清空旧缓冲防串词
+    //    同时仅查询一次前景进程名并缓存 m_lastHwndExeLower，零重复 Win32 查询！
+    //    全局敏感保护（11 个密码管理器/UAC）与全局 excludedProcesses 始终拥有最高一票否决权。
     const HWND fg = GetForegroundWindow();
     const uint64_t currentEpoch = m_policyEpoch.load(std::memory_order_acquire);
     const ULONGLONG nowTick = GetTickCount64();
@@ -1392,10 +1428,10 @@ bool TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
         resetBuffer = true;
         m_lastCheckedHwnd = fg;
         m_lastCheckedPolicyEpoch = currentEpoch;
-        m_lastHwndExcluded = evaluateForegroundWindowExcluded(fg);
+        m_lastHwndExcluded = evaluateForegroundWindowPolicy(fg, m_lastHwndExeLower);
     } else if (m_lastCheckedPolicyEpoch != currentEpoch) {
         m_lastCheckedPolicyEpoch = currentEpoch;
-        m_lastHwndExcluded = evaluateForegroundWindowExcluded(fg);
+        m_lastHwndExcluded = evaluateForegroundWindowPolicy(fg, m_lastHwndExeLower);
     }
 
     if (m_lastKeyTickMs != 0 && (nowTick - m_lastKeyTickMs) > kTypingIdleResetMs) {
@@ -1480,7 +1516,7 @@ bool TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
     {
         std::lock_guard lock(m_matcherMutex);
         for (int i = 0; i < translatedLen; ++i) {
-            match = m_matcher.pushChar(translated[i]);
+            match = m_matcher.pushChar(translated[i], m_lastHwndExeLower);
             if (match.has_value()) {
                 break;
             }

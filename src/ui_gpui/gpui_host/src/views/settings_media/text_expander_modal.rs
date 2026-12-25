@@ -17,7 +17,8 @@ use gpui_kit::{
 };
 
 use super::text_expander::{
-    build_te_rule_payload, expand_text_expander_preview, expand_text_expander_preview_with_args,
+    build_te_rule_payload, encode_te_scope_apps_draft, expand_text_expander_preview,
+    expand_text_expander_preview_with_args, normalize_te_scope_mode, parse_te_scope_apps_str,
     te_ext_template_code, te_friendly_rule_error, te_lua_template_code, te_offline_wildcard_match,
 };
 use super::*;
@@ -129,6 +130,7 @@ pub(super) struct TeEditorInputs {
     pub(super) ext_interp_inp: Entity<InputState>,
     pub(super) ext_timeout_inp: Entity<InputState>,
     pub(super) test_sample_inp: Entity<InputState>,
+    pub(super) scope_app_inp: Entity<InputState>,
 }
 
 impl SettingsAppView {
@@ -204,6 +206,12 @@ impl SettingsAppView {
             window,
             cx,
         );
+        let scope_app_inp = self.get_or_create_input(
+            "te-scope-app-inp",
+            &i18n::tr_zh_str("输入进程名（如 wechat.exe、code.exe）..."),
+            window,
+            cx,
+        );
         TeEditorInputs {
             body_area,
             lua_area,
@@ -211,6 +219,7 @@ impl SettingsAppView {
             ext_interp_inp,
             ext_timeout_inp,
             test_sample_inp,
+            scope_app_inp,
         }
     }
 
@@ -241,6 +250,45 @@ impl SettingsAppView {
             return None;
         }
 
+        // 消费窗口拾取器 / 屏幕准星抓窗回传 (`picked_app:te_rule_scope_app`)，去重追加至当前规则作用域草稿列表
+        if let Some(proc_raw) = self.ui_strings.remove("picked_app:te_rule_scope_app") {
+            let incoming = parse_te_scope_apps_str(&proc_raw);
+            if !incoming.is_empty() {
+                let mut cur = parse_te_scope_apps_str(
+                    self.ui_strings
+                        .get("te_draft_scope_apps")
+                        .map(String::as_str)
+                        .unwrap_or(""),
+                );
+                let mut added_list = Vec::new();
+                for p in incoming {
+                    if !cur.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
+                        cur.push(p.clone());
+                        added_list.push(p);
+                    }
+                }
+                self.ui_strings
+                    .insert("te_draft_scope_apps".into(), encode_te_scope_apps_draft(&cur));
+                if normalize_te_scope_mode(
+                    self.ui_strings
+                        .get("te_draft_scope_mode")
+                        .map(|s| Value::String(s.clone()))
+                        .as_ref(),
+                ) == "all"
+                {
+                    self.ui_strings
+                        .insert("te_draft_scope_mode".into(), "whitelist".into());
+                }
+                if !added_list.is_empty() {
+                    let joined = added_list.join(", ");
+                    self.toast_text = Some((
+                        i18n::tr_zh_fmt_str("已添加生效应用：{{apps}}", &[("apps", joined.as_str())]),
+                        false,
+                    ));
+                }
+            }
+        }
+
         let vp = window.viewport_size();
         let vp_w = f32::from(vp.width);
         let vp_h = f32::from(vp.height);
@@ -260,6 +308,7 @@ impl SettingsAppView {
             ext_interp_inp,
             ext_timeout_inp,
             test_sample_inp,
+            scope_app_inp,
         } = self.te_editor_inputs(window, cx);
         let trig_inp = self.ensure_lazy_input(LazyInputSlot::TeTrigger, window, cx);
         let lbl_inp = self.ensure_lazy_input(LazyInputSlot::TeLabel, window, cx);
@@ -290,6 +339,19 @@ impl SettingsAppView {
             .filter(|s| matches!(s.as_str(), "powershell" | "python" | "node" | "ahk"))
             .cloned()
             .unwrap_or_else(|| "powershell".to_string());
+        let draft_scope_mode = normalize_te_scope_mode(
+            self.ui_strings
+                .get("te_draft_scope_mode")
+                .map(|s| Value::String(s.clone()))
+                .as_ref(),
+        )
+        .to_string();
+        let draft_scope_apps = parse_te_scope_apps_str(
+            self.ui_strings
+                .get("te_draft_scope_apps")
+                .map(String::as_str)
+                .unwrap_or(""),
+        );
         let test_running = self
             .ui_flags
             .get("te_test_running")
@@ -334,10 +396,14 @@ impl SettingsAppView {
         let cur_match_save = draft_match_mode.clone();
         let cur_content_save = draft_content_mode.clone();
         let cur_ext_lang_save = draft_ext_lang.clone();
+        let cur_scope_save = draft_scope_mode.clone();
+        let cur_scope_apps_save = draft_scope_apps.clone();
         let cur_mode_test = draft_mode.clone();
         let cur_match_test = draft_match_mode.clone();
         let cur_content_test = draft_content_mode.clone();
         let cur_ext_lang_test = draft_ext_lang.clone();
+        let cur_scope_test = draft_scope_mode.clone();
+        let cur_scope_apps_test = draft_scope_apps.clone();
         let body_for_save = body_area.clone();
         let body_for_macros = body_area.clone();
         let body_for_test = body_area.clone();
@@ -352,6 +418,10 @@ impl SettingsAppView {
         let sample_for_test = test_sample_inp.clone();
         let sample_for_lua_tpl = test_sample_inp.clone();
         let sample_for_ext_tpl = test_sample_inp.clone();
+        let scope_inp_for_add = scope_app_inp.clone();
+        let scope_inp_for_test = scope_app_inp.clone();
+        let scope_inp_for_save = scope_app_inp.clone();
+        let scope_apps_for_chips = draft_scope_apps.clone();
 
         let header_drag_tip = i18n::t_or(
             "workflows.modal_drag_hint",
@@ -768,6 +838,297 @@ impl SettingsAppView {
                                     cx.notify();
                                 })),
                             ),
+                    )
+                    // 生效应用范围（与键鼠映射 100% 视觉同构：全部应用 / 仅指定应用 / 排除指定应用 + 抓窗 + 运行中应用）
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .p(px(11.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(if draft_scope_mode == "whitelist" {
+                                pal.accent_border
+                            } else {
+                                pal.border_hairline
+                            })
+                            .gap(px(8.0))
+                            .child(
+                                h_dir()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .child(
+                                        h_dir()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .child(
+                                                lucide_svg("app-window", 13.5)
+                                                    .text_color(pal.accent_text),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(crate::typography::fpx(
+                                                        crate::typography::TYPE_CAPTION,
+                                                    ))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(i18n::tr_zh("生效应用范围")),
+                                            ),
+                                    )
+                                    .child(
+                                        segmented_track(pal)
+                                            .child(
+                                                segmented_item(
+                                                    "te-scope-all",
+                                                    i18n::tr_zh_str("全部应用"),
+                                                    draft_scope_mode == "all",
+                                                    24.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.ui_strings.insert(
+                                                        "te_draft_scope_mode".into(),
+                                                        "all".into(),
+                                                    );
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                segmented_item(
+                                                    "te-scope-whitelist",
+                                                    i18n::tr_zh_str("仅指定应用"),
+                                                    draft_scope_mode == "whitelist",
+                                                    24.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.ui_strings.insert(
+                                                        "te_draft_scope_mode".into(),
+                                                        "whitelist".into(),
+                                                    );
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                segmented_item(
+                                                    "te-scope-blacklist",
+                                                    i18n::tr_zh_str("排除指定应用"),
+                                                    draft_scope_mode == "blacklist",
+                                                    24.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.ui_strings.insert(
+                                                        "te_draft_scope_mode".into(),
+                                                        "blacklist".into(),
+                                                    );
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    ),
+                            )
+                            .when(draft_scope_mode != "all", |sc| {
+                                let is_whitelist = draft_scope_mode == "whitelist";
+                                let cur_apps_for_add = scope_apps_for_chips.clone();
+                                let cur_apps_for_rm = scope_apps_for_chips.clone();
+                                sc.child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap(px(6.0))
+                                        .flex_wrap()
+                                        .items_center()
+                                        .child(
+                                            div().flex_1().min_w(px(190.0)).child(
+                                                t3k_input(&scope_app_inp, BTN_H_COMPACT)
+                                                    .cleanable(true),
+                                            ),
+                                        )
+                                        .child(
+                                            std_button(
+                                                "te-scope-add-app",
+                                                i18n::tr_zh_str("添加"),
+                                                BTN_H_COMPACT,
+                                            )
+                                            .outline()
+                                            .flex_shrink_0()
+                                            .icon(t3k_btn_icon("plus"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                let raw =
+                                                    scope_inp_for_add.read(cx).value().to_string();
+                                                let incoming = parse_te_scope_apps_str(&raw);
+                                                if incoming.is_empty() {
+                                                    this.toast_text = Some((
+                                                        te_friendly_rule_error("empty_scope_apps"),
+                                                        true,
+                                                    ));
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                let mut next = cur_apps_for_add.clone();
+                                                let mut added = Vec::new();
+                                                for p in incoming {
+                                                    if !next
+                                                        .iter()
+                                                        .any(|x| x.eq_ignore_ascii_case(&p))
+                                                    {
+                                                        next.push(p.clone());
+                                                        added.push(p);
+                                                    }
+                                                }
+                                                this.ui_strings.insert(
+                                                    "te_draft_scope_apps".into(),
+                                                    encode_te_scope_apps_draft(&next),
+                                                );
+                                                scope_inp_for_add
+                                                    .update(cx, |s, cx| s.set_value("", window, cx));
+                                                if added.is_empty() {
+                                                    this.toast_text = Some((
+                                                        i18n::tr_zh_str("这些应用已在列表中"),
+                                                        false,
+                                                    ));
+                                                } else {
+                                                    let joined = added.join(", ");
+                                                    this.toast_text = Some((
+                                                        i18n::tr_zh_fmt_str(
+                                                            "已添加生效应用：{{apps}}",
+                                                            &[("apps", joined.as_str())],
+                                                        ),
+                                                        false,
+                                                    ));
+                                                }
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            std_button(
+                                                "te-scope-pick-win",
+                                                i18n::tr_zh_str("从运行中应用选择"),
+                                                BTN_H_COMPACT,
+                                            )
+                                            .outline()
+                                            .flex_shrink_0()
+                                            .icon(t3k_btn_icon("app-window"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_window_picker_modal(
+                                                    "te_rule_scope_app",
+                                                    i18n::tr_zh_str("选择规则生效应用"),
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .child(
+                                            std_button(
+                                                "te-scope-screen-pick",
+                                                i18n::tr_zh_str("屏幕准星抓窗"),
+                                                BTN_H_COMPACT,
+                                            )
+                                            .outline()
+                                            .flex_shrink_0()
+                                            .icon(t3k_btn_icon("crosshair"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.start_native_screen_window_pick(
+                                                    "te_rule_scope_app",
+                                                    cx,
+                                                );
+                                            })),
+                                        ),
+                                )
+                                .child(if scope_apps_for_chips.is_empty() {
+                                    div()
+                                        .text_start_dir()
+                                        .text_size(crate::typography::fpx(
+                                            crate::typography::TYPE_CAPTION,
+                                        ))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(i18n::tr_zh(
+                                            "暂未添加应用；可手动输入 .exe 进程名、从运行中应用挑选，或使用屏幕准星抓窗。",
+                                        ))
+                                        .into_any_element()
+                                } else {
+                                    h_dir()
+                                        .gap(px(6.0))
+                                        .flex_wrap()
+                                        .children(scope_apps_for_chips.into_iter().enumerate().map(
+                                            |(ai, proc_name)| {
+                                                let rm_name = proc_name.clone();
+                                                let all_apps = cur_apps_for_rm.clone();
+                                                let icon_el = app_icon_badge(
+                                                    get_cached_process_icon(&proc_name),
+                                                    if is_whitelist {
+                                                        "app-window"
+                                                    } else {
+                                                        "shield"
+                                                    },
+                                                    15.0,
+                                                    if is_whitelist {
+                                                        pal.accent_text
+                                                    } else {
+                                                        pal.text_muted
+                                                    },
+                                                );
+                                                removable_entity_chip_with_icon(
+                                                    SharedString::from(format!(
+                                                        "te-scope-rm-{ai}"
+                                                    )),
+                                                    icon_el,
+                                                    proc_name,
+                                                    i18n::tr_zh("移出应用列表"),
+                                                    pal,
+                                                    cx.listener(move |this, _, _window, cx| {
+                                                        let next: Vec<String> = all_apps
+                                                            .iter()
+                                                            .filter(|x| {
+                                                                !x.eq_ignore_ascii_case(&rm_name)
+                                                            })
+                                                            .cloned()
+                                                            .collect();
+                                                        this.ui_strings.insert(
+                                                            "te_draft_scope_apps".into(),
+                                                            encode_te_scope_apps_draft(&next),
+                                                        );
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                            },
+                                        ))
+                                        .into_any_element()
+                                })
+                                .child(
+                                    h_dir()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .child(
+                                            lucide_svg("info", 12.5).text_color(pal.accent_text),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_start_dir()
+                                                .text_size(crate::typography::fpx(
+                                                    crate::typography::TYPE_CAPTION,
+                                                ))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(if is_whitelist {
+                                                    i18n::tr_zh(
+                                                        "白名单可为同一触发词在不同应用配置不同内容，并自动优先覆盖全局默认规则。",
+                                                    )
+                                                } else {
+                                                    i18n::tr_zh(
+                                                        "在已列出的应用中暂停本条短语；全局密码管理器等敏感应用保护始终保持最高优先级。",
+                                                    )
+                                                }),
+                                        ),
+                                )
+                            }),
                     )
                     // 内容区 A：固定/变量文本编辑器 + 实时预览 + 30 项动态宏快捷插入
                     .when(draft_content_mode == "text", |col| {
@@ -1430,6 +1791,17 @@ impl SettingsAppView {
                                                 cx.notify();
                                                 return;
                                             }
+                                            let mut test_scope_apps = cur_scope_apps_test.clone();
+                                            for p in parse_te_scope_apps_str(
+                                                &scope_inp_for_test.read(cx).value(),
+                                            ) {
+                                                if !test_scope_apps
+                                                    .iter()
+                                                    .any(|x| x.eq_ignore_ascii_case(&p))
+                                                {
+                                                    test_scope_apps.push(p);
+                                                }
+                                            }
                                             let rule_payload = build_te_rule_payload(
                                                 this.te_editing_id.as_deref().unwrap_or(""),
                                                 &trig,
@@ -1447,6 +1819,8 @@ impl SettingsAppView {
                                                 &ext_code,
                                                 &ext_interp,
                                                 ext_timeout,
+                                                &cur_scope_test,
+                                                &test_scope_apps,
                                             );
                                             this.ui_flags.insert("te_test_running".into(), true);
                                             this.ui_strings.remove("te_test_result_json");
@@ -1665,7 +2039,26 @@ impl SettingsAppView {
                                     cx.notify();
                                     return;
                                 }
-                                let eid = this.te_editing_id.take().unwrap_or_default();
+                                let mut final_scope_apps = cur_scope_apps_save.clone();
+                                for p in parse_te_scope_apps_str(
+                                    &scope_inp_for_save.read(cx).value(),
+                                ) {
+                                    if !final_scope_apps
+                                        .iter()
+                                        .any(|x| x.eq_ignore_ascii_case(&p))
+                                    {
+                                        final_scope_apps.push(p);
+                                    }
+                                }
+                                if cur_scope_save != "all" && final_scope_apps.is_empty() {
+                                    this.toast_text = Some((
+                                        te_friendly_rule_error("empty_scope_apps"),
+                                        true,
+                                    ));
+                                    cx.notify();
+                                    return;
+                                }
+                                let eid = this.te_editing_id.clone().unwrap_or_default();
                                 let payload = build_te_rule_payload(
                                     &eid,
                                     &trig,
@@ -1683,21 +2076,57 @@ impl SettingsAppView {
                                     &ext_code,
                                     &ext_interp,
                                     ext_timeout,
+                                    &cur_scope_save,
+                                    &final_scope_apps,
                                 );
-                                this.lazy_input(LazyInputSlot::TeTrigger)
-                                    .update(cx, |s, cx| s.set_value("", window, cx));
-                                this.lazy_input(LazyInputSlot::TeLabel)
-                                    .update(cx, |s, cx| s.set_value("", window, cx));
-                                body_for_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                lua_for_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                ext_for_save.update(cx, |s, cx| s.set_value("", window, cx));
-                                this.close_text_expander_modal(cx);
-                                this.invoke_host_action_and_refresh(
+                                let body_clr = body_for_save.clone();
+                                let lua_clr = lua_for_save.clone();
+                                let ext_clr = ext_for_save.clone();
+                                let scope_clr = scope_inp_for_save.clone();
+                                this.call_rpc_media_cb(
                                     "textExpander.upsertRule",
                                     payload,
-                                    i18n::tr_zh_str("已保存快捷短语规则"),
-                                    "text_expander",
+                                    8000,
+                                    window,
                                     cx,
+                                    move |view, resp, window, cx| {
+                                        let ok = resp
+                                            .get("success")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false);
+                                        if !ok {
+                                            let err_code = resp
+                                                .get("error")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("");
+                                            view.toast_text =
+                                                Some((te_friendly_rule_error(err_code), true));
+                                            return;
+                                        }
+                                        if let Some(arr) =
+                                            resp.get("rules").and_then(Value::as_array)
+                                        {
+                                            view.te_rules = arr.clone();
+                                        }
+                                        view.lazy_input(LazyInputSlot::TeTrigger)
+                                            .update(cx, |s, cx| s.set_value("", window, cx));
+                                        view.lazy_input(LazyInputSlot::TeLabel)
+                                            .update(cx, |s, cx| s.set_value("", window, cx));
+                                        body_clr.update(cx, |s, cx| s.set_value("", window, cx));
+                                        lua_clr.update(cx, |s, cx| s.set_value("", window, cx));
+                                        ext_clr.update(cx, |s, cx| s.set_value("", window, cx));
+                                        scope_clr.update(cx, |s, cx| s.set_value("", window, cx));
+                                        view.ui_strings
+                                            .insert("te_draft_scope_mode".into(), "all".into());
+                                        view.ui_strings
+                                            .insert("te_draft_scope_apps".into(), String::new());
+                                        view.close_text_expander_modal(cx);
+                                        view.toast_text = Some((
+                                            i18n::tr_zh_str("已保存快捷短语规则"),
+                                            false,
+                                        ));
+                                        view.fetch_domain_for_page("text_expander", cx);
+                                    },
                                 );
                             })),
                     ),
@@ -1909,6 +2338,10 @@ mod tests {
             "code",
             "play",
             "check",
+            "app-window",
+            "crosshair",
+            "plus",
+            "shield",
         ] {
             let path = crate::assets_icons::t3k_icon_path(icon);
             let loaded = crate::assets_icons::Tools3000Assets

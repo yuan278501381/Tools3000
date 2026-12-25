@@ -604,6 +604,7 @@ private:
     void finalizePendingRestoreOnWorkerExit();
 
     bool isProcessExcluded(const std::string& lowerExeName) const;
+    bool evaluateForegroundWindowPolicy(HWND fgHwnd, std::string& outExeLower);
     bool evaluateForegroundWindowExcluded(HWND fgHwnd);
     bool handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data);
     void handleForegroundChanged();
@@ -645,6 +646,7 @@ private:
     HWND m_lastCheckedHwnd = nullptr;
     uint64_t m_lastCheckedPolicyEpoch = 0;
     bool m_lastHwndExcluded = false;
+    std::string m_lastHwndExeLower;
     ULONGLONG m_lastKeyTickMs = 0;
 
     // 生命周期与后台线程管理
