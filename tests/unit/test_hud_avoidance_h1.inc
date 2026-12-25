@@ -386,7 +386,7 @@ TEST(ShortcutHintAvoidanceH1Test, FreeMovingCursorDoesNotTeleportCapsuleAndUsesP
         ShortcutAvoidPriority::Hard
     };
     const ShortcutAvoidObstacle realLoupe{
-        RECT{cursor.x + 33, cursor.y - 240, cursor.x + 33 + 324, cursor.y - 240 + 279},
+        RECT{cursor.x + 360, cursor.y - 360, cursor.x + 360 + 324, cursor.y - 360 + 279},
         ShortcutAvoidPriority::Hard
     };
     const ShortcutAvoidObstacle softSelection{

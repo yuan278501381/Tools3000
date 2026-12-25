@@ -546,7 +546,12 @@ mod tests {
         let sync_fn_start = runtime_src
             .find("fn sync_all_state_to_window(")
             .expect("sync_all_state_to_window");
-        let sync_fn_body = &runtime_src[sync_fn_start..sync_fn_start + 2600.min(runtime_src.len() - sync_fn_start)];
+        let sync_fn_rest = &runtime_src[sync_fn_start..];
+        let sync_fn_end = sync_fn_rest[1..]
+            .find("\nfn ")
+            .map(|rel| rel + 1)
+            .unwrap_or_else(|| sync_fn_rest.len().min(4096));
+        let sync_fn_body = &sync_fn_rest[..sync_fn_end];
         assert!(
             sync_fn_body.contains("crate::pin_order::sync_can_reorder_pinned(win)"),
             "sync_all_state_to_window must sync can_reorder_pinned for cold-start popups"

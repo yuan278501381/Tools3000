@@ -1022,9 +1022,10 @@ inline std::optional<ShapeMatchResult> matchBestNamedShapeTemplate(
             }
         }
 
-        // 闭合度几何一致性护栏
+        // 闭合度几何一致性护栏（含三边开口 U 形防误触：开口占比 > 50% 且总转角 < 220° 绝非闭合圆/方/三角）
         if (tpl.isClosedLoop) {
-            if (!matchedUnitBox && feat.closureRatio > 0.72) {
+            if (!matchedUnitBox &&
+                (feat.closureRatio > 0.72 || (feat.closureRatio > 0.50 && feat.totalAbsTurnDeg < 220.0))) {
                 tplBest *= 0.68;
             }
             // 圆形 vs 方形精确几何特征区分（圆度变异系数 + 局部急转角数 + 单位框矩形判定）

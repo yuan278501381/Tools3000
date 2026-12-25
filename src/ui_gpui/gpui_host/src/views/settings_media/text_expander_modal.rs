@@ -123,9 +123,9 @@ fn reset_te_modal_offset_map(ui_strings: &mut HashMap<String, String>) {
 
 /// 快捷短语编辑器共享输入控件句柄集合（列表页触发与浮层弹窗单一事实源共用）
 pub(super) struct TeEditorInputs {
-    pub(super) body_area: Entity<InputState>,
-    pub(super) lua_area: Entity<InputState>,
-    pub(super) ext_code_area: Entity<InputState>,
+    pub(super) body_area: Entity<gpui_kit::component::input::TextareaState>,
+    pub(super) lua_area: Entity<gpui_kit::component::input::TextareaState>,
+    pub(super) ext_code_area: Entity<gpui_kit::component::input::TextareaState>,
     pub(super) ext_interp_inp: Entity<InputState>,
     pub(super) ext_timeout_inp: Entity<InputState>,
     pub(super) test_sample_inp: Entity<InputState>,

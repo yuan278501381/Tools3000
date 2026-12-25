@@ -33828,7 +33828,7 @@ TEST(CaptureMultiMonitorRoutingRegressionTest, SecondaryViewportNonClientMessage
     const std::vector<float> scales = {1.0f, 1.0f, 1.0f};
 
     // 场景 A：光标在 A 屏起拍，移动到 B 屏开始点击/拖拽，并跨屏拖到 C 屏
-    const auto planStartA = mp::buildCaptureMonitorLayoutPlan(virtualBounds, monitors, scales, POINT{960, 540});
+    const auto planStartA = mp::buildCaptureMonitorViewports(virtualBounds, monitors, POINT{960, 540}, scales);
     ASSERT_TRUE(planStartA.usePerMonitorWindows);
     ASSERT_EQ(planStartA.viewports.size(), 3u);
     EXPECT_EQ(planStartA.primaryHostIndex, 1u); // A 屏为主宿主
@@ -33853,7 +33853,7 @@ TEST(CaptureMultiMonitorRoutingRegressionTest, SecondaryViewportNonClientMessage
     EXPECT_EQ(logicalOnC.y, capturedFromAtoC.y);
 
     // 场景 B：对称测试——光标在 B 屏起拍，移动到 A 屏点击/拖拽
-    const auto planStartB = mp::buildCaptureMonitorLayoutPlan(virtualBounds, monitors, scales, POINT{-500, 300});
+    const auto planStartB = mp::buildCaptureMonitorViewports(virtualBounds, monitors, POINT{-500, 300}, scales);
     ASSERT_TRUE(planStartB.usePerMonitorWindows);
     EXPECT_EQ(planStartB.primaryHostIndex, 0u); // B 屏为主宿主
     const POINT logicalAFromBPlan = mp::translateViewportClientToLogical(POINT{500, 400}, planStartB.viewports[1]);

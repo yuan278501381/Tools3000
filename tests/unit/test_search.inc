@@ -8014,7 +8014,7 @@ TEST(ViewportSessionTest, ConcurrentFetchPageWithCloseAndReinstallNeverUaf) {
                 if (slice.found && !slice.stale) {
                     EXPECT_LE(slice.items.size(), 24u);
                     for (const auto& item : slice.items) {
-                        EXPECT_FALSE(item.name.empty());
+                        EXPECT_FALSE(item.fileName.empty());
                     }
                     validPagesRead.fetch_add(1, std::memory_order_relaxed);
                 }

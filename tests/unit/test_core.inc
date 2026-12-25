@@ -11576,24 +11576,24 @@ TEST(TextExpanderClipboardHandshakeTest, RealWin32DelayedRenderReceiptExternalOv
         const TextExpanderManager::ClipboardSnapshot& backup;
         ~SafeHostClipboardRestorer() {
             if (!backup.captured) return;
-            detail::TemporaryClipboardOwner tempOwner;
+            tools3000::text_expander::detail::TemporaryClipboardOwner tempOwner;
             if (!tempOwner) return;
             ScopedClipboardSession clip;
             if (clip.open(tempOwner.hwnd(), 25, 10)) {
                 if (EmptyClipboard() != FALSE) {
-                    (void)detail::writeSnapshotContentsLocked(backup);
+                    (void)tools3000::text_expander::detail::writeSnapshotContentsLocked(backup);
                 }
             }
         }
     } hostRestorer{hostBackup};
 
     auto putUserUnicodeWithRealOwner = [](const std::wstring& text) -> bool {
-        detail::TemporaryClipboardOwner tempOwner;
+        tools3000::text_expander::detail::TemporaryClipboardOwner tempOwner;
         if (!tempOwner) return false;
         ScopedClipboardSession clip;
         if (!clip.open(tempOwner.hwnd(), 25, 10)) return false;
         if (EmptyClipboard() == FALSE) return false;
-        HGLOBAL hMem = detail::allocateUnicodeClipboardMemory(text);
+        HGLOBAL hMem = tools3000::text_expander::detail::allocateUnicodeClipboardMemory(text);
         if (!hMem || !SetClipboardData(CF_UNICODETEXT, hMem)) {
             if (hMem) GlobalFree(hMem);
             return false;
@@ -12338,11 +12338,12 @@ TEST(BuiltinCommandBusAndRemapperTest, KeyboardRemapperBuiltinCommandRuleNormali
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("59"), BuiltinCommand::CaptureRegionOcrSilentCopy);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("60"), BuiltinCommand::TakeScreenshotFromGestureBounds);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("61"), BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("62"), BuiltinCommand::ToggleDesktopIcons);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("convert_chinese_script"), BuiltinCommand::ConvertChineseScript);
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("03").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("-1").has_value());
-    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("62").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("63").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("abc").has_value());
 
     // 2. 规则持久化归一化（builtin 与 command 别名兼容 + commandParam 保留）

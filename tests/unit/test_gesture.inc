@@ -13253,14 +13253,14 @@ TEST(GestureIssue499EmptySpaceDoubleClickTest, ArmedFlagZeroOverheadWhenDisabled
     engine.setProfile(kDesktopSpecialProfileName, desktopProf);
     engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
     EXPECT_FALSE(engine.isLeftDoubleClickArmed());
-    EXPECT_FALSE(MouseHook::instance().isLeftDoubleClickArmed());
+    EXPECT_FALSE(tools3000::gesture::MouseHook::instance().isLeftDoubleClickArmed());
     EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::Left, 0u);
 
     // 仅启用桌面空白处双击 -> armed 变为 true，且绝不拉起左键拖拽触发位
     desktopProf.setMappingEnabled(kEmptySpaceDoubleClickCode, true);
     engine.setProfile(kDesktopSpecialProfileName, desktopProf);
     EXPECT_TRUE(engine.isLeftDoubleClickArmed());
-    EXPECT_TRUE(MouseHook::instance().isLeftDoubleClickArmed());
+    EXPECT_TRUE(tools3000::gesture::MouseHook::instance().isLeftDoubleClickArmed());
     EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::Left, 0u);
 
     // 关闭桌面、仅启用任务栏空白处双击 -> armed 保持 true
@@ -13269,13 +13269,13 @@ TEST(GestureIssue499EmptySpaceDoubleClickTest, ArmedFlagZeroOverheadWhenDisabled
     engine.setProfile(kDesktopSpecialProfileName, desktopProf);
     engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
     EXPECT_TRUE(engine.isLeftDoubleClickArmed());
-    EXPECT_TRUE(MouseHook::instance().isLeftDoubleClickArmed());
+    EXPECT_TRUE(tools3000::gesture::MouseHook::instance().isLeftDoubleClickArmed());
 
     // 全部关闭后立即恢复 false，回归热路径零开销
     taskbarProf.setMappingEnabled(kEmptySpaceDoubleClickCode, false);
     engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
     EXPECT_FALSE(engine.isLeftDoubleClickArmed());
-    EXPECT_FALSE(MouseHook::instance().isLeftDoubleClickArmed());
+    EXPECT_FALSE(tools3000::gesture::MouseHook::instance().isLeftDoubleClickArmed());
 }
 
 TEST(GestureIssue499EmptySpaceDoubleClickTest, DoubleClickTimingSpatialRadiusAndDragGuardMatcher) {

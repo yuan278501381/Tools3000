@@ -4198,7 +4198,7 @@ impl SettingsAppView {
             .entry(def.domain.to_string())
             .or_insert_with(|| json!({}));
         write_dotted_value(dom, def.field_path, normalized.clone());
-        settings_media::sync_clipboard_optimistic_fields(dom, def, &normalized);
+        pages_media::sync_clipboard_optimistic_fields(dom, def, &normalized);
 
         // 全局「相邻分区窗口间距」变更时乐观同步各布局的 gap，
         // 让同页的显示器实时预览与布局缩略图无需等待后端刷新即可立即呈现新像素间距
