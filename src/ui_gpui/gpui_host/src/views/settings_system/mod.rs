@@ -58,7 +58,8 @@ pub(in self) use crate::ui_primitives::{
 pub(in self) use crate::window_shell::current_working_set_mb;
 
 mod about;
-mod auto_theme;
+pub(in crate::views) mod auto_theme;
+mod auto_theme_modal;
 mod backup;
 mod backup_page;
 mod backup_sync;

@@ -157,6 +157,7 @@ export component ClipboardPopupWindow inherits Window {
     in-out property <bool> ctx-menu-has-rich: false;
     in-out property <bool> ctx-menu-pinned: false;
     in-out property <bool> ctx-menu-can-pin-screen: false;
+    in-out property <bool> ctx-menu-is-image: false;
     in-out property <bool> ctx-menu-show-pin-order: false;
     in-out property <bool> ctx-menu-can-pin-top: false;
     in-out property <bool> ctx-menu-can-pin-up: false;
@@ -233,7 +234,7 @@ export component ClipboardPopupWindow inherits Window {
     callback pin-drag-move(int, float, float, float);
     callback pin-drag-end(int, float, float, float);
     callback pin-drag-cancel();
-    callback ctx-action(string); // "paste"|"pastePlain"|"copy"|"queue"|"editNote"|"pin"|"pinMoveTop"|"pinMoveUp"|"pinMoveDown"|"group"|"delete"
+    callback ctx-action(string); // "paste"|"pastePlain"|"copy"|"pinScreen"|"reannotate"|"queue"|"editNote"|"pin"|"pinMoveTop"|"pinMoveUp"|"pinMoveDown"|"group"|"delete"
     callback submit-item-note(string, string);
     callback detail-edit-note();
 
@@ -2683,8 +2684,9 @@ export component ClipboardPopupWindow inherits Window {
                             { id: "pastePlain", label: I18nStrings.action-paste-plain, icon: LucideIcons.file-text, danger: false, show: !root.trash-mode && root.ctx-menu-has-rich, enabled: true },
                             { id: "copy", label: I18nStrings.action-copy-only, icon: LucideIcons.copy, danger: false, show: !root.trash-mode, enabled: true },
                             { id: "pinScreen", label: I18nStrings.action-pin-to-screen, icon: LucideIcons.sticky-note, danger: false, show: !root.trash-mode && root.ctx-menu-can-pin-screen, enabled: true },
+                            { id: "reannotate", label: root.detail-reannotate-image-label, icon: LucideIcons.pencil, danger: false, show: !root.trash-mode && root.ctx-menu-is-image, enabled: true },
                             { id: "queue", label: "+ " + I18nStrings.action-add-to-queue, icon: LucideIcons.circle-dot, danger: false, show: !root.trash-mode, enabled: true },
-                            { id: "editNote", label: I18nStrings.action-edit-note, icon: LucideIcons.pencil, danger: false, show: !root.trash-mode, enabled: true },
+                            { id: "editNote", label: I18nStrings.action-edit-note, icon: LucideIcons.file-pen-line, danger: false, show: !root.trash-mode, enabled: true },
                             { id: "pin", label: root.ctx-menu-pinned ? I18nStrings.action-unpin : I18nStrings.action-pin, icon: root.ctx-menu-pinned ? LucideIcons.pin-off : LucideIcons.pin, danger: false, show: !root.trash-mode, enabled: true },
                             { id: "pinMoveTop", label: I18nStrings.action-pin-move-top, icon: LucideIcons.arrow-up-to-line, danger: false, show: !root.trash-mode && root.ctx-menu-show-pin-order, enabled: root.ctx-menu-can-pin-top },
                             { id: "pinMoveUp", label: I18nStrings.action-pin-move-up, icon: LucideIcons.arrow-up, danger: false, show: !root.trash-mode && root.ctx-menu-show-pin-order, enabled: root.ctx-menu-can-pin-up },

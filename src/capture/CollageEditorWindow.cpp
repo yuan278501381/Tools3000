@@ -16,6 +16,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/stats/StatsManager.h"
+#include "core/utils/DWriteFontUtils.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
 #include "ui/KeyboardPipeline.h"
@@ -269,20 +270,22 @@ bool CollageEditorWindow::ensureRenderResources() {
         if (FAILED(hr)) return false;
     }
     if (std::abs(m_textFormatScale - m_scale) > 0.01f || !m_titleFmt) {
-        const wchar_t* fontName = L"Segoe UI Variable Text";
+        const wchar_t* fontName = tools3000::core::resolveInstalledUiFontFamily(m_dwFactory.Get());
+        const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
         m_titleFmt.Reset();
         m_bodyFmt.Reset();
         m_captionFmt.Reset();
         m_dwFactory->CreateTextFormat(fontName, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.0f * m_scale, L"", m_titleFmt.GetAddressOf());
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.0f * m_scale, localeName, m_titleFmt.GetAddressOf());
         m_dwFactory->CreateTextFormat(fontName, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.5f * m_scale, L"", m_bodyFmt.GetAddressOf());
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.5f * m_scale, localeName, m_bodyFmt.GetAddressOf());
         m_dwFactory->CreateTextFormat(fontName, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f * m_scale, L"", m_captionFmt.GetAddressOf());
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f * m_scale, localeName, m_captionFmt.GetAddressOf());
         for (auto* f : {m_titleFmt.Get(), m_bodyFmt.Get(), m_captionFmt.Get()}) {
             if (f) {
                 f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                tools3000::core::applyUiReadingDirection(f);
             }
         }
         if (m_bodyFmt) m_bodyFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);

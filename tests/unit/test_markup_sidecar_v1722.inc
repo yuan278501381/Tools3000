@@ -471,3 +471,140 @@ TEST(MarkupSidecarV1722Test, ModelessCanvasExpandGeometryAndTransparentAlphaComp
     EXPECT_EQ(reloadBase.at<cv::Vec4b>(10, 10)[3], 0);
     EXPECT_EQ(reloadElems.size(), 2u);
 }
+
+TEST(MarkupSidecarV1722Test, ModelessCanvasExpandCachedAlphaWorldAlignedBrushAndZeroRebuildDuringDrag) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::modeless_canvas_expand;
+
+    // 1. O(1) pinEditBaseHasAlpha 缓存校验（覆盖 3 通道 / 全不透明 4 通道 / 含透明 4 通道 / 清空）
+    CaptureState state;
+    state.modelessPinEdit = true;
+    state.setPinEditBaseImage(cv::Mat(40, 40, CV_8UC3, cv::Scalar(120, 130, 140)));
+    EXPECT_TRUE(state.pinEditBaseAlphaValid);
+    EXPECT_FALSE(state.pinEditBaseHasAlpha);
+    EXPECT_FALSE(cachedPinEditBaseHasAlpha(state));
+
+    cv::Mat opaqueBgra(40, 40, CV_8UC4, cv::Scalar(100, 110, 120, 255));
+    state.setPinEditBaseImage(opaqueBgra);
+    EXPECT_TRUE(state.pinEditBaseAlphaValid);
+    EXPECT_FALSE(state.pinEditBaseHasAlpha);
+    EXPECT_FALSE(cachedPinEditBaseHasAlpha(state));
+
+    cv::Mat alphaBgra = opaqueBgra.clone();
+    alphaBgra.at<cv::Vec4b>(12, 18)[3] = 128;
+    state.setPinEditBaseImage(alphaBgra);
+    EXPECT_TRUE(state.pinEditBaseAlphaValid);
+    EXPECT_TRUE(state.pinEditBaseHasAlpha);
+    EXPECT_TRUE(cachedPinEditBaseHasAlpha(state));
+
+    state.clearPinEditBaseImage();
+    EXPECT_FALSE(state.pinEditBaseAlphaValid);
+    EXPECT_FALSE(cachedPinEditBaseHasAlpha(state));
+
+    // 2. 20×20 D2D 平铺位图画刷 1 次 Draw Call 世界坐标对齐且拖动零漂移校验
+    Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+    ASSERT_EQ(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf()), S_OK);
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> dcRt;
+    const auto rtProps = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+    ASSERT_EQ(factory->CreateDCRenderTarget(&rtProps, dcRt.GetAddressOf()), S_OK);
+
+    constexpr int kW = 120;
+    constexpr int kH = 120;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = kW;
+    bmi.bmiHeader.biHeight = -kH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC screenDc = GetDC(nullptr);
+    HDC memDc = CreateCompatibleDC(screenDc);
+    HBITMAP bmp = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, screenDc);
+    ASSERT_NE(memDc, nullptr);
+    ASSERT_NE(bmp, nullptr);
+    ASSERT_NE(bits, nullptr);
+    HGDIOBJ oldBmp = SelectObject(memDc, bmp);
+    RECT bindRc{0, 0, kW, kH};
+    ASSERT_EQ(dcRt->BindDC(memDc, &bindRc), S_OK);
+
+    for (bool darkTheme : {false, true}) {
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> tileBmp;
+        Microsoft::WRL::ComPtr<ID2D1BitmapBrush> tileBrush;
+        ASSERT_TRUE(createCheckerboardBrush(dcRt.Get(), darkTheme, tileBmp, tileBrush, kCheckerCellPx));
+        const auto tileSz = tileBmp->GetPixelSize();
+        EXPECT_EQ(tileSz.width, static_cast<UINT32>(kCheckerCellPx * 2));
+        EXPECT_EQ(tileSz.height, static_cast<UINT32>(kCheckerCellPx * 2));
+
+        const CheckerPalette pal = resolveCheckerPalette(darkTheme);
+        auto renderAtRect = [&](const D2D1_RECT_F& rc) {
+            dcRt->BeginDraw();
+            dcRt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+            drawD2DCheckerboardBackdropWithBrush(dcRt.Get(), tileBrush.Get(), rc, 0.0f);
+            ASSERT_EQ(dcRt->EndDraw(), S_OK);
+            GdiFlush();
+        };
+
+        // 两次不同非对齐起点选区，同一世界坐标 (35, 35) 与 (45, 35) 像素必须绝对一致且精准匹配明/暗棋盘格色
+        renderAtRect(D2D1::RectF(13.0f, 17.0f, 95.0f, 95.0f));
+        const cv::Mat imgA(kH, kW, CV_8UC4, bits);
+        const cv::Vec4b pxA0 = imgA.at<cv::Vec4b>(35, 35); // (gx=3, gy=3) -> even -> light
+        const cv::Vec4b pxA1 = imgA.at<cv::Vec4b>(35, 45); // (gx=4, gy=3) -> odd  -> dark
+        EXPECT_EQ(pxA0[0], pal.lightBgr[0]);
+        EXPECT_EQ(pxA0[1], pal.lightBgr[1]);
+        EXPECT_EQ(pxA0[2], pal.lightBgr[2]);
+        EXPECT_EQ(pxA1[0], pal.darkBgr[0]);
+        EXPECT_EQ(pxA1[1], pal.darkBgr[1]);
+        EXPECT_EQ(pxA1[2], pal.darkBgr[2]);
+
+        renderAtRect(D2D1::RectF(27.0f, 23.0f, 110.0f, 108.0f));
+        const cv::Mat imgB(kH, kW, CV_8UC4, bits);
+        EXPECT_EQ(imgB.at<cv::Vec4b>(35, 35), pxA0);
+        EXPECT_EQ(imgB.at<cv::Vec4b>(35, 45), pxA1);
+    }
+
+    SelectObject(memDc, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(memDc);
+
+    // 3. 拖拽期零重建 + 松手唯一 1 次同步精确平移闭环校验
+    state.setPinEditBaseImage(makeTestGradientBgr(120, 90, 77));
+    state.pinEditOrigin = {200, 150};
+    const cv::Rect origRect(200, 150, 120, 90);
+    state.dragStart = {origRect.x, origRect.y};
+    state.dragEnd = {origRect.x + origRect.width, origRect.y + origRect.height};
+    ASSERT_TRUE(syncModelessPreviewMarkupBase(state, origRect, /*darkTheme=*/false, true));
+    state.markup.drawRectangle({15, 20}, {65, 55}, MarkupColor::Red(), 3.0f);
+
+    const uint8_t* basePtrBeforeDrag = state.markup.getBaseImage().data;
+    const cv::Rect baseRectBeforeDrag = state.markupBaseRect;
+
+    // 模拟拖拽 8 向手柄多步外扩：拖拽热路径只调整选区，不触发 CPU 底图重建
+    state.isAdjustingSelection = true;
+    const RECT workClamp{10, 10, 800, 600};
+    const RECT startRc{200, 150, 320, 240};
+    for (int step = 1; step <= 5; ++step) {
+        EXPECT_TRUE(adjustModelessSelectionExpandable(state, startRc, HitArea::LT, -10 * step, -6 * step, workClamp));
+        EXPECT_EQ(state.markupBaseRect, baseRectBeforeDrag);
+        EXPECT_EQ(state.markup.getBaseImage().data, basePtrBeforeDrag);
+    }
+
+    // 模拟 WM_LBUTTONUP 松手后唯一 1 次同步：左扩 50px、上扩 30px，标注坐标精准平移 (+50, +30)
+    state.isAdjustingSelection = false;
+    const cv::Rect finalRect(
+        (std::min)(state.dragStart.x, state.dragEnd.x),
+        (std::min)(state.dragStart.y, state.dragEnd.y),
+        std::abs(state.dragEnd.x - state.dragStart.x),
+        std::abs(state.dragEnd.y - state.dragStart.y));
+    EXPECT_EQ(finalRect, cv::Rect(150, 120, 170, 120));
+    ASSERT_TRUE(syncModelessPreviewMarkupBase(state, finalRect, /*darkTheme=*/false));
+    EXPECT_EQ(state.markupBaseRect, finalRect);
+    const auto elems = state.markup.exportElements();
+    ASSERT_EQ(elems.size(), 1u);
+    EXPECT_EQ(elems[0].startPt, cv::Point(65, 50));
+    EXPECT_EQ(elems[0].endPt, cv::Point(115, 85));
+}

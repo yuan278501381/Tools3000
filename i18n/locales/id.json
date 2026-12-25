@@ -12249,6 +12249,22 @@
     "k315": "Jalur pengodean perangkat keras GPU asli terverifikasi; perekaman memprioritaskan GPU zero-copy dengan cadangan CPU otomatis saat gagal",
     "k316": "Tidak ditemukan encoder perangkat keras GPU yang tersedia; mode \"Hanya Perangkat Keras\" dapat mencegah perekaman dimulai, disarankan kembali ke \"Otomatis\"",
     "k317": "Encoder perangkat keras GPU tidak tersedia saat ini; perekaman akan menggunakan pengodean CPU secara transparan tanpa melaporkan akselerasi palsu",
-    "k318": "{{count}} encoder HW bermasalah dikarantina"
+    "k318": "{{count}} encoder HW bermasalah dikarantina",
+    "k319": "Tema Windows saat ini: Aplikasi {{apps}} · Bilah tugas {{shell}}",
+    "k320": "Tema Windows saat ini: Aplikasi {{apps}} · Bilah tugas {{shell}} (warna aksen aktif)",
+    "k321": "Peralihan tema otomatis dinonaktifkan dan tema terang sebelumnya dipulihkan",
+    "k322": "Peralihan tema otomatis dinonaktifkan dan tema gelap sebelumnya dipulihkan",
+    "k323": "Peralihan tema otomatis dinonaktifkan dan tema sebelumnya dipulihkan",
+    "k324": "Kembali ke \"Hanya Tools3000\" dan tema Windows sebelumnya dipulihkan",
+    "k325": "Konfirmasi Perubahan Registri Tema Windows",
+    "k326": "Pengaturan tema Windows dan warna bilah tugas Anda saat ini akan dicadangkan otomatis sebelum diaktifkan, lalu dipulihkan utuh saat dinonaktifkan atau kembali ke \"Hanya Tools3000\".",
+    "k327": "Akan diperbarui: mode bilah tugas & Start (SystemUsesLightTheme) serta mode aplikasi Windows (AppsUseLightTheme)",
+    "k328": "Akan diperbarui: hanya mode aplikasi Windows (AppsUseLightTheme), tanpa mengubah mode atau warna bilah tugas",
+    "k329": "Warna aksen bilah tugas Windows sedang aktif",
+    "k330": "Warna aksen bilah tugas sedang aktif. Mengubah bilah tugas ke mode terang membuat Windows menyembunyikan warna bilah tugas di siang hari; agar bilah tugas tetap berwarna, gunakan \"Hanya aplikasi Windows\".",
+    "k331": "Gunakan \"Hanya aplikasi Windows\" & Aktifkan",
+    "k332": "Gunakan \"Hanya aplikasi Windows\" & Terapkan",
+    "k333": "Konfirmasi Perubahan Tema Sistem",
+    "k334": "Diperlukan konfirmasi eksplisit Anda sebelum mengubah registri tema Windows"
   }
 }

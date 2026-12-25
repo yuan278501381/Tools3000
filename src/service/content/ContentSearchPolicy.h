@@ -82,48 +82,11 @@ enum class ContentCandidateLane : uint8_t {
     return out.empty() ? std::string("none") : out;
 }
 
-/// 判定是否为高风险 COM IFilter / 旧版二进制 OLE2 / 易长尾阻塞格式
-[[nodiscard]] inline bool isHighRiskComIFilterExtension(std::wstring_view rawExt) noexcept {
-    while (!rawExt.empty() && rawExt.front() == L'.') {
-        rawExt.remove_prefix(1);
-    }
-    if (rawExt.empty() || rawExt.size() > 8) return false;
-    wchar_t buf[8];
-    for (size_t i = 0; i < rawExt.size(); ++i) {
-        wchar_t ch = rawExt[i];
-        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
-        buf[i] = ch;
-    }
-    const std::wstring_view ext(buf, rawExt.size());
-    return ext == L"doc" || ext == L"dot" ||
-           ext == L"xls" || ext == L"xlt" || ext == L"xlsb" ||
-           ext == L"ppt" || ext == L"pot" ||
-           ext == L"wps" || ext == L"wpt" ||
-           ext == L"et"  || ext == L"ett" ||
-           ext == L"dps" || ext == L"dpt" ||
-           ext == L"rtf" || ext == L"msg" ||
-           ext == L"chm" || ext == L"one";
-}
-
-/// 判定是否为纯内存 ZipXml 可流式高频取消的现代文档扩展名
-[[nodiscard]] inline bool isPureMemoryZipXmlExtension(std::wstring_view rawExt) noexcept {
-    while (!rawExt.empty() && rawExt.front() == L'.') {
-        rawExt.remove_prefix(1);
-    }
-    if (rawExt.empty() || rawExt.size() > 8) return false;
-    wchar_t buf[8];
-    for (size_t i = 0; i < rawExt.size(); ++i) {
-        wchar_t ch = rawExt[i];
-        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
-        buf[i] = ch;
-    }
-    const std::wstring_view ext(buf, rawExt.size());
-    return ext == L"docx" || ext == L"docm" || ext == L"dotx" ||
-           ext == L"xlsx" || ext == L"xlsm" || ext == L"xltx" ||
-           ext == L"pptx" || ext == L"pptm" || ext == L"potx" ||
-           ext == L"odt"  || ext == L"ods"  || ext == L"odp"  ||
-           ext == L"epub" || ext == L"xmind";
-}
+// 扩展名分类真值表已收敛至 `IContentExtractor.h` 单一事实源：
+//   - `isWindowsIFilterExtension`
+//   - `isHighRiskComIFilterExtension`
+//   - `isPureMemoryZipXmlExtension`
+//   - `isHeavyContentExtension`
 
 /// 三层快慢分级判定（单一事实源）
 [[nodiscard]] inline ContentCandidateLane classifyContentCandidateLane(
@@ -408,14 +371,16 @@ public:
     explicit HeavyFormatBulkhead(size_t maxConcurrent) noexcept
         : m_maxConcurrent(maxConcurrent > 0u ? maxConcurrent : 1u) {}
 
-    [[nodiscard]] ScopedPermit tryAcquire() noexcept {
+    [[nodiscard]] ScopedPermit tryAcquire() {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_active >= m_maxConcurrent) {
             return ScopedPermit{};
         }
         ++m_active;
+        m_activeAtomic.store(m_active, std::memory_order_release);
         if (m_active > m_peakActive) {
             m_peakActive = m_active;
+            m_peakActiveAtomic.store(m_peakActive, std::memory_order_release);
         }
         return ScopedPermit(this, true);
     }
@@ -437,13 +402,15 @@ public:
             return ScopedPermit{};
         }
         ++m_active;
+        m_activeAtomic.store(m_active, std::memory_order_release);
         if (m_active > m_peakActive) {
             m_peakActive = m_active;
+            m_peakActiveAtomic.store(m_peakActive, std::memory_order_release);
         }
         return ScopedPermit(this, true);
     }
 
-    void notifyAll() noexcept {
+    void notifyAll() {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
         }
@@ -453,24 +420,26 @@ public:
     [[nodiscard]] size_t maxConcurrent() const noexcept { return m_maxConcurrent; }
 
     [[nodiscard]] size_t activeCount() const noexcept {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return m_active;
+        return m_activeAtomic.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] size_t peakActiveCount() const noexcept {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return m_peakActive;
+        return m_peakActiveAtomic.load(std::memory_order_acquire);
     }
 
 private:
     void releaseOne() noexcept {
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (m_active > 0u) {
-                --m_active;
+        try {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (m_active > 0u) {
+                    --m_active;
+                    m_activeAtomic.store(m_active, std::memory_order_release);
+                }
             }
+            m_cv.notify_one();
+        } catch (...) {
         }
-        m_cv.notify_one();
     }
 
     mutable std::mutex m_mutex;
@@ -478,6 +447,8 @@ private:
     size_t m_maxConcurrent = 1u;
     size_t m_active = 0u;
     size_t m_peakActive = 0u;
+    std::atomic<size_t> m_activeAtomic{0u};
+    std::atomic<size_t> m_peakActiveAtomic{0u};
 };
 
 /// 线程安全跨切片重型延后队列：
@@ -506,7 +477,7 @@ public:
         return m_approxSize.load(std::memory_order_acquire);
     }
 
-    [[nodiscard]] bool empty() const noexcept {
+    [[nodiscard]] bool empty() const {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_queue.empty();
     }
@@ -622,8 +593,7 @@ public:
     }
 
     [[nodiscard]] size_t size() const noexcept {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return m_index.size();
+        return m_approxCount.load(std::memory_order_acquire);
     }
 
 private:

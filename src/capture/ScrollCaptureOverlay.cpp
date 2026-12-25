@@ -187,7 +187,7 @@ bool ScrollCaptureOverlay::initialize() {
             DwmSetWindowAttribute(m_controlHwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
                                   &disableTransitions, sizeof(disableTransitions));
         }
-        SetLayeredWindowAttributes(m_controlHwnd, 0, 250, LWA_ALPHA);
+        // 控制栏采用 UpdateLayeredWindow 预乘透明柔和阴影管线，严禁调用 SetLayeredWindowAttributes 造成互斥失败
         m_controlCaptureExcluded = tools3000::core::WinUtils::applyCaptureExclusionIfSafe(m_controlHwnd, true);
     }
 
@@ -696,20 +696,18 @@ bool ScrollCaptureOverlay::createResources() {
     m_renderTarget->CreateSolidColorBrush(pal.panelBg, &m_brushBg);
 
     if (m_controlHwnd && !m_controlRenderTarget) {
-        RECT ctrlRc{};
-        GetClientRect(m_controlHwnd, &ctrlRc);
-        const UINT32 cw = static_cast<UINT32>((std::max<LONG>)(1, ctrlRc.right - ctrlRc.left));
-        const UINT32 ch = static_cast<UINT32>((std::max<LONG>)(1, ctrlRc.bottom - ctrlRc.top));
-        D2D1_RENDER_TARGET_PROPERTIES hwndRtProps = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_PROPERTIES ctrlRtProps = D2D1::RenderTargetProperties(
             D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
-            96.0f, 96.0f);
-        D2D1_HWND_RENDER_TARGET_PROPERTIES hwndProps = D2D1::HwndRenderTargetProperties(
-            m_controlHwnd, D2D1::SizeU(cw, ch));
-        if (FAILED(m_d2dFactory->CreateHwndRenderTarget(hwndRtProps, hwndProps, &m_controlRenderTarget))) {
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f,
+            D2D1_RENDER_TARGET_USAGE_NONE,
+            D2D1_FEATURE_LEVEL_DEFAULT);
+        if (FAILED(m_d2dFactory->CreateDCRenderTarget(&ctrlRtProps, &m_controlRenderTarget))) {
             return false;
         }
-        m_controlRenderTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+        m_controlRenderTarget->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        // 预乘透明表面强制灰度抗锯齿，杜绝 ClearType 写 0-alpha 破洞
+        m_controlRenderTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     }
 
     m_ctrlPanelBg.Reset();

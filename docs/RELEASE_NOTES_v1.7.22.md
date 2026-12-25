@@ -17,9 +17,9 @@ Welcome to **Tools3000 v1.7.22** (compared against **v1.7.21**). This release in
    - **Global vs. Contextual Hotkeys Panorama**: Upgraded **Hotkeys** into a clean layered view (`Global Hotkeys` by default + collapsible 7-scene `In-App Shortcuts` covering 70 verified shortcuts across Capture, Pin, Search, Clipboard, To Do, Picasa Viewer, and QuickLook, clearly distinguishing editable bindings from built-in references), while the top search box penetrates both layers simultaneously with scope badges.
    - **Direct Jump to Module Settings & Universal Return Stack**: Every hotkey row now offers a subtle one-click jump to its owning settings page and sub-tab; jumping pushes onto a universal Settings return stack showing a non-intrusive `Back to Hotkeys` banner that restores your exact prior tab, filter, and search query.
 
-3. **Pure-Offline Automatic Light/Dark Theme Scheduler (`#535`)**
+3. **Pure-Offline Automatic Light/Dark Theme Scheduler with Registry Safety Guard (`#535`)**
    - **Schedule & Offline NOAA Sunrise/Sunset Switching**: Added an opt-in (off by default) collapsible scheduler card under **General -> Appearance** supporting fixed daily schedules or pure-offline NOAA astronomical sunrise/sunset calculation (16 built-in cities + custom coordinates + `±60 min` offset, with safe polar day/night fallback — zero network calls, zero IP lookup, zero OS location prompts).
-   - **Respectful Scope & Zero-Disruption Guards**: Choose between **Windows System & Apps**, **Windows Apps Only**, or **Tools3000 Only**; runs on the existing main-loop heartbeat with zero extra background threads, idempotent registry writes, non-blocking `ImmersiveColorSet` broadcasts, automatic deferral during fullscreen games/videos/recordings, and immediate calibration on sleep/resume.
+   - **Explicit Registry Confirmation & Lossless 4-Tuple Snapshot Rollback**: Defaults to zero-intrusion **Tools3000 Only**; switching to **Windows System & Apps** or **Windows Apps Only** requires an explicit confirmation modal before writing `HKCU\...\Themes\Personalize`, warns when Windows 11 taskbar accent color (`ColorPrevalence`) is enabled (offering one-click switch to **Windows Apps Only**), and automatically backs up and restores your exact prior system mode, app mode, taskbar accent color, and Tools3000 theme when disabled or switched back. Runs on the main heartbeat with zero extra threads, fullscreen/recording deferral, and sleep/resume calibration.
 
 4. **Custom Language Pack Mixed-Language Self-Healing (`#534`)**
    - **Official `zh-CN` Native Ground-Truth Catalog & Runtime Self-Healing**: Shipped a deterministic official `resources/locales/native/zh-CN.json` native catalog so exported Simplified Chinese packs are 100% authentic Chinese with zero untranslated English identity placeholders. Existing users with legacy custom `zh-CN.t3klang.json` overrides self-heal automatically at lookup time while preserving all valid custom translations.
@@ -29,8 +29,8 @@ Welcome to **Tools3000 v1.7.22** (compared against **v1.7.21**). This release in
    - **Opt-In Beta Channel & 5-Second Kill-Switch Safety**: Added an optional **Receive Beta / Pre-Release Updates** switch (off by default, with a clear 3-point confirmation and `[BETA]` tray/About badges), automatic pre-upgrade config cold backup (`config/config.json` + one-click backup directory access), gentle stay-and-graduate semantics when opting back into Stable, and zero-PII local SHA-256 rollout bucketing (local seed never leaves your device; manual update checks bypass rollout deferral when healthy).
    - **Restrained GitHub Star Support**: Added an unobtrusive, strictly offline-gated open-source Star reminder (only after 14+ days of real active usage, suppressed for 7 days after any error/bug report, capped at 2 lifetime appearances) coordinated across About, Settings, and What's New.
 
-6. **Subtle Offline Seasonal Accents (Capture Toolbar & Global Search Bar)**
-   - **Zero-Interference Festive Touches**: Added purely offline calendar-driven seasonal accents (Christmas / culturally neutral Winter Snow, New Year, Spring Festival, Mid-Autumn) with `<= 5%` visual weight, 100% click-through hit testing, zero idle GPU cost on the capture toolbar (with selection & screen-edge avoidance), Dark/Light + 5-material + RTL support on the global search bar, configurable search bar motion presets, and instant one-click dismissal.
+6. **Subtle Offline Ambient Glass Seasonal Accents (Capture Toolbar & Global Search Bar)**
+   - **Minimalist Ambient Glass Craft**: Added purely offline calendar-driven seasonal ambiance (Christmas / culturally neutral Winter Snow, New Year, Spring Festival, Mid-Autumn) rendered strictly inside panel edges as feather-soft luminous rim glows and subtle corner frost/sparkle vignettes (`<= 4%` visual weight, zero cartoon overlays, 100% click-through hit testing, zero idle GPU cost on the capture toolbar, Dark/Light + 5-material + RTL support, and instant one-click dismissal).
 
 7. **Per-Rule Fullscreen Exemption for Keyboard Remapper (`#537`)**
    - **Granular Fullscreen Whitelist with Zero Regression**: Global remapping rules continue to yield automatically inside fullscreen games by default; users can now toggle **Stay active in fullscreen apps** per individual rule (e.g., remapping `F6` to `MediaPlayPause` while gaming) via a one-click shield toggle or the rule editor (with an explicit focus-switch warning if paired with launching an external app). Per-app profile rules bound to a specific executable now stay active automatically when that target app runs fullscreen.
@@ -43,12 +43,13 @@ Welcome to **Tools3000 v1.7.22** (compared against **v1.7.21**). This release in
    - **Suspected Occupant Identification & Smart Alternatives**: When an external hotkey conflict occurs, Hotkeys now inspects running process names against a local fingerprint catalog to identify the likely occupying app (e.g. WeChat, QQ, NVIDIA Overlay, PowerToys, Snipaste, Windows reserved keys) and recommends up to 3 verified conflict-free replacement shortcuts that preserve your primary key muscle memory.
    - **Opt-In Per-Hotkey Force Hook Override**: Conflicted hotkeys can now be explicitly overridden via a low-level keyboard hook (`Force Hook Override`) while still strictly obeying fullscreen bypass, remote desktop suspension, recording pause, and safety guardrails—with one-click restoration back to standard `RegisterHotKey`.
 
-10. **Non-Destructive Vector Sidecar Re-Annotation & Expandable Modeless Canvas (`#464`)**
-    - **Zero-Rebuild Reuse of Existing Capture Editor**: Annotated screenshots automatically save a bounded LRU vector sidecar (clean base image + lossless editable vector elements keyed by normalized pixel SHA-256). Inside **Clipboard History**, image previews now offer an inline **Re-Annotate** button (with an `Editable Layers` badge when a sidecar exists) that reopens the existing transparent modeless capture editor (or long-image zoom canvas for oversized captures) with all prior arrows, text, and mosaics editable—and now allows dragging selection handles outward to expand a transparent canvas border.
+10. **Non-Destructive Vector Sidecar Re-Annotation, Unified Floating Glass & 120FPS Canvas Expansion (`#464`)**
+    - **Full Clipboard Entry Points & Zero-Rebuild Reuse**: Annotated screenshots automatically save a bounded LRU vector sidecar (clean base image + lossless editable vector elements keyed by normalized pixel SHA-256). Inside **Clipboard History**, image entries now offer **Re-Annotate** in the preview toolbar, item right-click menu, and hover quick-action bar (distinguished clearly from the updated note-edit icon), reopening the transparent modeless editor with all prior annotations editable and outward transparent canvas expansion.
+    - **Unified Vibrancy Glass Material & 120FPS Canvas Expansion**: Recalibrated Vibrancy frosted glass and dark-dimmed separation halos across capture, long-capture studio, collage bar, scroll-capture control bar, and recording indicator (upgrading standalone floating bars to premultiplied layered drop-shadow rendering), and eliminated drag-time lag during modeless canvas expansion via single-draw-call world-aligned checkerboard brushes and zero-rebuild drag previews.
 
-11. **File Dialog Direct Type-to-Search Default Adjustment & Codebase Hygiene**
-    - **Less Intrusive Default for New Installs**: **Type to Search in File Dialogs** (`/dialog/directTypeInDialog`) now defaults to off for fresh installs with clearer wording (existing user preferences are preserved).
-    - **Zero Dead-Code Cleanup**: Swept unused legacy code across all 13 Rust crates and native C++ modules to achieve clean zero-dead-code Release builds.
+11. **Out-of-Process Document Content Search Isolation (`#540`), Dialog Default & Codebase Hygiene**
+    - **Crash-Proof Document Content Search (`#540`)**: Isolated Windows/third-party COM `IFilter` extraction into a short-lived Job-Object-sandboxed worker (`Tools3000_Service.exe --ifilter-worker`) with automatic poison-file circuit breaking and pure-memory `.eml` / encrypted document handling, preventing third-party IFilter aborts (`0xC0000409`) from ever crashing the background search service.
+    - **Less Intrusive Dialog Default & Zero Dead-Code Builds**: **Type to Search in File Dialogs** (`/dialog/directTypeInDialog`) now defaults to off for fresh installs with clearer wording (existing user preferences preserved), and unused legacy code was swept across all 13 Rust crates and native C++ modules.
 
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.22-Setup.exe` / `Tools3000-v1.7.22-win-x64-portable.zip`, or run `scoop update tools3000`.
 
@@ -67,9 +68,9 @@ Welcome to **Tools3000 v1.7.22** (compared against **v1.7.21**). This release in
 - **分层不刷屏 + 搜索全量穿透**：**快捷键一览** 默认聚焦清晰的「全局热键」视图，顶部可一键切入按 7 大场景折叠的「功能内快捷键」全景目录（经源码逐条实证 70 条真实快捷键，覆盖截图、贴图、全局搜索、历史剪贴板、待办、Picasa 看图器与 QuickLook，明确区分可自定义改键与内置速查）；在顶部搜索框输入关键词或按键组合（如 `Ctrl++`）时自动穿透全局与全部 7 大场景并附作用域胶囊标注。
 - **直达所属功能设置 + 通用防迷失返回条**：每条快捷键行尾新增直达所属模块设置页（及对应子页签）的快捷入口；跳转后目标页顶部自动浮现柔和的 **`返回 快捷键一览`** 返回条，一键返回并无损恢复跳转前的页签、筛选域与搜索词。
 
-### 3. 纯离线定时与日出日落自动深浅色切换（`#535`）
+### 3. 纯离线定时与日出日落自动深浅色切换与注册表安全防线（`#535`）
 - **固定时段 & 纯离线 NOAA 天文日出日落**：在 `常规设置 -> 外观与材质` 下方新增默认关闭、可折叠的「定时与日出日落自动切换」设置卡，支持每日固定时间点或纯离线 NOAA 天文公式（内置 16 个国内外代表城市预设 + 手动经纬度 + `±60` 分钟偏移微调，高纬度极昼/极夜自动安全回退），全程 **零联网、零 IP 定位、零系统定位权限弹窗**。
-- **零额外后台线程与无打扰护栏**：支持按需选择切换范围（系统任务栏与应用 / 仅 Windows 应用 / 仅 Tools3000）；仅在主题确实变化时幂等写入并发送 500ms 非阻塞主题广播，全屏游戏、观影或录屏期间自动延后并在退出后静默补切，电脑休眠唤醒瞬间自动校准。
+- **零侵入默认 + 修改注册表前置弹窗确认 + 四元快照无损还原**：默认范围设为零侵入的「仅 Tools3000」；切换至「系统任务栏与应用 / 仅 Windows 应用」或立即应用前**强制弹窗明示即将读写的注册表项**（未确认绝不写注册表），检测到 Windows 11 开启任务栏主题色（`ColorPrevalence`）时主动提醒并提供一键改用「仅 Windows 应用」；开启前自动备份完整系统双轨模式、任务栏着色开关与软件主题，关闭自动切换或切回「仅 Tools3000」时自动无损还原。全屏游戏、观影或录屏期间自动延后，休眠唤醒立即校准。
 
 ### 4. 自定义语言包中英混排自动自愈与永久防线（`#534`）
 - **官方简体中文原生真值词典 + 运行期自动自愈**：正式随包分发由源码确定性生成的 `resources/locales/native/zh-CN.json` 真值词典，彻底杜绝导出简体中文语言包时出现英文原键占位；对已安装了旧版覆盖包导致截屏工具栏中英混排的用户，升级后无需手动删包即可在运行期自动跳过英文原键毒化项并瞬间恢复纯正中文，同时 100% 保留用户合法自定义译文。
@@ -79,8 +80,8 @@ Welcome to **Tools3000 v1.7.22** (compared against **v1.7.21**). This release in
 - **公开可选 Beta 通道与防升级失败冷备份**：在 `关于` 与标准/高级 `常规设置` 新增默认关闭的「接收测试版（Beta）更新」开关（配 3 点风险确认与托盘/关于页 `BETA` 标识）；跨版本升级前自动冷备份 `config/config.json` 并支持一键打开冷备目录；退订 Beta 后温和停留当前版本并在新正式版进入灰度时优先自动自然毕业；全链路采用本地随机种子 SHA-256 匿名盲分桶（种子永不出机）、5 秒云端紧急熔断撤销与严格 RFC 8032 Ed25519 验签。
 - **开源社区克制 Star 引导**：仅在持续深度使用满 14 天且近期无异常/更新报错时，于关于页、设置画布底部与更新日志底部共享单一状态机温和呈现，终身至多提醒 2 次且绝不弹窗打断。
 
-### 6. 截图工具栏 & 全局搜索栏节日性微醺点缀
-- **极克制、纯离线、零干扰氛围点缀**：基于纯本地离线公历与 2024–2035 农历查表（零联网），在圣诞/冬日初雪（按语言文化自动中立适配）、元旦跨年、农历春节与中秋期间，为截图主工具栏与全局搜索栏呈现 `<= 5%` 视觉权重、100% 鼠标穿透的高精矢量点缀；截图工具栏保持纯静态零持续 GPU 耗电并自动避让选区与屏边；全局搜索栏全面适配深浅双主题、5 档材质与 RTL 镜像，支持 3 档动效切换与状态栏/设置页随时一键关闭。
+### 6. 截图工具栏 & 全局搜索栏极简微晶节日氛围点缀
+- **极克制、纯离线、零卡通贴纸的微晶玻璃氛围**：基于纯本地离线公历与 2024–2035 农历查表（零联网），在圣诞/冬日初雪（按语言文化自动中立适配）、元旦跨年、农历春节与中秋期间，严格于工具栏与搜索栏圆角内侧呈现 `<= 4%` 视觉权重的双向羽化柔光顶棱与细腻边缘冰霜/星芒/祥云/弦月暗纹，100% 鼠标穿透、截图工具栏纯静态零持续 GPU 耗电，全面适配深浅双主题、5 档材质与 RTL 镜像，支持随时一键关闭。
 
 ### 7. 键盘映射全屏应用单条规则精准豁免（`#537`）
 - **默认零回归 + 单条按需豁免 + 分应用自动生效**：全局键盘映射规则在全屏游戏中继续保持默认自动避让；现支持在规则列表右侧一键点击盾牌图标或在规则表单中为单条规则开启「全屏应用中仍生效」（例如游戏内按 `F6` 暂停/继续背景音乐），对「启动外部程序」类规则同步给出防切出提醒；已明确绑定特定进程的分应用专属规则在该应用全屏时自动生效，切入/切出全屏状态机自动重置杜绝粘滞卡键。
@@ -93,12 +94,13 @@ Welcome to **Tools3000 v1.7.22** (compared against **v1.7.21**). This release in
 - **疑似占用软件识别 + 3 枚即刻可用替代键**：当全局热键发生外部冲突时，基于纯内存进程名快照与本地常见软件热键指纹库精准提示疑似占用方（微信、QQ、NVIDIA/AMD 浮层、PowerToys、Snipaste、Windows 系统保留键等），并结合实机探测智能推荐最多 3 枚保留主键肌肉记忆的无冲突替代快捷键，一键点击即可改绑生效。
 - **单条显式强制钩子接管**：支持对顽固外部冲突的热键按条开启「强制钩子接管」，通过底层键盘钩子优先抢占触发，同时 100% 遵循全屏避让、远程桌面静音、录制暂停与安全护栏，并可随时一键恢复标准注册。
 
-### 10. 历史剪贴板原位非破坏性再标注与可外扩透明画布（`#464`）
-- **100% 复用现有透明非模态截图编辑器 + 矢量 Sidecar 持久层**：带标注的截图交付时自动按标准化像素 SHA-256 保存有界 LRU 矢量 Sidecar（纯净底图 + 完整可编辑矢量图元）；在 **历史剪贴板** 图片详情栏新增原位 **「重新标注」** 按钮（命中图层时柔和显示 `可编辑图层` 徽章，托盘右键菜单与截图主工具栏保持 0 新增），一键拉起现有透明非模态编辑器（超屏大图自动切长图缩放工作台）继续拖改或删除历史箭头、文字与马赛克，并放开四边拖拽手柄支持**向外扩展透明留白画布**。
+### 10. 历史剪贴板原位再标注、全家族微晶玻璃质感统一与 120FPS 扩画布（`#464`）
+- **剪贴板三入口直达 + 100% 复用透明非模态编辑器**：带标注的截图交付时自动按标准化像素 SHA-256 保存有界 LRU 矢量 Sidecar（纯净底图 + 完整可编辑矢量图元）；在 **历史剪贴板** 的右侧详情栏、条目右键菜单及舒适/标准卡片右上角悬停操作条均已补齐 **「重新标注」** 入口（与升级为纸张+铅笔样式的「编辑备注」清晰区分），一键拉起现有透明非模态编辑器继续拖改历史标注或向外扩展透明留白画布。
+- **全家族浮层工具栏玻璃质感统一 + 扩画布拖拽 120FPS 根治卡顿**：重校截图主/副工具栏、长图精修工作台与拼图浮条的 Vibrancy 光学毛玻璃与暗幕防融边微光投影，并将长截图实时控制栏与录屏悬浮指示条统一升级至预乘透明柔和阴影架构；同时将扩画布棋盘格升级为单次绘制世界坐标平铺笔刷并在拖拽期消除 CPU 底图重建，拖动扩大画布丝滑跟手。
 
-### 11. 对话框直接打字搜索默认调整与全仓死代码清零
-- **降低新装打扰**：`打开/保存窗口中直接打字搜索`（`/dialog/directTypeInDialog`）新装默认改为关闭并优化为通俗易懂的中文说明（老用户已有配置完全保留）。
-- **编译期死代码清零**：全面清扫全仓 13 个 Rust crate 与原生模块中的历史遗留死代码，实现干净零死代码告警构建。
+### 11. 文档内容搜索进程外防崩隔离（`#540`）、对话框默认调整与死代码清零
+- **彻底根治文档内容搜索服务崩溃（`#540`）**：将系统与第三方 COM `IFilter` 文档解析彻底迁出搜索主服务进程，改由 Job Object 管控的短命隔离 Worker（`Tools3000_Service.exe --ifilter-worker`）承载，配套毒丸文件自动熔断与 `.eml`/加密文档纯内存安全通道，彻底杜绝第三方解析器触发 `0xC0000409` 击毙后台搜索服务。
+- **降低新装打扰与零死代码构建**：`打开/保存窗口中直接打字搜索`（`/dialog/directTypeInDialog`）新装默认改为关闭并优化为通俗中文说明（老用户已有配置完全保留）；全面清扫全仓 13 个 Rust crate 与原生模块死代码告警。
 
 ---
 

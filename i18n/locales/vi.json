@@ -12249,6 +12249,22 @@
     "k315": "Đã xác thực kênh mã hóa phần cứng GPU thật; ghi hình ưu tiên GPU zero-copy và tự động chuyển về CPU khi gặp lỗi",
     "k316": "Không tìm thấy bộ mã hóa phần cứng GPU khả dụng; chế độ \"Chỉ phần cứng\" có thể khiến không bắt đầu ghi được, nên chuyển về \"Tự động\"",
     "k317": "Hiện không có bộ mã hóa phần cứng GPU khả dụng; ghi hình sẽ dùng mã hóa phần mềm CPU minh bạch và không báo giả tăng tốc phần cứng",
-    "k318": "Đã cách ly {{count}} bộ mã hóa phần cứng lỗi"
+    "k318": "Đã cách ly {{count}} bộ mã hóa phần cứng lỗi",
+    "k319": "Chủ đề Windows hiện tại: Ứng dụng {{apps}} · Thanh tác vụ {{shell}}",
+    "k320": "Chủ đề Windows hiện tại: Ứng dụng {{apps}} · Thanh tác vụ {{shell}} (đang bật màu nhấn)",
+    "k321": "Đã tắt tự động chuyển chủ đề và khôi phục chủ đề sáng trước đó",
+    "k322": "Đã tắt tự động chuyển chủ đề và khôi phục chủ đề tối trước đó",
+    "k323": "Đã tắt tự động chuyển chủ đề và khôi phục chủ đề trước đó",
+    "k324": "Đã chuyển về \"Chỉ Tools3000\" và khôi phục chủ đề Windows trước đó",
+    "k325": "Xác nhận thay đổi sổ đăng ký chủ đề Windows",
+    "k326": "Cài đặt chủ đề Windows và màu thanh tác vụ hiện tại của bạn sẽ được tự động sao lưu trước khi bật, và khôi phục nguyên trạng khi tắt hoặc chuyển về \"Chỉ Tools3000\".",
+    "k327": "Sẽ cập nhật: chế độ thanh tác vụ và Start (SystemUsesLightTheme) và chế độ ứng dụng Windows (AppsUseLightTheme)",
+    "k328": "Sẽ cập nhật: chỉ chế độ ứng dụng Windows (AppsUseLightTheme), giữ nguyên giao diện và màu thanh tác vụ",
+    "k329": "Đã phát hiện bật màu nhấn trên thanh tác vụ Windows",
+    "k330": "Màu nhấn thanh tác vụ đang bật. Chuyển thanh tác vụ sang chế độ sáng sẽ khiến Windows tạm ẩn màu thanh tác vụ vào ban ngày; để giữ thanh tác vụ có màu, nên chọn \"Chỉ ứng dụng Windows\".",
+    "k331": "Dùng \"Chỉ ứng dụng Windows\" & Bật",
+    "k332": "Dùng \"Chỉ ứng dụng Windows\" & Áp dụng",
+    "k333": "Xác nhận thay đổi chủ đề hệ thống",
+    "k334": "Cần có xác nhận rõ ràng của bạn trước khi sửa đổi sổ đăng ký chủ đề Windows"
   }
 }

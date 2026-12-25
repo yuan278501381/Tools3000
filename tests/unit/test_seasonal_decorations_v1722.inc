@@ -174,71 +174,91 @@ TEST(SeasonalDecorationsTest, SettingNormalizersAndValidators) {
     EXPECT_FALSE(isValidSeasonalPreviewThemeSetting("halloween"));
 }
 
-TEST(SeasonalToolbarDecoratorTest, GeometryAvoidsSelectionAndScreenEdges) {
-    using tools3000::capture::SeasonalAnchorCorner;
+TEST(SeasonalToolbarDecoratorTest, InsetAmbientGeometryHasZeroOverflowAtAnyPosition) {
+    using tools3000::capture::SeasonalAmbientMode;
     using tools3000::capture::computeSeasonalToolbarPlacement;
 
     const D2D1_SIZE_F canvas = D2D1::SizeF(1920.0f, 1080.0f);
+    const auto expectClipMatches = [](const D2D1_RECT_F& clip, const D2D1_RECT_F& bar) {
+        EXPECT_FLOAT_EQ(clip.left, bar.left);
+        EXPECT_FLOAT_EQ(clip.top, bar.top);
+        EXPECT_FLOAT_EQ(clip.right, bar.right);
+        EXPECT_FLOAT_EQ(clip.bottom, bar.bottom);
+    };
 
-    // 1. 工具栏位于选区上方且顶边距离屏顶 >= 16px -> 默认左上角挂载
+    // 1. 工具栏位于选区上方且宽裕 -> 标准全内嵌微晶氛围层（零外溢，右角主霜花 + 左肩呼应）
     {
         const D2D1_RECT_F sel = D2D1::RectF(300.0f, 300.0f, 900.0f, 700.0f);
         const D2D1_RECT_F bar = D2D1::RectF(300.0f, 240.0f, 760.0f, 282.0f);
         const auto p = computeSeasonalToolbarPlacement(bar, sel, canvas, 1.0f);
-        EXPECT_EQ(p.anchor, SeasonalAnchorCorner::TopLeft);
-        EXPECT_TRUE(p.drawBadge);
-        EXPECT_FALSE(p.topEdgeInsetOnly);
-        EXPECT_FALSE(p.badgeMirroredX);
+        EXPECT_EQ(p.mode, SeasonalAmbientMode::FullInset);
+        EXPECT_TRUE(p.insetOnly);
+        EXPECT_TRUE(p.drawTopLuminousEdge);
+        EXPECT_TRUE(p.drawPrimaryCorner);
+        EXPECT_TRUE(p.drawSecondaryShoulder);
+        EXPECT_FLOAT_EQ(p.ambientOpacity, 1.0f);
+        expectClipMatches(p.clipBounds, bar);
+        EXPECT_FLOAT_EQ(p.primaryCornerOrigin.x, bar.right);
+        EXPECT_FLOAT_EQ(p.primaryCornerOrigin.y, bar.top);
+        EXPECT_FLOAT_EQ(p.secondaryCornerOrigin.x, bar.left);
+        EXPECT_FLOAT_EQ(p.secondaryCornerOrigin.y, bar.top);
     }
 
-    // 2. 工具栏位于选区上方但左侧贴屏 (< 10px) -> 自动镜像至右上角
-    {
-        const D2D1_RECT_F sel = D2D1::RectF(4.0f, 300.0f, 700.0f, 700.0f);
-        const D2D1_RECT_F bar = D2D1::RectF(4.0f, 240.0f, 460.0f, 282.0f);
-        const auto p = computeSeasonalToolbarPlacement(bar, sel, canvas, 1.0f);
-        EXPECT_EQ(p.anchor, SeasonalAnchorCorner::TopRight);
-        EXPECT_TRUE(p.drawBadge);
-        EXPECT_TRUE(p.badgeMirroredX);
-    }
-
-    // 3. 工具栏紧贴选区底边上方间隙仅 8px (< 16px)，下方空阔 -> 自动翻转至背离选区的左下角，且顶边微线严格内敛
+    // 2. 工具栏紧贴选区底边上方仅 8px -> 不再倒挂到底部，保持优雅全内嵌且 0 像素触碰选区
     {
         const D2D1_RECT_F sel = D2D1::RectF(300.0f, 200.0f, 900.0f, 600.0f);
         const D2D1_RECT_F bar = D2D1::RectF(300.0f, 608.0f, 760.0f, 650.0f);
         const auto p = computeSeasonalToolbarPlacement(bar, sel, canvas, 1.0f);
-        EXPECT_EQ(p.anchor, SeasonalAnchorCorner::BottomLeft);
-        EXPECT_TRUE(p.drawBadge);
-        EXPECT_TRUE(p.badgeOnBottom);
-        EXPECT_TRUE(p.topEdgeInsetOnly);
+        EXPECT_EQ(p.mode, SeasonalAmbientMode::FullInset);
+        EXPECT_TRUE(p.insetOnly);
+        EXPECT_TRUE(p.drawTopLuminousEdge);
+        EXPECT_TRUE(p.drawPrimaryCorner);
+        expectClipMatches(p.clipBounds, bar);
+        EXPECT_GE(p.clipBounds.top, sel.bottom);
     }
 
-    // 4. 工具栏紧贴屏幕顶边 (< 16px) 且下方安全 -> 翻转至左下角避免挂件被顶边裁半
+    // 3. 工具栏紧贴屏幕顶边或左侧屏边 -> 依然完整内嵌、0 裁切、0 翻转错乱
     {
         const D2D1_RECT_F sel = D2D1::RectF(300.0f, 400.0f, 900.0f, 700.0f);
-        const D2D1_RECT_F bar = D2D1::RectF(300.0f, 6.0f, 760.0f, 48.0f);
+        const D2D1_RECT_F bar = D2D1::RectF(4.0f, 6.0f, 460.0f, 48.0f);
         const auto p = computeSeasonalToolbarPlacement(bar, sel, canvas, 1.0f);
-        EXPECT_EQ(p.anchor, SeasonalAnchorCorner::BottomLeft);
-        EXPECT_TRUE(p.drawBadge);
-        EXPECT_TRUE(p.topEdgeInsetOnly);
+        EXPECT_EQ(p.mode, SeasonalAmbientMode::FullInset);
+        EXPECT_TRUE(p.insetOnly);
+        EXPECT_TRUE(p.drawTopLuminousEdge);
+        EXPECT_TRUE(p.drawPrimaryCorner);
+        expectClipMatches(p.clipBounds, bar);
     }
 
-    // 5. 全屏大选区且工具栏位于选区内部 -> 自动收敛为 CompactInset（0 外探，不遮挡待截像素）
+    // 4. 全屏大选区且工具栏位于选区内部 -> 自动切至 SubtleInset 进一步轻量化（0 外溢、收起左肩微雾）
     {
         const D2D1_RECT_F sel = D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f);
         const D2D1_RECT_F bar = D2D1::RectF(400.0f, 1020.0f, 860.0f, 1062.0f);
         const auto p = computeSeasonalToolbarPlacement(bar, sel, canvas, 1.0f);
-        EXPECT_EQ(p.anchor, SeasonalAnchorCorner::CompactInset);
-        EXPECT_FALSE(p.drawBadge);
-        EXPECT_TRUE(p.drawTopEdgeTrim);
-        EXPECT_TRUE(p.topEdgeInsetOnly);
+        EXPECT_EQ(p.mode, SeasonalAmbientMode::SubtleInset);
+        EXPECT_TRUE(p.insetOnly);
+        EXPECT_TRUE(p.drawTopLuminousEdge);
+        EXPECT_TRUE(p.drawPrimaryCorner);
+        EXPECT_FALSE(p.drawSecondaryShoulder);
+        EXPECT_LT(p.ambientOpacity, 1.0f);
+        EXPECT_GT(p.ambientOpacity, 0.5f);
+        expectClipMatches(p.clipBounds, bar);
     }
 
-    // 6. 工具栏位于选区底边仅 8px 且同时贴近屏幕底边 (< 16px) -> 自动收敛为 CompactInset
+    // 5. 极窄工具栏 (< 136px) -> SubtleInset 且隐藏左肩避免拥挤；无效矩形 -> Disabled
     {
-        const D2D1_RECT_F sel = D2D1::RectF(200.0f, 100.0f, 900.0f, 1024.0f);
-        const D2D1_RECT_F bar = D2D1::RectF(200.0f, 1032.0f, 660.0f, 1072.0f);
-        const auto p = computeSeasonalToolbarPlacement(bar, sel, canvas, 1.0f);
-        EXPECT_EQ(p.anchor, SeasonalAnchorCorner::CompactInset);
-        EXPECT_FALSE(p.drawBadge);
+        const D2D1_RECT_F sel = D2D1::RectF(300.0f, 300.0f, 900.0f, 700.0f);
+        const D2D1_RECT_F narrowBar = D2D1::RectF(300.0f, 240.0f, 410.0f, 282.0f);
+        const auto pNarrow = computeSeasonalToolbarPlacement(narrowBar, sel, canvas, 1.0f);
+        EXPECT_EQ(pNarrow.mode, SeasonalAmbientMode::SubtleInset);
+        EXPECT_TRUE(pNarrow.drawTopLuminousEdge);
+        EXPECT_TRUE(pNarrow.drawPrimaryCorner);
+        EXPECT_FALSE(pNarrow.drawSecondaryShoulder);
+
+        const D2D1_RECT_F invalidBar = D2D1::RectF(100.0f, 100.0f, 100.0f, 100.0f);
+        const auto pInvalid = computeSeasonalToolbarPlacement(invalidBar, sel, canvas, 1.0f);
+        EXPECT_EQ(pInvalid.mode, SeasonalAmbientMode::Disabled);
+        EXPECT_FALSE(pInvalid.drawTopLuminousEdge);
+        EXPECT_FALSE(pInvalid.drawPrimaryCorner);
+        EXPECT_FLOAT_EQ(pInvalid.ambientOpacity, 0.0f);
     }
 }

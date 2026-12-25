@@ -12249,6 +12249,22 @@
     "k315": "Percorso reale di codifica hardware GPU verificato; la registrazione usa prima la GPU zero-copy con fallback automatico su CPU in caso di errore",
     "k316": "Nessun codificatore GPU utilizzabile rilevato; la modalità «Solo hardware» può impedire l’avvio della registrazione, si consiglia «Automatico»",
     "k317": "Nessun codificatore hardware GPU disponibile al momento; la registrazione userà la codifica software CPU in modo trasparente senza falsi indicatori hardware",
-    "k318": "{{count}} codificatore/i HW difettoso/i isolato/i"
+    "k318": "{{count}} codificatore/i HW difettoso/i isolato/i",
+    "k319": "Tema Windows attuale: App {{apps}} · Barra delle applicazioni {{shell}}",
+    "k320": "Tema Windows attuale: App {{apps}} · Barra delle applicazioni {{shell}} (colore principale attivo)",
+    "k321": "Cambio automatico del tema disattivato e tema chiaro precedente ripristinato",
+    "k322": "Cambio automatico del tema disattivato e tema scuro precedente ripristinato",
+    "k323": "Cambio automatico del tema disattivato e tema precedente ripristinato",
+    "k324": "Ripristinato «Solo Tools3000» e tema Windows precedente",
+    "k325": "Conferma modifica del registro del tema di Windows",
+    "k326": "Le impostazioni correnti del tema Windows e del colore della barra delle applicazioni verranno salvate automaticamente prima dell’attivazione e ripristinate fedelmente alla disattivazione o al ritorno a «Solo Tools3000».",
+    "k327": "Verranno aggiornati: modalità barra delle applicazioni e Start (SystemUsesLightTheme) e modalità app di Windows (AppsUseLightTheme)",
+    "k328": "Verrà aggiornata: solo la modalità app di Windows (AppsUseLightTheme), lasciando invariati barra delle applicazioni e colore",
+    "k329": "Il colore principale sulla barra delle applicazioni di Windows è attivo",
+    "k330": "Il colore principale sulla barra delle applicazioni è attivo. Passare la barra in modalità chiara porta Windows a nasconderne il colore di giorno; per mantenere la barra colorata, scegli «Solo app di Windows».",
+    "k331": "Usa «Solo app di Windows» e attiva",
+    "k332": "Usa «Solo app di Windows» e applica",
+    "k333": "Conferma modifica del tema di sistema",
+    "k334": "È richiesta una conferma esplicita prima di modificare il registro del tema di Windows"
   }
 }

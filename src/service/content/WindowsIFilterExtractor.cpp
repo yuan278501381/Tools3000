@@ -1,6 +1,7 @@
 #include "WindowsIFilterExtractor.h"
 #include "ContentMatchUtils.h"
 #include "ContentTextCache.h"
+#include "OutOfProcessIFilterRunner.h"
 #include "../SafeMappedRead.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -15,6 +16,8 @@
 #include <atomic>
 #include <cstring>
 #include <cwctype>
+#include <limits>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <vector>
@@ -28,7 +31,8 @@ constexpr size_t MaxBinaryFallbackScanBytes = 64ULL * 1024ULL * 1024ULL;
 constexpr size_t MaxExtractedTotalChars = 15ULL * 1024ULL * 1024ULL;
 constexpr ULONG IFilterChunkReadChars = 16384;
 constexpr size_t CancelCheckByteStride = 16384;
-constexpr ULONGLONG MaxIFilterExtractDurationMs = 700ULL;
+constexpr ULONGLONG MaxIFilterExtractDurationMs = 900ULL;
+constexpr DWORD kMsvcCppExceptionCode = 0xE06D7363u;
 
 using PfnLoadIFilter = HRESULT (STDAPICALLTYPE*)(PCWSTR pwcsPath, IUnknown* pUnkOuter, void** ppIUnk);
 using PfnBindIFilterFromStream = HRESULT (STDAPICALLTYPE*)(IStream* pStm, IUnknown* pUnkOuter, void** ppIUnk);
@@ -38,25 +42,51 @@ struct QueryDllFunctions {
     PfnBindIFilterFromStream bindIFilterFromStream = nullptr;
 };
 
-const QueryDllFunctions& resolveQueryDllFunctions() noexcept {
+const QueryDllFunctions& resolveQueryDllFunctionsForWorkerOnly() noexcept {
     static std::once_flag s_once;
     static QueryDllFunctions s_fns{};
-    std::call_once(s_once, []() {
-        HMODULE hMod = LoadLibraryExW(L"query.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!hMod) {
-            hMod = LoadLibraryW(L"query.dll");
-        }
-        if (hMod) {
-            s_fns.loadIFilter = reinterpret_cast<PfnLoadIFilter>(GetProcAddress(hMod, "LoadIFilter"));
-            s_fns.bindIFilterFromStream =
-                reinterpret_cast<PfnBindIFilterFromStream>(GetProcAddress(hMod, "BindIFilterFromStream"));
-        }
-    });
+    if (!isInsideIFilterWorkerProcess()) {
+        return s_fns;
+    }
+    try {
+        std::call_once(s_once, []() {
+            HMODULE hMod = LoadLibraryExW(L"query.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (!hMod) {
+                hMod = LoadLibraryW(L"query.dll");
+            }
+            if (hMod) {
+                s_fns.loadIFilter = reinterpret_cast<PfnLoadIFilter>(GetProcAddress(hMod, "LoadIFilter"));
+                s_fns.bindIFilterFromStream =
+                    reinterpret_cast<PfnBindIFilterFromStream>(GetProcAddress(hMod, "BindIFilterFromStream"));
+            }
+        });
+    } catch (...) {
+    }
     return s_fns;
 }
 
-// Pure-POD SEH wrappers around third-party in-proc COM IFilter calls so neither hardware faults
-// nor rogue in-proc filters crash Tools3000_Service, with zero C++ RAII objects inside `__try`.
+// 仅拦截硬件/系统 SEH 异常，严禁吞掉 MSVC C++ 异常 (0xE06D7363)，
+// 否则会跳过 C++ 栈展开破坏 COM IFilter 内部锁与 RAII 状态。
+LONG filterHardwareSehOnly(DWORD exceptionCode) noexcept {
+    return (exceptionCode == kMsvcCppExceptionCode)
+        ? EXCEPTION_CONTINUE_SEARCH
+        : EXCEPTION_EXECUTE_HANDLER;
+}
+
+// ── 两层隔离 SEH 包装：内层纯 POD 只抓硬件故障，C++ 异常向上交由外层 try/catch 完成栈展开 ──
+HRESULT rawSehBindIFilterFromStream(
+    PfnBindIFilterFromStream fn,
+    IStream* pStm,
+    void** ppFilter
+) {
+    __try {
+        return fn(pStm, nullptr, ppFilter);
+    } __except (filterHardwareSehOnly(GetExceptionCode())) {
+        *ppFilter = nullptr;
+        return E_FAIL;
+    }
+}
+
 HRESULT sehBindIFilterFromStream(
     PfnBindIFilterFromStream fn,
     IStream* pStm,
@@ -64,9 +94,22 @@ HRESULT sehBindIFilterFromStream(
 ) noexcept {
     if (!fn || !pStm || !ppFilter) return E_INVALIDARG;
     *ppFilter = nullptr;
+    try {
+        return rawSehBindIFilterFromStream(fn, pStm, ppFilter);
+    } catch (...) {
+        *ppFilter = nullptr;
+        return E_FAIL;
+    }
+}
+
+HRESULT rawSehLoadIFilterByPath(
+    PfnLoadIFilter fn,
+    PCWSTR path,
+    void** ppFilter
+) {
     __try {
-        return fn(pStm, nullptr, ppFilter);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return fn(path, nullptr, ppFilter);
+    } __except (filterHardwareSehOnly(GetExceptionCode())) {
         *ppFilter = nullptr;
         return E_FAIL;
     }
@@ -79,67 +122,81 @@ HRESULT sehLoadIFilterByPath(
 ) noexcept {
     if (!fn || !path || !ppFilter) return E_INVALIDARG;
     *ppFilter = nullptr;
-    __try {
-        return fn(path, nullptr, ppFilter);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    try {
+        return rawSehLoadIFilterByPath(fn, path, ppFilter);
+    } catch (...) {
         *ppFilter = nullptr;
+        return E_FAIL;
+    }
+}
+
+HRESULT rawSehIFilterInit(IFilter* pFilter, ULONG grfFlags, ULONG* pdwFlags) {
+    __try {
+        return pFilter->Init(grfFlags, 0, nullptr, pdwFlags);
+    } __except (filterHardwareSehOnly(GetExceptionCode())) {
         return E_FAIL;
     }
 }
 
 HRESULT sehIFilterInit(IFilter* pFilter, ULONG grfFlags, ULONG* pdwFlags) noexcept {
     if (!pFilter || !pdwFlags) return E_INVALIDARG;
+    try {
+        return rawSehIFilterInit(pFilter, grfFlags, pdwFlags);
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+HRESULT rawSehIFilterGetChunk(IFilter* pFilter, STAT_CHUNK* pStat) {
     __try {
-        return pFilter->Init(grfFlags, 0, nullptr, pdwFlags);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return pFilter->GetChunk(pStat);
+    } __except (filterHardwareSehOnly(GetExceptionCode())) {
         return E_FAIL;
     }
 }
 
 HRESULT sehIFilterGetChunk(IFilter* pFilter, STAT_CHUNK* pStat) noexcept {
     if (!pFilter || !pStat) return E_INVALIDARG;
+    try {
+        return rawSehIFilterGetChunk(pFilter, pStat);
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+HRESULT rawSehIFilterGetText(IFilter* pFilter, ULONG* pcwcBuffer, WCHAR* awcBuffer) {
     __try {
-        return pFilter->GetChunk(pStat);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return pFilter->GetText(pcwcBuffer, awcBuffer);
+    } __except (filterHardwareSehOnly(GetExceptionCode())) {
+        *pcwcBuffer = 0;
         return E_FAIL;
     }
 }
 
 HRESULT sehIFilterGetText(IFilter* pFilter, ULONG* pcwcBuffer, WCHAR* awcBuffer) noexcept {
     if (!pFilter || !pcwcBuffer || !awcBuffer) return E_INVALIDARG;
-    __try {
-        return pFilter->GetText(pcwcBuffer, awcBuffer);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    try {
+        return rawSehIFilterGetText(pFilter, pcwcBuffer, awcBuffer);
+    } catch (...) {
         *pcwcBuffer = 0;
         return E_FAIL;
     }
 }
 
-void sehSafeReleaseUnknown(IUnknown* ptr) noexcept {
-    if (!ptr) return;
+void rawSehSafeReleaseUnknown(IUnknown* ptr) {
     __try {
         ptr->Release();
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (filterHardwareSehOnly(GetExceptionCode())) {
     }
 }
 
-struct ScopedComApartment {
-    bool shouldUninit = false;
-    ScopedComApartment() noexcept {
-        // Legacy Office/WPS/PDF IFilter in-proc servers commonly declare ThreadingModel=Apartment (STA).
-        const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        if (SUCCEEDED(hr)) {
-            shouldUninit = true;
-        }
+void sehSafeReleaseUnknown(IUnknown* ptr) noexcept {
+    if (!ptr) return;
+    try {
+        rawSehSafeReleaseUnknown(ptr);
+    } catch (...) {
     }
-    ~ScopedComApartment() {
-        if (shouldUninit) {
-            CoUninitialize();
-        }
-    }
-    ScopedComApartment(const ScopedComApartment&) = delete;
-    ScopedComApartment& operator=(const ScopedComApartment&) = delete;
-};
+}
 
 std::wstring extractLeafFileName(std::wstring_view path) {
     const size_t sep = path.find_last_of(L"\\/");
@@ -149,8 +206,169 @@ std::wstring extractLeafFileName(std::wstring_view path) {
     return std::wstring(path.substr(sep + 1));
 }
 
+std::wstring extractNormalizedLowerExt(std::wstring_view path) {
+    const size_t sep = path.find_last_of(L"\\/");
+    const std::wstring_view leaf = (sep == std::wstring_view::npos) ? path : path.substr(sep + 1);
+    const size_t dotPos = leaf.rfind(L'.');
+    if (dotPos == std::wstring_view::npos || dotPos + 1 >= leaf.size()) {
+        return {};
+    }
+    return ContentFormatFilter::normalizeExt(leaf.substr(dotPos + 1));
+}
+
 bool isDeadlineExpired(ULONGLONG deadlineTick) noexcept {
     return deadlineTick != 0 && GetTickCount64() >= deadlineTick;
+}
+
+bool safeCheckCancelled(const CancellationCheck& isCancelled) noexcept {
+    if (!isCancelled) return false;
+    try {
+        return isCancelled();
+    } catch (...) {
+        return true;
+    }
+}
+
+// 共享取消令牌与生命周期所有权包装（杜绝裸栈指针 / 悬垂句柄 UAF）
+struct SharedStreamCancelState {
+    std::shared_ptr<std::atomic<bool>> cancelFlag;
+    CancellationCheck callback;
+    ULONGLONG deadlineTick = 0;
+
+    [[nodiscard]] bool isAborted() const noexcept {
+        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+            return true;
+        }
+        if (isDeadlineExpired(deadlineTick)) {
+            return true;
+        }
+        if (callback) {
+            try {
+                if (callback()) {
+                    if (cancelFlag) {
+                        cancelFlag->store(true, std::memory_order_release);
+                    }
+                    return true;
+                }
+            } catch (...) {
+                if (cancelFlag) {
+                    cancelFlag->store(true, std::memory_order_release);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+struct MappedMemoryOwner {
+    HANDLE hMapping = nullptr;
+    const uint8_t* mappedView = nullptr;
+    size_t mappedSize = 0;
+    std::vector<uint8_t> ownedBuffer;
+
+    ~MappedMemoryOwner() noexcept {
+        if (mappedView) {
+            UnmapViewOfFile(mappedView);
+            mappedView = nullptr;
+        }
+        if (hMapping && hMapping != INVALID_HANDLE_VALUE) {
+            CloseHandle(hMapping);
+            hMapping = nullptr;
+        }
+    }
+
+    MappedMemoryOwner() = default;
+    MappedMemoryOwner(const MappedMemoryOwner&) = delete;
+    MappedMemoryOwner& operator=(const MappedMemoryOwner&) = delete;
+
+    [[nodiscard]] const uint8_t* data() const noexcept {
+        return mappedView ? mappedView : (ownedBuffer.empty() ? nullptr : ownedBuffer.data());
+    }
+
+    [[nodiscard]] size_t size() const noexcept {
+        return mappedView ? mappedSize : ownedBuffer.size();
+    }
+};
+
+struct DuplicatedReadHandleOwner {
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+
+    explicit DuplicatedReadHandleOwner(HANDLE srcHandle) noexcept {
+        if (srcHandle && srcHandle != INVALID_HANDLE_VALUE) {
+            HANDLE dup = INVALID_HANDLE_VALUE;
+            if (DuplicateHandle(
+                    GetCurrentProcess(),
+                    srcHandle,
+                    GetCurrentProcess(),
+                    &dup,
+                    FILE_GENERIC_READ | SYNCHRONIZE,
+                    FALSE,
+                    0)) {
+                hFile = dup;
+            }
+        }
+    }
+
+    ~DuplicatedReadHandleOwner() noexcept {
+        if (hFile && hFile != INVALID_HANDLE_VALUE) {
+            CloseHandle(hFile);
+            hFile = INVALID_HANDLE_VALUE;
+        }
+    }
+
+    DuplicatedReadHandleOwner(const DuplicatedReadHandleOwner&) = delete;
+    DuplicatedReadHandleOwner& operator=(const DuplicatedReadHandleOwner&) = delete;
+
+    [[nodiscard]] bool valid() const noexcept {
+        return hFile != nullptr && hFile != INVALID_HANDLE_VALUE;
+    }
+};
+
+// 安全计算 Seek 目标偏移（防 int64_t 溢出与负偏移）
+bool computeSafeSeekTarget(
+    uint64_t currentPos,
+    uint64_t streamSize,
+    int64_t moveDelta,
+    DWORD origin,
+    uint64_t& outNewPos
+) noexcept {
+    uint64_t base = 0;
+    switch (origin) {
+        case STREAM_SEEK_SET:
+            base = 0;
+            break;
+        case STREAM_SEEK_CUR:
+            base = currentPos;
+            break;
+        case STREAM_SEEK_END:
+            base = streamSize;
+            break;
+        default:
+            return false;
+    }
+
+    if (moveDelta < 0) {
+        // 安全取绝对值（规避 INT64_MIN 溢出 UB）
+        const uint64_t absDelta = (moveDelta == (std::numeric_limits<int64_t>::min)())
+            ? (static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()) + 1ULL)
+            : static_cast<uint64_t>(-moveDelta);
+        if (absDelta > base) {
+            return false;
+        }
+        outNewPos = base - absDelta;
+    } else {
+        const uint64_t posDelta = static_cast<uint64_t>(moveDelta);
+        if (posDelta > (std::numeric_limits<uint64_t>::max)() - base) {
+            return false;
+        }
+        outNewPos = base + posDelta;
+    }
+
+    if (outNewPos > streamSize) {
+        outNewPos = streamSize;
+    }
+    return true;
 }
 
 // Opens a regular, non-reparse disk file while pinning its directory link (never sets FILE_SHARE_DELETE)
@@ -245,31 +463,31 @@ bool verifyPathMatchesHandleIdentity(HANDLE hExpected, const std::wstring& local
 class MemoryViewReadStream final : public IStream {
 public:
     MemoryViewReadStream(
-        const uint8_t* data,
-        size_t size,
+        std::shared_ptr<const MappedMemoryOwner> memOwner,
         std::wstring leafName,
-        const CancellationCheck* isCancelled,
-        ULONGLONG deadlineTick
+        std::shared_ptr<SharedStreamCancelState> cancelState
     ) noexcept
-        : m_data(data)
-        , m_size(size)
+        : m_memOwner(std::move(memOwner))
         , m_leafName(std::move(leafName))
-        , m_isCancelled(isCancelled)
-        , m_deadlineTick(deadlineTick) {}
+        , m_cancelState(std::move(cancelState)) {}
 
     bool hadInPageError() const noexcept { return m_inPageError.load(std::memory_order_acquire); }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
-        if (!ppvObject) return E_POINTER;
-        if (IsEqualIID(riid, IID_IUnknown) ||
-            IsEqualIID(riid, IID_ISequentialStream) ||
-            IsEqualIID(riid, IID_IStream)) {
-            *ppvObject = static_cast<IStream*>(this);
-            AddRef();
-            return S_OK;
+        try {
+            if (!ppvObject) return E_POINTER;
+            if (IsEqualIID(riid, IID_IUnknown) ||
+                IsEqualIID(riid, IID_ISequentialStream) ||
+                IsEqualIID(riid, IID_IStream)) {
+                *ppvObject = static_cast<IStream*>(this);
+                AddRef();
+                return S_OK;
+            }
+            *ppvObject = nullptr;
+            return E_NOINTERFACE;
+        } catch (...) {
+            return E_FAIL;
         }
-        *ppvObject = nullptr;
-        return E_NOINTERFACE;
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override {
@@ -285,38 +503,47 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Read(void* pv, ULONG cb, ULONG* pcbRead) override {
-        if (pcbRead) *pcbRead = 0;
-        if (cb == 0) return S_OK;
-        if (!pv) return STG_E_INVALIDPOINTER;
-        if (m_inPageError.load(std::memory_order_acquire)) {
-            return STG_E_READFAULT;
-        }
-        if ((m_isCancelled && (*m_isCancelled) && (*m_isCancelled)()) ||
-            isDeadlineExpired(m_deadlineTick)) {
-            return E_ABORT;
-        }
-        if (!m_data || m_pos >= m_size) {
-            return S_FALSE;
-        }
-
-        const size_t avail = m_size - m_pos;
-        const size_t toRead = (std::min)(static_cast<size_t>(cb), avail);
-        bool pageErr = false;
-        if (!safeMappedMemcpyEx(pv, m_data + m_pos, toRead, &pageErr)) {
-            if (pageErr) {
-                m_inPageError.store(true, std::memory_order_release);
+        try {
+            if (pcbRead) *pcbRead = 0;
+            if (cb == 0) return S_OK;
+            if (!pv) return STG_E_INVALIDPOINTER;
+            if (m_inPageError.load(std::memory_order_acquire)) {
+                return STG_E_READFAULT;
             }
-            return STG_E_READFAULT;
-        }
+            if (m_cancelState && m_cancelState->isAborted()) {
+                return E_ABORT;
+            }
+            const uint8_t* data = m_memOwner ? m_memOwner->data() : nullptr;
+            const size_t size = m_memOwner ? m_memOwner->size() : 0u;
+            if (!data || m_pos >= size) {
+                return S_FALSE;
+            }
 
-        m_pos += toRead;
-        if (pcbRead) *pcbRead = static_cast<ULONG>(toRead);
-        return (toRead == static_cast<size_t>(cb)) ? S_OK : S_FALSE;
+            const size_t avail = size - m_pos;
+            const size_t toRead = (std::min)(static_cast<size_t>(cb), avail);
+            bool pageErr = false;
+            if (!safeMappedMemcpyEx(pv, data + m_pos, toRead, &pageErr)) {
+                if (pageErr) {
+                    m_inPageError.store(true, std::memory_order_release);
+                }
+                return STG_E_READFAULT;
+            }
+
+            m_pos += toRead;
+            if (pcbRead) *pcbRead = static_cast<ULONG>(toRead);
+            return (toRead == static_cast<size_t>(cb)) ? S_OK : S_FALSE;
+        } catch (...) {
+            return E_FAIL;
+        }
     }
 
     HRESULT STDMETHODCALLTYPE Write(const void*, ULONG, ULONG* pcbWritten) override {
-        if (pcbWritten) *pcbWritten = 0;
-        return STG_E_ACCESSDENIED;
+        try {
+            if (pcbWritten) *pcbWritten = 0;
+            return STG_E_ACCESSDENIED;
+        } catch (...) {
+            return E_FAIL;
+        }
     }
 
     HRESULT STDMETHODCALLTYPE Seek(
@@ -324,34 +551,23 @@ public:
         DWORD dwOrigin,
         ULARGE_INTEGER* plibNewPosition
     ) override {
-        if ((m_isCancelled && (*m_isCancelled) && (*m_isCancelled)()) ||
-            isDeadlineExpired(m_deadlineTick)) {
-            return E_ABORT;
-        }
-        int64_t base = 0;
-        switch (dwOrigin) {
-            case STREAM_SEEK_SET:
-                base = 0;
-                break;
-            case STREAM_SEEK_CUR:
-                base = static_cast<int64_t>(m_pos);
-                break;
-            case STREAM_SEEK_END:
-                base = static_cast<int64_t>(m_size);
-                break;
-            default:
+        try {
+            if (m_cancelState && m_cancelState->isAborted()) {
+                return E_ABORT;
+            }
+            const uint64_t size = m_memOwner ? static_cast<uint64_t>(m_memOwner->size()) : 0ULL;
+            uint64_t newPos = 0;
+            if (!computeSafeSeekTarget(static_cast<uint64_t>(m_pos), size, dlibMove.QuadPart, dwOrigin, newPos)) {
                 return STG_E_INVALIDFUNCTION;
+            }
+            m_pos = static_cast<size_t>(newPos);
+            if (plibNewPosition) {
+                plibNewPosition->QuadPart = newPos;
+            }
+            return S_OK;
+        } catch (...) {
+            return E_FAIL;
         }
-
-        const int64_t target = base + dlibMove.QuadPart;
-        if (target < 0) {
-            return STG_E_INVALIDFUNCTION;
-        }
-        m_pos = (std::min)(static_cast<size_t>(target), m_size);
-        if (plibNewPosition) {
-            plibNewPosition->QuadPart = static_cast<ULONGLONG>(m_pos);
-        }
-        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return STG_E_ACCESSDENIED; }
@@ -368,75 +584,84 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Stat(STATSTG* pstatstg, DWORD grfStatFlag) override {
-        if (!pstatstg) return STG_E_INVALIDPOINTER;
-        std::memset(pstatstg, 0, sizeof(*pstatstg));
-        pstatstg->type = STGTY_STREAM;
-        pstatstg->cbSize.QuadPart = static_cast<ULONGLONG>(m_size);
-        pstatstg->grfMode = STGM_READ | STGM_SHARE_DENY_NONE;
-        if ((grfStatFlag & STATFLAG_NONAME) == 0 && !m_leafName.empty()) {
-            const size_t byteLen = (m_leafName.size() + 1) * sizeof(wchar_t);
-            auto* nameCopy = static_cast<OLECHAR*>(CoTaskMemAlloc(byteLen));
-            if (!nameCopy) return E_OUTOFMEMORY;
-            std::memcpy(nameCopy, m_leafName.c_str(), byteLen);
-            pstatstg->pwcsName = nameCopy;
+        try {
+            if (!pstatstg) return STG_E_INVALIDPOINTER;
+            std::memset(pstatstg, 0, sizeof(*pstatstg));
+            pstatstg->type = STGTY_STREAM;
+            pstatstg->cbSize.QuadPart = m_memOwner ? static_cast<ULONGLONG>(m_memOwner->size()) : 0ULL;
+            pstatstg->grfMode = STGM_READ | STGM_SHARE_DENY_NONE;
+            if ((grfStatFlag & STATFLAG_NONAME) == 0 && !m_leafName.empty()) {
+                const size_t byteLen = (m_leafName.size() + 1) * sizeof(wchar_t);
+                auto* nameCopy = static_cast<OLECHAR*>(CoTaskMemAlloc(byteLen));
+                if (!nameCopy) return E_OUTOFMEMORY;
+                std::memcpy(nameCopy, m_leafName.c_str(), byteLen);
+                pstatstg->pwcsName = nameCopy;
+            }
+            return S_OK;
+        } catch (...) {
+            return E_FAIL;
         }
-        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE Clone(IStream** ppstm) override {
-        if (!ppstm) return STG_E_INVALIDPOINTER;
-        auto* copy = new (std::nothrow) MemoryViewReadStream(
-            m_data, m_size, m_leafName, m_isCancelled, m_deadlineTick);
-        if (!copy) {
-            *ppstm = nullptr;
-            return E_OUTOFMEMORY;
+        try {
+            if (!ppstm) return STG_E_INVALIDPOINTER;
+            auto* copy = new (std::nothrow) MemoryViewReadStream(
+                m_memOwner, m_leafName, m_cancelState);
+            if (!copy) {
+                *ppstm = nullptr;
+                return E_OUTOFMEMORY;
+            }
+            copy->m_pos = m_pos;
+            *ppstm = copy;
+            return S_OK;
+        } catch (...) {
+            if (ppstm) *ppstm = nullptr;
+            return E_FAIL;
         }
-        copy->m_pos = m_pos;
-        *ppstm = copy;
-        return S_OK;
     }
 
 private:
     ~MemoryViewReadStream() = default;
 
     std::atomic<ULONG> m_refCount{1};
-    const uint8_t* m_data = nullptr;
-    size_t m_size = 0;
+    std::shared_ptr<const MappedMemoryOwner> m_memOwner;
     size_t m_pos = 0;
     std::wstring m_leafName;
-    const CancellationCheck* m_isCancelled = nullptr;
-    ULONGLONG m_deadlineTick = 0;
+    std::shared_ptr<SharedStreamCancelState> m_cancelState;
     std::atomic<bool> m_inPageError{false};
 };
 
-// Direct IStream wrapper over an already-verified Win32 file handle so stream-capable IFilters
-// still bind without reopening the filesystem path even when CreateFileMapping/MapViewOfFile fails.
+// Direct IStream wrapper holding a shared duplicated Win32 read handle so Clone() and late
+// COM references can never touch a closed/dangling file handle.
 class FileHandleReadStream final : public IStream {
 public:
     FileHandleReadStream(
-        HANDLE hFile,
+        std::shared_ptr<const DuplicatedReadHandleOwner> handleOwner,
         uint64_t size,
         std::wstring leafName,
-        const CancellationCheck* isCancelled,
-        ULONGLONG deadlineTick
+        std::shared_ptr<SharedStreamCancelState> cancelState
     ) noexcept
-        : m_hFile(hFile)
+        : m_handleOwner(std::move(handleOwner))
         , m_size(size)
         , m_leafName(std::move(leafName))
-        , m_isCancelled(isCancelled)
-        , m_deadlineTick(deadlineTick) {}
+        , m_cancelState(std::move(cancelState)) {}
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
-        if (!ppvObject) return E_POINTER;
-        if (IsEqualIID(riid, IID_IUnknown) ||
-            IsEqualIID(riid, IID_ISequentialStream) ||
-            IsEqualIID(riid, IID_IStream)) {
-            *ppvObject = static_cast<IStream*>(this);
-            AddRef();
-            return S_OK;
+        try {
+            if (!ppvObject) return E_POINTER;
+            if (IsEqualIID(riid, IID_IUnknown) ||
+                IsEqualIID(riid, IID_ISequentialStream) ||
+                IsEqualIID(riid, IID_IStream)) {
+                *ppvObject = static_cast<IStream*>(this);
+                AddRef();
+                return S_OK;
+            }
+            *ppvObject = nullptr;
+            return E_NOINTERFACE;
+        } catch (...) {
+            return E_FAIL;
         }
-        *ppvObject = nullptr;
-        return E_NOINTERFACE;
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override {
@@ -452,37 +677,44 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Read(void* pv, ULONG cb, ULONG* pcbRead) override {
-        if (pcbRead) *pcbRead = 0;
-        if (cb == 0) return S_OK;
-        if (!pv) return STG_E_INVALIDPOINTER;
-        if ((m_isCancelled && (*m_isCancelled) && (*m_isCancelled)()) ||
-            isDeadlineExpired(m_deadlineTick)) {
-            return E_ABORT;
-        }
-        if (!m_hFile || m_hFile == INVALID_HANDLE_VALUE || m_pos >= m_size) {
-            return S_FALSE;
-        }
+        try {
+            if (pcbRead) *pcbRead = 0;
+            if (cb == 0) return S_OK;
+            if (!pv) return STG_E_INVALIDPOINTER;
+            if (m_cancelState && m_cancelState->isAborted()) {
+                return E_ABORT;
+            }
+            if (!m_handleOwner || !m_handleOwner->valid() || m_pos >= m_size) {
+                return S_FALSE;
+            }
 
-        const uint64_t avail = m_size - m_pos;
-        const DWORD toRead = static_cast<DWORD>((std::min<uint64_t>)(static_cast<uint64_t>(cb), avail));
-        LARGE_INTEGER seekTarget{};
-        seekTarget.QuadPart = static_cast<LONGLONG>(m_pos);
-        if (!SetFilePointerEx(m_hFile, seekTarget, nullptr, FILE_BEGIN)) {
-            return STG_E_READFAULT;
-        }
+            const uint64_t avail = m_size - m_pos;
+            const DWORD toRead = static_cast<DWORD>((std::min<uint64_t>)(static_cast<uint64_t>(cb), avail));
+            LARGE_INTEGER seekTarget{};
+            seekTarget.QuadPart = static_cast<LONGLONG>(m_pos);
+            if (!SetFilePointerEx(m_handleOwner->hFile, seekTarget, nullptr, FILE_BEGIN)) {
+                return STG_E_READFAULT;
+            }
 
-        DWORD bytesRead = 0;
-        if (!ReadFile(m_hFile, pv, toRead, &bytesRead, nullptr)) {
-            return STG_E_READFAULT;
+            DWORD bytesRead = 0;
+            if (!ReadFile(m_handleOwner->hFile, pv, toRead, &bytesRead, nullptr)) {
+                return STG_E_READFAULT;
+            }
+            m_pos += bytesRead;
+            if (pcbRead) *pcbRead = bytesRead;
+            return (bytesRead == cb) ? S_OK : S_FALSE;
+        } catch (...) {
+            return E_FAIL;
         }
-        m_pos += bytesRead;
-        if (pcbRead) *pcbRead = bytesRead;
-        return (bytesRead == cb) ? S_OK : S_FALSE;
     }
 
     HRESULT STDMETHODCALLTYPE Write(const void*, ULONG, ULONG* pcbWritten) override {
-        if (pcbWritten) *pcbWritten = 0;
-        return STG_E_ACCESSDENIED;
+        try {
+            if (pcbWritten) *pcbWritten = 0;
+            return STG_E_ACCESSDENIED;
+        } catch (...) {
+            return E_FAIL;
+        }
     }
 
     HRESULT STDMETHODCALLTYPE Seek(
@@ -490,34 +722,22 @@ public:
         DWORD dwOrigin,
         ULARGE_INTEGER* plibNewPosition
     ) override {
-        if ((m_isCancelled && (*m_isCancelled) && (*m_isCancelled)()) ||
-            isDeadlineExpired(m_deadlineTick)) {
-            return E_ABORT;
-        }
-        int64_t base = 0;
-        switch (dwOrigin) {
-            case STREAM_SEEK_SET:
-                base = 0;
-                break;
-            case STREAM_SEEK_CUR:
-                base = static_cast<int64_t>(m_pos);
-                break;
-            case STREAM_SEEK_END:
-                base = static_cast<int64_t>(m_size);
-                break;
-            default:
+        try {
+            if (m_cancelState && m_cancelState->isAborted()) {
+                return E_ABORT;
+            }
+            uint64_t newPos = 0;
+            if (!computeSafeSeekTarget(m_pos, m_size, dlibMove.QuadPart, dwOrigin, newPos)) {
                 return STG_E_INVALIDFUNCTION;
+            }
+            m_pos = newPos;
+            if (plibNewPosition) {
+                plibNewPosition->QuadPart = m_pos;
+            }
+            return S_OK;
+        } catch (...) {
+            return E_FAIL;
         }
-
-        const int64_t target = base + dlibMove.QuadPart;
-        if (target < 0) {
-            return STG_E_INVALIDFUNCTION;
-        }
-        m_pos = (std::min<uint64_t>)(static_cast<uint64_t>(target), m_size);
-        if (plibNewPosition) {
-            plibNewPosition->QuadPart = m_pos;
-        }
-        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return STG_E_ACCESSDENIED; }
@@ -534,44 +754,52 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Stat(STATSTG* pstatstg, DWORD grfStatFlag) override {
-        if (!pstatstg) return STG_E_INVALIDPOINTER;
-        std::memset(pstatstg, 0, sizeof(*pstatstg));
-        pstatstg->type = STGTY_STREAM;
-        pstatstg->cbSize.QuadPart = m_size;
-        pstatstg->grfMode = STGM_READ | STGM_SHARE_DENY_NONE;
-        if ((grfStatFlag & STATFLAG_NONAME) == 0 && !m_leafName.empty()) {
-            const size_t byteLen = (m_leafName.size() + 1) * sizeof(wchar_t);
-            auto* nameCopy = static_cast<OLECHAR*>(CoTaskMemAlloc(byteLen));
-            if (!nameCopy) return E_OUTOFMEMORY;
-            std::memcpy(nameCopy, m_leafName.c_str(), byteLen);
-            pstatstg->pwcsName = nameCopy;
+        try {
+            if (!pstatstg) return STG_E_INVALIDPOINTER;
+            std::memset(pstatstg, 0, sizeof(*pstatstg));
+            pstatstg->type = STGTY_STREAM;
+            pstatstg->cbSize.QuadPart = m_size;
+            pstatstg->grfMode = STGM_READ | STGM_SHARE_DENY_NONE;
+            if ((grfStatFlag & STATFLAG_NONAME) == 0 && !m_leafName.empty()) {
+                const size_t byteLen = (m_leafName.size() + 1) * sizeof(wchar_t);
+                auto* nameCopy = static_cast<OLECHAR*>(CoTaskMemAlloc(byteLen));
+                if (!nameCopy) return E_OUTOFMEMORY;
+                std::memcpy(nameCopy, m_leafName.c_str(), byteLen);
+                pstatstg->pwcsName = nameCopy;
+            }
+            return S_OK;
+        } catch (...) {
+            return E_FAIL;
         }
-        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE Clone(IStream** ppstm) override {
-        if (!ppstm) return STG_E_INVALIDPOINTER;
-        auto* copy = new (std::nothrow) FileHandleReadStream(
-            m_hFile, m_size, m_leafName, m_isCancelled, m_deadlineTick);
-        if (!copy) {
-            *ppstm = nullptr;
-            return E_OUTOFMEMORY;
+        try {
+            if (!ppstm) return STG_E_INVALIDPOINTER;
+            auto* copy = new (std::nothrow) FileHandleReadStream(
+                m_handleOwner, m_size, m_leafName, m_cancelState);
+            if (!copy) {
+                *ppstm = nullptr;
+                return E_OUTOFMEMORY;
+            }
+            copy->m_pos = m_pos;
+            *ppstm = copy;
+            return S_OK;
+        } catch (...) {
+            if (ppstm) *ppstm = nullptr;
+            return E_FAIL;
         }
-        copy->m_pos = m_pos;
-        *ppstm = copy;
-        return S_OK;
     }
 
 private:
     ~FileHandleReadStream() = default;
 
     std::atomic<ULONG> m_refCount{1};
-    HANDLE m_hFile = INVALID_HANDLE_VALUE;
+    std::shared_ptr<const DuplicatedReadHandleOwner> m_handleOwner;
     uint64_t m_size = 0;
     uint64_t m_pos = 0;
     std::wstring m_leafName;
-    const CancellationCheck* m_isCancelled = nullptr;
-    ULONGLONG m_deadlineTick = 0;
+    std::shared_ptr<SharedStreamCancelState> m_cancelState;
 };
 
 bool hasAnyReadableChar(std::wstring_view text) noexcept {
@@ -586,8 +814,7 @@ bool hasAnyReadableChar(std::wstring_view text) noexcept {
 bool drainInitializedIFilter(
     IFilter* pFilter,
     std::wstring& outText,
-    const CancellationCheck& isCancelled,
-    ULONGLONG deadlineTick
+    const std::shared_ptr<SharedStreamCancelState>& cancelState
 ) {
     ULONG initFlags = 0;
     const HRESULT hrInit = sehIFilterInit(
@@ -606,12 +833,11 @@ bool drainInitializedIFilter(
     std::vector<wchar_t> chunkBuffer(IFilterChunkReadChars);
     size_t chunkCount = 0;
     while (outText.size() < MaxExtractedTotalChars) {
-        if ((isCancelled && isCancelled()) || isDeadlineExpired(deadlineTick)) {
+        if (cancelState && cancelState->isAborted()) {
             outText.clear();
             return false;
         }
         if (++chunkCount > 262144u) {
-            // Guard against buggy third-party IFilters spinning infinite non-advancing chunks.
             break;
         }
 
@@ -637,7 +863,7 @@ bool drainInitializedIFilter(
 
         size_t textReadsInChunk = 0;
         while (outText.size() < MaxExtractedTotalChars) {
-            if ((isCancelled && isCancelled()) || isDeadlineExpired(deadlineTick)) {
+            if (cancelState && cancelState->isAborted()) {
                 outText.clear();
                 return false;
             }
@@ -796,7 +1022,7 @@ void scanUtf16LePhase(
 
     for (size_t offset = parityOffset; offset + 1 < size; offset += 2) {
         if (((offset - parityOffset) & (CancelCheckByteStride - 1)) == 0) {
-            if (isCancelled && isCancelled()) {
+            if (safeCheckCancelled(isCancelled)) {
                 return;
             }
             if (outText.size() >= MaxExtractedTotalChars) {
@@ -885,7 +1111,7 @@ void scanAnsiAndGbkRuns(
     size_t i = 0;
     while (i < size) {
         if ((i & (CancelCheckByteStride - 1)) == 0) {
-            if (isCancelled && isCancelled()) return;
+            if (safeCheckCancelled(isCancelled)) return;
             if (outText.size() >= MaxExtractedTotalChars) return;
         }
 
@@ -921,13 +1147,9 @@ void scanAnsiAndGbkRuns(
 } // namespace
 
 WindowsIFilterExtractor::WindowsIFilterExtractor() {
-    const wchar_t* exts[] = {
-        L"doc", L"dot", L"xls", L"xlt", L"ppt", L"pot",
-        L"wps", L"wpt", L"et", L"ett", L"dps", L"dpt",
-        L"eml", L"msg", L"chm", L"one"
-    };
-    for (const wchar_t* ext : exts) {
-        m_supportedExts.insert(ext);
+    // 单一事实源：与 IContentExtractor.h::kWindowsIFilterExtensions 100% 同源（已移除 .eml）
+    for (const std::wstring_view ext : kWindowsIFilterExtensions) {
+        m_supportedExts.emplace(ext);
     }
 }
 
@@ -937,16 +1159,62 @@ bool WindowsIFilterExtractor::canHandle(std::wstring_view extension) const {
     return m_supportedExts.find(lowerExt) != m_supportedExts.end();
 }
 
-bool WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
+IStream* WindowsIFilterExtractor::createMemoryViewReadStreamForTest(
+    std::vector<uint8_t> ownedBytes,
+    std::wstring leafName,
+    CancellationCheck isCancelled,
+    uint64_t deadlineTick
+) {
+    try {
+        auto owner = std::make_shared<MappedMemoryOwner>();
+        owner->ownedBuffer = std::move(ownedBytes);
+        auto cancelState = std::make_shared<SharedStreamCancelState>();
+        cancelState->cancelFlag = std::make_shared<std::atomic<bool>>(false);
+        cancelState->callback = std::move(isCancelled);
+        cancelState->deadlineTick = deadlineTick;
+        return new (std::nothrow) MemoryViewReadStream(
+            std::move(owner), std::move(leafName), std::move(cancelState));
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+IStream* WindowsIFilterExtractor::createFileHandleReadStreamForTest(
+    void* rawHandle,
+    uint64_t fileSize,
+    std::wstring leafName,
+    CancellationCheck isCancelled,
+    uint64_t deadlineTick
+) {
+    try {
+        auto handleOwner = std::make_shared<DuplicatedReadHandleOwner>(static_cast<HANDLE>(rawHandle));
+        if (!handleOwner->valid()) {
+            return nullptr;
+        }
+        auto cancelState = std::make_shared<SharedStreamCancelState>();
+        cancelState->cancelFlag = std::make_shared<std::atomic<bool>>(false);
+        cancelState->callback = std::move(isCancelled);
+        cancelState->deadlineTick = deadlineTick;
+        return new (std::nothrow) FileHandleReadStream(
+            std::move(handleOwner), fileSize, std::move(leafName), std::move(cancelState));
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+bool WindowsIFilterExtractor::extractViaSystemIFilterInWorkerProcess(
     void* rawHandle,
     const std::wstring& fileHintPath,
-    const uint8_t* mappedData,
-    size_t mappedSize,
-    std::wstring& outText,
-    const CancellationCheck& isCancelled
+    bool allowPathFallback,
+    uint32_t timeoutMs,
+    std::wstring& outText
 ) {
     outText.clear();
-    if (isCancelled && isCancelled()) return false;
+    // 架构红线硬拦截：非隔离 Worker 子进程严禁直接调用 query.dll / COM IFilter！
+    if (!isInsideIFilterWorkerProcess()) {
+        return false;
+    }
+
     const HANDLE hFile = static_cast<HANDLE>(rawHandle);
     if (!hFile || hFile == INVALID_HANDLE_VALUE) {
         return false;
@@ -955,7 +1223,8 @@ bool WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
     BY_HANDLE_FILE_INFORMATION handleInfo{};
     if (GetFileType(hFile) != FILE_TYPE_DISK ||
         !GetFileInformationByHandle(hFile, &handleInfo) ||
-        (handleInfo.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+        (handleInfo.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+        isCloudPlaceholderAttributes(handleInfo.dwFileAttributes)) {
         return false;
     }
     const uint64_t handleFileSize = (static_cast<uint64_t>(handleInfo.nFileSizeHigh) << 32) |
@@ -964,38 +1233,59 @@ bool WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
         return false;
     }
 
-    const QueryDllFunctions& fns = resolveQueryDllFunctions();
+    const QueryDllFunctions& fns = resolveQueryDllFunctionsForWorkerOnly();
     if (!fns.bindIFilterFromStream && !fns.loadIFilter) {
         return false;
     }
 
     try {
-        ScopedComApartment comGuard;
-        const ULONGLONG deadlineTick = GetTickCount64() + MaxIFilterExtractDurationMs;
+        const ULONGLONG effectiveDuration = (timeoutMs > 0u)
+            ? static_cast<ULONGLONG>(timeoutMs)
+            : MaxIFilterExtractDurationMs;
+        const ULONGLONG deadlineTick = GetTickCount64() + effectiveDuration;
+        auto cancelState = std::make_shared<SharedStreamCancelState>();
+        cancelState->cancelFlag = std::make_shared<std::atomic<bool>>(false);
+        cancelState->deadlineTick = deadlineTick;
+
         bool encounteredInPageError = false;
 
-        // 1. Primary path: bind IFilter directly to an in-memory or handle-backed IStream
+        // 1. Primary path: bind IFilter directly to an owned mapped view or duplicated handle IStream
         //    (invokes IPersistStream::Load without reopening any filesystem path).
         if (fns.bindIFilterFromStream) {
             IStream* stream = nullptr;
             MemoryViewReadStream* memStream = nullptr;
-            if (mappedData && mappedSize > 0) {
-                memStream = new (std::nothrow) MemoryViewReadStream(
-                    mappedData,
-                    mappedSize,
-                    extractLeafFileName(fileHintPath),
-                    &isCancelled,
-                    deadlineTick
-                );
-                stream = memStream;
-            } else {
-                stream = new (std::nothrow) FileHandleReadStream(
-                    hFile,
-                    handleFileSize,
-                    extractLeafFileName(fileHintPath),
-                    &isCancelled,
-                    deadlineTick
-                );
+
+            HANDLE hMapping = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
+            if (hMapping) {
+                const size_t mapSize = static_cast<size_t>(handleFileSize);
+                const auto* pView = static_cast<const uint8_t*>(
+                    MapViewOfFile(hMapping, FILE_MAP_READ, 0, 0, mapSize));
+                if (pView) {
+                    auto memOwner = std::make_shared<MappedMemoryOwner>();
+                    memOwner->hMapping = hMapping;
+                    memOwner->mappedView = pView;
+                    memOwner->mappedSize = mapSize;
+                    memStream = new (std::nothrow) MemoryViewReadStream(
+                        std::move(memOwner),
+                        extractLeafFileName(fileHintPath),
+                        cancelState
+                    );
+                    stream = memStream;
+                } else {
+                    CloseHandle(hMapping);
+                }
+            }
+
+            if (!stream) {
+                auto dupOwner = std::make_shared<DuplicatedReadHandleOwner>(hFile);
+                if (dupOwner->valid()) {
+                    stream = new (std::nothrow) FileHandleReadStream(
+                        std::move(dupOwner),
+                        handleFileSize,
+                        extractLeafFileName(fileHintPath),
+                        cancelState
+                    );
+                }
             }
 
             if (stream) {
@@ -1024,7 +1314,7 @@ bool WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
                     } filterGuard{pFilter};
 
                     if (!encounteredInPageError &&
-                        drainInitializedIFilter(pFilter, outText, isCancelled, deadlineTick)) {
+                        drainInitializedIFilter(pFilter, outText, cancelState)) {
                         return true;
                     }
                     if (memStream && memStream->hadInPageError()) {
@@ -1035,14 +1325,13 @@ bool WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
             }
         }
 
-        if (encounteredInPageError || (isCancelled && isCancelled()) || isDeadlineExpired(deadlineTick)) {
+        if (encounteredInPageError || !allowPathFallback || cancelState->isAborted()) {
             outText.clear();
             return false;
         }
 
-        // 2. Fallback for IPersistFile-only IFilters: hFile stays open without FILE_SHARE_DELETE
-        //    (and without FILE_SHARE_WRITE unless already open in an editor), pinning the inode and
-        //    verifying file identity before and after LoadIFilter.
+        // 2. Fallback for IPersistFile-only IFilters (only allowed when Worker runs under
+        //    the caller's own user token): hFile remains pinned without FILE_SHARE_DELETE.
         if (fns.loadIFilter) {
             std::wstring verifiedLocalPath;
             if (resolveVerifiedLocalPathFromHandle(hFile, verifiedLocalPath)) {
@@ -1061,7 +1350,7 @@ bool WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
                     } filterGuard{pFilter};
 
                     if (verifyPathMatchesHandleIdentity(hFile, verifiedLocalPath) &&
-                        drainInitializedIFilter(pFilter, outText, isCancelled, deadlineTick)) {
+                        drainInitializedIFilter(pFilter, outText, cancelState)) {
                         return true;
                     }
                     outText.clear();
@@ -1076,13 +1365,57 @@ bool WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
     return false;
 }
 
+bool WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
+    void* rawHandle,
+    const std::wstring& fileHintPath,
+    const uint8_t* /*mappedData*/,
+    size_t /*mappedSize*/,
+    std::wstring& outText,
+    const CancellationCheck& isCancelled
+) {
+    outText.clear();
+    if (safeCheckCancelled(isCancelled)) return false;
+
+    const HANDLE hFile = static_cast<HANDLE>(rawHandle);
+    if (!hFile || hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    // 若已在 `--ifilter-worker` 隔离短命子进程中，直接走受控单次 STA COM 提取（避免套娃递归）
+    if (isInsideIFilterWorkerProcess()) {
+        return extractViaSystemIFilterInWorkerProcess(
+            hFile, fileHintPath, /*allowPathFallback=*/true, kDefaultIFilterWorkerTimeoutMs, outText);
+    }
+
+    const FileCacheStamp stamp = queryFileCacheStampByHandle(hFile);
+    if (!stamp.valid || stamp.fileSize == 0 || stamp.fileSize > MaxIFilterFileBytes) {
+        return false;
+    }
+
+    const std::wstring lowerExt = extractNormalizedLowerExt(fileHintPath);
+    OutOfProcessIFilterResult res = runOutOfProcessIFilterExtraction(
+        hFile,
+        fileHintPath,
+        lowerExt,
+        stamp.fileSize,
+        stamp.lastWriteTime,
+        isCancelled,
+        kDefaultIFilterWorkerTimeoutMs
+    );
+    if (res.outcome == OutOfProcessIFilterOutcome::ExtractedOk && !res.extractedText.empty()) {
+        outText = std::move(res.extractedText);
+        return true;
+    }
+    return false;
+}
+
 bool WindowsIFilterExtractor::extractViaSystemIFilter(
     const std::wstring& filePath,
     std::wstring& outText,
     const CancellationCheck& isCancelled
 ) {
     outText.clear();
-    if (isCancelled && isCancelled()) return false;
+    if (safeCheckCancelled(isCancelled)) return false;
 
     uint64_t fileSize = 0;
     HANDLE hFile = openPinnedNonReparseFileForIFilter(filePath, fileSize);
@@ -1096,22 +1429,7 @@ bool WindowsIFilterExtractor::extractViaSystemIFilter(
         }
     } fileCloser{hFile};
 
-    const size_t mapSize = static_cast<size_t>(fileSize);
-    HANDLE hMapping = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    if (!hMapping) {
-        return extractViaSystemIFilterFromHandle(hFile, filePath, nullptr, 0, outText, isCancelled);
-    }
-    HandleCloser mapCloser{hMapping};
-
-    const auto* pData = static_cast<const uint8_t*>(MapViewOfFile(hMapping, FILE_MAP_READ, 0, 0, mapSize));
-    struct ViewUnmapper {
-        const void* ptr;
-        ~ViewUnmapper() {
-            if (ptr) UnmapViewOfFile(ptr);
-        }
-    } viewGuard{pData};
-
-    return extractViaSystemIFilterFromHandle(hFile, filePath, pData, pData ? mapSize : 0, outText, isCancelled);
+    return extractViaSystemIFilterFromHandle(hFile, filePath, nullptr, 0, outText, isCancelled);
 }
 
 bool WindowsIFilterExtractor::extractViaBinaryTextScan(
@@ -1131,20 +1449,20 @@ bool WindowsIFilterExtractor::extractViaBinaryTextScan(
     }
 
     scanUtf16LePhase(residentBytes.data(), residentBytes.size(), 0, outText, isCancelled);
-    if (isCancelled && isCancelled()) {
+    if (safeCheckCancelled(isCancelled)) {
         outText.clear();
         return false;
     }
 
     // BIFF8 / variable-prefix records in .xls/.doc may align UTF-16LE strings on odd byte offsets
     scanUtf16LePhase(residentBytes.data(), residentBytes.size(), 1, outText, isCancelled);
-    if (isCancelled && isCancelled()) {
+    if (safeCheckCancelled(isCancelled)) {
         outText.clear();
         return false;
     }
 
     scanAnsiAndGbkRuns(residentBytes.data(), residentBytes.size(), outText, isCancelled);
-    if (isCancelled && isCancelled()) {
+    if (safeCheckCancelled(isCancelled)) {
         outText.clear();
         return false;
     }
@@ -1159,7 +1477,7 @@ bool WindowsIFilterExtractor::extractDocumentText(
     const CancellationCheck& isCancelled
 ) {
     outText.clear();
-    if (isCancelled && isCancelled()) return false;
+    if (safeCheckCancelled(isCancelled)) return false;
 
     uint64_t fileSize = 0;
     HANDLE hFile = openPinnedNonReparseFileForIFilter(filePath, fileSize);
@@ -1174,16 +1492,46 @@ bool WindowsIFilterExtractor::extractDocumentText(
         }
     } fileCloser{hFile};
 
-    const size_t mapSize = static_cast<size_t>(fileSize);
+    const FileCacheStamp stamp = queryFileCacheStampByHandle(hFile);
+    if (!stamp.valid || stamp.fileSize == 0 || stamp.fileSize > MaxIFilterFileBytes) {
+        return false;
+    }
+
+    if (isInsideIFilterWorkerProcess()) {
+        if (extractViaSystemIFilterInWorkerProcess(
+                hFile, filePath, /*allowPathFallback=*/true, kDefaultIFilterWorkerTimeoutMs, outText)) {
+            return true;
+        }
+    } else {
+        OutOfProcessIFilterResult workerRes = runOutOfProcessIFilterExtraction(
+            hFile,
+            filePath,
+            lowerExt,
+            stamp.fileSize,
+            stamp.lastWriteTime,
+            isCancelled,
+            kDefaultIFilterWorkerTimeoutMs
+        );
+        if (workerRes.outcome == OutOfProcessIFilterOutcome::ExtractedOk && !workerRes.extractedText.empty()) {
+            outText = std::move(workerRes.extractedText);
+            return true;
+        }
+        if (workerRes.outcome == OutOfProcessIFilterOutcome::Cancelled || safeCheckCancelled(isCancelled)) {
+            outText.clear();
+            return false;
+        }
+    }
+
+    const size_t mapSize = static_cast<size_t>(stamp.fileSize);
     HANDLE hMapping = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
     if (!hMapping) {
-        return extractViaSystemIFilterFromHandle(hFile, filePath, nullptr, 0, outText, isCancelled);
+        return false;
     }
     HandleCloser mapCloser{hMapping};
 
     const auto* pData = static_cast<const uint8_t*>(MapViewOfFile(hMapping, FILE_MAP_READ, 0, 0, mapSize));
     if (!pData) {
-        return extractViaSystemIFilterFromHandle(hFile, filePath, nullptr, 0, outText, isCancelled);
+        return false;
     }
     struct ViewUnmapper {
         const void* ptr;
@@ -1192,24 +1540,11 @@ bool WindowsIFilterExtractor::extractDocumentText(
         }
     } viewGuard{pData};
 
-    const ULONGLONG extractDeadline = GetTickCount64() + MaxIFilterExtractDurationMs;
-    const CancellationCheck boundedCancel = [&isCancelled, extractDeadline]() -> bool {
-        return (isCancelled && isCancelled()) || isDeadlineExpired(extractDeadline);
-    };
-
-    if (extractViaSystemIFilterFromHandle(hFile, filePath, pData, mapSize, outText, boundedCancel)) {
-        return true;
-    }
-    if (boundedCancel()) {
-        outText.clear();
-        return false;
-    }
-
     if (!isOle2FallbackExtension(lowerExt) && !hasOle2Signature(pData, mapSize)) {
         return false;
     }
 
-    return extractViaBinaryTextScan(pData, mapSize, outText, boundedCancel);
+    return extractViaBinaryTextScan(pData, mapSize, outText, isCancelled);
 }
 
 bool WindowsIFilterExtractor::searchContent(
@@ -1237,7 +1572,7 @@ bool WindowsIFilterExtractor::searchContentTerms(
     size_t maxSnippetsPerFile,
     const CancellationCheck& isCancelled
 ) {
-    if (queryTerms.empty() || (isCancelled && isCancelled())) {
+    if (queryTerms.empty() || safeCheckCancelled(isCancelled)) {
         return false;
     }
 
@@ -1275,49 +1610,64 @@ bool WindowsIFilterExtractor::searchContentTerms(
     }
 
     if (!cacheHit) {
-        std::wstring lowerExt;
-        const size_t dotPos = filePath.rfind(L'.');
-        if (dotPos != std::wstring::npos) {
-            lowerExt = ContentFormatFilter::normalizeExt(std::wstring_view(filePath).substr(dotPos + 1));
-        }
+        const std::wstring lowerExt = extractNormalizedLowerExt(filePath);
+        bool extracted = false;
+        bool workerTrippedBreaker = false;
 
-        const ULONGLONG extractDeadline = GetTickCount64() + MaxIFilterExtractDurationMs;
-        const CancellationCheck boundedCancel = [&isCancelled, extractDeadline]() -> bool {
-            return (isCancelled && isCancelled()) || isDeadlineExpired(extractDeadline);
-        };
-
-        const size_t mapSize = static_cast<size_t>(stamp.fileSize);
-        HANDLE hMapping = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
-        if (hMapping) {
-            HandleCloser mapCloser{hMapping};
-            const auto* pData = static_cast<const uint8_t*>(
-                MapViewOfFile(hMapping, FILE_MAP_READ, 0, 0, mapSize));
-            if (pData) {
-                struct ViewUnmapper {
-                    const void* ptr;
-                    ~ViewUnmapper() {
-                        if (ptr) UnmapViewOfFile(ptr);
-                    }
-                } viewGuard{pData};
-
-                bool extracted = extractViaSystemIFilterFromHandle(
-                    hFile, filePath, pData, mapSize, extractedText, boundedCancel);
-                if (!extracted && !boundedCancel() &&
-                    (isOle2FallbackExtension(lowerExt) || hasOle2Signature(pData, mapSize))) {
-                    extractViaBinaryTextScan(pData, mapSize, extractedText, boundedCancel);
-                }
-            } else {
-                extractViaSystemIFilterFromHandle(hFile, filePath, nullptr, 0, extractedText, boundedCancel);
-            }
+        if (isInsideIFilterWorkerProcess()) {
+            extracted = extractViaSystemIFilterInWorkerProcess(
+                hFile, filePath, /*allowPathFallback=*/true, kDefaultIFilterWorkerTimeoutMs, extractedText);
         } else {
-            extractViaSystemIFilterFromHandle(hFile, filePath, nullptr, 0, extractedText, boundedCancel);
+            OutOfProcessIFilterResult workerRes = runOutOfProcessIFilterExtraction(
+                hFile,
+                filePath,
+                lowerExt,
+                stamp.fileSize,
+                stamp.lastWriteTime,
+                isCancelled,
+                kDefaultIFilterWorkerTimeoutMs
+            );
+            workerTrippedBreaker = workerRes.circuitBreakerTripped;
+            if (workerRes.outcome == OutOfProcessIFilterOutcome::Cancelled) {
+                return false;
+            }
+            if (workerRes.outcome == OutOfProcessIFilterOutcome::ExtractedOk && !workerRes.extractedText.empty()) {
+                extractedText = std::move(workerRes.extractedText);
+                extracted = true;
+            }
         }
 
-        if (boundedCancel()) {
+        // 若隔离 Worker 崩溃/超时/不可用/未提取到文本，对 OLE2 老文档优雅降级至纯内存安全的二进制扫描
+        if (!extracted && !safeCheckCancelled(isCancelled)) {
+            const size_t mapSize = static_cast<size_t>(stamp.fileSize);
+            HANDLE hMapping = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
+            if (hMapping) {
+                HandleCloser mapCloser{hMapping};
+                const auto* pData = static_cast<const uint8_t*>(
+                    MapViewOfFile(hMapping, FILE_MAP_READ, 0, 0, mapSize));
+                if (pData) {
+                    struct ViewUnmapper {
+                        const void* ptr;
+                        ~ViewUnmapper() {
+                            if (ptr) UnmapViewOfFile(ptr);
+                        }
+                    } viewGuard{pData};
+
+                    if (isOle2FallbackExtension(lowerExt) || hasOle2Signature(pData, mapSize)) {
+                        extracted = extractViaBinaryTextScan(pData, mapSize, extractedText, isCancelled);
+                    }
+                }
+            }
+        }
+
+        if (safeCheckCancelled(isCancelled)) {
             return false;
         }
 
-        ContentTextCache::instance().put(filePath, stamp.fileSize, stamp.lastWriteTime, extractedText);
+        // 若 Worker 正常提取成功或二进制降级提取到文本则缓存；仅在未触发崩溃/超时熔断时缓存空结果
+        if (extracted || !workerTrippedBreaker) {
+            ContentTextCache::instance().put(filePath, stamp.fileSize, stamp.lastWriteTime, extractedText);
+        }
     }
 
     if (extractedText.empty()) {

@@ -6,11 +6,12 @@
 //   1. 默认完全关闭，零额外后台线程、零常驻内存增量（由主消息循环既有定时滴答 60s 轻检驱动）；
 //   2. 100% 纯离线：固定时段切换 + NOAA 天文公式日出日落（0 联网、0 IP 定位、0 系统定位权限）；
 //   3. 严格幂等 + 非阻塞广播：仅当注册表值与目标确实不同时写入 HKCU\...\Personalize，
-//      且仅经 SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, ..., L"ImmersiveColorSet",
-//      SMTO_ABORTIFHUNG | SMTO_NORMAL, 500, ...) 非阻塞广播，严禁裸 SendMessage；
-//   4. 全屏独占/录屏避让 + 休眠唤醒校准：延后切换，退出全屏后下一次心跳自动补切；
-//   5. 测试防连坐：dryRun=true 或环境变量 TOOLS3000_AUTO_THEME_DRY_RUN=1 绝不触碰真实 HKCU 注册表；
-//   6. DLL 导出红线：所有 TOOLS3000CORE_API 非模板函数与成员实现 100% 下沉至 .cpp。
+//      且经 SendMessageTimeoutW(WM_SETTINGCHANGE) + SendNotifyMessageW + WM_THEMECHANGED
+//      非阻塞广播通知 Win11 壳层/资源管理器，严禁裸 SendMessage；
+//   4. 开启前快照与关闭无损自动回滚：持久化 preEnableSnapshot，关闭总开关时按项精准还原未被手动干预的主题；
+//   5. 全屏独占/录屏避让 + 休眠唤醒校准：延后切换，退出全屏后下一次心跳自动补切；
+//   6. 测试防连坐：dryRun=true 或环境变量 TOOLS3000_AUTO_THEME_DRY_RUN=1 绝不触碰真实 HKCU 注册表；
+//   7. DLL 导出红线：所有 TOOLS3000CORE_API 非模板函数与成员实现 100% 下沉至 .cpp。
 // ─────────────────────────────────────────────────────────────────────────────
 
 #ifndef TOOLS3000_CORE_UTILS_AUTOTHEMESCHEDULER_H
@@ -39,9 +40,9 @@ enum class AutoThemeMode : uint8_t {
 
 /// 主题切换生效范围
 enum class AutoThemeScope : uint8_t {
-    SystemAndApps = 0,  ///< 同时切换 Windows 系统任务栏与应用（默认）
+    SystemAndApps = 0,  ///< 同时切换 Windows 系统任务栏与应用
     AppsOnly = 1,       ///< 仅切换 Windows 应用主题（AppsUseLightTheme）
-    Tools3000Only = 2   ///< 仅切换 Tools3000 自身（不写 Windows 注册表）
+    Tools3000Only = 2   ///< 仅切换 Tools3000 自身（默认：零注册表写入、零侵入）
 };
 
 /// 高纬度极昼/极夜状态枚举
@@ -91,8 +92,9 @@ struct AutoThemeConfig {
     double longitude = 116.4074;
     int sunriseOffsetMin = 0;
     int sunsetOffsetMin = 0;
-    AutoThemeScope scope = AutoThemeScope::SystemAndApps;
+    AutoThemeScope scope = AutoThemeScope::Tools3000Only;
     bool deferInFullscreen = true;
+    bool systemRegistryConfirmed = false;  ///< 是否已获用户显式弹窗授权修改 Windows Personalize 注册表
 };
 
 /// 时段与日出日落纯函数评估快照
@@ -108,6 +110,22 @@ struct AutoThemeScheduleEvaluation {
     std::string effectiveDarkTime;  ///< 实际生效的深色切换点 "HH:MM"
 };
 
+/// 开启自动深浅色前的系统与软件原始四元主题快照（持久化于 /general/autoTheme/preEnableSnapshot）
+struct AutoThemePreEnableSnapshot {
+    bool valid = false;
+    bool hasSystemLight = false;
+    bool systemLight = true;
+    bool hasAppsLight = false;
+    bool appsLight = true;
+    bool hasColorPrevalence = false;
+    bool colorPrevalence = false;
+    std::string tools3000Theme = "system";
+    std::optional<bool> lastWrittenSystemLight;
+    std::optional<bool> lastWrittenAppsLight;
+    std::optional<bool> lastWrittenColorPrevalence;
+    std::optional<std::string> lastWrittenTools3000Theme;
+};
+
 /// 单次评估/应用执行结果快照（同步供 RPC 返回与单元测试断言）
 struct AutoThemeApplyResult {
     AutoThemeConfig config;
@@ -117,15 +135,24 @@ struct AutoThemeApplyResult {
     bool changed = false;   ///< 是否有注册表键或 Tools3000 主题配置发生实质变更
     bool dryRun = false;    ///< 本次是否处于防连坐 dryRun 模式
     std::optional<bool> lastAppliedDark;
+    std::optional<bool> currentSystemAppsLight;
+    std::optional<bool> currentSystemShellLight;
+    std::optional<bool> currentSystemColorPrevalence;
+    bool hasPreEnableSnapshot = false;
 };
 
 /// 测试替身：自定义系统主题读写回调（仅用于单元测试隔离，绝不触碰真实 HKCU）
 struct AutoThemeSystemHooks {
-    std::function<std::optional<bool>()> readSystemLight;  ///< true=浅色(1), false=深色(0)
-    std::function<std::optional<bool>()> readAppsLight;    ///< true=浅色(1), false=深色(0)
+    std::function<std::optional<bool>()> readSystemLight;      ///< true=浅色(1), false=深色(0)
+    std::function<std::optional<bool>()> readAppsLight;        ///< true=浅色(1), false=深色(0)
     std::function<bool(std::optional<bool> setSystemLight,
                        std::optional<bool> setAppsLight,
                        bool broadcast)> writeSystemTheme;
+    std::function<std::optional<bool>()> readColorPrevalence;  ///< true=任务栏显示重点色(1), false=关闭(0)
+    std::function<bool(std::optional<bool> setSystemLight,
+                       std::optional<bool> setAppsLight,
+                       std::optional<bool> setColorPrevalence,
+                       bool broadcast)> writeSystemThemeEx;    ///< 完整四元写回钩子（含 ColorPrevalence）
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -251,6 +278,25 @@ private:
 
     AutoThemeLocalDateTime currentLocalDateTime() const;
     uint64_t currentMonotonicMs() const noexcept;
+    bool computeEffectiveDryRun(bool dryRunArg) const;
+    std::optional<AutoThemeSystemHooks> copySystemThemeHooks() const;
+    AutoThemePreEnableSnapshot loadPreEnableSnapshot() const;
+    void persistPreEnableSnapshot(const AutoThemePreEnableSnapshot& snapshot, bool flushNow);
+    void clearPreEnableSnapshot(bool flushNow);
+    AutoThemePreEnableSnapshot captureCurrentThemeSnapshot(
+        const std::optional<AutoThemeSystemHooks>& hooksCopy) const;
+    struct RegistryRestoreOutcome {
+        bool restored = false;
+        std::optional<bool> restoredSystemLight;
+        std::optional<bool> restoredAppsLight;
+        std::optional<bool> restoredColorPrevalence;
+    };
+
+    RegistryRestoreOutcome restoreWindowsRegistryFromSnapshot(
+        const AutoThemePreEnableSnapshot& snap,
+        const std::optional<AutoThemeSystemHooks>& hooksCopy) const;
+    void populateSystemThemeProbe(AutoThemeApplyResult& res,
+                                  const std::optional<AutoThemeSystemHooks>& hooksCopy) const;
     nlohmann::json buildStateJsonFromResult(const AutoThemeApplyResult& res,
                                             bool includeApplyFlags) const;
 
@@ -261,6 +307,7 @@ private:
     bool m_recordingActive = false;
     uint64_t m_lastHeartbeatMs = 0;
     std::optional<bool> m_lastAppliedDark;
+    AutoThemePreEnableSnapshot m_preEnableSnapshot;
     uint64_t m_recordingSubId = 0;
 
     // 测试隔离钩子（受 m_mutex 保护，执行外部回调前始终先拷贝快照并释放锁）

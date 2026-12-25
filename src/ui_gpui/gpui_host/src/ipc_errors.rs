@@ -112,6 +112,9 @@ pub fn friendly_backend_error(raw: &str) -> String {
             "End-to-end encryption is enabled. Please enter an encryption passphrase first.",
         );
     }
+    if lower.contains("system_registry_confirmation_required") {
+        return i18n::tr_zh_str("修改 Windows 系统主题注册表前需要您的显式确认");
+    }
     if lower.contains("empty_scope_apps") {
         return i18n::tr_zh_str(
             "请至少添加一个目标应用进程（如 wechat.exe），或切回「全部应用」",

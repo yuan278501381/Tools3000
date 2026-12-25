@@ -382,6 +382,11 @@ impl SettingsAppView {
                 self.render_data_dir_migration_modal(state, pal, cx)
                     .into_any_element(),
             ),
+            ActiveModal::AutoThemeRegistryConfirm(state) => (
+                ModalSizeTier::Dialog,
+                self.render_auto_theme_registry_confirm_modal(state, pal, cx)
+                    .into_any_element(),
+            ),
         };
 
         let (max_w_px, effective_max_h) = resolve_modal_bounds(tier, vp_w, vp_h, modal_expanded);

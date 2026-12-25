@@ -308,6 +308,7 @@ set(SERVICE_OBJECT_SOURCES
     src/service/content/PsdAiExtractor.cpp
     src/service/content/DxfExtractor.cpp
     src/service/content/PdfExtractor.cpp
+    src/service/content/OutOfProcessIFilterRunner.cpp
     src/service/content/WindowsIFilterExtractor.cpp
     src/service/content/ContentSearchEngine.cpp
 )
@@ -923,7 +924,7 @@ if(BUILD_TESTING)
             ZLIB::ZLIB user32 shell32 ole32 oleaut32 advapi32 shlwapi
             windowscodecs propsys version dbghelp ${TOOLS3000_RUST_STD_WIN_LIBS}
         OWNED_DIRS src/search src/service
-        TEST_SOURCES tests/unit/test_search.inc tests/unit/test_search_folder_index.inc
+        TEST_SOURCES tests/unit/test_search.inc tests/unit/test_search_folder_index.inc tests/unit/test_search_ifilter_isolation.inc
         FALLBACK_DIRS src/search src/service
     )
 

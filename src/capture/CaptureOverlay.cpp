@@ -212,7 +212,7 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_editSidecarStandalone = false;
     m_state.modelessPinEdit = false;
     m_state.pinEditOrigin = {0, 0};
-    m_state.pinEditBaseImage.release();
+    m_state.clearPinEditBaseImage();
     m_state.isDraggingModelessPin = false;
     m_state.modelessPinDragLast = {0, 0};
     m_state.collage = {};
@@ -877,7 +877,7 @@ void CaptureOverlay::startEditPinnedMarkup(
     m_lastEditPinnedScreenRect = pinScreenRect;
     resetTransientOverlayState();
     m_state.modelessPinEdit = true;
-    m_state.pinEditBaseImage = cleanBaseImage.clone();
+    m_state.setPinEditBaseImage(cleanBaseImage);
     m_state.state = OverlayState::Selected;
     m_state.overlayShowTick = GetTickCount();
     loadUserMarkupPreferences(false);
@@ -1364,7 +1364,7 @@ void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {
     m_state.toolbarLayoutLongImage = false;
     m_state.modelessPinEdit = false;
     m_state.pinEditOrigin = {0, 0};
-    m_state.pinEditBaseImage.release();
+    m_state.clearPinEditBaseImage();
     m_state.isDraggingModelessPin = false;
     m_state.modelessPinDragLast = {0, 0};
     if (m_hwnd) {

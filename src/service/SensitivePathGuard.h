@@ -86,21 +86,44 @@ public:
         return false;
     }
 
-    /// 判定完整目录或文件路径是否位于主流浏览器用户配置数据或 Windows 系统凭据目录中（严格边界匹配）
+    static wchar_t normalizePathCharAscii(wchar_t ch) noexcept {
+        if (ch == L'/') return L'\\';
+        if (ch >= L'A' && ch <= L'Z') return static_cast<wchar_t>(ch - L'A' + L'a');
+        return ch;
+    }
+
+    static bool containsPathMarkerIgnoreCase(
+        std::wstring_view fullPath,
+        std::wstring_view lowerMarker) noexcept {
+        if (lowerMarker.empty() || fullPath.size() < lowerMarker.size()) {
+            return false;
+        }
+        const size_t maxStart = fullPath.size() - lowerMarker.size();
+        for (size_t i = 0; i <= maxStart; ++i) {
+            if (normalizePathCharAscii(fullPath[i]) != lowerMarker[0]) {
+                continue;
+            }
+            bool matched = true;
+            for (size_t j = 1; j < lowerMarker.size(); ++j) {
+                if (normalizePathCharAscii(fullPath[i + j]) != lowerMarker[j]) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (matched) {
+                const size_t after = i + lowerMarker.size();
+                if (after == fullPath.size() || isSeparator(fullPath[after])) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// 零分配判定完整目录或文件路径是否位于主流浏览器用户配置数据或 Windows 系统凭据目录中（严格边界匹配）
     static bool isSensitiveCredentialDirectoryPath(std::wstring_view fullPath) noexcept {
         if (fullPath.size() < 12) {
             return false;
-        }
-        std::wstring lower;
-        lower.reserve(fullPath.size());
-        for (wchar_t ch : fullPath) {
-            if (ch == L'/') {
-                lower.push_back(L'\\');
-            } else if (ch >= L'A' && ch <= L'Z') {
-                lower.push_back(static_cast<wchar_t>(ch - L'A' + L'a'));
-            } else {
-                lower.push_back(ch);
-            }
         }
 
         static constexpr std::array<std::wstring_view, 30> kSensitiveDirMarkers = {{
@@ -140,13 +163,8 @@ public:
         }};
 
         for (const auto marker : kSensitiveDirMarkers) {
-            size_t pos = lower.find(marker);
-            while (pos != std::wstring::npos) {
-                const size_t after = pos + marker.size();
-                if (after == lower.size() || lower[after] == L'\\') {
-                    return true;
-                }
-                pos = lower.find(marker, pos + 1);
+            if (containsPathMarkerIgnoreCase(fullPath, marker)) {
+                return true;
             }
         }
         return false;

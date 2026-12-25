@@ -106,6 +106,29 @@ inline bool imageHasTransparency(const cv::Mat& img) noexcept {
     return false;
 }
 
+/// O(1) 缓存查询 CaptureState::pinEditBaseImage 是否含透明像素（仅在底图内容变更时扫描一次，彻底消灭热路径逐像素扫描）
+inline bool cachedPinEditBaseHasAlpha(CaptureState& state) noexcept {
+    const cv::Mat& img = state.pinEditBaseImage;
+    if (img.empty()) {
+        state.invalidatePinEditBaseAlphaCache();
+        return false;
+    }
+    if (state.pinEditBaseAlphaValid &&
+        state.pinEditBaseAlphaDataPtr == img.data &&
+        state.pinEditBaseAlphaRows == img.rows &&
+        state.pinEditBaseAlphaCols == img.cols &&
+        state.pinEditBaseAlphaChannels == img.channels()) {
+        return state.pinEditBaseHasAlpha;
+    }
+    state.pinEditBaseHasAlpha = imageHasTransparency(img);
+    state.pinEditBaseAlphaValid = true;
+    state.pinEditBaseAlphaDataPtr = img.data;
+    state.pinEditBaseAlphaRows = img.rows;
+    state.pinEditBaseAlphaCols = img.cols;
+    state.pinEditBaseAlphaChannels = img.channels();
+    return state.pinEditBaseHasAlpha;
+}
+
 /// 构造按当前显示器工作区夹紧的合法覆盖层内扩画布边界（留出 8px 握持余量，防手柄飞出屏外）
 inline RECT computeWorkAreaClampInCanvas(HWND hwnd, float surfW, float surfH) noexcept {
     const int sw = (std::max)(32, static_cast<int>(std::floor(surfW)));
@@ -265,6 +288,78 @@ inline cv::Mat buildCheckerboardPreviewBase(
     return preview;
 }
 
+/// 创建 2*cellPx × 2*cellPx (默认 20×20) 世界坐标对齐的平铺棋盘格位图与 WRAP 画刷（1 次 Draw Call 替代 7000 次 FillRectangle）
+inline bool createCheckerboardBrush(
+    ID2D1RenderTarget* rt,
+    bool darkTheme,
+    Microsoft::WRL::ComPtr<ID2D1Bitmap>& outBitmap,
+    Microsoft::WRL::ComPtr<ID2D1BitmapBrush>& outBrush,
+    int cellPx = kCheckerCellPx) {
+    outBitmap.Reset();
+    outBrush.Reset();
+    if (!rt) return false;
+
+    const int cell = (std::max)(4, cellPx);
+    const int tileDim = cell * 2;
+    const CheckerPalette pal = resolveCheckerPalette(darkTheme);
+    std::vector<uint8_t> pixels(static_cast<size_t>(tileDim) * static_cast<size_t>(tileDim) * 4u, 255u);
+    for (int y = 0; y < tileDim; ++y) {
+        const int gy = y / cell;
+        uint8_t* row = pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(tileDim) * 4u;
+        for (int x = 0; x < tileDim; ++x) {
+            const int gx = x / cell;
+            const cv::Vec3b& c = (((gx + gy) & 1) == 0) ? pal.lightBgr : pal.darkBgr;
+            row[x * 4 + 0] = c[0];
+            row[x * 4 + 1] = c[1];
+            row[x * 4 + 2] = c[2];
+            row[x * 4 + 3] = 255u;
+        }
+    }
+
+    const D2D1_BITMAP_PROPERTIES bmpProps = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    if (FAILED(rt->CreateBitmap(
+            D2D1::SizeU(static_cast<UINT32>(tileDim), static_cast<UINT32>(tileDim)),
+            pixels.data(),
+            static_cast<UINT32>(tileDim * 4),
+            bmpProps,
+            outBitmap.GetAddressOf())) || !outBitmap) {
+        outBitmap.Reset();
+        return false;
+    }
+
+    const D2D1_BITMAP_BRUSH_PROPERTIES brushProps = D2D1::BitmapBrushProperties(
+        D2D1_EXTEND_MODE_WRAP,
+        D2D1_EXTEND_MODE_WRAP,
+        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    if (FAILED(rt->CreateBitmapBrush(outBitmap.Get(), brushProps, outBrush.GetAddressOf())) || !outBrush) {
+        outBitmap.Reset();
+        outBrush.Reset();
+        return false;
+    }
+    outBrush->SetTransform(D2D1::Matrix3x2F::Identity());
+    return true;
+}
+
+/// 使用预缓存平铺棋盘格画刷以 1 次 Draw Call 绘制世界坐标绝对静止的棋盘格底纹（零漂移、零几何裁剪层开销）
+inline void drawD2DCheckerboardBackdropWithBrush(
+    ID2D1RenderTarget* rt,
+    ID2D1BitmapBrush* checkerBrush,
+    const D2D1_RECT_F& selRect,
+    float cornerRadiusPx) noexcept {
+    if (!rt || !checkerBrush || selRect.right <= selRect.left || selRect.bottom <= selRect.top) {
+        return;
+    }
+    checkerBrush->SetTransform(D2D1::Matrix3x2F::Identity());
+    if (cornerRadiusPx > 0.5f) {
+        rt->FillRoundedRectangle(
+            D2D1::RoundedRect(selRect, cornerRadiusPx, cornerRadiusPx),
+            checkerBrush);
+    } else {
+        rt->FillRectangle(selRect, checkerBrush);
+    }
+}
+
 /// 在 Direct2D 层绘制与 buildCheckerboardPreviewBase 100% 同格同色对齐的透明棋盘格底纹
 inline void drawD2DCheckerboardBackdrop(
     ID2D1RenderTarget* rt,
@@ -276,6 +371,14 @@ inline void drawD2DCheckerboardBackdrop(
     if (!rt || selRect.right <= selRect.left || selRect.bottom <= selRect.top) {
         return;
     }
+    // 优先使用 20×20 平铺位图画刷 1 次 Draw Call 完成绘制
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> tileBmp;
+    Microsoft::WRL::ComPtr<ID2D1BitmapBrush> tileBrush;
+    if (createCheckerboardBrush(rt, darkTheme, tileBmp, tileBrush, cellPx)) {
+        drawD2DCheckerboardBackdropWithBrush(rt, tileBrush.Get(), selRect, cornerRadiusPx);
+        return;
+    }
+
     const int cell = (std::max)(4, cellPx);
     const CheckerPalette pal = resolveCheckerPalette(darkTheme);
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lightBrush;
@@ -347,7 +450,7 @@ inline bool syncModelessPreviewMarkupBase(
 
     const auto pl = computeExpandedCanvasPlacement(
         state.pinEditOrigin, state.pinEditBaseImage.cols, state.pinEditBaseImage.rows, targetRect);
-    const bool needsTransparencyBackdrop = pl.isExpanded || imageHasTransparency(state.pinEditBaseImage);
+    const bool needsTransparencyBackdrop = pl.isExpanded || cachedPinEditBaseHasAlpha(state);
 
     if (!needsTransparencyBackdrop) {
         if (!forceRebuild && state.markupBaseReady && state.markupBaseRect == targetRect &&

@@ -1815,13 +1815,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     const int ddx = m_state->hasSelAdjustStart ? static_cast<int>(std::lround(curDoc.x - m_state->selAdjustStartDocPt.x)) : (m_state->currentCursor.x - m_state->selAdjustLast.x);
                     const int ddy = m_state->hasSelAdjustStart ? static_cast<int>(std::lround(curDoc.y - m_state->selAdjustStartDocPt.y)) : (m_state->currentCursor.y - m_state->selAdjustLast.y);
                     if (modeless_canvas_expand::adjustModelessSelectionExpandable(*m_state, startRc, m_state->selAdjustHandle, ddx, ddy, clampRc)) {
-                        if (m_state->markup.hasAnyMarkup()) {
-                            const cv::Rect selCv(
-                                (std::min)(m_state->dragStart.x, m_state->dragEnd.x), (std::min)(m_state->dragStart.y, m_state->dragEnd.y),
-                                std::abs(m_state->dragEnd.x - m_state->dragStart.x), std::abs(m_state->dragEnd.y - m_state->dragStart.y));
-                            modeless_canvas_expand::syncModelessPreviewMarkupBase(*m_state, selCv, tools3000::core::NativeThemePalette::isEffectiveDarkMode());
-                            m_renderer->markMarkupDirty();
-                        } else {
+                        // 拖拽调整选区热路径绝不执行 CPU 棋盘格底图重建（syncModelessPreviewMarkupBase / buildCheckerboardPreviewBase）：
+                        // - 已有标注由渲染层按原 markupBaseRect 世界坐标零开销裁剪叠加已有 GPU 缓存瓦片；
+                        // - 松手 WM_LBUTTONUP 时执行唯一 1 次 syncModelessPreviewMarkupBase + markMarkupDirty()！
+                        if (!m_state->markup.hasAnyMarkup()) {
                             m_state->markupBaseReady = false;
                             m_state->markupBaseRect = {0, 0, 0, 0};
                         }

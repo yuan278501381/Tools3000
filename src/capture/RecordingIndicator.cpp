@@ -30,6 +30,7 @@
 #include <format>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <windowsx.h>
 
@@ -51,18 +52,21 @@ static constexpr int INDICATOR_CORNER_RADIUS = 12;
 static constexpr float INDICATOR_BTN_RADIUS = 7.5f;
 
 namespace {
-bool isCursorInsideWindowBounds(HWND hwnd) noexcept {
+bool isCursorInsideRect(HWND hwnd, const RECT& targetRc) noexcept {
     if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) {
         return false;
     }
+    if (targetRc.right <= targetRc.left || targetRc.bottom <= targetRc.top) {
+        return false;
+    }
     POINT cursor{};
-    RECT rc{};
-    return GetCursorPos(&cursor) && GetWindowRect(hwnd, &rc) && PtInRect(&rc, cursor) != FALSE;
+    return GetCursorPos(&cursor) && PtInRect(&targetRc, cursor) != FALSE;
 }
 
 std::vector<ShortcutAvoidObstacle> buildRecordingHintObstacles(
     HWND countdownHwnd,
     HWND indicatorHwnd,
+    const RECT& panelScreenRect,
     bool countingDown,
     bool hasRecordingRegion,
     const RECT& recordingRegion) {
@@ -74,8 +78,11 @@ std::vector<ShortcutAvoidObstacle> buildRecordingHintObstacles(
         }
     }
     if (indicatorHwnd && IsWindow(indicatorHwnd) && IsWindowVisible(indicatorHwnd)) {
-        RECT barRect{};
-        if (GetWindowRect(indicatorHwnd, &barRect) && barRect.right > barRect.left && barRect.bottom > barRect.top) {
+        RECT barRect = panelScreenRect;
+        if (barRect.right <= barRect.left || barRect.bottom <= barRect.top) {
+            GetWindowRect(indicatorHwnd, &barRect);
+        }
+        if (barRect.right > barRect.left && barRect.bottom > barRect.top) {
             obstacles.push_back(ShortcutAvoidObstacle{barRect, ShortcutAvoidPriority::Hard});
         }
     }
@@ -255,13 +262,72 @@ RecordingIndicatorLayout RecordingIndicator::computeRecordingBarLayout(
     return out;
 }
 
+RECT RecordingIndicator::currentPanelScreenRect() const noexcept {
+    if (m_panelScreenRect.right > m_panelScreenRect.left &&
+        m_panelScreenRect.bottom > m_panelScreenRect.top) {
+        return m_panelScreenRect;
+    }
+    if (!m_hwnd || !IsWindow(m_hwnd)) {
+        return {};
+    }
+    RECT winRc{};
+    if (!GetWindowRect(m_hwnd, &winRc)) {
+        return {};
+    }
+    const int padX = scaledIndicatorMetric(kShadowPadXLogical, m_dpiScale);
+    const int padTop = scaledIndicatorMetric(kShadowPadTopLogical, m_dpiScale);
+    const int padBot = scaledIndicatorMetric(kShadowPadBottomLogical, m_dpiScale);
+    RECT panel{
+        winRc.left + padX,
+        winRc.top + padTop,
+        winRc.right - padX,
+        winRc.bottom - padBot
+    };
+    if (panel.right <= panel.left || panel.bottom <= panel.top) {
+        return winRc;
+    }
+    return panel;
+}
+
+POINT RecordingIndicator::clientPhysicalToLogicalPanel(POINT physPt) const noexcept {
+    const float safeScale = (m_dpiScale > 0.0f) ? m_dpiScale : 1.0f;
+    return POINT{
+        static_cast<LONG>(std::floor(static_cast<float>(physPt.x) / safeScale - static_cast<float>(kShadowPadXLogical))),
+        static_cast<LONG>(std::floor(static_cast<float>(physPt.y) / safeScale - static_cast<float>(kShadowPadTopLogical)))
+    };
+}
+
+void RecordingIndicator::positionPanelWindow(
+    int panelScreenX,
+    int panelScreenY,
+    int logicalW,
+    bool showWindow,
+    bool updateTopmost) {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    const int panelPhysW = scaledIndicatorMetric(logicalW, m_dpiScale);
+    const int panelPhysH = scaledIndicatorMetric(INDICATOR_HEIGHT, m_dpiScale);
+    const int padX = scaledIndicatorMetric(kShadowPadXLogical, m_dpiScale);
+    const int padTop = scaledIndicatorMetric(kShadowPadTopLogical, m_dpiScale);
+    const int padBot = scaledIndicatorMetric(kShadowPadBottomLogical, m_dpiScale);
+    const int winX = panelScreenX - padX;
+    const int winY = panelScreenY - padTop;
+    const int winW = panelPhysW + padX * 2;
+    const int winH = panelPhysH + padTop + padBot;
+    m_panelScreenRect = RECT{panelScreenX, panelScreenY, panelScreenX + panelPhysW, panelScreenY + panelPhysH};
+    UINT flags = SWP_NOACTIVATE;
+    if (!updateTopmost) flags |= SWP_NOZORDER;
+    if (showWindow) flags |= SWP_SHOWWINDOW;
+    SetWindowPos(m_hwnd, updateTopmost ? HWND_TOPMOST : nullptr, winX, winY, winW, winH, flags);
+}
+
 void RecordingIndicator::ensureWindowLogicalWidth(int desiredLogicalWidth) {
     const int clampedLogicalW = std::max(INDICATOR_MIN_WIDTH, desiredLogicalWidth);
+    const RECT curPanel = currentPanelScreenRect();
     const bool pointerHovering =
         m_hoverShortcuts || m_hoverPause || m_hoverStop || m_hoverSnapshot ||
         m_hoverSendToBack || m_hoverSysAudio || m_hoverMic ||
         m_hoverPinGif || m_hoverOpenFolder || m_hoverCopyFile || m_hoverClose ||
-        isCursorInsideWindowBounds(m_hwnd);
+        isCursorInsideRect(m_hwnd, curPanel);
     const bool hasPressed = (m_pressedButton != IndicatorButton::None);
     if (!shouldAllowRecordingBarResize(
             m_isDragging,
@@ -274,32 +340,24 @@ void RecordingIndicator::ensureWindowLogicalWidth(int desiredLogicalWidth) {
     m_logicalWidth = clampedLogicalW;
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
 
-    const int physW = scaledIndicatorMetric(m_logicalWidth, m_dpiScale);
-    const int physH = scaledIndicatorMetric(INDICATOR_HEIGHT, m_dpiScale);
-    RECT curWin{};
+    const int panelPhysW = scaledIndicatorMetric(m_logicalWidth, m_dpiScale);
+    int nextPanelX = curPanel.left;
+    const int nextPanelY = curPanel.top;
     if (shouldRecenterRecordingBarOnResize(m_isDragging, pointerHovering, hasPressed) &&
-        GetWindowRect(m_hwnd, &curWin) && curWin.right > curWin.left) {
-        const int centerX = (curWin.left + curWin.right) / 2;
-        int newX = centerX - physW / 2;
+        curPanel.right > curPanel.left) {
+        const int centerX = (curPanel.left + curPanel.right) / 2;
+        int newX = centerX - panelPhysW / 2;
         HMONITOR mon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi{sizeof(mi)};
         if (GetMonitorInfoW(mon, &mi)) {
             newX = std::clamp(newX, static_cast<int>(mi.rcWork.left),
-                              static_cast<int>(std::max<LONG>(mi.rcWork.left, mi.rcWork.right - physW)));
+                              static_cast<int>(std::max<LONG>(mi.rcWork.left, mi.rcWork.right - panelPhysW)));
         }
-        SetWindowPos(m_hwnd, nullptr, newX, curWin.top, physW, physH,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-    } else {
-        SetWindowPos(m_hwnd, nullptr, 0, 0, physW, physH,
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        nextPanelX = newX;
     }
-    tools3000::core::WinUtils::applyUniversalRoundedCorners(
-        m_hwnd, physW, physH, scaledIndicatorMetric(INDICATOR_CORNER_RADIUS, m_dpiScale));
-    if (m_renderTarget) {
-        m_renderTarget->Resize(D2D1::SizeU(static_cast<UINT32>(physW), static_cast<UINT32>(physH)));
-    }
+    positionPanelWindow(nextPanelX, nextPanelY, m_logicalWidth, /*showWindow=*/false, /*updateTopmost=*/false);
     ShortcutHintOverlay::instance().updateAvoidance(buildRecordingHintObstacles(
-        m_countdownHwnd, m_hwnd, m_countingDown, m_hasRecordingRegion, m_recordingRegion));
+        m_countdownHwnd, m_hwnd, currentPanelScreenRect(), m_countingDown, m_hasRecordingRegion, m_recordingRegion));
 }
 
 bool RecordingIndicator::initialize(HINSTANCE hInstance) {
@@ -311,7 +369,7 @@ bool RecordingIndicator::initialize(HINSTANCE hInstance) {
 void RecordingIndicator::setPaused(bool paused) {
     m_paused = paused;
     if (m_borderHwnd) InvalidateRect(m_borderHwnd, nullptr, FALSE);
-    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+    if (m_hwnd && IsWindowVisible(m_hwnd)) render();
 }
 
 void RecordingIndicator::setRecordingRegion(int x, int y, int width, int height, float cornerRadius) {
@@ -338,8 +396,8 @@ std::vector<RECT> RecordingIndicator::avoidanceRects() const {
         }
     }
     if (m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd)) {
-        RECT barRect{};
-        if (GetWindowRect(m_hwnd, &barRect) && barRect.right > barRect.left && barRect.bottom > barRect.top) {
+        const RECT barRect = currentPanelScreenRect();
+        if (barRect.right > barRect.left && barRect.bottom > barRect.top) {
             rects.push_back(barRect);
         }
     }
@@ -454,16 +512,10 @@ void RecordingIndicator::show() {
         y = monitorInfo.rcWork.top + scaledIndicatorMetric(8, m_dpiScale);
     }
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, width, height,
-                 SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    positionPanelWindow(x, y, m_logicalWidth, /*showWindow=*/true, /*updateTopmost=*/true);
     const bool hideFromRec = tools3000::core::ConfigManager::instance().get<bool>(
         "/recording/hideIndicatorInCapture", true);
     tools3000::core::WinUtils::applyCaptureExclusionIfSafe(m_hwnd, hideFromRec);
-    tools3000::core::WinUtils::applyUniversalRoundedCorners(
-        m_hwnd, width, height, scaledIndicatorMetric(INDICATOR_CORNER_RADIUS, m_dpiScale));
-    if (m_renderTarget) {
-        m_renderTarget->Resize(D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height)));
-    }
 
     // 创建常驻镂空发光呼吸线框
     if (m_hasRecordingRegion && m_hInstance) {
@@ -484,7 +536,7 @@ void RecordingIndicator::show() {
     }
 
     ShortcutHintOverlay::instance().updateAvoidance(buildRecordingHintObstacles(
-        m_countdownHwnd, m_hwnd, m_countingDown, m_hasRecordingRegion, m_recordingRegion));
+        m_countdownHwnd, m_hwnd, currentPanelScreenRect(), m_countingDown, m_hasRecordingRegion, m_recordingRegion));
 
     m_blinkTick = GetTickCount();
     m_highFreqCountdownTimer = m_countingDown;
@@ -516,6 +568,7 @@ void RecordingIndicator::hide() {
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
+    m_panelScreenRect = {};
     m_logicalWidth = 380;
     m_paused = false;
     m_countingDown = false;
@@ -580,12 +633,11 @@ void RecordingIndicator::showSaving() {
     MONITORINFO monitorInfo{sizeof(monitorInfo)};
     GetMonitorInfoW(monitor, &monitorInfo);
     const int width = scaledIndicatorMetric(m_logicalWidth, m_dpiScale);
-    const int height = scaledIndicatorMetric(INDICATOR_HEIGHT, m_dpiScale);
 
-    RECT curRect{};
+    RECT curRect = currentPanelScreenRect();
     int x = 0;
     int y = 0;
-    if (IsWindowVisible(m_hwnd) && GetWindowRect(m_hwnd, &curRect) && curRect.right > curRect.left) {
+    if (IsWindowVisible(m_hwnd) && curRect.right > curRect.left) {
         const int centerX = (curRect.left + curRect.right) / 2;
         x = std::clamp(centerX - width / 2,
                        static_cast<int>(monitorInfo.rcWork.left),
@@ -596,12 +648,7 @@ void RecordingIndicator::showSaving() {
         y = monitorInfo.rcWork.top + scaledIndicatorMetric(16, m_dpiScale);
     }
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, width, height, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-    tools3000::core::WinUtils::applyUniversalRoundedCorners(
-        m_hwnd, width, height, scaledIndicatorMetric(INDICATOR_CORNER_RADIUS, m_dpiScale));
-    if (m_renderTarget) {
-        m_renderTarget->Resize(D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height)));
-    }
+    positionPanelWindow(x, y, m_logicalWidth, /*showWindow=*/true, /*updateTopmost=*/true);
     m_blinkTick = GetTickCount();
     SetTimer(m_hwnd, RENDER_TIMER_ID, 80, nullptr);
     render();
@@ -609,7 +656,7 @@ void RecordingIndicator::showSaving() {
 
 void RecordingIndicator::reloadTheme() {
     if (m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd)) {
-        InvalidateRect(m_hwnd, nullptr, FALSE);
+        render();
     }
     if (m_countdownHwnd && IsWindow(m_countdownHwnd) && IsWindowVisible(m_countdownHwnd)) {
         renderCountdownLayered();
@@ -667,10 +714,10 @@ void RecordingIndicator::showCompleted(const std::string& filePath, double durat
         m_pinGifBtn = {0, 0, 0, 0};
     }
 
-    RECT curRect{};
+    RECT curRect = currentPanelScreenRect();
     int x = 0;
     int y = 0;
-    if (IsWindowVisible(m_hwnd) && GetWindowRect(m_hwnd, &curRect)) {
+    if (IsWindowVisible(m_hwnd) && curRect.right > curRect.left) {
         x = std::clamp<LONG>((curRect.left+curRect.right-width)/2,monitorInfo.rcWork.left,
             (std::max)(monitorInfo.rcWork.left,monitorInfo.rcWork.right-width));
         y = std::clamp<LONG>(curRect.top,monitorInfo.rcWork.top,
@@ -681,15 +728,8 @@ void RecordingIndicator::showCompleted(const std::string& filePath, double durat
         y = monitorInfo.rcWork.top + scaledIndicatorMetric(16, m_dpiScale);
     }
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, width, height,
-                 SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    positionPanelWindow(x, y, completedW, /*showWindow=*/true, /*updateTopmost=*/true);
     tools3000::core::WinUtils::allowWindowCapture(m_hwnd);
-    tools3000::core::WinUtils::applyUniversalRoundedCorners(
-        m_hwnd, width, height, scaledIndicatorMetric(INDICATOR_CORNER_RADIUS, m_dpiScale));
-
-    if (m_renderTarget) {
-        m_renderTarget->Resize(D2D1::SizeU(width, height));
-    }
 
     SetTimer(m_hwnd, RENDER_TIMER_ID, 100, nullptr);
     render();
@@ -733,8 +773,8 @@ bool RecordingIndicator::createWindow(HINSTANCE hInstance) {
     wc.lpszClassName = INDICATOR_CLASS;
     RegisterClassExW(&wc);
 
-    const int initPhysW = scaledIndicatorMetric(m_logicalWidth, m_dpiScale);
-    const int initPhysH = scaledIndicatorMetric(INDICATOR_HEIGHT, m_dpiScale);
+    const int initPhysW = scaledIndicatorMetric(m_logicalWidth + kShadowPadXLogical * 2, m_dpiScale);
+    const int initPhysH = scaledIndicatorMetric(INDICATOR_HEIGHT + kShadowPadTopLogical + kShadowPadBottomLogical, m_dpiScale);
     m_hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         INDICATOR_CLASS, L"",
@@ -746,9 +786,7 @@ bool RecordingIndicator::createWindow(HINSTANCE hInstance) {
     if (!m_hwnd) return false;
 
     SetWindowLongPtrW(m_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-    SetLayeredWindowAttributes(m_hwnd, 0, 252, LWA_ALPHA);
-    tools3000::core::WinUtils::applyUniversalRoundedCorners(
-        m_hwnd, initPhysW, initPhysH, scaledIndicatorMetric(INDICATOR_CORNER_RADIUS, m_dpiScale));
+    SetPropW(m_hwnd, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
     const bool hideFromRec = tools3000::core::ConfigManager::instance().get<bool>(
         "/recording/hideIndicatorInCapture", true);
     tools3000::core::WinUtils::applyCaptureExclusionIfSafe(m_hwnd, hideFromRec);
@@ -777,6 +815,16 @@ bool RecordingIndicator::createWindow(HINSTANCE hInstance) {
     return true;
 }
 
+bool RecordingIndicator::ensureLayeredSurface(int physW, int physH) noexcept {
+    return ensureLayeredDibHandles(
+        physW, physH, m_layeredDc, m_layeredDib, m_layeredOldBmp, m_layeredBits, m_layeredW, m_layeredH);
+}
+
+void RecordingIndicator::releaseLayeredSurface() noexcept {
+    releaseLayeredDibHandles(
+        m_layeredDc, m_layeredDib, m_layeredOldBmp, m_layeredBits, m_layeredW, m_layeredH);
+}
+
 bool RecordingIndicator::createRenderResources() {
     HRESULT hr = S_OK;
 
@@ -793,23 +841,20 @@ bool RecordingIndicator::createRenderResources() {
                                        tools3000::core::resolveInstalledUiLocaleNameW(),
                                        m_btnTextFormat.GetAddressOf());
 
-    RECT rc;
-    GetClientRect(m_hwnd, &rc);
-
     auto rtProps = D2D1::RenderTargetProperties(
         D2D1_RENDER_TARGET_TYPE_DEFAULT,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
-    );
-    auto hwndProps = D2D1::HwndRenderTargetProperties(
-        m_hwnd, D2D1::SizeU(std::max<LONG>(1, rc.right), std::max<LONG>(1, rc.bottom)),
-        D2D1_PRESENT_OPTIONS_IMMEDIATELY
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f,
+        D2D1_RENDER_TARGET_USAGE_NONE,
+        D2D1_FEATURE_LEVEL_DEFAULT
     );
 
-    hr = m_d2dFactory->CreateHwndRenderTarget(rtProps, hwndProps, m_renderTarget.GetAddressOf());
+    hr = m_d2dFactory->CreateDCRenderTarget(&rtProps, m_renderTarget.GetAddressOf());
     if (FAILED(hr)) return false;
 
-    // 禁用 D2D 的自动 DPI 缩放
-    m_renderTarget->SetDpi(96.0f, 96.0f);
+    m_renderTarget->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    // 预乘透明表面强制使用灰度抗锯齿，杜绝 ClearType 写 0-alpha 破洞
+    m_renderTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
     m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.12f, 0.12f, 0.15f, 1.0f), m_bgBrush.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.96f), m_textBrush.GetAddressOf());
@@ -826,6 +871,7 @@ bool RecordingIndicator::createRenderResources() {
 }
 
 void RecordingIndicator::releaseRenderResources() {
+    releaseLayeredSurface();
     m_audioBrush.Reset();
     m_btnHoverBrush.Reset();
     m_btnBrush.Reset();
@@ -898,7 +944,27 @@ void RecordingIndicator::render() {
         m_stopBtn = barLayout.stopBtn;
     }
 
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+
+    const int panelPhysW = scaledIndicatorMetric(m_logicalWidth, m_dpiScale);
+    const int panelPhysH = scaledIndicatorMetric(INDICATOR_HEIGHT, m_dpiScale);
+    const int padXPhys = scaledIndicatorMetric(kShadowPadXLogical, m_dpiScale);
+    const int padTopPhys = scaledIndicatorMetric(kShadowPadTopLogical, m_dpiScale);
+    const int padBotPhys = scaledIndicatorMetric(kShadowPadBottomLogical, m_dpiScale);
+    const int physW = panelPhysW + padXPhys * 2;
+    const int physH = panelPhysH + padTopPhys + padBotPhys;
+    if (!ensureLayeredSurface(physW, physH)) return;
+
+    const RECT bindRc{0, 0, physW, physH};
+    if (FAILED(m_renderTarget->BindDC(m_layeredDc, &bindRc))) {
+        releaseRenderResources();
+        createRenderResources();
+        return;
+    }
+
     m_renderTarget->BeginDraw();
+    m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
+    m_renderTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     m_renderTarget->SetTransform(D2D1::Matrix3x2F::Scale(m_dpiScale, m_dpiScale));
 
     // 录屏控制灵动岛跟随全局明暗主题（雪瓷高定 / 黑曜石暗房）与用户自定义强调色
@@ -913,14 +979,20 @@ void RecordingIndicator::render() {
     IDWriteTextFormat* secondaryFormat = m_subTextFormat ? m_subTextFormat.Get() : m_textFormat.Get();
     ID2D1SolidColorBrush* secondaryBrush = m_subTextBrush ? m_subTextBrush.Get() : m_textBrush.Get();
 
-    auto physicalSize = m_renderTarget->GetSize();
-    auto size = D2D1::SizeF(physicalSize.width / m_dpiScale,
-                            physicalSize.height / m_dpiScale);
+    const float padX = static_cast<float>(kShadowPadXLogical);
+    const float padTop = static_cast<float>(kShadowPadTopLogical);
+    const auto size = D2D1::SizeF(static_cast<float>(m_logicalWidth),
+                                  static_cast<float>(INDICATOR_HEIGHT));
+    const D2D1_RECT_F panelRect = D2D1::RectF(padX, padTop, padX + size.width, padTop + size.height);
 
-    // 与主截图工具栏同源的双主题微晶垂直渐变 + 顶部 1px 玻璃高光内棱 + 细腻内描边（零黑角）
-    FloatingGlassBar::drawOpaqueGlassSurface(
-        m_renderTarget.Get(), D2D1::RectF(0.0f, 0.0f, size.width, size.height),
-        static_cast<float>(INDICATOR_CORNER_RADIUS), isDark);
+    // 与 F1 截图工具栏同源的预乘透明双层光学扩散柔和投影 + 微晶光感玻璃底板（彻底告别 SetWindowRgn 硬裁锯齿）
+    FloatingGlassBar::drawGlassPanel(
+        m_renderTarget.Get(), panelRect,
+        static_cast<float>(INDICATOR_CORNER_RADIUS), isDark, 1.0f);
+
+    // 将后续内部控件坐标原点平移至逻辑面板左上角，保持全部按钮与文字 1:1 零误差对齐
+    m_renderTarget->SetTransform(
+        D2D1::Matrix3x2F::Translation(padX, padTop) * D2D1::Matrix3x2F::Scale(m_dpiScale, m_dpiScale));
     ComPtr<ID2D1SolidColorBrush> iconDefBrush, iconHovBrush, iconActBrush;
     m_renderTarget->CreateSolidColorBrush(pal.iconDefault, iconDefBrush.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.iconHover, iconHovBrush.GetAddressOf());
@@ -1318,10 +1390,29 @@ void RecordingIndicator::render() {
             stopIconBrush ? stopIconBrush.Get() : m_textBrush.Get(), 1.0f);
     }
 
+    m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
     const HRESULT hrEnd = m_renderTarget->EndDraw();
     if (hrEnd == D2DERR_RECREATE_TARGET) {
         releaseRenderResources();
         createRenderResources();
+        return;
+    }
+    if (SUCCEEDED(hrEnd) && m_hwnd && IsWindow(m_hwnd) && m_layeredDc) {
+        RECT winRc{};
+        if (GetWindowRect(m_hwnd, &winRc)) {
+            HDC screenDc = GetDC(nullptr);
+            if (screenDc) {
+                POINT ptDst{winRc.left, winRc.top};
+                SIZE sizeWnd{physW, physH};
+                POINT ptSrc{0, 0};
+                BLENDFUNCTION blend{};
+                blend.BlendOp = AC_SRC_OVER;
+                blend.SourceConstantAlpha = 255;
+                blend.AlphaFormat = AC_SRC_ALPHA;
+                UpdateLayeredWindow(m_hwnd, screenDc, &ptDst, &sizeWnd, m_layeredDc, &ptSrc, 0, &blend, ULW_ALPHA);
+                ReleaseDC(nullptr, screenDc);
+            }
+        }
     }
 }
 
@@ -1422,8 +1513,7 @@ void RecordingIndicator::executeButtonAction(IndicatorButton btn) {
         }
         case IndicatorButton::Close: hide(); return;
         case IndicatorButton::Shortcuts: {
-            RECT anchor{};
-            GetWindowRect(m_hwnd,&anchor);
+            const RECT anchor = currentPanelScreenRect();
             bindings::open(m_hwnd,bindings::Scope::Record,anchor);
             break;
         }
@@ -1452,11 +1542,34 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
             auto* self = reinterpret_cast<RecordingIndicator*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
     switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            BeginPaint(hwnd, &ps);
+            EndPaint(hwnd, &ps);
+            if (self) self->render();
+            return 0;
+        }
+
+        case WM_NCHITTEST: {
+            if (!self) break;
+            POINT screenPt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            POINT clientPt = screenPt;
+            if (!ScreenToClient(hwnd, &clientPt)) break;
+            const POINT lp = self->clientPhysicalToLogicalPanel(clientPt);
+            if (lp.x >= -2 && lp.x <= self->m_logicalWidth + 2 &&
+                lp.y >= -2 && lp.y <= INDICATOR_HEIGHT + 2) {
+                return HTCLIENT;
+            }
+            return HTTRANSPARENT;
+        }
+
         case WM_LBUTTONDOWN: {
             if (!self) break;
             const POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            const float safeScale = (self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f;
-            const POINT hitPt = {static_cast<LONG>(pt.x / safeScale), static_cast<LONG>(pt.y / safeScale)};
+            const POINT hitPt = self->clientPhysicalToLogicalPanel(pt);
             const IndicatorButton hitBtn = self->hitTestButton(hitPt);
             if (hitBtn != IndicatorButton::None) {
                 self->m_pressedButton = hitBtn;
@@ -1479,12 +1592,16 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
             if (self->m_isDragging) {
                 POINT cursor;
                 GetCursorPos(&cursor);
-                SetWindowPos(hwnd, nullptr,
-                             cursor.x - self->m_dragOffset.x,
-                             cursor.y - self->m_dragOffset.y,
-                             0, 0, SWP_NOSIZE | SWP_NOZORDER);
+                const int winX = cursor.x - self->m_dragOffset.x;
+                const int winY = cursor.y - self->m_dragOffset.y;
+                SetWindowPos(hwnd, nullptr, winX, winY, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+                const int padX = scaledIndicatorMetric(kShadowPadXLogical, self->m_dpiScale);
+                const int padTop = scaledIndicatorMetric(kShadowPadTopLogical, self->m_dpiScale);
+                const int panelW = scaledIndicatorMetric(self->m_logicalWidth, self->m_dpiScale);
+                const int panelH = scaledIndicatorMetric(INDICATOR_HEIGHT, self->m_dpiScale);
+                self->m_panelScreenRect = RECT{winX + padX, winY + padTop, winX + padX + panelW, winY + padTop + panelH};
                 ShortcutHintOverlay::instance().updateAvoidance(buildRecordingHintObstacles(
-                    self->m_countdownHwnd, self->m_hwnd, self->m_countingDown,
+                    self->m_countdownHwnd, self->m_hwnd, self->currentPanelScreenRect(), self->m_countingDown,
                     self->m_hasRecordingRegion, self->m_recordingRegion));
                 return 0;
             }
@@ -1494,8 +1611,7 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
             tme.hwndTrack = hwnd;
             TrackMouseEvent(&tme);
 
-            const float safeScale = (self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f;
-            const POINT hitPt = {static_cast<LONG>(pt.x / safeScale), static_cast<LONG>(pt.y / safeScale)};
+            const POINT hitPt = self->clientPhysicalToLogicalPanel(pt);
 
             bool changed = false;
             if (self->m_pressedButton != IndicatorButton::None && (wParam & MK_LBUTTON) == 0) {
@@ -1549,8 +1665,7 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                 POINT pt;
                 GetCursorPos(&pt);
                 ScreenToClient(hwnd, &pt);
-                const float safeScale = (self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f;
-                const POINT hitPt = {static_cast<LONG>(pt.x / safeScale), static_cast<LONG>(pt.y / safeScale)};
+                const POINT hitPt = self->clientPhysicalToLogicalPanel(pt);
                 const bool overBtn = (self->hitTestButton(hitPt) != IndicatorButton::None);
                 SetCursor(LoadCursor(nullptr, overBtn ? IDC_HAND : IDC_SIZEALL));
                 return TRUE;
@@ -1569,10 +1684,8 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                 ReleaseCapture();
             }
             if (pressedBtn != IndicatorButton::None) {
-                const float safeScale = (self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f;
-                const POINT hitPt = {
-                    static_cast<LONG>(GET_X_LPARAM(lParam) / safeScale),
-                    static_cast<LONG>(GET_Y_LPARAM(lParam) / safeScale)};
+                const POINT rawPt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                const POINT hitPt = self->clientPhysicalToLogicalPanel(rawPt);
                 if (self->isButtonHitWithSlop(pressedBtn, hitPt, 4)) {
                     self->executeButtonAction(pressedBtn);
                 } else {
@@ -1608,7 +1721,7 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                     const bool hoveringCompleted =
                         self->m_hoverPinGif || self->m_hoverOpenFolder ||
                         self->m_hoverCopyFile || self->m_hoverClose ||
-                        isCursorInsideWindowBounds(hwnd);
+                        isCursorInsideRect(hwnd, self->currentPanelScreenRect());
                     const bool pressingCompleted = (self->m_pressedButton != IndicatorButton::None);
                     if (hoveringCompleted || pressingCompleted) {
                         self->m_completedShowTick = GetTickCount();
@@ -1657,17 +1770,15 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
             if (!self) break;
             self->m_dpiScale = tools3000::core::WinUtils::getUiScale(hwnd);
             const auto* suggested = reinterpret_cast<const RECT*>(lParam);
-            const int logicalW = self->m_logicalWidth;
-            const int width = scaledIndicatorMetric(logicalW, self->m_dpiScale);
-            const int height = scaledIndicatorMetric(INDICATOR_HEIGHT, self->m_dpiScale);
-            SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, width, height,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-            tools3000::core::WinUtils::applyUniversalRoundedCorners(
-                hwnd, width, height, scaledIndicatorMetric(INDICATOR_CORNER_RADIUS, self->m_dpiScale));
-            if (self->m_renderTarget) {
-                self->m_renderTarget->Resize(D2D1::SizeU(width, height));
-                self->render();
-            }
+            const int padX = scaledIndicatorMetric(kShadowPadXLogical, self->m_dpiScale);
+            const int padTop = scaledIndicatorMetric(kShadowPadTopLogical, self->m_dpiScale);
+            self->positionPanelWindow(
+                suggested->left + padX,
+                suggested->top + padTop,
+                self->m_logicalWidth,
+                /*showWindow=*/false,
+                /*updateTopmost=*/false);
+            self->render();
             return 0;
         }
 

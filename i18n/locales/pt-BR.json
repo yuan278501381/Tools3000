@@ -12249,6 +12249,22 @@
     "k315": "Caminho real de codificação por hardware GPU verificado; a gravação prioriza GPU zero-copy com fallback automático para CPU se houver falha",
     "k316": "Nenhum codificador GPU utilizável foi detectado; o modo \"Somente hardware\" pode impedir o início da gravação — recomenda-se voltar para \"Automático\"",
     "k317": "Nenhum codificador de hardware GPU disponível no momento; a gravação usará codificação por CPU de forma transparente sem relatar hardware falso",
-    "k318": "{{count}} codificador(es) HW com falha isolado(s)"
+    "k318": "{{count}} codificador(es) HW com falha isolado(s)",
+    "k319": "Tema atual do Windows: Aplicativos {{apps}} · Barra de tarefas {{shell}}",
+    "k320": "Tema atual do Windows: Aplicativos {{apps}} · Barra de tarefas {{shell}} (cor de destaque ativada)",
+    "k321": "Troca automática de tema desativada e tema claro anterior restaurado",
+    "k322": "Troca automática de tema desativada e tema escuro anterior restaurado",
+    "k323": "Troca automática de tema desativada e tema anterior restaurado",
+    "k324": "Retornado para \"Apenas Tools3000\" e tema anterior do Windows restaurado",
+    "k325": "Confirmar alterações no registro de temas do Windows",
+    "k326": "Suas configurações atuais de tema do Windows e cor da barra de tarefas serão salvas automaticamente antes de ativar e restauradas sem perdas ao desativar ou voltar para \"Apenas Tools3000\".",
+    "k327": "Será atualizado: modo da barra de tarefas e Iniciar (SystemUsesLightTheme) e modo de aplicativos do Windows (AppsUseLightTheme)",
+    "k328": "Será atualizado: apenas o modo de aplicativos do Windows (AppsUseLightTheme), sem alterar o modo nem a cor da barra de tarefas",
+    "k329": "A cor de destaque na barra de tarefas do Windows está ativada",
+    "k330": "A cor de destaque da barra de tarefas está ativada. Alternar a barra de tarefas para o modo claro faz o Windows ocultar a cor durante o dia; para manter a barra colorida, recomendamos \"Apenas aplicativos do Windows\".",
+    "k331": "Usar \"Apenas aplicativos do Windows\" e ativar",
+    "k332": "Usar \"Apenas aplicativos do Windows\" e aplicar",
+    "k333": "Confirmar alteração do tema do sistema",
+    "k334": "É necessária sua confirmação explícita antes de modificar o registro de temas do Windows"
   }
 }

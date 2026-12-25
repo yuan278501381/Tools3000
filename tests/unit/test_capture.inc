@@ -33971,3 +33971,155 @@ TEST(CaptureShortcutHintsSsotTest, DisabledStatePersistsAcrossConfigReloadAndReg
         tools3000::capture::region_workflow_detail::buildInteractiveRegionWorkflowCaptureOptions();
     EXPECT_TRUE(optsWhenEnabled.showShortcutHints);
 }
+
+TEST(CaptureGlassMaterialAndStandaloneShadowTest, VibrancyHaloTooltipBelowSelectionAndLayeredRecordingIndicator) {
+    using namespace tools3000::capture;
+
+    // 1. Tooltip 弹位优化：当主栏位于选区正下方且下方紧贴二级属性栏时，
+    //    若有下方空间则优先朝外跨过二级栏弹出（绝不侵入选区底边线或遮挡二级栏）；若下方空间不足则安全向上回退并保留呼吸间隙。
+    {
+        const float scale = 1.0f;
+        const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
+        const float tw = 120.0f;
+        const float th = 26.0f;
+        const D2D1_RECT_F selMid = D2D1::RectF(300.0f, 180.0f, 1100.0f, 600.0f);
+        const D2D1_RECT_F priMid = D2D1::RectF(500.0f, 608.0f, 1100.0f, 648.0f);
+        const D2D1_RECT_F secMid = D2D1::RectF(500.0f, 654.0f, 1050.0f, 690.0f);
+        const D2D1_RECT_F btnOnPri = D2D1::RectF(540.0f, 612.0f, 572.0f, 644.0f);
+
+        const D2D1_RECT_F tipOut = calculateTooltipRect(
+            btnOnPri, tw, th, scale, surface, selMid, secMid, priMid, false);
+        EXPECT_GE(tipOut.top, secMid.bottom + 6.0f * scale);
+        EXPECT_LE(tipOut.bottom, surface.height - 8.0f * scale);
+
+        // 下方已贴近屏幕底边时，自动安全向上翻回并相对主栏顶边保留呼吸间隙
+        const D2D1_RECT_F selBot = D2D1::RectF(300.0f, 500.0f, 1100.0f, 960.0f);
+        const D2D1_RECT_F priBot = D2D1::RectF(500.0f, 968.0f, 1100.0f, 1008.0f);
+        const D2D1_RECT_F secBot = D2D1::RectF(500.0f, 1014.0f, 1050.0f, 1050.0f);
+        const D2D1_RECT_F btnBot = D2D1::RectF(540.0f, 972.0f, 572.0f, 1004.0f);
+        const D2D1_RECT_F tipFlip = calculateTooltipRect(
+            btnBot, tw, th, scale, surface, selBot, secBot, priBot, false);
+        EXPECT_LE(tipFlip.bottom, priBot.top - 6.0f * scale);
+        EXPECT_GE(tipFlip.top, 8.0f * scale);
+    }
+
+    // 2. FloatingGlassBar 浅色画布内浮岛外微光环与 Vibrancy 通透度验证
+    {
+        const auto tempCfgDir = std::filesystem::temp_directory_path() /
+            (L"tools3000_glass_vibrancy_" + std::to_wstring(GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::remove_all(tempCfgDir, ec);
+        std::filesystem::create_directories(tempCfgDir, ec);
+
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        const auto prevCfgPath = cfg.configFilePath();
+        struct CfgGuard {
+            std::filesystem::path prev;
+            std::filesystem::path tmp;
+            ~CfgGuard() {
+                auto& c = tools3000::core::ConfigManager::instance();
+                c.shutdown();
+                if (!prev.empty()) (void)c.initialize(prev.parent_path(), prev.filename().string());
+                std::error_code rmEc;
+                std::filesystem::remove_all(tmp, rmEc);
+            }
+        } guard{prevCfgPath, tempCfgDir};
+
+        cfg.shutdown();
+        ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+        cfg.set<std::string>("/general/theme", "light");
+        cfg.set<std::string>("/general/surfaceMaterial", "acrylic");
+
+        Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+        ASSERT_EQ(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf()), S_OK);
+        Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> dcRt;
+        const auto rtProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+        ASSERT_EQ(factory->CreateDCRenderTarget(&rtProps, dcRt.GetAddressOf()), S_OK);
+
+        constexpr int kW = 360;
+        constexpr int kH = 140;
+        cv::Mat darkBackdrop(kH, kW, CV_8UC4, cv::Scalar(24, 20, 18, 255));
+        darkBackdrop(cv::Rect(0, 0, kW / 2, kH)).setTo(cv::Scalar(220, 140, 60, 255)); // 左侧鲜亮彩底
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> blurBmp;
+        ASSERT_EQ(dcRt->CreateBitmap(
+            D2D1::SizeU(kW, kH), darkBackdrop.data, static_cast<UINT32>(darkBackdrop.step[0]),
+            D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
+            blurBmp.GetAddressOf()), S_OK);
+
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = kW;
+        bmi.bmiHeader.biHeight = -kH;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HDC screenDc = GetDC(nullptr);
+        HDC memDc = CreateCompatibleDC(screenDc);
+        HBITMAP bmp = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        ReleaseDC(nullptr, screenDc);
+        ASSERT_NE(memDc, nullptr);
+        ASSERT_NE(bmp, nullptr);
+        HGDIOBJ oldBmp = SelectObject(memDc, bmp);
+        RECT bindRc{0, 0, kW, kH};
+        ASSERT_EQ(dcRt->BindDC(memDc, &bindRc), S_OK);
+
+        dcRt->BeginDraw();
+        dcRt->Clear(D2D1::ColorF(18.0f / 255.0f, 20.0f / 255.0f, 24.0f / 255.0f, 1.0f));
+        const FloatingGlassBar::GlassBackdropContext ctx{
+            factory.Get(), blurBmp.Get(), D2D1::SizeF(static_cast<float>(kW), static_cast<float>(kH))};
+        const FloatingGlassBar::ScopedGlassBackdrop scope(&ctx);
+        const D2D1_RECT_F panelRc = D2D1::RectF(40.0f, 44.0f, 320.0f, 88.0f);
+        FloatingGlassBar::drawGlassPanel(dcRt.Get(), panelRc, 12.0f, /*isDark=*/false, 1.0f);
+        ASSERT_EQ(dcRt->EndDraw(), S_OK);
+        GdiFlush();
+
+        const cv::Mat out(kH, kW, CV_8UC4, bits);
+        // 浅色 acrylic 80%/76% 蒙版下，左侧彩底与右侧暗底在浮岛内部必须呈现显著透光色差
+        const cv::Vec4b leftGlass = out.at<cv::Vec4b>(66, 90);
+        const cv::Vec4b rightGlass = out.at<cv::Vec4b>(66, 260);
+        EXPECT_GE(std::abs(static_cast<int>(leftGlass[0]) - static_cast<int>(rightGlass[0])), 24);
+        // 面板顶边正外侧 1px 处（y=42, x=180）存在浅色模式柔白外微光环，亮于远处纯暗幕 (y=8, x=180)
+        const cv::Vec4b haloPx = out.at<cv::Vec4b>(42, 180);
+        const cv::Vec4b farDarkPx = out.at<cv::Vec4b>(8, 180);
+        EXPECT_GT(static_cast<int>(haloPx[0]) + haloPx[1] + haloPx[2],
+                  static_cast<int>(farDarkPx[0]) + farDarkPx[1] + farDarkPx[2] + 15);
+
+        SelectObject(memDc, oldBmp);
+        DeleteObject(bmp);
+        DeleteDC(memDc);
+    }
+
+    // 3. RecordingIndicator 预乘透明柔和阴影分层窗几何与 avoidanceRects 契约验证
+    {
+        auto& ind = RecordingIndicator::instance();
+        ind.shutdown();
+        ASSERT_TRUE(ind.initialize(GetModuleHandleW(nullptr)));
+        ind.setRecordingRegion(200, 160, 640, 420);
+        ind.show();
+
+        const auto rects = ind.avoidanceRects();
+        ASSERT_FALSE(rects.empty());
+        // 第一条（无倒计时时）即为控制条逻辑面板本体矩形，不包含外围透明阴影边距
+        const RECT panelRc = rects.front();
+        EXPECT_GT(panelRc.right - panelRc.left, 180);
+        EXPECT_GT(panelRc.bottom - panelRc.top, 30);
+
+        HWND indHwnd = FindWindowW(L"Tools3000_RecordingIndicator", nullptr);
+        ASSERT_NE(indHwnd, nullptr);
+        const LONG_PTR exStyle = GetWindowLongPtrW(indHwnd, GWL_EXSTYLE);
+        EXPECT_NE(exStyle & WS_EX_LAYERED, 0);
+        EXPECT_EQ(exStyle & WS_EX_TRANSPARENT, 0);
+        RECT winRc{};
+        ASSERT_TRUE(GetWindowRect(indHwnd, &winRc));
+        // 窗口实际物理尺寸必须大于逻辑面板尺寸（为外围预乘柔和投影留出透明缓冲带）
+        EXPECT_GT(winRc.right - winRc.left, panelRc.right - panelRc.left);
+        EXPECT_GT(winRc.bottom - winRc.top, panelRc.bottom - panelRc.top);
+
+        ind.hide();
+        ind.shutdown();
+    }
+}

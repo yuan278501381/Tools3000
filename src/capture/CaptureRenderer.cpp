@@ -459,6 +459,7 @@ bool CaptureRenderer::initialize(HWND hwnd, CaptureState& state, bool useLayered
     releaseWindowResources();
     m_hwnd = hwnd;
     m_useLayeredDcTarget = useLayeredPerPixelAlpha;
+    m_displayRefreshHz = renderer_detail::queryMonitorRefreshHz(hwnd);
     if (createRenderResources(state)) {
         createSharedHotBrushes();
         return true;
@@ -548,6 +549,9 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
     m_renderTarget.Reset();
     m_hwndRenderTarget.Reset();
     m_dcRenderTarget.Reset();
+    m_checkerTileBrush.Reset();
+    m_checkerTileBitmap.Reset();
+    m_checkerTileValid = false;
     m_activeBackendName.clear();
     m_firstPresentLogged = false;
 
@@ -751,6 +755,9 @@ void CaptureRenderer::releaseWindowResources() {
     m_dimBrush.Reset();
     m_screenBitmap.Reset();
     m_blurredBackdropBitmap.Reset();
+    m_checkerTileBrush.Reset();
+    m_checkerTileBitmap.Reset();
+    m_checkerTileValid = false;
     m_screenTiles.clear();
     m_screenTilesW = 0;
     m_screenTilesH = 0;
@@ -806,6 +813,9 @@ void CaptureRenderer::releaseWindowResources() {
     m_renderTarget.Reset();
     m_hwndRenderTarget.Reset();
     m_dcRenderTarget.Reset();
+    m_checkerTileBrush.Reset();
+    m_checkerTileBitmap.Reset();
+    m_checkerTileValid = false;
     m_activeBackendName.clear();
     m_firstPresentLogged = false;
     releaseLayeredSurface();
@@ -975,10 +985,14 @@ HRESULT CaptureRenderer::commitLayeredFrame(const CaptureState& state) noexcept 
 
     if (UpdateLayeredWindowIndirect(m_hwnd, &ulwi)) {
         m_layeredHasPresentedOnce = true;
+        m_lastPresentQpc = renderer_detail::queryQpcNow();
+        m_needsRender = false;
     } else {
         // 兜底回退标准 UpdateLayeredWindow（兼容精简虚拟显示驱动）
         if (UpdateLayeredWindow(m_hwnd, nullptr, &ptDst, &sz, m_layeredDc, &ptSrc, 0, &bf, ULW_ALPHA)) {
             m_layeredHasPresentedOnce = true;
+            m_lastPresentQpc = renderer_detail::queryQpcNow();
+            m_needsRender = false;
         }
     }
     return hr;
@@ -1028,38 +1042,78 @@ HRESULT CaptureRenderer::endAndPresentFrame(const CaptureState& state) noexcept 
     return hr;
 }
 
+ID2D1BitmapBrush* CaptureRenderer::ensureCheckerboardBrush(bool darkTheme) {
+    if (!m_renderTarget) return nullptr;
+    if (m_checkerTileValid && m_checkerTileBrush && m_checkerTileDark == darkTheme) {
+        return m_checkerTileBrush.Get();
+    }
+    if (modeless_canvas_expand::createCheckerboardBrush(
+            m_renderTarget.Get(), darkTheme, m_checkerTileBitmap, m_checkerTileBrush)) {
+        m_checkerTileDark = darkTheme;
+        m_checkerTileValid = true;
+        return m_checkerTileBrush.Get();
+    }
+    m_checkerTileValid = false;
+    return nullptr;
+}
+
 void CaptureRenderer::drawModelessPinBackdrop(const D2D1_RECT_F& selRect, CaptureState& state) {
     if (!m_renderTarget) return;
     const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
 
     // 1. 轻柔 360° 悬浮投影，让非模态编辑中的贴图在明/暗桌面背景上都具备精致层次感
+    //    拖拽调整选区期间自动收敛为 2 层轻柔投影，大幅削减软件 DCRenderTarget 填充像素，松手瞬间还原 7 层高定投影
     if (!state.beautyShell.enabled) {
         ComPtr<ID2D1SolidColorBrush> shBrush;
         m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.02f, 0.04f, 0.09f, 1.0f), shBrush.GetAddressOf());
         if (shBrush) {
             const float r = state.cornerRadius * scale;
-            const float maxSpread = 14.0f * scale;
-            const float maxDropY = 6.0f * scale;
-            constexpr int kSteps = 7;
-            for (int i = kSteps; i >= 1; --i) {
-                const float t = static_cast<float>(i) / static_cast<float>(kSteps);
-                const float spread = maxSpread * (t * t);
-                const float dropY = maxDropY * std::pow(t, 1.3f);
-                shBrush->SetOpacity((1.0f - t * 0.72f) * 0.055f);
-                const D2D1_ROUNDED_RECT sr = D2D1::RoundedRect(
-                    D2D1::RectF(
-                        selRect.left - spread,
-                        selRect.top + dropY - spread * 0.4f,
-                        selRect.right + spread,
-                        selRect.bottom + dropY + spread),
-                    r + spread,
-                    r + spread);
-                m_renderTarget->FillRoundedRectangle(sr, shBrush.Get());
+            if (state.isAdjustingSelection) {
+                struct FastShadowLayer {
+                    float spread;
+                    float dropY;
+                    float opacity;
+                };
+                const FastShadowLayer fastLayers[2] = {
+                    {10.0f * scale, 4.5f * scale, 0.055f},
+                    {3.5f * scale,  1.8f * scale, 0.105f},
+                };
+                for (const auto& fl : fastLayers) {
+                    shBrush->SetOpacity(fl.opacity);
+                    const D2D1_ROUNDED_RECT sr = D2D1::RoundedRect(
+                        D2D1::RectF(
+                            selRect.left - fl.spread,
+                            selRect.top + fl.dropY - fl.spread * 0.4f,
+                            selRect.right + fl.spread,
+                            selRect.bottom + fl.dropY + fl.spread),
+                        r + fl.spread,
+                        r + fl.spread);
+                    m_renderTarget->FillRoundedRectangle(sr, shBrush.Get());
+                }
+            } else {
+                const float maxSpread = 14.0f * scale;
+                const float maxDropY = 6.0f * scale;
+                constexpr int kSteps = 7;
+                for (int i = kSteps; i >= 1; --i) {
+                    const float t = static_cast<float>(i) / static_cast<float>(kSteps);
+                    const float spread = maxSpread * (t * t);
+                    const float dropY = maxDropY * std::pow(t, 1.3f);
+                    shBrush->SetOpacity((1.0f - t * 0.72f) * 0.055f);
+                    const D2D1_ROUNDED_RECT sr = D2D1::RoundedRect(
+                        D2D1::RectF(
+                            selRect.left - spread,
+                            selRect.top + dropY - spread * 0.4f,
+                            selRect.right + spread,
+                            selRect.bottom + dropY + spread),
+                        r + spread,
+                        r + spread);
+                    m_renderTarget->FillRoundedRectangle(sr, shBrush.Get());
+                }
             }
         }
     }
 
-    // 2. 外扩透明区域或透明原图：先铺世界坐标对齐的精致浅/深透明棋盘格底纹，再 1:1 绘制原图
+    // 2. 外扩透明区域或透明原图：1 次 Draw Call 平铺 20×20 世界坐标对齐棋盘格底纹，再 1:1 绘制原图
     if (!state.beautyShell.enabled && hasScreenContent()) {
         const cv::Rect selCv(
             static_cast<int>(std::round(selRect.left)),
@@ -1069,12 +1123,18 @@ void CaptureRenderer::drawModelessPinBackdrop(const D2D1_RECT_F& selRect, Captur
         const auto pl = modeless_canvas_expand::computeExpandedCanvasPlacement(
             state.pinEditOrigin, state.pinEditBaseImage.cols, state.pinEditBaseImage.rows, selCv);
         const bool needsChecker =
-            pl.isExpanded || modeless_canvas_expand::imageHasTransparency(state.pinEditBaseImage);
+            pl.isExpanded || modeless_canvas_expand::cachedPinEditBaseHasAlpha(state);
         if (needsChecker) {
-            modeless_canvas_expand::drawD2DCheckerboardBackdrop(
-                m_renderTarget.Get(), m_d2dFactory.Get(), selRect, state.cornerRadius * scale, m_cachedHudDark);
-            // O(1) 探针守卫：若 MarkupEngine 预览底图被常规路径重置为纯黑外扩区，立即同步回棋盘格底图防遮盖
-            if (state.markup.elementCount() > 0 && state.markup.hasBaseImage() &&
+            if (auto* checkerBrush = ensureCheckerboardBrush(m_cachedHudDark)) {
+                modeless_canvas_expand::drawD2DCheckerboardBackdropWithBrush(
+                    m_renderTarget.Get(), checkerBrush, selRect, state.cornerRadius * scale);
+            } else {
+                modeless_canvas_expand::drawD2DCheckerboardBackdrop(
+                    m_renderTarget.Get(), m_d2dFactory.Get(), selRect, state.cornerRadius * scale, m_cachedHudDark);
+            }
+            // O(1) 探针守卫（拖拽调整选区期间严格跳过，杜绝把拖拽热路径打回 CPU 全图棋盘格重建！）
+            if (!state.isAdjustingSelection &&
+                state.markup.elementCount() > 0 && state.markup.hasBaseImage() &&
                 state.markup.baseWidth() == selCv.width && state.markup.baseHeight() == selCv.height) {
                 bool baseMismatch = (state.markupBaseRect != selCv);
                 if (!baseMismatch && pl.isExpanded && state.markup.getBaseImage().type() == CV_8UC3) {
@@ -1520,8 +1580,9 @@ void CaptureRenderer::rebuildBlurredBackdropBitmap(const cv::Mat& bgra) {
         return;
     }
 
-    // 降采样至长边 <= 960px（4K 仅 ~2MB 显存）再做分离高斯模糊（等效原图 ~36px 丝滑毛玻璃），
-    // 单次耗时约 1.5ms，换取全截屏浮层 60FPS 零延迟真实背景玻璃折射。
+    // 降采样至长边 <= 960px（4K 仅 ~2MB 显存）再做苹果/Fluent 2 级柔和通透分离高斯模糊
+    // （等效原图 ~18~22px 丝滑光学毛玻璃）并叠加 1.18x 线性亮度混合色彩饱和度提振 (Vibrancy)，
+    // 0 额外分配、耗时 <1ms，使浅色毛玻璃压在深色或彩色背景上既透光流动又不发脏灰。
     constexpr int kMaxBackdropDim = 960;
     const int longEdge = (std::max)(bgra.cols, bgra.rows);
     const double ratio = (longEdge > kMaxBackdropDim)
@@ -1538,10 +1599,24 @@ void CaptureRenderer::rebuildBlurredBackdropBitmap(const cv::Mat& bgra) {
     }
 
     cv::Mat blurred;
-    const double sigma = std::clamp(static_cast<double>((std::max)(dstW, dstH)) * 0.010, 6.0, 10.5);
+    const double sigma = std::clamp(static_cast<double>((std::max)(dstW, dstH)) * 0.0052, 3.2, 5.4);
     cv::GaussianBlur(small, blurred, cv::Size(0, 0), sigma, sigma, cv::BORDER_REPLICATE);
     if (!blurred.isContinuous()) {
         blurred = blurred.clone();
+    }
+
+    constexpr float kVibrancy = 1.18f;
+    for (int y = 0; y < blurred.rows; ++y) {
+        uint8_t* p = blurred.ptr<uint8_t>(y);
+        for (int x = 0; x < blurred.cols; ++x, p += 4) {
+            const float b = static_cast<float>(p[0]);
+            const float g = static_cast<float>(p[1]);
+            const float r = static_cast<float>(p[2]);
+            const float luma = 0.0722f * b + 0.7152f * g + 0.2126f * r;
+            p[0] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (b - luma) * kVibrancy + 0.5f), 0, 255));
+            p[1] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (g - luma) * kVibrancy + 0.5f), 0, 255));
+            p[2] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (r - luma) * kVibrancy + 0.5f), 0, 255));
+        }
     }
 
     const auto props = D2D1::BitmapProperties(
@@ -1557,6 +1632,9 @@ void CaptureRenderer::rebuildBlurredBackdropBitmap(const cv::Mat& bgra) {
 bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
     m_screenBitmap.Reset();
     m_blurredBackdropBitmap.Reset();
+    m_checkerTileBrush.Reset();
+    m_checkerTileBitmap.Reset();
+    m_checkerTileValid = false;
     m_screenTiles.clear();
     m_screenTilesW = 0;
     m_screenTilesH = 0;
@@ -1624,6 +1702,21 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
         }
     }
 
+    auto rebuildBackdropForUploaded = [&]() {
+        if (m_useLayeredDcTarget) return;
+        if (!uploadFullDocument) {
+            rebuildBlurredBackdropBitmap(bgra);
+            return;
+        }
+        // 长图精修工作台：用视口可见顶区域快速生成一张轻量毛玻璃底图，让长图顶栏/缩略图舱/工具栏同样享有柔和玻璃质感
+        const auto canvasSz = logicalCanvasSize();
+        const int cropW = (std::min)(bgra.cols, (std::max)(1920, static_cast<int>(std::ceil(canvasSz.width))));
+        const int cropH = (std::min)(bgra.rows, (std::max)(1080, static_cast<int>(std::ceil(canvasSz.height))));
+        if (cropW >= 4 && cropH >= 4) {
+            rebuildBlurredBackdropBitmap(bgra(cv::Rect(0, 0, cropW, cropH)));
+        }
+    };
+
     // 单纹理快路径优先：屏幕宽高 <= safeMaxBmp（如双 2K/4K <= 16384）时直接单纹理创建 m_screenBitmap，
     // 跳过 rebuildBitmapTiles，彻底消灭首帧双倍上传与常驻冗余 GPU 瓦片纹理；仅超限巨幕或失败时才启用瓦片流。
     const UINT32 hwMaxSize = m_renderTarget->GetMaximumBitmapSize();
@@ -1639,9 +1732,7 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
             m_screenTiles.clear();
             m_screenTilesW = bgra.cols;
             m_screenTilesH = bgra.rows;
-            if (!m_useLayeredDcTarget && !uploadFullDocument) {
-                rebuildBlurredBackdropBitmap(bgra);
-            }
+            rebuildBackdropForUploaded();
             if (!m_viewports.empty()) {
                 markAllViewportsDirty();
             }
@@ -1656,9 +1747,7 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
         return false;
     }
 
-    if (!m_useLayeredDcTarget && !uploadFullDocument) {
-        rebuildBlurredBackdropBitmap(bgra);
-    }
+    rebuildBackdropForUploaded();
     if (!m_viewports.empty()) {
         markAllViewportsDirty();
     }

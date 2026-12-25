@@ -18,6 +18,43 @@ const AUTO_THEME_FETCHED_FLAG: &str = "auto_theme_initial_fetched";
 const AUTO_THEME_EXPANDED_FLAG: &str = "gen_auto_theme_open";
 const AUTO_THEME_CITY_PICKER_FLAG: &str = "gen_auto_theme_city_picker_open";
 const AUTO_THEME_APPLYING_FLAG: &str = "gen_auto_theme_applying";
+pub(super) const PERSONALIZE_REGISTRY_DISPLAY_PATH: &str =
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+/// 待确认的自动深浅色 Windows 系统注册表操作类型
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::views) enum AutoThemeRegistryConfirmAction {
+    /// 开启总开关（当前选定范围为 system_and_apps 或 apps_only）
+    EnableWithScope { scope: String },
+    /// 已开启状态下将范围切换至 system_and_apps 或 apps_only
+    SwitchScopeWhileEnabled { scope: String },
+    /// 点击「立即应用当前时段」（当前选定范围为 system_and_apps 或 apps_only）
+    ApplyNow { scope: String },
+}
+
+/// 显式修改 Windows 注册表确认弹窗状态载荷
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::views) struct AutoThemeRegistryConfirmModalState {
+    pub action: AutoThemeRegistryConfirmAction,
+    pub target_scope: String,
+    pub color_prevalence_active: bool,
+}
+
+/// 判断给定生效范围是否会写入 Windows Personalize 注册表
+pub(crate) fn scope_writes_windows_registry(scope: &str) -> bool {
+    matches!(
+        scope.trim().to_ascii_lowercase().as_str(),
+        "system_and_apps" | "apps_only"
+    )
+}
+
+/// 判断操作是否需要弹出显式确认框拦截注册表修改
+pub(crate) fn needs_system_registry_confirmation(
+    target_scope: &str,
+    system_registry_confirmed: bool,
+) -> bool {
+    scope_writes_windows_registry(target_scope) && !system_registry_confirmed
+}
 
 const MIN_SUN_OFFSET_MIN: i32 = -60;
 const MAX_SUN_OFFSET_MIN: i32 = 60;
@@ -94,8 +131,9 @@ pub(crate) struct AutoThemeViewState {
     pub longitude: f64,
     pub sunrise_offset_min: i32,
     pub sunset_offset_min: i32,
-    pub scope: String, // "system_and_apps" | "apps_only" | "tools3000_only"
+    pub scope: String, // "tools3000_only" | "apps_only" | "system_and_apps"
     pub defer_in_fullscreen: bool,
+    pub system_registry_confirmed: bool,
     pub effective_desired_dark: bool,
     pub today_sunrise: String,
     pub today_sunset: String,
@@ -104,6 +142,14 @@ pub(crate) struct AutoThemeViewState {
     pub polar_day_or_night: bool,
     pub deferred_by_fullscreen: bool,
     pub last_applied_dark: Option<bool>,
+    pub current_system_apps_light: Option<bool>,
+    pub current_system_shell_light: Option<bool>,
+    pub current_system_color_prevalence: Option<bool>,
+    pub has_pre_enable_snapshot: bool,
+    pub restored_previous_theme: bool,
+    pub restored_apps_light: Option<bool>,
+    pub restored_system_light: Option<bool>,
+    pub restored_color_prevalence: Option<bool>,
 }
 
 impl Default for AutoThemeViewState {
@@ -118,8 +164,9 @@ impl Default for AutoThemeViewState {
             longitude: 116.4074,
             sunrise_offset_min: 0,
             sunset_offset_min: 0,
-            scope: "system_and_apps".to_string(),
+            scope: "tools3000_only".to_string(),
             defer_in_fullscreen: true,
+            system_registry_confirmed: false,
             effective_desired_dark: false,
             today_sunrise: String::new(),
             today_sunset: String::new(),
@@ -128,6 +175,14 @@ impl Default for AutoThemeViewState {
             polar_day_or_night: false,
             deferred_by_fullscreen: false,
             last_applied_dark: None,
+            current_system_apps_light: None,
+            current_system_shell_light: None,
+            current_system_color_prevalence: None,
+            has_pre_enable_snapshot: false,
+            restored_previous_theme: false,
+            restored_apps_light: None,
+            restored_system_light: None,
+            restored_color_prevalence: None,
         }
     }
 }
@@ -256,15 +311,19 @@ pub(crate) fn parse_auto_theme_state(raw: &Value) -> AutoThemeViewState {
         .map(|s| s.trim().to_ascii_lowercase())
         .as_deref()
     {
+        Some("system_and_apps") => "system_and_apps".to_string(),
         Some("apps_only") => "apps_only".to_string(),
-        Some("tools3000_only") => "tools3000_only".to_string(),
-        _ => "system_and_apps".to_string(),
+        _ => "tools3000_only".to_string(),
     };
 
     let defer_in_fullscreen = raw
         .get("deferInFullscreen")
         .and_then(Value::as_bool)
         .unwrap_or(def.defer_in_fullscreen);
+    let system_registry_confirmed = raw
+        .get("systemRegistryConfirmed")
+        .and_then(Value::as_bool)
+        .unwrap_or(def.system_registry_confirmed);
     let effective_desired_dark = raw
         .get("effectiveDesiredDark")
         .and_then(Value::as_bool)
@@ -310,6 +369,24 @@ pub(crate) fn parse_auto_theme_state(raw: &Value) -> AutoThemeViewState {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let last_applied_dark = raw.get("lastAppliedDark").and_then(Value::as_bool);
+    let current_system_apps_light = raw.get("currentSystemAppsLight").and_then(Value::as_bool);
+    let current_system_shell_light = raw.get("currentSystemShellLight").and_then(Value::as_bool);
+    let current_system_color_prevalence = raw
+        .get("currentSystemColorPrevalence")
+        .and_then(Value::as_bool);
+    let has_pre_enable_snapshot = raw
+        .get("hasPreEnableSnapshot")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let restored_previous_theme = raw
+        .get("restoredPreviousTheme")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let restored_apps_light = raw.get("restoredAppsLight").and_then(Value::as_bool);
+    let restored_system_light = raw.get("restoredSystemLight").and_then(Value::as_bool);
+    let restored_color_prevalence = raw
+        .get("restoredColorPrevalence")
+        .and_then(Value::as_bool);
 
     AutoThemeViewState {
         enabled,
@@ -323,6 +400,7 @@ pub(crate) fn parse_auto_theme_state(raw: &Value) -> AutoThemeViewState {
         sunset_offset_min,
         scope,
         defer_in_fullscreen,
+        system_registry_confirmed,
         effective_desired_dark,
         today_sunrise,
         today_sunset,
@@ -331,7 +409,92 @@ pub(crate) fn parse_auto_theme_state(raw: &Value) -> AutoThemeViewState {
         polar_day_or_night,
         deferred_by_fullscreen,
         last_applied_dark,
+        current_system_apps_light,
+        current_system_shell_light,
+        current_system_color_prevalence,
+        has_pre_enable_snapshot,
+        restored_previous_theme,
+        restored_apps_light,
+        restored_system_light,
+        restored_color_prevalence,
     }
+}
+
+/// 将主题明暗布尔值映射为当前语种的浅色/深色/未知标签
+fn localized_theme_polarity_label(is_light: Option<bool>) -> String {
+    match is_light {
+        Some(true) => i18n::tr_zh_str("浅色"),
+        Some(false) => i18n::tr_zh_str("深色"),
+        None => i18n::tr_zh_str("未知"),
+    }
+}
+
+/// 格式化当前 Windows 系统真实主题只读状态行（双轨透明呈现：应用、任务栏与主题色状态）
+pub(crate) fn format_current_system_theme_status(
+    apps_light: Option<bool>,
+    shell_light: Option<bool>,
+    color_prevalence: Option<bool>,
+) -> Option<String> {
+    if apps_light.is_none() && shell_light.is_none() {
+        return None;
+    }
+    let apps_label = localized_theme_polarity_label(apps_light);
+    let shell_label = localized_theme_polarity_label(shell_light);
+    if color_prevalence == Some(true) {
+        return Some(i18n::tr_zh_fmt_str(
+            "当前系统主题：应用 {{apps}} · 任务栏 {{shell}}（已开启主题色）",
+            &[
+                ("apps", apps_label.as_str()),
+                ("shell", shell_label.as_str()),
+            ],
+        ));
+    }
+    Some(i18n::tr_zh_fmt_str(
+        "当前系统主题：应用 {{apps}} · 任务栏 {{shell}}",
+        &[
+            ("apps", apps_label.as_str()),
+            ("shell", shell_label.as_str()),
+        ],
+    ))
+}
+
+/// 根据开启/关闭总开关 RPC 回包生成精准 Toast 反馈（关闭且触发快照回滚时提示恢复结果）
+pub(crate) fn format_auto_theme_toggle_toast(next_enabled: bool, resp: &Value) -> String {
+    if next_enabled {
+        return i18n::tr_zh_str("已启用自动深浅色切换");
+    }
+    let restored = resp
+        .get("restoredPreviousTheme")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !restored {
+        return i18n::tr_zh_str("已关闭自动深浅色切换");
+    }
+    match resp.get("restoredAppsLight").and_then(Value::as_bool) {
+        Some(true) => i18n::tr_zh_str("已关闭自动深浅色切换，并已恢复开启前的浅色主题"),
+        Some(false) => i18n::tr_zh_str("已关闭自动深浅色切换，并已恢复开启前的深色主题"),
+        None => i18n::tr_zh_str("已关闭自动深浅色切换，并已恢复开启前的主题"),
+    }
+}
+
+/// 判断切回 `tools3000_only` 且发生 Windows 主题还原时的精准提示文案
+pub(crate) fn format_scope_switch_restore_toast(
+    target_scope: Option<&str>,
+    resp: &Value,
+) -> Option<String> {
+    let is_t3k_only = target_scope
+        .map(|s| s.eq_ignore_ascii_case("tools3000_only"))
+        .unwrap_or(false);
+    let restored = resp
+        .get("restoredPreviousTheme")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if is_t3k_only && restored {
+        return Some(i18n::tr_zh_str(
+            "已切回「仅 Tools3000」，并已恢复开启前的 Windows 主题",
+        ));
+    }
+    None
 }
 
 /// 生成折叠行右侧实时状态摘要徽章文案
@@ -393,6 +556,44 @@ impl SettingsAppView {
     fn consume_auto_theme_state_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(incoming) = self.domains.remove(AUTO_THEME_DOMAIN_CHANNEL) {
             self.ui_flags.remove(AUTO_THEME_APPLYING_FLAG);
+            let requires_confirm = incoming
+                .get("requiresRegistryConfirmation")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if requires_confirm {
+                // 后端硬门禁兜底拦截：先同步后端真实未启用状态撤销任何陈旧前端显示，再自动弹出显式确认弹窗
+                let parsed = parse_auto_theme_state(&incoming);
+                self.sync_auto_theme_inputs_from_state(&parsed, window, cx);
+                let requested_scope = incoming
+                    .get("requestedScope")
+                    .and_then(Value::as_str)
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| parsed.scope.clone());
+                let pending_kind = incoming
+                    .get("_pendingConfirmKind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("enable");
+                let action = match pending_kind {
+                    "apply_now" => AutoThemeRegistryConfirmAction::ApplyNow {
+                        scope: requested_scope.clone(),
+                    },
+                    "switch_scope" => AutoThemeRegistryConfirmAction::SwitchScopeWhileEnabled {
+                        scope: requested_scope.clone(),
+                    },
+                    _ => AutoThemeRegistryConfirmAction::EnableWithScope {
+                        scope: requested_scope.clone(),
+                    },
+                };
+                self.ui_values
+                    .insert(AUTO_THEME_UI_KEY.to_string(), incoming);
+                self.open_auto_theme_registry_confirm_modal(
+                    action,
+                    requested_scope,
+                    parsed.current_system_color_prevalence == Some(true),
+                    cx,
+                );
+                return;
+            }
             if incoming
                 .get("success")
                 .and_then(Value::as_bool)
@@ -400,6 +601,27 @@ impl SettingsAppView {
             {
                 let parsed = parse_auto_theme_state(&incoming);
                 self.sync_auto_theme_inputs_from_state(&parsed, window, cx);
+                // 若当前应用外观为「跟随系统」，按后端最新系统应用主题实时同步调色板（无需刷新整页）
+                if self.theme_mode == "system" {
+                    if let Some(apps_light) = parsed.current_system_apps_light {
+                        let expected_dark = !apps_light;
+                        if self.dark != expected_dark {
+                            self.dark = expected_dark;
+                            crate::apply_gpui_theme(self.dark, &self.accent, Some(window), cx);
+                        }
+                    }
+                }
+                // tools3000_only 发生切换或关闭回滚时，增量刷新常规外观字段以同步主题卡片高亮
+                let changed = incoming
+                    .get("changed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if parsed.scope == "tools3000_only"
+                    && (changed || parsed.restored_previous_theme)
+                    && is_ipc_connected()
+                {
+                    self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
+                }
                 self.ui_values
                     .insert(AUTO_THEME_UI_KEY.to_string(), incoming);
             }
@@ -442,20 +664,40 @@ impl SettingsAppView {
     }
 
     /// 提交自动深浅色配置补丁至后端 `general.updateAutoThemeSettings`
-    fn submit_auto_theme_patch(
+    pub(super) fn submit_auto_theme_patch(
         &mut self,
         patch: Value,
         success_toast: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let toggled_enabled = patch.get("enabled").and_then(Value::as_bool);
+        let patched_scope = patch
+            .get("scope")
+            .and_then(Value::as_str)
+            .map(|s| s.to_string());
+        let confirm_flag = patch
+            .get("confirmSystemRegistry")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let pending_confirm_kind = if toggled_enabled == Some(true) {
+            "enable"
+        } else {
+            "switch_scope"
+        };
+
         let entry = self
             .ui_values
             .entry(AUTO_THEME_UI_KEY.to_string())
             .or_insert_with(|| json!({}));
         apply_optimistic_patch(entry, &patch);
+        if confirm_flag {
+            apply_optimistic_patch(entry, &json!({ "systemRegistryConfirmed": true }));
+        }
 
         if !is_ipc_connected() {
-            if let Some(msg) = success_toast {
+            if let Some(msg) = success_toast.or_else(|| {
+                toggled_enabled.map(|next| format_auto_theme_toggle_toast(next, &json!({})))
+            }) {
                 self.toast_text = Some((msg, false));
             }
             cx.notify();
@@ -469,19 +711,40 @@ impl SettingsAppView {
             "settings",
             "general.updateAutoThemeSettings",
             patch,
-            move |val| {
+            move |mut val| {
                 let ok = val
                     .get("success")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let requires_confirm = val
+                    .get("requiresRegistryConfirmation")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if ok {
+                    let resolved_toast = success_toast
+                        .or_else(|| {
+                            toggled_enabled.map(|next| format_auto_theme_toggle_toast(next, &val))
+                        })
+                        .or_else(|| {
+                            format_scope_switch_restore_toast(patched_scope.as_deref(), &val)
+                        });
                     if let Ok(mut g) = q_dom.lock() {
                         g.push((AUTO_THEME_DOMAIN_CHANNEL.to_string(), val));
                     }
-                    if let Some(msg) = success_toast {
+                    if let Some(msg) = resolved_toast {
                         if let Ok(mut g) = q_toast.lock() {
                             g.push((msg, false));
                         }
+                    }
+                } else if requires_confirm {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "_pendingConfirmKind".to_string(),
+                            json!(pending_confirm_kind),
+                        );
+                    }
+                    if let Ok(mut g) = q_dom.lock() {
+                        g.push((AUTO_THEME_DOMAIN_CHANNEL.to_string(), val));
                     }
                 } else {
                     let err_raw = val
@@ -500,7 +763,44 @@ impl SettingsAppView {
 
     /// 触发「立即应用当前时段」测试 RPC (`general.applyAutoThemeNow`)
     fn trigger_apply_auto_theme_now(&mut self, cx: &mut Context<Self>) {
+        let state = self
+            .ui_values
+            .get(AUTO_THEME_UI_KEY)
+            .map(parse_auto_theme_state)
+            .unwrap_or_default();
+        if needs_system_registry_confirmation(&state.scope, state.system_registry_confirmed) {
+            self.open_auto_theme_registry_confirm_modal(
+                AutoThemeRegistryConfirmAction::ApplyNow {
+                    scope: state.scope.clone(),
+                },
+                state.scope,
+                state.current_system_color_prevalence == Some(true),
+                cx,
+            );
+            return;
+        }
+        self.trigger_apply_auto_theme_now_with_options(None, false, cx);
+    }
+
+    pub(super) fn trigger_apply_auto_theme_now_with_options(
+        &mut self,
+        scope_override: Option<String>,
+        confirm_system_registry: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !is_ipc_connected() {
+            if confirm_system_registry || scope_override.is_some() {
+                let entry = self
+                    .ui_values
+                    .entry(AUTO_THEME_UI_KEY.to_string())
+                    .or_insert_with(|| json!({}));
+                if confirm_system_registry {
+                    apply_optimistic_patch(entry, &json!({ "systemRegistryConfirmed": true }));
+                }
+                if let Some(sc) = scope_override {
+                    apply_optimistic_patch(entry, &json!({ "scope": sc }));
+                }
+            }
             self.toast_text = Some((
                 i18n::tr_zh_str("当前为独立预览模式，请通过主程序打开以实际应用系统主题"),
                 true,
@@ -519,16 +819,28 @@ impl SettingsAppView {
         self.ui_flags
             .insert(AUTO_THEME_APPLYING_FLAG.to_string(), true);
 
+        let mut payload = json!({});
+        if confirm_system_registry {
+            payload["confirmSystemRegistry"] = json!(true);
+        }
+        if let Some(sc) = scope_override {
+            payload["scope"] = json!(sc);
+        }
+
         let q_dom = self.pending_domain_updates.clone();
         let q_toast = self.pending_toasts.clone();
         let dirty = self.async_dirty.clone();
         call_rpc(
             "settings",
             "general.applyAutoThemeNow",
-            json!({}),
-            move |val| {
+            payload,
+            move |mut val| {
                 let ok = val
                     .get("success")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let requires_confirm = val
+                    .get("requiresRegistryConfirmation")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 if ok {
@@ -556,6 +868,13 @@ impl SettingsAppView {
                     }
                     if let Ok(mut g) = q_toast.lock() {
                         g.push((toast, false));
+                    }
+                } else if requires_confirm {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("_pendingConfirmKind".to_string(), json!("apply_now"));
+                    }
+                    if let Ok(mut g) = q_dom.lock() {
+                        g.push((AUTO_THEME_DOMAIN_CHANNEL.to_string(), val));
                     }
                 } else {
                     let err_raw = val
@@ -747,14 +1066,31 @@ impl SettingsAppView {
                                     .checked(state.enabled)
                                     .on_change(cx.listener(|this, checked, _, cx| {
                                         let next_enabled = *checked;
-                                        let msg = if next_enabled {
-                                            i18n::tr_zh_str("已启用自动深浅色切换")
-                                        } else {
-                                            i18n::tr_zh_str("已关闭自动深浅色切换")
-                                        };
+                                        if next_enabled {
+                                            let cur = this
+                                                .ui_values
+                                                .get(AUTO_THEME_UI_KEY)
+                                                .map(parse_auto_theme_state)
+                                                .unwrap_or_default();
+                                            if needs_system_registry_confirmation(
+                                                &cur.scope,
+                                                cur.system_registry_confirmed,
+                                            ) {
+                                                this.open_auto_theme_registry_confirm_modal(
+                                                    AutoThemeRegistryConfirmAction::EnableWithScope {
+                                                        scope: cur.scope.clone(),
+                                                    },
+                                                    cur.scope,
+                                                    cur.current_system_color_prevalence
+                                                        == Some(true),
+                                                    cx,
+                                                );
+                                                return;
+                                            }
+                                        }
                                         this.submit_auto_theme_patch(
                                             json!({ "enabled": next_enabled }),
-                                            Some(msg),
+                                            None,
                                             cx,
                                         );
                                     })),
@@ -1515,15 +1851,15 @@ impl SettingsAppView {
                             .flex_wrap()
                             .child(
                                 segmented_item(
-                                    "auto-theme-scope-sys-apps",
-                                    i18n::tr_zh_str("系统任务栏与应用"),
-                                    state.scope == "system_and_apps",
+                                    "auto-theme-scope-t3k",
+                                    i18n::tr_zh_str("仅 Tools3000"),
+                                    state.scope == "tools3000_only",
                                     26.0,
                                     pal,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.submit_auto_theme_patch(
-                                        json!({ "scope": "system_and_apps" }),
+                                        json!({ "scope": "tools3000_only" }),
                                         None,
                                         cx,
                                     );
@@ -1538,6 +1874,27 @@ impl SettingsAppView {
                                     pal,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    let cur = this
+                                        .ui_values
+                                        .get(AUTO_THEME_UI_KEY)
+                                        .map(parse_auto_theme_state)
+                                        .unwrap_or_default();
+                                    if cur.enabled
+                                        && needs_system_registry_confirmation(
+                                            "apps_only",
+                                            cur.system_registry_confirmed,
+                                        )
+                                    {
+                                        this.open_auto_theme_registry_confirm_modal(
+                                            AutoThemeRegistryConfirmAction::SwitchScopeWhileEnabled {
+                                                scope: "apps_only".to_string(),
+                                            },
+                                            "apps_only".to_string(),
+                                            cur.current_system_color_prevalence == Some(true),
+                                            cx,
+                                        );
+                                        return;
+                                    }
                                     this.submit_auto_theme_patch(
                                         json!({ "scope": "apps_only" }),
                                         None,
@@ -1547,21 +1904,83 @@ impl SettingsAppView {
                             )
                             .child(
                                 segmented_item(
-                                    "auto-theme-scope-t3k",
-                                    i18n::tr_zh_str("仅 Tools3000"),
-                                    state.scope == "tools3000_only",
+                                    "auto-theme-scope-sys-apps",
+                                    i18n::tr_zh_str("系统任务栏与应用"),
+                                    state.scope == "system_and_apps",
                                     26.0,
                                     pal,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    let cur = this
+                                        .ui_values
+                                        .get(AUTO_THEME_UI_KEY)
+                                        .map(parse_auto_theme_state)
+                                        .unwrap_or_default();
+                                    if cur.enabled
+                                        && needs_system_registry_confirmation(
+                                            "system_and_apps",
+                                            cur.system_registry_confirmed,
+                                        )
+                                    {
+                                        this.open_auto_theme_registry_confirm_modal(
+                                            AutoThemeRegistryConfirmAction::SwitchScopeWhileEnabled {
+                                                scope: "system_and_apps".to_string(),
+                                            },
+                                            "system_and_apps".to_string(),
+                                            cur.current_system_color_prevalence == Some(true),
+                                            cx,
+                                        );
+                                        return;
+                                    }
                                     this.submit_auto_theme_patch(
-                                        json!({ "scope": "tools3000_only" }),
+                                        json!({ "scope": "system_and_apps" }),
                                         None,
                                         cx,
                                     );
                                 })),
                             ),
                     ),
+            )
+            .when_some(
+                format_current_system_theme_status(
+                    state.current_system_apps_light,
+                    state.current_system_shell_light,
+                    state.current_system_color_prevalence,
+                ),
+                |parent, status_line| {
+                    parent.child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(
+                                lucide_svg("monitor", 13.0)
+                                    .flex_shrink_0()
+                                    .text_color(pal.text_secondary),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_start_dir()
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_CAPTION,
+                                    ))
+                                    .line_height(crate::typography::lh_caption_px())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(status_line),
+                            ),
+                    )
+                },
             )
             .child(flat_divider(pal))
             // ── 5. 全屏避让开关 + 立即应用当前时段按钮 ───────────────────────
@@ -1708,7 +2127,8 @@ mod tests {
         assert_eq!(def.light_time, "07:00");
         assert_eq!(def.dark_time, "19:00");
         assert_eq!(def.city_id, "beijing");
-        assert_eq!(def.scope, "system_and_apps");
+        assert_eq!(def.scope, "tools3000_only");
+        assert!(!def.system_registry_confirmed);
         assert!(def.defer_in_fullscreen);
         assert_eq!(format_auto_theme_summary_badge(&def), "已关闭");
 
@@ -1736,7 +2156,6 @@ mod tests {
         let badge = format_auto_theme_summary_badge(&sun_on);
         assert!(badge.contains("06:12") && badge.contains("17:45"));
 
-        // 极昼/极夜回退摘要
         let polar = parse_auto_theme_state(&json!({
             "enabled": true,
             "mode": "sun",
@@ -1747,7 +2166,6 @@ mod tests {
         let polar_badge = format_auto_theme_summary_badge(&polar);
         assert!(polar_badge.contains("08:00") && polar_badge.contains("20:00"));
 
-        // 全屏延后摘要
         let deferred = parse_auto_theme_state(&json!({
             "enabled": true,
             "deferredByFullscreen": true
@@ -1777,5 +2195,102 @@ mod tests {
         assert_eq!(base["enabled"], json!(true));
         assert_eq!(base["mode"], json!("schedule"));
         assert_eq!(base["scope"], json!("tools3000_only"));
+    }
+
+    #[test]
+    fn parse_system_theme_probes_status_line_and_restore_toasts() {
+        let parsed = parse_auto_theme_state(&json!({
+            "enabled": false,
+            "systemRegistryConfirmed": true,
+            "currentSystemAppsLight": true,
+            "currentSystemShellLight": false,
+            "currentSystemColorPrevalence": true,
+            "hasPreEnableSnapshot": false,
+            "restoredPreviousTheme": true,
+            "restoredAppsLight": true,
+            "restoredSystemLight": null,
+            "restoredColorPrevalence": true
+        }));
+        assert!(parsed.system_registry_confirmed);
+        assert_eq!(parsed.current_system_apps_light, Some(true));
+        assert_eq!(parsed.current_system_shell_light, Some(false));
+        assert_eq!(parsed.current_system_color_prevalence, Some(true));
+        assert!(!parsed.has_pre_enable_snapshot);
+        assert!(parsed.restored_previous_theme);
+        assert_eq!(parsed.restored_apps_light, Some(true));
+        assert_eq!(parsed.restored_system_light, None);
+        assert_eq!(parsed.restored_color_prevalence, Some(true));
+
+        assert!(!scope_writes_windows_registry("tools3000_only"));
+        assert!(scope_writes_windows_registry("apps_only"));
+        assert!(scope_writes_windows_registry("system_and_apps"));
+        assert!(!needs_system_registry_confirmation("tools3000_only", false));
+        assert!(needs_system_registry_confirmation("apps_only", false));
+        assert!(needs_system_registry_confirmation("system_and_apps", false));
+        assert!(!needs_system_registry_confirmation("apps_only", true));
+        assert!(!needs_system_registry_confirmation("system_and_apps", true));
+
+        assert_eq!(format_current_system_theme_status(None, None, None), None);
+        assert_eq!(
+            format_current_system_theme_status(Some(true), Some(false), Some(false)).as_deref(),
+            Some("当前系统主题：应用 浅色 · 任务栏 深色")
+        );
+        assert_eq!(
+            format_current_system_theme_status(Some(true), Some(false), Some(true)).as_deref(),
+            Some("当前系统主题：应用 浅色 · 任务栏 深色（已开启主题色）")
+        );
+        assert_eq!(
+            format_current_system_theme_status(Some(false), Some(false), None).as_deref(),
+            Some("当前系统主题：应用 深色 · 任务栏 深色")
+        );
+        assert_eq!(
+            format_current_system_theme_status(Some(true), None, None).as_deref(),
+            Some("当前系统主题：应用 浅色 · 任务栏 未知")
+        );
+
+        assert_eq!(
+            format_auto_theme_toggle_toast(true, &json!({})),
+            "已启用自动深浅色切换"
+        );
+        assert_eq!(
+            format_auto_theme_toggle_toast(false, &json!({ "restoredPreviousTheme": false })),
+            "已关闭自动深浅色切换"
+        );
+        assert_eq!(
+            format_auto_theme_toggle_toast(
+                false,
+                &json!({ "restoredPreviousTheme": true, "restoredAppsLight": true })
+            ),
+            "已关闭自动深浅色切换，并已恢复开启前的浅色主题"
+        );
+        assert_eq!(
+            format_auto_theme_toggle_toast(
+                false,
+                &json!({ "restoredPreviousTheme": true, "restoredAppsLight": false })
+            ),
+            "已关闭自动深浅色切换，并已恢复开启前的深色主题"
+        );
+        assert_eq!(
+            format_auto_theme_toggle_toast(
+                false,
+                &json!({ "restoredPreviousTheme": true, "restoredAppsLight": null })
+            ),
+            "已关闭自动深浅色切换，并已恢复开启前的主题"
+        );
+        assert_eq!(
+            format_scope_switch_restore_toast(
+                Some("tools3000_only"),
+                &json!({ "restoredPreviousTheme": true })
+            )
+            .as_deref(),
+            Some("已切回「仅 Tools3000」，并已恢复开启前的 Windows 主题")
+        );
+        assert_eq!(
+            format_scope_switch_restore_toast(
+                Some("apps_only"),
+                &json!({ "restoredPreviousTheme": true })
+            ),
+            None
+        );
     }
 }

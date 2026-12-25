@@ -1125,8 +1125,17 @@ void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
 void CaptureRenderer::drawMarkupPreview(const D2D1_RECT_F& selectionRect, CaptureState& state) {
     if (!state.markupBaseReady || state.markup.elementCount() == 0 || !m_renderTarget) return;
 
+    // 非模态贴图编辑拖拽 8 向选区手柄期间：
+    // 绝不触发 CPU 重烘焙 getCompositeImage / 棋盘格重建，直接按原世界坐标 markupBaseRect 锚定并裁剪绘制已有缓存瓦片，
+    // 实现 120FPS 丝滑跟手且与世界坐标棋盘格 100% 像素级无缝对齐（松手 WM_LBUTTONUP 后再同步唯一 1 次）。
+    const bool modelessFastSelectionDrag =
+        state.modelessPinEdit &&
+        state.isAdjustingSelection &&
+        state.markupBaseRect.width > 0 &&
+        state.markupBaseRect.height > 0;
+
     // 仅在标注内容变化时才重新合成并更新 4096px 分片 D2D 位图缓存，突破 16384px 单纹理上限且保持 60fps 零拷贝原地刷新
-    if (m_markupCacheDirty || m_markupCacheTiles.empty()) {
+    if ((!modelessFastSelectionDrag && m_markupCacheDirty) || m_markupCacheTiles.empty()) {
         cv::Mat composite = state.markup.getCompositeImage(true, state.isManipulating);
         if (composite.empty()) return;
 
@@ -1177,6 +1186,51 @@ void CaptureRenderer::drawMarkupPreview(const D2D1_RECT_F& selectionRect, Captur
     }
 
     if (!m_markupCacheTiles.empty() && m_markupTilesW > 0 && m_markupTilesH > 0) {
+        if (modelessFastSelectionDrag) {
+            const float baseL = static_cast<float>(state.markupBaseRect.x);
+            const float baseT = static_cast<float>(state.markupBaseRect.y);
+            const float baseR = baseL + static_cast<float>(m_markupTilesW);
+            const float baseB = baseT + static_cast<float>(m_markupTilesH);
+            const float ix0 = (std::max)(selectionRect.left, baseL);
+            const float iy0 = (std::max)(selectionRect.top, baseT);
+            const float ix1 = (std::min)(selectionRect.right, baseR);
+            const float iy1 = (std::min)(selectionRect.bottom, baseB);
+            if (ix1 > ix0 && iy1 > iy0) {
+                const D2D1_RECT_F clipDst = D2D1::RectF(ix0, iy0, ix1, iy1);
+                const D2D1_RECT_F clipSrc = D2D1::RectF(ix0 - baseL, iy0 - baseT, ix1 - baseL, iy1 - baseT);
+                const float scale = (state.dpiScale > 0.0f ? state.dpiScale : 1.0f);
+                const float radius = state.effectiveCornerRadius() * scale;
+                auto drawClippedTiles = [&]() {
+                    drawTiledRegion(
+                        m_markupCacheTiles, m_markupTilesW, m_markupTilesH,
+                        clipDst, clipSrc, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+                };
+                if (radius > 0.5f && m_d2dFactory) {
+                    ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
+                    if (SUCCEEDED(m_d2dFactory->CreateRoundedRectangleGeometry(
+                            D2D1::RoundedRect(selectionRect, radius, radius), clipGeo.GetAddressOf())) && clipGeo) {
+                        if (!m_markupClipLayer) {
+                            m_renderTarget->CreateLayer(m_markupClipLayer.GetAddressOf());
+                        }
+                        if (m_markupClipLayer) {
+                            m_renderTarget->PushLayer(
+                                D2D1::LayerParameters(selectionRect, clipGeo.Get()),
+                                m_markupClipLayer.Get());
+                            drawClippedTiles();
+                            m_renderTarget->PopLayer();
+                        } else {
+                            drawClippedTiles();
+                        }
+                    } else {
+                        drawClippedTiles();
+                    }
+                } else {
+                    drawClippedTiles();
+                }
+            }
+            return;
+        }
+
         D2D1_RECT_F destRect = calculateMarkupDestRect(
             selectionRect, static_cast<UINT32>(m_markupTilesW), static_cast<UINT32>(m_markupTilesH));
         D2D1_RECT_F srcRect = calculateMarkupSrcRect(

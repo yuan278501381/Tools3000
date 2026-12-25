@@ -12249,6 +12249,22 @@
     "k315": "Echter GPU-Hardware-Codierungspfad bestätigt; die Aufnahme nutzt bevorzugt Zero-Copy-GPU-Codierung und fällt bei Fehlern automatisch auf CPU zurück",
     "k316": "Kein nutzbarer GPU-Hardware-Encoder erkannt; mit „Nur Hardware“ startet die Aufnahme eventuell nicht — bitte auf „Automatisch“ zurückstellen",
     "k317": "Derzeit kein nutzbarer GPU-Hardware-Encoder verfügbar; die Aufnahme verwendet transparent CPU-Software-Codierung ohne falsche Hardware-Anzeige",
-    "k318": "{{count}} fehlerhafte HW-Encoder gesperrt"
+    "k318": "{{count}} fehlerhafte HW-Encoder gesperrt",
+    "k319": "Aktuelles Windows-Design: Apps {{apps}} · Taskleiste {{shell}}",
+    "k320": "Aktuelles Windows-Design: Apps {{apps}} · Taskleiste {{shell}} (Akzentfarbe aktiv)",
+    "k321": "Automatischer Designwechsel deaktiviert und vorheriges helles Design wiederhergestellt",
+    "k322": "Automatischer Designwechsel deaktiviert und vorheriges dunkles Design wiederhergestellt",
+    "k323": "Automatischer Designwechsel deaktiviert und vorheriges Design wiederhergestellt",
+    "k324": "Auf „Nur Tools3000“ zurückgewechselt und vorheriges Windows-Design wiederhergestellt",
+    "k325": "Änderung der Windows-Design-Registrierung bestätigen",
+    "k326": "Ihre aktuellen Windows-Design- und Taskleisten-Farbeinstellungen werden vorab automatisch gesichert und beim Deaktivieren oder Zurückwechseln auf „Nur Tools3000“ verlustfrei wiederhergestellt.",
+    "k327": "Wird angepasst: Windows-Taskleisten- & Startmenü-Modus (SystemUsesLightTheme) sowie Windows-App-Modus (AppsUseLightTheme)",
+    "k328": "Wird angepasst: nur Windows-App-Modus (AppsUseLightTheme); Taskleisten-Modus und -Farbe bleiben unverändert",
+    "k329": "Akzentfarbe auf der Windows-Taskleiste ist aktiviert",
+    "k330": "Die Taskleisten-Akzentfarbe ist aktiv. Beim Wechsel der Taskleiste in den hellen Modus blendet Windows die Taskleistenfarbe tagsüber aus. Um Ihre farbige Taskleiste zu behalten, empfehlen wir „Nur Windows-Apps“.",
+    "k331": "„Nur Windows-Apps“ nutzen & aktivieren",
+    "k332": "„Nur Windows-Apps“ nutzen & anwenden",
+    "k333": "Systemdesign-Änderung bestätigen",
+    "k334": "Vor dem Ändern der Windows-Design-Registrierung ist Ihre ausdrückliche Bestätigung erforderlich"
   }
 }

@@ -12249,6 +12249,22 @@
     "k315": "Ruta real de codificación por GPU verificada; la grabación prioriza GPU sin copia y recurre a CPU automáticamente si falla",
     "k316": "No se detectó ningún codificador GPU utilizable; el modo «Solo hardware» puede impedir iniciar la grabación, se recomienda volver a «Automático»",
     "k317": "No se detectó un codificador GPU disponible; la grabación usará codificación por CPU de forma transparente sin simular aceleración por hardware",
-    "k318": "{{count}} codificador(es) HW con fallos bloqueado(s)"
+    "k318": "{{count}} codificador(es) HW con fallos bloqueado(s)",
+    "k319": "Tema actual de Windows: Aplicaciones {{apps}} · Barra de tareas {{shell}}",
+    "k320": "Tema actual de Windows: Aplicaciones {{apps}} · Barra de tareas {{shell}} (color de énfasis activado)",
+    "k321": "Cambio automático de tema desactivado y tema claro anterior restaurado",
+    "k322": "Cambio automático de tema desactivado y tema oscuro anterior restaurado",
+    "k323": "Cambio automático de tema desactivado y tema anterior restaurado",
+    "k324": "Vuelto a «Solo Tools3000» y tema anterior de Windows restaurado",
+    "k325": "Confirmar cambios en el registro de temas de Windows",
+    "k326": "Se hará una copia de seguridad automática de su tema actual de Windows y del color de la barra de tareas antes de activarlo, y se restaurará sin pérdidas al desactivarlo o volver a «Solo Tools3000».",
+    "k327": "Se actualizará: modo de barra de tareas e Inicio (SystemUsesLightTheme) y modo de aplicaciones de Windows (AppsUseLightTheme)",
+    "k328": "Se actualizará: solo el modo de aplicaciones de Windows (AppsUseLightTheme), sin alterar el modo ni el color de la barra de tareas",
+    "k329": "El color de énfasis en la barra de tareas de Windows está activado",
+    "k330": "El color de énfasis de la barra de tareas está activado. Cambiar la barra de tareas al modo claro hace que Windows oculte su color de día; para mantener la barra de tareas con color, elija «Solo aplicaciones de Windows».",
+    "k331": "Usar «Solo aplicaciones de Windows» y activar",
+    "k332": "Usar «Solo aplicaciones de Windows» y aplicar",
+    "k333": "Confirmar cambio de tema del sistema",
+    "k334": "Se requiere su confirmación explícita antes de modificar el registro de temas de Windows"
   }
 }

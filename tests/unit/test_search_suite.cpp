@@ -38,9 +38,11 @@
 #include "service/ServiceMemoryPolicy.h"
 #include "service/MftParser.h"
 #include "service/ViewportSession.h"
+#include "service/SensitivePathGuard.h"
 #include "service/content/ContentSearchEngine.h"
 #include "service/content/ContentSearchPolicy.h"
 #include "service/content/ContentPlanCache.h"
+#include "service/content/OutOfProcessIFilterRunner.h"
 #include "service/content/PlainTextExtractor.h"
 #include "service/content/ZipXmlExtractor.h"
 #include "service/content/PsdAiExtractor.h"
@@ -70,6 +72,7 @@
 
 #include "test_search.inc"
 #include "test_search_folder_index.inc"
+#include "test_search_ifilter_isolation.inc"
 
 namespace {
 

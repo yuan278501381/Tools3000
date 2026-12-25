@@ -247,6 +247,7 @@ pub(super) enum ActiveModal {
         hotkey_name: String,
     },
     DataDirMigration(settings_modals::DataDirMigrationModalState),
+    AutoThemeRegistryConfirm(pages_system::auto_theme::AutoThemeRegistryConfirmModalState),
 }
 
 /// 精确规范化 WindowManager 动作名（严格对齐 C++ WindowKitController 蛇形协议）

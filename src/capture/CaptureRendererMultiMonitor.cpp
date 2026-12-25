@@ -25,40 +25,7 @@ using namespace Microsoft::WRL;
 
 namespace tools3000::capture {
 
-namespace {
-
-int64_t queryQpcNow() noexcept {
-    LARGE_INTEGER li{};
-    QueryPerformanceCounter(&li);
-    return li.QuadPart;
-}
-
-double qpcElapsedMs(int64_t startQpc, int64_t endQpc) noexcept {
-    if (startQpc <= 0 || endQpc <= startQpc) return 0.0;
-    static const double kInvFreqMs = []() noexcept {
-        LARGE_INTEGER freq{};
-        QueryPerformanceFrequency(&freq);
-        return (freq.QuadPart > 0) ? (1000.0 / static_cast<double>(freq.QuadPart)) : 0.0;
-    }();
-    return static_cast<double>(endQpc - startQpc) * kInvFreqMs;
-}
-
-uint32_t queryMonitorRefreshHz(HWND hwnd) noexcept {
-    HMONITOR hMon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
-    if (!hMon) return 60u;
-    MONITORINFOEXW mi{};
-    mi.cbSize = sizeof(mi);
-    if (!GetMonitorInfoW(hMon, &mi)) return 60u;
-    DEVMODEW dm{};
-    dm.dmSize = sizeof(dm);
-    if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
-        dm.dmDisplayFrequency >= 30u && dm.dmDisplayFrequency <= 480u) {
-        return dm.dmDisplayFrequency;
-    }
-    return 60u;
-}
-
-} // namespace
+using namespace tools3000::capture::renderer_detail;
 
 D2D1_SIZE_F CaptureRenderer::logicalCanvasSize() const noexcept {
     if (m_logicalCanvasW > 0.5f && m_logicalCanvasH > 0.5f) {
@@ -859,6 +826,27 @@ void CaptureRenderer::invalidate(bool urgent) {
     m_needsRender = true;
     if (!m_hwnd) return;
     if (m_useLayeredDcTarget) {
+        // 分层透明窗同样接入纯 QPC 刷新率步调合并（urgent == false 时），
+        // 避免 1000Hz 高回报率鼠标在消息队列无限轰炸 UpdateLayeredWindowIndirect，且挂接尾帧定时器绝不丢尾帧。
+        if (!urgent) {
+            const double elapsedMs = (m_lastPresentQpc > 0)
+                ? qpcElapsedMs(m_lastPresentQpc, queryQpcNow())
+                : 1e6;
+            const double pacingMs = multi_monitor_policy::resolveFramePacingIntervalMs(m_displayRefreshHz);
+            if (multi_monitor_policy::shouldDeferInvalidateForPacing(
+                    elapsedMs, pacingMs, /*urgentFullSync=*/false)) {
+                if (!m_framePacingTimerPending && IsWindow(m_hwnd)) {
+                    m_framePacingTimerPending = true;
+                    const UINT delayMs = multi_monitor_policy::resolveRemainingPacingDelayMs(elapsedMs, pacingMs);
+                    SetTimer(m_hwnd, kFramePacingTimerId, delayMs, nullptr);
+                }
+                return;
+            }
+        }
+        if (m_framePacingTimerPending && IsWindow(m_hwnd)) {
+            KillTimer(m_hwnd, kFramePacingTimerId);
+            m_framePacingTimerPending = false;
+        }
         if (!m_layeredPresentPosted) {
             m_layeredPresentPosted = true;
             PostMessageW(m_hwnd, kLayeredPresentMsg, 0, 0);
@@ -900,6 +888,7 @@ void CaptureRenderer::flushPendingPacedRender(CaptureState& state) {
         KillTimer(m_hwnd, kFramePacingTimerId);
     }
     m_framePacingTimerPending = false;
+    m_layeredPresentPosted = false;
     if (m_needsRender && state.state.load() != OverlayState::Idle) {
         render(state, nullptr);
     }
@@ -927,9 +916,7 @@ void CaptureRenderer::renderAllDirtyViewports(CaptureState& state, HWND onlyView
         logicalCanvasSize(),
     };
     const FloatingGlassBar::ScopedGlassBackdrop glassBackdropScope(
-        (m_blurredBackdropBitmap && !state.isLongImageMode())
-            ? &glassBackdropCtx
-            : nullptr);
+        m_blurredBackdropBitmap ? &glassBackdropCtx : nullptr);
 
     // 若指定单副屏曝光补绘（如系统 WM_PAINT），仅补画那一块物理屏；
     // 否则按「上一帧 ∪ 本帧」视觉影响包络精确过滤脏视口，无关副屏 0 绘制 0 Present！

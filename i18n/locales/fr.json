@@ -12249,6 +12249,22 @@
     "k315": "Chemin d’encodage matériel GPU réel vérifié ; l’enregistrement utilise d’abord le GPU sans copie avec repli automatique CPU en cas d’erreur",
     "k316": "Aucun encodeur matériel GPU utilisable détecté ; le mode « Matériel uniquement » peut empêcher le démarrage de l’enregistrement, préférez « Automatique »",
     "k317": "Aucun encodeur matériel GPU disponible pour le moment ; l’enregistrement utilisera honnêtement l’encodage logiciel CPU sans fausse indication matérielle",
-    "k318": "{{count}} encodeur(s) matériel(s) défaillant(s) isolé(s)"
+    "k318": "{{count}} encodeur(s) matériel(s) défaillant(s) isolé(s)",
+    "k319": "Thème Windows actuel : Applications {{apps}} · Barre des tâches {{shell}}",
+    "k320": "Thème Windows actuel : Applications {{apps}} · Barre des tâches {{shell}} (couleur d’accentuation activée)",
+    "k321": "Changement automatique de thème désactivé et thème clair précédent restauré",
+    "k322": "Changement automatique de thème désactivé et thème sombre précédent restauré",
+    "k323": "Changement automatique de thème désactivé et thème précédent restauré",
+    "k324": "Revenu à « Tools3000 uniquement » et thème Windows précédent restauré",
+    "k325": "Confirmer la modification du registre de thème Windows",
+    "k326": "Vos paramètres actuels de thème Windows et de couleur de la barre des tâches seront sauvegardés automatiquement avant activation, puis restaurés à l’identique à la désactivation ou au retour vers « Tools3000 uniquement ».",
+    "k327": "Sera modifié : mode barre des tâches et menu Démarrer (SystemUsesLightTheme) et mode applications Windows (AppsUseLightTheme)",
+    "k328": "Sera modifié : mode applications Windows uniquement (AppsUseLightTheme), sans toucher à la barre des tâches ni à sa couleur",
+    "k329": "La couleur d’accentuation de la barre des tâches Windows est activée",
+    "k330": "La couleur d’accentuation de la barre des tâches est activée. Passer la barre des tâches en mode clair amène Windows à masquer sa couleur en journée ; pour la conserver, choisissez « Applications Windows uniquement ».",
+    "k331": "Utiliser « Applications Windows uniquement » et activer",
+    "k332": "Utiliser « Applications Windows uniquement » et appliquer",
+    "k333": "Confirmer la modification du thème système",
+    "k334": "Votre confirmation explicite est requise avant de modifier le registre de thème Windows"
   }
 }

@@ -12249,6 +12249,22 @@
     "k315": "Zweryfikowano rzeczywistą ścieżkę sprzętową GPU; nagrywanie preferuje kodowanie GPU zero-copy z automatycznym przełączeniem na CPU w razie błędu",
     "k316": "Nie wykryto dostępnego sprzętowego kodera GPU; tryb „Tylko sprzętowe” może uniemożliwić start nagrywania — zalecamy powrót do „Auto”",
     "k317": "Obecnie brak dostępnego sprzętowego kodera GPU; nagrywanie będzie jawnie korzystać z kodowania CPU bez fałszywego oznaczania przyspieszenia",
-    "k318": "Odizolowano błędne kodery HW: {{count}}"
+    "k318": "Odizolowano błędne kodery HW: {{count}}",
+    "k319": "Bieżący motyw Windows: Aplikacje {{apps}} · Pasek zadań {{shell}}",
+    "k320": "Bieżący motyw Windows: Aplikacje {{apps}} · Pasek zadań {{shell}} (kolor wiodący włączony)",
+    "k321": "Wyłączono automatyczną zmianę motywu i przywrócono poprzedni jasny motyw",
+    "k322": "Wyłączono automatyczną zmianę motywu i przywrócono poprzedni ciemny motyw",
+    "k323": "Wyłączono automatyczną zmianę motywu i przywrócono poprzedni motyw",
+    "k324": "Przełączono z powrotem na „Tylko Tools3000” i przywrócono poprzedni motyw Windows",
+    "k325": "Potwierdź zmianę rejestru motywu Windows",
+    "k326": "Bieżące ustawienia motywu Windows i koloru paska zadań zostaną automatycznie zapisane przed włączeniem oraz bezstratnie przywrócone po wyłączeniu lub powrocie do „Tylko Tools3000”.",
+    "k327": "Zostaną zmienione: tryb paska zadań i menu Start (SystemUsesLightTheme) oraz tryb aplikacji Windows (AppsUseLightTheme)",
+    "k328": "Zostanie zmieniony: tylko tryb aplikacji Windows (AppsUseLightTheme), bez ingerencji w pasek zadań i jego kolor",
+    "k329": "Włączono kolor wiodący na pasku zadań Windows",
+    "k330": "Włączono kolor wiodący na pasku zadań. Przełączenie paska zadań w tryb jasny powoduje ukrycie jego koloru przez Windows w dzień; aby zachować kolorowy pasek zadań, wybierz „Tylko aplikacje Windows”.",
+    "k331": "Użyj „Tylko aplikacje Windows” i włącz",
+    "k332": "Użyj „Tylko aplikacje Windows” i zastosuj",
+    "k333": "Potwierdź zmianę motywu systemu",
+    "k334": "Przed modyfikacją rejestru motywu Windows wymagane jest wyraźne potwierdzenie"
   }
 }

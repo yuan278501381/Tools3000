@@ -2397,6 +2397,34 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 收到系统确认关机 (WM_ENDSESSION=TRUE, flags=0x{:X})，启动极速关机快车道",
             "[{}] Received OS shutdown confirmation (WM_ENDSESSION=TRUE, flags=0x{:X}); entering fast-shutdown lane"
         }},
+        {"自动深浅色切换写入 ColorPrevalence 失败: error={}", {
+            "[{}] 自动深浅色切换写入 ColorPrevalence 失败: error={}",
+            "[{}] AutoThemeScheduler failed to write ColorPrevalence: error={}"
+        }},
+        {"自动深浅色切换因尚未获得系统注册表修改授权，已跳过写入: scope={}", {
+            "[{}] 自动深浅色切换因尚未获得系统注册表修改授权，已跳过写入: scope={}",
+            "[{}] AutoThemeScheduler skipped registry write because systemRegistryConfirmed is false: scope={}"
+        }},
+        {"自动深浅色切换拦截未确认的系统注册表写入请求: scope={}", {
+            "[{}] 自动深浅色切换拦截未确认的系统注册表写入请求: scope={}",
+            "[{}] AutoThemeScheduler blocked unconfirmed Windows registry write request: scope={}"
+        }},
+        {"自动深浅色立即应用拦截未确认的系统注册表写入请求: scope={}", {
+            "[{}] 自动深浅色立即应用拦截未确认的系统注册表写入请求: scope={}",
+            "[{}] AutoThemeScheduler applyNow blocked unconfirmed Windows registry write request: scope={}"
+        }},
+        {"自动深浅色开启前已捕获原始主题快照: systemLight={}, appsLight={}, colorPrevalence={}, appTheme={}", {
+            "[{}] 自动深浅色开启前已捕获原始主题快照: systemLight={}, appsLight={}, colorPrevalence={}, appTheme={}",
+            "[{}] AutoThemeScheduler captured pre-enable theme snapshot: systemLight={}, appsLight={}, colorPrevalence={}, appTheme={}"
+        }},
+        {"自动深浅色已恢复开启前的 Windows 主题: systemLight={}, appsLight={}, colorPrevalence={}", {
+            "[{}] 自动深浅色已恢复开启前的 Windows 主题: systemLight={}, appsLight={}, colorPrevalence={}",
+            "[{}] AutoThemeScheduler restored pre-enable Windows theme: systemLight={}, appsLight={}, colorPrevalence={}"
+        }},
+        {"关闭自动深浅色切换，已恢复开启前的 Tools3000 主题: theme={}", {
+            "[{}] 关闭自动深浅色切换，已恢复开启前的 Tools3000 主题: theme={}",
+            "[{}] AutoThemeScheduler disabled; restored pre-enable Tools3000 theme: theme={}"
+        }},
     };
     return catalog;
 }

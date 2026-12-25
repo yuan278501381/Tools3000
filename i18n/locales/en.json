@@ -12249,6 +12249,22 @@
     "k315": "Verified real GPU hardware encoding path; recording uses zero-copy GPU encoding first and falls back to CPU automatically if needed",
     "k316": "No usable GPU hardware encoder detected; the current Hardware Only policy may prevent recording from starting—switching back to Auto is recommended",
     "k317": "No usable GPU hardware encoder detected right now; recording will transparently use CPU software encoding without falsely reporting hardware acceleration",
-    "k318": "{{count}} faulty HW encoder(s) quarantined"
+    "k318": "{{count}} faulty HW encoder(s) quarantined",
+    "k319": "Current Windows theme: Apps {{apps}} · Taskbar {{shell}}",
+    "k320": "Current Windows theme: Apps {{apps}} · Taskbar {{shell}} (accent color on)",
+    "k321": "Auto theme switching disabled and previous light theme restored",
+    "k322": "Auto theme switching disabled and previous dark theme restored",
+    "k323": "Auto theme switching disabled and previous theme restored",
+    "k324": "Switched back to Tools3000 only and restored previous Windows theme",
+    "k325": "Confirm Windows Theme Registry Changes",
+    "k326": "Your current Windows theme and taskbar accent settings will be backed up before enabling, and automatically restored when disabled or switched back to Tools3000 only.",
+    "k327": "Will update: Windows taskbar & Start mode (SystemUsesLightTheme) and Windows app mode (AppsUseLightTheme)",
+    "k328": "Will update: Windows app mode only (AppsUseLightTheme), keeping your taskbar mode and accent color untouched",
+    "k329": "Windows taskbar accent color is enabled",
+    "k330": "Taskbar accent color is currently enabled. Switching the taskbar to light mode causes Windows to hide taskbar color during daytime; to keep your colored taskbar, choose \"Windows apps only\".",
+    "k331": "Use \"Windows apps only\" & Enable",
+    "k332": "Use \"Windows apps only\" & Apply",
+    "k333": "Confirm & Update System Theme",
+    "k334": "Explicit confirmation is required before modifying the Windows theme registry"
   }
 }

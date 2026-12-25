@@ -12249,6 +12249,22 @@
     "k315": "Gerçek GPU donanım kodlama yolu doğrulandı; kayıt önce sıfır kopyalı GPU kodlamasını kullanır, hata olursa otomatik CPU yedeğine geçer",
     "k316": "Kullanılabilir GPU donanım kodlayıcısı bulunamadı; \"Yalnızca Donanım\" ayarı kaydın başlamasını engelleyebilir, \"Otomatik\" seçeneğine dönmeniz önerilir",
     "k317": "Şu anda kullanılabilir GPU donanım kodlayıcısı bulunamadı; kayıt yanlış bildirim yapmadan CPU yazılım kodlamasını kullanacaktır",
-    "k318": "{{count}} hatalı donanım kodlayıcı karantinada"
+    "k318": "{{count}} hatalı donanım kodlayıcı karantinada",
+    "k319": "Mevcut Windows teması: Uygulamalar {{apps}} · Görev çubuğu {{shell}}",
+    "k320": "Mevcut Windows teması: Uygulamalar {{apps}} · Görev çubuğu {{shell}} (vurgu rengi açık)",
+    "k321": "Otomatik tema geçişi kapatıldı ve önceki açık tema geri yüklendi",
+    "k322": "Otomatik tema geçişi kapatıldı ve önceki koyu tema geri yüklendi",
+    "k323": "Otomatik tema geçişi kapatıldı ve önceki tema geri yüklendi",
+    "k324": "«Yalnızca Tools3000» moduna geçildi ve önceki Windows teması geri yüklendi",
+    "k325": "Windows Tema Kayıt Defteri Değişikliğini Onayla",
+    "k326": "Etkinleştirmeden önce mevcut Windows tema ve görev çubuğu renk ayarlarınız otomatik yedeklenir; kapatıldığında veya «Yalnızca Tools3000» moduna dönüldüğünde kayıpsız geri yüklenir.",
+    "k327": "Güncellenecek: Windows görev çubuğu ve Başlat modu (SystemUsesLightTheme) ile Windows uygulama modu (AppsUseLightTheme)",
+    "k328": "Güncellenecek: yalnızca Windows uygulama modu (AppsUseLightTheme); görev çubuğu teması ve rengi korunur",
+    "k329": "Windows görev çubuğunda vurgu rengi açık",
+    "k330": "Görev çubuğunda vurgu rengi etkin. Gündüz görev çubuğunu açık moda geçirmek Windows’un görev çubuğu rengini gizlemesine yol açar; renkli görev çubuğunuzu korumak için «Yalnızca Windows uygulamaları» seçeneğini öneririz.",
+    "k331": "«Yalnızca Windows uygulamaları» ile Etkinleştir",
+    "k332": "«Yalnızca Windows uygulamaları» ile Uygula",
+    "k333": "Sistem Teması Değişikliğini Onayla",
+    "k334": "Windows tema kayıt defterini değiştirmeden önce açık onayınız gerekir"
   }
 }

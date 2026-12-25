@@ -96,6 +96,7 @@ private:
     bool beginLayeredFrame(CaptureState& state) noexcept;
     HRESULT commitLayeredFrame(const CaptureState& state) noexcept;
     HRESULT endAndPresentFrame(const CaptureState& state) noexcept;
+    ID2D1BitmapBrush* ensureCheckerboardBrush(bool darkTheme);
     void drawModelessPinBackdrop(const D2D1_RECT_F& selRect, CaptureState& state);
     bool createTextFormatsForScale(float scale);
 
@@ -259,6 +260,10 @@ private:
     D2D1_RECT_F m_lastFloatingToastRect{};
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_screenBitmap;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_blurredBackdropBitmap;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> m_checkerTileBitmap;
+    Microsoft::WRL::ComPtr<ID2D1BitmapBrush> m_checkerTileBrush;
+    bool m_checkerTileDark = false;
+    bool m_checkerTileValid = false;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_markupCacheBitmap;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_historyBitmap;
     std::vector<BitmapTile> m_historyTiles;

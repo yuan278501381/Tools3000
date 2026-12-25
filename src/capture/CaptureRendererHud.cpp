@@ -1944,9 +1944,7 @@ void CaptureRenderer::render(CaptureState& state, HWND onlyViewportHwnd) {
         logicalCanvasSize(),
     };
     const FloatingGlassBar::ScopedGlassBackdrop glassBackdropScope(
-        (m_blurredBackdropBitmap && !state.isLongImageMode())
-            ? &glassBackdropCtx
-            : nullptr);
+        m_blurredBackdropBitmap ? &glassBackdropCtx : nullptr);
 
     renderLogicalScene(state, nullptr);
     updateShortcutHintAvoidance(state);

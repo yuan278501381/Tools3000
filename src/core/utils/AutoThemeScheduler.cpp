@@ -32,7 +32,9 @@ constexpr wchar_t kPersonalizeSubKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 constexpr wchar_t kSystemUsesLightThemeValue[] = L"SystemUsesLightTheme";
 constexpr wchar_t kAppsUseLightThemeValue[] = L"AppsUseLightTheme";
+constexpr wchar_t kColorPrevalenceValue[] = L"ColorPrevalence";
 constexpr UINT kBroadcastTimeoutMs = 500u;
+constexpr UINT kThemeChangedBroadcastTimeoutMs = 300u;
 
 // 配置路径常量（单一事实源，统一归属 /general/autoTheme/*）
 constexpr const char* kCfgEnabled = "/general/autoTheme/enabled";
@@ -46,6 +48,8 @@ constexpr const char* kCfgSunriseOffsetMin = "/general/autoTheme/sunriseOffsetMi
 constexpr const char* kCfgSunsetOffsetMin = "/general/autoTheme/sunsetOffsetMin";
 constexpr const char* kCfgScope = "/general/autoTheme/scope";
 constexpr const char* kCfgDeferInFullscreen = "/general/autoTheme/deferInFullscreen";
+constexpr const char* kCfgSystemRegistryConfirmed = "/general/autoTheme/systemRegistryConfirmed";
+constexpr const char* kCfgPreEnableSnapshot = "/general/autoTheme/preEnableSnapshot";
 
 constexpr const char* kDefaultMode = "schedule";
 constexpr const char* kDefaultLightTime = "07:00";
@@ -54,9 +58,13 @@ constexpr const char* kDefaultCityId = "beijing";
 constexpr double kDefaultLatitude = 39.9042;
 constexpr double kDefaultLongitude = 116.4074;
 constexpr int kDefaultSunOffsetMin = 0;
-constexpr const char* kDefaultScope = "system_and_apps";
+constexpr const char* kDefaultScope = "tools3000_only";
 constexpr int kDefaultLightMinute = 7 * 60;
 constexpr int kDefaultDarkMinute = 19 * 60;
+
+bool scopeWritesWindowsRegistry(AutoThemeScope scope) noexcept {
+    return scope == AutoThemeScope::SystemAndApps || scope == AutoThemeScope::AppsOnly;
+}
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDegToRad = kPi / 180.0;
@@ -230,8 +238,11 @@ std::optional<bool> readPersonalizeDwordAsLight(const wchar_t* valueName) noexce
 
 bool writePersonalizeRegistryAndBroadcast(std::optional<bool> setSystemLight,
                                           std::optional<bool> setAppsLight,
+                                          std::optional<bool> setColorPrevalence,
                                           bool broadcast) noexcept {
-    if (!setSystemLight.has_value() && !setAppsLight.has_value()) {
+    if (!setSystemLight.has_value() &&
+        !setAppsLight.has_value() &&
+        !setColorPrevalence.has_value()) {
         return true;
     }
 
@@ -289,10 +300,27 @@ bool writePersonalizeRegistryAndBroadcast(std::optional<bool> setSystemLight,
             ok = false;
         }
     }
+    if (setColorPrevalence.has_value()) {
+        const DWORD dwordVal = *setColorPrevalence ? 1u : 0u;
+        const LONG r = ::RegSetValueExW(
+            hKey,
+            kColorPrevalenceValue,
+            0,
+            REG_DWORD,
+            reinterpret_cast<const BYTE*>(&dwordVal),
+            sizeof(dwordVal));
+        if (r != ERROR_SUCCESS) {
+            LOG_ERROR_L(
+                "自动深浅色切换写入 ColorPrevalence 失败: error={}",
+                "AutoThemeScheduler failed to write ColorPrevalence: error={}",
+                static_cast<unsigned long>(r));
+            ok = false;
+        }
+    }
     ::RegCloseKey(hKey);
 
     if (ok && broadcast) {
-        // 严格采用 SMTO_ABORTIFHUNG 非阻塞广播（500ms 上限），严禁使用阻塞 SendMessage
+        // 严格采用 SMTO_ABORTIFHUNG 非阻塞广播，补充 SendNotifyMessageW 与 WM_THEMECHANGED 降低 Win11 壳层延迟
         DWORD_PTR broadcastResult = 0;
         ::SendMessageTimeoutW(
             HWND_BROADCAST,
@@ -302,8 +330,128 @@ bool writePersonalizeRegistryAndBroadcast(std::optional<bool> setSystemLight,
             SMTO_ABORTIFHUNG | SMTO_NORMAL,
             kBroadcastTimeoutMs,
             &broadcastResult);
+        ::SendNotifyMessageW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            reinterpret_cast<LPARAM>(L"ImmersiveColorSet"));
+        DWORD_PTR themeChangedResult = 0;
+        ::SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_THEMECHANGED,
+            0,
+            0,
+            SMTO_ABORTIFHUNG | SMTO_NORMAL,
+            kThemeChangedBroadcastTimeoutMs,
+            &themeChangedResult);
     }
     return ok;
+}
+
+struct SystemThemeProbeResult {
+    std::optional<bool> systemLight;
+    std::optional<bool> appsLight;
+    std::optional<bool> colorPrevalence;
+};
+
+SystemThemeProbeResult probeSystemThemeValues(
+    const std::optional<AutoThemeSystemHooks>& hooksCopy) {
+    SystemThemeProbeResult out{};
+    if (hooksCopy.has_value()) {
+        // 单元测试启用钩子替身时严格 100% 离线隔离，绝不回落读取宿主机真实 HKCU
+        if (hooksCopy->readSystemLight) {
+            out.systemLight = hooksCopy->readSystemLight();
+        }
+        if (hooksCopy->readAppsLight) {
+            out.appsLight = hooksCopy->readAppsLight();
+        }
+        if (hooksCopy->readColorPrevalence) {
+            out.colorPrevalence = hooksCopy->readColorPrevalence();
+        }
+        return out;
+    }
+    out.systemLight = readPersonalizeDwordAsLight(kSystemUsesLightThemeValue);
+    out.appsLight = readPersonalizeDwordAsLight(kAppsUseLightThemeValue);
+    out.colorPrevalence = readPersonalizeDwordAsLight(kColorPrevalenceValue);
+    return out;
+}
+
+bool writeSystemThemeWithHooks(const std::optional<AutoThemeSystemHooks>& hooksCopy,
+                               std::optional<bool> setSystemLight,
+                               std::optional<bool> setAppsLight,
+                               std::optional<bool> setColorPrevalence,
+                               bool broadcast) {
+    if (hooksCopy.has_value()) {
+        if (hooksCopy->writeSystemThemeEx) {
+            return hooksCopy->writeSystemThemeEx(
+                setSystemLight, setAppsLight, setColorPrevalence, broadcast);
+        }
+        if (hooksCopy->writeSystemTheme) {
+            return hooksCopy->writeSystemTheme(setSystemLight, setAppsLight, broadcast);
+        }
+        return false;
+    }
+    return writePersonalizeRegistryAndBroadcast(
+        setSystemLight, setAppsLight, setColorPrevalence, broadcast);
+}
+
+nlohmann::json serializePreEnableSnapshot(const AutoThemePreEnableSnapshot& snap) {
+    return nlohmann::json{
+        {"valid", snap.valid},
+        {"hasSystemLight", snap.hasSystemLight},
+        {"systemLight", snap.systemLight},
+        {"hasAppsLight", snap.hasAppsLight},
+        {"appsLight", snap.appsLight},
+        {"hasColorPrevalence", snap.hasColorPrevalence},
+        {"colorPrevalence", snap.colorPrevalence},
+        {"tools3000Theme", snap.tools3000Theme},
+        {"lastWrittenSystemLight", snap.lastWrittenSystemLight.has_value()
+            ? nlohmann::json(*snap.lastWrittenSystemLight)
+            : nlohmann::json(nullptr)},
+        {"lastWrittenAppsLight", snap.lastWrittenAppsLight.has_value()
+            ? nlohmann::json(*snap.lastWrittenAppsLight)
+            : nlohmann::json(nullptr)},
+        {"lastWrittenColorPrevalence", snap.lastWrittenColorPrevalence.has_value()
+            ? nlohmann::json(*snap.lastWrittenColorPrevalence)
+            : nlohmann::json(nullptr)},
+        {"lastWrittenTools3000Theme", snap.lastWrittenTools3000Theme.has_value()
+            ? nlohmann::json(*snap.lastWrittenTools3000Theme)
+            : nlohmann::json(nullptr)},
+    };
+}
+
+AutoThemePreEnableSnapshot deserializePreEnableSnapshot(const nlohmann::json& j) {
+    AutoThemePreEnableSnapshot snap{};
+    if (!j.is_object() || !j.value("valid", false)) {
+        return snap;
+    }
+    snap.valid = true;
+    snap.hasSystemLight = j.value("hasSystemLight", false);
+    snap.systemLight = j.value("systemLight", true);
+    snap.hasAppsLight = j.value("hasAppsLight", false);
+    snap.appsLight = j.value("appsLight", true);
+    snap.hasColorPrevalence = j.value("hasColorPrevalence", false);
+    snap.colorPrevalence = j.value("colorPrevalence", false);
+    if (j.contains("tools3000Theme") && j["tools3000Theme"].is_string()) {
+        const std::string th = j["tools3000Theme"].get<std::string>();
+        snap.tools3000Theme = th.empty() ? std::string("system") : th;
+    }
+    if (j.contains("lastWrittenSystemLight") && j["lastWrittenSystemLight"].is_boolean()) {
+        snap.lastWrittenSystemLight = j["lastWrittenSystemLight"].get<bool>();
+    }
+    if (j.contains("lastWrittenAppsLight") && j["lastWrittenAppsLight"].is_boolean()) {
+        snap.lastWrittenAppsLight = j["lastWrittenAppsLight"].get<bool>();
+    }
+    if (j.contains("lastWrittenColorPrevalence") && j["lastWrittenColorPrevalence"].is_boolean()) {
+        snap.lastWrittenColorPrevalence = j["lastWrittenColorPrevalence"].get<bool>();
+    }
+    if (j.contains("lastWrittenTools3000Theme") && j["lastWrittenTools3000Theme"].is_string()) {
+        const std::string th = j["lastWrittenTools3000Theme"].get<std::string>();
+        if (!th.empty()) {
+            snap.lastWrittenTools3000Theme = th;
+        }
+    }
+    return snap;
 }
 
 AutoThemeLocalDateTime queryOsLocalDateTime() noexcept {
@@ -693,10 +841,12 @@ AutoThemeScheduler& AutoThemeScheduler::instance() {
 
 void AutoThemeScheduler::initialize() {
     const AutoThemeConfig cfg = loadConfig();
+    const AutoThemePreEnableSnapshot persistedSnap = loadPreEnableSnapshot();
     uint64_t existingSubId = 0;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_enabledAtomicCache = cfg.enabled;
+        m_preEnableSnapshot = persistedSnap;
         m_lastHeartbeatMs = 0;
         if (m_initialized) {
             existingSubId = m_recordingSubId;
@@ -734,6 +884,7 @@ void AutoThemeScheduler::shutdown() {
         m_deferredByFullscreen = false;
         m_recordingActive = false;
         m_lastHeartbeatMs = 0;
+        m_preEnableSnapshot = AutoThemePreEnableSnapshot{};
     }
     if (subIdToUnsub != 0) {
         EventBus::instance().unsubscribeAndWait(static_cast<SubscriptionId>(subIdToUnsub));
@@ -767,6 +918,155 @@ uint64_t AutoThemeScheduler::currentMonotonicMs() const noexcept {
         return monoFn();
     }
     return static_cast<uint64_t>(::GetTickCount64());
+}
+
+bool AutoThemeScheduler::computeEffectiveDryRun(bool dryRunArg) const {
+    bool eff = dryRunArg || isAutoThemeDryRunEnvEnabled();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_dryRunOverrideForTesting.has_value()) {
+        eff = dryRunArg || *m_dryRunOverrideForTesting;
+    }
+    return eff;
+}
+
+std::optional<AutoThemeSystemHooks> AutoThemeScheduler::copySystemThemeHooks() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_systemThemeHooksForTesting;
+}
+
+AutoThemePreEnableSnapshot AutoThemeScheduler::loadPreEnableSnapshot() const {
+    auto& cfg = ConfigManager::instance();
+    if (!cfg.configFilePath().empty()) {
+        const auto raw = cfg.get<nlohmann::json>(kCfgPreEnableSnapshot, nlohmann::json());
+        return deserializePreEnableSnapshot(raw);
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_preEnableSnapshot;
+}
+
+void AutoThemeScheduler::persistPreEnableSnapshot(const AutoThemePreEnableSnapshot& snapshot,
+                                                  bool flushNow) {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_preEnableSnapshot = snapshot;
+    }
+    auto& cfg = ConfigManager::instance();
+    if (!cfg.configFilePath().empty()) {
+        (void)cfg.set<nlohmann::json>(kCfgPreEnableSnapshot, serializePreEnableSnapshot(snapshot));
+        if (flushNow) {
+            (void)cfg.flush();
+        }
+    }
+}
+
+void AutoThemeScheduler::clearPreEnableSnapshot(bool flushNow) {
+    AutoThemePreEnableSnapshot cleared{};
+    cleared.valid = false;
+    persistPreEnableSnapshot(cleared, flushNow);
+}
+
+AutoThemePreEnableSnapshot AutoThemeScheduler::captureCurrentThemeSnapshot(
+    const std::optional<AutoThemeSystemHooks>& hooksCopy) const {
+    const SystemThemeProbeResult probe = probeSystemThemeValues(hooksCopy);
+    auto& cfg = ConfigManager::instance();
+    AutoThemePreEnableSnapshot snap{};
+    snap.valid = true;
+    snap.hasSystemLight = probe.systemLight.has_value();
+    snap.systemLight = probe.systemLight.value_or(true);
+    snap.hasAppsLight = probe.appsLight.has_value();
+    snap.appsLight = probe.appsLight.value_or(true);
+    snap.hasColorPrevalence = probe.colorPrevalence.has_value();
+    snap.colorPrevalence = probe.colorPrevalence.value_or(false);
+    snap.tools3000Theme = cfg.get<std::string>("/general/theme", "system");
+    if (snap.tools3000Theme.empty()) {
+        snap.tools3000Theme = "system";
+    }
+    return snap;
+}
+
+AutoThemeScheduler::RegistryRestoreOutcome AutoThemeScheduler::restoreWindowsRegistryFromSnapshot(
+    const AutoThemePreEnableSnapshot& snap,
+    const std::optional<AutoThemeSystemHooks>& hooksCopy) const {
+    RegistryRestoreOutcome outcome{};
+    if (!snap.valid) {
+        return outcome;
+    }
+
+    const SystemThemeProbeResult curProbe = probeSystemThemeValues(hooksCopy);
+
+    std::optional<bool> restoreSystemLight;
+    if (snap.lastWrittenSystemLight.has_value() &&
+        snap.hasSystemLight &&
+        curProbe.systemLight.has_value() &&
+        *curProbe.systemLight == *snap.lastWrittenSystemLight &&
+        snap.systemLight != *curProbe.systemLight) {
+        restoreSystemLight = snap.systemLight;
+    }
+
+    std::optional<bool> restoreAppsLight;
+    if (snap.lastWrittenAppsLight.has_value() &&
+        snap.hasAppsLight &&
+        curProbe.appsLight.has_value() &&
+        *curProbe.appsLight == *snap.lastWrittenAppsLight &&
+        snap.appsLight != *curProbe.appsLight) {
+        restoreAppsLight = snap.appsLight;
+    }
+
+    std::optional<bool> restoreColorPrevalence;
+    if (snap.hasColorPrevalence) {
+        const bool systemTrackUntouchedByUser =
+            snap.lastWrittenSystemLight.has_value() &&
+            curProbe.systemLight.has_value() &&
+            *curProbe.systemLight == *snap.lastWrittenSystemLight;
+        if (snap.lastWrittenColorPrevalence.has_value() &&
+            curProbe.colorPrevalence.has_value() &&
+            *curProbe.colorPrevalence == *snap.lastWrittenColorPrevalence &&
+            snap.colorPrevalence != *curProbe.colorPrevalence) {
+            restoreColorPrevalence = snap.colorPrevalence;
+        } else if (systemTrackUntouchedByUser && snap.colorPrevalence) {
+            // Windows 11 暗坑防御：任务栏切浅色可能清零或隐藏 ColorPrevalence，
+            // 当任务栏还原回深色或 ColorPrevalence 丢失时，显式写回 ColorPrevalence=1 确保彩色任务栏满血恢复
+            const bool lostPrevalence =
+                !curProbe.colorPrevalence.has_value() || !*curProbe.colorPrevalence;
+            const bool restoringShellToDark =
+                restoreSystemLight.has_value() && !*restoreSystemLight;
+            if (lostPrevalence || restoringShellToDark) {
+                restoreColorPrevalence = true;
+            }
+        }
+    }
+
+    if (!restoreSystemLight.has_value() &&
+        !restoreAppsLight.has_value() &&
+        !restoreColorPrevalence.has_value()) {
+        return outcome;
+    }
+
+    const bool writeOk = writeSystemThemeWithHooks(
+        hooksCopy, restoreSystemLight, restoreAppsLight, restoreColorPrevalence, true);
+    if (writeOk) {
+        outcome.restored = true;
+        outcome.restoredSystemLight = restoreSystemLight;
+        outcome.restoredAppsLight = restoreAppsLight;
+        outcome.restoredColorPrevalence = restoreColorPrevalence;
+        LOG_INFO_L(
+            "自动深浅色已恢复开启前的 Windows 主题: systemLight={}, appsLight={}, colorPrevalence={}",
+            "AutoThemeScheduler restored pre-enable Windows theme: systemLight={}, appsLight={}, colorPrevalence={}",
+            restoreSystemLight.has_value() ? (*restoreSystemLight ? "light" : "dark") : "unchanged",
+            restoreAppsLight.has_value() ? (*restoreAppsLight ? "light" : "dark") : "unchanged",
+            restoreColorPrevalence.has_value() ? (*restoreColorPrevalence ? "on" : "off") : "unchanged");
+    }
+    return outcome;
+}
+
+void AutoThemeScheduler::populateSystemThemeProbe(
+    AutoThemeApplyResult& res,
+    const std::optional<AutoThemeSystemHooks>& hooksCopy) const {
+    const SystemThemeProbeResult probe = probeSystemThemeValues(hooksCopy);
+    res.currentSystemAppsLight = probe.appsLight;
+    res.currentSystemShellLight = probe.systemLight;
+    res.currentSystemColorPrevalence = probe.colorPrevalence;
+    res.hasPreEnableSnapshot = loadPreEnableSnapshot().valid;
 }
 
 AutoThemeConfig AutoThemeScheduler::loadConfig() const {
@@ -814,8 +1114,9 @@ AutoThemeConfig AutoThemeScheduler::loadConfig() const {
         kMinSunOffsetMinutes,
         kMaxSunOffsetMinutes);
     out.scope = parseAutoThemeScope(cfg.get<std::string>(kCfgScope, kDefaultScope))
-                    .value_or(AutoThemeScope::SystemAndApps);
+                    .value_or(AutoThemeScope::Tools3000Only);
     out.deferInFullscreen = cfg.get<bool>(kCfgDeferInFullscreen, true);
+    out.systemRegistryConfirmed = cfg.get<bool>(kCfgSystemRegistryConfirmed, false);
     return out;
 }
 
@@ -879,9 +1180,12 @@ AutoThemeApplyResult AutoThemeScheduler::evaluateAndApply(bool forceApply, bool 
 
     // 关闭态且非强制手动测试：仅计算快照，绝不写入任何系统或应用设置
     if (!result.config.enabled && !forceApply) {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_deferredByFullscreen = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_deferredByFullscreen = false;
+        }
         result.deferredByFullscreen = false;
+        populateSystemThemeProbe(result, hooksCopy);
         return result;
     }
 
@@ -919,6 +1223,7 @@ AutoThemeApplyResult AutoThemeScheduler::evaluateAndApply(bool forceApply, bool 
         LOG_DEBUG_L(
             "全屏独占或录屏进行中，延后自动深浅色切换（退出后下一次心跳自动补切）",
             "Fullscreen exclusive app or screen recording active; deferring auto theme switch");
+        populateSystemThemeProbe(result, hooksCopy);
         return result;
     }
 
@@ -940,11 +1245,23 @@ AutoThemeApplyResult AutoThemeScheduler::evaluateAndApply(bool forceApply, bool 
         if (effectiveDryRun) {
             result.applied = false;
             result.changed = needChange;
+            populateSystemThemeProbe(result, hooksCopy);
             return result;
         }
 
         if (needChange) {
+            AutoThemePreEnableSnapshot snap;
+            if (result.config.enabled) {
+                snap = loadPreEnableSnapshot();
+                if (!snap.valid) {
+                    snap = captureCurrentThemeSnapshot(hooksCopy);
+                }
+            }
             (void)cfg.set<std::string>("/general/theme", targetTheme);
+            if (result.config.enabled) {
+                snap.lastWrittenTools3000Theme = targetTheme;
+                persistPreEnableSnapshot(snap, /*flushNow=*/true);
+            }
             notifyTools3000AppearanceSync(targetTheme);
             LOG_INFO_L(
                 "自动深浅色切换已更新 Tools3000 主题: theme={}",
@@ -961,20 +1278,27 @@ AutoThemeApplyResult AutoThemeScheduler::evaluateAndApply(bool forceApply, bool 
         }
         result.applied = true;
         result.changed = needChange;
+        populateSystemThemeProbe(result, hooksCopy);
+        return result;
+    }
+
+    // Fail-Closed 硬门禁双保险：未经用户显式确认，绝不允许向 Windows Personalize 注册表写入任何键值
+    if (!effectiveDryRun && !result.config.systemRegistryConfirmed) {
+        result.applied = false;
+        result.changed = false;
+        LOG_WARN_L(
+            "自动深浅色切换因尚未获得系统注册表修改授权，已跳过写入: scope={}",
+            "AutoThemeScheduler skipped registry write because systemRegistryConfirmed is false: scope={}",
+            autoThemeScopeToString(result.config.scope));
+        populateSystemThemeProbe(result, hooksCopy);
         return result;
     }
 
     // Windows 注册表范围（system_and_apps 或 apps_only）：先读取当前值，严格幂等写前去重
     const bool touchSystem = (result.config.scope == AutoThemeScope::SystemAndApps);
-    const std::optional<bool> curSystemLight = touchSystem
-        ? (hooksCopy && hooksCopy->readSystemLight
-               ? hooksCopy->readSystemLight()
-               : readPersonalizeDwordAsLight(kSystemUsesLightThemeValue))
-        : std::nullopt;
-    const std::optional<bool> curAppsLight =
-        (hooksCopy && hooksCopy->readAppsLight
-             ? hooksCopy->readAppsLight()
-             : readPersonalizeDwordAsLight(kAppsUseLightThemeValue));
+    const SystemThemeProbeResult currentProbe = probeSystemThemeValues(hooksCopy);
+    const std::optional<bool> curSystemLight = currentProbe.systemLight;
+    const std::optional<bool> curAppsLight = currentProbe.appsLight;
 
     std::optional<bool> writeSystemLight;
     std::optional<bool> writeAppsLight;
@@ -989,17 +1313,44 @@ AutoThemeApplyResult AutoThemeScheduler::evaluateAndApply(bool forceApply, bool 
     if (effectiveDryRun) {
         result.applied = false;
         result.changed = needRegWrite;
+        populateSystemThemeProbe(result, hooksCopy);
         return result;
     }
 
     bool writeOk = true;
     if (needRegWrite) {
-        if (hooksCopy && hooksCopy->writeSystemTheme) {
-            writeOk = hooksCopy->writeSystemTheme(writeSystemLight, writeAppsLight, true);
-        } else {
-            writeOk = writePersonalizeRegistryAndBroadcast(writeSystemLight, writeAppsLight, true);
+        AutoThemePreEnableSnapshot snap;
+        if (result.config.enabled) {
+            snap = loadPreEnableSnapshot();
+            if (!snap.valid) {
+                snap.valid = true;
+                snap.hasSystemLight = curSystemLight.has_value();
+                snap.systemLight = curSystemLight.value_or(true);
+                snap.hasAppsLight = curAppsLight.has_value();
+                snap.appsLight = curAppsLight.value_or(true);
+                snap.hasColorPrevalence = currentProbe.colorPrevalence.has_value();
+                snap.colorPrevalence = currentProbe.colorPrevalence.value_or(false);
+                snap.tools3000Theme =
+                    ConfigManager::instance().get<std::string>("/general/theme", "system");
+                if (snap.tools3000Theme.empty()) {
+                    snap.tools3000Theme = "system";
+                }
+                persistPreEnableSnapshot(snap, /*flushNow=*/false);
+            }
         }
+
+        writeOk = writeSystemThemeWithHooks(
+            hooksCopy, writeSystemLight, writeAppsLight, std::nullopt, true);
         if (writeOk) {
+            if (result.config.enabled) {
+                if (writeSystemLight.has_value()) {
+                    snap.lastWrittenSystemLight = *writeSystemLight;
+                }
+                if (writeAppsLight.has_value()) {
+                    snap.lastWrittenAppsLight = *writeAppsLight;
+                }
+                persistPreEnableSnapshot(snap, /*flushNow=*/true);
+            }
             LOG_INFO_L(
                 "自动深浅色切换已应用 Windows 主题: dark={}, scope={}",
                 "AutoThemeScheduler applied Windows theme: dark={}, scope={}",
@@ -1019,6 +1370,7 @@ AutoThemeApplyResult AutoThemeScheduler::evaluateAndApply(bool forceApply, bool 
     }
     result.applied = writeOk;
     result.changed = writeOk && needRegWrite;
+    populateSystemThemeProbe(result, hooksCopy);
     return result;
 }
 
@@ -1037,6 +1389,7 @@ nlohmann::json AutoThemeScheduler::buildStateJsonFromResult(const AutoThemeApply
         {"sunsetOffsetMin", res.config.sunsetOffsetMin},
         {"scope", autoThemeScopeToString(res.config.scope)},
         {"deferInFullscreen", res.config.deferInFullscreen},
+        {"systemRegistryConfirmed", res.config.systemRegistryConfirmed},
         {"effectiveDesiredDark", res.evaluation.effectiveDesiredDark},
         {"todaySunrise", res.evaluation.todaySunrise},
         {"todaySunset", res.evaluation.todaySunset},
@@ -1048,6 +1401,16 @@ nlohmann::json AutoThemeScheduler::buildStateJsonFromResult(const AutoThemeApply
         {"lastAppliedDark", res.lastAppliedDark.has_value()
             ? nlohmann::json(*res.lastAppliedDark)
             : nlohmann::json(nullptr)},
+        {"currentSystemAppsLight", res.currentSystemAppsLight.has_value()
+            ? nlohmann::json(*res.currentSystemAppsLight)
+            : nlohmann::json(nullptr)},
+        {"currentSystemShellLight", res.currentSystemShellLight.has_value()
+            ? nlohmann::json(*res.currentSystemShellLight)
+            : nlohmann::json(nullptr)},
+        {"currentSystemColorPrevalence", res.currentSystemColorPrevalence.has_value()
+            ? nlohmann::json(*res.currentSystemColorPrevalence)
+            : nlohmann::json(nullptr)},
+        {"hasPreEnableSnapshot", res.hasPreEnableSnapshot},
     };
     if (includeApplyFlags) {
         out["applied"] = res.applied;
@@ -1061,11 +1424,14 @@ nlohmann::json AutoThemeScheduler::getStateJson() const {
     AutoThemeApplyResult snap{};
     snap.config = loadConfig();
     snap.evaluation = evaluateAutoThemeSchedule(snap.config, currentLocalDateTime());
+    std::optional<AutoThemeSystemHooks> hooksCopy;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         snap.deferredByFullscreen = m_deferredByFullscreen;
         snap.lastAppliedDark = m_lastAppliedDark;
+        hooksCopy = m_systemThemeHooksForTesting;
     }
+    populateSystemThemeProbe(snap, hooksCopy);
     return buildStateJsonFromResult(snap, /*includeApplyFlags=*/false);
 }
 
@@ -1074,8 +1440,11 @@ nlohmann::json AutoThemeScheduler::updateSettingsFromJson(const nlohmann::json& 
         return {{"success", false}, {"error", "invalid autoTheme settings payload"}};
     }
 
-    AutoThemeConfig next = loadConfig();
+    const AutoThemeConfig prev = loadConfig();
+    const bool wasEnabled = prev.enabled;
+    AutoThemeConfig next = prev;
     bool dryRun = false;
+    bool confirmSystemRegistry = false;
     bool hasCityUpdate = false;
     bool hasCoordUpdate = false;
     std::string requestedCityId;
@@ -1085,6 +1454,12 @@ nlohmann::json AutoThemeScheduler::updateSettingsFromJson(const nlohmann::json& 
             return {{"success", false}, {"error", "dryRun must be boolean"}};
         }
         dryRun = params["dryRun"].get<bool>();
+    }
+    if (params.contains("confirmSystemRegistry")) {
+        if (!params["confirmSystemRegistry"].is_boolean()) {
+            return {{"success", false}, {"error", "confirmSystemRegistry must be boolean"}};
+        }
+        confirmSystemRegistry = params["confirmSystemRegistry"].get<bool>();
     }
     if (params.contains("enabled")) {
         if (!params["enabled"].is_boolean()) {
@@ -1204,6 +1579,34 @@ nlohmann::json AutoThemeScheduler::updateSettingsFromJson(const nlohmann::json& 
         next.deferInFullscreen = params["deferInFullscreen"].get<bool>();
     }
 
+    const bool effectiveDryRun = computeEffectiveDryRun(dryRun);
+    const auto hooksCopy = copySystemThemeHooks();
+
+    // 后端硬门禁：当会触及 Windows Personalize 注册表且尚未获显式授权时，严禁静默启用或写入注册表
+    const bool willRequireRegistryAuth =
+        !effectiveDryRun && next.enabled && scopeWritesWindowsRegistry(next.scope);
+    if (willRequireRegistryAuth && !next.systemRegistryConfirmed && !confirmSystemRegistry) {
+        LOG_WARN_L(
+            "自动深浅色切换拦截未确认的系统注册表写入请求: scope={}",
+            "AutoThemeScheduler blocked unconfirmed Windows registry write request: scope={}",
+            autoThemeScopeToString(next.scope));
+        nlohmann::json out = getStateJson();
+        out["success"] = false;
+        out["requiresRegistryConfirmation"] = true;
+        out["error"] = "system_registry_confirmation_required";
+        out["requestedScope"] = autoThemeScopeToString(next.scope);
+        return out;
+    }
+    if (confirmSystemRegistry && !effectiveDryRun) {
+        next.systemRegistryConfirmed = true;
+    }
+
+    // 在 enabled 从 false -> true 且非 dryRun 时，于修改任何系统或应用主题前捕获四元原始快照
+    std::optional<AutoThemePreEnableSnapshot> capturedSnapshot;
+    if (!wasEnabled && next.enabled && !effectiveDryRun) {
+        capturedSnapshot = captureCurrentThemeSnapshot(hooksCopy);
+    }
+
     const nlohmann::json autoThemeObj = {
         {"enabled", next.enabled},
         {"mode", autoThemeModeToString(next.mode)},
@@ -1216,6 +1619,7 @@ nlohmann::json AutoThemeScheduler::updateSettingsFromJson(const nlohmann::json& 
         {"sunsetOffsetMin", next.sunsetOffsetMin},
         {"scope", autoThemeScopeToString(next.scope)},
         {"deferInFullscreen", next.deferInFullscreen},
+        {"systemRegistryConfirmed", next.systemRegistryConfirmed},
     };
     auto& cfg = ConfigManager::instance();
     const bool saved = cfg.mergePatch(
@@ -1223,6 +1627,16 @@ nlohmann::json AutoThemeScheduler::updateSettingsFromJson(const nlohmann::json& 
         "/general/autoTheme");
     if (!saved) {
         return {{"success", false}, {"error", "failed to persist autoTheme settings"}};
+    }
+    if (capturedSnapshot.has_value()) {
+        persistPreEnableSnapshot(*capturedSnapshot, /*flushNow=*/false);
+        LOG_INFO_L(
+            "自动深浅色开启前已捕获原始主题快照: systemLight={}, appsLight={}, colorPrevalence={}, appTheme={}",
+            "AutoThemeScheduler captured pre-enable theme snapshot: systemLight={}, appsLight={}, colorPrevalence={}, appTheme={}",
+            capturedSnapshot->hasSystemLight ? (capturedSnapshot->systemLight ? "light" : "dark") : "unknown",
+            capturedSnapshot->hasAppsLight ? (capturedSnapshot->appsLight ? "light" : "dark") : "unknown",
+            capturedSnapshot->hasColorPrevalence ? (capturedSnapshot->colorPrevalence ? "on" : "off") : "unknown",
+            capturedSnapshot->tools3000Theme);
     }
     (void)cfg.flush();
 
@@ -1233,24 +1647,164 @@ nlohmann::json AutoThemeScheduler::updateSettingsFromJson(const nlohmann::json& 
         m_lastHeartbeatMs = nowMs;
         if (!next.enabled) {
             m_deferredByFullscreen = false;
+            m_lastAppliedDark.reset();
         }
     }
 
     if (next.enabled) {
+        // 开启态下将范围从 Windows 注册表切回 tools3000_only 时，先无损还原 Windows 注册表三项（含 ColorPrevalence）
+        RegistryRestoreOutcome scopeSwitchRestore{};
+        if (wasEnabled &&
+            !effectiveDryRun &&
+            scopeWritesWindowsRegistry(prev.scope) &&
+            next.scope == AutoThemeScope::Tools3000Only) {
+            AutoThemePreEnableSnapshot snap = loadPreEnableSnapshot();
+            if (snap.valid) {
+                scopeSwitchRestore = restoreWindowsRegistryFromSnapshot(snap, hooksCopy);
+                snap.lastWrittenSystemLight.reset();
+                snap.lastWrittenAppsLight.reset();
+                snap.lastWrittenColorPrevalence.reset();
+                persistPreEnableSnapshot(snap, /*flushNow=*/true);
+                if (scopeSwitchRestore.restored) {
+                    const std::string effectiveTheme =
+                        cfg.get<std::string>("/general/theme", "system");
+                    notifyTools3000AppearanceSync(effectiveTheme);
+                }
+            }
+        }
+
         const auto applyRes = evaluateAndApply(/*forceApply=*/false, dryRun);
-        return buildStateJsonFromResult(applyRes, /*includeApplyFlags=*/true);
+        nlohmann::json out = buildStateJsonFromResult(applyRes, /*includeApplyFlags=*/true);
+        out["restoredPreviousTheme"] = scopeSwitchRestore.restored;
+        out["restoredAppsLight"] = scopeSwitchRestore.restoredAppsLight.has_value()
+            ? nlohmann::json(*scopeSwitchRestore.restoredAppsLight)
+            : nlohmann::json(nullptr);
+        out["restoredSystemLight"] = scopeSwitchRestore.restoredSystemLight.has_value()
+            ? nlohmann::json(*scopeSwitchRestore.restoredSystemLight)
+            : nlohmann::json(nullptr);
+        out["restoredColorPrevalence"] = scopeSwitchRestore.restoredColorPrevalence.has_value()
+            ? nlohmann::json(*scopeSwitchRestore.restoredColorPrevalence)
+            : nlohmann::json(nullptr);
+        return out;
     }
-    return getStateJson();
+
+    bool restoredPreviousTheme = false;
+    std::optional<bool> restoredAppsLight;
+    std::optional<bool> restoredSystemLight;
+    std::optional<bool> restoredColorPrevalence;
+
+    if (wasEnabled && !effectiveDryRun) {
+        const AutoThemePreEnableSnapshot snap = loadPreEnableSnapshot();
+        if (snap.valid) {
+            const RegistryRestoreOutcome regOutcome =
+                restoreWindowsRegistryFromSnapshot(snap, hooksCopy);
+            if (regOutcome.restored) {
+                restoredSystemLight = regOutcome.restoredSystemLight;
+                restoredAppsLight = regOutcome.restoredAppsLight;
+                restoredColorPrevalence = regOutcome.restoredColorPrevalence;
+                restoredPreviousTheme = true;
+            }
+
+            const std::string curAppTheme = cfg.get<std::string>("/general/theme", "system");
+            bool appThemeRestored = false;
+            if (snap.lastWrittenTools3000Theme.has_value() &&
+                !snap.tools3000Theme.empty() &&
+                curAppTheme == *snap.lastWrittenTools3000Theme &&
+                snap.tools3000Theme != curAppTheme) {
+                (void)cfg.set<std::string>("/general/theme", snap.tools3000Theme);
+                appThemeRestored = true;
+                restoredPreviousTheme = true;
+                LOG_INFO_L(
+                    "关闭自动深浅色切换，已恢复开启前的 Tools3000 主题: theme={}",
+                    "AutoThemeScheduler disabled; restored pre-enable Tools3000 theme: theme={}",
+                    snap.tools3000Theme);
+            }
+
+            if (regOutcome.restored || appThemeRestored) {
+                const std::string effectiveTheme = cfg.get<std::string>("/general/theme", "system");
+                notifyTools3000AppearanceSync(effectiveTheme);
+            }
+        }
+        // 无论是否发生还原，关闭后均清除快照并刷盘
+        clearPreEnableSnapshot(/*flushNow=*/true);
+    }
+
+    nlohmann::json out = getStateJson();
+    out["restoredPreviousTheme"] = restoredPreviousTheme;
+    out["restoredAppsLight"] = restoredAppsLight.has_value()
+        ? nlohmann::json(*restoredAppsLight)
+        : nlohmann::json(nullptr);
+    out["restoredSystemLight"] = restoredSystemLight.has_value()
+        ? nlohmann::json(*restoredSystemLight)
+        : nlohmann::json(nullptr);
+    out["restoredColorPrevalence"] = restoredColorPrevalence.has_value()
+        ? nlohmann::json(*restoredColorPrevalence)
+        : nlohmann::json(nullptr);
+    return out;
 }
 
 nlohmann::json AutoThemeScheduler::applyNowFromJson(const nlohmann::json& params) {
     bool dryRun = false;
-    if (params.is_object() && params.contains("dryRun")) {
-        if (!params["dryRun"].is_boolean()) {
-            return {{"success", false}, {"error", "dryRun must be boolean"}};
+    bool confirmSystemRegistry = false;
+    std::optional<AutoThemeScope> requestedScope;
+    if (params.is_object()) {
+        if (params.contains("dryRun")) {
+            if (!params["dryRun"].is_boolean()) {
+                return {{"success", false}, {"error", "dryRun must be boolean"}};
+            }
+            dryRun = params["dryRun"].get<bool>();
         }
-        dryRun = params["dryRun"].get<bool>();
+        if (params.contains("confirmSystemRegistry")) {
+            if (!params["confirmSystemRegistry"].is_boolean()) {
+                return {{"success", false}, {"error", "confirmSystemRegistry must be boolean"}};
+            }
+            confirmSystemRegistry = params["confirmSystemRegistry"].get<bool>();
+        }
+        if (params.contains("scope")) {
+            if (!params["scope"].is_string()) {
+                return {{"success", false}, {"error", "scope must be string"}};
+            }
+            const auto parsed = parseAutoThemeScope(params["scope"].get<std::string>());
+            if (!parsed.has_value()) {
+                return {{"success", false}, {"error", "invalid autoTheme scope"}};
+            }
+            requestedScope = *parsed;
+        }
     }
+
+    const bool effectiveDryRun = computeEffectiveDryRun(dryRun);
+    const AutoThemeConfig curCfg = loadConfig();
+    const AutoThemeScope effectiveScope = requestedScope.value_or(curCfg.scope);
+
+    if (!effectiveDryRun &&
+        scopeWritesWindowsRegistry(effectiveScope) &&
+        !curCfg.systemRegistryConfirmed &&
+        !confirmSystemRegistry) {
+        LOG_WARN_L(
+            "自动深浅色立即应用拦截未确认的系统注册表写入请求: scope={}",
+            "AutoThemeScheduler applyNow blocked unconfirmed Windows registry write request: scope={}",
+            autoThemeScopeToString(effectiveScope));
+        nlohmann::json out = getStateJson();
+        out["success"] = false;
+        out["requiresRegistryConfirmation"] = true;
+        out["error"] = "system_registry_confirmation_required";
+        out["requestedScope"] = autoThemeScopeToString(effectiveScope);
+        return out;
+    }
+
+    if (!effectiveDryRun && (confirmSystemRegistry || requestedScope.has_value())) {
+        nlohmann::json patchObj = nlohmann::json::object();
+        if (confirmSystemRegistry) {
+            patchObj["systemRegistryConfirmed"] = true;
+        }
+        if (requestedScope.has_value()) {
+            patchObj["scope"] = autoThemeScopeToString(*requestedScope);
+        }
+        auto& cfg = ConfigManager::instance();
+        (void)cfg.mergePatch({{"general", {{"autoTheme", patchObj}}}}, "/general/autoTheme");
+        (void)cfg.flush();
+    }
+
     const auto applyRes = evaluateAndApply(/*forceApply=*/true, dryRun);
     return buildStateJsonFromResult(applyRes, /*includeApplyFlags=*/true);
 }
@@ -1292,6 +1846,7 @@ void AutoThemeScheduler::resetRuntimeStateForTesting() {
     m_recordingActive = false;
     m_lastHeartbeatMs = 0;
     m_lastAppliedDark.reset();
+    m_preEnableSnapshot = AutoThemePreEnableSnapshot{};
     m_dryRunOverrideForTesting.reset();
     m_clockOverrideForTesting = nullptr;
     m_monotonicMsOverrideForTesting = nullptr;

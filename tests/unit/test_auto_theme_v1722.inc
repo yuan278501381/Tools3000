@@ -339,7 +339,7 @@ TEST(AutoThemeSchedulerTest, EndToEndIdempotencyFullscreenCatchUpResumeAndDryRun
         return defer && !force && fakeFullscreenActive;
     });
 
-    // 1. 默认状态完全关闭，0 注册表写入
+    // 1. 默认状态完全关闭，默认范围为最安全零侵入的 tools3000_only，未获系统注册表授权，0 注册表写入
     const auto initState = sched.getStateJson();
     EXPECT_TRUE(initState.value("success", false));
     EXPECT_FALSE(initState.value("enabled", true));
@@ -347,7 +347,8 @@ TEST(AutoThemeSchedulerTest, EndToEndIdempotencyFullscreenCatchUpResumeAndDryRun
     EXPECT_EQ(initState.value("lightTime", ""), "07:00");
     EXPECT_EQ(initState.value("darkTime", ""), "19:00");
     EXPECT_EQ(initState.value("cityId", ""), "beijing");
-    EXPECT_EQ(initState.value("scope", ""), "system_and_apps");
+    EXPECT_EQ(initState.value("scope", ""), "tools3000_only");
+    EXPECT_FALSE(initState.value("systemRegistryConfirmed", true));
     EXPECT_TRUE(initState.value("deferInFullscreen", false));
     EXPECT_TRUE(initState.value("effectiveDesiredDark", false));
     EXPECT_EQ(writeCount, 0);
@@ -381,8 +382,13 @@ TEST(AutoThemeSchedulerTest, EndToEndIdempotencyFullscreenCatchUpResumeAndDryRun
     EXPECT_TRUE(dryNow.value("dryRun", false));
     EXPECT_EQ(writeCount, 0);
 
-    // 4. 全屏延后 + 退出全屏后下一次心跳自动补切 + 严格幂等零重复广播
+    // 4. 先授予 systemRegistryConfirmed 授权（模拟用户弹窗点确认），再验证全屏延后 + 退出全屏心跳补切 + 严格幂等
     fakeFullscreenActive = true;
+    ASSERT_TRUE(sched.updateSettingsFromJson({
+        {"enabled", true},
+        {"scope", "system_and_apps"},
+        {"confirmSystemRegistry", true}
+    }).value("success", false));
     const auto deferredRes = sched.evaluateAndApply(/*forceApply=*/false, /*dryRun=*/false);
     EXPECT_TRUE(deferredRes.deferredByFullscreen);
     EXPECT_FALSE(deferredRes.applied);
@@ -429,10 +435,618 @@ TEST(AutoThemeSchedulerTest, EndToEndIdempotencyFullscreenCatchUpResumeAndDryRun
     EXPECT_EQ(writeCount, 3);
     EXPECT_FALSE(fakeAppsLight);
 
-    // 7. tools3000_only 范围：完全不写 Windows 注册表，仅更新 /general/theme
+    // 7. 切回 tools3000_only 范围：自动无损还原此前被改写的 Windows 注册表回原始浅色 (1/1)，随后纯切换 /general/theme 不再写注册表
     fakeNow = AutoThemeLocalDateTime{2026, 6, 21, 11, 0, 480};  // 白天 -> light
     const auto t3kRes = sched.updateSettingsFromJson({{"scope", "tools3000_only"}});
     EXPECT_TRUE(t3kRes.value("success", false));
-    EXPECT_EQ(writeCount, 3);  // Windows 注册表写入次数完全未变！
+    EXPECT_TRUE(t3kRes.value("restoredPreviousTheme", false));
+    EXPECT_TRUE(fakeSystemLight);
+    EXPECT_TRUE(fakeAppsLight);
+    EXPECT_EQ(writeCount, 4);  // 第 4 次写入为切回 tools3000_only 时自动还原 Windows 原浅色
     EXPECT_EQ(cfg.get<std::string>("/general/theme", "system"), "light");
+
+    // 处于 tools3000_only 后再次跨时段切换：完全不写 Windows 注册表（writeCount 保持 4）
+    fakeNow = AutoThemeLocalDateTime{2026, 6, 21, 22, 0, 480};  // 夜间 -> dark
+    const auto t3kNight = sched.evaluateAndApply(/*forceApply=*/false, /*dryRun=*/false);
+    EXPECT_TRUE(t3kNight.applied);
+    EXPECT_TRUE(t3kNight.changed);
+    EXPECT_EQ(writeCount, 4);
+    EXPECT_EQ(cfg.get<std::string>("/general/theme", "system"), "dark");
+}
+
+TEST(AutoThemeSchedulerTest, DisableRestoresPreEnableLightThemeLosslessly) {
+    using namespace tools3000::core;
+
+    const auto tmpDir =
+        std::filesystem::temp_directory_path() /
+        (L"t3k_auto_theme_restore_light_" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tmpDir, ec) || std::filesystem::is_directory(tmpDir, ec));
+
+    auto& cfg = ConfigManager::instance();
+    auto& sched = AutoThemeScheduler::instance();
+
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            AutoThemeScheduler::instance().shutdown();
+            AutoThemeScheduler::instance().resetRuntimeStateForTesting();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tmpDir};
+
+    ASSERT_TRUE(cfg.initialize(tmpDir, "config.json"));
+    sched.resetRuntimeStateForTesting();
+
+    // 初始：系统任务栏与应用均为浅色 (1/1)
+    bool fakeSystemLight = true;
+    bool fakeAppsLight = true;
+    int writeCount = 0;
+    int broadcastCount = 0;
+
+    AutoThemeSystemHooks hooks{};
+    hooks.readSystemLight = [&]() -> std::optional<bool> { return fakeSystemLight; };
+    hooks.readAppsLight = [&]() -> std::optional<bool> { return fakeAppsLight; };
+    hooks.writeSystemTheme = [&](std::optional<bool> setSys,
+                                 std::optional<bool> setApps,
+                                 bool broadcast) -> bool {
+        ++writeCount;
+        if (setSys.has_value()) fakeSystemLight = *setSys;
+        if (setApps.has_value()) fakeAppsLight = *setApps;
+        if (broadcast) ++broadcastCount;
+        return true;
+    };
+
+    sched.setDryRunOverrideForTesting(false);
+    sched.setSystemThemeHooksForTesting(hooks);
+    // 夜间 21:30（默认 07:00~19:00 -> 目标深色）
+    sched.setClockOverrideForTesting([]() {
+        return AutoThemeLocalDateTime{2026, 6, 21, 21, 30, 480};
+    });
+    sched.setFullscreenProbeOverrideForTesting([](bool, bool) { return false; });
+
+    // 开启自动深浅色（附带用户显式授权）-> 捕获浅色快照并切为深色 (0/0)
+    const auto enableRes = sched.updateSettingsFromJson({
+        {"enabled", true},
+        {"mode", "schedule"},
+        {"lightTime", "07:00"},
+        {"darkTime", "19:00"},
+        {"scope", "system_and_apps"},
+        {"confirmSystemRegistry", true}
+    });
+    ASSERT_TRUE(enableRes.value("success", false));
+    EXPECT_TRUE(enableRes.value("applied", false));
+    EXPECT_TRUE(enableRes.value("changed", false));
+    EXPECT_FALSE(fakeSystemLight);
+    EXPECT_FALSE(fakeAppsLight);
+    EXPECT_EQ(writeCount, 1);
+    EXPECT_EQ(broadcastCount, 1);
+    EXPECT_TRUE(enableRes.value("hasPreEnableSnapshot", false));
+    ASSERT_TRUE(enableRes["currentSystemAppsLight"].is_boolean());
+    EXPECT_FALSE(enableRes["currentSystemAppsLight"].get<bool>());
+    ASSERT_TRUE(enableRes["currentSystemShellLight"].is_boolean());
+    EXPECT_FALSE(enableRes["currentSystemShellLight"].get<bool>());
+
+    // 关闭总开关 -> 自动无损还原为浅色 (1/1)，且清除快照
+    const auto disableRes = sched.updateSettingsFromJson({{"enabled", false}});
+    ASSERT_TRUE(disableRes.value("success", false));
+    EXPECT_FALSE(disableRes.value("enabled", true));
+    EXPECT_TRUE(disableRes.value("restoredPreviousTheme", false));
+    ASSERT_TRUE(disableRes["restoredAppsLight"].is_boolean());
+    EXPECT_TRUE(disableRes["restoredAppsLight"].get<bool>());
+    ASSERT_TRUE(disableRes["restoredSystemLight"].is_boolean());
+    EXPECT_TRUE(disableRes["restoredSystemLight"].get<bool>());
+    EXPECT_TRUE(fakeSystemLight);
+    EXPECT_TRUE(fakeAppsLight);
+    EXPECT_EQ(writeCount, 2);
+    EXPECT_EQ(broadcastCount, 2);
+    EXPECT_FALSE(disableRes.value("hasPreEnableSnapshot", true));
+    ASSERT_TRUE(disableRes["currentSystemAppsLight"].is_boolean());
+    EXPECT_TRUE(disableRes["currentSystemAppsLight"].get<bool>());
+    ASSERT_TRUE(disableRes["currentSystemShellLight"].is_boolean());
+    EXPECT_TRUE(disableRes["currentSystemShellLight"].get<bool>());
+}
+
+TEST(AutoThemeSchedulerTest, DisableRestoresCustomDualTrackShellDarkAppsLightPrecisely) {
+    using namespace tools3000::core;
+
+    const auto tmpDir =
+        std::filesystem::temp_directory_path() /
+        (L"t3k_auto_theme_restore_dual_" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tmpDir, ec) || std::filesystem::is_directory(tmpDir, ec));
+
+    auto& cfg = ConfigManager::instance();
+    auto& sched = AutoThemeScheduler::instance();
+
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            AutoThemeScheduler::instance().shutdown();
+            AutoThemeScheduler::instance().resetRuntimeStateForTesting();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tmpDir};
+
+    ASSERT_TRUE(cfg.initialize(tmpDir, "config.json"));
+    sched.resetRuntimeStateForTesting();
+
+    // 初始：Windows 自定义双轨（任务栏深色 0 + 应用浅色 1）
+    bool fakeSystemLight = false;
+    bool fakeAppsLight = true;
+    int writeCount = 0;
+    std::optional<bool> lastWrittenSystem;
+    std::optional<bool> lastWrittenApps;
+
+    AutoThemeSystemHooks hooks{};
+    hooks.readSystemLight = [&]() -> std::optional<bool> { return fakeSystemLight; };
+    hooks.readAppsLight = [&]() -> std::optional<bool> { return fakeAppsLight; };
+    hooks.writeSystemTheme = [&](std::optional<bool> setSys,
+                                 std::optional<bool> setApps,
+                                 bool /*broadcast*/) -> bool {
+        ++writeCount;
+        lastWrittenSystem = setSys;
+        lastWrittenApps = setApps;
+        if (setSys.has_value()) fakeSystemLight = *setSys;
+        if (setApps.has_value()) fakeAppsLight = *setApps;
+        return true;
+    };
+
+    sched.setDryRunOverrideForTesting(false);
+    sched.setSystemThemeHooksForTesting(hooks);
+    sched.setClockOverrideForTesting([]() {
+        return AutoThemeLocalDateTime{2026, 6, 21, 21, 30, 480};
+    });
+    sched.setFullscreenProbeOverrideForTesting([](bool, bool) { return false; });
+
+    // 夜间开启 system_and_apps（附带用户显式授权）-> 切为双深 0/0
+    const auto enableRes = sched.updateSettingsFromJson({
+        {"enabled", true},
+        {"mode", "schedule"},
+        {"lightTime", "07:00"},
+        {"darkTime", "19:00"},
+        {"scope", "system_and_apps"},
+        {"confirmSystemRegistry", true}
+    });
+    ASSERT_TRUE(enableRes.value("success", false));
+    EXPECT_FALSE(fakeSystemLight);
+    EXPECT_FALSE(fakeAppsLight);
+    EXPECT_EQ(writeCount, 1);
+
+    // 关闭总开关 -> 精准还原为任务栏深色 0 + 应用浅色 1
+    const auto disableRes = sched.updateSettingsFromJson({{"enabled", false}});
+    ASSERT_TRUE(disableRes.value("success", false));
+    EXPECT_TRUE(disableRes.value("restoredPreviousTheme", false));
+    ASSERT_TRUE(disableRes["restoredAppsLight"].is_boolean());
+    EXPECT_TRUE(disableRes["restoredAppsLight"].get<bool>());
+    EXPECT_TRUE(disableRes["restoredSystemLight"].is_null());
+    EXPECT_FALSE(fakeSystemLight);  // 任务栏仍为深色 0
+    EXPECT_TRUE(fakeAppsLight);     // 应用精准还原浅色 1
+    EXPECT_FALSE(lastWrittenSystem.has_value());
+    ASSERT_TRUE(lastWrittenApps.has_value());
+    EXPECT_TRUE(*lastWrittenApps);
+    EXPECT_EQ(writeCount, 2);
+    ASSERT_TRUE(disableRes["currentSystemAppsLight"].is_boolean());
+    EXPECT_TRUE(disableRes["currentSystemAppsLight"].get<bool>());
+    ASSERT_TRUE(disableRes["currentSystemShellLight"].is_boolean());
+    EXPECT_FALSE(disableRes["currentSystemShellLight"].get<bool>());
+}
+
+TEST(AutoThemeSchedulerTest, DisableRespectsExternalManualSystemThemeChange) {
+    using namespace tools3000::core;
+
+    const auto tmpDir =
+        std::filesystem::temp_directory_path() /
+        (L"t3k_auto_theme_manual_override_" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tmpDir, ec) || std::filesystem::is_directory(tmpDir, ec));
+
+    auto& cfg = ConfigManager::instance();
+    auto& sched = AutoThemeScheduler::instance();
+
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            AutoThemeScheduler::instance().shutdown();
+            AutoThemeScheduler::instance().resetRuntimeStateForTesting();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tmpDir};
+
+    ASSERT_TRUE(cfg.initialize(tmpDir, "config.json"));
+    sched.resetRuntimeStateForTesting();
+
+    // 初始：双浅 1/1
+    bool fakeSystemLight = true;
+    bool fakeAppsLight = true;
+    int writeCount = 0;
+
+    AutoThemeSystemHooks hooks{};
+    hooks.readSystemLight = [&]() -> std::optional<bool> { return fakeSystemLight; };
+    hooks.readAppsLight = [&]() -> std::optional<bool> { return fakeAppsLight; };
+    hooks.writeSystemTheme = [&](std::optional<bool> setSys,
+                                 std::optional<bool> setApps,
+                                 bool /*broadcast*/) -> bool {
+        ++writeCount;
+        if (setSys.has_value()) fakeSystemLight = *setSys;
+        if (setApps.has_value()) fakeAppsLight = *setApps;
+        return true;
+    };
+
+    sched.setDryRunOverrideForTesting(false);
+    sched.setSystemThemeHooksForTesting(hooks);
+    sched.setClockOverrideForTesting([]() {
+        return AutoThemeLocalDateTime{2026, 6, 21, 21, 30, 480};
+    });
+    sched.setFullscreenProbeOverrideForTesting([](bool, bool) { return false; });
+
+    // 夜间开启（附带用户显式授权）-> 切为双深 0/0
+    ASSERT_TRUE(sched.updateSettingsFromJson({
+        {"enabled", true},
+        {"mode", "schedule"},
+        {"lightTime", "07:00"},
+        {"darkTime", "19:00"},
+        {"scope", "system_and_apps"},
+        {"confirmSystemRegistry", true}
+    }).value("success", false));
+    EXPECT_FALSE(fakeSystemLight);
+    EXPECT_FALSE(fakeAppsLight);
+    EXPECT_EQ(writeCount, 1);
+
+    // 模拟用户在开启期间去 Windows 系统设置手动把系统与应用都改回浅色
+    fakeSystemLight = true;
+    fakeAppsLight = true;
+
+    // 关闭总开关 -> 检测到外部已手动变更（当前值 != 调度器写入值），绝不强行覆盖，且清除快照
+    const auto disableRes = sched.updateSettingsFromJson({{"enabled", false}});
+    ASSERT_TRUE(disableRes.value("success", false));
+    EXPECT_FALSE(disableRes.value("restoredPreviousTheme", true));
+    EXPECT_TRUE(disableRes["restoredAppsLight"].is_null());
+    EXPECT_TRUE(disableRes["restoredSystemLight"].is_null());
+    EXPECT_EQ(writeCount, 1);  // 未执行额外注册表写入
+    EXPECT_TRUE(fakeSystemLight);
+    EXPECT_TRUE(fakeAppsLight);
+    EXPECT_FALSE(disableRes.value("hasPreEnableSnapshot", true));
+
+    // 反向场景：原本深色 (0/0) -> 白天开启切为双浅 (1/1) -> 用户外部手动改回双深 (0/0) -> 关闭后不覆写回浅色，保持用户手动选择
+    fakeSystemLight = false;
+    fakeAppsLight = false;
+    sched.setClockOverrideForTesting([]() {
+        return AutoThemeLocalDateTime{2026, 6, 21, 10, 0, 480};
+    });
+    ASSERT_TRUE(sched.updateSettingsFromJson({
+        {"enabled", true},
+        {"scope", "system_and_apps"}
+    }).value("success", false));
+    EXPECT_TRUE(fakeSystemLight);
+    EXPECT_TRUE(fakeAppsLight);
+    EXPECT_EQ(writeCount, 2);
+
+    // 外部手动把应用改为深色（任务栏保持浅色）-> 按项精准判断：应用保持用户手动深色，任务栏还原回快照深色
+    fakeAppsLight = false;
+    const auto disablePartialRes = sched.updateSettingsFromJson({{"enabled", false}});
+    ASSERT_TRUE(disablePartialRes.value("success", false));
+    EXPECT_TRUE(disablePartialRes.value("restoredPreviousTheme", false));
+    EXPECT_TRUE(disablePartialRes["restoredAppsLight"].is_null());
+    ASSERT_TRUE(disablePartialRes["restoredSystemLight"].is_boolean());
+    EXPECT_FALSE(disablePartialRes["restoredSystemLight"].get<bool>());
+    EXPECT_FALSE(fakeSystemLight);
+    EXPECT_FALSE(fakeAppsLight);
+    EXPECT_EQ(writeCount, 3);
+}
+
+TEST(AutoThemeSchedulerTest, Tools3000OnlyDisableRestoresOriginalGeneralTheme) {
+    using namespace tools3000::core;
+
+    const auto tmpDir =
+        std::filesystem::temp_directory_path() /
+        (L"t3k_auto_theme_restore_t3konly_" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tmpDir, ec) || std::filesystem::is_directory(tmpDir, ec));
+
+    auto& cfg = ConfigManager::instance();
+    auto& sched = AutoThemeScheduler::instance();
+
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            AutoThemeScheduler::instance().shutdown();
+            AutoThemeScheduler::instance().resetRuntimeStateForTesting();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tmpDir};
+
+    ASSERT_TRUE(cfg.initialize(tmpDir, "config.json"));
+    ASSERT_TRUE(cfg.set<std::string>("/general/theme", "system"));
+    ASSERT_TRUE(cfg.flush());
+    sched.resetRuntimeStateForTesting();
+
+    int regWriteCount = 0;
+    AutoThemeSystemHooks hooks{};
+    hooks.readSystemLight = []() -> std::optional<bool> { return true; };
+    hooks.readAppsLight = []() -> std::optional<bool> { return true; };
+    hooks.writeSystemTheme = [&](std::optional<bool>, std::optional<bool>, bool) -> bool {
+        ++regWriteCount;
+        return true;
+    };
+
+    sched.setDryRunOverrideForTesting(false);
+    sched.setSystemThemeHooksForTesting(hooks);
+    sched.setClockOverrideForTesting([]() {
+        return AutoThemeLocalDateTime{2026, 6, 21, 22, 0, 480};
+    });
+    sched.setFullscreenProbeOverrideForTesting([](bool, bool) { return false; });
+
+    // tools3000_only 夜间开启 -> /general/theme 切换为 dark，零注册表写入
+    const auto enableRes = sched.updateSettingsFromJson({
+        {"enabled", true},
+        {"mode", "schedule"},
+        {"lightTime", "07:00"},
+        {"darkTime", "19:00"},
+        {"scope", "tools3000_only"}
+    });
+    ASSERT_TRUE(enableRes.value("success", false));
+    EXPECT_EQ(regWriteCount, 0);
+    EXPECT_EQ(cfg.get<std::string>("/general/theme", ""), "dark");
+    EXPECT_TRUE(enableRes.value("hasPreEnableSnapshot", false));
+
+    // 关闭总开关 -> 无损还原为原 /general/theme ("system")，依旧零注册表写入
+    const auto disableRes = sched.updateSettingsFromJson({{"enabled", false}});
+    ASSERT_TRUE(disableRes.value("success", false));
+    EXPECT_TRUE(disableRes.value("restoredPreviousTheme", false));
+    EXPECT_TRUE(disableRes["restoredAppsLight"].is_null());
+    EXPECT_TRUE(disableRes["restoredSystemLight"].is_null());
+    EXPECT_EQ(regWriteCount, 0);
+    EXPECT_EQ(cfg.get<std::string>("/general/theme", ""), "system");
+    EXPECT_FALSE(disableRes.value("hasPreEnableSnapshot", true));
+}
+
+TEST(AutoThemeSchedulerTest, UnconfirmedRegistryWritesAreStrictlyBlockedFailClosed) {
+    using namespace tools3000::core;
+
+    const auto tmpDir =
+        std::filesystem::temp_directory_path() /
+        (L"t3k_auto_theme_reg_confirm_gate_" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tmpDir, ec) || std::filesystem::is_directory(tmpDir, ec));
+
+    auto& cfg = ConfigManager::instance();
+    auto& sched = AutoThemeScheduler::instance();
+
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            AutoThemeScheduler::instance().shutdown();
+            AutoThemeScheduler::instance().resetRuntimeStateForTesting();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tmpDir};
+
+    ASSERT_TRUE(cfg.initialize(tmpDir, "config.json"));
+    sched.resetRuntimeStateForTesting();
+
+    bool fakeSystemLight = true;
+    bool fakeAppsLight = true;
+    bool fakeColorPrevalence = true;
+    int writeCount = 0;
+
+    AutoThemeSystemHooks hooks{};
+    hooks.readSystemLight = [&]() -> std::optional<bool> { return fakeSystemLight; };
+    hooks.readAppsLight = [&]() -> std::optional<bool> { return fakeAppsLight; };
+    hooks.readColorPrevalence = [&]() -> std::optional<bool> { return fakeColorPrevalence; };
+    hooks.writeSystemThemeEx = [&](std::optional<bool> setSys,
+                                   std::optional<bool> setApps,
+                                   std::optional<bool> setColorPrev,
+                                   bool /*broadcast*/) -> bool {
+        ++writeCount;
+        if (setSys.has_value()) fakeSystemLight = *setSys;
+        if (setApps.has_value()) fakeAppsLight = *setApps;
+        if (setColorPrev.has_value()) fakeColorPrevalence = *setColorPrev;
+        return true;
+    };
+
+    sched.setDryRunOverrideForTesting(false);
+    sched.setSystemThemeHooksForTesting(hooks);
+    sched.setClockOverrideForTesting([]() {
+        return AutoThemeLocalDateTime{2026, 6, 21, 21, 30, 480};
+    });
+    sched.setFullscreenProbeOverrideForTesting([](bool, bool) { return false; });
+
+    // 1. 未确认时直接尝试以 system_and_apps 开启 -> 必须硬拦截，不启用、不写注册表
+    const auto blockedEnable = sched.updateSettingsFromJson({
+        {"enabled", true},
+        {"scope", "system_and_apps"}
+    });
+    EXPECT_FALSE(blockedEnable.value("success", true));
+    EXPECT_TRUE(blockedEnable.value("requiresRegistryConfirmation", false));
+    EXPECT_EQ(blockedEnable.value("error", ""), "system_registry_confirmation_required");
+    EXPECT_FALSE(sched.loadConfig().enabled);
+    EXPECT_FALSE(sched.loadConfig().systemRegistryConfirmed);
+    EXPECT_EQ(writeCount, 0);
+
+    // 2. 先在关闭态切换范围为 apps_only（允许预选），但点击「立即应用」未确认时仍必须拦截
+    const auto preselectApps = sched.updateSettingsFromJson({{"scope", "apps_only"}});
+    EXPECT_TRUE(preselectApps.value("success", false));
+    EXPECT_EQ(writeCount, 0);
+
+    const auto blockedApplyNow = sched.applyNowFromJson({});
+    EXPECT_FALSE(blockedApplyNow.value("success", true));
+    EXPECT_TRUE(blockedApplyNow.value("requiresRegistryConfirmation", false));
+    EXPECT_EQ(blockedApplyNow.value("error", ""), "system_registry_confirmation_required");
+    EXPECT_EQ(writeCount, 0);
+
+    // 3. 在已开启 tools3000_only 状态下切向 system_and_apps 且未确认 -> 拦截，保持 tools3000_only
+    ASSERT_TRUE(sched.updateSettingsFromJson({
+        {"enabled", true},
+        {"scope", "tools3000_only"}
+    }).value("success", false));
+    EXPECT_EQ(writeCount, 0);
+
+    const auto blockedSwitch = sched.updateSettingsFromJson({{"scope", "system_and_apps"}});
+    EXPECT_FALSE(blockedSwitch.value("success", true));
+    EXPECT_TRUE(blockedSwitch.value("requiresRegistryConfirmation", false));
+    EXPECT_EQ(sched.loadConfig().scope, AutoThemeScope::Tools3000Only);
+    EXPECT_EQ(writeCount, 0);
+
+    // 4. Fail-Closed 双保险：即便手动篡改 config.json 使 enabled=true & scope=system_and_apps 但未确认，evaluateAndApply 仍绝不写注册表
+    ASSERT_TRUE(cfg.set<std::string>("/general/autoTheme/scope", "system_and_apps"));
+    ASSERT_TRUE(cfg.set<bool>("/general/autoTheme/systemRegistryConfirmed", false));
+    ASSERT_TRUE(cfg.flush());
+    const auto failClosedRes = sched.evaluateAndApply(/*forceApply=*/true, /*dryRun=*/false);
+    EXPECT_FALSE(failClosedRes.applied);
+    EXPECT_FALSE(failClosedRes.changed);
+    EXPECT_EQ(writeCount, 0);
+    EXPECT_TRUE(fakeSystemLight);
+    EXPECT_TRUE(fakeAppsLight);
+
+    // 5. 传入 confirmSystemRegistry=true 明确授权后 -> 落盘授权并正常写入
+    const auto confirmedRes = sched.updateSettingsFromJson({
+        {"enabled", true},
+        {"scope", "apps_only"},
+        {"confirmSystemRegistry", true}
+    });
+    ASSERT_TRUE(confirmedRes.value("success", false));
+    EXPECT_TRUE(confirmedRes.value("systemRegistryConfirmed", false));
+    EXPECT_TRUE(confirmedRes.value("applied", false));
+    EXPECT_EQ(writeCount, 1);
+    EXPECT_TRUE(fakeSystemLight);   // apps_only 不动任务栏
+    EXPECT_FALSE(fakeAppsLight);    // 应用已切深色
+}
+
+TEST(AutoThemeSchedulerTest, ColorPrevalenceDualTrackRestoredOnDisableAndSwitchToTools3000Only) {
+    using namespace tools3000::core;
+
+    const auto tmpDir =
+        std::filesystem::temp_directory_path() /
+        (L"t3k_auto_theme_color_prev_" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tmpDir, ec) || std::filesystem::is_directory(tmpDir, ec));
+
+    auto& cfg = ConfigManager::instance();
+    auto& sched = AutoThemeScheduler::instance();
+
+    struct CleanupGuard {
+        std::filesystem::path dir;
+        ~CleanupGuard() {
+            AutoThemeScheduler::instance().shutdown();
+            AutoThemeScheduler::instance().resetRuntimeStateForTesting();
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tmpDir};
+
+    ASSERT_TRUE(cfg.initialize(tmpDir, "config.json"));
+    ASSERT_TRUE(cfg.set<std::string>("/general/theme", "system"));
+    ASSERT_TRUE(cfg.flush());
+    sched.resetRuntimeStateForTesting();
+
+    // Windows 11 经典自定义双轨：任务栏深色 (0) + 绿色任务栏主题色 (ColorPrevalence=1) + 应用浅色 (1)
+    bool fakeSystemLight = false;
+    bool fakeAppsLight = true;
+    bool fakeColorPrevalence = true;
+    int writeCount = 0;
+
+    AutoThemeSystemHooks hooks{};
+    hooks.readSystemLight = [&]() -> std::optional<bool> { return fakeSystemLight; };
+    hooks.readAppsLight = [&]() -> std::optional<bool> { return fakeAppsLight; };
+    hooks.readColorPrevalence = [&]() -> std::optional<bool> { return fakeColorPrevalence; };
+    hooks.writeSystemThemeEx = [&](std::optional<bool> setSys,
+                                   std::optional<bool> setApps,
+                                   std::optional<bool> setColorPrev,
+                                   bool /*broadcast*/) -> bool {
+        ++writeCount;
+        if (setSys.has_value()) {
+            fakeSystemLight = *setSys;
+            // 模拟 Windows 11 经典暗坑：一旦任务栏被切换为浅色 (1)，系统自动冲掉 ColorPrevalence -> 0
+            if (*setSys && !setColorPrev.has_value()) {
+                fakeColorPrevalence = false;
+            }
+        }
+        if (setApps.has_value()) fakeAppsLight = *setApps;
+        if (setColorPrev.has_value()) fakeColorPrevalence = *setColorPrev;
+        return true;
+    };
+
+    AutoThemeLocalDateTime fakeNow{2026, 6, 21, 10, 0, 480};  // 白天 10:00 -> 目标浅色
+    sched.setDryRunOverrideForTesting(false);
+    sched.setSystemThemeHooksForTesting(hooks);
+    sched.setClockOverrideForTesting([&]() { return fakeNow; });
+    sched.setFullscreenProbeOverrideForTesting([](bool, bool) { return false; });
+
+    // 验证状态探针正确上报 currentSystemColorPrevalence=true
+    const auto beforeState = sched.getStateJson();
+    ASSERT_TRUE(beforeState["currentSystemColorPrevalence"].is_boolean());
+    EXPECT_TRUE(beforeState["currentSystemColorPrevalence"].get<bool>());
+
+    // 场景 A：白天授权开启 system_and_apps -> 任务栏切为浅色 (1)，Win11 冲掉 ColorPrevalence -> 0
+    const auto enableRes = sched.updateSettingsFromJson({
+        {"enabled", true},
+        {"mode", "schedule"},
+        {"lightTime", "07:00"},
+        {"darkTime", "19:00"},
+        {"scope", "system_and_apps"},
+        {"confirmSystemRegistry", true}
+    });
+    ASSERT_TRUE(enableRes.value("success", false));
+    EXPECT_TRUE(fakeSystemLight);
+    EXPECT_TRUE(fakeAppsLight);
+    EXPECT_FALSE(fakeColorPrevalence);  // 已被 Win11 冲掉
+
+    // 关闭总开关 -> 丝毫不差原样恢复：任务栏深色 (0) + 绿色任务栏 (ColorPrevalence=1) + 应用浅色 (1)
+    const auto disableRes = sched.updateSettingsFromJson({{"enabled", false}});
+    ASSERT_TRUE(disableRes.value("success", false));
+    EXPECT_TRUE(disableRes.value("restoredPreviousTheme", false));
+    ASSERT_TRUE(disableRes["restoredSystemLight"].is_boolean());
+    EXPECT_FALSE(disableRes["restoredSystemLight"].get<bool>());
+    ASSERT_TRUE(disableRes["restoredColorPrevalence"].is_boolean());
+    EXPECT_TRUE(disableRes["restoredColorPrevalence"].get<bool>());
+    EXPECT_FALSE(fakeSystemLight);
+    EXPECT_TRUE(fakeAppsLight);
+    EXPECT_TRUE(fakeColorPrevalence);
+    ASSERT_TRUE(disableRes["currentSystemColorPrevalence"].is_boolean());
+    EXPECT_TRUE(disableRes["currentSystemColorPrevalence"].get<bool>());
+
+    // 场景 B：再次开启并被白天冲掉 ColorPrevalence -> 直接切回 tools3000_only（不关总开关）同样精准还原 Windows 绿色任务栏
+    ASSERT_TRUE(sched.updateSettingsFromJson({
+        {"enabled", true},
+        {"scope", "system_and_apps"}
+    }).value("success", false));
+    EXPECT_TRUE(fakeSystemLight);
+    EXPECT_FALSE(fakeColorPrevalence);
+
+    const auto switchBackRes = sched.updateSettingsFromJson({{"scope", "tools3000_only"}});
+    ASSERT_TRUE(switchBackRes.value("success", false));
+    EXPECT_TRUE(switchBackRes.value("enabled", false));
+    EXPECT_EQ(switchBackRes.value("scope", ""), "tools3000_only");
+    EXPECT_TRUE(switchBackRes.value("restoredPreviousTheme", false));
+    EXPECT_FALSE(fakeSystemLight);
+    EXPECT_TRUE(fakeAppsLight);
+    EXPECT_TRUE(fakeColorPrevalence);
+    EXPECT_EQ(cfg.get<std::string>("/general/theme", ""), "light");
+
+    // 最终关闭总开关 -> /general/theme 同样无损还原为 "system"
+    const auto finalDisableRes = sched.updateSettingsFromJson({{"enabled", false}});
+    ASSERT_TRUE(finalDisableRes.value("success", false));
+    EXPECT_TRUE(finalDisableRes.value("restoredPreviousTheme", false));
+    EXPECT_EQ(cfg.get<std::string>("/general/theme", ""), "system");
+    EXPECT_FALSE(fakeSystemLight);
+    EXPECT_TRUE(fakeAppsLight);
+    EXPECT_TRUE(fakeColorPrevalence);
 }

@@ -719,6 +719,16 @@ pub(crate) fn resolve_clamped_active_index(active_index: usize, item_count: usiz
     }
 }
 
+#[inline]
+pub(crate) fn resolve_image_item_id_for_row(items: &[ClipboardItemDto], idx: usize) -> Option<u64> {
+    items.get(idx).filter(|i| i.kind == "image").map(|i| i.id)
+}
+
+#[inline]
+fn emit_edit_image_action(id: u64) {
+    emit_host_action(json!({"action": "editImage", "id": id}));
+}
+
 /// 当窗口处于交互聚焦态（!no_activate_mode）且未处于编辑器/浮层模态时，平滑将 Slint 内部焦点归还给 root key-scope，
 /// 确保点击列表卡片、切分类/切组、关闭右键菜单或退出编辑后键盘导航与 Enter 粘贴立即可用。
 pub(crate) fn restore_root_focus_if_interactive(win: &ClipboardPopupWindow) {
@@ -826,6 +836,8 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
     tr.set_action_cancel_edit(SharedString::from(locale.tr("actionCancelEdit")));
     tr.set_action_pin_image(SharedString::from(locale.tr("actionPinImage")));
     tr.set_action_pin_to_screen(SharedString::from(locale.tr("actionPinToScreen")));
+    let reannotate_label = SharedString::from(locale.tr("reannotateImageBtn"));
+    tr.set_action_reannotate(reannotate_label.clone());
     tr.set_action_ocr_image(SharedString::from(locale.tr("actionOcrImage")));
     tr.set_action_translate_image(SharedString::from(locale.tr("actionTranslateImage")));
     tr.set_action_pin(SharedString::from(locale.tr("actionPin")));
@@ -899,7 +911,7 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
         )
     };
     win.set_detail_pin_image_label(SharedString::from(pin_img_label));
-    win.set_detail_reannotate_image_label(SharedString::from(locale.tr("reannotateImageBtn")));
+    win.set_detail_reannotate_image_label(reannotate_label);
     win.set_detail_editable_layers_badge(SharedString::from(locale.tr("editableLayersBadge")));
 
     sync_queue_bar_to_window(win, &locale, &settings, &queue);
@@ -2501,7 +2513,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                         return None;
                     };
                     let item_id = item.id;
-                    let meta = (item.has_rich_text, item.pinned, is_screen_pinnable_kind(&item.kind));
+                    let meta = (item.has_rich_text, item.pinned, is_screen_pinnable_kind(&item.kind), item.kind == "image");
                     let mut changed_rows: Option<Vec<usize>> = None;
                     if !st.multi_select_mode && inner.selection.selected_ids.is_empty() && inner.selection.active_index != idx {
                         let prev = inner.selection.active_index;
@@ -2519,7 +2531,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                 }
             })
             .flatten();
-            if let (Some(((has_rich, pinned, can_pin_screen), sel_changed)), Some(w)) = (info, clone_window()) {
+            if let (Some(((has_rich, pinned, can_pin_screen, is_image), sel_changed)), Some(w)) = (info, clone_window()) {
                 if sel_changed {
                     sync_detail_pane_to_window(&w);
                 }
@@ -2527,6 +2539,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                 w.set_ctx_menu_has_rich(has_rich);
                 w.set_ctx_menu_pinned(pinned);
                 w.set_ctx_menu_can_pin_screen(can_pin_screen);
+                w.set_ctx_menu_is_image(is_image);
                 crate::pin_order::apply_context_menu_pin_order_flags(&w, idx);
                 w.set_ctx_menu_x(gx);
                 w.set_ctx_menu_y(gy);
@@ -2542,6 +2555,11 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                 .map(|i| i.id)
         }).flatten()
     }
+    fn reannotate_image_for_row(idx: usize) {
+        if let Some(id) = with_state(|st| resolve_image_item_id_for_row(&st.list_model.inner.borrow().items, idx)).flatten() {
+            emit_edit_image_action(id);
+        }
+    }
 
     win.on_card_inline_action(|row_idx, act| {
         if row_idx < 0 { return; }
@@ -2549,6 +2567,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         if crate::trash_ops::handle_trash_row_action(idx, act.as_str()) { return; }
         match act.as_str() {
             "copy" => copy_item_only_keep_open(idx),
+            "reannotate" => reannotate_image_for_row(idx),
             "pinItem" | "pinImage" => {
                 if let Some(id) = item_id_for_row(idx, true) {
                     emit_host_action(json!({ "action": "pinItem", "id": id, "autoOcr": false, "autoTranslate": false }));
@@ -2589,6 +2608,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                         emit_host_action(json!({ "action": "pinItem", "id": id, "autoOcr": false, "autoTranslate": false }));
                     }
                 }
+                "reannotate" => reannotate_image_for_row(idx),
                 "queue" => {
                     if let Some(id) = item_id_for_row(idx, false) {
                         emit_host_action(json!({ "action": "queueEnqueueIds", "ids": [id], "append": true, "hideAfter": false }));
@@ -2746,7 +2766,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     let active_item_id = || with_state(|st| { let inner = st.list_model.inner.borrow(); inner.items.get(inner.selection.active_index).map(|i| i.id) }).flatten();
     win.on_detail_open_viewer(move || { if let Some(id) = active_item_id() { emit_host_action(json!({"action": "openImageViewer", "id": id})); } });
     win.on_detail_save_image_as(move || { if let Some(id) = active_item_id() { emit_host_action(json!({"action": "saveImageAs", "id": id})); } });
-    win.on_detail_edit_image(move || { if let Some(id) = active_item_id() { emit_host_action(json!({"action": "editImage", "id": id})); } });
+    win.on_detail_edit_image(move || { if let Some(id) = active_item_id() { emit_edit_image_action(id); } });
     win.on_detail_toggle_pin(|| {
         if let Some(id) = with_state(|st| {
             let inner = st.list_model.inner.borrow();

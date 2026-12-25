@@ -1,5 +1,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// SeasonalToolbarDecorator.cpp — 截图主工具栏 Direct2D 纯静态高精矢量节日点缀实现
+// SeasonalToolbarDecorator.cpp — 截图主工具栏 Direct2D 微晶材质节日氛围层实现
+//
+// 方案 B（Apple / Linear / Raycast / Antigravity Frost Vignette）：
+//   - 严格圆角内嵌裁剪（PushLayer + ID2D1RoundedRectangleGeometry），0 像素外溢；
+//   - 层 1：零硬描边柔光顶棱（多层双向羽化渐变丝光，绝无波浪锯齿与灰黑硬边）；
+//   - 层 2：精致角落玻璃霜花 / 香槟星芒 / 现代单线祥云 / 银月细线水印（视觉权重 <= 4%）。
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/SeasonalToolbarDecorator.h"
@@ -27,133 +32,158 @@ D2D1_COLOR_F makeColor(uint32_t rgbHex, float alpha) noexcept {
         std::clamp(alpha, 0.0f, 1.0f));
 }
 
-struct SeasonalD2DPalette {
-    D2D1_COLOR_F trimFillTop;
-    D2D1_COLOR_F trimFillBottom;
-    D2D1_COLOR_F trimStroke;
-    D2D1_COLOR_F textureColor;
-    D2D1_COLOR_F accentPrimary;
-    D2D1_COLOR_F accentSecondary;
-    D2D1_COLOR_F highlight;
-    D2D1_COLOR_F softShadow;
+D2D1_COLOR_F scaleAlpha(const D2D1_COLOR_F& c, float mul) noexcept {
+    return D2D1::ColorF(c.r, c.g, c.b, std::clamp(c.a * mul, 0.0f, 1.0f));
+}
+
+struct AmbientGlassPalette {
+    D2D1_COLOR_F rimCore;       ///< 顶棱最细核心折射丝光
+    D2D1_COLOR_F rimEdge;       ///< 顶棱两侧过渡丝光（春节用于朱砂暖金双韵）
+    D2D1_COLOR_F rimFeather;    ///< 顶棱向下 2.5~4px 柔羽化光晕
+    D2D1_COLOR_F cornerMistA;   ///< 角落主径向柔雾角晕
+    D2D1_COLOR_F cornerMistB;   ///< 角落次层内透柔和辉光
+    D2D1_COLOR_F motifPrimary;  ///< 主微纹线条/霜丝核心色
+    D2D1_COLOR_F motifDust;     ///< 微霜尘 / 微金尘 / 星点色
+    D2D1_COLOR_F glintA;        ///< 微光散景光点 A（圣诞暖绯红 / 冬雪冰蓝等）
+    D2D1_COLOR_F glintB;        ///< 微光散景光点 B（圣诞松林绿 / 冬雪浅冰青等）
+    D2D1_COLOR_F glintC;        ///< 微光散景光点 C（圣诞香槟暖金等）
 };
 
-SeasonalD2DPalette resolvePalette(SeasonalTheme theme, bool isDark) noexcept {
+AmbientGlassPalette resolveAmbientPalette(SeasonalTheme theme, bool isDark) noexcept {
     switch (theme) {
         case SeasonalTheme::Christmas:
             return isDark
-                ? SeasonalD2DPalette{
-                      makeColor(0xF8FAFC, 0.90f),
-                      makeColor(0xBAE6FD, 0.72f),
-                      makeColor(0xE2E8F0, 0.42f),
-                      makeColor(0xBAE6FD, 0.18f),
-                      makeColor(0xDC2626, 0.96f),
-                      makeColor(0x991B1B, 0.96f),
-                      makeColor(0xF8FAFC, 0.96f),
-                      makeColor(0x020617, 0.34f),
+                ? AmbientGlassPalette{
+                      makeColor(0xF0F9FF, 0.56f),  // 剔透冰晶微白顶棱
+                      makeColor(0xBAE6FD, 0.34f),  // 两侧柔和冷冰过渡
+                      makeColor(0xBAE6FD, 0.22f),  // 竖向 3.6px 冰雾羽化
+                      makeColor(0xBAE6FD, 0.14f),  // 右角冷雾径向角晕
+                      makeColor(0xF8FAFC, 0.08f),  // 极角白霜内核
+                      makeColor(0xE0F2FE, 0.34f),  // 纤细微冰晶霜丝
+                      makeColor(0xF8FAFC, 0.42f),  // 微霜尘颗粒
+                      makeColor(0xF87171, 0.46f),  // 克制圣诞暖绯红散景微光
+                      makeColor(0x34D399, 0.42f),  // 克制松林绿散景微光
+                      makeColor(0xFDE68A, 0.44f),  // 克制香槟金散景微光
                   }
-                : SeasonalD2DPalette{
-                      // 浅色模式使用淡冰蓝 + 细腻冷灰描边，在亮白瓷纸底板上绝不隐身
-                      makeColor(0xE0F2FE, 0.94f),
-                      makeColor(0xBAE6FD, 0.78f),
-                      makeColor(0x64748B, 0.46f),
-                      makeColor(0x0284C7, 0.16f),
-                      makeColor(0xDC2626, 0.95f),
-                      makeColor(0xB91C1C, 0.95f),
-                      makeColor(0xF8FAFC, 0.98f),
-                      makeColor(0x0F172A, 0.18f),
+                : AmbientGlassPalette{
+                      makeColor(0x38BDF8, 0.44f),  // 清冽天青冰光顶棱（亮底清晰不脏）
+                      makeColor(0x7DD3FC, 0.30f),
+                      makeColor(0x38BDF8, 0.19f),
+                      makeColor(0x38BDF8, 0.13f),
+                      makeColor(0xBAE6FD, 0.12f),
+                      makeColor(0x0284C7, 0.29f),  // 清雅冰青微霜丝
+                      makeColor(0x0EA5E9, 0.34f),
+                      makeColor(0xEF4444, 0.40f),
+                      makeColor(0x10B981, 0.36f),
+                      makeColor(0xD97706, 0.38f),
                   };
 
         case SeasonalTheme::WinterSnow:
             return isDark
-                ? SeasonalD2DPalette{
-                      makeColor(0xF0F9FF, 0.90f),
-                      makeColor(0x7DD3FC, 0.72f),
-                      makeColor(0xE0F2FE, 0.44f),
-                      makeColor(0x7DD3FC, 0.20f),
-                      makeColor(0x38BDF8, 0.94f),
-                      makeColor(0x0EA5E9, 0.88f),
-                      makeColor(0xF0F9FF, 0.96f),
-                      makeColor(0x020617, 0.30f),
+                ? AmbientGlassPalette{
+                      makeColor(0xE0F2FE, 0.58f),  // 纯粹冷冽冰晶顶棱
+                      makeColor(0x7DD3FC, 0.36f),
+                      makeColor(0x7DD3FC, 0.24f),
+                      makeColor(0x7DD3FC, 0.15f),
+                      makeColor(0xE0F2FE, 0.09f),
+                      makeColor(0xBAE6FD, 0.36f),
+                      makeColor(0xF0F9FF, 0.44f),
+                      makeColor(0x7DD3FC, 0.46f),  // 纯冷冰蓝微晶高光
+                      makeColor(0xE0F2FE, 0.40f),  // 冰白微晶折射点
+                      makeColor(0x38BDF8, 0.34f),
                   }
-                : SeasonalD2DPalette{
-                      makeColor(0xE0F2FE, 0.94f),
-                      makeColor(0xBAE6FD, 0.80f),
-                      makeColor(0x64748B, 0.48f),
-                      makeColor(0x0284C7, 0.18f),
-                      makeColor(0x0284C7, 0.92f),
-                      makeColor(0x0369A1, 0.92f),
-                      makeColor(0xF0F9FF, 0.98f),
-                      makeColor(0x0F172A, 0.16f),
+                : AmbientGlassPalette{
+                      makeColor(0x0EA5E9, 0.46f),
+                      makeColor(0x38BDF8, 0.32f),
+                      makeColor(0x38BDF8, 0.20f),
+                      makeColor(0x0EA5E9, 0.13f),
+                      makeColor(0xBAE6FD, 0.12f),
+                      makeColor(0x0369A1, 0.30f),
+                      makeColor(0x0284C7, 0.35f),
+                      makeColor(0x0284C7, 0.40f),
+                      makeColor(0x38BDF8, 0.38f),
+                      makeColor(0x0EA5E9, 0.32f),
                   };
 
         case SeasonalTheme::NewYear:
             return isDark
-                ? SeasonalD2DPalette{
-                      makeColor(0xFDE68A, 0.86f),
-                      makeColor(0xF59E0B, 0.56f),
-                      makeColor(0xFEF3C7, 0.40f),
-                      makeColor(0xFBBF24, 0.22f),
-                      makeColor(0xFBBF24, 0.95f),
-                      makeColor(0xF59E0B, 0.92f),
-                      makeColor(0xFEF9C3, 0.96f),
-                      makeColor(0x020617, 0.32f),
+                ? AmbientGlassPalette{
+                      makeColor(0xFEF3C7, 0.56f),  // 香槟暖金丝光顶棱
+                      makeColor(0xF59E0B, 0.34f),
+                      makeColor(0xFBBF24, 0.21f),
+                      makeColor(0xFBBF24, 0.14f),
+                      makeColor(0xFEF3C7, 0.08f),
+                      makeColor(0xFDE68A, 0.36f),  // 精密四角星芒细线
+                      makeColor(0xFEF9C3, 0.44f),  // 香槟微金尘
+                      makeColor(0xFEF9C3, 0.50f),
+                      makeColor(0xFBBF24, 0.40f),
+                      makeColor(0xFDE68A, 0.36f),
                   }
-                : SeasonalD2DPalette{
-                      makeColor(0xF59E0B, 0.78f),
-                      makeColor(0xD97706, 0.50f),
-                      makeColor(0xB45309, 0.42f),
-                      makeColor(0xB45309, 0.18f),
-                      makeColor(0xD97706, 0.94f),
-                      makeColor(0xB45309, 0.92f),
-                      makeColor(0xFEF3C7, 0.96f),
-                      makeColor(0x0F172A, 0.16f),
+                : AmbientGlassPalette{
+                      makeColor(0xD97706, 0.42f),
+                      makeColor(0xF59E0B, 0.28f),
+                      makeColor(0xF59E0B, 0.18f),
+                      makeColor(0xF59E0B, 0.12f),
+                      makeColor(0xFDE68A, 0.10f),
+                      makeColor(0xB45309, 0.31f),
+                      makeColor(0xD97706, 0.36f),
+                      makeColor(0xD97706, 0.42f),
+                      makeColor(0xF59E0B, 0.36f),
+                      makeColor(0xB45309, 0.32f),
                   };
 
         case SeasonalTheme::SpringFestival:
             return isDark
-                ? SeasonalD2DPalette{
-                      makeColor(0xFDE68A, 0.84f),
-                      makeColor(0xEF4444, 0.54f),
-                      makeColor(0xFBBF24, 0.46f),
-                      makeColor(0xFBBF24, 0.18f),
-                      makeColor(0xDC2626, 0.96f),
-                      makeColor(0xF59E0B, 0.95f),
-                      makeColor(0xFEF08A, 0.95f),
-                      makeColor(0x020617, 0.34f),
+                ? AmbientGlassPalette{
+                      makeColor(0xFDE68A, 0.54f),  // 东方暖金中段丝光
+                      makeColor(0xEF4444, 0.32f),  // 克制朱砂双侧柔融
+                      makeColor(0xF59E0B, 0.18f),
+                      makeColor(0xEF4444, 0.11f),  // 极淡朱砂外角晕
+                      makeColor(0xFDE68A, 0.10f),  // 温润暖金内辉
+                      makeColor(0xFDE68A, 0.32f),  // 现代单线祥云细纹
+                      makeColor(0xFEF08A, 0.40f),  // 暖金微尘
+                      makeColor(0xF87171, 0.36f),
+                      makeColor(0xFDE68A, 0.44f),
+                      makeColor(0xF59E0B, 0.34f),
                   }
-                : SeasonalD2DPalette{
-                      makeColor(0xF59E0B, 0.80f),
-                      makeColor(0xDC2626, 0.48f),
-                      makeColor(0xB45309, 0.46f),
-                      makeColor(0xDC2626, 0.15f),
-                      makeColor(0xDC2626, 0.95f),
-                      makeColor(0xD97706, 0.95f),
-                      makeColor(0xFEF3C7, 0.96f),
-                      makeColor(0x0F172A, 0.18f),
+                : AmbientGlassPalette{
+                      makeColor(0xD97706, 0.42f),
+                      makeColor(0xDC2626, 0.28f),
+                      makeColor(0xEF4444, 0.15f),
+                      makeColor(0xDC2626, 0.09f),
+                      makeColor(0xF59E0B, 0.10f),
+                      makeColor(0xB45309, 0.28f),
+                      makeColor(0xD97706, 0.34f),
+                      makeColor(0xDC2626, 0.32f),
+                      makeColor(0xD97706, 0.38f),
+                      makeColor(0xB45309, 0.30f),
                   };
 
         case SeasonalTheme::MidAutumn:
             return isDark
-                ? SeasonalD2DPalette{
-                      makeColor(0xFEF08A, 0.78f),
-                      makeColor(0xCBD5E1, 0.44f),
-                      makeColor(0xFDE68A, 0.36f),
-                      makeColor(0xFDE68A, 0.16f),
-                      makeColor(0xFCD34D, 0.94f),
-                      makeColor(0xF59E0B, 0.86f),
-                      makeColor(0xFEFCE8, 0.94f),
-                      makeColor(0x020617, 0.30f),
+                ? AmbientGlassPalette{
+                      makeColor(0xFEF9C3, 0.50f),  // 温润月白淡金丝光
+                      makeColor(0xCBD5E1, 0.30f),  // 清辉银白柔渡
+                      makeColor(0xE2E8F0, 0.18f),
+                      makeColor(0xCBD5E1, 0.12f),  // 银月光晕
+                      makeColor(0xFEF08A, 0.09f),  // 淡金月辉内核
+                      makeColor(0xFEF08A, 0.27f),  // 现代几何弦月细线水印（低透明压印感）
+                      makeColor(0xF8FAFC, 0.38f),  // 银白微星光点
+                      makeColor(0xFEF9C3, 0.42f),
+                      makeColor(0xE2E8F0, 0.34f),
+                      makeColor(0xCBD5E1, 0.28f),
                   }
-                : SeasonalD2DPalette{
-                      makeColor(0xD97706, 0.68f),
-                      makeColor(0x94A3B8, 0.42f),
-                      makeColor(0xB45309, 0.38f),
-                      makeColor(0x92400E, 0.15f),
-                      makeColor(0xD97706, 0.92f),
-                      makeColor(0xB45309, 0.88f),
-                      makeColor(0xFEF3C7, 0.95f),
-                      makeColor(0x0F172A, 0.15f),
+                : AmbientGlassPalette{
+                      makeColor(0xB45309, 0.36f),
+                      makeColor(0x64748B, 0.24f),
+                      makeColor(0x94A3B8, 0.16f),
+                      makeColor(0x94A3B8, 0.11f),
+                      makeColor(0xF59E0B, 0.08f),
+                      makeColor(0x92400E, 0.24f),
+                      makeColor(0x475569, 0.30f),
+                      makeColor(0xB45309, 0.34f),
+                      makeColor(0x64748B, 0.28f),
+                      makeColor(0x94A3B8, 0.24f),
                   };
 
         case SeasonalTheme::None:
@@ -162,27 +192,334 @@ SeasonalD2DPalette resolvePalette(SeasonalTheme theme, bool isDark) noexcept {
     }
 }
 
-/// 绘制顶边 2~3px 自然起伏积雪线（圣诞 & 冬日初雪共用）
-void drawSnowDriftTopTrim(
+ComPtr<ID2D1StrokeStyle> createRoundStrokeStyle(ID2D1Factory* factory) {
+    ComPtr<ID2D1StrokeStyle> style;
+    const D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
+        D2D1_CAP_STYLE_ROUND,
+        D2D1_CAP_STYLE_ROUND,
+        D2D1_CAP_STYLE_ROUND,
+        D2D1_LINE_JOIN_ROUND,
+        4.0f,
+        D2D1_DASH_STYLE_SOLID,
+        0.0f);
+    factory->CreateStrokeStyle(&props, nullptr, 0, style.GetAddressOf());
+    return style;
+}
+
+/// 沿水平方向两端平滑渐隐至 alpha=0 的纯柔光带（零硬描边）
+void fillHorizontalFadeBand(
     ID2D1RenderTarget* rt,
-    ID2D1Factory* factory,
+    float x0,
+    float x1,
+    float y0,
+    float height,
+    const D2D1_COLOR_F& edgeTint,
+    const D2D1_COLOR_F& centerTint) {
+    if (x1 - x0 < 8.0f || height <= 0.1f) {
+        return;
+    }
+    const D2D1_COLOR_F edgeClear = scaleAlpha(edgeTint, 0.0f);
+    const std::array<D2D1_GRADIENT_STOP, 5> stops = {{
+        {0.00f, edgeClear},
+        {0.18f, edgeTint},
+        {0.50f, centerTint},
+        {0.82f, edgeTint},
+        {1.00f, edgeClear},
+    }};
+    ComPtr<ID2D1GradientStopCollection> stopColl;
+    ComPtr<ID2D1LinearGradientBrush> brush;
+    if (SUCCEEDED(rt->CreateGradientStopCollection(
+            stops.data(), static_cast<UINT32>(stops.size()), stopColl.GetAddressOf())) &&
+        stopColl) {
+        rt->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y0)),
+            stopColl.Get(),
+            brush.GetAddressOf());
+    }
+    if (brush) {
+        rt->FillRectangle(D2D1::RectF(x0, y0, x1, y0 + height), brush.Get());
+    }
+}
+
+/// 绘制径向柔雾角晕（4 段平方衰减，完全无边缘阶梯）
+void fillRadialCornerGlow(
+    ID2D1RenderTarget* rt,
+    D2D1_POINT_2F center,
+    float rx,
+    float ry,
+    const D2D1_COLOR_F& peakColor) {
+    if (rx <= 1.0f || ry <= 1.0f || peakColor.a <= 0.002f) {
+        return;
+    }
+    const std::array<D2D1_GRADIENT_STOP, 4> stops = {{
+        {0.00f, peakColor},
+        {0.34f, scaleAlpha(peakColor, 0.50f)},
+        {0.70f, scaleAlpha(peakColor, 0.16f)},
+        {1.00f, scaleAlpha(peakColor, 0.00f)},
+    }};
+    ComPtr<ID2D1GradientStopCollection> stopColl;
+    ComPtr<ID2D1RadialGradientBrush> brush;
+    if (SUCCEEDED(rt->CreateGradientStopCollection(
+            stops.data(), static_cast<UINT32>(stops.size()), stopColl.GetAddressOf())) &&
+        stopColl) {
+        rt->CreateRadialGradientBrush(
+            D2D1::RadialGradientBrushProperties(center, D2D1::Point2F(0.0f, 0.0f), rx, ry),
+            stopColl.Get(),
+            brush.GetAddressOf());
+    }
+    if (brush) {
+        rt->FillEllipse(D2D1::Ellipse(center, rx, ry), brush.Get());
+    }
+}
+
+/// 绘制极克制的双层散景微光点（外柔光晕 + 内微亮核）
+void drawBokehMicroGlint(
+    ID2D1RenderTarget* rt,
+    D2D1_POINT_2F center,
+    float haloRadius,
+    float coreRadius,
+    const D2D1_COLOR_F& color,
+    float opacityMul) {
+    fillRadialCornerGlow(rt, center, haloRadius, haloRadius, scaleAlpha(color, 0.36f * opacityMul));
+    ComPtr<ID2D1SolidColorBrush> coreBrush;
+    rt->CreateSolidColorBrush(scaleAlpha(color, opacityMul), coreBrush.GetAddressOf());
+    if (coreBrush) {
+        rt->FillEllipse(D2D1::Ellipse(center, coreRadius, coreRadius), coreBrush.Get());
+    }
+}
+
+/// 层 1：零硬描边柔光顶棱 / 柔雾雪韵（水平两端与竖向双向平滑羽化渐隐）
+void drawSoftLuminousTopEdge(
+    ID2D1RenderTarget* rt,
     const D2D1_RECT_F& panelRect,
     float cornerRadius,
     float scale,
-    bool insetOnly,
-    const SeasonalD2DPalette& pal) {
+    SeasonalTheme theme,
+    const AmbientGlassPalette& pal,
+    float opacityMul) {
     const float w = panelRect.right - panelRect.left;
-    const float insetX = (std::min)(cornerRadius * 0.82f, w * 0.12f);
+    const float insetX = (std::min)(cornerRadius * 0.42f, w * 0.08f);
     const float x0 = panelRect.left + insetX;
     const float x1 = panelRect.right - insetX;
     const float span = x1 - x0;
-    if (span < 28.0f * scale) {
+    if (span < 24.0f * scale) {
         return;
     }
 
-    const float baseY = insetOnly ? (panelRect.top + 0.5f * scale) : (panelRect.top - 0.8f * scale);
-    const float ridgeH = (insetOnly ? 2.1f : 2.9f) * scale;
+    const float yTop = panelRect.top;
+    const bool isWinterFrost =
+        (theme == SeasonalTheme::Christmas || theme == SeasonalTheme::WinterSnow);
 
+    // 竖向 3 层递减透明度柔雾叠加：从顶缘向下平滑羽化 2.4~4.0px，彻底零硬描边
+    const float featherH = (isWinterFrost ? 3.8f : (theme == SeasonalTheme::NewYear ? 2.6f : 3.0f)) * scale;
+    fillHorizontalFadeBand(
+        rt, x0, x1, yTop, featherH,
+        scaleAlpha(pal.rimFeather, 0.34f * opacityMul),
+        scaleAlpha(pal.rimFeather, 0.56f * opacityMul));
+    fillHorizontalFadeBand(
+        rt, x0 + span * 0.04f, x1 - span * 0.04f, yTop, featherH * 0.56f,
+        scaleAlpha(pal.rimEdge, 0.58f * opacityMul),
+        scaleAlpha(pal.rimCore, 0.48f * opacityMul));
+
+    // 核心极细玻璃顶棱折射高光线（1.1~1.4px，丝滑融入毛玻璃上缘）
+    const float coreH = (theme == SeasonalTheme::NewYear ? 1.45f : 1.15f) * scale;
+    fillHorizontalFadeBand(
+        rt, x0 + span * 0.06f, x1 - span * 0.06f, yTop + 0.15f * scale, coreH,
+        scaleAlpha(pal.rimEdge, 0.72f * opacityMul),
+        scaleAlpha(pal.rimCore, 0.92f * opacityMul));
+
+    // 元旦跨年：顶棱轻盈香槟金芒微高光点
+    if (theme == SeasonalTheme::NewYear) {
+        for (float frac : {0.26f, 0.72f}) {
+            const D2D1_POINT_2F pt = D2D1::Point2F(x0 + span * frac, yTop + 0.95f * scale);
+            fillRadialCornerGlow(
+                rt, pt, 13.0f * scale, 2.2f * scale, scaleAlpha(pal.glintA, 0.42f * opacityMul));
+            ComPtr<ID2D1SolidColorBrush> sparkBrush;
+            rt->CreateSolidColorBrush(scaleAlpha(pal.glintA, 0.68f * opacityMul), sparkBrush.GetAddressOf());
+            if (sparkBrush) {
+                rt->FillEllipse(D2D1::Ellipse(pt, 1.05f * scale, 1.05f * scale), sparkBrush.Get());
+            }
+        }
+    }
+}
+
+/// 坐标映射：以面板角点为原点，沿 dirX 向内延展、向下延展
+D2D1_POINT_2F cornerPt(D2D1_POINT_2F origin, float dirX, float dx, float dy, float unit) noexcept {
+    return D2D1::Point2F(origin.x + dirX * dx * unit, origin.y + dy * unit);
+}
+
+/// 层 2A：圣诞 & 冬日初雪 — Antigravity 同款玻璃边缘精细霜花 (Corner Frost Vignette)
+void drawWinterFrostCornerVignette(
+    ID2D1RenderTarget* rt,
+    ID2D1StrokeStyle* roundStroke,
+    const D2D1_RECT_F& panelRect,
+    const SeasonalToolbarPlacement& placement,
+    float scale,
+    bool isChristmas,
+    const AmbientGlassPalette& pal) {
+    const float panelW = panelRect.right - panelRect.left;
+    const float panelH = panelRect.bottom - panelRect.top;
+    const float unit = (std::min)(panelH * 0.88f, 44.0f * scale) / 42.0f;
+    const float op = placement.ambientOpacity;
+
+    const float primaryDirX = placement.mirroredRtl ? 1.0f : -1.0f;
+    const D2D1_POINT_2F origin = placement.primaryCornerOrigin;
+
+    // 1. 角落双层柔雾径向角晕（外阔极淡冷雾 + 极角霜白轻核）
+    fillRadialCornerGlow(
+        rt,
+        cornerPt(origin, primaryDirX, 2.0f, 2.0f, unit),
+        (std::min)(panelW * 0.25f, 84.0f * unit),
+        (std::min)(panelH * 0.98f, 44.0f * unit),
+        scaleAlpha(pal.cornerMistA, op));
+    fillRadialCornerGlow(
+        rt,
+        cornerPt(origin, primaryDirX, 3.0f, 3.0f, unit),
+        (std::min)(panelW * 0.11f, 32.0f * unit),
+        (std::min)(panelH * 0.65f, 22.0f * unit),
+        scaleAlpha(pal.cornerMistB, op));
+
+    // 2. 15 根纤细枝状微冰晶霜丝（0.60~0.85px，越靠角落越清亮、向内迅速衰减透明）
+    struct Filament {
+        float x0, y0, x1, y1, alphaMul, strokeW;
+    };
+    static constexpr std::array<Filament, 15> kFilaments = {{
+        // 脉络 A：沿顶缘内侧轻盈伸展
+        {2.8f, 2.2f, 18.2f, 4.4f, 1.00f, 0.84f},
+        {18.2f, 4.4f, 35.6f, 7.4f, 0.64f, 0.72f},
+        {35.6f, 7.4f, 53.0f, 5.2f, 0.30f, 0.62f},
+        {11.6f, 3.5f, 19.4f, 1.5f, 0.78f, 0.68f},
+        {18.2f, 4.4f, 25.4f, 11.0f, 0.64f, 0.68f},
+        {29.0f, 6.3f, 37.5f, 12.2f, 0.42f, 0.64f},
+        {41.8f, 6.8f, 48.2f, 10.6f, 0.26f, 0.60f},
+        // 脉络 B：35° 斜向内角核心结晶枝
+        {2.5f, 3.0f, 14.4f, 12.0f, 0.94f, 0.82f},
+        {14.4f, 12.0f, 26.2f, 20.0f, 0.56f, 0.70f},
+        {26.2f, 20.0f, 34.8f, 23.2f, 0.26f, 0.60f},
+        {14.4f, 12.0f, 22.8f, 13.6f, 0.62f, 0.66f},
+        {14.4f, 12.0f, 16.0f, 20.2f, 0.56f, 0.66f},
+        // 脉络 C：沿侧缘向下自然延展的短霜枝
+        {3.2f, 5.0f, 7.2f, 19.2f, 0.84f, 0.78f},
+        {7.2f, 19.2f, 5.0f, 30.8f, 0.44f, 0.64f},
+        {7.2f, 19.2f, 13.6f, 24.8f, 0.46f, 0.64f},
+    }};
+
+    for (const auto& f : kFilaments) {
+        ComPtr<ID2D1SolidColorBrush> br;
+        rt->CreateSolidColorBrush(scaleAlpha(pal.motifPrimary, f.alphaMul * op), br.GetAddressOf());
+        if (!br) {
+            continue;
+        }
+        rt->DrawLine(
+            cornerPt(origin, primaryDirX, f.x0, f.y0, unit),
+            cornerPt(origin, primaryDirX, f.x1, f.y1, unit),
+            br.Get(),
+            (std::max)(0.58f, f.strokeW * scale),
+            roundStroke);
+    }
+
+    // 霜脉核心交汇处极微缩六角线框冰晶核（半径仅 3.1u，与霜丝自然融为一体）
+    {
+        ComPtr<ID2D1SolidColorBrush> nodeBr;
+        rt->CreateSolidColorBrush(scaleAlpha(pal.motifPrimary, 0.58f * op), nodeBr.GetAddressOf());
+        if (nodeBr) {
+            const D2D1_POINT_2F nc = cornerPt(origin, primaryDirX, 14.4f, 12.0f, unit);
+            const float nr = 3.1f * unit;
+            for (int k = 0; k < 3; ++k) {
+                const float ang = static_cast<float>(k) * (kPi / 3.0f);
+                const float dx = std::cos(ang) * nr;
+                const float dy = std::sin(ang) * nr;
+                rt->DrawLine(
+                    D2D1::Point2F(nc.x - dx, nc.y - dy),
+                    D2D1::Point2F(nc.x + dx, nc.y + dy),
+                    nodeBr.Get(),
+                    (std::max)(0.58f, 0.64f * scale),
+                    roundStroke);
+            }
+        }
+    }
+
+    // 3. 16 颗极细微霜尘颗粒（0.58~1.05px，越靠外角越密越亮、向内衰减）
+    struct DustSpeck {
+        float x, y, r, alphaMul;
+    };
+    static constexpr std::array<DustSpeck, 16> kDust = {{
+        {5.2f, 6.8f, 1.05f, 0.94f},  {9.8f, 2.8f, 0.85f, 0.88f},
+        {11.4f, 8.6f, 0.72f, 0.80f}, {4.2f, 13.5f, 0.94f, 0.82f},
+        {16.8f, 7.2f, 0.76f, 0.72f}, {22.0f, 3.6f, 0.88f, 0.68f},
+        {19.4f, 15.6f, 0.68f, 0.62f}, {10.6f, 17.4f, 0.82f, 0.66f},
+        {27.4f, 9.4f, 0.76f, 0.54f}, {33.0f, 4.2f, 0.66f, 0.50f},
+        {24.6f, 22.8f, 0.64f, 0.42f}, {8.2f, 26.6f, 0.74f, 0.48f},
+        {39.2f, 8.5f, 0.70f, 0.36f}, {46.4f, 4.8f, 0.62f, 0.28f},
+        {31.4f, 17.0f, 0.60f, 0.32f}, {55.5f, 7.0f, 0.58f, 0.22f},
+    }};
+    for (const auto& d : kDust) {
+        ComPtr<ID2D1SolidColorBrush> br;
+        rt->CreateSolidColorBrush(scaleAlpha(pal.motifDust, d.alphaMul * op), br.GetAddressOf());
+        if (br) {
+            const float rad = d.r * scale;
+            rt->FillEllipse(
+                D2D1::Ellipse(cornerPt(origin, primaryDirX, d.x, d.y, unit), rad, rad), br.Get());
+        }
+    }
+
+    // 4. Christmas vs WinterSnow 精致气质分化：
+    //    Christmas 嵌入 3 枚极克制暖红/松绿/香槟散景微光；WinterSnow 保持纯粹冷冽冰蓝微晶高光
+    if (isChristmas) {
+        drawBokehMicroGlint(
+            rt, cornerPt(origin, primaryDirX, 10.6f, 9.2f, unit), 2.8f * unit, 1.10f * unit, pal.glintA, op);
+        drawBokehMicroGlint(
+            rt, cornerPt(origin, primaryDirX, 21.8f, 6.2f, unit), 2.5f * unit, 1.00f * unit, pal.glintB, op);
+        drawBokehMicroGlint(
+            rt, cornerPt(origin, primaryDirX, 16.0f, 17.4f, unit), 2.3f * unit, 0.92f * unit, pal.glintC, op);
+    } else {
+        drawBokehMicroGlint(
+            rt, cornerPt(origin, primaryDirX, 11.2f, 9.0f, unit), 2.6f * unit, 1.02f * unit, pal.glintA, op);
+        drawBokehMicroGlint(
+            rt, cornerPt(origin, primaryDirX, 22.4f, 7.4f, unit), 2.2f * unit, 0.88f * unit, pal.glintB, op);
+    }
+
+    // 5. 远端左肩角极淡呼应冷雾 + 3 根超短微霜丝（严格约束在最外角 <= 11u，绝不碰触按钮）
+    if (placement.drawSecondaryShoulder) {
+        const float secDirX = -primaryDirX;
+        const D2D1_POINT_2F secOrigin = placement.secondaryCornerOrigin;
+        fillRadialCornerGlow(
+            rt,
+            cornerPt(secOrigin, secDirX, 2.0f, 2.0f, unit),
+            (std::min)(panelW * 0.08f, 30.0f * unit),
+            (std::min)(panelH * 0.56f, 20.0f * unit),
+            scaleAlpha(pal.cornerMistA, 0.44f * op));
+
+        static constexpr std::array<Filament, 3> kShoulderFilaments = {{
+            {2.2f, 2.2f, 9.6f, 4.0f, 0.46f, 0.66f},
+            {2.0f, 3.4f, 7.0f, 8.6f, 0.38f, 0.62f},
+            {5.8f, 3.2f, 10.4f, 7.4f, 0.26f, 0.58f},
+        }};
+        for (const auto& f : kShoulderFilaments) {
+            ComPtr<ID2D1SolidColorBrush> br;
+            rt->CreateSolidColorBrush(scaleAlpha(pal.motifPrimary, f.alphaMul * op), br.GetAddressOf());
+            if (br) {
+                rt->DrawLine(
+                    cornerPt(secOrigin, secDirX, f.x0, f.y0, unit),
+                    cornerPt(secOrigin, secDirX, f.x1, f.y1, unit),
+                    br.Get(),
+                    (std::max)(0.55f, f.strokeW * scale),
+                    roundStroke);
+            }
+        }
+    }
+}
+
+/// 精密几何四角星芒微印记（极细线条轮廓 + 内部十字微芒，彻底告别笨重实心贴纸）
+void drawFineFourPointStarMotif(
+    ID2D1RenderTarget* rt,
+    ID2D1Factory* factory,
+    ID2D1StrokeStyle* roundStroke,
+    D2D1_POINT_2F center,
+    float outerR,
+    float innerR,
+    float strokeW,
+    const D2D1_COLOR_F& lineColor) {
     ComPtr<ID2D1PathGeometry> geo;
     if (FAILED(factory->CreatePathGeometry(geo.GetAddressOf())) || !geo) {
         return;
@@ -191,346 +528,153 @@ void drawSnowDriftTopTrim(
     if (FAILED(geo->Open(sink.GetAddressOf())) || !sink) {
         return;
     }
-
-    // 上缘自然平滑微起伏（3 个缓坡雪丘），下缘轻柔收拢紧贴工具栏顶边
-    const int waves = (std::max)(3, (std::min)(7, static_cast<int>(span / (58.0f * scale))));
-    sink->BeginFigure(D2D1::Point2F(x0, baseY + 0.7f * scale), D2D1_FIGURE_BEGIN_FILLED);
-    for (int i = 0; i < waves; ++i) {
-        const float t0 = static_cast<float>(i) / static_cast<float>(waves);
-        const float t1 = static_cast<float>(i + 1) / static_cast<float>(waves);
-        const float segX0 = x0 + span * t0;
-        const float segX1 = x0 + span * t1;
-        const float midX = (segX0 + segX1) * 0.5f;
-        const float ampScale = (i % 2 == 0) ? 1.0f : 0.72f;
-        const float peakY = baseY - (insetOnly ? 0.1f * scale : 0.85f * scale) * ampScale;
-        const float endY = baseY + ((i + 1 == waves) ? 0.7f * scale : 0.35f * scale);
-        sink->AddBezier(D2D1::BezierSegment(
-            D2D1::Point2F(segX0 + (midX - segX0) * 0.55f, peakY),
-            D2D1::Point2F(midX + (segX1 - midX) * 0.45f, peakY),
-            D2D1::Point2F(segX1, endY)));
-    }
-    // 沿下缘缓缓起伏回到起点，形成 2~3px 厚度自然积雪带
-    for (int i = waves - 1; i >= 0; --i) {
-        const float t0 = static_cast<float>(i) / static_cast<float>(waves);
-        const float t1 = static_cast<float>(i + 1) / static_cast<float>(waves);
-        const float segX0 = x0 + span * t0;
-        const float segX1 = x0 + span * t1;
-        const float midX = (segX0 + segX1) * 0.5f;
-        const float dipScale = (i % 2 == 0) ? 1.0f : 0.68f;
-        const float bottomY = baseY + ridgeH * dipScale;
-        const float prevY = (i == 0) ? (baseY + 0.7f * scale) : (baseY + ridgeH * 0.52f);
-        sink->AddBezier(D2D1::BezierSegment(
-            D2D1::Point2F(segX1 - (segX1 - midX) * 0.45f, bottomY),
-            D2D1::Point2F(midX - (midX - segX0) * 0.45f, bottomY),
-            D2D1::Point2F(segX0, prevY)));
-    }
+    sink->BeginFigure(D2D1::Point2F(center.x, center.y - outerR), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+        D2D1::Point2F(center.x + innerR, center.y - innerR),
+        D2D1::Point2F(center.x + outerR, center.y)));
+    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+        D2D1::Point2F(center.x + innerR, center.y + innerR),
+        D2D1::Point2F(center.x, center.y + outerR)));
+    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+        D2D1::Point2F(center.x - innerR, center.y + innerR),
+        D2D1::Point2F(center.x - outerR, center.y)));
+    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+        D2D1::Point2F(center.x - innerR, center.y - innerR),
+        D2D1::Point2F(center.x, center.y - outerR)));
     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
     if (FAILED(sink->Close())) {
         return;
     }
 
-    D2D1_GRADIENT_STOP stops[2] = {
-        {0.0f, pal.trimFillTop},
-        {1.0f, pal.trimFillBottom},
-    };
-    ComPtr<ID2D1GradientStopCollection> stopColl;
-    ComPtr<ID2D1LinearGradientBrush> fillBrush;
-    if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, stopColl.GetAddressOf())) && stopColl) {
-        rt->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(
-                D2D1::Point2F(x0, baseY - 1.0f * scale),
-                D2D1::Point2F(x0, baseY + ridgeH + 0.5f * scale)),
-            stopColl.Get(),
-            fillBrush.GetAddressOf());
+    // 极轻玻璃压印内透填充（仅线条透明度的 22%）+ 极细星芒轮廓
+    ComPtr<ID2D1SolidColorBrush> fillBr, lineBr;
+    rt->CreateSolidColorBrush(scaleAlpha(lineColor, 0.22f), fillBr.GetAddressOf());
+    rt->CreateSolidColorBrush(lineColor, lineBr.GetAddressOf());
+    if (fillBr) {
+        rt->FillGeometry(geo.Get(), fillBr.Get());
     }
-    if (fillBrush) {
-        rt->FillGeometry(geo.Get(), fillBrush.Get());
-    }
-
-    ComPtr<ID2D1SolidColorBrush> strokeBrush;
-    rt->CreateSolidColorBrush(pal.trimStroke, strokeBrush.GetAddressOf());
-    if (strokeBrush) {
-        rt->DrawGeometry(geo.Get(), strokeBrush.Get(), (std::max)(0.75f, 0.85f * scale));
-    }
-}
-
-/// 绘制顶边极细柔光带（跨年香槟金 / 春节祥云金红 / 中秋月华银金）
-void drawLuminousTopTrim(
-    ID2D1RenderTarget* rt,
-    const D2D1_RECT_F& panelRect,
-    float cornerRadius,
-    float scale,
-    SeasonalTheme theme,
-    const SeasonalD2DPalette& pal) {
-    const float w = panelRect.right - panelRect.left;
-    const float insetX = (std::min)(cornerRadius * 0.9f, w * 0.14f);
-    const float x0 = panelRect.left + insetX;
-    const float x1 = panelRect.right - insetX;
-    if (x1 - x0 < 24.0f * scale) {
-        return;
-    }
-
-    const float yTop = panelRect.top + 0.6f * scale;
-    const float bandH = (theme == SeasonalTheme::SpringFestival ? 2.2f : 1.9f) * scale;
-
-    D2D1_COLOR_F edgeZero = pal.trimFillTop;
-    edgeZero.a = 0.0f;
-    D2D1_GRADIENT_STOP stops[5] = {
-        {0.00f, edgeZero},
-        {0.18f, pal.trimFillBottom},
-        {0.50f, pal.trimFillTop},
-        {0.82f, pal.trimFillBottom},
-        {1.00f, edgeZero},
-    };
-    ComPtr<ID2D1GradientStopCollection> stopColl;
-    ComPtr<ID2D1LinearGradientBrush> bandBrush;
-    if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 5, stopColl.GetAddressOf())) && stopColl) {
-        rt->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(x0, yTop), D2D1::Point2F(x1, yTop)),
-            stopColl.Get(),
-            bandBrush.GetAddressOf());
-    }
-    if (bandBrush) {
-        const D2D1_RECT_F bandRc = D2D1::RectF(x0, yTop, x1, yTop + bandH);
-        rt->FillRoundedRectangle(D2D1::RoundedRect(bandRc, bandH * 0.5f, bandH * 0.5f), bandBrush.Get());
+    if (lineBr) {
+        rt->DrawGeometry(geo.Get(), lineBr.Get(), strokeW, roundStroke);
+        const float axisR = outerR * 0.72f;
+        rt->DrawLine(
+            D2D1::Point2F(center.x - axisR, center.y),
+            D2D1::Point2F(center.x + axisR, center.y),
+            lineBr.Get(),
+            strokeW * 0.72f,
+            roundStroke);
+        rt->DrawLine(
+            D2D1::Point2F(center.x, center.y - axisR),
+            D2D1::Point2F(center.x, center.y + axisR),
+            lineBr.Get(),
+            strokeW * 0.72f,
+            roundStroke);
     }
 }
 
-/// 绘制角落极淡纹理（冰霜雪丝 / 稀疏金箔 / 祥云微晕 / 月华淡云）
-void drawCornerMicroTexture(
+/// 层 2B：元旦跨年 — 香槟微光角晕 + 精密四角星芒微印记 + 稀疏微金尘
+void drawNewYearCornerVignette(
     ID2D1RenderTarget* rt,
     ID2D1Factory* factory,
+    ID2D1StrokeStyle* roundStroke,
     const D2D1_RECT_F& panelRect,
-    float cornerRadius,
+    const SeasonalToolbarPlacement& placement,
     float scale,
-    bool badgeMirroredX,
-    SeasonalTheme theme,
-    const SeasonalD2DPalette& pal) {
-    ComPtr<ID2D1SolidColorBrush> texBrush;
-    rt->CreateSolidColorBrush(pal.textureColor, texBrush.GetAddressOf());
-    if (!texBrush) {
-        return;
-    }
-
-    // 将极淡纹理置于与主挂件对角或远端角落，平衡视觉呼吸感且绝不干扰按钮
+    const AmbientGlassPalette& pal) {
     const float panelW = panelRect.right - panelRect.left;
     const float panelH = panelRect.bottom - panelRect.top;
-    const float rx = badgeMirroredX ? (panelRect.left + 12.0f * scale) : (panelRect.right - 12.0f * scale);
-    const float ry = panelRect.top + (std::min)(panelH * 0.42f, 14.0f * scale);
-    const float dirX = badgeMirroredX ? 1.0f : -1.0f;
+    const float unit = (std::min)(panelH * 0.88f, 44.0f * scale) / 42.0f;
+    const float op = placement.ambientOpacity;
+    const float dirX = placement.mirroredRtl ? 1.0f : -1.0f;
+    const D2D1_POINT_2F origin = placement.primaryCornerOrigin;
 
-    // 限制在主工具栏圆角内部安全裁剪，绝不溢出面板
-    ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
-    const bool hasClip =
-        SUCCEEDED(factory->CreateRoundedRectangleGeometry(
-            D2D1::RoundedRect(panelRect, cornerRadius, cornerRadius), clipGeo.GetAddressOf())) &&
-        clipGeo;
-    ComPtr<ID2D1Layer> clipLayer;
-    bool pushedClip = false;
-    if (hasClip && SUCCEEDED(rt->CreateLayer(nullptr, clipLayer.GetAddressOf())) && clipLayer) {
-        rt->PushLayer(D2D1::LayerParameters(panelRect, clipGeo.Get()), clipLayer.Get());
-        pushedClip = true;
-    }
+    fillRadialCornerGlow(
+        rt,
+        cornerPt(origin, dirX, 4.0f, 3.0f, unit),
+        (std::min)(panelW * 0.24f, 78.0f * unit),
+        (std::min)(panelH * 0.95f, 42.0f * unit),
+        scaleAlpha(pal.cornerMistA, op));
+    fillRadialCornerGlow(
+        rt,
+        cornerPt(origin, dirX, 12.0f, 10.0f, unit),
+        (std::min)(panelW * 0.12f, 34.0f * unit),
+        (std::min)(panelH * 0.65f, 22.0f * unit),
+        scaleAlpha(pal.cornerMistB, op));
 
-    const float strokeW = (std::max)(0.75f, 0.85f * scale);
-    if (theme == SeasonalTheme::Christmas || theme == SeasonalTheme::WinterSnow) {
-        // 角落 2 枚极淡六角冰霜雪晶丝
-        const std::array<std::pair<D2D1_POINT_2F, float>, 2> flakes = {{
-            {D2D1::Point2F(rx, ry), 5.2f * scale},
-            {D2D1::Point2F(rx + dirX * 14.0f * scale, ry - 4.0f * scale), 3.4f * scale},
-        }};
-        for (const auto& [center, r] : flakes) {
-            for (int k = 0; k < 3; ++k) {
-                const float ang = static_cast<float>(k) * (kPi / 3.0f);
-                const float dx = std::cos(ang) * r;
-                const float dy = std::sin(ang) * r;
-                rt->DrawLine(
-                    D2D1::Point2F(center.x - dx, center.y - dy),
-                    D2D1::Point2F(center.x + dx, center.y + dy),
-                    texBrush.Get(),
-                    strokeW);
-            }
-        }
-    } else if (theme == SeasonalTheme::NewYear) {
-        // 角落 5 枚极淡稀疏金箔微粒
-        const std::array<std::array<float, 3>, 5> specks = {{
-            {0.0f, -2.5f, 1.4f},
-            {9.5f, 3.0f, 1.1f},
-            {17.0f, -4.5f, 1.5f},
-            {25.5f, 2.0f, 1.0f},
-            {5.0f, 7.5f, 0.95f},
-        }};
-        for (const auto& sp : specks) {
-            const float px = rx + dirX * sp[0] * scale;
-            const float py = ry + sp[1] * scale;
-            const float r = sp[2] * scale;
-            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(px, py), r, r), texBrush.Get());
-        }
-    } else if (theme == SeasonalTheme::SpringFestival || theme == SeasonalTheme::MidAutumn) {
-        // 角落 2 缕极淡流云/祥云细丝
-        if (panelW >= 90.0f * scale) {
-            ComPtr<ID2D1PathGeometry> cloudGeo;
-            if (SUCCEEDED(factory->CreatePathGeometry(cloudGeo.GetAddressOf())) && cloudGeo) {
-                ComPtr<ID2D1GeometrySink> sink;
-                if (SUCCEEDED(cloudGeo->Open(sink.GetAddressOf())) && sink) {
-                    const float c0x = rx + dirX * 2.0f * scale;
-                    const float c0y = ry + 1.5f * scale;
-                    sink->BeginFigure(D2D1::Point2F(c0x, c0y), D2D1_FIGURE_BEGIN_HOLLOW);
-                    sink->AddBezier(D2D1::BezierSegment(
-                        D2D1::Point2F(c0x + dirX * 7.0f * scale, c0y - 3.8f * scale),
-                        D2D1::Point2F(c0x + dirX * 14.0f * scale, c0y + 3.2f * scale),
-                        D2D1::Point2F(c0x + dirX * 22.0f * scale, c0y - 1.2f * scale)));
-                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                    if (SUCCEEDED(sink->Close())) {
-                        rt->DrawGeometry(cloudGeo.Get(), texBrush.Get(), (std::max)(0.9f, 1.05f * scale));
-                    }
-                }
-            }
+    // 3 枚大小错落、向内渐隐的精密几何四角星芒
+    const float sw = (std::max)(0.62f, 0.72f * scale);
+    drawFineFourPointStarMotif(
+        rt, factory, roundStroke,
+        cornerPt(origin, dirX, 15.5f, 12.0f, unit), 6.0f * unit, 1.35f * unit, sw,
+        scaleAlpha(pal.motifPrimary, 0.92f * op));
+    drawFineFourPointStarMotif(
+        rt, factory, roundStroke,
+        cornerPt(origin, dirX, 30.2f, 7.2f, unit), 3.7f * unit, 0.85f * unit, sw * 0.92f,
+        scaleAlpha(pal.motifPrimary, 0.64f * op));
+    drawFineFourPointStarMotif(
+        rt, factory, roundStroke,
+        cornerPt(origin, dirX, 24.4f, 21.4f, unit), 2.5f * unit, 0.60f * unit, sw * 0.85f,
+        scaleAlpha(pal.motifPrimary, 0.46f * op));
+
+    // 12 颗大小错落微金尘，向内渐隐
+    static constexpr std::array<std::array<float, 4>, 12> kGoldDust = {{
+        {6.2f, 5.4f, 1.10f, 0.90f},  {9.0f, 16.2f, 0.82f, 0.76f},
+        {21.2f, 4.4f, 0.92f, 0.74f}, {19.5f, 17.5f, 0.72f, 0.64f},
+        {27.6f, 14.2f, 0.84f, 0.56f}, {36.8f, 5.6f, 0.78f, 0.48f},
+        {35.2f, 15.8f, 0.66f, 0.42f}, {12.4f, 24.8f, 0.70f, 0.46f},
+        {43.5f, 9.4f, 0.72f, 0.36f}, {49.0f, 5.2f, 0.62f, 0.28f},
+        {30.5f, 25.0f, 0.60f, 0.30f}, {55.5f, 8.2f, 0.58f, 0.22f},
+    }};
+    for (const auto& d : kGoldDust) {
+        ComPtr<ID2D1SolidColorBrush> br;
+        rt->CreateSolidColorBrush(scaleAlpha(pal.motifDust, d[3] * op), br.GetAddressOf());
+        if (br) {
+            const float r = d[2] * scale;
+            rt->FillEllipse(D2D1::Ellipse(cornerPt(origin, dirX, d[0], d[1], unit), r, r), br.Get());
         }
     }
 
-    if (pushedClip) {
-        rt->PopLayer();
+    if (placement.drawSecondaryShoulder) {
+        fillRadialCornerGlow(
+            rt,
+            cornerPt(placement.secondaryCornerOrigin, -dirX, 2.0f, 2.0f, unit),
+            (std::min)(panelW * 0.08f, 28.0f * unit),
+            (std::min)(panelH * 0.55f, 18.0f * unit),
+            scaleAlpha(pal.cornerMistA, 0.40f * op));
     }
 }
 
-/// 坐标变换辅助：按锚点、缩放与水平镜像将局部坐标映射至画布坐标
-D2D1_POINT_2F xformPt(
-    const D2D1_POINT_2F& anchor,
-    float localX,
-    float localY,
-    float unit,
-    bool mirrorX) noexcept {
-    const float mx = mirrorX ? -localX : localX;
-    return D2D1::Point2F(anchor.x + mx * unit, anchor.y + localY * unit);
-}
-
-/// 挂件 1：精致绒面圣诞帽（斜戴肩角，绒面暗红 + 蓬松白毛边 + 小绒球）
-void drawChristmasHatBadge(
+/// 层 2C：农历春节 — 温润朱砂暖金角晕 + 2 缕极简现代单线祥云几何细纹 + 微金点
+void drawSpringFestivalCornerVignette(
     ID2D1RenderTarget* rt,
     ID2D1Factory* factory,
-    const D2D1_POINT_2F& anchor,
-    float unit,
-    bool mirrorX,
-    const SeasonalD2DPalette& pal) {
-    auto pt = [&](float lx, float ly) { return xformPt(anchor, lx, ly, unit, mirrorX); };
+    ID2D1StrokeStyle* roundStroke,
+    const D2D1_RECT_F& panelRect,
+    const SeasonalToolbarPlacement& placement,
+    float scale,
+    const AmbientGlassPalette& pal) {
+    const float panelW = panelRect.right - panelRect.left;
+    const float panelH = panelRect.bottom - panelRect.top;
+    const float unit = (std::min)(panelH * 0.88f, 44.0f * scale) / 42.0f;
+    const float op = placement.ambientOpacity;
+    const float dirX = placement.mirroredRtl ? 1.0f : -1.0f;
+    const D2D1_POINT_2F origin = placement.primaryCornerOrigin;
 
-    ComPtr<ID2D1SolidColorBrush> shadowBrush, hatDarkBrush, hatMainBrush, furBrush, rimStrokeBrush;
-    rt->CreateSolidColorBrush(pal.softShadow, shadowBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.accentSecondary, hatDarkBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.accentPrimary, hatMainBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.highlight, furBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.trimStroke, rimStrokeBrush.GetAddressOf());
+    // 克制朱砂外晕 + 温润暖金内透
+    fillRadialCornerGlow(
+        rt,
+        cornerPt(origin, dirX, 4.0f, 4.0f, unit),
+        (std::min)(panelW * 0.24f, 80.0f * unit),
+        (std::min)(panelH * 0.96f, 44.0f * unit),
+        scaleAlpha(pal.cornerMistA, op));
+    fillRadialCornerGlow(
+        rt,
+        cornerPt(origin, dirX, 14.0f, 9.0f, unit),
+        (std::min)(panelW * 0.14f, 42.0f * unit),
+        (std::min)(panelH * 0.68f, 24.0f * unit),
+        scaleAlpha(pal.cornerMistB, op));
 
-    // 1. 柔和底影（微偏下 1.1u）
-    if (shadowBrush) {
-        rt->FillEllipse(D2D1::Ellipse(pt(0.6f, 3.6f), 7.8f * unit, 2.3f * unit), shadowBrush.Get());
-    }
-
-    // 2. 绒面红帽身（柔和弯垂圆锥轮廓）
-    ComPtr<ID2D1PathGeometry> hatGeo;
-    if (SUCCEEDED(factory->CreatePathGeometry(hatGeo.GetAddressOf())) && hatGeo) {
-        ComPtr<ID2D1GeometrySink> sink;
-        if (SUCCEEDED(hatGeo->Open(sink.GetAddressOf())) && sink) {
-            sink->BeginFigure(pt(-6.2f, 2.6f), D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddBezier(D2D1::BezierSegment(pt(-4.8f, -5.8f), pt(1.5f, -9.2f), pt(7.8f, -4.6f)));
-            sink->AddBezier(D2D1::BezierSegment(pt(6.2f, -3.2f), pt(4.6f, -1.5f), pt(6.0f, 2.4f)));
-            sink->AddLine(pt(-6.2f, 2.6f));
-            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-            if (SUCCEEDED(sink->Close())) {
-                if (hatMainBrush) {
-                    rt->FillGeometry(hatGeo.Get(), hatMainBrush.Get());
-                }
-                if (hatDarkBrush) {
-                    rt->DrawGeometry(hatGeo.Get(), hatDarkBrush.Get(), (std::max)(0.75f, 0.85f * unit));
-                }
-            }
-        }
-    }
-
-    // 3. 蓬松毛绒卷边（三段柔软白毛团）
-    if (furBrush) {
-        const std::array<std::array<float, 4>, 3> puffs = {{
-            {-4.2f, 2.6f, 3.1f, 2.0f},
-            {0.1f, 2.3f, 3.6f, 2.15f},
-            {4.3f, 2.5f, 2.9f, 1.95f},
-        }};
-        for (const auto& pf : puffs) {
-            const auto ell = D2D1::Ellipse(pt(pf[0], pf[1]), pf[2] * unit, pf[3] * unit);
-            rt->FillEllipse(ell, furBrush.Get());
-            if (rimStrokeBrush) {
-                rt->DrawEllipse(ell, rimStrokeBrush.Get(), (std::max)(0.65f, 0.7f * unit));
-            }
-        }
-
-        // 4. 帽尖垂落小绒球
-        const auto pom = D2D1::Ellipse(pt(8.1f, -3.8f), 2.25f * unit, 2.25f * unit);
-        rt->FillEllipse(pom, furBrush.Get());
-        if (rimStrokeBrush) {
-            rt->DrawEllipse(pom, rimStrokeBrush.Get(), (std::max)(0.65f, 0.72f * unit));
-        }
-    }
-}
-
-/// 挂件 2：无宗教符号六棱冰晶雪花（冬日初雪）
-void drawWinterSnowflakeBadge(
-    ID2D1RenderTarget* rt,
-    const D2D1_POINT_2F& anchor,
-    float unit,
-    const SeasonalD2DPalette& pal) {
-    ComPtr<ID2D1SolidColorBrush> shadowBrush, armBrush, coreBrush;
-    rt->CreateSolidColorBrush(pal.softShadow, shadowBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.accentPrimary, armBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.highlight, coreBrush.GetAddressOf());
-
-    const float r = 7.4f * unit;
-    const float strokeW = (std::max)(1.15f, 1.45f * unit);
-    const float branchW = (std::max)(0.85f, 1.05f * unit);
-
-    if (shadowBrush) {
-        rt->FillEllipse(
-            D2D1::Ellipse(D2D1::Point2F(anchor.x, anchor.y + 0.9f * unit), r * 0.85f, r * 0.85f),
-            shadowBrush.Get());
-    }
-    if (!armBrush) {
-        return;
-    }
-
-    for (int i = 0; i < 6; ++i) {
-        const float ang = static_cast<float>(i) * (kPi / 3.0f) - kPi * 0.5f;
-        const float ca = std::cos(ang);
-        const float sa = std::sin(ang);
-        const D2D1_POINT_2F tip = D2D1::Point2F(anchor.x + ca * r, anchor.y + sa * r);
-        rt->DrawLine(anchor, tip, armBrush.Get(), strokeW);
-
-        // 对称冰晶羽枝
-        const D2D1_POINT_2F mid = D2D1::Point2F(anchor.x + ca * (r * 0.56f), anchor.y + sa * (r * 0.56f));
-        const float brLen = r * 0.34f;
-        for (float side : {-0.58f, 0.58f}) {
-            const float bang = ang + side;
-            rt->DrawLine(
-                mid,
-                D2D1::Point2F(mid.x + std::cos(bang) * brLen, mid.y + std::sin(bang) * brLen),
-                armBrush.Get(),
-                branchW);
-        }
-    }
-
-    if (coreBrush) {
-        rt->FillEllipse(D2D1::Ellipse(anchor, 2.2f * unit, 2.2f * unit), coreBrush.Get());
-        rt->DrawEllipse(D2D1::Ellipse(anchor, 2.2f * unit, 2.2f * unit), armBrush.Get(), branchW);
-    }
-}
-
-/// 挂件 3：四角香槟金星芒双徽（元旦跨年）
-void drawNewYearSparkleBadge(
-    ID2D1RenderTarget* rt,
-    ID2D1Factory* factory,
-    const D2D1_POINT_2F& anchor,
-    float unit,
-    bool mirrorX,
-    const SeasonalD2DPalette& pal) {
-    auto drawStar4 = [&](D2D1_POINT_2F center, float outerR, float innerR, ID2D1Brush* fill, ID2D1Brush* rim) {
+    // 主单线现代祥云细纹（连绵回卷，流畅克制）
+    auto drawCloudRibbon = [&](const std::array<D2D1_POINT_2F, 7>& pts, float strokeW, const D2D1_COLOR_F& col) {
         ComPtr<ID2D1PathGeometry> geo;
         if (FAILED(factory->CreatePathGeometry(geo.GetAddressOf())) || !geo) {
             return;
@@ -539,132 +683,172 @@ void drawNewYearSparkleBadge(
         if (FAILED(geo->Open(sink.GetAddressOf())) || !sink) {
             return;
         }
-        sink->BeginFigure(D2D1::Point2F(center.x, center.y - outerR), D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
-            D2D1::Point2F(center.x + innerR, center.y - innerR),
-            D2D1::Point2F(center.x + outerR, center.y)));
-        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
-            D2D1::Point2F(center.x + innerR, center.y + innerR),
-            D2D1::Point2F(center.x, center.y + outerR)));
-        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
-            D2D1::Point2F(center.x - innerR, center.y + innerR),
-            D2D1::Point2F(center.x - outerR, center.y)));
-        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
-            D2D1::Point2F(center.x - innerR, center.y - innerR),
-            D2D1::Point2F(center.x, center.y - outerR)));
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddBezier(D2D1::BezierSegment(pts[1], pts[2], pts[3]));
+        sink->AddBezier(D2D1::BezierSegment(pts[4], pts[5], pts[6]));
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
         if (SUCCEEDED(sink->Close())) {
-            if (fill) rt->FillGeometry(geo.Get(), fill);
-            if (rim) rt->DrawGeometry(geo.Get(), rim, (std::max)(0.65f, 0.72f * unit));
+            ComPtr<ID2D1SolidColorBrush> br;
+            rt->CreateSolidColorBrush(col, br.GetAddressOf());
+            if (br) {
+                rt->DrawGeometry(geo.Get(), br.Get(), strokeW, roundStroke);
+            }
         }
     };
 
-    ComPtr<ID2D1SolidColorBrush> mainBrush, subBrush, rimBrush;
-    rt->CreateSolidColorBrush(pal.accentPrimary, mainBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.highlight, subBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.accentSecondary, rimBrush.GetAddressOf());
+    const std::array<D2D1_POINT_2F, 7> cloud1 = {{
+        cornerPt(origin, dirX, 3.5f, 11.2f, unit),
+        cornerPt(origin, dirX, 9.5f, 3.2f, unit),
+        cornerPt(origin, dirX, 18.5f, 15.8f, unit),
+        cornerPt(origin, dirX, 25.5f, 8.8f, unit),
+        cornerPt(origin, dirX, 30.8f, 3.8f, unit),
+        cornerPt(origin, dirX, 37.5f, 11.8f, unit),
+        cornerPt(origin, dirX, 44.5f, 7.6f, unit),
+    }};
+    drawCloudRibbon(cloud1, (std::max)(0.74f, 0.88f * scale), scaleAlpha(pal.motifPrimary, 0.88f * op));
 
-    const D2D1_POINT_2F mainC = xformPt(anchor, -0.8f, -0.5f, unit, mirrorX);
-    const D2D1_POINT_2F subC = xformPt(anchor, 5.4f, -4.6f, unit, mirrorX);
-    drawStar4(mainC, 7.2f * unit, 1.8f * unit, mainBrush.Get(), rimBrush.Get());
-    drawStar4(subC, 3.6f * unit, 0.9f * unit, subBrush.Get(), rimBrush.Get());
-}
+    const std::array<D2D1_POINT_2F, 7> cloud2 = {{
+        cornerPt(origin, dirX, 6.8f, 22.0f, unit),
+        cornerPt(origin, dirX, 13.5f, 15.6f, unit),
+        cornerPt(origin, dirX, 21.0f, 25.8f, unit),
+        cornerPt(origin, dirX, 28.5f, 19.6f, unit),
+        cornerPt(origin, dirX, 33.2f, 15.8f, unit),
+        cornerPt(origin, dirX, 38.8f, 20.4f, unit),
+        cornerPt(origin, dirX, 43.0f, 18.2f, unit),
+    }};
+    drawCloudRibbon(cloud2, (std::max)(0.64f, 0.74f * scale), scaleAlpha(pal.glintA, 0.56f * op));
 
-/// 挂件 4：精致微缩红金小灯笼（农历春节）
-void drawSpringLanternBadge(
-    ID2D1RenderTarget* rt,
-    const D2D1_POINT_2F& anchor,
-    float unit,
-    const SeasonalD2DPalette& pal) {
-    ComPtr<ID2D1SolidColorBrush> shadowBrush, redBrush, goldBrush, highlightBrush;
-    rt->CreateSolidColorBrush(pal.softShadow, shadowBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.accentPrimary, redBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.accentSecondary, goldBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.highlight, highlightBrush.GetAddressOf());
-
-    const float cx = anchor.x;
-    const float cy = anchor.y + 0.8f * unit;
-    if (shadowBrush) {
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 1.0f * unit), 6.4f * unit, 5.4f * unit), shadowBrush.Get());
-    }
-    // 顶部提绳与金扣
-    if (goldBrush) {
-        rt->DrawLine(
-            D2D1::Point2F(cx, cy - 7.8f * unit),
-            D2D1::Point2F(cx, cy - 5.2f * unit),
-            goldBrush.Get(),
-            (std::max)(0.9f, 1.1f * unit));
-        rt->FillRoundedRectangle(
-            D2D1::RoundedRect(
-                D2D1::RectF(cx - 2.6f * unit, cy - 5.8f * unit, cx + 2.6f * unit, cy - 4.0f * unit),
-                0.9f * unit,
-                0.9f * unit),
-            goldBrush.Get());
-    }
-    // 灯笼圆润朱红主体
-    if (redBrush) {
-        const auto body = D2D1::Ellipse(D2D1::Point2F(cx, cy), 6.0f * unit, 4.9f * unit);
-        rt->FillEllipse(body, redBrush.Get());
-        if (goldBrush) {
-            rt->DrawEllipse(body, goldBrush.Get(), (std::max)(0.7f, 0.8f * unit));
-            // 两条微弧金筋
-            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 2.7f * unit, 4.8f * unit), goldBrush.Get(), (std::max)(0.65f, 0.72f * unit));
+    // 10 颗温润微金尘点
+    static constexpr std::array<std::array<float, 4>, 10> kGoldPoints = {{
+        {7.8f, 5.2f, 0.96f, 0.84f},  {15.4f, 13.6f, 0.80f, 0.72f},
+        {21.0f, 5.8f, 0.86f, 0.68f}, {11.2f, 24.4f, 0.76f, 0.62f},
+        {29.6f, 12.2f, 0.82f, 0.54f}, {35.8f, 6.2f, 0.70f, 0.44f},
+        {24.6f, 24.8f, 0.68f, 0.42f}, {41.2f, 13.4f, 0.66f, 0.34f},
+        {48.0f, 7.2f, 0.62f, 0.28f}, {18.2f, 28.0f, 0.60f, 0.30f},
+    }};
+    for (const auto& d : kGoldPoints) {
+        ComPtr<ID2D1SolidColorBrush> br;
+        rt->CreateSolidColorBrush(scaleAlpha(pal.motifDust, d[3] * op), br.GetAddressOf());
+        if (br) {
+            const float r = d[2] * scale;
+            rt->FillEllipse(D2D1::Ellipse(cornerPt(origin, dirX, d[0], d[1], unit), r, r), br.Get());
         }
     }
-    // 底部金座与纤细垂穗
-    if (goldBrush) {
-        rt->FillRoundedRectangle(
-            D2D1::RoundedRect(
-                D2D1::RectF(cx - 2.2f * unit, cy + 4.1f * unit, cx + 2.2f * unit, cy + 5.7f * unit),
-                0.8f * unit,
-                0.8f * unit),
-            goldBrush.Get());
-        rt->DrawLine(
-            D2D1::Point2F(cx, cy + 5.7f * unit),
-            D2D1::Point2F(cx, cy + 9.0f * unit),
-            goldBrush.Get(),
-            (std::max)(0.9f, 1.05f * unit));
-    }
-    if (highlightBrush) {
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 1.8f * unit, cy - 1.6f * unit), 1.1f * unit, 0.8f * unit), highlightBrush.Get());
+
+    if (placement.drawSecondaryShoulder) {
+        fillRadialCornerGlow(
+            rt,
+            cornerPt(placement.secondaryCornerOrigin, -dirX, 2.0f, 2.0f, unit),
+            (std::min)(panelW * 0.08f, 28.0f * unit),
+            (std::min)(panelH * 0.55f, 18.0f * unit),
+            scaleAlpha(pal.cornerMistB, 0.42f * op));
     }
 }
 
-/// 挂件 5：淡金弯月桂影（中秋月华）
-void drawMidAutumnMoonBadge(
+/// 层 2D：中秋月华 — 柔和银月光晕 + 极淡现代几何弦月细线水印 + 微星光点
+void drawMidAutumnCornerVignette(
     ID2D1RenderTarget* rt,
     ID2D1Factory* factory,
-    const D2D1_POINT_2F& anchor,
-    float unit,
-    bool mirrorX,
-    const SeasonalD2DPalette& pal) {
-    auto pt = [&](float lx, float ly) { return xformPt(anchor, lx, ly, unit, mirrorX); };
+    ID2D1StrokeStyle* roundStroke,
+    const D2D1_RECT_F& panelRect,
+    const SeasonalToolbarPlacement& placement,
+    float scale,
+    const AmbientGlassPalette& pal) {
+    const float panelW = panelRect.right - panelRect.left;
+    const float panelH = panelRect.bottom - panelRect.top;
+    const float unit = (std::min)(panelH * 0.88f, 44.0f * scale) / 42.0f;
+    const float op = placement.ambientOpacity;
+    const float dirX = placement.mirroredRtl ? 1.0f : -1.0f;
+    const D2D1_POINT_2F origin = placement.primaryCornerOrigin;
 
-    ComPtr<ID2D1SolidColorBrush> moonBrush, rimBrush, starBrush;
-    rt->CreateSolidColorBrush(pal.accentPrimary, moonBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.accentSecondary, rimBrush.GetAddressOf());
-    rt->CreateSolidColorBrush(pal.highlight, starBrush.GetAddressOf());
+    fillRadialCornerGlow(
+        rt,
+        cornerPt(origin, dirX, 14.0f, 12.0f, unit),
+        (std::min)(panelW * 0.24f, 76.0f * unit),
+        (std::min)(panelH * 0.96f, 42.0f * unit),
+        scaleAlpha(pal.cornerMistA, op));
+    fillRadialCornerGlow(
+        rt,
+        cornerPt(origin, dirX, 17.0f, 14.0f, unit),
+        (std::min)(panelW * 0.11f, 26.0f * unit),
+        (std::min)(panelH * 0.65f, 22.0f * unit),
+        scaleAlpha(pal.cornerMistB, op));
 
-    // 精致弯月牙（外圆弧 + 内切弧构成柔润弦月）
+    // 极淡现代几何弦月细线水印（单线压印在玻璃内部，绝非实心黄块）
+    auto mp = [&](float lx, float ly) {
+        return cornerPt(origin, dirX, 16.8f + lx, 14.6f + ly, unit);
+    };
     ComPtr<ID2D1PathGeometry> moonGeo;
     if (SUCCEEDED(factory->CreatePathGeometry(moonGeo.GetAddressOf())) && moonGeo) {
         ComPtr<ID2D1GeometrySink> sink;
         if (SUCCEEDED(moonGeo->Open(sink.GetAddressOf())) && sink) {
-            sink->BeginFigure(pt(2.6f, -6.2f), D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddBezier(D2D1::BezierSegment(pt(-4.8f, -6.4f), pt(-6.6f, 4.6f), pt(2.2f, 5.8f)));
-            sink->AddBezier(D2D1::BezierSegment(pt(-2.2f, 3.0f), pt(-1.6f, -3.4f), pt(2.6f, -6.2f)));
+            sink->BeginFigure(mp(-2.8f, -7.2f), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddBezier(D2D1::BezierSegment(mp(5.8f, -7.4f), mp(7.8f, 5.4f), mp(-2.4f, 6.8f)));
+            sink->AddBezier(D2D1::BezierSegment(mp(2.6f, 3.6f), mp(1.9f, -4.0f), mp(-2.8f, -7.2f)));
             sink->EndFigure(D2D1_FIGURE_END_CLOSED);
             if (SUCCEEDED(sink->Close())) {
-                if (moonBrush) rt->FillGeometry(moonGeo.Get(), moonBrush.Get());
-                if (rimBrush) rt->DrawGeometry(moonGeo.Get(), rimBrush.Get(), (std::max)(0.65f, 0.72f * unit));
+                ComPtr<ID2D1SolidColorBrush> fillBr, lineBr;
+                rt->CreateSolidColorBrush(scaleAlpha(pal.motifPrimary, 0.22f * op), fillBr.GetAddressOf());
+                rt->CreateSolidColorBrush(scaleAlpha(pal.motifPrimary, 0.96f * op), lineBr.GetAddressOf());
+                if (fillBr) {
+                    rt->FillGeometry(moonGeo.Get(), fillBr.Get());
+                }
+                if (lineBr) {
+                    rt->DrawGeometry(moonGeo.Get(), lineBr.Get(), (std::max)(0.74f, 0.86f * scale), roundStroke);
+                }
             }
         }
     }
 
-    // 月畔极微桂影小星点
-    if (starBrush) {
-        rt->FillEllipse(D2D1::Ellipse(pt(3.8f, -1.6f), 1.35f * unit, 1.35f * unit), starBrush.Get());
-        rt->FillEllipse(D2D1::Ellipse(pt(5.8f, 1.6f), 0.95f * unit, 0.95f * unit), starBrush.Get());
+    // 月下极淡轻云单丝
+    ComPtr<ID2D1PathGeometry> mistGeo;
+    if (SUCCEEDED(factory->CreatePathGeometry(mistGeo.GetAddressOf())) && mistGeo) {
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(mistGeo->Open(sink.GetAddressOf())) && sink) {
+            sink->BeginFigure(cornerPt(origin, dirX, 7.5f, 24.4f, unit), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddBezier(D2D1::BezierSegment(
+                cornerPt(origin, dirX, 16.5f, 21.4f, unit),
+                cornerPt(origin, dirX, 25.0f, 27.0f, unit),
+                cornerPt(origin, dirX, 36.5f, 23.0f, unit)));
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            if (SUCCEEDED(sink->Close())) {
+                ComPtr<ID2D1SolidColorBrush> mistBr;
+                rt->CreateSolidColorBrush(scaleAlpha(pal.motifDust, 0.42f * op), mistBr.GetAddressOf());
+                if (mistBr) {
+                    rt->DrawGeometry(mistGeo.Get(), mistBr.Get(), (std::max)(0.64f, 0.72f * scale), roundStroke);
+                }
+            }
+        }
+    }
+
+    // 4 颗月畔微星光点（其中 1 枚带极细十字微芒）
+    const D2D1_POINT_2F mainStar = cornerPt(origin, dirX, 28.6f, 8.6f, unit);
+    drawFineFourPointStarMotif(
+        rt, factory, roundStroke, mainStar, 2.8f * unit, 0.65f * unit,
+        (std::max)(0.58f, 0.64f * scale), scaleAlpha(pal.glintA, 0.76f * op));
+
+    static constexpr std::array<std::array<float, 4>, 4> kStars = {{
+        {9.4f, 7.8f, 0.88f, 0.78f},
+        {34.5f, 15.2f, 0.72f, 0.56f},
+        {42.0f, 7.4f, 0.64f, 0.40f},
+        {24.2f, 19.2f, 0.66f, 0.48f},
+    }};
+    for (const auto& st : kStars) {
+        ComPtr<ID2D1SolidColorBrush> br;
+        rt->CreateSolidColorBrush(scaleAlpha(pal.motifDust, st[3] * op), br.GetAddressOf());
+        if (br) {
+            const float r = st[2] * scale;
+            rt->FillEllipse(D2D1::Ellipse(cornerPt(origin, dirX, st[0], st[1], unit), r, r), br.Get());
+        }
+    }
+
+    if (placement.drawSecondaryShoulder) {
+        fillRadialCornerGlow(
+            rt,
+            cornerPt(placement.secondaryCornerOrigin, -dirX, 2.0f, 2.0f, unit),
+            (std::min)(panelW * 0.08f, 28.0f * unit),
+            (std::min)(panelH * 0.55f, 18.0f * unit),
+            scaleAlpha(pal.cornerMistA, 0.40f * op));
     }
 }
 
@@ -704,49 +888,64 @@ void SeasonalToolbarDecorator::drawPrimaryToolbarAccentForTheme(
     const float s = (std::max)(scale, 0.5f);
     const SeasonalToolbarPlacement placement =
         computeSeasonalToolbarPlacement(primaryToolbarRect, selectionRect, canvasSize, s);
-    const SeasonalD2DPalette pal = resolvePalette(theme, isDark);
-
-    // 1. 角落极淡纹理（裁剪在圆角底板内部，视觉权重极低）
-    if (placement.drawCornerTexture) {
-        drawCornerMicroTexture(
-            rt, factory, primaryToolbarRect, cornerRadius, s, placement.badgeMirroredX, theme, pal);
-    }
-
-    // 2. 顶边 2~3px 自然起伏微积雪线 / 微光棱带
-    if (placement.drawTopEdgeTrim) {
-        if (theme == SeasonalTheme::Christmas || theme == SeasonalTheme::WinterSnow) {
-            drawSnowDriftTopTrim(
-                rt, factory, primaryToolbarRect, cornerRadius, s, placement.topEdgeInsetOnly, pal);
-        } else {
-            drawLuminousTopTrim(rt, primaryToolbarRect, cornerRadius, s, theme, pal);
-        }
-    }
-
-    // 3. 安全角精致挂件（CompactInset 自动收敛不绘制外探挂件）
-    if (!placement.drawBadge) {
+    if (placement.mode == SeasonalAmbientMode::Disabled) {
         return;
     }
 
-    const float unit = s * placement.badgeScale;
-    switch (theme) {
-        case SeasonalTheme::Christmas:
-            drawChristmasHatBadge(rt, factory, placement.badgeAnchor, unit, placement.badgeMirroredX, pal);
-            break;
-        case SeasonalTheme::WinterSnow:
-            drawWinterSnowflakeBadge(rt, placement.badgeAnchor, unit, pal);
-            break;
-        case SeasonalTheme::NewYear:
-            drawNewYearSparkleBadge(rt, factory, placement.badgeAnchor, unit, placement.badgeMirroredX, pal);
-            break;
-        case SeasonalTheme::SpringFestival:
-            drawSpringLanternBadge(rt, placement.badgeAnchor, unit, pal);
-            break;
-        case SeasonalTheme::MidAutumn:
-            drawMidAutumnMoonBadge(rt, factory, placement.badgeAnchor, unit, placement.badgeMirroredX, pal);
-            break;
-        case SeasonalTheme::None:
-        default:
-            break;
+    const AmbientGlassPalette pal = resolveAmbientPalette(theme, isDark);
+    const ComPtr<ID2D1StrokeStyle> roundStroke = createRoundStrokeStyle(factory);
+
+    // 全局严格裁剪在主工具栏圆角几何内部，物理确保 0 像素外溢、0 遮挡选区、0 裁半
+    ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
+    const bool hasClip =
+        SUCCEEDED(factory->CreateRoundedRectangleGeometry(
+            D2D1::RoundedRect(placement.clipBounds, cornerRadius, cornerRadius),
+            clipGeo.GetAddressOf())) &&
+        clipGeo;
+    ComPtr<ID2D1Layer> clipLayer;
+    bool pushedClip = false;
+    if (hasClip && SUCCEEDED(rt->CreateLayer(nullptr, clipLayer.GetAddressOf())) && clipLayer) {
+        rt->PushLayer(D2D1::LayerParameters(placement.clipBounds, clipGeo.Get()), clipLayer.Get());
+        pushedClip = true;
+    }
+
+    // 层 2（先于顶棱铺底）：边缘霜花 / 氛围微纹理
+    if (placement.drawPrimaryCorner) {
+        switch (theme) {
+            case SeasonalTheme::Christmas:
+                drawWinterFrostCornerVignette(
+                    rt, roundStroke.Get(), primaryToolbarRect, placement, s, true, pal);
+                break;
+            case SeasonalTheme::WinterSnow:
+                drawWinterFrostCornerVignette(
+                    rt, roundStroke.Get(), primaryToolbarRect, placement, s, false, pal);
+                break;
+            case SeasonalTheme::NewYear:
+                drawNewYearCornerVignette(
+                    rt, factory, roundStroke.Get(), primaryToolbarRect, placement, s, pal);
+                break;
+            case SeasonalTheme::SpringFestival:
+                drawSpringFestivalCornerVignette(
+                    rt, factory, roundStroke.Get(), primaryToolbarRect, placement, s, pal);
+                break;
+            case SeasonalTheme::MidAutumn:
+                drawMidAutumnCornerVignette(
+                    rt, factory, roundStroke.Get(), primaryToolbarRect, placement, s, pal);
+                break;
+            case SeasonalTheme::None:
+            default:
+                break;
+        }
+    }
+
+    // 层 1：零硬描边柔光顶棱 / 柔雾雪韵（丝滑收口于毛玻璃上缘）
+    if (placement.drawTopLuminousEdge) {
+        drawSoftLuminousTopEdge(
+            rt, primaryToolbarRect, cornerRadius, s, theme, pal, placement.ambientOpacity);
+    }
+
+    if (pushedClip) {
+        rt->PopLayer();
     }
 }
 
