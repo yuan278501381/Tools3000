@@ -196,8 +196,10 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/MarkupEngineShapes.cpp
     src/capture/MarkupEngineArrows.cpp
     src/capture/MarkupInpaintPipeline.cpp
+    src/capture/MarkupSidecarStore.cpp
     src/capture/CursorOverlay.cpp
     src/capture/RecordEncodeWorker.cpp
+    src/capture/MfD3d11Encoder.cpp
     src/capture/ScreenRecorder.cpp
     src/capture/StudioBackdropCatalog.cpp
     src/capture/StudioExportWorker.cpp
@@ -261,7 +263,7 @@ target_link_libraries(capture_objects PUBLIC Tools3000Core
     opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
     ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY} ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY}
     ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY}
-    d2d1 dwrite d3d11 dxgi dxguid dwmapi mfplat mfreadwrite mfuuid
+    d2d1 dwrite d3d11 dxgi dxguid dwmapi mfplat mfreadwrite mfuuid bcrypt
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32
 )
 
@@ -537,6 +539,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/CollageEditorWindow.cpp
     src/capture/CaptureRendererMarkup.cpp
     src/capture/CaptureRendererToolbar.cpp
+    src/capture/SeasonalToolbarDecorator.cpp
     src/capture/CaptureRendererPopovers.cpp
     src/capture/CaptureRendererBeautyPreview.cpp
     src/capture/CaptureRendererSizeHud.cpp
@@ -568,7 +571,7 @@ target_link_libraries(Plugin_Capture PRIVATE Tools3000Core "${RUST_DISPLAY_LIB}"
     ZXing::ZXing
     ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY} ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY}
     ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY}
-    d2d1 dwrite d3d11 dxgi dxguid dwmapi mfplat mfreadwrite mfuuid
+    d2d1 dwrite d3d11 dxgi dxguid dwmapi mfplat mfreadwrite mfuuid bcrypt
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32 winmm
 )
 if(MSVC)
@@ -879,7 +882,7 @@ if(BUILD_TESTING)
             ole32 oleaut32 wbemuuid shcore advapi32 shlwapi d2d1 dwrite winmm winhttp
             windowsapp dbghelp version propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
         OWNED_DIRS src/core src/common src/clipboard src/keyboard_remapper src/text_expander
-        TEST_SOURCES tests/unit/test_core.inc tests/unit/test_backup_v2.inc tests/unit/test_config_domain_sync.inc tests/unit/test_industry_preview.inc tests/unit/test_shell_integration_manager.inc tests/unit/test_quicklook_file_dialog.inc tests/unit/test_data_dir_migration.inc tests/unit/test_process_shutdown.inc
+        TEST_SOURCES tests/unit/test_core.inc tests/unit/test_backup_v2.inc tests/unit/test_config_domain_sync.inc tests/unit/test_industry_preview.inc tests/unit/test_shell_integration_manager.inc tests/unit/test_quicklook_file_dialog.inc tests/unit/test_data_dir_migration.inc tests/unit/test_process_shutdown.inc tests/unit/test_i18n_overlay_v1722.inc tests/unit/test_auto_theme_v1722.inc tests/unit/test_seasonal_decorations_v1722.inc tests/unit/test_remapper_fullscreen_v1722.inc tests/unit/test_hotkey_conflict_v1722.inc
         FALLBACK_DIRS src/core src/common src/ui src/clipboard src/keyboard_remapper src/gesture src/service
     )
 
@@ -989,7 +992,7 @@ if(BUILD_TESTING)
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
             ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS} ZXing::ZXing
         OWNED_DIRS src/capture
-        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc tests/unit/test_capture_feedback_sound.inc tests/unit/test_hud_avoidance_h1.inc tests/unit/test_scroll_capture_v2.inc tests/unit/test_beauty_shell_443.inc tests/unit/test_pin_fold_drag.inc tests/unit/test_capture_multi_monitor.inc tests/unit/test_capture_window_frame_snap.inc tests/unit/test_pin_auto_fit.inc
+        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc tests/unit/test_capture_feedback_sound.inc tests/unit/test_hud_avoidance_h1.inc tests/unit/test_scroll_capture_v2.inc tests/unit/test_beauty_shell_443.inc tests/unit/test_pin_fold_drag.inc tests/unit/test_capture_multi_monitor.inc tests/unit/test_capture_window_frame_snap.inc tests/unit/test_pin_auto_fit.inc tests/unit/test_recorder_hw_v1722.inc tests/unit/test_markup_sidecar_v1722.inc
         FALLBACK_DIRS src/capture src/ocr
     )
 

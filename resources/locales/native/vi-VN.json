@@ -1992,5 +1992,16 @@
   "Toggle Desktop Icons": "Ẩn/hiện biểu tượng màn hình nền",
   "Double-click empty desktop space to hide or show desktop icons": "Nhấp đúp chuột trái vào khoảng trống trên màn hình nền Windows để ẩn hoặc hiện các biểu tượng",
   "Show Desktop (Double-Click)": "Hiển thị màn hình nền (nhấp đúp)",
-  "Double-click empty taskbar space to show or restore desktop": "Nhấp đúp chuột trái vào khoảng trống trên thanh tác vụ Windows để thu nhỏ hoặc khôi phục tất cả cửa sổ"
+  "Double-click empty taskbar space to show or restore desktop": "Nhấp đúp chuột trái vào khoảng trống trên thanh tác vụ Windows để thu nhỏ hoặc khôi phục tất cả cửa sổ",
+  "绘图标注||Annotate": "Chú thích",
+  "Effects & edits": "Hiệu ứng & chỉnh sửa",
+  "Capture & share": "Chụp & xuất",
+  " - Update ready to install": " - Bản cập nhật đã sẵn sàng cài đặt",
+  " - Update available": " - Đã có bản cập nhật",
+  " - Update {0} ready to install": " - Bản cập nhật {0} đã sẵn sàng cài đặt",
+  " - Update {0} available": " - Đã có bản cập nhật {0}",
+  " - Gesture Paused": " - Đã tạm dừng cử chỉ",
+  "Editable vector layers restored · Drag edges to expand canvas": "Đã khôi phục lớp vector có thể sửa · Kéo cạnh để mở rộng khung vẽ",
+  "Modeless Annotate · Drag edges to expand canvas": "Chú thích không khóa màn hình · Kéo cạnh để mở rộng khung vẽ",
+  "Failed to load image; please check if the file exists": "Không thể tải hình ảnh; vui lòng kiểm tra xem tệp có tồn tại không"
 }

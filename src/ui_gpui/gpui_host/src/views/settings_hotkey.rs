@@ -307,7 +307,7 @@ pub fn parse_recorded_hotkey_ex(
 
 /// 将 GPUI KeyDownEvent 规范化为 C++ HotkeyDef 可解析的标准快捷键串（如 "Ctrl+Shift+A" / "Shift+V" / "F1"）
 /// `allow_single_key = true` 时放行无修饰单键（用于截图内 5 键、触发角单 Win、手势/改键触发键）。
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> Option<String> {
     match parse_recorded_hotkey_ex(ev, allow_single_key) {
         RecordedHotkeyOutcome::Combo(combo) => Some(combo),

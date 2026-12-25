@@ -9,10 +9,13 @@
 #include "core/logger/Logger.h"
 #include "core/config/ConfigManager.h"
 #include "core/config/TrayClickPolicy.h"
+#include "core/hotkey/HotkeyConflictAdvisor.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/hotkey/MouseHook.h"
 #include "core/utils/ThemeUtils.h"
+#include "core/utils/AutoThemeScheduler.h"
+#include "core/utils/SeasonalDecorations.h"
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtils.h"
@@ -23,6 +26,7 @@
 #include "core/stats/StatsManager.h"
 #include "core/stats/PerformanceMonitor.h"
 #include "core/update/UpdateChecker.h"
+#include "core/update/StarPromptPolicy.h"
 #include "core/events/EventBus.h"
 #include "core/backup/ConfigBackupService.h"
 #include "core/translate/LlmCompletionClient.h"
@@ -120,7 +124,10 @@ void broadcastAppearanceChangedEvent(bool notifyWindowKit) {
         {"activeCustomPackId", tools3000::core::UiI18n::getActiveCustomPackId()},
         {"isRtl", tools3000::core::UiI18n::isEffectiveLanguageRtl()},
         {"fontFamily", config.get<std::string>("/general/fontFamily", "auto")},
-        {"uiScale", tools3000::core::dpi::normalizeUiScaleSetting(config.get<std::string>("/general/uiScale", "auto"))}
+        {"uiScale", tools3000::core::dpi::normalizeUiScaleSetting(config.get<std::string>("/general/uiScale", "auto"))},
+        {"seasonalDecorations", tools3000::core::readSeasonalDecorationsSetting()},
+        {"seasonalMotionMode", tools3000::core::readSeasonalMotionModeSetting()},
+        {"seasonalPreviewTheme", tools3000::core::readSeasonalPreviewThemeSetting()}
     });
 }
 
@@ -198,6 +205,25 @@ std::unordered_set<std::string> readFullscreenExemptHotkeysFromConfig() {
     return result;
 }
 
+std::unordered_set<std::string> readForceHookHotkeysFromConfig() {
+    std::unordered_set<std::string> result;
+    const auto raw = tools3000::core::ConfigManager::instance().get<json>(
+        std::string(tools3000::core::kForceHookHotkeysConfigKey), json::array());
+    if (!raw.is_array()) {
+        return result;
+    }
+    for (const auto& item : raw) {
+        if (!item.is_string()) {
+            continue;
+        }
+        std::string name = canonicalHotkeyName(item.get<std::string>());
+        if (!name.empty()) {
+            result.insert(std::move(name));
+        }
+    }
+    return result;
+}
+
 std::vector<std::string> sortedStringList(const std::unordered_set<std::string>& items) {
     std::vector<std::string> sorted(items.begin(), items.end());
     std::sort(sorted.begin(), sorted.end());
@@ -242,6 +268,7 @@ void syncRuntimeSettingsFromConfig(const char* source) {
 
     auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
     hotkeyMgr.setUserFullscreenExemptHotkeys(readFullscreenExemptHotkeysFromConfig());
+    hotkeyMgr.setForceHookHotkeys(readForceHookHotkeysFromConfig());
     for (const auto& entry : hotkeyMgr.getAllHotkeys()) {
         const std::string cfgKey = "/hotkeys/" + entry.name;
         if (!config.has(cfgKey)) {
@@ -688,6 +715,10 @@ void registerConfigHandlers(MessageBridge& bridge) {
         const std::string preservedPingMonth = cfg.get<std::string>("/update/lastPingMonth", "");
         const std::string preservedEnvMonth = cfg.get<std::string>("/update/lastEnvPingMonth", "");
         const std::string preservedModMonth = cfg.get<std::string>("/update/lastModPingMonth", "");
+        const std::string preservedRolloutSeed = cfg.get<std::string>("/update/rolloutSeed", "");
+        const std::string preservedStarState = cfg.get<std::string>(kStarPromptStateConfigKey, "");
+        const int preservedStarSnoozeCount = cfg.get<int>(kStarPromptSnoozeCountConfigKey, 0);
+        const int64_t preservedStarLastSnooze = cfg.get<int64_t>(kStarPromptLastSnoozedUnixConfigKey, 0);
 
         const bool reset = cfg.reset();
         if (reset) {
@@ -697,6 +728,10 @@ void registerConfigHandlers(MessageBridge& bridge) {
             if (!preservedPingMonth.empty()) cfg.set<std::string>("/update/lastPingMonth", preservedPingMonth);
             if (!preservedEnvMonth.empty()) cfg.set<std::string>("/update/lastEnvPingMonth", preservedEnvMonth);
             if (!preservedModMonth.empty()) cfg.set<std::string>("/update/lastModPingMonth", preservedModMonth);
+            if (!preservedRolloutSeed.empty()) cfg.set<std::string>("/update/rolloutSeed", preservedRolloutSeed);
+            if (!preservedStarState.empty()) cfg.set<std::string>(kStarPromptStateConfigKey, preservedStarState);
+            if (preservedStarSnoozeCount > 0) cfg.set<int>(kStarPromptSnoozeCountConfigKey, preservedStarSnoozeCount);
+            if (preservedStarLastSnooze > 0) cfg.set<int64_t>(kStarPromptLastSnoozedUnixConfigKey, preservedStarLastSnooze);
             cfg.set("/general/autoStart", false);
             (void)cfg.flush();
             WinUtils::setFullscreenPolicyMode(FullscreenPolicyMode::Smart);
@@ -709,13 +744,34 @@ void registerConfigHandlers(MessageBridge& bridge) {
 
     // ── 快捷键管理 ───────────────────────────────────────────────────────
     auto buildHotkeysOverviewJson = []() -> json {
+        auto& hkMgr = HotkeyManager::instance();
+        const auto allEntries = hkMgr.getAllHotkeys();
+
+        // 仅当存在实际外部冲突时懒采集一次进程快照与内部占用表，常温 0 冲突时 0 额外开销
+        bool advisorPrepared = false;
+        std::vector<std::string> runningProcs;
+        std::vector<HotkeyDef> internalUsed;
+        auto prepareExternalAdvisor = [&]() {
+            if (advisorPrepared) {
+                return;
+            }
+            advisorPrepared = true;
+            runningProcs = HotkeyConflictAdvisor::snapshotRunningProcessNamesLower();
+            internalUsed.reserve(allEntries.size());
+            for (const auto& item : allEntries) {
+                if (!item.def.isEmpty()) {
+                    internalUsed.push_back(item.def);
+                }
+            }
+        };
+
         json hotkeys = json::array();
-        for (const auto& entry : HotkeyManager::instance().getAllHotkeys()) {
+        for (const auto& entry : allEntries) {
             // 独立开关控制的 Win+S 接管热键仅在已绑定非空时展示，避免默认关闭态污染快捷键一览表
             if (entry.name == "Takeover Win+S Search" && entry.def.isEmpty()) {
                 continue;
             }
-            hotkeys.push_back({
+            json row = {
                 {"name", entry.name},
                 {"shortcut", entry.def.toString()},
                 {"registered", entry.registered},
@@ -725,10 +781,22 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 {"excludedApps", entry.excludedApps},
                 {"fullscreenExempt", entry.fullscreenExempt},
                 {"userFullscreenExempt", entry.userFullscreenExempt},
+                {"forceHook", entry.forceHook},
                 {"conflict", entry.conflict},
                 {"conflictType", entry.conflictType},
                 {"conflictWith", entry.conflictWith}
-            });
+            };
+            if (entry.conflict && entry.conflictType == "external" && !entry.def.isEmpty()) {
+                prepareExternalAdvisor();
+                const auto advice = HotkeyConflictAdvisor::diagnoseExternalConflict(
+                    entry.def,
+                    internalUsed,
+                    runningProcs,
+                    [&hkMgr](const HotkeyDef& cand) { return hkMgr.probeExternalHotkeyOccupied(cand); });
+                row["suspectedOccupant"] = advice.suspectedOccupant;
+                row["suggestedAlternatives"] = advice.suggestedAlternatives;
+            }
+            hotkeys.push_back(std::move(row));
         }
         auto hotkeyPriorityRank = [](std::string_view name) noexcept -> int {
             static constexpr std::array<std::string_view, 30> kPriorityOrder = {
@@ -1125,6 +1193,58 @@ void registerConfigHandlers(MessageBridge& bridge) {
             {"exemptHotkeys", savedList}
         };
     });
+    bridge.registerHandler("hotkey.setForceHook", [](const json& params) -> json {
+        const std::string name = canonicalHotkeyName(params.value("name", ""));
+        if (name.empty()) {
+            return {{"success", false}, {"error", "invalid hotkey"}};
+        }
+        if (!params.contains("enabled") || !params["enabled"].is_boolean()) {
+            return {{"success", false}, {"error", "enabled must be boolean"}};
+        }
+        const bool enabled = params["enabled"].get<bool>();
+        auto& manager = HotkeyManager::instance();
+        const auto currentEntries = manager.getAllHotkeys();
+        const auto foundIt = std::ranges::find_if(currentEntries, [&name](const auto& e) {
+            return e.name == name;
+        });
+        if (foundIt == currentEntries.end()) {
+            return {{"success", false}, {"error", "unknown hotkey"}};
+        }
+        const bool previous = manager.isForceHookHotkey(name);
+        if (!manager.setForceHookHotkey(name, enabled)) {
+            return {{"success", false}, {"error", "hotkey_cannot_force_hook"}, {"name", name}};
+        }
+        const auto savedList = sortedStringList(manager.getForceHookHotkeys());
+        if (!ConfigManager::instance().set(std::string(kForceHookHotkeysConfigKey), savedList)) {
+            (void)manager.setForceHookHotkey(name, previous);
+            return {{"success", false}, {"error", "failed to persist forceHookHotkeys"}};
+        }
+        bool latestRegistered = false;
+        bool latestConflict = false;
+        std::string latestConflictType = "none";
+        for (const auto& item : manager.getAllHotkeys()) {
+            if (item.name == name) {
+                latestRegistered = item.registered;
+                latestConflict = item.conflict;
+                latestConflictType = item.conflictType;
+                break;
+            }
+        }
+        MessageBridge::instance().pushEvent("hotkeys:changed", {
+            {"name", name},
+            {"forceHook", enabled},
+            {"forceHookHotkeys", savedList}
+        });
+        return {
+            {"success", true},
+            {"name", name},
+            {"forceHook", enabled},
+            {"registered", latestRegistered},
+            {"conflict", latestConflict},
+            {"conflictType", latestConflictType},
+            {"forceHookHotkeys", savedList}
+        };
+    });
     bridge.registerHandler("hotkey.setGlobalExclusions", [](const json& params) -> json {
         std::vector<std::string> apps;
         if (params.contains("apps") && params["apps"].is_array()) {
@@ -1203,6 +1323,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
             {"minimizeToTray", config.get<bool>("/general/minimizeToTray", true)},
             {"checkUpdates", config.get<bool>("/general/checkUpdates", true)},
             {"autoDownloadUpdates", config.get<bool>("/general/autoDownloadUpdates", true)},
+            {"receiveBetaUpdates", config.get<bool>("/general/receiveBetaUpdates", false)},
             {"updateMirrorEnabled", config.get<bool>("/general/updateMirrorEnabled", true)},
             {"anonymousUpdatePing", config.get<bool>("/general/anonymousUpdatePing", true)},
             {"showChangelogOnUpdate", config.get<bool>("/general/showChangelogOnUpdate", true)},
@@ -1240,6 +1361,9 @@ void registerConfigHandlers(MessageBridge& bridge) {
             {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
             {"trayLeftClickAction", normalizeTrayLeftClickAction(config.get<std::string>("/general/trayLeftClickAction", std::string(kDefaultTrayLeftClickAction)))},
             {"trayLeftClickFeature", normalizeTrayLeftClickFeature(config.get<std::string>("/general/trayLeftClickFeature", std::string(kDefaultTrayLeftClickFeature)))},
+            {"seasonalDecorations", readSeasonalDecorationsSetting()},
+            {"seasonalMotionMode", readSeasonalMotionModeSetting()},
+            {"seasonalPreviewTheme", readSeasonalPreviewThemeSetting()},
         };
     });
     bridge.registerHandler("general.getFileManagerConfig", [](const json& params) -> json {
@@ -1253,6 +1377,15 @@ void registerConfigHandlers(MessageBridge& bridge) {
             return {{"success", false}};
         }
         return parsed;
+    });
+    bridge.registerHandler("general.getAutoThemeState", [](const json&) -> json {
+        return AutoThemeScheduler::instance().getStateJson();
+    });
+    bridge.registerHandler("general.updateAutoThemeSettings", [](const json& params) -> json {
+        return AutoThemeScheduler::instance().updateSettingsFromJson(params);
+    });
+    bridge.registerHandler("general.applyAutoThemeNow", [](const json& params) -> json {
+        return AutoThemeScheduler::instance().applyNowFromJson(params);
     });
     bridge.registerHandler("general.updateFileManagerConfig", [](const json& params) -> json {
         return FileManagerLauncher::updateConfigFromJson(params);
@@ -1298,7 +1431,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
     });
     bridge.registerHandler("general.updateSettings", [](const json& params) -> json {
         static const std::unordered_set<std::string> boolKeys = {
-            "autoStart", "runAsAdmin", "minimizeToTray", "checkUpdates", "autoDownloadUpdates", "updateMirrorEnabled", "anonymousUpdatePing", "showChangelogOnUpdate", "autoReleaseSettingsMemory", "keycastEnabled", "showOnboarding"
+            "autoStart", "runAsAdmin", "minimizeToTray", "checkUpdates", "autoDownloadUpdates", "receiveBetaUpdates", "updateMirrorEnabled", "anonymousUpdatePing", "showChangelogOnUpdate", "autoReleaseSettingsMemory", "keycastEnabled", "showOnboarding"
         };
         static const std::unordered_set<std::string> themes = {"system", "light", "dark"};
         static const std::unordered_set<std::string> trayIconThemes = {"system", "auto", "light", "dark", "color"};
@@ -1329,6 +1462,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
         }
         auto& config = ConfigManager::instance();
         const bool previousAutoStart = config.get<bool>("/general/autoStart", false);
+        const bool previousReceiveBeta = config.get<bool>("/general/receiveBetaUpdates", false);
         json sanitizedPatch = json::object();
         for (const auto& [key, value] : params.items()) {
             if (readOnlyKeys.contains(key)) {
@@ -1391,11 +1525,33 @@ void registerConfigHandlers(MessageBridge& bridge) {
                     return {{"success", false}, {"error", "invalid log retention days"}};
                 }
             }
-            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "surfaceMaterial" && key != "gpuiMemoryPolicy" && key != "logLevel" && key != "language" && key != "regionPreference" && key != "fontFamily" && key != "uiScale" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
+            if (key == "seasonalDecorations") {
+                if (!value.is_boolean() &&
+                    (!value.is_string() || !isValidSeasonalDecorationsSetting(value.get<std::string>()))) {
+                    return {{"success", false}, {"error", "invalid seasonal decorations setting"}};
+                }
+            }
+            if (key == "seasonalMotionMode" &&
+                (!value.is_string() || !isValidSeasonalMotionModeSetting(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid seasonal motion mode"}};
+            }
+            if (key == "seasonalPreviewTheme" &&
+                (!value.is_string() || !isValidSeasonalPreviewThemeSetting(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid seasonal preview theme"}};
+            }
+            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "surfaceMaterial" && key != "gpuiMemoryPolicy" && key != "logLevel" && key != "language" && key != "regionPreference" && key != "fontFamily" && key != "uiScale" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode" && key != "seasonalDecorations" && key != "seasonalMotionMode" && key != "seasonalPreviewTheme") {
                 return {{"success", false}, {"error", "unsupported setting: " + key}};
             }
             if (key == "uiScale" && value.is_string()) {
                 sanitizedPatch[key] = dpi::normalizeUiScaleSetting(value.get<std::string>());
+            } else if (key == "seasonalDecorations") {
+                sanitizedPatch[key] = value.is_boolean()
+                    ? (value.get<bool>() ? "auto" : "off")
+                    : normalizeSeasonalDecorationsSetting(value.get<std::string>());
+            } else if (key == "seasonalMotionMode" && value.is_string()) {
+                sanitizedPatch[key] = normalizeSeasonalMotionModeSetting(value.get<std::string>());
+            } else if (key == "seasonalPreviewTheme" && value.is_string()) {
+                sanitizedPatch[key] = normalizeSeasonalPreviewThemeSetting(value.get<std::string>());
             } else if (key == "accentColor" && value.is_string()) {
                 const std::string raw = value.get<std::string>();
                 if (raw == "emerald") {
@@ -1475,11 +1631,20 @@ void registerConfigHandlers(MessageBridge& bridge) {
             sanitizedPatch.contains("fontFamily") || sanitizedPatch.contains("uiScale")) {
             // 实时同步主题、动态强调色、表面材质、界面缩放与界面语种至全部原生引擎，确保毫秒级联动
             broadcastAppearanceChangedEvent(true);
+        } else if (sanitizedPatch.contains("seasonalDecorations") ||
+                   sanitizedPatch.contains("seasonalMotionMode") ||
+                   sanitizedPatch.contains("seasonalPreviewTheme")) {
+            broadcastAppearanceChangedEvent(false);
         }
-        if (sanitizedPatch.contains("checkUpdates") || sanitizedPatch.contains("autoDownloadUpdates")) {
+        const bool betaChannelChanged = sanitizedPatch.contains("receiveBetaUpdates") &&
+            (sanitizedPatch["receiveBetaUpdates"].get<bool>() != previousReceiveBeta);
+        if (sanitizedPatch.contains("checkUpdates") ||
+            sanitizedPatch.contains("autoDownloadUpdates") ||
+            betaChannelChanged) {
             UpdateChecker::instance().onSettingsChanged(
                 config.get<bool>("/general/checkUpdates", true),
-                config.get<bool>("/general/autoDownloadUpdates", true));
+                config.get<bool>("/general/autoDownloadUpdates", true),
+                betaChannelChanged);
         }
         return {{"success", true}};
     });
@@ -1765,6 +1930,107 @@ void registerConfigHandlers(MessageBridge& bridge) {
         if (!state.is_object()) state = json::object();
         state["success"] = saved;
         return state;
+    });
+    bridge.registerAsyncHostHandler("app.openPreUpgradeBackupDir", [](const json& params) -> json {
+        const std::filesystem::path targetDir = UpdateChecker::resolveLatestPreUpgradeBackupDir();
+        std::error_code ec;
+        std::filesystem::create_directories(targetDir, ec);
+        const std::string resolvedUtf8 = WinUtils::pathToUtf8(targetDir);
+        if (ec && !std::filesystem::exists(targetDir, ec)) {
+            return {
+                {"ok", false},
+                {"success", false},
+                {"path", resolvedUtf8},
+                {"error", "failed_to_create_backup_dir"}
+            };
+        }
+        if (params.is_object() && params.value("dryRun", false)) {
+            return {{"ok", true}, {"success", true}, {"path", resolvedUtf8}};
+        }
+        const bool opened = WinUtils::openDirectory(targetDir.wstring());
+        if (!opened) {
+            return {
+                {"ok", false},
+                {"success", false},
+                {"path", resolvedUtf8},
+                {"error", "failed_to_open_backup_dir"}
+            };
+        }
+        return {{"ok", true}, {"success", true}, {"path", resolvedUtf8}};
+    });
+
+    auto buildStarPromptStateJson = []() -> json {
+        auto& cfg = ConfigManager::instance();
+        const int64_t nowUnix = static_cast<int64_t>(
+            std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+        const auto engagement = StatsManager::instance().getLocalEngagementSnapshot();
+        const int cfgActiveDays = cfg.get<int>(kStarPromptActiveDaysConfigKey, 0);
+        const uint64_t cfgCoreActions = cfg.get<uint64_t>(kStarPromptCoreActionsConfigKey, 0ULL);
+
+        bool rolloutHalted = false;
+        const auto updState = json::parse(UpdateChecker::instance().getStateJsonString(), nullptr, false);
+        if (updState.is_object()) {
+            rolloutHalted = updState.value("rolloutHalted", false);
+        }
+
+        StarPromptPolicyInput in{};
+        in.nowUnix = nowUnix;
+        in.firstSeenUnix = cfg.get<int64_t>("/app/firstSeenUnix", 0);
+        in.activeDays = (std::max)(engagement.activeDays, cfgActiveDays);
+        in.coreActionCount = (std::max)(engagement.coreActionCount, cfgCoreActions);
+        in.checkUpdatesEnabled = cfg.get<bool>("/general/checkUpdates", true);
+        in.rolloutHalted = rolloutHalted;
+        in.lastUpdateErrorUnix = cfg.get<int64_t>(kStarPromptLastUpdateErrorUnixConfigKey, 0);
+        in.lastBugFeedbackUnix = cfg.get<int64_t>(kStarPromptLastBugFeedbackUnixConfigKey, 0);
+        in.state = cfg.get<std::string>(kStarPromptStateConfigKey, "");
+        in.snoozeCount = cfg.get<int>(kStarPromptSnoozeCountConfigKey, 0);
+        in.lastSnoozedUnix = cfg.get<int64_t>(kStarPromptLastSnoozedUnixConfigKey, 0);
+
+        const auto dec = evaluateStarPromptPolicy(in);
+        return {
+            {"success", true},
+            {"shouldShowBanner", dec.shouldShowBanner},
+            {"eligibleByUsage", dec.eligibleByUsage},
+            {"installedDays", dec.installedDays},
+            {"activeDays", dec.activeDays},
+            {"coreActionCount", dec.coreActionCount},
+            {"canSnoozeAgain", dec.canSnoozeAgain},
+            {"state", dec.normalizedState},
+            {"suppressionReason", dec.suppressionReason},
+            {"repoUrl", kStarPromptGitHubRepoUrl},
+        };
+    };
+
+    bridge.registerHostHandler("app.getStarPromptState", [buildStarPromptStateJson](const json&) -> json {
+        return buildStarPromptStateJson();
+    });
+
+    bridge.registerHostHandler("app.respondStarPrompt", [buildStarPromptStateJson](const json& params) -> json {
+        const std::string action = params.is_object() ? params.value("action", "") : std::string{};
+        auto& cfg = ConfigManager::instance();
+        const int64_t nowUnix = static_cast<int64_t>(
+            std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+        if (action == "star" || action == "completed") {
+            cfg.set<std::string>(kStarPromptStateConfigKey, "completed");
+            (void)cfg.flush();
+        } else if (action == "snooze") {
+            const int prevCount = (std::max)(0, cfg.get<int>(kStarPromptSnoozeCountConfigKey, 0));
+            const int nextCount = prevCount + 1;
+            cfg.set<int>(kStarPromptSnoozeCountConfigKey, nextCount);
+            cfg.set<int64_t>(kStarPromptLastSnoozedUnixConfigKey, nowUnix);
+            cfg.set<std::string>(
+                kStarPromptStateConfigKey,
+                nextCount >= kStarPromptMaxShows ? "dismissed" : "snoozed");
+            (void)cfg.flush();
+        } else if (action == "dismiss") {
+            cfg.set<std::string>(kStarPromptStateConfigKey, "dismissed");
+            (void)cfg.flush();
+        } else {
+            return {{"success", false}, {"error", "invalid_action"}};
+        }
+        auto out = buildStarPromptStateJson();
+        out["action"] = action;
+        return out;
     });
 
     // 注册待办 AI 通用大模型异步解析/拆解 IPC（复用翻译 DPAPI 槽位，零重复配置）

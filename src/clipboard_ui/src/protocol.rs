@@ -363,6 +363,7 @@ pub struct ClipboardItemDto {
     pub pin_order: i64,
     pub copy_count: u32,
     pub deleted_at_ms: i64,
+    pub has_sidecar: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

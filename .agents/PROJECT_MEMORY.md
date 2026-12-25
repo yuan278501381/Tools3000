@@ -6,6 +6,21 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-26] v1.7.22 双通道 Beta/灰度熔断、To Do 汇总驾驶舱、#511/#534/#535/#536/#537/#538/#464 全领域闭环与节日微醺点缀 (`feat/beta-channel-and-staged-rollout`)
+- **1. `#537` 键盘映射全屏应用单条精准豁免与 4 条防回归铁律 (`rust_engine/src/lib.rs`, `KeyboardRemapper*.{h,cpp}`, `src/main.cpp`, `keyboard_remapper.rs`, `test_remapper_fullscreen_v1722.inc`)**：
+  - **零 ABI 破坏透传**：复用 `t3k_remap_add_rule` 中 `trigger_mods` 空闲最高位 `REMAP_RULE_FLAG_ALLOW_IN_FULLSCREEN = 0x80` 传入每条规则豁免标志，并导出 `t3k_remap_set_fullscreen_suspended` 与 `t3k_remap_has_fullscreen_allowed_rules`；
+  - **4 条铁律**：① 全局规则默认 `allowInFullscreen = false` 全屏保持 100% 避让（零豁免/分应用规则时主钩子总闸靠 1 次原子读短路跳过，零性能开销且 100% 零回归）；② 单条规则支持行尾盾牌一键切换或表单勾选全屏生效，且对 `program` 目标给出防切出提醒；③ 分应用专属规则（非空 `app_exe`）天然 `allow_in_fullscreen = true`，该进程全屏时自动生效（`excludedApps` 排除名单与全局黑名单仍拥有更高优先级）；④ 切入/切出全屏统一重置运行期按住键状态机防粘滞，无全屏 Caps 规则时全屏放行原生 `CapsLock`。
+- **2. `#536` 录屏真实 GPU 硬编双轨架构与诚实能力探测 (`MfD3d11Encoder.{h,cpp}`, `RecordEncodeWorker.{h,cpp}`, `ScreenRecorder.{h,cpp}`, `CaptureRpcHelpers.h`, `vcpkg.json`, `settings_media/capture.rs`, `test_recorder_hw_v1722.inc`)**：
+  - **双轨协同**：轨道 1 在 `vcpkg.json` 补齐全架构 `amf` 与 `windows & x64` 专属 `nvcodec`/`qsv`；轨道 2 落地零外部依赖纯 Windows 原生 D3D11 + Media Foundation `IMFSinkWriter` 硬件 H.264/HEVC 后端（动态 `LoadLibraryExW` 解析 `mfplat`/`mfreadwrite`，双重校验前置 `MFT_ENUM_FLAG_HARDWARE` 与后置 `IMFSinkWriterEx::GetTransformForStream` 杜绝微软软件 MFT 伪装）；
+  - **实机双显卡暗坑固化**：① 双显卡下 `CreateVideoProcessorInputView` 要求 BGRA 源纹理 `BindFlags = 0`（传 `D3D11_BIND_SHADER_RESOURCE` 在 Intel UHD + NVIDIA 组合下报 `E_INVALIDARG`）；② `IMFSinkWriter::Finalize()` 内部会关闭 `IMFByteStream`，绝不可在 `Finalize()` 后再调 `Flush()` 误判 `closeOk=false`；③ 彻底修复 `RecordEncodeWorker` `h264_mf mfPass==1` 软件回退误报 `hardwareEncoder=true` 问题，并经 `recording.getCapabilities` 在设置页诚实展示真实硬件编码通道。
+- **3. `#538` 快捷键外部冲突溯源、智能推荐替代键与单条强制钩子接管 (`HotkeyConflictAdvisor.{h,cpp}`, `HotkeyPolicy.h`, `HotkeyManager.{h,cpp}`, `MessageBridgeConfigHandlers.cpp`, `hotkeys.rs`, `hotkey_conflict_ui.rs`, `test_hotkey_conflict_v1722.inc`)**：
+  - 纯内存 `TH32CS_SNAPPROCESS` 快照 × 常见软件默认快捷键指纹库精准识别疑似占用者（常温 0 冲突 0 开销）；保留主键肌肉记忆智能生成并实机探针校验最多 3 枚无冲突替代键；新增持久化 `/hotkeys/forceHookHotkeys` 支持单条显式走 `KeyboardHook::registerHookHotkey(..., highPriority=true)` 绕过 1409 冲突，同时 100% 遵守 5 路正交挂起与硬安全基线。
+- **4. `#464` 历史剪贴板原位非破坏性再标注与现有编辑器透明外扩画布 (`MarkupSidecarStore.{h,cpp}`, `ModelessCanvasExpandHelper.h`, `CaptureOverlay.{h,cpp}`, `CaptureInputMouse.cpp`, `CaptureRenderer.cpp`, `SlintClipboardWindow.{h,cpp}`, `src/clipboard_ui/**`, `test_markup_sidecar_v1722.inc`)**：
+  - **架构终局**：100% 复用现有 `CaptureOverlay` 透明非模态 `modelessPinEdit`（超屏大图自动切 `longCanvas`），不另造第二套编辑器，托盘菜单与截图主工具栏 0 新增；Sidecar 主键采用**标准化 BGRA 像素 SHA-256**（免疫 OpenCV 与 ClipboardManager PNG 压缩字节差异）+ 有界 LRU（`100` 份 / `120 MB`）+ 原子写盘；`modelessPinEdit` 放开四边手柄支持向外拖动扩展透明画布（世界坐标棋盘格 + 黑/白双底差值反解真透明 BGRA Alpha 导出），通过 `MessageBridge` 零跨模块依赖桥接历史剪贴板「重新标注」按钮与「可编辑图层」徽章。
+- **5. 对话框默认调整、全仓死代码清零与正式发版前必查项**：
+  - `/dialog/directTypeInDialog` 新装默认改为 `false` 并精炼 16 语种通俗说明；清理全仓 Rust `dead_code` 与冗余 `#[allow(dead_code)]`；
+  - **`EXPOSE_SEASONAL_DEBUG_CONTROLS` 正式云发版前必回置**：本地调试版保留 `true`（`src/core/utils/SeasonalDecorations.h:36` & `src/ui_gpui/gpui_host/src/views/search/seasonal_decorations.rs:35`），正式云发版前须同步改为 `false`。
+
 ### [2026-12-25] v1.7.21 社区领域批处理闭环：P0 崩溃双簇、电源输入隔离 (`#524`)、GPUI 最大化复显撕裂 (`#525`)、快捷短语多态作用域 (`#523`) 与异步剪贴板握手 (`#522`)、To Do AI 备份直达 (`#526`)、反馈媒体安全防线 (`fix/v1-7-21-issues-domain-batch`)
 - **1. `#524` 电源遥测广播 1Hz 切断修饰键根因与 `SystemPowerPolicy` SSOT (`SystemPowerPolicy.h`, `src/main.cpp`, `src/gesture/PluginEntry.cpp`, `src/gesture/MouseHook.h`)**：
   - **真根因**：`Plugin_Gesture.dll` 并无 1Hz 定时器；实为部分笔记本/USB-C PD/UPS 驱动以 ~1Hz 广播 `WM_POWERBROADCAST(PBT_APMPOWERSTATUSCHANGE=0x000A)`，`src/main.cpp` 未按 `wParam` 过滤便无条件发布 `CancelTransientUiEvent` + `SystemPowerChangedEvent`，而全仓唯一订阅者 `PluginEntry.cpp` 无条件调用 `WinUtils::emergencyFlushInputState()` 注入 `SendInput(KEYEVENTF_KEYUP)` 切断用户长按的 `Shift`/`Ctrl`/`Win`/`Alt`（因 `EventBus::publish` 0 订阅者不打日志导致关掉手势插件日志归零）。
@@ -6030,3 +6045,26 @@
 4. **键鼠统计长按连发默认过滤与本地采集独立开关（`#533`）+ To Do 备份精简**：
    - 新增 64B 对齐 512 位无锁 `KeyPressRepeatFilter`（独立区分主回车与小键盘回车 `0x10D`），`/stats/countKeyRepeat` 默认 `false`、`/stats/enabled` 默认 `true` 且 **100% 物理与匿名功能遥测/隐私设置解耦**（`clearAll()` 保留 `_featureUsage`）；
    - To Do 备份精简为「导出全库 Markdown 并定位文件」与「一键打开备份目录」，彻底移除 `summary_export.rs` 与 AI 周/月报提示区块。
+
+
+### 9. v1.7.22 双通道 Beta 零 PII 灰度、开源 Star 克制引导、#534/#535/#511、节日性点缀与 To Do MECE 待办汇总驾驶舱（2026-12-25 `feat/beta-channel-and-staged-rollout`）
+1. **双通道 Beta + 零 PII 客户端确定性盲分桶灰度 + 5 秒紧急熔断 + 零重编全量转正**：
+   - 边缘网关 `infra/update-worker/src/rollout_policy.js` 复用 D1 `release_cache` 三键（`latest_release_v1` / `beta_release_v1` / `rollout_policy_v1`，零 schema 迁移）；旧版客户端（无 `cap=rollout1` 且无 `ch=beta`）严格隔离仅返稳定基线；`/v1/admin/rollout` 支持 `set`/`percent`/`halt`/`resume`/`promote`/`clear`/`refresh-beta` 并同步清除 6 个 Edge Cache Key 实现 5 秒熔断；
+   - 客户端 `UpdateRolloutPolicy.h` 与 `UpdateChecker.cpp` 维护本地 32-hex 匿名随机种子 `/update/rolloutSeed`（**永不外发**），基于纯函数 FIPS 180-4 `SHA-256(seed + ":" + targetTag)` 盲分桶；后台自动检查严守灰度比例，手动点击检查在未熔断时绕过灰度，运行预发布版且退订 Beta 时温和停留并优先自然毕业至正式版；
+   - **实机 E2E 捕获并根治的老 Bug**：`UpdateChecker::ensurePreUpgradeSafetyBackup` 原候选列表仅写了 `config.json` 漏写了实际落盘路径 `config/config.json`，已补入并经 `scripts/test_release_channels_and_star_e2e.ps1` Stage 4 真机验证通过；
+   - GitHub Immutable Releases 仅锁死 Git Tag 与二进制资产，放行发布后通过 `PATCH` 调整 `make_latest`/`prerelease` 元数据，配合 `scripts/rollout.ps1` + `update-package-manifests.ps1` 纯权威 SHA256 模式实现零重编灰度转正。
+2. **GitHub Star 开源社区克制引导**：
+   - `StarPromptPolicy.h` 纯函数 4 重门禁（装机满 14 天、>=5 活跃日或 >=30 核心效率操作、近 7 天无更新失败/Bug 反馈/熔断、非离线模式），终身最多展示 2 次（冷却 30 天），`StatsManager` 维护独立于 `/stats/enabled` 且永不上传的本地 `_localEngagement`；关于页、设置画布底部与 What's New 底部三处共享单一状态机。
+3. **#534 截屏中英混排根治与两项永久原生 i18n 门禁**：
+   - 根因：`UiI18n::loadNativeEntriesForExport(UiLanguage::ZhCN)` 旧实现借用 `zh-TW.json` 键集并将 ~1,850 个无 `||` 普通键写成英文原键占位，用户导入后反向毒害内置中文；
+   - 根治：新增 `scripts/sync-native-zh-cn-catalog.mjs` 确定性生成官方简体中文真值原生词典 `resources/locales/native/zh-CN.json`（2,002 条与 14 套海外词典 100% 同构）；`UiI18n.cpp` 全 6 个查表入口在非英语语种命中未翻译恒等英文原键覆盖时自动跳过回落真值（老用户免删包瞬间自愈），同时严格隔离 `testDir` 防止单测穿透宿主目录；`FeedbackDiagnosticService` 诊断快照显性暴露 `activeCustomLanguagePack`；常规页顶部新增 `custom_lang_banner.rs` 覆盖提示与一键恢复原版；`check-native-i18n.mjs` 永久新增 Gate A（`zh-CN.json` 真值防毒害）与 Gate B（裸中英三元文件级只降不升棘轮，锁定 `CaptureToolbarCustomizer.cpp = 0`）。
+4. **#535 纯离线定时与日出日落自动深浅色（选项 A 克制 MVP）**：
+   - 新建 `AutoThemeScheduler.{h,cpp}`（零额外后台线程，复用主消息循环 60s 心跳与 `WM_POWERBROADCAST` 唤醒校准）：内置精确 <=1 分钟的纯离线 NOAA 天文公式（高纬极昼/极夜安全回退，零联网零定位弹窗）、16 城市预设 + 手动经纬度 + `±60m` 偏移、3 挡范围（`system_and_apps` / `apps_only` / `tools3000_only`）、注册表幂等去重与 500ms `SendMessageTimeoutW` 非阻塞广播、全屏游戏/录屏避让延后补切，支持 `TOOLS3000_AUTO_THEME_DRY_RUN=1` 防连坐测试安全。
+5. **#511 快捷键全景与设置中心通用防迷失返回栈**：
+   - 新建 `contextual_hotkeys_catalog.rs`（经全仓 C++/Rust 源码逐条实证的 7 大场景 70 条真实功能内快捷键 SSOT：7 可自定义 + 63 内置速查，区分全局与场景作用域胶囊，默认分层 + 搜索全量穿透）；
+   - 新建 `nav_return_stack.rs`（8 层上限、同页去重的通用页面返回栈，从快捷键一览点击直达所属模块后顶部显示 `返回 快捷键一览` 并无损恢复原页签/筛选/搜索词）。
+6. **截图工具栏 & 全局搜索栏节日性微醺点缀**：
+   - `SeasonalDecorations.{h,cpp}` 与 `views/search/seasonal_decorations.rs` 共享 2024–2035 离线公历/农历表与 16 语种文化中立分层（非圣诞文化圈自动回退无宗教 `winter_snow`）；截图栏 `SeasonalToolbarDecorator` 纯静态 Direct2D 矢量绘制（0 持续 GPU、选区与屏顶 `<16px` 自动避让）；搜索栏 100% 鼠标穿透 + 5 档材质/RTL 适配 + 3 档动效对比配置（`static` / `entrance` / `gentle_snow`）与状态栏就地一键关闭；**开发调试预览开关 `EXPOSE_SEASONAL_DEBUG_CONTROLS` 写死在 `SeasonalDecorations.h:36` 与 `seasonal_decorations.rs:35`（发公开正式版前改为 `false`）**。
+7. **To Do 世界级 UI/UX 双层融合待办汇总驾驶舱与智能视图补强**：
+   - 第一层补齐所有跨清单智能视图三要素（所属客户/清单微胶囊 + 子步骤进度 + 含星期几/精准逾期天数到期日）、「已计划」完整 5 段 MECE 折叠（含「未来」）、以及「全部任务」有排期优先按客户折叠分组；
+   - 第二层顶栏 `导入待办` 左侧新增不挤占侧栏的 `汇总` 按钮进入驾驶舱，采用「左 4 大盘状态 | 右 5 完整 MECE 时间轴（已逾期/今天/明天/一周内/未来 + 可点组头已计划）」双区 Bento 数字卡、下方按客户/时间/状态三视角可切折叠分组与原位勾选/详情编辑。

@@ -38,6 +38,20 @@ on:
         required: false
         default: false
         type: boolean
+      release_stage:
+        description: 'Release Stage (stable-full: 100% GA + Latest + Scoop/Winget; stable-rollout: staged rollout % without Latest/Scoop/Winget; beta: signed pre-release)'
+        required: false
+        default: 'stable-full'
+        type: choice
+        options:
+          - 'stable-full'
+          - 'stable-rollout'
+          - 'beta'
+      rollout_percent:
+        description: 'Initial Staged Rollout Percentage (integer 1..99; effective only when release_stage=stable-rollout)'
+        required: false
+        default: '10'
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.arch }}
@@ -51,13 +65,15 @@ jobs:
   # Job 1: Preflight — 版本解析、不可变安全门禁、签名策略路由与 8 重静态门禁 (~30s)
   # ═══════════════════════════════════════════════════════════════════════════
   preflight:
-    name: Preflight Gates (${{ inputs.arch }} · ${{ inputs.signing_policy }})
+    name: Preflight Gates (${{ inputs.arch }} · ${{ inputs.release_stage || 'stable-full' }} · ${{ inputs.signing_policy }})
     runs-on: windows-latest
     permissions:
       contents: read
     outputs:
       release_tag: ${{ steps.resolve-version.outputs.release_tag }}
       release_version: ${{ steps.resolve-version.outputs.release_version }}
+      release_stage: ${{ steps.resolve-version.outputs.release_stage }}
+      effective_rollout_percent: ${{ steps.resolve-version.outputs.effective_rollout_percent }}
       target_arch: ${{ steps.resolve-version.outputs.target_arch }}
       signing_policy_mode: ${{ steps.resolve-version.outputs.signing_policy_mode }}
       setup_base_name: ${{ steps.resolve-version.outputs.setup_base_name }}
@@ -81,13 +97,15 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Resolve Version, Target Architecture & Artifact Naming
+      - name: Resolve Version, Target Architecture, Release Stage & Artifact Naming
         id: resolve-version
         shell: pwsh
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_ARCH: ${{ inputs.arch }}
           INPUT_SIGNING_POLICY: ${{ inputs.signing_policy }}
+          INPUT_RELEASE_STAGE: ${{ inputs.release_stage }}
+          INPUT_ROLLOUT_PERCENT: ${{ inputs.rollout_percent }}
         run: |
           $ErrorActionPreference = "Stop"
           $VersionFromFile = if (Test-Path "VERSION") { (Get-Content "VERSION" -Raw).Trim() } else { throw "Missing VERSION file" }
@@ -100,6 +118,37 @@ jobs:
             "bridge-self-sign" { "bridge-self-sign" }
             default { "github-attestation" }
           }
+          $ReleaseStage = switch ($env:INPUT_RELEASE_STAGE) {
+            "beta" { "beta" }
+            "stable-rollout" { "stable-rollout" }
+            "stable-full" { "stable-full" }
+            "" { "stable-full" }
+            default { throw "[ERROR] Unsupported release_stage: '$($env:INPUT_RELEASE_STAGE)' (allowed: stable-full | stable-rollout | beta)." }
+          }
+
+          if ($ReleaseStage -eq "beta") {
+            if ($TargetVer -notmatch '^\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+$') {
+              throw "[ERROR] release_stage=beta requires a pre-release SemVer matching X.Y.Z-(alpha|beta|rc).N (got: '$TargetVer')."
+            }
+            $EffectiveRolloutPercent = "0"
+          } else {
+            if ($TargetVer -notmatch '^\d+\.\d+\.\d+$') {
+              throw "[ERROR] release_stage=$ReleaseStage requires a stable SemVer X.Y.Z without pre-release suffix (got: '$TargetVer')."
+            }
+            if ($ReleaseStage -eq "stable-rollout") {
+              $RawPct = if ($null -ne $env:INPUT_ROLLOUT_PERCENT) { $env:INPUT_ROLLOUT_PERCENT.Trim() } else { "" }
+              if ($RawPct -notmatch '^\d+$') {
+                throw "[ERROR] release_stage=stable-rollout requires rollout_percent to be an integer in 1..99 (got: '$RawPct')."
+              }
+              $ParsedPct = [int]$RawPct
+              if ($ParsedPct -lt 1 -or $ParsedPct -gt 99) {
+                throw "[ERROR] release_stage=stable-rollout requires rollout_percent in 1..99 (got: $ParsedPct)."
+              }
+              $EffectiveRolloutPercent = "$ParsedPct"
+            } else {
+              $EffectiveRolloutPercent = "100"
+            }
+          }
 
           pwsh -File .\scripts\verify-version.ps1 -Tag $Tag
           if ($LASTEXITCODE -ne 0) { throw "verify-version.ps1 failed with exit code $LASTEXITCODE" }
@@ -108,11 +157,13 @@ jobs:
           $SetupFilename = "$SetupBaseName.exe"
           $PortableFilename = "Tools3000-$Tag-win-$ArchVal-portable.zip"
 
-          Write-Host "[OK] Verified Release: Tag=$Tag | Version=$TargetVer | Arch=$ArchVal | Policy=$PolicyMode" -ForegroundColor Green
+          Write-Host "[OK] Verified Release: Tag=$Tag | Version=$TargetVer | Stage=$ReleaseStage | Rollout=${EffectiveRolloutPercent}% | Arch=$ArchVal | Policy=$PolicyMode" -ForegroundColor Green
           Write-Host "[INFO] Planned artifacts: $SetupFilename, $PortableFilename"
 
           "release_tag=$Tag" >> $env:GITHUB_OUTPUT
           "release_version=$TargetVer" >> $env:GITHUB_OUTPUT
+          "release_stage=$ReleaseStage" >> $env:GITHUB_OUTPUT
+          "effective_rollout_percent=$EffectiveRolloutPercent" >> $env:GITHUB_OUTPUT
           "target_arch=$ArchVal" >> $env:GITHUB_OUTPUT
           "signing_policy_mode=$PolicyMode" >> $env:GITHUB_OUTPUT
           "setup_base_name=$SetupBaseName" >> $env:GITHUB_OUTPUT
@@ -128,6 +179,9 @@ jobs:
           GITHUB_REF_NAME_VAL: ${{ github.ref }}
           GITHUB_REPO_VAL: ${{ github.repository }}
           RELEASE_TAG: ${{ steps.resolve-version.outputs.release_tag }}
+          RELEASE_VERSION: ${{ steps.resolve-version.outputs.release_version }}
+          RELEASE_STAGE: ${{ steps.resolve-version.outputs.release_stage }}
+          EFFECTIVE_ROLLOUT_PERCENT: ${{ steps.resolve-version.outputs.effective_rollout_percent }}
           SIGNING_POLICY_MODE: ${{ steps.resolve-version.outputs.signing_policy_mode }}
           HAS_SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
           HAS_SIGNPATH_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' || vars.SIGNPATH_ORGANIZATION_ID != '' }}
@@ -140,11 +194,27 @@ jobs:
           if ($env:SIGNING_POLICY_MODE -eq 'test-signing') {
             throw "[ERROR] Refusing to publish a public GitHub Release using test-signing policy. Re-run with publish_release=false for test verification, or switch to release-signing once the production certificate is imported."
           }
-          if ($env:GITHUB_REF_NAME_VAL -ne 'refs/heads/main') {
-            throw "[ERROR] Production GitHub Release must be triggered from refs/heads/main (current: $($env:GITHUB_REF_NAME_VAL))."
+          if ($env:RELEASE_STAGE -eq 'beta') {
+            if ($env:RELEASE_VERSION -notmatch '-(alpha|beta|rc)\.\d+$') {
+              throw "[ERROR] Beta release version must match -(alpha|beta|rc).N (got: $($env:RELEASE_VERSION))."
+            }
+            $AllowedBetaRef = (
+              $env:GITHUB_REF_NAME_VAL -eq 'refs/heads/main' -or
+              $env:GITHUB_REF_NAME_VAL -match '^refs/heads/(feat|fix|beta)/.+$'
+            )
+            if (-not $AllowedBetaRef) {
+              throw "[ERROR] Beta GitHub Release must be triggered from refs/heads/main, refs/heads/feat/*, refs/heads/fix/*, or refs/heads/beta/* (current: $($env:GITHUB_REF_NAME_VAL))."
+            }
+          } else {
+            if ($env:GITHUB_REF_NAME_VAL -ne 'refs/heads/main') {
+              throw "[ERROR] Production ($($env:RELEASE_STAGE)) GitHub Release must be triggered from refs/heads/main (current: $($env:GITHUB_REF_NAME_VAL))."
+            }
+            if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
+              throw "[ERROR] Production ($($env:RELEASE_STAGE)) release version must be stable SemVer X.Y.Z without pre-release suffix (got: $($env:RELEASE_VERSION))."
+            }
           }
           if ($env:HAS_ED25519_KEY -ne 'true') {
-            throw "[ERROR] Refusing to publish without RELEASE_ED25519_PRIVATE_KEY secret: in-app updater requires signed SHA256SUMS.txt.sig."
+            throw "[ERROR] Refusing to publish without RELEASE_ED25519_PRIVATE_KEY secret: in-app updater requires signed SHA256SUMS.txt.sig for both stable and beta channels."
           }
           if ($env:SIGNING_POLICY_MODE -eq 'release-signing') {
             $HasCloudSigner = (($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') -or ($env:HAS_AZURE_OIDC -eq 'true' -and $env:HAS_AZURE_SIGN -eq 'true'))
@@ -161,7 +231,7 @@ jobs:
           }
           $NotesFile = "docs\RELEASE_NOTES_$($env:RELEASE_TAG).md"
           if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf)) {
-            throw "[ERROR] Missing bilingual user-facing release notes: $NotesFile. Commit it to main before publishing."
+            throw "[ERROR] Missing bilingual user-facing release notes: $NotesFile. Commit it to the target branch before publishing."
           }
           if ([string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $NotesFile -Raw))) {
             throw "[ERROR] Release notes file is empty: $NotesFile"
@@ -182,7 +252,7 @@ jobs:
               throw "[ERROR] Immutable GitHub Release $($env:RELEASE_TAG) is already published (id=$($Rel.id)). Bump VERSION for a new release."
             }
           }
-          Write-Host "[OK] Release safety gate passed (branch=main, policy=$($env:SIGNING_POLICY_MODE), notes=$NotesFile)." -ForegroundColor Green
+          Write-Host "[OK] Release safety gate passed (stage=$($env:RELEASE_STAGE), rollout=$($env:EFFECTIVE_ROLLOUT_PERCENT)%, ref=$($env:GITHUB_REF_NAME_VAL), policy=$($env:SIGNING_POLICY_MODE), notes=$NotesFile)." -ForegroundColor Green
           "allow_upload=true" >> $env:GITHUB_OUTPUT
           "notes_file=$NotesFile" >> $env:GITHUB_OUTPUT
           exit 0
@@ -569,7 +639,7 @@ jobs:
   # Job 4: Package, Sign, Attest & Publish Immutable Release (汇聚云机 C, ~2.5m)
   # ═══════════════════════════════════════════════════════════════════════════
   package-and-release:
-    name: Package, Sign & Publish (${{ needs.preflight.outputs.target_arch }} · ${{ needs.preflight.outputs.signing_policy_mode }})
+    name: Package, Sign & Publish (${{ needs.preflight.outputs.target_arch }} · ${{ needs.preflight.outputs.release_stage }} · ${{ needs.preflight.outputs.signing_policy_mode }})
     needs: [preflight, build-cpp, build-rust]
     runs-on: windows-latest
     permissions:
@@ -579,6 +649,8 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
       RELEASE_VERSION: ${{ needs.preflight.outputs.release_version }}
+      RELEASE_STAGE: ${{ needs.preflight.outputs.release_stage }}
+      EFFECTIVE_ROLLOUT_PERCENT: ${{ needs.preflight.outputs.effective_rollout_percent }}
       TARGET_ARCH: ${{ needs.preflight.outputs.target_arch }}
       SIGNING_POLICY_MODE: ${{ needs.preflight.outputs.signing_policy_mode }}
       SETUP_BASE_NAME: ${{ needs.preflight.outputs.setup_base_name }}
@@ -660,6 +732,7 @@ jobs:
             Copy-Item -LiteralPath $src -Destination (Join-Path "deploy_dist" $b) -Force
           }
 
+          $IsBetaStage = ($env:RELEASE_STAGE -eq 'beta')
           foreach ($core in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000Core.dll")) {
             $p = Join-Path "deploy_dist" $core
             if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
@@ -667,7 +740,7 @@ jobs:
             }
             $vi = (Get-Item -LiteralPath $p).VersionInfo
             $semVer = "$($vi.ProductMajorPart).$($vi.ProductMinorPart).$($vi.ProductBuildPart)"
-            if ($semVer -ne $env:RELEASE_VERSION -and $vi.ProductVersion -ne $env:RELEASE_VERSION) {
+            if ($vi.ProductVersion -ne $env:RELEASE_VERSION -and ($IsBetaStage -or $semVer -ne $env:RELEASE_VERSION)) {
               throw "[ERROR] $core ProductVersion ($($vi.ProductVersion) / $semVer) != $($env:RELEASE_VERSION)"
             }
             Write-Host "[OK] $core ProductVersion verified: $($vi.ProductVersion)" -ForegroundColor Green
@@ -1104,12 +1177,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
-      - name: Sync Release Notes Integrity Table, Package Manifests & Git Tag (Production Release)
+      - name: Sync Release Notes Integrity Table, Package Manifests & Git Tag
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && needs.preflight.outputs.allow_upload == 'true'
         shell: pwsh
         env:
           SETUP_SHA256: ${{ steps.checksums.outputs.setup_sha256 }}
           PORTABLE_SHA256: ${{ steps.checksums.outputs.portable_sha256 }}
+          TARGET_REF_NAME: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = "Stop"
           . .\scripts\ReleaseHelpers.ps1
@@ -1125,7 +1199,8 @@ jobs:
           }
 
           $StagePaths = [System.Collections.Generic.List[string]]@($env:NOTES_FILE)
-          if ($env:TARGET_ARCH -eq 'x64') {
+          $ShouldUpdatePackageManifests = ($env:RELEASE_STAGE -eq 'stable-full' -and $env:TARGET_ARCH -eq 'x64')
+          if ($ShouldUpdatePackageManifests) {
             $SetupPath = Join-Path "Output" $SetupLeaf
             $PortablePath = Join-Path "Output" $PortableLeaf
             pwsh -File .\scripts\update-package-manifests.ps1 `
@@ -1137,8 +1212,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Package manifest sync/validation failed with exit code $LASTEXITCODE" }
             $StagePaths.Add("bucket/tools3000.json")
             $StagePaths.Add("packaging/winget/")
+          } else {
+            Write-Host "[INFO] Skipping Scoop Bucket and Winget manifest updates (release_stage=$($env:RELEASE_STAGE), arch=$($env:TARGET_ARCH)); stable package managers remain isolated." -ForegroundColor Cyan
           }
 
+          $TargetBranch = $env:TARGET_REF_NAME
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -- @StagePaths
@@ -1146,33 +1224,46 @@ jobs:
           if ($Staged.Count -gt 0) {
             $TrustTitle = if ($env:SIGNING_POLICY_MODE -eq 'release-signing') { "云端签名产物" } else { "GitHub Actions 透明构建与 SLSA 溯源产物" }
             $TrustTech = if ($env:SIGNING_POLICY_MODE -eq 'release-signing') {
-              "由 GitHub Actions 云端发布流水线根据 SignPath/Azure 正式签名与 SLSA 溯源产物的实测 SHA-256 幂等更新发布说明与清单文件"
+              "由 GitHub Actions 云端发布流水线根据 SignPath/Azure 正式签名与 SLSA 溯源产物的实测 SHA-256 幂等更新"
             } else {
-              "由 GitHub Actions 官方托管 Runner 透明构建并签发 SLSA Build Provenance 溯源证明后，根据实测 SHA-256 幂等更新发布说明与清单文件"
+              "由 GitHub Actions 官方托管 Runner 透明构建并签发 SLSA Build Provenance 溯源证明后，根据实测 SHA-256 幂等更新"
             }
-            $CommitMsg = @(
-              "同步 $($env:RELEASE_TAG) $TrustTitle 校验和与包管理器清单",
-              "",
-              "[业务角度]",
-              "- 将 $($env:RELEASE_TAG) $TrustTitle 的精确 SHA-256 与 VirusTotal 查验表写入发布说明，并同步 Scoop Bucket 与 Winget 清单确保包管理器校验 100% 一致",
-              "",
-              "[技术角度]",
-              "- $TrustTech"
-            ) -join "`n"
+            if ($ShouldUpdatePackageManifests) {
+              $CommitMsg = @(
+                "同步 $($env:RELEASE_TAG) $TrustTitle 校验和与包管理器清单",
+                "",
+                "[业务角度]",
+                "- 将 $($env:RELEASE_TAG) $TrustTitle 的精确 SHA-256 与 VirusTotal 查验表写入发布说明，并同步 Scoop Bucket 与 Winget 清单确保包管理器校验 100% 一致",
+                "",
+                "[技术角度]",
+                "- ${TrustTech}发布说明与 Scoop/Winget 清单文件"
+              ) -join "`n"
+            } else {
+              $StageDesc = if ($env:RELEASE_STAGE -eq 'beta') { "Beta 预发布版" } else { "灰度发布版 ($($env:EFFECTIVE_ROLLOUT_PERCENT)%)" }
+              $CommitMsg = @(
+                "同步 $($env:RELEASE_TAG) ${StageDesc}校验和查验表",
+                "",
+                "[业务角度]",
+                "- 将 $($env:RELEASE_TAG) ${StageDesc}的精确 SHA-256 与 VirusTotal 查验表写入发布说明，保持 Scoop 与 Winget 稳定源隔离",
+                "",
+                "[技术角度]",
+                "- ${TrustTech}当前分支 ($TargetBranch) 发布说明，release_stage=$($env:RELEASE_STAGE) 阶段不修改 Scoop/Winget 清单"
+              ) -join "`n"
+            }
             git commit -m $CommitMsg
-            if ($LASTEXITCODE -ne 0) { throw "Failed to commit cloud-signed manifest updates" }
-            git fetch origin main
-            if ($LASTEXITCODE -ne 0) { throw "Failed to fetch origin/main before pushing manifest commit" }
-            git merge-base --is-ancestor origin/main HEAD 2>$null
+            if ($LASTEXITCODE -ne 0) { throw "Failed to commit cloud release integrity updates" }
+            git fetch origin $TargetBranch
+            if ($LASTEXITCODE -ne 0) { throw "Failed to fetch origin/$TargetBranch before pushing integrity commit" }
+            git merge-base --is-ancestor "origin/$TargetBranch" HEAD 2>$null
             $CanFastForwardPush = ($LASTEXITCODE -eq 0)
             $global:LASTEXITCODE = 0
             if (-not $CanFastForwardPush) {
-              git pull --rebase --autostash origin main
-              if ($LASTEXITCODE -ne 0) { throw "Failed to rebase manifest commit onto origin/main" }
+              git pull --rebase --autostash origin $TargetBranch
+              if ($LASTEXITCODE -ne 0) { throw "Failed to rebase integrity commit onto origin/$TargetBranch" }
             }
-            git push origin HEAD:main
-            if ($LASTEXITCODE -ne 0) { throw "Failed to push manifest commit to origin/main" }
-            Write-Host "[OK] Pushed cloud-signed manifests and integrity table back to origin/main." -ForegroundColor Green
+            git push origin "HEAD:refs/heads/$TargetBranch"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to push integrity commit to origin/$TargetBranch" }
+            Write-Host "[OK] Pushed integrity updates back to origin/$TargetBranch (stage=$($env:RELEASE_STAGE))." -ForegroundColor Green
           }
 
           $RemoteTag = @(git ls-remote --tags origin "refs/tags/$($env:RELEASE_TAG)")
@@ -1188,7 +1279,7 @@ jobs:
           }
           exit 0
 
-      - name: Publish Immutable GitHub Release via 3-Step Draft Atomic Flow (Production Release)
+      - name: Publish Immutable GitHub Release via 3-Step Draft Atomic Flow
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && needs.preflight.outputs.allow_upload == 'true'
         shell: pwsh
         env:
@@ -1206,8 +1297,100 @@ jobs:
             "--asset", "Output\SHA256SUMS.txt",
             "--asset", "Output\SHA256SUMS.txt.sig"
           )
-          if ($env:TARGET_ARCH -ne 'x64') {
+          if ($env:RELEASE_STAGE -eq 'beta') {
+            $PublishArgs += "--prerelease"
+          } elseif ($env:RELEASE_STAGE -eq 'stable-rollout' -or $env:TARGET_ARCH -ne 'x64') {
             $PublishArgs += "--no-latest"
           }
           & node @PublishArgs
           if ($LASTEXITCODE -ne 0) { throw "3-step draft atomic GitHub Release publish failed with exit code $LASTEXITCODE" }
+
+      - name: Notify Update Gateway (api.tools3000.org Rollout / Beta / Promote)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && needs.preflight.outputs.allow_upload == 'true'
+        shell: pwsh
+        env:
+          TOOLS3000_STATS_TOKEN: ${{ secrets.TOOLS3000_STATS_TOKEN }}
+          GATEWAY_BASE_URL: ${{ vars.TOOLS3000_GATEWAY_BASE_URL || 'https://api.tools3000.org' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $BaseUrl = $env:GATEWAY_BASE_URL.Trim().TrimEnd('/')
+          $ManualCmd = switch ($env:RELEASE_STAGE) {
+            "beta"           { "pwsh scripts/rollout.ps1 -Action refresh-beta -Tag $($env:RELEASE_TAG)" }
+            "stable-rollout" { "pwsh scripts/rollout.ps1 -Action set-percent -Tag $($env:RELEASE_TAG) -Percent $($env:EFFECTIVE_ROLLOUT_PERCENT)" }
+            default          { "pwsh scripts/rollout.ps1 -Action promote -Tag $($env:RELEASE_TAG) -SkipPackageManifests" }
+          }
+
+          $Token = if ($null -ne $env:TOOLS3000_STATS_TOKEN) { $env:TOOLS3000_STATS_TOKEN.Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($Token)) {
+            Write-Host "[WARN] TOOLS3000_STATS_TOKEN secret is not configured; skipped automatic gateway notification for $($env:RELEASE_TAG)." -ForegroundColor Yellow
+            Write-Host "[INFO] Run manually once token is available: $ManualCmd" -ForegroundColor Yellow
+            exit 0
+          }
+
+          $PayloadObj = switch ($env:RELEASE_STAGE) {
+            "beta" {
+              [ordered]@{
+                action    = "refresh-beta"
+                targetTag = $env:RELEASE_TAG
+              }
+            }
+            "stable-rollout" {
+              [ordered]@{
+                action    = "set"
+                targetTag = $env:RELEASE_TAG
+                percent   = [int]$env:EFFECTIVE_ROLLOUT_PERCENT
+                halted    = $false
+              }
+            }
+            default {
+              [ordered]@{
+                action    = "promote"
+                targetTag = $env:RELEASE_TAG
+              }
+            }
+          }
+
+          $PayloadJson = $PayloadObj | ConvertTo-Json -Compress
+          $Headers = @{
+            Authorization = "Bearer $Token"
+            Accept        = "application/json"
+          }
+          $RolloutEndpoint = "$BaseUrl/v1/admin/rollout"
+          Write-Host "[GATEWAY] Notifying $RolloutEndpoint (stage=$($env:RELEASE_STAGE), payload=$PayloadJson)..." -ForegroundColor Cyan
+          try {
+            $Resp = Invoke-RestMethod `
+              -Uri $RolloutEndpoint `
+              -Method Post `
+              -Headers $Headers `
+              -ContentType "application/json; charset=utf-8" `
+              -Body ([System.Text.Encoding]::UTF8.GetBytes($PayloadJson)) `
+              -TimeoutSec 20 `
+              -ErrorAction Stop
+            Write-Host "[OK] Update gateway notified successfully: $($Resp | ConvertTo-Json -Depth 5 -Compress)" -ForegroundColor Green
+          } catch {
+            $StatusCode = $null
+            if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+              $StatusCode = [int]$_.Exception.Response.StatusCode
+            }
+            $FallbackOk = $false
+            if ($env:RELEASE_STAGE -eq 'stable-full' -and ($StatusCode -eq 404 -or $StatusCode -eq 405)) {
+              Write-Host "[WARN] $RolloutEndpoint returned HTTP $StatusCode; falling back to $BaseUrl/v1/admin/refresh-release..." -ForegroundColor Yellow
+              try {
+                $FallbackResp = Invoke-RestMethod `
+                  -Uri "$BaseUrl/v1/admin/refresh-release" `
+                  -Method Post `
+                  -Headers $Headers `
+                  -TimeoutSec 20 `
+                  -ErrorAction Stop
+                Write-Host "[OK] Fallback /v1/admin/refresh-release succeeded: $($FallbackResp | ConvertTo-Json -Depth 5 -Compress)" -ForegroundColor Green
+                $FallbackOk = $true
+              } catch {
+                Write-Host "[WARN] Fallback /v1/admin/refresh-release also failed: $($_.Exception.Message)" -ForegroundColor Yellow
+              }
+            }
+            if (-not $FallbackOk) {
+              Write-Host "[WARN] Failed to notify update gateway ($($_.Exception.Message)). Published immutable GitHub Release $($env:RELEASE_TAG) is unaffected." -ForegroundColor Yellow
+              Write-Host "[INFO] Retry manually with: $ManualCmd" -ForegroundColor Yellow
+            }
+          }
+          exit 0

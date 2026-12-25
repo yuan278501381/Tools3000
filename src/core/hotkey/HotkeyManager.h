@@ -121,6 +121,7 @@ struct HotkeyEntry {
     std::string conflictWith;   // 冲突关联说明
     bool useHook = false;       // 是否由底层键盘钩子接管
     bool preferHook = false;    // 是否强制优先走底层键盘钩子（用于支持物理修饰键连射，如粘贴队列 Alt+Q）
+    bool forceHook = false;     // 是否由用户显式开启底层键盘钩子强制接管（持久化于 /hotkeys/forceHookHotkeys）
     bool suspendedByFullscreen = false; // 是否因全屏游戏防打扰临时挂起卸下
     bool suspendedByRemote = false;     // 是否因远控窗口前台激活临时挂起让位
     bool suspendedByPause = false;      // 是否因快捷键静默录制模式临时卸下
@@ -197,6 +198,9 @@ public:
     HotkeyConflictInfo checkConflict(const HotkeyDef& def, const std::string& currentName = "",
                                      bool allowDangerousCommon = false) const;
 
+    /// 实机探测指定组合键当前是否被外部程序或系统通过 RegisterHotKey 占用（纯探测不修改已注册热键）
+    bool probeExternalHotkeyOccupied(const HotkeyDef& def) const;
+
     /// 处理 WM_HOTKEY 消息（在消息循环中调用）
     void handleHotkeyMessage(WPARAM wParam);
 
@@ -240,6 +244,16 @@ public:
     std::unordered_set<std::string> getUserFullscreenExemptHotkeys() const;
     /// 从 ConfigManager 读取并同步 /hotkeys/fullscreenExempt
     void syncUserFullscreenExemptFromConfig();
+
+    /// 用户显式单条「强制钩子接管」集合（持久化于 /hotkeys/forceHookHotkeys）：
+    /// 开启后符合安全基线与非挂起条件的热键优先走底层 KeyboardHook(highPriority=true) 抢占，
+    /// 绕过外部三方软件 RegisterHotKey 1409 冲突；仍 100% 遵守全屏避让、远控/录制暂停与应用黑名单。
+    void setForceHookHotkeys(std::unordered_set<std::string> names);
+    bool setForceHookHotkey(const std::string& name, bool enabled);
+    bool isForceHookHotkey(const std::string& name) const;
+    std::unordered_set<std::string> getForceHookHotkeys() const;
+    /// 从 ConfigManager 读取并同步 /hotkeys/forceHookHotkeys
+    void syncForceHookHotkeysFromConfig();
 
     /// 截图/录屏/贴图族热键名单单一事实源
     static const std::vector<std::string>& captureFamilyHotkeyNames();
@@ -323,6 +337,7 @@ private:
         const std::string& name,
         const HotkeyCallback& callback,
         bool preferHook,
+        bool forceHook,
         bool& outUseHook);
     bool shouldSuspendForAppLocked(const std::string& name) const;
     bool shouldSuspendForFullscreenLocked(const std::string& name, const HotkeyDef& def) const noexcept;
@@ -351,6 +366,7 @@ private:
     std::unordered_set<std::string> m_disabledFeatureHotkeys; // 主功能关闭态热键集合（先声明后注册亦生效）
     std::unordered_set<std::string> m_fullscreenExemptHotkeys; // 插件/策略级全屏免打扰豁免集合（如关闭 autoBypassFullscreen）
     std::unordered_set<std::string> m_userFullscreenExemptHotkeys; // 用户显式单条全屏豁免集合（/hotkeys/fullscreenExempt）
+    std::unordered_set<std::string> m_forceHookHotkeys; // 用户显式单条强制钩子接管集合（/hotkeys/forceHookHotkeys）
     std::vector<std::string> m_globalExcludedApps;
     std::unordered_map<std::string, std::vector<std::string>> m_perHotkeyExcludedApps;
     std::string m_activeForegroundProcessLower;

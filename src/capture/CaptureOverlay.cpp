@@ -7,6 +7,10 @@
 #include "capture/CursorOverlay.h"
 #include "capture/MarkupBaseHelper.h"
 #include "capture/CaptureModelessPinHelper.h"
+#include "capture/MarkupSidecarStore.h"
+#include "capture/ModelessCanvasExpandHelper.h"
+#include "capture/PinWindow.h"
+#include "capture/WatermarkRenderer.h"
 #include "core/logger/Logger.h"
 #include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
@@ -189,6 +193,7 @@ void CaptureOverlay::shutdown() {
     m_state.longCanvas.reset();
     m_editPinnedCallback = nullptr;
     m_editPinnedMarkupCallback = nullptr;
+    m_editSidecarStandalone = false;
     m_editPinnedOriginalCleanBase.release();
     m_editPinnedInitialRect = {};
     m_editLongImageCallback = nullptr;
@@ -204,6 +209,7 @@ void CaptureOverlay::shutdown() {
 }
 
 void CaptureOverlay::resetTransientOverlayState() {
+    m_editSidecarStandalone = false;
     m_state.modelessPinEdit = false;
     m_state.pinEditOrigin = {0, 0};
     m_state.pinEditBaseImage.release();
@@ -893,13 +899,11 @@ void CaptureOverlay::startEditPinnedMarkup(
     m_state.pinEditOrigin = m_state.dragStart;
     m_editPinnedInitialRect = cv::Rect(m_state.dragStart.x, m_state.dragStart.y, imgW, imgH);
 
-    syncOffsetMarkupBase(
-        m_state.pinEditBaseImage,
-        m_state.pinEditOrigin,
+    modeless_canvas_expand::syncModelessPreviewMarkupBase(
+        m_state,
         m_editPinnedInitialRect,
-        m_state.markupBaseReady,
-        m_state.markupBaseRect,
-        m_state.markup);
+        tools3000::core::NativeThemePalette::isEffectiveDarkMode(),
+        /*forceRebuild=*/true);
     if (!existingElements.empty()) {
         m_state.markup.importElements(existingElements);
     }
@@ -1242,6 +1246,55 @@ bool CaptureOverlay::startEditHistoryImage(
     );
     LOG_INFO("History image annotation opened: {}x{}, sourceApp={}", imgW, imgH, sourceApp);
     return true;
+}
+
+bool CaptureOverlay::startEditImageWithSidecar(
+    const cv::Mat& image, const std::string& sourceApp, const std::string& windowTitle) {
+    tools3000::core::TraceId::Scope scope;
+    if (image.empty() || image.cols <= 0 || image.rows <= 0) return false;
+    cv::Mat cleanBase;
+    std::vector<MarkupElement> existingElements;
+    const bool hasSidecar = MarkupSidecarStore::loadSidecarForMat(image, cleanBase, existingElements);
+    const cv::Mat& baseToEdit = (hasSidecar && !cleanBase.empty()) ? cleanBase : image;
+
+    POINT cursorScreen{};
+    GetCursorPos(&cursorScreen);
+    HMONITOR hMon = MonitorFromPoint(cursorScreen, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    RECT workRect{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    if (hMon && GetMonitorInfoW(hMon, &mi)) workRect = mi.rcWork;
+    const int left = workRect.left + ((std::max)(1, static_cast<int>(workRect.right - workRect.left)) - baseToEdit.cols) / 2;
+    const int top = workRect.top + ((std::max)(1, static_cast<int>(workRect.bottom - workRect.top)) - baseToEdit.rows) / 2;
+    startEditPinnedMarkup(baseToEdit, existingElements, CaptureRegion{left, top, baseToEdit.cols, baseToEdit.rows, 0.0f}, nullptr);
+    if (m_state.state.load() == OverlayState::Idle) return false;
+
+    m_editSidecarStandalone = true;
+    m_state.sourceApp = sourceApp;
+    m_state.sourceWindowTitle = windowTitle;
+    const bool isZh = tools3000::core::isUiLanguageChinese();
+    m_state.loupeToastMessage = hasSidecar
+        ? tools3000::core::trWCstrFor(isZh, L"已恢复可编辑矢量图层 · 拖动选区边缘可扩展画布", L"Editable vector layers restored · Drag edges to expand canvas")
+        : tools3000::core::trWCstrFor(isZh, L"非模态标注模式 · 拖动选区边缘可扩展画布", L"Modeless Annotate · Drag edges to expand canvas");
+    m_state.loupeToastUntil = GetTickCount() + 2400;
+    m_renderer.invalidate();
+    LOG_INFO("Sidecar image re-annotate opened: {}x{}, sidecarHit={}, elements={}, longCanvas={}",
+             baseToEdit.cols, baseToEdit.rows, hasSidecar, existingElements.size(), m_state.isLongImageMode());
+    return true;
+}
+
+bool CaptureOverlay::startEditImageFileWithSidecar(
+    const std::wstring& imagePath, const std::string& sourceApp, const std::string& windowTitle) {
+    if (imagePath.empty()) return false;
+    cv::Mat loaded;
+    if (!MarkupSidecarStore::loadImageFileAsMat(std::filesystem::path(imagePath), loaded) || loaded.empty()) {
+        const bool isZh = tools3000::core::isUiLanguageChinese();
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::trWCstrFor(isZh, L"无法加载该图片，请检查文件是否存在", L"Failed to load image; please check if the file exists")});
+        LOG_WARN("Sidecar image re-annotate failed: unable to decode image file");
+        return false;
+    }
+    return startEditImageWithSidecar(loaded, sourceApp, windowTitle);
 }
 
 void CaptureOverlay::releaseFrozenSurface() {
@@ -1826,6 +1879,7 @@ void CaptureOverlay::realCancel() {
     m_editPinnedCallback = nullptr;
     auto editPinnedMarkupCb = std::move(m_editPinnedMarkupCallback);
     m_editPinnedMarkupCallback = nullptr;
+    m_editSidecarStandalone = false;
     m_editPinnedOriginalCleanBase.release();
     m_editPinnedInitialRect = {};
     const int savedLongFrames = m_state.longCanvas.frameCount;
@@ -1911,7 +1965,9 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
 
     cv::Mat cropped;
     cv::Mat cleanBaseDelivered;
+    cv::Mat sidecarCleanBase;
     std::vector<MarkupElement> updatedElements;
+    std::vector<MarkupElement> sidecarElements;
     const bool collage = m_state.collage.active();
     if (collage) {
         if (m_state.collage.dragging) return;
@@ -1931,34 +1987,41 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         cv::Rect targetRect(x1, y1, w, h);
         const cv::Mat& activeBase = m_state.activeBaseImage();
         const POINT activeOrigin = m_state.activeBaseOrigin();
-        syncOffsetMarkupBase(activeBase, activeOrigin, targetRect, m_state.markupBaseReady, m_state.markupBaseRect, m_state.markup);
-        if (m_state.markup.elementCount() > 0) {
-            if (m_state.markup.hasInpaintElements() &&
-                InpaintAsyncRefiner::instance().waitForPendingAi(800)) {
+        if (m_state.modelessPinEdit && !m_state.pinEditBaseImage.empty()) {
+            modeless_canvas_expand::syncModelessPreviewMarkupBase(m_state, targetRect, tools3000::core::NativeThemePalette::isEffectiveDarkMode());
+            if (m_state.markup.hasInpaintElements() && InpaintAsyncRefiner::instance().waitForPendingAi(800)) {
                 m_state.markup.invalidateFilterAndUnderlayCache();
             }
-            cropped = m_state.markup.getCompositeImage();
-        } else {
-            cropped = cropOffsetMarkupBase(activeBase, activeOrigin, targetRect); capture_history_recall::resolveFullResIfUnedited(m_state, targetRect, cropped);
-        }
-
-        if (m_editPinnedMarkupCallback) {
-            const bool unchangedCrop = m_state.modelessPinEdit
-                ? (targetRect.x == m_state.pinEditOrigin.x &&
-                   targetRect.y == m_state.pinEditOrigin.y &&
-                   targetRect.width == m_editPinnedOriginalCleanBase.cols &&
-                   targetRect.height == m_editPinnedOriginalCleanBase.rows)
-                : (targetRect == m_editPinnedInitialRect);
-            if (unchangedCrop && !m_editPinnedOriginalCleanBase.empty()) {
-                cleanBaseDelivered = m_editPinnedOriginalCleanBase.clone();
-            } else {
-                cleanBaseDelivered = cropOffsetMarkupBase(activeBase, activeOrigin, targetRect);
-            }
             updatedElements = m_state.markup.exportElements();
+            const cv::Mat& cleanSrc = !m_editPinnedOriginalCleanBase.empty() ? m_editPinnedOriginalCleanBase : m_state.pinEditBaseImage;
+            if (!modeless_canvas_expand::composeExpandedOutput(cleanSrc, activeOrigin, targetRect, updatedElements, cleanBaseDelivered, cropped)) {
+                cleanBaseDelivered = cropOffsetMarkupBase(cleanSrc, activeOrigin, targetRect);
+                cropped = (m_state.markup.elementCount() > 0) ? m_state.markup.getCompositeImage() : cleanBaseDelivered.clone();
+            }
+            if (!updatedElements.empty() && !cleanBaseDelivered.empty()) {
+                sidecarCleanBase = cleanBaseDelivered.clone();
+                sidecarElements = updatedElements;
+            }
+        } else {
+            syncOffsetMarkupBase(activeBase, activeOrigin, targetRect, m_state.markupBaseReady, m_state.markupBaseRect, m_state.markup);
+            if (m_state.markup.elementCount() > 0) {
+                if (m_state.markup.hasInpaintElements() && InpaintAsyncRefiner::instance().waitForPendingAi(800)) {
+                    m_state.markup.invalidateFilterAndUnderlayCache();
+                }
+                cropped = m_state.markup.getCompositeImage();
+                sidecarCleanBase = cropOffsetMarkupBase(activeBase, activeOrigin, targetRect);
+                sidecarElements = m_state.markup.exportElements();
+            } else {
+                cropped = cropOffsetMarkupBase(activeBase, activeOrigin, targetRect); capture_history_recall::resolveFullResIfUnedited(m_state, targetRect, cropped);
+            }
+            if (m_editPinnedMarkupCallback) {
+                const bool unchangedCrop = (targetRect == m_editPinnedInitialRect);
+                cleanBaseDelivered = (unchangedCrop && !m_editPinnedOriginalCleanBase.empty()) ? m_editPinnedOriginalCleanBase.clone() : cropOffsetMarkupBase(activeBase, activeOrigin, targetRect);
+                updatedElements = sidecarElements.empty() ? m_state.markup.exportElements() : sidecarElements;
+            }
         }
 
-        const bool bakedDecorations =
-            (m_state.beautyShell.enabled || m_state.cornerRadius > 0.5f) && !cropped.empty();
+        const bool bakedDecorations = (m_state.beautyShell.enabled || m_state.cornerRadius > 0.5f) && !cropped.empty();
         if (m_state.beautyShell.enabled && !cropped.empty()) {
             cropped = applyBeautyShell(cropped, m_state.beautyShell); tools3000::core::StatsManager::instance().recordFeatureUsage("use_cap_beauty");
         } else if (m_state.cornerRadius > 0.5f && !cropped.empty()) {
@@ -1988,6 +2051,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
     m_editPinnedCallback = nullptr;
     auto editPinnedMarkupCb = std::move(m_editPinnedMarkupCallback);
     m_editPinnedMarkupCallback = nullptr;
+    const bool editSidecarStandalone = std::exchange(m_editSidecarStandalone, false);
     m_editPinnedOriginalCleanBase.release();
     m_editPinnedInitialRect = {};
     const int savedLongFrames = m_state.longCanvas.frameCount;
@@ -1997,7 +2061,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
     auto rcb = m_state.recordCallback;
     auto mode = m_state.mode;
 
-    if (!collage && !editPinnedCb && !editPinnedMarkupCb && !editLongCb && !m_state.historyMode) {
+    if (!collage && !editPinnedCb && !editPinnedMarkupCb && !editLongCb && !editSidecarStandalone && !m_state.historyMode) {
         auto& regionHistory = CaptureRegionHistory::instance();
         if (regionHistory.record(RECT{
                 region.x,
@@ -2110,14 +2174,37 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         const RecordSetupOptions recordSetupSnapshot = m_state.recordSetup;
         cropped.release();
         cleanBaseDelivered.release();
+        sidecarCleanBase.release();
         cleanupAfterDelivery(false);
         if (rcb) rcb(region, recordSetupSnapshot);
     } else {
-        if (!editPinnedCb && !editPinnedMarkupCb && !editLongCb) {
+        if (editSidecarStandalone && completion.action == CaptureCompletionAction::Default) {
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            if (!cfg.get<bool>("/capture/copyToClipboard", true) && !cfg.get<bool>("/capture/saveToFile", true)) {
+                completion.action = CaptureCompletionAction::Copy;
+            }
+        }
+        const bool standalonePinRequest = editSidecarStandalone && completion.action == CaptureCompletionAction::Pin;
+        if (!editPinnedCb && !editPinnedMarkupCb && !editLongCb && !standalonePinRequest) {
             if (cb) cb(region, cropped, completion);
         }
         // 幂等兜底：无论交付回调走了哪条分支，确保覆盖层与焦点必已释放
         releaseVisualAndFocus();
+        if (!cropped.empty() && !sidecarElements.empty() && !sidecarCleanBase.empty()) {
+            const cv::Mat watermarkedKey = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(cropped);
+            MarkupSidecarStore::saveSidecar(watermarkedKey.empty() ? cropped : watermarkedKey, sidecarCleanBase, sidecarElements);
+        }
+        if (standalonePinRequest && !cropped.empty()) {
+            if (tools3000::core::ConfigManager::instance().get<bool>("/capture/copyToClipboard", true)) {
+                const cv::Mat clipImg = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(cropped);
+                (void)ScreenCapture::instance().copyToClipboard(clipImg.empty() ? cropped : clipImg);
+            }
+            const int padX = (cropped.cols > region.width && region.width > 0) ? (cropped.cols - region.width) / 2 : 0;
+            const int padY = (cropped.rows > region.height && region.height > 0) ? (cropped.rows - region.height) / 2 : 0;
+            const POINT spawnPos = PinWindow::calculateSmartSpawnPosition(cropped.cols, cropped.rows, nullptr, &region, padX, padY);
+            const bool baked = (m_state.beautyShell.enabled || m_state.cornerRadius > 0.5f);
+            PinWindow::create(cropped, spawnPos.x, spawnPos.y, 0.0f, {}, baked ? cropped : cleanBaseDelivered, baked ? std::vector<MarkupElement>{} : updatedElements);
+        }
         if (editPinnedCb && !cropped.empty()) {
             editPinnedCb(cropped);
         }
@@ -2169,8 +2256,11 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         // 先彻底释放局部全尺寸 cv::Mat 缓冲，再执行窗口销毁、堆紧缩与工作集修剪（杜绝先修剪后析构的时序倒置）
         cropped.release();
         cleanBaseDelivered.release();
+        sidecarCleanBase.release();
         updatedElements.clear();
         updatedElements.shrink_to_fit();
+        sidecarElements.clear();
+        sidecarElements.shrink_to_fit();
         cleanupAfterDelivery(true);
     }
     if (mode != OverlayMode::RecordRegion) {

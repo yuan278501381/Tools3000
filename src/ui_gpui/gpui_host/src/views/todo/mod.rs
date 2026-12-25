@@ -17,6 +17,7 @@ pub mod backup_export;
 pub mod detail_pane;
 pub mod layout_state;
 pub mod ledger_view;
+pub mod overview;
 pub mod popovers;
 pub mod quick_add;
 pub mod reminder_popup;
@@ -62,9 +63,10 @@ use self::detail_pane::{
 
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
-use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
+use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
+use crate::typography::TypographyExt as _;
 use crate::ui_primitives::{
     animated_page_enter, card_shadows, desktop_status_bar, elevated_card, flat_divider,
     floating_shadows, fpx, kbd_cap_compact, kbd_combo_compact, lh_subhead_px, mono_nav_icon,
@@ -89,6 +91,9 @@ use self::layout_state::{
     TODO_SIDEBAR_SEARCH_ICON_GAP_DIP, TODO_SIDEBAR_SEARCH_INNER_PAD_X_DIP,
     TODO_SIDEBAR_SEARCH_OUTER_PAD_X_DIP, TODO_SIDEBAR_SMART_ROW_H_DIP,
     TODO_SIDEBAR_TEXT_PILL_GAP_DIP, TODO_TASK_CARD_MIN_H_DIP, TODO_TASK_CARD_RADIUS_DIP,
+};
+use self::overview::{
+    due_date_semantic_color, is_cross_list_view, AllViewMode, TodoOverviewState, LIST_OVERVIEW,
 };
 use self::theme::{render_list_theme_backdrop, ResolvedListTheme};
 
@@ -262,6 +267,7 @@ pub struct TodoAppView {
     pub(super) rem_time_input: Entity<InputState>,
     pub(super) ai_state: ai_panel::TodoAiState,
     pub(super) ledger_state: ledger_view::TodoLedgerUiState,
+    pub(super) overview_state: TodoOverviewState,
     /// #474 底部任务录入器稳定视觉快照（IME 组字态下冻结，严防每敲拼音字母重绘整窗或顶移输入框坐标）
     pub(super) composer_snapshot: ComposerUiSnapshot,
     pub(super) detail_sync_dirty: bool,
@@ -682,7 +688,14 @@ impl TodoAppView {
                             view.close_detail_pane(true, true, Some(window), cx);
                             handled = true;
                         }
-                        TodoEscapeAction::None => {}
+                        TodoEscapeAction::None => {
+                            if view.active_view == LIST_OVERVIEW
+                                && view.search_query.trim().is_empty()
+                            {
+                                view.return_from_overview(window, cx);
+                                handled = true;
+                            }
+                        }
                     }
                 } else if !view.is_any_text_input_focused(window, cx) {
                     if mods.control && !mods.alt && !mods.shift && key.eq_ignore_ascii_case("v") {
@@ -807,6 +820,9 @@ impl TodoAppView {
                     };
                     let ok = weak
                         .update(cx, |this, cx| {
+                            if this.selected_task_id.is_none() && this.active_view == LIST_OVERVIEW {
+                                this.activate_view(LIST_TASKS, false, None, cx);
+                            }
                             this.handle_external_dropped_paths(&paths, cx);
                         })
                         .is_ok();
@@ -938,6 +954,7 @@ impl TodoAppView {
             rem_time_input,
             ai_state: ai_panel::TodoAiState::default(),
             ledger_state,
+            overview_state: TodoOverviewState::default(),
             composer_snapshot: ComposerUiSnapshot::default(),
             detail_sync_dirty,
             pending_input_resets: selection_state::PendingTodoInputResets::default(),
@@ -1011,13 +1028,14 @@ impl TodoAppView {
             "all" => LIST_ALL.to_string(),
             "tasks" | "inbox" => LIST_TASKS.to_string(),
             "completed" => LIST_COMPLETED.to_string(),
+            "overview" | "summary" | "dashboard" => LIST_OVERVIEW.to_string(),
             _ => r.to_string(),
         }
     }
 
-    /// 将焦点自动定位到主窗「添加任务」输入框（若位于「已完成」归档视图则落回根焦点）
+    /// 将焦点自动定位到主窗「添加任务」输入框（若位于「已完成」或「待办汇总」视图则落回根焦点）
     pub fn focus_quick_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_view == LIST_COMPLETED {
+        if matches!(self.active_view.as_str(), LIST_COMPLETED | LIST_OVERVIEW) {
             self.release_input_focus(window, cx);
             return;
         }
@@ -1124,7 +1142,7 @@ impl TodoAppView {
         let is_builtin = matches!(
             self.active_view.as_str(),
             LIST_MY_DAY | LIST_IMPORTANT | LIST_ATTENTION | LIST_PLANNED | LIST_ASSIGNED
-                | LIST_ALL | LIST_TASKS | LIST_COMPLETED
+                | LIST_ALL | LIST_TASKS | LIST_COMPLETED | LIST_OVERVIEW
         );
         if !is_builtin
             && !self
@@ -1855,6 +1873,7 @@ impl TodoAppView {
             LIST_ALL => (i18n::tr_zh_str("全部任务"), "layout-grid"),
             LIST_TASKS => (i18n::tr_zh_str("收集箱"), "layers"),
             LIST_COMPLETED => (i18n::tr_zh_str("已完成"), "square-check"),
+            LIST_OVERVIEW => (i18n::tr_zh_str("待办汇总"), "chart-column"),
             custom_id => {
                 let name = self
                     .store
@@ -1871,7 +1890,7 @@ impl TodoAppView {
 
     pub(super) fn query_visible_tasks(&self) -> (Vec<TodoTask>, Vec<TodoTask>) {
         let q = self.search_query.trim();
-        let view_id = if !q.is_empty() {
+        let view_id = if !q.is_empty() || self.active_view == LIST_OVERVIEW {
             LIST_ALL
         } else {
             self.active_view.as_str()
@@ -3247,7 +3266,7 @@ impl TodoAppView {
             })
     }
 
-    fn render_task_row(
+    pub(super) fn render_task_row(
         &self,
         task: &TodoTask,
         show_divider: bool,
@@ -3269,17 +3288,21 @@ impl TodoAppView {
         let has_recurrence = task.recurrence != RecurrenceRule::None;
         let has_assignee = !task.assignee.trim().is_empty();
         let now = Local::now();
-        let (due_label, due_urgency) =
-            describe_due_date_i18n(&task.due_date, now.date_naive(), task.completed);
+        let today = now.date_naive();
+        let (due_label, due_urgency) = describe_due_date_i18n(&task.due_date, today, task.completed);
         let rem_info = format_reminder_display_i18n(&task.reminder_at, now);
         let rec_summary = format_recurrence_summary_i18n(
             task.recurrence,
             task.recurrence_interval,
             &task.recurrence_weekdays,
         );
+        let show_origin_badge = is_cross_list_view(&self.active_view, &self.search_query);
+        let show_my_day_quick =
+            show_origin_badge && self.active_view != LIST_MY_DAY && !task.completed;
 
         let work_badge = ledger_view::render_work_state_badge(task, pal);
-        let show_meta = work_badge.is_some()
+        let show_meta = show_origin_badge
+            || work_badge.is_some()
             || due_urgency != DueUrgency::None
             || rem_info.is_some()
             || has_assignee
@@ -3301,14 +3324,7 @@ impl TodoAppView {
         } else {
             list_theme.task_card_hover
         };
-
-        let due_color = match due_urgency {
-            DueUrgency::Overdue => pal.danger,
-            DueUrgency::Today => pal.accent_text,
-            DueUrgency::Tomorrow => pal.warning,
-            DueUrgency::Upcoming => pal.text_secondary,
-            DueUrgency::Archived | DueUrgency::None => pal.text_muted,
-        };
+        let due_color = due_date_semantic_color(&task.due_date, due_urgency, today, pal);
 
         let single_line_row = !show_meta && !task.title.contains('\n');
         v_flex()
@@ -3430,6 +3446,9 @@ impl TodoAppView {
                                         .gap(px(8.0))
                                         .flex_wrap()
                                         .items_center()
+                                        .when(show_origin_badge, |row| {
+                                            row.child(self.render_task_list_origin_badge(task, pal))
+                                        })
                                         .children(work_badge)
                                         .when(
                                             task.in_my_day && self.active_view != LIST_MY_DAY,
@@ -3464,14 +3483,13 @@ impl TodoAppView {
                                                         div()
                                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(match due_urgency {
-                                                                DueUrgency::Overdue => {
+                                                                DueUrgency::Overdue
+                                                                | DueUrgency::Today => {
                                                                     FontWeight::SEMIBOLD
-                                                                }
-                                                                DueUrgency::Archived => {
-                                                                    FontWeight::MEDIUM
                                                                 }
                                                                 _ => FontWeight::MEDIUM,
                                                             })
+                                                            .tabular_nums()
                                                             .text_color(due_color)
                                                             .child(due_label.clone()),
                                                     ),
@@ -3544,18 +3562,11 @@ impl TodoAppView {
                                             )
                                         })
                                         .when(steps_total > 0, |row| {
-                                            row.child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .text_color(pal.text_muted)
-                                                    .child(i18n::tr_zh_fmt(
-                                                        "步骤 {{done}}/{{total}}",
-                                                        &[
-                                                            ("done", &steps_done.to_string()),
-                                                            ("total", &steps_total.to_string()),
-                                                        ],
-                                                    )),
-                                            )
+                                            row.child(Self::render_task_step_progress_badge(
+                                                steps_done,
+                                                steps_total,
+                                                pal,
+                                            ))
                                         })
                                         .when(attachments_len > 0, |row| {
                                             row.child(
@@ -3611,7 +3622,15 @@ impl TodoAppView {
                                 )
                             }),
                     )
-                    // 重要星标（与首行顶对齐）
+                    // 跨清单快捷「+ 我的一天」微按钮 + 重要星标
+                    .when(show_my_day_quick, |row| {
+                        row.child(Self::render_task_my_day_quick_btn(
+                            task,
+                            single_line_row,
+                            pal,
+                            cx,
+                        ))
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("star-{}", task.id)))
@@ -3731,7 +3750,19 @@ impl Render for TodoAppView {
         } else {
             DETAIL_PANE_WIDTH_DIP
         };
-        let show_bottom_add_bar = self.active_view != LIST_COMPLETED;
+        let is_overview_view =
+            self.active_view == LIST_OVERVIEW && self.search_query.trim().is_empty();
+        let is_planned_grouped =
+            self.active_view == LIST_PLANNED && self.search_query.trim().is_empty();
+        let is_all_grouped = self.active_view == LIST_ALL
+            && self.search_query.trim().is_empty()
+            && self.overview_state.all_view_mode == AllViewMode::Grouped;
+        let effective_vw = if vw > 1.0 { vw } else { self.last_viewport_width };
+        let canvas_w = (effective_vw
+            - if !use_drawer_nav { effective_sidebar_w } else { 0.0 }
+            - if show_detail_docked { effective_detail_w } else { 0.0 })
+            .max(300.0);
+        let show_bottom_add_bar = !matches!(self.active_view.as_str(), LIST_COMPLETED | LIST_OVERVIEW);
         let add_focused = self.new_task_input.focus_handle(cx).is_focused(window);
         // #474 抗抖动：在 IME 组字态下冻结多行切换、按钮态与底部 NLP 预览条，
         // 保持进入组字前的输入框 Y 坐标绝对稳定，杜绝高频调用 ImmSetCandidateWindow 刷闪 Win11 候选框！
@@ -3753,7 +3784,14 @@ impl Render for TodoAppView {
         let active_theme_id = self
             .preview_theme_override
             .clone()
-            .unwrap_or_else(|| self.store.get_view_theme(&self.active_view));
+            .unwrap_or_else(|| {
+                let raw = self.store.get_view_theme(&self.active_view);
+                if raw.trim().is_empty() && self.active_view == LIST_OVERVIEW {
+                    "neutral".to_string()
+                } else {
+                    raw
+                }
+            });
         let list_theme =
             ResolvedListTheme::resolve_for_view(&self.active_view, &active_theme_id, pal);
         let (cur_sort, cur_sort_asc) = self.store.get_view_sort(&self.active_view);
@@ -3976,12 +4014,24 @@ impl Render for TodoAppView {
                                                     })
                                             }),
                                     )
-                                    // 末端动作集群：保持在顶部 (Alt+向上) + ... 更多菜单（含排序/主题/打印/邮件/固定/删除）
+                                    // 末端动作集群：全部任务视图切换 + 保持在顶部 (Alt+向上) + ... 更多菜单
                                     .child(
                                         h_dir()
                                             .gap(px(6.0))
                                             .flex_shrink_0()
                                             .items_center()
+                                            .when(
+                                                self.active_view == LIST_ALL
+                                                    && self.search_query.trim().is_empty()
+                                                    && !self.compact_topmost,
+                                                |row| {
+                                                    row.child(self.render_all_view_mode_toggle(
+                                                        &list_theme,
+                                                        pal,
+                                                        cx,
+                                                    ))
+                                                },
+                                            )
                                             // 1. 保持在顶部 (Alt+向上)
                                             .child(
                                                 h_dir()
@@ -4220,250 +4270,68 @@ impl Render for TodoAppView {
                                 c.pt(px(2.0))
                                     .pb(px(if show_bottom_add_bar { 8.0 } else { 14.0 }))
                             })
-                            .when(active_len == 0 && done_len == 0, |col| {
-                                col.child(
-                                    v_flex()
-                                        .flex_1()
-                                        .items_center()
-                                        .justify_center()
-                                        .px(px(16.0))
-                                        .py(px(44.0))
-                                        .gap(px(10.0))
-                                        .child(
-                                            div()
-                                                .size(px(42.0))
-                                                .rounded(px(R_CARD))
-                                                .bg(if immersive {
-                                                    rgba(0x00000030).into()
-                                                } else {
-                                                    pal.surface_elevated
-                                                })
-                                                .border_1()
-                                                .border_color(if immersive {
-                                                    rgba(0xFFFFFF33).into()
-                                                } else {
-                                                    pal.border_hairline
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(
-                                                    lucide_svg("square-check", 19.0)
-                                                        .text_color(list_theme.header_text),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_center()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(list_theme.header_text)
-                                                .child(i18n::tr_zh("当前清单一片清净")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_center()
-                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                .text_color(list_theme.header_subtext)
-                                                .child(if show_bottom_add_bar {
-                                                    i18n::tr_zh(
-                                                        "在下方输入任务按 Enter 秒创建，Shift+Enter 换行，支持 #标签",
-                                                    )
-                                                } else {
-                                                    i18n::tr_zh("已完成的待办将汇总归档在此")
-                                                }),
-                                        ),
-                                )
-                            })
-                            .children(active_tasks.iter().enumerate().map(|(idx, t)| {
-                                let show_div = idx + 1 < active_len;
-                                self.render_task_row(
-                                    t,
-                                    show_div,
+                            .when(is_overview_view, |col| {
+                                col.child(self.render_overview_dashboard(
+                                    canvas_w,
                                     use_drawer_nav,
                                     &list_theme,
                                     pal,
                                     cx,
-                                )
-                            }))
-                            .when(done_len > 0, |col| {
-                                let visible_done_count =
-                                    done_len.min(self.completed_visible_limit);
-                                let remaining_done = done_len.saturating_sub(visible_done_count);
-                                col.child(
-                                    h_dir()
-                                        .id("toggle-done-sec")
-                                        .w_full()
-                                        .flex_shrink_0()
-                                        .px(px(if use_drawer_nav { 12.0 } else { 18.0 }))
-                                        .pt(px(12.0))
-                                        .pb(px(6.0))
-                                        .items_center()
-                                        .child(
-                                            h_dir()
-                                                .id("toggle-done-pill")
-                                                .gap(px(6.0))
-                                                .px(px(11.0))
-                                                .py(px(4.5))
-                                                .rounded(px(TASK_CARD_RADIUS))
-                                                .cursor_pointer()
-                                                .bg(if immersive {
-                                                    rgba(0x00000038)
-                                                } else if pal.dark {
-                                                    rgba(0xFFFFFF12)
-                                                } else {
-                                                    rgba(0x0F172A0B)
-                                                })
-                                                .border_1()
-                                                .border_color(if immersive {
-                                                    rgba(0xFFFFFF26).into()
-                                                } else {
-                                                    pal.border_hairline
-                                                })
-                                                .hover(|s| {
-                                                    s.bg(if immersive {
-                                                        rgba(0x0000004E).into()
-                                                    } else {
-                                                        pal.wash_strong
-                                                    })
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if this.active_view != LIST_COMPLETED {
-                                                        this.show_completed = !this.show_completed;
-                                                        cx.notify();
-                                                    }
-                                                }))
-                                                .items_center()
-                                                .child(
-                                                    lucide_svg(
-                                                        if effective_show_completed {
-                                                            "chevron-down"
-                                                        } else {
-                                                            icon_chevron_forward()
-                                                        },
-                                                        13.0,
-                                                    )
-                                                    .flex_shrink_0()
-                                                    .text_color(list_theme.header_text),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(list_theme.header_text)
-                                                        .child(i18n::tr_zh("已完成")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(list_theme.header_subtext)
-                                                        .child(done_len.to_string()),
-                                                ),
-                                        ),
-                                )
-                                .when(effective_show_completed, |c2| {
-                                    c2.children(
-                                        done_tasks
-                                            .iter()
-                                            .take(visible_done_count)
-                                            .enumerate()
-                                            .map(|(idx, t)| {
-                                                let show_div = idx + 1 < visible_done_count;
-                                                self.render_task_row(
-                                                    t,
-                                                    show_div,
-                                                    use_drawer_nav,
-                                                    &list_theme,
-                                                    pal,
-                                                    cx,
-                                                )
-                                            }),
-                                    )
-                                    .when(remaining_done > 0, |c3| {
-                                        let next_batch = remaining_done.min(COMPLETED_PAGE_STEP);
-                                        let next_s = next_batch.to_string();
-                                        let rem_s = remaining_done.to_string();
-                                        c3.child(
-                                            h_dir()
-                                                .w_full()
-                                                .flex_shrink_0()
-                                                .flex_wrap()
-                                                .px(px(if use_drawer_nav {
-                                                    12.0
-                                                } else {
-                                                    18.0
-                                                }))
-                                                .pt(px(8.0))
-                                                .pb(px(12.0))
-                                                .gap(px(8.0))
-                                                .items_center()
-                                                .justify_center()
-                                                .child(
-                                                    div()
-                                                        .id("todo-load-more-done")
-                                                        .px(px(12.0))
-                                                        .py(px(5.0))
-                                                        .rounded(px(99.0))
-                                                        .cursor_pointer()
-                                                        .bg(if immersive {
-                                                            rgba(0x00000038).into()
-                                                        } else {
-                                                            pal.surface_bg
-                                                        })
-                                                        .border_1()
-                                                        .border_color(if immersive {
-                                                            rgba(0xFFFFFF2E).into()
-                                                        } else {
-                                                            pal.border_subtle
-                                                        })
-                                                        .hover(|s| {
-                                                            s.bg(if immersive {
-                                                                rgba(0x00000050).into()
-                                                            } else {
-                                                                pal.wash_strong
-                                                            })
-                                                        })
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(list_theme.header_text)
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.completed_visible_limit = this
-                                                                .completed_visible_limit
-                                                                .saturating_add(COMPLETED_PAGE_STEP);
-                                                            cx.notify();
-                                                        }))
-                                                        .child(i18n::tr_zh_fmt(
-                                                            "再加载 {{next}} 条（剩余 {{remaining}} 条）",
-                                                            &[
-                                                                ("next", next_s.as_str()),
-                                                                ("remaining", rem_s.as_str()),
-                                                            ],
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("todo-show-all-done")
-                                                        .px(px(10.0))
-                                                        .py(px(5.0))
-                                                        .rounded(px(99.0))
-                                                        .cursor_pointer()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(list_theme.header_subtext)
-                                                        .hover(|s| s.bg(rgba(0x00000024)))
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.completed_visible_limit =
-                                                                    done_len;
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                        .child(i18n::tr_zh("展开全部")),
-                                                ),
+                                ))
+                            })
+                            .when(!is_overview_view && active_len == 0 && done_len == 0, |col| {
+                                col.child(self.render_empty_list_placeholder(
+                                    show_bottom_add_bar,
+                                    global_counts.all_active,
+                                    &list_theme,
+                                    pal,
+                                    cx,
+                                ))
+                            })
+                            .when(!is_overview_view && active_len > 0 && is_planned_grouped, |col| {
+                                col.child(self.render_planned_timeline_body(
+                                    &active_tasks,
+                                    cur_sort != TodoSortBy::Default,
+                                    use_drawer_nav,
+                                    &list_theme,
+                                    pal,
+                                    cx,
+                                ))
+                            })
+                            .when(!is_overview_view && active_len > 0 && is_all_grouped, |col| {
+                                col.child(self.render_all_grouped_body(
+                                    &active_tasks,
+                                    cur_sort != TodoSortBy::Default,
+                                    use_drawer_nav,
+                                    &list_theme,
+                                    pal,
+                                    cx,
+                                ))
+                            })
+                            .when(
+                                !is_overview_view && !is_planned_grouped && !is_all_grouped,
+                                |col| {
+                                    col.children(active_tasks.iter().enumerate().map(|(idx, t)| {
+                                        self.render_task_row(
+                                            t,
+                                            idx + 1 < active_len,
+                                            use_drawer_nav,
+                                            &list_theme,
+                                            pal,
+                                            cx,
                                         )
-                                    })
-                                })
+                                    }))
+                                },
+                            )
+                            .when(!is_overview_view && done_len > 0, |col| {
+                                col.child(self.render_done_tasks_section(
+                                    &done_tasks,
+                                    effective_show_completed,
+                                    use_drawer_nav,
+                                    &list_theme,
+                                    pal,
+                                    cx,
+                                ))
                             })
                             .overflow_y_scrollbar(),
                     )
@@ -4624,6 +4492,9 @@ impl Render for TodoAppView {
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if this.selected_task_id.is_none() && this.active_view == LIST_OVERVIEW {
+                    this.activate_view(LIST_TASKS, false, None, cx);
+                }
                 this.handle_external_dropped_paths(paths.paths(), cx);
             }))
             .child(
@@ -4665,6 +4536,9 @@ impl Render for TodoAppView {
                                         .items_center()
                                         .when(use_drawer_nav, |row| {
                                             row.child(
+                                                self.render_topbar_overview_button_compact(pal, cx),
+                                            )
+                                            .child(
                                                 titlebar_clickable(
                                                     div()
                                                         .id("todo-top-import-compact")
@@ -4690,7 +4564,8 @@ impl Render for TodoAppView {
                                             .child(self.render_topbar_backup_button_compact(pal, cx))
                                         })
                                         .when(!use_drawer_nav, |row| {
-                                            row.child(
+                                            row.child(self.render_topbar_overview_button(pal, cx))
+                                            .child(
                                                 titlebar_clickable(
                                                     h_dir()
                                                         .id("todo-top-import")
@@ -4989,6 +4864,8 @@ mod tests {
         assert_eq!(TodoAppView::normalize_view_id(None), LIST_MY_DAY);
         assert_eq!(TodoAppView::normalize_view_id(Some("assigned")), LIST_ASSIGNED);
         assert_eq!(TodoAppView::normalize_view_id(Some("delegated")), LIST_ASSIGNED);
+        assert_eq!(TodoAppView::normalize_view_id(Some("overview")), LIST_OVERVIEW);
+        assert_eq!(TodoAppView::normalize_view_id(Some("dashboard")), LIST_OVERVIEW);
         assert_eq!(TodoAppView::normalize_view_id(Some("list_abc")), "list_abc");
     }
 

@@ -12,9 +12,11 @@
       （本机无云端 Ed25519 私钥，直发缺失 SHA256SUMS.txt.sig 会导致存量安装版应用内更新验签熔断）。
 .EXAMPLE
     pwsh scripts/release.ps1 -StageOnly -Install  # 本地预发试跑：在当前分支按目标版本构建、全量门禁并装机实测
-    pwsh scripts/release.ps1 -CloudRelease        # 正式云发版：合并 main、清理分支并触发 GitHub Actions 云发版流水线
+    pwsh scripts/release.ps1 -CloudRelease        # 正式云发版（100% 全量）：合并 main、清理分支并触发 GitHub Actions 云发版流水线
+    pwsh scripts/release.ps1 -CloudRelease -RolloutPercent 10  # 正式云灰度发版（10% 放量，不标 Latest，不改 Scoop/Winget）
+    pwsh scripts/release.ps1 -CloudBeta           # 云端 Beta 预发布：在当前已推送短分支或 main 直接产出签名 Beta 4 件套（绝不合并污染 main）
     pwsh scripts/release.ps1 -StageOnly -Bump Minor -Install
-    pwsh scripts/release.ps1 -PreRelease          # 发布 GitHub Pre-release 尝鲜测试版（不合入 main）
+    pwsh scripts/release.ps1 -PreRelease          # 本地发布 GitHub Pre-release 尝鲜测试版（不合入 main）
 #>
 param(
     [ValidateSet("Patch", "Minor", "Major")]
@@ -25,10 +27,13 @@ param(
     [string]$NextFeatureBranch = "",
     [switch]$StageOnly = $false,             # 本地预发试跑模式：在当前分支完成单次构建/签名/冒烟/E2E，不触碰 main/Tag/GitHub
     [switch]$CloudRelease = $false,          # 官方云发版模式：校验门禁 -> --no-ff 合入 main -> 推送 -> 清理短分支 -> 触发 GitHub Actions release.yml
+    [switch]$CloudBeta = $false,             # 官方云端 Beta 预发布模式：在当前已推送短分支或 main 直接触发 release.yml (release_stage=beta)，绝不合并污染 main
+    [ValidateRange(1, 100)]
+    [int]$RolloutPercent = 100,              # -CloudRelease 灰度放量百分比（默认 100 -> stable-full；1..99 -> stable-rollout）
     [ValidateSet("x64", "arm64")]
-    [string]$CloudArch = "x64",              # -CloudRelease 触发云端流水线的目标架构
+    [string]$CloudArch = "x64",              # -CloudRelease / -CloudBeta 触发云端流水线的目标架构
     [ValidateSet("github-attestation", "release-signing", "bridge-self-sign")]
-    [string]$CloudSigningPolicy = "github-attestation", # -CloudRelease 触发云端流水线的信任与签名策略
+    [string]$CloudSigningPolicy = "github-attestation", # -CloudRelease / -CloudBeta 触发云端流水线的信任与签名策略
     [switch]$Install = $false,               # 本地试跑构建完成后自动静默安装至本机供实测
     [switch]$KeepSourceBranch = $false,      # 保留已合并的源专题分支（默认按 Trunk-Based 规范发版后自动清理）
     [switch]$LocalOnly = $false,             # 仅本地演练发版 (不推送到远端 Git，不发布 GitHub Release)
@@ -48,15 +53,22 @@ $ScriptDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Defi
 if (-not $ScriptDir) { $ScriptDir = (Get-Location).Path }
 Set-Location $ScriptDir
 
-if ($StageOnly -and $CloudRelease) {
-    throw "参数冲突：-StageOnly 与 -CloudRelease 不可同时指定。请先运行 -StageOnly -Install 本机试跑，确认无误后再运行 -CloudRelease 触发云发版。"
+$ActivePrimaryModes = @($StageOnly, $CloudRelease, $CloudBeta) | Where-Object { $_ }
+if ($ActivePrimaryModes.Count -gt 1) {
+    throw "参数冲突：-StageOnly、-CloudRelease 与 -CloudBeta 互斥，不可同时指定。"
 }
 if ($CloudRelease -and ($PreRelease -or $LocalOnly -or $CleanBuild)) {
     throw "参数冲突：-CloudRelease 专用于触发正式版 GitHub Actions 云发版，不可与 -PreRelease / -LocalOnly / -CleanBuild 联用。"
 }
+if ($CloudBeta -and ($LocalOnly -or $CleanBuild)) {
+    throw "参数冲突：-CloudBeta 专用于触发云端 Beta 预发布流水线，不可与 -LocalOnly / -CleanBuild 联用。"
+}
+if ($PSBoundParameters.ContainsKey("RolloutPercent") -and $RolloutPercent -ne 100 -and -not $CloudRelease) {
+    throw "参数冲突：-RolloutPercent ($RolloutPercent) 仅在 -CloudRelease 正式云发版模式下生效。"
+}
 
 # 硬门禁：正式版（Stable）禁止从本机直接发布至 GitHub Release，必须统一走 GitHub Actions 云端流水线！
-$IsLocalDirectStablePublish = (-not $StageOnly) -and (-not $CloudRelease) -and (-not $LocalOnly) -and (-not $PreRelease) -and (-not $SkipGitHubPublish) -and (-not ($Version -match '-(alpha|beta|rc)\.\d+$'))
+$IsLocalDirectStablePublish = (-not $StageOnly) -and (-not $CloudRelease) -and (-not $CloudBeta) -and (-not $LocalOnly) -and (-not $PreRelease) -and (-not $SkipGitHubPublish) -and (-not ($Version -match '-(alpha|beta|rc)\.\d+$'))
 if ($IsLocalDirectStablePublish) {
     throw "安全拦截：Stable 正式版已禁止从本机直接发布至 GitHub Release（本机产物缺少云端 Ed25519 SHA256SUMS.txt.sig 与 SLSA 证明，会导致存量客户端应用内更新验签熔断）。请使用：1) 本地试跑 pwsh scripts/release.ps1 -StageOnly -Install；2) 正式发版 pwsh scripts/release.ps1 -CloudRelease（走 .github/workflows/release.yml 云端流水线）。"
 }
@@ -64,7 +76,7 @@ if ($IsLocalDirectStablePublish) {
 # 硬门禁：所有本地公开发布路径（如 -PreRelease 公开测试版）在修改 VERSION / Git / Tag 前必须具备 Ed25519 签发能力，
 # 杜绝在 GitHub Immutable Release 转正后缺失 SHA256SUMS.txt.sig 导致应用内自动更新断链。
 $ManifestSigner = Join-Path $ScriptDir "scripts\sign-release-manifest.mjs"
-$RequiresPublishedSig = (-not $StageOnly) -and (-not $CloudRelease) -and (-not $LocalOnly) -and (-not $SkipGitHubPublish)
+$RequiresPublishedSig = (-not $StageOnly) -and (-not $CloudRelease) -and (-not $CloudBeta) -and (-not $LocalOnly) -and (-not $SkipGitHubPublish)
 if ($RequiresPublishedSig) {
     if (-not (Test-Path -LiteralPath $ManifestSigner -PathType Leaf)) {
         throw "安全拦截：找不到官方清单签名脚本 ($ManifestSigner)，禁止公开发布缺少 SHA256SUMS.txt.sig 的版本。"
@@ -87,7 +99,21 @@ $UseNoTestCache = $NoTestCache -or $CleanBuild
 try {
 
 Write-Host "=======================================================" -ForegroundColor Cyan
-$ModeLabel = if ($StageOnly) { "本地预发试跑 (-StageOnly)" } elseif ($CloudRelease) { "GitHub Actions 官方云发版 (-CloudRelease)" } elseif ($PreRelease) { "Pre-release 尝鲜测试版 (-PreRelease)" } else { "本地演练构建 (-LocalOnly)" }
+$ModeLabel = if ($StageOnly) {
+    "本地预发试跑 (-StageOnly)"
+} elseif ($CloudRelease) {
+    if ($RolloutPercent -lt 100) {
+        "GitHub Actions 官方云灰度发版 (-CloudRelease · Rollout=${RolloutPercent}%)"
+    } else {
+        "GitHub Actions 官方云发版 (-CloudRelease · 100% 全量)"
+    }
+} elseif ($CloudBeta) {
+    "GitHub Actions 官方云端 Beta 预发布 (-CloudBeta)"
+} elseif ($PreRelease) {
+    "Pre-release 尝鲜测试版 (-PreRelease)"
+} else {
+    "本地演练构建 (-LocalOnly)"
+}
 Write-Host " [INFO] Tools3000 DevOps 发版总控流水线 | 模式: $ModeLabel" -ForegroundColor Cyan
 Write-Host "=======================================================" -ForegroundColor Cyan
 
@@ -182,12 +208,22 @@ if ($CloudRelease) {
         }
     }
 
-    Write-Host "[CLOUD] 正在触发 GitHub Actions 官方云发版流水线 (.github/workflows/release.yml)..." -ForegroundColor Cyan
-    gh workflow run release.yml --repo yuan278501381/Tools3000 --ref main `
-        -f "version=$TargetVersion" `
-        -f "arch=$CloudArch" `
-        -f "signing_policy=$CloudSigningPolicy" `
-        -f "publish_release=true"
+    $CloudReleaseStage = if ($RolloutPercent -lt 100) { "stable-rollout" } else { "stable-full" }
+    Write-Host "[CLOUD] 正在触发 GitHub Actions 官方云发版流水线 (.github/workflows/release.yml | stage=$CloudReleaseStage | rollout=${RolloutPercent}%)..." -ForegroundColor Cyan
+    $GhWorkflowArgs = @(
+        "workflow", "run", "release.yml",
+        "--repo", "yuan278501381/Tools3000",
+        "--ref", "main",
+        "-f", "version=$TargetVersion",
+        "-f", "arch=$CloudArch",
+        "-f", "signing_policy=$CloudSigningPolicy",
+        "-f", "release_stage=$CloudReleaseStage",
+        "-f", "publish_release=true"
+    )
+    if ($CloudReleaseStage -eq "stable-rollout") {
+        $GhWorkflowArgs += @("-f", "rollout_percent=$RolloutPercent")
+    }
+    & gh @GhWorkflowArgs
     if ($LASTEXITCODE -ne 0) {
         throw "触发 GitHub Actions 云发版流水线失败！退出码: $LASTEXITCODE"
     }
@@ -196,10 +232,97 @@ if ($CloudRelease) {
     $CloudSec = [math]::Round($ReleaseStopwatch.Elapsed.TotalSeconds, 1)
     Write-Host "=======================================================" -ForegroundColor Green
     Write-Host " [OK] Tools3000 $TargetTag 已成功提交至 GitHub Actions 官方云发版流水线！(耗时: ${CloudSec}s)" -ForegroundColor Green
-    Write-Host " - 目标架构与策略: $CloudArch · $CloudSigningPolicy" -ForegroundColor Green
+    Write-Host " - 目标架构与策略: $CloudArch · $CloudSigningPolicy · stage=$CloudReleaseStage (rollout=${RolloutPercent}%)" -ForegroundColor Green
     Write-Host " - 流水线监控页: https://github.com/yuan278501381/Tools3000/actions/workflows/release.yml" -ForegroundColor Green
-    Write-Host " - 云端将自动产出 4 件套（Setup.exe / Portable.zip / SHA256SUMS.txt / SHA256SUMS.txt.sig）+ SLSA 溯源证明 + Scoop/Winget + Tag" -ForegroundColor Green
+    if ($CloudReleaseStage -eq "stable-rollout") {
+        Write-Host " - 灰度隔离保障: 产出官方 4 件套 + SLSA 溯源并自动按 ${RolloutPercent}% 开启网关放量；暂不标 GitHub Latest，不修改 Scoop/Winget" -ForegroundColor Green
+        Write-Host " - 后续灰度运维: pwsh scripts/rollout.ps1 -Action set-percent|halt|promote -Tag $TargetTag" -ForegroundColor Cyan
+    } else {
+        Write-Host " - 云端将自动产出 4 件套（Setup.exe / Portable.zip / SHA256SUMS.txt / SHA256SUMS.txt.sig）+ SLSA 溯源证明 + Scoop/Winget + Tag" -ForegroundColor Green
+    }
     Write-Host " - 当前所在分支: main" -ForegroundColor Green
+    Write-Host "=======================================================" -ForegroundColor Green
+    return
+}
+
+if ($CloudBeta) {
+    $TargetVersion = if (-not [string]::IsNullOrWhiteSpace($Version)) { $Version.Trim().TrimStart('v') } else { $CurrentVersion }
+    $ParsedTarget = Parse-Tools3000SemVer -VersionText $TargetVersion
+    if ($null -eq $ParsedTarget -or -not $ParsedTarget.IsPreRelease) {
+        throw "安全拦截：-CloudBeta 仅允许发布预发布版 SemVer (X.Y.Z-(alpha|beta|rc).N)，当前值: $TargetVersion。请先升级 VERSION（如 -StageOnly -PreRelease）并提交后再触发云端 Beta。"
+    }
+    if ($TargetVersion -ne $CurrentVersion) {
+        throw "版本不一致：VERSION 文件为 $CurrentVersion，与指定云端 Beta 版本 $TargetVersion 不符；请先同步提交 VERSION 后再触发 -CloudBeta。"
+    }
+    if ($OriginalBranch -ne "main" -and $OriginalBranch -notmatch '^(feat|fix|beta)/.+') {
+        throw "分支拦截：-CloudBeta 仅允许从 main 或 feat/* / fix/* / beta/* 分支触发（与 release.yml 门禁一致），当前分支: $OriginalBranch"
+    }
+
+    $TargetTag = "v$TargetVersion"
+    $NotesFile = Join-Path $ScriptDir "docs\RELEASE_NOTES_$TargetTag.md"
+    if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf) -or [string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $NotesFile -Raw))) {
+        throw "缺少非空双语发布说明文件：$NotesFile，请补齐并提交至当前分支后再执行 -CloudBeta。"
+    }
+
+    Write-Host "[CLOUD-BETA] 正在执行云端 Beta 前置版本与静态规范门禁 ($TargetTag @ $OriginalBranch)..." -ForegroundColor Cyan
+    & pwsh -File (Join-Path $ScriptDir "scripts\verify-version.ps1") -Tag $TargetTag
+    if ($LASTEXITCODE -ne 0) { throw "版本号单一事实源校验 (verify-version.ps1) 失败！" }
+    & node (Join-Path $ScriptDir "scripts\gates\run-static-gates.mjs")
+    if ($LASTEXITCODE -ne 0) { throw "静态质量门禁 (run-static-gates.mjs) 失败！" }
+
+    # 校验当前分支已推送至 origin 且与本地 HEAD 字节一致（绝不合并或触碰 main）
+    $LocalHeadSha = (git rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($LocalHeadSha)) {
+        throw "无法读取本地 HEAD 提交哈希。"
+    }
+    $RemoteBranchLines = @(git @GitNetArgs ls-remote --heads origin "refs/heads/$OriginalBranch")
+    if ($LASTEXITCODE -ne 0) {
+        throw "查询远端分支 origin/$OriginalBranch 失败！"
+    }
+    $RemoteHeadSha = if ($RemoteBranchLines.Count -gt 0) { ([string]$RemoteBranchLines[0]).Split("`t")[0].Trim() } else { "" }
+    if ([string]::IsNullOrWhiteSpace($RemoteHeadSha) -or $RemoteHeadSha -ne $LocalHeadSha) {
+        throw "分支未同步：远端 origin/$OriginalBranch ($RemoteHeadSha) 与本地 HEAD ($LocalHeadSha) 不一致。请先运行 'git push -u origin $OriginalBranch' 后再执行 -CloudBeta。"
+    }
+
+    # 校验远端尚不存在已发布的不可变同 Tag Release
+    $ExistingReleaseJson = ""
+    $GhCheckExit = 1
+    try {
+        $ExistingReleaseJson = (gh api "repos/yuan278501381/Tools3000/releases/tags/$TargetTag" 2>$null | Out-String)
+        $GhCheckExit = $LASTEXITCODE
+    } catch {
+        $GhCheckExit = 1
+    }
+    $global:LASTEXITCODE = 0
+    if ($GhCheckExit -eq 0 -and -not [string]::IsNullOrWhiteSpace($ExistingReleaseJson)) {
+        $RelObj = $ExistingReleaseJson | ConvertFrom-Json
+        if ($RelObj.draft -eq $false) {
+            throw "安全拦截：不可变 GitHub Release $TargetTag 已存在 (id=$($RelObj.id))，请递增预发布版本号后再触发 -CloudBeta！"
+        }
+    }
+
+    Write-Host "[CLOUD-BETA] 正在触发 GitHub Actions 云端 Beta 预发布流水线 (.github/workflows/release.yml | ref=$OriginalBranch | stage=beta)..." -ForegroundColor Cyan
+    & gh workflow run release.yml `
+        --repo yuan278501381/Tools3000 `
+        --ref $OriginalBranch `
+        -f "version=$TargetVersion" `
+        -f "arch=$CloudArch" `
+        -f "signing_policy=$CloudSigningPolicy" `
+        -f "release_stage=beta" `
+        -f "publish_release=true"
+    if ($LASTEXITCODE -ne 0) {
+        throw "触发 GitHub Actions 云端 Beta 流水线失败！退出码: $LASTEXITCODE"
+    }
+
+    $ReleaseStopwatch.Stop()
+    $BetaSec = [math]::Round($ReleaseStopwatch.Elapsed.TotalSeconds, 1)
+    Write-Host "=======================================================" -ForegroundColor Green
+    Write-Host " [OK] Tools3000 $TargetTag 已成功提交至 GitHub Actions 云端 Beta 预发布流水线！(耗时: ${BetaSec}s)" -ForegroundColor Green
+    Write-Host " - 触发分支 (未合并污染 main): $OriginalBranch" -ForegroundColor Green
+    Write-Host " - 目标架构与策略: $CloudArch · $CloudSigningPolicy · stage=beta" -ForegroundColor Green
+    Write-Host " - 流水线监控页: https://github.com/yuan278501381/Tools3000/actions/workflows/release.yml" -ForegroundColor Green
+    Write-Host " - 云端将产出官方 Beta 4 件套（含 Ed25519 SHA256SUMS.txt.sig + SLSA），标记 prerelease=true / make_latest=false，不修改 Scoop/Winget" -ForegroundColor Green
+    Write-Host " - 如需紧急熔断 Beta 通道: pwsh scripts/rollout.ps1 -Action halt -Channel beta -Reason `"说明`"" -ForegroundColor Cyan
     Write-Host "=======================================================" -ForegroundColor Green
     return
 }

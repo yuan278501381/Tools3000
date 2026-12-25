@@ -2,6 +2,7 @@
 #include "core/update/DownloadPolicy.h"
 #include "core/update/Ed25519Verifier.h"
 #include "core/update/PrefInsightPolicy.h"
+#include "core/update/UpdateRolloutPolicy.h"
 #include "core/update/UpdateTrustPolicy.h"
 
 #include "core/config/ConfigManager.h"
@@ -14,6 +15,7 @@
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
+#include <bcrypt.h>
 #include <objbase.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -32,6 +34,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <random>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -79,6 +82,7 @@ constexpr const char* ShowChangelogOnUpdateConfigKey = "/general/showChangelogOn
 constexpr const char* ReceiveBetaUpdatesConfigKey = "/general/receiveBetaUpdates";
 constexpr const char* UpdateMirrorEnabledConfigKey = "/general/updateMirrorEnabled";
 constexpr const char* AnonymousUpdatePingConfigKey = "/general/anonymousUpdatePing";
+constexpr const char* RolloutSeedConfigKey = "/update/rolloutSeed";
 constexpr uint64_t MaxPreUpgradeBackupSingleFileBytes = 32ULL * 1024ULL * 1024ULL;
 constexpr const char* FirstSeenUnixConfigKey = "/app/firstSeenUnix";
 constexpr const char* LastPingDayConfigKey = "/update/lastPingDay";
@@ -183,169 +187,14 @@ int64_t readFileCreationUnixSeconds(const std::filesystem::path& filePath) noexc
 }
 
 std::string toLowerAscii(std::string_view input) {
-    std::string out(input);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return out;
+    return rollout_detail::toLowerAscii(input);
 }
 
 std::string trimAscii(std::string_view sv) {
-    size_t s = 0;
-    while (s < sv.size() && std::isspace(static_cast<unsigned char>(sv[s]))) ++s;
-    size_t e = sv.size();
-    while (e > s && std::isspace(static_cast<unsigned char>(sv[e - 1]))) --e;
-    return std::string(sv.substr(s, e - s));
+    return rollout_detail::trimAscii(sv);
 }
 
-struct ParsedSemVer {
-    std::vector<int> numeric;
-    bool isPreRelease = false;
-    int preChannelRank = 0; // 1 = alpha, 2 = beta, 3 = rc
-    std::string preChannel;
-    int preNumber = 0;
-    std::string canonical;
-};
-
-int preReleaseChannelRank(std::string_view channelLower) noexcept {
-    if (channelLower == "alpha") return 1;
-    if (channelLower == "beta") return 2;
-    if (channelLower == "rc") return 3;
-    return 0;
-}
-
-ParsedSemVer parseSemVerFull(std::string_view input) {
-    ParsedSemVer out{};
-    if (input.empty()) return out;
-    size_t i = 0;
-    while (i < input.size()) {
-        if (std::isdigit(static_cast<unsigned char>(input[i]))) {
-            const size_t start = i;
-            size_t end = i;
-            while (end < input.size() &&
-                   (std::isdigit(static_cast<unsigned char>(input[end])) || input[end] == '.')) {
-                ++end;
-            }
-            while (end > start && input[end - 1] == '.') {
-                --end;
-            }
-            const std::string numericStr(input.substr(start, end - start));
-            std::vector<int> parts;
-            size_t pStart = 0;
-            bool ok = !numericStr.empty();
-            while (ok && pStart < numericStr.size()) {
-                const size_t pEnd = numericStr.find('.', pStart);
-                const std::string part = numericStr.substr(pStart, pEnd - pStart);
-                if (part.empty() || !std::all_of(part.begin(), part.end(), [](unsigned char ch) {
-                        return std::isdigit(ch) != 0;
-                    })) {
-                    ok = false;
-                    break;
-                }
-                try {
-                    parts.push_back(std::stoi(part));
-                } catch (...) {
-                    ok = false;
-                    break;
-                }
-                if (pEnd == std::string::npos) break;
-                pStart = pEnd + 1;
-            }
-            if (ok && !parts.empty()) {
-                out.numeric = std::move(parts);
-                out.canonical = numericStr;
-
-                // 严格识别标准预发布后缀: -(alpha|beta|rc).<digits>（不误吞 -Setup/-win-x64 等构建标识）
-                if (end < input.size() && input[end] == '-') {
-                    size_t chStart = end + 1;
-                    size_t chEnd = chStart;
-                    while (chEnd < input.size() &&
-                           std::isalpha(static_cast<unsigned char>(input[chEnd]))) {
-                        ++chEnd;
-                    }
-                    const std::string chanLower =
-                        toLowerAscii(input.substr(chStart, chEnd - chStart));
-                    const int rank = preReleaseChannelRank(chanLower);
-                    if (rank > 0 && chEnd < input.size() && input[chEnd] == '.') {
-                        size_t numStart = chEnd + 1;
-                        size_t numEnd = numStart;
-                        while (numEnd < input.size() &&
-                               std::isdigit(static_cast<unsigned char>(input[numEnd]))) {
-                            ++numEnd;
-                        }
-                        if (numEnd > numStart) {
-                            try {
-                                out.preNumber =
-                                    std::stoi(std::string(input.substr(numStart, numEnd - numStart)));
-                                out.isPreRelease = true;
-                                out.preChannelRank = rank;
-                                out.preChannel = chanLower;
-                                out.canonical += "-" + chanLower + "." + std::to_string(out.preNumber);
-                            } catch (...) {
-                            }
-                        }
-                    }
-                }
-                return out;
-            }
-            i = end;
-        } else {
-            ++i;
-        }
-    }
-    return out;
-}
-
-std::string extractVersionString(const std::string& input) {
-    return parseSemVerFull(input).canonical;
-}
-
-std::vector<int> parseVersion(std::string version) {
-    return parseSemVerFull(version).numeric;
-}
-
-std::string normalizeVersionTag(std::string_view raw) {
-    const std::string extracted = extractVersionString(std::string(raw));
-    if (!extracted.empty()) {
-        return "v" + extracted;
-    }
-    return trimAscii(raw);
-}
-
-std::string parseStrictSemVerString(std::string_view raw) {
-    std::string trimmed = trimAscii(raw);
-    if (trimmed.empty()) return {};
-    if (trimmed.front() == 'v' || trimmed.front() == 'V') {
-        trimmed.erase(trimmed.begin());
-    }
-    if (trimmed.empty() || trimmed.size() > 64) return {};
-    if (!std::isdigit(static_cast<unsigned char>(trimmed.front())) ||
-        !std::isdigit(static_cast<unsigned char>(trimmed.back()))) {
-        return {};
-    }
-    bool hasDot = false;
-    bool prevDot = false;
-    for (unsigned char ch : trimmed) {
-        if (ch == '.') {
-            if (prevDot) return {};
-            hasDot = true;
-            prevDot = true;
-        } else if (std::isdigit(ch)) {
-            prevDot = false;
-        } else {
-            return {};
-        }
-    }
-    if (!hasDot) return {};
-    if (parseVersion(trimmed).size() < 2) return {};
-    return trimmed;
-}
-
-bool isSameVersionTag(std::string_view left, std::string_view right) {
-    const std::string normLeft = normalizeVersionTag(left);
-    const std::string normRight = normalizeVersionTag(right);
-    return !normLeft.empty() && normLeft == normRight;
-}
+// SemVer 2.0 解析、比较与标签归一化纯函数已统一收敛至 UpdateRolloutPolicy.h (SSOT)
 
 std::string readDismissedVersion() {
     return normalizeVersionTag(
@@ -515,6 +364,92 @@ struct HttpsGetOutcome {
     bool hasServerBuckets = false;
 };
 
+struct TestLoopbackOriginInfo {
+    bool active = false;
+    std::wstring hostW;
+    INTERNET_PORT port = 0;
+    std::string originLower;
+};
+
+std::string readEnvUtf8(const wchar_t* name) noexcept {
+    try {
+        wchar_t buf[512]{};
+        const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+        if (len == 0 || len >= std::size(buf)) return {};
+        return WinUtils::wstringToUtf8(std::wstring(buf, len));
+    } catch (...) {
+        return {};
+    }
+}
+
+TestLoopbackOriginInfo resolveTestLoopbackOrigin() noexcept {
+    TestLoopbackOriginInfo info{};
+    if (!UpdateChecker::isAutomatedTestEnvironment()) return info;
+    const std::string raw = readEnvUtf8(L"TOOLS3000_UPDATE_GATEWAY_URL");
+    std::string host;
+    uint16_t port = 0;
+    std::string canonical;
+    if (!parseStrictLoopbackTestOrigin(raw, host, port, canonical)) return info;
+    info.active = true;
+    info.hostW = WinUtils::utf8ToWstring(host);
+    info.port = port;
+    info.originLower = std::move(canonical);
+    return info;
+}
+
+bool isUrlWithinTestLoopbackOrigin(std::string_view url, const TestLoopbackOriginInfo& origin) noexcept {
+    if (!origin.active) return false;
+    try {
+        const std::string low = toLowerAscii(trimAscii(url));
+        return low == origin.originLower || low.starts_with(origin.originLower + "/");
+    } catch (...) {
+        return false;
+    }
+}
+
+bool isTestLoopbackUrl(std::string_view url) noexcept {
+    return isUrlWithinTestLoopbackOrigin(url, resolveTestLoopbackOrigin());
+}
+
+bool isAllowedOfficialOrTestDownloadUrl(std::string_view url) noexcept {
+    return UpdateChecker::isOfficialGitHubDownloadUrl(url) || isTestLoopbackUrl(url);
+}
+
+std::string resolveTestEd25519PubKeyHex() noexcept {
+    if (!UpdateChecker::isAutomatedTestEnvironment()) return {};
+    try {
+        const std::string hex = toLowerAscii(trimAscii(readEnvUtf8(L"TOOLS3000_TEST_ED25519_PUBKEY_HEX")));
+        std::array<uint8_t, 32> decoded{};
+        return decodeHex32(hex, decoded) ? hex : std::string{};
+    } catch (...) {
+        return {};
+    }
+}
+
+std::string ensureLocalRolloutSeed(ConfigManager& cfg) {
+    const std::string existing = toLowerAscii(trimAscii(cfg.get<std::string>(RolloutSeedConfigKey, "")));
+    if (isValidLocalRolloutSeed(existing)) return existing;
+
+    std::array<uint8_t, 16> bytes{};
+    if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        std::random_device rd;
+        for (size_t i = 0; i < bytes.size(); ++i) {
+            bytes[i] = static_cast<uint8_t>(rd() & 0xFFu);
+        }
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string seed;
+    seed.reserve(32);
+    for (uint8_t b : bytes) {
+        seed.push_back(kHex[(b >> 4) & 0x0Fu]);
+        seed.push_back(kHex[b & 0x0Fu]);
+    }
+    cfg.set<std::string>(RolloutSeedConfigKey, seed);
+    (void)cfg.flush();
+    return seed;
+}
+
 HttpsGetOutcome fetchHttpsJsonGet(
     const wchar_t* host,
     const std::wstring& path,
@@ -523,7 +458,9 @@ HttpsGetOutcome fetchHttpsJsonGet(
     std::stop_token stopToken,
     std::mutex& requestMutex,
     void*& activeRequestSlot,
-    const wchar_t* userAgent = L"Tools3000/1.0 (Update Checker)") {
+    const wchar_t* userAgent = L"Tools3000/1.0 (Update Checker)",
+    INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT,
+    bool useHttps = true) {
     HttpsGetOutcome out{};
     out.error = "network";
 
@@ -536,12 +473,12 @@ HttpsGetOutcome fetchHttpsJsonGet(
 
     if (session) {
         WinHttpSetTimeouts(session, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
-        connection = WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+        connection = WinHttpConnect(session, host, port, 0);
     }
     if (connection && !stopToken.stop_requested()) {
         request = WinHttpOpenRequest(
             connection, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+            WINHTTP_DEFAULT_ACCEPT_TYPES, useHttps ? WINHTTP_FLAG_SECURE : 0);
     }
     if (request) {
         {
@@ -634,6 +571,7 @@ struct ParsedUrl {
     std::wstring host;
     std::wstring path;
     INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
+    bool isHttps = true;
     bool valid = false;
 };
 
@@ -651,13 +589,16 @@ ParsedUrl crackHttpsUrl(std::string_view urlUtf8) {
     if (!WinHttpCrackUrl(wUrl.c_str(), static_cast<DWORD>(wUrl.size()), 0, &uc)) {
         return out;
     }
-    if (uc.nScheme != INTERNET_SCHEME_HTTPS || uc.dwHostNameLength == 0) {
+    const bool allowLoopbackHttp =
+        (uc.nScheme == INTERNET_SCHEME_HTTP) && isTestLoopbackUrl(urlUtf8);
+    if ((uc.nScheme != INTERNET_SCHEME_HTTPS && !allowLoopbackHttp) || uc.dwHostNameLength == 0) {
         return out;
     }
     out.host.assign(uc.lpszHostName, uc.dwHostNameLength);
     out.path.assign(uc.lpszUrlPath, uc.dwUrlPathLength);
     if (out.path.empty()) out.path = L"/";
-    out.port = uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT;
+    out.isHttps = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    out.port = uc.nPort ? uc.nPort : (out.isHttps ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT);
     out.valid = true;
     return out;
 }
@@ -884,15 +825,17 @@ DownloadSourceProbe probeDownloadUrl(
         return probe;
     }
     WinHttpSetTimeouts(session, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+    if (parsed.isHttps) {
+        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+    }
 
     HINTERNET connection = WinHttpConnect(session, parsed.host.c_str(), parsed.port, 0);
     HINTERNET request = nullptr;
     if (connection && !stopToken.stop_requested()) {
         request = WinHttpOpenRequest(
             connection, L"GET", parsed.path.c_str(), nullptr, WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+            WINHTTP_DEFAULT_ACCEPT_TYPES, parsed.isHttps ? WINHTTP_FLAG_SECURE : 0);
     }
 
     std::mutex reqCloseMu;
@@ -1003,7 +946,7 @@ SelectedReleaseAsset pickBestAsset(const json& releaseObj, bool portableMode) {
         if (!asset.is_object()) continue;
         const std::string name = asset.value("name", "");
         const std::string url = asset.value("browser_download_url", "");
-        if (!isSafeAssetFileName(name) || !isOfficialGitHubDownloadUrl(url)) {
+        if (!isSafeAssetFileName(name) || !isAllowedOfficialOrTestDownloadUrl(url)) {
             continue;
         }
         const std::string low = toLowerAscii(name);
@@ -1033,8 +976,10 @@ SelectedReleaseAsset pickBestAsset(const json& releaseObj, bool portableMode) {
             const std::string rawMirror = asset.value("mirror_download_url", "");
             if (!rawMirror.empty() && UpdateChecker::isTrustedMirrorDownloadUrl(rawMirror)) {
                 picked.mirrorDownloadUrl = trimAscii(rawMirror);
-            } else {
+            } else if (!isTestLoopbackUrl(url)) {
                 picked.mirrorDownloadUrl = UpdateChecker::buildCandidateMirrorDownloadUrl(tagName, name);
+            } else {
+                picked.mirrorDownloadUrl.clear();
             }
         }
     }
@@ -1633,59 +1578,13 @@ bool UpdateChecker::isPreReleaseVersion(std::string_view version) noexcept {
 }
 
 bool UpdateChecker::isNewerVersion(std::string_view candidate, std::string_view current) {
-    auto left = parseSemVerFull(candidate);
-    auto right = parseSemVerFull(current);
-    if (left.numeric.empty() || right.numeric.empty()) return false;
-
-    const size_t count = std::max(left.numeric.size(), right.numeric.size());
-    left.numeric.resize(count, 0);
-    right.numeric.resize(count, 0);
-    if (left.numeric != right.numeric) {
-        return left.numeric > right.numeric;
-    }
-
-    // SemVer 2.0: 相同数字段时，正式版 > 预发布版；同为预发布版按 alpha < beta < rc 及序号递增比较
-    if (!left.isPreRelease && !right.isPreRelease) return false;
-    if (!left.isPreRelease && right.isPreRelease) return true;
-    if (left.isPreRelease && !right.isPreRelease) return false;
-    if (left.preChannelRank != right.preChannelRank) {
-        return left.preChannelRank > right.preChannelRank;
-    }
-    return left.preNumber > right.preNumber;
+    return isNewerSemVerFull(candidate, current);
 }
 
 std::string UpdateChecker::selectBestReleaseJsonFromList(
     std::string_view releasesArrayJson,
     bool includePreReleases) {
-    if (releasesArrayJson.empty() || releasesArrayJson.size() > MaxResponseBytes) {
-        return {};
-    }
-    try {
-        const auto list = json::parse(releasesArrayJson);
-        if (!list.is_array()) return {};
-        const json* best = nullptr;
-        std::string bestVersion;
-        for (const auto& item : list) {
-            if (!item.is_object()) continue;
-            if (item.value("draft", false)) continue;
-            const std::string tagName = item.value("tag_name", "");
-            const std::string releaseName = item.value("name", "");
-            std::string ver = extractVersionString(tagName);
-            if (ver.empty()) ver = extractVersionString(releaseName);
-            if (ver.empty()) continue;
-
-            const bool isPre = item.value("prerelease", false) || isPreReleaseVersion(ver);
-            if (isPre && !includePreReleases) continue;
-
-            if (!best || isNewerVersion(ver, bestVersion)) {
-                best = &item;
-                bestVersion = std::move(ver);
-            }
-        }
-        return best ? best->dump() : std::string{};
-    } catch (...) {
-        return {};
-    }
+    return selectBestReleaseJsonFromListPure(releasesArrayJson, includePreReleases, MaxResponseBytes);
 }
 
 bool UpdateChecker::shouldCreatePreUpgradeBackup(
@@ -1750,7 +1649,8 @@ PreUpgradeBackupResult UpdateChecker::ensurePreUpgradeSafetyBackup(
             return result;
         }
 
-        const std::array<std::filesystem::path, 5> candidates = {
+        const std::array<std::filesystem::path, 6> candidates = {
+            std::filesystem::path(L"config") / L"config.json",
             std::filesystem::path(L"config.json"),
             std::filesystem::path(L"clipboard") / L"clipboard.db",
             std::filesystem::path(L"clipboard") / L"history.bin",
@@ -1846,7 +1746,7 @@ bool UpdateChecker::isTrustedMirrorDownloadUrl(std::string_view url) noexcept {
 }
 
 bool UpdateChecker::isTrustedReleaseDownloadUrl(std::string_view url) noexcept {
-    return isOfficialGitHubDownloadUrl(url) || isTrustedMirrorDownloadUrl(url);
+    return isAllowedOfficialOrTestDownloadUrl(url) || isTrustedMirrorDownloadUrl(url);
 }
 
 std::string UpdateChecker::buildCandidateMirrorDownloadUrl(
@@ -1877,8 +1777,9 @@ std::vector<DownloadCandidate> UpdateChecker::rankDownloadCandidates(
     const std::string cleanOfficial = trimAscii(officialUrl);
     const std::string cleanMirror = trimAscii(mirrorUrl);
 
-    const bool hasOfficial = isOfficialGitHubDownloadUrl(cleanOfficial);
+    const bool hasOfficial = isAllowedOfficialOrTestDownloadUrl(cleanOfficial);
     const bool hasMirror = mirrorEnabled &&
+                           !isTestLoopbackUrl(cleanOfficial) &&
                            isTrustedMirrorDownloadUrl(cleanMirror) &&
                            cleanMirror != cleanOfficial;
 
@@ -1942,68 +1843,18 @@ std::vector<DownloadCandidate> UpdateChecker::rankDownloadCandidates(
 // 资产 SHA-256 哈希、SHA256SUMS.txt 解析与单调信任验签策略已拆分至 UpdateAssetVerification.cpp
 
 std::string UpdateChecker::parseReleaseTagFromRedirectLocation(std::string_view location) {
-    std::string cleaned = trimAscii(location);
-    if (cleaned.empty()) return {};
-
-    const size_t cutPos = cleaned.find_first_of("?#");
-    if (cutPos != std::string::npos) {
-        cleaned.erase(cutPos);
-    }
-    while (!cleaned.empty() && cleaned.back() == '/') {
-        cleaned.pop_back();
-    }
-    if (cleaned.empty()) return {};
-
-    const std::string low = toLowerAscii(cleaned);
-    constexpr std::string_view kFullPrefix =
-        "https://github.com/yuan278501381/tools3000/releases/tag/";
-    constexpr std::string_view kRelPrefix =
-        "/yuan278501381/tools3000/releases/tag/";
-
-    size_t tagStart = std::string::npos;
-    if (low.rfind(kFullPrefix, 0) == 0) {
-        tagStart = kFullPrefix.size();
-    } else if (low.rfind(kRelPrefix, 0) == 0) {
-        tagStart = kRelPrefix.size();
-    } else {
-        return {};
-    }
-
-    const std::string_view tagSegment = std::string_view(cleaned).substr(tagStart);
-    if (tagSegment.empty() ||
-        tagSegment.find('/') != std::string_view::npos ||
-        tagSegment.find('\\') != std::string_view::npos) {
-        return {};
-    }
-    return parseStrictSemVerString(tagSegment);
+    return parseReleaseTagFromRedirectLocationPure(location);
 }
 
 std::string UpdateChecker::parseLatestVersionFromScoopManifest(std::string_view manifestJson) {
-    if (manifestJson.empty() || manifestJson.size() > MaxScoopManifestBytes) {
-        return {};
-    }
-    if (manifestJson.size() >= 3 &&
-        static_cast<unsigned char>(manifestJson[0]) == 0xEF &&
-        static_cast<unsigned char>(manifestJson[1]) == 0xBB &&
-        static_cast<unsigned char>(manifestJson[2]) == 0xBF) {
-        manifestJson.remove_prefix(3);
-    }
-    const json parsed = json::parse(manifestJson.begin(), manifestJson.end(), nullptr, false);
-    if (parsed.is_discarded() || !parsed.is_object()) {
-        return {};
-    }
-    const auto it = parsed.find("version");
-    if (it == parsed.end() || !it->is_string()) {
-        return {};
-    }
-    return parseStrictSemVerString(it->get<std::string>());
+    return parseLatestVersionFromScoopManifestPure(manifestJson, MaxScoopManifestBytes);
 }
 
 std::string UpdateChecker::buildStandardReleaseAssetName(
     std::string_view version,
     bool portableMode,
     bool arm64) {
-    const std::string cleanVer = parseStrictSemVerString(version);
+    const std::string cleanVer = parseStrictReleaseSemVer(version);
     if (cleanVer.empty()) return {};
 
     std::string name;
@@ -2019,21 +1870,52 @@ std::string UpdateChecker::buildStandardReleaseAssetName(
     return isSafeAssetFileName(name) ? name : std::string{};
 }
 
-std::string UpdateChecker::getStateJsonString() const {
-    std::lock_guard lock(m_stateMutex);
+std::filesystem::path UpdateChecker::resolveLatestPreUpgradeBackupDir() {
+    const auto backupsDir = WinUtils::getAppDataDirectory() / L"backups";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(backupsDir, ec) || ec) {
+        return backupsDir;
+    }
+    std::filesystem::path latestDir;
+    std::filesystem::file_time_type latestTime{};
+    bool found = false;
+    for (const auto& entry : std::filesystem::directory_iterator(backupsDir, ec)) {
+        if (ec) break;
+        std::error_code itemEc;
+        if (!entry.is_directory(itemEc) || itemEc) continue;
+        const std::string nameLower = toLowerAscii(WinUtils::wstringToUtf8(entry.path().filename().wstring()));
+        if (!nameLower.starts_with("pre-upgrade-")) continue;
+        const auto mtime = entry.last_write_time(itemEc);
+        if (itemEc) continue;
+        if (!found || mtime > latestTime || (mtime == latestTime && entry.path().filename() > latestDir.filename())) {
+            found = true;
+            latestTime = mtime;
+            latestDir = entry.path();
+        }
+    }
+    return found ? latestDir : backupsDir;
+}
+
+std::string UpdateChecker::buildStateJsonStringLocked(
+    bool& outReadyToInstall,
+    bool& outDismissed,
+    bool& outBadgeVisible) const {
     const auto& s = m_state;
-    const bool readyToInstall = (s.status == "readyToInstall" && !s.downloadedFilePath.empty());
+    outReadyToInstall = (s.status == "readyToInstall" && !s.downloadedFilePath.empty());
     const std::string dismissedVersion = readDismissedVersion();
-    const bool dismissed = s.hasUpdate && isSameVersionTag(s.latestVersion, dismissedVersion);
-    const bool badgeVisible = s.hasUpdate && !dismissed;
+    outDismissed = s.hasUpdate && isSameVersionTag(s.latestVersion, dismissedVersion);
+    outBadgeVisible = s.hasUpdate && !outDismissed;
+    const auto& cfg = ConfigManager::instance();
+    const bool receiveBeta = cfg.get<bool>(ReceiveBetaUpdatesConfigKey, false);
+    const std::string curVer = s.currentVersion.empty() ? std::string(currentVersion()) : s.currentVersion;
     const json payload = {
         {"status", s.status},
         {"hasUpdate", s.hasUpdate},
-        {"badgeVisible", badgeVisible},
-        {"dismissed", dismissed},
+        {"badgeVisible", outBadgeVisible},
+        {"dismissed", outDismissed},
         {"dismissedVersion", dismissedVersion},
         {"isPortable", s.isPortable},
-        {"currentVersion", s.currentVersion},
+        {"currentVersion", curVer},
         {"latestVersion", s.latestVersion},
         {"releaseUrl", s.releaseUrl},
         {"releaseNotes", s.releaseNotes},
@@ -2041,11 +1923,18 @@ std::string UpdateChecker::getStateJsonString() const {
         {"assetSize", s.assetSize},
         {"downloadedBytes", s.downloadedBytes},
         {"progress", s.progress},
-        {"readyToInstall", readyToInstall},
-        {"autoDownloadUpdates", ConfigManager::instance().get<bool>("/general/autoDownloadUpdates", true)},
-        {"receiveBetaUpdates", ConfigManager::instance().get<bool>(ReceiveBetaUpdatesConfigKey, false)},
+        {"readyToInstall", outReadyToInstall},
+        {"autoDownloadUpdates", cfg.get<bool>("/general/autoDownloadUpdates", true)},
+        {"receiveBetaUpdates", receiveBeta},
+        {"updateChannel", receiveBeta ? "beta" : "stable"},
         {"isPreRelease", isPreReleaseVersion(s.latestVersion)},
-        {"currentIsPreRelease", isPreReleaseVersion(s.currentVersion)},
+        {"currentIsPreRelease", isPreReleaseVersion(curVer)},
+        {"rolloutActive", s.rolloutActive},
+        {"rolloutPercent", s.rolloutPercent},
+        {"rolloutHalted", s.rolloutHalted},
+        {"stableLatestVersion", s.stableLatestVersion},
+        {"stableReleaseUrl", s.stableReleaseUrl},
+        {"preUpgradeBackupDir", WinUtils::pathToUtf8(resolveLatestPreUpgradeBackupDir())},
         {"error", s.error},
         {"verificationDetail", s.verificationDetail},
         {"manualUpgradeRecommended", s.manualUpgradeRecommended},
@@ -2055,38 +1944,17 @@ std::string UpdateChecker::getStateJsonString() const {
     return payload.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
+std::string UpdateChecker::getStateJsonString() const {
+    std::lock_guard lock(m_stateMutex);
+    bool ready = false, dismissed = false, badge = false;
+    return buildStateJsonStringLocked(ready, dismissed, badge);
+}
+
 void UpdateChecker::broadcastStateLocked(bool emitLegacyResult, bool emitToast) {
+    bool readyToInstall = false, dismissed = false, badgeVisible = false;
+    const json statePayload = json::parse(
+        buildStateJsonStringLocked(readyToInstall, dismissed, badgeVisible), nullptr, false);
     const auto& s = m_state;
-    const bool readyToInstall = (s.status == "readyToInstall" && !s.downloadedFilePath.empty());
-    const std::string dismissedVersion = readDismissedVersion();
-    const bool dismissed = s.hasUpdate && isSameVersionTag(s.latestVersion, dismissedVersion);
-    const bool badgeVisible = s.hasUpdate && !dismissed;
-    const json statePayload = {
-        {"status", s.status},
-        {"hasUpdate", s.hasUpdate},
-        {"badgeVisible", badgeVisible},
-        {"dismissed", dismissed},
-        {"dismissedVersion", dismissedVersion},
-        {"isPortable", s.isPortable},
-        {"currentVersion", s.currentVersion},
-        {"latestVersion", s.latestVersion},
-        {"releaseUrl", s.releaseUrl},
-        {"releaseNotes", s.releaseNotes},
-        {"assetName", s.assetName},
-        {"assetSize", s.assetSize},
-        {"downloadedBytes", s.downloadedBytes},
-        {"progress", s.progress},
-        {"readyToInstall", readyToInstall},
-        {"autoDownloadUpdates", ConfigManager::instance().get<bool>("/general/autoDownloadUpdates", true)},
-        {"receiveBetaUpdates", ConfigManager::instance().get<bool>(ReceiveBetaUpdatesConfigKey, false)},
-        {"isPreRelease", isPreReleaseVersion(s.latestVersion)},
-        {"currentIsPreRelease", isPreReleaseVersion(s.currentVersion)},
-        {"error", s.error},
-        {"verificationDetail", s.verificationDetail},
-        {"manualUpgradeRecommended", s.manualUpgradeRecommended},
-        {"blockedLatestVersion", s.blockedLatestVersion},
-        {"blockedLatestReleaseUrl", s.blockedLatestReleaseUrl}
-    };
     MessageBridge::instance().pushEvent("update.state", statePayload);
     if (emitLegacyResult) {
         json legacy = statePayload;
@@ -2274,7 +2142,8 @@ bool UpdateChecker::shouldPreserveStagedReadyPackage(
 
 bool UpdateChecker::checkAsync(bool force) {
     if (m_stopping.load()) return false;
-    if (!force && isAutomatedTestEnvironment()) {
+    const bool hasTestLoopback = resolveTestLoopbackOrigin().active;
+    if (!force && isAutomatedTestEnvironment() && !hasTestLoopback) {
         LOG_DEBUG("UpdateChecker: skipping automatic update check in automated test/CI environment");
         return false;
     }
@@ -2454,9 +2323,41 @@ void UpdateChecker::onPeriodicTick(bool isSystemResume) {
     checkAsync(/*force=*/false);
 }
 
-void UpdateChecker::onSettingsChanged(bool checkUpdatesEnabled, bool autoDownloadEnabled) {
-    if (m_stopping.load() || isAutomatedTestEnvironment()) return;
-    if (!checkUpdatesEnabled) return;
+void UpdateChecker::onSettingsChanged(bool checkUpdatesEnabled, bool autoDownloadEnabled, bool channelChanged) {
+    if (m_stopping.load()) return;
+    const bool allowNetwork = !isAutomatedTestEnvironment() || resolveTestLoopbackOrigin().active;
+
+    if (channelChanged) {
+        const bool receiveBeta = ConfigManager::instance().get<bool>(ReceiveBetaUpdatesConfigKey, false);
+        {
+            std::lock_guard stLock(m_stateMutex);
+            if (!receiveBeta) {
+                if (m_shadowPendingRelease.has_value() && isPreReleaseVersion(m_shadowPendingRelease->latestVersion)) {
+                    m_shadowPendingRelease.reset();
+                }
+                if (!m_terminalFailVersion.empty() && isPreReleaseVersion(m_terminalFailVersion)) {
+                    m_terminalFailVersion.clear();
+                    m_terminalFailSha256.clear();
+                    m_terminalFailError.clear();
+                    m_terminalFailDetail.clear();
+                }
+                if (m_state.hasUpdate && isPreReleaseVersion(m_state.latestVersion)) {
+                    LOG_INFO("UpdateChecker: cleared staged/available pre-release {} after switching back to stable channel",
+                             m_state.latestVersion);
+                    m_state = UpdateStateSnapshot{};
+                    m_state.currentVersion = currentVersion();
+                    m_state.isPortable = isRunningPortableMode();
+                }
+            }
+            broadcastStateLocked(/*emitLegacyResult=*/false, /*emitToast=*/false);
+        }
+        if (allowNetwork) {
+            (void)checkAsync(/*force=*/true);
+        }
+        return;
+    }
+
+    if (!allowNetwork || !checkUpdatesEnabled) return;
 
     bool triggerImmediateDownload = false;
     bool needCheckNow = false;
@@ -3194,20 +3095,101 @@ bool UpdateChecker::installDownloadedUpdate(std::string& outError) {
     return true;
 }
 
+void UpdateChecker::ensureManifestWithTestHooks(
+    AuthoritativeManifestState& state,
+    std::string_view officialChecksumUrl,
+    std::string_view targetVersion,
+    std::string_view assetName,
+    bool mirrorEnabled,
+    bool preferMirrorFirst,
+    std::stop_token stopToken,
+    std::mutex& reqMutex,
+    void*& activeReqSlot) {
+    const auto testOrigin = resolveTestLoopbackOrigin();
+    const std::string testPubKeyHex = resolveTestEd25519PubKeyHex();
+    if (!testOrigin.active && testPubKeyHex.empty()) {
+        ensureAuthoritativeReleaseManifest(
+            state, officialChecksumUrl, targetVersion, assetName,
+            mirrorEnabled, preferMirrorFirst, stopToken, reqMutex, activeReqSlot);
+        return;
+    }
+    if (!needsManifestOrSignatureFetch(state) || stopToken.stop_requested()) return;
+
+    if (testOrigin.active && isUrlWithinTestLoopbackOrigin(officialChecksumUrl, testOrigin)) {
+        auto fetchLoopback = [&](std::string_view url, std::string& outBody, DWORD& outStatus) -> bool {
+            const ParsedUrl p = crackHttpsUrl(url);
+            if (!p.valid) return false;
+            const auto res = fetchHttpsJsonGet(
+                p.host.c_str(), p.path, L"", 3500, stopToken, reqMutex, activeReqSlot,
+                L"Tools3000/1.0 (Update Checker)", p.port, p.isHttps);
+            outStatus = res.statusCode;
+            if (res.statusCode == 200 && res.error.empty()) { outBody = res.body; return true; }
+            return false;
+        };
+        if (state.expectedSha256.empty()) {
+            std::string sumsBody; DWORD st = 0;
+            if (fetchLoopback(officialChecksumUrl, sumsBody, st)) {
+                const std::string extracted = extractExpectedSha256ForAsset(sumsBody, assetName);
+                if (!extracted.empty()) { state.sumsBody = std::move(sumsBody); state.expectedSha256 = extracted; }
+            }
+        }
+        if (!state.sumsBody.empty() && !state.ed25519SigPresent && !state.ed25519SigNotFound) {
+            std::string sigBody; DWORD st = 0;
+            const bool fetched = fetchLoopback(std::string(officialChecksumUrl) + ".sig", sigBody, st);
+            const auto cls = classifyManifestHttpFetch(fetched, st);
+            if (cls == ManifestFetchStatus::Ok && !trimAscii(sigBody).empty()) {
+                state.sigBody = std::move(sigBody);
+                state.ed25519SigPresent = true;
+                state.ed25519SigFetchTransientFailure = false;
+                if (!testPubKeyHex.empty()) {
+                    state.ed25519SigValid = verifyReleaseManifestWithKey(
+                        state.sumsBody, state.sigBody, "", testPubKeyHex, state.ed25519FailReason);
+                    state.ed25519KeyId = state.ed25519SigValid ? "test-ed25519" : "";
+                } else {
+                    state.ed25519SigValid = verifyOfficialReleaseManifest(
+                        state.sumsBody, state.sigBody, state.ed25519KeyId, state.ed25519FailReason);
+                }
+            } else if (cls == ManifestFetchStatus::NotFound) {
+                state.ed25519SigNotFound = true;
+            } else {
+                state.ed25519SigFetchTransientFailure = true;
+            }
+        }
+        return;
+    }
+
+    ensureAuthoritativeReleaseManifest(
+        state, officialChecksumUrl, targetVersion, assetName,
+        mirrorEnabled, preferMirrorFirst, stopToken, reqMutex, activeReqSlot);
+    if (!testPubKeyHex.empty() && state.ed25519SigPresent && !state.ed25519SigValid &&
+        !state.sumsBody.empty() && !state.sigBody.empty()) {
+        std::string testReason;
+        if (verifyReleaseManifestWithKey(state.sumsBody, state.sigBody, "", testPubKeyHex, testReason)) {
+            state.ed25519SigValid = true;
+            state.ed25519KeyId = "test-ed25519";
+            state.ed25519FailReason.clear();
+        }
+    }
+}
+
 void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAvailable, bool isForcedCheck) {
     struct BusyGuard {
         std::atomic<bool>& flag;
         ~BusyGuard() noexcept { flag.store(false); }
     } busyGuard{m_busy};
 
+    const std::string curVer = currentVersion();
+    const auto testOrigin = resolveTestLoopbackOrigin();
+    const bool receiveBeta = ConfigManager::instance().get<bool>(ReceiveBetaUpdatesConfigKey, false);
+    const std::string rolloutSeed = ensureLocalRolloutSeed(ConfigManager::instance());
+    std::vector<std::string> haltedTags;
+
     UpdateStateSnapshot next{};
     next.status = "error";
-    next.currentVersion = currentVersion();
+    next.currentVersion = curVer;
     next.isPortable = isRunningPortableMode();
     next.error = "network";
 
-    HINTERNET session = nullptr;
-    (void)session;
     bool primaryResolved = false;
     DWORD primaryStatusCode = 0;
 
@@ -3222,21 +3204,20 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
             }
 
             std::string latestVersion = extractVersionString(tagName);
-            if (latestVersion.empty()) {
-                latestVersion = extractVersionString(releaseName);
-            }
-            if (latestVersion.empty()) {
-                latestVersion = currentVersion();
-            }
+            if (latestVersion.empty()) latestVersion = extractVersionString(releaseName);
+            if (latestVersion.empty()) latestVersion = curVer;
 
-            const bool available = UpdateChecker::isNewerVersion(latestVersion, currentVersion());
+            const bool available = UpdateChecker::isNewerVersion(latestVersion, curVer);
             next.status = available ? "available" : "upToDate";
             next.hasUpdate = available;
             next.latestVersion = "v" + latestVersion;
             next.releaseUrl = releaseUrl;
             next.error.clear();
-
             next.releaseNotes = formatReleaseNotesSummary(response.value("body", ""), 600);
+            if (!isPreReleaseVersion(next.latestVersion) && next.stableLatestVersion.empty()) {
+                next.stableLatestVersion = next.latestVersion;
+                next.stableReleaseUrl = next.releaseUrl;
+            }
 
             if (available) {
                 const auto picked = pickBestAsset(response, next.isPortable);
@@ -3246,7 +3227,6 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                 next.checksumUrl = picked.checksumUrl;
                 next.assetSize = picked.sizeBytes;
 
-                // 若本地 updates 缓存已存在同版安装包，通过 SSOT 清单/双路 .sig 拉取 + 单调信任策略验真后标记 readyToInstall
                 if (!next.assetName.empty()) {
                     const auto cachedPath = getUpdatesDirectory() / WinUtils::utf8ToWstring(next.assetName);
                     std::error_code ec;
@@ -3255,14 +3235,13 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                         const bool mirrorEnabledForCache =
                             ConfigManager::instance().get<bool>(UpdateMirrorEnabledConfigKey, true);
                         AuthoritativeManifestState manifest{};
-                        ensureAuthoritativeReleaseManifest(
+                        ensureManifestWithTestHooks(
                             manifest, next.checksumUrl, next.latestVersion, next.assetName,
                             mirrorEnabledForCache, /*preferMirrorFirst=*/mirrorEnabledForCache,
                             stopToken, m_requestMutex, m_activeRequest);
-                        std::string cacheFailReason;
-                        std::string cacheDetail;
+                        std::string cacheFailReason, cacheDetail;
                         bool cacheTerminal = false;
-                        const bool requireSig = isProductionPingBuild();
+                        const bool requireSig = isProductionPingBuild() || !resolveTestEd25519PubKeyHex().empty();
                         if (!manifest.expectedSha256.empty() &&
                             verifyDownloadedAssetWithPolicy(
                                 cachedPath, next.assetName, manifest.expectedSha256, requireSig,
@@ -3287,38 +3266,8 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
         }
     };
 
-    // Pre-release / Beta 测试通道：仅在用户显式启用 /general/receiveBetaUpdates 或当前运行预发布版本时启用，
-    // 查询 /releases 列表并按 SemVer 2.0 选取最高发行版（涵盖 Pre-release 与未来正式版无缝毕业），绝不污染正式版用户。
-    const bool wantPreReleaseChannel =
-        ConfigManager::instance().get<bool>(ReceiveBetaUpdatesConfigKey, false) ||
-        isPreReleaseVersion(currentVersion());
-
-    if (wantPreReleaseChannel && !stopToken.stop_requested()) {
-        const auto ghListRes = fetchHttpsJsonGet(
-            ApiHost,
-            AllReleasesPath,
-            RequestHeaders,
-            RequestTimeoutMs,
-            stopToken,
-            m_requestMutex,
-            m_activeRequest);
-        primaryStatusCode = ghListRes.statusCode;
-        if (ghListRes.statusCode == 200 && ghListRes.error.empty() && !stopToken.stop_requested()) {
-            const std::string pickedReleaseJson = selectBestReleaseJsonFromList(ghListRes.body, true);
-            if (!pickedReleaseJson.empty()) {
-                primaryResolved = applyReleaseJsonResponse(pickedReleaseJson);
-                if (primaryResolved) {
-                    LOG_INFO("UpdateChecker: resolved release via Beta/Pre-release channel ({})", next.latestVersion);
-                }
-            }
-        } else if (!stopToken.stop_requested()) {
-            LOG_INFO("UpdateChecker: Beta/Pre-release channel unavailable (http={}, err={}), falling back to stable channels",
-                     ghListRes.statusCode, ghListRes.error);
-        }
-    }
-
-    // 第 1 级通道：api.tools3000.org 边缘缓存网关（消除 GitHub 403 限流，并在用户开启开关时附带零隐私本地去重计数）
-    if (!primaryResolved && !stopToken.stop_requested()) {
+    // 第 1 级通道：统一优先走 api.tools3000.org 边缘缓存网关（覆盖 Stable + 灰度放量 + Beta，彻底消除 GitHub 403 限流）
+    if (!stopToken.stop_requested()) {
         auto& cfg = ConfigManager::instance();
         const bool allowPing = isProductionPingBuild() &&
                                !isAutomatedTestEnvironment() &&
@@ -3338,24 +3287,49 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
         const std::string osPrimaryLang = UiI18n::detectSystemOsPrimaryLangBucket();
         const std::string pkgChannel = detectDistributionChannel(WinUtils::getExeDirectory(), next.isPortable);
         const auto pingSpec = buildGatewayLatestRequest(
-            currentVersion(), kArchTag, osClass, langTag, pkgChannel,
-            allowPing, todayBuckets, lastDay, lastWeek, lastMonth, lastDayVer, osPrimaryLang);
+            curVer, kArchTag, osClass, langTag, pkgChannel, allowPing, todayBuckets,
+            lastDay, lastWeek, lastMonth, lastDayVer, osPrimaryLang, receiveBeta);
 
         const auto gwRes = fetchHttpsJsonGet(
-            GatewayHost,
+            testOrigin.active ? testOrigin.hostW.c_str() : GatewayHost,
             WinUtils::utf8ToWstring(pingSpec.queryPath),
             GatewayRequestHeaders,
             GatewayTimeoutMs,
             stopToken,
             m_requestMutex,
-            m_activeRequest);
+            m_activeRequest,
+            L"Tools3000/1.0 (Update Checker)",
+            testOrigin.active ? testOrigin.port : INTERNET_DEFAULT_HTTPS_PORT,
+            /*useHttps=*/!testOrigin.active);
 
         if (gwRes.statusCode == 200 && gwRes.error.empty() && !stopToken.stop_requested()) {
-            if (isTrustedGatewayReleasePayload(gwRes.body) && applyReleaseJsonResponse(gwRes.body)) {
-                // 若网关宣称存在新版本但未包含官方 GitHub 白名单安装包链接，拒绝网关响应并回退官方源
-                if (!next.hasUpdate || !next.downloadUrl.empty()) {
+            if (isTrustedGatewayReleasePayload(gwRes.body)) {
+                const json gwDoc = json::parse(gwRes.body, nullptr, false);
+                ReleaseSelectionInput selIn{};
+                selIn.currentVersion = curVer;
+                selIn.receiveBetaUpdates = receiveBeta;
+                selIn.isManualCheck = isForcedCheck;
+                selIn.localRolloutSeed = rolloutSeed;
+                extractGatewayPolicyCandidates(gwDoc, selIn.stable, selIn.rollout, selIn.beta, selIn.extraHaltedTags);
+                const auto sel = evaluateReleaseSelectionPolicy(selIn);
+
+                haltedTags = sel.haltedTags;
+                next.rolloutActive = sel.rolloutActive;
+                next.rolloutPercent = sel.rolloutPercent;
+                next.rolloutHalted = sel.rolloutHalted;
+                next.stableLatestVersion = sel.stableTag;
+                next.stableReleaseUrl = sel.stableReleaseUrl;
+
+                if (!sel.hasSelection) {
+                    // 全部候选均处于紧急熔断态：不回退外网拉取坏版本，安全保持 upToDate 并允许后续撤销已暂存包
                     primaryResolved = true;
-                    // 优先以服务端权威 UTC 桶落盘去重日期并立即同步刷盘，杜绝本机时钟漂移或异常退出双计
+                    next.status = "upToDate";
+                    next.hasUpdate = false;
+                    next.error.clear();
+                    ConfigManager::instance().set("/update/lastSuccessUnix", unixNow());
+                    LOG_WARN("UpdateChecker: all gateway release candidates halted (haltedTags={})", haltedTags.size());
+                } else if (applyReleaseJsonResponse(sel.selectedJson) && (!next.hasUpdate || !next.downloadUrl.empty())) {
+                    primaryResolved = true;
                     const auto& commitBuckets = gwRes.hasServerBuckets ? gwRes.serverBuckets : todayBuckets;
                     bool mutatedDedup = false;
                     if (pingSpec.countDay && !commitBuckets.day.empty()) {
@@ -3363,7 +3337,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                         mutatedDedup = true;
                     }
                     if (pingSpec.countDay || pingSpec.countVersionUpgrade) {
-                        const std::string cleanVer = parseStrictSemVerString(currentVersion());
+                        const std::string cleanVer = parseStrictReleaseSemVer(curVer);
                         if (!cleanVer.empty()) {
                             cfg.set(LastPingDayVersionConfigKey, cleanVer);
                             mutatedDedup = true;
@@ -3377,15 +3351,14 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                         cfg.set(LastPingMonthConfigKey, commitBuckets.month);
                         mutatedDedup = true;
                     }
-                    if (mutatedDedup) {
-                        (void)cfg.flush();
-                    }
-                    LOG_INFO("UpdateChecker: resolved latest release via api.tools3000.org gateway");
+                    if (mutatedDedup) (void)cfg.flush();
+                    LOG_INFO("UpdateChecker: resolved release via gateway (source={}, tag={}, rolloutActive={}, rolloutPercent={}, halted={})",
+                             sel.selectedSource, sel.selectedTag, sel.rolloutActive, sel.rolloutPercent, sel.rolloutHalted);
                 } else {
-                    LOG_WARN("UpdateChecker: gateway response lacked trusted GitHub assets, falling back to GitHub API");
+                    LOG_WARN("UpdateChecker: gateway response lacked trusted assets, falling back to GitHub API");
                     next = UpdateStateSnapshot{};
                     next.status = "error";
-                    next.currentVersion = currentVersion();
+                    next.currentVersion = curVer;
                     next.isPortable = isRunningPortableMode();
                     next.error = "network";
                 }
@@ -3393,7 +3366,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                 LOG_WARN("UpdateChecker: gateway response failed trust validation (e.g. parked/expired domain), falling back to GitHub API");
                 next = UpdateStateSnapshot{};
                 next.status = "error";
-                next.currentVersion = currentVersion();
+                next.currentVersion = curVer;
                 next.isPortable = isRunningPortableMode();
                 next.error = "network";
             }
@@ -3403,11 +3376,11 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
         }
     }
 
-    // 第 2 级通道：直连 GitHub Releases API（当边缘网关暂不可达时无感回退）
-    if (!primaryResolved && !stopToken.stop_requested()) {
+    // 第 2 级通道：直连 GitHub Releases API（当边缘网关暂不可达时无感回退；Beta 通道回退 /releases 列表）
+    if (!primaryResolved && !testOrigin.active && !stopToken.stop_requested()) {
         const auto ghRes = fetchHttpsJsonGet(
             ApiHost,
-            LatestReleasePath,
+            receiveBeta ? AllReleasesPath : LatestReleasePath,
             RequestHeaders,
             RequestTimeoutMs,
             stopToken,
@@ -3419,7 +3392,15 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
             next.status = "error";
             next.error = ghRes.error;
         } else if (ghRes.statusCode == 200 && !stopToken.stop_requested()) {
-            primaryResolved = applyReleaseJsonResponse(ghRes.body);
+            const std::string chosenJson = receiveBeta
+                ? selectBestReleaseJsonFromList(ghRes.body, true)
+                : ghRes.body;
+            if (!chosenJson.empty()) {
+                primaryResolved = applyReleaseJsonResponse(chosenJson);
+            } else {
+                next.status = "unavailable";
+                next.error = "noPublishedRelease";
+            }
         } else if (ghRes.statusCode == 404) {
             next.status = "unavailable";
             next.error = "noPublishedRelease";
@@ -3434,6 +3415,8 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
 
     const bool shouldTryFallback =
         !primaryResolved &&
+        !testOrigin.active &&
+        !receiveBeta &&
         !stopToken.stop_requested() &&
         (next.error == "rateLimited" ||
          next.error == "network" ||
@@ -3549,8 +3532,22 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
             const bool hasValidStagedReady =
                 (m_state.status == "readyToInstall" && !m_state.downloadedFilePath.empty() &&
                  std::filesystem::exists(WinUtils::utf8ToWstring(m_state.downloadedFilePath), readyEc));
+            const bool stagedHalted =
+                (m_state.status == "readyToInstall") && isTagInNormalizedList(m_state.latestVersion, haltedTags);
+            const bool stagedStaleBeta =
+                (m_state.status == "readyToInstall") && !receiveBeta && isPreReleaseVersion(m_state.latestVersion);
+            const bool forceRevokeStaged = stagedHalted || stagedStaleBeta;
+            if (forceRevokeStaged) {
+                LOG_WARN("UpdateChecker: revoking staged package {} (halted={}, staleBeta={})",
+                         m_state.latestVersion, stagedHalted, stagedStaleBeta);
+                if (!m_state.downloadedFilePath.empty()) {
+                    std::error_code rmEc;
+                    std::filesystem::remove(WinUtils::utf8ToWstring(m_state.downloadedFilePath), rmEc);
+                }
+                m_shadowPendingRelease.reset();
+            }
 
-            if (hasValidStagedReady &&
+            if (!forceRevokeStaged && hasValidStagedReady &&
                 shouldPreserveStagedReadyPackage(
                     m_state.status, m_state.latestVersion, m_state.downloadedFilePath,
                     next.status, next.latestVersion, next.hasUpdate)) {
@@ -3558,7 +3555,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                 if (isForcedCheck) {
                     broadcastStateLocked(/*emitLegacyResult=*/true, /*emitToast=*/false);
                 }
-            } else if (hasValidStagedReady && !isForcedCheck && autoDownloadIfAvailable &&
+            } else if (!forceRevokeStaged && hasValidStagedReady && !isForcedCheck && autoDownloadIfAvailable &&
                        next.hasUpdate && !isDismissed && next.status == "available" &&
                        !next.downloadUrl.empty() &&
                        isNewerVersion(next.latestVersion, m_state.latestVersion)) {
@@ -3658,7 +3655,8 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
         }
     }
 
-    if (mirrorDownloadUrl.empty() && !targetVersion.empty() && !assetName.empty()) {
+    if (mirrorDownloadUrl.empty() && !isTestLoopbackUrl(officialDownloadUrl) &&
+        !targetVersion.empty() && !assetName.empty()) {
         mirrorDownloadUrl = buildCandidateMirrorDownloadUrl(targetVersion, assetName);
     }
 
@@ -3669,7 +3667,7 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
     bool preferMirrorManifestFirst = mirrorEnabled;
 
     auto ensureAuthoritativeChecksum = [&]() {
-        ensureAuthoritativeReleaseManifest(
+        ensureManifestWithTestHooks(
             manifest, checksumUrl, targetVersion, assetName,
             mirrorEnabled, preferMirrorManifestFirst,
             stopToken, m_requestMutex, m_activeDownloadRequest);
@@ -3823,8 +3821,10 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
             if (session) {
                 WinHttpSetTimeouts(session, DownloadConnectTimeoutMs, DownloadConnectTimeoutMs,
                                    DownloadConnectTimeoutMs, alternate ? 10000 : DownloadReceiveTimeoutMs);
-                DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-                WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+                if (parsed.isHttps) {
+                    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+                    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+                }
                 failPhase = "connect";
                 connection = WinHttpConnect(session, parsed.host.c_str(), parsed.port, 0);
                 if (!connection) lastWinErr = GetLastError();
@@ -3835,7 +3835,7 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                 failPhase = "openRequest";
                 request = WinHttpOpenRequest(
                     connection, L"GET", parsed.path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                    WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+                    WINHTTP_DEFAULT_ACCEPT_TYPES, parsed.isHttps ? WINHTTP_FLAG_SECURE : 0);
                 if (!request) lastWinErr = GetLastError();
             }
             if (request) {
@@ -4086,7 +4086,8 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
             bool verifyTerminal = false;
             bool verifyPreserveAsset = false;
             std::string trustMode;
-            const bool requireSignature = candidate.isMirror || isProductionPingBuild();
+            const bool requireSignature =
+                candidate.isMirror || isProductionPingBuild() || !resolveTestEd25519PubKeyHex().empty();
             if (verifyDownloadedAssetWithPolicy(
                     partPath, assetName, manifest.expectedSha256, requireSignature,
                     manifest.ed25519SigPresent, manifest.ed25519SigValid, manifest.ed25519FailReason,
@@ -4180,6 +4181,9 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                 m_terminalFailSha256 = manifest.expectedSha256;
                 m_terminalFailError = errCode;
                 m_terminalFailDetail = errDetail;
+            }
+            if (!errCode.empty()) {
+                ConfigManager::instance().set("/update/lastErrorUnix", unixNow());
             }
             if (!shadowSupersede) {
                 m_state.status = "available";
@@ -4321,6 +4325,17 @@ void UpdateChecker::initializeStartupChangelogState() {
 }
 
 const char* UpdateChecker::currentVersion() noexcept {
+    if (isAutomatedTestEnvironment()) {
+        try {
+            const std::string overrideVer = parseStrictReleaseSemVer(readEnvUtf8(L"TOOLS3000_TEST_CURRENT_VERSION"));
+            if (!overrideVer.empty()) {
+                thread_local std::string s_testVersion;
+                s_testVersion = overrideVer;
+                return s_testVersion.c_str();
+            }
+        } catch (...) {
+        }
+    }
     return tools3000::version::string();
 }
 
@@ -4488,16 +4503,20 @@ GatewayPingSpec UpdateChecker::buildGatewayLatestRequest(
     std::string_view lastPingWeek,
     std::string_view lastPingMonth,
     std::string_view lastPingDayVersion,
-    std::string_view osPrimaryLang) {
+    std::string_view osPrimaryLang,
+    bool receiveBetaUpdates) {
     GatewayPingSpec spec{};
+    const bool useBetaChannel = receiveBetaUpdates || isPreReleaseVersion(currentVersion);
+    const std::string basePath = std::string("/v1/latest?ch=") +
+                                 (useBetaChannel ? "beta" : "stable") + "&cap=rollout1";
     if (!allowAnonymousPing) {
-        spec.queryPath = "/v1/latest";
+        spec.queryPath = basePath;
         return spec;
     }
 
-    const std::string ver = parseStrictSemVerString(currentVersion);
+    const std::string ver = parseStrictReleaseSemVer(currentVersion);
     if (ver.empty()) {
-        spec.queryPath = "/v1/latest";
+        spec.queryPath = basePath;
         return spec;
     }
 
@@ -4515,16 +4534,16 @@ GatewayPingSpec UpdateChecker::buildGatewayLatestRequest(
     spec.countMonth = !todayBuckets.month.empty() && (todayBuckets.month != lastPingMonth);
 
     // 同 UTC 日内发生版本升级（d=0 但版本变化）：携带无状态净迁移标记 vu=1&pv=<oldVer>
-    // 服务端仅原子递减旧版日活桶并递增新版日活桶，绝不重复加 DAU、不存设备 ID 或迁移对
     if (!spec.countDay && !todayBuckets.day.empty() && todayBuckets.day == lastPingDay) {
-        const std::string prevVer = parseStrictSemVerString(lastPingDayVersion);
+        const std::string prevVer = parseStrictReleaseSemVer(lastPingDayVersion);
         if (!prevVer.empty() && prevVer != ver) {
             spec.countVersionUpgrade = true;
             spec.previousDayVersion = prevVer;
         }
     }
 
-    spec.queryPath = "/v1/latest?v=" + ver +
+    spec.queryPath = basePath +
+                     "&v=" + ver +
                      "&a=" + safeArch +
                      "&o=" + safeOs +
                      "&l=" + safeLang +
@@ -4548,37 +4567,19 @@ bool UpdateChecker::isTrustedGatewayReleasePayload(std::string_view jsonBody) {
     }
     try {
         const auto doc = json::parse(jsonBody);
-        if (!doc.is_object()) return false;
-        if (doc.value("gateway", "") != "tools3000-api") return false;
-
-        const std::string tagName = doc.value("tag_name", "");
-        if (parseStrictSemVerString(tagName).empty()) return false;
-
-        const std::string htmlUrl = toLowerAscii(trimAscii(doc.value("html_url", "")));
-        if (!htmlUrl.starts_with("https://github.com/yuan278501381/tools3000/releases")) {
-            return false;
-        }
-
-        const std::string mirrorOrigin = toLowerAscii(trimAscii(doc.value("mirror_origin", "")));
-        if (!mirrorOrigin.empty() && mirrorOrigin != MirrorPublicOrigin) {
-            return false;
-        }
-
-        if (doc.contains("assets")) {
-            if (!doc["assets"].is_array()) return false;
-            for (const auto& asset : doc["assets"]) {
-                if (!asset.is_object()) return false;
-                const std::string dlUrl = asset.value("browser_download_url", "");
-                if (!dlUrl.empty() && !isOfficialGitHubDownloadUrl(dlUrl)) {
-                    return false;
-                }
-                const std::string mirrorUrl = asset.value("mirror_download_url", "");
-                if (!mirrorUrl.empty() && !isTrustedMirrorDownloadUrl(mirrorUrl)) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        const auto testOrigin = resolveTestLoopbackOrigin();
+        auto allowedDl = [&](std::string_view u) {
+            return isOfficialGitHubDownloadUrl(u) || isUrlWithinTestLoopbackOrigin(u, testOrigin);
+        };
+        auto allowedMirror = [&](std::string_view u) {
+            return isTrustedMirrorDownloadUrl(u) || isUrlWithinTestLoopbackOrigin(u, testOrigin);
+        };
+        auto allowedHtml = [&](std::string_view u) {
+            const std::string low = toLowerAscii(trimAscii(u));
+            return low.starts_with("https://github.com/yuan278501381/tools3000/releases") ||
+                   isUrlWithinTestLoopbackOrigin(u, testOrigin);
+        };
+        return validateGatewayPayloadDocument(doc, allowedDl, allowedMirror, allowedHtml, MirrorPublicOrigin);
     } catch (...) {
         return false;
     }
@@ -4972,9 +4973,10 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
     const std::string osPrimaryLang = UiI18n::detectSystemOsPrimaryLangBucket();
     const std::string pkgChannel = detectDistributionChannel(WinUtils::getExeDirectory(), isPortable);
 
+    const bool receiveBeta = cfg.get<bool>(ReceiveBetaUpdatesConfigKey, false);
     const auto latestSpec = buildGatewayLatestRequest(
         currentVersion(), kArchTag, osClass, langTag, pkgChannel,
-        anonymousPingEnabled, todayBuckets, lastDay, lastWeek, lastMonth, lastDayVer, osPrimaryLang);
+        anonymousPingEnabled, todayBuckets, lastDay, lastWeek, lastMonth, lastDayVer, osPrimaryLang, receiveBeta);
     const std::string latestUrl = checkUpdatesEnabled
         ? (std::string(GatewayOrigin) + latestSpec.queryPath)
         : std::string{};
@@ -5001,6 +5003,7 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
     const json payload = {
         {"checkUpdatesEnabled", checkUpdatesEnabled},
         {"anonymousPingEnabled", anonymousPingEnabled},
+        {"rolloutSeedLocalOnly", true},
         {"currentMonth", todayBuckets.month},
         {"steadyStateMinHours", static_cast<int>(SteadyStateMinAgeSeconds / 3600)},
         {"steadyStateReady", effectiveSteadyReady},

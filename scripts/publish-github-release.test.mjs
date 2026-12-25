@@ -6,6 +6,7 @@ import {
   guessContentType,
   parseArgs,
   parseWindowsProxyServer,
+  resolveReleaseMode,
   validateRequiredReleaseAssets,
 } from './publish-github-release.mjs';
 import { resolveAssetContentType } from './upload-r2-release.mjs';
@@ -29,6 +30,14 @@ test('draft update and publish payloads always include explicit tag_name to prev
     make_latest: 'true',
   });
 
+  const pubStableRollout = buildPublishPayload({ tag: 'v1.8.0', preRelease: false, makeLatest: false });
+  assert.deepEqual(pubStableRollout, {
+    tag_name: 'v1.8.0',
+    draft: false,
+    prerelease: false,
+    make_latest: 'false',
+  });
+
   const pubBeta = buildPublishPayload({ tag: 'v1.8.0-beta.1', preRelease: true, makeLatest: true });
   assert.deepEqual(pubBeta, {
     tag_name: 'v1.8.0-beta.1',
@@ -36,6 +45,10 @@ test('draft update and publish payloads always include explicit tag_name to prev
     prerelease: true,
     make_latest: 'false',
   });
+
+  assert.equal(resolveReleaseMode({ preRelease: false, makeLatest: true }), 'stable-latest');
+  assert.equal(resolveReleaseMode({ preRelease: false, makeLatest: false }), 'stable-rollout-no-latest');
+  assert.equal(resolveReleaseMode({ preRelease: true, makeLatest: true }), 'beta-prerelease');
 });
 
 test('parseWindowsProxyServer handles host:port and scheme-mapped registry values', () => {
@@ -46,6 +59,26 @@ test('parseWindowsProxyServer handles host:port and scheme-mapped registry value
     'http://127.0.0.1:8443',
   );
   assert.equal(parseWindowsProxyServer(''), '');
+});
+
+test('parseArgs handles stable-rollout (--no-latest) without marking prerelease', () => {
+  const opts = parseArgs([
+    '--tag', 'v1.8.0',
+    '--no-latest',
+    '--notes-file', 'docs/RELEASE_NOTES_v1.8.0.md',
+    '--asset', 'Tools3000-v1.8.0-Setup.exe',
+  ]);
+  assert.equal(opts.preRelease, false);
+  assert.equal(opts.makeLatest, false);
+  assert.deepEqual(
+    buildPublishPayload({ tag: opts.tag, preRelease: opts.preRelease, makeLatest: opts.makeLatest }),
+    {
+      tag_name: 'v1.8.0',
+      draft: false,
+      prerelease: false,
+      make_latest: 'false',
+    },
+  );
 });
 
 test('parseArgs auto-marks prerelease tags and preserves assets', () => {

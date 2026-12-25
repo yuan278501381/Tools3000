@@ -120,7 +120,7 @@ void PathMemoryManager::loadConfig() {
     m_autoSwitch = cfg.get<bool>("/dialog/autoSwitch", true);
     m_ribbonEnabled = cfg.get<bool>("/dialog/ribbonEnabled", true);
     m_inlineSearchEnabled = cfg.get<bool>("/dialog/enableInlineSearch", true);
-    m_directTypeInDialog = cfg.get<bool>("/dialog/directTypeInDialog", true);
+    m_directTypeInDialog = cfg.get<bool>("/dialog/directTypeInDialog", false);
     m_directTypeInExplorer = cfg.get<bool>("/dialog/directTypeInExplorer", false);
     m_includeSystemRecent = cfg.get<bool>("/dialog/includeSystemRecent", true);
     m_ribbonPosition = sanitizeRibbonPosition(cfg.get<std::string>("/dialog/ribbonPosition", "top-right"));

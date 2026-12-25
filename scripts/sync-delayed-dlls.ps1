@@ -160,6 +160,7 @@ if (Test-Path -LiteralPath $pluginsDir -PathType Container) {
 }
 
 $copied = @()
+$updated = @()
 while ($queue.Count -gt 0) {
     $current = $queue.Dequeue()
     $imports = [Tools3000PeImportInspector]::GetAllImportedDlls($current)
@@ -167,20 +168,38 @@ while ($queue.Count -gt 0) {
         $key = $dllName.ToLowerInvariant()
         if ($key.StartsWith('api-ms-win-') -or $key.StartsWith('ext-ms-win-')) { continue }
         $destPath = Join-Path $TargetDir $dllName
-        if (Test-Path -LiteralPath $destPath -PathType Leaf) {
+        if ($availableByName.ContainsKey($key)) {
+            $srcPath = $availableByName[$key]
+            $needCopy = -not (Test-Path -LiteralPath $destPath -PathType Leaf)
+            $isUpdate = $false
+            if (-not $needCopy -and ([System.IO.Path]::GetFullPath($srcPath) -ine [System.IO.Path]::GetFullPath($destPath))) {
+                $srcItem = Get-Item -LiteralPath $srcPath -ErrorAction SilentlyContinue
+                $dstItem = Get-Item -LiteralPath $destPath -ErrorAction SilentlyContinue
+                if ($srcItem -and $dstItem -and ($srcItem.Length -ne $dstItem.Length -or $srcItem.LastWriteTimeUtc -gt $dstItem.LastWriteTimeUtc)) {
+                    $needCopy = $true
+                    $isUpdate = $true
+                }
+            }
+            if ($needCopy) {
+                Copy-Item -LiteralPath $srcPath -Destination $destPath -Force
+                if ($isUpdate) { $updated += $dllName } else { $copied += $dllName }
+            }
             if ($visited.Add($destPath)) { $queue.Enqueue($destPath) }
             continue
         }
-        if ($availableByName.ContainsKey($key)) {
-            Copy-Item -LiteralPath $availableByName[$key] -Destination $destPath -Force
-            $copied += $dllName
+        if (Test-Path -LiteralPath $destPath -PathType Leaf) {
             if ($visited.Add($destPath)) { $queue.Enqueue($destPath) }
         }
     }
 }
 
-if ($copied.Count -gt 0) {
-    Write-Host ("[INFO] sync-delayed-dlls: 补齐 {0} 个延迟/传递依赖运行库: {1}" -f $copied.Count, (($copied | Sort-Object) -join ', '))
+if ($copied.Count -gt 0 -or $updated.Count -gt 0) {
+    if ($copied.Count -gt 0) {
+        Write-Host ("[INFO] sync-delayed-dlls: 补齐 {0} 个延迟/传递依赖运行库: {1}" -f $copied.Count, (($copied | Sort-Object) -join ', '))
+    }
+    if ($updated.Count -gt 0) {
+        Write-Host ("[INFO] sync-delayed-dlls: 升级 {0} 个新版依赖运行库(防旧版残留): {1}" -f $updated.Count, (($updated | Sort-Object) -join ', '))
+    }
 } else {
-    Write-Host "[OK] sync-delayed-dlls: 所有常规与 /DELAYLOAD 依赖运行库已 100% 齐全。"
+    Write-Host "[OK] sync-delayed-dlls: 所有常规与 /DELAYLOAD 依赖运行库已 100% 齐全且为最新。"
 }

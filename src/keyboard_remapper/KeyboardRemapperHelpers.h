@@ -796,6 +796,11 @@ inline nlohmann::json normalizeRuleArrayImpl(const nlohmann::json& rawArr, const
             item["onlyWithoutModifiers"].get<bool>()) {
             normalized["onlyWithoutModifiers"] = true;
         }
+        if (item.contains("allowInFullscreen") &&
+            item["allowInFullscreen"].is_boolean() &&
+            item["allowInFullscreen"].get<bool>()) {
+            normalized["allowInFullscreen"] = true;
+        }
         out.push_back(std::move(normalized));
         ++idx;
     }

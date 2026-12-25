@@ -188,6 +188,8 @@ const EXTRA_CLIPBOARD_KEYS: &[&str] = &[
     "actionPinMoveUp",
     "actionPinMoveDown",
     "tipDragReorderPinned",
+    "reannotateImageBtn",
+    "editableLayersBadge",
 ];
 
 fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
@@ -232,6 +234,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "上移一位 (Alt+↑)",
             "actionPinMoveDown" => "下移一位 (Alt+↓)",
             "tipDragReorderPinned" => "拖动调整置顶顺序 (Alt+↑/↓)",
+            "reannotateImageBtn" => "重新标注",
+            "editableLayersBadge" => "可编辑图层",
             _ => "",
         },
         ClipboardLanguage::ZhTW => match key {
@@ -274,6 +278,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "上移一位 (Alt+↑)",
             "actionPinMoveDown" => "下移一位 (Alt+↓)",
             "tipDragReorderPinned" => "拖曳調整釘選順序 (Alt+↑/↓)",
+            "reannotateImageBtn" => "重新標註",
+            "editableLayersBadge" => "可編輯圖層",
             _ => "",
         },
         ClipboardLanguage::EnUS => match key {
@@ -316,6 +322,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "Move Up (Alt+↑)",
             "actionPinMoveDown" => "Move Down (Alt+↓)",
             "tipDragReorderPinned" => "Drag to reorder pinned items (Alt+↑/↓)",
+            "reannotateImageBtn" => "Re-annotate",
+            "editableLayersBadge" => "Editable Layers",
             _ => "",
         },
         ClipboardLanguage::JaJP => match key {
@@ -358,6 +366,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "1つ上へ移動 (Alt+↑)",
             "actionPinMoveDown" => "1つ下へ移動 (Alt+↓)",
             "tipDragReorderPinned" => "ドラッグでピン留め順を変更 (Alt+↑/↓)",
+            "reannotateImageBtn" => "再注釈",
+            "editableLayersBadge" => "編集可能レイヤー",
             _ => "",
         },
         ClipboardLanguage::KoKR => match key {
@@ -400,6 +410,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "위로 이동 (Alt+↑)",
             "actionPinMoveDown" => "아래로 이동 (Alt+↓)",
             "tipDragReorderPinned" => "드래그하여 고정 순서 변경 (Alt+↑/↓)",
+            "reannotateImageBtn" => "다시 주석",
+            "editableLayersBadge" => "편집 가능 레이어",
             _ => "",
         },
         ClipboardLanguage::RuRU => match key {
@@ -442,6 +454,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "Переместить вверх (Alt+↑)",
             "actionPinMoveDown" => "Переместить вниз (Alt+↓)",
             "tipDragReorderPinned" => "Перетащите для смены порядка (Alt+↑/↓)",
+            "reannotateImageBtn" => "Аннотировать снова",
+            "editableLayersBadge" => "Редактируемые слои",
             _ => "",
         },
         ClipboardLanguage::PtBR => match key {
@@ -484,6 +498,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "Mover para cima (Alt+↑)",
             "actionPinMoveDown" => "Mover para baixo (Alt+↓)",
             "tipDragReorderPinned" => "Arraste para reordenar fixados (Alt+↑/↓)",
+            "reannotateImageBtn" => "Reanotar",
+            "editableLayersBadge" => "Camadas editáveis",
             _ => "",
         },
         ClipboardLanguage::EsES => match key {
@@ -526,6 +542,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "Subir (Alt+↑)",
             "actionPinMoveDown" => "Bajar (Alt+↓)",
             "tipDragReorderPinned" => "Arrastra para reordenar fijados (Alt+↑/↓)",
+            "reannotateImageBtn" => "Reanotar",
+            "editableLayersBadge" => "Capas editables",
             _ => "",
         },
         ClipboardLanguage::DeDE => match key {
@@ -568,6 +586,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "Nach oben (Alt+↑)",
             "actionPinMoveDown" => "Nach unten (Alt+↓)",
             "tipDragReorderPinned" => "Ziehen zum Sortieren (Alt+↑/↓)",
+            "reannotateImageBtn" => "Erneut annotieren",
+            "editableLayersBadge" => "Bearbeitbare Ebenen",
             _ => "",
         },
         ClipboardLanguage::FrFR => match key {
@@ -610,6 +630,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "Monter (Alt+↑)",
             "actionPinMoveDown" => "Descendre (Alt+↓)",
             "tipDragReorderPinned" => "Glisser pour réordonner (Alt+↑/↓)",
+            "reannotateImageBtn" => "Réannoter",
+            "editableLayersBadge" => "Calques modifiables",
             _ => "",
         },
         ClipboardLanguage::PlPL => match key {
@@ -652,6 +674,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "Przenieś w górę (Alt+↑)",
             "actionPinMoveDown" => "Przenieś w dół (Alt+↓)",
             "tipDragReorderPinned" => "Przeciągnij, aby zmienić kolejność (Alt+↑/↓)",
+            "reannotateImageBtn" => "Adnotuj ponownie",
+            "editableLayersBadge" => "Warstwy edytowalne",
             _ => "",
         },
         ClipboardLanguage::TrTR => match key {
@@ -694,6 +718,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "Yukarı taşı (Alt+↑)",
             "actionPinMoveDown" => "Aşağı taşı (Alt+↓)",
             "tipDragReorderPinned" => "Sıralamak için sürükleyin (Alt+↑/↓)",
+            "reannotateImageBtn" => "Yeniden Açıkla",
+            "editableLayersBadge" => "Düzenlenebilir Katmanlar",
             _ => "",
         },
         ClipboardLanguage::ViVN => match key {
@@ -736,6 +762,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "Di chuyển lên (Alt+↑)",
             "actionPinMoveDown" => "Di chuyển xuống (Alt+↓)",
             "tipDragReorderPinned" => "Kéo để sắp xếp mục đã ghim (Alt+↑/↓)",
+            "reannotateImageBtn" => "Chú thích lại",
+            "editableLayersBadge" => "Lớp có thể sửa",
             _ => "",
         },
         ClipboardLanguage::ItIT => match key {
@@ -778,6 +806,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "Sposta su (Alt+↑)",
             "actionPinMoveDown" => "Sposta giù (Alt+↓)",
             "tipDragReorderPinned" => "Trascina per riordinare (Alt+↑/↓)",
+            "reannotateImageBtn" => "Riannota",
+            "editableLayersBadge" => "Livelli modificabili",
             _ => "",
         },
         ClipboardLanguage::IdID => match key {
@@ -820,6 +850,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "Geser ke atas (Alt+↑)",
             "actionPinMoveDown" => "Geser ke bawah (Alt+↓)",
             "tipDragReorderPinned" => "Seret untuk mengurutkan pin (Alt+↑/↓)",
+            "reannotateImageBtn" => "Anotasi Ulang",
+            "editableLayersBadge" => "Lapisan Dapat Diedit",
             _ => "",
         },
         ClipboardLanguage::ArSA => match key {
@@ -862,6 +894,8 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
             "actionPinMoveUp" => "تحريك لأعلى (Alt+↑)",
             "actionPinMoveDown" => "تحريك لأسفل (Alt+↓)",
             "tipDragReorderPinned" => "اسحب لإعادة ترتيب المثبتة (Alt+↑/↓)",
+            "reannotateImageBtn" => "إعادة التعليق",
+            "editableLayersBadge" => "طبقات قابلة للتعديل",
             _ => "",
         },
     }

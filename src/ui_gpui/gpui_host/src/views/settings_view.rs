@@ -88,10 +88,11 @@ use self::settings_domain_sync::parse_invalidated_domains_payload;
 #[allow(unused_imports)]
 pub use self::settings_hotkey::{
     classify_global_hotkey_safety, detect_solo_modifier, extract_shift_only_typing_key,
-    format_recorded_hotkey_ex, is_reserved_or_invalid_hotkey_token,
-    is_valid_recorded_hotkey_combo, parse_recorded_hotkey_ex, HotkeySafetyTier,
-    RecordedHotkeyOutcome,
+    is_reserved_or_invalid_hotkey_token, is_valid_recorded_hotkey_combo,
+    parse_recorded_hotkey_ex, HotkeySafetyTier, RecordedHotkeyOutcome,
 };
+#[cfg(test)]
+pub use self::settings_hotkey::format_recorded_hotkey_ex;
 use self::settings_hotkey::{
     advance_double_modifier_tap, compute_recording_pause_state,
     inline_hotkey_allows_system_combos, inline_hotkey_supports_double_modifier_tap,
@@ -2779,6 +2780,12 @@ impl SettingsAppView {
         self.fetch_rpc_into("_view_mode", "config.get", json!({ "key": "/settings/viewMode" }), cx);
         self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
         self.fetch_rpc_into("_changelog_state", "app.getChangelogState", json!({}), cx);
+        self.fetch_rpc_into(
+            pages_system::STAR_PROMPT_UI_KEY,
+            "app.getStarPromptState",
+            json!({}),
+            cx,
+        );
         self.fetch_rpc_into("_onboarding_done", "config.get", json!({ "key": "/app/onboardingCompleted" }), cx);
         self.fetch_rpc_into("_stats_layout_pref", "config.get", json!({ "key": "/stats/keyboardLayout" }), cx);
         self.fetch_rpc_into("_stats_palette_pref", "config.get", json!({ "key": "/stats/heatmapPalette" }), cx);
@@ -3022,35 +3029,6 @@ pub(super) fn plan_process_icon_batches(
     pending.chunks(MAX_BATCH).map(|c| c.to_vec()).collect()
 }
 
-/// 统计当前反馈弹窗已附加截图数量（与 settings_modals.rs 的 `fb_screenshots_json` / `fb_screenshot_uri` 协议对齐）
-fn count_feedback_screenshots_from_strings(ui_strings: &HashMap<String, String>) -> usize {
-    if let Some(raw_json) = ui_strings
-        .get("fb_screenshots_json")
-        .map(String::as_str)
-        .filter(|s| !s.trim().is_empty())
-    {
-        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(raw_json) {
-            return arr
-                .iter()
-                .filter(|item| {
-                    item.get("dataUri")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.trim().is_empty())
-                })
-                .count()
-                .min(5);
-        }
-    }
-    if ui_strings
-        .get("fb_screenshot_uri")
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        1
-    } else {
-        0
-    }
-}
-
 /// 解析 C++ stats.getHistory 返回的 JSON Object (`{ "YYYY-MM-DD": DailyStats }`) 为按日期升序数组
 pub(super) fn parse_stats_history_value(v: &Value) -> Vec<Value> {
     if let Some(obj) = v.as_object() {
@@ -3236,6 +3214,9 @@ impl SettingsAppView {
                         self.startup_gate_checked = true;
                         self.active_modal = Some(ActiveModal::WhatsNew);
                     }
+                }
+                pages_system::STAR_PROMPT_UI_KEY => {
+                    self.ui_values.insert(pages_system::STAR_PROMPT_UI_KEY.into(), v);
                 }
                 settings_modals::FB_HISTORY_DOMAIN_KEY => {
                     self.ui_flags.remove(settings_modals::FB_HISTORY_REFRESHING_KEY);
@@ -7149,6 +7130,10 @@ impl Render for SettingsAppView {
             .pt(px(14.0))
             .pb(px(48.0))
             .gap(px(16.0))
+            .when_some(
+                if !searching { self.render_nav_return_banner(pal, cx) } else { None },
+                |c, el| c.child(el),
+            )
             // 搜索命中已停用模块一键启用卡片（扁平无套盒，全面支持 RTL）
             .when(!disabled_hit_pages.is_empty(), |col| {
                 col.child(
@@ -7241,6 +7226,15 @@ impl Render for SettingsAppView {
             .when_some(workbench_el, |c, el| c.child(el))
             .children(bottom_section_cards)
             .when_some(wm_snap_excluded_tail, |c, el| c.child(el))
+            // 价值兑现后的非模态 GitHub Star 轻横幅（零弹窗打断、零红点、点击即全局收敛）
+            .when_some(
+                if !searching && !self.modified_only {
+                    self.render_settings_star_prompt_banner(pal, cx)
+                } else {
+                    None
+                },
+                |c, el| c.child(el),
+            )
             // 仅看已修改态下本页已全部恢复默认时的友好空态引导（避免留下空白画布）
             .when(
                 !searching
@@ -8139,25 +8133,5 @@ mod tests {
         assert_eq!(batches[0].len(), 64);
         assert_eq!(batches[1].len(), 7); // 1 (code.exe) + 70 (app_0..69) = 71 -> 64 + 7
         assert_eq!(batches[0][0], "code.exe");
-    }
-
-    #[test]
-    fn feedback_screenshot_counter_handles_multi_and_legacy_keys() {
-        let mut map = HashMap::new();
-        assert_eq!(count_feedback_screenshots_from_strings(&map), 0);
-
-        map.insert("fb_screenshot_uri".into(), "data:image/png;base64,AA==".into());
-        assert_eq!(count_feedback_screenshots_from_strings(&map), 1);
-
-        map.insert(
-            "fb_screenshots_json".into(),
-            json!([
-                {"name": "1.png", "size": 10, "dataUri": "data:image/png;base64,AA=="},
-                {"name": "2.png", "size": 10, "dataUri": "data:image/png;base64,BB=="},
-                {"name": "empty.png", "size": 0, "dataUri": ""}
-            ])
-            .to_string(),
-        );
-        assert_eq!(count_feedback_screenshots_from_strings(&map), 2);
     }
 }

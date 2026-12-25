@@ -229,8 +229,12 @@ impl SettingsAppView {
             "pin_region" => self
                 .render_capture_pin_region_workbench(pal, is_narrow, window, cx)
                 .into_any_element(),
-            "recording" => self
-                .render_capture_recording_workbench(pal, is_narrow, window, cx)
+            "recording" => v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(12.0))
+                .child(self.render_recording_encoder_status_card(pal, cx))
+                .child(self.render_capture_recording_workbench(pal, is_narrow, window, cx))
                 .into_any_element(),
             "studio" => self
                 .render_capture_studio_workbench(pal, is_narrow, window, cx)
@@ -239,6 +243,86 @@ impl SettingsAppView {
         }
     }
 
+
+    /// Tab 3 (`recording`): 真实可用录屏硬件/软件视频编码器探测状态胶囊卡（严禁伪报硬编）
+    fn render_recording_encoder_status_card(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let rec_mode = self.domains.get("recording").and_then(|v| v.get("encoderMode")).and_then(Value::as_str).unwrap_or("auto");
+        let cap_obj = self.rec_capabilities.get("encoderCapabilities");
+        let enc_arr = self.rec_capabilities.get("encoders").and_then(Value::as_array);
+        let probed = cap_obj.is_some() || enc_arr.map(|a| !a.is_empty()).unwrap_or(false);
+        let has_enc_hw = |id: &str| enc_arr.map(|a| a.iter().any(|e| e.get("name").and_then(Value::as_str) == Some(id) && e.get("hardware").and_then(Value::as_bool).unwrap_or(false))).unwrap_or(false);
+        let native_h264 = cap_obj.and_then(|o| o.get("nativeD3d11H264")).and_then(Value::as_bool).unwrap_or_else(|| has_enc_hw("h264_d3d11_mf"));
+        let native_hevc = cap_obj.and_then(|o| o.get("nativeD3d11Hevc")).and_then(Value::as_bool).unwrap_or_else(|| has_enc_hw("hevc_d3d11_mf"));
+        let gpu_name = cap_obj.and_then(|o| o.get("adapterName")).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let mut discrete_tags: Vec<&'static str> = Vec::new();
+        if let Some(arr) = cap_obj.and_then(|o| o.get("ffmpegHardwareCodecs")).and_then(Value::as_array) {
+            for s in arr.iter().filter_map(Value::as_str) {
+                let tag = if s.contains("_nvenc") { Some("NVENC") } else if s.contains("_amf") { Some("AMF") } else if s.contains("_qsv") { Some("QSV") } else { None };
+                if let Some(t) = tag { if !discrete_tags.contains(&t) { discrete_tags.push(t); } }
+            }
+        }
+        let sw_primary = cap_obj.and_then(|o| o.get("softwareCodecs")).and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).unwrap_or("libx264").to_string();
+        let blocked_cnt = cap_obj.and_then(|o| o.get("blockedCodecs")).and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+        let hw_ready = cap_obj.and_then(|o| o.get("hardwareAvailable")).and_then(Value::as_bool)
+            .unwrap_or_else(|| native_h264 || native_hevc || !discrete_tags.is_empty() || enc_arr.map(|a| a.iter().any(|e| e.get("hardware").and_then(Value::as_bool).unwrap_or(false))).unwrap_or(false));
+
+        let mut parts: Vec<String> = Vec::new();
+        if native_h264 || native_hevc {
+            parts.push(if gpu_name.is_empty() { "D3D11 MF".into() } else { format!("D3D11 MF · {gpu_name}") });
+        }
+        for t in &discrete_tags { parts.push((*t).into()); }
+        if parts.is_empty() && hw_ready {
+            let lbl = cap_obj.and_then(|o| o.get("preferredLabel")).and_then(Value::as_str).unwrap_or("GPU");
+            parts.push(if gpu_name.is_empty() { lbl.into() } else { format!("{lbl} · {gpu_name}") });
+        }
+        let hw_summary = parts.join(" / ");
+        let (dot_color, pill_text, desc_text) = if !probed {
+            (pal.text_muted, i18n::tr_zh_str("正在检测本机视频编码器"), i18n::tr_zh_str("自动识别原生 D3D11 硬件 MFT、独立显卡硬编与 CPU 软编能力"))
+        } else if hw_ready {
+            (pal.success, i18n::tr_zh_fmt_str("已就绪：硬件编码 ({{backend}})", &[("backend", hw_summary.as_str())]), i18n::tr_zh_str("已核实真实 GPU 硬件编码通道，录屏将优先零拷贝硬编并在异常时自动兜底软编"))
+        } else if rec_mode == "hardware" {
+            (pal.warning, i18n::tr_zh_fmt_str("仅软件编码 ({{sw}})", &[("sw", sw_primary.as_str())]), i18n::tr_zh_str("未检测到可用 GPU 硬件编码器，当前「仅硬件」策略可能导致无法开录，建议切回「自动」"))
+        } else {
+            (pal.text_muted, i18n::tr_zh_fmt_str("仅软件编码 ({{sw}})", &[("sw", sw_primary.as_str())]), i18n::tr_zh_str("当前未检测到可用的 GPU 硬件编码器，录屏将诚实使用 CPU 软编且绝不伪报硬编"))
+        };
+
+        elevated_card(pal).p(px(14.0)).gap(px(8.0))
+            .child(
+                h_dir().w_full().min_w_0().items_center().justify_between().flex_wrap().gap(px(8.0))
+                    .child(
+                        h_dir().flex_1().min_w_0().items_center().flex_wrap().gap(px(8.0))
+                            .child(lucide_svg("cpu", 15.0).text_color(pal.accent_text))
+                            .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_BODY)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_primary).child(i18n::tr_zh_str("录屏硬件编码状态")))
+                            .child(status_pill(dot_color, pill_text, pal))
+                            .when(blocked_cnt > 0, |r| {
+                                let cnt_s = blocked_cnt.to_string();
+                                r.child(status_pill(pal.warning, i18n::tr_zh_fmt_str("已熔断 {{count}} 个异常硬编", &[("count", cnt_s.as_str())]), pal))
+                            }),
+                    )
+                    .child(
+                        std_button("rec-hw-cap-reprobe", i18n::tr_zh_str("重新检测"), BTN_H_COMPACT)
+                            .outline().flex_shrink_0().icon(t3k_btn_icon("refresh-cw"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.invoke_host_action_and_refresh("recording.resetEncoderCache", json!({}), i18n::tr_zh_str("已清除编码器缓存，下次录屏将重新检测"), "capture", cx);
+                                this.fetch_rpc_into("_rec_caps", "recording.getCapabilities", json!({}), cx);
+                            })),
+                    ),
+            )
+            .child(
+                h_dir().w_full().min_w_0().items_center().justify_between().flex_wrap().gap(px(8.0))
+                    .child(div().flex_1().min_w_0().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM)
+                        .text_color(if !hw_ready && probed && rec_mode == "hardware" { pal.warning } else { pal.text_muted }).child(desc_text))
+                    .when(probed, |r| {
+                        r.child(
+                            h_dir().flex_shrink_0().gap(px(5.0)).flex_wrap()
+                                .when(native_h264, |c| c.child(micro_tag("D3D11 H.264", true, pal)))
+                                .when(native_hevc, |c| c.child(micro_tag("D3D11 HEVC", true, pal)))
+                                .children(discrete_tags.into_iter().map(|t| micro_tag(t, true, pal)))
+                                .child(micro_tag(sw_primary, false, pal)),
+                        )
+                    }),
+            )
+    }
 
     /// Tab 1 (`screenshot`): 截图实时状态、延时截图快捷直达与一键恢复默认动作键条
     fn render_capture_screenshot_quickbar(

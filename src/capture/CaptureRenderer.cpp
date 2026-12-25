@@ -4,6 +4,7 @@
 
 #include "capture/CaptureRendererInternal.h"
 #include "capture/CaptureModelessPinHelper.h"
+#include "capture/ModelessCanvasExpandHelper.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/MarkupCurveGeometry.h"
@@ -1058,8 +1059,48 @@ void CaptureRenderer::drawModelessPinBackdrop(const D2D1_RECT_F& selRect, Captur
         }
     }
 
-    // 2. 1:1 原始像素绘制贴图底图（按 pinEditOrigin 偏移裁剪，确保裁剪与整体平移绝对无损）
+    // 2. 外扩透明区域或透明原图：先铺世界坐标对齐的精致浅/深透明棋盘格底纹，再 1:1 绘制原图
     if (!state.beautyShell.enabled && hasScreenContent()) {
+        const cv::Rect selCv(
+            static_cast<int>(std::round(selRect.left)),
+            static_cast<int>(std::round(selRect.top)),
+            (std::max)(1, static_cast<int>(std::round(selRect.right - selRect.left))),
+            (std::max)(1, static_cast<int>(std::round(selRect.bottom - selRect.top))));
+        const auto pl = modeless_canvas_expand::computeExpandedCanvasPlacement(
+            state.pinEditOrigin, state.pinEditBaseImage.cols, state.pinEditBaseImage.rows, selCv);
+        const bool needsChecker =
+            pl.isExpanded || modeless_canvas_expand::imageHasTransparency(state.pinEditBaseImage);
+        if (needsChecker) {
+            modeless_canvas_expand::drawD2DCheckerboardBackdrop(
+                m_renderTarget.Get(), m_d2dFactory.Get(), selRect, state.cornerRadius * scale, m_cachedHudDark);
+            // O(1) 探针守卫：若 MarkupEngine 预览底图被常规路径重置为纯黑外扩区，立即同步回棋盘格底图防遮盖
+            if (state.markup.elementCount() > 0 && state.markup.hasBaseImage() &&
+                state.markup.baseWidth() == selCv.width && state.markup.baseHeight() == selCv.height) {
+                bool baseMismatch = (state.markupBaseRect != selCv);
+                if (!baseMismatch && pl.isExpanded && state.markup.getBaseImage().type() == CV_8UC3) {
+                    int px = -1, py = -1;
+                    if (pl.dstRoi.x > 0) { px = 0; py = 0; }
+                    else if (pl.dstRoi.y > 0) { px = 0; py = 0; }
+                    else if (pl.dstRoi.x + pl.dstRoi.width < selCv.width) { px = selCv.width - 1; py = 0; }
+                    else if (pl.dstRoi.y + pl.dstRoi.height < selCv.height) { px = 0; py = selCv.height - 1; }
+                    if (px >= 0 && py >= 0) {
+                        const auto pal = modeless_canvas_expand::resolveCheckerPalette(m_cachedHudDark);
+                        const int cell = modeless_canvas_expand::kCheckerCellPx;
+                        const int gx = ((selCv.x + px) >= 0) ? ((selCv.x + px) / cell) : (((selCv.x + px) - cell + 1) / cell);
+                        const int gy = ((selCv.y + py) >= 0) ? ((selCv.y + py) / cell) : (((selCv.y + py) - cell + 1) / cell);
+                        const cv::Vec3b expected = (((gx + gy) & 1) == 0) ? pal.lightBgr : pal.darkBgr;
+                        if (state.markup.getBaseImage().at<cv::Vec3b>(py, px) != expected) {
+                            baseMismatch = true;
+                        }
+                    }
+                }
+                if (baseMismatch) {
+                    modeless_canvas_expand::syncModelessPreviewMarkupBase(state, selCv, m_cachedHudDark, /*forceRebuild=*/true);
+                    m_markupCacheDirty = true;
+                }
+            }
+        }
+
         const float srcW = m_screenBitmap ? m_screenBitmap->GetSize().width : static_cast<float>(m_screenTilesW);
         const float srcH = m_screenBitmap ? m_screenBitmap->GetSize().height : static_cast<float>(m_screenTilesH);
         const float ox = static_cast<float>(state.pinEditOrigin.x);

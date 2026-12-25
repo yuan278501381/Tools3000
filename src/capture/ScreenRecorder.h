@@ -16,6 +16,7 @@
 #include "capture/CaptureBackend.h"
 #include "capture/CursorOverlay.h"
 #include "capture/AudioCapture.h"
+#include "capture/MfD3d11Encoder.h"
 #include "capture/RecordingGpuProbe.h"
 #include "capture/StudioTimeline.h"
 #include "core/utils/ReapableThreadSlot.h"
@@ -146,6 +147,7 @@ struct RecordingCapabilities {
     std::vector<EncoderCapability> encoders;
     std::vector<AudioDeviceInfo> audioDevices;
     RecordingGpuProbe gpuEncoding;
+    RecordingEncoderCapabilityReport encoderCapabilities;
 };
 
 /// GIF 调色板优化器 (Median-Cut 自适应调色板 + Sierra-2-4A 轻量误差扩散抖动 + 帧间透明差分包围盒)
@@ -252,6 +254,9 @@ public:
 
     /// Lightweight capability discovery for diagnostics and settings UI.
     static RecordingCapabilities capabilities();
+
+    /// 轻量探测当前本机真实可用的录屏硬件/软件视频编码器能力（零伪报硬编）
+    static RecordingEncoderCapabilityReport encoderCapabilities();
 
     /// 按录制格式返回候选编码器名称列表；softwareFallbackOnly=true 时跳过全部硬件/MFT 候选直奔稳定软编
     static std::vector<std::string> selectEncoderCandidateNames(

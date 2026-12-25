@@ -1992,5 +1992,16 @@
   "Toggle Desktop Icons": "إظهار/إخفاء أيقونات سطح المكتب",
   "Double-click empty desktop space to hide or show desktop icons": "انقر نقراً مزدوجاً بالزر الأيسر على مساحة فارغة في سطح مكتب Windows لإخفاء أيقونات سطح المكتب أو إظهارها",
   "Show Desktop (Double-Click)": "إظهار سطح المكتب (نقر مزدوج)",
-  "Double-click empty taskbar space to show or restore desktop": "انقر نقراً مزدوجاً بالزر الأيسر على مساحة فارغة في شريط مهام Windows لإظهار سطح المكتب أو استعادة النوافذ"
+  "Double-click empty taskbar space to show or restore desktop": "انقر نقراً مزدوجاً بالزر الأيسر على مساحة فارغة في شريط مهام Windows لإظهار سطح المكتب أو استعادة النوافذ",
+  "绘图标注||Annotate": "التعليق التوضيحي",
+  "Effects & edits": "التأثيرات والتحرير",
+  "Capture & share": "الالتقاط والمشاركة",
+  " - Update ready to install": " - التحديث جاهز للتثبيت",
+  " - Update available": " - يتوفر تحديث جديد",
+  " - Update {0} ready to install": " - التحديث {0} جاهز للتثبيت",
+  " - Update {0} available": " - يتوفر التحديث {0}",
+  " - Gesture Paused": " - الإيماءات متوقفة مؤقتًا",
+  "Editable vector layers restored · Drag edges to expand canvas": "تمت استعادة طبقات المتجهات القابلة للتعديل · اسحب الحواف لتوسيع اللوحة",
+  "Modeless Annotate · Drag edges to expand canvas": "تعليق توضيحي غير مقيد · اسحب الحواف لتوسيع اللوحة",
+  "Failed to load image; please check if the file exists": "تعذر تحميل الصورة؛ يرجى التحقق من وجود الملف"
 }

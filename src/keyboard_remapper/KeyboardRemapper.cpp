@@ -89,6 +89,7 @@ constexpr uint8_t kRuleKindSingleKey = 0;
 constexpr uint8_t kRuleKindShortcut = 1;
 constexpr uint8_t kRuleKindCapsLayer = 2;
 constexpr uint8_t kSingleKeyFlagOnlyWithoutModifiers = 0x01;
+constexpr uint8_t kRemapRuleFlagAllowInFullscreen = 0x80;
 
 constexpr uint8_t kTargetTypeKey = 0;
 constexpr uint8_t kTargetTypeCombo = 1;
@@ -117,6 +118,8 @@ extern "C" {
 RemapperEngine* t3k_remap_create();
 void t3k_remap_destroy(RemapperEngine* ptr);
 void t3k_remap_set_enabled(RemapperEngine* ptr, uint8_t enabled);
+void t3k_remap_set_fullscreen_suspended(RemapperEngine* ptr, uint8_t suspended);
+uint8_t t3k_remap_has_fullscreen_allowed_rules(const RemapperEngine* ptr);
 void t3k_remap_reset_state(RemapperEngine* ptr);
 uint8_t t3k_remap_has_active_state(const RemapperEngine* ptr);
 void t3k_remap_get_trigger_bitmap(const RemapperEngine* ptr, uint64_t* out_words);
@@ -620,6 +623,11 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
                 }
             }
 
+            // 全屏游戏精准豁免：分应用专属规则天然豁免；全局规则按单条 allowInFullscreen 开关精确控制
+            if (!appExe.empty() || item.value("allowInFullscreen", false)) {
+                triggerMods |= kRemapRuleFlagAllowInFullscreen;
+            }
+
             const std::string targetType = toLowerAscii(item.value("targetType", std::string("key")));
             const std::string targetStr = item.value("targetValue", std::string{});
 
@@ -753,6 +761,12 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
     }
 
     t3k_remap_set_enabled(m_engine, enabled ? 1 : 0);
+    t3k_remap_set_fullscreen_suspended(
+        m_engine,
+        m_fullscreenSuspended.load(std::memory_order_acquire) ? 1 : 0);
+    m_hasFullscreenAllowedRules.store(
+        t3k_remap_has_fullscreen_allowed_rules(m_engine) != 0,
+        std::memory_order_release);
     m_hasActiveState.store(false, std::memory_order_release);
     m_resetGeneration.fetch_add(1, std::memory_order_acq_rel);
     m_activeStrippedPhysBits.store(0, std::memory_order_release);
@@ -826,6 +840,8 @@ void KeyboardRemapper::initialize() {
 
 void KeyboardRemapper::shutdown() {
     m_enabled.store(false, std::memory_order_release);
+    m_fullscreenSuspended.store(false, std::memory_order_release);
+    m_hasFullscreenAllowedRules.store(false, std::memory_order_release);
     m_hasActiveState.store(false, std::memory_order_release);
     for (auto& w : m_triggerVkBitmap) {
         w.store(0, std::memory_order_release);
@@ -889,6 +905,23 @@ void KeyboardRemapper::resetRuntimeState() {
     std::lock_guard engLock(m_engineMutex);
     if (m_engine) {
         t3k_remap_reset_state(m_engine);
+    }
+}
+
+void KeyboardRemapper::setFullscreenSuspended(bool suspended) {
+    const bool prev = m_fullscreenSuspended.exchange(suspended, std::memory_order_acq_rel);
+    if (prev != suspended) {
+        m_hasActiveState.store(false, std::memory_order_release);
+        m_resetGeneration.fetch_add(1, std::memory_order_acq_rel);
+        m_activeStrippedPhysBits.store(0, std::memory_order_release);
+        {
+            std::lock_guard tLock(m_taskMutex);
+            m_taskQueue.clear();
+        }
+    }
+    std::lock_guard engLock(m_engineMutex);
+    if (m_engine) {
+        t3k_remap_set_fullscreen_suspended(m_engine, suspended ? 1 : 0);
     }
 }
 

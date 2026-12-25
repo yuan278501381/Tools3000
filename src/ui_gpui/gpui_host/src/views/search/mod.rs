@@ -63,6 +63,7 @@ mod query_guards;
 mod query_pipeline;
 mod render;
 mod render_overlays;
+pub(crate) mod seasonal_decorations;
 mod viewport_store;
 
 pub use calculator::{eval_quick_calculator, CalcKind, CalcResult};
@@ -288,6 +289,7 @@ enum AsyncUiUpdate {
         not_found: bool,
     },
     MicroGuidesLoaded(crate::views::micro_guide::MicroGuideStore),
+    GeneralSeasonalLoaded(Value),
 }
 
 #[derive(Debug, Clone)]
@@ -479,6 +481,13 @@ pub struct SearchAppView {
     micro_guides: crate::views::micro_guide::MicroGuideStore,
     search_home_guide_visible: bool,
     search_home_guide_counted: bool,
+
+    // 离线节日点缀状态与极低频动效控制
+    seasonal_region_code: String,
+    seasonal_reduced_motion: bool,
+    seasonal_entrance_epoch: u64,
+    seasonal_snow_tick: u64,
+    seasonal_snow_loop_active: bool,
 
     // 异步回包队列
     async_queue: Arc<Mutex<VecDeque<AsyncUiUpdate>>>,
@@ -1198,6 +1207,11 @@ impl SearchAppView {
             micro_guides: crate::views::micro_guide::MicroGuideStore::default(),
             search_home_guide_visible: !is_ipc_connected(),
             search_home_guide_counted: false,
+            seasonal_region_code: "global".to_string(),
+            seasonal_reduced_motion: seasonal_decorations::system_prefers_reduced_motion(),
+            seasonal_entrance_epoch: 1,
+            seasonal_snow_tick: 0,
+            seasonal_snow_loop_active: false,
             async_queue,
             pump_active: false,
             query_input,
@@ -1233,6 +1247,8 @@ impl SearchAppView {
         view.fetch_db_stats(cx);
         view.fetch_system_drives(cx);
         view.fetch_micro_guides(cx);
+        view.fetch_general_seasonal_settings(cx);
+        view.sync_seasonal_motion_loop(cx);
         view.start_live_watch_loop(cx);
         // Issue #318：联机冷启且当前为空输入无目录作用域时，等待首次 search.getSettings 回包后再决定
         // 展示「快捷启动页」还是「全部文件」，彻底杜绝本地默认值 empty_query_show_all=true 抢跑拉全盘列表！
@@ -1373,6 +1389,10 @@ impl SearchAppView {
         self.fetch_search_history(cx);
         self.search_home_guide_counted = false;
         self.fetch_micro_guides(cx);
+        self.seasonal_reduced_motion = seasonal_decorations::system_prefers_reduced_motion();
+        self.seasonal_entrance_epoch = self.seasonal_entrance_epoch.wrapping_add(1);
+        self.fetch_general_seasonal_settings(cx);
+        self.sync_seasonal_motion_loop(cx);
 
         let mut had_non_empty_initial_query = false;
         if let Some(q) = initial_query {
@@ -1749,8 +1769,10 @@ impl SearchAppView {
             "appearance:changed" => {
                 if let Some(sc) = payload.get("uiScale").and_then(Value::as_str) {
                     apply_appearance_ui_scale_update(sc, Some(window), cx);
-                    cx.notify();
                 }
+                self.apply_general_seasonal_payload(payload, cx);
+                self.fetch_general_seasonal_settings(cx);
+                cx.notify();
             }
             "search:settingsChanged" => {
                 if let Some(ps) = payload.get("previewShortcut").and_then(Value::as_str) {

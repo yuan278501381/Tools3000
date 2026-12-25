@@ -196,6 +196,13 @@ impl SettingsAppView {
             "10 规则本地隐私脱敏：提交或导出前自动在本地清除用户名、路径、API 密钥、邮箱与 IP，全程可控可预览",
             "10-Rule Local Privacy Redaction: strips usernames, paths, API keys, emails, and IPs locally before export or submission",
         );
+        let is_beta_runtime = super::super::pages_system::is_current_runtime_prerelease(
+            &self.update_state,
+            &self.system_info,
+        );
+        let beta_feedback_tip = i18n::tr_zh(
+            "当前处于测试版通道，提交反馈时将自动标记测试版标识，便于作者优先定位排查",
+        );
 
         v_flex()
             .w_full()
@@ -266,6 +273,13 @@ impl SettingsAppView {
                                 .text_color(pal.text_primary)
                                 .child(i18n::t_or("", "问题反馈", "Feedback")),
                         )
+                        .when(is_beta_runtime, |row| {
+                            row.child(super::super::pages_system::beta_capsule_badge(
+                                "fb-beta-pill",
+                                pal,
+                                Some(beta_feedback_tip.clone()),
+                            ))
+                        })
                         .child(
                             h_dir()
                                 .id("fb-privacy-pill")
@@ -336,6 +350,45 @@ impl SettingsAppView {
                             .when(rtl, |d| d.pl(px(6.0)))
                             .when(!rtl, |d| d.pr(px(6.0)))
                             .gap(px(9.0))
+                            .when(is_beta_runtime, |col| {
+                                col.child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .px(px(10.0))
+                                        .py(px(6.5))
+                                        .rounded(px(R_CONTROL))
+                                        .bg(hex_alpha(0xF59E0B, if pal.dark { 0x16 } else { 0x0E }))
+                                        .border_1()
+                                        .border_color(hex_alpha(
+                                            0xF59E0B,
+                                            if pal.dark { 0x4C } else { 0x38 },
+                                        ))
+                                        .gap(px(7.0))
+                                        .items_center()
+                                        .child(
+                                            super::super::pages_system::lucide_flask_conical_icon(
+                                                13.5,
+                                                pal.warning,
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .whitespace_normal()
+                                                .text_start_dir()
+                                                .text_size(crate::typography::fpx(
+                                                    crate::typography::TYPE_CAPTION,
+                                                ))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child(i18n::tr_zh_str(
+                                                    "当前为测试版构建，提交的反馈已自动标记测试版通道，便于快速跟进。",
+                                                )),
+                                        ),
+                                )
+                            })
                             .when(!fb_error.is_empty(), |col| {
                                 col.child(
                                     h_dir()

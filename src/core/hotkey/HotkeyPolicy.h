@@ -363,6 +363,39 @@ inline constexpr bool isMainstreamAppConflictChord(
     }
 }
 
+/// 持久化配置路径单一事实源：用户显式开启底层键盘钩子强制接管的热键名集合
+inline constexpr std::string_view kForceHookHotkeysConfigKey = "/hotkeys/forceHookHotkeys";
+
+/// 纯函数：判断某组合键是否允许开启单条显式「强制钩子接管」(/hotkeys/forceHookHotkeys)。
+/// 严守安全基线与 OS 生命线保护：
+/// - 空键不可接管；
+/// - 绝对不可绕过 HardBlocked（Win+L / Ctrl+Alt+Delete / Alt+Tab / Ctrl+Shift+Esc / Alt+F4 / 保留虚键）；
+/// - 绝对不可绕过不安全裸单字母/数字/空格/标点（仅 allowDangerousCommon=true 时放行已二次确认的纯 Shift+单键）。
+inline constexpr bool canUseForceHookOverride(
+    UINT modifiers,
+    UINT virtualKey,
+    bool isDoubleTap = false,
+    bool allowDangerousCommon = false) noexcept {
+    if (!isDoubleTap && virtualKey == 0) {
+        return false;
+    }
+    if (!isSafeHotkeyChord(modifiers, virtualKey, isDoubleTap, allowDangerousCommon)) {
+        return false;
+    }
+    return classifyHotkeySafety(modifiers, virtualKey, isDoubleTap) != HotkeySafetyLevel::HardBlocked;
+}
+
+/// 纯函数：结合用户显式请求与安全基线，判定该热键绑定时是否应优先走高优底层钩子接管。
+inline constexpr bool shouldPreferForceHookBinding(
+    bool forceHookRequested,
+    UINT modifiers,
+    UINT virtualKey,
+    bool isDoubleTap = false,
+    bool allowDangerousCommon = false) noexcept {
+    return forceHookRequested &&
+           canUseForceHookOverride(modifiers, virtualKey, isDoubleTap, allowDangerousCommon);
+}
+
 /// 有绑定且本应占用系统热键，但 RegisterHotKey 失败，才算外部冲突。
 /// 会话外主动卸下的热键不是冲突。
 inline bool hotkeyLooksExternallyConflicted(bool hasKey, bool armed, bool registered) noexcept {

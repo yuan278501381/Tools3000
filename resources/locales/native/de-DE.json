@@ -1992,5 +1992,16 @@
   "Toggle Desktop Icons": "Desktopsymbole umschalten",
   "Double-click empty desktop space to hide or show desktop icons": "Doppelklicken Sie auf eine freie Stelle des Windows-Desktops, um Desktopsymbole aus- oder einzublenden",
   "Show Desktop (Double-Click)": "Desktop anzeigen (Doppelklick)",
-  "Double-click empty taskbar space to show or restore desktop": "Doppelklicken Sie auf eine freie Stelle der Windows-Taskleiste, um den Desktop anzuzeigen oder Fenster wiederherzustellen"
+  "Double-click empty taskbar space to show or restore desktop": "Doppelklicken Sie auf eine freie Stelle der Windows-Taskleiste, um den Desktop anzuzeigen oder Fenster wiederherzustellen",
+  "绘图标注||Annotate": "Anmerken",
+  "Effects & edits": "Effekte & Bearbeiten",
+  "Capture & share": "Erfassen & Teilen",
+  " - Update ready to install": " - Update bereit zur Installation",
+  " - Update available": " - Update verfügbar",
+  " - Update {0} ready to install": " - Update {0} bereit zur Installation",
+  " - Update {0} available": " - Update {0} verfügbar",
+  " - Gesture Paused": " - Gesten pausiert",
+  "Editable vector layers restored · Drag edges to expand canvas": "Bearbeitbare Vektorebenen wiederhergestellt · Ränder ziehen zum Erweitern der Leinwand",
+  "Modeless Annotate · Drag edges to expand canvas": "Modusloses Markieren · Ränder ziehen zum Erweitern der Leinwand",
+  "Failed to load image; please check if the file exists": "Bild konnte nicht geladen werden; bitte prüfen Sie, ob die Datei existiert"
 }

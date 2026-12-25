@@ -10,8 +10,18 @@ Tools3000 包管理器清单单一事实源生成与官方门禁校验工具 (Sc
   3. packaging/winget/Yy1.Tools3000.installer.yaml (Winget Installer Manifest v1.10.0)
   4. packaging/winget/Yy1.Tools3000.locale.*.yaml  (Winget 16 语种 DefaultLocale + Locale 清单)
 
+支持两种哈希输入模式（同名维度互斥、互相兼容）：
+  - 本地产物模式：传入 -SetupExePath 与 -PortableZipPath，现场计算文件 SHA-256；
+  - 纯权威 SHA-256 零重编模式：传入 -SetupSha256 与 -PortableSha256（来自已发布的不可变 GitHub Release
+    权威 SHA256SUMS.txt），完全跳过本地二进制读取，供灰度全量转正 (rollout.ps1 -Action promote) 零重编同步清单。
+
 内置 -Validate 门禁：同时校验 Scoop JSON 结构、autoupdate 模板、64 位 SHA-256、16 语种 SSOT 对齐，并调用系统
 winget validate --manifest packaging/winget 执行微软官方 Schema 与策略验证。
+
+.EXAMPLE
+pwsh scripts/update-package-manifests.ps1 -Version 1.8.0 -SetupExePath Output\Tools3000-v1.8.0-Setup.exe -PortableZipPath Output\Tools3000-v1.8.0-win-x64-portable.zip -Validate
+.EXAMPLE
+pwsh scripts/update-package-manifests.ps1 -Version 1.8.0 -SetupSha256 <64-hex> -PortableSha256 <64-hex> -Validate
 #>
 param(
     [string]$Version = "",
@@ -92,7 +102,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 }
 $Version = $Version.Trim().TrimStart('v')
 if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-    throw "无效的语义化版本号: '$Version'（期望格式如 1.0.11）"
+    throw "无效的语义化版本号: '$Version'（Scoop/Winget 清单仅允许正式稳定版 X.Y.Z，禁止写入预发布版本）"
 }
 $Tag = "v$Version"
 
@@ -103,21 +113,48 @@ if ($ReleaseDate -notmatch '^\d{4}-\d{2}-\d{2}$') {
     throw "无效的发布日期格式: '$ReleaseDate'（期望格式 YYYY-MM-DD）"
 }
 
-if (-not [string]::IsNullOrWhiteSpace($SetupExePath)) {
+$HasSetupPath    = -not [string]::IsNullOrWhiteSpace($SetupExePath)
+$HasSetupSha     = -not [string]::IsNullOrWhiteSpace($SetupSha256)
+$HasPortablePath = -not [string]::IsNullOrWhiteSpace($PortableZipPath)
+$HasPortableSha  = -not [string]::IsNullOrWhiteSpace($PortableSha256)
+
+if ($HasSetupPath -and $HasSetupSha) {
+    throw "参数冲突：-SetupExePath 与 -SetupSha256 互斥，请仅指定其中之一。"
+}
+if ($HasPortablePath -and $HasPortableSha) {
+    throw "参数冲突：-PortableZipPath 与 -PortableSha256 互斥，请仅指定其中之一。"
+}
+if (-not $HasSetupPath -and -not $HasSetupSha) {
+    throw "缺少安装包校验来源：请提供 -SetupExePath（本地安装包路径）或 -SetupSha256（权威 64 位 SHA-256）。"
+}
+if (-not $HasPortablePath -and -not $HasPortableSha) {
+    throw "缺少便携包校验来源：请提供 -PortableZipPath（本地便携包路径）或 -PortableSha256（权威 64 位 SHA-256）。"
+}
+
+if ($HasSetupPath) {
     if (-not (Test-Path -LiteralPath $SetupExePath)) {
         throw "找不到安装包文件: $SetupExePath"
     }
     $SetupSha256 = (Get-FileHash -LiteralPath $SetupExePath -Algorithm SHA256).Hash.ToUpperInvariant()
+} else {
+    $SetupSha256 = $SetupSha256.Trim()
 }
-if (-not [string]::IsNullOrWhiteSpace($PortableZipPath)) {
+
+if ($HasPortablePath) {
     if (-not (Test-Path -LiteralPath $PortableZipPath)) {
         throw "找不到便携包文件: $PortableZipPath"
     }
     $PortableSha256 = (Get-FileHash -LiteralPath $PortableZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+} else {
+    $PortableSha256 = $PortableSha256.Trim()
 }
 
 Assert-Sha256Hex -Value $SetupSha256 -Label "SetupSha256"
 Assert-Sha256Hex -Value $PortableSha256 -Label "PortableSha256"
+
+if (-not $HasSetupPath -and -not $HasPortablePath) {
+    Write-Host "[INFO] 纯权威 SHA-256 零重编模式：跳过本地二进制读取，直接以权威哈希更新 $Tag 清单。" -ForegroundColor Cyan
+}
 
 $SetupSha256Upper    = $SetupSha256.ToUpperInvariant()
 $PortableSha256Lower = $PortableSha256.ToLowerInvariant()

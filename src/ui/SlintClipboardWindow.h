@@ -23,6 +23,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -79,6 +80,22 @@ public:
     /// 获取 Slint 运行时遥测快照 JSON（供 A/B 性能对比基准实测）
     std::string getDiagnosticsJson() const;
 
+    /// 解耦回调：宿主由 main.cpp 接线至截图标注插件（零跨插件 include 依赖，严守架构边界）
+    using EditImageCallback = std::function<void(
+        const std::wstring& imagePath,
+        const std::string& sourceApp,
+        const std::string& windowTitle)>;
+    using HasImageSidecarCallback = std::function<bool(const std::filesystem::path& imagePath)>;
+
+    void setEditImageCallback(EditImageCallback cb) {
+        std::lock_guard<std::mutex> lock(m_sidecarCbMutex);
+        m_editImageCallback = std::move(cb);
+    }
+    void setHasImageSidecarCallback(HasImageSidecarCallback cb) {
+        std::lock_guard<std::mutex> lock(m_sidecarCbMutex);
+        m_hasImageSidecarCallback = std::move(cb);
+    }
+
 private:
     SlintClipboardWindow() = default;
     ~SlintClipboardWindow() override;
@@ -118,6 +135,7 @@ private:
     void pushTrashQueryAsync(const std::string& query, uint64_t reqSeq);
     void pushUndoToastIfTrashed(const std::vector<uint64_t>& trashedIds);
     void pushIncrementalAppMeta(const std::vector<std::string>& rawSourceApps, size_t maxMissingExtractPerCall = 0);
+    void probeImageSidecarAsync(uint64_t itemId);
 
     void installForegroundTracker();
     void uninstallForegroundTracker();
@@ -207,6 +225,12 @@ private:
     PTP_TIMER m_thumbTrimTimer = nullptr;
     PTP_TIMER m_purgeTimer = nullptr;
     PTP_TIMER m_pasteTopmostTimer = nullptr;
+
+    mutable std::mutex m_sidecarCbMutex;
+    EditImageCallback m_editImageCallback;
+    HasImageSidecarCallback m_hasImageSidecarCallback;
+    std::atomic<uint64_t> m_sidecarProbeEpoch{0};
+    tools3000::core::ReapableThreadSlot m_sidecarProbeThread;
 };
 
 }  // namespace tools3000::ui

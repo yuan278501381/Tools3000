@@ -40,7 +40,9 @@ public:
                                const CaptureRegion& pinScreenRect,
                                EditPinnedMarkupCallback onFinished);
     bool isEditingPinned() const noexcept {
-        return static_cast<bool>(m_editPinnedCallback) || static_cast<bool>(m_editPinnedMarkupCallback);
+        return static_cast<bool>(m_editPinnedCallback) ||
+               static_cast<bool>(m_editPinnedMarkupCallback) ||
+               m_editSidecarStandalone;
     }
     /// 获取最近一次贴图二次标注确认时的最终屏幕几何（含 Alt+拖移与局部裁切）
     CaptureRegion lastEditPinnedScreenRect() const noexcept { return m_lastEditPinnedScreenRect; }
@@ -53,6 +55,15 @@ public:
     bool startEditHistoryImage(
         const cv::Mat& image,
         const CaptureRegion& region,
+        const std::string& sourceApp = "",
+        const std::string& windowTitle = "");
+    /// 统一非破坏性 Sidecar 再编辑入口（自动探测矢量图层，普通尺寸走透明非模态编辑器，超单屏自动切长画布）
+    bool startEditImageWithSidecar(
+        const cv::Mat& image,
+        const std::string& sourceApp = "",
+        const std::string& windowTitle = "");
+    bool startEditImageFileWithSidecar(
+        const std::wstring& imagePath,
         const std::string& sourceApp = "",
         const std::string& windowTitle = "");
     bool isLongImageEditing() const noexcept { return m_state.isLongImageMode(); }
@@ -113,6 +124,7 @@ private:
     std::function<void()> m_closedCallback;
     std::function<void(const cv::Mat& newImage)> m_editPinnedCallback;
     EditPinnedMarkupCallback m_editPinnedMarkupCallback;
+    bool m_editSidecarStandalone = false;
     cv::Mat m_editPinnedOriginalCleanBase;
     cv::Rect m_editPinnedInitialRect{};
     CaptureRegion m_lastEditPinnedScreenRect{};

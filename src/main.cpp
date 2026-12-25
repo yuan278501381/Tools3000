@@ -28,6 +28,7 @@
 #include "core/utils/DWriteFontUtils.h"
 #include "core/backup/ConfigBackupService.h"
 #include "core/hotkey/SharedInputCoherence.h"
+#include "core/utils/AutoThemeScheduler.h"
 #include "core/utils/SystemResourceProfile.h"
 #include <objbase.h>
 #include <psapi.h>
@@ -318,6 +319,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
             hotkeyMgr.setFullscreenSuspendScope(desiredFullscreenScope);
         }
     }
+    tools3000::keyboard_remapper::KeyboardRemapper::instance().setFullscreenSuspended(suspendHotkeysByFullscreen);
     if ((suspendHotkeysByFullscreen && !wasFullscreenSuspended) ||
         (fgExcludedGlobally && !prevGloballyExcluded)) {
         tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
@@ -2200,6 +2202,7 @@ void initializeSubsystems(HWND hwnd) {
         }
         hkMgr.syncPerHotkeyExcludedAppsFromConfig();
         hkMgr.syncUserFullscreenExemptFromConfig();
+        hkMgr.syncForceHookHotkeysFromConfig();
         if (HWND initFg = GetForegroundWindow()) {
             hkMgr.updateForegroundProcess(tools3000::core::WinUtils::getProcessNameFromWindow(initFg));
         }
@@ -2354,12 +2357,17 @@ void initializeSubsystems(HWND hwnd) {
                         }
                         syncForegroundFullscreenState(true);
                     });
+                } else if (e.key == "/hotkeys/forceHookHotkeys") {
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                        tools3000::core::HotkeyManager::instance().syncForceHookHotkeysFromConfig();
+                    });
                 } else if (e.key == "*") {
                     tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
                         auto& hkMgr = tools3000::core::HotkeyManager::instance();
                         const auto prevExcluded = hkMgr.getGlobalExcludedApps();
                         hkMgr.syncGlobalExcludedAppsFromConfig();
                         hkMgr.syncUserFullscreenExemptFromConfig();
+                        hkMgr.syncForceHookHotkeysFromConfig();
                         const auto nextExcluded = hkMgr.getGlobalExcludedApps();
                         syncForegroundFullscreenState(true);
                         if (nextExcluded != prevExcluded) {
@@ -4091,14 +4099,16 @@ void initializeSubsystems(HWND hwnd) {
             return true;
         }
         auto& kh = tools3000::core::KeyboardHook::instance();
-        if (!kh.isFullscreenSuspended() && !kh.isRemoteSuspended() &&
+        if (!kh.isRemoteSuspended() &&
             !g_foregroundGloballyExcluded.load(std::memory_order_acquire) &&
             !kh.isAnyCaptureOverlayVisible() && !kh.isNativeCaptureActive()) {
-            if (tools3000::clipboard::ClipboardManager::instance().handlePasteQueueLowLevelKey(data, wp)) {
+            const bool fsSuspended = kh.isFullscreenSuspended();
+            if (!fsSuspended &&
+                tools3000::clipboard::ClipboardManager::instance().handlePasteQueueLowLevelKey(data, wp)) {
                 return true;
             }
             auto& remapper = tools3000::keyboard_remapper::KeyboardRemapper::instance();
-            if (remapper.isEnabled()) {
+            if (remapper.isEnabled() && (!fsSuspended || remapper.hasFullscreenAllowedRules())) {
                 return remapper.handleLowLevelKey(data, wp);
             }
         }
@@ -5214,6 +5224,25 @@ void initializeSubsystems(HWND hwnd) {
     // 8. 按硬件分层资源治理预算决定启动期预热策略：
     //    - GPUI 宿主窗口保持按需懒拉起，静默冷启动 0 冗余 UI 进程；
     //    - 历史剪贴板原生 Slint 面板仅在其功能总开关启用时，按内存/盘符(SSD vs HDD)/OS 三维画像错峰低优预热，绝不触碰搜索服务。
+    tools3000::ui::SlintClipboardWindow::instance().setHasImageSidecarCallback(
+        [](const std::filesystem::path& imagePath) -> bool {
+            if (imagePath.empty()) return false;
+            const auto res = tools3000::core::MessageBridge::instance().invokeHandler(
+                "capture.hasImageSidecar",
+                {{"path", tools3000::core::WinUtils::wstringToUtf8(imagePath.wstring())}});
+            return res.is_object() && res.value("hasSidecar", false);
+        });
+    tools3000::ui::SlintClipboardWindow::instance().setEditImageCallback(
+        [](const std::wstring& imagePath, const std::string& sourceApp, const std::string& windowTitle) {
+            if (imagePath.empty()) return;
+            (void)tools3000::core::MessageBridge::instance().invokeHandler(
+                "capture.editImageWithSidecar",
+                {
+                    {"path", tools3000::core::WinUtils::wstringToUtf8(imagePath)},
+                    {"sourceApp", sourceApp},
+                    {"windowTitle", windowTitle}
+                });
+        });
     tools3000::ui::SlintClipboardWindow::instance().scheduleStartupWarmupIfEnabled();
     // Debug/console startup still follows the on-demand service contract.
     // Only an explicit request to open Search may count as user activation.
@@ -5333,6 +5362,7 @@ void initializeSubsystems(HWND hwnd) {
     // 9. 更新检查与升级后离线更新日志（What's New）状态初始化：
     //    全新安装静默锚定当前版本绝不弹窗，仅真实跨版升级后按偏好准备展示。
     tools3000::core::UpdateChecker::instance().initializeStartupChangelogState();
+    tools3000::core::AutoThemeScheduler::instance().initialize();
     tools3000::core::UpdateChecker::instance().setExitForUpdateCallback([hwnd]() {
         tools3000::core::MainThreadDispatcher::instance().post([hwnd]() {
             if (hwnd && IsWindow(hwnd)) {
@@ -5371,6 +5401,7 @@ void initializeSubsystems(HWND hwnd) {
 void shutdownSubsystems() {
     const bool osShutdown =
         tools3000::core::ProcessShutdownCoordinator::instance().isOsShutdownInProgress();
+    tools3000::core::AutoThemeScheduler::instance().shutdown();
     tools3000::core::ConfigDomainSyncBridge::instance().stop();
     tools3000::core::WinUtils::setQuietIdleTrimTrigger(nullptr);
     if (g_hostThemeSubId != 0) {
@@ -5687,6 +5718,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         }
         if (wParam == TIMER_ID_FULLSCREEN_GUARD) {
             syncForegroundFullscreenState(false);
+            tools3000::core::AutoThemeScheduler::instance().onHeartbeatTick();
             if ((++g_fullscreenGuardTickCounter % 5u) == 0u) {
                 maybeRunIdleMemoryWatermarkTrim(hwnd);
             }
@@ -6000,6 +6032,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             tools3000::core::WinUtils::trimWorkingSet();
         } else if (tools3000::core::SystemPowerPolicy::isPowerResumeEvent(powerEvent)) {
             LOG_INFO("检测到系统从休眠或睡眠中唤醒 (0x{:X})，防御性重置输入拦截状态", wParam);
+            tools3000::core::AutoThemeScheduler::instance().onPowerResume();
             // 延迟 20 秒等待 Wi-Fi / DHCP 网络恢复就绪后再静默检查更新与补拉失败下载
             g_pendingUpdateCheckFromResume = true;
             SetTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK,

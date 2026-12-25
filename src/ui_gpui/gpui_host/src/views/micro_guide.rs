@@ -87,6 +87,7 @@ impl MicroGuideStore {
     }
 
     /// 序列化为与 C++ `MicroGuideState.h` 100% 同构的 JSON 对象
+    #[cfg(test)]
     pub fn to_json(&self) -> Value {
         let mut map = serde_json::Map::new();
         let mut keys: Vec<&String> = self.entries.keys().collect();
@@ -175,22 +176,6 @@ pub fn persist_micro_guide_tip(window_name: &'static str, tip_id: &str, store: &
         json!({
             "key": format!("{MICRO_GUIDES_CONFIG_KEY}/{}", tip_id.trim()),
             "value": entry.to_json(),
-        }),
-    );
-}
-
-/// 异步写回整棵 `/onboarding/microGuides` 节点（供后续批量迁移/导入工具复用）
-#[allow(dead_code)]
-pub fn persist_micro_guides(window_name: &'static str, store: &MicroGuideStore) {
-    if !is_ipc_connected() {
-        return;
-    }
-    call_rpc_fire_and_forget(
-        window_name,
-        "config.set",
-        json!({
-            "key": MICRO_GUIDES_CONFIG_KEY,
-            "value": store.to_json(),
         }),
     );
 }

@@ -196,6 +196,11 @@ inline void registerFeedbackMediaRpcHandlers(FeedbackPickMediaFilesFn pickMediaF
         in.screenshotDataUri = detail::feedbackJsonStringOr(params, "screenshotDataUri");
         detail::populateFeedbackMediaAttachments(params, in);
         const auto res = FeedbackDiagnosticService::submitFeedback(in);
+        if (res.ok && WinUtils::toLower(in.feedbackType) == "bug") {
+            const auto nowUnix = static_cast<int64_t>(
+                std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+            ConfigManager::instance().set("/feedback/lastBugSubmitUnix", nowUnix);
+        }
         return {
             {"ok", res.ok},
             {"mode", res.mode},

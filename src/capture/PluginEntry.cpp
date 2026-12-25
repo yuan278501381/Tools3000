@@ -25,6 +25,7 @@
 #include "capture/ScreenCapture.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/ScreenRecorder.h"
+#include "capture/CaptureRpcHelpers.h"
 #include "capture/RecordEncoderPolicy.h"
 #include "capture/WgcWindowCaptureBackend.h"
 #include "capture/RecordingEnvironmentGuard.h"
@@ -43,6 +44,7 @@
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinImageContextMenu.h"
 #include "capture/CaptureOverlay.h"
+#include "capture/MarkupSidecarStore.h"
 #include "capture/CaptureHistory.h"
 #include "capture/OcrPresentationCoordinator.h"
 #include "capture/RegionWorkflowBridge.h"
@@ -2419,36 +2421,14 @@ public:
             return {{"success", true}, {"mode", modeStr}};
         });
 
+        mb.registerHandler("recording.getEncoderCapabilities", [](const nlohmann::json&) -> nlohmann::json {
+            return tools3000::capture::rpc_helpers::serializeEncoderCapabilities(
+                tools3000::capture::ScreenRecorder::encoderCapabilities());
+        });
+
         mb.registerHandler("recording.getCapabilities", [](const nlohmann::json&) -> nlohmann::json {
-            const auto capabilities = tools3000::capture::ScreenRecorder::capabilities();
-            nlohmann::json backends = nlohmann::json::array();
-            for (const auto& backend : capabilities.captureBackends) {
-                backends.push_back({
-                    {"id", backend.id}, {"name", backend.name},
-                    {"available", backend.available}, {"accelerated", backend.accelerated},
-                    {"unavailableReason", backend.unavailableReason}
-                });
-            }
-            nlohmann::json encoders = nlohmann::json::array();
-            for (const auto& encoder : capabilities.encoders) {
-                encoders.push_back({
-                    {"format", encoder.format}, {"name", encoder.name},
-                    {"hardware", encoder.hardware}
-                });
-            }
-            nlohmann::json audioDevices = nlohmann::json::array();
-            for (const auto& device : capabilities.audioDevices) {
-                audioDevices.push_back({
-                    {"id", device.id}, {"name", device.name},
-                    {"systemAudio", device.systemAudio},
-                    {"defaultDevice", device.defaultDevice}
-                });
-            }
-            return {
-                {"captureBackends", std::move(backends)},
-                {"encoders", std::move(encoders)},
-                {"audioDevices", std::move(audioDevices)}
-            };
+            return tools3000::capture::rpc_helpers::serializeRecordingCapabilities(
+                tools3000::capture::ScreenRecorder::capabilities());
         });
 
         mb.registerHandler("recording.updateSettings", [](const nlohmann::json& params) -> nlohmann::json {
@@ -4709,8 +4689,27 @@ public:
             });
         });
 
+        mb.registerHandler("capture.hasImageSidecar", [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string p = params.value("path", std::string{});
+            const bool ok = !p.empty() && tools3000::capture::MarkupSidecarStore::hasSidecarForImageFile(
+                std::filesystem::path(tools3000::core::WinUtils::utf8ToWstring(p)));
+            return {{"success", true}, {"hasSidecar", ok}};
+        });
+        mb.registerHandler("capture.editImageWithSidecar", [callOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            const std::string p = params.value("path", std::string{});
+            if (p.empty()) return {{"success", false}, {"error", "image path is required"}};
+            const std::wstring wp = tools3000::core::WinUtils::utf8ToWstring(p);
+            const std::string app = params.value("sourceApp", std::string{});
+            const std::string title = params.value("windowTitle", std::string{});
+            return callOnUiThread([wp, app, title]() -> nlohmann::json {
+                return {{"success", tools3000::capture::CaptureOverlay::instance().startEditImageFileWithSidecar(wp, app, title)}};
+            });
+        });
+
         for (const char* asyncMethod : {
                  "recording.getCapabilities",
+                 "recording.getEncoderCapabilities",
+                 "capture.hasImageSidecar",
                  "ocr.recognizeImageFile",
                  "ocr.importOfflinePack",
                  "ocr.rescanModels",

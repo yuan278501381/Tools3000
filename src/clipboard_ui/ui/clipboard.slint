@@ -137,6 +137,9 @@ export component ClipboardPopupWindow inherits Window {
     in-out property <image> detail-preview-image;
     in-out property <bool> detail-has-preview-image: false;
     in-out property <string> detail-image-meta-badge: "";
+    in-out property <bool> detail-image-has-sidecar: false;
+    in-out property <string> detail-editable-layers-badge: "Editable Layers";
+    in-out property <string> detail-reannotate-image-label: "Re-annotate";
     in-out property <string> detail-pin-image-label: "Pin (F3)";
     in-out property <color> detail-color-swatch: #3b82f6;
     in-out property <string> detail-color-hex: "";
@@ -244,6 +247,7 @@ export component ClipboardPopupWindow inherits Window {
     callback detail-pin-image(bool, bool);
     callback detail-open-viewer();
     callback detail-save-image-as();
+    callback detail-edit-image();
     callback detail-toggle-pin();
     callback detail-delete();
     callback detail-copy-color(string);
@@ -2303,6 +2307,9 @@ export component ClipboardPopupWindow inherits Window {
                         preview-image: root.detail-preview-image;
                         has-preview-image: root.detail-has-preview-image;
                         image-meta-badge: root.detail-image-meta-badge;
+                        image-has-sidecar: root.detail-image-has-sidecar;
+                        editable-layers-badge: root.detail-editable-layers-badge;
+                        reannotate-image-btn-label: root.detail-reannotate-image-label;
                         pin-image-btn-label: root.detail-pin-image-label;
                         color-swatch: root.detail-color-swatch;
                         color-hex: root.detail-color-hex;
@@ -2326,6 +2333,7 @@ export component ClipboardPopupWindow inherits Window {
                         pin-image-clicked(ocr, tr) => { root.detail-pin-image(ocr, tr); }
                         open-viewer-clicked => { root.detail-open-viewer(); }
                         save-image-as-clicked => { root.detail-save-image-as(); }
+                        edit-image-clicked => { root.detail-edit-image(); }
                         toggle-pin-clicked => { root.detail-toggle-pin(); }
                         delete-clicked => { root.detail-delete(); }
                         restore-clicked => { root.trash-restore-active(); }

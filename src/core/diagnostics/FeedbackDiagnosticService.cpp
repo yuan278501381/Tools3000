@@ -449,6 +449,15 @@ json collectSanitizedEnvironmentSnapshot() {
     auto& cfg = ConfigManager::instance();
     const std::string cfgLang = cfg.get<std::string>("/general/language", "auto");
     const std::string effectiveLocale = resolveEffectiveSupportedLocale(cfgLang);
+    std::string activeCustomLangPack;
+    if (const std::string activePackId = UiI18n::getActiveCustomPackId(); !activePackId.empty()) {
+        UiLanguage matchedOfficial = UiLanguage::EnUS;
+        if (UiI18n::tryParseOfficialLanguageTag(activePackId, matchedOfficial)) {
+            activeCustomLangPack = UiI18n::toCanonicalTag(matchedOfficial);
+        } else {
+            activeCustomLangPack = "custom:" + activePackId;
+        }
+    }
 
     size_t hotkeyTotal = 0;
     size_t hotkeyConflicts = 0;
@@ -457,8 +466,14 @@ json collectSanitizedEnvironmentSnapshot() {
         if (hk.conflict) ++hotkeyConflicts;
     }
 
-    return {
-        {"appVersion", tools3000::version::string()},
+    const std::string appVer = UpdateChecker::currentVersion();
+    const bool isPreRel = UpdateChecker::isPreReleaseVersion(appVer);
+    const bool receiveBeta = cfg.get<bool>("/general/receiveBetaUpdates", false);
+
+    json snapshot = {
+        {"appVersion", appVer},
+        {"updateChannel", receiveBeta ? "beta" : "stable"},
+        {"isPreRelease", isPreRel},
         {"arch", arch},
         {"portableMode", UpdateChecker::isPortableDirectory(WinUtils::getExeDirectory())},
         {"elevated", WinUtils::isCurrentProcessElevated()},
@@ -471,6 +486,10 @@ json collectSanitizedEnvironmentSnapshot() {
         {"hotkeys", {{"total", hotkeyTotal}, {"conflicts", hotkeyConflicts}}},
         {"hostMemoryMb", {{"workingSet", wsMb}, {"private", privMb}}}
     };
+    if (!activeCustomLangPack.empty()) {
+        snapshot["activeCustomLanguagePack"] = std::move(activeCustomLangPack);
+    }
+    return snapshot;
 }
 
 // 轻量零依赖标准 ZIP 写入器 (STORE + zlib crc32)
@@ -1422,9 +1441,20 @@ FeedbackBundlePreview FeedbackDiagnosticService::buildDiagnosticPreview(
     // 预填 GitHub Issue URL（严格保尾部最新日志、独立提纯报错、闭合 Markdown 块，并附 8 语种 Ctrl+V 粘贴引导）
     const std::string issueTitle = WinUtils::sanitizeUtf8(
         "[" + typeTag + "] " + (input.title.empty() ? "Feedback" : input.title));
-    const std::string labelParam =
+    std::vector<std::string> issueLabels;
+    issueLabels.push_back(
         (input.feedbackType == "feature") ? "enhancement" :
-        (input.feedbackType == "performance") ? "performance" : "bug";
+        (input.feedbackType == "performance") ? "performance" : "bug");
+    if (preview.environment.value("isPreRelease", false)) {
+        if (std::find(issueLabels.begin(), issueLabels.end(), "beta") == issueLabels.end()) {
+            issueLabels.push_back("beta");
+        }
+    }
+    std::string labelParam;
+    for (size_t i = 0; i < issueLabels.size(); ++i) {
+        if (i > 0) labelParam.push_back(',');
+        labelParam += issueLabels[i];
+    }
     const std::string urlPrefix = std::string(kGitHubIssuesNewUrl) +
         "?labels=" + urlEncodeComponent(labelParam) +
         "&title=" + urlEncodeComponent(WinUtils::truncateUtf8Head(issueTitle, 180)) +

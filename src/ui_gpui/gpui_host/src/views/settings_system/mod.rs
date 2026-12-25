@@ -58,14 +58,22 @@ pub(in self) use crate::ui_primitives::{
 pub(in self) use crate::window_shell::current_working_set_mb;
 
 mod about;
+mod auto_theme;
 mod backup;
 mod backup_page;
 mod backup_sync;
+mod contextual_hotkeys_catalog;
+mod custom_lang_banner;
 mod drop_bridge;
 mod general;
+mod hotkey_conflict_ui;
 mod hotkeys;
+mod nav_return_stack;
 mod performance;
 mod plugins;
+mod seasonal;
+mod star_prompt;
+mod update_channel;
 mod workflows;
 mod workflows_drag;
 mod workflows_modal;
@@ -73,6 +81,10 @@ mod workflows_picker;
 mod workflows_script;
 mod workflows_superpanel;
 pub(crate) use backup_sync::format_utc_iso_or_http_to_local;
+pub(in crate::views::settings_view) use star_prompt::STAR_PROMPT_UI_KEY;
+pub(in crate::views::settings_view) use update_channel::{
+    beta_capsule_badge, is_current_runtime_prerelease, lucide_flask_conical_icon,
+};
 pub(in crate::views::settings_view) use workflows_script::WorkflowScriptUiState;
 pub(in crate::views::settings_view) use workflows_superpanel::parse_superpanel_builtins_state;
 

@@ -1992,5 +1992,16 @@
   "Toggle Desktop Icons": "Przełącz ikony pulpitu",
   "Double-click empty desktop space to hide or show desktop icons": "Kliknij dwukrotnie lewym przyciskiem pusty obszar pulpitu Windows, aby ukryć lub pokazać ikony",
   "Show Desktop (Double-Click)": "Pokaż pulpit (dwuklik)",
-  "Double-click empty taskbar space to show or restore desktop": "Kliknij dwukrotnie lewym przyciskiem pusty obszar paska zadań Windows, aby pokazać lub przywrócić pulpit"
+  "Double-click empty taskbar space to show or restore desktop": "Kliknij dwukrotnie lewym przyciskiem pusty obszar paska zadań Windows, aby pokazać lub przywrócić pulpit",
+  "绘图标注||Annotate": "Adnotacje",
+  "Effects & edits": "Efekty i edycja",
+  "Capture & share": "Przechwytywanie i eksport",
+  " - Update ready to install": " — Aktualizacja gotowa do instalacji",
+  " - Update available": " — Dostępna aktualizacja",
+  " - Update {0} ready to install": " — Aktualizacja {0} gotowa do instalacji",
+  " - Update {0} available": " — Dostępna aktualizacja {0}",
+  " - Gesture Paused": " — Gesty wstrzymane",
+  "Editable vector layers restored · Drag edges to expand canvas": "Przywrócono edytowalne warstwy wektorowe · Przeciągnij krawędzie, aby powiększyć płótno",
+  "Modeless Annotate · Drag edges to expand canvas": "Adnotacja niemodalna · Przeciągnij krawędzie, aby powiększyć płótno",
+  "Failed to load image; please check if the file exists": "Nie udało się wczytać obrazu; sprawdź, czy plik istnieje"
 }

@@ -1331,22 +1331,22 @@ TEST(PathMemoryManagerTest, AutoSwitchAndDirectTypeSettingsPersist) {
     auto& mgr = tools3000::dialog::PathMemoryManager::instance();
     mgr.loadConfig();
     EXPECT_TRUE(mgr.isAutoSwitchEnabled());
-    EXPECT_TRUE(mgr.isDirectTypeInDialogEnabled());
+    EXPECT_FALSE(mgr.isDirectTypeInDialogEnabled());
     EXPECT_FALSE(mgr.isDirectTypeInExplorerEnabled());
 
     mgr.setAutoSwitchEnabled(false);
-    mgr.setDirectTypeInDialogEnabled(false);
+    mgr.setDirectTypeInDialogEnabled(true);
     mgr.setDirectTypeInExplorerEnabled(true);
     EXPECT_TRUE(cfg.flush());
 
     mgr.loadConfig();
     EXPECT_FALSE(mgr.isAutoSwitchEnabled());
-    EXPECT_FALSE(mgr.isDirectTypeInDialogEnabled());
+    EXPECT_TRUE(mgr.isDirectTypeInDialogEnabled());
     EXPECT_TRUE(mgr.isDirectTypeInExplorerEnabled());
 
     // 恢复原状态并清理临时配置
     mgr.setAutoSwitchEnabled(true);
-    mgr.setDirectTypeInDialogEnabled(true);
+    mgr.setDirectTypeInDialogEnabled(false);
     mgr.setDirectTypeInExplorerEnabled(false);
     cfg.shutdown();
     if (!prevPath.empty()) {

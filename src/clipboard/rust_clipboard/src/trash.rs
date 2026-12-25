@@ -9,7 +9,7 @@
 //   4. 还原时若主列表已存在同 content_hash 活跃条目，智能去重合并非空备注/置顶/分组并浮顶，不生脏副本。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use crate::model::{now_epoch_ms, push_json_str, ClipboardEntry};
+use crate::model::{now_epoch_ms, ClipboardEntry};
 use crate::storage::gc_unreferenced_blobs;
 use crate::store::{
     entry_has_blob, monotonic_now_ms, sort_entries, StoreInner,
@@ -680,13 +680,6 @@ pub fn empty_trash_query_json(retention_days: u32, max_items: usize) -> String {
     out.push_str(",\"maxItems\":");
     out.push_str(&max_items.to_string());
     out.push_str(",\"items\":[]}");
-    out
-}
-
-#[allow(dead_code)]
-pub fn escape_json_str(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    push_json_str(raw, &mut out);
     out
 }
 

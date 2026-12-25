@@ -121,8 +121,15 @@ public:
     /// independently of the 4h check cooldown, then performs a regular cooldown-gated check.
     void onPeriodicTick(bool isSystemResume = false);
 
-    /// Immediately reacts when user toggles auto-check or auto-download in Settings.
-    void onSettingsChanged(bool checkUpdatesEnabled, bool autoDownloadEnabled);
+    /// Immediately reacts when user toggles auto-check, auto-download, or Beta channel in Settings.
+    void onSettingsChanged(
+        bool checkUpdatesEnabled,
+        bool autoDownloadEnabled,
+        bool channelChanged = false);
+
+    /// Resolves the newest pre-upgrade backup directory under %LOCALAPPDATA%/Tools3000/backups,
+    /// falling back to the backups directory itself.
+    static std::filesystem::path resolveLatestPreUpgradeBackupDir();
 
     /// Returns a JSON snapshot string of the latest update & download state.
     std::string getStateJsonString() const;
@@ -182,7 +189,8 @@ public:
         std::string_view lastPingWeek,
         std::string_view lastPingMonth,
         std::string_view lastPingDayVersion = {},
-        std::string_view osPrimaryLang = {});
+        std::string_view osPrimaryLang = {},
+        bool receiveBetaUpdates = false);
     static std::string classifyDiskTopology(bool hasSsd, bool hasHdd);
     static std::string classifyMonitorCountBucket(int monitorCount);
     static std::string classifyDpiScaleBucket(int maxDpiPercent);
@@ -333,6 +341,11 @@ private:
         bool manualUpgradeRecommended = false;
         std::string blockedLatestVersion;
         std::string blockedLatestReleaseUrl;
+        bool rolloutActive = false;
+        int rolloutPercent = 0;
+        bool rolloutHalted = false;
+        std::string stableLatestVersion;
+        std::string stableReleaseUrl;
     };
 
     UpdateChecker() = default;
@@ -358,6 +371,20 @@ private:
         std::stop_token stopToken,
         std::mutex& reqMutex,
         void*& activeReqSlot);
+    static void ensureManifestWithTestHooks(
+        struct AuthoritativeManifestState& state,
+        std::string_view officialChecksumUrl,
+        std::string_view targetVersion,
+        std::string_view assetName,
+        bool mirrorEnabled,
+        bool preferMirrorFirst,
+        std::stop_token stopToken,
+        std::mutex& reqMutex,
+        void*& activeReqSlot);
+    std::string buildStateJsonStringLocked(
+        bool& outReadyToInstall,
+        bool& outDismissed,
+        bool& outBadgeVisible) const;
     void workerMain(std::stop_token stopToken, bool autoDownloadIfAvailable, bool isForcedCheck);
     void sendDecoupledMonthlyInsights(std::stop_token stopToken, const UtcCalendarBuckets& todayBuckets);
     void downloadWorkerMain(std::stop_token stopToken, bool isAutoTriggered, bool shadowSupersede);
