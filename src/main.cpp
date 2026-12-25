@@ -3216,8 +3216,7 @@ void initializeSubsystems(HWND hwnd) {
         if (!std::filesystem::exists(target, ec)) {
             std::filesystem::create_directories(target, ec);
         }
-        const HINSTANCE hInst = ShellExecuteW(nullptr, L"open", target.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        const bool ok = reinterpret_cast<INT_PTR>(hInst) > 32;
+        const bool ok = tools3000::core::WinUtils::openDirectory(target.wstring());
         return {{"success", ok}, {"path", tools3000::core::WinUtils::wstringToUtf8(target.wstring())}};
     });
 

@@ -13,6 +13,7 @@
 
 pub mod ai_panel;
 mod attachments;
+pub mod backup_export;
 pub mod detail_pane;
 pub mod layout_state;
 pub mod ledger_view;
@@ -47,7 +48,7 @@ use tools3000_todo_engine::import_export::{
     DetectedMicrosoftTodoDb, ImportSummary,
 };
 use tools3000_todo_engine::{
-    export_list_to_plain_text, export_list_to_printable_html, export_to_markdown,
+    export_list_to_plain_text, export_list_to_printable_html,
     normalize_line_breaks, now_unix_ms, today_iso_date, DueUrgency, RecurrenceRule, TodoList,
     TodoSortBy, TodoStore, TodoTask, LIST_ALL, LIST_ASSIGNED, LIST_ATTENTION, LIST_COMPLETED,
     LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
@@ -155,6 +156,7 @@ pub(super) enum ActivePopover {
     Assignee,
     MoveToList,
     ListMoreMenu,
+    BackupMenu,
     SidebarListMenu {
         list_id: String,
         list_name: String,
@@ -196,6 +198,7 @@ pub struct TodoAppView {
     pub(super) selected_task_id: Option<String>,
     pub(super) show_completed: bool,
     pub(super) status_notice: Option<String>,
+    pub(super) last_exported_md_path: Option<PathBuf>,
 
     // 保持在顶部（画中画专注微窗）状态、覆盖式导航抽屉、三栏弹性宽度与几何记忆
     pub(super) compact_topmost: bool,
@@ -888,6 +891,7 @@ impl TodoAppView {
             selected_task_id,
             show_completed: false,
             status_notice: None,
+            last_exported_md_path: None,
             compact_topmost: false,
             sidebar_drawer_open: false,
             layout_widths: TodoLayoutWidths::load_from_default_path(),
@@ -4180,6 +4184,8 @@ impl Render for TodoAppView {
                                 hdr.child(flat_divider(pal))
                             }),
                     )
+                    // 置顶微窗模式下的导出直达提示条
+                    .children(self.render_compact_export_notice_bar(pal, cx))
                     // Microsoft To Do 导入内嵌面板（对称外边距包裹，杜绝右侧超宽与底部截断）
                     .when(self.import_panel_open, |col| {
                         col.child(
@@ -4681,6 +4687,7 @@ impl Render for TodoAppView {
                                                         .text_color(pal.text_secondary),
                                                 ),
                                             )
+                                            .child(self.render_topbar_backup_button_compact(pal, cx))
                                         })
                                         .when(!use_drawer_nav, |row| {
                                             row.child(
@@ -4723,51 +4730,7 @@ impl Render for TodoAppView {
                                                         .child(i18n::tr_zh("导入待办")),
                                                 ),
                                             )
-                                            .child(
-                                                titlebar_clickable(
-                                                    h_dir()
-                                                        .id("todo-top-export-md")
-                                                        .h(crate::typography::spx(BTN_H_COMPACT))
-                                                        .px(crate::typography::spx(9.0))
-                                                        .rounded(px(R_CONTROL))
-                                                        .gap(px(5.0))
-                                                        .items_center()
-                                                        .cursor_pointer()
-                                                        .hover(|s| s.bg(pal.wash_strong)),
-                                                )
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    let md =
-                                                        export_to_markdown(this.store.database());
-                                                    let path = TodoStore::default_data_dir().join(
-                                                        format!(
-                                                            "todo_export_{}.md",
-                                                            today_iso_date()
-                                                        ),
-                                                    );
-                                                    if std::fs::write(&path, md).is_ok() {
-                                                        let p = path.display().to_string();
-                                                        this.status_notice =
-                                                            Some(i18n::tr_zh_fmt_str(
-                                                                "已导出全库至 {{path}}",
-                                                                &[("path", p.as_str())],
-                                                            ));
-                                                    }
-                                                    cx.notify();
-                                                }))
-                                                .child(
-                                                    lucide_svg("upload", 13.5)
-                                                        .flex_shrink_0()
-                                                        .text_color(pal.text_secondary),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_primary)
-                                                        .whitespace_nowrap()
-                                                        .child(i18n::tr_zh("备份")),
-                                                ),
-                                            )
+                                            .child(self.render_topbar_backup_button(pal, cx))
                                         })
                                         .child(
                                             titlebar_clickable(
@@ -4968,7 +4931,8 @@ impl Render for TodoAppView {
                                                 .text_color(pal.text_secondary)
                                                 .truncate()
                                                 .child(status_summary_text),
-                                        ),
+                                        )
+                                        .children(self.render_status_export_actions(pal, cx)),
                                 )
                                 .when(!use_drawer_nav, |bar| {
                                     bar.child(

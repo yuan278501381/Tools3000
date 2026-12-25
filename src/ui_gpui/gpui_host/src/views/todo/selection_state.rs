@@ -772,6 +772,7 @@ mod tests {
 
         assert!(!is_task_bound_popover(&ActivePopover::None));
         assert!(!is_task_bound_popover(&ActivePopover::ListMoreMenu));
+        assert!(!is_task_bound_popover(&ActivePopover::BackupMenu));
         assert!(!is_task_bound_popover(&ActivePopover::SidebarListMenu {
             list_id: "l1".to_string(),
             list_name: "清单".to_string(),

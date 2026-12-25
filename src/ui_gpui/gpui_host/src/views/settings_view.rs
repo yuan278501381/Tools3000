@@ -47,7 +47,7 @@ use tools3000_settings_model::{
 };
 use tools3000_todo_engine::{
     detect_microsoft_todo_local_dbs, import_from_file, import_from_microsoft_todo_sqlite,
-    today_iso_date, DetectedMicrosoftTodoDb, QuickAddParams, TodoStore, LIST_MY_DAY,
+    today_iso_date, DetectedMicrosoftTodoDb, TodoStore,
 };
 
 use crate::assets_icons::{lucide_svg, nav_icon_name};
@@ -940,6 +940,7 @@ pub struct SettingsAppView {
     pub(super) todo_counts: (usize, usize, usize, usize), // (my_day, important, planned, completed)
     pub(super) todo_detected_ms_dbs: Vec<DetectedMicrosoftTodoDb>,
     pub(super) todo_last_import_summary: Option<String>,
+    pub(super) todo_last_export_path: Option<std::path::PathBuf>,
     pub(super) todo_importing: bool,
 
     // ── 截图/贴图/录屏/历史/OCR/剪贴板 ──
@@ -1472,6 +1473,7 @@ impl SettingsAppView {
             todo_counts: (0, 0, 0, 0),
             todo_detected_ms_dbs: Vec::new(),
             todo_last_import_summary: None,
+            todo_last_export_path: None,
             todo_importing: false,
             pin_group_state: json!({}),
             saved_regions: Vec::new(),
@@ -2481,59 +2483,6 @@ impl SettingsAppView {
             self.todo_counts = (c.my_day, c.important, c.planned, c.completed);
         }
         self.todo_detected_ms_dbs = detect_microsoft_todo_local_dbs();
-    }
-
-    pub(super) fn quick_add_todo_task(&mut self, title: &str, cx: &mut Context<Self>) {
-        let trimmed = title.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        match TodoStore::open(TodoStore::default_data_dir()) {
-            Ok(mut store) => {
-                let res = store.add_task(QuickAddParams {
-                    title: trimmed.to_string(),
-                    list_id: LIST_MY_DAY.to_string(),
-                    in_my_day: true,
-                    ..Default::default()
-                });
-                match res {
-                    Ok(_) => {
-                        self.refresh_todo_local_state();
-                        self.toast_text = Some((
-                            fmt_bilingual(
-                                "已添加至「我的一天」：{{title}}",
-                                "Added to My Day: {{title}}",
-                                &[("title", trimmed)],
-                            ),
-                            false,
-                        ));
-                    }
-                    Err(e) => {
-                        let es = e.to_string();
-                        self.toast_text = Some((
-                            fmt_bilingual(
-                                "写入待办失败：{{err}}",
-                                "Failed to save task: {{err}}",
-                                &[("err", es.as_str())],
-                            ),
-                            true,
-                        ));
-                    }
-                }
-            }
-            Err(e) => {
-                let es = e.to_string();
-                self.toast_text = Some((
-                    fmt_bilingual(
-                        "无法打开待办存储：{{err}}",
-                        "Failed to open To Do storage: {{err}}",
-                        &[("err", es.as_str())],
-                    ),
-                    true,
-                ));
-            }
-        }
-        cx.notify();
     }
 
     pub(super) fn import_ms_todo_local_db(&mut self, idx: usize, cx: &mut Context<Self>) {
