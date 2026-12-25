@@ -60,11 +60,18 @@ LRESULT CALLBACK scrollCaptureWheelHookProc(int nCode, WPARAM wParam, LPARAM lPa
         } else if (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN) {
             if (!isInjected) {
                 auto& ov = ScrollCaptureOverlay::instance();
-                if (!ov.isPointInControlOrPopoverWindow(ms->pt)) {
+                const bool inCtrlOrPop = ov.isPointInControlOrPopoverWindow(ms->pt);
+                const bool inDock = ov.isPointInDockWindow(ms->pt);
+                if (!inCtrlOrPop) {
                     ov.postDismissPopoverIfOpen();
                 }
-                if (!ov.isPointInDockWindow(ms->pt)) {
+                if (!inDock) {
                     ov.clearActiveCropEdgeFromHook();
+                }
+                // #512：用户左键按下底层窗口（如直接拖动滚动条）时，立即无感交棒手动抓帧态（保持 30Hz 实时拼接）
+                if (wParam == WM_LBUTTONDOWN &&
+                    ScrollCaptureOverlay::shouldPauseAutoScrollOnManualPointerDown(isInjected, inCtrlOrPop, inDock)) {
+                    ScrollCapture::instance().notifyUserManualWheelInput();
                 }
             }
         }

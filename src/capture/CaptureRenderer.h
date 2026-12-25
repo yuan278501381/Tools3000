@@ -281,9 +281,17 @@ private:
     bool m_framePacingTimerPending = false;
     std::vector<RECT> m_lastShortcutAvoidRects;
     bool m_hasLastShortcutAvoidRects = false;
+    int64_t m_lastShortcutAvoidQpc = 0;
     FloatingGlassBar::ThemePalette m_cachedThemePalette{};
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_whiteBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_blackBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_selSoftHaloBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_selOuterEdgeBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_selInnerCrystalBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_selHandleShadowBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_selHandleFillBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_selHandleRingBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_selHandleRingHoverBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeInfoBgBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupePrimaryTextBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_loupeSecondaryTextBrush;

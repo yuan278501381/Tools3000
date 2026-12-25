@@ -397,6 +397,7 @@ inline double resolveFramePacingIntervalMs(uint32_t displayRefreshHz) noexcept {
 }
 
 /// 判定在给定的时间间隔与 GPU WaitableObject 就绪状态下，本次输入是否应立刻呈现还是合并到步调定时帧
+/// （历史契约保留供既有策略单测使用；运行时 invalidate() 严禁在非呈现路径消费 WaitableObject 信号量）
 inline bool shouldDeferPresentForPacing(
     bool hasWaitableLatencyObject,
     bool waitableObjectSignaled,
@@ -408,6 +409,112 @@ inline bool shouldDeferPresentForPacing(
         return true;
     }
     return elapsedSinceLastPresentMs >= 0.0 && elapsedSinceLastPresentMs < pacingIntervalMs;
+}
+
+/// 纯 QPC 帧步调决策（用于 CaptureRenderer::invalidate）：
+/// 严禁在 invalidate() 中调用 WaitForSingleObject(frameLatencyWaitableObject, 0)！
+/// DXGI FrameLatencyWaitableObject 是信号量（每次 WAIT_OBJECT_0 减 1，仅对应 SwapChain Present 完成后加 1），
+/// 在高频 WM_MOUSEMOVE 中轮询会永久耗尽未呈现副屏信号量并提前耗尽当前屏令牌，把拖框锁死在粗粒度 SetTimer (15.6~31.2ms)。
+/// 改为纯 QPC 步调：越过 pacingIntervalMs 立即 InvalidateRect 零延迟直通，窗口内仅合并并挂接精确剩余时长尾帧定时器。
+inline bool shouldDeferInvalidateForPacing(
+    double elapsedSinceLastPresentMs,
+    double pacingIntervalMs,
+    bool urgentFullSync) noexcept {
+    if (urgentFullSync || pacingIntervalMs <= 0.0) return false;
+    return elapsedSinceLastPresentMs >= 0.0 && elapsedSinceLastPresentMs < pacingIntervalMs;
+}
+
+/// 计算步调合并窗口内的精确剩余尾帧定时器毫秒数（保证在鼠标停止后及时补绘最终位置）
+inline UINT resolveRemainingPacingDelayMs(
+    double elapsedSinceLastPresentMs,
+    double pacingIntervalMs) noexcept {
+    if (pacingIntervalMs <= 0.0) return 1u;
+    const double clampedElapsed = (std::max)(0.0, elapsedSinceLastPresentMs);
+    const double remaining = (std::max)(1.0, pacingIntervalMs - clampedElapsed);
+    const double bounded = (std::min)(remaining, (std::max)(1.0, pacingIntervalMs));
+    return (std::max)(1u, static_cast<UINT>(std::ceil(bounded)));
+}
+
+/// DXGI WaitableObject 1:1 配对守卫：仅允许对本帧真正标脏且即将 Present 的视口执行有界等待，
+/// 彻底杜绝闲置副屏信号量被耗尽归零（#506 / #513 / #514）。
+inline constexpr bool shouldWaitForFrameLatencyBeforePresent(
+    bool hasWaitableLatencyObject,
+    bool viewportDirty,
+    bool swapChainReady) noexcept {
+    return hasWaitableLatencyObject && viewportDirty && swapChainReady;
+}
+
+/// 与 WindowElementDetector.h::WM_CAPTURE_ELEMENT_REFINED 对齐（CaptureOverlay.cpp 含编译期 static_assert 守卫）
+inline constexpr UINT kCaptureElementRefinedMsg = WM_APP + 76;
+
+/// 判定消息是否携带触发视口局部客户端鼠标坐标（需平移为统一逻辑画布坐标）
+inline constexpr bool isViewportClientMouseMessage(UINT msg) noexcept {
+    return msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+           msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP ||
+           msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP || msg == WM_XBUTTONDOWN ||
+           msg == WM_XBUTTONUP;
+}
+
+/// Per-Monitor 多窗口消息路由白名单（根治 #502 副屏 WM_NCHITTEST 转发给主屏返回 HTNOWHERE 导致跨屏无法截图）：
+/// - 只有真正的交互输入、滚轮、光标、键盘、IME 与捕获中断消息才归一路由至主宿主 m_input；
+/// - 窗口生命周期与非客户区几何消息（WM_NCHITTEST / WM_NCCREATE / WM_CREATE / WM_NCCALCSIZE /
+///   WM_WINDOWPOSCHANGING / WM_WINDOWPOSCHANGED / WM_SHOWWINDOW / WM_MOVE / WM_SIZE / WM_NCACTIVATE / WM_NCPAINT 等）
+///   必须由各自真实的 hwnd 直走 DefWindowProcW(hwnd, ...)，严禁替副屏视口去调用 DefWindowProcW(primaryHwnd, ...)！
+inline constexpr bool shouldRouteMessageToPrimaryInput(UINT msg, bool isPrimaryHost) noexcept {
+    if (isViewportClientMouseMessage(msg)) {
+        return true;
+    }
+    switch (msg) {
+        case WM_SETCURSOR:
+        case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
+        case WM_KEYDOWN:
+        case WM_KEYUP:
+        case WM_SYSKEYDOWN:
+        case WM_SYSKEYUP:
+        case WM_CHAR:
+        case WM_IME_STARTCOMPOSITION:
+        case WM_IME_COMPOSITION:
+        case WM_IME_ENDCOMPOSITION:
+        case WM_IME_CHAR:
+        case WM_IME_SETCONTEXT:
+        case WM_IME_NOTIFY:
+        case WM_IME_REQUEST:
+        case WM_INPUTLANGCHANGE:
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+            return true;
+        case WM_TIMER:
+        case WM_SETFOCUS:
+        case WM_ACTIVATE:
+        case kCaptureElementRefinedMsg:
+            return isPrimaryHost;
+        default:
+            return false;
+    }
+}
+
+/// 判定上传底图是否属于「超视口文档图像」（例如长截图精修工作台，1919x1710 或 1920x24000）：
+/// 若图像任一维度超出当前视口拓扑的逻辑覆盖范围，严禁进入 uploadMultiViewportBitmaps 按显示器视口矩形裁切，
+/// 必须上传完整文档至 m_screenBitmap / m_screenTiles 供可滚动缩放画布无损渲染（根治 #512 下半屏黑屏）。
+inline bool shouldUploadFullDocumentBitmap(
+    int imageWidth,
+    int imageHeight,
+    const std::vector<CaptureMonitorViewportSpec>& viewports) noexcept {
+    if (imageWidth <= 0 || imageHeight <= 0 || viewports.empty()) {
+        return false;
+    }
+    if (viewports.size() == 1) {
+        const auto& vp = viewports.front();
+        return imageWidth > vp.width || imageHeight > vp.height;
+    }
+    int maxRight = 0;
+    int maxBottom = 0;
+    for (const auto& vp : viewports) {
+        maxRight = (std::max)(maxRight, vp.logicalOffsetX + vp.width);
+        maxBottom = (std::max)(maxBottom, vp.logicalOffsetY + vp.height);
+    }
+    return imageWidth > maxRight || imageHeight > maxBottom;
 }
 
 /// 判定两个快捷键避让障碍物列表是否发生实质变化（过滤 < 2px 微抖动，避免每帧无意义驱动第二分层窗）

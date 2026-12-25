@@ -93,7 +93,8 @@ std::vector<HdrDisplayInfo> enumerateHdrDisplays();
 float halfFloatToFloat(std::uint16_t bits) noexcept;
 
 /// Tone maps a row of linear scRGB FP16 pixels (R16G16B16A16_FLOAT) into sRGB BGRA8,
-/// normalized by sdrWhiteNits / 80.0 with highlight-preserving filmic compression.
+/// preserving pure SDR content (<= 1.0 after normalizing by sdrWhiteNits / 80.0) 1:1 linearly
+/// without graying, and applying hue-preserving MaxRGB highlight roll-off strictly above 1.0.
 void toneMapScRgbFp16RowToBgra8(
     const std::uint16_t* srcRgba16f,
     std::uint8_t* dstBgra8,
@@ -101,7 +102,16 @@ void toneMapScRgbFp16RowToBgra8(
     float sdrWhiteNits,
     bool hasHdrHighlights = true) noexcept;
 
-/// Captures active HDR monitors via IDXGIOutput5::DuplicateOutput1 (R16G16B16A16_FLOAT),
+/// Tone maps a row of HDR10 PQ ST.2084 pixels (R10G10B10A2_UNORM, BT.2020 primaries) into
+/// sRGB BGRA8 using the display's real SDR white level with 1:1 SDR mapping and hue-preserving
+/// highlight roll-off above SDR white.
+void toneMapHdr10Pq10RowToBgra8(
+    const std::uint32_t* srcR10g10b10a2,
+    std::uint8_t* dstBgra8,
+    int pixelCount,
+    float sdrWhiteNits) noexcept;
+
+/// Captures active HDR monitors via IDXGIOutput5::DuplicateOutput1 (R16G16B16A16_FLOAT / R10G10B10A2_UNORM),
 /// tone maps each HDR monitor using its real SDR white level, and writes the result into
 /// the corresponding sub-rectangles of a virtual-desktop BGRA8 buffer.
 /// Non-HDR monitors remain untouched (0 overhead on SDR-only systems).
@@ -112,7 +122,7 @@ bool captureHdrDisplaysIntoVirtualBgra(
     int dstStride,
     int virtualOriginX,
     int virtualOriginY,
-    std::uint32_t acquireTimeoutMs = 120u);
+    std::uint32_t acquireTimeoutMs = 220u);
 
 }  // namespace tools3000::capture
 

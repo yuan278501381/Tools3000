@@ -96,6 +96,15 @@ public:
     bool tryDispatchActiveCropNudgeFromHook(UINT vk, bool shiftHeld) noexcept;
     void clearActiveCropEdgeFromHook() noexcept;
 
+    /// 纯策略判据 (#512)：长截图进行中，用户在底层应用区域按下左键（如拖动滚动条滑块）时，
+    /// 应立即让出自动滚动并无感切换至 30Hz 手动抓帧拼接态，避免与自动滚轮互相拉扯。
+    static constexpr bool shouldPauseAutoScrollOnManualPointerDown(
+        bool isInjected,
+        bool inControlOrPopover,
+        bool inDock) noexcept {
+        return !isInjected && !inControlOrPopover && !inDock;
+    }
+
     HWND dockWindowHandleForTest() const noexcept { return m_dockHwnd; }
     HWND cutLoupeWindowHandleForTest() const noexcept { return m_loupeHwnd; }
     HWND controlWindowHandleForTest() const noexcept { return m_controlHwnd; }

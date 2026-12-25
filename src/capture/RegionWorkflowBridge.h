@@ -123,7 +123,8 @@ inline CaptureOptions buildInteractiveRegionWorkflowCaptureOptions() {
     CaptureOptions opts{};
     applyDirectRegionActionCaptureDefaults(opts);
     opts.autoDetectWindow = true;
-    opts.showShortcutHints = true;
+    opts.showShortcutHints = tools3000::core::ConfigManager::instance().get<bool>(
+        "/capture/showShortcutHints", true);
     return opts;
 }
 

@@ -186,6 +186,31 @@ std::vector<ShortcutAvoidObstacle> collectShortcutHintAvoidObstacles(
 
 void CaptureRenderer::updateShortcutHintAvoidance(const CaptureState& state) {
     if (!ShortcutHintOverlay::instance().isVisible() || !m_renderTarget) return;
+    // 自由拉框拖拽期间提示窗处于隐藏态，无需在热路径计算或跨窗同步避让
+    if (state.dragging) return;
+
+    // 连续拖拽标注框/选区/圆角/工具栏期间对第二分层窗避让同步做 60ms 节流，
+    // 杜绝每帧鼠标微移触发 SetWindowPos / UpdateLayeredWindow 拖慢 60~240Hz 拖拽跟手度 (#506/#513/#514)
+    const bool isContinuousDrag =
+        state.isManipulating || state.isAdjustingSelection || state.isMarking ||
+        state.isAdjustingCornerRadius || state.isDraggingToolbar;
+    int64_t nowQpc = 0;
+    if (isContinuousDrag) {
+        LARGE_INTEGER li{};
+        QueryPerformanceCounter(&li);
+        nowQpc = li.QuadPart;
+        if (m_lastShortcutAvoidQpc > 0 && nowQpc > m_lastShortcutAvoidQpc) {
+            static const double kInvFreqMs = []() noexcept {
+                LARGE_INTEGER freq{};
+                QueryPerformanceFrequency(&freq);
+                return (freq.QuadPart > 0) ? (1000.0 / static_cast<double>(freq.QuadPart)) : 0.0;
+            }();
+            const double elapsedMs = static_cast<double>(nowQpc - m_lastShortcutAvoidQpc) * kInvFreqMs;
+            if (elapsedMs < 60.0) {
+                return;
+            }
+        }
+    }
 
     const POINT org = state.resolveLogicalOrigin(m_hwnd);
     const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
@@ -201,6 +226,12 @@ void CaptureRenderer::updateShortcutHintAvoidance(const CaptureState& state) {
     }
     m_lastShortcutAvoidRects = std::move(obstacleRects);
     m_hasLastShortcutAvoidRects = true;
+    if (nowQpc == 0) {
+        LARGE_INTEGER li{};
+        QueryPerformanceCounter(&li);
+        nowQpc = li.QuadPart;
+    }
+    m_lastShortcutAvoidQpc = nowQpc;
     ShortcutHintOverlay::instance().updateAvoidance(obstacles);
 }
 

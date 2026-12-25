@@ -63,6 +63,8 @@ namespace tools3000::capture {
 namespace {
 constexpr UINT WM_ACCESSIBILITY_INVOKE_TOOLBAR = WM_APP + 74;
 constexpr UINT WM_INPAINT_REFINE_READY = WM_APP + 75;
+static_assert(multi_monitor_policy::kCaptureElementRefinedMsg == WM_CAPTURE_ELEMENT_REFINED,
+              "kCaptureElementRefinedMsg must stay 1:1 aligned with WM_CAPTURE_ELEMENT_REFINED");
 
 std::vector<tools3000::core::accessibility::OverlayUiaAction>
 toolbarUiaActions(HWND hwnd, const CaptureState& state) {
@@ -431,6 +433,10 @@ void CaptureOverlay::startSelection(
     POINT cursorScreen{};
     GetCursorPos(&cursorScreen);
     m_state.options = options;
+    // 单一事实源兜底 (#519)：任何调用方传入默认 CaptureOptions 时，均严格受 /capture/showShortcutHints 配置约束
+    m_state.options.showShortcutHints =
+        options.showShortcutHints &&
+        tools3000::core::ConfigManager::instance().get<bool>("/capture/showShortcutHints", true);
     m_state.mode = mode;
     m_state.dpiScale = dpiScaleAt(cursorScreen);
     m_state.currentCursor = {
@@ -628,7 +634,7 @@ void CaptureOverlay::startSelection(
 
     const RECT overlayBounds{vx, vy, vx + vw, vy + vh};
     presentAndActivateOverlay(overlayBounds, /*refreshMonitors=*/true, [&]() {
-        if (options.showShortcutHints) {
+        if (m_state.options.showShortcutHints) {
             const LONG pad = static_cast<LONG>(std::lround(52.0f * (m_state.dpiScale > 0.0f ? m_state.dpiScale : 1.0f)));
             std::vector<RECT> initialAvoid = {
                 RECT{cursorScreen.x - pad, cursorScreen.y - pad, cursorScreen.x + pad, cursorScreen.y + pad}
@@ -1594,10 +1600,11 @@ bool CaptureOverlay::claimOverlayForeground(bool allowShellDismissBoost) noexcep
         const HWND fg = GetForegroundWindow();
         return isOwnedOverlayHwnd(fg) || (fg != nullptr && m_hwnd != nullptr && IsChild(m_hwnd, fg) != FALSE);
     };
-    auto tryRaiseAndFocus = [hwnd = m_hwnd]() noexcept {
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-        BringWindowToTop(hwnd);
-        SetForegroundWindow(hwnd);
+    auto tryRaiseAndFocus = [this]() noexcept {
+        SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        BringWindowToTop(m_hwnd);
+        SetForegroundWindow(m_hwnd);
+        syncSecondaryWindowsTopmost();
     };
 
     auto isWindowShellTransient = [](HWND candidate) noexcept -> bool {
@@ -2197,7 +2204,8 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
                     return MA_NOACTIVATEANDEAT;
                 }
                 if (hwnd != self->m_hwnd && self->m_hwnd && IsWindow(self->m_hwnd)) {
-                    // 副屏视口点击时保持主宿主窗口的键盘焦点与 IME 不丢，杜绝跨屏打字/快捷键失效
+                    // 副屏视口点击时保持主宿主窗口的键盘焦点与 IME 不丢，同时确保当前副屏视口稳居顶层 (#502)
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     if (GetForegroundWindow() != self->m_hwnd) {
                         self->claimOverlayForeground(/*allowShellDismissBoost=*/false);
                     }
@@ -2315,15 +2323,19 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
                 return 0;
             }
 
-            // Per-Monitor 多窗口输入归一：
-            // 1. 若在任一物理屏收到高频 WM_MOUSEMOVE，在原始触发窗口 hwnd 上先做 32 条保序合并；
-            // 2. 将所有携带视口客户端坐标的鼠标消息无损平移为统一逻辑画布坐标，交由唯一状态机 m_input 处理。
+            // Per-Monitor 多窗口输入归一 (#502)：
+            // 1. 仅将交互输入/键盘/IME/主窗定时器消息归一路由给唯一状态机 m_input；
+            //    WM_NCHITTEST / WM_NCCREATE / WM_CREATE / WM_NCCALCSIZE / WM_WINDOWPOS* / WM_SHOWWINDOW 等
+            //    非客户区与生命周期消息必须使用真实的 hwnd 直走 DefWindowProcW(hwnd, ...)，
+            //    严禁将副屏的 WM_NCHITTEST 转发给主屏导致 DefWindowProcW(primaryHwnd) 误返 HTNOWHERE 锁死跨屏截图！
+            // 2. 若在任一物理屏收到高频 WM_MOUSEMOVE，在原始触发窗口 hwnd 上先做 32 条保序合并；
+            // 3. 将所有携带视口客户端坐标的鼠标消息无损平移为统一逻辑画布坐标，交由唯一状态机 m_input 处理。
+            const bool isPrimaryHost = (!self->m_hwnd || hwnd == self->m_hwnd);
+            if (!multi_monitor_policy::shouldRouteMessageToPrimaryInput(msg, isPrimaryHost)) {
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            }
             LPARAM forwardedLParam = lParam;
-            const bool isClientMouseMsg =
-                (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
-                 msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP ||
-                 msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP || msg == WM_XBUTTONDOWN ||
-                 msg == WM_XBUTTONUP);
+            const bool isClientMouseMsg = multi_monitor_policy::isViewportClientMouseMessage(msg);
             if (isClientMouseMsg) {
                 if (msg == WM_MOUSEMOVE &&
                     CaptureToolbarPressState::canCoalesceMouseMove(

@@ -129,12 +129,20 @@ void CaptureRenderer::releaseViewportSurfaces() noexcept {
     m_lastPresentQpc = 0;
     m_lastShortcutAvoidRects.clear();
     m_hasLastShortcutAvoidRects = false;
+    m_lastShortcutAvoidQpc = 0;
 }
 
 void CaptureRenderer::createSharedHotBrushes() {
     if (!m_renderTarget) return;
     m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), m_whiteBrush.ReleaseAndGetAddressOf());
     m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.94f), m_blackBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSelectionSoftHalo, m_selSoftHaloBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSelectionOuterFrame, m_selOuterEdgeBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSelectionInnerFrame, m_selInnerCrystalBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleShadow, m_selHandleShadowBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleFill, m_selHandleFillBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleBorder, m_selHandleRingBrush.ReleaseAndGetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleBorderHover, m_selHandleRingHoverBrush.ReleaseAndGetAddressOf());
     m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeInfoBg, m_loupeInfoBgBrush.ReleaseAndGetAddressOf());
     m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupePrimaryText, m_loupePrimaryTextBrush.ReleaseAndGetAddressOf());
     m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kLoupeSecondaryText, m_loupeSecondaryTextBrush.ReleaseAndGetAddressOf());
@@ -859,27 +867,21 @@ void CaptureRenderer::invalidate(bool urgent) {
     }
 
     if (!urgent && !m_viewports.empty()) {
-        // 刷新率自适应帧步调 + WaitableSwapChain 队列背压保护：
-        // 高回报率鼠标 (500~4000Hz) 在步调窗口内连续移动时，合并到单次短定时器呈现最新光标位置，彻底不堵 GPU 队列
-        bool hasWaitable = false;
-        bool signaled = true;
-        for (const auto& vp : m_viewports) {
-            if (vp.frameLatencyWaitableObject) {
-                hasWaitable = true;
-                if (WaitForSingleObject(vp.frameLatencyWaitableObject, 0) != WAIT_OBJECT_0) {
-                    signaled = false;
-                }
-            }
-        }
+        // 纯 QPC 刷新率自适应步调（#506 / #513 / #514）：
+        // 严禁在此轮询 WaitForSingleObject(vp.frameLatencyWaitableObject, 0)！
+        // DXGI FrameLatencyWaitableObject 是信号量，在 invalidate() 中轮询会永久耗尽未呈现副屏信号量并提前耗尽当前屏令牌，
+        // 迫使拖框落入粗粒度 SetTimer (15.6~31.2ms)。此处仅依据 QPC 间隔节拍：
+        // - 越过步调间隔后立刻撤除尾帧定时器并 InvalidateRect，连续拖拽实现真 60~240Hz 丝滑跟手；
+        // - 步调窗口内合并高回报率鼠标冗余事件，并挂接尾帧定时器确保停手后最后位置 100% 呈现。
         const double elapsedMs = (m_lastPresentQpc > 0)
             ? qpcElapsedMs(m_lastPresentQpc, queryQpcNow())
             : 1e6;
         const double pacingMs = multi_monitor_policy::resolveFramePacingIntervalMs(m_displayRefreshHz);
-        if (multi_monitor_policy::shouldDeferPresentForPacing(
-                hasWaitable, signaled, elapsedMs, pacingMs, /*urgentFullSync=*/false)) {
+        if (multi_monitor_policy::shouldDeferInvalidateForPacing(
+                elapsedMs, pacingMs, /*urgentFullSync=*/false)) {
             if (!m_framePacingTimerPending && IsWindow(m_hwnd)) {
                 m_framePacingTimerPending = true;
-                const UINT delayMs = (std::max)(1u, static_cast<UINT>(std::ceil(pacingMs)));
+                const UINT delayMs = multi_monitor_policy::resolveRemainingPacingDelayMs(elapsedMs, pacingMs);
                 SetTimer(m_hwnd, kFramePacingTimerId, delayMs, nullptr);
             }
             return;
@@ -959,10 +961,20 @@ void CaptureRenderer::renderAllDirtyViewports(CaptureState& state, HWND onlyView
     bool renderedAny = false;
     m_lastFloatingToastRect = {};
 
+    constexpr DWORD kFrameLatencyWaitTimeoutMs = 8u;
     for (size_t i = 0; i < m_viewports.size(); ++i) {
         if (!dirtyPlans[i].dirty) continue;
         auto& vp = m_viewports[i];
         if (!vp.targetBitmap || !vp.swapChain) continue;
+
+        // 严格 1:1 配对等待：仅对本帧真正标脏且即将 Present 的视口执行短超时等待，
+        // 每次消耗的信号量令牌立即由随后同一视口的 Present 归还，未触及副屏零损耗。
+        if (multi_monitor_policy::shouldWaitForFrameLatencyBeforePresent(
+                vp.frameLatencyWaitableObject != nullptr,
+                dirtyPlans[i].dirty,
+                vp.swapChain != nullptr)) {
+            (void)WaitForSingleObject(vp.frameLatencyWaitableObject, kFrameLatencyWaitTimeoutMs);
+        }
 
         m_d2dDeviceContext->SetTarget(vp.targetBitmap.Get());
         m_d2dDeviceContext->BeginDraw();

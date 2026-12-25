@@ -2308,6 +2308,8 @@ public:
             }
             if (saved && params.contains("showShortcutHints")) {
                 const bool enabled = params.at("showShortcutHints").get<bool>();
+                // 立即刷盘持久化，避免用户关闭快捷键提示栏后快速关机/重启丢失配置 (#519)
+                (void)tools3000::core::ConfigManager::instance().flush();
                 runOnUiThread([enabled]() {
                     tools3000::capture::CaptureOverlay::instance().setShortcutHintsEnabled(enabled);
                     if (!enabled) {
