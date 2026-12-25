@@ -1284,26 +1284,73 @@ BYTE ShortcutHintOverlay::computeTargetAlphaObstacles(const RECT& hudBounds,
     return kOpaqueLayeredAlpha;
 }
 
+bool ShortcutHintOverlay::isSyntheticCursorAvoidObstacle(
+    const ShortcutAvoidObstacle& obstacle,
+    POINT cursorPos,
+    bool hasCursor,
+    float scale) noexcept {
+    if (!hasCursor || cursorPos.x == LONG_MIN || cursorPos.y == LONG_MIN) {
+        return false;
+    }
+    if (obstacle.priority != ShortcutAvoidPriority::Hard) {
+        return false;
+    }
+    const LONG w = obstacle.rect.right - obstacle.rect.left;
+    const LONG h = obstacle.rect.bottom - obstacle.rect.top;
+    if (w <= 0 || h <= 0) {
+        return false;
+    }
+    if (std::abs(w - h) > 4) {
+        return false;
+    }
+    const float safeScale = (scale > 0.0f) ? scale : 1.0f;
+    const LONG minHalf = (std::max)(40L, static_cast<LONG>(std::lround(54.0f * safeScale)));
+    const LONG maxHalf = static_cast<LONG>(std::lround(80.0f * safeScale));
+    const LONG halfW = w / 2;
+    if (halfW < minHalf || halfW > maxHalf) {
+        return false;
+    }
+    const LONG centerX = (obstacle.rect.left + obstacle.rect.right) / 2;
+    const LONG centerY = (obstacle.rect.top + obstacle.rect.bottom) / 2;
+    const LONG centerTol = (std::max)(8L, static_cast<LONG>(std::lround(8.0f * safeScale)));
+    return std::abs(centerX - cursorPos.x) <= centerTol &&
+           std::abs(centerY - cursorPos.y) <= centerTol;
+}
+
+std::vector<ShortcutAvoidObstacle> ShortcutHintOverlay::filterPositionAvoidObstacles(
+    const std::vector<ShortcutAvoidObstacle>& obstacles,
+    POINT cursorPos,
+    bool hasCursor,
+    float scale) {
+    std::vector<ShortcutAvoidObstacle> filtered;
+    filtered.reserve(obstacles.size());
+    for (const auto& obs : obstacles) {
+        if (isSyntheticCursorAvoidObstacle(obs, cursorPos, hasCursor, scale)) {
+            continue;
+        }
+        filtered.push_back(obs);
+    }
+    return filtered;
+}
+
 std::vector<ShortcutAvoidObstacle> ShortcutHintOverlay::rawAvoidObstaclesSnapshot() const {
     std::lock_guard<std::mutex> lock(m_avoidMutex);
     return m_avoidObstacles;
 }
 
 std::vector<ShortcutAvoidObstacle> ShortcutHintOverlay::effectiveAvoidObstacles() const {
-    std::vector<ShortcutAvoidObstacle> combined = rawAvoidObstaclesSnapshot();
+    // #509: 自由移动的鼠标光标绝不作为驱动胶囊满屏瞬移的 Hard 障碍物，
+    // 同时过滤渲染端夹带的纯合成光标盒，仅保留真实 UI 控件与选区障碍物；
+    // 光标靠近时的视觉防遮挡交由 updateProximityFadeTarget 原地平滑透视淡隐负责。
+    POINT filterCursor{LONG_MIN, LONG_MIN};
+    bool hasFilterCursor = false;
     if (m_hasTrackedCursor && m_trackedCursorPos.x != LONG_MIN && m_trackedCursorPos.y != LONG_MIN) {
-        const int pad = (std::max)(44, static_cast<int>(std::lround(60.0f * m_scale)));
-        combined.push_back(ShortcutAvoidObstacle{
-            RECT{
-                m_trackedCursorPos.x - pad,
-                m_trackedCursorPos.y - pad,
-                m_trackedCursorPos.x + pad,
-                m_trackedCursorPos.y + pad
-            },
-            ShortcutAvoidPriority::Hard,
-        });
+        filterCursor = m_trackedCursorPos;
+        hasFilterCursor = true;
+    } else if (GetCursorPos(&filterCursor)) {
+        hasFilterCursor = true;
     }
-    return combined;
+    return filterPositionAvoidObstacles(rawAvoidObstaclesSnapshot(), filterCursor, hasFilterCursor, m_scale);
 }
 
 void ShortcutHintOverlay::applyLayeredPositionAndAlpha(int x, int y, BYTE alpha) {
@@ -1328,9 +1375,10 @@ void ShortcutHintOverlay::updateProximityFadeTarget(bool allowAnimate) {
         m_targetPos.x + m_width,
         m_targetPos.y + m_height
     };
-    // 展开完整速查表时属于用户主动按 '?' 查阅：免除 Soft 选区重叠淡隐，但若与 Hard 交互浮层撞车仍必须零残影让路；
-    // 默认极简胶囊态下，与 Hard 活跃交互浮层撞车直接 0 淡出，全屏 Soft 选区恒定 255 满清晰，光标近场保留轻透视感。
-    std::vector<ShortcutAvoidObstacle> overlapObstacles = rawAvoidObstaclesSnapshot();
+    // 展开完整速查表时属于用户主动按 '?' 查阅：免除 Soft 选区重叠淡隐，但若与真实 Hard 交互浮层撞车仍必须零残影让路；
+    // 默认极简胶囊态下，与真实 Hard 活跃交互浮层撞车直接 0 淡出，全屏 Soft 选区恒定 255 满清晰，光标近场平滑透视淡隐。
+    // 使用 effectiveAvoidObstacles() 自动过滤自由光标合成框，避免鼠标靠近时误触 Hard alpha=0 硬闪烁。
+    std::vector<ShortcutAvoidObstacle> overlapObstacles = effectiveAvoidObstacles();
     if (isExpanded()) {
         std::erase_if(overlapObstacles, [](const ShortcutAvoidObstacle& obs) {
             return obs.priority != ShortcutAvoidPriority::Hard;
@@ -2217,7 +2265,8 @@ LRESULT CALLBACK ShortcutHintOverlay::wndProc(
                     std::abs(curPt.y - overlay->m_trackedCursorPos.y) > 2) {
                     overlay->m_hasTrackedCursor = true;
                     overlay->m_trackedCursorPos = curPt;
-                    overlay->syncPosition();
+                    // 光标自由移动仅驱动原地平滑近场透视淡隐，绝不触发胶囊满屏跳动逃逸 (#509)
+                    overlay->updateProximityFadeTarget(/*allowAnimate=*/true);
                 }
             }
         }

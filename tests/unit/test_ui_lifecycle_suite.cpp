@@ -1799,6 +1799,180 @@ TEST(MouseRemapperMatcherAndHookTest, AppScopeDeviceFilterModifiersRoundTripAndH
     }
 }
 
+TEST(MouseRemapperOwnOverlayExemptionTest, CursorUnderPointerResolutionAndOwnProcessBypass) {
+    using namespace tools3000::keyboard_remapper;
+
+    const HWND chromeHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1001u));
+    const HWND codeHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x2002u));
+    const HWND pinHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x3003u));
+    const HWND gpuiHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x4004u));
+    constexpr DWORD kChromePid = 1001u;
+    constexpr DWORD kCodePid = 2002u;
+    constexpr DWORD kSelfPid = 3003u;
+    constexpr DWORD kGpuiPid = 4004u;
+
+    // 1. 复现 #504 核心场景：Chrome 为前台窗口，鼠标停在无焦点置顶 PinWindow (自身进程) 上按中键
+    //    -> 必须优先命中光标下窗口并零 OpenProcess 立即短路豁免！
+    int lookupCalls = 0;
+    auto resolver = [&](DWORD pid) -> std::string {
+        ++lookupCalls;
+        if (pid == kChromePid) return "chrome.exe";
+        if (pid == kCodePid) return "code.exe";
+        if (pid == kGpuiPid) return "Tools3000_GpuiHost.exe";
+        return {};
+    };
+
+    const auto overPin = MouseRemapMatcher::resolveTargetWindowPolicy(
+        pinHwnd, kSelfPid, chromeHwnd, kChromePid, kSelfPid, "chrome.exe", resolver);
+    EXPECT_EQ(overPin.rootHwnd, pinHwnd);
+    EXPECT_EQ(overPin.pid, kSelfPid);
+    EXPECT_TRUE(overPin.isOwnProcess);
+    EXPECT_EQ(lookupCalls, 0);
+
+    // 2. 跨窗悬停场景：前台为 VS Code，鼠标停在旁边可见的 Chrome 窗口上 -> 精准解析为 chrome.exe
+    const auto hoverChrome = MouseRemapMatcher::resolveTargetWindowPolicy(
+        chromeHwnd, kChromePid, codeHwnd, kCodePid, kSelfPid, "code.exe", resolver);
+    EXPECT_EQ(hoverChrome.rootHwnd, chromeHwnd);
+    EXPECT_EQ(hoverChrome.pid, kChromePid);
+    EXPECT_EQ(hoverChrome.processName, "chrome.exe");
+    EXPECT_FALSE(hoverChrome.isOwnProcess);
+    EXPECT_EQ(lookupCalls, 1);
+
+    // 3. 光标与前台为同一窗口时直接复用缓存，零进程查询
+    lookupCalls = 0;
+    const auto sameFg = MouseRemapMatcher::resolveTargetWindowPolicy(
+        chromeHwnd, kChromePid, chromeHwnd, kChromePid, kSelfPid, "CHROME.EXE", resolver);
+    EXPECT_EQ(sameFg.processName, "chrome.exe");
+    EXPECT_FALSE(sameFg.isOwnProcess);
+    EXPECT_EQ(lookupCalls, 0);
+
+    // 4. WindowFromPoint 返回空时，优雅回退到前台窗口
+    const auto fallbackFg = MouseRemapMatcher::resolveTargetWindowPolicy(
+        nullptr, 0, chromeHwnd, kChromePid, kSelfPid, "chrome.exe", resolver);
+    EXPECT_EQ(fallbackFg.rootHwnd, chromeHwnd);
+    EXPECT_EQ(fallbackFg.processName, "chrome.exe");
+    EXPECT_FALSE(fallbackFg.isOwnProcess);
+
+    // 5. 光标下为 Tools3000_GpuiHost.exe（托盘/设置/剪贴板/搜索窗）时同样豁免拦截
+    const auto overGpui = MouseRemapMatcher::resolveTargetWindowPolicy(
+        gpuiHwnd, kGpuiPid, chromeHwnd, kChromePid, kSelfPid, "chrome.exe", resolver);
+    EXPECT_EQ(overGpui.processName, "tools3000_gpuihost.exe");
+    EXPECT_TRUE(overGpui.isOwnProcess);
+
+    // 6. 纯匹配器与状态机双重豁免验证：
+    //    配置 Chrome 中键关闭标签页 + 全局中键规则 + 全局屏蔽中键自动滚动 + 全局侧键/倾轮规则
+    MouseRemapperSettings settings{};
+    settings.enabled = true;
+    settings.suppressMiddleAutoScroll = true;  // 全局生效（apps 为空）
+
+    MouseRemapRule chromeMid{};
+    chromeMid.id = "chrome-close-tab";
+    chromeMid.button = MouseRemapButton::Middle;
+    chromeMid.triggerMode = MouseTriggerMode::Click;
+    chromeMid.appScopeMode = MouseAppScopeMode::Whitelist;
+    chromeMid.apps = {"chrome.exe"};
+    chromeMid.targetType = MouseTargetType::Builtin;
+    chromeMid.targetValue = "CloseTab";
+
+    MouseRemapRule globalMid{};
+    globalMid.id = "global-mid";
+    globalMid.button = MouseRemapButton::Middle;
+    globalMid.triggerMode = MouseTriggerMode::Click;
+    globalMid.appScopeMode = MouseAppScopeMode::All;
+    globalMid.targetType = MouseTargetType::Builtin;
+    globalMid.targetValue = "OpenSuperPanel";
+
+    MouseRemapRule globalTilt{};
+    globalTilt.id = "global-tilt";
+    globalTilt.button = MouseRemapButton::TiltLeft;
+    globalTilt.appScopeMode = MouseAppScopeMode::All;
+    globalTilt.targetType = MouseTargetType::Combo;
+    globalTilt.targetValue = "Ctrl+Shift+Tab";
+
+    settings.rules = {chromeMid, globalMid, globalTilt};
+
+    // 6a. Tools3000 自身进程名在 Matcher 层直接豁免全局规则与全局中键滚轮屏蔽
+    EXPECT_TRUE(MouseRemapMatcher::isOwnProcessName(R"(C:\Program Files\Tools3000\Tools3000.exe)"));
+    EXPECT_TRUE(MouseRemapMatcher::isOwnProcessName("Tools3000_GpuiHost.exe"));
+    EXPECT_FALSE(MouseRemapMatcher::isOwnProcessName("chrome.exe"));
+    EXPECT_FALSE(MouseRemapMatcher::shouldSuppressMiddleAutoScroll(settings, "tools3000.exe"));
+    EXPECT_FALSE(MouseRemapMatcher::shouldSuppressMiddleAutoScroll(settings, "tools3000_gpuihost.exe"));
+    EXPECT_TRUE(MouseRemapMatcher::shouldSuppressMiddleAutoScroll(settings, "chrome.exe"));
+    EXPECT_EQ(MouseRemapMatcher::matchRulesForButton(
+                  settings, MouseRemapButton::Middle, 0, "tools3000.exe", "", "").clickRule,
+              nullptr);
+
+    // 6b. 状态机：Chrome 为前台但 targetIsOwnProcess=true（光标位于 PinWindow）-> 中键/倾轮 100% 放行！
+    MouseRemapStateMachine sm;
+    sm.setSettings(settings);
+
+    MouseRemapContext pinCtx{0, "chrome.exe", "", "", 1000, /*targetIsOwnProcess=*/true};
+    const auto pinDown = sm.onMouseMessage(WM_MBUTTONDOWN, 0, pinCtx);
+    EXPECT_FALSE(pinDown.consumeEvent);
+    EXPECT_EQ(pinDown.action, MouseRemapActionKind::None);
+    pinCtx.nowMs = 1050;
+    const auto pinUp = sm.onMouseMessage(WM_MBUTTONUP, 0, pinCtx);
+    EXPECT_FALSE(pinUp.consumeEvent);
+    EXPECT_EQ(pinUp.action, MouseRemapActionKind::None);
+
+    const DWORD leftWheel = static_cast<DWORD>(static_cast<WORD>(static_cast<short>(-120))) << 16;
+    const auto pinTilt = sm.onMouseMessage(WM_MOUSEHWHEEL, leftWheel, pinCtx);
+    EXPECT_FALSE(pinTilt.consumeEvent);
+    EXPECT_EQ(pinTilt.action, MouseRemapActionKind::None);
+
+    // Chrome 自身仍然正常命中 chrome-close-tab
+    MouseRemapContext chromeCtx{0, "chrome.exe", "", "", 1200, /*targetIsOwnProcess=*/false};
+    const auto chrDown = sm.onMouseMessage(WM_MBUTTONDOWN, 0, chromeCtx);
+    EXPECT_TRUE(chrDown.consumeEvent);
+    EXPECT_EQ(chrDown.action, MouseRemapActionKind::DispatchRule);
+    EXPECT_EQ(chrDown.matchedRule.id, "chrome-close-tab");
+    chromeCtx.nowMs = 1240;
+    EXPECT_TRUE(sm.onMouseMessage(WM_MBUTTONUP, 0, chromeCtx).consumeEvent);
+
+    // 6c. 仅开启全局 suppressMiddleAutoScroll（无任何中键规则）时，PinWindow 上按中键同样绝不被吞
+    MouseRemapperSettings suppressOnlySettings{};
+    suppressOnlySettings.enabled = true;
+    suppressOnlySettings.suppressMiddleAutoScroll = true;
+    sm.setSettings(suppressOnlySettings);
+
+    MouseRemapContext pinSuppressCtx{0, "", "", "", 2000, /*targetIsOwnProcess=*/true};
+    EXPECT_FALSE(sm.onMouseMessage(WM_MBUTTONDOWN, 0, pinSuppressCtx).consumeEvent);
+    pinSuppressCtx.nowMs = 2040;
+    EXPECT_FALSE(sm.onMouseMessage(WM_MBUTTONUP, 0, pinSuppressCtx).consumeEvent);
+
+    // 6d. 跨窗按压-抬起配对安全：在 Chrome 上按下中键（命中长按规则）后滑到 PinWindow 松手
+    //     -> 必须吞掉配对 Up 并干净复位槽位，绝不向 PinWindow 泄露孤立 Up 或重放原生中键点击！
+    MouseRemapperSettings holdSettings{};
+    holdSettings.enabled = true;
+    MouseRemapRule holdRule{};
+    holdRule.id = "chrome-hold";
+    holdRule.button = MouseRemapButton::Middle;
+    holdRule.triggerMode = MouseTriggerMode::LongPress;
+    holdRule.longPressMs = 400;
+    holdRule.appScopeMode = MouseAppScopeMode::Whitelist;
+    holdRule.apps = {"chrome.exe"};
+    holdRule.targetType = MouseTargetType::Builtin;
+    holdRule.targetValue = "OpenSuperPanel";
+    holdSettings.rules = {holdRule};
+    sm.setSettings(holdSettings);
+
+    MouseRemapContext downInChrome{0, "chrome.exe", "", "", 3000, /*targetIsOwnProcess=*/false};
+    EXPECT_TRUE(sm.onMouseMessage(WM_MBUTTONDOWN, 0, downInChrome).consumeEvent);
+    EXPECT_TRUE(sm.hasPendingState());
+
+    MouseRemapContext upOnPin{0, "", "", "", 3120, /*targetIsOwnProcess=*/true};
+    const auto pairedUp = sm.onMouseMessage(WM_MBUTTONUP, 0, upOnPin);
+    EXPECT_TRUE(pairedUp.consumeEvent);
+    EXPECT_EQ(pairedUp.action, MouseRemapActionKind::SuppressOnly);
+    EXPECT_FALSE(sm.hasPendingState());
+
+    // 紧接着在 PinWindow 上发起全新的中键单击 -> 完全放行
+    upOnPin.nowMs = 3200;
+    EXPECT_FALSE(sm.onMouseMessage(WM_MBUTTONDOWN, 0, upOnPin).consumeEvent);
+    upOnPin.nowMs = 3240;
+    EXPECT_FALSE(sm.onMouseMessage(WM_MBUTTONUP, 0, upOnPin).consumeEvent);
+}
+
 TEST(SuperPanelPerAppPriorityTest, LabelsForegroundAppMarksAppSpecificAndPinsToTopPreservingOrder) {
     using tools3000::core::WorkflowDefinition;
     using tools3000::ui::enrichSuperPanelPayloadForForegroundApp;

@@ -50,6 +50,44 @@ static constexpr int BTN_SIZE = 28;
 static constexpr int INDICATOR_CORNER_RADIUS = 12;
 static constexpr float INDICATOR_BTN_RADIUS = 7.5f;
 
+namespace {
+bool isCursorInsideWindowBounds(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) {
+        return false;
+    }
+    POINT cursor{};
+    RECT rc{};
+    return GetCursorPos(&cursor) && GetWindowRect(hwnd, &rc) && PtInRect(&rc, cursor) != FALSE;
+}
+
+std::vector<ShortcutAvoidObstacle> buildRecordingHintObstacles(
+    HWND countdownHwnd,
+    HWND indicatorHwnd,
+    bool countingDown,
+    bool hasRecordingRegion,
+    const RECT& recordingRegion) {
+    std::vector<ShortcutAvoidObstacle> obstacles;
+    if (countdownHwnd && IsWindow(countdownHwnd) && IsWindowVisible(countdownHwnd)) {
+        RECT cdRect{};
+        if (GetWindowRect(countdownHwnd, &cdRect) && cdRect.right > cdRect.left && cdRect.bottom > cdRect.top) {
+            obstacles.push_back(ShortcutAvoidObstacle{cdRect, ShortcutAvoidPriority::Hard});
+        }
+    }
+    if (indicatorHwnd && IsWindow(indicatorHwnd) && IsWindowVisible(indicatorHwnd)) {
+        RECT barRect{};
+        if (GetWindowRect(indicatorHwnd, &barRect) && barRect.right > barRect.left && barRect.bottom > barRect.top) {
+            obstacles.push_back(ShortcutAvoidObstacle{barRect, ShortcutAvoidPriority::Hard});
+        }
+    }
+    if (!countingDown && hasRecordingRegion &&
+        recordingRegion.right > recordingRegion.left &&
+        recordingRegion.bottom > recordingRegion.top) {
+        obstacles.push_back(ShortcutAvoidObstacle{recordingRegion, ShortcutAvoidPriority::Soft});
+    }
+    return obstacles;
+}
+} // namespace
+
 RecordingIndicator& RecordingIndicator::instance() {
     static RecordingIndicator inst;
     return inst;
@@ -219,14 +257,28 @@ RecordingIndicatorLayout RecordingIndicator::computeRecordingBarLayout(
 
 void RecordingIndicator::ensureWindowLogicalWidth(int desiredLogicalWidth) {
     const int clampedLogicalW = std::max(INDICATOR_MIN_WIDTH, desiredLogicalWidth);
-    if (clampedLogicalW == m_logicalWidth) return;
+    const bool pointerHovering =
+        m_hoverShortcuts || m_hoverPause || m_hoverStop || m_hoverSnapshot ||
+        m_hoverSendToBack || m_hoverSysAudio || m_hoverMic ||
+        m_hoverPinGif || m_hoverOpenFolder || m_hoverCopyFile || m_hoverClose ||
+        isCursorInsideWindowBounds(m_hwnd);
+    const bool hasPressed = (m_pressedButton != IndicatorButton::None);
+    if (!shouldAllowRecordingBarResize(
+            m_isDragging,
+            pointerHovering,
+            hasPressed,
+            m_logicalWidth,
+            clampedLogicalW)) {
+        return;
+    }
     m_logicalWidth = clampedLogicalW;
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
 
     const int physW = scaledIndicatorMetric(m_logicalWidth, m_dpiScale);
     const int physH = scaledIndicatorMetric(INDICATOR_HEIGHT, m_dpiScale);
     RECT curWin{};
-    if (!m_isDragging && GetWindowRect(m_hwnd, &curWin) && curWin.right > curWin.left) {
+    if (shouldRecenterRecordingBarOnResize(m_isDragging, pointerHovering, hasPressed) &&
+        GetWindowRect(m_hwnd, &curWin) && curWin.right > curWin.left) {
         const int centerX = (curWin.left + curWin.right) / 2;
         int newX = centerX - physW / 2;
         HMONITOR mon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
@@ -246,7 +298,8 @@ void RecordingIndicator::ensureWindowLogicalWidth(int desiredLogicalWidth) {
     if (m_renderTarget) {
         m_renderTarget->Resize(D2D1::SizeU(static_cast<UINT32>(physW), static_cast<UINT32>(physH)));
     }
-    ShortcutHintOverlay::instance().updateAvoidance(avoidanceRects());
+    ShortcutHintOverlay::instance().updateAvoidance(buildRecordingHintObstacles(
+        m_countdownHwnd, m_hwnd, m_countingDown, m_hasRecordingRegion, m_recordingRegion));
 }
 
 bool RecordingIndicator::initialize(HINSTANCE hInstance) {
@@ -430,7 +483,8 @@ void RecordingIndicator::show() {
         destroyCountdownWindow();
     }
 
-    ShortcutHintOverlay::instance().updateAvoidance(avoidanceRects());
+    ShortcutHintOverlay::instance().updateAvoidance(buildRecordingHintObstacles(
+        m_countdownHwnd, m_hwnd, m_countingDown, m_hasRecordingRegion, m_recordingRegion));
 
     m_blinkTick = GetTickCount();
     m_highFreqCountdownTimer = m_countingDown;
@@ -1429,7 +1483,9 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                              cursor.x - self->m_dragOffset.x,
                              cursor.y - self->m_dragOffset.y,
                              0, 0, SWP_NOSIZE | SWP_NOZORDER);
-                ShortcutHintOverlay::instance().updateAvoidance(self->avoidanceRects());
+                ShortcutHintOverlay::instance().updateAvoidance(buildRecordingHintObstacles(
+                    self->m_countdownHwnd, self->m_hwnd, self->m_countingDown,
+                    self->m_hasRecordingRegion, self->m_recordingRegion));
                 return 0;
             }
 
@@ -1549,7 +1605,19 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                     return 0;
                 }
                 if (self->m_completed) {
-                    if (GetTickCount() - self->m_completedShowTick > 8000) {
+                    const bool hoveringCompleted =
+                        self->m_hoverPinGif || self->m_hoverOpenFolder ||
+                        self->m_hoverCopyFile || self->m_hoverClose ||
+                        isCursorInsideWindowBounds(hwnd);
+                    const bool pressingCompleted = (self->m_pressedButton != IndicatorButton::None);
+                    if (hoveringCompleted || pressingCompleted) {
+                        self->m_completedShowTick = GetTickCount();
+                    }
+                    if (shouldAutoDismissCompletedIndicator(
+                            GetTickCount() - self->m_completedShowTick,
+                            8000u,
+                            hoveringCompleted,
+                            pressingCompleted)) {
                         self->hide();
                         return 0;
                     }

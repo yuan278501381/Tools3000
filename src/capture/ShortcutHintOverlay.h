@@ -107,6 +107,21 @@ public:
         return computeOptimalPositionObstacles(width, height, workArea, scale, obstacles);
     }
 
+    /// 判定障碍物是否为自由鼠标光标合成安全框（非真实工具栏/弹窗/放大镜/选区），
+    /// 防止快捷键胶囊随自由移动的鼠标满屏瞬移，近场防遮挡统一交由平滑透视淡隐处理。
+    static bool isSyntheticCursorAvoidObstacle(
+        const ShortcutAvoidObstacle& obstacle,
+        POINT cursorPos,
+        bool hasCursor,
+        float scale) noexcept;
+
+    /// 过滤自由鼠标光标合成框，仅保留真正驱动几何避让的实体 UI 与选区障碍物
+    static std::vector<ShortcutAvoidObstacle> filterPositionAvoidObstacles(
+        const std::vector<ShortcutAvoidObstacle>& obstacles,
+        POINT cursorPos,
+        bool hasCursor,
+        float scale);
+
     /// 判断避让矩形是否覆盖工作区全部 4 个角落（如全屏截图、最大化窗口选区或全屏录屏区，SSOT）
     static bool isGlobalCoverageObstacle(const RECT& avoid, const RECT& workArea,
                                          int width, int height, float scale) noexcept;

@@ -24,6 +24,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -119,6 +120,14 @@ struct MouseRemapContext {
     std::string activeDeviceId;
     std::string activeDeviceName;
     uint64_t nowMs = 0;
+    bool targetIsOwnProcess = false;  // 光标下目标顶层窗是否归属 Tools3000 自身进程/交互浮层（豁免拦截与中键屏蔽）
+};
+
+struct MouseTargetWindowInfo {
+    HWND rootHwnd = nullptr;
+    DWORD pid = 0;
+    std::string processName;
+    bool isOwnProcess = false;
 };
 
 enum class MouseRemapActionKind : uint8_t {
@@ -165,6 +174,22 @@ public:
 
     /// 解析内置命令值（同时支持枚举数字、snake_case 与 PascalCase 名称如 "OpenSuperPanel"）
     static std::optional<tools3000::core::BuiltinCommand> parseBuiltinCommandName(std::string_view raw) noexcept;
+
+    static bool isOwnProcessName(std::string_view processName) noexcept;
+
+    /// 判定目标窗口是否应豁免鼠标映射规则与中键滚动屏蔽（含同进程 PinWindow / 截图 / 录屏 / 菜单及 Tools3000 UI 进程）
+    static bool shouldExemptTarget(bool isCurrentProcessWindow, std::string_view targetProcess) noexcept;
+
+    /// 纯策略目标窗口归属解析：优先采信光标下顶层窗口 (WindowFromPoint -> GA_ROOT)，仅当光标未命中任何窗口时回退前台窗口；
+    /// 命中当前进程 (currentPid) 时零进程查询立即短路豁免。
+    static MouseTargetWindowInfo resolveTargetWindowPolicy(
+        HWND cursorRootHwnd,
+        DWORD cursorPid,
+        HWND foregroundHwnd,
+        DWORD foregroundPid,
+        DWORD currentPid,
+        std::string_view cachedForegroundProcess,
+        const std::function<std::string(DWORD)>& pidProcessLookup);
 
     static bool matchesAppScope(
         MouseAppScopeMode mode,
@@ -360,6 +385,8 @@ private:
     void onRawMouseDeviceActivity(HANDLE hDevice) noexcept;
 
     bool handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRUCT& data) noexcept;
+    MouseTargetWindowInfo resolveTargetWindowAtPoint(POINT pt) noexcept;
+    std::string lookupProcessNameForPidCached(DWORD pid) noexcept;
     void enqueueTask(AsyncActionTask task);
     void executeActionTask(const AsyncActionTask& task) noexcept;
     static void replayNativeMouseClick(MouseRemapButton btn) noexcept;
@@ -373,9 +400,12 @@ private:
 
     mutable std::mutex m_machineMutex;
     MouseRemapStateMachine m_machine;
+    std::array<HWND, 3> m_slotTargetWindows{};
 
     mutable std::mutex m_fgMutex;
     std::string m_cachedFgExeLower;
+    DWORD m_cachedHoverPid = 0;
+    std::string m_cachedHoverExeLower;
 
     mutable std::mutex m_deviceMutex;
     std::unordered_map<HANDLE, MouseDeviceInfo> m_deviceCache;

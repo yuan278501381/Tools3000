@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace tools3000::capture {
 
@@ -163,6 +164,51 @@ inline int scaledIndicatorMetric(int value, float scale) {
         tools3000::core::dpi::MinUserUiScale,
         tools3000::core::dpi::MaxEffectiveUiScale);
     return (std::max)(1, static_cast<int>(std::lround(static_cast<float>(value) * clamped)));
+}
+
+/// 判定录制指示器是否允许调整窗口宽度（#509）：
+/// - 拖拽中一律禁止调整；
+/// - 收缩时：若鼠标正悬停于指示器、正在按压按钮，或收缩幅度不足 24 DIP，一律拒绝收缩防抽搐/点偏；
+/// - 扩容时：允许平滑扩容以防止最右侧停止按钮被裁切（悬停态配合 shouldRecenterRecordingBarOnResize 锁定左沿不平移）。
+[[nodiscard]] constexpr bool shouldAllowRecordingBarResize(
+    bool isDragging,
+    bool isPointerHovering,
+    bool hasPressedButton,
+    int currentLogicalWidth,
+    int desiredLogicalWidth) noexcept {
+    if (isDragging || desiredLogicalWidth == currentLogicalWidth) {
+        return false;
+    }
+    if (desiredLogicalWidth < currentLogicalWidth) {
+        if (isPointerHovering || hasPressedButton) {
+            return false;
+        }
+        if ((currentLogicalWidth - desiredLogicalWidth) < 24) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// 判定录制指示器改宽时是否允许重算水平居中平移：
+/// 鼠标悬停或按压按钮期间绝对禁止水平平移窗口，确保按钮不漂移逃离光标。
+[[nodiscard]] constexpr bool shouldRecenterRecordingBarOnResize(
+    bool isDragging,
+    bool isPointerHovering,
+    bool hasPressedButton) noexcept {
+    return !isDragging && !isPointerHovering && !hasPressedButton;
+}
+
+/// 判定录制完成态快捷浮岛是否已超时自动隐藏（悬停或按压按钮时暂缓关闭，防临门一脚消失）
+[[nodiscard]] constexpr bool shouldAutoDismissCompletedIndicator(
+    uint32_t elapsedMs,
+    uint32_t autoDismissMs,
+    bool isPointerHovering,
+    bool hasPressedButton) noexcept {
+    if (isPointerHovering || hasPressedButton) {
+        return false;
+    }
+    return elapsedMs > autoDismissMs;
 }
 
 } // namespace tools3000::capture

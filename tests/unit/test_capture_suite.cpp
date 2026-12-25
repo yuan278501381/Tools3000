@@ -55,6 +55,7 @@ extern "C" {
 #include "capture/PinInputController.h"
 #include "capture/PinAlphaUtils.h"
 #include "capture/PinZoomStage.h"
+#include "capture/PinSnapPolicy.h"
 #include "capture/CaptureHistory.h"
 #include "capture/CaptureHistoryRecallHelper.h"
 #include "core/commands/BuiltinCommandBus.h"
@@ -798,6 +799,82 @@ TEST(ScrollWatermarkResilienceTest, VerticalScrollCapturesCleanlyUnderFullScreen
 #include "test_hud_avoidance_h1.inc"
 #include "test_scroll_capture_v2.inc"
 #include "test_beauty_shell_443.inc"
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #517: 贴图屏幕边缘磁性吸附距离收紧、DPI 上限、Alt 临时绕过与配置禁用单测
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(PinSnapPolicyTest, TightenedDefaultDistanceDpiCapAltBypassAndConfigDisable) {
+    using namespace tools3000::capture;
+
+    // 1. 默认 6 DIP 跨高分屏上限 10 物理像素（取代旧版 12 DIP -> 18~24px 过宽误吸）
+    EXPECT_EQ(PinSnapConstants::kDefaultEdgeSnapDip, 6);
+    EXPECT_EQ(computeMagneticSnapDistancePx(6, 1.0f, false), 6);
+    EXPECT_EQ(computeMagneticSnapDistancePx(6, 1.25f, false), 8);
+    EXPECT_EQ(computeMagneticSnapDistancePx(6, 1.5f, false), 9);
+    EXPECT_EQ(computeMagneticSnapDistancePx(6, 1.75f, false), 10);
+    EXPECT_EQ(computeMagneticSnapDistancePx(6, 2.0f, false), 10);
+    EXPECT_EQ(computeMagneticSnapDistancePx(6, 2.5f, false), 10);
+    EXPECT_EQ(computeMagneticSnapDistancePx(6, 0.0f, false), 6);
+    EXPECT_EQ(computeMagneticSnapDistancePx(6, -1.5f, false), 6);
+
+    // 2. 拖拽中按住 Alt (VK_MENU) 瞬间禁用磁吸，实现 1px 精调放置
+    EXPECT_EQ(computeMagneticSnapDistancePx(6, 1.0f, true), 0);
+    EXPECT_EQ(computeMagneticSnapDistancePx(6, 2.0f, true), 0);
+    EXPECT_EQ(computeMagneticSnapDistancePx(12, 1.5f, true), 0);
+
+    // 3. 配置项 /capture/pinEdgeSnapPx 设为 0 或负值时永久禁用磁吸
+    EXPECT_EQ(computeMagneticSnapDistancePx(0, 1.0f, false), 0);
+    EXPECT_EQ(computeMagneticSnapDistancePx(0, 2.0f, false), 0);
+    EXPECT_EQ(computeMagneticSnapDistancePx(-4, 1.5f, false), 0);
+
+    // 4. 自定义正值支持微吸附与安全物理上限钳制
+    EXPECT_EQ(computeMagneticSnapDistancePx(3, 1.0f, false), 3);
+    EXPECT_EQ(computeMagneticSnapDistancePx(3, 2.0f, false), 6);
+    EXPECT_LE(computeMagneticSnapDistancePx(999, 3.0f, false), PinSnapConstants::kMaxPhysicalSnapPx);
+}
+
+TEST(PinSnapPolicyTest, ScreenEdgeAndSiblingPinSnapWithNearestEdgePriority) {
+    using namespace tools3000::capture;
+
+    const RECT workArea{0, 0, 1920, 1040};
+    const int curW = 300;
+    const int curH = 200;
+
+    // 1. 100% DPI (6px 阈值)：6px 内吸附，7px 处（旧 12px 会误吸）保持自由定位不吸附
+    const int snap1x = computeMagneticSnapDistancePx(6, 1.0f, false);
+    ASSERT_EQ(snap1x, 6);
+    const POINT withinLeft = applyMagneticSnap(POINT{6, 5}, curW, curH, workArea, {}, snap1x);
+    EXPECT_EQ(withinLeft.x, 0);
+    EXPECT_EQ(withinLeft.y, 0);
+
+    const POINT outsideLeft = applyMagneticSnap(POINT{7, 8}, curW, curH, workArea, {}, snap1x);
+    EXPECT_EQ(outsideLeft.x, 7);
+    EXPECT_EQ(outsideLeft.y, 8);
+
+    const POINT withinRightBottom = applyMagneticSnap(POINT{1920 - curW - 6, 1040 - curH - 6}, curW, curH, workArea, {}, snap1x);
+    EXPECT_EQ(withinRightBottom.x, 1920 - curW);
+    EXPECT_EQ(withinRightBottom.y, 1040 - curH);
+
+    // 2. 200% DPI (上限 10px)：10px 内吸附，12px（旧版 24px 会疯狂吸边）稳稳停在原位
+    const int snap2x = computeMagneticSnapDistancePx(6, 2.0f, false);
+    ASSERT_EQ(snap2x, 10);
+    EXPECT_EQ(applyMagneticSnap(POINT{10, 10}, curW, curH, workArea, {}, snap2x).x, 0);
+    EXPECT_EQ(applyMagneticSnap(POINT{12, 12}, curW, curH, workArea, {}, snap2x).x, 12);
+    EXPECT_EQ(applyMagneticSnap(POINT{12, 12}, curW, curH, workArea, {}, snap2x).y, 12);
+
+    // 3. Alt 临时禁用 (snapDistPx = 0)：哪怕贴近边缘 1px 也绝不吸附
+    const POINT altBypassed = applyMagneticSnap(POINT{1, 1}, curW, curH, workArea, {RECT{301, 201, 601, 401}}, 0);
+    EXPECT_EQ(altBypassed.x, 1);
+    EXPECT_EQ(altBypassed.y, 1);
+
+    // 4. 多张相邻贴图竞争吸附时采用最近距离优先 (Nearest-Edge Wins)
+    const RECT farPin{500, 300, 800, 500};   // 右边 800，距离 target.x=805 为 5px
+    const RECT nearPin{503, 302, 803, 502};  // 右边 803，距离 target.x=805 仅 2px
+    const POINT snappedToNear = applyMagneticSnap(POINT{805, 304}, curW, curH, workArea, {farPin, nearPin}, snap1x);
+    EXPECT_EQ(snappedToNear.x, 803);
+    EXPECT_EQ(snappedToNear.y, 302);
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Recording Studio 工程自动保存与崩溃恢复 (StudioSessionStore) 完整单元测试

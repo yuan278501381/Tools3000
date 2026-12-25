@@ -207,6 +207,82 @@ D2D1_RECT_F HudAvoidanceEngine::candidateRectForEdge(
     return D2D1::RectF(x, y, x + hudWidth, y + hudHeight);
 }
 
+bool HudAvoidanceEngine::isFreeCursorSafetyObstacle(
+    const HudObstacle& obstacle,
+    float cursorSafeRadius,
+    float scale) noexcept {
+    if (obstacle.type != HudObstacleType::Cursor) {
+        return false;
+    }
+    const float w = obstacle.rect.right - obstacle.rect.left;
+    const float h = obstacle.rect.bottom - obstacle.rect.top;
+    if (w <= 0.0f || h <= 0.0f) {
+        return false;
+    }
+    const float safeScale = (scale > 0.0f) ? scale : 1.0f;
+    // 自由光标安全区为围绕光标点构造的小型近似正方形；像素放大镜 (216x186) 等大型实体浮层不属于此类
+    if (std::abs(w - h) > (std::max)(4.0f, 4.0f * safeScale)) {
+        return false;
+    }
+    const float baseRadius = (std::max)(cursorSafeRadius > 0.0f ? cursorSafeRadius : 28.0f, 28.0f);
+    const float maxDiameter = baseRadius * 2.0f * safeScale + 12.0f * safeScale;
+    return w <= maxDiameter && h <= maxDiameter;
+}
+
+bool HudAvoidanceEngine::shouldFreezeAnchorOnCursorApproach(
+    const D2D1_RECT_F& anchorRect,
+    float hudWidth,
+    float hudHeight,
+    D2D1_SIZE_F surfaceSize,
+    const std::vector<HudObstacle>& obstacles,
+    const HudPlacementConfig& config,
+    float scale,
+    int previousEdge) noexcept {
+    if (!config.freezeOnCursorApproach || previousEdge < 0 || previousEdge >= 16) {
+        return false;
+    }
+    if (surfaceSize.width <= 0.0f || surfaceSize.height <= 0.0f) {
+        return false;
+    }
+
+    const float safeScale = (scale > 0.0f) ? scale : 1.0f;
+    const float scaledMargin = config.screenMargin * safeScale;
+    const float anchorW = anchorRect.right - anchorRect.left;
+    const float anchorH = anchorRect.bottom - anchorRect.top;
+    const bool canFitInside = config.allowInsideCandidates &&
+                              (anchorW >= hudWidth + config.edgeGap * 2.0f * safeScale) &&
+                              (anchorH >= hudHeight + config.edgeGap * 2.0f * safeScale);
+    const auto prevEdge = static_cast<HudAnchorEdge>(previousEdge);
+    if (isInsideEdge(prevEdge) && !canFitInside) {
+        return false;
+    }
+
+    const D2D1_RECT_F prevRaw = candidateRectForEdge(
+        anchorRect, hudWidth, hudHeight, prevEdge, config.edgeGap, safeScale);
+    const D2D1_RECT_F prevClamped = clampToSurface(prevRaw, surfaceSize, scaledMargin);
+
+    bool hasFreeCursorContact = false;
+    for (const auto& obs : obstacles) {
+        if (obs.rect.right <= obs.rect.left || obs.rect.bottom <= obs.rect.top) {
+            continue;
+        }
+        if (isFreeCursorSafetyObstacle(obs, config.cursorSafeRadius, safeScale)) {
+            if (rectsIntersect(prevClamped, obs.rect)) {
+                hasFreeCursorContact = true;
+            }
+            continue;
+        }
+        if (obs.type == HudObstacleType::Cursor && !config.avoidCursor) {
+            continue;
+        }
+        if (intersectionArea(prevClamped, obs.rect) > 0.0f) {
+            // 当前停靠位被真实实体障碍物（工具栏/弹窗/手柄/标注/取色放大镜）碰撞，必须正常让路
+            return false;
+        }
+    }
+    return hasFreeCursorContact;
+}
+
 HudPlacementResult HudAvoidanceEngine::solvePlacement(
     const D2D1_RECT_F& anchorRect,
     float hudWidth,
@@ -220,9 +296,14 @@ HudPlacementResult HudAvoidanceEngine::solvePlacement(
         return {};
     }
 
-    const float scaledMargin = config.screenMargin * scale;
+    const float safeScale = (scale > 0.0f) ? scale : 1.0f;
+    const float scaledMargin = config.screenMargin * safeScale;
     const float anchorW = anchorRect.right - anchorRect.left;
     const float anchorH = anchorRect.bottom - anchorRect.top;
+    const bool freezeFreeCursor =
+        config.avoidCursor &&
+        shouldFreezeAnchorOnCursorApproach(
+            anchorRect, hudWidth, hudHeight, surfaceSize, obstacles, config, safeScale, previousEdge);
 
     // 所有候选锚点列表
     static const std::array<HudAnchorEdge, 16> allEdges = {
@@ -246,14 +327,14 @@ HudPlacementResult HudAvoidanceEngine::solvePlacement(
 
     HudPlacementResult bestResult;
     bestResult.cost = std::numeric_limits<float>::max();
-    bestResult.rect = candidateRectForEdge(anchorRect, hudWidth, hudHeight, HudAnchorEdge::TopLeft, config.edgeGap, scale);
+    bestResult.rect = candidateRectForEdge(anchorRect, hudWidth, hudHeight, HudAnchorEdge::TopLeft, config.edgeGap, safeScale);
     bestResult.edge = HudAnchorEdge::TopLeft;
     bestResult.isInside = false;
 
     // 选区内部容纳判断：仅当选区自身尺寸大于 HUD 加上双倍边距时，才允许内嵌候选
     const bool canFitInside = config.allowInsideCandidates &&
-                              (anchorW >= hudWidth + config.edgeGap * 2.0f * scale) &&
-                              (anchorH >= hudHeight + config.edgeGap * 2.0f * scale);
+                              (anchorW >= hudWidth + config.edgeGap * 2.0f * safeScale) &&
+                              (anchorH >= hudHeight + config.edgeGap * 2.0f * safeScale);
 
     for (HudAnchorEdge edge : allEdges) {
         const bool inside = isInsideEdge(edge);
@@ -261,7 +342,7 @@ HudPlacementResult HudAvoidanceEngine::solvePlacement(
             continue;
         }
 
-        D2D1_RECT_F raw = candidateRectForEdge(anchorRect, hudWidth, hudHeight, edge, config.edgeGap, scale);
+        D2D1_RECT_F raw = candidateRectForEdge(anchorRect, hudWidth, hudHeight, edge, config.edgeGap, safeScale);
         D2D1_RECT_F clamped = clampToSurface(raw, surfaceSize, scaledMargin);
 
         float cost = baseCostForEdge(edge);
@@ -283,6 +364,12 @@ HudPlacementResult HudAvoidanceEngine::solvePlacement(
         // 3. 动态障碍物重叠碰撞惩罚
         for (const auto& obs : obstacles) {
             if (obs.rect.right <= obs.rect.left || obs.rect.bottom <= obs.rect.top) continue;
+            if (obs.type == HudObstacleType::Cursor) {
+                if (!config.avoidCursor) continue;
+                if (freezeFreeCursor && isFreeCursorSafetyObstacle(obs, config.cursorSafeRadius, safeScale)) {
+                    continue;
+                }
+            }
 
             float area = intersectionArea(clamped, obs.rect);
             if (area > 0.0f) {
