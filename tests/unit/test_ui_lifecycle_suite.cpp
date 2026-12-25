@@ -17,6 +17,7 @@
 #include "ui/QuickLookNavigation.h"
 #include "ui/QuickLookLayout.h"
 #include "ui/QuickLookPreviewHost.h"
+#include "ui/QuickLookVideoHost.h"
 #include "ui/QuickTranslatePopupWindow.h"
 #include "ui/QuickTranslateZhConvertHelper.h"
 #include "ui/InPlaceTextReplacer.h"
@@ -2080,4 +2081,36 @@ TEST(NativeUiHostClientLifecycleTest, Issue466MediumIlFallbackAndSameUserTokenGu
     EXPECT_EQ(
         tools3000::ui::buildCurrentUserMediumIlPipeSddl(L"S-1-5-21)(A;;GA;;;WD"),
         tools3000::ui::kFallbackPipeSddl);
+}
+
+TEST(QuickLookVideoHostProtocolTest, BitPackingAndExtensionWhitelist) {
+    using tools3000::ui::isNativeVideoPlayableExtension;
+    using tools3000::ui::packVideoProgressWParam;
+    using tools3000::ui::unpackVideoProgressWParam;
+
+    EXPECT_TRUE(isNativeVideoPlayableExtension("mp4"));
+    EXPECT_TRUE(isNativeVideoPlayableExtension("mov"));
+    EXPECT_TRUE(isNativeVideoPlayableExtension("mkv"));
+    EXPECT_TRUE(isNativeVideoPlayableExtension("webm"));
+    EXPECT_FALSE(isNativeVideoPlayableExtension("flv"));
+    EXPECT_FALSE(isNativeVideoPlayableExtension("rmvb"));
+    EXPECT_FALSE(isNativeVideoPlayableExtension("pptx"));
+
+    const WPARAM packed = packVideoProgressWParam(0x1234u, true, true, 75u);
+    uint16_t sid = 0;
+    bool playing = false;
+    bool muted = false;
+    uint32_t vol = 0;
+    unpackVideoProgressWParam(packed, sid, playing, muted, vol);
+    EXPECT_EQ(sid, 0x1234u);
+    EXPECT_TRUE(playing);
+    EXPECT_TRUE(muted);
+    EXPECT_EQ(vol, 75u);
+
+    const WPARAM clampedPacked = packVideoProgressWParam(42u, false, false, 250u);
+    unpackVideoProgressWParam(clampedPacked, sid, playing, muted, vol);
+    EXPECT_EQ(sid, 42u);
+    EXPECT_FALSE(playing);
+    EXPECT_FALSE(muted);
+    EXPECT_EQ(vol, 100u);
 }

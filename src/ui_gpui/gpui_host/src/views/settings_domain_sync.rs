@@ -189,6 +189,9 @@ impl SettingsAppView {
             "general" => {
                 self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
             }
+            "stats" => {
+                self.fetch_rpc_into("_stats_settings", "stats.getSettings", json!({}), cx);
+            }
             _ => {}
         }
     }
@@ -268,6 +271,7 @@ pub(super) fn normalize_sync_domain_name(raw: &str) -> Option<&'static str> {
         "hotkeys" | "hotkey" => Some("hotkeys"),
         "plugins" | "plugin" => Some("plugins"),
         "general" => Some("general"),
+        "stats" => Some("stats"),
         _ => None,
     }
 }
@@ -303,6 +307,7 @@ pub(super) fn pages_consuming_sync_domain(domain: &str) -> &'static [&'static st
         Some("quicklook") => &["plugins"],
         Some("backup") => &["backup"],
         Some("workflows") => &["workflows", "gesture", "hotcorner", "keyboard_remapper"],
+        Some("stats") => &["stats"],
         Some("hotkeys") | Some("plugins") | Some("general") => &["*"],
         _ => &[],
     }
@@ -468,8 +473,10 @@ mod tests {
         // 新增 backup / workflows 脏域映射与跨页全局搜索/仅看已修改可见性校验
         assert_eq!(normalize_sync_domain_name("backup"), Some("backup"));
         assert_eq!(normalize_sync_domain_name("workflows"), Some("workflows"));
+        assert_eq!(normalize_sync_domain_name("stats"), Some("stats"));
         assert_eq!(pages_consuming_sync_domain("backup"), &["backup"]);
         assert!(pages_consuming_sync_domain("workflows").contains(&"workflows"));
+        assert_eq!(pages_consuming_sync_domain("stats"), &["stats"]);
         assert_eq!(sync_domain_cache_keys("backup"), &["_backup_settings"]);
         assert_eq!(sync_domain_cache_keys("workflows"), &["_workflows"]);
 

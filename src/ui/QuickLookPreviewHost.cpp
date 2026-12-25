@@ -271,6 +271,7 @@ int runQuickLookPreviewHostWorker(const std::filesystem::path& jobJsonPath) {
 
     const DWORD parentPid = job.value("parentPid", static_cast<DWORD>(0));
     const auto parentHwndVal = job.value("parentHwnd", static_cast<uint64_t>(0));
+    const auto ownerHwndVal = job.value("ownerHwnd", static_cast<uint64_t>(0));
     const uint32_t sessionId = job.value("sessionId", static_cast<uint32_t>(0));
     const std::wstring clsidStr = tools3000::core::WinUtils::utf8ToWstring(job.value("clsid", ""));
     const std::wstring filePath = tools3000::core::WinUtils::utf8ToWstring(job.value("filePath", ""));
@@ -281,6 +282,7 @@ int runQuickLookPreviewHostWorker(const std::filesystem::path& jobJsonPath) {
     const int bottom = job.value("bottom", 600);
 
     HWND parentHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(parentHwndVal));
+    HWND ownerHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(ownerHwndVal));
     auto notifyParentStatus = [&](bool ok) {
         if (parentHwnd && IsWindow(parentHwnd)) {
             PostMessageW(parentHwnd, WM_QUICKLOOK_PREVIEW_HOST_STATUS,
@@ -443,6 +445,9 @@ int runQuickLookPreviewHostWorker(const std::filesystem::path& jobJsonPath) {
         if (!IsWindow(parentHwnd)) {
             break;
         }
+        if (ownerHwnd && !IsWindow(ownerHwnd)) {
+            break;
+        }
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) {
@@ -482,14 +487,15 @@ void QuickLookPreviewHostClient::cleanupJobFile() {
 }
 
 uint32_t QuickLookPreviewHostClient::startPreview(
-    HWND parentQuickLookHwnd,
+    HWND notifyRelayHwnd,
     const std::wstring& filePath,
     const std::wstring& clsidStr,
     const RECT& screenRect,
-    bool darkTheme) {
+    bool darkTheme,
+    HWND ownerQuickLookHwnd) {
     stop();
 
-    if (!parentQuickLookHwnd || !IsWindow(parentQuickLookHwnd) || filePath.empty() || clsidStr.empty()) {
+    if (!notifyRelayHwnd || !IsWindow(notifyRelayHwnd) || filePath.empty() || clsidStr.empty()) {
         return 0;
     }
 
@@ -509,7 +515,8 @@ uint32_t QuickLookPreviewHostClient::startPreview(
 
     const nlohmann::json job = {
         {"parentPid", static_cast<uint32_t>(GetCurrentProcessId())},
-        {"parentHwnd", static_cast<uint64_t>(reinterpret_cast<uintptr_t>(parentQuickLookHwnd))},
+        {"parentHwnd", static_cast<uint64_t>(reinterpret_cast<uintptr_t>(notifyRelayHwnd))},
+        {"ownerHwnd", static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ownerQuickLookHwnd))},
         {"sessionId", sid},
         {"clsid", tools3000::core::WinUtils::wstringToUtf8(clsidStr)},
         {"filePath", tools3000::core::WinUtils::wstringToUtf8(filePath)},

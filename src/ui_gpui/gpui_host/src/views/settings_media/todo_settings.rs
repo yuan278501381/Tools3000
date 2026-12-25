@@ -4,10 +4,10 @@
 
 use super::*;
 use crate::views::todo::backup_export::{
-    build_current_period_summary_markdown, ensure_todo_backup_dir,
-    export_todo_database_markdown_file, open_or_reveal_path_with_host, todo_backup_dir,
+    ensure_todo_backup_dir, export_todo_database_markdown_file, open_or_reveal_path_with_host,
+    todo_backup_dir,
 };
-use tools3000_todo_engine::{export_to_markdown, QuickAddParams, TodoStore, TodoSummaryPeriod};
+use tools3000_todo_engine::{QuickAddParams, TodoStore};
 
 impl SettingsAppView {
     pub(in crate::views::settings_view) fn quick_add_todo_task(
@@ -140,63 +140,6 @@ impl SettingsAppView {
                     ));
                 }
             },
-            Err(err) => {
-                let es = err.to_string();
-                self.toast_text = Some((
-                    i18n::tr_zh_fmt_str("读取待办存储失败：{{err}}", &[("err", es.as_str())]),
-                    true,
-                ));
-            }
-        }
-        cx.notify();
-    }
-
-    fn settings_copy_todo_period_summary(
-        &mut self,
-        period: TodoSummaryPeriod,
-        cx: &mut Context<Self>,
-    ) {
-        match TodoStore::open(TodoStore::default_data_dir()) {
-            Ok(store) => {
-                let md = build_current_period_summary_markdown(store.database(), period);
-                cx.write_to_clipboard(ClipboardItem::new_string(md.clone()));
-                if is_ipc_connected() {
-                    call_rpc("settings", "todo.copyText", json!({ "text": md }), |_| {});
-                }
-                let msg = match period {
-                    TodoSummaryPeriod::ThisWeek => {
-                        i18n::tr_zh_str("已复制本周待办总结 (Markdown)，可直接粘贴给 AI 生成周报")
-                    }
-                    TodoSummaryPeriod::ThisMonth => {
-                        i18n::tr_zh_str("已复制本月待办总结 (Markdown)，可直接粘贴给 AI 生成月报")
-                    }
-                };
-                self.toast_text = Some((msg, false));
-            }
-            Err(err) => {
-                let es = err.to_string();
-                self.toast_text = Some((
-                    i18n::tr_zh_fmt_str("读取待办存储失败：{{err}}", &[("err", es.as_str())]),
-                    true,
-                ));
-            }
-        }
-        cx.notify();
-    }
-
-    fn settings_copy_todo_full_markdown(&mut self, cx: &mut Context<Self>) {
-        match TodoStore::open(TodoStore::default_data_dir()) {
-            Ok(store) => {
-                let md = export_to_markdown(store.database());
-                cx.write_to_clipboard(ClipboardItem::new_string(md.clone()));
-                if is_ipc_connected() {
-                    call_rpc("settings", "todo.copyText", json!({ "text": md }), |_| {});
-                }
-                self.toast_text = Some((
-                    i18n::tr_zh_str("已复制全库待办 Markdown 到剪贴板"),
-                    false,
-                ));
-            }
             Err(err) => {
                 let es = err.to_string();
                 self.toast_text = Some((
@@ -414,44 +357,22 @@ impl SettingsAppView {
                     .p(px(16.0))
                     .gap(px(12.0))
                     .child(
-                        h_dir()
+                        v_flex()
                             .w_full()
                             .min_w_0()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(10.0))
+                            .gap(px(2.0))
                             .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_str("备份目录与 AI 总结导出")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_muted)
-                                            .child(i18n::tr_zh_str("本地数据与 Markdown 备份均安全存放在当前待办数据目录，可一键跳转拿取历史文件，或直接复制结构化周/月总结交给 AI 生成工作汇报。")),
-                                    ),
+                                div()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(i18n::tr_zh_str("本地 Markdown 备份")),
                             )
                             .child(
-                                std_button(
-                                    "todo-settings-open-backup-dir",
-                                    i18n::tr_zh_str("打开备份目录"),
-                                    BTN_H_STANDARD,
-                                )
-                                .outline()
-                                .flex_shrink_0()
-                                .icon(t3k_btn_icon("folder-open"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.settings_open_todo_backup_dir(cx);
-                                })),
+                                div()
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_muted)
+                                    .child(i18n::tr_zh_str("本地数据与 Markdown 备份均安全存放在当前待办数据目录，可随时导出全库 Markdown 或一键打开备份目录查看历史文件。")),
                             ),
                     )
                     .child(
@@ -508,34 +429,15 @@ impl SettingsAppView {
                             )
                             .child(
                                 std_button(
-                                    "todo-settings-copy-week",
-                                    i18n::tr_zh_str("复制本周总结"),
+                                    "todo-settings-open-backup-dir",
+                                    i18n::tr_zh_str("一键打开备份目录"),
                                     BTN_H_STANDARD,
                                 )
                                 .outline()
                                 .flex_shrink_0()
-                                .icon(t3k_btn_icon("calendar"))
+                                .icon(t3k_btn_icon("folder-open"))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.settings_copy_todo_period_summary(
-                                        TodoSummaryPeriod::ThisWeek,
-                                        cx,
-                                    );
-                                })),
-                            )
-                            .child(
-                                std_button(
-                                    "todo-settings-copy-month",
-                                    i18n::tr_zh_str("复制本月总结"),
-                                    BTN_H_STANDARD,
-                                )
-                                .outline()
-                                .flex_shrink_0()
-                                .icon(t3k_btn_icon("sparkles"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.settings_copy_todo_period_summary(
-                                        TodoSummaryPeriod::ThisMonth,
-                                        cx,
-                                    );
+                                    this.settings_open_todo_backup_dir(cx);
                                 })),
                             ),
                     )
@@ -588,41 +490,22 @@ impl SettingsAppView {
                                         ),
                                 )
                                 .child(
-                                    h_dir()
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            std_button(
-                                                "todo-settings-reveal-export",
-                                                i18n::tr_zh_str("定位文件"),
-                                                BTN_H_COMPACT,
-                                            )
-                                            .outline()
-                                            .flex_shrink_0()
-                                            .icon(t3k_btn_icon("folder-open"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_todo_backup_path(
-                                                    &path_for_reveal,
-                                                    true,
-                                                    i18n::tr_zh_str("已定位导出的 Markdown 备份文件"),
-                                                    cx,
-                                                );
-                                            })),
-                                        )
-                                        .child(
-                                            std_button(
-                                                "todo-settings-copy-export-md",
-                                                i18n::tr_zh_str("复制 Markdown"),
-                                                BTN_H_COMPACT,
-                                            )
-                                            .outline()
-                                            .flex_shrink_0()
-                                            .icon(t3k_btn_icon("copy"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.settings_copy_todo_full_markdown(cx);
-                                            })),
-                                        ),
+                                    std_button(
+                                        "todo-settings-reveal-export",
+                                        i18n::tr_zh_str("定位文件"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .outline()
+                                    .flex_shrink_0()
+                                    .icon(t3k_btn_icon("folder-open"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_todo_backup_path(
+                                            &path_for_reveal,
+                                            true,
+                                            i18n::tr_zh_str("已定位导出的 Markdown 备份文件"),
+                                            cx,
+                                        );
+                                    })),
                                 ),
                         )
                     }),

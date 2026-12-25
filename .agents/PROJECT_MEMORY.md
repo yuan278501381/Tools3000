@@ -6013,3 +6013,20 @@
    - 启动前校验存在 + `FileSize64 > 0` + 可读（3 轮退避），缺失即落盘 `installer_integrity_error.log` 并在交互安装与应用内 `/SILENT /AUTOUPDATE` 均弹出 16 语种精准点名提示（保留 `/VERYSILENT` 静默）；`IsFileLocked` 遇到 `ERROR_ACCESS_DENIED (5)` 清只读重试并联动改名腾位。
 5. **对外文档与官网全量对齐 `v1.7.18` 实装事实**：
    - 同步刷新 16 语种 README、中英 `FEATURES`、`ARCHITECTURE_V2_NATIVE.md`、`BENCHMARK_AND_COMPARISON.md` 与 `docs/site/{index.html,compare.html,locales/index/*.json}`，修正过时的 NAS / Espanso / DOpus QuickLook / v1.7.13 升级提示，40 组实机内存原账严格保持 0 篡改。
+
+
+### 8. v1.7.21 QuickLook 三层演示文稿与视频内嵌、跨卷重复检索与搜索服务抗崩溃、长截图 4 项加固、键鼠统计去连发（2026-12-25 `feat/v1-7-21-quicklook-stats-dupe-todo`）
+1. **QuickLook `.ppt`/`.pptx` 三层架构与视频内嵌硬件播放（`#527`、`#528`）**：
+   - L1 零依赖极速引擎（`src/core/utils/OfficeAndPdfPreview.cpp`）：补齐 `.pptx` ZIP64、`<p:sp><a:blipFill>`、`<p:grpSp>`、`<mc:AlternateContent>`、`<p:bg>`、`docProps/thumbnail.jpeg`，并新增零依赖 OLE2/CFBF 旧版二进制 `.ppt` 解析器，永不退化为十六进制乱码；
+   - L2A Shell `IPreviewHandler` 宿主恢复：通过主进程 `HWND_MESSAGE` 中继 (`Tools3000_QLHostRelay`) 恢复 GPUI 迁移后断联的宿主消息路由；
+   - L2B 高清原版 PDF 缓存管线（`src/ui/QuickLookOfficePdfWorker.{h,cpp}`）：隔离 `--worker=office-pdf`（LibreOffice headless / PowerPoint COM / WPS COM，只读拷贝 + LRU 缓存上限 24 文件 / 160 MiB），与既有 WinRT PDF 分页渲染无缝对接并支持「高清原版 <-> 极速大纲」一键切换；
+   - 视频内嵌播放（`src/ui/QuickLookVideoHost.{h,cpp}`）：隔离 `--worker=video-player` 动态 `LoadLibrary(mfplay.dll)`（零安装包体积膨胀，JobObject + 父 PID 监听保障关闭瞬时释放文件句柄、0 锁文件），解码不支持时自动平滑回退 5 帧故事板。
+2. **跨卷重复文件检索 (`dupe:` / `sizedupe:`) 与搜索服务 `0xc0000409` 根治（`#529`、`#532`）**：
+   - 新建 `src/service/DuplicateFileEngine.h`、`SearchCategoryMacros.h`、`ServiceRuntimeSupport.h` 维持架构行数棘轮；支持跨卷 `dupe:`/`重复:` 与 `sizedupe:`/`同大小:`（自动排除目录与 0 字节文件）及分组直觉默认排序。
+   - **关键暗坑（实机 E2E 捕获）**：在 `EASYDB03` 只读 mmap 基线激活态下，对候选记录调用 `m_Store.updateMetadata(...)` 会触发 `promoteBaselineToDelta(baseIdx)` 将旧基线 `slotIdx` 置入掩蔽位图（后续 `store.at(oldBaseSlot)` 返回 `nullptr`）并分配新 Delta 槽位！因此任何在 `CollectViewportSlots` 之后按需水合元数据的路径（如 `MftParser::hydrateSmallUnhydratedSizesBounded`）**必须同步用 `m_Store.findSlotIndex(frn)` 将最新逻辑槽位写回调用方的 `ViewportSlotHit::slotIdx`**，否则首次 `sizedupe:` 会因全读到 `nullptr` 而返回空结果（已配套 `SizeDupeHydratesUnhydratedMappedBaselineWithoutSlotInvalidation` 防回退单测）。
+   - **搜索服务 `0xc0000409` (`BEX64 / ucrtbase.dll`) 根治**：`PipeWorkerThread` 补齐线程顶层 `try/catch` 并将 `responseJson.dump()` 切换至 `nlohmann::json::error_handler_t::replace` 防非标准 UTF-8 文本抛 `type_error` 跨线程触发 `std::terminate()`；同步消除 `QueryThreadPool::shutdown()` 自 join 与 `g_DynamicWorkerThreads` 生命周期竞态。
+3. **长截图抗重叠与防截断 4 项算法加固（`#532`）**：
+   - 抽离纯算法头文件 `src/capture/ScrollStitchGuards.h`（将 `ScrollCapture.cpp` 压降至 2961L <= 3250L）：① 彻底废除 256ms 静止强制断档重锚，改为连续前滚 + 宽限期 + 重锚前局部重叠双门禁；② 固定底栏 `trimPrevRows` 新增双帧原地静止实证锁防腰斩正文；③ 尾部防重门槛由 56px 下探至 `24~55px` 短段并豁免周期表格；④ 自动滚动将懒加载触底探测（3 探针 + 260ms 沉降）与超调失配（最多 3 步阶梯降幅回滚）彻底解耦。
+4. **键鼠统计长按连发默认过滤与本地采集独立开关（`#533`）+ To Do 备份精简**：
+   - 新增 64B 对齐 512 位无锁 `KeyPressRepeatFilter`（独立区分主回车与小键盘回车 `0x10D`），`/stats/countKeyRepeat` 默认 `false`、`/stats/enabled` 默认 `true` 且 **100% 物理与匿名功能遥测/隐私设置解耦**（`clearAll()` 保留 `_featureUsage`）；
+   - To Do 备份精简为「导出全库 Markdown 并定位文件」与「一键打开备份目录」，彻底移除 `summary_export.rs` 与 AI 周/月报提示区块。

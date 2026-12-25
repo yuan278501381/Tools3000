@@ -173,6 +173,8 @@ pub fn compute_syntax_completions(raw_query: &str) -> Option<SyntaxCompletionSta
             ("path:", i18n::tr_zh("完整路径匹配")),
             ("depth:", i18n::tr_zh("目录层级 (<=3 / >=5)")),
             ("empty:", i18n::tr_zh("空文件或空文件夹")),
+            ("sizedupe:", i18n::tr_zh("同大小重复文件 (排除空文件)")),
+            ("dupe:", i18n::tr_zh("同名重复文件 (不区分大小写)")),
             ("wfn:", i18n::tr_zh("精确完整文件名")),
             ("ww:", i18n::tr_zh("完整单词匹配")),
         ];
@@ -4290,6 +4292,8 @@ mod tests {
         let bare = compute_syntax_completions(":").expect("bare operator menu");
         assert!(bare.items.iter().any(|i| i.display_token == "dm:"));
         assert!(bare.items.iter().any(|i| i.display_token == "depth:"));
+        assert!(bare.items.iter().any(|i| i.display_token == "sizedupe:"));
+        assert!(bare.items.iter().any(|i| i.display_token == "dupe:"));
     }
 
     #[test]

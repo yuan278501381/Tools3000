@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 #include "ui/QuickLookPreviewHost.h"
+#include "ui/QuickLookVideoHost.h"
 
 namespace tools3000::ui {
 
@@ -58,6 +59,23 @@ public:
     static std::string extractArchiveToTempOrFolder(const std::wstring& archivePath, const std::string& entryPathUtf8 = {});
     /// 供 GPUI QuickLook 窗口复用独立隔离 STA Office/WPS COM 原生预览宿主
     void setOfficeNativeViewModeForHwnd(HWND hostHwnd, bool enabled, const std::wstring& filePath);
+    /// 同步 GPUI QuickLook 内容舞台物理屏幕矩形到当前活跃的原生 Office 或视频播放宿主
+    void syncNativeHostViewportScreenRect(HWND ownerHwnd, int left, int top, int right, int bottom, bool visible);
+    /// 后台隔离进程静默将 Office/PPT 转为磁盘 LRU 缓存 PDF 并预渲染首页（返回 JSON）
+    static std::string convertOfficeToPdfJson(const std::wstring& filePath);
+
+    /// 供 GPUI QuickLook 启动/控制/查询隔离进程 MFPlay 原生硬解视频播放
+    void startVideoPlaybackForHwnd(
+        HWND ownerHwnd,
+        const std::wstring& filePath,
+        const RECT& screenRect,
+        bool autoPlay,
+        uint32_t volumePct,
+        bool muted);
+    void stopVideoPlayback();
+    void controlVideoPlayback(const std::string& action, uint64_t seekMs, uint32_t volumePct, bool muted);
+    std::string getVideoPlaybackStateJson() const;
+    bool isOwnedByActiveNativeHost(HWND hwnd) const noexcept;
 
     std::wstring currentFilePath() const;
     HWND getHwnd() const;
@@ -70,6 +88,11 @@ private:
     QuickLookWindow& operator=(const QuickLookWindow&) = delete;
 
     void stopNativePreviewHost();
+    HWND ensureHostRelayWindow();
+    void destroyHostRelayWindow();
+    void updateHostWatchdogTimer();
+    void syncVideoStateMirror();
+    static LRESULT CALLBACK hostRelayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     std::atomic<bool> m_gpuiVisible{false};
     std::atomic<bool> m_gpuiPinned{false};
@@ -80,6 +103,8 @@ private:
     mutable std::mutex m_gpuiPathMutex;
     std::wstring m_gpuiCurrentFilePath;
 
+    HWND m_hostRelayHwnd = nullptr;
+    bool m_hostWatchdogTimerActive = false;
     HWND m_gpuiNativeHostHwnd = nullptr;
     bool m_nativeOfficeModeEnabled = false;
     bool m_nativeOfficeAvailableForCurrent = false;
@@ -87,6 +112,9 @@ private:
     RECT m_nativeViewportClientRect{0, 60, 860, 580};
     bool m_hasNativeViewportRect = false;
     QuickLookPreviewHostClient m_nativePreviewHost;
+    QuickLookVideoHostClient m_videoHost;
+    mutable std::mutex m_videoStateMutex;
+    QuickLookVideoHostState m_videoStateMirror{};
     uint64_t m_showTimeTick{0};
 
     std::mutex m_explorerOrderMutex;

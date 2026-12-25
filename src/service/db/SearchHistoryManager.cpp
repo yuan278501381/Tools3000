@@ -197,11 +197,15 @@ SearchHistoryManager& SearchHistoryManager::instance() {
 SearchHistoryManager::SearchHistoryManager() = default;
 
 SearchHistoryManager::~SearchHistoryManager() {
-    std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    if (m_isDirty || m_pendingDurableSync) {
-        save();
+    try {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        if (m_isDirty || m_pendingDurableSync) {
+            save();
+        }
+        closeImpersonationTokenUnlocked();
+    } catch (...) {
+        closeImpersonationTokenUnlocked();
     }
-    closeImpersonationTokenUnlocked();
 }
 
 void SearchHistoryManager::closeImpersonationTokenUnlocked() noexcept {

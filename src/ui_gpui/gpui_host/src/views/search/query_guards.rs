@@ -594,6 +594,7 @@ pub(super) fn has_explicit_file_service_syntax(query: &str) -> bool {
         "content:", "ext:", "folder:", "dir:", "doc:", "pic:", "img:", "image:", "audio:",
         "code:", "video:", "archive:", "zip:", "lnk:", "shortcut:", "shortcuts:", "快捷方式:",
         "size:", "dm:", "dc:", "regex:", "r:", "path:", "file:",
+        "dupe:", "sizedupe:", "namedupe:", "size-dupe:", "name-dupe:", "重复:", "同大小:",
     ];
     FILE_PREFIXES.iter().any(|pfx| {
         norm.starts_with(pfx) || norm.contains(&format!(" {pfx}"))
@@ -713,10 +714,14 @@ mod lazy_service_tests {
         assert!(!should_warmup_service_on_window_show(&s, "", false, "all", "name"));
         assert!(!query_requires_file_service(&s, "chrome", "chrome", "all", "name", false, false));
 
-        // 4. 即便处于纯启动器模式，用户主动点「文档」分类或手打 ext:/content: 时仍精准按需唤醒服务
+        // 4. 即便处于纯启动器模式，用户主动点「文档」分类或手打 ext:/content:/dupe:/sizedupe: 时仍精准按需唤醒服务
         assert!(query_requires_file_service(&s, "budget", "doc: budget", "doc", "name", false, false));
         assert!(query_requires_file_service(&s, "ext:pdf", "ext:pdf", "all", "name", false, false));
         assert!(query_requires_file_service(&s, "content:hello", "content:hello", "all", "name", false, false));
+        assert!(query_requires_file_service(&s, "dupe:", "dupe:", "all", "name", false, false));
+        assert!(query_requires_file_service(&s, "sizedupe: size:>1mb", "sizedupe: size:>1mb", "all", "name", false, false));
+        assert!(query_requires_file_service(&s, "同大小：", "同大小：", "all", "name", false, false));
+        assert!(query_requires_file_service(&s, "重复: *.pdf", "重复: *.pdf", "all", "name", false, false));
         assert!(query_requires_file_service(&s, "readme", "readme", "all", "content", false, false));
         assert!(query_requires_file_service(&s, "", "", "all", "name", true, false));
     }

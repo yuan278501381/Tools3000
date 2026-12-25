@@ -445,6 +445,8 @@ set(UI_OBJECT_SOURCES
     src/ui/ScreenAnnotatorTextRenderer.cpp
     src/ui/ScreenAnnotatorZoomBridge.cpp
     src/ui/QuickLookPreviewHost.cpp
+    src/ui/QuickLookOfficePdfWorker.cpp
+    src/ui/QuickLookVideoHost.cpp
     src/ui/TodoReminderService.cpp
     src/ui/ExplorerTypeToSearchBridge.cpp
     src/tray/TrayIcon.cpp

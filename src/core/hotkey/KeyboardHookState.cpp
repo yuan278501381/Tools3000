@@ -27,6 +27,7 @@ void KeyboardHook::setPaused(bool paused) {
             m_hasConsumedContextVk.store(false, std::memory_order_release);
         }
         clearConsumedTextExpanderVks();
+        m_statsRepeatFilter.resetAll();
     }
 }
 
@@ -57,6 +58,7 @@ void KeyboardHook::setFullscreenSuspended(bool suspended) {
             m_hasConsumedContextVk.store(false, std::memory_order_release);
         }
         clearConsumedTextExpanderVks();
+        m_statsRepeatFilter.resetAll();
     }
 }
 
@@ -83,6 +85,7 @@ void KeyboardHook::setRemoteSuspended(bool suspended) {
             m_hasConsumedContextVk.store(false, std::memory_order_release);
         }
         clearConsumedTextExpanderVks();
+        m_statsRepeatFilter.resetAll();
     }
 }
 
@@ -109,6 +112,10 @@ void KeyboardHook::setScreenAnnotatorDrawing(bool drawing) noexcept {
 
 bool KeyboardHook::isScreenAnnotatorDrawing() const noexcept {
     return m_screenAnnotatorDrawing.load(std::memory_order_acquire);
+}
+
+void KeyboardHook::resetStatsRepeatFilter() noexcept {
+    m_statsRepeatFilter.resetAll();
 }
 
 } // namespace tools3000::core

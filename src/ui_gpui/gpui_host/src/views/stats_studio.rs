@@ -876,9 +876,12 @@ impl SettingsAppView {
                                             cx,
                                         );
                                     })),
-                            ),
+                            )
+                            .child(self.render_stats_clear_all_button(cx)),
                     ),
             )
+            // 1.5 本机键鼠统计采集策略与长按连发控制条
+            .child(self.render_stats_policy_bar(pal, is_narrow, cx))
             // 2. 4 张高定 KPI 数据瓷卡（微晶图标盒 + 等宽主数 + 左右键比例微条）
             .child(
                 div()

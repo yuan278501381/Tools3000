@@ -349,6 +349,51 @@ pub fn find_own_window_hwnd_u64(expected_title: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// 计算自有 GPUI 窗口内容舞台在桌面上的物理屏幕矩形（自动跟随显示器 DPI 与用户界面缩放）
+/// 返回 `(hwnd_u64, left, top, right, bottom, is_visible_and_not_minimized)`
+pub fn compute_own_window_stage_screen_rect(
+    expected_title: &str,
+    inset_left_dip: f32,
+    inset_top_dip: f32,
+    inset_right_dip: f32,
+    inset_bottom_dip: f32,
+) -> Option<(u64, i32, i32, i32, i32, bool)> {
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic};
+    let hwnd = find_own_window_by_title(expected_title)?;
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return None;
+        }
+        let visible = IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool();
+        let mut rc = RECT::default();
+        if GetClientRect(hwnd, &mut rc).is_err() {
+            return None;
+        }
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let (_dev, _work, dpi_scale) = query_monitor_work_and_scale(hmon);
+        let ui_scale = crate::typography::current_ui_scale_factor() as f64;
+        let eff_scale = dpi_scale * ui_scale;
+        let mut tl = POINT {
+            x: rc.left + (inset_left_dip as f64 * eff_scale).round() as i32,
+            y: rc.top + (inset_top_dip as f64 * eff_scale).round() as i32,
+        };
+        let mut br = POINT {
+            x: rc.right - (inset_right_dip as f64 * eff_scale).round() as i32,
+            y: rc.bottom - (inset_bottom_dip as f64 * eff_scale).round() as i32,
+        };
+        if br.x <= tl.x + 80 {
+            br.x = tl.x + 80;
+        }
+        if br.y <= tl.y + 60 {
+            br.y = tl.y + 60;
+        }
+        let _ = ClientToScreen(hwnd, &mut tl);
+        let _ = ClientToScreen(hwnd, &mut br);
+        Some((hwnd.0 as usize as u64, tl.x, tl.y, br.x, br.y, visible))
+    }
+}
+
 /// 设置或取消自有窗口置顶 (`HWND_TOPMOST` / `HWND_NOTOPMOST`)
 pub fn set_own_window_topmost(expected_title: &str, topmost: bool) -> bool {
     if let Some(hwnd) = find_own_window_by_title(expected_title) {

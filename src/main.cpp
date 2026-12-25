@@ -107,6 +107,8 @@
 #include "ui/DataDirMigrationRpc.h"
 #include "core/utils/OfficeAndPdfPreview.h"
 #include "ui/QuickLookPreviewHost.h"
+#include "ui/QuickLookOfficePdfWorker.h"
+#include "ui/QuickLookVideoHost.h"
 #include "ui/QuickTranslatePopupWindow.h"
 #include "ui/QuickTranslateZhConvertHelper.h"
 #include "ui/InPlaceTextReplacer.h"
@@ -999,6 +1001,23 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                 OleUninitialize();
             }
             return previewExitCode;
+        }
+        if (*workerMode == L"office-pdf") {
+            // 独立隔离短命进程：调用本机 LibreOffice / PowerPoint / WPS 静默导出缓存 PDF
+            const auto jobPath = commandLinePathValue(L"--job=");
+            return jobPath ? tools3000::ui::runQuickLookOfficePdfWorker(*jobPath) : 1;
+        }
+        if (*workerMode == L"video-player") {
+            // 独立隔离 STA 子进程：动态加载 Windows 原生 MFPlay 硬解视频并严格隔离句柄
+            const HRESULT oleHr = OleInitialize(nullptr);
+            int videoExitCode = 1;
+            if (const auto jobPath = commandLinePathValue(L"--job="); jobPath.has_value()) {
+                videoExitCode = tools3000::ui::runQuickLookVideoPlayerWorker(*jobPath);
+            }
+            if (SUCCEEDED(oleHr)) {
+                OleUninitialize();
+            }
+            return videoExitCode;
         }
         if (*workerMode == L"shell-action" || *workerMode == L"shell-worker" || *workerMode == L"shell-menu") {
             const auto jobPath = commandLinePathValue(L"--job=");
@@ -3186,6 +3205,78 @@ void initializeSubsystems(HWND hwnd) {
                     tools3000::core::WinUtils::utf8ToWstring(pathUtf8));
             });
             return {{"ok", true}};
+        });
+
+    tools3000::core::MessageBridge::instance().registerAsyncRawHostHandler(
+        "quicklook.renderOfficePdf",
+        [](const nlohmann::json& params) -> std::string {
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            if (pathUtf8.empty()) return R"({"ok":false,"error":"missing_path"})";
+            return tools3000::ui::QuickLookWindow::convertOfficeToPdfJson(
+                tools3000::core::WinUtils::utf8ToWstring(pathUtf8));
+        });
+
+    tools3000::core::MessageBridge::instance().registerHostHandler(
+        "quicklook.syncNativeHostRect",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const uint64_t hwndU64 = (params.is_object() && params.contains("hwnd") && params["hwnd"].is_number_unsigned())
+                ? params["hwnd"].get<uint64_t>() : 0;
+            const int left = jsonIntOr(params, "left", 0);
+            const int top = jsonIntOr(params, "top", 0);
+            const int right = jsonIntOr(params, "right", 0);
+            const int bottom = jsonIntOr(params, "bottom", 0);
+            const bool visible = jsonBoolOr(params, "visible", true);
+            tools3000::core::MainThreadDispatcher::instance().post([hwndU64, left, top, right, bottom, visible]() {
+                tools3000::ui::QuickLookWindow::instance().syncNativeHostViewportScreenRect(
+                    reinterpret_cast<HWND>(static_cast<uintptr_t>(hwndU64)),
+                    left, top, right, bottom, visible);
+            });
+            return {{"ok", true}};
+        });
+
+    tools3000::core::MessageBridge::instance().registerHostHandler(
+        "quicklook.videoStart",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const uint64_t hwndU64 = (params.is_object() && params.contains("hwnd") && params["hwnd"].is_number_unsigned())
+                ? params["hwnd"].get<uint64_t>() : 0;
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            const RECT rc{
+                jsonIntOr(params, "left", 100),
+                jsonIntOr(params, "top", 100),
+                jsonIntOr(params, "right", 800),
+                jsonIntOr(params, "bottom", 500)
+            };
+            const bool autoPlay = jsonBoolOr(params, "autoPlay", true);
+            const uint32_t volumePct = static_cast<uint32_t>(std::clamp(jsonIntOr(params, "volumePct", 80), 0, 100));
+            const bool muted = jsonBoolOr(params, "muted", false);
+            tools3000::core::MainThreadDispatcher::instance().post([hwndU64, pathUtf8, rc, autoPlay, volumePct, muted]() {
+                tools3000::ui::QuickLookWindow::instance().startVideoPlaybackForHwnd(
+                    reinterpret_cast<HWND>(static_cast<uintptr_t>(hwndU64)),
+                    tools3000::core::WinUtils::utf8ToWstring(pathUtf8),
+                    rc, autoPlay, volumePct, muted);
+            });
+            return {{"ok", true}};
+        });
+
+    tools3000::core::MessageBridge::instance().registerHostHandler(
+        "quicklook.videoControl",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string action = jsonStringOr(params, "action");
+            const uint64_t seekMs = (params.is_object() && params.contains("seekMs") && params["seekMs"].is_number_unsigned())
+                ? params["seekMs"].get<uint64_t>()
+                : static_cast<uint64_t>(std::max<int64_t>(0, jsonIntOr(params, "seekMs", 0)));
+            const uint32_t volumePct = static_cast<uint32_t>(std::clamp(jsonIntOr(params, "volumePct", 80), 0, 100));
+            const bool muted = jsonBoolOr(params, "muted", false);
+            tools3000::core::MainThreadDispatcher::instance().post([action, seekMs, volumePct, muted]() {
+                tools3000::ui::QuickLookWindow::instance().controlVideoPlayback(action, seekMs, volumePct, muted);
+            });
+            return {{"ok", true}};
+        });
+
+    tools3000::core::MessageBridge::instance().registerRawHostHandler(
+        "quicklook.videoState",
+        [](const nlohmann::json&) -> std::string {
+            return tools3000::ui::QuickLookWindow::instance().getVideoPlaybackStateJson();
         });
 
     // 注册打开诊断日志目录 IPC 处理器

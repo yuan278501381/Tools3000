@@ -191,16 +191,20 @@ RunHistoryManager::RunHistoryManager() = default;
 
 RunHistoryManager::~RunHistoryManager() {
     stopFlushWorker();
-    std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    if (m_isDirty && !m_csvPath.empty()) {
-        save();
+    try {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        if (m_isDirty && !m_csvPath.empty()) {
+            save();
+        }
+        closeImpersonationTokenUnlocked();
+    } catch (...) {
+        closeImpersonationTokenUnlocked();
     }
-    closeImpersonationTokenUnlocked();
 }
 
 void RunHistoryManager::stopFlushWorker() noexcept {
     std::thread workerToJoin;
-    {
+    try {
         std::lock_guard<std::mutex> fLock(m_flushMutex);
         m_stopFlushWorker = true;
         m_flushPending = false;
@@ -208,23 +212,53 @@ void RunHistoryManager::stopFlushWorker() noexcept {
         if (m_flushThread.joinable()) {
             workerToJoin = std::move(m_flushThread);
         }
+    } catch (...) {
     }
     if (workerToJoin.joinable()) {
-        if (workerToJoin.get_id() == std::this_thread::get_id()) {
-            workerToJoin.detach();
-        } else {
-            workerToJoin.join();
+        try {
+            if (workerToJoin.get_id() == std::this_thread::get_id()) {
+                workerToJoin.detach();
+            } else {
+                workerToJoin.join();
+            }
+        } catch (...) {
+            try {
+                if (workerToJoin.joinable()) {
+                    workerToJoin.detach();
+                }
+            } catch (...) {
+            }
         }
     }
-    {
+    try {
         std::lock_guard<std::mutex> fLock(m_flushMutex);
         m_flushWorkerRunning = false;
         m_stopFlushWorker = false;
+    } catch (...) {
     }
 }
 
 void RunHistoryManager::scheduleAsyncFlush() {
     std::thread staleFinishedThread;
+    struct SafeJoinStaleGuard {
+        std::thread& t;
+        ~SafeJoinStaleGuard() noexcept {
+            if (!t.joinable()) return;
+            try {
+                if (t.get_id() == std::this_thread::get_id()) {
+                    t.detach();
+                } else {
+                    t.join();
+                }
+            } catch (...) {
+                try {
+                    if (t.joinable()) t.detach();
+                } catch (...) {
+                }
+            }
+        }
+    } staleGuard{staleFinishedThread};
+
     {
         std::lock_guard<std::mutex> fLock(m_flushMutex);
         const auto now = std::chrono::steady_clock::now();
@@ -244,10 +278,11 @@ void RunHistoryManager::scheduleAsyncFlush() {
         }
         m_stopFlushWorker = false;
         m_flushWorkerRunning = true;
-        m_flushThread = std::thread(&RunHistoryManager::asyncFlushWorkerLoop, this);
-    }
-    if (staleFinishedThread.joinable()) {
-        staleFinishedThread.join();
+        try {
+            m_flushThread = std::thread(&RunHistoryManager::asyncFlushWorkerLoop, this);
+        } catch (...) {
+            m_flushWorkerRunning = false;
+        }
     }
 }
 
@@ -255,36 +290,45 @@ void RunHistoryManager::asyncFlushWorkerLoop() {
     const auto debounceDur = std::chrono::milliseconds(FlushDebounceMs);
     const auto maxDelayDur = std::chrono::milliseconds(MaxFlushDelayMs);
 
-    while (true) {
-        {
-            std::unique_lock<std::mutex> fLock(m_flushMutex);
-            if (m_stopFlushWorker || !m_flushPending) {
-                m_flushWorkerRunning = false;
-                return;
+    try {
+        while (true) {
+            {
+                std::unique_lock<std::mutex> fLock(m_flushMutex);
+                if (m_stopFlushWorker || !m_flushPending) {
+                    m_flushWorkerRunning = false;
+                    return;
+                }
+                const auto deadline = (std::min)(
+                    m_lastDirtyTick + debounceDur,
+                    m_firstDirtyTick + maxDelayDur
+                );
+                const auto now = std::chrono::steady_clock::now();
+                if (now < deadline) {
+                    m_flushCv.wait_until(fLock, deadline, [this]() {
+                        return m_stopFlushWorker;
+                    });
+                    continue;
+                }
+                if (m_stopFlushWorker) {
+                    m_flushWorkerRunning = false;
+                    return;
+                }
+                m_flushPending = false;
             }
-            const auto deadline = (std::min)(
-                m_lastDirtyTick + debounceDur,
-                m_firstDirtyTick + maxDelayDur
-            );
-            const auto now = std::chrono::steady_clock::now();
-            if (now < deadline) {
-                m_flushCv.wait_until(fLock, deadline, [this]() {
-                    return m_stopFlushWorker;
-                });
-                continue;
-            }
-            if (m_stopFlushWorker) {
-                m_flushWorkerRunning = false;
-                return;
-            }
-            m_flushPending = false;
-        }
 
-        {
-            std::lock_guard<std::recursive_mutex> lock(m_mutex);
-            if (m_isDirty && !m_csvPath.empty()) {
-                save();
+            try {
+                std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                if (m_isDirty && !m_csvPath.empty()) {
+                    save();
+                }
+            } catch (...) {
             }
+        }
+    } catch (...) {
+        try {
+            std::lock_guard<std::mutex> fLock(m_flushMutex);
+            m_flushWorkerRunning = false;
+        } catch (...) {
         }
     }
 }

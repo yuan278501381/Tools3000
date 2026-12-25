@@ -120,6 +120,39 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query,
     std::vector<SearchResult> results;
     if (query.empty() || limit <= 0 || (isCancelled && isCancelled())) return results;
 
+    if (expr.hasDuplicateFilter()) {
+        std::vector<ViewportSlotHit> slotHits;
+        CollectViewportSlots(0, query, excludeOpts, isCancelled, parseOpts, slotHits, &expr);
+        if ((isCancelled && isCancelled()) || slotHits.empty()) {
+            return results;
+        }
+        std::shared_ptr<MftParser> selfRef(this, [](MftParser*) {});
+        std::vector<std::shared_ptr<MftParser>> singleVolume{selfRef};
+        std::vector<std::pair<size_t, size_t>> spans{{0u, slotHits.size()}};
+        tools3000::service::filterDuplicateViewportHits(
+            singleVolume, expr.duplicateMode(), slotHits, spans, isCancelled);
+        if ((isCancelled && isCancelled()) || slotHits.empty()) {
+            return results;
+        }
+        std::vector<ViewportSortKeyEntry> sortedKeys;
+        if (!tools3000::service::sortDuplicateViewportHits(
+                singleVolume, expr.duplicateMode(), slotHits, sortedKeys, isCancelled)) {
+            return results;
+        }
+        const size_t takeCount = (std::min)(sortedKeys.size(), static_cast<size_t>(limit));
+        std::vector<uint32_t> sliceSlots;
+        sliceSlots.reserve(takeCount);
+        for (size_t i = 0; i < takeCount; ++i) {
+            sliceSlots.push_back(sortedKeys[i].slotIdx);
+        }
+        results = MaterializeViewportSlice(sliceSlots, /*hydrateMissingMetadata=*/false);
+        results.erase(
+            std::remove_if(results.begin(), results.end(),
+                           [](const SearchResult& r) { return r.fullPath.empty(); }),
+            results.end());
+        return results;
+    }
+
     const std::wstring lowerQuery = normalize(query);
     const std::wstring cacheQueryKey = parseOpts.caseSensitive ? query : lowerQuery;
     const bool queryExplicitRecycle = lowerQuery.find(L"recycle") != std::wstring::npos;
@@ -3081,5 +3114,74 @@ void MftParser::ExtractViewportSortKeys(
         }
     });
 }
+
+void MftParser::hydrateSmallUnhydratedSizesBounded(
+    std::vector<uint32_t>& inOutCandidateSlots,
+    uint32_t maxBudgetMs,
+    const CancellationCheck& isCancelled) {
+    if (inOutCandidateSlots.empty() || m_IsExternalFolderVolume || m_IsRotationalDisk) {
+        return;
+    }
+    struct PendingItem {
+        size_t inputIndex = 0;
+        uint64_t frn = 0;
+        std::wstring fullPath;
+    };
+    std::vector<PendingItem> pending;
+    pending.reserve(inOutCandidateSlots.size());
+    {
+        std::shared_lock lock(m_MapMutex);
+        for (size_t idx = 0; idx < inOutCandidateSlots.size(); ++idx) {
+            const uint32_t slotIdx = inOutCandidateSlots[idx];
+            const auto* rec = m_Store.at(slotIdx);
+            if (!rec || rec->isDirectory() || rec->isMetadataHydrated()) continue;
+            if (m_Store.fileSizeOf(*rec) != 0ULL) continue;
+            const std::wstring fullPath = buildFullPath(rec->frn);
+            const std::wstring name = m_Store.copyFileName(*rec);
+            if (fullPath.empty() ||
+                tools3000::service::SensitivePathGuard::shouldSkipMetadataHandleTouch(name, fullPath)) {
+                continue;
+            }
+            pending.push_back(PendingItem{idx, rec->frn, fullPath});
+        }
+    }
+    if (pending.empty()) {
+        return;
+    }
+
+    struct HydratedMeta {
+        size_t inputIndex = 0;
+        uint64_t frn = 0;
+        uint64_t size = 0;
+        uint64_t ctime = 0;
+        uint64_t mtime = 0;
+    };
+    std::vector<HydratedMeta> hydrated;
+    hydrated.reserve(pending.size());
+    const auto startTick = std::chrono::steady_clock::now();
+    const auto budget = std::chrono::milliseconds(maxBudgetMs);
+    for (size_t i = 0; i < pending.size(); ++i) {
+        if (isCancelled && isCancelled()) break;
+        if ((i & 0x03u) == 0 && (std::chrono::steady_clock::now() - startTick) >= budget) break;
+        uint64_t fSize = 0;
+        uint64_t cTime = 0;
+        uint64_t mTime = 0;
+        if (queryFrnDiskMetadata(pending[i].frn, pending[i].fullPath, fSize, cTime, mTime)) {
+            hydrated.push_back(HydratedMeta{pending[i].inputIndex, pending[i].frn, fSize, cTime, mTime});
+        }
+    }
+    if (!hydrated.empty()) {
+        std::unique_lock writeLock(m_MapMutex);
+        for (const auto& h : hydrated) {
+            m_Store.updateMetadata(h.frn, h.size, h.ctime, h.mtime);
+            const uint32_t refreshedSlot = m_Store.findSlotIndex(h.frn);
+            if (refreshedSlot != tools3000::service::FileIndexStore::kEmptySlot &&
+                h.inputIndex < inOutCandidateSlots.size()) {
+                inOutCandidateSlots[h.inputIndex] = refreshedSlot;
+            }
+        }
+    }
+}
+
 
 

@@ -425,7 +425,10 @@ inline bool queryHasExplicitFileServiceSyntax(std::string_view rawQuery) {
     static constexpr const char* kFilePrefixes[] = {
         "content:", "ext:", "folder:", "dir:", "doc:", "pic:", "img:", "image:",
         "audio:", "code:", "video:", "archive:", "zip:", "size:", "dm:", "dc:",
-        "regex:", "r:", "path:", "file:",
+        "regex:", "r:", "path:", "file:", "dupe:", "sizedupe:", "namedupe:",
+        "size-dupe:", "name-dupe:",
+        "\xE9\x87\x8D\xE5\xA4\x8D:", "\xE5\x90\x8C\xE5\xA4\xA7\xE5\xB0\x8F:",
+        "\xE9\x87\x8D\xE5\xA4\x8D\xEF\xBC\x9A", "\xE5\x90\x8C\xE5\xA4\xA7\xE5\xB0\x8F\xEF\xBC\x9A",
     };
     for (const char* pfx : kFilePrefixes) {
         const size_t len = std::char_traits<char>::length(pfx);

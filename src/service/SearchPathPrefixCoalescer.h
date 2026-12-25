@@ -70,6 +70,8 @@ inline constexpr std::wstring_view kKnownOperatorPrefixes[] = {
     L"regex:", L"r:", L"exact:", L"wfn:", L"wholefilename:",
     L"ww:", L"wholeword:", L"startwith:", L"endwith:",
     L"empty:", L"len:", L"depth:", L"parents:",
+    L"dupe:", L"namedupe:", L"name-dupe:", L"重复:",
+    L"sizedupe:", L"size-dupe:", L"同大小:",
     L"case:", L"cs:", L"pinyin:", L"py:", L"nopy:",
     L"size:", L"大小:",
     L"dm:", L"datemodified:", L"date:", L"modified:", L"日期:", L"修改日期:",

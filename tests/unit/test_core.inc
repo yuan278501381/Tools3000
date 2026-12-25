@@ -2428,6 +2428,276 @@ TEST(StatsManagerTest, RecordingAndHistory) {
     EXPECT_TRUE(total.contains("totalKeystrokes"));
 }
 
+TEST(KeyPressRepeatFilterTest, DeduplicatesAutoRepeatAndIsolatesMainVsNumpadEnter) {
+    using tools3000::core::KeyPressRepeatFilter;
+    using tools3000::core::StatsManager;
+
+    static_assert(KeyPressRepeatFilter::kMaxTrackedSlots == StatsManager::kTrackedKeySlotCount);
+
+    KeyPressRepeatFilter filter;
+
+    // 1. 默认 countKeyRepeat=false：长按连发 100 次仅第 1 次计入
+    int acceptedNoRepeat = 0;
+    for (int i = 0; i < 100; ++i) {
+        if (filter.onKeyDown('A', /*countKeyRepeat=*/false)) {
+            ++acceptedNoRepeat;
+        }
+    }
+    EXPECT_EQ(acceptedNoRepeat, 1);
+    EXPECT_TRUE(filter.isKeyPressed('A'));
+
+    // 2. 松开后再按一次，应精确计为第 2 次
+    filter.onKeyUp('A');
+    EXPECT_FALSE(filter.isKeyPressed('A'));
+    EXPECT_TRUE(filter.onKeyDown('A', /*countKeyRepeat=*/false));
+    EXPECT_FALSE(filter.onKeyDown('A', /*countKeyRepeat=*/false));
+
+    // 3. 开启 countKeyRepeat=true：首次按下 + 99 次系统自动连发应全部计入（共 100 次）
+    int acceptedWithRepeat = 0;
+    for (int i = 0; i < 100; ++i) {
+        if (filter.onKeyDown('B', /*countKeyRepeat=*/true)) {
+            ++acceptedWithRepeat;
+        }
+    }
+    EXPECT_EQ(acceptedWithRepeat, 100);
+    EXPECT_TRUE(filter.isKeyPressed('B'));
+
+    // 4. 主回车 VK_RETURN (0x0D) 与小键盘回车 0x10D 槽位完全隔离、互不串扰
+    EXPECT_TRUE(filter.onKeyDown(VK_RETURN, false));
+    EXPECT_FALSE(filter.onKeyDown(VK_RETURN, false));
+    EXPECT_TRUE(filter.onKeyDown(0x10D, false));
+    EXPECT_FALSE(filter.onKeyDown(0x10D, false));
+    filter.onKeyUp(VK_RETURN);
+    EXPECT_FALSE(filter.isKeyPressed(VK_RETURN));
+    EXPECT_TRUE(filter.isKeyPressed(0x10D));
+    EXPECT_TRUE(filter.onKeyDown(VK_RETURN, false));
+    EXPECT_FALSE(filter.onKeyDown(0x10D, false));
+
+    // 5. resetAll() 复位后所有按键恢复未按压态，防锁屏/休眠丢 KeyUp 导致永久丢计数
+    filter.resetAll();
+    EXPECT_FALSE(filter.isKeyPressed('A'));
+    EXPECT_FALSE(filter.isKeyPressed('B'));
+    EXPECT_FALSE(filter.isKeyPressed(VK_RETURN));
+    EXPECT_FALSE(filter.isKeyPressed(0x10D));
+    EXPECT_TRUE(filter.onKeyDown('A', false));
+    EXPECT_TRUE(filter.onKeyDown(0x10D, false));
+
+    // 6. 合法边界槽位 (0, 511) 与非法越界槽位 (-1, -99, 512, 1024) 安全防护
+    EXPECT_TRUE(filter.onKeyDown(0, false));
+    EXPECT_FALSE(filter.onKeyDown(0, false));
+    EXPECT_TRUE(filter.onKeyDown(511, false));
+    EXPECT_FALSE(filter.onKeyDown(511, false));
+
+    EXPECT_FALSE(filter.onKeyDown(-1, false));
+    EXPECT_FALSE(filter.onKeyDown(-1, true));
+    EXPECT_FALSE(filter.onKeyDown(-99, true));
+    EXPECT_FALSE(filter.onKeyDown(512, false));
+    EXPECT_FALSE(filter.onKeyDown(512, true));
+    EXPECT_FALSE(filter.onKeyDown(1024, true));
+    filter.onKeyUp(-1);
+    filter.onKeyUp(512);
+    EXPECT_FALSE(filter.isKeyPressed(-1));
+    EXPECT_FALSE(filter.isKeyPressed(512));
+}
+
+TEST(StatsManagerTest, CollectionToggleShortCircuitsAndClearAllWipesHistoryAndToday) {
+    StatsDataRootSandbox sandbox;
+    auto& stats = tools3000::core::StatsManager::instance();
+    struct StatsPolicyRestoreGuard {
+        tools3000::core::StatsManager& mgr;
+        ~StatsPolicyRestoreGuard() {
+            mgr.setCollectionEnabled(tools3000::core::StatsManager::kDefaultCollectionEnabled);
+            mgr.setCountKeyRepeat(tools3000::core::StatsManager::kDefaultCountKeyRepeat);
+        }
+    } policyGuard{stats};
+
+    stats.clearAll();
+    stats.setCollectionEnabled(true);
+
+    // 1. 先记录一组基线键鼠数据与月活白名单记录
+    stats.recordKey('A');
+    stats.recordLeftClick();
+    stats.recordRightClick();
+    stats.recordScroll();
+    stats.recordMouseDistance(50.0);
+    stats.recordFeatureUsage("use_cap");
+
+    const auto baseline = stats.getTodayStats();
+    ASSERT_EQ(baseline.totalKeys, 1u);
+    ASSERT_EQ(baseline.leftClicks, 1u);
+    ASSERT_EQ(baseline.rightClicks, 1u);
+    ASSERT_EQ(baseline.scrolls, 1u);
+    ASSERT_DOUBLE_EQ(baseline.mouseDistance, 50.0);
+
+    // 2. 关闭采集总开关后：全部键鼠记录接口首行无锁短路，增量严格归零
+    stats.setCollectionEnabled(false);
+    EXPECT_FALSE(stats.isCollectionEnabled());
+    stats.recordKey('A');
+    stats.recordKey('Z');
+    stats.recordKey(0x10D);
+    stats.recordLeftClick();
+    stats.recordRightClick();
+    stats.recordScroll();
+    stats.recordMouseDistance(999.5);
+
+    const auto whileDisabled = stats.getTodayStats();
+    EXPECT_EQ(whileDisabled.totalKeys, baseline.totalKeys);
+    EXPECT_EQ(whileDisabled.leftClicks, baseline.leftClicks);
+    EXPECT_EQ(whileDisabled.rightClicks, baseline.rightClicks);
+    EXPECT_EQ(whileDisabled.scrolls, baseline.scrolls);
+    EXPECT_DOUBLE_EQ(whileDisabled.mouseDistance, baseline.mouseDistance);
+    EXPECT_FALSE(whileDisabled.keyMap.contains('Z'));
+    EXPECT_FALSE(whileDisabled.keyMap.contains(0x10D));
+
+    // 白名单功能月活绝不受键鼠统计开关关闭影响
+    stats.recordFeatureUsage("use_ocr");
+    const auto usedFeatures = stats.getMonthlyUsedFeatures();
+    EXPECT_NE(std::find(usedFeatures.begin(), usedFeatures.end(), "use_ocr"), usedFeatures.end());
+
+    // 3. 重新开启后恢复正常累计
+    stats.setCollectionEnabled(true);
+    EXPECT_TRUE(stats.isCollectionEnabled());
+    stats.recordKey('Z');
+    stats.recordLeftClick();
+    stats.recordRightClick();
+    stats.recordScroll();
+    stats.recordMouseDistance(25.5);
+
+    const auto afterReenable = stats.getTodayStats();
+    EXPECT_EQ(afterReenable.totalKeys, 2u);
+    EXPECT_EQ(afterReenable.leftClicks, 2u);
+    EXPECT_EQ(afterReenable.rightClicks, 2u);
+    EXPECT_EQ(afterReenable.scrolls, 2u);
+    EXPECT_DOUBLE_EQ(afterReenable.mouseDistance, 75.5);
+    ASSERT_TRUE(afterReenable.keyMap.contains('Z'));
+    EXPECT_EQ(afterReenable.keyMap.at('Z'), 1u);
+
+    // 4. 构造含历史日期的 stats.json 并重载，验证 clearAll() 彻底清空今日与全部历史并持久化
+    const auto statsFile = tools3000::core::WinUtils::getAppDataDirectory() / L"stats" / L"stats.json";
+    stats.shutdown();
+    {
+        nlohmann::json seeded = {
+            {"2025-01-01", {{"totalKeys", 1234}, {"leftClicks", 56}, {"rightClicks", 12}, {"mouseDistance", 420.0}, {"scrolls", 9}, {"keyMap", {{"65", 1234}}}}},
+            {"2025-01-02", {{"totalKeys", 567}, {"leftClicks", 10}, {"rightClicks", 5}, {"mouseDistance", 100.0}, {"scrolls", 3}, {"keyMap", {{"66", 567}}}}}
+        };
+        std::ofstream ofs(statsFile, std::ios::binary | std::ios::trunc);
+        ofs << seeded.dump(2);
+    }
+    stats.initialize();
+    stats.recordKey('Q');
+    EXPECT_GE(stats.getTotalStats().value("totalKeystrokes", 0ULL), 1802ULL);
+
+    stats.clearAll();
+    const auto afterClearToday = stats.getTodayStats();
+    EXPECT_EQ(afterClearToday.totalKeys, 0u);
+    EXPECT_EQ(afterClearToday.leftClicks, 0u);
+    EXPECT_EQ(afterClearToday.rightClicks, 0u);
+    EXPECT_EQ(afterClearToday.scrolls, 0u);
+    EXPECT_DOUBLE_EQ(afterClearToday.mouseDistance, 0.0);
+    EXPECT_TRUE(afterClearToday.keyMap.empty());
+    EXPECT_EQ(stats.getTotalStats().value("totalKeystrokes", 999ULL), 0ULL);
+
+    // 重启重新加载 stats.json，确认历史与今日均已持久化清空
+    stats.shutdown();
+    stats.initialize();
+    EXPECT_EQ(stats.getTotalStats().value("totalKeystrokes", 999ULL), 0ULL);
+    EXPECT_EQ(stats.getTodayStats().totalKeys, 0u);
+}
+
+TEST(StatsManagerTest, KeyboardHookRepeatFilterAndSettingsIpcEndToEnd) {
+    StatsDataRootSandbox sandbox;
+
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"t3k_stats_ipc_cfg_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+
+    auto& stats = tools3000::core::StatsManager::instance();
+    auto& kh = tools3000::core::KeyboardHook::instance();
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    if (!bridge.hasHandler("stats.getSettings")) {
+        bridge.registerBuiltinHandlers();
+    }
+
+    struct E2eCleanupGuard {
+        tools3000::core::StatsManager& stats;
+        tools3000::core::KeyboardHook& kh;
+        tools3000::core::ConfigManager& cfg;
+        std::filesystem::path dir;
+        ~E2eCleanupGuard() {
+            kh.setCaptureOverlayVisible(false);
+            kh.resetStatsRepeatFilter();
+            stats.setCollectionEnabled(tools3000::core::StatsManager::kDefaultCollectionEnabled);
+            stats.setCountKeyRepeat(tools3000::core::StatsManager::kDefaultCountKeyRepeat);
+            cfg.set(tools3000::core::StatsManager::kConfigKeyEnabled,
+                    tools3000::core::StatsManager::kDefaultCollectionEnabled);
+            cfg.set(tools3000::core::StatsManager::kConfigKeyCountKeyRepeat,
+                    tools3000::core::StatsManager::kDefaultCountKeyRepeat);
+            cfg.shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{stats, kh, cfg, tempCfgDir};
+
+    stats.shutdown();
+    stats.initialize();
+    stats.clearAll();
+    kh.setCaptureOverlayVisible(false);
+    kh.resetStatsRepeatFilter();
+
+    // 1. 默认设置：enabled=true, countKeyRepeat=false
+    const auto defSettings = bridge.invokeHandler("stats.getSettings", {});
+    EXPECT_TRUE(defSettings.value("enabled", false));
+    EXPECT_FALSE(defSettings.value("countKeyRepeat", true));
+
+    // 2. 模拟物理长按 'K' 触发 50 次 KeyDown 连发（flags=0 非注入），默认应只计 1 次
+    for (int i = 0; i < 50; ++i) {
+        (void)kh.dispatchRawKeyEventForTesting('K', 0x25, /*isKeyUp=*/false, /*flags=*/0, /*extraInfo=*/0);
+    }
+    EXPECT_EQ(stats.getTodayStats().totalKeys, 1u);
+
+    // 3. 覆盖层 KeyUp 不变量：按住 'K' 期间进入截图覆盖层再松手，随后退出覆盖层再次按下必须计为第 2 次
+    kh.setCaptureOverlayVisible(true);
+    (void)kh.dispatchRawKeyEventForTesting('K', 0x25, /*isKeyUp=*/true, /*flags=*/0, /*extraInfo=*/0);
+    kh.setCaptureOverlayVisible(false);
+    (void)kh.dispatchRawKeyEventForTesting('K', 0x25, /*isKeyUp=*/false, /*flags=*/0, /*extraInfo=*/0);
+    (void)kh.dispatchRawKeyEventForTesting('K', 0x25, /*isKeyUp=*/true, /*flags=*/0, /*extraInfo=*/0);
+    EXPECT_EQ(stats.getTodayStats().totalKeys, 2u);
+
+    // 4. 通过 IPC 开启 countKeyRepeat=true 后，连发 5 次 'M' 全部累计
+    const auto repResp = bridge.invokeHandler("stats.updateSettings", {{"countKeyRepeat", true}});
+    ASSERT_TRUE(repResp.value("success", false));
+    EXPECT_TRUE(repResp.value("countKeyRepeat", false));
+    for (int i = 0; i < 5; ++i) {
+        (void)kh.dispatchRawKeyEventForTesting('M', 0x32, /*isKeyUp=*/false, /*flags=*/0, /*extraInfo=*/0);
+    }
+    (void)kh.dispatchRawKeyEventForTesting('M', 0x32, /*isKeyUp=*/true, /*flags=*/0, /*extraInfo=*/0);
+    EXPECT_EQ(stats.getTodayStats().totalKeys, 7u);
+
+    // 5. 通过 IPC 关闭 enabled=false 后，后续物理按键增量归零，且配置已持久化落盘
+    const auto offResp = bridge.invokeHandler("stats.updateSettings", {{"enabled", false}});
+    ASSERT_TRUE(offResp.value("success", false));
+    EXPECT_FALSE(offResp.value("enabled", true));
+    EXPECT_FALSE(cfg.get<bool>(tools3000::core::StatsManager::kConfigKeyEnabled, true));
+    for (int i = 0; i < 10; ++i) {
+        (void)kh.dispatchRawKeyEventForTesting('N', 0x31, /*isKeyUp=*/false, /*flags=*/0, /*extraInfo=*/0);
+        (void)kh.dispatchRawKeyEventForTesting('N', 0x31, /*isKeyUp=*/true, /*flags=*/0, /*extraInfo=*/0);
+    }
+    EXPECT_EQ(stats.getTodayStats().totalKeys, 7u);
+
+    // 6. 通过 IPC 调用 stats.clearAll 彻底清空统计
+    const auto clearResp = bridge.invokeHandler("stats.clearAll", {});
+    ASSERT_TRUE(clearResp.value("success", false));
+    EXPECT_EQ(stats.getTodayStats().totalKeys, 0u);
+    EXPECT_EQ(stats.getTotalStats().value("totalKeystrokes", 999ULL), 0ULL);
+}
+
 // -----------------------------------------------------------------------------
 // 34. 运行历史 (Run History) 与 Frecency 权重计算测试套件
 // -----------------------------------------------------------------------------
