@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "Periksa Kunci File",
   "Inspect File Locks (Tools3000)": "Periksa Kunci File (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "Tanda Air Tangkapan Layar Global: AKTIF (untuk semua tangkapan berikutnya)",
-  "Global Screenshot Watermark: OFF": "Tanda Air Tangkapan Layar Global: NONAKTIF"
+  "Global Screenshot Watermark: OFF": "Tanda Air Tangkapan Layar Global: NONAKTIF",
+  "Toggle Desktop Icons": "Alihkan ikon desktop",
+  "Double-click empty desktop space to hide or show desktop icons": "Klik ganda kiri pada area kosong desktop Windows untuk menyembunyikan atau menampilkan ikon desktop",
+  "Show Desktop (Double-Click)": "Tampilkan desktop (klik ganda)",
+  "Double-click empty taskbar space to show or restore desktop": "Klik ganda kiri pada area kosong taskbar Windows untuk menampilkan atau memulihkan desktop"
 }

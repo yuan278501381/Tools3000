@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "静音当前应用",
         "desc": "在屏幕右边缘向左滑动，一键静音或恢复当前应用音量"
+      },
+      "toggleDesktopIcons": {
+        "name": "切换桌面图标",
+        "desc": "在 Windows 桌面空白处左键双击，一键隐藏或显示桌面图标"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "双击空白处显示桌面",
+        "desc": "在 Windows 任务栏空白处左键双击，一键最小化或还原全部窗口"
       }
     },
     "triggerEdgeLeftWheel": "屏幕左边缘 + 滚轮",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "关闭标签页手势策略",
     "closeTabFallbackPolicyDesc": "默认仅透传 Ctrl+W 保障多标签应用安全不误关整窗；选择「智能关闭」后，非多标签普通窗口将直接关闭窗口，单个应用例外也可在「应用规则」中单独覆盖",
     "closeTabPolicyPassthrough": "仅关闭标签页 (Ctrl+W)",
-    "closeTabPolicySmartClose": "智能关闭 (非多标签直关窗口)"
+    "closeTabPolicySmartClose": "智能关闭 (非多标签直关窗口)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "左键双击空白处"
+    }
   },
   "hotcorner": {
     "title": "触发角与贴边",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "显示开始菜单",
       "scrollToTop": "回到顶部",
       "scrollToBottom": "滚动到底部",
-      "disableGesturesForCurrentApp": "将当前应用加入手势免打扰"
+      "disableGesturesForCurrentApp": "将当前应用加入手势免打扰",
+      "toggleDesktopIcons": "切换桌面图标"
     },
     "hotkeyHintSingleKey": "支持单个按键（如 Delete、Backspace、Enter）及任意组合键",
     "programRunMode": "运行模式",

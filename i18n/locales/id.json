@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Bisukan Aplikasi Aktif",
         "desc": "Geser ke kiri dari tepi kanan layar untuk membisukan atau menyalakan suara aplikasi aktif"
+      },
+      "toggleDesktopIcons": {
+        "name": "Alihkan ikon desktop",
+        "desc": "Klik ganda kiri pada area kosong desktop Windows untuk menyembunyikan atau menampilkan ikon desktop"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Tampilkan desktop (klik ganda)",
+        "desc": "Klik ganda kiri pada area kosong taskbar Windows untuk menampilkan atau memulihkan desktop"
       }
     },
     "triggerEdgeLeftWheel": "Tepi Kiri Layar + Roda Gulir",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "Kebijakan Gestur Tutup Tab",
     "closeTabFallbackPolicyDesc": "Secara bawaan hanya meneruskan Ctrl+W secara aman agar aplikasi bertab tidak menutup seluruh jendela; Tutup Cerdas langsung menutup jendela tanpa tab, dan pengecualian per aplikasi tetap dapat diatur di Aturan Aplikasi",
     "closeTabPolicyPassthrough": "Tutup Tab Saja (Ctrl+W)",
-    "closeTabPolicySmartClose": "Tutup Cerdas (Tutup Jendela Tanpa Tab)"
+    "closeTabPolicySmartClose": "Tutup Cerdas (Tutup Jendela Tanpa Tab)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Klik ganda di ruang kosong"
+    }
   },
   "hotcorner": {
     "title": "Sudut & Tepi Aktif",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "Tampilkan Menu Mulai",
       "scrollToTop": "Gulir ke Atas",
       "scrollToBottom": "Gulir ke Bawah",
-      "disableGesturesForCurrentApp": "Tambahkan Aplikasi Saat Ini ke Jangan Ganggu Gestur"
+      "disableGesturesForCurrentApp": "Tambahkan Aplikasi Saat Ini ke Jangan Ganggu Gestur",
+      "toggleDesktopIcons": "Alihkan ikon desktop"
     },
     "hotkeyHintSingleKey": "Mendukung tombol tunggal (mis. Delete, Backspace, Enter) dan kombinasi tombol",
     "programRunMode": "Mode Peluncuran",

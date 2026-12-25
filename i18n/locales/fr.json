@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Couper le son de l'app",
         "desc": "Glisser vers la gauche depuis le bord droit pour couper ou rétablir le son de l'application active"
+      },
+      "toggleDesktopIcons": {
+        "name": "Afficher/masquer les icônes du bureau",
+        "desc": "Double-cliquez sur un espace vide du bureau Windows pour masquer ou afficher les icônes"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Afficher le bureau (double-clic)",
+        "desc": "Double-cliquez sur un espace vide de la barre des tâches Windows pour afficher ou restaurer le bureau"
       }
     },
     "triggerEdgeLeftWheel": "Bord gauche de l'écran + molette",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "Politique du geste de fermeture d'onglet",
     "closeTabFallbackPolicyDesc": "Par défaut, transmet uniquement Ctrl+W en toute sécurité afin que les applications à onglets ne ferment jamais toute la fenêtre ; la Fermeture intelligente ferme directement les fenêtres sans onglets, et des exceptions par application restent configurables dans Règles d'application",
     "closeTabPolicyPassthrough": "Fermer l'onglet uniquement (Ctrl+W)",
-    "closeTabPolicySmartClose": "Fermeture intelligente (fermer les fenêtres sans onglets)"
+    "closeTabPolicySmartClose": "Fermeture intelligente (fermer les fenêtres sans onglets)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Double-clic sur un espace vide"
+    }
   },
   "hotcorner": {
     "title": "Coins et bords actifs",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "Afficher le menu Démarrer",
       "scrollToTop": "Faire défiler vers le haut",
       "scrollToBottom": "Faire défiler vers le bas",
-      "disableGesturesForCurrentApp": "Ajouter l'application actuelle à la liste Ne pas déranger des gestes"
+      "disableGesturesForCurrentApp": "Ajouter l'application actuelle à la liste Ne pas déranger des gestes",
+      "toggleDesktopIcons": "Afficher/masquer les icônes du bureau"
     },
     "hotkeyHintSingleKey": "Prend en charge les touches simples (ex. : Delete, Backspace, Enter) et les combinaisons de touches",
     "programRunMode": "Mode de lancement",

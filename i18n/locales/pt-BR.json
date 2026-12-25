@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Silenciar app ativo",
         "desc": "Deslize para a esquerda na borda direita para silenciar ou reativar o som do app ativo"
+      },
+      "toggleDesktopIcons": {
+        "name": "Alternar ícones da área de trabalho",
+        "desc": "Clique duas vezes no espaço vazio da área de trabalho do Windows para ocultar ou mostrar os ícones"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Mostrar área de trabalho (clique duplo)",
+        "desc": "Clique duas vezes no espaço vazio da barra de tarefas do Windows para mostrar ou restaurar a área de trabalho"
       }
     },
     "triggerEdgeLeftWheel": "Borda esquerda + roda do mouse",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "Política do gesto de fechar aba",
     "closeTabFallbackPolicyDesc": "Por padrão, envia apenas Ctrl+W com segurança para que aplicativos com abas nunca fechem a janela inteira; o Fechamento Inteligente fecha diretamente janelas sem abas, e exceções por aplicativo podem ser definidas em Regras de Aplicativos",
     "closeTabPolicyPassthrough": "Fechar apenas aba (Ctrl+W)",
-    "closeTabPolicySmartClose": "Fechamento inteligente (fechar janelas sem abas)"
+    "closeTabPolicySmartClose": "Fechamento inteligente (fechar janelas sem abas)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Clique duplo no espaço vazio"
+    }
   },
   "hotcorner": {
     "title": "Cantos e Bordas Ativas",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "Mostrar menu Iniciar",
       "scrollToTop": "Rolar para o topo",
       "scrollToBottom": "Rolar para o fim",
-      "disableGesturesForCurrentApp": "Adicionar aplicativo atual à lista de exceções de gestos"
+      "disableGesturesForCurrentApp": "Adicionar aplicativo atual à lista de exceções de gestos",
+      "toggleDesktopIcons": "Alternar ícones da área de trabalho"
     },
     "hotkeyHintSingleKey": "Suporta teclas únicas (ex.: Delete, Backspace, Enter) e combinações de teclas",
     "programRunMode": "Modo de execução",

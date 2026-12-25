@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "檢查並解除檔案佔用",
   "Inspect File Locks (Tools3000)": "檢查並解除檔案佔用 (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "全域截圖浮水印已開啟（對後續所有截圖生效）",
-  "Global Screenshot Watermark: OFF": "全域截圖浮水印已關閉"
+  "Global Screenshot Watermark: OFF": "全域截圖浮水印已關閉",
+  "Toggle Desktop Icons": "切換桌面圖示",
+  "Double-click empty desktop space to hide or show desktop icons": "在 Windows 桌面空白處左鍵雙擊，一鍵隱藏或顯示桌面圖示",
+  "Show Desktop (Double-Click)": "雙擊空白處顯示桌面",
+  "Double-click empty taskbar space to show or restore desktop": "在 Windows 工作列空白處左鍵雙擊，一鍵最小化或還原全部視窗"
 }

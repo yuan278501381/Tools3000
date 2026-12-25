@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "Ispeziona blocchi file",
   "Inspect File Locks (Tools3000)": "Ispeziona blocchi file (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "Filigrana globale degli screenshot: ATTIVA (per tutti gli screenshot futuri)",
-  "Global Screenshot Watermark: OFF": "Filigrana globale degli screenshot: DISATTIVA"
+  "Global Screenshot Watermark: OFF": "Filigrana globale degli screenshot: DISATTIVA",
+  "Toggle Desktop Icons": "Mostra/nascondi icone del desktop",
+  "Double-click empty desktop space to hide or show desktop icons": "Fai doppio clic sinistro su uno spazio vuoto del desktop di Windows per nascondere o mostrare le icone",
+  "Show Desktop (Double-Click)": "Mostra desktop (doppio clic)",
+  "Double-click empty taskbar space to show or restore desktop": "Fai doppio clic sinistro su uno spazio vuoto della barra delle applicazioni di Windows per mostrare o ripristinare il desktop"
 }

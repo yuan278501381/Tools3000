@@ -1045,7 +1045,7 @@ std::string localizeKnownPresetGestureName(const std::string& rawName) {
         {"调高屏幕亮度", "Brightness Up"},
         {"调低屏幕亮度", "Brightness Down"},
     }};
-    static constexpr std::array<PresetNamePair, 10> kPresetNamesExtra = {{
+    static constexpr std::array<PresetNamePair, 12> kPresetNamesExtra = {{
         {"调高当前应用音量", "Active App Volume Up"},
         {"调低当前应用音量", "Active App Volume Down"},
         {"静音当前应用", "Mute Active App"},
@@ -1056,6 +1056,8 @@ std::string localizeKnownPresetGestureName(const std::string& rawName) {
         {"一步框选 OCR 并复制", "One-Step Region OCR & Copy"},
         {"画框即截图（按手势轨迹预选）", "Draw-to-Select Screenshot"},
         {"画框无感 OCR 并复制（按手势轨迹）", "Draw-to-OCR Silent Copy"},
+        {"切换桌面图标", "Toggle Desktop Icons"},
+        {"双击空白处显示桌面", "Show Desktop (Double-Click)"},
     }};
     for (const auto& item : kPresetNames) {
         if (rawName == item.zh || rawName == item.en) {
@@ -1097,7 +1099,7 @@ struct BuiltinCommandStringEntry {
     std::string_view snakeAlias;
 };
 
-constexpr std::array<BuiltinCommandStringEntry, 62> kBuiltinCommandStringTable = {{
+constexpr std::array<BuiltinCommandStringEntry, 63> kBuiltinCommandStringTable = {{
     {BuiltinCommand::CloseWindow, "CloseWindow", "close_window"},
     {BuiltinCommand::CloseTab, "CloseTab", "close_tab"},
     {BuiltinCommand::MaximizeWindow, "MaximizeWindow", "maximize_window"},
@@ -1160,6 +1162,7 @@ constexpr std::array<BuiltinCommandStringEntry, 62> kBuiltinCommandStringTable =
     {BuiltinCommand::CaptureRegionOcrSilentCopy, "CaptureRegionOcrSilentCopy", "capture_region_ocr_silent_copy"},
     {BuiltinCommand::TakeScreenshotFromGestureBounds, "TakeScreenshotFromGestureBounds", "take_screenshot_from_gesture_bounds"},
     {BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds, "CaptureRegionOcrSilentCopyFromGestureBounds", "capture_region_ocr_silent_copy_from_gesture_bounds"},
+    {BuiltinCommand::ToggleDesktopIcons, "ToggleDesktopIcons", "toggle_desktop_icons"},
 }};
 
 bool equalsIgnoreCaseAscii(std::string_view a, std::string_view b) noexcept {
@@ -1247,6 +1250,8 @@ std::string builtinCommandDisplayName(BuiltinCommand cmd) {
             return localizeGestureActionText("区域截图", "區域截圖", "Take Screenshot");
         case BuiltinCommand::StartRecording:
             return localizeGestureActionText("屏幕录制", "螢幕錄製", "Screen Record");
+        case BuiltinCommand::ToggleDesktopIcons:
+            return localizeGestureActionText("切换桌面图标", "切換桌面圖示", "Toggle Desktop Icons");
         default:
             return builtinCommandToString(cmd);
     }

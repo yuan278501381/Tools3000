@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "فحص أقفال الملفات",
   "Inspect File Locks (Tools3000)": "فحص أقفال الملفات (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "العلامة المائية العامة للقطات الشاشة: مفعّلة (لجميع اللقطات اللاحقة)",
-  "Global Screenshot Watermark: OFF": "العلامة المائية العامة للقطات الشاشة: موقفة"
+  "Global Screenshot Watermark: OFF": "العلامة المائية العامة للقطات الشاشة: موقفة",
+  "Toggle Desktop Icons": "إظهار/إخفاء أيقونات سطح المكتب",
+  "Double-click empty desktop space to hide or show desktop icons": "انقر نقراً مزدوجاً بالزر الأيسر على مساحة فارغة في سطح مكتب Windows لإخفاء أيقونات سطح المكتب أو إظهارها",
+  "Show Desktop (Double-Click)": "إظهار سطح المكتب (نقر مزدوج)",
+  "Double-click empty taskbar space to show or restore desktop": "انقر نقراً مزدوجاً بالزر الأيسر على مساحة فارغة في شريط مهام Windows لإظهار سطح المكتب أو استعادة النوافذ"
 }

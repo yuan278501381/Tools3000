@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Disattiva audio app attiva",
         "desc": "Scorri verso sinistra dal bordo destro dello schermo per disattivare o riattivare l'audio dell'app attiva"
+      },
+      "toggleDesktopIcons": {
+        "name": "Mostra/nascondi icone del desktop",
+        "desc": "Fai doppio clic sinistro su uno spazio vuoto del desktop di Windows per nascondere o mostrare le icone"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Mostra desktop (doppio clic)",
+        "desc": "Fai doppio clic sinistro su uno spazio vuoto della barra delle applicazioni di Windows per mostrare o ripristinare il desktop"
       }
     },
     "triggerEdgeLeftWheel": "Bordo sinistro + Rotellina",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "Criterio gesto chiusura scheda",
     "closeTabFallbackPolicyDesc": "Per impostazione predefinita inoltra in sicurezza solo Ctrl+W così le app con schede non chiudono l'intera finestra; Chiusura intelligente chiude direttamente le finestre senza schede e le eccezioni per singola app possono essere configurate in Regole app",
     "closeTabPolicyPassthrough": "Chiudi solo scheda (Ctrl+W)",
-    "closeTabPolicySmartClose": "Chiusura intelligente (chiudi finestre senza schede)"
+    "closeTabPolicySmartClose": "Chiusura intelligente (chiudi finestre senza schede)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Doppio clic su spazio vuoto"
+    }
   },
   "hotcorner": {
     "title": "Angoli e bordi attivi",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "Mostra menu Start",
       "scrollToTop": "Scorri fino all'inizio",
       "scrollToBottom": "Scorri fino alla fine",
-      "disableGesturesForCurrentApp": "Aggiungi app corrente a Non disturbare gesti"
+      "disableGesturesForCurrentApp": "Aggiungi app corrente a Non disturbare gesti",
+      "toggleDesktopIcons": "Mostra/nascondi icone del desktop"
     },
     "hotkeyHintSingleKey": "Supporta tasti singoli (es. Delete, Backspace, Enter) e combinazioni di tasti",
     "programRunMode": "Modalità di avvio",

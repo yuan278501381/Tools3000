@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "Sprawdź blokady pliku",
   "Inspect File Locks (Tools3000)": "Sprawdź blokady pliku (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "Globalny znak wodny zrzutów: WŁ. (dla wszystkich kolejnych zrzutów)",
-  "Global Screenshot Watermark: OFF": "Globalny znak wodny zrzutów: WYŁ."
+  "Global Screenshot Watermark: OFF": "Globalny znak wodny zrzutów: WYŁ.",
+  "Toggle Desktop Icons": "Przełącz ikony pulpitu",
+  "Double-click empty desktop space to hide or show desktop icons": "Kliknij dwukrotnie lewym przyciskiem pusty obszar pulpitu Windows, aby ukryć lub pokazać ikony",
+  "Show Desktop (Double-Click)": "Pokaż pulpit (dwuklik)",
+  "Double-click empty taskbar space to show or restore desktop": "Kliknij dwukrotnie lewym przyciskiem pusty obszar paska zadań Windows, aby pokazać lub przywrócić pulpit"
 }

@@ -265,12 +265,13 @@ target_link_libraries(capture_objects PUBLIC Tools3000Core
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32
 )
 
-# 2. gesture_objects (12 个源文件)
+# 2. gesture_objects (13 个源文件)
 set(GESTURE_OBJECT_SOURCES
     src/gesture/GestureRecognizer.cpp
     src/gesture/ScopeRule.cpp
     src/gesture/GestureAction.cpp
     src/gesture/GestureProfile.cpp
+    src/gesture/EmptySpaceDoubleClick.cpp
     src/gesture/BuiltinCommands.cpp
     src/gesture/HotCornerEngine.cpp
     src/gesture/HotZoneIndicatorOverlay.cpp

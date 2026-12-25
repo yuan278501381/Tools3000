@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "Inspecter les verrous de fichier",
   "Inspect File Locks (Tools3000)": "Inspecter les verrous de fichier (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "Filigrane global des captures : ACTIVÉ (pour toutes les futures captures)",
-  "Global Screenshot Watermark: OFF": "Filigrane global des captures : DÉSACTIVÉ"
+  "Global Screenshot Watermark: OFF": "Filigrane global des captures : DÉSACTIVÉ",
+  "Toggle Desktop Icons": "Afficher/masquer les icônes du bureau",
+  "Double-click empty desktop space to hide or show desktop icons": "Double-cliquez sur un espace vide du bureau Windows pour masquer ou afficher les icônes",
+  "Show Desktop (Double-Click)": "Afficher le bureau (double-clic)",
+  "Double-click empty taskbar space to show or restore desktop": "Double-cliquez sur un espace vide de la barre des tâches Windows pour afficher ou restaurer le bureau"
 }

@@ -335,6 +335,7 @@ enum class BuiltinCommand {
     CaptureRegionOcrSilentCopy = 59,  // 59: 一步框选离线 OCR 并自动静默复制到剪贴板（免弹窗免二次截图）
     TakeScreenshotFromGestureBounds = 60,           // 60: 画框即截图（按手势轨迹包围盒自动预选并可手动微调）
     CaptureRegionOcrSilentCopyFromGestureBounds = 61, // 61: 画框无感 OCR 并自动复制（按手势轨迹包围盒直接静默识别并写入剪贴板）
+    ToggleDesktopIcons = 62,                        // 62: 切换桌面图标显示/隐藏
     PrevDesktop = PrevVirtualDesktop,
     NextDesktop = NextVirtualDesktop,
     SwitchDesktopLeft = PrevVirtualDesktop,
@@ -342,7 +343,7 @@ enum class BuiltinCommand {
 };
 
 inline constexpr BuiltinCommand kMaxBuiltinCommand =
-    BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds;
+    BuiltinCommand::ToggleDesktopIcons;
 inline constexpr uint64_t kVolumeFeedbackSoundMinIntervalMs = 150;
 inline constexpr uint32_t kSystemVolumeFeedbackDelayMs = 25;
 inline constexpr int kDefaultGestureSpatialMinEdgeDp = 44;

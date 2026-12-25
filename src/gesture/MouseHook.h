@@ -407,6 +407,14 @@ public:
     void setBoundStrokeSuffixMask(uint32_t mask) noexcept;
     uint32_t boundStrokeSuffixMask() const noexcept;
 
+    /// 桌面/任务栏空白处左键双击热路径原子武装标记（默认 false：未启用时 WM_LBUTTONDOWN 零额外开销）
+    void setLeftDoubleClickArmed(bool armed) noexcept {
+        m_leftDoubleClickArmed.store(armed, std::memory_order_release);
+    }
+    bool isLeftDoubleClickArmed() const noexcept {
+        return m_leftDoubleClickArmed.load(std::memory_order_relaxed);
+    }
+
     /// 屏幕录制模式同步（录制态屏蔽 bypassModifier / ignoreNext 干扰，并开放双键摇杆与轨迹后缀实时录制）
     void setScreenRecordActive(bool active) noexcept {
         m_screenRecordMode.store(active, std::memory_order_release);
@@ -508,6 +516,7 @@ private:
     std::atomic<bool> m_suffixSwallowX1Up{false};
     std::atomic<bool> m_suffixSwallowX2Up{false};
     std::atomic<uint32_t> m_boundStrokeSuffixMask{0};
+    std::atomic<bool> m_leftDoubleClickArmed{false};
     std::atomic<bool> m_leftHoldActive{false};
     std::atomic<bool> m_leftHoldMovedBeyondLimit{false};
     std::atomic<bool> m_leftDownEnqueued{false};

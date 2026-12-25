@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Aktive App stummschalten",
         "desc": "Vom rechten Bildschirmrand nach links wischen, um die aktive App stummzuschalten oder die Stummschaltung aufzuheben"
+      },
+      "toggleDesktopIcons": {
+        "name": "Desktopsymbole umschalten",
+        "desc": "Doppelklicken Sie auf eine freie Stelle des Windows-Desktops, um Desktopsymbole aus- oder einzublenden"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Desktop anzeigen (Doppelklick)",
+        "desc": "Doppelklicken Sie auf eine freie Stelle der Windows-Taskleiste, um den Desktop anzuzeigen oder Fenster wiederherzustellen"
       }
     },
     "triggerEdgeLeftWheel": "Linker Bildschirmrand + Mausrad",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "Richtlinie für Tab-schließen-Geste",
     "closeTabFallbackPolicyDesc": "Standardmäßig wird nur sicher Ctrl+W weitergeleitet, damit Mehrfach-Tab-Apps nie das gesamte Fenster schließen; Intelligentes Schließen schließt Fenster ohne Tabs direkt, und App-Ausnahmen lassen sich in den App-Regeln überschreiben",
     "closeTabPolicyPassthrough": "Nur Tab schließen (Ctrl+W)",
-    "closeTabPolicySmartClose": "Intelligent schließen (Fenster ohne Tabs schließen)"
+    "closeTabPolicySmartClose": "Intelligent schließen (Fenster ohne Tabs schließen)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Doppelklick auf freie Fläche"
+    }
   },
   "hotcorner": {
     "title": "Aktive Ecken & Ränder",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "Startmenü anzeigen",
       "scrollToTop": "Nach oben scrollen",
       "scrollToBottom": "Nach unten scrollen",
-      "disableGesturesForCurrentApp": "Aktuelle App zu Gesten-Nicht-stören hinzufügen"
+      "disableGesturesForCurrentApp": "Aktuelle App zu Gesten-Nicht-stören hinzufügen",
+      "toggleDesktopIcons": "Desktopsymbole umschalten"
     },
     "hotkeyHintSingleKey": "Unterstützt Einzeltasten (z. B. Delete, Backspace, Enter) und Tastenkombinationen",
     "programRunMode": "Startmodus",

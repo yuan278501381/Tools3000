@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Etkin Uygulamayı Sessize Al",
         "desc": "Etkin uygulamayı sessize almak veya sesini açmak için sağ ekran kenarından sola kaydırın"
+      },
+      "toggleDesktopIcons": {
+        "name": "Masaüstü simgelerini aç/kapat",
+        "desc": "Masaüstü simgelerini gizlemek veya göstermek için Windows masaüstündeki boş alana sol çift tıklayın"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Masaüstünü göster (çift tıklama)",
+        "desc": "Masaüstünü göstermek veya pencereleri geri yüklemek için Windows görev çubuğundaki boş alana sol çift tıklayın"
       }
     },
     "triggerEdgeLeftWheel": "Sol Ekran Kenarı + Tekerlek",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "Sekme Kapatma Hareketi İlkesi",
     "closeTabFallbackPolicyDesc": "Varsayılan olarak sekmeli uygulamaların tüm pencereyi kapatmaması için yalnızca Ctrl+W güvenli biçimde iletilir; Akıllı Kapatma sekmeli olmayan pencereleri doğrudan kapatır ve uygulama bazlı istisnalar Uygulama Kuralları bölümünden geçersiz kılınabilir",
     "closeTabPolicyPassthrough": "Yalnızca Sekmeyi Kapat (Ctrl+W)",
-    "closeTabPolicySmartClose": "Akıllı Kapatma (Sekmesiz Pencereleri Kapat)"
+    "closeTabPolicySmartClose": "Akıllı Kapatma (Sekmesiz Pencereleri Kapat)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Boş alana çift tıklama"
+    }
   },
   "hotcorner": {
     "title": "Etkin Köşeler ve Kenarlar",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "Başlat Menüsünü Göster",
       "scrollToTop": "En Üste Kaydır",
       "scrollToBottom": "En Alta Kaydır",
-      "disableGesturesForCurrentApp": "Geçerli Uygulamayı Hareket Rahatsız Etme Listesine Ekle"
+      "disableGesturesForCurrentApp": "Geçerli Uygulamayı Hareket Rahatsız Etme Listesine Ekle",
+      "toggleDesktopIcons": "Masaüstü simgelerini aç/kapat"
     },
     "hotkeyHintSingleKey": "Tek tuşları (ör. Delete, Backspace, Enter) ve tuş kombinasyonlarını destekler",
     "programRunMode": "Başlatma Modu",

@@ -19,6 +19,7 @@
 #include "gesture/ScopeRule.h"
 #include "gesture/GestureInputPolicy.h"
 #include "gesture/GestureReinjectGuard.h"
+#include "gesture/EmptySpaceDoubleClick.h"
 
 #include <memory>
 #include <unordered_map>
@@ -350,6 +351,16 @@ public:
     /// 同步任务栏 0ms 原生放行状态到底层鼠标钩子（融合 special_taskbar 触发状态、ScopeRules 与黑名单）
     void syncTaskbarBypass();
 
+    /// 同步桌面/任务栏空白处左键双击热路径原子武装标记（默认 false，零额外开销）
+    void syncLeftDoubleClickHookState();
+    bool isLeftDoubleClickArmed() const noexcept {
+        return m_leftDoubleClickArmed.load(std::memory_order_relaxed);
+    }
+
+    using EmptySpaceProbeCallback = std::function<EmptySpaceHitTarget(POINT pt, bool allowDesktop, bool allowTaskbar)>;
+    void setEmptySpaceProbeForTesting(EmptySpaceProbeCallback probe);
+    void setDoubleClickThresholdForTesting(std::optional<DoubleClickThreshold> threshold);
+
     /// 刷新当前前台窗口的 0ms 无锁绕行标志 (全屏游戏 / 远控虚拟机 / ScopeRule::Disable)
     void refreshForegroundBypass(HWND fgHwnd = nullptr);
 
@@ -440,6 +451,11 @@ private:
                                         bool& swallowUpFlag);
     /// 统一清零双键摇杆/轨迹后缀配对抬起吞噬与左键按住锚点态（调用方须持 m_mutex）
     void clearRockerAndSuffixSessionLocked() noexcept;
+
+    /// 桌面/任务栏空白处左键双击状态观测、复位与后台动作派发（实现位于 EmptySpaceDoubleClick.cpp）
+    void observeEmptySpaceDoubleClickIdleEvent(const MouseEvent& event, std::function<void()>& outDeferredDispatch);
+    void resetEmptySpaceDoubleClickState() noexcept;
+    void handleEmptySpaceDoubleClickAtPoint(POINT pt);
 
     /// 处理已划出方向轨迹后的末端修饰键/滚轮后缀 (Issue #272，调用方须持 m_mutex)
     void ensureTrackingContextResolvedLocked();
@@ -659,6 +675,12 @@ private:
     size_t m_lastBypassEvalTitleHash = 0;
     std::atomic<uint8_t> m_lastTaskbarBypassState{0xFF};
     std::atomic<uint8_t> m_lastDesktopBypassState{0xFF};
+    std::atomic<bool> m_leftDoubleClickArmed{false};
+    std::mutex m_emptySpaceMatcherMutex;
+    EmptySpaceDoubleClickMatcher m_emptySpaceDoubleClickMatcher;
+    std::optional<DoubleClickThreshold> m_doubleClickThresholdOverride;
+    std::mutex m_emptySpaceProbeMutex;
+    EmptySpaceProbeCallback m_emptySpaceProbeOverride;
     ReinjectFailureGuard m_reinjectGuard;
 
     // 主动式防悬挂自愈看门狗

@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "靜音目前應用程式",
         "desc": "在螢幕右邊緣向左滑動，一鍵靜音或恢復目前應用程式音量"
+      },
+      "toggleDesktopIcons": {
+        "name": "切換桌面圖示",
+        "desc": "在 Windows 桌面空白處左鍵雙擊，一鍵隱藏或顯示桌面圖示"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "雙擊空白處顯示桌面",
+        "desc": "在 Windows 工作列空白處左鍵雙擊，一鍵最小化或還原全部視窗"
       }
     },
     "triggerEdgeLeftWheel": "螢幕左邊緣 + 滾輪",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "關閉分頁手勢策略",
     "closeTabFallbackPolicyDesc": "預設僅透傳 Ctrl+W 保障多分頁應用程式安全不誤關整個視窗；選擇「智慧關閉」後，非多分頁一般視窗將直接關閉視窗，單一應用程式例外也可在「應用規則」中單獨覆寫",
     "closeTabPolicyPassthrough": "僅關閉分頁 (Ctrl+W)",
-    "closeTabPolicySmartClose": "智慧關閉 (非多分頁直關視窗)"
+    "closeTabPolicySmartClose": "智慧關閉 (非多分頁直關視窗)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "左鍵雙擊空白處"
+    }
   },
   "hotcorner": {
     "title": "觸發角與貼邊",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "顯示開始功能表",
       "scrollToTop": "回到頂部",
       "scrollToBottom": "捲動到底部",
-      "disableGesturesForCurrentApp": "將目前應用程式加入手勢勿擾"
+      "disableGesturesForCurrentApp": "將目前應用程式加入手勢勿擾",
+      "toggleDesktopIcons": "切換桌面圖示"
     },
     "hotkeyHintSingleKey": "支援單一按鍵（如 Delete、Backspace、Enter）及任意組合鍵",
     "programRunMode": "執行模式",

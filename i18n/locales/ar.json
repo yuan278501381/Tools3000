@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "كتم صوت التطبيق النشط",
         "desc": "اسحب لليسار من الحافة اليمنى للشاشة لكتم صوت التطبيق النشط أو إلغاء كتمه"
+      },
+      "toggleDesktopIcons": {
+        "name": "إظهار/إخفاء أيقونات سطح المكتب",
+        "desc": "انقر نقراً مزدوجاً بالزر الأيسر على مساحة فارغة في سطح مكتب Windows لإخفاء أيقونات سطح المكتب أو إظهارها"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "إظهار سطح المكتب (نقر مزدوج)",
+        "desc": "انقر نقراً مزدوجاً بالزر الأيسر على مساحة فارغة في شريط مهام Windows لإظهار سطح المكتب أو استعادة النوافذ"
       }
     },
     "triggerEdgeLeftWheel": "الحافة اليسرى للشاشة + عجلة التمرير",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "سياسة إيماءة إغلاق علامة التبويب",
     "closeTabFallbackPolicyDesc": "الوضع الافتراضي يمرر Ctrl+W بأمان فقط حتى لا تغلق تطبيقات التبويبات النافذة بالكامل؛ يغلق الإغلاق الذكي النوافذ غير المبوبة مباشرة، ويمكن تخصيص استثناءات لكل تطبيق في قواعد التطبيقات",
     "closeTabPolicyPassthrough": "إغلاق علامة التبويب فقط (Ctrl+W)",
-    "closeTabPolicySmartClose": "إغلاق ذكي (إغلاق النوافذ غير المبوبة)"
+    "closeTabPolicySmartClose": "إغلاق ذكي (إغلاق النوافذ غير المبوبة)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "نقر مزدوج على مساحة فارغة"
+    }
   },
   "hotcorner": {
     "title": "الزوايا والحواف النشطة",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "إظهار قائمة ابدأ",
       "scrollToTop": "التمرير إلى الأعلى",
       "scrollToBottom": "التمرير إلى الأسفل",
-      "disableGesturesForCurrentApp": "إضافة التطبيق الحالي إلى وضع عدم الإزعاج للإيماءات"
+      "disableGesturesForCurrentApp": "إضافة التطبيق الحالي إلى وضع عدم الإزعاج للإيماءات",
+      "toggleDesktopIcons": "إظهار/إخفاء أيقونات سطح المكتب"
     },
     "hotkeyHintSingleKey": "يدعم المفاتيح الفردية (مثل Delete وBackspace وEnter) وتركيبات المفاتيح",
     "programRunMode": "وضع التشغيل",

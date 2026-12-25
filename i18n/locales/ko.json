@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "현재 앱 음소거",
         "desc": "화면 오른쪽 가장자리에서 왼쪽으로 밀어 현재 앱 음소거 전환"
+      },
+      "toggleDesktopIcons": {
+        "name": "바탕 화면 아이콘 전환",
+        "desc": "Windows 바탕 화면 빈 공간을 왼쪽 더블 클릭하여 바탕 화면 아이콘을 숨기거나 표시합니다"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "빈 공간 더블 클릭으로 바탕 화면 표시",
+        "desc": "Windows 작업 표시줄 빈 공간을 왼쪽 더블 클릭하여 모든 창을 최소화하거나 복원합니다"
       }
     },
     "triggerEdgeLeftWheel": "화면 왼쪽 가장자리 + 휠",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "탭 닫기 제스처 정책",
     "closeTabFallbackPolicyDesc": "기본값은 안전하게 Ctrl+W만 전달하여 다중 탭 앱의 전체 창이 실수로 닫히지 않도록 보호합니다. 스마트 닫기를 선택하면 비탭 일반 창을 바로 닫으며, 개별 앱 예외는 앱 규칙에서 재정의할 수 있습니다",
     "closeTabPolicyPassthrough": "탭만 닫기 (Ctrl+W)",
-    "closeTabPolicySmartClose": "스마트 닫기 (비탭 창 바로 닫기)"
+    "closeTabPolicySmartClose": "스마트 닫기 (비탭 창 바로 닫기)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "빈 공간 왼쪽 더블 클릭"
+    }
   },
   "hotcorner": {
     "title": "핫 코너 및 가장자리",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "시작 메뉴 표시",
       "scrollToTop": "맨 위로 스크롤",
       "scrollToBottom": "맨 아래로 스크롤",
-      "disableGesturesForCurrentApp": "현재 앱을 제스처 방해 금지 목록에 추가"
+      "disableGesturesForCurrentApp": "현재 앱을 제스처 방해 금지 목록에 추가",
+      "toggleDesktopIcons": "바탕 화면 아이콘 전환"
     },
     "hotkeyHintSingleKey": "단일 키(Delete, Backspace, Enter 등) 및 조합 단축키 모두 지원",
     "programRunMode": "실행 모드",

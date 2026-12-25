@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Wycisz aktywną aplikację",
         "desc": "Przesuń w lewo od prawej krawędzi ekranu, aby wyciszyć lub wyłączyć wyciszenie aktywnej aplikacji"
+      },
+      "toggleDesktopIcons": {
+        "name": "Przełącz ikony pulpitu",
+        "desc": "Kliknij dwukrotnie lewym przyciskiem pusty obszar pulpitu Windows, aby ukryć lub pokazać ikony"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Pokaż pulpit (dwuklik)",
+        "desc": "Kliknij dwukrotnie lewym przyciskiem pusty obszar paska zadań Windows, aby pokazać lub przywrócić pulpit"
       }
     },
     "triggerEdgeLeftWheel": "Lewa krawędź ekranu + kółko",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "Zasada gestu zamykania karty",
     "closeTabFallbackPolicyDesc": "Domyślnie bezpiecznie przekazuje tylko Ctrl+W, aby aplikacje z kartami nie zamykały całego okna; Inteligentne zamykanie zamyka bezpośrednio okna bez kart, a wyjątki dla pojedynczych aplikacji można nadpisać w Regułach aplikacji",
     "closeTabPolicyPassthrough": "Zamknij tylko kartę (Ctrl+W)",
-    "closeTabPolicySmartClose": "Inteligentne zamykanie (zamykaj okna bez kart)"
+    "closeTabPolicySmartClose": "Inteligentne zamykanie (zamykaj okna bez kart)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Dwuklik w pustym miejscu"
+    }
   },
   "hotcorner": {
     "title": "Aktywne narożniki i krawędzie",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "Pokaż menu Start",
       "scrollToTop": "Przewiń na górę",
       "scrollToBottom": "Przewiń na dół",
-      "disableGesturesForCurrentApp": "Dodaj bieżącą aplikację do wykluczeń gestów"
+      "disableGesturesForCurrentApp": "Dodaj bieżącą aplikację do wykluczeń gestów",
+      "toggleDesktopIcons": "Przełącz ikony pulpitu"
     },
     "hotkeyHintSingleKey": "Obsługuje pojedyncze klawisze (np. Delete, Backspace, Enter) i kombinacje klawiszy",
     "programRunMode": "Tryb uruchamiania",

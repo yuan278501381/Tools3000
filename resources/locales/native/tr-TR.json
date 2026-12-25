@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "Dosya Kilitlerini İncele",
   "Inspect File Locks (Tools3000)": "Dosya Kilitlerini İncele (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "Genel Ekran Görüntüsü Filigranı: AÇIK (sonraki tüm ekran görüntüleri için)",
-  "Global Screenshot Watermark: OFF": "Genel Ekran Görüntüsü Filigranı: KAPALI"
+  "Global Screenshot Watermark: OFF": "Genel Ekran Görüntüsü Filigranı: KAPALI",
+  "Toggle Desktop Icons": "Masaüstü simgelerini aç/kapat",
+  "Double-click empty desktop space to hide or show desktop icons": "Masaüstü simgelerini gizlemek veya göstermek için Windows masaüstündeki boş alana sol çift tıklayın",
+  "Show Desktop (Double-Click)": "Masaüstünü göster (çift tıklama)",
+  "Double-click empty taskbar space to show or restore desktop": "Masaüstünü göstermek veya pencereleri geri yüklemek için Windows görev çubuğundaki boş alana sol çift tıklayın"
 }

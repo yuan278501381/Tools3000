@@ -520,6 +520,7 @@ std::optional<tools3000::core::BuiltinCommand> MouseRemapMatcher::parseBuiltinCo
     if (key == "togglescreenannotator") return BuiltinCommand::ToggleScreenAnnotator;
     if (key == "convertchinesescript") return BuiltinCommand::ConvertChineseScript;
     if (key == "captureregionocrsilentcopy") return BuiltinCommand::CaptureRegionOcrSilentCopy;
+    if (key == "toggledesktopicons") return BuiltinCommand::ToggleDesktopIcons;
     return std::nullopt;
 }
 

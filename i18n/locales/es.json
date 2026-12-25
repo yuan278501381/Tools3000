@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Silenciar app activa",
         "desc": "Desliza hacia la izquierda desde el borde derecho para silenciar o activar la app activa"
+      },
+      "toggleDesktopIcons": {
+        "name": "Alternar iconos del escritorio",
+        "desc": "Haz doble clic izquierdo en un espacio vacío del escritorio de Windows para ocultar o mostrar los iconos"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Mostrar escritorio (doble clic)",
+        "desc": "Haz doble clic izquierdo en un espacio vacío de la barra de tareas de Windows para mostrar o restaurar el escritorio"
       }
     },
     "triggerEdgeLeftWheel": "Borde izquierdo + rueda",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "Política del gesto de cerrar pestaña",
     "closeTabFallbackPolicyDesc": "De forma predeterminada solo envía Ctrl+W de manera segura para evitar cerrar ventanas enteras en apps con pestañas; Cierre inteligente cierra directamente ventanas sin pestañas, y las excepciones por app pueden configurarse en Reglas de aplicaciones",
     "closeTabPolicyPassthrough": "Solo cerrar pestaña (Ctrl+W)",
-    "closeTabPolicySmartClose": "Cierre inteligente (cerrar ventanas sin pestañas)"
+    "closeTabPolicySmartClose": "Cierre inteligente (cerrar ventanas sin pestañas)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Doble clic en espacio vacío"
+    }
   },
   "hotcorner": {
     "title": "Esquinas y bordes activos",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "Mostrar menú Inicio",
       "scrollToTop": "Ir al principio",
       "scrollToBottom": "Ir al final",
-      "disableGesturesForCurrentApp": "Añadir aplicación actual a la lista de exclusión de gestos"
+      "disableGesturesForCurrentApp": "Añadir aplicación actual a la lista de exclusión de gestos",
+      "toggleDesktopIcons": "Alternar iconos del escritorio"
     },
     "hotkeyHintSingleKey": "Admite teclas individuales (p. ej. Delete, Backspace, Enter) y combinaciones",
     "programRunMode": "Modo de ejecución",

@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "Проверить блокировки файлов",
   "Inspect File Locks (Tools3000)": "Проверить блокировки файлов (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "Глобальный водяной знак скриншотов: ВКЛ (для всех последующих снимков)",
-  "Global Screenshot Watermark: OFF": "Глобальный водяной знак скриншотов: ВЫКЛ"
+  "Global Screenshot Watermark: OFF": "Глобальный водяной знак скриншотов: ВЫКЛ",
+  "Toggle Desktop Icons": "Переключить значки рабочего стола",
+  "Double-click empty desktop space to hide or show desktop icons": "Двойной клик левой кнопкой по пустому месту рабочего стола Windows для скрытия или показа значков",
+  "Show Desktop (Double-Click)": "Показать рабочий стол (двойной клик)",
+  "Double-click empty taskbar space to show or restore desktop": "Двойной клик левой кнопкой по пустому месту панели задач Windows для сворачивания или восстановления окон"
 }

@@ -655,6 +655,9 @@ void GestureEngine::stop() {
     hook.setScreenRecordActive(false);
     hook.setRockerConfig(false, false, false, m_minSegmentDistance.load(std::memory_order_relaxed), false);
     hook.setBoundStrokeSuffixMask(StrokeSuffixMask::None);
+    m_leftDoubleClickArmed.store(false, std::memory_order_release);
+    hook.setLeftDoubleClickArmed(false);
+    resetEmptySpaceDoubleClickState();
     hook.resetRockerStateForTesting();
     hook.setBypassHook(false);
     hook.setIsTracking(false);
@@ -2638,11 +2641,13 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                         !isWithinRockerLeftMoveLimit(m_leftHoldStartPt, event.position)) {
                         m_leftHoldMovedTooFar = true;
                     }
+                    if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) observeEmptySpaceDoubleClickIdleEvent(event, deferredCallback);
                     return false;
                 }
                 if (event.type == MouseEventType::LeftUp) {
                     m_leftHoldActive = false;
                     m_leftHoldMovedTooFar = false;
+                    if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) observeEmptySpaceDoubleClickIdleEvent(event, deferredCallback);
                     return false;
                 }
 
@@ -2654,6 +2659,7 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                         m_leftHoldActive = false;
                         m_leftHoldMovedTooFar = false;
                     }
+                    if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) resetEmptySpaceDoubleClickState();
                     return false;
                 }
 
@@ -2676,6 +2682,7 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                         MouseHook::instance().clearSwallowUpForTrigger(event.type);
                         reinjectTriggerClick(event.type, true);
                     }
+                    if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) resetEmptySpaceDoubleClickState();
                     return rockerConsumed;
                 }
 
@@ -2691,8 +2698,13 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                         m_leftHoldStartWindow = event.foregroundWindow;
                         m_leftHoldPrevFg = event.foregroundWindow;
                     }
+                    if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) {
+                        observeEmptySpaceDoubleClickIdleEvent(event, deferredCallback);
+                        if (deferredCallback) { lock.unlock(); deferredCallback(); }
+                    }
                     return false;
                 }
+                if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) resetEmptySpaceDoubleClickState();
 
                 if (event.type == MouseEventType::RightDown) {
                     m_leftRockerSwallowRightUp = false;
@@ -5128,6 +5140,11 @@ void GestureEngine::loadFromConfig() {
         config.set<bool>("/gesture/browserProfileDRFixV1719Migrated", true);
         if (migratedBrowserDR) persistMigratedProfiles();
     }
+    if (!config.get<bool>("/gesture/emptySpaceDoubleClickPresetsV1Migrated", false)) {
+        const bool migratedDbl = migrateEmptySpaceDoubleClickPresets(loadedProfiles);
+        config.set<bool>("/gesture/emptySpaceDoubleClickPresetsV1Migrated", true);
+        if (migratedDbl) persistMigratedProfiles();
+    }
 
     // 加载用户自定义自由形状 (/gesture/customShapes)
     std::vector<CustomGestureShape> loadedShapes;
@@ -5403,6 +5420,7 @@ void GestureEngine::syncTriggerMask() {
     clearReinjectCircuitBreaker();
     syncRockerHookState();
     syncTaskbarBypass();
+    syncLeftDoubleClickHookState();
     LOG_INFO("手势触发掩码已同步: 0x{:08X}", mask);
 }
 

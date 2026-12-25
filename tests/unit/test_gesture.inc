@@ -3955,7 +3955,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 61);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 62);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3988,13 +3988,14 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopy), 59);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::TakeScreenshotFromGestureBounds), 60);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds), 61);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ToggleDesktopIcons), 62);
 
-    for (int idx = 0; idx <= 61; ++idx) {
+    for (int idx = 0; idx <= 62; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(62));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(63));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 
@@ -4397,7 +4398,8 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(59));
     EXPECT_TRUE(isValidBuiltinCommandIndex(60));
     EXPECT_TRUE(isValidBuiltinCommandIndex(61));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(62));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(62));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(63));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
@@ -11978,10 +11980,10 @@ TEST(GestureIssue445SpatialBoundsTest, BuiltinCommandsCodecZeroGhostingGuardAndE
     // 1. 枚举值与上下界校验
     EXPECT_EQ(static_cast<int>(BuiltinCommand::TakeScreenshotFromGestureBounds), 60);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds), 61);
-    EXPECT_EQ(kMaxBuiltinCommand, BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+    EXPECT_GE(static_cast<int>(kMaxBuiltinCommand), 61);
     EXPECT_TRUE(isValidBuiltinCommandIndex(60));
     EXPECT_TRUE(isValidBuiltinCommandIndex(61));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(62));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(kMaxBuiltinCommand) + 1));
 
     // 2. 零轨迹残影同步清屏守卫（isScreenCaptureBuiltinCommand 必须全部返回 true）
     EXPECT_TRUE(isScreenCaptureBuiltinCommand(BuiltinCommand::TakeScreenshotFromGestureBounds));
@@ -13156,4 +13158,379 @@ TEST(GestureIssue499ScaleInvariantBoxTest, EndToEndEngineLargeBoxDispatchForShap
             EXPECT_GE(receivedOcrBounds->bottom - receivedOcrBounds->top, 640);
         }
     }
+}
+
+// =============================================================================
+// Issue #499(1 & 2) 桌面与任务栏空白处左键双击内置预设（默认关闭）单元测试
+// =============================================================================
+
+TEST(GestureIssue499EmptySpaceDoubleClickTest, DefaultPresetsExistDisabledAndMigrateIdempotently) {
+    // 1. BuiltinCommand::ToggleDesktopIcons 编解码与 JSON 往返校验
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ToggleDesktopIcons), 62);
+    EXPECT_EQ(kMaxBuiltinCommand, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_TRUE(isValidBuiltinCommandIndex(62));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(63));
+    EXPECT_EQ(builtinCommandToString(BuiltinCommand::ToggleDesktopIcons), "ToggleDesktopIcons");
+
+    BuiltinCommand parsed = BuiltinCommand::CloseWindow;
+    EXPECT_TRUE(tryParseBuiltinCommandString("ToggleDesktopIcons", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_TRUE(tryParseBuiltinCommandString("toggle_desktop_icons", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_TRUE(tryParseBuiltinCommandString("62", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_FALSE(builtinCommandDisplayName(BuiltinCommand::ToggleDesktopIcons).empty());
+
+    GestureAction toggleAct{};
+    toggleAct.type = ActionType::BuiltinCommand;
+    toggleAct.builtinCmd = BuiltinCommand::ToggleDesktopIcons;
+    toggleAct.name = "Toggle Desktop Icons";
+    EXPECT_TRUE(toggleAct.isValid());
+    const auto toggleJson = toggleAct.toJson();
+    EXPECT_EQ(toggleJson["builtinCmd"].get<int>(), 62);
+    EXPECT_EQ(GestureAction::fromJson(toggleJson).builtinCmd, BuiltinCommand::ToggleDesktopIcons);
+
+    // 2. special_desktop 与 special_taskbar 均内置 LDBL 且默认 enabled == false
+    const auto desktopProf = GestureProfile::createDesktopProfile();
+    const auto desktopDbl = desktopProf.findMapping(kEmptySpaceDoubleClickCode);
+    ASSERT_TRUE(desktopDbl.has_value());
+    EXPECT_FALSE(desktopDbl->enabled);
+    EXPECT_EQ(desktopDbl->action.type, ActionType::BuiltinCommand);
+    EXPECT_EQ(desktopDbl->action.builtinCmd, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_FALSE(desktopProf.findAction(kEmptySpaceDoubleClickCode).has_value());
+    EXPECT_TRUE(desktopProf.detectConflicts(kEmptySpaceDoubleClickCode).empty());
+    EXPECT_TRUE(desktopProf.detectConflicts("L").empty());
+
+    const auto taskbarProf = GestureProfile::createTaskbarProfile();
+    const auto taskbarDbl = taskbarProf.findMapping(kEmptySpaceDoubleClickCode);
+    ASSERT_TRUE(taskbarDbl.has_value());
+    EXPECT_FALSE(taskbarDbl->enabled);
+    EXPECT_EQ(taskbarDbl->action.type, ActionType::BuiltinCommand);
+    EXPECT_EQ(taskbarDbl->action.builtinCmd, BuiltinCommand::ShowDesktop);
+    EXPECT_FALSE(taskbarProf.findAction(kEmptySpaceDoubleClickCode).has_value());
+    EXPECT_EQ(taskbarProf.getTriggerState("right"), TriggerModeState::Disabled);
+
+    // 3. 存量用户一次性安全迁移：缺失时补齐为默认关闭，已有自定义绝不覆盖
+    GestureProfile legacyDesktop(kDesktopSpecialProfileName);
+    GestureProfile legacyTaskbar(kTaskbarSpecialProfileName);
+    std::unordered_map<std::string, GestureProfile> legacyMap;
+    legacyMap.emplace(kDesktopSpecialProfileName, legacyDesktop);
+    legacyMap.emplace(kTaskbarSpecialProfileName, legacyTaskbar);
+    EXPECT_TRUE(migrateEmptySpaceDoubleClickPresets(legacyMap));
+
+    const auto migratedDesktop = legacyMap.at(kDesktopSpecialProfileName).findMapping(kEmptySpaceDoubleClickCode);
+    const auto migratedTaskbar = legacyMap.at(kTaskbarSpecialProfileName).findMapping(kEmptySpaceDoubleClickCode);
+    ASSERT_TRUE(migratedDesktop.has_value());
+    ASSERT_TRUE(migratedTaskbar.has_value());
+    EXPECT_FALSE(migratedDesktop->enabled);
+    EXPECT_FALSE(migratedTaskbar->enabled);
+    EXPECT_EQ(migratedDesktop->action.builtinCmd, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_EQ(migratedTaskbar->action.builtinCmd, BuiltinCommand::ShowDesktop);
+
+    // 用户自定义启用后再次迁移必须幂等不覆盖
+    legacyMap.at(kDesktopSpecialProfileName).setMappingEnabled(kEmptySpaceDoubleClickCode, true);
+    EXPECT_FALSE(migrateEmptySpaceDoubleClickPresets(legacyMap));
+    EXPECT_TRUE(legacyMap.at(kDesktopSpecialProfileName).findMapping(kEmptySpaceDoubleClickCode)->enabled);
+}
+
+TEST(GestureIssue499EmptySpaceDoubleClickTest, ArmedFlagZeroOverheadWhenDisabledAndTogglesCleanly) {
+    auto& engine = GestureEngine::instance();
+    const auto oldDesktop = engine.getProfile(kDesktopSpecialProfileName);
+    const auto oldTaskbar = engine.getProfile(kTaskbarSpecialProfileName);
+    struct RestoreGuard {
+        GestureEngine& eng;
+        std::optional<GestureProfile> desktop;
+        std::optional<GestureProfile> taskbar;
+        ~RestoreGuard() {
+            if (desktop) eng.setProfile(kDesktopSpecialProfileName, *desktop);
+            if (taskbar) eng.setProfile(kTaskbarSpecialProfileName, *taskbar);
+        }
+    } guard{engine, oldDesktop, oldTaskbar};
+
+    // 默认出厂桌面与任务栏配置均关闭 LDBL -> m_leftDoubleClickArmed 必须为 false
+    auto desktopProf = GestureProfile::createDesktopProfile();
+    auto taskbarProf = GestureProfile::createTaskbarProfile();
+    engine.setProfile(kDesktopSpecialProfileName, desktopProf);
+    engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
+    EXPECT_FALSE(engine.isLeftDoubleClickArmed());
+    EXPECT_FALSE(MouseHook::instance().isLeftDoubleClickArmed());
+    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::Left, 0u);
+
+    // 仅启用桌面空白处双击 -> armed 变为 true，且绝不拉起左键拖拽触发位
+    desktopProf.setMappingEnabled(kEmptySpaceDoubleClickCode, true);
+    engine.setProfile(kDesktopSpecialProfileName, desktopProf);
+    EXPECT_TRUE(engine.isLeftDoubleClickArmed());
+    EXPECT_TRUE(MouseHook::instance().isLeftDoubleClickArmed());
+    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::Left, 0u);
+
+    // 关闭桌面、仅启用任务栏空白处双击 -> armed 保持 true
+    desktopProf.setMappingEnabled(kEmptySpaceDoubleClickCode, false);
+    taskbarProf.setMappingEnabled(kEmptySpaceDoubleClickCode, true);
+    engine.setProfile(kDesktopSpecialProfileName, desktopProf);
+    engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
+    EXPECT_TRUE(engine.isLeftDoubleClickArmed());
+    EXPECT_TRUE(MouseHook::instance().isLeftDoubleClickArmed());
+
+    // 全部关闭后立即恢复 false，回归热路径零开销
+    taskbarProf.setMappingEnabled(kEmptySpaceDoubleClickCode, false);
+    engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
+    EXPECT_FALSE(engine.isLeftDoubleClickArmed());
+    EXPECT_FALSE(MouseHook::instance().isLeftDoubleClickArmed());
+}
+
+TEST(GestureIssue499EmptySpaceDoubleClickTest, DoubleClickTimingSpatialRadiusAndDragGuardMatcher) {
+    EmptySpaceDoubleClickMatcher matcher;
+    const DoubleClickThreshold th{500, 4, 4};
+
+    // 1. 合法时间与空间半径内的双击命中（边界值 500ms, dx=4, dy=4）
+    EXPECT_FALSE(matcher.onLeftDown(POINT{200, 300}, 1000, 0, th));
+    matcher.onLeftUp(POINT{200, 300}, th);
+    EXPECT_TRUE(matcher.onLeftDown(POINT{204, 296}, 1500, 0, th));
+
+    // 2. 三连击绝不连续双触发：第 3 次点击重新计为首击，第 4 次点击才再次命中
+    matcher.onLeftUp(POINT{204, 296}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{204, 296}, 1620, 0, th));
+    matcher.onLeftUp(POINT{204, 296}, th);
+    EXPECT_TRUE(matcher.onLeftDown(POINT{204, 296}, 1780, 0, th));
+    matcher.reset();
+
+    // 3. 拒绝超时慢速点击 (501ms > 500ms)
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 2000, 0, th));
+    matcher.onLeftUp(POINT{100, 100}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 2501, 0, th));
+    matcher.reset();
+
+    // 4. 拒绝超出空间半径的点击 (dx=5 或 dy=5)
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 3000, 0, th));
+    matcher.onLeftUp(POINT{100, 100}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{105, 100}, 3150, 0, th));
+    matcher.reset();
+
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 3000, 0, th));
+    matcher.onLeftUp(POINT{100, 100}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 105}, 3150, 0, th));
+    matcher.reset();
+
+    // 5. 拒绝带修饰键的点击 (Ctrl / Shift / Alt)
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 4000, 0, th));
+    matcher.onLeftUp(POINT{100, 100}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 4120, MOUSE_MOD_CTRL, th));
+    EXPECT_FALSE(matcher.hasPendingFirstClick());
+
+    // 6. 拒绝按住拖拽后紧接单击（含无 Move 包仅靠 LeftUp 坐标偏离检测）
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 5000, 0, th));
+    matcher.onPointerMove(POINT{130, 100}, th);
+    matcher.onLeftUp(POINT{130, 100}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 5150, 0, th));
+    matcher.reset();
+
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 6000, 0, th));
+    matcher.onLeftUp(POINT{160, 140}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 6120, 0, th));
+}
+
+TEST(GestureIssue499EmptySpaceDoubleClickTest, EmptySpaceWindowChainAndUiaHitTestFilters) {
+    // 1. 桌面 Win32 窗口链白名单与误触发黑名单
+    EXPECT_TRUE(isDesktopCandidateWindowChain(
+        L"SysListView32", {L"SHELLDLL_DefView", L"Progman"}, true, 1000, 1000));
+    EXPECT_TRUE(isDesktopCandidateWindowChain(
+        L"SysListView32", {L"SHELLDLL_DefView", L"WorkerW"}, true, 1000, 1000));
+    // 图标隐藏后点击桌面空白会命中 SHELLDLL_DefView / Progman，必须允许再次双击还原图标
+    EXPECT_TRUE(isDesktopCandidateWindowChain(
+        L"SHELLDLL_DefView", {L"Progman"}, true, 1000, 1000));
+    EXPECT_TRUE(isDesktopCandidateWindowChain(
+        L"Progman", {}, true, 1000, 1000));
+    // 普通文件管理器窗口内的 SysListView32 必须拒绝
+    EXPECT_FALSE(isDesktopCandidateWindowChain(
+        L"SysListView32", {L"SHELLDLL_DefView", L"CabinetWClass"}, false, 1000, 1000));
+    // 桌面文件重命名编辑框必须拒绝
+    EXPECT_FALSE(isDesktopCandidateWindowChain(
+        L"Edit", {L"SysListView32", L"SHELLDLL_DefView", L"Progman"}, true, 1000, 1000));
+    // 第三方进程嵌入桌面窗口必须拒绝
+    EXPECT_FALSE(isDesktopCandidateWindowChain(
+        L"SysListView32", {L"SHELLDLL_DefView", L"Progman"}, true, 2000, 1000));
+    // 非桌面 WorkerW 必须拒绝
+    EXPECT_FALSE(isDesktopCandidateWindowChain(
+        L"WorkerW", {}, false, 1000, 1000));
+
+    // 2. 桌面 UIA 与 MSAA 空白处 vs 图标判定（Fail-Closed）
+    EXPECT_TRUE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{true, kUiaCtrlTypeList, L"SysListView32"}));
+    EXPECT_TRUE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{true, kUiaCtrlTypePane, L"SHELLDLL_DefView"}));
+    EXPECT_FALSE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{true, kUiaCtrlTypeListItem, L""}));
+    EXPECT_FALSE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{true, kUiaCtrlTypeText, L""}));
+    EXPECT_FALSE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{true, kUiaCtrlTypeEdit, L"Edit"}));
+    EXPECT_FALSE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{false, kUiaCtrlTypeList, L"SysListView32"}));
+
+    EXPECT_TRUE(isDesktopEmptySpaceMsaaHit(MsaaDesktopSnapshot{true, true, kMsaaRoleList}));
+    EXPECT_FALSE(isDesktopEmptySpaceMsaaHit(MsaaDesktopSnapshot{true, false, kMsaaRoleListItem}));
+    EXPECT_FALSE(isDesktopEmptySpaceMsaaHit(MsaaDesktopSnapshot{true, true, kMsaaRoleListItem}));
+    EXPECT_FALSE(isDesktopEmptySpaceMsaaHit(MsaaDesktopSnapshot{false, true, kMsaaRoleList}));
+
+    // 3. 任务栏 Win32 窗口链白名单与第三方嵌入组件/系统托盘拦截
+    EXPECT_TRUE(isTaskbarCandidateWindowChain(
+        L"Windows.UI.Composition.DesktopWindowContentBridge", {L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_TRUE(isTaskbarCandidateWindowChain(
+        L"MSTaskListWClass", {L"MSTaskSwWClass", L"ReBarWindow32", L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_TRUE(isTaskbarCandidateWindowChain(
+        L"Shell_SecondaryTrayWnd", {}, 1000, 1000));
+    // TrafficMonitor 等第三方嵌入任务栏组件 (hitPid != rootPid) 必须 100% 拒绝
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"TrafficMonitorTaskBarWnd", {L"Shell_TrayWnd"}, 8888, 1000));
+    // 系统托盘、时钟、开始按钮、显示桌面按钮、溢出窗必须 100% 拒绝
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"ToolbarWindow32", {L"SysPager", L"TrayNotifyWnd", L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"TrayClockWClass", {L"TrayNotifyWnd", L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"Start", {L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"TrayShowDesktopButtonWClass", {L"TrayNotifyWnd", L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"NotifyIconOverflowWindow", {}, 1000, 1000));
+
+    // 4. 任务栏 UIA 空白处 vs 按钮/开始/托盘/小组件判定（Win10 & Win11, Fail-Closed）
+    EXPECT_TRUE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypePane, L"Taskbar.TaskbarFrame", L"TaskbarFrame"}));
+    EXPECT_TRUE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypeCustom, L"Taskbar.TaskbarBackground", L""}));
+    EXPECT_TRUE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypeToolBar, L"MSTaskListWClass", L""}));
+    // 拒绝任务栏应用按钮、开始按钮、搜索、托盘、时钟、小组件、查询失败
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypeButton, L"Taskbar.TaskListButton", L"Appid:MSEdge"}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypeButton, L"Taskbar.ExperienceToggleButton", L"StartButton"}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypePane, L"SystemTray.Stack", L"SystemTrayIcon"}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypePane, L"TextBlock", L"", L"SystemTray.OmniButton", L"Clock"}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypePane, L"WidgetsButton", L"WidgetsButton"}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypeToolBar, L"ToolbarWindow32", L""}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        false, kUiaCtrlTypePane, L"Taskbar.TaskbarFrame", L""}));
+}
+
+TEST(GestureIssue499EmptySpaceDoubleClickTest, EndToEndEngineDispatchRespectsTargetAndNeverSwallowsLeftClick) {
+    auto& engine = GestureEngine::instance();
+    auto& bus = tools3000::core::BuiltinCommandBus::instance();
+
+    const auto oldDesktop = engine.getProfile(kDesktopSpecialProfileName);
+    const auto oldTaskbar = engine.getProfile(kTaskbarSpecialProfileName);
+    const bool oldPaused = engine.isPaused();
+    const bool oldRec = engine.isRecordingMode();
+    const bool oldRocker = engine.enableRockerGestures();
+
+    std::atomic<int> toggleIconsHits{0};
+    std::atomic<int> showDesktopHits{0};
+    bus.registerHandler(BuiltinCommand::ToggleDesktopIcons, [&toggleIconsHits]() {
+        toggleIconsHits.fetch_add(1, std::memory_order_relaxed);
+    });
+    bus.registerHandler(BuiltinCommand::ShowDesktop, [&showDesktopHits]() {
+        showDesktopHits.fetch_add(1, std::memory_order_relaxed);
+    });
+
+    struct RestoreGuard {
+        GestureEngine& eng;
+        tools3000::core::BuiltinCommandBus& cmdBus;
+        std::optional<GestureProfile> desktop;
+        std::optional<GestureProfile> taskbar;
+        bool paused;
+        bool rec;
+        bool rocker;
+        ~RestoreGuard() {
+            eng.setEmptySpaceProbeForTesting(nullptr);
+            eng.setDoubleClickThresholdForTesting(std::nullopt);
+            cmdBus.unregisterHandler(BuiltinCommand::ToggleDesktopIcons);
+            cmdBus.unregisterHandler(BuiltinCommand::ShowDesktop);
+            if (desktop) eng.setProfile(kDesktopSpecialProfileName, *desktop);
+            if (taskbar) eng.setProfile(kTaskbarSpecialProfileName, *taskbar);
+            eng.setPaused(paused);
+            eng.setRecordingMode(rec);
+            eng.setEnableRockerGestures(rocker);
+        }
+    } guard{engine, bus, oldDesktop, oldTaskbar, oldPaused, oldRec, oldRocker};
+
+    engine.cancelActiveGesture();
+    engine.setPaused(false);
+    engine.setRecordingMode(false);
+    engine.setEnableRockerGestures(false);
+    engine.setDoubleClickThresholdForTesting(DoubleClickThreshold{400, 4, 4});
+
+    EmptySpaceHitTarget mockedHit = EmptySpaceHitTarget::Desktop;
+    engine.setEmptySpaceProbeForTesting([&mockedHit](POINT, bool allowDesktop, bool allowTaskbar) {
+        if (mockedHit == EmptySpaceHitTarget::Desktop && !allowDesktop) return EmptySpaceHitTarget::None;
+        if (mockedHit == EmptySpaceHitTarget::Taskbar && !allowTaskbar) return EmptySpaceHitTarget::None;
+        return mockedHit;
+    });
+
+    auto desktopProf = GestureProfile::createDesktopProfile();
+    auto taskbarProf = GestureProfile::createTaskbarProfile();
+    engine.setProfile(kDesktopSpecialProfileName, desktopProf);
+    engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    auto sendLeftClick = [&](POINT pt, int64_t offsetMs, uint8_t mods = 0) {
+        const auto ts = t0 + std::chrono::milliseconds(offsetMs);
+        // 铁律：左键按下与抬起必须 100% 透传放行，绝不吞噬
+        EXPECT_FALSE(engine.handleMouseEventForTesting(
+            MouseEvent{MouseEventType::LeftDown, pt, ts, nullptr, mods, ScreenEdgeZone::None, false, false}));
+        EXPECT_FALSE(engine.handleMouseEventForTesting(
+            MouseEvent{MouseEventType::LeftUp, pt, ts + std::chrono::milliseconds(20), nullptr, mods, ScreenEdgeZone::None, false, false}));
+    };
+
+    auto waitForCount = [](const std::atomic<int>& counter, int expected) {
+        for (int i = 0; i < 50 && counter.load(std::memory_order_acquire) < expected; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+
+    // 1. 默认禁用状态双击桌面空白处 -> 不触发
+    sendLeftClick({500, 500}, 0);
+    sendLeftClick({501, 500}, 150);
+    EXPECT_EQ(toggleIconsHits.load(), 0);
+    EXPECT_EQ(showDesktopHits.load(), 0);
+
+    // 2. 开启桌面空白处双击 -> 双击桌面空白触发 ToggleDesktopIcons，非空白与慢速/远距不触发
+    desktopProf.setMappingEnabled(kEmptySpaceDoubleClickCode, true);
+    engine.setProfile(kDesktopSpecialProfileName, desktopProf);
+
+    sendLeftClick({500, 500}, 1000);
+    sendLeftClick({502, 499}, 1180);
+    waitForCount(toggleIconsHits, 1);
+    EXPECT_EQ(toggleIconsHits.load(), 1);
+    EXPECT_EQ(showDesktopHits.load(), 0);
+
+    // 落在桌面图标上 (probe 返回 None) -> 不触发
+    mockedHit = EmptySpaceHitTarget::None;
+    sendLeftClick({500, 500}, 2000);
+    sendLeftClick({500, 500}, 2120);
+    EXPECT_EQ(toggleIconsHits.load(), 1);
+
+    // 慢速点击 (> 400ms) -> 不触发
+    mockedHit = EmptySpaceHitTarget::Desktop;
+    sendLeftClick({500, 500}, 3000);
+    sendLeftClick({500, 500}, 3500);
+    EXPECT_EQ(toggleIconsHits.load(), 1);
+
+    // 距离过远 (> 4px) -> 不触发
+    sendLeftClick({500, 500}, 4000);
+    sendLeftClick({520, 500}, 4120);
+    EXPECT_EQ(toggleIconsHits.load(), 1);
+
+    // 任务栏预设仍禁用，即使双击任务栏空白也不触发
+    mockedHit = EmptySpaceHitTarget::Taskbar;
+    sendLeftClick({500, 1060}, 5000);
+    sendLeftClick({500, 1060}, 5120);
+    EXPECT_EQ(showDesktopHits.load(), 0);
+
+    // 3. 开启任务栏空白处双击 -> 双击任务栏空白触发 ShowDesktop
+    taskbarProf.setMappingEnabled(kEmptySpaceDoubleClickCode, true);
+    engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
+    sendLeftClick({500, 1060}, 6000);
+    sendLeftClick({502, 1060}, 6150);
+    waitForCount(showDesktopHits, 1);
+    EXPECT_EQ(showDesktopHits.load(), 1);
+    EXPECT_EQ(toggleIconsHits.load(), 1);
 }

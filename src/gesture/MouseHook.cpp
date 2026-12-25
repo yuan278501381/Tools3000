@@ -1043,8 +1043,9 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
                 case WM_MBUTTONUP: ev.type = MouseEventType::MiddleUp; break;
                 case WM_LBUTTONDOWN: {
                     ev.type = MouseEventType::LeftDown;
-                    // 仅当此前确有触发键处于按下状态（异常中断自愈或摇杆）时，才投递 LeftDown 给测试回调
-                    if (!wasTriggerDown && !rockerRightLeftTriggered) {
+                    // 仅当此前确有触发键处于按下状态（异常中断自愈或摇杆）或空白处左键双击已武装时，才投递 LeftDown 给测试回调
+                    if (!wasTriggerDown && !rockerRightLeftTriggered &&
+                        !m_leftDoubleClickArmed.load(std::memory_order_relaxed)) {
                         shouldDispatch = false;
                     }
                     break;

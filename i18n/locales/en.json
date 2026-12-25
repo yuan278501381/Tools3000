@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Mute Active App",
         "desc": "Swipe left from the right screen edge to mute or unmute the active app"
+      },
+      "toggleDesktopIcons": {
+        "name": "Toggle Desktop Icons",
+        "desc": "Double-click empty desktop space to hide or show desktop icons"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Show Desktop (Double-Click)",
+        "desc": "Double-click empty taskbar space to show or restore desktop"
       }
     },
     "triggerEdgeLeftWheel": "Left Screen Edge + Wheel",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "Close-Tab Gesture Policy",
     "closeTabFallbackPolicyDesc": "Defaults to safe Ctrl+W passthrough so multi-tab apps never close the entire window; Smart Close closes non-tabbed windows directly, and per-app exceptions can still be overridden in App Rules",
     "closeTabPolicyPassthrough": "Close Tab Only (Ctrl+W)",
-    "closeTabPolicySmartClose": "Smart Close (Close Non-Tabbed)"
+    "closeTabPolicySmartClose": "Smart Close (Close Non-Tabbed)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Double-Click Empty Space"
+    }
   },
   "hotcorner": {
     "title": "Hot Corners & Edges",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "Show Start Menu",
       "scrollToTop": "Scroll to Top",
       "scrollToBottom": "Scroll to Bottom",
-      "disableGesturesForCurrentApp": "Add Current App to Gesture Do-Not-Disturb"
+      "disableGesturesForCurrentApp": "Add Current App to Gesture Do-Not-Disturb",
+      "toggleDesktopIcons": "Toggle desktop icons"
     },
     "hotkeyHintSingleKey": "Supports single keys (e.g. Delete, Backspace, Enter) and key combinations",
     "programRunMode": "Launch Mode",

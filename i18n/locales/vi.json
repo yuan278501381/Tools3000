@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Tắt tiếng ứng dụng",
         "desc": "Vuốt sang trái từ cạnh phải màn hình để tắt hoặc bật tiếng ứng dụng đang dùng"
+      },
+      "toggleDesktopIcons": {
+        "name": "Ẩn/hiện biểu tượng màn hình nền",
+        "desc": "Nhấp đúp chuột trái vào khoảng trống trên màn hình nền Windows để ẩn hoặc hiện các biểu tượng"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Hiển thị màn hình nền (nhấp đúp)",
+        "desc": "Nhấp đúp chuột trái vào khoảng trống trên thanh tác vụ Windows để thu nhỏ hoặc khôi phục tất cả cửa sổ"
       }
     },
     "triggerEdgeLeftWheel": "Cạnh trái màn hình + Cuộn chuột",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "Chính sách cử chỉ đóng thẻ",
     "closeTabFallbackPolicyDesc": "Mặc định chỉ truyền an toàn Ctrl+W để ứng dụng nhiều thẻ không bị đóng cả cửa sổ; Đóng thông minh sẽ đóng trực tiếp các cửa sổ không có thẻ và vẫn có thể tùy chỉnh ngoại lệ từng ứng dụng trong Quy tắc ứng dụng",
     "closeTabPolicyPassthrough": "Chỉ đóng thẻ (Ctrl+W)",
-    "closeTabPolicySmartClose": "Đóng thông minh (đóng cửa sổ không có thẻ)"
+    "closeTabPolicySmartClose": "Đóng thông minh (đóng cửa sổ không có thẻ)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Nhấp đúp vào khoảng trống"
+    }
   },
   "hotcorner": {
     "title": "Góc & cạnh kích hoạt",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "Hiển thị menu Bắt đầu",
       "scrollToTop": "Cuộn lên đầu trang",
       "scrollToBottom": "Cuộn xuống cuối trang",
-      "disableGesturesForCurrentApp": "Thêm ứng dụng hiện tại vào danh sách không làm phiền cử chỉ"
+      "disableGesturesForCurrentApp": "Thêm ứng dụng hiện tại vào danh sách không làm phiền cử chỉ",
+      "toggleDesktopIcons": "Ẩn/hiện biểu tượng màn hình nền"
     },
     "hotkeyHintSingleKey": "Hỗ trợ phím đơn (như Delete, Backspace, Enter) và tổ hợp phím",
     "programRunMode": "Chế độ khởi chạy",

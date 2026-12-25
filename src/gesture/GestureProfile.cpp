@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "gesture/GestureProfile.h"
+#include "gesture/EmptySpaceDoubleClick.h"
 #include "gesture/GestureInputPolicy.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
@@ -210,13 +211,13 @@ bool isShapeCodeKey(std::string_view upperCode) noexcept {
 std::vector<std::string> GestureProfile::detectConflicts(const std::string& gestureCode) const {
     std::vector<std::string> conflicts;
     const std::string targetKey = normalizeCodeKey(gestureCode);
-    if (isShapeCodeKey(targetKey)) {
-        return conflicts; // 自由形状编码 (SHAPE:*) 不参与方向段前缀冲突判定
+    if (isShapeCodeKey(targetKey) || isEmptySpaceDoubleClickCode(targetKey)) {
+        return conflicts; // 自由形状编码 (SHAPE:*) 与空白处左键双击 (LDBL) 不参与方向段前缀冲突判定
     }
     const auto target = splitPrefixAndSegments(gestureCode);
     for (const auto& m : m_mappings) {
         const std::string existingKey = normalizeCodeKey(m.gestureCode);
-        if (existingKey == targetKey || isShapeCodeKey(existingKey)) continue;
+        if (existingKey == targetKey || isShapeCodeKey(existingKey) || isEmptySpaceDoubleClickCode(existingKey)) continue;
         const auto existing = splitPrefixAndSegments(m.gestureCode);
         if (existing.prefix != target.prefix || existing.suffix != target.suffix) continue;
         // 段级前缀冲突检测：仅当同触发前缀、同末端后缀且方向段序列严格互为前缀时才冲突（杜绝 D 与 DR-UR、U 与 U+LClick 误报）
@@ -401,6 +402,16 @@ GestureProfile GestureProfile::createDesktopProfile() {
     addKeys("L",      tools3000::core::trUtf8CstrFor(zh, "打开此电脑", "Open File Explorer"),"Win+E",            tools3000::core::trUtf8CstrFor(zh, "快速打开 Windows 资源管理器", "Open Windows File Explorer"));
     addBuiltin("R",   tools3000::core::trUtf8CstrFor(zh, "全局秒搜", "Instant Search"),      BuiltinCommand::ToggleSearch,   tools3000::core::trUtf8CstrFor(zh, "呼出 Tools3000 文件与内容搜索", "Open Tools3000 instant file & content search"));
     addBuiltin("D",   tools3000::core::trUtf8CstrFor(zh, "显示桌面", "Show Desktop"),        BuiltinCommand::ShowDesktop,    tools3000::core::trUtf8CstrFor(zh, "一键最小化所有窗口显示桌面", "Minimize all windows to show desktop"));
+    // 内置可选增强：桌面空白处左键双击切换桌面图标（默认关闭，用户可一键开启）
+    addBuiltin(
+        kEmptySpaceDoubleClickCode,
+        tools3000::core::trUtf8CstrFor(zh, "切换桌面图标", "Toggle Desktop Icons"),
+        BuiltinCommand::ToggleDesktopIcons,
+        tools3000::core::trUtf8CstrFor(
+            zh,
+            "在 Windows 桌面空白处左键双击，一键隐藏或显示桌面图标",
+            "Double-click empty desktop space to hide or show desktop icons"),
+        /*enabled=*/false);
 
     LOG_INFO("创建桌面专属手势配置集, 手势数量={}", profile.getMappings().size());
     return profile;
@@ -433,6 +444,16 @@ GestureProfile GestureProfile::createTaskbarProfile() {
     addBuiltin("R",   tools3000::core::trUtf8CstrFor(zh, "下一个虚拟桌面", "Next Virtual Desktop"),     BuiltinCommand::NextVirtualDesktop, tools3000::core::trUtf8CstrFor(zh, "向右滑动切换至下一个虚拟桌面", "Switch to next virtual desktop"));
     addBuiltin("U",   tools3000::core::trUtf8CstrFor(zh, "任务视图", "Task View"),                      BuiltinCommand::TaskView,           tools3000::core::trUtf8CstrFor(zh, "呼出 Windows 任务视图 / 时间线", "Open Windows Task View"));
     addBuiltin("D",   tools3000::core::trUtf8CstrFor(zh, "显示桌面", "Show Desktop"),                   BuiltinCommand::ShowDesktop,        tools3000::core::trUtf8CstrFor(zh, "快速显示桌面或还原", "Show or restore desktop"));
+    // 内置可选增强：任务栏空白处左键双击显示桌面（默认关闭，用户可一键开启）
+    addBuiltin(
+        kEmptySpaceDoubleClickCode,
+        tools3000::core::trUtf8CstrFor(zh, "双击空白处显示桌面", "Show Desktop (Double-Click)"),
+        BuiltinCommand::ShowDesktop,
+        tools3000::core::trUtf8CstrFor(
+            zh,
+            "在 Windows 任务栏空白处左键双击，一键最小化或还原全部窗口",
+            "Double-click empty taskbar space to show or restore desktop"),
+        /*enabled=*/false);
 
     LOG_INFO("创建任务栏专属手势配置集, 手势数量={}", profile.getMappings().size());
     return profile;

@@ -1718,6 +1718,14 @@
       "appVolumeMute": {
         "name": "アクティブアプリをミュート",
         "desc": "画面右端から左へスワイプしてアクティブアプリのミュートを切り替え"
+      },
+      "toggleDesktopIcons": {
+        "name": "デスクトップアイコンの表示切替",
+        "desc": "Windows デスクトップの空き領域を左ダブルクリックしてデスクトップアイコンを表示または非表示にします"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "空き領域ダブルクリックでデスクトップを表示",
+        "desc": "Windows タスクバーの空き領域を左ダブルクリックしてすべてのウィンドウを最小化または復元します"
       }
     },
     "triggerEdgeLeftWheel": "画面左端 + ホイール",
@@ -1870,7 +1878,10 @@
     "closeTabFallbackPolicy": "タブを閉じるジェスチャーポリシー",
     "closeTabFallbackPolicyDesc": "既定では安全に Ctrl+W のみを透過し、マルチタブアプリのウィンドウ全体を誤って閉じません。「スマートクローズ」では非タブウィンドウを直接閉じます（個別アプリ例外は「アプリルール」で上書き可能）",
     "closeTabPolicyPassthrough": "タブのみ閉じる (Ctrl+W)",
-    "closeTabPolicySmartClose": "スマートクローズ (非タブはウィンドウを閉じる)"
+    "closeTabPolicySmartClose": "スマートクローズ (非タブはウィンドウを閉じる)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "空き領域を左ダブルクリック"
+    }
   },
   "hotcorner": {
     "title": "ホットコーナーとエッジ",
@@ -2022,7 +2033,8 @@
       "showStartMenu": "スタートメニューを表示",
       "scrollToTop": "先頭へスクロール",
       "scrollToBottom": "末尾へスクロール",
-      "disableGesturesForCurrentApp": "現在のアプリをジェスチャー除外に追加"
+      "disableGesturesForCurrentApp": "現在のアプリをジェスチャー除外に追加",
+      "toggleDesktopIcons": "デスクトップアイコンの表示切替"
     },
     "hotkeyHintSingleKey": "単一キー（Delete・Backspace・Enter など）およびショートカットの組み合わせに対応",
     "programRunMode": "起動モード",
