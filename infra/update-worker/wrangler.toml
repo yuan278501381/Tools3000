@@ -16,6 +16,11 @@ custom_domain = true
 pattern = "dl.tools3000.org"
 custom_domain = true
 
+# （可选）独立反馈附件沙箱自定义域：上线后取消注释，并同步配置下方 [vars].FEEDBACK_ASSET_ORIGIN
+# [[routes]]
+# pattern = "feedback-media.tools3000.org"
+# custom_domain = true
+
 # D1 聚合计数与 Release 热缓存数据库（执行 wrangler d1 create tools3000-stats 后填入 database_id）
 [[d1_databases]]
 binding = "STATS_DB"
@@ -26,3 +31,10 @@ migrations_dir = "migrations"
 # 官方国内高速下载加速域名（Workers 边缘流式回源 GitHub + Edge Cache；将来可零感知切换 R2/COS）
 [vars]
 R2_PUBLIC_ORIGIN = "https://dl.tools3000.org"
+# （可选）独立反馈附件沙箱 Origin（建议 https://feedback-media.tools3000.org）
+# 启用后：
+#   1) 新建 Issue 中的全部附件/播放页/脱敏日志链接统一指向该沙箱域；
+#   2) 沙箱域仅暴露 /v1/feedback/asset/* 与 /v1/feedback/watch/*，严禁访问主 API/统计/管理接口；
+#   3) 主 API 域收到附件/播放页请求时返回 308 Permanent Redirect 跳转至沙箱域，阻断同域连坐风险。
+# 留空时优雅回退 FEEDBACK_PUBLIC_ORIGIN（默认 https://api.tools3000.org），保持 100% 向后兼容。
+# FEEDBACK_ASSET_ORIGIN = "https://feedback-media.tools3000.org"

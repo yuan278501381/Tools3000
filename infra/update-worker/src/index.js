@@ -11,6 +11,30 @@
 //   identifying cross-slot dimensions and are immediately decomposed into single-dimension counts.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import {
+  MAX_IMAGE_DIM,
+  MAX_IMAGE_PIXELS,
+  MAX_ANIM_DIM,
+  MAX_ANIM_PIXELS,
+  MAX_JPEG_ICC_BYTES,
+  MAX_MP4_METADATA_BYTES,
+  WEBM_TAIL_SCAN_BYTES,
+  containsArchiveMagic,
+  validateAndSanitizeFeedbackMedia,
+} from './media_security.js';
+
+export {
+  MAX_IMAGE_DIM,
+  MAX_IMAGE_PIXELS,
+  MAX_ANIM_DIM,
+  MAX_ANIM_PIXELS,
+  MAX_JPEG_ICC_BYTES,
+  MAX_MP4_METADATA_BYTES,
+  WEBM_TAIL_SCAN_BYTES,
+  containsArchiveMagic,
+  validateAndSanitizeFeedbackMedia,
+};
+
 export const ALLOWED_ARCH = new Set(['x64', 'arm64']);
 export const ALLOWED_OS = new Set(['w10', 'w11', 'ws']);
 const FUTURE_OS_RE = /^(w(1[0-9]|2[0-9])|ws)$/;
@@ -1888,6 +1912,11 @@ export const FEEDBACK_MAX_ISSUE_BODY_CHARS = 62000;
 const FEEDBACK_CHALLENGE_RE = /^t3k-(\d{10,12})$/;
 const FEEDBACK_NONCE_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const FEEDBACK_ASSET_ID_RE = /^[a-f0-9]{32}$/;
+const FEEDBACK_SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const FEEDBACK_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
+const FEEDBACK_PURGE_MAX_ASSET_IDS = 100;
+const FEEDBACK_WEBHOOK_PURGE_LABELS = new Set(['spam', 'malicious', 'abuse']);
+const FEEDBACK_WEBHOOK_BLOCK_LABELS = new Set(['malicious', 'abuse']);
 const FEEDBACK_DATA_URI_RE = /^data:(image\/(?:png|jpeg|webp|gif)|video\/(?:mp4|webm));base64,([A-Za-z0-9+/=\s]+)$/i;
 export const ALLOWED_FEEDBACK_MEDIA_MIMES = new Set([
   'image/png',
@@ -1905,15 +1934,123 @@ const FEEDBACK_TYPE_META = Object.freeze({
   other: { tag: 'General Feedback', label: 'feedback' },
 });
 
-export async function sha256HexUtf8(text) {
-  const data = new TextEncoder().encode(String(text));
-  const digestBuf = await crypto.subtle.digest('SHA-256', data);
-  const bytes = new Uint8Array(digestBuf);
+/**
+ * 校验并标准化独立反馈附件沙箱 Origin（仅接受纯 https://host[:port]，拒绝路径/查询/凭据）。
+ */
+export function resolveFeedbackAssetOrigin(rawOrEnv) {
+  const raw = typeof rawOrEnv === 'string'
+    ? rawOrEnv
+    : (rawOrEnv && typeof rawOrEnv === 'object' ? rawOrEnv.FEEDBACK_ASSET_ORIGIN : '');
+  const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    !parsed.hostname ||
+    parsed.username ||
+    parsed.password ||
+    (parsed.pathname && parsed.pathname !== '/') ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    return null;
+  }
+  return {
+    origin: parsed.origin.toLowerCase(),
+    hostname: parsed.hostname.toLowerCase(),
+  };
+}
+
+function resolvePrimaryFeedbackOrigin(env) {
+  const raw = String((env && env.FEEDBACK_PUBLIC_ORIGIN) || 'https://api.tools3000.org')
+    .trim()
+    .replace(/\/+$/, '');
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' && parsed.hostname) {
+      return {
+        origin: parsed.origin.toLowerCase(),
+        hostname: parsed.hostname.toLowerCase(),
+      };
+    }
+  } catch {
+    // fallback below
+  }
+  return {
+    origin: 'https://api.tools3000.org',
+    hostname: 'api.tools3000.org',
+  };
+}
+
+/**
+ * 返回独立于主 API Host 的有效沙箱 Origin 配置；未配置或与主 API 同 Host 时返回 null（优雅回退同域）。
+ */
+function resolveDistinctAssetSandboxOrigin(env) {
+  const asset = resolveFeedbackAssetOrigin(env);
+  if (!asset) return null;
+  const primary = resolvePrimaryFeedbackOrigin(env);
+  if (asset.hostname === primary.hostname || asset.hostname === DOWNLOAD_MIRROR_HOST) {
+    return null;
+  }
+  return asset;
+}
+
+export function getFeedbackMediaBaseOrigin(env) {
+  const asset = resolveFeedbackAssetOrigin(env);
+  if (asset) return asset.origin;
+  return resolvePrimaryFeedbackOrigin(env).origin;
+}
+
+export async function sha256HexBytes(bytes) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const digestBuf = await crypto.subtle.digest('SHA-256', view);
+  const out = new Uint8Array(digestBuf);
   let hex = '';
-  for (let i = 0; i < bytes.length; i++) {
-    hex += bytes[i].toString(16).padStart(2, '0');
+  for (let i = 0; i < out.length; i++) {
+    hex += out[i].toString(16).padStart(2, '0');
   }
   return hex;
+}
+
+export async function sha256HexUtf8(text) {
+  const data = new TextEncoder().encode(String(text));
+  return await sha256HexBytes(data);
+}
+
+/**
+ * 使用 WebCrypto HMAC-SHA256 与常量时间比对严格验证 GitHub Webhook X-Hub-Signature-256。
+ */
+export async function verifyGitHubWebhookSignature(secret, rawBytes, signatureHeader) {
+  if (typeof secret !== 'string' || !secret) return false;
+  if (typeof signatureHeader !== 'string') return false;
+  const trimmed = signatureHeader.trim();
+  const match = /^sha256=([a-f0-9]{64})$/i.exec(trimmed);
+  if (!match) return false;
+
+  const secretBytes = new TextEncoder().encode(secret);
+  const payloadView = rawBytes instanceof Uint8Array
+    ? rawBytes
+    : new Uint8Array(rawBytes);
+
+  const key = await crypto.subtle.importKey(
+    'raw',
+    secretBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await crypto.subtle.sign('HMAC', key, payloadView);
+  const sigBytes = new Uint8Array(sigBuf);
+  let expectedHex = '';
+  for (let i = 0; i < sigBytes.length; i++) {
+    expectedHex += sigBytes[i].toString(16).padStart(2, '0');
+  }
+  return timingSafeEqualStr(expectedHex, match[1].toLowerCase());
 }
 
 export async function verifyFeedbackPow(challenge, nonce, nowSec = Math.floor(Date.now() / 1000)) {
@@ -2240,13 +2377,21 @@ function validateAndNormalizeFeedbackPayload(rawBodyObj) {
     if (!decoded || decoded.bytes.length === 0) {
       return { ok: false, status: 400, error: 'invalid_screenshot_base64' };
     }
+    const maxSingleAllowed = Math.max(FEEDBACK_MAX_SINGLE_IMAGE_BYTES, FEEDBACK_MAX_SINGLE_CLIP_BYTES);
+    if (decoded.bytes.length > maxSingleAllowed) {
+      return { ok: false, status: 400, error: 'screenshot_too_large' };
+    }
+    const sanitized = validateAndSanitizeFeedbackMedia(mimeType, decoded.bytes);
+    if (!sanitized.ok || !sanitized.bytes) {
+      return { ok: false, status: 400, error: sanitized.error || 'invalid_media_structure' };
+    }
     const explicitKind = (item && typeof item === 'object' && typeof item.kind === 'string')
       ? item.kind.trim().toLowerCase()
       : '';
     const isClip = isFeedbackVideoMime(mimeType) ||
       mimeType === 'image/gif' ||
       explicitKind === 'clip' ||
-      (mimeType === 'image/webp' && isAnimatedWebpBytes(decoded.bytes));
+      (mimeType === 'image/webp' && sanitized.isAnimated);
     const kind = isClip ? 'clip' : 'image';
     if (isClip) {
       clipCount += 1;
@@ -2260,15 +2405,12 @@ function validateAndNormalizeFeedbackPayload(rawBodyObj) {
       }
     }
     const singleLimit = isClip ? FEEDBACK_MAX_SINGLE_CLIP_BYTES : FEEDBACK_MAX_SINGLE_IMAGE_BYTES;
-    if (decoded.bytes.length > singleLimit) {
+    if (sanitized.bytes.byteLength > singleLimit) {
       return { ok: false, status: 400, error: 'screenshot_too_large' };
     }
-    totalMediaBytes += decoded.bytes.length;
+    totalMediaBytes += sanitized.bytes.byteLength;
     if (totalMediaBytes > FEEDBACK_MAX_TOTAL_MEDIA_BYTES) {
       return { ok: false, status: 400, error: 'screenshots_total_too_large' };
-    }
-    if (!matchesImageMagicBytes(mimeType, decoded.bytes)) {
-      return { ok: false, status: 400, error: 'invalid_screenshot_magic' };
     }
     const fallbackName = isClip ? `clip_${clipCount}.${feedbackMediaExtensionForMime(mimeType)}` : `screenshot_${imageCount}`;
     const rawName = (item && typeof item === 'object') ? (item.name || item.originalName || fallbackName) : fallbackName;
@@ -2280,8 +2422,10 @@ function validateAndNormalizeFeedbackPayload(rawBodyObj) {
       mimeType,
       kind,
       durationSec: rawDuration,
-      byteSize: decoded.bytes.length,
-      cleanB64: decoded.cleanB64,
+      byteSize: sanitized.bytes.byteLength,
+      bytes: sanitized.bytes,
+      cleanB64: encodeBytesToBase64(sanitized.bytes),
+      strippedChunks: sanitized.strippedChunks,
     });
   }
 
@@ -2541,11 +2685,12 @@ export function buildFeedbackIssueMarkdown(normalized, hostedAssets = [], hosted
   return body;
 }
 
-async function storeFeedbackTextAssetInD1(db, fullLogText, nowSec, publicOrigin) {
+async function storeFeedbackTextAssetInD1(db, fullLogText, nowSec, assetOrigin) {
   if (!db || !fullLogText || !fullLogText.trim()) return null;
   const bytes = new TextEncoder().encode(fullLogText);
   if (bytes.byteLength === 0) return null;
   const cleanB64 = encodeBytesToBase64(bytes);
+  const sha256 = await sha256HexBytes(bytes);
   const assetId = generateAssetIdHex();
   const expiresAt = nowSec + FEEDBACK_ASSET_TTL_SEC;
   const mimeType = 'text/plain; charset=utf-8';
@@ -2571,11 +2716,12 @@ async function storeFeedbackTextAssetInD1(db, fullLogText, nowSec, publicOrigin)
     mimeType,
     byteSize: bytes.byteLength,
     chunkCount: chunks.length,
-    url: `${publicOrigin}/v1/feedback/asset/${assetId}`,
+    sha256,
+    url: `${assetOrigin}/v1/feedback/asset/${assetId}`,
   };
 }
 
-async function storeFeedbackAssetsInD1(db, screenshots, nowSec, publicOrigin) {
+async function storeFeedbackAssetsInD1(db, screenshots, nowSec, assetOrigin) {
   const hosted = [];
   if (!screenshots || screenshots.length === 0) return hosted;
 
@@ -2606,13 +2752,194 @@ async function storeFeedbackAssetsInD1(db, screenshots, nowSec, publicOrigin) {
       durationSec: Number(shot.durationSec) || 0,
       byteSize: shot.byteSize,
       chunkCount: chunks.length,
-      url: `${publicOrigin}/v1/feedback/asset/${assetId}`,
-      watchUrl: `${publicOrigin}/v1/feedback/watch/${assetId}`,
+      sha256: shot.sha256 || '',
+      url: `${assetOrigin}/v1/feedback/asset/${assetId}`,
+      watchUrl: `${assetOrigin}/v1/feedback/watch/${assetId}`,
     });
   }
 
   await db.batch(statements);
   return hosted;
+}
+
+/**
+ * 查询 D1 恶意哈希黑名单；若旧库尚未执行 0003 迁移则安全降级不崩溃。
+ */
+async function hasAnyBlockedAssetHash(db, sha256List) {
+  if (!db || !Array.isArray(sha256List) || sha256List.length === 0) return false;
+  const unique = [...new Set(sha256List.filter((h) => typeof h === 'string' && FEEDBACK_SHA256_HEX_RE.test(h)))];
+  if (unique.length === 0) return false;
+  try {
+    const stmt = db.prepare('SELECT sha256 FROM feedback_blocked_hashes WHERE sha256 = ?1');
+    for (const hash of unique) {
+      const row = await stmt.bind(hash.toLowerCase()).first();
+      if (row && row.sha256) {
+        return true;
+      }
+    }
+  } catch {
+    // 兼容未跑 0003_feedback_security_guard.sql 迁移的旧库实例，优雅降级不阻断正常提交
+    return false;
+  }
+  return false;
+}
+
+/**
+ * 记录 GitHub Issue 与托管附件（含诊断日志）的关联索引；旧库未迁移时静默降级不破坏建单回包。
+ */
+async function recordFeedbackIssueAssets(db, issueNumber, assets, nowSec) {
+  if (!db || !Number.isSafeInteger(issueNumber) || issueNumber <= 0 || !Array.isArray(assets) || assets.length === 0) {
+    return;
+  }
+  try {
+    const stmt = db.prepare(
+      'INSERT OR IGNORE INTO feedback_issue_assets (issue_number, asset_id, sha256, created_at) VALUES (?1, ?2, ?3, ?4)'
+    );
+    const batchStmts = assets
+      .filter((a) => a && FEEDBACK_ASSET_ID_RE.test(String(a.assetId || '')))
+      .map((a) => stmt.bind(issueNumber, a.assetId, String(a.sha256 || '').toLowerCase(), nowSec));
+    if (batchStmts.length > 0) {
+      await db.batch(batchStmts);
+    }
+  } catch {
+    // 兼容旧库未执行 0003 迁移
+  }
+}
+
+async function computeStoredAssetSha256(db, assetId) {
+  try {
+    const chunkRows = await db
+      .prepare('SELECT seq, data_b64 FROM feedback_asset_chunks WHERE asset_id = ?1 ORDER BY seq ASC')
+      .bind(assetId)
+      .all();
+    const rows = chunkRows?.results || [];
+    if (rows.length === 0) return '';
+    let joined = '';
+    for (let i = 0; i < rows.length; i++) {
+      if (Number(rows[i].seq) !== i || typeof rows[i].data_b64 !== 'string') {
+        return '';
+      }
+      joined += rows[i].data_b64;
+    }
+    const decoded = decodeBase64Strict(joined);
+    if (!decoded) return '';
+    return await sha256HexBytes(decoded.bytes);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 按 Issue 编号或 assetIds 物理清空反馈附件、关联映射，并按需拉黑内容 SHA-256。
+ */
+async function purgeFeedbackAssets(db, {
+  issueNumber = 0,
+  assetIds = [],
+  hashes = [],
+  blockHashes = false,
+  reason = 'admin_purge',
+  nowSec = Math.floor(Date.now() / 1000),
+}) {
+  const targetAssetIds = new Set();
+  const targetHashes = new Set();
+
+  for (const id of assetIds) {
+    const cleanId = String(id || '').trim().toLowerCase();
+    if (FEEDBACK_ASSET_ID_RE.test(cleanId)) {
+      targetAssetIds.add(cleanId);
+    }
+  }
+  for (const h of hashes) {
+    const cleanHash = String(h || '').trim().toLowerCase();
+    if (FEEDBACK_SHA256_HEX_RE.test(cleanHash)) {
+      targetHashes.add(cleanHash);
+    }
+  }
+
+  if (Number.isSafeInteger(issueNumber) && issueNumber > 0) {
+    try {
+      const linked = await db
+        .prepare('SELECT asset_id, sha256 FROM feedback_issue_assets WHERE issue_number = ?1')
+        .bind(issueNumber)
+        .all();
+      for (const row of linked?.results || []) {
+        if (row && FEEDBACK_ASSET_ID_RE.test(String(row.asset_id || ''))) {
+          targetAssetIds.add(String(row.asset_id).toLowerCase());
+        }
+        if (blockHashes && row && FEEDBACK_SHA256_HEX_RE.test(String(row.sha256 || ''))) {
+          targetHashes.add(String(row.sha256).toLowerCase());
+        }
+      }
+    } catch {
+      // 若旧库无 feedback_issue_assets 表则忽略
+    }
+  }
+
+  if (blockHashes && targetAssetIds.size > 0) {
+    for (const id of targetAssetIds) {
+      let foundHash = '';
+      try {
+        const row = await db
+          .prepare('SELECT sha256 FROM feedback_issue_assets WHERE asset_id = ?1')
+          .bind(id)
+          .first();
+        if (row && FEEDBACK_SHA256_HEX_RE.test(String(row.sha256 || ''))) {
+          foundHash = String(row.sha256).toLowerCase();
+        }
+      } catch {
+        // fallback below
+      }
+      if (!foundHash) {
+        foundHash = await computeStoredAssetSha256(db, id);
+      }
+      if (foundHash) {
+        targetHashes.add(foundHash);
+      }
+    }
+  }
+
+  const assetIdList = [...targetAssetIds];
+  if (assetIdList.length > 0) {
+    await cleanupFeedbackAssetsByIds(db, assetIdList);
+  }
+
+  try {
+    const cleanupLinkStmts = [];
+    if (Number.isSafeInteger(issueNumber) && issueNumber > 0) {
+      cleanupLinkStmts.push(
+        db.prepare('DELETE FROM feedback_issue_assets WHERE issue_number = ?1').bind(issueNumber)
+      );
+    }
+    if (assetIdList.length > 0) {
+      const delLinkByAsset = db.prepare('DELETE FROM feedback_issue_assets WHERE asset_id = ?1');
+      for (const id of assetIdList) {
+        cleanupLinkStmts.push(delLinkByAsset.bind(id));
+      }
+    }
+    if (cleanupLinkStmts.length > 0) {
+      await db.batch(cleanupLinkStmts);
+    }
+  } catch {
+    // 若旧库无 feedback_issue_assets 表则跳过
+  }
+
+  const hashList = [...targetHashes];
+  let blockedCount = 0;
+  if (blockHashes && hashList.length > 0) {
+    const cleanReason = String(reason || 'admin_purge').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+    const blockStmt = db.prepare(
+      'INSERT OR REPLACE INTO feedback_blocked_hashes (sha256, reason, created_at) VALUES (?1, ?2, ?3)'
+    );
+    await db.batch(hashList.map((h) => blockStmt.bind(h, cleanReason, nowSec)));
+    blockedCount = hashList.length;
+  }
+
+  return {
+    deletedAssets: assetIdList.length,
+    blockedHashes: blockedCount,
+    assetIds: assetIdList,
+    hashes: blockHashes ? hashList : [],
+  };
 }
 
 async function cleanupFeedbackAssetsByIds(db, assetIds) {
@@ -2747,6 +3074,20 @@ async function handleFeedbackSubmit(request, env, ctx) {
   }
   const normalized = validated.data;
 
+  // 4.5 Compute SHA-256 on sanitized media bytes & check D1 blocked-hash blacklist
+  if (normalized.screenshots.length > 0) {
+    const mediaHashes = [];
+    for (const shot of normalized.screenshots) {
+      const hashHex = await sha256HexBytes(shot.bytes);
+      shot.sha256 = hashHex;
+      mediaHashes.push(hashHex);
+    }
+    const isBlocked = await hasAnyBlockedAssetHash(env.STATS_DB, mediaHashes);
+    if (isBlocked) {
+      return jsonResponse({ ok: false, error: 'asset_hash_blocked' }, 403);
+    }
+  }
+
   // 5. Increment global hour/day rate buckets after payload passes validation
   try {
     const incRateStmt = env.STATS_DB.prepare(
@@ -2760,13 +3101,13 @@ async function handleFeedbackSubmit(request, env, ctx) {
     return jsonResponse({ ok: false, error: 'storage_error' }, 503);
   }
 
-  // 6. Store validated screenshots + full sanitized diagnostic log in D1 with 512 KiB chunks
-  const publicOrigin = String(env.FEEDBACK_PUBLIC_ORIGIN || 'https://api.tools3000.org').replace(/\/+$/, '');
+  // 6. Store sanitized screenshots + full sanitized diagnostic log in D1 with 512 KiB chunks
+  const assetOrigin = getFeedbackMediaBaseOrigin(env);
   let hostedAssets = [];
   let hostedLogAsset = null;
   if (normalized.screenshots.length > 0) {
     try {
-      hostedAssets = await storeFeedbackAssetsInD1(env.STATS_DB, normalized.screenshots, nowSec, publicOrigin);
+      hostedAssets = await storeFeedbackAssetsInD1(env.STATS_DB, normalized.screenshots, nowSec, assetOrigin);
     } catch {
       return jsonResponse({ ok: false, error: 'asset_storage_failed' }, 503);
     }
@@ -2774,16 +3115,17 @@ async function handleFeedbackSubmit(request, env, ctx) {
   const fullDiagnosticLogText = buildFullDiagnosticLogText(normalized);
   if (fullDiagnosticLogText) {
     try {
-      hostedLogAsset = await storeFeedbackTextAssetInD1(env.STATS_DB, fullDiagnosticLogText, nowSec, publicOrigin);
+      hostedLogAsset = await storeFeedbackTextAssetInD1(env.STATS_DB, fullDiagnosticLogText, nowSec, assetOrigin);
     } catch {
       // 日志附件落库失败不阻断提交，正文独立配额折叠块仍完整保留尾部日志
       hostedLogAsset = null;
     }
   }
-  const allHostedAssetIds = [
-    ...hostedAssets.map((a) => a.assetId),
-    ...(hostedLogAsset ? [hostedLogAsset.assetId] : []),
+  const allHostedAssetRecords = [
+    ...hostedAssets,
+    ...(hostedLogAsset ? [hostedLogAsset] : []),
   ];
+  const allHostedAssetIds = allHostedAssetRecords.map((a) => a.assetId);
   if (ctx && typeof ctx.waitUntil === 'function') {
     ctx.waitUntil(cleanupExpiredFeedbackAssets(env.STATS_DB, nowSec).catch(() => undefined));
   }
@@ -2805,6 +3147,7 @@ async function handleFeedbackSubmit(request, env, ctx) {
 
   if (isDryRun && !githubToken) {
     const simulatedNumber = 99999;
+    await recordFeedbackIssueAssets(env.STATS_DB, simulatedNumber, allHostedAssetRecords, nowSec);
     const dryBody = {
       ok: true,
       dryRun: true,
@@ -2861,6 +3204,7 @@ async function handleFeedbackSubmit(request, env, ctx) {
   }
 
   const issueNumber = Number(created?.number || 0);
+  await recordFeedbackIssueAssets(env.STATS_DB, issueNumber, allHostedAssetRecords, nowSec);
   const issueUrl = (typeof created?.html_url === 'string' && created.html_url.startsWith('https://github.com/'))
     ? created.html_url
     : `https://github.com/${owner}/${repo}/issues/${issueNumber}`;
@@ -2876,6 +3220,201 @@ async function handleFeedbackSubmit(request, env, ctx) {
     respPayload.attachedClips = attachedClipsCount;
   }
   return jsonResponse(respPayload, 201);
+}
+
+/**
+ * 应急一键清理入口（POST /v1/feedback/admin/purge）：
+ * 需严格携带 Authorization: Bearer <FEEDBACK_ADMIN_TOKEN>（常量时间比对），未配置 Secret 默认 503 禁用。
+ */
+async function handleFeedbackAdminPurge(request, env) {
+  const adminToken = String((env && env.FEEDBACK_ADMIN_TOKEN) || '').trim();
+  if (!adminToken) {
+    return jsonResponse({ ok: false, error: 'admin_purge_not_configured' }, 503);
+  }
+  const authHeader = request.headers.get('authorization') || '';
+  const provided = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!timingSafeEqualStr(provided, adminToken)) {
+    return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
+  }
+  if (!env.STATS_DB) {
+    return jsonResponse({ ok: false, error: 'storage_unavailable' }, 503);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
+  }
+
+  const issueNumber = body.issueNumber !== undefined && body.issueNumber !== null
+    ? Number(body.issueNumber)
+    : 0;
+  const hasValidIssue = Number.isSafeInteger(issueNumber) && issueNumber > 0;
+  if (body.issueNumber !== undefined && body.issueNumber !== null && !hasValidIssue) {
+    return jsonResponse({ ok: false, error: 'invalid_purge_target' }, 400);
+  }
+
+  const rawAssetIds = Array.isArray(body.assetIds) ? body.assetIds : [];
+  if (body.assetIds !== undefined && !Array.isArray(body.assetIds)) {
+    return jsonResponse({ ok: false, error: 'invalid_purge_target' }, 400);
+  }
+  if (rawAssetIds.length > FEEDBACK_PURGE_MAX_ASSET_IDS) {
+    return jsonResponse({ ok: false, error: 'too_many_asset_ids' }, 400);
+  }
+  const validAssetIds = [];
+  for (const id of rawAssetIds) {
+    const s = String(id || '').trim().toLowerCase();
+    if (!FEEDBACK_ASSET_ID_RE.test(s)) {
+      return jsonResponse({ ok: false, error: 'invalid_purge_target' }, 400);
+    }
+    validAssetIds.push(s);
+  }
+
+  const rawHashes = Array.isArray(body.hashes) ? body.hashes : [];
+  if (body.hashes !== undefined && !Array.isArray(body.hashes)) {
+    return jsonResponse({ ok: false, error: 'invalid_purge_target' }, 400);
+  }
+  if (rawHashes.length > FEEDBACK_PURGE_MAX_ASSET_IDS) {
+    return jsonResponse({ ok: false, error: 'too_many_hashes' }, 400);
+  }
+  const validHashes = [];
+  for (const h of rawHashes) {
+    const s = String(h || '').trim().toLowerCase();
+    if (!FEEDBACK_SHA256_HEX_RE.test(s)) {
+      return jsonResponse({ ok: false, error: 'invalid_purge_target' }, 400);
+    }
+    validHashes.push(s);
+  }
+
+  if (!hasValidIssue && validAssetIds.length === 0 && validHashes.length === 0) {
+    return jsonResponse({ ok: false, error: 'invalid_purge_target' }, 400);
+  }
+
+  const blockHashes = body.blockHashes === true || (validHashes.length > 0 && body.blockHashes !== false);
+  const reason = typeof body.reason === 'string' && body.reason.trim()
+    ? body.reason.trim()
+    : 'admin_purge';
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  try {
+    const result = await purgeFeedbackAssets(env.STATS_DB, {
+      issueNumber: hasValidIssue ? issueNumber : 0,
+      assetIds: validAssetIds,
+      hashes: validHashes,
+      blockHashes,
+      reason,
+      nowSec,
+    });
+    return jsonResponse({ ok: true, ...result }, 200);
+  } catch {
+    return jsonResponse({ ok: false, error: 'storage_error' }, 503);
+  }
+}
+
+/**
+ * GitHub Issues Webhook 联动清理入口（POST /v1/feedback/webhook/github）：
+ * 严格使用 WebCrypto HMAC-SHA256 校验 X-Hub-Signature-256；
+ * 当 Issue 被删除或打上 spam / malicious / abuse 标签时自动物理清空关联附件（malicious / abuse 同时拉黑哈希）。
+ */
+async function handleFeedbackGitHubWebhook(request, env) {
+  const webhookSecret = String((env && env.FEEDBACK_GITHUB_WEBHOOK_SECRET) || '').trim();
+  if (!webhookSecret) {
+    return jsonResponse({ ok: false, error: 'webhook_not_configured' }, 503);
+  }
+  if (!env.STATS_DB) {
+    return jsonResponse({ ok: false, error: 'storage_unavailable' }, 503);
+  }
+
+  const contentLen = Number.parseInt(request.headers.get('content-length') || '', 10);
+  if (Number.isFinite(contentLen) && contentLen > FEEDBACK_WEBHOOK_MAX_BODY_BYTES) {
+    return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
+  }
+
+  let rawBytes;
+  try {
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength > FEEDBACK_WEBHOOK_MAX_BODY_BYTES) {
+      return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
+    }
+    rawBytes = new Uint8Array(buf);
+  } catch {
+    return jsonResponse({ ok: false, error: 'invalid_body' }, 400);
+  }
+
+  const sigHeader = request.headers.get('x-hub-signature-256') || '';
+  const sigOk = await verifyGitHubWebhookSignature(webhookSecret, rawBytes, sigHeader);
+  if (!sigOk) {
+    return jsonResponse({ ok: false, error: 'invalid_signature' }, 401);
+  }
+
+  const eventName = (request.headers.get('x-github-event') || '').trim().toLowerCase();
+  if (eventName === 'ping') {
+    return jsonResponse({ ok: true, event: 'ping', action: 'pong' }, 200);
+  }
+  if (eventName !== 'issues') {
+    return jsonResponse({ ok: true, ignored: true, reason: 'unsupported_event' }, 200);
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder('utf-8').decode(rawBytes));
+  } catch {
+    return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
+  }
+
+  const expectedFullRepo = `${(env.GITHUB_OWNER || DEFAULT_OWNER)}/${(env.GITHUB_REPO || DEFAULT_REPO)}`.toLowerCase();
+  const payloadRepo = String(payload?.repository?.full_name || '').trim().toLowerCase();
+  if (payloadRepo && payloadRepo !== expectedFullRepo) {
+    return jsonResponse({ ok: true, ignored: true, reason: 'repository_mismatch' }, 200);
+  }
+
+  const action = String(payload?.action || '').trim().toLowerCase();
+  const issueNumber = Number(payload?.issue?.number || 0);
+  let shouldPurge = false;
+  let blockHashes = false;
+  let reason = '';
+
+  if (action === 'deleted') {
+    shouldPurge = true;
+    blockHashes = false;
+    reason = 'github_issue_deleted';
+  } else if (action === 'labeled') {
+    const labelName = String(payload?.label?.name || '').trim().toLowerCase();
+    if (FEEDBACK_WEBHOOK_PURGE_LABELS.has(labelName)) {
+      shouldPurge = true;
+      blockHashes = FEEDBACK_WEBHOOK_BLOCK_LABELS.has(labelName);
+      reason = `github_label_${labelName}`;
+    }
+  }
+
+  if (!shouldPurge) {
+    return jsonResponse({ ok: true, ignored: true, reason: 'event_not_actionable' }, 200);
+  }
+  if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) {
+    return jsonResponse({ ok: false, error: 'invalid_issue_number' }, 400);
+  }
+
+  try {
+    const result = await purgeFeedbackAssets(env.STATS_DB, {
+      issueNumber,
+      blockHashes,
+      reason,
+      nowSec: Math.floor(Date.now() / 1000),
+    });
+    return jsonResponse({
+      ok: true,
+      action,
+      issueNumber,
+      reason,
+      ...result,
+    }, 200);
+  } catch {
+    return jsonResponse({ ok: false, error: 'storage_error' }, 503);
+  }
 }
 
 async function handleFeedbackAssetGet(request, pathname, env, ctx) {
@@ -2946,6 +3485,8 @@ async function handleFeedbackAssetGet(request, pathname, env, ctx) {
     'accept-ranges': 'bytes',
     'cache-control': 'public, max-age=86400, immutable',
     'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'cross-origin-resource-policy': 'cross-origin',
     'content-security-policy': "default-src 'none'",
     'x-tools3000-zero-pii': 'true',
   };
@@ -3588,11 +4129,43 @@ export default {
       return jsonResponse({ ok: false, error: 'not_found' }, 404);
     }
 
+    // 独立反馈附件沙箱子域双向物理隔离（Blast-Radius Isolation）
+    const sandboxOrigin = resolveDistinctAssetSandboxOrigin(env);
+    if (sandboxOrigin && hostname === sandboxOrigin.hostname) {
+      if (pathname.startsWith('/v1/feedback/asset/')) {
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
+        }
+        return await handleFeedbackAssetGet(request, pathname, env, ctx);
+      }
+      if (pathname.startsWith('/v1/feedback/watch/')) {
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
+        }
+        return await handleFeedbackWatchGet(request, pathname, env, ctx);
+      }
+      return jsonResponse({ ok: false, error: 'not_found' }, 404);
+    }
+
     if (pathname === '/v1/feedback') {
       if (request.method !== 'POST') {
         return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
       }
       return await handleFeedbackSubmit(request, env, ctx);
+    }
+
+    if (pathname === '/v1/feedback/admin/purge') {
+      if (request.method !== 'POST') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
+      }
+      return await handleFeedbackAdminPurge(request, env);
+    }
+
+    if (pathname === '/v1/feedback/webhook/github') {
+      if (request.method !== 'POST') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
+      }
+      return await handleFeedbackGitHubWebhook(request, env);
     }
 
     if (pathname === '/v1/feedback/status') {
@@ -3602,16 +4175,25 @@ export default {
       return await handleFeedbackStatusGet(request, url, env, ctx);
     }
 
-    if (pathname.startsWith('/v1/feedback/asset/')) {
+    if (pathname.startsWith('/v1/feedback/asset/') || pathname.startsWith('/v1/feedback/watch/')) {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
       }
-      return await handleFeedbackAssetGet(request, pathname, env, ctx);
-    }
-
-    if (pathname.startsWith('/v1/feedback/watch/')) {
-      if (request.method !== 'GET' && request.method !== 'HEAD') {
-        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
+      if (sandboxOrigin) {
+        const redirectTarget = `${sandboxOrigin.origin}${pathname}${url.search}`;
+        return new Response(null, {
+          status: 308,
+          headers: {
+            location: redirectTarget,
+            'referrer-policy': 'no-referrer',
+            'x-content-type-options': 'nosniff',
+            'cache-control': 'public, max-age=3600',
+            'x-tools3000-zero-pii': 'true',
+          },
+        });
+      }
+      if (pathname.startsWith('/v1/feedback/asset/')) {
+        return await handleFeedbackAssetGet(request, pathname, env, ctx);
       }
       return await handleFeedbackWatchGet(request, pathname, env, ctx);
     }

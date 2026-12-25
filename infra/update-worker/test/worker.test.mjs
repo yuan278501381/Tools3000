@@ -943,6 +943,8 @@ function createFeedbackMockD1() {
   const rateBuckets = new Map();  // bucket_key -> { count, updated_at }
   const assets = new Map();       // asset_id -> { asset_id, mime_type, byte_size, chunk_count, created_at, expires_at }
   const assetChunks = new Map();  // asset_id -> Map<seq, data_b64>
+  const blockedHashes = new Map(); // sha256 -> { sha256, reason, created_at }
+  const issueAssets = new Map();   // `${issue_number}:${asset_id}` -> { issue_number, asset_id, sha256, created_at }
 
   function execStmt(sql, params) {
     const normalized = sql.replace(/\s+/g, ' ').trim();
@@ -1060,11 +1062,83 @@ function createFeedbackMockD1() {
       return { meta: { changes: existed ? 1 : 0 } };
     }
 
+    if (normalized.startsWith('SELECT sha256 FROM feedback_blocked_hashes WHERE sha256 = ?1')) {
+      const row = blockedHashes.get(String(params[0]).toLowerCase());
+      return row ? { sha256: row.sha256 } : null;
+    }
+
+    if (normalized.startsWith('INSERT OR REPLACE INTO feedback_blocked_hashes')) {
+      const [sha256, reason, created_at] = params;
+      const key = String(sha256).toLowerCase();
+      blockedHashes.set(key, { sha256: key, reason: String(reason), created_at: Number(created_at) });
+      return { meta: { changes: 1 } };
+    }
+
+    if (normalized.startsWith('INSERT OR IGNORE INTO feedback_issue_assets')) {
+      const [issue_number, asset_id, sha256, created_at] = params;
+      const key = `${Number(issue_number)}:${String(asset_id)}`;
+      if (!issueAssets.has(key)) {
+        issueAssets.set(key, {
+          issue_number: Number(issue_number),
+          asset_id: String(asset_id),
+          sha256: String(sha256 || '').toLowerCase(),
+          created_at: Number(created_at),
+        });
+        return { meta: { changes: 1 } };
+      }
+      return { meta: { changes: 0 } };
+    }
+
+    if (normalized.startsWith('SELECT asset_id, sha256 FROM feedback_issue_assets WHERE issue_number = ?1')) {
+      const num = Number(params[0]);
+      const results = [];
+      for (const row of issueAssets.values()) {
+        if (row.issue_number === num) {
+          results.push({ asset_id: row.asset_id, sha256: row.sha256 });
+        }
+      }
+      return { results };
+    }
+
+    if (normalized.startsWith('SELECT sha256 FROM feedback_issue_assets WHERE asset_id = ?1')) {
+      const id = String(params[0]);
+      for (const row of issueAssets.values()) {
+        if (row.asset_id === id) {
+          return { sha256: row.sha256 };
+        }
+      }
+      return null;
+    }
+
+    if (normalized.startsWith('DELETE FROM feedback_issue_assets WHERE issue_number = ?1')) {
+      const num = Number(params[0]);
+      let removed = 0;
+      for (const [k, row] of issueAssets.entries()) {
+        if (row.issue_number === num) {
+          issueAssets.delete(k);
+          removed++;
+        }
+      }
+      return { meta: { changes: removed } };
+    }
+
+    if (normalized.startsWith('DELETE FROM feedback_issue_assets WHERE asset_id = ?1')) {
+      const id = String(params[0]);
+      let removed = 0;
+      for (const [k, row] of issueAssets.entries()) {
+        if (row.asset_id === id) {
+          issueAssets.delete(k);
+          removed++;
+        }
+      }
+      return { meta: { changes: removed } };
+    }
+
     throw new Error(`Unhandled mock D1 SQL: ${normalized}`);
   }
 
   return {
-    tables: { nonces, rateBuckets, assets, assetChunks },
+    tables: { nonces, rateBuckets, assets, assetChunks, blockedHashes, issueAssets },
     prepare(sql) {
       return {
         bind(...params) {
@@ -1286,12 +1360,23 @@ test('POST /v1/feedback validates image magic bytes, rejects forged payloads, an
   assert.equal(forgedResp.status, 400);
   assert.deepEqual(await forgedResp.json(), { ok: false, error: 'invalid_screenshot_magic' });
 
-  // 4. Full multi-screenshot submission including a large (> 512 KiB base64) PNG split across 2 D1 chunks + GitHub #265
-  const bigPngBytes = new Uint8Array(450 * 1024); // ~600 KiB base64 -> splits into 2 chunks at 512 KiB boundary
-  bigPngBytes.set([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], 0);
-  for (let i = 8; i < bigPngBytes.length; i++) {
-    bigPngBytes[i] = (i * 31) & 0xFF;
+  // 4. Full multi-screenshot submission including a large (> 512 KiB base64) structurally valid PNG split across 2 D1 chunks + GitHub #265
+  const baseValidPng = Buffer.from(VALID_1X1_PNG_DATA_URI.split(',')[1], 'base64');
+  const idatPayloadLen = 450 * 1024;
+  const bigPngBytes = new Uint8Array(33 + 12 + idatPayloadLen + 12);
+  bigPngBytes.set(baseValidPng.subarray(0, 33), 0); // 8B PNG sig + 25B valid 1x1 IHDR
+  // Valid IDAT chunk carrying 450 KiB payload so base64 exceeds 512 KiB chunk threshold
+  const idatOff = 33;
+  bigPngBytes[idatOff] = (idatPayloadLen >>> 24) & 0xFF;
+  bigPngBytes[idatOff + 1] = (idatPayloadLen >>> 16) & 0xFF;
+  bigPngBytes[idatOff + 2] = (idatPayloadLen >>> 8) & 0xFF;
+  bigPngBytes[idatOff + 3] = idatPayloadLen & 0xFF;
+  bigPngBytes.set([0x49, 0x44, 0x41, 0x54], idatOff + 4); // "IDAT"
+  for (let i = 0; i < idatPayloadLen; i++) {
+    bigPngBytes[idatOff + 8 + i] = (i * 31) & 0xFF;
   }
+  bigPngBytes.set([0x00, 0x00, 0x00, 0x00], idatOff + 8 + idatPayloadLen); // CRC32 slot
+  bigPngBytes.set(baseValidPng.subarray(baseValidPng.length - 12), idatOff + 12 + idatPayloadLen); // 12B IEND
   const bigPngB64 = Buffer.from(bigPngBytes).toString('base64');
   assert.ok(bigPngB64.length > FEEDBACK_ASSET_CHUNK_CHARS);
 
@@ -3180,16 +3265,28 @@ test('POST /v1/feedback supports 5 static images + 1 GIF/MP4 clip, inline GIF Ma
   ]);
   const gifDataUri = `data:image/gif;base64,${Buffer.from(gifBytes).toString('base64')}`;
 
+  // Valid 256-byte ISO BMFF MP4 container: ftyp (24B) + moov (32B) + mdat (200B)
   const mp4Bytes = new Uint8Array(256);
   mp4Bytes.set([
     0x00, 0x00, 0x00, 0x18,
-    0x66, 0x74, 0x79, 0x70,
+    0x66, 0x74, 0x79, 0x70, // "ftyp" (24B)
     0x69, 0x73, 0x6F, 0x6D,
     0x00, 0x00, 0x02, 0x00,
     0x69, 0x73, 0x6F, 0x6D,
     0x61, 0x76, 0x63, 0x31,
   ], 0);
-  for (let i = 24; i < mp4Bytes.length; i++) {
+  mp4Bytes.set([
+    0x00, 0x00, 0x00, 0x20,
+    0x6D, 0x6F, 0x6F, 0x76, // "moov" (32B)
+  ], 24);
+  for (let i = 32; i < 56; i++) {
+    mp4Bytes[i] = i & 0x7F;
+  }
+  mp4Bytes.set([
+    0x00, 0x00, 0x00, 0xC8,
+    0x6D, 0x64, 0x61, 0x74, // "mdat" (200B)
+  ], 56);
+  for (let i = 64; i < mp4Bytes.length; i++) {
     mp4Bytes[i] = i & 0xFF;
   }
   const mp4DataUri = `data:video/mp4;base64,${Buffer.from(mp4Bytes).toString('base64')}`;

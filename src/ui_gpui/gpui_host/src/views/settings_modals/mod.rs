@@ -826,4 +826,156 @@ mod tests {
         let (cw, _) = resolve_modal_bounds(ModalSizeTier::Compact, 2304.0, 1440.0, true);
         assert_eq!(cw, 520.0);
     }
+
+    #[test]
+    fn feedback_media_structure_guard_accepts_valid_containers_and_blocks_polyglots_and_pixel_bombs() {
+        fn make_png(w: u32, h: u32) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+            // IHDR (13B)
+            out.extend_from_slice(&13u32.to_be_bytes());
+            out.extend_from_slice(b"IHDR");
+            out.extend_from_slice(&w.to_be_bytes());
+            out.extend_from_slice(&h.to_be_bytes());
+            out.extend_from_slice(&[8, 2, 0, 0, 0]);
+            out.extend_from_slice(&[0, 0, 0, 0]); // CRC placeholder
+            // IDAT (4B)
+            out.extend_from_slice(&4u32.to_be_bytes());
+            out.extend_from_slice(b"IDAT");
+            out.extend_from_slice(&[0x78, 0x9C, 0x03, 0x00]);
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            // IEND (0B)
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(b"IEND");
+            out.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]);
+            out
+        }
+
+        fn make_jpeg(w: u16, h: u16) -> Vec<u8> {
+            let mut out = vec![0xFF, 0xD8];
+            // APP0 JFIF
+            out.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x10]);
+            out.extend_from_slice(b"JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00");
+            // SOF0
+            out.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08]);
+            out.extend_from_slice(&h.to_be_bytes());
+            out.extend_from_slice(&w.to_be_bytes());
+            out.extend_from_slice(&[0x01, 0x01, 0x11, 0x00]);
+            // SOS + entropy with FF 00 stuffing & RST0 + EOI
+            out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+            out.extend_from_slice(&[0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56]);
+            out.extend_from_slice(&[0xFF, 0xD9]);
+            out
+        }
+
+        fn make_webp_vp8l(w: u32, h: u32) -> Vec<u8> {
+            let bits = ((w - 1) & 0x3FFF) | (((h - 1) & 0x3FFF) << 14);
+            let mut chunk = Vec::new();
+            chunk.extend_from_slice(b"VP8L");
+            chunk.extend_from_slice(&8u32.to_le_bytes());
+            chunk.push(0x2F);
+            chunk.extend_from_slice(&bits.to_le_bytes());
+            chunk.extend_from_slice(&[0, 0, 0]);
+            let riff_sz = (4 + chunk.len()) as u32;
+            let mut out = Vec::new();
+            out.extend_from_slice(b"RIFF");
+            out.extend_from_slice(&riff_sz.to_le_bytes());
+            out.extend_from_slice(b"WEBP");
+            out.extend_from_slice(&chunk);
+            out
+        }
+
+        fn make_gif(w: u16, h: u16) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(b"GIF89a");
+            out.extend_from_slice(&w.to_le_bytes());
+            out.extend_from_slice(&h.to_le_bytes());
+            out.extend_from_slice(&[0x80, 0x00, 0x00, 0, 0, 0, 255, 255, 255]);
+            out.push(0x2C);
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&w.min(2).to_le_bytes());
+            out.extend_from_slice(&h.min(2).to_le_bytes());
+            out.extend_from_slice(&[0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B]);
+            out
+        }
+
+        fn make_mp4() -> Vec<u8> {
+            let mut out = Vec::new();
+            // ftyp (16B)
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.extend_from_slice(b"ftypisom\x00\x00\x02\x00");
+            // moov (16B)
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.extend_from_slice(b"moov");
+            out.extend_from_slice(&[0x11; 8]);
+            // mdat (16B)
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.extend_from_slice(b"mdat");
+            out.extend_from_slice(&[0x22; 8]);
+            out
+        }
+
+        fn make_webm(doc_type: &[u8]) -> Vec<u8> {
+            let mut dt = vec![0x42, 0x82, 0x80 | (doc_type.len() as u8)];
+            dt.extend_from_slice(doc_type);
+            let mut out = vec![0x1A, 0x45, 0xDF, 0xA3, 0x80 | (dt.len() as u8)];
+            out.extend_from_slice(&dt);
+            let cluster = [0x1F, 0x43, 0xB6, 0x75, 0x83, 0xE7, 0x81, 0x00];
+            out.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0x80 | (cluster.len() as u8)]);
+            out.extend_from_slice(&cluster);
+            out
+        }
+
+        // 1. All 6 valid containers pass cleanly
+        let valid_png = make_png(64, 64);
+        let valid_jpg = make_jpeg(128, 96);
+        let valid_webp = make_webp_vp8l(32, 32);
+        let valid_gif = make_gif(32, 32);
+        let valid_mp4 = make_mp4();
+        let valid_webm = make_webm(b"webm");
+
+        assert!(validate_feedback_media_structure("image/png", &valid_png).is_ok());
+        assert!(validate_feedback_media_structure("image/jpeg", &valid_jpg).is_ok());
+        assert!(validate_feedback_media_structure("image/webp", &valid_webp).is_ok());
+        assert!(validate_feedback_media_structure("image/gif", &valid_gif).is_ok());
+        assert!(validate_feedback_media_structure("video/mp4", &valid_mp4).is_ok());
+        assert!(validate_feedback_media_structure("video/webm", &valid_webm).is_ok());
+
+        // 2. Trailing polyglots (PNG+RAR, JPG+RAR, WebP+RAR, GIF+RAR, MP4+RAR, WebM+RAR) must all be rejected
+        let mut png_rar = valid_png.clone();
+        png_rar.extend_from_slice(b"Rar!\x1A\x07\x00hidden");
+        assert!(validate_feedback_media_structure("image/png", &png_rar).is_err());
+
+        let mut jpg_rar = valid_jpg.clone();
+        jpg_rar.extend_from_slice(b"Rar!\x1A\x07\x00hidden");
+        assert!(validate_feedback_media_structure("image/jpeg", &jpg_rar).is_err());
+
+        let mut webp_rar = valid_webp.clone();
+        webp_rar.extend_from_slice(b"PK\x03\x04zip");
+        assert!(validate_feedback_media_structure("image/webp", &webp_rar).is_err());
+
+        let mut gif_rar = valid_gif.clone();
+        gif_rar.extend_from_slice(b"Rar!\x1A\x07\x00");
+        assert!(validate_feedback_media_structure("image/gif", &gif_rar).is_err());
+
+        let mut mp4_rar = valid_mp4.clone();
+        mp4_rar.extend_from_slice(b"Rar!\x1A\x07\x00video_polyglot");
+        assert!(validate_feedback_media_structure("video/mp4", &mp4_rar).is_err());
+
+        let mut webm_rar = valid_webm.clone();
+        webm_rar.extend_from_slice(b"Rar!\x1A\x07\x00");
+        assert!(validate_feedback_media_structure("video/webm", &webm_rar).is_err());
+        assert!(validate_feedback_media_structure("video/webm", &make_webm(b"matroska")).is_err());
+
+        // 3. 65535x65535 PNG pixel bomb is rejected BOTH by validator and before thumbnail decode!
+        let bomb_png = make_png(65535, 65535);
+        assert!(validate_feedback_media_structure("image/png", &bomb_png).is_err());
+        let bomb_uri = format!("data:image/png;base64,{}", encode_base64_standard(&bomb_png));
+        assert!(decode_feedback_data_uri_image(&bomb_uri).is_none());
+
+        // Oversized GIF (> 4096 animated dim cap) is also rejected
+        let bomb_gif = make_gif(4097, 32);
+        assert!(validate_feedback_media_structure("image/gif", &bomb_gif).is_err());
+    }
 }
