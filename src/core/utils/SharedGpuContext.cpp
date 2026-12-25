@@ -22,7 +22,13 @@ struct SharedGpuState {
     ComPtr<ID3D11DeviceContext> d3dContext;
     ComPtr<ID2D1Device> d2dDevice;
     ComPtr<IDXGIFactory2> dxgiFactory;
+    ComPtr<IDCompositionDevice> dcompDevice;
+    std::string adapterDescription = "uninitialized";
+    HMODULE dcompDll = nullptr;
+    bool ownsDcompDll = false;
 };
+
+using FnDCompositionCreateDevice = HRESULT(WINAPI*)(IDXGIDevice*, REFIID, void**);
 
 SharedGpuState& state() noexcept {
     static SharedGpuState* s_state = new SharedGpuState();
@@ -46,6 +52,10 @@ HRESULT ensureD2DFactoryLocked(SharedGpuState& st) noexcept {
 }
 
 void resetD2DDeviceLocked(SharedGpuState& st) noexcept {
+    if (st.dcompDevice) {
+        (void)st.dcompDevice->Commit();
+    }
+    st.dcompDevice.Reset();
     if (st.d2dDevice) {
         st.d2dDevice->ClearResources(0);
     }
@@ -63,6 +73,7 @@ void resetD2DDeviceLocked(SharedGpuState& st) noexcept {
     st.d2dDevice.Reset();
     st.d3dContext.Reset();
     st.d3dDevice.Reset();
+    st.adapterDescription = "uninitialized";
 }
 
 HRESULT ensureD2DDeviceLocked(SharedGpuState& st) noexcept {
@@ -71,8 +82,10 @@ HRESULT ensureD2DDeviceLocked(SharedGpuState& st) noexcept {
         return FAILED(hrFac) ? hrFac : E_FAIL;
     }
 
+    // 双重健康守卫：设备未移除 且 DXGI Factory 仍为当前显示拓扑（HDR 开关、分辨率/热插拔后 IsCurrent() 会变 FALSE）
     if (st.d3dDevice && st.d3dContext && st.d2dDevice && st.dxgiFactory) {
-        if (st.d3dDevice->GetDeviceRemovedReason() == S_OK) {
+        if (st.d3dDevice->GetDeviceRemovedReason() == S_OK &&
+            st.dxgiFactory->IsCurrent() != FALSE) {
             return S_OK;
         }
         resetD2DDeviceLocked(st);
@@ -134,10 +147,52 @@ HRESULT ensureD2DDeviceLocked(SharedGpuState& st) noexcept {
         return FAILED(hr) ? hr : E_FAIL;
     }
 
+    st.adapterDescription = describeDxgiAdapter(adapter.Get());
+    if (usedWarp) {
+        st.adapterDescription += " [WARP]";
+    }
     st.d3dDevice = std::move(d3d);
     st.d3dContext = std::move(d3dc);
     st.d2dDevice = std::move(d2dDev);
     st.dxgiFactory = std::move(dxgiFac);
+    return S_OK;
+}
+
+HRESULT ensureDCompositionDeviceLocked(SharedGpuState& st) noexcept {
+    const HRESULT hrDev = ensureD2DDeviceLocked(st);
+    if (FAILED(hrDev) || !st.d3dDevice) {
+        return FAILED(hrDev) ? hrDev : E_FAIL;
+    }
+    if (st.dcompDevice) {
+        return S_OK;
+    }
+    if (!st.dcompDll) {
+        st.dcompDll = GetModuleHandleW(L"dcomp.dll");
+        if (!st.dcompDll) {
+            st.dcompDll = LoadLibraryW(L"dcomp.dll");
+            st.ownsDcompDll = (st.dcompDll != nullptr);
+        }
+    }
+    if (!st.dcompDll) {
+        return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
+    }
+    auto fnCreate = reinterpret_cast<FnDCompositionCreateDevice>(
+        GetProcAddress(st.dcompDll, "DCompositionCreateDevice"));
+    if (!fnCreate) {
+        return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
+    }
+    ComPtr<IDXGIDevice> dxgiDevice;
+    HRESULT hr = st.d3dDevice.As(&dxgiDevice);
+    if (FAILED(hr) || !dxgiDevice) {
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+    ComPtr<IDCompositionDevice> dcomp;
+    hr = fnCreate(dxgiDevice.Get(), __uuidof(IDCompositionDevice),
+                  reinterpret_cast<void**>(dcomp.GetAddressOf()));
+    if (FAILED(hr) || !dcomp) {
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+    st.dcompDevice = std::move(dcomp);
     return S_OK;
 }
 
@@ -212,6 +267,34 @@ HRESULT acquireSharedD2DDevice(
     }
 }
 
+HRESULT acquireSharedDCompositionDevice(IDCompositionDevice** outDcompDevice) noexcept {
+    if (!outDcompDevice) return E_INVALIDARG;
+    *outDcompDevice = nullptr;
+    try {
+        auto& st = state();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        const HRESULT hr = ensureDCompositionDeviceLocked(st);
+        if (FAILED(hr) || !st.dcompDevice) {
+            return FAILED(hr) ? hr : E_FAIL;
+        }
+        *outDcompDevice = st.dcompDevice.Get();
+        (*outDcompDevice)->AddRef();
+        return S_OK;
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
+std::string describeSharedGpuAdapter() noexcept {
+    try {
+        auto& st = state();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        return st.adapterDescription;
+    } catch (...) {
+        return "unknown";
+    }
+}
+
 void trimSharedGpuDevice() noexcept {
     try {
         ComPtr<ID2D1Device> d2dDev;
@@ -259,6 +342,11 @@ void releaseSharedGpuContext() noexcept {
         st.shuttingDown = true;
         resetD2DDeviceLocked(st);
         st.d2dFactory.Reset();
+        if (st.ownsDcompDll && st.dcompDll) {
+            FreeLibrary(st.dcompDll);
+        }
+        st.dcompDll = nullptr;
+        st.ownsDcompDll = false;
     } catch (...) {
     }
 }

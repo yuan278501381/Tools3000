@@ -1772,7 +1772,7 @@ void CaptureOverlay::presentAndActivateOverlay(
         } else {
             SetWindowPos(m_hwnd, HWND_TOPMOST, bounds.left, bounds.top, width, height, SWP_SHOWWINDOW | SWP_NOACTIVATE);
         }
-        if (!m_renderer.isMultiViewportActive()) {
+        if (!m_renderer.isMultiViewportActive() && !m_renderer.isUsingDirectComposition()) {
             RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
         }
     }

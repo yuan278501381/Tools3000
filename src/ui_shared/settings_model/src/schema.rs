@@ -613,6 +613,11 @@ const CAP_ELEMENT_DETECT_GRANULARITY_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "standard", label_key: "", fallback_zh: "标准区块（推荐，不抓小碎控件）", fallback_en: "Standard Blocks (Recommended)" },
     ChoiceOption { value: "fine", label_key: "", fallback_zh: "精细控件（前端/设计）", fallback_en: "Fine Controls (Frontend / Design)" },
 ];
+const CAP_OVERLAY_RENDERER_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "auto", label_key: "capture.overlayRendererAuto", fallback_zh: "自动（推荐）", fallback_en: "Auto (Recommended)" },
+    ChoiceOption { value: "dcomp", label_key: "capture.overlayRendererDcomp", fallback_zh: "DirectComposition 硬件", fallback_en: "DirectComposition" },
+    ChoiceOption { value: "software", label_key: "capture.overlayRendererSoftware", fallback_zh: "软件兼容 (D2D)", fallback_en: "Software (D2D)" },
+];
 const BEAUTY_STYLE_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "canvas", label_key: "", fallback_zh: "渐变美学画布", fallback_en: "Gradient Canvas" },
     ChoiceOption { value: "macos_window", label_key: "", fallback_zh: "macOS 窗口外壳", fallback_en: "macOS Window" },
@@ -1264,6 +1269,36 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳", "Enable Screenshot Beauty Shell first"),
     def_int!("cap-beauty-rad", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellRadius", "capture.updateSettings", "12", 0, 32, 4, "px", "内容圆角半径", "Corner Radius", "内嵌截图内容的圆角弧度", "Screenshot corner radius", "beauty radius")
         .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳", "Enable Screenshot Beauty Shell first"),
+    SettingDef {
+        id: "cap-overlay-renderer",
+        page_id: "capture",
+        tab_id: "screenshot",
+        section_zh: "底层渲染与兼容性",
+        section_en: "Rendering & Compatibility",
+        level: SettingLevel::Advanced,
+        kind: ControlKind::Choice,
+        domain: "capture",
+        field_path: "overlayRenderer",
+        rpc_method: "capture.updateSettings",
+        default_json: "\"auto\"",
+        label_key: "capture.overlayRendererTitle",
+        desc_key: "capture.overlayRendererDesc",
+        fallback_zh: "截图画布渲染引擎",
+        fallback_en: "Screenshot Overlay Renderer",
+        desc_fallback_zh: "默认自动采用 DirectComposition 硬件合成并在异常时回退软件模式；若遇到特定显卡驱动截图黑屏，可切换为软件兼容模式",
+        desc_fallback_en: "Uses DirectComposition hardware composition by default with automatic Software D2D fallback; switch to Software mode if a GPU driver causes a black overlay",
+        keywords: "overlayRenderer renderer directcomposition dcomp software d2d black screen nvidia mpo directflip xuanran heiping 渲染 引擎 黑屏 兼容 软件 显卡",
+        min_val: 0,
+        max_val: 0,
+        step_val: 1,
+        unit: "",
+        choices: CAP_OVERLAY_RENDERER_CHOICES,
+        hotkey_or_action: "",
+        secondary_action: "",
+        danger_action: false,
+        depends_on: None,
+        locked_by_flag: None,
+    },
 
     // Tab 2: pin_region
     def_hotkey!("cap-hk-pin-paste", "capture", "pin_region", "贴图全局快捷键", "Pin Global Shortcuts", SettingLevel::Essential, "Pin Paste", "剪贴板直接贴图", "Pin Clipboard", "将剪贴板中的图片或文字直接贴在屏幕最前方", "Pin clipboard image or text onto screen", "pin paste f3 tietu"),

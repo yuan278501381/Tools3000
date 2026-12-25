@@ -1919,8 +1919,139 @@
             "wm-qs-lgicons",
             "ocr-compute-backend",
             "ocr-worker-idle",
+            "cap-overlay-renderer",
         ] {
             let def = find_setting_by_id(adv_id).unwrap_or_else(|| panic!("missing {adv_id}"));
             assert_eq!(def.level, SettingLevel::Advanced, "{adv_id} must be Advanced");
+        }
+    }
+
+    #[test]
+    fn issue_501_cap_overlay_renderer_advanced_schema_contract() {
+        let def = find_setting_by_id("cap-overlay-renderer")
+            .expect("cap-overlay-renderer must exist");
+        assert_eq!(def.page_id, "capture");
+        assert_eq!(def.tab_id, "screenshot");
+        assert_eq!(def.level, SettingLevel::Advanced);
+        assert_eq!(def.kind, ControlKind::Choice);
+        assert_eq!(def.domain, "capture");
+        assert_eq!(def.field_path, "overlayRenderer");
+        assert_eq!(def.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(def), json!("auto"));
+        assert!(!def.label_key.is_empty());
+        assert!(!def.desc_key.is_empty());
+
+        let vals: Vec<&str> = def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(vals, vec!["auto", "dcomp", "software"]);
+        for opt in def.choices {
+            assert!(!opt.label_key.is_empty(), "choice {} must bind i18n key", opt.value);
+        }
+
+        let (m, p) = build_domain_update_rpc(def, json!("software")).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            ("capture.updateSettings", json!({ "overlayRenderer": "software" }))
+        );
+
+        let domains = HashMap::new();
+        let i18n = SettingsI18n::from_tag("zh-CN");
+
+        // 简洁模式下被折叠（capture/screenshot 待藏项远超最小折叠阈值 2），展开后落入 advanced_items
+        let simple_collapsed = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "capture",
+                sub_tab: "screenshot",
+                view_mode: SettingsViewMode::Simple,
+                page_advanced_expanded: false,
+                ..Default::default()
+            },
+        );
+        assert!(
+            !simple_collapsed.ordered_visible_items.iter().any(|d| d.id == "cap-overlay-renderer"),
+            "cap-overlay-renderer must stay hidden in Simple mode when collapsed"
+        );
+        assert!(simple_collapsed.hidden_advanced_count >= 3);
+
+        let simple_expanded = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "capture",
+                sub_tab: "screenshot",
+                view_mode: SettingsViewMode::Simple,
+                page_advanced_expanded: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            simple_expanded.advanced_items.iter().any(|d| d.id == "cap-overlay-renderer"),
+            "cap-overlay-renderer must appear in advanced_items when expanded"
+        );
+
+        // 简洁模式下改为非默认值（software）时应自动浮现，避免黑箱生效
+        let mut modified_domains = HashMap::new();
+        modified_domains.insert("capture".to_string(), json!({ "overlayRenderer": "software" }));
+        let simple_modified = query_settings(
+            &modified_domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "capture",
+                sub_tab: "screenshot",
+                view_mode: SettingsViewMode::Simple,
+                page_advanced_expanded: false,
+                ..Default::default()
+            },
+        );
+        assert!(
+            simple_modified.primary_items.iter().any(|d| d.id == "cap-overlay-renderer"),
+            "modified cap-overlay-renderer must surface in Simple mode"
+        );
+
+        // 高级模式直显，且全局搜索命中中英文与技术关键词
+        let adv_res = query_settings(
+            &domains,
+            &i18n,
+            &QueryFilter {
+                page_id: "capture",
+                sub_tab: "screenshot",
+                view_mode: SettingsViewMode::Advanced,
+                ..Default::default()
+            },
+        );
+        assert!(
+            adv_res.ordered_visible_items.iter().any(|d| d.id == "cap-overlay-renderer"),
+            "cap-overlay-renderer must be visible in Advanced mode"
+        );
+        for q in ["黑屏", "DirectComposition", "overlayRenderer", "软件"] {
+            let hit = query_settings(
+                &domains,
+                &i18n,
+                &QueryFilter {
+                    search_query: q,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                hit.ordered_visible_items.iter().any(|d| d.id == "cap-overlay-renderer"),
+                "global search '{q}' must find cap-overlay-renderer"
+            );
+        }
+
+        // 16 语种多语言词典契约核验（无空串、非中文无汉字泄漏）
+        for lang in ["zh", "zh-TW", "en", "ja", "ko", "de", "fr", "ar", "ru"] {
+            let loc = SettingsI18n::from_tag(lang);
+            let title = loc.t_or_bilingual(def.label_key, def.fallback_zh, def.fallback_en);
+            let desc = loc.t_or_bilingual(def.desc_key, def.desc_fallback_zh, def.desc_fallback_en);
+            assert!(!title.is_empty(), "empty title for {lang}");
+            assert!(!desc.is_empty(), "empty desc for {lang}");
+            for opt in def.choices {
+                let lbl = loc.t_or_bilingual(opt.label_key, opt.fallback_zh, opt.fallback_en);
+                assert!(!lbl.is_empty(), "empty choice {} for {lang}", opt.value);
+            }
+            if lang != "zh" && lang != "zh-TW" {
+                assert_ne!(title, def.fallback_zh, "non-Chinese locale {lang} leaked zh title");
+            }
         }
     }

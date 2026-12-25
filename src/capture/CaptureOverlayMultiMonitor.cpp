@@ -14,6 +14,7 @@
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/CaptureBackend.h"
 #include "capture/CursorOverlay.h"
+#include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
 #include <algorithm>
@@ -148,8 +149,17 @@ bool CaptureOverlay::createOverlayWindow(
     POINT cursorScreen{};
     GetCursorPos(&cursorScreen);
 
+    const std::string configuredRenderer =
+        core::ConfigManager::instance().get<std::string>("/capture/overlayRenderer", "auto");
+    const CaptureOverlayRendererPreference rendererPref =
+        multi_monitor_policy::parseOverlayRendererPreference(configuredRenderer);
+    m_renderer.setRendererPreference(rendererPref);
+
+    const bool wantDirectComp =
+        (!layeredPerPixelAlpha && rendererPref != CaptureOverlayRendererPreference::Software);
+
     PhysicalMonitorEnumCtx monCtx{};
-    const bool allowPerMonitor = (!customBounds && !layeredPerPixelAlpha);
+    const bool allowPerMonitor = (!customBounds && !layeredPerPixelAlpha && wantDirectComp);
     if (allowPerMonitor) {
         enumeratePhysicalMonitors(monCtx);
     }
@@ -161,7 +171,8 @@ bool CaptureOverlay::createOverlayWindow(
         monCtx.scales,
         allowPerMonitor);
 
-    const DWORD exStyle = multi_monitor_policy::resolveCaptureOverlayExStyle(layeredPerPixelAlpha);
+    const DWORD exStyle =
+        multi_monitor_policy::resolveCaptureOverlayExStyle(layeredPerPixelAlpha, wantDirectComp);
     m_viewportBindings.reserve(m_monitorPlan.viewports.size());
 
     for (const auto& spec : m_monitorPlan.viewports) {
@@ -199,8 +210,57 @@ bool CaptureOverlay::createOverlayWindow(
     m_state.logicalCanvasSize = m_monitorPlan.logicalCanvasSize;
     m_state.hasLogicalCanvasBounds = true;
 
-    if (!m_renderer.initializeViewports(
-            m_hwnd, m_viewportBindings, m_monitorPlan, m_state, layeredPerPixelAlpha)) {
+    bool rendererReady = m_renderer.initializeViewports(
+        m_hwnd, m_viewportBindings, m_monitorPlan, m_state, layeredPerPixelAlpha);
+
+    // DirectComposition 不可用时安全降级为纯软件 D2D 单虚拟桌面窗口：
+    // 必须销毁带 WS_EX_NOREDIRECTIONBITMAP 的窗口并重建无该标志的标准窗，保证 ID2D1HwndRenderTarget 100% 可见！
+    if (!rendererReady && wantDirectComp) {
+        LOG_WARN("CaptureOverlay: DirectComposition unavailable (pref={}), rebuilding standard window for Software D2D fallback",
+                 multi_monitor_policy::overlayRendererPreferenceToString(rendererPref));
+        destroyAllOverlayWindows();
+
+        const DWORD swExStyle = multi_monitor_policy::resolveCaptureOverlayExStyle(false, false);
+        const int vw = (std::max)(1, static_cast<int>(virtualBounds.right - virtualBounds.left));
+        const int vh = (std::max)(1, static_cast<int>(virtualBounds.bottom - virtualBounds.top));
+        HWND swHwnd = CreateWindowExW(
+            swExStyle,
+            wc.lpszClassName, nullptr,
+            WS_POPUP,
+            virtualBounds.left, virtualBounds.top,
+            vw, vh,
+            nullptr, nullptr, hInstance, this);
+        if (!swHwnd) {
+            LOG_ERROR("CaptureOverlay: failed to create Software D2D fallback window {}x{}", vw, vh);
+            return false;
+        }
+        SetPropW(swHwnd, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
+        m_hwnd = swHwnd;
+
+        CaptureMonitorViewportSpec single{};
+        single.screenRect = virtualBounds;
+        single.logicalOffsetX = 0;
+        single.logicalOffsetY = 0;
+        single.width = vw;
+        single.height = vh;
+        single.uiScale = m_state.dpiScale;
+        single.isPrimaryHost = true;
+        m_monitorPlan = {};
+        m_monitorPlan.virtualOrigin = {virtualBounds.left, virtualBounds.top};
+        m_monitorPlan.logicalCanvasSize = {vw, vh};
+        m_monitorPlan.viewports = {single};
+        m_monitorPlan.primaryHostIndex = 0;
+        m_monitorPlan.usePerMonitorWindows = false;
+        m_viewportBindings.emplace_back(m_hwnd, single);
+        m_state.logicalCanvasOrigin = m_monitorPlan.virtualOrigin;
+        m_state.logicalCanvasSize = m_monitorPlan.logicalCanvasSize;
+        m_state.hasLogicalCanvasBounds = true;
+
+        m_renderer.setRendererPreference(CaptureOverlayRendererPreference::Software);
+        rendererReady = m_renderer.initialize(m_hwnd, m_state, false);
+    }
+
+    if (!rendererReady) {
         LOG_ERROR("截图覆盖层 Direct2D 初始化失败");
         destroyAllOverlayWindows();
         return false;

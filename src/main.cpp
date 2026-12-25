@@ -5907,6 +5907,8 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                     tools3000::ui::CinemaZoomEngine::instance().handleSystemInterruption("display_off");
                     tools3000::ui::SpotlightOverlay::instance().dismiss();
                     tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();
+                } else if (setting->Data[0] == 1) {
+                    LOG_INFO("Display power on detected (GUID_CONSOLE_DISPLAY_STATE=1)");
                 }
             }
             return TRUE;

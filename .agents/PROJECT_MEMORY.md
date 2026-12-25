@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-25] Issue #501 截屏覆盖层全链路迁移至 DirectComposition 硬件合成管线与 GPU 显示拓扑域级加固 (`fix/issue-501-capture-black-screen`)
+- **1. 截图黑屏四重叠加根因 (`#501`, Win11 26H2 + NVIDIA `621.47`, v1.7.18–v1.7.20)**：
+  - ① 全仓仅 `CaptureRenderer.cpp` 与 `CaptureRendererMultiMonitor.cpp` 仍使用裸全屏 `CreateSwapChainForHwnd(DXGI_SWAP_EFFECT_FLIP_DISCARD)`（全仓其余 5 大浮层早已采用 `CreateSwapChainForComposition`），在 Win11 26H2 + NVIDIA 新驱动下裸全屏 Flip-Model HWND 极易落入 DirectFlip/MPO 黑屏通道；
+  - ② `CaptureRendererMultiMonitor.cpp` 在 `DXGI_SWAP_EFFECT_FLIP_DISCARD` 交换链上违规向 `Present1` 传入 `pDirtyRects`（违反微软 DXGI 契约：仅 `FLIP_SEQUENTIAL` 允许 `pDirtyRects` 局部脏区提交）；
+  - ③ 不透明覆盖层未挂 `WS_EX_NOREDIRECTIONBITMAP`（DWM 仍为每屏分配无内容黑底 GDI 重定向表面），且 `SharedGpuContext` 未校验 `IDXGIFactory::IsCurrent()`（HDR 开关/显示拓扑变更后复用过期 Factory），`createLowPowerD3D11Device` 在台式机/独显直连本上按 `MINIMUM_POWER` 优先命中无显示器挂载的空载核显；
+  - ④ `main.cpp` 仅记录 `GUID_CONSOLE_DISPLAY_STATE=0` 熄屏而缺失 `=1` 亮屏与首帧呈现后端/适配器/SwapEffect 诊断日志。
+- **2. 领域级架构终局 (`CaptureMultiMonitorPolicy.h`, `CaptureRenderer.{h,cpp}`, `CaptureRendererMultiMonitor.cpp`, `CaptureOverlayMultiMonitor.cpp`, `CaptureOverlay.cpp`, `PluginEntry.cpp`, `SharedGpuContext.{h,cpp}`, `DxgiMemoryTrim.h`, `main.cpp`, `schema.rs`, 16 语种词典)**：
+  - **DirectComposition 呈现管线**：`CaptureRenderer` / `CaptureRendererMultiMonitor` 全面迁移至 `WS_EX_NOREDIRECTIONBITMAP` + `CreateSwapChainForComposition` + 进程级共享 `IDCompositionDevice`（首选 `DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL` + `DXGI_ALPHA_MODE_IGNORE`，与 Win11 截图工具同源，彻底零 GDI 黑底重定向表面且 0 WDDM Event 句柄泄漏），`canUsePartialPresent1()` 物理锁死仅 `FLIP_SEQUENTIAL` 允许 `Present1(pDirtyRects)`；
+  - **安全软件回退重建**：当 DirectComposition 不可用或用户选择软件兼容模式时，`CaptureOverlayMultiMonitor` 自动销毁带 `WS_EX_NOREDIRECTIONBITMAP` 的窗口并重建无该标志的标准单虚拟屏 HWND 再走 `D2D1_RENDER_TARGET_TYPE_SOFTWARE`，杜绝 `ID2D1HwndRenderTarget` 建在无重定向位图窗上透明不可见；
+  - **GPU 上下文域级加固**：`createLowPowerD3D11Device` 升级为两阶段选卡（Pass 0 优先实际挂载活跃显示输出 `EnumOutputs(0)` 的低功耗硬件，解决核显空载+独显接屏跨 PCIe 拷贝），`SharedGpuContext` 增加 `dxgiFactory->IsCurrent()` 自动重建并导出进程共享 `acquireSharedDCompositionDevice` 与 `describeSharedGpuAdapter`，首帧记录结构化后端诊断日志，并补齐 `GUID_CONSOLE_DISPLAY_STATE=1` 亮屏观测；
+  - **高级模式可控开关**：在「截图与录屏 -> 截图 -> 底层渲染与兼容性」新增 `SettingLevel::Advanced` 设置项 `cap-overlay-renderer`（`/capture/overlayRenderer`，默认 `"auto"`，支持 `"auto"` / `"dcomp"` / `"software"` 三档，16 语种词典全量对齐），实机双通道探针确认 `auto -> dcomp_flip_seq (exStyle=0x200088)` 与 `software -> software_d2d (exStyle=0x88)` 均 `hr=0x00000000` 正常呈现。
+
 ### [2026-12-25] v1.7.20 纯云发版防呆收口、动作流热键/拖框静默录制根治、启动器全窗拖放突破 GPUI 键盘模态盲区、贴图统一光标锚点与反馈弹窗短录屏闭环 (`feat/v1.7.20-cloud-only-launcher-workflow-pin-feedback`)
 - **1. 纯云发版物理防呆铁律 (`scripts/ReleaseHelpers.ps1`, `scripts/release.ps1`, `.github/workflows/release.yml`, `tests/cat-tia/engine.test.mjs`)**：
   - **事故复盘与暗坑**：本地 `-Promote` 晋升路径不含云端 Ed25519 私钥，发布的 Stable Release 缺少 `SHA256SUMS.txt.sig` 与 SLSA Build Provenance，导致存量 `v1.7.13–v1.7.18` 标准安装版应用内更新命中 `UpdateTrustPolicy` 确定性 `signatureInvalid (signer_mismatch)` 熔断。
