@@ -408,6 +408,7 @@ std::wstring probePresetExeOnDisk(
         pushIf(progFiles86, L"XYplorer\\XYplorer.exe");
         pushIf(progFiles, L"XYplorer\\XYplorer.exe");
         pushIf(localApp, L"XYplorer\\XYplorer.exe");
+        pushIf(userProfile, L"scoop\\apps\\xyplorer\\current\\XYplorer.exe");
     } else if (presetId == "qdir") {
         pushIf(progFiles, L"Q-Dir\\Q-Dir_x64.exe");
         pushIf(progFiles, L"Q-Dir\\Q-Dir.exe");

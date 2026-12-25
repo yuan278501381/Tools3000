@@ -4,6 +4,7 @@
 #include "core/utils/DxgiMemoryTrim.h"
 
 #include <d3d11.h>
+#include <dwmapi.h>
 #include <dxgi1_2.h>
 #include <dxgi1_5.h>
 #include <dxgi1_6.h>
@@ -128,17 +129,104 @@ inline std::uint8_t encodeLinearToSrgb8(float linearVal, const std::array<std::u
     return srgbLut[static_cast<std::size_t>(std::clamp(idx, 0, kSrgbLutSize))];
 }
 
-inline float applyFilmicShoulder(float x) noexcept {
-    if (x <= 0.0f) return 0.0f;
-    // C1-continuous filmic highlight shoulder (inspired by ACES / Hable):
-    // - Keeps [0, 0.78] linear (90% of sRGB tones and UI text) exact with zero darkening;
-    // - Maps SDR white (1.0) cleanly to bright neutral white (~242/255) without graying;
-    // - Smoothly rolls off HDR specular/video peaks (1.0..12.5x) without washing out.
-    constexpr float kKnee = 0.78f;
-    constexpr float kHead = 1.0f - kKnee;
-    if (x <= kKnee) return x;
-    const float t = x - kKnee;
-    return kKnee + kHead * (t / (t + kHead));
+// SMPTE ST.2084 PQ 10-bit (0..1023) -> 绝对线性亮度（nits, 0..10000）预计算查找表
+const std::array<float, 1024>& pq10DecodeNitsLut() noexcept {
+    static const std::array<float, 1024> table = []() {
+        std::array<float, 1024> lut{};
+        constexpr double m1 = 2610.0 / 16384.0;
+        constexpr double m2 = 2523.0 / 32.0;
+        constexpr double c1 = 3424.0 / 4096.0;
+        constexpr double c2 = 2413.0 / 128.0;
+        constexpr double c3 = 2392.0 / 128.0;
+        for (int i = 0; i < 1024; ++i) {
+            const double v = static_cast<double>(i) / 1023.0;
+            const double vp = std::pow(v, 1.0 / m2);
+            const double num = (std::max)(vp - c1, 0.0);
+            const double den = (std::max)(c2 - c3 * vp, 1e-12);
+            const double nits = 10000.0 * std::pow(num / den, 1.0 / m1);
+            lut[static_cast<std::size_t>(i)] = static_cast<float>(nits);
+        }
+        return lut;
+    }();
+    return table;
+}
+
+// 统一 Rec.709 线性光 -> sRGB BGRA8 色调映射内核 (#516)：
+// 1. 纯 SDR 像素（maxC <= 1.0）严格 1:1 线性直通，SDR 白点 1.0 精确输出 255（绝不压灰）；
+// 2. 仅对真正超出 SDR 白点的 HDR 高光（maxC > 1.0）执行保色相 MaxRGB + 平滑去饱和滚降，
+//    避免逐通道非线性压缩在高饱和 HDR 色彩上产生明显色相偏移。
+inline void toneMapLinearRec709ToBgra8(
+    float r,
+    float g,
+    float b,
+    const std::array<std::uint8_t, kSrgbLutSize + 1>& srgbLut,
+    std::uint8_t* dp) noexcept {
+    if (!std::isfinite(r)) r = 0.0f;
+    if (!std::isfinite(g)) g = 0.0f;
+    if (!std::isfinite(b)) b = 0.0f;
+
+    // 广色域 scRGB / BT.2020 矩阵变换后可能出现负分量：沿 Rec.709 亮度平滑去饱和，杜绝色相硬切
+    const float minC = (std::min)({r, g, b});
+    if (minC < 0.0f) {
+        const float luma = (std::max)(0.0f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+        if (luma <= 0.0f) {
+            r = g = b = 0.0f;
+        } else {
+            const float denom = luma - minC;
+            const float t = (denom > 1e-6f) ? (luma / denom) : 0.0f;
+            r = luma + (r - luma) * t;
+            g = luma + (g - luma) * t;
+            b = luma + (b - luma) * t;
+        }
+    }
+
+    const float maxC = (std::max)({r, g, b});
+    if (maxC > 1.0f) {
+        const float invMax = 1.0f / maxC;
+        const float r0 = r * invMax;
+        const float g0 = g * invMax;
+        const float b0 = b * invMax;
+        const float excess = maxC - 1.0f;
+        const float desat = excess / (excess + 4.0f);
+        r = r0 + (1.0f - r0) * desat;
+        g = g0 + (1.0f - g0) * desat;
+        b = b0 + (1.0f - b0) * desat;
+    }
+
+    dp[0] = encodeLinearToSrgb8(b, srgbLut);
+    dp[1] = encodeLinearToSrgb8(g, srgbLut);
+    dp[2] = encodeLinearToSrgb8(r, srgbLut);
+    dp[3] = 0xFFu;
+}
+
+// 静态 HDR 桌面触发单次无感 DWM 合成 (#516)：
+// 当用户画面完全静止且初次 AcquireNextFrame 返回 WAIT_TIMEOUT 时，在目标显示器角落创建并立即销毁一个
+// 带 WDA_EXCLUDEFROMCAPTURE 的 1x1 透明无焦点窗口以触发真实 DWM 呈现，不入截图、不抢焦点、不闪屏。
+void nudgeHdrDisplayComposition(const RECT& displayRect) noexcept {
+    constexpr DWORD kExcludeFromCapture = 0x00000011u;
+    HWND hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST,
+        L"Static",
+        L"",
+        WS_POPUP,
+        displayRect.left,
+        displayRect.top,
+        1,
+        1,
+        nullptr,
+        nullptr,
+        GetModuleHandleW(nullptr),
+        nullptr);
+    if (!hwnd) {
+        (void)DwmFlush();
+        return;
+    }
+    (void)SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
+    (void)SetWindowDisplayAffinity(hwnd, kExcludeFromCapture);
+    ShowWindow(hwnd, SW_SHOWNA);
+    (void)DwmFlush();
+    DestroyWindow(hwnd);
+    (void)DwmFlush();
 }
 
 bool detectHdrHighlightsInFp16Surface(
@@ -454,9 +542,13 @@ public:
             if (outputIsHdr) {
                 ComPtr<IDXGIOutput5> output5;
                 if (SUCCEEDED(item.output.As(&output5)) && output5) {
-                    const DXGI_FORMAT kHdrFormats[1] = { DXGI_FORMAT_R16G16B16A16_FLOAT };
+                    constexpr DXGI_FORMAT kHdrFormats[] = {
+                        DXGI_FORMAT_R16G16B16A16_FLOAT,
+                        DXGI_FORMAT_R10G10B10A2_UNORM,
+                        DXGI_FORMAT_B8G8R8A8_UNORM
+                    };
                     const HRESULT hrHdrDupl = output5->DuplicateOutput1(
-                        m_device.Get(), 0u, 1u, kHdrFormats, &dupl);
+                        m_device.Get(), 0u, ARRAYSIZE(kHdrFormats), kHdrFormats, &dupl);
                     if (SUCCEEDED(hrHdrDupl) && dupl) {
                         D3D11_TEXTURE2D_DESC hdrDesc{};
                         hdrDesc.Width = static_cast<UINT>(item.intersection.right - item.intersection.left);
@@ -469,7 +561,7 @@ public:
                         hdrDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
                         if (SUCCEEDED(m_device->CreateTexture2D(&hdrDesc, nullptr, &hdrStaging)) && hdrStaging) {
                             usingHdrFp16 = true;
-                            LOG_INFO("DesktopDuplicationBackend: enabled FP16 HDR capture (sdrWhiteNits={:.1f})", sdrWhiteNits);
+                            LOG_INFO("DesktopDuplicationBackend: enabled HDR capture (sdrWhiteNits={:.1f})", sdrWhiteNits);
                         } else {
                             dupl.Reset();
                         }
@@ -485,7 +577,7 @@ public:
                     return false;
                 }
             }
-            m_outputs.push_back({ output1, dupl, hdrStaging, item.desc, item.intersection, false, usingHdrFp16, sdrWhiteNits });
+            m_outputs.push_back({ output1, dupl, hdrStaging, {}, item.desc, item.intersection, false, usingHdrFp16, sdrWhiteNits });
         }
 
         D3D11_TEXTURE2D_DESC textureDesc{};
@@ -517,18 +609,25 @@ public:
 
         bool allOutputsReady = true;
         for (auto& out : m_outputs) {
-            const int maxAttempts = out.hasFrame ? 1 : 2;
+            const int maxAttempts = out.hasFrame ? 1 : (out.isHdrFp16 ? 4 : 2);
+            bool nudgedStaticHdr = false;
             for (int attempt = 0; attempt < maxAttempts; ++attempt) {
                 DXGI_OUTDUPL_FRAME_INFO frameInfo{};
                 ComPtr<IDXGIResource> desktopResource;
-                // 首帧允许最多等待 2x20ms 以跳过纯鼠标更新帧（LastPresentTime == 0），后续帧 0ms 轮询
+                // 首帧允许适度等待以跳过纯鼠标更新帧（LastPresentTime == 0）；HDR 静态桌面首次超时触发单次无感 DWM 合成重试
+                const UINT waitMs = out.hasFrame ? 0u : (out.isHdrFp16 ? 40u : 20u);
                 const HRESULT acquireResult = out.duplication->AcquireNextFrame(
-                    out.hasFrame ? 0u : 20u, &frameInfo, &desktopResource);
+                    waitMs, &frameInfo, &desktopResource);
                 if (acquireResult == DXGI_ERROR_ACCESS_LOST) {
                     error = "desktop duplication access was lost";
                     return false;
                 }
                 if (acquireResult == DXGI_ERROR_WAIT_TIMEOUT) {
+                    if (out.isHdrFp16 && !out.hasFrame && !nudgedStaticHdr) {
+                        nudgedStaticHdr = true;
+                        nudgeHdrDisplayComposition(out.desc.DesktopCoordinates);
+                        continue;
+                    }
                     break;
                 }
                 if (FAILED(acquireResult)) {
@@ -602,6 +701,51 @@ public:
                     break;
                 }
 
+                if (out.isHdrFp16 && desktopDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+                    if (!out.hdrPq10StagingTexture) {
+                        D3D11_TEXTURE2D_DESC pqDesc{};
+                        pqDesc.Width = width;
+                        pqDesc.Height = height;
+                        pqDesc.MipLevels = 1;
+                        pqDesc.ArraySize = 1;
+                        pqDesc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+                        pqDesc.SampleDesc.Count = 1;
+                        pqDesc.Usage = D3D11_USAGE_STAGING;
+                        pqDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                        (void)m_device->CreateTexture2D(&pqDesc, nullptr, &out.hdrPq10StagingTexture);
+                    }
+                    if (out.hdrPq10StagingTexture) {
+                        m_context->CopySubresourceRegion(
+                            out.hdrPq10StagingTexture.Get(), 0, 0, 0, 0,
+                            desktopTexture.Get(), 0, &sourceBox);
+                        out.duplication->ReleaseFrame();
+
+                        D3D11_MAPPED_SUBRESOURCE pqMapped{};
+                        if (SUCCEEDED(m_context->Map(out.hdrPq10StagingTexture.Get(), 0, D3D11_MAP_READ, 0, &pqMapped)) &&
+                            pqMapped.pData) {
+                            D3D11_MAPPED_SUBRESOURCE dstMapped{};
+                            if (SUCCEEDED(m_context->Map(m_stagingTexture.Get(), 0, D3D11_MAP_READ_WRITE, 0, &dstMapped)) &&
+                                dstMapped.pData) {
+                                const auto* srcBase = static_cast<const std::uint8_t*>(pqMapped.pData);
+                                auto* dstBase = static_cast<std::uint8_t*>(dstMapped.pData);
+                                for (UINT rowIdx = 0; rowIdx < height; ++rowIdx) {
+                                    const auto* srcRow = reinterpret_cast<const std::uint32_t*>(
+                                        srcBase + static_cast<std::size_t>(rowIdx) * static_cast<std::size_t>(pqMapped.RowPitch));
+                                    auto* dstRow = dstBase +
+                                        static_cast<std::size_t>(dstY + rowIdx) * static_cast<std::size_t>(dstMapped.RowPitch) +
+                                        static_cast<std::size_t>(dstX) * 4u;
+                                    toneMapHdr10Pq10RowToBgra8(
+                                        srcRow, dstRow, static_cast<int>(width), out.sdrWhiteNits);
+                                }
+                                m_context->Unmap(m_stagingTexture.Get(), 0);
+                                out.hasFrame = true;
+                            }
+                            m_context->Unmap(out.hdrPq10StagingTexture.Get(), 0);
+                        }
+                        break;
+                    }
+                }
+
                 m_context->CopySubresourceRegion(
                     m_stagingTexture.Get(), 0, dstX, dstY, 0,
                     desktopTexture.Get(), 0, &sourceBox);
@@ -612,8 +756,13 @@ public:
 
             // 静态桌面首帧未触发 DWM 新合成时，使用单次 GDI BitBlt 预热 staging 纹理，
             // 避免因 DXGI_ERROR_WAIT_TIMEOUT 误拆毁硬件加速会话并整场退化为 GDI。
-            if (!out.hasFrame && !seedOutputFromGdi(out)) {
-                allOutputsReady = false;
+            if (!out.hasFrame) {
+                if (out.isHdrFp16) {
+                    LOG_WARN("DesktopDuplicationBackend: HDR initial frame timed out after nudge, seeding output from GDI");
+                }
+                if (!seedOutputFromGdi(out)) {
+                    allOutputsReady = false;
+                }
             }
         }
 
@@ -713,6 +862,7 @@ private:
         ComPtr<IDXGIOutput1> output;
         ComPtr<IDXGIOutputDuplication> duplication;
         ComPtr<ID3D11Texture2D> hdrStagingTexture;
+        ComPtr<ID3D11Texture2D> hdrPq10StagingTexture;
         DXGI_OUTPUT_DESC desc{};
         RECT intersection{};
         bool hasFrame = false;
@@ -1250,6 +1400,7 @@ void toneMapScRgbFp16RowToBgra8(
     int pixelCount,
     float sdrWhiteNits,
     bool hasHdrHighlights) noexcept {
+    (void)hasHdrHighlights;
     if (!srcRgba16f || !dstBgra8 || pixelCount <= 0) {
         return;
     }
@@ -1260,37 +1411,37 @@ void toneMapScRgbFp16RowToBgra8(
 
     for (int i = 0; i < pixelCount; ++i) {
         const std::uint16_t* sp = srcRgba16f + static_cast<std::size_t>(i) * 4u;
-        float r = fp16Lut[sp[0]] * invSdrScale;
-        float g = fp16Lut[sp[1]] * invSdrScale;
-        float b = fp16Lut[sp[2]] * invSdrScale;
+        const float r = fp16Lut[sp[0]] * invSdrScale;
+        const float g = fp16Lut[sp[1]] * invSdrScale;
+        const float b = fp16Lut[sp[2]] * invSdrScale;
+        toneMapLinearRec709ToBgra8(r, g, b, srgbLut, dstBgra8 + static_cast<std::size_t>(i) * 4u);
+    }
+}
 
-        // Wide-gamut scRGB (BT.2020 / P3) may contain negative sRGB components;
-        // desaturate smoothly toward Rec.709 luminance to prevent harsh hue clipping.
-        const float minC = (std::min)({r, g, b});
-        if (minC < 0.0f) {
-            const float luma = (std::max)(0.0f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
-            if (luma <= 0.0f) {
-                r = g = b = 0.0f;
-            } else {
-                const float denom = luma - minC;
-                const float t = (denom > 1e-6f) ? (luma / denom) : 0.0f;
-                r = luma + (r - luma) * t;
-                g = luma + (g - luma) * t;
-                b = luma + (b - luma) * t;
-            }
-        }
+void toneMapHdr10Pq10RowToBgra8(
+    const std::uint32_t* srcRgb10a2,
+    std::uint8_t* dstBgra8,
+    int pixelCount,
+    float sdrWhiteNits) noexcept {
+    if (!srcRgb10a2 || !dstBgra8 || pixelCount <= 0) {
+        return;
+    }
+    const float safeNits = (sdrWhiteNits >= 40.0f && sdrWhiteNits <= 2000.0f) ? sdrWhiteNits : kDefaultSdrWhiteNits;
+    const float invSdrWhiteNits = 1.0f / safeNits;
+    const auto& pqLut = pq10DecodeNitsLut();
+    const auto& srgbLut = linearToSrgbLut();
 
-        if (hasHdrHighlights) {
-            r = applyFilmicShoulder(r);
-            g = applyFilmicShoulder(g);
-            b = applyFilmicShoulder(b);
-        }
+    for (int i = 0; i < pixelCount; ++i) {
+        const std::uint32_t packed = srcRgb10a2[i];
+        const float r2020 = pqLut[packed & 0x3FFu] * invSdrWhiteNits;
+        const float g2020 = pqLut[(packed >> 10u) & 0x3FFu] * invSdrWhiteNits;
+        const float b2020 = pqLut[(packed >> 20u) & 0x3FFu] * invSdrWhiteNits;
 
-        std::uint8_t* dp = dstBgra8 + static_cast<std::size_t>(i) * 4u;
-        dp[0] = encodeLinearToSrgb8(b, srgbLut);
-        dp[1] = encodeLinearToSrgb8(g, srgbLut);
-        dp[2] = encodeLinearToSrgb8(r, srgbLut);
-        dp[3] = 0xFFu;
+        // ITU-R BT.2087 精确 D65 BT.2020 -> Rec.709 / sRGB 线性色域矩阵（各行和精确为 1.0）
+        const float r709 =  1.6604910f * r2020 - 0.5876411f * g2020 - 0.0728499f * b2020;
+        const float g709 = -0.1245505f * r2020 + 1.1328999f * g2020 - 0.0083494f * b2020;
+        const float b709 = -0.0181508f * r2020 - 0.1005789f * g2020 + 1.1187297f * b2020;
+        toneMapLinearRec709ToBgra8(r709, g709, b709, srgbLut, dstBgra8 + static_cast<std::size_t>(i) * 4u);
     }
 }
 
@@ -1378,6 +1529,8 @@ bool captureHdrDisplaysIntoVirtualBgra(
             if (!isHdrColorSpace(desc1.ColorSpace)) continue;
             if (desc1.Rotation != DXGI_MODE_ROTATION_IDENTITY &&
                 desc1.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED) {
+                LOG_WARN("captureHdrDisplaysIntoVirtualBgra: skipping rotated HDR output (rotation={})",
+                         static_cast<int>(desc1.Rotation));
                 continue;
             }
 
@@ -1404,41 +1557,56 @@ bool captureHdrDisplaysIntoVirtualBgra(
             ComPtr<IDXGIOutput5> output5;
             if (FAILED(output.As(&output5)) || !output5) continue;
 
-            // DXGI recommends advertising BGRA8 alongside other scan-out formats.
-            // Only an actual FP16 texture may replace the existing GDI pixels below.
+            // 同时声明 scRGB FP16 与 HDR10 PQ10（兼容 Win10 19045 / Win11 10-bit 直出扫描输出），
+            // 并按 DXGI 建议附带 BGRA8 兜底；但仅在拿到真实 FP16 / PQ10 表面时才覆写 GDI 底图。
             constexpr DXGI_FORMAT kHdrFormats[] = {
-                DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                DXGI_FORMAT_R10G10B10A2_UNORM,
+                DXGI_FORMAT_B8G8R8A8_UNORM
             };
             ComPtr<IDXGIOutputDuplication> dupl;
             const HRESULT hrDupl = output5->DuplicateOutput1(
                 device.Get(), 0u, ARRAYSIZE(kHdrFormats), kHdrFormats, &dupl);
             if (FAILED(hrDupl) || !dupl) {
-                LOG_WARN("captureHdrDisplaysIntoVirtualBgra: DuplicateOutput1(FP16) failed: hr={}", hresultText(hrDupl));
+                LOG_WARN("captureHdrDisplaysIntoVirtualBgra: DuplicateOutput1(HDR) failed: hr={}", hresultText(hrDupl));
                 continue;
             }
 
             const auto deadline = std::chrono::steady_clock::now() +
-                std::chrono::milliseconds(std::clamp<std::uint32_t>(acquireTimeoutMs, 20u, 500u));
+                std::chrono::milliseconds(std::clamp<std::uint32_t>(acquireTimeoutMs, 40u, 800u));
             ComPtr<ID3D11Texture2D> desktopTexture;
             bool frameAcquired = false;
+            bool nudgedStaticHdr = false;
+            HRESULT lastAcqHr = S_OK;
 
             while (true) {
                 const auto now = std::chrono::steady_clock::now();
                 const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
                 if (remMs <= 0) break;
 
+                const UINT sliceMs = static_cast<UINT>((std::min)(remMs, static_cast<long long>(60)));
                 DXGI_OUTDUPL_FRAME_INFO frameInfo{};
                 ComPtr<IDXGIResource> desktopResource;
-                const HRESULT hrAcq = dupl->AcquireNextFrame(
-                    static_cast<UINT>(remMs), &frameInfo, &desktopResource);
+                const HRESULT hrAcq = dupl->AcquireNextFrame(sliceMs, &frameInfo, &desktopResource);
+                lastAcqHr = hrAcq;
                 if (hrAcq == DXGI_ERROR_WAIT_TIMEOUT) {
-                    break;
+                    // 静态 HDR 桌面首次超时不直接放弃：触发一次无感 DWM 合成并继续在预算内等待真实 HDR 帧
+                    if (!nudgedStaticHdr) {
+                        nudgedStaticHdr = true;
+                        nudgeHdrDisplayComposition(desc1.DesktopCoordinates);
+                        continue;
+                    }
+                    continue;
                 }
                 if (FAILED(hrAcq)) {
                     break;
                 }
                 if (frameInfo.LastPresentTime.QuadPart == 0) {
                     dupl->ReleaseFrame();
+                    if (!nudgedStaticHdr) {
+                        nudgedStaticHdr = true;
+                        nudgeHdrDisplayComposition(desc1.DesktopCoordinates);
+                    }
                     continue;
                 }
                 if (SUCCEEDED(desktopResource.As(&desktopTexture)) && desktopTexture) {
@@ -1450,6 +1618,8 @@ bool captureHdrDisplaysIntoVirtualBgra(
             }
 
             if (!frameAcquired || !desktopTexture) {
+                LOG_WARN("captureHdrDisplaysIntoVirtualBgra: HDR frame acquisition timed out/failed (hr={}, nudged={})",
+                         hresultText(lastAcqHr), nudgedStaticHdr ? 1 : 0);
                 continue;
             }
 
@@ -1460,14 +1630,14 @@ bool captureHdrDisplaysIntoVirtualBgra(
             const UINT copyW = static_cast<UINT>(inter.right - inter.left);
             const UINT copyH = static_cast<UINT>(inter.bottom - inter.top);
 
-            if (td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
+            if ((td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || td.Format == DXGI_FORMAT_R10G10B10A2_UNORM) &&
                 srcLeft + copyW <= td.Width && srcTop + copyH <= td.Height) {
                 D3D11_TEXTURE2D_DESC stDesc{};
                 stDesc.Width = copyW;
                 stDesc.Height = copyH;
                 stDesc.MipLevels = 1;
                 stDesc.ArraySize = 1;
-                stDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+                stDesc.Format = td.Format;
                 stDesc.SampleDesc.Count = 1;
                 stDesc.Usage = D3D11_USAGE_STAGING;
                 stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -1481,30 +1651,48 @@ bool captureHdrDisplaysIntoVirtualBgra(
 
                     D3D11_MAPPED_SUBRESOURCE mapped{};
                     if (SUCCEEDED(context->Map(staging.Get(), 0u, D3D11_MAP_READ, 0u, &mapped)) && mapped.pData) {
-                        const bool hasHighlights = detectHdrHighlightsInFp16Surface(
-                            static_cast<const std::uint8_t*>(mapped.pData),
-                            static_cast<int>(mapped.RowPitch),
-                            static_cast<int>(copyW),
-                            static_cast<int>(copyH),
-                            sdrWhiteNits);
                         const int dstX = inter.left - virtualOriginX;
                         const int dstY = inter.top - virtualOriginY;
                         const auto* srcBase = static_cast<const std::uint8_t*>(mapped.pData);
-                        for (UINT row = 0; row < copyH; ++row) {
-                            const auto* srcRow = reinterpret_cast<const std::uint16_t*>(
-                                srcBase + static_cast<std::size_t>(row) * static_cast<std::size_t>(mapped.RowPitch));
-                            auto* dstRow = dstBgra +
-                                static_cast<std::size_t>(dstY + static_cast<int>(row)) * static_cast<std::size_t>(dstStride) +
-                                static_cast<std::size_t>(dstX) * 4u;
-                            toneMapScRgbFp16RowToBgra8(
-                                srcRow, dstRow, static_cast<int>(copyW), sdrWhiteNits, hasHighlights);
+                        if (td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+                            const bool hasHighlights = detectHdrHighlightsInFp16Surface(
+                                srcBase,
+                                static_cast<int>(mapped.RowPitch),
+                                static_cast<int>(copyW),
+                                static_cast<int>(copyH),
+                                sdrWhiteNits);
+                            for (UINT row = 0; row < copyH; ++row) {
+                                const auto* srcRow = reinterpret_cast<const std::uint16_t*>(
+                                    srcBase + static_cast<std::size_t>(row) * static_cast<std::size_t>(mapped.RowPitch));
+                                auto* dstRow = dstBgra +
+                                    static_cast<std::size_t>(dstY + static_cast<int>(row)) * static_cast<std::size_t>(dstStride) +
+                                    static_cast<std::size_t>(dstX) * 4u;
+                                toneMapScRgbFp16RowToBgra8(
+                                    srcRow, dstRow, static_cast<int>(copyW), sdrWhiteNits, hasHighlights);
+                            }
+                            capturedAny = true;
+                            LOG_INFO("captureHdrDisplaysIntoVirtualBgra: composited FP16 HDR monitor {}x{} (sdrWhiteNits={:.1f}, highlights={})",
+                                     copyW, copyH, sdrWhiteNits, hasHighlights ? 1 : 0);
+                        } else {
+                            for (UINT row = 0; row < copyH; ++row) {
+                                const auto* srcRow = reinterpret_cast<const std::uint32_t*>(
+                                    srcBase + static_cast<std::size_t>(row) * static_cast<std::size_t>(mapped.RowPitch));
+                                auto* dstRow = dstBgra +
+                                    static_cast<std::size_t>(dstY + static_cast<int>(row)) * static_cast<std::size_t>(dstStride) +
+                                    static_cast<std::size_t>(dstX) * 4u;
+                                toneMapHdr10Pq10RowToBgra8(
+                                    srcRow, dstRow, static_cast<int>(copyW), sdrWhiteNits);
+                            }
+                            capturedAny = true;
+                            LOG_INFO("captureHdrDisplaysIntoVirtualBgra: composited PQ10 HDR monitor {}x{} (sdrWhiteNits={:.1f})",
+                                     copyW, copyH, sdrWhiteNits);
                         }
                         context->Unmap(staging.Get(), 0u);
-                        capturedAny = true;
-                        LOG_INFO("captureHdrDisplaysIntoVirtualBgra: composited HDR monitor {}x{} (sdrWhiteNits={:.1f}, highlights={})",
-                                 copyW, copyH, sdrWhiteNits, hasHighlights ? 1 : 0);
                     }
                 }
+            } else {
+                LOG_WARN("captureHdrDisplaysIntoVirtualBgra: HDR output returned non-HDR format={} ({}x{}), keeping GDI pixels",
+                         static_cast<unsigned>(td.Format), td.Width, td.Height);
             }
 
             if (frameAcquired) {

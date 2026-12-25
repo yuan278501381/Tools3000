@@ -205,8 +205,12 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (!this) break;
             m_state->firstClickMarkupArtifact.reset();
             CaptureShortcutPolicy::cancelShiftTapCandidate(m_state->shiftTapCandidate);
-            SetForegroundWindow(hwnd);
-            SetFocus(hwnd);
+            if (GetForegroundWindow() != hwnd) {
+                SetForegroundWindow(hwnd);
+            }
+            if (GetFocus() != hwnd) {
+                SetFocus(hwnd);
+            }
             POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
 
             if ((int)m_state->state.load() == (int)OverlayState::Selected || (int)m_state->state.load() == (int)OverlayState::Marking) {
@@ -1794,7 +1798,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         CornerRadiusTarget::Selection, m_state->cornerRadius, isZh);
                 }
                 m_state->loupeToastUntil = GetTickCount() + 1200;
-                m_renderer->invalidate();
+                m_renderer->invalidate(false);
                 return 0;
             } else if (m_state->isAdjustingSelection) {
                 const auto curDoc = m_state->screenToDoc(
@@ -1829,7 +1833,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
                 m_state->selAdjustLast = m_state->currentCursor;
-                m_renderer->invalidate();
+                m_renderer->invalidate(false);
             } else if (m_state->isManipulating && m_state->activeElement) {
                 if (m_state->dragHandle == HitArea::Rotate && m_state->activeElement->supportsRotation()) {
                     const auto selRectF = currentSelectionRect();
@@ -1857,7 +1861,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
                     m_state->lastMousePos = m_state->currentCursor;
                     m_renderer->markMarkupDirty();
-                    m_renderer->invalidate();
+                    m_renderer->invalidate(false);
                 } else if (m_state->dragHandle == HitArea::CornerRadius &&
                            m_state->activeElement->supportsCornerRadiusHandles()) {
                     const float zoom = m_state->isLongImageMode() ? (std::max)(0.05f, m_state->longCanvas.zoom) : 1.0f;
@@ -1900,7 +1904,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     m_state->loupeToastUntil = GetTickCount() + 1200;
                     m_state->lastMousePos = m_state->currentCursor;
                     m_renderer->markMarkupDirty();
-                    m_renderer->invalidate();
+                    m_renderer->invalidate(false);
                 } else {
                     const auto curDoc = m_state->screenToDoc(
                         static_cast<float>(m_state->currentCursor.x),
@@ -1965,10 +1969,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             // GPU 硬件直通 120FPS 平移快路径：仅更新平移量与重绘，0 CPU 克隆、0 cvtColor、0 整图上传
                             m_renderer->updateElementDragSpriteOffset(
                                 static_cast<float>(totalDx), static_cast<float>(totalDy));
-                            m_renderer->invalidate();
+                            m_renderer->invalidate(false);
                         } else {
                             m_renderer->markMarkupDirty();
-                            m_renderer->invalidate();
+                            m_renderer->invalidate(false);
                         }
                     } else {
                         int dx = m_state->currentCursor.x - m_state->lastMousePos.x;
@@ -1989,12 +1993,12 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         }
                         m_state->lastMousePos = m_state->currentCursor;
                         m_renderer->markMarkupDirty();   // 元素几何变了，合成缓存失效
-                        m_renderer->invalidate();        // 立即触发 Direct2D 实时重绘
+                        m_renderer->invalidate(false);   // 按高刷 QPC 节拍流畅重绘
                     }
                 }
             } else if (m_state->isMarking) {
                 updateMarkup(m_state->currentCursor);
-                m_renderer->invalidate();        // 拖拽预览走 D2D，合成图不变
+                m_renderer->invalidate(false);   // 拖拽预览走 D2D QPC 节拍，避免 1000Hz 鼠标塞爆渲染队列
             } else if (m_state->dragging) {
                 // 拖拽框选过程中立即隐藏快捷键提示层，把全屏视野还给用户
                 ShortcutHintOverlay::instance().hide();
@@ -2480,8 +2484,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
             auto showSelectedShortcutHints = [&]() {
                 if (!m_state->options.showShortcutHints || m_state->state.load() == OverlayState::Idle) return;
-                const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                const POINT org = m_state->resolveLogicalOrigin(hwnd);
+                const int vx = static_cast<int>(org.x);
+                const int vy = static_cast<int>(org.y);
                 RECT sel = {
                     std::min(m_state->dragStart.x, m_state->dragEnd.x) + vx,
                     std::min(m_state->dragStart.y, m_state->dragEnd.y) + vy,
@@ -2528,8 +2533,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     rawAltDown, m_state->altHeldAtDragStart, isDirectRegionAction);
                 bool effectiveAutoConfirmCustom = allowAutoConfirmCustomCallback;
                 if (fromClickSnap && isDirectRegionAction) {
-                    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                    const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                    const POINT org = m_state->resolveLogicalOrigin(hwnd);
+                    const int vx = static_cast<int>(org.x);
+                    const int vy = static_cast<int>(org.y);
                     RECT selScreen{
                         (std::min)(m_state->dragStart.x, m_state->dragEnd.x) + vx,
                         (std::min)(m_state->dragStart.y, m_state->dragEnd.y) + vy,

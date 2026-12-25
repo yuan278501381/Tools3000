@@ -10,6 +10,7 @@
 #include "core/utils/FileManagerAdapterRegistry.h"
 #include "core/utils/RustyFilesFolderHelper.h"
 #include "core/utils/WindowContextResolver.h"
+#include "core/utils/XyplorerIntegrationClient.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -842,6 +843,15 @@ std::string queryThirdPartyManagerFolder(HWND topHwnd, FileManagerKind kind, uin
             }
         }
         return {};
+    }
+
+    // XYplorer 原生 WM_COPYDATA 优先通道：支持双栏当前激活面板与隐藏地址栏场景，失败自动回退 Win32 子控件
+    if (kind == FileManagerKind::Xyplorer) {
+        const uint32_t xyBudgetMs = std::clamp(timeoutMs, 80u, 250u);
+        if (auto xyDir = XyplorerIntegrationClient::queryActiveFolder(topHwnd, xyBudgetMs);
+            xyDir.has_value() && isDirectoryValidFast(*xyDir)) {
+            return normalizeFolderScopePath(*xyDir);
+        }
     }
 
     if (strategy == ProbeStrategy::DopusRtAndWin32) {

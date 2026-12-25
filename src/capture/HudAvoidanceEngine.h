@@ -61,12 +61,13 @@ enum class HudAnchorEdge {
 
 /// 求解引擎配置参数
 struct HudPlacementConfig {
-    float edgeGap = 6.0f;               ///< 离选区边缘的基础间距 (px)
-    float screenMargin = 8.0f;          ///< 离显示器/工作区边界的最小间距 (px)
-    float cursorSafeRadius = 26.0f;     ///< 光标防遮挡安全半径 (px)
-    float stabilityBonus = 45.0f;       ///< 维持上一帧候选位的迟滞奖励分 (防抖动)
-    bool allowInsideCandidates = true;  ///< 是否允许内嵌至选区内部
-    bool avoidCursor = true;            ///< 是否启用光标避让
+    float edgeGap = 6.0f;                 ///< 离选区边缘的基础间距 (px)
+    float screenMargin = 8.0f;            ///< 离显示器/工作区边界的最小间距 (px)
+    float cursorSafeRadius = 26.0f;       ///< 光标防遮挡安全半径 (px)
+    float stabilityBonus = 45.0f;         ///< 维持上一帧候选位的迟滞奖励分 (防抖动)
+    bool allowInsideCandidates = true;    ///< 是否允许内嵌至选区内部
+    bool avoidCursor = true;              ///< 是否启用光标避让（交互式可点击浮层应设为 false）
+    bool freezeOnCursorApproach = true;   ///< 已停稳锚点 (previousEdge >= 0) 在自由光标接近时原地锁定防“猫捉老鼠”
 };
 
 /// 求解结果
@@ -99,6 +100,25 @@ public:
         const HudPlacementConfig& config,
         float scale = 1.0f,
         int previousEdge = -1);
+
+    /// 判定障碍物是否为自由移动鼠标光标的小型安全缓冲区（区别于取色放大镜 Loupe 等大型实体浮层）
+    static bool isFreeCursorSafetyObstacle(
+        const HudObstacle& obstacle,
+        float cursorSafeRadius,
+        float scale = 1.0f) noexcept;
+
+    /// 判定已停稳的 HUD 锚点 (previousEdge >= 0) 在光标接近时是否应原地冻结：
+    /// 若该停靠位未与任何实体障碍物（工具栏/菜单/手柄/标注/放大镜）碰撞，且仅因自由光标安全圈接触该位，
+    /// 返回 true 忽略自由光标排斥，让用户稳定悬停与点击胶囊。
+    static bool shouldFreezeAnchorOnCursorApproach(
+        const D2D1_RECT_F& anchorRect,
+        float hudWidth,
+        float hudHeight,
+        D2D1_SIZE_F surfaceSize,
+        const std::vector<HudObstacle>& obstacles,
+        const HudPlacementConfig& config,
+        float scale,
+        int previousEdge) noexcept;
 
     /// 计算给定边缘的原生候选矩形（未裁剪前）
     static D2D1_RECT_F candidateRectForEdge(

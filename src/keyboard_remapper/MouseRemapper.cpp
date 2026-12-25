@@ -207,6 +207,60 @@ uint64_t steadyNowMs() noexcept {
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+size_t slotIndexForMouseButton(MouseRemapButton btn) noexcept {
+    switch (btn) {
+        case MouseRemapButton::Middle: return 0;
+        case MouseRemapButton::X1: return 1;
+        case MouseRemapButton::X2: return 2;
+        default: return 3;
+    }
+}
+
+MouseRemapButton buttonFromHookMessage(WPARAM wParam, DWORD mouseData) noexcept {
+    if (wParam == WM_MBUTTONDOWN || wParam == WM_MBUTTONUP) {
+        return MouseRemapButton::Middle;
+    }
+    if (wParam == WM_XBUTTONDOWN || wParam == WM_XBUTTONUP) {
+        const WORD xBtn = HIWORD(mouseData);
+        if (xBtn == XBUTTON1) return MouseRemapButton::X1;
+        if (xBtn == XBUTTON2) return MouseRemapButton::X2;
+    }
+    return MouseRemapButton::None;
+}
+
+/// WH_MOUSE_LL 离散按键专用极速单 PID 进程名解析（0 Toolhelp32 全表遍历，兼容受保护进程免句柄回退）
+std::string queryFastProcessNameByPid(DWORD pid) noexcept {
+    if (pid == 0) {
+        return {};
+    }
+    try {
+        std::wstring fullPath;
+        if (HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+            wchar_t stackBuf[512]{};
+            DWORD size = static_cast<DWORD>(std::size(stackBuf));
+            if (QueryFullProcessImageNameW(hProc, 0, stackBuf, &size) && size > 0) {
+                fullPath.assign(stackBuf, size);
+            }
+            CloseHandle(hProc);
+        }
+        if (fullPath.empty()) {
+            fullPath = tools3000::core::WinUtils::queryProcessImagePathNoHandle(pid);
+        }
+        if (fullPath.empty()) {
+            return {};
+        }
+        const std::wstring fileName =
+            tools3000::core::WinUtils::extractProcessFileNameFromPath(fullPath);
+        if (fileName.empty()) {
+            return {};
+        }
+        return MouseRemapMatcher::normalizeProcessName(
+            tools3000::core::WinUtils::wstringToUtf8(fileName));
+    } catch (...) {
+        return {};
+    }
+}
+
 }  // namespace
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -466,7 +520,61 @@ std::optional<tools3000::core::BuiltinCommand> MouseRemapMatcher::parseBuiltinCo
     if (key == "togglescreenannotator") return BuiltinCommand::ToggleScreenAnnotator;
     if (key == "convertchinesescript") return BuiltinCommand::ConvertChineseScript;
     if (key == "captureregionocrsilentcopy") return BuiltinCommand::CaptureRegionOcrSilentCopy;
+    if (key == "toggledesktopicons") return BuiltinCommand::ToggleDesktopIcons;
     return std::nullopt;
+}
+
+bool MouseRemapMatcher::isOwnProcessName(std::string_view processName) noexcept {
+    try {
+        const std::string norm = normalizeProcessName(processName);
+        return norm == "tools3000.exe" || norm == "tools3000_gpuihost.exe";
+    } catch (...) {
+        return false;
+    }
+}
+
+bool MouseRemapMatcher::shouldExemptTarget(
+    bool isCurrentProcessWindow,
+    std::string_view targetProcess) noexcept {
+    return isCurrentProcessWindow || isOwnProcessName(targetProcess);
+}
+
+MouseTargetWindowInfo MouseRemapMatcher::resolveTargetWindowPolicy(
+    HWND cursorRootHwnd,
+    DWORD cursorPid,
+    HWND foregroundHwnd,
+    DWORD foregroundPid,
+    DWORD currentPid,
+    std::string_view cachedForegroundProcess,
+    const std::function<std::string(DWORD)>& pidProcessLookup) {
+    MouseTargetWindowInfo info{};
+    const bool hasCursorWindow = (cursorRootHwnd != nullptr);
+    info.rootHwnd = hasCursorWindow ? cursorRootHwnd : foregroundHwnd;
+    info.pid = hasCursorWindow ? cursorPid : foregroundPid;
+
+    const bool isSelfPid = (info.pid != 0 && currentPid != 0 && info.pid == currentPid);
+    if (isSelfPid) {
+        info.isOwnProcess = true;
+        return info;
+    }
+
+    const bool sameAsForeground =
+        !hasCursorWindow ||
+        (foregroundHwnd != nullptr && cursorRootHwnd == foregroundHwnd) ||
+        (info.pid != 0 && foregroundPid != 0 && info.pid == foregroundPid);
+
+    if (sameAsForeground && !cachedForegroundProcess.empty()) {
+        info.processName = normalizeProcessName(cachedForegroundProcess);
+    } else if (info.pid != 0 && pidProcessLookup) {
+        info.processName = normalizeProcessName(pidProcessLookup(info.pid));
+    }
+
+    if (info.processName.empty() && sameAsForeground && !cachedForegroundProcess.empty()) {
+        info.processName = normalizeProcessName(cachedForegroundProcess);
+    }
+
+    info.isOwnProcess = shouldExemptTarget(false, info.processName);
+    return info;
 }
 
 bool MouseRemapMatcher::matchesAppScope(
@@ -528,6 +636,9 @@ bool MouseRemapMatcher::shouldSuppressMiddleAutoScroll(
     if (!settings.suppressMiddleAutoScroll) {
         return false;
     }
+    if (isOwnProcessName(foregroundProcess)) {
+        return false;
+    }
     if (settings.suppressMiddleAutoScrollApps.empty()) {
         return true;
     }
@@ -552,6 +663,9 @@ MouseRemapMatcher::MatchedButtonRules MouseRemapMatcher::matchRulesForButton(
     std::string_view activeDeviceName) noexcept {
     MatchedButtonRules matched{};
     if (button == MouseRemapButton::None) {
+        return matched;
+    }
+    if (isOwnProcessName(foregroundProcess)) {
         return matched;
     }
 
@@ -747,6 +861,9 @@ MouseRemapDecision MouseRemapStateMachine::makeFallbackOrSuppressDecision(
 MouseRemapDecision MouseRemapStateMachine::handleTilt(
     MouseRemapButton btn,
     const MouseRemapContext& ctx) {
+    if (MouseRemapMatcher::shouldExemptTarget(ctx.targetIsOwnProcess, ctx.foregroundProcess)) {
+        return {};
+    }
     const auto matched = MouseRemapMatcher::matchRulesForButton(
         m_settings, btn, ctx.modifiers, ctx.foregroundProcess, ctx.activeDeviceId, ctx.activeDeviceName);
     if (!matched.clickRule) {
@@ -763,6 +880,16 @@ MouseRemapDecision MouseRemapStateMachine::handleButtonDown(
         return {};
     }
     auto& slot = m_slots[idx];
+
+    // Tools3000 自身交互浮层/界面（如 PinWindow / 截图 / 录屏 / 托盘菜单）绝对豁免拦截与中键屏蔽：
+    // 若先前在外部应用留下挂起双击槽位，干净复位后立即放行原事件给自身窗口。
+    if (MouseRemapMatcher::shouldExemptTarget(ctx.targetIsOwnProcess, ctx.foregroundProcess)) {
+        if (slot.phase != SlotPhase::Idle) {
+            slot.clear();
+        }
+        return {};
+    }
+
     const uint8_t normMods = static_cast<uint8_t>(ctx.modifiers & (MOUSE_MOD_CTRL | MOUSE_MOD_ALT | MOUSE_MOD_SHIFT));
 
     // 双击窗口内迎来第二次按下（同按键且修饰键一致）-> 0 延迟立刻派发双击规则！
@@ -880,7 +1007,17 @@ MouseRemapDecision MouseRemapStateMachine::handleButtonUp(
         case SlotPhase::HoldingForLongPress: {
             // 在长按阈值到达之前松手
             const uint8_t mods = slot.armedModifiers;
+            const bool releasedOnOwnTarget =
+                MouseRemapMatcher::shouldExemptTarget(ctx.targetIsOwnProcess, ctx.foregroundProcess);
             if (slot.hasDoubleClickRule) {
+                if (releasedOnOwnTarget) {
+                    slot.clear();
+                    MouseRemapDecision dec{};
+                    dec.consumeEvent = true;
+                    dec.action = MouseRemapActionKind::SuppressOnly;
+                    dec.triggerModifiers = mods;
+                    return dec;
+                }
                 slot.phase = SlotPhase::WaitingSecondClick;
                 slot.deadlineMs = ctx.nowMs + static_cast<uint64_t>(
                     MouseRemapMatcher::clampDoubleClickMs(slot.doubleClickRule.doubleClickMs));
@@ -897,6 +1034,16 @@ MouseRemapDecision MouseRemapStateMachine::handleButtonUp(
                 slot.clear();
                 return makeDispatchDecision(clickRule, mods, /*consumeEvent=*/true);
             }
+            // 在外部窗口按下并被长按规则拦截后滑至 Tools3000 自身窗口松手：
+            // 仅吞掉配对 Up 避免自身窗口误收孤立抬起或被重放原生点击，绝不卡死槽位。
+            if (releasedOnOwnTarget) {
+                slot.clear();
+                MouseRemapDecision dec{};
+                dec.consumeEvent = true;
+                dec.action = MouseRemapActionKind::SuppressOnly;
+                dec.triggerModifiers = mods;
+                return dec;
+            }
             const bool suppressMid = slot.suppressMiddleFallback;
             slot.clear();
             return makeFallbackOrSuppressDecision(btn, suppressMid, mods, /*consumeEvent=*/true);
@@ -904,7 +1051,9 @@ MouseRemapDecision MouseRemapStateMachine::handleButtonUp(
 
         case SlotPhase::FirstClickDown: {
             const uint8_t mods = slot.armedModifiers;
-            if (slot.hasDoubleClickRule) {
+            const bool releasedOnOwnTarget =
+                MouseRemapMatcher::shouldExemptTarget(ctx.targetIsOwnProcess, ctx.foregroundProcess);
+            if (slot.hasDoubleClickRule && !releasedOnOwnTarget) {
                 slot.phase = SlotPhase::WaitingSecondClick;
                 slot.deadlineMs = ctx.nowMs + static_cast<uint64_t>(
                     MouseRemapMatcher::clampDoubleClickMs(slot.doubleClickRule.doubleClickMs));
@@ -1057,6 +1206,7 @@ void MouseRemapper::initialize() {
         {
             std::lock_guard mLock(m_machineMutex);
             m_machine.setSettings(m_settings);
+            m_slotTargetWindows.fill(nullptr);
         }
         m_initialized = true;
     }
@@ -1078,6 +1228,12 @@ void MouseRemapper::shutdown() {
     {
         std::lock_guard mLock(m_machineMutex);
         m_machine.reset();
+        m_slotTargetWindows.fill(nullptr);
+    }
+    {
+        std::lock_guard fgLock(m_fgMutex);
+        m_cachedHoverPid = 0;
+        m_cachedHoverExeLower.clear();
     }
     {
         std::lock_guard lock(m_configMutex);
@@ -1142,6 +1298,7 @@ bool MouseRemapper::setEnabled(bool enabled) {
         {
             std::lock_guard mLock(m_machineMutex);
             m_machine.setSettings(m_settings);
+            m_slotTargetWindows.fill(nullptr);
         }
         snapshot = MouseRemapMatcher::settingsToJson(m_settings);
     }
@@ -1162,6 +1319,7 @@ void MouseRemapper::resetRuntimeState() {
     {
         std::lock_guard mLock(m_machineMutex);
         m_machine.reset();
+        m_slotTargetWindows.fill(nullptr);
     }
     {
         std::lock_guard tLock(m_taskMutex);
@@ -1232,6 +1390,7 @@ nlohmann::json MouseRemapper::updateSettings(const nlohmann::json& params) {
         {
             std::lock_guard mLock(m_machineMutex);
             m_machine.setSettings(m_settings);
+            m_slotTargetWindows.fill(nullptr);
         }
         snapshot = MouseRemapMatcher::settingsToJson(m_settings);
     }
@@ -1365,23 +1524,32 @@ void MouseRemapper::workerLoop() {
         // 1. 检查状态机定时器到期裁决（长按触发 / 双击超时回退或补发）
         uint64_t nextDeadline = 0;
         std::vector<MouseRemapDecision> timerDecisions;
+        std::array<HWND, 3> slotTargetsSnapshot{};
         {
             std::lock_guard mLock(m_machineMutex);
             const uint64_t nowMs = steadyNowMs();
             timerDecisions = m_machine.onTick(nowMs);
             nextDeadline = m_machine.nextDeadlineMs();
+            slotTargetsSnapshot = m_slotTargetWindows;
         }
         const uint64_t curGen = m_resetGeneration.load(std::memory_order_acquire);
         for (const auto& dec : timerDecisions) {
             if (dec.action == MouseRemapActionKind::DispatchRule ||
                 dec.action == MouseRemapActionKind::ReplayNativeClick) {
+                const MouseRemapButton btn =
+                    (dec.action == MouseRemapActionKind::DispatchRule) ? dec.matchedRule.button : dec.replayButton;
+                const size_t slotIdx = slotIndexForMouseButton(btn);
+                HWND slotHwnd = (slotIdx < slotTargetsSnapshot.size()) ? slotTargetsSnapshot[slotIdx] : nullptr;
+                if (slotHwnd && !IsWindow(slotHwnd)) {
+                    slotHwnd = nullptr;
+                }
                 AsyncActionTask task{};
                 task.kind = dec.action;
                 task.replayButton = dec.replayButton;
                 task.triggerModifiers = dec.triggerModifiers;
                 task.generation = curGen;
                 task.rule = dec.matchedRule;
-                task.targetWindow = GetForegroundWindow();
+                task.targetWindow = slotHwnd ? slotHwnd : GetForegroundWindow();
                 executeActionTask(task);
             }
         }
@@ -1606,6 +1774,72 @@ uint8_t MouseRemapper::queryLiveMouseModifiers() noexcept {
     return mods;
 }
 
+std::string MouseRemapper::lookupProcessNameForPidCached(DWORD pid) noexcept {
+    if (pid == 0) {
+        return {};
+    }
+    try {
+        {
+            std::unique_lock fgLock(m_fgMutex, std::try_to_lock);
+            if (fgLock.owns_lock() && m_cachedHoverPid == pid && !m_cachedHoverExeLower.empty()) {
+                return m_cachedHoverExeLower;
+            }
+        }
+        std::string resolved = queryFastProcessNameByPid(pid);
+        if (!resolved.empty()) {
+            std::unique_lock fgLock(m_fgMutex, std::try_to_lock);
+            if (fgLock.owns_lock()) {
+                m_cachedHoverPid = pid;
+                m_cachedHoverExeLower = resolved;
+            }
+        }
+        return resolved;
+    } catch (...) {
+        return {};
+    }
+}
+
+MouseTargetWindowInfo MouseRemapper::resolveTargetWindowAtPoint(POINT pt) noexcept {
+    try {
+        HWND ptHwnd = WindowFromPoint(pt);
+        HWND cursorRoot = ptHwnd ? GetAncestor(ptHwnd, GA_ROOT) : nullptr;
+        if (!cursorRoot) {
+            cursorRoot = ptHwnd;
+        }
+        DWORD cursorPid = 0;
+        if (cursorRoot) {
+            GetWindowThreadProcessId(cursorRoot, &cursorPid);
+        }
+
+        HWND fgHwnd = GetForegroundWindow();
+        DWORD fgPid = 0;
+        if (fgHwnd) {
+            GetWindowThreadProcessId(fgHwnd, &fgPid);
+        }
+
+        std::string cachedFg;
+        {
+            std::unique_lock fgLock(m_fgMutex, std::try_to_lock);
+            if (fgLock.owns_lock()) {
+                cachedFg = m_cachedFgExeLower;
+            }
+        }
+
+        return MouseRemapMatcher::resolveTargetWindowPolicy(
+            cursorRoot,
+            cursorPid,
+            fgHwnd,
+            fgPid,
+            GetCurrentProcessId(),
+            cachedFg,
+            [this](DWORD pid) -> std::string {
+                return lookupProcessNameForPidCached(pid);
+            });
+    } catch (...) {
+        return {};
+    }
+}
+
 bool MouseRemapper::handleRawMouseEvent(
     int /*nCode*/,
     WPARAM wParam,
@@ -1623,15 +1857,13 @@ bool MouseRemapper::handleRawMouseEvent(
     }
 
     try {
+        const MouseTargetWindowInfo targetInfo = resolveTargetWindowAtPoint(data.pt);
+
         MouseRemapContext ctx{};
         ctx.modifiers = queryLiveMouseModifiers();
         ctx.nowMs = steadyNowMs();
-        {
-            std::unique_lock fgLock(m_fgMutex, std::try_to_lock);
-            if (fgLock.owns_lock()) {
-                ctx.foregroundProcess = m_cachedFgExeLower;
-            }
-        }
+        ctx.foregroundProcess = targetInfo.processName;
+        ctx.targetIsOwnProcess = targetInfo.isOwnProcess;
         {
             std::unique_lock devLock(m_deviceMutex, std::try_to_lock);
             if (devLock.owns_lock()) {
@@ -1647,6 +1879,12 @@ bool MouseRemapper::handleRawMouseEvent(
                 return false;
             }
             dec = m_machine.onMouseMessage(wParam, data.mouseData, ctx);
+            if ((wParam == WM_MBUTTONDOWN || wParam == WM_XBUTTONDOWN) && dec.consumeEvent) {
+                const size_t slotIdx = slotIndexForMouseButton(buttonFromHookMessage(wParam, data.mouseData));
+                if (slotIdx < m_slotTargetWindows.size()) {
+                    m_slotTargetWindows[slotIdx] = targetInfo.rootHwnd;
+                }
+            }
         }
 
         if (dec.action == MouseRemapActionKind::DispatchRule ||
@@ -1657,7 +1895,7 @@ bool MouseRemapper::handleRawMouseEvent(
             task.triggerModifiers = dec.triggerModifiers;
             task.generation = m_resetGeneration.load(std::memory_order_acquire);
             task.rule = std::move(dec.matchedRule);
-            task.targetWindow = GetForegroundWindow();
+            task.targetWindow = targetInfo.rootHwnd ? targetInfo.rootHwnd : GetForegroundWindow();
             enqueueTask(std::move(task));
         } else if (dec.scheduleTimer) {
             {

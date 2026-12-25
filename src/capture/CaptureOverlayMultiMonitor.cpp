@@ -408,7 +408,7 @@ bool CaptureOverlay::freezeScreen() {
     if (copied && pixels != nullptr) {
         GdiFlush();
         (void)captureHdrDisplaysIntoVirtualBgra(
-            static_cast<std::uint8_t*>(pixels), w, h, w * 4, x, y, 120u);
+            static_cast<std::uint8_t*>(pixels), w, h, w * 4, x, y, 220u);
     }
     PinBorderChromeWindow::instance().resumeAfterCapture();
 

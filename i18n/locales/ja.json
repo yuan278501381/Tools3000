@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "OneCommanderでファイル選択時にSpaceキーでクイックプレビュー（名前変更・フィルタ入力時は自動回避）",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Arkeでファイル選択時にSpaceキーでクイックプレビュー（公式統合API経由）"
+    "quickLookAdapterArkeHint": "Arkeでファイル選択時にSpaceキーでクイックプレビュー（公式統合API経由）",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "XYplorer で選択したファイルを Space キーでクイックプレビュー（ネイティブ WM_COPYDATA 方式・クリップボード非汚染）"
   },
   "capture": {
     "title": "キャプチャ設定",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "アクティブアプリをミュート",
         "desc": "画面右端から左へスワイプしてアクティブアプリのミュートを切り替え"
+      },
+      "toggleDesktopIcons": {
+        "name": "デスクトップアイコンの表示切替",
+        "desc": "Windows デスクトップの空き領域を左ダブルクリックしてデスクトップアイコンを表示または非表示にします"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "空き領域ダブルクリックでデスクトップを表示",
+        "desc": "Windows タスクバーの空き領域を左ダブルクリックしてすべてのウィンドウを最小化または復元します"
       }
     },
     "triggerEdgeLeftWheel": "画面左端 + ホイール",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "タブを閉じるジェスチャーポリシー",
     "closeTabFallbackPolicyDesc": "既定では安全に Ctrl+W のみを透過し、マルチタブアプリのウィンドウ全体を誤って閉じません。「スマートクローズ」では非タブウィンドウを直接閉じます（個別アプリ例外は「アプリルール」で上書き可能）",
     "closeTabPolicyPassthrough": "タブのみ閉じる (Ctrl+W)",
-    "closeTabPolicySmartClose": "スマートクローズ (非タブはウィンドウを閉じる)"
+    "closeTabPolicySmartClose": "スマートクローズ (非タブはウィンドウを閉じる)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "空き領域を左ダブルクリック"
+    }
   },
   "hotcorner": {
     "title": "ホットコーナーとエッジ",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "スタートメニューを表示",
       "scrollToTop": "先頭へスクロール",
       "scrollToBottom": "末尾へスクロール",
-      "disableGesturesForCurrentApp": "現在のアプリをジェスチャー除外に追加"
+      "disableGesturesForCurrentApp": "現在のアプリをジェスチャー除外に追加",
+      "toggleDesktopIcons": "デスクトップアイコンの表示切替"
     },
     "hotkeyHintSingleKey": "単一キー（Delete・Backspace・Enter など）およびショートカットの組み合わせに対応",
     "programRunMode": "起動モード",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "自動高コントラスト",
     "appearanceSection": "Keycap Visual Style & Colors",
     "quickToggleShortcut": "Toggle Keycast Overlay Shortcut",
-    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings"
+    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings",
+    "posTopLeftShort": "左上",
+    "posTopCenterShort": "上中央",
+    "posTopRightShort": "右上",
+    "posMiddleLeft": "左中央",
+    "posCenter": "画面中央",
+    "posMiddleRight": "右中央",
+    "posBottomLeftShort": "左下",
+    "posBottomCenterShort": "下中央",
+    "posBottomRightShort": "右下",
+    "stageTitle9Grid": "キーキャスト 3x3 リアルタイム配置ステージ",
+    "stageSubtitle9Grid": "ミニ画面上の9つのアンカーをクリックすると即座に配置され、デスクトップ上でリアルタイムプレビューを表示します。X/Y微調整とAlt+ドラッグに対応",
+    "offsetXLabel": "水平オフセット",
+    "offsetYLabel": "垂直オフセット",
+    "resetOffset": "オフセットをリセット",
+    "offsetBadge": "オフセット: {{x}}, {{y}} px",
+    "customDragBadge": "カスタム位置 ({{x}}, {{y}})",
+    "snapBackToGrid": "グリッドに戻す",
+    "dragTip": "ヒント: キー表示中に Alt + 左ドラッグで画面上の任意の場所へ自由に移動できます",
+    "positionSwitchedLive": "「{{position}}」へ移動しライブプレビューを表示しました",
+    "offsetUpdatedLive": "キーキャストのオフセットを ({{x}}, {{y}}) px に更新しました",
+    "offsetResetLive": "キーキャストのオフセットをゼロにリセットしました",
+    "animOptSlide": "スライド",
+    "animOptPop": "ポップ",
+    "animOptFade": "フェード",
+    "animOptNone": "なし"
   },
   "quicklook": {
     "emptyTitle": "エクスプローラーでファイルを選び Space キーを押してください",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "プレビューペインを非表示",
     "tipEnableMinimalMode": "シンプルモードを有効化（検索とリストのみ）",
     "tipDisableMinimalMode": "シンプルモードを終了（ツールバーを復元）",
-    "actionPinToScreen": "画面にピン留め"
+    "actionPinToScreen": "画面にピン留め",
+    "modeCenter": "画面中央",
+    "posModeDesc": "カーソル付近、画面中央、前回のドラッグ位置、または固定座標で表示します",
+    "popupWidthTitle": "ポップアップ幅",
+    "popupWidthDesc": "クリップボード履歴ポップアップの幅を設定します（380~2400 px、即時反映）",
+    "popupHeightTitle": "ポップアップ高さ",
+    "popupHeightDesc": "クリップボード履歴ポップアップの高さを設定します（360~1600 px、即時反映）",
+    "lockSizeAndBoundsTitle": "ポップアップサイズを固定（固定モード時は位置も固定）",
+    "lockSizeAndBoundsDesc": "誤ったリサイズやペイン切替による幅変化を防ぎ、ポップアップの縦横サイズを固定します。固定座標モード時は位置移動も禁止します"
   },
   "clipboardPage": {
     "overviewGroup": "永続クリップボード履歴",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "ヒント：{{example}} のような任意の日数オフセットにも対応しています",
     "sampleDateLabel": "現在の日付",
     "sampleNowLabel": "現在の日時",
-    "sampleThxLabel": "クイックお礼"
+    "sampleThxLabel": "クイックお礼",
+    "appScopeAddedToast": "対象アプリを追加しました: {{apps}}",
+    "appScopeAlreadyAddedToast": "これらのアプリは既に一覧に含まれています",
+    "appScopeBadgeExcludeMany": "{{count}} アプリを除外",
+    "appScopeBadgeExcludeOne": "{{app}} を除外",
+    "appScopeBadgeOnlyMany": "{{count}} アプリのみ",
+    "appScopeBadgeOnlyOne": "{{app}} のみ",
+    "appScopeBlacklist": "指定アプリを除外",
+    "appScopeBlacklistTip": "一覧のアプリではこのスニペットを一時停止します。パスワード管理ツール等のグローバル保護は常に最優先です。",
+    "appScopeEmptyHint": "アプリが未登録です。.exe 名を入力するか、実行中アプリまたは画面ウィンドウ選択から追加してください。",
+    "appScopeInputPlaceholder": "プロセス名を入力 (例: wechat.exe, code.exe)...",
+    "appScopePickRunning": "実行中アプリから選択",
+    "appScopePickerTitle": "ルール対象アプリを選択",
+    "appScopeRemoveApp": "アプリ一覧から削除",
+    "appScopeTitle": "適用アプリ範囲",
+    "appScopeTooltipBlacklist": "以下のアプリでは一時停止: {{apps}}",
+    "appScopeTooltipWhitelist": "以下のアプリでのみ有効: {{apps}}",
+    "appScopeWhitelist": "指定アプリのみ",
+    "appScopeWhitelistTip": "ホワイトリストを使うと、同じトリガーでアプリごとに異なる内容を展開でき、グローバル既定ルールより優先されます。",
+    "errDuplicateScopeTrigger": "同じ適用範囲に同一のトリガーが既に存在します。アプリ別に異なる内容を展開するには「指定アプリのみ」で別アプリを指定してください",
+    "errEmptyScopeApps": "対象アプリを1つ以上追加する (例: wechat.exe) か、「すべてのアプリ」に戻してください"
   },
   "backup": {
     "title": "クラウド・同期フォルダ設定バックアップ",
@@ -7511,6 +7578,32 @@
     "todo_0287": "暖陽砂丘",
     "todo_0288": "氷河の朝霧",
     "todo_0289": "夏光飛雲",
+    "todo_0290": "バックアップと AI 要約",
+    "todo_0291": "ローカル Markdown バックアップ",
+    "todo_0292": "全データを Markdown 出力して表示",
+    "todo_0293": "バックアップフォルダを開く",
+    "todo_0294": "AI 週報 / 月報サマリー",
+    "todo_0295": "今週の要約をコピー (Markdown)",
+    "todo_0296": "今月の要約をコピー (Markdown)",
+    "todo_0297": "全データ Markdown をコピー",
+    "todo_0298": "コピー後に DeepSeek / Doubao / ChatGPT へ貼り付けて週報・月報を作成できます",
+    "todo_0299": "To Do バックアップフォルダを開きました",
+    "todo_0300": "To Do バックアップフォルダを開けませんでした",
+    "todo_0301": "今週の To Do 要約 (Markdown) をコピーしました。AI に貼り付けて週報を作成できます",
+    "todo_0302": "今月の To Do 要約 (Markdown) をコピーしました。AI に貼り付けて月報を作成できます",
+    "todo_0303": "全 To Do の Markdown をクリップボードにコピーしました",
+    "todo_0304": "Markdown の出力に失敗しました: {{err}}",
+    "todo_0305": "出力した Markdown バックアップファイルを表示しました",
+    "todo_0306": "出力した Markdown ファイルが見つかりません",
+    "todo_0307": "Markdown をコピー",
+    "todo_0308": "バックアップフォルダと AI 要約出力",
+    "todo_0309": "ローカルデータと Markdown バックアップは現在の To Do データフォルダに安全に保存されます。履歴フォルダを直接開いたり、週次・月次サマリーをコピーして AI レポート作成に活用できます。",
+    "todo_0310": "バックアップフォルダを開く",
+    "todo_0311": "全データ Markdown を出力",
+    "todo_0312": "今週の要約をコピー",
+    "todo_0313": "今月の要約をコピー",
+    "todo_0314": "To Do ストレージの読み込みに失敗しました: {{err}}",
+    "todo_0315": "最新の出力先: {{path}}",
     "quicklook_0001": "システムのネイティブ オーディオ エンコーダは現在、この形式の直接再生をサポートしていません。外部プレーヤーを使用するには「開く」をクリックしてください。",
     "quicklook_0002": "ドキュメント埋め込み画像 ({{count}} 画像)",
     "quicklook_0003": "チェッカーボード",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "移行先フォルダが見つからないかドライブがオフラインです。パスを確認してください。",
     "errGenericInspectFailed": "選択した移行先フォルダは使用できません。別のローカルフォルダを選択してください。",
     "errGenericMigrateFailed": "データフォルダ切替の開始に失敗しました。元データは 100% そのまま保持されています。"
+  },
+  "filterBar": {
+    "trigger": "フィルター",
+    "clearAll": "フィルターを解除",
+    "showAll": "すべて表示",
+    "resolvedAlertEmpty": "この分類の問題はすべて解消されました",
+    "filteredEmpty": "現在の条件に一致する項目はありません",
+    "dimStatus": "状態",
+    "dimDomain": "領域",
+    "dimStarred": "お気に入り",
+    "allDomains": "すべての領域",
+    "allApps": "すべてのアプリ",
+    "starredOnly": "お気に入りのみ",
+    "pendingRestart": "再起動が必要",
+    "loadError": "読み込みエラー",
+    "externalConflict": "外部競合"
   }
 }

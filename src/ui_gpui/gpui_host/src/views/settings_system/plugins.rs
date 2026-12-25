@@ -2,6 +2,9 @@
 // settings_system/plugins.rs — 模块管理与扩展中心工作台 (plugins)
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::rc::Rc;
+
+use crate::filter_bar::{FacetBarMode, FacetDimensionSpec, FacetOptionSpec, FacetTone};
 use super::*;
 
 /// 15 个内置功能模块静态目录元信息（与 C++ plugins.getAll 返回合并，离线亦可完整浏览）
@@ -364,17 +367,63 @@ impl SettingsAppView {
         let total_count = all_rows.len();
         let enabled_count = all_rows.iter().filter(|r| r.enabled).count();
         let disabled_count = total_count.saturating_sub(enabled_count);
-        let any_pending_restart = self.plugins_restart_required
-            || all_rows.iter().any(|r| r.state == "pendingRestart");
+        let pending_restart_count = all_rows.iter().filter(|r| r.state == "pendingRestart").count();
+        let error_count = all_rows
+            .iter()
+            .filter(|r| !r.error_msg.is_empty() || r.state == "error")
+            .count();
+        let any_pending_restart = self.plugins_restart_required || pending_restart_count > 0;
 
-        // QuickLook 8 项场景适配与右键预览入口芯片（fileDialog 默认 true，contextMenuPreview 默认 false）
-        let ql_adapters: [(&str, String, bool); 8] = [
+        let mut plugin_facet_ui = self.build_page_facet_bar(
+            "plugins",
+            vec![FacetDimensionSpec::new(
+                "status",
+                i18n::t_or("filterBar.dimStatus", "状态", "Status"),
+                "all",
+                self.plugins_filter,
+                vec![
+                    FacetOptionSpec::always("all", i18n::tr_zh("全部"), Some(total_count)),
+                    FacetOptionSpec::alert(
+                        "error",
+                        i18n::t_or("filterBar.loadError", "加载异常", "Load error"),
+                        error_count,
+                        FacetTone::Danger,
+                    ),
+                    FacetOptionSpec::alert(
+                        "pending_restart",
+                        i18n::t_or("filterBar.pendingRestart", "待重启", "Restart required"),
+                        pending_restart_count,
+                        FacetTone::Warning,
+                    ),
+                    FacetOptionSpec::when_non_empty("enabled", i18n::tr_zh("已启用"), enabled_count),
+                    FacetOptionSpec::when_non_empty("disabled", i18n::tr_zh("已停用"), disabled_count),
+                ],
+            )],
+            FacetBarMode::ExceptionOnlyWithMenu,
+            BTN_H_STANDARD,
+            pal,
+            cx,
+            Rc::new(|_dim_id, val, this, _window, cx| {
+                this.plugins_filter = match val.as_str() {
+                    "enabled" => "enabled",
+                    "disabled" => "disabled",
+                    "pending_restart" => "pending_restart",
+                    "error" => "error",
+                    _ => "all",
+                };
+                cx.notify();
+            }),
+        );
+
+        // QuickLook 9 项场景适配与右键预览入口芯片（fileDialog 默认 true，contextMenuPreview 默认 false）
+        let ql_adapters: [(&str, String, bool); 9] = [
             ("fileDialog", i18n::tr_zh_str("文件选择对话框"), true),
             ("totalCommander", "Total Commander".to_string(), true),
             ("coodesker", i18n::tr_zh_str("酷呆桌面 (Coodesker)"), true),
             ("oneCommander", "OneCommander".to_string(), true),
             ("arke", "Arke".to_string(), true),
             ("directoryOpus", "Directory Opus 13".to_string(), true),
+            ("xyplorer", "XYplorer".to_string(), true),
             ("desktop360", i18n::t_or_str("", "360 桌面助手", "360 Desktop"), true),
             ("contextMenuPreview", i18n::tr_zh_str("资源管理器右键菜单"), false),
         ];
@@ -391,7 +440,7 @@ impl SettingsAppView {
 
         let mut root = v_flex()
             .gap(px(14.0))
-            // 顶部实时搜索 + 3 态真实计数筛选
+            // 顶部实时搜索 + 极简「筛选」Portal 下拉 + 刷新目录（异常/待重启自动高亮浮现）
             .child(
                 h_dir()
                     .items_center()
@@ -402,70 +451,30 @@ impl SettingsAppView {
                         h_dir()
                             .flex_1()
                             .min_w(px(220.0))
-                            .max_w(px(360.0))
+                            .max_w(px(460.0))
                             .gap(px(6.0))
                             .items_center()
-                            .child(div().flex_1().min_w_0().child(t3k_input(&search_inp, BTN_H_STANDARD).cleanable(true))),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(180.0))
+                                    .child(t3k_input(&search_inp, BTN_H_STANDARD).cleanable(true)),
+                            )
+                            .when_some(plugin_facet_ui.trigger.take(), |bar, el| bar.child(el)),
                     )
                     .child(
-                        h_dir()
-                            .gap(px(8.0))
-                            .items_center()
-                            .flex_wrap()
-                            .child(
-                                segmented_track(pal)
-                                    .child(
-                                        segmented_item(
-                                            "plg-flt-all",
-                                            i18n::tr_zh_fmt_str("全部 ({{count}})", &[("count", &format!("{}", total_count))]),
-                                            self.plugins_filter == "all",
-                                            26.0,
-                                            pal,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.plugins_filter = "all";
-                                            cx.notify();
-                                        })),
-                                    )
-                                    .child(
-                                        segmented_item(
-                                            "plg-flt-en",
-                                            i18n::tr_zh_fmt_str("已启用 ({{enabled_count}})", &[("enabled_count", &format!("{}", enabled_count))]),
-                                            self.plugins_filter == "enabled",
-                                            26.0,
-                                            pal,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.plugins_filter = "enabled";
-                                            cx.notify();
-                                        })),
-                                    )
-                                    .child(
-                                        segmented_item(
-                                            "plg-flt-dis",
-                                            i18n::tr_zh_fmt_str("已停用 ({{count}})", &[("count", &format!("{}", disabled_count))]),
-                                            self.plugins_filter == "disabled",
-                                            26.0,
-                                            pal,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.plugins_filter = "disabled";
-                                            cx.notify();
-                                        })),
-                                    ),
-                            )
-                            .child(
-                                std_button("plg-refresh", i18n::tr_zh_str("刷新目录"), BTN_H_COMPACT)
-                                    .outline()
-                                    .icon(t3k_btn_icon("refresh-cw"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.fetch_domain_for_page("plugins", cx);
-                                        this.toast_text = Some((i18n::tr_zh_str("已重新拉取模块与扩展运行状态"), false));
-                                        cx.notify();
-                                    })),
-                            ),
+                        std_button("plg-refresh", i18n::tr_zh_str("刷新目录"), BTN_H_COMPACT)
+                            .outline()
+                            .icon(t3k_btn_icon("refresh-cw"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fetch_domain_for_page("plugins", cx);
+                                this.toast_text = Some((i18n::tr_zh_str("已重新拉取模块与扩展运行状态"), false));
+                                cx.notify();
+                            })),
                     ),
             )
+            // 按需浮现的异常诊断与当前激活筛选条（常态健康无筛选时 0 像素隐身）
+            .when_some(plugin_facet_ui.signal_strip.take(), |col, el| col.child(el))
             // 待重启提示条
             .when(any_pending_restart, |col| {
                 col.child(
@@ -534,6 +543,8 @@ impl SettingsAppView {
                 .filter(|r| match self.plugins_filter {
                     "enabled" => r.enabled,
                     "disabled" => !r.enabled,
+                    "pending_restart" => r.state == "pendingRestart",
+                    "error" => !r.error_msg.is_empty() || r.state == "error",
                     _ => true,
                 })
                 .filter(|r| {
@@ -1124,18 +1135,22 @@ impl SettingsAppView {
         }
 
         if !matched_any {
-            root = root.child(
-                elevated_card(pal)
-                    .p(px(28.0))
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                            .text_color(pal.text_muted)
-                            .child(i18n::tr_zh_str("未找到符合筛选条件的功能模块或扩展")),
-                    ),
-            );
+            if plugin_facet_ui.plan.active_filter_count > 0 && query.is_empty() {
+                root = root.child(plugin_facet_ui.render_empty_banner(pal));
+            } else {
+                root = root.child(
+                    elevated_card(pal)
+                        .p(px(28.0))
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                .text_color(pal.text_muted)
+                                .child(i18n::tr_zh_str("未找到符合筛选条件的功能模块或扩展")),
+                        ),
+                );
+            }
         }
 
         root

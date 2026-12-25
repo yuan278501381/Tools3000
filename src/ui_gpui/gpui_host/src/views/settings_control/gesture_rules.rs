@@ -2121,6 +2121,8 @@ impl SettingsAppView {
                 );
                 let has_inherited_rows = inherited_section_el.is_some();
 
+                let gst_facet_ui = self.build_gesture_category_facet_bar(&mappings, &cat_specs, pal, cx);
+
                 let rules_table_card = elevated_card(pal)
                     .min_w_0()
                     .overflow_hidden()
@@ -2128,75 +2130,59 @@ impl SettingsAppView {
                     .gap(px(10.0))
                     // 应用专属规则的分层继承概览与来源筛选栏
                     .children(app_inherit_toolbar_el)
-                    // 工具栏：分类筛选 + 搜索框 + （应用规则模式下的录制按钮）
+                    // 工具栏：搜索框 + 极简「筛选」Portal 下拉（9 分类自动裁剪 0 值）+ 导入/导出 + 录制按钮
                     .child(
-                        div()
-                            .flex()
-                            .when(is_narrow, |d| d.flex_col())
-                            .when(!is_narrow, |d| d.flex_row_dir().items_center().justify_between())
-                            .gap(px(8.0))
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.0))
                             .child(
-                                segmented_track(pal).flex_wrap().children(cat_specs.iter().map(|(cid, lbl)| {
-                                    let active = self.gesture_filter_cat == *cid;
-                                    let next_cat = *cid;
-                                    segmented_item(
-                                        SharedString::from(format!("gst-cat-{cid}")),
-                                        lbl.clone(),
-                                        active,
-                                        24.0,
-                                        pal,
-                                    )
-                                    .px(px(8.0))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.gesture_filter_cat = next_cat;
-                                        cx.notify();
-                                    }))
+                                div()
+                                    .flex_1()
+                                    .min_w(px(160.0))
+                                    .child(t3k_input(&gst_search_inp, BTN_H_COMPACT).cleanable(true)),
+                            )
+                            .when_some(gst_facet_ui.trigger, |bar, el| bar.child(el))
+                            .child(
+                                std_button(
+                                    "gst-tbl-import",
+                                    i18n::t_or_str("", "导入", "Import"),
+                                    BTN_H_COMPACT,
+                                )
+                                .outline()
+                                .icon(t3k_btn_icon("download"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.trigger_gesture_import_profile(cx);
                                 })),
                             )
-                            .child(
-                                h_dir()
-                                    .flex_1()
-                                    .min_w(px(150.0))
-                                    .gap(px(6.0))
-                                    .items_center()
-                                    .child(div().flex_1().min_w_0().child(t3k_input(&gst_search_inp, BTN_H_COMPACT).cleanable(true)))
-                                    .child(
-                                        std_button(
-                                            "gst-tbl-import",
-                                            i18n::t_or_str("", "导入", "Import"),
-                                            BTN_H_COMPACT,
-                                        )
-                                        .outline()
-                                        .icon(t3k_btn_icon("download"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.trigger_gesture_import_profile(cx);
+                            .child({
+                                let prof_exp = active_profile_name.clone();
+                                std_button(
+                                    "gst-tbl-export",
+                                    i18n::t_or_str("", "导出", "Export"),
+                                    BTN_H_COMPACT,
+                                )
+                                .outline()
+                                .icon(t3k_btn_icon("upload"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.trigger_gesture_export_profile(prof_exp.clone(), cx);
+                                }))
+                            })
+                            .when(selected_rule_pair.is_some(), |r| {
+                                r.child(
+                                    std_button("gst-toggle-editor-app", i18n::tr_zh_str("录制新手势"), BTN_H_COMPACT)
+                                        .primary()
+                                        .icon(t3k_btn_icon("plus"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_new_gesture_editor(window, cx);
                                         })),
-                                    )
-                                    .child({
-                                        let prof_exp = active_profile_name.clone();
-                                        std_button(
-                                            "gst-tbl-export",
-                                            i18n::t_or_str("", "导出", "Export"),
-                                            BTN_H_COMPACT,
-                                        )
-                                        .outline()
-                                        .icon(t3k_btn_icon("upload"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.trigger_gesture_export_profile(prof_exp.clone(), cx);
-                                        }))
-                                    })
-                                    .when(selected_rule_pair.is_some(), |r| {
-                                        r.child(
-                                            std_button("gst-toggle-editor-app", i18n::tr_zh_str("录制新手势"), BTN_H_COMPACT)
-                                                .primary()
-                                                .icon(t3k_btn_icon("plus"))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.open_new_gesture_editor(window, cx);
-                                                })),
-                                        )
-                                    }),
-                            ),
+                                )
+                            }),
                     )
+                    // 按需浮现当前激活的触发方式可关闭筛选 Chip（常态 0 行噪音）
+                    .when_some(gst_facet_ui.signal_strip, |card, el| card.child(el))
                     // 仅在「摇杆」分类视图下展开：经典鼠标摇杆方案一键套用卡片区（其他分类零噪点）
                     .when(self.gesture_filter_cat == "rocker", |card| {
                         let prof_dis = active_profile_name.clone();

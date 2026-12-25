@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander 文件管理器",
     "quickLookAdapterOneCommanderHint": "在 OneCommander 中选中文件按空格快速预览（重命名或过滤输入时自动放行空格）",
     "quickLookAdapterArke": "Arke 文件管理器",
-    "quickLookAdapterArkeHint": "在 Arke 中选中文件按空格快速预览（基于 Arke 官方集成协议，输入态自动放行）"
+    "quickLookAdapterArkeHint": "在 Arke 中选中文件按空格快速预览（基于 Arke 官方集成协议，输入态自动放行）",
+    "quickLookAdapterXyplorer": "XYplorer 文件管理器",
+    "quickLookAdapterXyplorerHint": "在 XYplorer 中选中文件按空格快速预览（基于官方 WM_COPYDATA 零剪贴板协议，输入态自动放行）"
   },
   "capture": {
     "title": "截屏工具设置",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "静音当前应用",
         "desc": "在屏幕右边缘向左滑动，一键静音或恢复当前应用音量"
+      },
+      "toggleDesktopIcons": {
+        "name": "切换桌面图标",
+        "desc": "在 Windows 桌面空白处左键双击，一键隐藏或显示桌面图标"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "双击空白处显示桌面",
+        "desc": "在 Windows 任务栏空白处左键双击，一键最小化或还原全部窗口"
       }
     },
     "triggerEdgeLeftWheel": "屏幕左边缘 + 滚轮",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "关闭标签页手势策略",
     "closeTabFallbackPolicyDesc": "默认仅透传 Ctrl+W 保障多标签应用安全不误关整窗；选择「智能关闭」后，非多标签普通窗口将直接关闭窗口，单个应用例外也可在「应用规则」中单独覆盖",
     "closeTabPolicyPassthrough": "仅关闭标签页 (Ctrl+W)",
-    "closeTabPolicySmartClose": "智能关闭 (非多标签直关窗口)"
+    "closeTabPolicySmartClose": "智能关闭 (非多标签直关窗口)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "左键双击空白处"
+    }
   },
   "hotcorner": {
     "title": "触发角与贴边",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "显示开始菜单",
       "scrollToTop": "回到顶部",
       "scrollToBottom": "滚动到底部",
-      "disableGesturesForCurrentApp": "将当前应用加入手势免打扰"
+      "disableGesturesForCurrentApp": "将当前应用加入手势免打扰",
+      "toggleDesktopIcons": "切换桌面图标"
     },
     "hotkeyHintSingleKey": "支持单个按键（如 Delete、Backspace、Enter）及任意组合键",
     "programRunMode": "运行模式",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "智能高对比",
     "appearanceSection": "键帽视觉外观与配色",
     "quickToggleShortcut": "快速开启或关闭按键回显快捷键",
-    "quickToggleShortcutDesc": "在录课或演示中途一键切换屏幕按键回显状态"
+    "quickToggleShortcutDesc": "在录课或演示中途一键切换屏幕按键回显状态",
+    "posTopLeftShort": "左上角",
+    "posTopCenterShort": "顶部居中",
+    "posTopRightShort": "右上角",
+    "posMiddleLeft": "左侧居中",
+    "posCenter": "屏幕正中",
+    "posMiddleRight": "右侧居中",
+    "posBottomLeftShort": "左下角",
+    "posBottomCenterShort": "底部居中",
+    "posBottomRightShort": "右下角",
+    "stageTitle9Grid": "按键回显 3×3 九宫格实时定位工作台",
+    "stageSubtitle9Grid": "点击迷你屏幕中任意九宫格锚点即刻重定位并在桌面触发实时按键预览；支持水平与垂直像素偏移精调及 Alt+拖拽自由停靠",
+    "offsetXLabel": "水平偏移",
+    "offsetYLabel": "垂直偏移",
+    "resetOffset": "偏移归零",
+    "offsetBadge": "偏移：{{x}}, {{y}} px",
+    "customDragBadge": "自定义拖拽 ({{x}}, {{y}})",
+    "snapBackToGrid": "吸附回九宫格",
+    "dragTip": "提示：按键胶囊显示时按住 Alt + 鼠标左键可直接拖拽至桌面任意位置",
+    "positionSwitchedLive": "已定位至「{{position}}」并触发桌面实时预览",
+    "offsetUpdatedLive": "已将按键回显偏移更新为 ({{x}}, {{y}}) px",
+    "offsetResetLive": "已将按键回显偏移归零",
+    "animOptSlide": "阻尼滑入",
+    "animOptPop": "气泡弹出",
+    "animOptFade": "柔和淡入",
+    "animOptNone": "无动效"
   },
   "quicklook": {
     "emptyTitle": "在资源管理器中选中文件并按空格键",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "隐藏预览面板",
     "tipEnableMinimalMode": "开启简洁模式（仅保留搜索与列表）",
     "tipDisableMinimalMode": "退出简洁模式（恢复完整工具栏）",
-    "actionPinToScreen": "屏幕贴图"
+    "actionPinToScreen": "屏幕贴图",
+    "modeCenter": "屏幕居中",
+    "posModeDesc": "跟随光标弹出、屏幕居中、记住上次拖拽位置或固定绝对坐标",
+    "popupWidthTitle": "面板弹出宽度",
+    "popupWidthDesc": "设定历史剪贴板弹窗宽度（380~2400 px），修改后立即生效",
+    "popupHeightTitle": "面板弹出高度",
+    "popupHeightDesc": "设定历史剪贴板弹窗高度（360~1600 px），修改后立即生效",
+    "lockSizeAndBoundsTitle": "固定弹窗尺寸（固定模式同步锁位置）",
+    "lockSizeAndBoundsDesc": "保持弹窗宽高严格固定，防止误拉缩放或切栏变宽；固定坐标模式下同时禁止拖移位置"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪贴板历史",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "支持手写任意天数偏移，例如 {{example}}",
     "sampleDateLabel": "当前日期",
     "sampleNowLabel": "当前日期与时间",
-    "sampleThxLabel": "快捷致谢"
+    "sampleThxLabel": "快捷致谢",
+    "appScopeAddedToast": "已添加生效应用：{{apps}}",
+    "appScopeAlreadyAddedToast": "这些应用已在列表中",
+    "appScopeBadgeExcludeMany": "排除 {{count}} 个应用",
+    "appScopeBadgeExcludeOne": "排除 {{app}}",
+    "appScopeBadgeOnlyMany": "仅 {{count}} 个应用",
+    "appScopeBadgeOnlyOne": "仅 {{app}}",
+    "appScopeBlacklist": "排除指定应用",
+    "appScopeBlacklistTip": "在已列出的应用中暂停本条短语；全局密码管理器等敏感应用保护始终保持最高优先级。",
+    "appScopeEmptyHint": "暂未添加应用；可手动输入 .exe 进程名、从运行中应用挑选，或使用屏幕准星抓窗。",
+    "appScopeInputPlaceholder": "输入进程名（如 wechat.exe、code.exe）...",
+    "appScopePickRunning": "从运行中应用选择",
+    "appScopePickerTitle": "选择规则生效应用",
+    "appScopeRemoveApp": "移出应用列表",
+    "appScopeTitle": "生效应用范围",
+    "appScopeTooltipBlacklist": "在以下应用暂停生效：{{apps}}",
+    "appScopeTooltipWhitelist": "仅在以下应用生效：{{apps}}",
+    "appScopeWhitelist": "仅指定应用",
+    "appScopeWhitelistTip": "白名单可为同一触发词在不同应用配置不同内容，并自动优先覆盖全局默认规则。",
+    "errDuplicateScopeTrigger": "同一生效应用范围下已存在相同触发词；若需按应用区分不同展开内容，请切换为「仅指定应用」并选择不同软件",
+    "errEmptyScopeApps": "请至少添加一个目标应用进程（如 wechat.exe），或切回「全部应用」"
   },
   "backup": {
     "title": "云端与同步盘配置备份",
@@ -7511,6 +7578,32 @@
     "todo_0287": "暖阳沙丘",
     "todo_0288": "冰川晨雾",
     "todo_0289": "霞光绯云",
+    "todo_0290": "备份与 AI 总结",
+    "todo_0291": "本地 Markdown 备份",
+    "todo_0292": "导出全库 Markdown 并定位文件",
+    "todo_0293": "一键打开备份目录",
+    "todo_0294": "AI 周报 / 月报总结",
+    "todo_0295": "复制本周总结 (Markdown)",
+    "todo_0296": "复制本月总结 (Markdown)",
+    "todo_0297": "复制全库 Markdown",
+    "todo_0298": "复制后可直接粘贴给 DeepSeek / 豆包 / ChatGPT 生成周报或月报",
+    "todo_0299": "已打开待办备份目录",
+    "todo_0300": "打开待办备份目录失败",
+    "todo_0301": "已复制本周待办总结 (Markdown)，可直接粘贴给 AI 生成周报",
+    "todo_0302": "已复制本月待办总结 (Markdown)，可直接粘贴给 AI 生成月报",
+    "todo_0303": "已复制全库待办 Markdown 到剪贴板",
+    "todo_0304": "导出 Markdown 失败：{{err}}",
+    "todo_0305": "已定位导出的 Markdown 备份文件",
+    "todo_0306": "导出的 Markdown 文件已不存在",
+    "todo_0307": "复制 Markdown",
+    "todo_0308": "备份目录与 AI 总结导出",
+    "todo_0309": "本地数据与 Markdown 备份均安全存放在当前待办数据目录，可一键跳转拿取历史文件，或直接复制结构化周/月总结交给 AI 生成工作汇报。",
+    "todo_0310": "打开备份目录",
+    "todo_0311": "导出全库 Markdown",
+    "todo_0312": "复制本周总结",
+    "todo_0313": "复制本月总结",
+    "todo_0314": "读取待办存储失败：{{err}}",
+    "todo_0315": "最近已导出：{{path}}",
     "quicklook_0001": "系统原生音频编码器暂不支持直接播放该格式，请点击「打开」使用外部播放器",
     "quicklook_0002": "文档内嵌图像 ({{count}} 张)",
     "quicklook_0003": "棋盘格",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "未找到目标目录或目标磁盘已离线，请确认路径可用",
     "errGenericInspectFailed": "目标目录不可用，请选择其他本地文件夹",
     "errGenericMigrateFailed": "启动数据目录切换失败，原数据 100% 保留不受影响"
+  },
+  "filterBar": {
+    "trigger": "筛选",
+    "clearAll": "清除筛选",
+    "showAll": "查看全部",
+    "resolvedAlertEmpty": "该类异常已全部处理完成",
+    "filteredEmpty": "当前筛选条件下暂无匹配项",
+    "dimStatus": "状态",
+    "dimDomain": "功能域",
+    "dimStarred": "收藏",
+    "allDomains": "全部功能域",
+    "allApps": "全部应用",
+    "starredOnly": "仅收藏",
+    "pendingRestart": "待重启",
+    "loadError": "加载异常",
+    "externalConflict": "外部冲突"
   }
 }

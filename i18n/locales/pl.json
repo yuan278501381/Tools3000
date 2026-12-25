@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Naciśnij Spację na plikach w OneCommander dla szybkiego podglądu (automatycznie ustępuje przy zmianie nazwy/filtrowaniu)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Naciśnij Spację na plikach w Arke dla szybkiego podglądu przez natywne API Arke"
+    "quickLookAdapterArkeHint": "Naciśnij Spację na plikach w Arke dla szybkiego podglądu przez natywne API Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Naciśnij Spację na zaznaczonych plikach w XYplorer, aby wyświetlić podgląd przez natywny protokół WM_COPYDATA (bez użycia schowka)"
   },
   "capture": {
     "title": "Ustawienia zrzutów ekranu",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Wycisz aktywną aplikację",
         "desc": "Przesuń w lewo od prawej krawędzi ekranu, aby wyciszyć lub wyłączyć wyciszenie aktywnej aplikacji"
+      },
+      "toggleDesktopIcons": {
+        "name": "Przełącz ikony pulpitu",
+        "desc": "Kliknij dwukrotnie lewym przyciskiem pusty obszar pulpitu Windows, aby ukryć lub pokazać ikony"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Pokaż pulpit (dwuklik)",
+        "desc": "Kliknij dwukrotnie lewym przyciskiem pusty obszar paska zadań Windows, aby pokazać lub przywrócić pulpit"
       }
     },
     "triggerEdgeLeftWheel": "Lewa krawędź ekranu + kółko",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "Zasada gestu zamykania karty",
     "closeTabFallbackPolicyDesc": "Domyślnie bezpiecznie przekazuje tylko Ctrl+W, aby aplikacje z kartami nie zamykały całego okna; Inteligentne zamykanie zamyka bezpośrednio okna bez kart, a wyjątki dla pojedynczych aplikacji można nadpisać w Regułach aplikacji",
     "closeTabPolicyPassthrough": "Zamknij tylko kartę (Ctrl+W)",
-    "closeTabPolicySmartClose": "Inteligentne zamykanie (zamykaj okna bez kart)"
+    "closeTabPolicySmartClose": "Inteligentne zamykanie (zamykaj okna bez kart)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Dwuklik w pustym miejscu"
+    }
   },
   "hotcorner": {
     "title": "Aktywne narożniki i krawędzie",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "Pokaż menu Start",
       "scrollToTop": "Przewiń na górę",
       "scrollToBottom": "Przewiń na dół",
-      "disableGesturesForCurrentApp": "Dodaj bieżącą aplikację do wykluczeń gestów"
+      "disableGesturesForCurrentApp": "Dodaj bieżącą aplikację do wykluczeń gestów",
+      "toggleDesktopIcons": "Przełącz ikony pulpitu"
     },
     "hotkeyHintSingleKey": "Obsługuje pojedyncze klawisze (np. Delete, Backspace, Enter) i kombinacje klawiszy",
     "programRunMode": "Tryb uruchamiania",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "Inteligentny kontrast",
     "appearanceSection": "Wygląd i kolory klawiszy",
     "quickToggleShortcut": "Skrót klawiszowy przełączania nakładki",
-    "quickToggleShortcutDesc": "Szybko włączaj lub ukrywaj podgląd klawiszy na ekranie podczas prezentacji i nagrywania"
+    "quickToggleShortcutDesc": "Szybko włączaj lub ukrywaj podgląd klawiszy na ekranie podczas prezentacji i nagrywania",
+    "posTopLeftShort": "Góra lewo",
+    "posTopCenterShort": "Góra środek",
+    "posTopRightShort": "Góra prawo",
+    "posMiddleLeft": "Środek lewo",
+    "posCenter": "Środek",
+    "posMiddleRight": "Środek prawo",
+    "posBottomLeftShort": "Dół lewo",
+    "posBottomCenterShort": "Dół środek",
+    "posBottomRightShort": "Dół prawo",
+    "stageTitle9Grid": "Siatka 3x3 pozycjonowania Keycast na żywo",
+    "stageSubtitle9Grid": "Kliknij dowolny z 9 punktów na minimonitorze, aby natychmiast zmienić pozycję z podglądem na pulpicie; obsługuje korektę X/Y oraz Alt+przeciąganie",
+    "offsetXLabel": "Przesunięcie X",
+    "offsetYLabel": "Przesunięcie Y",
+    "resetOffset": "Zeruj przesunięcie",
+    "offsetBadge": "Przesunięcie: {{x}}, {{y}} px",
+    "customDragBadge": "Pozycja ręczna ({{x}}, {{y}})",
+    "snapBackToGrid": "Wyrównaj do siatki",
+    "dragTip": "Wskazówka: przytrzymaj Alt i przeciągnij widoczną kapsułę klawiszy LPM w dowolne miejsce ekranu",
+    "positionSwitchedLive": "Przeniesiono Keycast do „{{position}}” z podglądem na żywo",
+    "offsetUpdatedLive": "Zaktualizowano przesunięcie Keycast do ({{x}}, {{y}}) px",
+    "offsetResetLive": "Wyzerowano przesunięcie Keycast",
+    "animOptSlide": "Wysunięcie",
+    "animOptPop": "Wyskoczenie",
+    "animOptFade": "Zanikanie",
+    "animOptNone": "Brak"
   },
   "quicklook": {
     "emptyTitle": "Wybierz plik w Eksploratorze plików i naciśnij Spację",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "Ukryj panel podglądu",
     "tipEnableMinimalMode": "Włącz tryb minimalistyczny (tylko wyszukiwanie i lista)",
     "tipDisableMinimalMode": "Wyłącz tryb minimalistyczny (przywróć pasek)",
-    "actionPinToScreen": "Przypnij do ekranu"
+    "actionPinToScreen": "Przypnij do ekranu",
+    "modeCenter": "Wyśrodkuj",
+    "posModeDesc": "Otwieraj przy kursorze, na środku ekranu, w ostatniej pozycji lub w stałych współrzędnych",
+    "popupWidthTitle": "Szerokość okna",
+    "popupWidthDesc": "Ustaw szerokość okna schowka (380-2400 px); działa natychmiast",
+    "popupHeightTitle": "Wysokość okna",
+    "popupHeightDesc": "Ustaw wysokość okna schowka (360-1600 px); działa natychmiast",
+    "lockSizeAndBoundsTitle": "Zablokuj rozmiar okna (w trybie Stałym też pozycję)",
+    "lockSizeAndBoundsDesc": "Utrzymuje stałą szerokość i wysokość okna mimo przypadkowej zmiany rozmiaru lub przełączania panelu; w trybie Stałym blokuje też przesuwanie"
   },
   "clipboardPage": {
     "overviewGroup": "Trwała historia Schowka",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "Wskazówka: obsługiwane są również dowolne przesunięcia dni, np. {{example}}",
     "sampleDateLabel": "Bieżąca data",
     "sampleNowLabel": "Bieżąca data i godzina",
-    "sampleThxLabel": "Szybkie podziękowanie"
+    "sampleThxLabel": "Szybkie podziękowanie",
+    "appScopeAddedToast": "Dodano aplikacje docelowe: {{apps}}",
+    "appScopeAlreadyAddedToast": "Te aplikacje są już na liście",
+    "appScopeBadgeExcludeMany": "Z wyjątkiem {{count}} aplikacji",
+    "appScopeBadgeExcludeOne": "Z wyjątkiem {{app}}",
+    "appScopeBadgeOnlyMany": "Tylko {{count}} aplikacje",
+    "appScopeBadgeOnlyOne": "Tylko {{app}}",
+    "appScopeBlacklist": "Wyklucz aplikacje",
+    "appScopeBlacklistTip": "Wstrzymuje ten skrót w podanych aplikacjach; globalna ochrona menedżerów haseł zawsze ma najwyższy priorytet.",
+    "appScopeEmptyHint": "Nie dodano jeszcze aplikacji. Wpisz nazwę .exe, wybierz uruchomioną aplikację lub użyj celownika okna na ekranie.",
+    "appScopeInputPlaceholder": "Wpisz nazwę procesu (np. wechat.exe, code.exe)...",
+    "appScopePickRunning": "Wybierz uruchomioną aplikację",
+    "appScopePickerTitle": "Wybierz docelową aplikację reguły",
+    "appScopeRemoveApp": "Usuń z listy aplikacji",
+    "appScopeTitle": "Zakres aplikacji",
+    "appScopeTooltipBlacklist": "Wstrzymane w: {{apps}}",
+    "appScopeTooltipWhitelist": "Aktywne tylko w: {{apps}}",
+    "appScopeWhitelist": "Tylko wybrane aplikacje",
+    "appScopeWhitelistTip": "Biała lista pozwala temu samemu skrótowi rozwijać różne treści w różnych aplikacjach i nadpisuje reguły globalne.",
+    "errDuplicateScopeTrigger": "Ten wyzwalacz już istnieje w tym samym zakresie. Użyj opcji „Tylko wybrane aplikacje” z różnymi aplikacjami.",
+    "errEmptyScopeApps": "Dodaj co najmniej jedną aplikację docelową (np. wechat.exe) lub wróć do Wszystkie aplikacje"
   },
   "backup": {
     "title": "Kopia zapasowa w chmurze i folderze synchronizacji",
@@ -7511,6 +7578,32 @@
     "todo_0287": "Wydma Nuanyang",
     "todo_0288": "poranna mgła lodowcowa",
     "todo_0289": "Xiaguang Feiyun",
+    "todo_0290": "Kopia zapasowa i podsumowanie AI",
+    "todo_0291": "Lokalna kopia Markdown",
+    "todo_0292": "Eksportuj pełny Markdown i pokaż plik",
+    "todo_0293": "Otwórz folder kopii zapasowych",
+    "todo_0294": "Podsumowanie tygodniowe / miesięczne AI",
+    "todo_0295": "Kopiuj podsumowanie tygodnia (Markdown)",
+    "todo_0296": "Kopiuj podsumowanie miesiąca (Markdown)",
+    "todo_0297": "Kopiuj cały Markdown",
+    "todo_0298": "Wklej bezpośrednio do DeepSeek, Doubao lub ChatGPT, aby wygenerować raport tygodniowy lub miesięczny",
+    "todo_0299": "Otwarto folder kopii zapasowych zadań",
+    "todo_0300": "Nie udało się otworzyć folderu kopii zapasowych zadań",
+    "todo_0301": "Skopiowano podsumowanie tygodnia (Markdown); wklej je do AI, aby utworzyć raport tygodniowy",
+    "todo_0302": "Skopiowano podsumowanie miesiąca (Markdown); wklej je do AI, aby utworzyć raport miesięczny",
+    "todo_0303": "Skopiowano pełny Markdown zadań do schowka",
+    "todo_0304": "Błąd eksportu Markdown: {{err}}",
+    "todo_0305": "Wskazano wyeksportowany plik Markdown",
+    "todo_0306": "Wyeksportowany plik Markdown już nie istnieje",
+    "todo_0307": "Kopiuj Markdown",
+    "todo_0308": "Folder kopii i eksport podsumowań AI",
+    "todo_0309": "Lokalne dane i kopie Markdown są bezpiecznie przechowywane w aktywnym katalogu zadań. Otwieraj starsze pliki jednym kliknięciem lub kopiuj podsumowania tygodniowe i miesięczne dla AI.",
+    "todo_0310": "Otwórz folder kopii",
+    "todo_0311": "Eksportuj pełny Markdown",
+    "todo_0312": "Kopiuj podsumowanie tygodnia",
+    "todo_0313": "Kopiuj podsumowanie miesiąca",
+    "todo_0314": "Nie udało się odczytać magazynu zadań: {{err}}",
+    "todo_0315": "Ostatni eksport: {{path}}",
     "quicklook_0001": "Natomiast natywny kodek audio systemu obecnie nie obsługuje bezpośredniego odtwarzania tego formatu. Kliknij „Otwórz”, aby użyć zewnętrznego odtwarzacza.",
     "quicklook_0002": "Osadzone obrazy w dokumencie (obrazy {{count}})",
     "quicklook_0003": "Szachownica",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "Nie znaleziono katalogu docelowego lub dysk jest offline. Sprawdź dostępność ścieżki.",
     "errGenericInspectFailed": "Katalog docelowy jest niedostępny. Wybierz inny folder lokalny.",
     "errGenericMigrateFailed": "Nie udało się rozpocząć zmiany katalogu danych. Oryginalne dane pozostają w 100% zachowane."
+  },
+  "filterBar": {
+    "trigger": "Filtruj",
+    "clearAll": "Wyczyść filtry",
+    "showAll": "Pokaż wszystko",
+    "resolvedAlertEmpty": "Wszystkie problemy w tym filtrze zostały rozwiązane",
+    "filteredEmpty": "Brak elementów pasujących do bieżących filtrów",
+    "dimStatus": "Status",
+    "dimDomain": "Obszar",
+    "dimStarred": "Ulubione",
+    "allDomains": "Wszystkie obszary",
+    "allApps": "Wszystkie aplikacje",
+    "starredOnly": "Tylko ulubione",
+    "pendingRestart": "Wymagany restart",
+    "loadError": "Błąd ładowania",
+    "externalConflict": "Konflikt zewnętrzny"
   }
 }

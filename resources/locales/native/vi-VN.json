@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "Kiểm tra khóa tệp",
   "Inspect File Locks (Tools3000)": "Kiểm tra khóa tệp (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "Hình mờ ảnh chụp màn hình toàn cục: BẬT (áp dụng cho mọi ảnh chụp sau này)",
-  "Global Screenshot Watermark: OFF": "Hình mờ ảnh chụp màn hình toàn cục: TẮT"
+  "Global Screenshot Watermark: OFF": "Hình mờ ảnh chụp màn hình toàn cục: TẮT",
+  "Toggle Desktop Icons": "Ẩn/hiện biểu tượng màn hình nền",
+  "Double-click empty desktop space to hide or show desktop icons": "Nhấp đúp chuột trái vào khoảng trống trên màn hình nền Windows để ẩn hoặc hiện các biểu tượng",
+  "Show Desktop (Double-Click)": "Hiển thị màn hình nền (nhấp đúp)",
+  "Double-click empty taskbar space to show or restore desktop": "Nhấp đúp chuột trái vào khoảng trống trên thanh tác vụ Windows để thu nhỏ hoặc khôi phục tất cả cửa sổ"
 }

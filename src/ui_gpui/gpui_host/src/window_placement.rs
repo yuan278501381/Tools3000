@@ -20,9 +20,13 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 use tools3000_design_tokens::ui_scale::clamp_user_scale;
 use tools3000_win32_shell::{
-    apply_window_rect_two_stage, force_hide_hwnd, resize_frame_thickness_for_dpi, window_dpi_scale,
+    apply_window_rect_two_stage, clamp_maximized_windowpos_rect, force_hide_hwnd,
+    query_desired_maximized_outer_rect, query_primary_monitor_work_origin,
+    resize_frame_thickness_for_dpi, should_heal_shrunken_maximized_window,
+    update_window_normal_placement_silently, window_dpi_scale, workspace_rect_to_screen_rect,
+    PhysicalRect,
 };
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, IsWindow, IsWindowVisible, ShowWindowAsync,
 };
@@ -50,6 +54,206 @@ pub const DEFAULT_TRANSLATOR_WIDTH_DIP: f32 = 680.0;
 pub const DEFAULT_TRANSLATOR_HEIGHT_DIP: f32 = 720.0;
 pub const MIN_TRANSLATOR_WIDTH_DIP: f32 = 460.0;
 pub const MIN_TRANSLATOR_HEIGHT_DIP: f32 = 480.0;
+/// 最大化保存防全屏污染阈值（%）：当 `GetWindowPlacement().rcNormalPosition` 宽高均 >= 工作区 98% 时视为疑似全屏污染
+const MAXIMIZED_NORMAL_RECT_POLLUTION_PERCENT: i32 = 98;
+
+/// 纯函数输入：窗口复显时的 Win32 实况与目标几何（用于 4 象限恢复策略裁决）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowRestoreDecisionInput {
+    pub current_is_zoomed: bool,
+    pub current_is_visible: bool,
+    pub same_monitor: bool,
+    pub target_maximized: bool,
+    pub normal_rect: PhysicalRect,
+    pub current_window_rect: Option<PhysicalRect>,
+    pub desired_maximized_outer: Option<PhysicalRect>,
+}
+
+/// 纯函数输出：窗口复显落位执行计划（彻底封死对 `WS_MAXIMIZE` 窗口施加非最大化 `SetWindowPos` 缩框）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowRestorePlan {
+    /// 未最大化 -> 非最大化：直接两阶段落位至目标非最大化外框
+    ApplyNormalRect { normal_rect: PhysicalRect },
+    /// 已最大化 -> 非最大化：静默更新 `rcNormalPosition`，严禁在 `WS_MAXIMIZE` 清除前调用 `SetWindowPos` 缩框；
+    /// 窗口当前可见时异步 `SW_RESTORE`，隐藏时交由后续 `reveal` 的 `force_foreground_window(SW_RESTORE)` 一次性还原显现
+    RestoreFromMaximized {
+        normal_rect: PhysicalRect,
+        async_restore_now: bool,
+    },
+    /// 未最大化 -> 最大化：先在非最大化态两阶段落位至目标显示器 `normal_rect`（切好目标显示器/DPI 与还原位置），
+    /// 再由后续 `reveal` 干净执行 `SW_SHOWMAXIMIZED` 铺满目标屏
+    StageNormalRectBeforeMaximize { normal_rect: PhysicalRect },
+    /// 已最大化且同屏、当前外框已与目标最大化外框对齐：仅静默校准 `rcNormalPosition`，零多余 `SetWindowPos` 抖动
+    KeepMaximizedSameMonitor { normal_rect: PhysicalRect },
+    /// 已最大化但跨屏迁移，或同屏当前外框存在缩偏/溢出漂移：直接以目标显示器的完整 `maximized_outer_rect`
+    /// 两阶段对齐外框（绝不传 `normal_rect`！），同时静默校准 `rcNormalPosition` 供日后点击还原使用
+    AlignMaximizedOuterRect {
+        normal_rect: PhysicalRect,
+        maximized_outer_rect: PhysicalRect,
+    },
+}
+
+/// 纯函数（Issue #525 源头根治）：4 象限窗口复显几何决策器，搜索窗 / 设置中心 / 独立翻译窗共用单一事实源。
+///
+/// 铁律：只要 `current_is_zoomed == true`，无论同屏还是跨屏、继续最大化还是还原非最大化，
+/// **绝不允许**生成向 `SetWindowPos` 传入非最大化 `normal_rect` 的计划！
+pub fn decide_window_restore_plan(input: WindowRestoreDecisionInput) -> WindowRestorePlan {
+    if !input.target_maximized {
+        if input.current_is_zoomed {
+            return WindowRestorePlan::RestoreFromMaximized {
+                normal_rect: input.normal_rect,
+                async_restore_now: input.current_is_visible,
+            };
+        }
+        return WindowRestorePlan::ApplyNormalRect {
+            normal_rect: input.normal_rect,
+        };
+    }
+
+    if !input.current_is_zoomed {
+        return WindowRestorePlan::StageNormalRectBeforeMaximize {
+            normal_rect: input.normal_rect,
+        };
+    }
+
+    if let Some(desired_outer) = input.desired_maximized_outer {
+        if !input.same_monitor {
+            return WindowRestorePlan::AlignMaximizedOuterRect {
+                normal_rect: input.normal_rect,
+                maximized_outer_rect: desired_outer,
+            };
+        }
+        let needs_align = match input.current_window_rect {
+            Some(cur) => {
+                should_heal_shrunken_maximized_window(cur, desired_outer)
+                    || clamp_maximized_windowpos_rect(cur, desired_outer).is_some()
+            }
+            None => true,
+        };
+        if needs_align {
+            return WindowRestorePlan::AlignMaximizedOuterRect {
+                normal_rect: input.normal_rect,
+                maximized_outer_rect: desired_outer,
+            };
+        }
+    }
+
+    WindowRestorePlan::KeepMaximizedSameMonitor {
+        normal_rect: input.normal_rect,
+    }
+}
+
+/// 纯函数输入：窗口持久化快照计算参数（支持最大化防全屏尺寸污染与跨屏混合 DPI 还原尺寸保真）
+#[derive(Debug, Clone)]
+pub struct SavedPlacementSnapshotInput<'a> {
+    pub maximized: bool,
+    /// 非最大化态为 `GetWindowRect`；最大化态为经主屏工作区原点转换回屏幕坐标的 `rcNormalPosition`（`None` 表示读取失败）
+    pub normal_screen_rect: Option<PhysicalRect>,
+    /// `normal_screen_rect` 所属显示器的设备名、工作区与 DPI 缩放倍率
+    pub normal_monitor_device: &'a str,
+    pub normal_work_rect: PhysicalRect,
+    pub normal_scale: f64,
+    /// 当前窗口实际所在显示器设备名
+    pub current_monitor_device: &'a str,
+    pub default_w_dip: f32,
+    pub default_h_dip: f32,
+    pub min_w_dip: f64,
+    pub min_h_dip: f64,
+    pub existing_saved: Option<&'a SearchWindowPlacement>,
+}
+
+/// 纯函数：根据窗口当前实况与历史记录计算安全持久化结构，杜绝最大化一次就将非最大化还原尺寸污染为全屏。
+pub fn compute_saved_window_placement(
+    input: SavedPlacementSnapshotInput<'_>,
+) -> Option<SearchWindowPlacement> {
+    let eff_scale = if input.normal_scale.is_finite() && input.normal_scale >= 1.0 {
+        input.normal_scale.clamp(1.0, 4.0)
+    } else {
+        1.0
+    };
+    let work_w = input.normal_work_rect.width().max(1);
+    let work_h = input.normal_work_rect.height().max(1);
+
+    let valid_normal = input.normal_screen_rect.filter(|rc| {
+        let w = rc.width();
+        let h = rc.height();
+        if w < 320 || h < 220 {
+            return false;
+        }
+        if input.maximized {
+            let looks_fullscreen_polluted =
+                w >= (work_w * MAXIMIZED_NORMAL_RECT_POLLUTION_PERCENT) / 100
+                    && h >= (work_h * MAXIMIZED_NORMAL_RECT_POLLUTION_PERCENT) / 100;
+            !looks_fullscreen_polluted
+        } else {
+            true
+        }
+    });
+
+    if let Some(rc) = valid_normal {
+        let phys_w = rc.width();
+        let phys_h = rc.height();
+        let width_dip = (phys_w as f64 / eff_scale).clamp(input.min_w_dip, 2400.0) as f32;
+        let height_dip = (phys_h as f64 / eff_scale).clamp(input.min_h_dip, 1600.0) as f32;
+        let slack_x = (work_w - phys_w).max(1) as f64;
+        let slack_y = (work_h - phys_h).max(1) as f64;
+        let rel_x =
+            (((rc.left - input.normal_work_rect.left) as f64) / slack_x).clamp(0.0, 1.0) as f32;
+        let rel_y =
+            (((rc.top - input.normal_work_rect.top) as f64) / slack_y).clamp(0.0, 1.0) as f32;
+        let same_as_current = !input.current_monitor_device.is_empty()
+            && input.normal_monitor_device == input.current_monitor_device;
+
+        return Some(SearchWindowPlacement {
+            version: 1,
+            width_dip: (width_dip * 2.0).round() / 2.0,
+            height_dip: (height_dip * 2.0).round() / 2.0,
+            rel_x,
+            rel_y,
+            last_monitor_device: input.current_monitor_device.to_string(),
+            abs_left_px: if same_as_current { rc.left } else { 0 },
+            abs_top_px: if same_as_current { rc.top } else { 0 },
+            has_abs_pos: same_as_current,
+            maximized: input.maximized,
+        });
+    }
+
+    if !input.maximized {
+        return None;
+    }
+
+    // 最大化态下若 `rcNormalPosition` 缺失或已被全屏尺寸污染，优先保留历史合法还原尺寸，
+    // 若无历史记录则回退默认还原尺寸，严禁将全屏外框写入 `width_dip / height_dip`！
+    if let Some(prev) = input.existing_saved {
+        let same_monitor = !input.current_monitor_device.is_empty()
+            && prev.last_monitor_device == input.current_monitor_device;
+        return Some(SearchWindowPlacement {
+            version: 1,
+            width_dip: prev.width_dip.clamp(input.min_w_dip as f32, 2400.0),
+            height_dip: prev.height_dip.clamp(input.min_h_dip as f32, 1600.0),
+            rel_x: prev.rel_x.clamp(0.0, 1.0),
+            rel_y: prev.rel_y.clamp(0.0, 1.0),
+            last_monitor_device: input.current_monitor_device.to_string(),
+            abs_left_px: if same_monitor { prev.abs_left_px } else { 0 },
+            abs_top_px: if same_monitor { prev.abs_top_px } else { 0 },
+            has_abs_pos: same_monitor && prev.has_abs_pos,
+            maximized: true,
+        });
+    }
+
+    Some(SearchWindowPlacement {
+        version: 1,
+        width_dip: input.default_w_dip.clamp(input.min_w_dip as f32, 2400.0),
+        height_dip: input.default_h_dip.clamp(input.min_h_dip as f32, 1600.0),
+        rel_x: 0.5,
+        rel_y: 0.30,
+        last_monitor_device: input.current_monitor_device.to_string(),
+        abs_left_px: 0,
+        abs_top_px: 0,
+        has_abs_pos: false,
+        maximized: true,
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -446,6 +650,93 @@ fn build_remembered_window_options(
     }
 }
 
+/// 统一复显落位执行引擎（搜索窗 / 设置中心 / 独立翻译工作台唯一事实源）：
+/// 严格按 `decide_window_restore_plan` 4 象限执行，100% 杜绝向 `WS_MAXIMIZE` 窗口下发非最大化 `SetWindowPos` 缩框。
+unsafe fn apply_restored_window_placement(
+    hwnd: HWND,
+    target_hmon: windows::Win32::Graphics::Gdi::HMONITOR,
+    normal_rect: PhysicalRect,
+    target_maximized: bool,
+) {
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SW_RESTORE};
+
+    let current_is_zoomed = IsZoomed(hwnd).as_bool();
+    let current_is_visible = IsWindowVisible(hwnd).as_bool();
+    let current_hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let same_monitor = !current_hmon.0.is_null() && current_hmon == target_hmon;
+    let mut cur_rc = RECT::default();
+    let current_window_rect = if GetWindowRect(hwnd, &mut cur_rc).is_ok() {
+        Some(PhysicalRect::from(cur_rc))
+    } else {
+        None
+    };
+    let desired_maximized_outer = query_desired_maximized_outer_rect(hwnd, target_hmon);
+
+    let plan = decide_window_restore_plan(WindowRestoreDecisionInput {
+        current_is_zoomed,
+        current_is_visible,
+        same_monitor,
+        target_maximized,
+        normal_rect,
+        current_window_rect,
+        desired_maximized_outer,
+    });
+
+    match plan {
+        WindowRestorePlan::ApplyNormalRect { normal_rect } => {
+            apply_window_rect_two_stage(
+                hwnd,
+                normal_rect.left,
+                normal_rect.top,
+                normal_rect.width(),
+                normal_rect.height(),
+                false,
+                true,
+            );
+        }
+        WindowRestorePlan::RestoreFromMaximized {
+            normal_rect,
+            async_restore_now,
+        } => {
+            let _ = update_window_normal_placement_silently(hwnd, normal_rect);
+            if async_restore_now {
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            }
+        }
+        WindowRestorePlan::StageNormalRectBeforeMaximize { normal_rect } => {
+            apply_window_rect_two_stage(
+                hwnd,
+                normal_rect.left,
+                normal_rect.top,
+                normal_rect.width(),
+                normal_rect.height(),
+                false,
+                true,
+            );
+            let _ = update_window_normal_placement_silently(hwnd, normal_rect);
+        }
+        WindowRestorePlan::KeepMaximizedSameMonitor { normal_rect } => {
+            let _ = update_window_normal_placement_silently(hwnd, normal_rect);
+        }
+        WindowRestorePlan::AlignMaximizedOuterRect {
+            normal_rect,
+            maximized_outer_rect,
+        } => {
+            let _ = update_window_normal_placement_silently(hwnd, normal_rect);
+            apply_window_rect_two_stage(
+                hwnd,
+                maximized_outer_rect.left,
+                maximized_outer_rect.top,
+                maximized_outer_rect.width(),
+                maximized_outer_rect.height(),
+                false,
+                true,
+            );
+        }
+    }
+}
+
 fn restore_named_window_placement_and_check_maximized(
     expected_title: &str,
     file_name: &str,
@@ -456,7 +747,6 @@ fn restore_named_window_placement_and_check_maximized(
 ) -> (bool, bool) {
     let saved = SearchWindowPlacement::load_from_file(file_name, default_w, default_h, min_w, min_h);
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
-    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, SW_RESTORE};
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
         return (false, false);
     };
@@ -486,10 +776,8 @@ fn restore_named_window_placement_and_check_maximized(
             min_h,
             ui_scale,
         );
-        if IsZoomed(hwnd).as_bool() && !maximized {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-        }
-        apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, true);
+        let normal_rect = PhysicalRect::new(x, y, x.saturating_add(phys_w), y.saturating_add(phys_h));
+        apply_restored_window_placement(hwnd, hmon, normal_rect, maximized);
         maximized
     };
     (saved.is_some(), want_maximized)
@@ -520,7 +808,14 @@ pub fn build_settings_window_options(
 
 /// 持久化设置中心窗口的位置、尺寸、所属显示器与相对比例（独立落盘 settings_window_placement.json）
 pub fn save_settings_window_placement(expected_title: &str) {
-    save_named_window_placement(expected_title, SETTINGS_PLACEMENT_FILE_NAME, 820.0, 580.0);
+    save_named_window_placement(
+        expected_title,
+        SETTINGS_PLACEMENT_FILE_NAME,
+        DEFAULT_SETTINGS_WIDTH_DIP,
+        DEFAULT_SETTINGS_HEIGHT_DIP,
+        820.0,
+        580.0,
+    );
 }
 
 /// 在隐藏态精准落位设置中心窗口至目标显示器（支持 1:1 原坐标复原与跨屏 DPI 缩放），
@@ -563,6 +858,8 @@ pub fn save_translator_window_placement(expected_title: &str) {
     save_named_window_placement(
         expected_title,
         TRANSLATOR_PLACEMENT_FILE_NAME,
+        DEFAULT_TRANSLATOR_WIDTH_DIP,
+        DEFAULT_TRANSLATOR_HEIGHT_DIP,
         MIN_TRANSLATOR_WIDTH_DIP as f64,
         MIN_TRANSLATOR_HEIGHT_DIP as f64,
     );
@@ -671,13 +968,30 @@ pub fn resolve_search_target_rect_phys(
 
 /// 持久化当前搜索窗口的位置、尺寸、所属显示器与相对比例（在移动/缩放/隐藏/关闭时调用）
 pub fn save_search_window_placement(expected_title: &str) {
-    save_named_window_placement(expected_title, SEARCH_PLACEMENT_FILE_NAME, 640.0, 440.0);
+    save_named_window_placement(
+        expected_title,
+        SEARCH_PLACEMENT_FILE_NAME,
+        DEFAULT_SEARCH_WIDTH_DIP,
+        DEFAULT_SEARCH_HEIGHT_DIP,
+        640.0,
+        440.0,
+    );
 }
 
-fn save_named_window_placement(expected_title: &str, file_name: &str, min_w: f64, min_h: f64) {
-    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+fn save_named_window_placement(
+    expected_title: &str,
+    file_name: &str,
+    default_w: f32,
+    default_h: f32,
+    min_w: f64,
+    min_h: f64,
+) {
+    use windows::Win32::Graphics::Gdi::{
+        MonitorFromRect, MonitorFromWindow, MONITOR_DEFAULTTONEAREST,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, WINDOWPLACEMENT,
+        GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, GWL_EXSTYLE,
+        WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
     };
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
         return;
@@ -687,56 +1001,92 @@ fn save_named_window_placement(expected_title: &str, file_name: &str, min_w: f64
             return;
         }
         let maximized = IsZoomed(hwnd).as_bool();
-        let mut rc = RECT::default();
-        if maximized {
+        let cur_hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let (cur_device, cur_rc_work, cur_mon_scale) = query_monitor_work_and_scale(cur_hmon);
+
+        let normal_screen_rect = if maximized {
             let mut wp = WINDOWPLACEMENT {
                 length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
                 ..Default::default()
             };
+            // 最大化态严格从 `rcNormalPosition` 采样还原尺寸并换算回屏幕坐标，严禁 fallback 到全屏 `GetWindowRect`！
             if GetWindowPlacement(hwnd, &mut wp).is_ok() {
-                rc = wp.rcNormalPosition;
-            } else if GetWindowRect(hwnd, &mut rc).is_err() {
-                return;
+                let raw_rc = PhysicalRect::from(wp.rcNormalPosition);
+                let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let is_tool_window = (ex_style & (WS_EX_TOOLWINDOW.0 as isize)) != 0;
+                let screen_rc = if is_tool_window {
+                    raw_rc
+                } else {
+                    workspace_rect_to_screen_rect(raw_rc, query_primary_monitor_work_origin())
+                };
+                Some(screen_rc)
+            } else {
+                None
             }
-        } else if GetWindowRect(hwnd, &mut rc).is_err() {
-            return;
-        }
-
-        let phys_w = rc.right - rc.left;
-        let phys_h = rc.bottom - rc.top;
-        if phys_w < 320 || phys_h < 220 {
-            return;
-        }
-
-        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let (device, rc_work, mon_scale) = query_monitor_work_and_scale(hmon);
-        let win_scale = window_dpi_scale(hwnd) as f64;
-        let scale = if win_scale >= 1.0 {
-            win_scale
         } else {
-            mon_scale.max(1.0)
+            let mut rc = RECT::default();
+            if GetWindowRect(hwnd, &mut rc).is_ok() {
+                Some(PhysicalRect::from(rc))
+            } else {
+                None
+            }
         };
-        let width_dip = (phys_w as f64 / scale).clamp(min_w, 2400.0) as f32;
-        let height_dip = (phys_h as f64 / scale).clamp(min_h, 1600.0) as f32;
 
-        let work_w = (rc_work.right - rc_work.left).max(1);
-        let work_h = (rc_work.bottom - rc_work.top).max(1);
-        let slack_x = (work_w - phys_w).max(1) as f64;
-        let slack_y = (work_h - phys_h).max(1) as f64;
-        let rel_x = (((rc.left - rc_work.left) as f64) / slack_x).clamp(0.0, 1.0) as f32;
-        let rel_y = (((rc.top - rc_work.top) as f64) / slack_y).clamp(0.0, 1.0) as f32;
+        // 跨屏混合 DPI 最大化保护：`rcNormalPosition` 可能留在原显示器上，需按其所属显示器 DPI/工作区换算 DIP
+        let (normal_device, normal_work_rect, normal_scale) = match normal_screen_rect {
+            Some(screen_rc) if maximized => {
+                let win_rc: RECT = screen_rc.into();
+                let normal_hmon = MonitorFromRect(&win_rc, MONITOR_DEFAULTTONEAREST);
+                if !normal_hmon.0.is_null() && normal_hmon != cur_hmon {
+                    let (dev, work, mon_scale) = query_monitor_work_and_scale(normal_hmon);
+                    (dev, PhysicalRect::from(work), mon_scale.max(1.0))
+                } else {
+                    let win_scale = window_dpi_scale(hwnd) as f64;
+                    let scale = if win_scale >= 1.0 {
+                        win_scale
+                    } else {
+                        cur_mon_scale.max(1.0)
+                    };
+                    (cur_device.clone(), PhysicalRect::from(cur_rc_work), scale)
+                }
+            }
+            _ => {
+                let win_scale = window_dpi_scale(hwnd) as f64;
+                let scale = if win_scale >= 1.0 {
+                    win_scale
+                } else {
+                    cur_mon_scale.max(1.0)
+                };
+                (cur_device.clone(), PhysicalRect::from(cur_rc_work), scale)
+            }
+        };
 
-        let placement = SearchWindowPlacement {
-            version: 1,
-            width_dip: (width_dip * 2.0).round() / 2.0,
-            height_dip: (height_dip * 2.0).round() / 2.0,
-            rel_x,
-            rel_y,
-            last_monitor_device: device,
-            abs_left_px: rc.left,
-            abs_top_px: rc.top,
-            has_abs_pos: true,
+        let existing_saved = if maximized {
+            SearchWindowPlacement::load_from_file(
+                file_name,
+                default_w,
+                default_h,
+                min_w as f32,
+                min_h as f32,
+            )
+        } else {
+            None
+        };
+
+        let Some(placement) = compute_saved_window_placement(SavedPlacementSnapshotInput {
             maximized,
+            normal_screen_rect,
+            normal_monitor_device: &normal_device,
+            normal_work_rect,
+            normal_scale,
+            current_monitor_device: &cur_device,
+            default_w_dip: default_w,
+            default_h_dip: default_h,
+            min_w_dip: min_w,
+            min_h_dip: min_h,
+            existing_saved: existing_saved.as_ref(),
+        }) else {
+            return;
         };
         placement.save_to_file(file_name);
     }
@@ -746,7 +1096,6 @@ fn save_named_window_placement(expected_title: &str, file_name: &str, min_w: f64
 /// 返回 `(restored, want_maximized)`，避免在隐藏态过早调用 `ShowWindowAsync(SW_SHOWMAXIMIZED)` 引发二次闪烁。
 pub fn restore_search_window_placement_and_check_maximized(expected_title: &str) -> (bool, bool) {
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
-    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, SW_RESTORE};
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
         return (false, false);
     };
@@ -776,10 +1125,8 @@ pub fn restore_search_window_placement_and_check_maximized(expected_title: &str)
             ui_scale,
         );
 
-        if IsZoomed(hwnd).as_bool() && !maximized {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-        }
-        apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, true);
+        let normal_rect = PhysicalRect::new(x, y, x.saturating_add(phys_w), y.saturating_add(phys_h));
+        apply_restored_window_placement(hwnd, hmon, normal_rect, maximized);
         maximized
     };
     (true, want_maximized)
@@ -1236,5 +1583,230 @@ mod tests {
         let (_ox, _oy, cw_small, ch_small) =
             compute_client_bounds_from_outer_rect(0, 0, 100, 80, 16, 16, 1.0);
         assert!(cw_small > 0.0 && ch_small > 0.0);
+    }
+
+    #[test]
+    fn restore_plan_covers_all_four_quadrants_and_never_shrinks_maximized_window() {
+        // 复现 GitHub Issue #525：2880x1800 @ 200% DPI，工作区 (0,0)-(2880,1704)，边框 16px
+        let normal_rect = PhysicalRect::new(465, 310, 465 + 1950, 310 + 1084);
+        let desired_outer_a = PhysicalRect::new(-16, -16, 2896, 1720);
+        let desired_outer_b = PhysicalRect::new(-1928, -8, 8, 1048);
+
+        // 象限 1：未最大化 -> 非最大化
+        assert_eq!(
+            decide_window_restore_plan(WindowRestoreDecisionInput {
+                current_is_zoomed: false,
+                current_is_visible: false,
+                same_monitor: true,
+                target_maximized: false,
+                normal_rect,
+                current_window_rect: Some(normal_rect),
+                desired_maximized_outer: Some(desired_outer_a),
+            }),
+            WindowRestorePlan::ApplyNormalRect { normal_rect }
+        );
+
+        // 象限 2a：已最大化（隐藏态）-> 非最大化：严禁缩框 SetWindowPos，静默更新 rcNormalPosition 交由 reveal 触发 SW_RESTORE
+        assert_eq!(
+            decide_window_restore_plan(WindowRestoreDecisionInput {
+                current_is_zoomed: true,
+                current_is_visible: false,
+                same_monitor: true,
+                target_maximized: false,
+                normal_rect,
+                current_window_rect: Some(desired_outer_a),
+                desired_maximized_outer: Some(desired_outer_a),
+            }),
+            WindowRestorePlan::RestoreFromMaximized {
+                normal_rect,
+                async_restore_now: false,
+            }
+        );
+
+        // 象限 2b：已最大化（可见态，如重置位置）-> 非最大化：更新 rcNormalPosition 并立即异步 SW_RESTORE
+        assert_eq!(
+            decide_window_restore_plan(WindowRestoreDecisionInput {
+                current_is_zoomed: true,
+                current_is_visible: true,
+                same_monitor: true,
+                target_maximized: false,
+                normal_rect,
+                current_window_rect: Some(desired_outer_a),
+                desired_maximized_outer: Some(desired_outer_a),
+            }),
+            WindowRestorePlan::RestoreFromMaximized {
+                normal_rect,
+                async_restore_now: true,
+            }
+        );
+
+        // 象限 3：未最大化 -> 最大化（含首次冷启隐身建窗）：先在非最大化态落到目标显示器与 DPI，再由 reveal 执行 SW_SHOWMAXIMIZED
+        assert_eq!(
+            decide_window_restore_plan(WindowRestoreDecisionInput {
+                current_is_zoomed: false,
+                current_is_visible: false,
+                same_monitor: false,
+                target_maximized: true,
+                normal_rect,
+                current_window_rect: Some(PhysicalRect::new(100, 100, 1080, 740)),
+                desired_maximized_outer: Some(desired_outer_a),
+            }),
+            WindowRestorePlan::StageNormalRectBeforeMaximize { normal_rect }
+        );
+
+        // 象限 4a-1：已最大化同屏且外框正常贴合 -> 仅静默校正 rcNormalPosition，零 SetWindowPos
+        assert_eq!(
+            decide_window_restore_plan(WindowRestoreDecisionInput {
+                current_is_zoomed: true,
+                current_is_visible: false,
+                same_monitor: true,
+                target_maximized: true,
+                normal_rect,
+                current_window_rect: Some(desired_outer_a),
+                desired_maximized_outer: Some(desired_outer_a),
+            }),
+            WindowRestorePlan::KeepMaximizedSameMonitor { normal_rect }
+        );
+
+        // 象限 4a-2：已最大化同屏但历史残留缩成 1950x1084 -> 必须以 desired_outer_a 对齐，绝不传 normal_rect！
+        assert_eq!(
+            decide_window_restore_plan(WindowRestoreDecisionInput {
+                current_is_zoomed: true,
+                current_is_visible: false,
+                same_monitor: true,
+                target_maximized: true,
+                normal_rect,
+                current_window_rect: Some(normal_rect),
+                desired_maximized_outer: Some(desired_outer_a),
+            }),
+            WindowRestorePlan::AlignMaximizedOuterRect {
+                normal_rect,
+                maximized_outer_rect: desired_outer_a,
+            }
+        );
+
+        // 象限 4a-3：已最大化同屏但外框溢出盖住任务栏 -> 以 desired_outer_a 收敛对齐
+        assert_eq!(
+            decide_window_restore_plan(WindowRestoreDecisionInput {
+                current_is_zoomed: true,
+                current_is_visible: false,
+                same_monitor: true,
+                target_maximized: true,
+                normal_rect,
+                current_window_rect: Some(PhysicalRect::new(-16, -16, 2896, 1816)),
+                desired_maximized_outer: Some(desired_outer_a),
+            }),
+            WindowRestorePlan::AlignMaximizedOuterRect {
+                normal_rect,
+                maximized_outer_rect: desired_outer_a,
+            }
+        );
+
+        // 象限 4b：已最大化跨屏迁移（A 屏 -> 负坐标副屏 B）-> 直接以 B 屏最大化外框对齐并更新还原位置
+        let normal_rect_b = PhysicalRect::new(-1460, 180, -460, 820);
+        assert_eq!(
+            decide_window_restore_plan(WindowRestoreDecisionInput {
+                current_is_zoomed: true,
+                current_is_visible: false,
+                same_monitor: false,
+                target_maximized: true,
+                normal_rect: normal_rect_b,
+                current_window_rect: Some(desired_outer_a),
+                desired_maximized_outer: Some(desired_outer_b),
+            }),
+            WindowRestorePlan::AlignMaximizedOuterRect {
+                normal_rect: normal_rect_b,
+                maximized_outer_rect: desired_outer_b,
+            }
+        );
+    }
+
+    #[test]
+    fn saved_placement_preserves_normal_size_when_maximized_and_prevents_fullscreen_pollution() {
+        let work_2880 = PhysicalRect::new(0, 0, 2880, 1704);
+        let normal_1950 = PhysicalRect::new(465, 310, 465 + 1950, 310 + 1084);
+
+        // 1. 最大化态且 rcNormalPosition 有效：精确保存还原逻辑尺寸 (975x542 DIP) 而非全屏 (1440x852)
+        let saved_ok = compute_saved_window_placement(SavedPlacementSnapshotInput {
+            maximized: true,
+            normal_screen_rect: Some(normal_1950),
+            normal_monitor_device: "\\\\.\\DISPLAY1",
+            normal_work_rect: work_2880,
+            normal_scale: 2.0,
+            current_monitor_device: "\\\\.\\DISPLAY1",
+            default_w_dip: DEFAULT_SEARCH_WIDTH_DIP,
+            default_h_dip: DEFAULT_SEARCH_HEIGHT_DIP,
+            min_w_dip: 640.0,
+            min_h_dip: 440.0,
+            existing_saved: None,
+        })
+        .expect("valid maximized placement");
+        assert!(saved_ok.maximized);
+        assert_eq!((saved_ok.width_dip, saved_ok.height_dip), (975.0, 542.0));
+        assert!(saved_ok.has_abs_pos);
+        assert_eq!((saved_ok.abs_left_px, saved_ok.abs_top_px), (465, 310));
+
+        // 2. 最大化态但 rcNormalPosition 读取失败或被污染成整屏 (2880x1704)：保留旧合法尺寸，绝不污染成全屏！
+        for bad_rc in [None, Some(work_2880), Some(PhysicalRect::new(-16, -16, 2896, 1720))] {
+            let kept = compute_saved_window_placement(SavedPlacementSnapshotInput {
+                maximized: true,
+                normal_screen_rect: bad_rc,
+                normal_monitor_device: "\\\\.\\DISPLAY1",
+                normal_work_rect: work_2880,
+                normal_scale: 2.0,
+                current_monitor_device: "\\\\.\\DISPLAY1",
+                default_w_dip: DEFAULT_SEARCH_WIDTH_DIP,
+                default_h_dip: DEFAULT_SEARCH_HEIGHT_DIP,
+                min_w_dip: 640.0,
+                min_h_dip: 440.0,
+                existing_saved: Some(&saved_ok),
+            })
+            .expect("must keep existing normal size");
+            assert!(kept.maximized);
+            assert_eq!((kept.width_dip, kept.height_dip), (975.0, 542.0));
+            assert_eq!((kept.abs_left_px, kept.abs_top_px), (465, 310));
+        }
+
+        // 3. 无历史记录且 rcNormalPosition 被全屏污染 -> 回退安全默认尺寸，绝不写入全屏尺寸
+        let fallback = compute_saved_window_placement(SavedPlacementSnapshotInput {
+            maximized: true,
+            normal_screen_rect: Some(work_2880),
+            normal_monitor_device: "\\\\.\\DISPLAY1",
+            normal_work_rect: work_2880,
+            normal_scale: 2.0,
+            current_monitor_device: "\\\\.\\DISPLAY1",
+            default_w_dip: DEFAULT_SEARCH_WIDTH_DIP,
+            default_h_dip: DEFAULT_SEARCH_HEIGHT_DIP,
+            min_w_dip: 640.0,
+            min_h_dip: 440.0,
+            existing_saved: None,
+        })
+        .expect("fallback placement");
+        assert!(fallback.maximized);
+        assert_eq!(
+            (fallback.width_dip, fallback.height_dip),
+            (DEFAULT_SEARCH_WIDTH_DIP, DEFAULT_SEARCH_HEIGHT_DIP)
+        );
+        assert!(!fallback.has_abs_pos);
+
+        // 4. 跨屏混合 DPI 最大化：正常态在 100% 副屏 (1000x660)，拖到 200% 主屏最大化 -> 按 100% 副屏换算保真
+        let cross_dpi = compute_saved_window_placement(SavedPlacementSnapshotInput {
+            maximized: true,
+            normal_screen_rect: Some(PhysicalRect::new(-1460, 180, -460, 840)),
+            normal_monitor_device: "\\\\.\\DISPLAY2",
+            normal_work_rect: PhysicalRect::new(-1920, 0, 0, 1040),
+            normal_scale: 1.0,
+            current_monitor_device: "\\\\.\\DISPLAY1",
+            default_w_dip: DEFAULT_SEARCH_WIDTH_DIP,
+            default_h_dip: DEFAULT_SEARCH_HEIGHT_DIP,
+            min_w_dip: 640.0,
+            min_h_dip: 440.0,
+            existing_saved: None,
+        })
+        .expect("cross-monitor placement");
+        assert!(cross_dpi.maximized);
+        assert_eq!((cross_dpi.width_dip, cross_dpi.height_dip), (1000.0, 660.0));
+        assert_eq!(cross_dpi.last_monitor_device, "\\\\.\\DISPLAY1");
+        assert!(!cross_dpi.has_abs_pos);
     }
 }

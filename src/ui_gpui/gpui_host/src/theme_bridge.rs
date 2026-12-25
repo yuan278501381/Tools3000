@@ -15,7 +15,7 @@
 //   3. 字体引擎零失真：O(1) DirectWrite 探针锁定单一合法字族，严禁传递 CSS 逗号栈。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
@@ -449,8 +449,8 @@ pub fn current_effective_accent_id(fallback: &str) -> String {
 /// 纯函数：按材质与 Win11 DWM 能力裁决 GPUI 主应用窗的背景清除模式：
 /// - 实体材质（纯净瓷纸 / 护眼暖纸）恒定返回 `Opaque`，解锁 GPUI 内置的 Windows DirectWrite
 ///   ClearType 3x 水平次像素抗锯齿（杜绝 Win11 1080p@100% 下被迫退化为纯灰度发糊）；
-/// - 半透材质（云母 / 深层云母 / 亚克力）在 Win11 返回 `MicaBackdrop`（预乘透明清屏），
-///   在 Win10 / 虚拟机 / RDP 自动安全降级为 `Opaque`。
+/// - 半透材质在 Win11 精确映射硬件材质枚举（`Mica` / `Acrylic` -> `MicaBackdrop`，
+///   `MicaAlt` -> `MicaAltBackdrop`，均为预乘透明清屏），在 Win10 / 虚拟机 / RDP 安全降级为 `Opaque`。
 #[inline]
 pub const fn desired_gpui_background_appearance_for_capability(
     material: SurfaceMaterial,
@@ -461,9 +461,38 @@ pub const fn desired_gpui_background_appearance_for_capability(
     }
     match material {
         SurfaceMaterial::Solid | SurfaceMaterial::Warm => WindowBackgroundAppearance::Opaque,
-        SurfaceMaterial::Mica | SurfaceMaterial::MicaAlt | SurfaceMaterial::Acrylic => {
+        SurfaceMaterial::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
+        SurfaceMaterial::Mica | SurfaceMaterial::Acrylic => {
             WindowBackgroundAppearance::MicaBackdrop
         }
+    }
+}
+
+/// 纯函数：判断 GPUI 主窗是否真正跨越了「实底 ClearType (`Opaque`) <-> 半透透明清屏 (`!Opaque`)」边界。
+///
+/// 零闪烁核心原理：
+///   - GPUI + D3D11 内部仅区分 `Opaque`（不透明清屏 + ClearType）与非 `Opaque`（透明清屏 + 灰度抗锯齿）；
+///   - 任意两种半透材质互切（`Mica <-> MicaAlt <-> Acrylic`）或半透下切换深浅色时，绝不再调用
+///     `win.set_background_appearance(...)`，彻底消灭 GPUI 私自向 Win32 重写 `DWMSBT_MAINWINDOW(2)`
+///     引发的双重 DWM 乒乓闪烁以及与 `win32_shell::dwm_backdrop_cache` 脱节！
+#[inline]
+pub const fn should_sync_gpui_background_appearance(
+    current: WindowBackgroundAppearance,
+    target: WindowBackgroundAppearance,
+) -> bool {
+    matches!(current, WindowBackgroundAppearance::Opaque)
+        != matches!(target, WindowBackgroundAppearance::Opaque)
+}
+
+/// 纯函数：推导 GPUI `set_background_appearance` 直接写入 Win32 `DWMWA_SYSTEMBACKDROP_TYPE` 的对应材质
+#[inline]
+pub const fn gpui_written_dwm_backdrop_mode(
+    appearance: WindowBackgroundAppearance,
+) -> Option<DwmBackdropMode> {
+    match appearance {
+        WindowBackgroundAppearance::MicaBackdrop => Some(DwmBackdropMode::Mica),
+        WindowBackgroundAppearance::MicaAltBackdrop => Some(DwmBackdropMode::MicaAlt),
+        _ => None,
     }
 }
 
@@ -473,16 +502,18 @@ pub fn desired_gpui_background_appearance(material: SurfaceMaterial) -> WindowBa
     desired_gpui_background_appearance_for_capability(material, cap.supports_win11_backdrop)
 }
 
-static MAIN_APP_WINDOW_IDS: OnceLock<Mutex<HashSet<WindowId>>> = OnceLock::new();
+static MAIN_APP_WINDOW_BG: OnceLock<Mutex<HashMap<WindowId, WindowBackgroundAppearance>>> =
+    OnceLock::new();
 
-/// 登记主应用窗口 ID（设置 / 搜索 / To Do / 翻译 / QuickLook），使其在「实底 <-> 半透」材质热切时
-/// 同步切换 GPUI 背景模式（实底启用 ClearType `Opaque`，半透切回 `MicaBackdrop`），绝不误触透明悬浮弹窗
+/// 登记主应用窗口 ID 及其创建时的初始 GPUI 背景模式（设置 / 搜索 / To Do / 翻译 / QuickLook），
+/// 使其仅在真正跨越「实底 <-> 半透」边界时同步切换 GPUI 背景模式，绝不误触透明悬浮弹窗与同态重刷
 pub fn register_main_window_id(id: WindowId) {
-    if let Ok(mut guard) = MAIN_APP_WINDOW_IDS
-        .get_or_init(|| Mutex::new(HashSet::new()))
+    let initial_bg = desired_gpui_background_appearance(current_surface_material());
+    if let Ok(mut guard) = MAIN_APP_WINDOW_BG
+        .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
     {
-        guard.insert(id);
+        guard.insert(id, initial_bg);
     }
 }
 
@@ -490,24 +521,31 @@ fn sync_main_windows_gpui_background_appearance(
     target: WindowBackgroundAppearance,
     current_window: Option<&mut Window>,
     cx: &mut App,
-) {
+) -> usize {
     let live_ids: HashSet<WindowId> = cx.windows().into_iter().map(|h| h.window_id()).collect();
-    let registered_ids: HashSet<WindowId> = {
-        let lock = MAIN_APP_WINDOW_IDS.get_or_init(|| Mutex::new(HashSet::new()));
+    let windows_to_update: HashSet<WindowId> = {
+        let lock = MAIN_APP_WINDOW_BG.get_or_init(|| Mutex::new(HashMap::new()));
         let Ok(mut guard) = lock.lock() else {
-            return;
+            return 0;
         };
-        guard.retain(|id| live_ids.contains(id));
-        guard.clone()
+        guard.retain(|id, _| live_ids.contains(id));
+        guard
+            .iter()
+            .filter_map(|(&id, &cur_bg)| {
+                should_sync_gpui_background_appearance(cur_bg, target).then_some(id)
+            })
+            .collect()
     };
-    if registered_ids.is_empty() {
-        return;
+    if windows_to_update.is_empty() {
+        return 0;
     }
 
+    let mut updated_ids: Vec<WindowId> = Vec::with_capacity(windows_to_update.len());
     let skip_id = if let Some(w) = current_window {
         let wid = w.window_handle().window_id();
-        if registered_ids.contains(&wid) {
+        if windows_to_update.contains(&wid) {
             w.set_background_appearance(target);
+            updated_ids.push(wid);
         }
         Some(wid)
     } else {
@@ -516,13 +554,33 @@ fn sync_main_windows_gpui_background_appearance(
 
     for handle in cx.windows() {
         let wid = handle.window_id();
-        if Some(wid) == skip_id || !registered_ids.contains(&wid) {
+        if Some(wid) == skip_id || !windows_to_update.contains(&wid) {
             continue;
         }
-        let _ = handle.update(cx, |_, win, _| {
-            win.set_background_appearance(target);
-        });
+        if handle
+            .update(cx, |_, win, _| {
+                win.set_background_appearance(target);
+            })
+            .is_ok()
+        {
+            updated_ids.push(wid);
+        }
     }
+
+    if !updated_ids.is_empty() {
+        if let Ok(mut guard) = MAIN_APP_WINDOW_BG
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+        {
+            for wid in &updated_ids {
+                guard.insert(*wid, target);
+            }
+        }
+        if let Some(written_mode) = gpui_written_dwm_backdrop_mode(target) {
+            invoke_external_backdrop_mode_hook(written_mode);
+        }
+    }
+    updated_ids.len()
 }
 
 /// 返回全窗悬浮弹窗（托盘右键菜单 / 超级面板）创建时应使用的背景清除模式：
@@ -1576,15 +1634,27 @@ pub fn cached_mono_font_family() -> SharedString {
 /// 依赖倒置钩子：由上层宿主 (`main.rs`) 注入全窗口 DWM 材质同步回调，
 /// 彻底消除 `theme_bridge -> window_shell` 的循环反向依赖。
 static BACKDROP_SYNC_HOOK: OnceLock<fn(bool, SurfaceMaterial)> = OnceLock::new();
+static EXTERNAL_BACKDROP_MODE_HOOK: OnceLock<fn(DwmBackdropMode)> = OnceLock::new();
 
 pub fn register_backdrop_sync_hook(hook: fn(bool, SurfaceMaterial)) {
     let _ = BACKDROP_SYNC_HOOK.set(hook);
+}
+
+pub fn register_external_backdrop_mode_hook(hook: fn(DwmBackdropMode)) {
+    let _ = EXTERNAL_BACKDROP_MODE_HOOK.set(hook);
 }
 
 #[inline]
 fn invoke_backdrop_sync_hook(dark: bool, material: SurfaceMaterial) {
     if let Some(hook) = BACKDROP_SYNC_HOOK.get() {
         hook(dark, material);
+    }
+}
+
+#[inline]
+fn invoke_external_backdrop_mode_hook(mode: DwmBackdropMode) {
+    if let Some(hook) = EXTERNAL_BACKDROP_MODE_HOOK.get() {
+        hook(mode);
     }
 }
 
@@ -1657,10 +1727,12 @@ pub fn button_theme_surface_tokens(pal: GpuiPalette) -> ButtonThemeSurfaceTokens
 /// 零闪烁 4 重架构保障：
 ///   1. 签名幂等早退：`(dark, accent, material, icc_rev)` 与当前已生效态一致时跳过全局 `refresh_windows()`，
 ///      仅对可能刚打开的新主窗执行 O(1) 每 HWND 幂等 DWM 补齐（已同步窗口 0 次 Win32 调用）；
-///   2. 永不在运行期调用 `win.set_background_appearance(...)`，杜绝 `SetWindowCompositionAttribute` 与透明弹窗被误覆盖；
+///   2. 严格边界守卫：仅在主窗真正跨越「实底 ClearType (`Opaque`) <-> 半透透明清屏 (`!Opaque`)」边界时
+///      才调用一次 `win.set_background_appearance(...)` 并同步校准 `dwm_backdrop_cache`，半透互切
+///      （云母 <-> 深层云母 <-> 亚克力）与实底互切 0 次 GPUI 重写，彻底消灭双写乒乓闪；
 ///   3. 同明暗下仅调用单次 `Theme::update(...)`，避免 `Theme::change` 重置默认配色引发双刷新瞬闪；
-///   4. 半透明 <-> 实体实底采用 2 阶段零闪烁时序（`DeferDwmAfterOpaqueFrame` / `SyncDwmBeforeTheme`），
-///      彻底消除 D3D11 前缓冲与 DWM 材质切换竞态导致的黑/透明一闪！
+///   4. 半透明 -> 实体实底采用 2 阶段零闪烁时序（`DeferDwmAfterOpaqueFrame`），待不透明新帧呈现后先设
+///      `DWMSBT_NONE` 再切 `Opaque`，彻底消除 `SetWindowCompositionAttribute` 与活跃 DWM 材质冲突引发的瞬闪！
 pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>, cx: &mut App) {
     let _ = ensure_ui_scale_initialized_from_config();
     let material = current_surface_material();
@@ -1869,13 +1941,17 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
                 );
                 if latest_eff == DwmBackdropMode::None {
                     let _ = cx.update(|cx| {
-                        sync_main_windows_gpui_background_appearance(
+                        // 先原子关闭 Win11 硬件 DWM 材质 (DWMSBT_NONE)，再切 GPUI `Opaque` 启用 ClearType，
+                        // 防止 Win10 遗留 `SetWindowCompositionAttribute(ACCENT_DISABLED)` 打断活跃云母/亚克力导致闪屏
+                        invoke_backdrop_sync_hook(dark, latest_mat);
+                        let changed = sync_main_windows_gpui_background_appearance(
                             WindowBackgroundAppearance::Opaque,
                             None,
                             cx,
                         );
-                        invoke_backdrop_sync_hook(dark, latest_mat);
-                        cx.refresh_windows();
+                        if changed > 0 {
+                            cx.refresh_windows();
+                        }
                     });
                     if let Some(lock) = LAST_DWM_BROADCAST.get() {
                         if let Ok(mut g) = lock.lock() {
@@ -2134,7 +2210,7 @@ mod tests {
         );
         assert_eq!(
             desired_gpui_background_appearance_for_capability(SurfaceMaterial::MicaAlt, true),
-            WindowBackgroundAppearance::MicaBackdrop
+            WindowBackgroundAppearance::MicaAltBackdrop
         );
         assert_eq!(
             desired_gpui_background_appearance_for_capability(SurfaceMaterial::Acrylic, true),
@@ -2143,6 +2219,42 @@ mod tests {
         assert_eq!(
             desired_gpui_background_appearance_for_capability(SurfaceMaterial::Mica, false),
             WindowBackgroundAppearance::Opaque
+        );
+    }
+
+    #[test]
+    fn zero_flash_gpui_background_guard_skips_redundant_writes_within_same_opacity_class() {
+        let all = [
+            SurfaceMaterial::Mica,
+            SurfaceMaterial::MicaAlt,
+            SurfaceMaterial::Acrylic,
+            SurfaceMaterial::Solid,
+            SurfaceMaterial::Warm,
+        ];
+        for from in all {
+            for to in all {
+                let cur = desired_gpui_background_appearance_for_capability(from, true);
+                let next = desired_gpui_background_appearance_for_capability(to, true);
+                let from_opaque = matches!(from, SurfaceMaterial::Solid | SurfaceMaterial::Warm);
+                let to_opaque = matches!(to, SurfaceMaterial::Solid | SurfaceMaterial::Warm);
+                assert_eq!(
+                    should_sync_gpui_background_appearance(cur, next),
+                    from_opaque != to_opaque,
+                    "unexpected GPUI background sync decision for {from:?} -> {to:?}"
+                );
+            }
+        }
+        assert_eq!(
+            gpui_written_dwm_backdrop_mode(WindowBackgroundAppearance::MicaBackdrop),
+            Some(DwmBackdropMode::Mica)
+        );
+        assert_eq!(
+            gpui_written_dwm_backdrop_mode(WindowBackgroundAppearance::MicaAltBackdrop),
+            Some(DwmBackdropMode::MicaAlt)
+        );
+        assert_eq!(
+            gpui_written_dwm_backdrop_mode(WindowBackgroundAppearance::Opaque),
+            None
         );
     }
 

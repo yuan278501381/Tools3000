@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Premi Spazio sui file in OneCommander per l’anteprima rapida (cede automaticamente durante rinomina/filtro)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Premi Spazio sui file in Arke per l’anteprima rapida tramite API nativa di Arke"
+    "quickLookAdapterArkeHint": "Premi Spazio sui file in Arke per l’anteprima rapida tramite API nativa di Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Premi Spazio sui file selezionati in XYplorer per l'anteprima tramite il protocollo nativo WM_COPYDATA (senza usare gli appunti)"
   },
   "capture": {
     "title": "Impostazioni acquisizione schermo",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Disattiva audio app attiva",
         "desc": "Scorri verso sinistra dal bordo destro dello schermo per disattivare o riattivare l'audio dell'app attiva"
+      },
+      "toggleDesktopIcons": {
+        "name": "Mostra/nascondi icone del desktop",
+        "desc": "Fai doppio clic sinistro su uno spazio vuoto del desktop di Windows per nascondere o mostrare le icone"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Mostra desktop (doppio clic)",
+        "desc": "Fai doppio clic sinistro su uno spazio vuoto della barra delle applicazioni di Windows per mostrare o ripristinare il desktop"
       }
     },
     "triggerEdgeLeftWheel": "Bordo sinistro + Rotellina",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "Criterio gesto chiusura scheda",
     "closeTabFallbackPolicyDesc": "Per impostazione predefinita inoltra in sicurezza solo Ctrl+W così le app con schede non chiudono l'intera finestra; Chiusura intelligente chiude direttamente le finestre senza schede e le eccezioni per singola app possono essere configurate in Regole app",
     "closeTabPolicyPassthrough": "Chiudi solo scheda (Ctrl+W)",
-    "closeTabPolicySmartClose": "Chiusura intelligente (chiudi finestre senza schede)"
+    "closeTabPolicySmartClose": "Chiusura intelligente (chiudi finestre senza schede)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Doppio clic su spazio vuoto"
+    }
   },
   "hotcorner": {
     "title": "Angoli e bordi attivi",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "Mostra menu Start",
       "scrollToTop": "Scorri fino all'inizio",
       "scrollToBottom": "Scorri fino alla fine",
-      "disableGesturesForCurrentApp": "Aggiungi app corrente a Non disturbare gesti"
+      "disableGesturesForCurrentApp": "Aggiungi app corrente a Non disturbare gesti",
+      "toggleDesktopIcons": "Mostra/nascondi icone del desktop"
     },
     "hotkeyHintSingleKey": "Supporta tasti singoli (es. Delete, Backspace, Enter) e combinazioni di tasti",
     "programRunMode": "Modalità di avvio",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "Contrasto smart",
     "appearanceSection": "Stile visivo e colori dei tasti",
     "quickToggleShortcut": "Scorciatoia visualizzazione tasti",
-    "quickToggleShortcutDesc": "Attiva o nascondi rapidamente i tasti sullo schermo durante demo dal vivo o registrazioni"
+    "quickToggleShortcutDesc": "Attiva o nascondi rapidamente i tasti sullo schermo durante demo dal vivo o registrazioni",
+    "posTopLeftShort": "In alto a sinistra",
+    "posTopCenterShort": "In alto al centro",
+    "posTopRightShort": "In alto a destra",
+    "posMiddleLeft": "Al centro a sinistra",
+    "posCenter": "Centro",
+    "posMiddleRight": "Al centro a destra",
+    "posBottomLeftShort": "In basso a sinistra",
+    "posBottomCenterShort": "In basso al centro",
+    "posBottomRightShort": "In basso a destra",
+    "stageTitle9Grid": "Griglia 3x3 di Posizionamento Live Keycast",
+    "stageSubtitle9Grid": "Fai clic su uno dei 9 punti sul mini-monitor per riposizionare subito con anteprima live sul desktop; supporta offset X/Y di precisione e Alt+trascina",
+    "offsetXLabel": "Offset X",
+    "offsetYLabel": "Offset Y",
+    "resetOffset": "Azzera offset",
+    "offsetBadge": "Offset: {{x}}, {{y}} px",
+    "customDragBadge": "Posizione libera ({{x}}, {{y}})",
+    "snapBackToGrid": "Aggancia alla griglia",
+    "dragTip": "Suggerimento: tieni premuto Alt e trascina con il tasto sinistro la capsula visibile ovunque sullo schermo",
+    "positionSwitchedLive": "Keycast spostato su \"{{position}}\" con anteprima live",
+    "offsetUpdatedLive": "Offset Keycast aggiornato a ({{x}}, {{y}}) px",
+    "offsetResetLive": "Offset Keycast azzerato",
+    "animOptSlide": "Scorri",
+    "animOptPop": "Pop",
+    "animOptFade": "Dissolvenza",
+    "animOptNone": "Nessuna"
   },
   "quicklook": {
     "emptyTitle": "Seleziona un file in Esplora file e premi Spazio",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "Nascondi riquadro anteprima",
     "tipEnableMinimalMode": "Attiva modalità minima (solo ricerca ed elenco)",
     "tipDisableMinimalMode": "Esci dalla modalità minima (ripristina barra)",
-    "actionPinToScreen": "Fissa su schermo"
+    "actionPinToScreen": "Fissa su schermo",
+    "modeCenter": "Al centro",
+    "posModeDesc": "Apri vicino al cursore, al centro dello schermo, nell'ultima posizione o a coordinate fisse",
+    "popupWidthTitle": "Larghezza pannello",
+    "popupWidthDesc": "Imposta la larghezza della finestra degli appunti (380-2400 px); effetto immediato",
+    "popupHeightTitle": "Altezza pannello",
+    "popupHeightDesc": "Imposta l'altezza della finestra degli appunti (360-1600 px); effetto immediato",
+    "lockSizeAndBoundsTitle": "Blocca dimensioni pannello (e posizione in modalità Fissa)",
+    "lockSizeAndBoundsDesc": "Mantiene larghezza e altezza fisse contro ridimensionamenti accidentali o cambio pannello; in modalità Fissa blocca anche il trascinamento"
   },
   "clipboardPage": {
     "overviewGroup": "Cronologia Appunti persistente",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "Suggerimento: sono supportati anche scostamenti arbitrari in giorni come {{example}}",
     "sampleDateLabel": "Data corrente",
     "sampleNowLabel": "Data e ora correnti",
-    "sampleThxLabel": "Ringraziamento rapido"
+    "sampleThxLabel": "Ringraziamento rapido",
+    "appScopeAddedToast": "App aggiunte: {{apps}}",
+    "appScopeAlreadyAddedToast": "Queste app sono già nella lista",
+    "appScopeBadgeExcludeMany": "Tranne {{count}} app",
+    "appScopeBadgeExcludeOne": "Tranne {{app}}",
+    "appScopeBadgeOnlyMany": "Solo {{count}} app",
+    "appScopeBadgeOnlyOne": "Solo {{app}}",
+    "appScopeBlacklist": "Escludi applicazioni",
+    "appScopeBlacklistTip": "Sospende questo snippet nelle app elencate; la protezione globale dei gestori password ha sempre la massima priorità.",
+    "appScopeEmptyHint": "Nessuna app aggiunta. Digita un nome .exe, scegli un’app attiva o usa il selettore finestra su schermo.",
+    "appScopeInputPlaceholder": "Inserisci nome processo (es. wechat.exe, code.exe)...",
+    "appScopePickRunning": "Scegli app in esecuzione",
+    "appScopePickerTitle": "Seleziona app di destinazione",
+    "appScopeRemoveApp": "Rimuovi elenco app",
+    "appScopeTitle": "Ambito applicazioni",
+    "appScopeTooltipBlacklist": "In pausa in: {{apps}}",
+    "appScopeTooltipWhitelist": "Attivo solo in: {{apps}}",
+    "appScopeWhitelist": "Solo app specificate",
+    "appScopeWhitelistTip": "La whitelist consente allo stesso trigger di espandere testi diversi per ogni app, sovrascrivendo le regole globali.",
+    "errDuplicateScopeTrigger": "Questo trigger esiste già nello stesso ambito. Usa «Solo app specificate» con app diverse per espansioni dedicate.",
+    "errEmptyScopeApps": "Aggiungi almeno un’app di destinazione (es. wechat.exe) o torna a Tutte le app"
   },
   "backup": {
     "title": "Backup su cloud e cartella sincronizzata",
@@ -7511,6 +7578,32 @@
     "todo_0287": "Duna Nuanyang",
     "todo_0288": "nebbia mattutina del ghiacciaio",
     "todo_0289": "Xiaguang Feiyun",
+    "todo_0290": "Backup e Riepilogo IA",
+    "todo_0291": "Backup Markdown Locale",
+    "todo_0292": "Esporta tutto in Markdown e mostra file",
+    "todo_0293": "Apri cartella di backup",
+    "todo_0294": "Riepilogo settimanale / mensile IA",
+    "todo_0295": "Copia riepilogo settimanale (Markdown)",
+    "todo_0296": "Copia riepilogo mensile (Markdown)",
+    "todo_0297": "Copia tutto il Markdown",
+    "todo_0298": "Incolla direttamente in DeepSeek, Doubao o ChatGPT per generare report settimanali o mensili",
+    "todo_0299": "Cartella di backup delle attività aperta",
+    "todo_0300": "Impossibile aprire la cartella di backup delle attività",
+    "todo_0301": "Riepilogo settimanale (Markdown) copiato; incollalo nell’IA per creare il report settimanale",
+    "todo_0302": "Riepilogo mensile (Markdown) copiato; incollalo nell’IA per creare il report mensile",
+    "todo_0303": "Markdown completo delle attività copiato negli appunti",
+    "todo_0304": "Esportazione Markdown non riuscita: {{err}}",
+    "todo_0305": "File Markdown esportato individuato nella cartella",
+    "todo_0306": "Il file Markdown esportato non esiste più",
+    "todo_0307": "Copia Markdown",
+    "todo_0308": "Cartella di backup ed esportazione IA",
+    "todo_0309": "I dati locali e i backup Markdown sono archiviati nella cartella dati attività corrente. Apri subito i file precedenti o copia riepiloghi settimanali e mensili strutturati per i report IA.",
+    "todo_0310": "Apri cartella di backup",
+    "todo_0311": "Esporta tutto in Markdown",
+    "todo_0312": "Copia riepilogo settimanale",
+    "todo_0313": "Copia riepilogo mensile",
+    "todo_0314": "Impossibile leggere l’archivio attività: {{err}}",
+    "todo_0315": "Ultima esportazione: {{path}}",
     "quicklook_0001": "L'encoder audio nativo del sistema attualmente non supporta la riproduzione diretta di questo formato. Si prega di cliccare su \"Apri\" per utilizzare un lettore esterno.",
     "quicklook_0002": "Immagini incorporate nel documento (immagini {{count}})",
     "quicklook_0003": "Scacchiera",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "Cartella di destinazione non trovata o unità offline. Verifica che il percorso sia accessibile.",
     "errGenericInspectFailed": "La cartella di destinazione non è disponibile. Scegli un'altra cartella locale.",
     "errGenericMigrateFailed": "Impossibile avviare il cambio cartella dati. I dati originali rimangono intatti al 100%."
+  },
+  "filterBar": {
+    "trigger": "Filtra",
+    "clearAll": "Cancella filtri",
+    "showAll": "Mostra tutto",
+    "resolvedAlertEmpty": "Tutti i problemi in questo filtro sono stati risolti",
+    "filteredEmpty": "Nessun elemento corrisponde ai filtri attuali",
+    "dimStatus": "Stato",
+    "dimDomain": "Dominio",
+    "dimStarred": "Preferiti",
+    "allDomains": "Tutti i domini",
+    "allApps": "Tutte le app",
+    "starredOnly": "Solo preferiti",
+    "pendingRestart": "Riavvio richiesto",
+    "loadError": "Errore di caricamento",
+    "externalConflict": "Conflitto esterno"
   }
 }

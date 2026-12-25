@@ -237,6 +237,16 @@ impl SettingDef {
         self
     }
 
+    pub const fn with_i18n_keys(
+        mut self,
+        label_key: &'static str,
+        desc_key: &'static str,
+    ) -> Self {
+        self.label_key = label_key;
+        self.desc_key = desc_key;
+        self
+    }
+
     pub const fn with_lock(mut self, flag_field: &'static str) -> Self {
         self.locked_by_flag = Some(flag_field);
         self
@@ -883,6 +893,7 @@ const CLIP_HOVER_PREVIEW_CHOICES: &[ChoiceOption] = &[
 ];
 const CLIP_POS_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "follow_mouse", label_key: "", fallback_zh: "跟随光标", fallback_en: "Follow Mouse" },
+    ChoiceOption { value: "center", label_key: "clipboard.modeCenter", fallback_zh: "屏幕居中", fallback_en: "Center" },
     ChoiceOption { value: "remember_last", label_key: "", fallback_zh: "记住上次位置", fallback_en: "Remember Last" },
     ChoiceOption { value: "fixed", label_key: "", fallback_zh: "固定坐标", fallback_en: "Fixed" },
 ];
@@ -1603,14 +1614,18 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("clip-density", "clipboard", "behavior", "粘贴与展示行为", "Paste & Display Behavior", SettingLevel::Standard, "clipboard", "listDensity", "clipboard.updateSettings", "\"comfortable\"", CLIP_DENSITY_CHOICES, "列表排版密度", "List Density", "在宽松卡片、标准双行与紧凑单行之间切换", "Switch between comfortable, standard, and compact rows", "listDensity"),
     def_toggle!("clip-density-per-cat", "clipboard", "behavior", "粘贴与展示行为", "Paste & Display Behavior", SettingLevel::Standard, "clipboard", "rememberDensityPerCategory", "clipboard.updateSettings", "false", "按分类独立记忆列表密度", "Remember List Density Per Category", "各分类独立记忆密度偏好，关闭则全局共用统一密度", "Remember list density separately per category", "rememberDensityPerCategory listDensity category fenlan midu jiyi"),
 
-    def_choice!("clip-pos-mode", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Standard, "clipboard", "windowPositionMode", "clipboard.updateSettings", "\"follow_mouse\"", CLIP_POS_CHOICES, "窗口弹出位置策略", "Window Placement Mode", "跟随光标弹出、记住上次拖拽位置或固定绝对坐标", "Where clipboard window appears", "windowPositionMode"),
-    def_int!("clip-win-w", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Advanced, "clipboard", "windowWidthDip", "clipboard.updateSettings", "760", 380, 2400, 20, "px", "面板默认宽度", "Window Width", "设定历史剪贴板弹窗宽度（380~2400 px）", "Clipboard window width (380-2400 px)", "windowWidthDip"),
-    def_int!("clip-win-h", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Advanced, "clipboard", "windowHeightDip", "clipboard.updateSettings", "560", 360, 1600, 20, "px", "面板默认高度", "Window Height", "设定历史剪贴板弹窗高度（360~1600 px）", "Clipboard window height (360-1600 px)", "windowHeightDip"),
+    def_choice!("clip-pos-mode", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Standard, "clipboard", "windowPositionMode", "clipboard.updateSettings", "\"follow_mouse\"", CLIP_POS_CHOICES, "窗口弹出位置策略", "Window Placement Mode", "跟随光标弹出、屏幕居中、记住上次拖拽位置或固定绝对坐标", "Open near cursor, centered on screen, at last dragged position, or at fixed coordinates", "windowPositionMode follow_mouse center remember_last fixed 跟随光标 屏幕居中 记住上次 固定坐标")
+        .with_i18n_keys("", "clipboard.posModeDesc"),
+    def_int!("clip-win-w", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Standard, "clipboard", "windowWidthDip", "clipboard.updateSettings", "760", 380, 2400, 20, "px", "面板弹出宽度", "Popup Width", "设定历史剪贴板弹窗宽度（380~2400 px），修改后立即生效", "Set clipboard popup width (380-2400 px); applies immediately", "windowWidthDip width kuandu 宽度 固定尺寸")
+        .with_i18n_keys("clipboard.popupWidthTitle", "clipboard.popupWidthDesc"),
+    def_int!("clip-win-h", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Standard, "clipboard", "windowHeightDip", "clipboard.updateSettings", "560", 360, 1600, 20, "px", "面板弹出高度", "Popup Height", "设定历史剪贴板弹窗高度（360~1600 px），修改后立即生效", "Set clipboard popup height (360-1600 px); applies immediately", "windowHeightDip height gaodu 高度 固定尺寸")
+        .with_i18n_keys("clipboard.popupHeightTitle", "clipboard.popupHeightDesc"),
     def_int!("clip-fixed-x", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Standard, "clipboard", "fixedX", "clipboard.updateSettings", "0", -16000, 16000, 10, "px", "固定模式水平坐标 X", "Fixed X Coordinate", "选择「固定坐标」定位模式时的屏幕绝对 X 坐标", "Absolute screen X coordinate in fixed placement mode", "fixedX clipboard anchor")
         .with_dep("clip-pos-mode", DepCondition::Equals("fixed"), DepUnmetBehavior::Hide, "仅在「固定坐标」定位模式下生效", "Only active in 'Fixed' placement mode"),
     def_int!("clip-fixed-y", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Standard, "clipboard", "fixedY", "clipboard.updateSettings", "0", -16000, 16000, 10, "px", "固定模式垂直坐标 Y", "Fixed Y Coordinate", "选择「固定坐标」定位模式时的屏幕绝对 Y 坐标", "Absolute screen Y coordinate in fixed placement mode", "fixedY clipboard anchor")
         .with_dep("clip-pos-mode", DepCondition::Equals("fixed"), DepUnmetBehavior::Hide, "仅在「固定坐标」定位模式下生效", "Only active in 'Fixed' placement mode"),
-    def_toggle!("clip-lock-bounds", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Standard, "clipboard", "lockWindowBounds", "clipboard.updateSettings", "false", "锁定窗口位置与尺寸", "Lock Window Bounds", "防止无意拖歪或改变固定窗口大小", "Prevent accidental move/resize", "lockWindowBounds"),
+    def_toggle!("clip-lock-bounds", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Standard, "clipboard", "lockWindowBounds", "clipboard.updateSettings", "false", "固定弹窗尺寸（固定模式同步锁位置）", "Lock Popup Size (and Fixed Position)", "保持弹窗宽高严格固定，防止误拉缩放或切栏变宽；固定坐标模式下同时禁止拖移位置", "Keep popup width and height strictly fixed against accidental resize or pane-toggle drift; also prevents dragging in Fixed mode", "lockWindowBounds fixed size lock 固定尺寸 锁定")
+        .with_i18n_keys("clipboard.lockSizeAndBoundsTitle", "clipboard.lockSizeAndBoundsDesc"),
 
     // Tab 2: privacy（数据与隐私）
     def_int!("clip-max-items", "clipboard", "privacy", "数据保留与容量策略", "Data Retention & Limits", SettingLevel::Essential, "clipboard", "maxItems", "clipboard.updateSettings", "5000", 20, 5000, 50, "", "历史记录保留最大条数", "Max History Items", "原生本地存储引擎支持 20~5000 条丝滑零卡顿", "Maximum non-pinned items retained (20-5000)", "maxItems 5000"),

@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Nhấn Phím cách trên tệp trong OneCommander để xem nhanh (tự nhường khi đổi tên hoặc lọc)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Nhấn Phím cách trên tệp trong Arke để xem nhanh qua API tích hợp gốc của Arke"
+    "quickLookAdapterArkeHint": "Nhấn Phím cách trên tệp trong Arke để xem nhanh qua API tích hợp gốc của Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Nhấn phím Cách trên tệp đã chọn trong XYplorer để xem nhanh qua giao thức WM_COPYDATA gốc (không làm bẩn khay nhớ tạm)"
   },
   "capture": {
     "title": "Cài đặt chụp màn hình",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Tắt tiếng ứng dụng",
         "desc": "Vuốt sang trái từ cạnh phải màn hình để tắt hoặc bật tiếng ứng dụng đang dùng"
+      },
+      "toggleDesktopIcons": {
+        "name": "Ẩn/hiện biểu tượng màn hình nền",
+        "desc": "Nhấp đúp chuột trái vào khoảng trống trên màn hình nền Windows để ẩn hoặc hiện các biểu tượng"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Hiển thị màn hình nền (nhấp đúp)",
+        "desc": "Nhấp đúp chuột trái vào khoảng trống trên thanh tác vụ Windows để thu nhỏ hoặc khôi phục tất cả cửa sổ"
       }
     },
     "triggerEdgeLeftWheel": "Cạnh trái màn hình + Cuộn chuột",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "Chính sách cử chỉ đóng thẻ",
     "closeTabFallbackPolicyDesc": "Mặc định chỉ truyền an toàn Ctrl+W để ứng dụng nhiều thẻ không bị đóng cả cửa sổ; Đóng thông minh sẽ đóng trực tiếp các cửa sổ không có thẻ và vẫn có thể tùy chỉnh ngoại lệ từng ứng dụng trong Quy tắc ứng dụng",
     "closeTabPolicyPassthrough": "Chỉ đóng thẻ (Ctrl+W)",
-    "closeTabPolicySmartClose": "Đóng thông minh (đóng cửa sổ không có thẻ)"
+    "closeTabPolicySmartClose": "Đóng thông minh (đóng cửa sổ không có thẻ)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Nhấp đúp vào khoảng trống"
+    }
   },
   "hotcorner": {
     "title": "Góc & cạnh kích hoạt",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "Hiển thị menu Bắt đầu",
       "scrollToTop": "Cuộn lên đầu trang",
       "scrollToBottom": "Cuộn xuống cuối trang",
-      "disableGesturesForCurrentApp": "Thêm ứng dụng hiện tại vào danh sách không làm phiền cử chỉ"
+      "disableGesturesForCurrentApp": "Thêm ứng dụng hiện tại vào danh sách không làm phiền cử chỉ",
+      "toggleDesktopIcons": "Ẩn/hiện biểu tượng màn hình nền"
     },
     "hotkeyHintSingleKey": "Hỗ trợ phím đơn (như Delete, Backspace, Enter) và tổ hợp phím",
     "programRunMode": "Chế độ khởi chạy",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "Tương phản thông minh",
     "appearanceSection": "Kiểu dáng & Màu sắc phím",
     "quickToggleShortcut": "Phím tắt bật/tắt hiển thị phím",
-    "quickToggleShortcutDesc": "Nhanh chóng bật hoặc ẩn hiển thị phím trên màn hình khi đang quay video hoặc trình chiếu"
+    "quickToggleShortcutDesc": "Nhanh chóng bật hoặc ẩn hiển thị phím trên màn hình khi đang quay video hoặc trình chiếu",
+    "posTopLeftShort": "Trên trái",
+    "posTopCenterShort": "Trên giữa",
+    "posTopRightShort": "Trên phải",
+    "posMiddleLeft": "Giữa trái",
+    "posCenter": "Chính giữa",
+    "posMiddleRight": "Giữa phải",
+    "posBottomLeftShort": "Dưới trái",
+    "posBottomCenterShort": "Dưới giữa",
+    "posBottomRightShort": "Dưới phải",
+    "stageTitle9Grid": "Lưới 3x3 Định Vị Keycast Trực Tiếp",
+    "stageSubtitle9Grid": "Nhấn vào bất kỳ điểm neo nào trong 9 ô trên màn hình thu nhỏ để đổi vị trí ngay kèm xem trước trực tiếp trên màn hình; hỗ trợ tinh chỉnh lệch X/Y và kéo bằng Alt",
+    "offsetXLabel": "Độ lệch X",
+    "offsetYLabel": "Độ lệch Y",
+    "resetOffset": "Đặt lại độ lệch",
+    "offsetBadge": "Độ lệch: {{x}}, {{y}} px",
+    "customDragBadge": "Vị trí kéo tay ({{x}}, {{y}})",
+    "snapBackToGrid": "Bám lại lưới",
+    "dragTip": "Mẹo: Giữ Alt + kéo chuột trái vào thẻ phím đang hiện để di chuyển tự do tới mọi vị trí trên màn hình",
+    "positionSwitchedLive": "Đã chuyển Keycast tới \"{{position}}\" kèm xem trước trực tiếp",
+    "offsetUpdatedLive": "Đã cập nhật độ lệch Keycast thành ({{x}}, {{y}}) px",
+    "offsetResetLive": "Đã đặt độ lệch Keycast về 0",
+    "animOptSlide": "Trượt",
+    "animOptPop": "Bật nổi",
+    "animOptFade": "Hiện dần",
+    "animOptNone": "Không"
   },
   "quicklook": {
     "emptyTitle": "Chọn một tệp trong File Explorer và nhấn Space",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "Ẩn khung xem trước",
     "tipEnableMinimalMode": "Bật chế độ tối giản (chỉ tìm kiếm và danh sách)",
     "tipDisableMinimalMode": "Tắt chế độ tối giản (khôi phục thanh công cụ)",
-    "actionPinToScreen": "Ghim lên màn hình"
+    "actionPinToScreen": "Ghim lên màn hình",
+    "modeCenter": "Chính giữa",
+    "posModeDesc": "Mở gần con trỏ, chính giữa màn hình, tại vị trí kéo gần nhất hoặc tọa độ cố định",
+    "popupWidthTitle": "Chiều rộng bảng",
+    "popupWidthDesc": "Đặt chiều rộng cửa sổ bảng nhớ tạm (380-2400 px); áp dụng ngay lập tức",
+    "popupHeightTitle": "Chiều cao bảng",
+    "popupHeightDesc": "Đặt chiều cao cửa sổ bảng nhớ tạm (360-1600 px); áp dụng ngay lập tức",
+    "lockSizeAndBoundsTitle": "Khóa kích thước bảng (khóa cả vị trí ở chế độ Cố định)",
+    "lockSizeAndBoundsDesc": "Giữ cố định chiều rộng và chiều cao cửa sổ, tránh kéo nhầm hoặc đổi kích thước khi bật/tắt khung xem trước; chế độ Cố định khóa cả di chuyển"
   },
   "clipboardPage": {
     "overviewGroup": "Lịch sử Bảng nhớ tạm bền vững",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "Mẹo: cũng hỗ trợ độ lệch ngày tùy ý như {{example}}",
     "sampleDateLabel": "Ngày hiện tại",
     "sampleNowLabel": "Ngày & giờ hiện tại",
-    "sampleThxLabel": "Cảm ơn nhanh"
+    "sampleThxLabel": "Cảm ơn nhanh",
+    "appScopeAddedToast": "Đã thêm ứng dụng mục tiêu: {{apps}}",
+    "appScopeAlreadyAddedToast": "Các ứng dụng này đã có trong danh sách",
+    "appScopeBadgeExcludeMany": "Trừ {{count}} ứng dụng",
+    "appScopeBadgeExcludeOne": "Trừ {{app}}",
+    "appScopeBadgeOnlyMany": "Chỉ {{count}} ứng dụng",
+    "appScopeBadgeOnlyOne": "Chỉ {{app}}",
+    "appScopeBlacklist": "Loại trừ ứng dụng",
+    "appScopeBlacklistTip": "Tạm dừng cụm từ này trong các ứng dụng đã liệt kê; bảo vệ trình quản lý mật khẩu toàn cục luôn có ưu tiên cao nhất.",
+    "appScopeEmptyHint": "Chưa thêm ứng dụng nào. Nhập tên .exe, chọn từ ứng dụng đang chạy hoặc dùng công cụ chọn cửa sổ trên màn hình.",
+    "appScopeInputPlaceholder": "Nhập tên tiến trình (vd: wechat.exe, code.exe)...",
+    "appScopePickRunning": "Chọn ứng dụng đang chạy",
+    "appScopePickerTitle": "Chọn ứng dụng áp dụng quy tắc",
+    "appScopeRemoveApp": "Xóa khỏi danh sách ứng dụng",
+    "appScopeTitle": "Phạm vi ứng dụng",
+    "appScopeTooltipBlacklist": "Tạm dừng trong: {{apps}}",
+    "appScopeTooltipWhitelist": "Chỉ hoạt động trong: {{apps}}",
+    "appScopeWhitelist": "Chỉ ứng dụng chỉ định",
+    "appScopeWhitelistTip": "Danh sách cho phép giúp cùng một từ kích hoạt mở rộng nội dung khác nhau theo từng ứng dụng và ưu tiên ghi đè quy tắc mặc định.",
+    "errDuplicateScopeTrigger": "Từ kích hoạt này đã tồn tại trong cùng phạm vi. Chuyển sang «Chỉ ứng dụng chỉ định» với các ứng dụng khác nhau để mở rộng riêng.",
+    "errEmptyScopeApps": "Vui lòng thêm ít nhất một ứng dụng mục tiêu (vd: wechat.exe) hoặc chuyển về Tất cả ứng dụng"
   },
   "backup": {
     "title": "Sao lưu đám mây & thư mục đồng bộ",
@@ -7511,6 +7578,32 @@
     "todo_0287": "Cồn cát dưới nắng ấm",
     "todo_0288": "Sương mù buổi sáng trên sông băng",
     "todo_0289": "Mây hồng rực rỡ",
+    "todo_0290": "Sao lưu & Tóm tắt AI",
+    "todo_0291": "Sao lưu Markdown cục bộ",
+    "todo_0292": "Xuất toàn bộ Markdown & mở vị trí tệp",
+    "todo_0293": "Mở thư mục sao lưu",
+    "todo_0294": "Tóm tắt tuần / tháng cho AI",
+    "todo_0295": "Sao chép tóm tắt tuần này (Markdown)",
+    "todo_0296": "Sao chép tóm tắt tháng này (Markdown)",
+    "todo_0297": "Sao chép toàn bộ Markdown",
+    "todo_0298": "Dán trực tiếp vào DeepSeek, Doubao hoặc ChatGPT để tạo báo cáo tuần hoặc báo cáo tháng",
+    "todo_0299": "Đã mở thư mục sao lưu việc cần làm",
+    "todo_0300": "Không thể mở thư mục sao lưu việc cần làm",
+    "todo_0301": "Đã sao chép tóm tắt tuần này (Markdown); có thể dán ngay vào AI để tạo báo cáo tuần",
+    "todo_0302": "Đã sao chép tóm tắt tháng này (Markdown); có thể dán ngay vào AI để tạo báo cáo tháng",
+    "todo_0303": "Đã sao chép toàn bộ Markdown việc cần làm vào khay nhớ tạm",
+    "todo_0304": "Xuất Markdown thất bại: {{err}}",
+    "todo_0305": "Đã định vị tệp sao lưu Markdown vừa xuất",
+    "todo_0306": "Tệp Markdown đã xuất không còn tồn tại",
+    "todo_0307": "Sao chép Markdown",
+    "todo_0308": "Thư mục sao lưu & Xuất tóm tắt AI",
+    "todo_0309": "Dữ liệu cục bộ và bản sao lưu Markdown được lưu an toàn trong thư mục dữ liệu việc cần làm hiện tại. Mở nhanh tệp cũ hoặc sao chép tóm tắt tuần/tháng có cấu trúc để AI tạo báo cáo.",
+    "todo_0310": "Mở thư mục sao lưu",
+    "todo_0311": "Xuất toàn bộ Markdown",
+    "todo_0312": "Sao chép tóm tắt tuần",
+    "todo_0313": "Sao chép tóm tắt tháng",
+    "todo_0314": "Đọc bộ lưu trữ việc cần làm thất bại: {{err}}",
+    "todo_0315": "Lần xuất gần nhất: {{path}}",
     "quicklook_0001": "Bộ giải mã âm thanh gốc của hệ thống hiện không hỗ trợ phát trực tiếp định dạng này, vui lòng nhấn \"Mở\" để sử dụng trình phát ngoài",
     "quicklook_0002": "Hình ảnh nhúng trong tài liệu ({{count}} Zhang)",
     "quicklook_0003": "Bàn cờ",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "Không tìm thấy thư mục đích hoặc ổ đĩa đang ngoại tuyến. Vui lòng kiểm tra đường dẫn.",
     "errGenericInspectFailed": "Thư mục đích không khả dụng. Vui lòng chọn thư mục cục bộ khác.",
     "errGenericMigrateFailed": "Không thể bắt đầu đổi thư mục dữ liệu. Dữ liệu gốc vẫn được giữ nguyên 100%."
+  },
+  "filterBar": {
+    "trigger": "Lọc",
+    "clearAll": "Xóa bộ lọc",
+    "showAll": "Hiển thị tất cả",
+    "resolvedAlertEmpty": "Mọi vấn đề trong bộ lọc này đã được xử lý",
+    "filteredEmpty": "Không có mục nào khớp với bộ lọc hiện tại",
+    "dimStatus": "Trạng thái",
+    "dimDomain": "Nhóm chức năng",
+    "dimStarred": "Yêu thích",
+    "allDomains": "Tất cả nhóm",
+    "allApps": "Tất cả ứng dụng",
+    "starredOnly": "Chỉ mục yêu thích",
+    "pendingRestart": "Cần khởi động lại",
+    "loadError": "Lỗi tải",
+    "externalConflict": "Xung đột bên ngoài"
   }
 }

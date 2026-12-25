@@ -7960,6 +7960,89 @@ TEST(ViewportSessionTest, ClearIfIdlePreservesActiveScrollingSessionAndReapsStal
     EXPECT_EQ(vpStore.activeEntryCount(), 0u);
 }
 
+TEST(ViewportSessionTest, ConcurrentFetchPageWithCloseAndReinstallNeverUaf) {
+    // 生产崩溃 Cluster B (#502/#507) 防回退压测：
+    // 多线程并发 fetchPage 持有 shared_ptr 读取期间，写线程高频执行 store / close / clearAll / clearIfIdle，
+    // 严禁任何就地 releaseBuffers 破坏正在读取的 ViewportSession::volumes。
+    auto parser = std::make_shared<MftParser>();
+    std::vector<FileRecordInit> records;
+    records.reserve(256);
+    for (uint64_t i = 0; i < 256; ++i) {
+        FileRecordInit rec{};
+        rec.fileReferenceNumber = 7000 + i;
+        rec.parentFileReferenceNumber = 0;
+        rec.fileName = L"stress_file_" + std::to_wstring(i) + L".txt";
+        rec.isDirectory = false;
+        rec.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+        rec.fileSize = 1024 + i;
+        rec.lastWriteTime = 133600000000000000ULL + i;
+        records.push_back(std::move(rec));
+    }
+    ASSERT_TRUE(parser->importSnapshot(std::move(records), 512, 0x13579BDF));
+
+    auto& vpStore = tools3000::service::viewport::ViewportSessionStore::instance();
+    vpStore.clearAll();
+
+    SearchExcludeOptions exOpts;
+    MftParser::DirectVolumeChunkTable tbl;
+    ASSERT_TRUE(parser->BuildDirectChunkTable(exOpts, {}, tbl));
+
+    std::atomic<uint64_t> latestSid{0};
+    std::atomic<bool> stop{false};
+    std::atomic<size_t> validPagesRead{0};
+    const std::wstring sidStr = L"S-1-5-21-concurrent-uaf-guard";
+
+    auto installFresh = [&]() -> uint64_t {
+        std::vector<std::shared_ptr<MftParser>> vols = {parser};
+        std::vector<MftParser::DirectVolumeChunkTable> tables = {tbl};
+        const uint64_t id = vpStore.storeDirectChunkedSession(
+            sidStr, true, false, 1, vols, exOpts, std::move(tables));
+        latestSid.store(id, std::memory_order_release);
+        return id;
+    };
+    ASSERT_GT(installFresh(), 0u);
+
+    std::vector<std::thread> readers;
+    for (int r = 0; r < 6; ++r) {
+        readers.emplace_back([&, r]() {
+            size_t iter = 0;
+            while (!stop.load(std::memory_order_acquire)) {
+                const uint64_t id = latestSid.load(std::memory_order_acquire);
+                if (id == 0) continue;
+                const size_t offset = (iter * 17 + static_cast<size_t>(r) * 7) % 240;
+                auto slice = vpStore.fetchPage(id, offset, 24, sidStr, nullptr, false);
+                if (slice.found && !slice.stale) {
+                    EXPECT_LE(slice.items.size(), 24u);
+                    for (const auto& item : slice.items) {
+                        EXPECT_FALSE(item.fileName.empty());
+                    }
+                    validPagesRead.fetch_add(1, std::memory_order_relaxed);
+                }
+                ++iter;
+            }
+        });
+    }
+
+    for (int round = 0; round < 320; ++round) {
+        const uint64_t sid = installFresh();
+        if ((round % 4) == 1) {
+            (void)vpStore.closeSession(sid, sidStr);
+        } else if ((round % 4) == 2) {
+            vpStore.clearAll();
+        } else if ((round % 4) == 3) {
+            (void)vpStore.clearIfIdle(0);
+        }
+        std::this_thread::yield();
+    }
+
+    stop.store(true, std::memory_order_release);
+    for (auto& t : readers) {
+        if (t.joinable()) t.join();
+    }
+    vpStore.clearAll();
+    EXPECT_GT(validPagesRead.load(), 0u);
+}
+
 TEST(BrowserBookmarkIndexTest, ExcludesByBrowserAndFolderWithBoundaryPrefixSafety) {
     using tools3000::search::BookmarkEntry;
     using tools3000::search::BookmarkFilterConfig;

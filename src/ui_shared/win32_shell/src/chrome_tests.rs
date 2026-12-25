@@ -1,4 +1,7 @@
 use super::*;
+use crate::maximize_guard::{
+    compute_desired_maximized_outer_rect, workspace_rect_to_screen_rect,
+};
 
 #[test]
 fn dwm_backdrop_resolution_gracefully_degrades_on_unsupported_hosts() {
@@ -622,6 +625,285 @@ fn live_gpui_guard_posts_single_resync_wm_size_on_minimize_restore_maximize_and_
         let posted3 = drain_posted_wm_size(hwnd);
         assert_eq!(posted3, vec![(SIZE_RESTORED as usize, real_w, real_h)]);
         assert!(drain_posted_wm_size(hwnd).is_empty());
+
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+fn record_external_dwm_backdrop_mode_syncs_cached_mode_without_resetting_dark_or_margins() {
+    let fake_hwnd = HWND(0x0001_7788usize as *mut core::ffi::c_void);
+    cleanup_dwm_backdrop_cache(fake_hwnd);
+    // 未登记句柄调用必须为安全 no-op（不提前伪造缓存，确保首次 apply 仍会初始化 zero_margins 与 dark）
+    record_external_dwm_backdrop_mode(fake_hwnd, DwmBackdropMode::Mica);
+    assert!(!has_active_translucent_backdrop(fake_hwnd));
+
+    // 登记后仅刷新 mode 字段，dark 与初始化态保持不变
+    if let Ok(mut map) = dwm_backdrop_cache().lock() {
+        map.insert(
+            fake_hwnd.0 as isize,
+            DwmBackdropWindowState {
+                dark: true,
+                mode: DwmBackdropMode::None,
+            },
+        );
+    }
+    record_external_dwm_backdrop_mode(fake_hwnd, DwmBackdropMode::Mica);
+    let state = dwm_backdrop_cache()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&(fake_hwnd.0 as isize)).copied())
+        .expect("cached entry must remain present");
+    assert!(state.dark, "dark flag must remain preserved");
+    assert_eq!(state.mode, DwmBackdropMode::Mica);
+    // 紧随其后切换到 Acrylic 时 diff.need_backdrop_attr 必须为 true，切换到 Mica 则完全 noop（0 双写）
+    let diff_to_mica = compute_dwm_backdrop_diff(Some((state.dark, state.mode)), true, DwmBackdropMode::Mica);
+    assert!(diff_to_mica.is_noop());
+    let diff_to_acrylic =
+        compute_dwm_backdrop_diff(Some((state.dark, state.mode)), true, DwmBackdropMode::Acrylic);
+    assert!(diff_to_acrylic.need_backdrop_attr);
+    assert!(!diff_to_acrylic.need_zero_margins);
+    assert!(!diff_to_acrylic.need_dark_and_border);
+
+    cleanup_dwm_backdrop_cache(fake_hwnd);
+}
+
+#[test]
+fn issue525_nccalcsize_invariant_never_expands_shrunken_outer_and_clamps_overflow() {
+    // 复现 GitHub Issue #525：2880x1800 @ 200% DPI，工作区 (0,0)-(2880,1704)，边框 16px
+    let target_client = PhysicalRect::new(0, 0, 2880, 1704);
+
+    // 1. 案发现场：WS_MAXIMIZE 窗口被意外缩成 1950x1084 非最大化外框 -> 必须返回 None，绝不撑大成 2880x1704！
+    let shrunken_1950 = PhysicalRect::new(465, 310, 465 + 1950, 310 + 1084);
+    assert_eq!(
+        clamp_maximized_nccalcsize_rect(shrunken_1950, target_client),
+        None
+    );
+
+    // 2. 正常最大化外框 (-16,-16)-(2896,1720) -> 精准向内收敛至 (0,0)-(2880,1704)
+    let normal_max_outer = PhysicalRect::new(-16, -16, 2896, 1720);
+    assert_eq!(
+        clamp_maximized_nccalcsize_rect(normal_max_outer, target_client),
+        Some(target_client)
+    );
+
+    // 3. 溢出覆盖任务栏的外框 (-16,-16)-(2896,1816) -> 精准收敛至安全工作区 (0,0)-(2880,1704)
+    let taskbar_overflow = PhysicalRect::new(-16, -16, 2896, 1816);
+    assert_eq!(
+        clamp_maximized_nccalcsize_rect(taskbar_overflow, target_client),
+        Some(target_client)
+    );
+
+    // 4. 临界 >=85% 但局部缩进的外框 (100, 0, 2700, 1704) -> 只取交集，四边严格 <= incoming_outer，绝不撑破外框 1px！
+    let partial_90 = PhysicalRect::new(100, 0, 2700, 1704);
+    let clamped_90 = clamp_maximized_nccalcsize_rect(partial_90, target_client)
+        .expect("90% outer rect should intersect safely");
+    assert_eq!(clamped_90, partial_90);
+    assert!(clamped_90.left >= partial_90.left && clamped_90.right <= partial_90.right);
+    assert!(clamped_90.top >= partial_90.top && clamped_90.bottom <= partial_90.bottom);
+
+    // 5. 左侧负坐标副屏溢出外框 -> 精准收敛至负坐标工作区
+    let neg_target = PhysicalRect::new(-1920, -120, 0, 920);
+    let neg_outer = PhysicalRect::new(-1930, -130, 10, 930);
+    assert_eq!(
+        clamp_maximized_nccalcsize_rect(neg_outer, neg_target),
+        Some(neg_target)
+    );
+
+    // 6. 不相交/非法矩形安全返回 None
+    let disjoint = PhysicalRect::new(3000, 0, 5880, 1704);
+    assert_eq!(clamp_maximized_nccalcsize_rect(disjoint, target_client), None);
+    assert_eq!(
+        clamp_maximized_nccalcsize_rect(PhysicalRect::new(10, 10, 10, 10), target_client),
+        None
+    );
+}
+
+#[test]
+fn issue525_heal_detector_catches_shrunken_maximized_window_without_false_positives() {
+    // 2880x1800 @ 200% DPI，工作区 (0,0)-(2880,1704)，WS_CAPTION 边框 16px -> desired_outer = (-16,-16)-(2896,1720)
+    let target_client = PhysicalRect::new(0, 0, 2880, 1704);
+    let target_outer = compute_desired_maximized_outer_rect(target_client, true, 16, 16);
+    assert_eq!(target_outer, PhysicalRect::new(-16, -16, 2896, 1720));
+
+    // 1. 案发现场 1950x1084 必检出并自愈
+    let shrunken_centered = PhysicalRect::new(465, 310, 465 + 1950, 310 + 1084);
+    assert!(should_heal_shrunken_maximized_window(
+        shrunken_centered,
+        target_outer
+    ));
+    let shrunken_origin_aligned = PhysicalRect::new(-16, -16, -16 + 1950, -16 + 1084);
+    assert!(should_heal_shrunken_maximized_window(
+        shrunken_origin_aligned,
+        target_outer
+    ));
+
+    // 2. 仅高度缩偏或原点显著偏移超过 32px 必检出
+    let height_shrunk = PhysicalRect::new(-16, -16, 2896, 1200);
+    assert!(should_heal_shrunken_maximized_window(
+        height_shrunk,
+        target_outer
+    ));
+    let shifted_right = PhysicalRect::new(120, -16, 3032, 1720);
+    assert!(should_heal_shrunken_maximized_window(
+        shifted_right,
+        target_outer
+    ));
+
+    // 3. 正常最大化（精确匹配、±8~16px 边框容差、自动隐藏任务栏 2px 避让、DWM 1px 防护）绝不误触发
+    assert!(!should_heal_shrunken_maximized_window(
+        target_outer,
+        target_outer
+    ));
+    assert!(!should_heal_shrunken_maximized_window(
+        PhysicalRect::new(-8, -8, 2888, 1712),
+        target_outer
+    ));
+    assert!(!should_heal_shrunken_maximized_window(
+        PhysicalRect::new(0, 0, 2880, 1704),
+        target_outer
+    ));
+    assert!(!should_heal_shrunken_maximized_window(
+        PhysicalRect::new(-16, -16, 2896, 1718),
+        target_outer
+    ));
+    assert!(!should_heal_shrunken_maximized_window(
+        PhysicalRect::new(-16, -16, 2896, 1719),
+        target_outer
+    ));
+
+    // 4. 工作区坐标 <-> 屏幕坐标互转在顶部/左侧任务栏下精确可逆
+    let screen = PhysicalRect::new(200, 160, 1200, 840);
+    for origin in [(0, 0), (0, 48), (64, 0)] {
+        let ws = screen_rect_to_workspace_rect(screen, origin);
+        assert_eq!(workspace_rect_to_screen_rect(ws, origin), screen);
+    }
+}
+
+#[test]
+fn live_gpui_guard_blocks_nccalcsize_expansion_and_heals_shrunken_maximized_window_on_show() {
+    use windows::core::w;
+    use windows::Win32::Foundation::HINSTANCE;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
+        RegisterClassW, SendMessageW, MSG, PM_REMOVE, WINDOW_EX_STYLE, WNDCLASSW, WS_MAXIMIZE,
+        WS_OVERLAPPEDWINDOW,
+    };
+
+    unsafe extern "system" fn dummy_525_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    unsafe {
+        let cls = w!("Tools3000_Issue525_HealTestWnd");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(dummy_525_proc),
+            hInstance: HINSTANCE::default(),
+            lpszClassName: cls,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            cls,
+            w!("Issue525_ShrunkenMaximized"),
+            WS_OVERLAPPEDWINDOW,
+            120,
+            120,
+            640,
+            420,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("CreateWindowExW issue525");
+        assert!(install_gpui_maximize_backdrop_guard(hwnd));
+
+        // 模拟畸形状态：隐藏窗口带有 WS_MAXIMIZE，但物理外框被错误缩成了 640x420
+        let prev_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, prev_style | (WS_MAXIMIZE.0 as isize));
+
+        let mut wr_before = RECT::default();
+        assert!(GetWindowRect(hwnd, &mut wr_before).is_ok());
+        assert_eq!(wr_before.right - wr_before.left, 640);
+        assert_eq!(wr_before.bottom - wr_before.top, 420);
+
+        // 1. WM_NCCALCSIZE 几何不变量验证：640x420 缩框绝不被撑大成整屏工作区！
+        let mut ncc = NCCALCSIZE_PARAMS::default();
+        ncc.rgrc[0] = wr_before;
+        let _ = SendMessageW(
+            hwnd,
+            WM_NCCALCSIZE,
+            WPARAM(1),
+            LPARAM(&mut ncc as *mut NCCALCSIZE_PARAMS as isize),
+        );
+        assert!(
+            ncc.rgrc[0].left >= wr_before.left
+                && ncc.rgrc[0].top >= wr_before.top
+                && ncc.rgrc[0].right <= wr_before.right
+                && ncc.rgrc[0].bottom <= wr_before.bottom,
+            "WM_NCCALCSIZE 严禁把缩框客户区撑出外框：outer={:?}, client={:?}",
+            wr_before,
+            ncc.rgrc[0]
+        );
+
+        // 2. WM_SHOWWINDOW(1) 显现自愈验证：异步投递 WM_APP_HEAL_MAXIMIZED_GEOM 并将外框拉回目标最大化外框
+        let _ = SendMessageW(hwnd, WM_SHOWWINDOW, WPARAM(1), LPARAM(0));
+        let mut msg = MSG::default();
+        let mut heal_dispatched = 0u32;
+        while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_APP_HEAL_MAXIMIZED_GEOM {
+                heal_dispatched += 1;
+            }
+            let _ = DispatchMessageW(&msg);
+        }
+        assert_eq!(heal_dispatched, 1, "单次显现必须恰好触发一次异步最大化自愈");
+
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let desired_outer =
+            query_desired_maximized_outer_rect(hwnd, hmon).expect("desired maximized outer");
+        let mut wr_after = RECT::default();
+        assert!(GetWindowRect(hwnd, &mut wr_after).is_ok());
+        assert!(
+            !should_heal_shrunken_maximized_window(PhysicalRect::from(wr_after), desired_outer),
+            "自愈后外框必须贴合目标最大化外框：after={:?}, desired={:?}",
+            wr_after,
+            desired_outer
+        );
+
+        // 3. 实机验证静默更新 rcNormalPosition：不显窗、不清 WS_MAXIMIZE、不缩窄当前最大化外框
+        let new_normal = PhysicalRect::new(140, 110, 140 + 780, 110 + 520);
+        assert!(update_window_normal_placement_silently(hwnd, new_normal));
+        assert!(
+            !IsWindowVisible(hwnd).as_bool(),
+            "隐藏窗口静默更新 rcNormalPosition 绝不可提前显现"
+        );
+        assert!(
+            IsZoomed(hwnd).as_bool(),
+            "隐藏最大化窗口静默更新 rcNormalPosition 绝不可清除 WS_MAXIMIZE"
+        );
+        let mut wr_after_wp = RECT::default();
+        assert!(GetWindowRect(hwnd, &mut wr_after_wp).is_ok());
+        assert_eq!(
+            PhysicalRect::from(wr_after_wp),
+            PhysicalRect::from(wr_after),
+            "静默更新 rcNormalPosition 绝不可改写已最大化窗口的物理外框"
+        );
+        let mut wp = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        assert!(GetWindowPlacement(hwnd, &mut wp).is_ok());
+        let expected_ws =
+            screen_rect_to_workspace_rect(new_normal, query_primary_monitor_work_origin());
+        assert_eq!(PhysicalRect::from(wp.rcNormalPosition), expected_ws);
 
         let _ = DestroyWindow(hwnd);
     }

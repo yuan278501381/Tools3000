@@ -296,6 +296,16 @@ impl TodoAppView {
                     )
                     .into_any_element(),
                 ),
+                ActivePopover::BackupMenu => (
+                    true,
+                    42.0,
+                    wrap_card!(
+                        "todo-pop-backup-menu",
+                        304.0,
+                        self.render_backup_menu(card_shell(), pal, cx)
+                    )
+                    .into_any_element(),
+                ),
             };
 
             let edge_inset = if matches!(self.active_popover, ActivePopover::ListMoreMenu) {
@@ -303,6 +313,12 @@ impl TodoAppView {
                     352.0
                 } else {
                     18.0
+                }
+            } else if matches!(self.active_popover, ActivePopover::BackupMenu) {
+                if self.compact_topmost {
+                    12.0
+                } else {
+                    152.0
                 }
             } else {
                 16.0

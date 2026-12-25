@@ -48,6 +48,7 @@ export component ClipboardPopupWindow inherits Window {
     in-out property <bool> is-maximized: false;
     in-out property <bool> fixed-locked: false;
     in-out property <bool> bounds-locked: false;
+    in-out property <bool> size-locked: false;
     in-out property <float> split-ratio: 0.56;
     in-out property <bool> dragging-card: false;
     in-out property <bool> window-focused: false;
@@ -2986,7 +2987,7 @@ export component ClipboardPopupWindow inherits Window {
             // ═════════════════════════════════════════════════════════════════════════
             // 11. 8 向无边框原生缩放热区（非最大化且未锁定边界时启用；右上角收敛为 6x6 绝不遮挡关闭按钮）
             // ═════════════════════════════════════════════════════════════════════════
-            if !root.is-maximized && !root.bounds-locked : Rectangle {
+            if !root.is-maximized && !root.bounds-locked && !root.size-locked : Rectangle {
                 width: 100%;
                 height: 100%;
                 background: transparent;

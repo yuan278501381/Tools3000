@@ -16,6 +16,7 @@
 
 mod assets_icons;
 mod color_management;
+mod filter_bar;
 mod floating_dropdown;
 mod host_router;
 mod i18n;
@@ -1950,8 +1951,11 @@ fn main() {
         .with_assets(Tools3000Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            // 依赖倒置：注入全窗口 DWM 材质同步回调，保持 color_management <- theme_bridge <- window_shell 单向 DAG
+            // 依赖倒置：注入全窗口 DWM 材质同步回调与外部写入缓存校准回调，保持 color_management <- theme_bridge <- window_shell 单向 DAG
             theme_bridge::register_backdrop_sync_hook(window_shell::sync_all_app_windows_backdrop);
+            theme_bridge::register_external_backdrop_mode_hook(
+                window_shell::record_main_windows_external_dwm_backdrop_mode,
+            );
             if ipc_ok {
                 // 托管宿主模式必须显式退出，严禁在用户关闭最后一个 GPUI 窗口时误杀常驻宿主进程
                 cx.set_quit_mode(QuitMode::Explicit);

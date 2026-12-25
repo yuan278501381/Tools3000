@@ -233,6 +233,52 @@ bool postedCloseStillPendingCore(HWND hwnd, DWORD timeoutMs) noexcept {
     return false;
 }
 
+/// Windows Shell 原生桌面视图命令 ID：切换“查看 -> 显示桌面图标”
+constexpr WPARAM kIdmViewShowDesktopIcons = 0x7402u;
+
+/// 查找承载 Windows 桌面图标视图的 SHELLDLL_DefView（兼容 Win10 与 Win11 23H2/24H2 多层 WorkerW 拓扑）
+HWND findDesktopDefViewForToggleIcons() noexcept {
+    if (HWND progman = FindWindowW(L"Progman", nullptr); progman && IsWindow(progman)) {
+        if (HWND defView = FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr)) {
+            return defView;
+        }
+        int childWorkers = 0;
+        for (HWND childWorker = FindWindowExW(progman, nullptr, L"WorkerW", nullptr);
+             childWorker != nullptr && childWorkers < 16;
+             childWorker = FindWindowExW(progman, childWorker, L"WorkerW", nullptr), ++childWorkers) {
+            if (HWND defView = FindWindowExW(childWorker, nullptr, L"SHELLDLL_DefView", nullptr)) {
+                return defView;
+            }
+        }
+    }
+
+    int topWorkers = 0;
+    for (HWND worker = FindWindowExW(nullptr, nullptr, L"WorkerW", nullptr);
+         worker != nullptr && topWorkers < 64;
+         worker = FindWindowExW(nullptr, worker, L"WorkerW", nullptr), ++topWorkers) {
+        if (HWND defView = FindWindowExW(worker, nullptr, L"SHELLDLL_DefView", nullptr)) {
+            return defView;
+        }
+    }
+    return nullptr;
+}
+
+/// 原生切换 Windows 桌面图标显隐并同步更新资源管理器右键菜单勾选态
+bool toggleDesktopIconsNative() noexcept {
+    HWND defView = findDesktopDefViewForToggleIcons();
+    if (!defView || !IsWindow(defView)) {
+        LOG_WARN("BuiltinCommandBus: ToggleDesktopIcons failed to locate SHELLDLL_DefView");
+        return false;
+    }
+    const BOOL posted = PostMessageW(defView, WM_COMMAND, kIdmViewShowDesktopIcons, 0);
+    if (!posted) {
+        LOG_WARN("BuiltinCommandBus: ToggleDesktopIcons PostMessageW failed, err={}", GetLastError());
+        return false;
+    }
+    LOG_DEBUG("BuiltinCommandBus: ToggleDesktopIcons dispatched WM_COMMAND 0x7402 to SHELLDLL_DefView");
+    return true;
+}
+
 }  // namespace
 
 std::string urlEncodeUtf8(std::string_view utf8) {
@@ -907,6 +953,7 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
 
             // ── 系统 / 桌面 ────────────────────────────────────────────────────
             case BuiltinCommand::ShowDesktop:        dispatchComboKey(MOD_WIN, 'D', ctx, true); break;
+            case BuiltinCommand::ToggleDesktopIcons: (void)toggleDesktopIconsNative(); break;
             case BuiltinCommand::TaskView:           dispatchComboKey(MOD_WIN, VK_TAB, ctx, true); break;
             case BuiltinCommand::SwitchDesktop:      executeCoreStagedDesktopSwitch(/*next=*/true); break;
             case BuiltinCommand::PrevVirtualDesktop: executeCoreStagedDesktopSwitch(/*next=*/false); break;

@@ -1593,7 +1593,7 @@ std::unique_ptr<cv::Mat> ScreenCapture::captureScreenBitBlt(const CaptureRegion&
             region.width * 4,
             region.x,
             region.y,
-            120u);
+            220u);
         const cv::Mat bgraView(
             region.height, region.width, CV_8UC4, pixels, static_cast<size_t>(region.width) * 4U);
         image = std::make_unique<cv::Mat>();

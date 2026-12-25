@@ -10,15 +10,16 @@
 //   3. 为 `Ctrl+K` 全局搜索提供「性能与内存 (`performance`)」高级页面直达穿透卡片。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, point, px, AnyElement, ClickEvent, Context, Div, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, point, px, AnyElement, Bounds, ClickEvent, Context, Div, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use serde_json::{json, Value};
 use tools3000_settings_model::{
@@ -28,6 +29,11 @@ use tools3000_settings_model::{
 };
 
 use crate::assets_icons::lucide_svg;
+use crate::filter_bar::{
+    render_facet_filter_popover_overlay, render_facet_filter_trigger,
+    render_facet_resolved_empty_banner, render_facet_signal_strip, resolve_facet_bar_plan,
+    FacetBarMode, FacetBarPlan, FacetDimensionSpec,
+};
 use crate::floating_dropdown::{
     compute_dropdown_ensure_visible_offset, compute_dropdown_scroll_offset,
     compute_floating_dropdown_layout, render_floating_menu_scroll_body, FloatingDropdownInput,
@@ -53,6 +59,57 @@ const CHOICE_DROPDOWN_ROW_GAP: f32 = 2.0;
 const CHOICE_DROPDOWN_PAD_Y_EACH: f32 = 4.0;
 const CHOICE_DROPDOWN_BORDER_Y: f32 = 2.0;
 const OPEN_CHOICE_DROPDOWN_KEY: &str = "_open_choice_dropdown";
+
+/// 全站任意设置页共享的声明式筛选浮层 Portal 活跃态（OCP：新页面零修改 `settings_view.rs` 即可接入）
+pub(super) struct ActiveFacetPortalState {
+    pub(super) menu_id: &'static str,
+    pub(super) plan: FacetBarPlan,
+    pub(super) on_select: Rc<
+        dyn Fn(&'static str, String, &mut SettingsAppView, &mut Window, &mut Context<SettingsAppView>),
+    >,
+}
+
+/// 高内聚筛选浮层宿主态（收敛于 settings_choice_dropdown.rs，零污染 SettingsAppView 字段清单）
+pub(super) struct FacetPortalHost {
+    pub(super) open_menu_id: Option<&'static str>,
+    pub(super) anchors: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    pub(super) scroll_handle: ScrollHandle,
+    pub(super) active_portal: RefCell<Option<ActiveFacetPortalState>>,
+}
+
+impl FacetPortalHost {
+    pub(super) fn new() -> Self {
+        Self {
+            open_menu_id: None,
+            anchors: Rc::new(RefCell::new(HashMap::new())),
+            scroll_handle: ScrollHandle::new(),
+            active_portal: RefCell::new(None),
+        }
+    }
+
+    pub(super) fn clear_frame_portal(&self) {
+        *self.active_portal.borrow_mut() = None;
+    }
+}
+
+/// 业务页面调用 `build_page_facet_bar(...)` 后获得的完整筛选 UI 部件包
+pub(super) struct PageFacetBarUi {
+    pub(super) menu_id: &'static str,
+    pub(super) trigger: Option<AnyElement>,
+    pub(super) signal_strip: Option<AnyElement>,
+    pub(super) plan: FacetBarPlan,
+    on_clear_all: Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>,
+}
+
+impl PageFacetBarUi {
+    /// 1 行渲染统一归零收口空态卡片（配合 Active-Sticky，杜绝修完最后一条冲突后死锁在空白页）
+    pub(super) fn render_empty_banner(&self, pal: GpuiPalette) -> Div {
+        let cb = self.on_clear_all.clone();
+        render_facet_resolved_empty_banner(self.menu_id, &self.plan, pal, move |_, w, cx| {
+            cb(w, cx);
+        })
+    }
+}
 
 /// 分组内连续禁用子组顶部柔和引导横幅规划规格
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +256,7 @@ impl SettingsAppView {
         self.active_modal.is_none()
             && !self.gesture_editor_open
             && !self.wf_create_open
+            && !self.te_form_open
             && self.active_topbar_popover.is_none()
             && self.open_choice_dropdown_id().is_some()
             && matches!(
@@ -281,6 +339,7 @@ impl SettingsAppView {
             return;
         }
         self.active_topbar_popover = None;
+        self.facet_portal_host.open_menu_id = None;
         self.ui_strings
             .insert(OPEN_CHOICE_DROPDOWN_KEY.to_string(), setting_id.to_string());
 
@@ -319,9 +378,192 @@ impl SettingsAppView {
     pub(super) fn close_choice_dropdown(&mut self, cx: &mut Context<Self>) {
         let removed = self.ui_strings.remove(OPEN_CHOICE_DROPDOWN_KEY).is_some();
         let cleared_hl = self.choice_dropdown_highlight_idx.take().is_some();
-        if removed || cleared_hl {
+        let closed_facet = self.facet_portal_host.open_menu_id.take().is_some();
+        if removed || cleared_hl || closed_facet {
             cx.notify();
         }
+    }
+
+    pub(super) fn close_facet_menu(&mut self, cx: &mut Context<Self>) {
+        if self.facet_portal_host.open_menu_id.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_facet_menu(
+        &mut self,
+        menu_id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.facet_portal_host.open_menu_id == Some(menu_id) {
+            self.close_facet_menu(cx);
+            return;
+        }
+        self.active_topbar_popover = None;
+        self.ui_strings.remove(OPEN_CHOICE_DROPDOWN_KEY);
+        self.choice_dropdown_highlight_idx = None;
+        self.facet_portal_host.open_menu_id = Some(menu_id);
+        self.facet_portal_host
+            .scroll_handle
+            .set_offset(point(px(0.0), px(0.0)));
+        window.focus(&self.root_focus_handle, cx);
+        cx.notify();
+    }
+
+    /// 一站式构建当前页面的 `FacetFilterBar` 触发器、按需异常/激活条，并自动挂载根级 Portal 浮层
+    pub(super) fn build_page_facet_bar(
+        &self,
+        menu_id: &'static str,
+        dims: Vec<FacetDimensionSpec>,
+        mode: FacetBarMode,
+        trigger_height: f32,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+        on_select: Rc<
+            dyn Fn(&'static str, String, &mut SettingsAppView, &mut Window, &mut Context<SettingsAppView>),
+        >,
+    ) -> PageFacetBarUi {
+        let plan = resolve_facet_bar_plan(&dims, mode);
+        let is_open = self.facet_portal_host.open_menu_id == Some(menu_id);
+        if is_open {
+            *self.facet_portal_host.active_portal.borrow_mut() = Some(ActiveFacetPortalState {
+                menu_id,
+                plan: plan.clone(),
+                on_select: on_select.clone(),
+            });
+        }
+
+        let trigger = render_facet_filter_trigger(
+            menu_id,
+            &plan,
+            is_open,
+            trigger_height,
+            self.facet_portal_host.anchors.clone(),
+            pal,
+            cx.listener(move |this, _, window, cx| {
+                this.toggle_facet_menu(menu_id, window, cx);
+            }),
+        );
+
+        let weak_sel = cx.entity().downgrade();
+        let cb_sel = on_select.clone();
+        let on_select_app: Rc<dyn Fn(&'static str, String, &mut Window, &mut gpui_kit::App)> =
+            Rc::new(move |dim_id, val, window, cx| {
+                let _ = weak_sel.update(cx, |this, cx| {
+                    cb_sel(dim_id, val, this, window, cx);
+                });
+            });
+
+        let reset_targets = plan.reset_targets.clone();
+        let weak_clr = cx.entity().downgrade();
+        let cb_clr = on_select;
+        let on_clear_all: Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> =
+            Rc::new(move |window, cx| {
+                let _ = weak_clr.update(cx, |this, cx| {
+                    for (dim_id, def_val) in &reset_targets {
+                        cb_clr(dim_id, def_val.clone(), this, window, cx);
+                    }
+                    this.facet_portal_host.open_menu_id = None;
+                });
+            });
+
+        let signal_strip = render_facet_signal_strip(
+            menu_id,
+            &plan,
+            pal,
+            on_select_app,
+            on_clear_all.clone(),
+        );
+
+        PageFacetBarUi {
+            menu_id,
+            trigger,
+            signal_strip,
+            plan,
+            on_clear_all,
+        }
+    }
+
+    /// 渲染当前打开的页面筛选菜单根级 Portal Overlay（0 布局抖动 / 自动上下翻转 / 外点关闭）
+    pub(super) fn render_facet_filter_overlay(
+        &self,
+        pal: GpuiPalette,
+        viewport_w: f32,
+        viewport_h: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.active_modal.is_some()
+            || self.gesture_editor_open
+            || self.wf_create_open
+            || self.te_form_open
+            || self.active_topbar_popover.is_some()
+            || self.open_choice_dropdown_id().is_some()
+        {
+            return None;
+        }
+        let portal = self.facet_portal_host.active_portal.borrow();
+        let active = portal.as_ref()?;
+        let menu_id = active.menu_id;
+        let plan = &active.plan;
+        let trigger_bounds = self.facet_portal_host.anchors.borrow().get(menu_id).copied();
+
+        let weak_sel = cx.entity().downgrade();
+        let cb_sel = active.on_select.clone();
+        let on_select_app: Rc<dyn Fn(&'static str, String, &mut Window, &mut gpui_kit::App)> =
+            Rc::new(move |dim_id, val, window, cx| {
+                let _ = weak_sel.update(cx, |this, cx| {
+                    cb_sel(dim_id, val, this, window, cx);
+                    this.facet_portal_host.open_menu_id = None;
+                    cx.notify();
+                });
+            });
+
+        let reset_targets = plan.reset_targets.clone();
+        let weak_clr = cx.entity().downgrade();
+        let cb_clr = active.on_select.clone();
+        let on_clear_all: Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> =
+            Rc::new(move |window, cx| {
+                let _ = weak_clr.update(cx, |this, cx| {
+                    for (dim_id, def_val) in &reset_targets {
+                        cb_clr(dim_id, def_val.clone(), this, window, cx);
+                    }
+                    this.facet_portal_host.open_menu_id = None;
+                    cx.notify();
+                });
+            });
+
+        let weak_cls = cx.entity().downgrade();
+        let on_close: Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> = Rc::new(move |_, cx| {
+            let _ = weak_cls.update(cx, |this, cx| {
+                this.close_facet_menu(cx);
+            });
+        });
+
+        render_facet_filter_popover_overlay(
+            menu_id,
+            plan,
+            trigger_bounds,
+            self.facet_portal_host.scroll_handle.clone(),
+            viewport_w,
+            viewport_h,
+            pal,
+            on_select_app,
+            on_clear_all,
+            on_close,
+        )
+    }
+
+    /// 互斥渲染设置项下拉 Portal 或页面声明式筛选菜单 Portal
+    pub(super) fn render_inline_dropdown_overlays(
+        &self,
+        pal: GpuiPalette,
+        viewport_w: f32,
+        viewport_h: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.render_choice_dropdown_overlay(pal, viewport_w, viewport_h, cx)
+            .or_else(|| self.render_facet_filter_overlay(pal, viewport_w, viewport_h, cx))
     }
 
     /// 顶层浮层下拉框键盘全链路导航（Escape / 上下方向键 / Home / End / Enter / Space）
@@ -331,6 +573,10 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if key.eq_ignore_ascii_case("escape") && self.facet_portal_host.open_menu_id.is_some() {
+            self.close_facet_menu(cx);
+            return true;
+        }
         let Some(open_id) = self.open_choice_dropdown_id().map(str::to_string) else {
             return false;
         };
@@ -696,6 +942,7 @@ impl SettingsAppView {
         if self.active_modal.is_some()
             || self.gesture_editor_open
             || self.wf_create_open
+            || self.te_form_open
             || self.active_topbar_popover.is_some()
         {
             return None;

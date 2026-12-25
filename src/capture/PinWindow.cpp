@@ -2674,51 +2674,36 @@ void PinWindow::fitToCurrentMonitor() {
 }
 
 POINT PinWindow::calculateMagneticSnap(HWND currentHwnd, POINT targetPos, int curW, int curH) {
-    POINT res = targetPos;
+    // 拖拽中按住 Alt (VK_MENU) 临时禁用磁性吸附，实现 1px 自由精调定位 (#517)
+    const bool altHeld = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    if (altHeld) {
+        return targetPos;
+    }
+
+    const int configuredDip = tools3000::core::ConfigManager::instance().get<int>(
+        PinSnapConstants::kEdgeSnapConfigKey,
+        PinSnapConstants::kDefaultEdgeSnapDip);
     const HMONITOR monitor = MonitorFromPoint(targetPos, MONITOR_DEFAULTTONEAREST);
     const RECT work = tools3000::core::dpi::workArea(monitor);
     const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(monitor);
-    const int snapDist = tools3000::core::dpi::scaleMetric(12, scale);
+    const int snapDist = computeMagneticSnapDistancePx(configuredDip, scale, altHeld);
+    if (snapDist <= 0) {
+        return targetPos;
+    }
 
-    // 1. 吸附到当前显示器工作区四边
-    if (std::abs(res.x - work.left) <= snapDist) res.x = work.left;
-    else if (std::abs(res.x + curW - work.right) <= snapDist) res.x = work.right - curW;
-
-    if (std::abs(res.y - work.top) <= snapDist) res.y = work.top;
-    else if (std::abs(res.y + curH - work.bottom) <= snapDist) res.y = work.bottom - curH;
-
-    // 2. 吸附到其他贴图窗口边缘
+    std::vector<RECT> otherPins;
+    otherPins.reserve(s_instances.size());
     for (const auto& pin : s_instances) {
         if (!pin || !pin->isAlive() || pin->m_hwnd == currentHwnd) continue;
         if (!IsWindowVisible(pin->m_hwnd)) continue;
 
         RECT otherRc{};
-        GetWindowRect(pin->m_hwnd, &otherRc);
-
-        // X 轴吸附：左对齐、右对齐、左贴右、右贴左
-        if (std::abs(res.x - otherRc.left) <= snapDist) {
-            res.x = otherRc.left;
-        } else if (std::abs(res.x + curW - otherRc.right) <= snapDist) {
-            res.x = otherRc.right - curW;
-        } else if (std::abs(res.x - otherRc.right) <= snapDist) {
-            res.x = otherRc.right;
-        } else if (std::abs(res.x + curW - otherRc.left) <= snapDist) {
-            res.x = otherRc.left - curW;
-        }
-
-        // Y 轴吸附：顶对齐、底对齐、顶贴底、底贴顶
-        if (std::abs(res.y - otherRc.top) <= snapDist) {
-            res.y = otherRc.top;
-        } else if (std::abs(res.y + curH - otherRc.bottom) <= snapDist) {
-            res.y = otherRc.bottom - curH;
-        } else if (std::abs(res.y - otherRc.bottom) <= snapDist) {
-            res.y = otherRc.bottom;
-        } else if (std::abs(res.y + curH - otherRc.top) <= snapDist) {
-            res.y = otherRc.top - curH;
+        if (GetWindowRect(pin->m_hwnd, &otherRc)) {
+            otherPins.push_back(otherRc);
         }
     }
 
-    return res;
+    return applyMagneticSnap(targetPos, curW, curH, work, otherPins, snapDist);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

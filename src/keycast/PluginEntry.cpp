@@ -10,6 +10,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/utils/WinUtils.h"
 #include "KeycastOverlay.h"
+#include "KeycastStyle.h"
 #include <windows.h>
 #include <atomic>
 #include <chrono>
@@ -143,6 +144,8 @@ public:
                 {"filterMode", s.filterMode},
                 {"includeFunctionKeys", s.includeFunctionKeys},
                 {"position", s.position},
+                {"offsetX", s.offsetX},
+                {"offsetY", s.offsetY},
                 {"hasCustomPosition", s.hasCustomPosition},
                 {"customX", s.customX},
                 {"customY", s.customY},
@@ -190,8 +193,20 @@ public:
                 s.includeFunctionKeys = params["includeFunctionKeys"].get<bool>();
             }
             if (params.contains("position") && params["position"].is_string()) {
-                s.position = params["position"].get<std::string>();
+                s.position = KeycastStyle::normalizePosition(params["position"].get<std::string>());
                 // 用户显式切换预设方位时自动复位自定义拖拽偏移
+                if (!params.contains("hasCustomPosition")) {
+                    s.hasCustomPosition = false;
+                }
+            }
+            if (params.contains("offsetX") && params["offsetX"].is_number_integer()) {
+                s.offsetX = params["offsetX"].get<int>();
+                if (!params.contains("hasCustomPosition")) {
+                    s.hasCustomPosition = false;
+                }
+            }
+            if (params.contains("offsetY") && params["offsetY"].is_number_integer()) {
+                s.offsetY = params["offsetY"].get<int>();
                 if (!params.contains("hasCustomPosition")) {
                     s.hasCustomPosition = false;
                 }
@@ -254,7 +269,87 @@ public:
 
             overlay.updateSettings(s);
             tools3000::core::KeyboardHook::instance().syncConfigCache();
-            return {{"success", true}};
+
+            // 支持实时定位预览脉冲（例如点击设置页 3x3 九宫格或微调偏移时即时展示屏幕落点）
+            const bool wantPreview = params.contains("preview") && params["preview"].is_boolean() && params["preview"].get<bool>();
+            if (wantPreview) {
+                const std::string sample = (params.contains("previewSample") && params["previewSample"].is_string())
+                    ? params["previewSample"].get<std::string>()
+                    : std::string("Ctrl + Shift + K");
+                const int durationMs = (params.contains("previewDurationMs") && params["previewDurationMs"].is_number_integer())
+                    ? params["previewDurationMs"].get<int>()
+                    : KeycastStyle::DefaultPreviewDurationMs;
+                overlay.showPositionPreview(sample, durationMs, false);
+            }
+            const auto updated = overlay.getSettings();
+            return {
+                {"success", true},
+                {"position", updated.position},
+                {"offsetX", updated.offsetX},
+                {"offsetY", updated.offsetY},
+                {"hasCustomPosition", updated.hasCustomPosition}
+            };
+        });
+
+        mb.registerHandler("keycast.previewPosition", [](const nlohmann::json& params) -> nlohmann::json {
+            auto& overlay = KeycastOverlay::instance();
+            auto s = overlay.getSettings();
+            bool settingsMutated = false;
+
+            if (params.is_object()) {
+                if (params.contains("position") && params["position"].is_string()) {
+                    s.position = KeycastStyle::normalizePosition(params["position"].get<std::string>());
+                    if (!params.contains("hasCustomPosition")) {
+                        s.hasCustomPosition = false;
+                    }
+                    settingsMutated = true;
+                }
+                if (params.contains("offsetX") && params["offsetX"].is_number_integer()) {
+                    s.offsetX = params["offsetX"].get<int>();
+                    if (!params.contains("hasCustomPosition")) {
+                        s.hasCustomPosition = false;
+                    }
+                    settingsMutated = true;
+                }
+                if (params.contains("offsetY") && params["offsetY"].is_number_integer()) {
+                    s.offsetY = params["offsetY"].get<int>();
+                    if (!params.contains("hasCustomPosition")) {
+                        s.hasCustomPosition = false;
+                    }
+                    settingsMutated = true;
+                }
+                if (params.contains("hasCustomPosition") && params["hasCustomPosition"].is_boolean()) {
+                    s.hasCustomPosition = params["hasCustomPosition"].get<bool>();
+                    settingsMutated = true;
+                }
+            }
+
+            if (settingsMutated) {
+                overlay.updateSettings(s);
+                tools3000::core::KeyboardHook::instance().syncConfigCache();
+            }
+
+            const std::string sample = (params.is_object() && params.contains("sample") && params["sample"].is_string())
+                ? params["sample"].get<std::string>()
+                : std::string("Ctrl + Shift + K");
+            const int durationMs = (params.is_object() && params.contains("durationMs") && params["durationMs"].is_number_integer())
+                ? params["durationMs"].get<int>()
+                : KeycastStyle::DefaultPreviewDurationMs;
+            const bool force = params.is_object() && params.contains("force") && params["force"].is_boolean() && params["force"].get<bool>();
+
+            const auto current = overlay.getSettings();
+            const bool willPreview = current.enabled || force;
+            if (willPreview) {
+                overlay.showPositionPreview(sample, durationMs, force);
+            }
+            return {
+                {"success", true},
+                {"previewed", willPreview},
+                {"position", current.position},
+                {"offsetX", current.offsetX},
+                {"offsetY", current.offsetY},
+                {"hasCustomPosition", current.hasCustomPosition}
+            };
         });
 
         mb.registerHandler("keycast.resetDefaults", [](const nlohmann::json&) -> nlohmann::json {

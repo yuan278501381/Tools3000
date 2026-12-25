@@ -110,7 +110,7 @@ if(MSVC)
         $<$<NOT:$<CONFIG:Debug>>:/OPT:REF>
         $<$<NOT:$<CONFIG:Debug>>:/OPT:ICF>
         $<$<NOT:$<CONFIG:Debug>>:/GUARD:CF>
-        $<$<NOT:$<CONFIG:Debug>>:/PDBALTPATH:%_PDB%>
+        $<$<AND:$<NOT:$<CONFIG:Debug>>,$<OR:$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>,$<STREQUAL:$<TARGET_PROPERTY:TYPE>,SHARED_LIBRARY>,$<STREQUAL:$<TARGET_PROPERTY:TYPE>,MODULE_LIBRARY>>>:/PDBALTPATH:$<IF:$<BOOL:$<TARGET_PROPERTY:OUTPUT_NAME>>,$<TARGET_PROPERTY:OUTPUT_NAME>,$<TARGET_PROPERTY:NAME>>.pdb>
     )
     if(NOT ("${CMAKE_GENERATOR_PLATFORM}" STREQUAL "ARM64" OR "${VCPKG_TARGET_TRIPLET}" MATCHES "^arm64" OR "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(ARM64|aarch64|arm64)$"))
         add_link_options($<$<NOT:$<CONFIG:Debug>>:/CETCOMPAT>)
@@ -265,12 +265,13 @@ target_link_libraries(capture_objects PUBLIC Tools3000Core
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32
 )
 
-# 2. gesture_objects (12 个源文件)
+# 2. gesture_objects (13 个源文件)
 set(GESTURE_OBJECT_SOURCES
     src/gesture/GestureRecognizer.cpp
     src/gesture/ScopeRule.cpp
     src/gesture/GestureAction.cpp
     src/gesture/GestureProfile.cpp
+    src/gesture/EmptySpaceDoubleClick.cpp
     src/gesture/BuiltinCommands.cpp
     src/gesture/HotCornerEngine.cpp
     src/gesture/HotZoneIndicatorOverlay.cpp

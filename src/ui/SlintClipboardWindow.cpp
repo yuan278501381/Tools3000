@@ -182,6 +182,19 @@ std::vector<ClipboardPopupPolicy::MonitorLayoutTarget> enumerateClipboardMonitor
     return out;
 }
 
+ClipboardPopupPolicy::ResolvedPlacement resolveLiveClipboardPlacement(
+    const tools3000::clipboard::ClipboardSettings& cfg,
+    float& outUiScale) {
+    POINT cursorPt{};
+    const bool hasCursor = (GetCursorPos(&cursorPt) != FALSE);
+    const HMONITOR mon = (cfg.windowPositionMode == "follow_mouse" && hasCursor)
+        ? tools3000::core::dpi::monitorAtPoint(cursorPt) : tools3000::core::dpi::activeMonitor();
+    outUiScale = tools3000::core::WinUtils::getUserUiScaleMultiplierForMonitor(mon);
+    auto pin = ClipboardPopupPolicy::buildScaledPlacementInput(cfg, outUiScale);
+    pin.hasCursorPos = hasCursor; pin.cursorX = cursorPt.x; pin.cursorY = cursorPt.y;
+    return ClipboardPopupPolicy::resolveTargetPlacement(pin, enumerateClipboardMonitors(), queryMonitorDeviceName(mon));
+}
+
 void notifyClipboardRuntimeMissingToast() {
     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
         tools3000::core::trW(
@@ -680,11 +693,8 @@ void SlintClipboardWindow::pushWindowStateNow() {
     const auto cfg = tools3000::clipboard::ClipboardManager::instance().getSettings();
     const bool fixedMode = (cfg.windowPositionMode == "fixed");
     json payload = {
-        {"pinned", m_pinned},
-        {"maximized", m_maximized},
-        {"positionMode", cfg.windowPositionMode},
-        {"fixedLocked", fixedMode},
-        {"lockBounds", fixedMode && cfg.lockWindowBounds},
+        {"pinned", m_pinned}, {"maximized", m_maximized}, {"positionMode", cfg.windowPositionMode},
+        {"fixedLocked", fixedMode}, {"lockBounds", fixedMode && cfg.lockWindowBounds}, {"sizeLocked", cfg.lockWindowBounds},
     };
     const std::string dumped = payload.dump(-1, ' ', false, json::error_handler_t::replace);
     m_api.setWindowState(dumped.c_str());
@@ -1367,40 +1377,20 @@ void SlintClipboardWindow::completeShowOnMainThread() {
     m_visible.store(true, std::memory_order_release);
     tools3000::core::StatsManager::instance().recordFeatureUsage("use_clp");
 
-    const HMONITOR activeMon = tools3000::core::dpi::activeMonitor();
-    const float uiScale = tools3000::core::WinUtils::getUserUiScaleMultiplierForMonitor(activeMon);
     const auto cfg = tools3000::clipboard::ClipboardManager::instance().getSettings();
-    const auto pin = ClipboardPopupPolicy::buildScaledPlacementInput(cfg, uiScale);
-    const auto resolved = ClipboardPopupPolicy::resolveTargetPlacement(
-        pin, enumerateClipboardMonitors(), queryMonitorDeviceName(activeMon));
-
-    const float splitRatio = static_cast<float>(
-        tools3000::core::ConfigManager::instance().get<double>("/clipboard/splitRatio", 0.56));
-    const bool fixedMode = (cfg.windowPositionMode == "fixed");
-    const bool lockBounds = fixedMode && cfg.lockWindowBounds;
-
-    const bool autoFocusSearch = cfg.autoFocusSearchOnShow;
-    const bool preserveFocus = !autoFocusSearch;
+    float uiScale = 1.0f;
+    const auto resolved = resolveLiveClipboardPlacement(cfg, uiScale);
+    const float splitRatio = static_cast<float>(tools3000::core::ConfigManager::instance().get<double>("/clipboard/splitRatio", 0.56));
+    const bool fixedMode = (cfg.windowPositionMode == "fixed"), lockBounds = fixedMode && cfg.lockWindowBounds;
+    const bool autoFocusSearch = cfg.autoFocusSearchOnShow, preserveFocus = !autoFocusSearch;
     const uint64_t showEpoch = m_showEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
     tools3000::clipboard::ClipboardManager::instance().notifyPopupVisibilityHint(true, showEpoch);
     json showPayload = {
-        {"rect", {
-            {"left", resolved.rect.left},
-            {"top", resolved.rect.top},
-            {"right", resolved.rect.right},
-            {"bottom", resolved.rect.bottom},
-        }},
-        {"dpi", resolved.targetDpi},
-        {"preserveFocus", preserveFocus},
-        {"autoFocusSearch", autoFocusSearch},
-        {"pinned", m_pinned},
-        {"maximized", m_maximized},
-        {"positionMode", cfg.windowPositionMode},
-        {"fixedLocked", fixedMode},
-        {"lockBounds", lockBounds},
-        {"splitRatio", splitRatio},
-        {"showEpoch", showEpoch},
-        {"uiScale", uiScale},
+        {"rect", {{"left", resolved.rect.left}, {"top", resolved.rect.top}, {"right", resolved.rect.right}, {"bottom", resolved.rect.bottom}}},
+        {"dpi", resolved.targetDpi}, {"preserveFocus", preserveFocus}, {"autoFocusSearch", autoFocusSearch},
+        {"pinned", m_pinned}, {"maximized", m_maximized}, {"positionMode", cfg.windowPositionMode},
+        {"fixedLocked", fixedMode}, {"lockBounds", lockBounds}, {"sizeLocked", cfg.lockWindowBounds},
+        {"splitRatio", splitRatio}, {"showEpoch", showEpoch}, {"uiScale", uiScale},
     };
     // 首帧前同步推入外观/配置/分组/队列与首屏 48 条数据（<0.15ms），全量 5000 条与应用图标后台低优补齐
     pushAppearanceNow();
@@ -1672,12 +1662,9 @@ void SlintClipboardWindow::applyPlacementSettingsNow() {
         pushWindowStateNow();
         return;
     }
-    const HMONITOR activeMon = tools3000::core::dpi::activeMonitor();
-    const float uiScale = tools3000::core::WinUtils::getUserUiScaleMultiplierForMonitor(activeMon);
     const auto cfg = tools3000::clipboard::ClipboardManager::instance().getSettings();
-    const auto pin = ClipboardPopupPolicy::buildScaledPlacementInput(cfg, uiScale);
-    const auto resolved = ClipboardPopupPolicy::resolveTargetPlacement(
-        pin, enumerateClipboardMonitors(), queryMonitorDeviceName(activeMon));
+    float uiScale = 1.0f;
+    const auto resolved = resolveLiveClipboardPlacement(cfg, uiScale);
     m_api.applyBounds(
         resolved.rect.left, resolved.rect.top, resolved.rect.right, resolved.rect.bottom, m_maximized ? 1 : 0);
     pushWindowStateNow();
@@ -2094,7 +2081,7 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
     }
     auto applyModeAdaptiveResize = [this](const tools3000::clipboard::ClipboardSettings& s, bool wasSingle) {
         const bool nowSingle = ClipboardPopupPolicy::isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode);
-        if (wasSingle == nowSingle || m_maximized || (s.windowPositionMode == "fixed" && s.lockWindowBounds) || !m_api.applyBounds) {
+        if (wasSingle == nowSingle || m_maximized || s.lockWindowBounds || !m_api.applyBounds) {
             return;
         }
         RECT nextRc{};
@@ -2117,8 +2104,7 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         if (s.showPreviewPane != nextShow || (nextShow && s.minimalMode)) {
             s.showPreviewPane = nextShow;
             if (nextShow) s.minimalMode = false;
-            s.windowWidthDip = ClipboardPopupPolicy::effectiveWidthDipForMode(
-                s.showPreviewPane, s.minimalMode, s.singlePaneWidthDip, s.splitPaneWidthDip);
+            if (!s.lockWindowBounds) s.windowWidthDip = ClipboardPopupPolicy::effectiveWidthDipForMode(s.showPreviewPane, s.minimalMode, s.singlePaneWidthDip, s.splitPaneWidthDip);
             (void)mgr.updateSettings(s);
             applyModeAdaptiveResize(s, wasSingle);
         }
@@ -2132,8 +2118,7 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         const bool wasSingle = ClipboardPopupPolicy::isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode);
         if (s.minimalMode != nextMinimal) {
             s.minimalMode = nextMinimal;
-            s.windowWidthDip = ClipboardPopupPolicy::effectiveWidthDipForMode(
-                s.showPreviewPane, s.minimalMode, s.singlePaneWidthDip, s.splitPaneWidthDip);
+            if (!s.lockWindowBounds) s.windowWidthDip = ClipboardPopupPolicy::effectiveWidthDipForMode(s.showPreviewPane, s.minimalMode, s.singlePaneWidthDip, s.splitPaneWidthDip);
             (void)mgr.updateSettings(s);
             applyModeAdaptiveResize(s, wasSingle);
         }

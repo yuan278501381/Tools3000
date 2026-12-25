@@ -169,6 +169,49 @@ Cloudflare R2 对公开自定义域（`dl.tools3000.org`）出站流量永久 **
   3. `Repository permissions` 仅开启 **`Issues: Read and write`**（其余权限全部保持 `No access`）；
   4. 执行 `npx wrangler secret put FEEDBACK_GITHUB_TOKEN` 写入 Cloudflare 加密 Secret；未配置时接口安全返回 `503 {"ok":false,"error":"relay_not_configured"}`。
 
+## 独立沙箱附件子域 + 恶意附件清理 Webhook 上线清单（$0/月纵深加固）
+
+边缘网关内置多层零成本安全纵深防护（[`src/media_security.js`](./src/media_security.js) + [`migrations/0003_feedback_security_guard.sql`](./migrations/0003_feedback_security_guard.sql)）：
+- **严格容器解析与零尾随拒收**：PNG/JPEG/WebP/GIF/MP4/WebM 全链路解析容器结构、拦截像素炸弹（静态图 `<= 8192px & <= 33MP`，动图 `<= 4096px & <= 16MP`）与尾随图种/视频种（`PNG+RAR`、`JPG+RAR`、`MP4+RAR` 等），并对静态图/动图执行纯字节无损元数据剥离（EXIF/GPS/XMP/tEXt/iTXt/COM）。
+- **独立沙箱子域双向物理隔离 (`FEEDBACK_ASSET_ORIGIN`)**：切断用户上传附件对主更新/统计 API 域名 (`api.tools3000.org`) 的同域连坐风险。
+- **恶意哈希秒拒 + 应急一键清理 + GitHub Webhook 联动**：支持按 Issue / AssetID 物理清空并拉黑内容 SHA-256。
+
+### 上线配置步骤
+
+1. **执行 0003 D1 安全表迁移**：
+   ```powershell
+   npx wrangler d1 migrations apply tools3000-stats --remote
+   ```
+2. **绑定独立沙箱自定义域（DNS / Custom Domain）**：
+   - 在 `infra/update-worker/wrangler.toml` 取消注释 `[[routes]]` 下的 `pattern = "feedback-media.tools3000.org"`（Cloudflare 自动托管 DNS 与 HTTPS 证书，无需手动建 CNAME）；
+   - 在 `[vars]` 中取消注释并设置：
+     ```toml
+     FEEDBACK_ASSET_ORIGIN = "https://feedback-media.tools3000.org"
+     ```
+   - 启用后：`feedback-media.tools3000.org` 仅放行 `/v1/feedback/asset/*` 与 `/v1/feedback/watch/*`（其余全部返回 `404`）；主 API 域收到附件或播放页请求时自动返回 `308 Permanent Redirect` 跳往沙箱域。
+3. **配置管理清理与 Webhook 加密 Secrets**：
+   ```powershell
+   # 应急人工一键清理与拉黑口令（POST /v1/feedback/admin/purge）
+   npx wrangler secret put FEEDBACK_ADMIN_TOKEN
+
+   # GitHub Issues Webhook HMAC-SHA256 验签密钥（POST /v1/feedback/webhook/github）
+   npx wrangler secret put FEEDBACK_GITHUB_WEBHOOK_SECRET
+   ```
+4. **配置 GitHub 仓库 Webhook（自动清理恶意/垃圾 Issue 附件）**：
+   - 进入仓库 `Settings -> Webhooks -> Add webhook`；
+   - `Payload URL`：`https://api.tools3000.org/v1/feedback/webhook/github`；
+   - `Content type`：`application/json`；
+   - `Secret`：填入与 `FEEDBACK_GITHUB_WEBHOOK_SECRET` 相同的高熵随机密钥；
+   - `Which events would you like to trigger this webhook?`：选择 `Let me select individual events` -> 仅勾选 **`Issues`**；
+   - 触发策略：Issue 被 `deleted` 或打上 `spam` 标签时自动物理清空关联附件；打上 `malicious` 或 `abuse` 标签时同步清空附件并将内容 SHA-256 自动拉黑。
+5. **应急手工清理调用示例**：
+   ```powershell
+   curl -X POST https://api.tools3000.org/v1/feedback/admin/purge `
+     -H "Authorization: Bearer <FEEDBACK_ADMIN_TOKEN>" `
+     -H "Content-Type: application/json" `
+     -d '{"issueNumber": 512, "blockHashes": true, "reason": "malicious_upload"}'
+   ```
+
 ## 接口清单
 
 - `GET /v1/health`：公开健康检查（返回 `zero_pii: true`）。
@@ -176,8 +219,11 @@ Cloudflare R2 对公开自定义域（`dl.tools3000.org`）出站流量永久 **
 - `GET /v1/env`：每月 1 次静态环境粗桶聚合接口（当场拆散为独立单维计数，0 原报文留存）。
 - `GET /v1/mod`：满 72h 稳态内置模块启用态、子功能月活（`c=6`，59 项全量目录）与引擎粗桶聚合接口（当场拆散为独立单维计数）。
 - `GET /v1/pref`：满 72h 稳态 8 项核心默认偏好与 Windows Top-20 粗粒度区域聚合接口（当场拆散为独立单维计数，0 IP、0 原报文留存，100% 向下兼容旧版 6 参数请求）。
-- `POST /v1/feedback`：应用内免登录反馈一键直提接口（SHA-256 PoW + D1 防重放 + 全局零 IP 限流 + 多图魔术字节校验与 512 KiB D1 分片托管 + 兜底脱敏 + 自动建单并回传 `#IssueNumber`）。
-- `GET /v1/feedback/asset/:id`：脱敏反馈截图只读二进制分发接口（严格 32 位十六进制 ID、90 天 TTL、`nosniff` + `CSP: default-src 'none'`）。
+- `POST /v1/feedback`：应用内免登录反馈一键直提接口（SHA-256 PoW + D1 防重放 + 全局零 IP 限流 + 严格容器解析/像素炸弹拦截/纯字节元数据剥离 + 恶意 SHA-256 秒拒 + 512 KiB D1 分片托管 + 兜底脱敏 + 自动建单并回传 `#IssueNumber`）。
+- `GET /v1/feedback/asset/:id`：脱敏反馈附件只读二进制分发接口（支持独立沙箱域隔离、严格 32 位十六进制 ID、90 天 TTL、`nosniff` + `CSP: default-src 'none'` + `Referrer-Policy: no-referrer`）。
+- `GET /v1/feedback/watch/:id`：零追踪隔离 HTML5 短录屏播放页（严苛 CSP、支持 Range 拖动与沙箱域隔离）。
+- `POST /v1/feedback/admin/purge`：鉴权应急一键物理清理附件并拉黑内容 SHA-256 接口（需 `FEEDBACK_ADMIN_TOKEN`，默认未配置时 503 禁用）。
+- `POST /v1/feedback/webhook/github`：GitHub Issues Webhook 联动清理接口（WebCrypto HMAC-SHA256 严格验签，自动清理 `deleted` / `spam` / `malicious` / `abuse` 关联附件）。
 - `GET /v1/public-stats`：面向官网公开统计页（`https://tools3000.org/stats.html`）的免 Token 只读聚合 JSON 接口，输出近 30 天 DAU、近 12 周 ISO WAU（`weeklySeries`）、近 12 个月 MAU、前日/上上周基准与全套四槽分布，启用 CORS 与 5 分钟边缘缓存保护 D1 免费额度。
 - `GET /v1/stats`：需携带 `Authorization: Bearer <STATS_TOKEN>` 或 `?token=<STATS_TOKEN>`，返回实时无缓存 JSON 聚合统计。
 - `GET /stats`：需携带 `?token=<STATS_TOKEN>`，渲染零外部 CDN 深浅自适应私人统计看板。

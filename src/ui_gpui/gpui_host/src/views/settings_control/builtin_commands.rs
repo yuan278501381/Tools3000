@@ -8,8 +8,8 @@ use super::*;
 // 1. 通用工具函数（零 Emoji、路径归一化、时间格式化、对比度计算、命令反查）
 // ═════════════════════════════════════════════════════════════════════════════
 
-/// 内置命令编号合法上限（严格 1:1 对齐 BuiltinCommandBus.h 0..=61，共 62 项）
-pub(super) const MAX_BUILTIN_COMMAND_ID: i64 = 61;
+/// 内置命令编号合法上限（严格 1:1 对齐 BuiltinCommandBus.h 0..=62，共 63 项）
+pub(super) const MAX_BUILTIN_COMMAND_ID: i64 = 62;
 
 /// #59 一步框选 OCR 并静默复制到剪贴板补充规格（兼容 settings_model/catalog.rs 尚未同步前的平滑展示，同步后自动去重）
 const EXTRA_BUILTIN_CMD_OCR_SILENT_COPY: tools3000_settings_model::BuiltinCmdSpec =
@@ -164,7 +164,7 @@ impl SettingsAppView {
             0 | 1 => "x",
             2 => "maximize-2",
             3 | 4 => "minimize-2",
-            5 | 25 | 26 => "monitor",
+            5 | 25 | 26 | 62 => "monitor",
             7 => "layers",
             8 => "lock",
             9 => "pause",

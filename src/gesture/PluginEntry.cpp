@@ -10,6 +10,7 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
 #include "core/utils/OutOfProcessFileDialog.h"
+#include "core/utils/SystemPowerPolicy.h"
 #include "core/utils/WinUtils.h"
 #include "gesture/GestureEngine.h"
 #include "gesture/GestureShapeLibrary.h"
@@ -629,19 +630,43 @@ public:
                 tools3000::core::WinUtils::emergencyFlushInputState();
             }
         });
-        m_sessionSubscription = bus.subscribe<tools3000::core::SystemSessionChangedEvent>([](const tools3000::core::SystemSessionChangedEvent&) {
-            auto& engine = tools3000::gesture::GestureEngine::instance();
-            engine.cancelScreenRecord("cancelled");
-            engine.cancelActiveGesture();
-            tools3000::gesture::MouseHook::instance().resetTriggerState();
-            tools3000::core::WinUtils::emergencyFlushInputState();
+        m_sessionSubscription = bus.subscribe<tools3000::core::SystemSessionChangedEvent>([](const tools3000::core::SystemSessionChangedEvent& ev) {
+            const auto outcome = tools3000::core::SystemPowerPolicy::handleSessionChangedIsolation(
+                ev.sessionEvent,
+                []() {
+                    auto& engine = tools3000::gesture::GestureEngine::instance();
+                    const bool hadPendingHook = tools3000::gesture::MouseHook::instance().hasPendingTriggerState();
+                    const bool cancelledRecord = engine.cancelScreenRecord("cancelled");
+                    const bool cancelledGesture = engine.cancelActiveGesture();
+                    tools3000::gesture::MouseHook::instance().resetTriggerState();
+                    return hadPendingHook || cancelledRecord || cancelledGesture;
+                },
+                []() {
+                    tools3000::core::WinUtils::emergencyFlushInputState();
+                });
+            if (outcome.handled) {
+                LOG_INFO("GesturePlugin: isolated input state on session transition (event=0x{:X}, flushed={})",
+                         ev.sessionEvent, outcome.emergencyFlushed);
+            }
         });
-        m_powerSubscription = bus.subscribe<tools3000::core::SystemPowerChangedEvent>([](const tools3000::core::SystemPowerChangedEvent&) {
-            auto& engine = tools3000::gesture::GestureEngine::instance();
-            engine.cancelScreenRecord("cancelled");
-            engine.cancelActiveGesture();
-            tools3000::gesture::MouseHook::instance().resetTriggerState();
-            tools3000::core::WinUtils::emergencyFlushInputState();
+        m_powerSubscription = bus.subscribe<tools3000::core::SystemPowerChangedEvent>([](const tools3000::core::SystemPowerChangedEvent& ev) {
+            const auto outcome = tools3000::core::SystemPowerPolicy::handlePowerChangedIsolation(
+                ev.powerEvent,
+                []() {
+                    auto& engine = tools3000::gesture::GestureEngine::instance();
+                    const bool hadPendingHook = tools3000::gesture::MouseHook::instance().hasPendingTriggerState();
+                    const bool cancelledRecord = engine.cancelScreenRecord("cancelled");
+                    const bool cancelledGesture = engine.cancelActiveGesture();
+                    tools3000::gesture::MouseHook::instance().resetTriggerState();
+                    return hadPendingHook || cancelledRecord || cancelledGesture;
+                },
+                []() {
+                    tools3000::core::WinUtils::emergencyFlushInputState();
+                });
+            if (outcome.handled) {
+                LOG_INFO("GesturePlugin: isolated input state on power transition (event=0x{:X}, flushed={})",
+                         ev.powerEvent, outcome.emergencyFlushed);
+            }
         });
         m_themeSubscription = bus.subscribe<tools3000::core::ThemeChangedEvent>([](const tools3000::core::ThemeChangedEvent&) {
             tools3000::gesture::GestureTrailOverlay::instance().reloadThemeColors();
@@ -1062,7 +1087,7 @@ public:
                 return {{"success", false}, {"error", "no gesture settings supplied"}};
             }
             static const std::unordered_set<std::string> allowed = {
-                "enabled", "paused", "triggerButton", "trailVisible",
+                "enabled", "paused", "moduleToggle", "triggerButton", "trailVisible",
                 "trailFadeEnabled", "showActionHint", "autoBypassFullscreen",
                 "loopVirtualDesktop",
                 "autoBypassProRightClickApps",
@@ -1083,6 +1108,7 @@ public:
             }
             if ((params.contains("enabled") && !params["enabled"].is_boolean()) ||
                 (params.contains("paused") && !params["paused"].is_boolean()) ||
+                (params.contains("moduleToggle") && !params["moduleToggle"].is_boolean()) ||
                 (params.contains("trailVisible") && !params["trailVisible"].is_boolean()) ||
                 (params.contains("trailFadeEnabled") && !params["trailFadeEnabled"].is_boolean()) ||
                 (params.contains("showActionHint") && !params["showActionHint"].is_boolean()) ||
@@ -1129,6 +1155,7 @@ public:
 
             const bool hasEnabledParam = params.contains("enabled");
             const bool hasPausedParam = params.contains("paused");
+            const bool moduleToggle = params.value("moduleToggle", false);
             const bool targetEnabled = hasEnabledParam ? params["enabled"].get<bool>() : engine.isEnabled();
             const bool targetPaused = hasPausedParam
                 ? params["paused"].get<bool>()
@@ -1276,6 +1303,15 @@ public:
                 const bool prevEnabled = engine.isEnabled();
                 stateApplied = engine.setEnabled(targetEnabled, true);
                 if (stateApplied) {
+                    if (moduleToggle) {
+                        // 模块级总开关热停/热启同步控制触发角运行时，但不改写 /gesture/hotCorners/enabled 持久配置
+                        auto& hce = tools3000::gesture::HotCornerEngine::instance();
+                        if (!targetEnabled) {
+                            hce.stop();
+                        } else if (hce.isEnabled()) {
+                            hce.start();
+                        }
+                    }
                     tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Pause Gestures", targetEnabled);
                     if (targetEnabled && hasPausedParam && targetPaused) {
                         stateApplied = engine.setPaused(true);

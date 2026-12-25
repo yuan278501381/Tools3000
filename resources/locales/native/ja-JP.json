@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "ファイルロックを検査・解除",
   "Inspect File Locks (Tools3000)": "ファイルロックを検査・解除 (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "グローバルスクリーンショット透かし: オン（今後のすべてのスクリーンショットに適用）",
-  "Global Screenshot Watermark: OFF": "グローバルスクリーンショット透かし: オフ"
+  "Global Screenshot Watermark: OFF": "グローバルスクリーンショット透かし: オフ",
+  "Toggle Desktop Icons": "デスクトップアイコンの表示切替",
+  "Double-click empty desktop space to hide or show desktop icons": "Windows デスクトップの空き領域を左ダブルクリックしてデスクトップアイコンを表示または非表示にします",
+  "Show Desktop (Double-Click)": "空き領域ダブルクリックでデスクトップを表示",
+  "Double-click empty taskbar space to show or restore desktop": "Windows タスクバーの空き領域を左ダブルクリックしてすべてのウィンドウを最小化または復元します"
 }

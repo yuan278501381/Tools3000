@@ -17,7 +17,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.7.20"
+version = "1.7.21"
 edition = "2021"
 license = "GPL-3.0-only"
 

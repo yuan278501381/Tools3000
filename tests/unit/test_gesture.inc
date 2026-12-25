@@ -3955,7 +3955,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 61);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 62);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3988,13 +3988,14 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopy), 59);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::TakeScreenshotFromGestureBounds), 60);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds), 61);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ToggleDesktopIcons), 62);
 
-    for (int idx = 0; idx <= 61; ++idx) {
+    for (int idx = 0; idx <= 62; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(62));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(63));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 
@@ -4397,7 +4398,8 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(59));
     EXPECT_TRUE(isValidBuiltinCommandIndex(60));
     EXPECT_TRUE(isValidBuiltinCommandIndex(61));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(62));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(62));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(63));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
@@ -11978,10 +11980,10 @@ TEST(GestureIssue445SpatialBoundsTest, BuiltinCommandsCodecZeroGhostingGuardAndE
     // 1. 枚举值与上下界校验
     EXPECT_EQ(static_cast<int>(BuiltinCommand::TakeScreenshotFromGestureBounds), 60);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds), 61);
-    EXPECT_EQ(kMaxBuiltinCommand, BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+    EXPECT_GE(static_cast<int>(kMaxBuiltinCommand), 61);
     EXPECT_TRUE(isValidBuiltinCommandIndex(60));
     EXPECT_TRUE(isValidBuiltinCommandIndex(61));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(62));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(kMaxBuiltinCommand) + 1));
 
     // 2. 零轨迹残影同步清屏守卫（isScreenCaptureBuiltinCommand 必须全部返回 true）
     EXPECT_TRUE(isScreenCaptureBuiltinCommand(BuiltinCommand::TakeScreenshotFromGestureBounds));
@@ -12470,4 +12472,1338 @@ TEST(BrowserGenericProfileRoutingTest, MiddleClickInBrowserProfileExecutesAndLeg
     EXPECT_FALSE(engine.scopeRules().isBrowserFallbackEnabled());
     engine.setProfile("browser", browserWithMidClick);
     EXPECT_TRUE(engine.scopeRules().isBrowserFallbackEnabled());
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GitHub Issue #499: 鼠标手势画框（>500x500 至 1920x1080）尺度/纵横比不变识别回归防线
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace {
+
+std::vector<TrackPoint> buildIssue499HandDrawnBox(
+    int originX,
+    int originY,
+    int width,
+    int height,
+    double wobbleRatio = 0.018,
+    double tiltDeg = 2.5,
+    double gapRatio = 0.0,
+    double overshootRatio = 0.0,
+    int startCorner = 0,
+    bool counterClockwise = false,
+    double stepPx = 2.5,
+    bool startMidTop = false) {
+    const double rad = tiltDeg * std::numbers::pi / 180.0;
+    const double cs = std::cos(rad);
+    const double sn = std::sin(rad);
+    const double cx = originX + width * 0.5;
+    const double cy = originY + height * 0.5;
+
+    auto rotPt = [&](double lx, double ly) -> std::pair<double, double> {
+        const double rx = lx - width * 0.5;
+        const double ry = ly - height * 0.5;
+        return {cx + rx * cs - ry * sn, cy + rx * sn + ry * cs};
+    };
+
+    const std::array<std::pair<double, double>, 4> base = {{
+        {0.0, 0.0},
+        {static_cast<double>(width), 0.0},
+        {static_cast<double>(width), static_cast<double>(height)},
+        {0.0, static_cast<double>(height)},
+    }};
+
+    std::vector<std::pair<double, double>> seq;
+    if (startMidTop) {
+        seq = {
+            {width * 0.5, 0.0},
+            {static_cast<double>(width), 0.0},
+            {static_cast<double>(width), static_cast<double>(height)},
+            {0.0, static_cast<double>(height)},
+            {0.0, 0.0},
+            {width * 0.5, 0.0},
+        };
+    } else {
+        seq.reserve(6);
+        for (int k = 0; k <= 4; ++k) {
+            const int idx = counterClockwise
+                ? ((startCorner + 4 - (k % 4)) % 4)
+                : ((startCorner + k) % 4);
+            seq.push_back(base[static_cast<size_t>(idx)]);
+        }
+        if (gapRatio > 0.0) {
+            const auto& p3 = seq[3];
+            const auto& p4 = seq[4];
+            seq[4] = {
+                p3.first + (p4.first - p3.first) * (1.0 - gapRatio),
+                p3.second + (p4.second - p3.second) * (1.0 - gapRatio)
+            };
+        } else if (overshootRatio > 0.0) {
+            const auto& p0 = seq[0];
+            const auto& p1 = seq[1];
+            seq.push_back({
+                p0.first + (p1.first - p0.first) * overshootRatio,
+                p0.second + (p1.second - p0.second) * overshootRatio
+            });
+        }
+    }
+
+    const double diag = std::hypot(static_cast<double>(width), static_cast<double>(height));
+    const double amp = wobbleRatio * diag;
+    std::vector<TrackPoint> pts;
+    for (size_t seg = 0; seg + 1 < seq.size(); ++seg) {
+        const double x0 = seq[seg].first;
+        const double y0 = seq[seg].second;
+        const double x1 = seq[seg + 1].first;
+        const double y1 = seq[seg + 1].second;
+        const double segLen = std::hypot(x1 - x0, y1 - y0);
+        if (segLen < 1.0) continue;
+        const double nx = -(y1 - y0) / segLen;
+        const double ny = (x1 - x0) / segLen;
+        const int steps = (std::max)(8, static_cast<int>(std::ceil(segLen / (std::max)(stepPx, 0.5))));
+        for (int i = 0; i < steps; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(steps);
+            const double offset = amp * std::sin(std::numbers::pi * t) +
+                                  (amp * 0.35) * std::sin(3.0 * std::numbers::pi * t);
+            const auto [rx, ry] = rotPt(x0 + (x1 - x0) * t + nx * offset,
+                                        y0 + (y1 - y0) * t + ny * offset);
+            pts.push_back({static_cast<int>(std::lround(rx)), static_cast<int>(std::lround(ry))});
+        }
+    }
+    const auto [ex, ey] = rotPt(seq.back().first, seq.back().second);
+    pts.push_back({static_cast<int>(std::lround(ex)), static_cast<int>(std::lround(ey))});
+    return pts;
+}
+
+std::vector<CompiledNamedShapeTemplate> buildIssue499AllBuiltinShapeTemplates() {
+    GestureProfile prof("default");
+    for (const auto& spec : getBuiltinGestureShapes()) {
+        GestureMapping m{};
+        m.gestureCode = spec.code;
+        m.enabled = true;
+        m.action.type = ActionType::BuiltinCommand;
+        m.action.name = spec.nameEn;
+        m.action.builtinCmd = tools3000::core::BuiltinCommand::TakeScreenshotFromGestureBounds;
+        prof.addMapping(m);
+    }
+    return collectAndCompileNamedShapeTemplates(std::optional<GestureProfile>(prof), std::nullopt, "");
+}
+
+}  // namespace
+
+TEST(GestureIssue499ScaleInvariantBoxTest, RecognizesSmallMediumLargeAndWideWobblyBoxesAcrossAllCornersAndDpi) {
+    const auto compiledAllShapes = buildIssue499AllBuiltinShapeTemplates();
+    ASSERT_EQ(compiledAllShapes.size(), 6u);
+
+    // 1. 全尺度（180x140 到 1920x1080）与极端纵横比（4:1 宽扁 / 1:3.5 窄高），带真实手抖与 2.5~3 度倾角
+    struct SizeCase {
+        const char* label;
+        int w;
+        int h;
+        double dpiScale;
+    };
+    const std::array<SizeCase, 9> sizeCases = {{
+        {"small_180x140",    180,  140, 1.0},
+        {"medium_400x300",   400,  300, 1.0},
+        {"large_600x600",    600,  600, 1.0},
+        {"large_800x600",    800,  600, 1.0},
+        {"large_1000x750",  1000,  750, 1.0},
+        {"xlarge_1600x1000",1600, 1000, 1.0},
+        {"fhd_1920x1080",   1920, 1080, 1.5},
+        {"wide_1600x400",   1600,  400, 1.0},
+        {"tall_400x1400",    400, 1400, 2.0},
+    }};
+
+    for (const auto& sc : sizeCases) {
+        const auto pts = buildIssue499HandDrawnBox(
+            80, 60, sc.w, sc.h, 0.016, 2.5, 0.0, 0.0, 0, false, 2.5);
+
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        cfg.samplingInterval = 2;
+        cfg.maxDirections = 10;
+        cfg.enableScribbleCancel = true;
+        cfg.dpiScale = sc.dpiScale;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : pts) rec.addPoint(p.x, p.y);
+
+        EXPECT_FALSE(rec.isScribbleCanceled()) << "Unexpected scribble cancel on " << sc.label;
+        const auto fin = rec.finalize();
+        ASSERT_TRUE(fin.has_value()) << "Finalize failed on " << sc.label;
+        EXPECT_EQ(fin->code, "R-D-L-U") << "Direction mismatch on " << sc.label;
+        EXPECT_TRUE(fin->hasValidScreenBounds());
+        EXPECT_GE(fin->bboxWidth, sc.w - 30) << sc.label;
+        EXPECT_GE(fin->bboxHeight, sc.h - 30) << sc.label;
+
+        const ScaleInvariantBoxMetrics boxMetrics =
+            analyzeScaleInvariantBox(fin->rawPoints, cfg.minSegmentDistance, sc.dpiScale);
+        EXPECT_TRUE(boxMetrics.isValidBox) << "Unit-box geometry failed on " << sc.label;
+
+        const auto hitShape = matchBestNamedShapeTemplate(
+            fin->rawPoints, compiledAllShapes, 72, cfg.minSegmentDistance, nullptr, sc.dpiScale);
+        ASSERT_TRUE(hitShape.has_value()) << "SHAPE:square failed on " << sc.label;
+        EXPECT_EQ(hitShape->code, "SHAPE:square") << "Wrong shape matched on " << sc.label;
+        EXPECT_GE(hitShape->similarityPercent, 80) << sc.label;
+    }
+
+    // 2. 全部 8 种大尺寸起笔角（顺/逆时针 x 4 角）+ 顶边中点起笔均精准识别
+    struct CornerCase {
+        int startCorner;
+        bool ccw;
+        const char* expectedCode;
+    };
+    const std::array<CornerCase, 8> cornerCases = {{
+        {0, false, "R-D-L-U"},
+        {1, false, "D-L-U-R"},
+        {2, false, "L-U-R-D"},
+        {3, false, "U-R-D-L"},
+        {0, true,  "D-R-U-L"},
+        {3, true,  "R-U-L-D"},
+        {2, true,  "U-L-D-R"},
+        {1, true,  "L-D-R-U"},
+    }};
+    for (const auto& cc : cornerCases) {
+        const auto pts = buildIssue499HandDrawnBox(
+            120, 90, 920, 640, 0.018, 2.8, 0.0, 0.0, cc.startCorner, cc.ccw, 2.5);
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        cfg.enableScribbleCancel = true;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : pts) rec.addPoint(p.x, p.y);
+
+        EXPECT_FALSE(rec.isScribbleCanceled()) << cc.expectedCode;
+        const auto fin = rec.finalize();
+        ASSERT_TRUE(fin.has_value()) << cc.expectedCode;
+        EXPECT_EQ(fin->code, cc.expectedCode);
+
+        const auto hitShape = matchBestNamedShapeTemplate(fin->rawPoints, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitShape.has_value()) << cc.expectedCode;
+        EXPECT_EQ(hitShape->code, "SHAPE:square");
+    }
+
+    // 顶边中点起笔大画框：SHAPE:square 通过单位框边中点原型精准命中
+    {
+        const auto midPts = buildIssue499HandDrawnBox(
+            100, 100, 860, 620, 0.015, 2.0, 0.0, 0.0, 0, false, 2.5, true);
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : midPts) rec.addPoint(p.x, p.y);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto hitMid = matchBestNamedShapeTemplate(rec.points(), compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitMid.has_value());
+        EXPECT_EQ(hitMid->code, "SHAPE:square");
+        EXPECT_GE(hitMid->similarityPercent, 85);
+    }
+}
+
+TEST(GestureIssue499ScaleInvariantBoxTest, ToleratesProportionalClosureGapOvershootRoundedCornersAnd1000HzDenseStream) {
+    const auto compiledAllShapes = buildIssue499AllBuiltinShapeTemplates();
+    const std::vector<ShapeMatchCandidate> dirBoxCandidates = {
+        {"R-D-L-U", "R-D-L-U"},
+        {"D-R-U-L", "D-R-U-L"},
+        {"D-R",     "D-R"},
+        {"R-D-L",   "R-D-L"},
+    };
+    const auto compiledDirBoxes = compileGestureShapeTemplates(dirBoxCandidates);
+
+    // 1. 比例闭合缺口容差：1000x750 与 1400x480 大框末端留 22% 比例缺口，仍准确命中 SHAPE:square 且严格区分 CW / CCW
+    {
+        const auto cwGapPts = buildIssue499HandDrawnBox(
+            100, 80, 1400, 480, 0.015, 2.0, 0.22, 0.0, 0, false, 2.5);
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : cwGapPts) rec.addPoint(p.x, p.y);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto fin = rec.finalize();
+        ASSERT_TRUE(fin.has_value());
+
+        const auto hitShape = matchBestNamedShapeTemplate(fin->rawPoints, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitShape.has_value());
+        EXPECT_EQ(hitShape->code, "SHAPE:square");
+
+        const auto hitDir = matchBestCompiledGestureShape(fin->rawPoints, compiledDirBoxes, 75, 24);
+        ASSERT_TRUE(hitDir.has_value());
+        EXPECT_EQ(hitDir->code, "R-D-L-U");
+    }
+    {
+        const auto ccwGapPts = buildIssue499HandDrawnBox(
+            100, 80, 1100, 620, 0.015, 2.0, 0.20, 0.0, 0, true, 2.5);
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : ccwGapPts) rec.addPoint(p.x, p.y);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto hitDir = matchBestCompiledGestureShape(rec.points(), compiledDirBoxes, 75, 24);
+        ASSERT_TRUE(hitDir.has_value());
+        EXPECT_EQ(hitDir->code, "D-R-U-L");
+    }
+
+    // 2. 比例闭合过冲容差：1000x800 大框收笔越过起笔角 12%（120px 过冲），自动裁噪保留精确 R-D-L-U 并命中 SHAPE:square
+    {
+        const auto overPts = buildIssue499HandDrawnBox(
+            120, 100, 1000, 800, 0.016, 2.0, 0.0, 0.12, 0, false, 2.5);
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : overPts) rec.addPoint(p.x, p.y);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto fin = rec.finalize();
+        ASSERT_TRUE(fin.has_value());
+        EXPECT_EQ(fin->code, "R-D-L-U");
+
+        const auto hitShape = matchBestNamedShapeTemplate(fin->rawPoints, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitShape.has_value());
+        EXPECT_EQ(hitShape->code, "SHAPE:square");
+    }
+
+    // 3. 大圆角手绘大框（18% 边长圆角半径 1000x700）：不被误判为圆形，精准命中 SHAPE:square
+    {
+        std::vector<TrackPoint> roundedPts;
+        const double w = 1000.0;
+        const double h = 700.0;
+        const double r = 700.0 * 0.18;
+        for (int i = 0; i < 40; ++i) roundedPts.push_back({static_cast<int>(std::lround(100 + r + (w - 2 * r) * i / 40.0)), 100});
+        for (int i = 0; i < 16; ++i) {
+            const double a = -std::numbers::pi * 0.5 + (std::numbers::pi * 0.5) * i / 16.0;
+            roundedPts.push_back({static_cast<int>(std::lround(100 + w - r + r * std::cos(a))),
+                                  static_cast<int>(std::lround(100 + r + r * std::sin(a)))});
+        }
+        for (int i = 0; i < 32; ++i) roundedPts.push_back({static_cast<int>(std::lround(100 + w)), static_cast<int>(std::lround(100 + r + (h - 2 * r) * i / 32.0))});
+        for (int i = 0; i < 16; ++i) {
+            const double a = (std::numbers::pi * 0.5) * i / 16.0;
+            roundedPts.push_back({static_cast<int>(std::lround(100 + w - r + r * std::cos(a))),
+                                  static_cast<int>(std::lround(100 + h - r + r * std::sin(a)))});
+        }
+        for (int i = 0; i < 40; ++i) roundedPts.push_back({static_cast<int>(std::lround(100 + w - r - (w - 2 * r) * i / 40.0)), static_cast<int>(std::lround(100 + h))});
+        for (int i = 0; i < 16; ++i) {
+            const double a = std::numbers::pi * 0.5 + (std::numbers::pi * 0.5) * i / 16.0;
+            roundedPts.push_back({static_cast<int>(std::lround(100 + r + r * std::cos(a))),
+                                  static_cast<int>(std::lround(100 + h - r + r * std::sin(a)))});
+        }
+        for (int i = 0; i < 32; ++i) roundedPts.push_back({100, static_cast<int>(std::lround(100 + h - r - (h - 2 * r) * i / 32.0))});
+        for (int i = 0; i <= 16; ++i) {
+            const double a = std::numbers::pi + (std::numbers::pi * 0.5) * i / 16.0;
+            roundedPts.push_back({static_cast<int>(std::lround(100 + r + r * std::cos(a))),
+                                  static_cast<int>(std::lround(100 + r + r * std::sin(a)))});
+        }
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (const auto& p : roundedPts) rec.addPoint(p.x, p.y);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto hitShape = matchBestNamedShapeTemplate(rec.points(), compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitShape.has_value());
+        EXPECT_EQ(hitShape->code, "SHAPE:square");
+        EXPECT_GE(hitShape->similarityPercent, 85);
+    }
+
+    // 4. 1000Hz 高回报率超密点流（2200x1200 周长 6800px，samplingInterval=1 产生 >6800 点突破 kMaxPoints=4096）：
+    //    原地保极值 2x 降采样零截断、零误报复杂度超限、精确保留 1px 级全框包围盒
+    {
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        cfg.samplingInterval = 1;
+        cfg.maxDirections = 10;
+        cfg.enableScribbleCancel = true;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+
+        const int x0 = 100, y0 = 80, x1 = 2300, y1 = 1280;
+        for (int x = x0; x <= x1; ++x) rec.addPoint(x, y0);
+        for (int y = y0 + 1; y <= y1; ++y) rec.addPoint(x1, y);
+        for (int x = x1 - 1; x >= x0; --x) rec.addPoint(x, y1);
+        for (int y = y1 - 1; y >= y0; --y) rec.addPoint(x0, y);
+
+        EXPECT_LE(rec.pointCount(), 4096u);
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        const auto fin = rec.finalize();
+        ASSERT_TRUE(fin.has_value());
+        EXPECT_EQ(fin->code, "R-D-L-U");
+        EXPECT_EQ(fin->screenBounds.left, x0);
+        EXPECT_EQ(fin->screenBounds.top, y0);
+        EXPECT_EQ(fin->screenBounds.right, x1);
+        EXPECT_EQ(fin->screenBounds.bottom, y1);
+
+        const RECT rawBounds = rec.rawScreenBounds();
+        EXPECT_EQ(rawBounds.left, x0);
+        EXPECT_EQ(rawBounds.top, y0);
+        EXPECT_EQ(rawBounds.right, x1);
+        EXPECT_EQ(rawBounds.bottom, y1);
+
+        const auto hitShape = matchBestNamedShapeTemplate(fin->rawPoints, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitShape.has_value());
+        EXPECT_EQ(hitShape->code, "SHAPE:square");
+    }
+}
+
+TEST(GestureIssue499ScaleInvariantBoxTest, NegativeControlsZeroFalsePositivesAcrossAllScales) {
+    const auto compiledAllShapes = buildIssue499AllBuiltinShapeTemplates();
+    const std::vector<CompiledNamedShapeTemplate> onlySquareShape = [&]() {
+        GestureProfile prof("default");
+        GestureMapping sq{};
+        sq.gestureCode = "SHAPE:square";
+        sq.enabled = true;
+        sq.action.type = ActionType::BuiltinCommand;
+        sq.action.builtinCmd = tools3000::core::BuiltinCommand::TakeScreenshotFromGestureBounds;
+        prof.addMapping(sq);
+        return collectAndCompileNamedShapeTemplates(std::optional<GestureProfile>(prof), std::nullopt, "");
+    }();
+    const auto compiledOnlyBoxDirs = compileGestureShapeTemplates({
+        {"R-D-L-U", "R-D-L-U"},
+        {"D-R-U-L", "D-R-U-L"},
+    });
+
+    auto densify = [](const std::vector<TrackPoint>& verts, int steps = 40) {
+        std::vector<TrackPoint> pts;
+        for (size_t i = 0; i + 1 < verts.size(); ++i) {
+            for (int k = 0; k < steps; ++k) {
+                const double t = static_cast<double>(k) / static_cast<double>(steps);
+                pts.push_back({
+                    static_cast<int>(std::lround(verts[i].x + (verts[i + 1].x - verts[i].x) * t)),
+                    static_cast<int>(std::lround(verts[i].y + (verts[i + 1].y - verts[i].y) * t))
+                });
+            }
+        }
+        pts.push_back(verts.back());
+        return pts;
+    };
+
+    // 1. L 形（小尺寸与 1000x750 大尺寸）绝不误触发方框
+    for (const auto& lPts : {
+             densify({{100, 100}, {320, 100}, {320, 320}}),
+             densify({{100, 100}, {1100, 100}, {1100, 850}})}) {
+        EXPECT_FALSE(analyzeScaleInvariantBox(lPts, 24, 1.0).isValidBox);
+        EXPECT_FALSE(matchBestNamedShapeTemplate(lPts, onlySquareShape, 72, 24).has_value());
+        EXPECT_FALSE(matchBestCompiledGestureShape(lPts, compiledOnlyBoxDirs, 75, 24).has_value());
+    }
+
+    // 2. U 形（800x600 与 4:1 宽 U 形 1200x300）及仅带 15% 短勾的 C 形绝不误触发方框
+    for (const auto& uPts : {
+             densify({{100, 100}, {900, 100}, {900, 700}, {100, 700}}),
+             densify({{100, 100}, {1300, 100}, {1300, 400}, {100, 400}}),
+             densify({{100, 100}, {1100, 100}, {1100, 850}, {100, 850}, {100, 740}})}) {
+        EXPECT_FALSE(analyzeScaleInvariantBox(uPts, 24, 1.0).isValidBox);
+        EXPECT_FALSE(matchBestNamedShapeTemplate(uPts, onlySquareShape, 72, 24).has_value());
+        EXPECT_FALSE(matchBestCompiledGestureShape(uPts, compiledOnlyBoxDirs, 75, 24).has_value());
+    }
+
+    // 3. 圆形（220x220 / 800x800）与宽椭圆（1200x400）：绝不判定为方框，全量形状库中必须命中 SHAPE:circle
+    auto buildEllipse = [](int cx, int cy, int rx, int ry) {
+        std::vector<TrackPoint> pts;
+        for (int i = 0; i <= 96; ++i) {
+            const double ang = -std::numbers::pi * 0.5 + 2.0 * std::numbers::pi * (static_cast<double>(i) / 96.0);
+            pts.push_back({
+                static_cast<int>(std::lround(cx + rx * std::cos(ang))),
+                static_cast<int>(std::lround(cy + ry * std::sin(ang)))
+            });
+        }
+        return pts;
+    };
+    for (const auto& circlePts : {
+             buildEllipse(400, 400, 110, 110),
+             buildEllipse(500, 500, 400, 400),
+             buildEllipse(700, 400, 600, 200)}) {
+        EXPECT_FALSE(analyzeScaleInvariantBox(circlePts, 24, 1.0).isValidBox);
+        const auto hit = matchBestNamedShapeTemplate(circlePts, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hit.has_value());
+        EXPECT_EQ(hit->code, "SHAPE:circle");
+    }
+
+    // 4. 三角形 / Z 字形 / 菱形 / 笔直长线（含 2.5 度微斜）：绝不误触发方框
+    {
+        const auto triPts = densify({{500, 100}, {900, 800}, {100, 800}, {500, 100}});
+        EXPECT_FALSE(analyzeScaleInvariantBox(triPts, 24, 1.0).isValidBox);
+        const auto hitTri = matchBestNamedShapeTemplate(triPts, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitTri.has_value());
+        EXPECT_EQ(hitTri->code, "SHAPE:triangle");
+
+        const auto zPts = densify({{100, 100}, {900, 100}, {100, 700}, {900, 700}});
+        EXPECT_FALSE(analyzeScaleInvariantBox(zPts, 24, 1.0).isValidBox);
+        const auto hitZ = matchBestNamedShapeTemplate(zPts, compiledAllShapes, 72, 24);
+        ASSERT_TRUE(hitZ.has_value());
+        EXPECT_EQ(hitZ->code, "SHAPE:z_shape");
+
+        const auto diamondPts = densify({{500, 100}, {900, 500}, {500, 900}, {100, 500}, {500, 100}});
+        EXPECT_FALSE(analyzeScaleInvariantBox(diamondPts, 24, 1.0).isValidBox);
+
+        const auto longLine = densify({{50, 300}, {1650, 370}}, 80);
+        EXPECT_FALSE(analyzeScaleInvariantBox(longLine, 24, 1.0).isValidBox);
+        EXPECT_FALSE(matchBestNamedShapeTemplate(longLine, compiledAllShapes, 72, 24).has_value());
+    }
+
+    // 5. 大尺寸多圈涂抹乱画（1200x900 绕 3 圈）仍被尺度不变 isScribbleCanceled() 坚决作废
+    {
+        RecognizerConfig cfg{};
+        cfg.minSegmentDistance = 24;
+        cfg.enableScribbleCancel = true;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        for (int i = 0; i <= 180; ++i) {
+            const double ang = 3.0 * 2.0 * std::numbers::pi * (static_cast<double>(i) / 180.0);
+            const double r = 420.0 - 0.8 * static_cast<double>(i);
+            rec.addPoint(
+                static_cast<int>(std::lround(700.0 + r * std::cos(ang))),
+                static_cast<int>(std::lround(500.0 + r * 0.75 * std::sin(ang))));
+        }
+        EXPECT_TRUE(rec.isScribbleCanceled());
+        EXPECT_FALSE(rec.finalize().has_value());
+        EXPECT_FALSE(analyzeScaleInvariantBox(rec.points(), 24, 1.0).isValidBox);
+    }
+}
+
+TEST(GestureIssue499ScaleInvariantBoxTest, EndToEndEngineLargeBoxDispatchForShapeSquareAndDirectionBox) {
+    using tools3000::core::BuiltinCommand;
+
+    ScopedAuditDummyWindow hostDummy(L"GestureScaleBoxHost499", 0, 100, 100, 520, 380);
+    HWND hostWnd = hostDummy.hwnd;
+    ASSERT_NE(hostWnd, nullptr);
+    ShowWindow(hostWnd, SW_SHOWNOACTIVATE);
+
+    auto& engine = GestureEngine::instance();
+    auto& bus = tools3000::core::BuiltinCommandBus::instance();
+    const auto oldDefaultProfile = engine.getProfile("default");
+    const auto oldRules = engine.scopeRules().getRules();
+    const bool oldPaused = engine.isPaused();
+    const bool oldBypass = engine.autoBypassFullscreen();
+    const bool oldTrail = engine.trailVisible();
+    const int oldTimeout = engine.initialTimeoutMs();
+    const int oldMinSeg = engine.minSegmentDistance();
+    const int oldShapeThresh = engine.shapeMatchThreshold();
+
+    struct ScopedIssue499Cleanup {
+        GestureEngine& eng;
+        tools3000::core::BuiltinCommandBus& cmdBus;
+        std::optional<GestureProfile> savedProf;
+        std::vector<ScopeRule> savedRules;
+        bool savedPaused = false;
+        bool savedBypass = true;
+        bool savedTrail = true;
+        int savedTimeout = 0;
+        int savedMinSeg = 24;
+        int savedShapeThresh = 75;
+        ~ScopedIssue499Cleanup() {
+            cmdBus.unregisterHandler(BuiltinCommand::TakeScreenshotFromGestureBounds);
+            cmdBus.unregisterHandler(BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds);
+            eng.cancelActiveGesture();
+            eng.setDpiScaleForTesting(0.0);
+            eng.setSuppressReinjectForTesting(false);
+            eng.setPaused(savedPaused);
+            eng.setAutoBypassFullscreen(savedBypass);
+            eng.setTrailVisible(savedTrail);
+            eng.setInitialTimeoutMs(savedTimeout);
+            eng.setMinSegmentDistance(savedMinSeg);
+            eng.setShapeMatchThreshold(savedShapeThresh);
+            eng.scopeRules().clearRules();
+            for (const auto& r : savedRules) eng.scopeRules().addRule(r);
+            if (savedProf) eng.setProfile("default", *savedProf);
+        }
+    } cleanup{engine, bus, oldDefaultProfile, oldRules, oldPaused, oldBypass, oldTrail, oldTimeout, oldMinSeg, oldShapeThresh};
+
+    std::mutex captureMu;
+    std::optional<RECT> receivedShotBounds;
+    int shotCount = 0;
+    std::optional<RECT> receivedOcrBounds;
+    int ocrCount = 0;
+
+    bus.registerContextHandler(
+        BuiltinCommand::TakeScreenshotFromGestureBounds,
+        [&](const tools3000::core::CommandExecutionContext& ctx) {
+            std::lock_guard lock(captureMu);
+            ++shotCount;
+            receivedShotBounds = ctx.spatialBounds;
+        });
+    bus.registerContextHandler(
+        BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds,
+        [&](const tools3000::core::CommandExecutionContext& ctx) {
+            std::lock_guard lock(captureMu);
+            ++ocrCount;
+            receivedOcrBounds = ctx.spatialBounds;
+        });
+
+    engine.cancelActiveGesture();
+    engine.setSuppressReinjectForTesting(true);
+    engine.setDpiScaleForTesting(1.0);
+    engine.setPaused(false);
+    engine.setRecordingMode(false);
+    engine.setAutoBypassFullscreen(false);
+    engine.setTriggerButton("right");
+    engine.setMinSegmentDistance(24);
+    engine.setShapeMatchThreshold(75);
+    engine.setInitialTimeoutMs(0);
+    engine.setTrailVisible(false);
+    engine.scopeRules().clearRules();
+
+    auto feedMouseStroke = [&](const std::vector<TrackPoint>& pts) {
+        ASSERT_GE(pts.size(), 2u);
+        const auto t0 = std::chrono::steady_clock::now();
+        int ms = 0;
+        EXPECT_TRUE(engine.handleMouseEventForTesting(MouseEvent{
+            MouseEventType::RightDown, {pts.front().x, pts.front().y}, t0, hostWnd, 0, ScreenEdgeZone::None, false}));
+        for (size_t i = 1; i < pts.size(); ++i) {
+            ms += 1;
+            (void)engine.handleMouseEventForTesting(MouseEvent{
+                MouseEventType::Move, {pts[i].x, pts[i].y}, t0 + std::chrono::milliseconds(ms), hostWnd, 0, ScreenEdgeZone::None, false});
+        }
+        EXPECT_TRUE(engine.handleMouseEventForTesting(MouseEvent{
+            MouseEventType::RightUp, {pts.back().x, pts.back().y}, t0 + std::chrono::milliseconds(ms + 5), hostWnd, 0, ScreenEdgeZone::None, false}));
+        pumpPendingThreadMessagesForGestureTest();
+    };
+
+    // 场景 A: 用户将 SHAPE:square 绑定至画框即截图（同时启用默认常规方向手势与 SHAPE:circle）
+    {
+        GestureProfile shapeProf = GestureProfile::createDefaultGlobal();
+        GestureMapping sqShot{};
+        sqShot.id = "issue499-shape-square-shot";
+        sqShot.enabled = true;
+        sqShot.gestureCode = "SHAPE:square";
+        sqShot.action.type = ActionType::BuiltinCommand;
+        sqShot.action.builtinCmd = BuiltinCommand::TakeScreenshotFromGestureBounds;
+        sqShot.action.name = "Draw-to-Select Screenshot";
+        shapeProf.addMapping(sqShot);
+
+        GestureMapping circleNoop{};
+        circleNoop.id = "issue499-shape-circle-ocr";
+        circleNoop.enabled = true;
+        circleNoop.gestureCode = "SHAPE:circle";
+        circleNoop.action.type = ActionType::BuiltinCommand;
+        circleNoop.action.builtinCmd = BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds;
+        circleNoop.action.name = "Circle OCR";
+        shapeProf.addMapping(circleNoop);
+        engine.setProfile("default", shapeProf);
+
+        // A1: 手绘 1000x720 带 3 度倾角微抖大框 -> 精准触发画框即截图
+        feedMouseStroke(buildIssue499HandDrawnBox(100, 80, 1000, 720, 0.018, 3.0, 0.0, 0.0, 0, false, 4.0));
+        {
+            std::lock_guard lock(captureMu);
+            EXPECT_EQ(shotCount, 1);
+            EXPECT_EQ(ocrCount, 0);
+            ASSERT_TRUE(receivedShotBounds.has_value());
+            EXPECT_GE(receivedShotBounds->right - receivedShotBounds->left, 960);
+            EXPECT_GE(receivedShotBounds->bottom - receivedShotBounds->top, 680);
+        }
+
+        // A2: 3.1:1 宽扁 1300x420 大框 -> 同样精准触发画框即截图
+        feedMouseStroke(buildIssue499HandDrawnBox(80, 120, 1300, 420, 0.015, 2.0, 0.0, 0.0, 0, false, 4.0));
+        {
+            std::lock_guard lock(captureMu);
+            EXPECT_EQ(shotCount, 2);
+            EXPECT_EQ(ocrCount, 0);
+            ASSERT_TRUE(receivedShotBounds.has_value());
+            EXPECT_GE(receivedShotBounds->right - receivedShotBounds->left, 1260);
+            EXPECT_GE(receivedShotBounds->bottom - receivedShotBounds->top, 390);
+        }
+
+        // A3: 900x600 开口 U 形 -> 绝不误触发画框截图
+        std::vector<TrackPoint> uStroke;
+        for (int x = 100; x <= 1000; x += 15) uStroke.push_back({x, 100});
+        for (int y = 115; y <= 700; y += 15) uStroke.push_back({1000, y});
+        for (int x = 985; x >= 100; x -= 15) uStroke.push_back({x, 700});
+        feedMouseStroke(uStroke);
+        {
+            std::lock_guard lock(captureMu);
+            EXPECT_EQ(shotCount, 2);
+            EXPECT_EQ(ocrCount, 0);
+        }
+    }
+
+    // 场景 B: 用户直接绑定方向码 R-D-L-U (画框截图) 与 D-R-U-L (画框无感 OCR)
+    {
+        GestureProfile dirProf("default");
+        GestureMapping cwShot{};
+        cwShot.id = "issue499-dir-cw-shot";
+        cwShot.enabled = true;
+        cwShot.gestureCode = "R-D-L-U";
+        cwShot.action.type = ActionType::BuiltinCommand;
+        cwShot.action.builtinCmd = BuiltinCommand::TakeScreenshotFromGestureBounds;
+        cwShot.action.name = "CW Box Screenshot";
+        dirProf.addMapping(cwShot);
+
+        GestureMapping ccwOcr{};
+        ccwOcr.id = "issue499-dir-ccw-ocr";
+        ccwOcr.enabled = true;
+        ccwOcr.gestureCode = "D-R-U-L";
+        ccwOcr.action.type = ActionType::BuiltinCommand;
+        ccwOcr.action.builtinCmd = BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds;
+        ccwOcr.action.name = "CCW Box OCR";
+        dirProf.addMapping(ccwOcr);
+        engine.setProfile("default", dirProf);
+
+        // B1: 1200x780 顺时针手绘大框 + 10% 过冲 -> 命中 R-D-L-U
+        feedMouseStroke(buildIssue499HandDrawnBox(90, 70, 1200, 780, 0.018, 2.5, 0.0, 0.10, 0, false, 4.0));
+        {
+            std::lock_guard lock(captureMu);
+            EXPECT_EQ(shotCount, 3);
+            EXPECT_EQ(ocrCount, 0);
+            ASSERT_TRUE(receivedShotBounds.has_value());
+            EXPECT_GE(receivedShotBounds->right - receivedShotBounds->left, 1160);
+            EXPECT_GE(receivedShotBounds->bottom - receivedShotBounds->top, 740);
+        }
+
+        // B2: 1100x680 逆时针手绘大框 + 18% 比例闭合缺口 -> 命中 D-R-U-L
+        feedMouseStroke(buildIssue499HandDrawnBox(120, 90, 1100, 680, 0.016, 2.5, 0.18, 0.0, 0, true, 4.0));
+        {
+            std::lock_guard lock(captureMu);
+            EXPECT_EQ(shotCount, 3);
+            EXPECT_EQ(ocrCount, 1);
+            ASSERT_TRUE(receivedOcrBounds.has_value());
+            EXPECT_GE(receivedOcrBounds->right - receivedOcrBounds->left, 1060);
+            EXPECT_GE(receivedOcrBounds->bottom - receivedOcrBounds->top, 640);
+        }
+    }
+}
+
+// =============================================================================
+// Issue #499(1 & 2) 桌面与任务栏空白处左键双击内置预设（默认关闭）单元测试
+// =============================================================================
+
+TEST(GestureIssue499EmptySpaceDoubleClickTest, DefaultPresetsExistDisabledAndMigrateIdempotently) {
+    // 1. BuiltinCommand::ToggleDesktopIcons 编解码与 JSON 往返校验
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ToggleDesktopIcons), 62);
+    EXPECT_EQ(kMaxBuiltinCommand, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_TRUE(isValidBuiltinCommandIndex(62));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(63));
+    EXPECT_EQ(builtinCommandToString(BuiltinCommand::ToggleDesktopIcons), "ToggleDesktopIcons");
+
+    BuiltinCommand parsed = BuiltinCommand::CloseWindow;
+    EXPECT_TRUE(tryParseBuiltinCommandString("ToggleDesktopIcons", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_TRUE(tryParseBuiltinCommandString("toggle_desktop_icons", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_TRUE(tryParseBuiltinCommandString("62", parsed));
+    EXPECT_EQ(parsed, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_FALSE(builtinCommandDisplayName(BuiltinCommand::ToggleDesktopIcons).empty());
+
+    GestureAction toggleAct{};
+    toggleAct.type = ActionType::BuiltinCommand;
+    toggleAct.builtinCmd = BuiltinCommand::ToggleDesktopIcons;
+    toggleAct.name = "Toggle Desktop Icons";
+    EXPECT_TRUE(toggleAct.isValid());
+    const auto toggleJson = toggleAct.toJson();
+    EXPECT_EQ(toggleJson["builtinCmd"].get<int>(), 62);
+    EXPECT_EQ(GestureAction::fromJson(toggleJson).builtinCmd, BuiltinCommand::ToggleDesktopIcons);
+
+    // 2. special_desktop 与 special_taskbar 均内置 LDBL 且默认 enabled == false
+    const auto desktopProf = GestureProfile::createDesktopProfile();
+    const auto desktopDbl = desktopProf.findMapping(kEmptySpaceDoubleClickCode);
+    ASSERT_TRUE(desktopDbl.has_value());
+    EXPECT_FALSE(desktopDbl->enabled);
+    EXPECT_EQ(desktopDbl->action.type, ActionType::BuiltinCommand);
+    EXPECT_EQ(desktopDbl->action.builtinCmd, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_FALSE(desktopProf.findAction(kEmptySpaceDoubleClickCode).has_value());
+    EXPECT_TRUE(desktopProf.detectConflicts(kEmptySpaceDoubleClickCode).empty());
+    EXPECT_TRUE(desktopProf.detectConflicts("L").empty());
+
+    const auto taskbarProf = GestureProfile::createTaskbarProfile();
+    const auto taskbarDbl = taskbarProf.findMapping(kEmptySpaceDoubleClickCode);
+    ASSERT_TRUE(taskbarDbl.has_value());
+    EXPECT_FALSE(taskbarDbl->enabled);
+    EXPECT_EQ(taskbarDbl->action.type, ActionType::BuiltinCommand);
+    EXPECT_EQ(taskbarDbl->action.builtinCmd, BuiltinCommand::ShowDesktop);
+    EXPECT_FALSE(taskbarProf.findAction(kEmptySpaceDoubleClickCode).has_value());
+    EXPECT_EQ(taskbarProf.getTriggerState("right"), TriggerModeState::Disabled);
+
+    // 3. 存量用户一次性安全迁移：缺失时补齐为默认关闭，已有自定义绝不覆盖
+    GestureProfile legacyDesktop(kDesktopSpecialProfileName);
+    GestureProfile legacyTaskbar(kTaskbarSpecialProfileName);
+    std::unordered_map<std::string, GestureProfile> legacyMap;
+    legacyMap.emplace(kDesktopSpecialProfileName, legacyDesktop);
+    legacyMap.emplace(kTaskbarSpecialProfileName, legacyTaskbar);
+    EXPECT_TRUE(migrateEmptySpaceDoubleClickPresets(legacyMap));
+
+    const auto migratedDesktop = legacyMap.at(kDesktopSpecialProfileName).findMapping(kEmptySpaceDoubleClickCode);
+    const auto migratedTaskbar = legacyMap.at(kTaskbarSpecialProfileName).findMapping(kEmptySpaceDoubleClickCode);
+    ASSERT_TRUE(migratedDesktop.has_value());
+    ASSERT_TRUE(migratedTaskbar.has_value());
+    EXPECT_FALSE(migratedDesktop->enabled);
+    EXPECT_FALSE(migratedTaskbar->enabled);
+    EXPECT_EQ(migratedDesktop->action.builtinCmd, BuiltinCommand::ToggleDesktopIcons);
+    EXPECT_EQ(migratedTaskbar->action.builtinCmd, BuiltinCommand::ShowDesktop);
+
+    // 用户自定义启用后再次迁移必须幂等不覆盖
+    legacyMap.at(kDesktopSpecialProfileName).setMappingEnabled(kEmptySpaceDoubleClickCode, true);
+    EXPECT_FALSE(migrateEmptySpaceDoubleClickPresets(legacyMap));
+    EXPECT_TRUE(legacyMap.at(kDesktopSpecialProfileName).findMapping(kEmptySpaceDoubleClickCode)->enabled);
+}
+
+TEST(GestureIssue499EmptySpaceDoubleClickTest, ArmedFlagZeroOverheadWhenDisabledAndTogglesCleanly) {
+    auto& engine = GestureEngine::instance();
+    const auto oldDesktop = engine.getProfile(kDesktopSpecialProfileName);
+    const auto oldTaskbar = engine.getProfile(kTaskbarSpecialProfileName);
+    struct RestoreGuard {
+        GestureEngine& eng;
+        std::optional<GestureProfile> desktop;
+        std::optional<GestureProfile> taskbar;
+        ~RestoreGuard() {
+            if (desktop) eng.setProfile(kDesktopSpecialProfileName, *desktop);
+            if (taskbar) eng.setProfile(kTaskbarSpecialProfileName, *taskbar);
+        }
+    } guard{engine, oldDesktop, oldTaskbar};
+
+    // 默认出厂桌面与任务栏配置均关闭 LDBL -> m_leftDoubleClickArmed 必须为 false
+    auto desktopProf = GestureProfile::createDesktopProfile();
+    auto taskbarProf = GestureProfile::createTaskbarProfile();
+    engine.setProfile(kDesktopSpecialProfileName, desktopProf);
+    engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
+    EXPECT_FALSE(engine.isLeftDoubleClickArmed());
+    EXPECT_FALSE(tools3000::gesture::MouseHook::instance().isLeftDoubleClickArmed());
+    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::Left, 0u);
+
+    // 仅启用桌面空白处双击 -> armed 变为 true，且绝不拉起左键拖拽触发位
+    desktopProf.setMappingEnabled(kEmptySpaceDoubleClickCode, true);
+    engine.setProfile(kDesktopSpecialProfileName, desktopProf);
+    EXPECT_TRUE(engine.isLeftDoubleClickArmed());
+    EXPECT_TRUE(tools3000::gesture::MouseHook::instance().isLeftDoubleClickArmed());
+    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::Left, 0u);
+
+    // 关闭桌面、仅启用任务栏空白处双击 -> armed 保持 true
+    desktopProf.setMappingEnabled(kEmptySpaceDoubleClickCode, false);
+    taskbarProf.setMappingEnabled(kEmptySpaceDoubleClickCode, true);
+    engine.setProfile(kDesktopSpecialProfileName, desktopProf);
+    engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
+    EXPECT_TRUE(engine.isLeftDoubleClickArmed());
+    EXPECT_TRUE(tools3000::gesture::MouseHook::instance().isLeftDoubleClickArmed());
+
+    // 全部关闭后立即恢复 false，回归热路径零开销
+    taskbarProf.setMappingEnabled(kEmptySpaceDoubleClickCode, false);
+    engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
+    EXPECT_FALSE(engine.isLeftDoubleClickArmed());
+    EXPECT_FALSE(tools3000::gesture::MouseHook::instance().isLeftDoubleClickArmed());
+}
+
+TEST(GestureIssue499EmptySpaceDoubleClickTest, DoubleClickTimingSpatialRadiusAndDragGuardMatcher) {
+    EmptySpaceDoubleClickMatcher matcher;
+    const DoubleClickThreshold th{500, 4, 4};
+
+    // 1. 合法时间与空间半径内的双击命中（边界值 500ms, dx=4, dy=4）
+    EXPECT_FALSE(matcher.onLeftDown(POINT{200, 300}, 1000, 0, th));
+    matcher.onLeftUp(POINT{200, 300}, th);
+    EXPECT_TRUE(matcher.onLeftDown(POINT{204, 296}, 1500, 0, th));
+
+    // 2. 三连击绝不连续双触发：第 3 次点击重新计为首击，第 4 次点击才再次命中
+    matcher.onLeftUp(POINT{204, 296}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{204, 296}, 1620, 0, th));
+    matcher.onLeftUp(POINT{204, 296}, th);
+    EXPECT_TRUE(matcher.onLeftDown(POINT{204, 296}, 1780, 0, th));
+    matcher.reset();
+
+    // 3. 拒绝超时慢速点击 (501ms > 500ms)
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 2000, 0, th));
+    matcher.onLeftUp(POINT{100, 100}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 2501, 0, th));
+    matcher.reset();
+
+    // 4. 拒绝超出空间半径的点击 (dx=5 或 dy=5)
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 3000, 0, th));
+    matcher.onLeftUp(POINT{100, 100}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{105, 100}, 3150, 0, th));
+    matcher.reset();
+
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 3000, 0, th));
+    matcher.onLeftUp(POINT{100, 100}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 105}, 3150, 0, th));
+    matcher.reset();
+
+    // 5. 拒绝带修饰键的点击 (Ctrl / Shift / Alt)
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 4000, 0, th));
+    matcher.onLeftUp(POINT{100, 100}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 4120, MOUSE_MOD_CTRL, th));
+    EXPECT_FALSE(matcher.hasPendingFirstClick());
+
+    // 6. 拒绝按住拖拽后紧接单击（含无 Move 包仅靠 LeftUp 坐标偏离检测）
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 5000, 0, th));
+    matcher.onPointerMove(POINT{130, 100}, th);
+    matcher.onLeftUp(POINT{130, 100}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 5150, 0, th));
+    matcher.reset();
+
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 6000, 0, th));
+    matcher.onLeftUp(POINT{160, 140}, th);
+    EXPECT_FALSE(matcher.onLeftDown(POINT{100, 100}, 6120, 0, th));
+}
+
+TEST(GestureIssue499EmptySpaceDoubleClickTest, EmptySpaceWindowChainAndUiaHitTestFilters) {
+    // 1. 桌面 Win32 窗口链白名单与误触发黑名单
+    EXPECT_TRUE(isDesktopCandidateWindowChain(
+        L"SysListView32", {L"SHELLDLL_DefView", L"Progman"}, true, 1000, 1000));
+    EXPECT_TRUE(isDesktopCandidateWindowChain(
+        L"SysListView32", {L"SHELLDLL_DefView", L"WorkerW"}, true, 1000, 1000));
+    // 图标隐藏后点击桌面空白会命中 SHELLDLL_DefView / Progman，必须允许再次双击还原图标
+    EXPECT_TRUE(isDesktopCandidateWindowChain(
+        L"SHELLDLL_DefView", {L"Progman"}, true, 1000, 1000));
+    EXPECT_TRUE(isDesktopCandidateWindowChain(
+        L"Progman", {}, true, 1000, 1000));
+    // 普通文件管理器窗口内的 SysListView32 必须拒绝
+    EXPECT_FALSE(isDesktopCandidateWindowChain(
+        L"SysListView32", {L"SHELLDLL_DefView", L"CabinetWClass"}, false, 1000, 1000));
+    // 桌面文件重命名编辑框必须拒绝
+    EXPECT_FALSE(isDesktopCandidateWindowChain(
+        L"Edit", {L"SysListView32", L"SHELLDLL_DefView", L"Progman"}, true, 1000, 1000));
+    // 第三方进程嵌入桌面窗口必须拒绝
+    EXPECT_FALSE(isDesktopCandidateWindowChain(
+        L"SysListView32", {L"SHELLDLL_DefView", L"Progman"}, true, 2000, 1000));
+    // 非桌面 WorkerW 必须拒绝
+    EXPECT_FALSE(isDesktopCandidateWindowChain(
+        L"WorkerW", {}, false, 1000, 1000));
+
+    // 2. 桌面 UIA 与 MSAA 空白处 vs 图标判定（Fail-Closed）
+    EXPECT_TRUE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{true, kUiaCtrlTypeList, L"SysListView32"}));
+    EXPECT_TRUE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{true, kUiaCtrlTypePane, L"SHELLDLL_DefView"}));
+    EXPECT_FALSE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{true, kUiaCtrlTypeListItem, L""}));
+    EXPECT_FALSE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{true, kUiaCtrlTypeText, L""}));
+    EXPECT_FALSE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{true, kUiaCtrlTypeEdit, L"Edit"}));
+    EXPECT_FALSE(isDesktopEmptySpaceUiaHit(UiaEmptySpaceSnapshot{false, kUiaCtrlTypeList, L"SysListView32"}));
+
+    EXPECT_TRUE(isDesktopEmptySpaceMsaaHit(MsaaDesktopSnapshot{true, true, kMsaaRoleList}));
+    EXPECT_FALSE(isDesktopEmptySpaceMsaaHit(MsaaDesktopSnapshot{true, false, kMsaaRoleListItem}));
+    EXPECT_FALSE(isDesktopEmptySpaceMsaaHit(MsaaDesktopSnapshot{true, true, kMsaaRoleListItem}));
+    EXPECT_FALSE(isDesktopEmptySpaceMsaaHit(MsaaDesktopSnapshot{false, true, kMsaaRoleList}));
+
+    // 3. 任务栏 Win32 窗口链白名单与第三方嵌入组件/系统托盘拦截
+    EXPECT_TRUE(isTaskbarCandidateWindowChain(
+        L"Windows.UI.Composition.DesktopWindowContentBridge", {L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_TRUE(isTaskbarCandidateWindowChain(
+        L"MSTaskListWClass", {L"MSTaskSwWClass", L"ReBarWindow32", L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_TRUE(isTaskbarCandidateWindowChain(
+        L"Shell_SecondaryTrayWnd", {}, 1000, 1000));
+    // TrafficMonitor 等第三方嵌入任务栏组件 (hitPid != rootPid) 必须 100% 拒绝
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"TrafficMonitorTaskBarWnd", {L"Shell_TrayWnd"}, 8888, 1000));
+    // 系统托盘、时钟、开始按钮、显示桌面按钮、溢出窗必须 100% 拒绝
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"ToolbarWindow32", {L"SysPager", L"TrayNotifyWnd", L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"TrayClockWClass", {L"TrayNotifyWnd", L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"Start", {L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"TrayShowDesktopButtonWClass", {L"TrayNotifyWnd", L"Shell_TrayWnd"}, 1000, 1000));
+    EXPECT_FALSE(isTaskbarCandidateWindowChain(
+        L"NotifyIconOverflowWindow", {}, 1000, 1000));
+
+    // 4. 任务栏 UIA 空白处 vs 按钮/开始/托盘/小组件判定（Win10 & Win11, Fail-Closed）
+    EXPECT_TRUE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypePane, L"Taskbar.TaskbarFrame", L"TaskbarFrame"}));
+    EXPECT_TRUE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypeCustom, L"Taskbar.TaskbarBackground", L""}));
+    EXPECT_TRUE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypeToolBar, L"MSTaskListWClass", L""}));
+    // 拒绝任务栏应用按钮、开始按钮、搜索、托盘、时钟、小组件、查询失败
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypeButton, L"Taskbar.TaskListButton", L"Appid:MSEdge"}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypeButton, L"Taskbar.ExperienceToggleButton", L"StartButton"}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypePane, L"SystemTray.Stack", L"SystemTrayIcon"}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypePane, L"TextBlock", L"", L"SystemTray.OmniButton", L"Clock"}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypePane, L"WidgetsButton", L"WidgetsButton"}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        true, kUiaCtrlTypeToolBar, L"ToolbarWindow32", L""}));
+    EXPECT_FALSE(isTaskbarEmptySpaceUiaHit(UiaEmptySpaceSnapshot{
+        false, kUiaCtrlTypePane, L"Taskbar.TaskbarFrame", L""}));
+}
+
+TEST(GestureIssue499EmptySpaceDoubleClickTest, EndToEndEngineDispatchRespectsTargetAndNeverSwallowsLeftClick) {
+    auto& engine = GestureEngine::instance();
+    auto& bus = tools3000::core::BuiltinCommandBus::instance();
+
+    const auto oldDesktop = engine.getProfile(kDesktopSpecialProfileName);
+    const auto oldTaskbar = engine.getProfile(kTaskbarSpecialProfileName);
+    const bool oldPaused = engine.isPaused();
+    const bool oldRec = engine.isRecordingMode();
+    const bool oldRocker = engine.enableRockerGestures();
+
+    std::atomic<int> toggleIconsHits{0};
+    std::atomic<int> showDesktopHits{0};
+    bus.registerHandler(BuiltinCommand::ToggleDesktopIcons, [&toggleIconsHits]() {
+        toggleIconsHits.fetch_add(1, std::memory_order_relaxed);
+    });
+    bus.registerHandler(BuiltinCommand::ShowDesktop, [&showDesktopHits]() {
+        showDesktopHits.fetch_add(1, std::memory_order_relaxed);
+    });
+
+    struct RestoreGuard {
+        GestureEngine& eng;
+        tools3000::core::BuiltinCommandBus& cmdBus;
+        std::optional<GestureProfile> desktop;
+        std::optional<GestureProfile> taskbar;
+        bool paused;
+        bool rec;
+        bool rocker;
+        ~RestoreGuard() {
+            eng.setEmptySpaceProbeForTesting(nullptr);
+            eng.setDoubleClickThresholdForTesting(std::nullopt);
+            cmdBus.unregisterHandler(BuiltinCommand::ToggleDesktopIcons);
+            cmdBus.unregisterHandler(BuiltinCommand::ShowDesktop);
+            if (desktop) eng.setProfile(kDesktopSpecialProfileName, *desktop);
+            if (taskbar) eng.setProfile(kTaskbarSpecialProfileName, *taskbar);
+            eng.setPaused(paused);
+            eng.setRecordingMode(rec);
+            eng.setEnableRockerGestures(rocker);
+        }
+    } guard{engine, bus, oldDesktop, oldTaskbar, oldPaused, oldRec, oldRocker};
+
+    engine.cancelActiveGesture();
+    engine.setPaused(false);
+    engine.setRecordingMode(false);
+    engine.setEnableRockerGestures(false);
+    engine.setDoubleClickThresholdForTesting(DoubleClickThreshold{400, 4, 4});
+
+    EmptySpaceHitTarget mockedHit = EmptySpaceHitTarget::Desktop;
+    engine.setEmptySpaceProbeForTesting([&mockedHit](POINT, bool allowDesktop, bool allowTaskbar) {
+        if (mockedHit == EmptySpaceHitTarget::Desktop && !allowDesktop) return EmptySpaceHitTarget::None;
+        if (mockedHit == EmptySpaceHitTarget::Taskbar && !allowTaskbar) return EmptySpaceHitTarget::None;
+        return mockedHit;
+    });
+
+    auto desktopProf = GestureProfile::createDesktopProfile();
+    auto taskbarProf = GestureProfile::createTaskbarProfile();
+    engine.setProfile(kDesktopSpecialProfileName, desktopProf);
+    engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    auto sendLeftClick = [&](POINT pt, int64_t offsetMs, uint8_t mods = 0) {
+        const auto ts = t0 + std::chrono::milliseconds(offsetMs);
+        // 铁律：左键按下与抬起必须 100% 透传放行，绝不吞噬
+        EXPECT_FALSE(engine.handleMouseEventForTesting(
+            MouseEvent{MouseEventType::LeftDown, pt, ts, nullptr, mods, ScreenEdgeZone::None, false, false}));
+        EXPECT_FALSE(engine.handleMouseEventForTesting(
+            MouseEvent{MouseEventType::LeftUp, pt, ts + std::chrono::milliseconds(20), nullptr, mods, ScreenEdgeZone::None, false, false}));
+    };
+
+    auto waitForCount = [](const std::atomic<int>& counter, int expected) {
+        for (int i = 0; i < 50 && counter.load(std::memory_order_acquire) < expected; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+
+    // 1. 默认禁用状态双击桌面空白处 -> 不触发
+    sendLeftClick({500, 500}, 0);
+    sendLeftClick({501, 500}, 150);
+    EXPECT_EQ(toggleIconsHits.load(), 0);
+    EXPECT_EQ(showDesktopHits.load(), 0);
+
+    // 2. 开启桌面空白处双击 -> 双击桌面空白触发 ToggleDesktopIcons，非空白与慢速/远距不触发
+    desktopProf.setMappingEnabled(kEmptySpaceDoubleClickCode, true);
+    engine.setProfile(kDesktopSpecialProfileName, desktopProf);
+
+    sendLeftClick({500, 500}, 1000);
+    sendLeftClick({502, 499}, 1180);
+    waitForCount(toggleIconsHits, 1);
+    EXPECT_EQ(toggleIconsHits.load(), 1);
+    EXPECT_EQ(showDesktopHits.load(), 0);
+
+    // 落在桌面图标上 (probe 返回 None) -> 不触发
+    mockedHit = EmptySpaceHitTarget::None;
+    sendLeftClick({500, 500}, 2000);
+    sendLeftClick({500, 500}, 2120);
+    EXPECT_EQ(toggleIconsHits.load(), 1);
+
+    // 慢速点击 (> 400ms) -> 不触发
+    mockedHit = EmptySpaceHitTarget::Desktop;
+    sendLeftClick({500, 500}, 3000);
+    sendLeftClick({500, 500}, 3500);
+    EXPECT_EQ(toggleIconsHits.load(), 1);
+
+    // 距离过远 (> 4px) -> 不触发
+    sendLeftClick({500, 500}, 4000);
+    sendLeftClick({520, 500}, 4120);
+    EXPECT_EQ(toggleIconsHits.load(), 1);
+
+    // 任务栏预设仍禁用，即使双击任务栏空白也不触发
+    mockedHit = EmptySpaceHitTarget::Taskbar;
+    sendLeftClick({500, 1060}, 5000);
+    sendLeftClick({500, 1060}, 5120);
+    EXPECT_EQ(showDesktopHits.load(), 0);
+
+    // 3. 开启任务栏空白处双击 -> 双击任务栏空白触发 ShowDesktop
+    taskbarProf.setMappingEnabled(kEmptySpaceDoubleClickCode, true);
+    engine.setProfile(kTaskbarSpecialProfileName, taskbarProf);
+    sendLeftClick({500, 1060}, 6000);
+    sendLeftClick({502, 1060}, 6150);
+    waitForCount(showDesktopHits, 1);
+    EXPECT_EQ(showDesktopHits.load(), 1);
+    EXPECT_EQ(toggleIconsHits.load(), 1);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GitHub Issue #524: 系统电源广播 (WM_POWERBROADCAST) 与会话变更
+// (WM_WTSSESSION_CHANGE) 输入隔离纯策略及 EventBus 端到端防回退测试
+// ─────────────────────────────────────────────────────────────────────────────
+#include "core/utils/SystemPowerPolicy.h"
+
+TEST(SystemPowerPolicyTest, PowerTelemetryNeverTriggersInterruptionOrInputFlush) {
+    namespace Policy = tools3000::core::SystemPowerPolicy;
+
+    // 校验策略常量与 Win32 SDK 宏 1:1 对齐
+    static_assert(Policy::kPbtApmSuspend == PBT_APMSUSPEND);
+    static_assert(Policy::kPbtApmResumeCritical == PBT_APMRESUMECRITICAL);
+    static_assert(Policy::kPbtApmResumeSuspend == PBT_APMRESUMESUSPEND);
+    static_assert(Policy::kPbtApmPowerStatusChange == PBT_APMPOWERSTATUSCHANGE);
+    static_assert(Policy::kPbtApmResumeAutomatic == PBT_APMRESUMEAUTOMATIC);
+    static_assert(Policy::kPbtPowerSettingChange == PBT_POWERSETTINGCHANGE);
+
+    // Issue #524 根因守卫：笔记本 ACPI EC / USB-C PD / UPS 约 ~1Hz 广播的电池状态变更
+    // PBT_APMPOWERSTATUSCHANGE (0x000A) 绝不能触发中断广播或紧急刷清修饰键
+    static_assert(!Policy::isPowerStateTransitionEvent(PBT_APMPOWERSTATUSCHANGE));
+    static_assert(!Policy::shouldBroadcastPowerInterruption(PBT_APMPOWERSTATUSCHANGE));
+    static_assert(!Policy::shouldFlushInputOnPowerEvent(PBT_APMPOWERSTATUSCHANGE));
+    static_assert(!Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMPOWERSTATUSCHANGE, false));
+    static_assert(!Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMPOWERSTATUSCHANGE, true));
+
+    EXPECT_FALSE(Policy::isPowerStateTransitionEvent(PBT_APMPOWERSTATUSCHANGE));
+    EXPECT_FALSE(Policy::shouldBroadcastPowerInterruption(PBT_APMPOWERSTATUSCHANGE));
+    EXPECT_FALSE(Policy::shouldFlushInputOnPowerEvent(PBT_APMPOWERSTATUSCHANGE));
+    EXPECT_FALSE(Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMPOWERSTATUSCHANGE, true));
+
+    // PBT_POWERSETTINGCHANGE (0x8013) 走独立 GUID 分支，绝不误入非 setting 广播路径
+    static_assert(!Policy::isPowerStateTransitionEvent(PBT_POWERSETTINGCHANGE));
+    static_assert(!Policy::shouldBroadcastPowerInterruption(PBT_POWERSETTINGCHANGE));
+    static_assert(!Policy::shouldFlushInputOnPowerEvent(PBT_POWERSETTINGCHANGE));
+    static_assert(!Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_POWERSETTINGCHANGE, true));
+
+    EXPECT_FALSE(Policy::isPowerStateTransitionEvent(PBT_POWERSETTINGCHANGE));
+    EXPECT_FALSE(Policy::shouldBroadcastPowerInterruption(PBT_POWERSETTINGCHANGE));
+    EXPECT_FALSE(Policy::shouldFlushInputOnPowerEvent(PBT_POWERSETTINGCHANGE));
+
+    // 其他历史/OEM/未知电源广播值一律静默放行
+    constexpr std::array<uint32_t, 6> kIgnoredPowerEvents = {
+        0x0000u,  // PBT_APMQUERYSUSPEND
+        0x0001u,  // PBT_APMQUERYSTANDBY
+        0x0002u,  // PBT_APMQUERYSUSPENDFAILED
+        0x0009u,  // PBT_APMBATTERYLOW
+        0x000Bu,  // PBT_APMOEMEVENT
+        0xFFFFu,
+    };
+    for (uint32_t ev : kIgnoredPowerEvents) {
+        EXPECT_FALSE(Policy::isPowerStateTransitionEvent(ev));
+        EXPECT_FALSE(Policy::shouldBroadcastPowerInterruption(ev));
+        EXPECT_FALSE(Policy::shouldFlushInputOnPowerEvent(ev));
+        EXPECT_FALSE(Policy::shouldEmergencyFlushInputOnPowerEvent(ev, true));
+    }
+}
+
+TEST(SystemPowerPolicyTest, RealSuspendAndResumeTransitionsClassifiedAccurately) {
+    namespace Policy = tools3000::core::SystemPowerPolicy;
+
+    // 真实休眠：广播 + 无论是否活跃均强制刷清
+    static_assert(Policy::isPowerStateTransitionEvent(PBT_APMSUSPEND));
+    static_assert(Policy::isPowerSuspendEvent(PBT_APMSUSPEND));
+    static_assert(!Policy::isPowerResumeEvent(PBT_APMSUSPEND));
+    static_assert(Policy::shouldBroadcastPowerInterruption(PBT_APMSUSPEND));
+    static_assert(Policy::shouldFlushInputOnPowerEvent(PBT_APMSUSPEND));
+    static_assert(Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMSUSPEND, false));
+    static_assert(Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMSUSPEND, true));
+
+    EXPECT_TRUE(Policy::isPowerStateTransitionEvent(PBT_APMSUSPEND));
+    EXPECT_TRUE(Policy::shouldBroadcastPowerInterruption(PBT_APMSUSPEND));
+    EXPECT_TRUE(Policy::shouldFlushInputOnPowerEvent(PBT_APMSUSPEND));
+    EXPECT_TRUE(Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMSUSPEND, false));
+    EXPECT_TRUE(Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMSUSPEND, true));
+
+    // 真实唤醒恢复：广播 + 状态复位；仅当确实存在活跃手势/残留触发态时才 SendInput 刷清，
+    // 空闲态绝不切断用户唤醒后刚按下的 Shift/Ctrl
+    constexpr std::array<uint32_t, 3> kResumeEvents = {
+        PBT_APMRESUMEAUTOMATIC,
+        PBT_APMRESUMESUSPEND,
+        PBT_APMRESUMECRITICAL,
+    };
+    for (uint32_t ev : kResumeEvents) {
+        EXPECT_TRUE(Policy::isPowerStateTransitionEvent(ev));
+        EXPECT_FALSE(Policy::isPowerSuspendEvent(ev));
+        EXPECT_TRUE(Policy::isPowerResumeEvent(ev));
+        EXPECT_TRUE(Policy::shouldBroadcastPowerInterruption(ev));
+        EXPECT_TRUE(Policy::shouldFlushInputOnPowerEvent(ev));
+        EXPECT_FALSE(Policy::shouldEmergencyFlushInputOnPowerEvent(ev, false));
+        EXPECT_TRUE(Policy::shouldEmergencyFlushInputOnPowerEvent(ev, true));
+    }
+}
+
+TEST(SystemPowerPolicyTest, SessionDepartureVsResumeRoutingIsExact) {
+    namespace Policy = tools3000::core::SystemPowerPolicy;
+
+    static_assert(Policy::kWtsConsoleConnect == WTS_CONSOLE_CONNECT);
+    static_assert(Policy::kWtsConsoleDisconnect == WTS_CONSOLE_DISCONNECT);
+    static_assert(Policy::kWtsRemoteConnect == WTS_REMOTE_CONNECT);
+    static_assert(Policy::kWtsRemoteDisconnect == WTS_REMOTE_DISCONNECT);
+    static_assert(Policy::kWtsSessionLogon == WTS_SESSION_LOGON);
+    static_assert(Policy::kWtsSessionLogoff == WTS_SESSION_LOGOFF);
+    static_assert(Policy::kWtsSessionLock == WTS_SESSION_LOCK);
+    static_assert(Policy::kWtsSessionUnlock == WTS_SESSION_UNLOCK);
+    static_assert(Policy::kWtsSessionRemoteControl == WTS_SESSION_REMOTE_CONTROL);
+
+    // 退场/断开会话：必然丢失抬起事件 -> 取消瞬态 UI + 广播 + 刷清输入
+    constexpr std::array<uint32_t, 4> kDepartureEvents = {
+        WTS_SESSION_LOCK,
+        WTS_SESSION_LOGOFF,
+        WTS_CONSOLE_DISCONNECT,
+        WTS_REMOTE_DISCONNECT,
+    };
+    for (uint32_t ev : kDepartureEvents) {
+        EXPECT_TRUE(Policy::isSessionDepartureEvent(ev));
+        EXPECT_TRUE(Policy::shouldBroadcastSessionInterruption(ev));
+        EXPECT_TRUE(Policy::shouldCancelTransientUiOnSessionChange(ev));
+        EXPECT_TRUE(Policy::shouldFlushInputOnSessionChange(ev));
+    }
+
+    // 恢复/普通会话通知：解锁与登录绝不误切用户刚按下的键
+    constexpr std::array<uint32_t, 6> kNonDepartureEvents = {
+        WTS_SESSION_UNLOCK,
+        WTS_SESSION_LOGON,
+        WTS_CONSOLE_CONNECT,
+        WTS_REMOTE_CONNECT,
+        WTS_SESSION_REMOTE_CONTROL,
+        0x00FFu,
+    };
+    for (uint32_t ev : kNonDepartureEvents) {
+        EXPECT_FALSE(Policy::isSessionDepartureEvent(ev));
+        EXPECT_FALSE(Policy::shouldBroadcastSessionInterruption(ev));
+        EXPECT_FALSE(Policy::shouldCancelTransientUiOnSessionChange(ev));
+        EXPECT_FALSE(Policy::shouldFlushInputOnSessionChange(ev));
+    }
+}
+
+TEST(SystemPowerPolicyTest, HighFrequencyPowerStatusEventsThroughEventBusNeverFlushInput) {
+    namespace Policy = tools3000::core::SystemPowerPolicy;
+    auto& bus = tools3000::core::EventBus::instance();
+
+    std::atomic<int> resetCalls{0};
+    std::atomic<int> flushCalls{0};
+    std::atomic<bool> simulatedActiveState{false};
+
+    tools3000::core::ScopedSubscription powerSub(
+        bus.subscribe<tools3000::core::SystemPowerChangedEvent>(
+            [&](const tools3000::core::SystemPowerChangedEvent& ev) {
+                (void)Policy::handlePowerChangedIsolation(
+                    ev.powerEvent,
+                    [&]() {
+                        resetCalls.fetch_add(1, std::memory_order_relaxed);
+                        return simulatedActiveState.load(std::memory_order_acquire);
+                    },
+                    [&]() {
+                        flushCalls.fetch_add(1, std::memory_order_relaxed);
+                    });
+            }));
+
+    tools3000::core::ScopedSubscription sessionSub(
+        bus.subscribe<tools3000::core::SystemSessionChangedEvent>(
+            [&](const tools3000::core::SystemSessionChangedEvent& ev) {
+                (void)Policy::handleSessionChangedIsolation(
+                    ev.sessionEvent,
+                    [&]() {
+                        resetCalls.fetch_add(1, std::memory_order_relaxed);
+                        return simulatedActiveState.load(std::memory_order_acquire);
+                    },
+                    [&]() {
+                        flushCalls.fetch_add(1, std::memory_order_relaxed);
+                    });
+            }));
+
+    // 1. 模拟笔记本 ~1Hz 连续广播 120 次 PBT_APMPOWERSTATUSCHANGE（即使存在活跃手势态也绝不误切）
+    simulatedActiveState.store(true, std::memory_order_release);
+    for (int i = 0; i < 120; ++i) {
+        bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMPOWERSTATUSCHANGE});
+    }
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_POWERSETTINGCHANGE});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_SESSION_UNLOCK});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_SESSION_LOGON});
+    EXPECT_EQ(resetCalls.load(), 0);
+    EXPECT_EQ(flushCalls.load(), 0);
+
+    // 2. 真实系统唤醒（空闲态）：仅重置触发态，绝不调用 emergencyFlushInputState()
+    simulatedActiveState.store(false, std::memory_order_release);
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMRESUMEAUTOMATIC});
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMRESUMESUSPEND});
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMRESUMECRITICAL});
+    EXPECT_EQ(resetCalls.load(), 3);
+    EXPECT_EQ(flushCalls.load(), 0);
+
+    // 3. 真实系统唤醒（残留活跃手势/触发态）：重置并精准触发一次 emergencyFlushInputState()
+    simulatedActiveState.store(true, std::memory_order_release);
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMRESUMEAUTOMATIC});
+    EXPECT_EQ(resetCalls.load(), 4);
+    EXPECT_EQ(flushCalls.load(), 1);
+
+    // 4. 真实休眠与会话锁屏/断开（即使空闲态也无条件退场清理）
+    simulatedActiveState.store(false, std::memory_order_release);
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMSUSPEND});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_SESSION_LOCK});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_SESSION_LOGOFF});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_CONSOLE_DISCONNECT});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_REMOTE_DISCONNECT});
+    EXPECT_EQ(resetCalls.load(), 9);
+    EXPECT_EQ(flushCalls.load(), 6);
+}
+
+TEST(SystemPowerPolicyTest, MouseHookPendingStateDrivesResumeFlushPrecision) {
+    namespace Policy = tools3000::core::SystemPowerPolicy;
+    auto& hook = tools3000::gesture::MouseHook::instance();
+    auto& engine = tools3000::gesture::GestureEngine::instance();
+
+    struct CleanupGuard {
+        ~CleanupGuard() {
+            tools3000::gesture::GestureEngine::instance().cancelActiveGesture();
+            tools3000::gesture::MouseHook::instance().resetTriggerState();
+        }
+    } guard;
+
+    engine.cancelActiveGesture();
+    hook.resetTriggerState();
+    ASSERT_FALSE(hook.hasPendingTriggerState());
+
+    int flushCount = 0;
+    auto runPowerEvent = [&](uint32_t ev) {
+        return Policy::handlePowerChangedIsolation(
+            ev,
+            [&]() {
+                const bool hadPendingHook = hook.hasPendingTriggerState();
+                const bool cancelledRecord = engine.cancelScreenRecord("cancelled");
+                const bool cancelledGesture = engine.cancelActiveGesture();
+                hook.resetTriggerState();
+                return hadPendingHook || cancelledRecord || cancelledGesture;
+            },
+            [&]() { ++flushCount; });
+    };
+
+    // 1. 存在残留追踪态时，PBT_APMPOWERSTATUSCHANGE 绝不打断追踪、不触发 flush
+    hook.setIsTracking(true);
+    ASSERT_TRUE(hook.hasPendingTriggerState());
+    const auto telemetryOutcome = runPowerEvent(PBT_APMPOWERSTATUSCHANGE);
+    EXPECT_FALSE(telemetryOutcome.handled);
+    EXPECT_FALSE(telemetryOutcome.stateReset);
+    EXPECT_FALSE(telemetryOutcome.emergencyFlushed);
+    EXPECT_TRUE(hook.hasPendingTriggerState());
+    EXPECT_EQ(flushCount, 0);
+
+    // 2. 真实系统唤醒且存在残留追踪态 -> 重置钩子状态并精准触发一次 emergency flush
+    const auto resumeActiveOutcome = runPowerEvent(PBT_APMRESUMEAUTOMATIC);
+    EXPECT_TRUE(resumeActiveOutcome.handled);
+    EXPECT_TRUE(resumeActiveOutcome.stateReset);
+    EXPECT_TRUE(resumeActiveOutcome.emergencyFlushed);
+    EXPECT_FALSE(hook.hasPendingTriggerState());
+    EXPECT_EQ(flushCount, 1);
+
+    // 3. 已归于空闲态后再次收到系统唤醒 -> 仅重置触发态，绝不误发 SendInput(KEYUP)
+    const auto resumeIdleOutcome = runPowerEvent(PBT_APMRESUMESUSPEND);
+    EXPECT_TRUE(resumeIdleOutcome.handled);
+    EXPECT_TRUE(resumeIdleOutcome.stateReset);
+    EXPECT_FALSE(resumeIdleOutcome.emergencyFlushed);
+    EXPECT_FALSE(hook.hasPendingTriggerState());
+    EXPECT_EQ(flushCount, 1);
+
+    // 4. 空闲态进入休眠 -> 退场瞬间无条件 flush，防止休眠期丢失键鼠抬起
+    const auto suspendOutcome = runPowerEvent(PBT_APMSUSPEND);
+    EXPECT_TRUE(suspendOutcome.handled);
+    EXPECT_TRUE(suspendOutcome.stateReset);
+    EXPECT_TRUE(suspendOutcome.emergencyFlushed);
+    EXPECT_EQ(flushCount, 2);
 }

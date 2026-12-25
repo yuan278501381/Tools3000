@@ -1021,6 +1021,7 @@ LRESULT CollageEditorWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
                 opts.saveToFile = false;
                 opts.recordHistory = false;
                 opts.afterSelectionAction = "toolbar";
+                opts.showShortcutHints = core::ConfigManager::instance().get<bool>("/capture/showShortcutHints", true);
                 opts.onImageCaptured = [](const cv::Mat& img, const CaptureRegion&) {
                     cv::Mat copy = img.clone();
                     core::MainThreadDispatcher::instance().postDeferred([copy = std::move(copy)]() mutable {

@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Appuyez sur Espace sur un fichier dans OneCommander pour l’aperçu rapide (cède automatiquement lors du renommage/filtrage)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Appuyez sur Espace sur un fichier dans Arke pour l’aperçu rapide via l’API officielle Arke"
+    "quickLookAdapterArkeHint": "Appuyez sur Espace sur un fichier dans Arke pour l’aperçu rapide via l’API officielle Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Appuyez sur Espace sur les fichiers sélectionnés dans XYplorer pour les prévisualiser via le protocole natif WM_COPYDATA (sans toucher au presse-papiers)"
   },
   "capture": {
     "title": "Paramètres de capture d'écran",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Couper le son de l'app",
         "desc": "Glisser vers la gauche depuis le bord droit pour couper ou rétablir le son de l'application active"
+      },
+      "toggleDesktopIcons": {
+        "name": "Afficher/masquer les icônes du bureau",
+        "desc": "Double-cliquez sur un espace vide du bureau Windows pour masquer ou afficher les icônes"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Afficher le bureau (double-clic)",
+        "desc": "Double-cliquez sur un espace vide de la barre des tâches Windows pour afficher ou restaurer le bureau"
       }
     },
     "triggerEdgeLeftWheel": "Bord gauche de l'écran + molette",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "Politique du geste de fermeture d'onglet",
     "closeTabFallbackPolicyDesc": "Par défaut, transmet uniquement Ctrl+W en toute sécurité afin que les applications à onglets ne ferment jamais toute la fenêtre ; la Fermeture intelligente ferme directement les fenêtres sans onglets, et des exceptions par application restent configurables dans Règles d'application",
     "closeTabPolicyPassthrough": "Fermer l'onglet uniquement (Ctrl+W)",
-    "closeTabPolicySmartClose": "Fermeture intelligente (fermer les fenêtres sans onglets)"
+    "closeTabPolicySmartClose": "Fermeture intelligente (fermer les fenêtres sans onglets)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Double-clic sur un espace vide"
+    }
   },
   "hotcorner": {
     "title": "Coins et bords actifs",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "Afficher le menu Démarrer",
       "scrollToTop": "Faire défiler vers le haut",
       "scrollToBottom": "Faire défiler vers le bas",
-      "disableGesturesForCurrentApp": "Ajouter l'application actuelle à la liste Ne pas déranger des gestes"
+      "disableGesturesForCurrentApp": "Ajouter l'application actuelle à la liste Ne pas déranger des gestes",
+      "toggleDesktopIcons": "Afficher/masquer les icônes du bureau"
     },
     "hotkeyHintSingleKey": "Prend en charge les touches simples (ex. : Delete, Backspace, Enter) et les combinaisons de touches",
     "programRunMode": "Mode de lancement",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "Contraste intelligent",
     "appearanceSection": "Style visuel et couleurs des touches",
     "quickToggleShortcut": "Raccourci d'affichage des touches",
-    "quickToggleShortcutDesc": "Activer ou masquer rapidement les touches à l'écran lors de démos ou d'enregistrements"
+    "quickToggleShortcutDesc": "Activer ou masquer rapidement les touches à l'écran lors de démos ou d'enregistrements",
+    "posTopLeftShort": "Haut gauche",
+    "posTopCenterShort": "Haut centre",
+    "posTopRightShort": "Haut droite",
+    "posMiddleLeft": "Milieu gauche",
+    "posCenter": "Centre",
+    "posMiddleRight": "Milieu droite",
+    "posBottomLeftShort": "Bas gauche",
+    "posBottomCenterShort": "Bas centre",
+    "posBottomRightShort": "Bas droite",
+    "stageTitle9Grid": "Grille 3x3 de Positionnement en Direct Keycast",
+    "stageSubtitle9Grid": "Cliquez sur l’un des 9 repères du mini-écran pour repositionner immédiatement avec un aperçu en direct sur le bureau ; prend en charge le décalage X/Y et Alt+glisser",
+    "offsetXLabel": "Décalage X",
+    "offsetYLabel": "Décalage Y",
+    "resetOffset": "Réinitialiser le décalage",
+    "offsetBadge": "Décalage : {{x}}, {{y}} px",
+    "customDragBadge": "Position libre ({{x}}, {{y}})",
+    "snapBackToGrid": "Aligner sur la grille",
+    "dragTip": "Astuce : maintenez Alt + clic gauche sur la capsule visible pour la déplacer librement sur l’écran",
+    "positionSwitchedLive": "Keycast déplacé vers « {{position}} » avec aperçu en direct",
+    "offsetUpdatedLive": "Décalage Keycast mis à jour à ({{x}}, {{y}}) px",
+    "offsetResetLive": "Décalage Keycast réinitialisé à zéro",
+    "animOptSlide": "Glisser",
+    "animOptPop": "Pop",
+    "animOptFade": "Fondu",
+    "animOptNone": "Aucun"
   },
   "quicklook": {
     "emptyTitle": "Sélectionnez un fichier dans l'Explorateur de fichiers et appuyez sur Espace",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "Masquer le volet d'aperçu",
     "tipEnableMinimalMode": "Activer le mode minimal (recherche et liste uniquement)",
     "tipDisableMinimalMode": "Quitter le mode minimal (restaurer la barre)",
-    "actionPinToScreen": "Épingler à l'écran"
+    "actionPinToScreen": "Épingler à l'écran",
+    "modeCenter": "Centré",
+    "posModeDesc": "Ouvrir près du curseur, centré à l'écran, à la dernière position ou aux coordonnées fixes",
+    "popupWidthTitle": "Largeur du panneau",
+    "popupWidthDesc": "Définit la largeur du panneau du presse-papiers (380-2400 px) ; appliqué immédiatement",
+    "popupHeightTitle": "Hauteur du panneau",
+    "popupHeightDesc": "Définit la hauteur du panneau du presse-papiers (360-1600 px) ; appliqué immédiatement",
+    "lockSizeAndBoundsTitle": "Verrouiller la taille (et la position en mode Fixe)",
+    "lockSizeAndBoundsDesc": "Maintient la largeur et la hauteur strictement fixes contre tout redimensionnement involontaire ; bloque aussi le déplacement en mode Fixe"
   },
   "clipboardPage": {
     "overviewGroup": "Historique persistant du presse-papiers",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "Astuce : les décalages de jours arbitraires comme {{example}} sont aussi pris en charge",
     "sampleDateLabel": "Date actuelle",
     "sampleNowLabel": "Date et heure actuelles",
-    "sampleThxLabel": "Remerciement rapide"
+    "sampleThxLabel": "Remerciement rapide",
+    "appScopeAddedToast": "Applications ajoutées : {{apps}}",
+    "appScopeAlreadyAddedToast": "Ces applications sont déjà dans la liste",
+    "appScopeBadgeExcludeMany": "Sauf {{count}} apps",
+    "appScopeBadgeExcludeOne": "Sauf {{app}}",
+    "appScopeBadgeOnlyMany": "{{count}} apps uniquement",
+    "appScopeBadgeOnlyOne": "Uniquement {{app}}",
+    "appScopeBlacklist": "Exclure des applications",
+    "appScopeBlacklistTip": "Suspend cet extrait dans les apps listées ; la protection globale des gestionnaires de mots de passe reste prioritaire.",
+    "appScopeEmptyHint": "Aucune application ajoutée. Saisissez un .exe, choisissez une app active ou utilisez le sélecteur de fenêtre.",
+    "appScopeInputPlaceholder": "Nom du processus (ex. wechat.exe, code.exe)...",
+    "appScopePickRunning": "Choisir une app active",
+    "appScopePickerTitle": "Choisir une application cible",
+    "appScopeRemoveApp": "Retirer de la liste",
+    "appScopeTitle": "Portée des applications",
+    "appScopeTooltipBlacklist": "En pause dans : {{apps}}",
+    "appScopeTooltipWhitelist": "Actif uniquement dans : {{apps}}",
+    "appScopeWhitelist": "Apps spécifiées uniquement",
+    "appScopeWhitelistTip": "La liste blanche permet au même déclencheur de produire un contenu différent par app et prime sur les règles globales.",
+    "errDuplicateScopeTrigger": "Ce déclencheur existe déjà dans la même portée. Utilisez « Apps spécifiées uniquement » avec des apps distinctes.",
+    "errEmptyScopeApps": "Ajoutez au moins une application cible (ex. wechat.exe) ou revenez à Toutes les applications"
   },
   "backup": {
     "title": "Sauvegarde cloud et dossier synchronisé",
@@ -7511,6 +7578,32 @@
     "todo_0287": "Dune de Nuanyang",
     "todo_0288": "brouillard du matin sur le glacier",
     "todo_0289": "Xiaguang Feiyun",
+    "todo_0290": "Sauvegarde et résumé IA",
+    "todo_0291": "Sauvegarde Markdown locale",
+    "todo_0292": "Exporter tout en Markdown et afficher le fichier",
+    "todo_0293": "Ouvrir le dossier de sauvegarde",
+    "todo_0294": "Résumé IA hebdomadaire / mensuel",
+    "todo_0295": "Copier le résumé de la semaine (Markdown)",
+    "todo_0296": "Copier le résumé du mois (Markdown)",
+    "todo_0297": "Copier tout le Markdown",
+    "todo_0298": "Collez directement dans DeepSeek, Doubao ou ChatGPT pour générer un rapport hebdomadaire ou mensuel",
+    "todo_0299": "Dossier de sauvegarde des tâches ouvert",
+    "todo_0300": "Impossible d’ouvrir le dossier de sauvegarde des tâches",
+    "todo_0301": "Résumé hebdomadaire (Markdown) copié ; collez-le dans une IA pour générer votre rapport",
+    "todo_0302": "Résumé mensuel (Markdown) copié ; collez-le dans une IA pour générer votre rapport",
+    "todo_0303": "Markdown complet des tâches copié dans le presse-papiers",
+    "todo_0304": "Échec de l’export Markdown : {{err}}",
+    "todo_0305": "Fichier Markdown exporté affiché dans le dossier",
+    "todo_0306": "Le fichier Markdown exporté n’existe plus",
+    "todo_0307": "Copier Markdown",
+    "todo_0308": "Dossier de sauvegarde et export IA",
+    "todo_0309": "Les données locales et sauvegardes Markdown sont conservées dans le dossier actif des tâches. Accédez en un clic aux fichiers précédents ou copiez des résumés structurés pour vos rapports IA.",
+    "todo_0310": "Ouvrir le dossier de sauvegarde",
+    "todo_0311": "Exporter tout en Markdown",
+    "todo_0312": "Copier le résumé hebdomadaire",
+    "todo_0313": "Copier le résumé mensuel",
+    "todo_0314": "Impossible de lire le stockage des tâches : {{err}}",
+    "todo_0315": "Dernier export : {{path}}",
     "quicklook_0001": "L'encodeur audio natif du système ne prend actuellement pas en charge la lecture directe de ce format. Veuillez cliquer sur « Ouvrir » pour utiliser un lecteur externe.",
     "quicklook_0002": "Images intégrées au document (images {{count}})",
     "quicklook_0003": "Motif en damier",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "Dossier cible introuvable ou lecteur hors ligne. Vérifiez l'accessibilité du chemin.",
     "errGenericInspectFailed": "Le dossier cible est indisponible. Choisissez un autre dossier local.",
     "errGenericMigrateFailed": "Échec du lancement du changement de dossier. Vos données d'origine restent intactes à 100%."
+  },
+  "filterBar": {
+    "trigger": "Filtrer",
+    "clearAll": "Effacer les filtres",
+    "showAll": "Tout afficher",
+    "resolvedAlertEmpty": "Tous les problèmes de ce filtre ont été résolus",
+    "filteredEmpty": "Aucun élément ne correspond aux filtres actuels",
+    "dimStatus": "Statut",
+    "dimDomain": "Domaine",
+    "dimStarred": "Favoris",
+    "allDomains": "Tous les domaines",
+    "allApps": "Toutes les applications",
+    "starredOnly": "Favoris uniquement",
+    "pendingRestart": "Redémarrage requis",
+    "loadError": "Erreur de chargement",
+    "externalConflict": "Conflit externe"
   }
 }

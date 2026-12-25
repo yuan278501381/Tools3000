@@ -82,20 +82,167 @@ TEST(CaptureBackendTest, HdrDesktopUsesPerDisplayWhiteAndPreservesAdjacentPixels
 }
 
 TEST(CaptureBackendTest, HdrHighlightsKeepSdrTextAndCompressPeaks) {
-    // Mixed HDR and SDR: the text is below the filmic knee, but the peak
-    // (linear scRGB 12.0) is four times SDR white at 240 nits.
+    // Mixed HDR and SDR (#516): pure SDR content (<= 1.0 after sdrWhiteNits normalization)
+    // must map 1:1 linearly without graying SDR white (1.0 -> 255), while HDR peaks (> 1.0)
+    // saturate cleanly without wrap/underflow.
     constexpr std::uint16_t src[] = {
-        0x2943, 0x2a74, 0x2c42, 0x3c00,
-        0x4200, 0x4200, 0x4200, 0x3c00,
-        0x4a00, 0x4a00, 0x4a00, 0x3c00,
+        0x2943, 0x2a74, 0x2c42, 0x3c00, // #1f2329 SDR text
+        0x4200, 0x4200, 0x4200, 0x3c00, // 3.0 scRGB = 1.0 SDR white at 240 nits
+        0x4a00, 0x4a00, 0x4a00, 0x3c00, // 12.0 scRGB = 4.0 HDR specular white at 240 nits
     };
     std::array<std::uint8_t, 12> row{};
     tools3000::capture::toneMapScRgbFp16RowToBgra8(src, row.data(), 3, 240.f, true);
     EXPECT_EQ(row[0], 0x29);
     EXPECT_EQ(row[1], 0x23);
     EXPECT_EQ(row[2], 0x1f);
-    EXPECT_LT(row[4], row[8]);
-    EXPECT_LT(row[8], 255);
+    EXPECT_EQ(row[3], 0xff);
+    // SDR 白点严格 1:1 输出 255，绝不压灰成 242
+    EXPECT_EQ(row[4], 255);
+    EXPECT_EQ(row[5], 255);
+    EXPECT_EQ(row[6], 255);
+    EXPECT_EQ(row[7], 255);
+    EXPECT_EQ(row[8], 255);
+    EXPECT_EQ(row[9], 255);
+    EXPECT_EQ(row[10], 255);
+    EXPECT_EQ(row[11], 255);
+}
+
+TEST(CaptureBackendTest, HdrPureSdrLinearIdentityAndHuePreservingHighlightRollOff) {
+    using tools3000::capture::halfFloatToFloat;
+    using tools3000::capture::toneMapHdr10Pq10RowToBgra8;
+    using tools3000::capture::toneMapScRgbFp16RowToBgra8;
+
+    auto srgb8ToLinear = [](std::uint8_t v) -> double {
+        const double s = static_cast<double>(v) / 255.0;
+        return (s <= 0.04045) ? (s / 12.92) : std::pow((s + 0.055) / 1.055, 2.4);
+    };
+    auto linearHueDeg = [](double r, double g, double b) -> double {
+        const double maxC = (std::max)({r, g, b});
+        const double minC = (std::min)({r, g, b});
+        const double d = maxC - minC;
+        if (d <= 1e-6) return 0.0;
+        double h = 0.0;
+        if (maxC == r) {
+            h = 60.0 * std::fmod((g - b) / d, 6.0);
+        } else if (maxC == g) {
+            h = 60.0 * (((b - r) / d) + 2.0);
+        } else {
+            h = 60.0 * (((r - g) / d) + 4.0);
+        }
+        return (h < 0.0) ? (h + 360.0) : h;
+    };
+    auto angularDiffDeg = [](double a, double b) -> double {
+        double d = std::fmod(std::abs(a - b), 360.0);
+        return (d > 180.0) ? (360.0 - d) : d;
+    };
+    auto nitsToPq10Code = [](double nits) -> std::uint32_t {
+        constexpr double m1 = 2610.0 / 16384.0;
+        constexpr double m2 = 2523.0 / 32.0;
+        constexpr double c1 = 3424.0 / 4096.0;
+        constexpr double c2 = 2413.0 / 128.0;
+        constexpr double c3 = 2392.0 / 128.0;
+        const double y = std::clamp(nits / 10000.0, 0.0, 1.0);
+        const double ym1 = std::pow(y, m1);
+        const double v = std::pow((c1 + c2 * ym1) / (1.0 + c3 * ym1), m2);
+        return static_cast<std::uint32_t>(std::clamp(static_cast<int>(std::lround(v * 1023.0)), 0, 1023));
+    };
+
+    // 1. 跨多档 SDR 白点亮度：SDR 白 (1.0 -> 255) 与中灰 (0.5 -> 188) 在 hasHdrHighlights=true 下仍绝对精确
+    struct WhiteScaleCase {
+        float nits;
+        std::uint16_t whiteHalf;
+        std::uint16_t midGrayHalf;
+    };
+    constexpr std::array<WhiteScaleCase, 4> scaleCases = {{
+        {80.0f,  0x3c00, 0x3800}, // 1.0, 0.5
+        {160.0f, 0x4000, 0x3c00}, // 2.0, 1.0
+        {240.0f, 0x4200, 0x3e00}, // 3.0, 1.5
+        {320.0f, 0x4400, 0x4000}, // 4.0, 2.0
+    }};
+    for (const auto& c : scaleCases) {
+        const std::uint16_t src[] = {
+            c.whiteHalf, c.whiteHalf, c.whiteHalf, 0x3c00,
+            c.midGrayHalf, c.midGrayHalf, c.midGrayHalf, 0x3c00,
+        };
+        std::array<std::uint8_t, 8> dst{};
+        toneMapScRgbFp16RowToBgra8(src, dst.data(), 2, c.nits, true);
+        EXPECT_EQ(dst[0], 255) << "SDR white B at " << c.nits;
+        EXPECT_EQ(dst[1], 255) << "SDR white G at " << c.nits;
+        EXPECT_EQ(dst[2], 255) << "SDR white R at " << c.nits;
+        EXPECT_EQ(dst[4], 188) << "SDR mid-gray B at " << c.nits;
+        EXPECT_EQ(dst[5], 188) << "SDR mid-gray G at " << c.nits;
+        EXPECT_EQ(dst[6], 188) << "SDR mid-gray R at " << c.nits;
+    }
+
+    // 2. 高饱和 HDR (>1.0) 颜色保色相与单调高亮验证（以 240 nits -> scRGB scale = 3.0 为例）
+    EXPECT_FLOAT_EQ(halfFloatToFloat(0x4600), 6.0f);
+    EXPECT_FLOAT_EQ(halfFloatToFloat(0x4a00), 12.0f);
+    EXPECT_FLOAT_EQ(halfFloatToFloat(0x4880), 9.0f);
+    EXPECT_FLOAT_EQ(halfFloatToFloat(0x4c80), 18.0f);
+    EXPECT_FLOAT_EQ(halfFloatToFloat(0x4b80), 15.0f);
+    EXPECT_FLOAT_EQ(halfFloatToFloat(0x4780), 7.5f);
+
+    const std::uint16_t hdrColors[] = {
+        0x4200, 0x3e00, 0x0000, 0x3c00, // [0] SDR 1x 橙色 (1.0, 0.5, 0.0), Hue = 30 deg
+        0x4600, 0x4200, 0x0000, 0x3c00, // [1] HDR 2x 橙色 (2.0, 1.0, 0.0), Hue = 30 deg
+        0x4a00, 0x4600, 0x0000, 0x3c00, // [2] HDR 4x 橙色 (4.0, 2.0, 0.0), Hue = 30 deg
+        0x0000, 0x4880, 0x4c80, 0x3c00, // [3] HDR 6x 青蓝 (0.0, 3.0, 6.0), Hue = 210 deg
+        0x4b80, 0x0000, 0x4780, 0x3c00, // [4] HDR 5x 洋红 (5.0, 0.0, 2.5), Hue = 330 deg
+    };
+    std::array<std::uint8_t, 5 * 4> out{};
+    toneMapScRgbFp16RowToBgra8(hdrColors, out.data(), 5, 240.0f, true);
+
+    auto pixelLinearLuma = [&](std::size_t idx) -> double {
+        const double b = srgb8ToLinear(out[idx * 4 + 0]);
+        const double g = srgb8ToLinear(out[idx * 4 + 1]);
+        const double r = srgb8ToLinear(out[idx * 4 + 2]);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    auto pixelLinearHue = [&](std::size_t idx) -> double {
+        return linearHueDeg(
+            srgb8ToLinear(out[idx * 4 + 2]),
+            srgb8ToLinear(out[idx * 4 + 1]),
+            srgb8ToLinear(out[idx * 4 + 0]));
+    };
+
+    // SDR 橙色严格保持 (255, 188, 0)
+    EXPECT_EQ(out[0], 0);
+    EXPECT_EQ(out[1], 188);
+    EXPECT_EQ(out[2], 255);
+    // HDR 2x/4x 橙色亮度严格单调递增，且绝不逐通道裁成纯黄 (255, 255, 0)
+    EXPECT_LT(pixelLinearLuma(0), pixelLinearLuma(1));
+    EXPECT_LT(pixelLinearLuma(1), pixelLinearLuma(2));
+    EXPECT_LT(out[2 * 4 + 1], 255);
+    EXPECT_GT(out[2 * 4 + 0], 0);
+    EXPECT_LT(angularDiffDeg(pixelLinearHue(1), 30.0), 1.5);
+    EXPECT_LT(angularDiffDeg(pixelLinearHue(2), 30.0), 1.5);
+    EXPECT_LT(angularDiffDeg(pixelLinearHue(3), 210.0), 1.5);
+    EXPECT_LT(angularDiffDeg(pixelLinearHue(4), 330.0), 1.5);
+
+    // 3. HDR10 PQ10 (R10G10B10A2_UNORM) 路径验证：0 nits 黑、120 nits 中灰、240 nits SDR 白
+    const std::uint32_t pqBlack = 0u;
+    const std::uint32_t pq120 = nitsToPq10Code(120.0);
+    const std::uint32_t pq240 = nitsToPq10Code(240.0);
+    auto packRgb10A2 = [](std::uint32_t r, std::uint32_t g, std::uint32_t b) -> std::uint32_t {
+        return (r & 0x3FFu) | ((g & 0x3FFu) << 10u) | ((b & 0x3FFu) << 20u) | (3u << 30u);
+    };
+    const std::uint32_t pqSrc[] = {
+        packRgb10A2(pqBlack, pqBlack, pqBlack),
+        packRgb10A2(pq120, pq120, pq120),
+        packRgb10A2(pq240, pq240, pq240),
+    };
+    std::array<std::uint8_t, 12> pqOut{};
+    toneMapHdr10Pq10RowToBgra8(pqSrc, pqOut.data(), 3, 240.0f);
+    EXPECT_EQ(pqOut[0], 0);
+    EXPECT_EQ(pqOut[1], 0);
+    EXPECT_EQ(pqOut[2], 0);
+    EXPECT_NEAR(pqOut[4], 188, 1);
+    EXPECT_NEAR(pqOut[5], 188, 1);
+    EXPECT_NEAR(pqOut[6], 188, 1);
+    EXPECT_GE(pqOut[8], 254);
+    EXPECT_GE(pqOut[9], 254);
+    EXPECT_GE(pqOut[10], 254);
+    EXPECT_EQ(pqOut[11], 255);
 }
 
 TEST(CaptureBackendTest, Direct3DAndGdiSmoke) {
@@ -33608,4 +33755,219 @@ TEST(PinZoomAnchorPolicyTest, ThreeAnchorModesCoverWheelFineSetScaleFoldOutOfBou
         EXPECT_EQ(parsePinZoomAnchorMode(cfg.get<std::string>("/capture/pinZoomAnchorMode", "cursor")),
                   PinZoomAnchorMode::Cursor);
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// P0 Batch 1 专项回归防回退测试 (#506/#513/#514, #502, #512, #519)
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(CaptureMultiMonitorPacingRegressionTest, PureQpcPacingAndDirtyOnlyLatencyWait) {
+    namespace mp = tools3000::capture::multi_monitor_policy;
+
+    // 1. 纯 QPC 步调：在合并窗口内延后，一旦越过 pacingIntervalMs 立即直通（不再被闲置副屏信号量锁死）
+    const double pacing120 = mp::resolveFramePacingIntervalMs(120u); // ~4.58ms
+    EXPECT_GT(pacing120, 4.0);
+    EXPECT_LT(pacing120, 5.0);
+    EXPECT_TRUE(mp::shouldDeferInvalidateForPacing(1.0, pacing120, false));
+    EXPECT_FALSE(mp::shouldDeferInvalidateForPacing(pacing120, pacing120, false));
+    EXPECT_FALSE(mp::shouldDeferInvalidateForPacing(pacing120 + 0.5, pacing120, false));
+    EXPECT_FALSE(mp::shouldDeferInvalidateForPacing(0.2, pacing120, true));
+
+    // 2. 精确剩余尾帧定时器时长计算（绝不回退 16~32ms 粗粒度定时器）
+    EXPECT_EQ(mp::resolveRemainingPacingDelayMs(1.0, 4.58), 4u);
+    EXPECT_EQ(mp::resolveRemainingPacingDelayMs(4.2, 4.58), 1u);
+    EXPECT_EQ(mp::resolveRemainingPacingDelayMs(12.0, 4.58), 1u);
+
+    // 3. DXGI FrameLatencyWaitableObject 严格 1:1 脏视口配对守卫：
+    //    未标脏的闲置副屏绝对禁止 WaitForSingleObject，杜绝信号量耗尽归零
+    EXPECT_FALSE(mp::shouldWaitForFrameLatencyBeforePresent(true, false, true));
+    EXPECT_FALSE(mp::shouldWaitForFrameLatencyBeforePresent(false, true, true));
+    EXPECT_FALSE(mp::shouldWaitForFrameLatencyBeforePresent(true, true, false));
+    EXPECT_TRUE(mp::shouldWaitForFrameLatencyBeforePresent(true, true, true));
+}
+
+TEST(CaptureMultiMonitorRoutingRegressionTest, SecondaryViewportNonClientMessagesNeverRouteToPrimary) {
+    namespace mp = tools3000::capture::multi_monitor_policy;
+
+    // 1. 副屏视口非客户区与生命周期消息必须直走各自真实 HWND 的 DefWindowProcW，
+    //    严禁转发给 primaryHwnd 导致 WM_NCHITTEST 返回 HTNOWHERE 锁死跨屏交互 (#502)
+    constexpr std::array<UINT, 14> nonClientOrLifecycleMsgs = {
+        WM_NCHITTEST, WM_NCCREATE, WM_CREATE, WM_NCCALCSIZE,
+        WM_WINDOWPOSCHANGING, WM_WINDOWPOSCHANGED, WM_SHOWWINDOW,
+        WM_MOVE, WM_SIZE, WM_NCACTIVATE, WM_NCPAINT, WM_DESTROY,
+        WM_TIMER, mp::kCaptureElementRefinedMsg,
+    };
+    for (UINT msg : nonClientOrLifecycleMsgs) {
+        EXPECT_FALSE(mp::shouldRouteMessageToPrimaryInput(msg, false))
+            << "Secondary viewport must not forward msg=0x" << std::hex << msg;
+    }
+
+    // 主屏窗口允许继续接收自身定时器与异步元素精细化消息
+    EXPECT_TRUE(mp::shouldRouteMessageToPrimaryInput(WM_TIMER, true));
+    EXPECT_TRUE(mp::shouldRouteMessageToPrimaryInput(mp::kCaptureElementRefinedMsg, true));
+    EXPECT_FALSE(mp::shouldRouteMessageToPrimaryInput(WM_NCHITTEST, true));
+
+    // 2. 副屏上的鼠标移动/点击/拖拽/滚轮/键盘/光标消息必须完整路由至主输入状态机
+    constexpr std::array<UINT, 10> interactiveMsgs = {
+        WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK,
+        WM_RBUTTONDOWN, WM_SETCURSOR, WM_MOUSEWHEEL, WM_KEYDOWN,
+        WM_CAPTURECHANGED, WM_CANCELMODE,
+    };
+    for (UINT msg : interactiveMsgs) {
+        EXPECT_TRUE(mp::shouldRouteMessageToPrimaryInput(msg, false))
+            << "Secondary viewport must route interactive msg=0x" << std::hex << msg;
+    }
+
+    // 3. 复现 #502 真实异构三屏拓扑：左竖屏 1440x2560 + 中主屏 1920x1080 + 右副屏 1920x1080
+    const RECT virtualBounds{-1440, -700, 3840, 1860};
+    const std::vector<RECT> monitors = {
+        RECT{-1440, -700, 0, 1860},     // B: 竖屏 1440x2560
+        RECT{0, 0, 1920, 1080},         // A: 主屏 1920x1080
+        RECT{1920, 0, 3840, 1080},      // C: 右副屏 1920x1080
+    };
+    const std::vector<float> scales = {1.0f, 1.0f, 1.0f};
+
+    // 场景 A：光标在 A 屏起拍，移动到 B 屏开始点击/拖拽，并跨屏拖到 C 屏
+    const auto planStartA = mp::buildCaptureMonitorViewports(virtualBounds, monitors, POINT{960, 540}, scales);
+    ASSERT_TRUE(planStartA.usePerMonitorWindows);
+    ASSERT_EQ(planStartA.viewports.size(), 3u);
+    EXPECT_EQ(planStartA.primaryHostIndex, 1u); // A 屏为主宿主
+
+    const auto& vpB = planStartA.viewports[0];
+    const auto& vpA = planStartA.viewports[1];
+    const auto& vpC = planStartA.viewports[2];
+    const POINT logicalOnB = mp::translateViewportClientToLogical(POINT{300, 900}, vpB);
+    const POINT screenOnB = mp::translateLogicalToScreen(logicalOnB, planStartA.virtualOrigin);
+    EXPECT_EQ(screenOnB.x, -1140);
+    EXPECT_EQ(screenOnB.y, 200);
+
+    // SetCapture 挂在 A 屏主宿主期间，拖到 B 屏时 A 屏收到的客户端坐标为负值 (-1140, 200)，应无损映射回同一 B 屏坐标
+    const POINT capturedFromAtoB = mp::translateViewportClientToLogical(POINT{-1140, 200}, vpA);
+    EXPECT_EQ(capturedFromAtoB.x, logicalOnB.x);
+    EXPECT_EQ(capturedFromAtoB.y, logicalOnB.y);
+
+    // 拖到 C 屏时 C 屏客户端坐标 (400, 300) 与 A 屏 SetCapture 坐标 (2320, 300) 完全一致
+    const POINT logicalOnC = mp::translateViewportClientToLogical(POINT{400, 300}, vpC);
+    const POINT capturedFromAtoC = mp::translateViewportClientToLogical(POINT{2320, 300}, vpA);
+    EXPECT_EQ(logicalOnC.x, capturedFromAtoC.x);
+    EXPECT_EQ(logicalOnC.y, capturedFromAtoC.y);
+
+    // 场景 B：对称测试——光标在 B 屏起拍，移动到 A 屏点击/拖拽
+    const auto planStartB = mp::buildCaptureMonitorViewports(virtualBounds, monitors, POINT{-500, 300}, scales);
+    ASSERT_TRUE(planStartB.usePerMonitorWindows);
+    EXPECT_EQ(planStartB.primaryHostIndex, 0u); // B 屏为主宿主
+    const POINT logicalAFromBPlan = mp::translateViewportClientToLogical(POINT{500, 400}, planStartB.viewports[1]);
+    const POINT screenAFromBPlan = mp::translateLogicalToScreen(logicalAFromBPlan, planStartB.virtualOrigin);
+    EXPECT_EQ(screenAFromBPlan.x, 500);
+    EXPECT_EQ(screenAFromBPlan.y, 400);
+}
+
+TEST(LongCaptureStudioRegressionTest, FullDocumentUploadScrollAndManualScrollbarPause) {
+    namespace mp = tools3000::capture::multi_monitor_policy;
+    using tools3000::capture::CaptureMonitorViewportSpec;
+    using tools3000::capture::CaptureState;
+    using tools3000::capture::LongImageWheelRoute;
+    using tools3000::capture::ScrollCaptureOverlay;
+    using tools3000::capture::resolveLongImageWheelRoute;
+
+    // 1. 复现 #512 实测场景：1919x1710 长图打开在 1920x1079 单视口精修窗中，必须走完整文档上传，
+    //    禁止被 uploadMultiViewportBitmaps 裁成 1919x1079 导致下半屏黑屏！
+    CaptureMonitorViewportSpec workAreaVp{};
+    workAreaVp.screenRect = RECT{0, 0, 1920, 1079};
+    workAreaVp.logicalOffsetX = 0;
+    workAreaVp.logicalOffsetY = 0;
+    workAreaVp.width = 1920;
+    workAreaVp.height = 1079;
+    workAreaVp.isPrimaryHost = true;
+    const std::vector<CaptureMonitorViewportSpec> singleVp = {workAreaVp};
+
+    EXPECT_TRUE(mp::shouldUploadFullDocumentBitmap(1919, 1710, singleVp));
+    EXPECT_TRUE(mp::shouldUploadFullDocumentBitmap(1920, 24000, singleVp));
+    EXPECT_TRUE(mp::shouldUploadFullDocumentBitmap(3600, 900, singleVp));
+    EXPECT_FALSE(mp::shouldUploadFullDocumentBitmap(1920, 1079, singleVp));
+    EXPECT_FALSE(mp::shouldUploadFullDocumentBitmap(1280, 720, singleVp));
+
+    // 双 4K 桌面正常冻屏不误触发整图直传
+    CaptureMonitorViewportSpec vp4kL{};
+    vp4kL.width = 3840;
+    vp4kL.height = 2160;
+    CaptureMonitorViewportSpec vp4kR{};
+    vp4kR.logicalOffsetX = 3840;
+    vp4kR.width = 3840;
+    vp4kR.height = 2160;
+    EXPECT_FALSE(mp::shouldUploadFullDocumentBitmap(7680, 2160, {vp4kL, vp4kR}));
+
+    // 2. 长图精修舞台上下滚轮、横向滚轮与 Ctrl+滚轮缩放路由及边界钳制
+    CaptureState state{};
+    state.longCanvas.active = true;
+    state.longCanvas.docWidth = 1919;
+    state.longCanvas.docHeight = 1710;
+    state.longCanvas.zoom = 1.0f;
+    state.longCanvas.stageRect = D2D1::RectF(0.0f, 48.0f, 1780.0f, 990.0f);
+    state.scrollLongCanvasToDocRow(1710.0f, 0.9f);
+    EXPECT_GT(state.longCanvas.scrollY, 0.0f);
+    const auto bottomScreen = state.docRectToScreen(D2D1::RectF(0.0f, 1600.0f, 1919.0f, 1710.0f));
+    EXPECT_LE(bottomScreen.bottom, state.longCanvas.stageRect.bottom + 1.0f);
+
+    EXPECT_EQ(resolveLongImageWheelRoute(state, POINT{500, 400}, false, false, false),
+              LongImageWheelRoute::CanvasScrollVertical);
+    EXPECT_EQ(resolveLongImageWheelRoute(state, POINT{500, 400}, false, false, true),
+              LongImageWheelRoute::CanvasScrollHorizontal);
+    EXPECT_EQ(resolveLongImageWheelRoute(state, POINT{500, 400}, false, true, false),
+              LongImageWheelRoute::CanvasZoom);
+
+    // 3. 长截图运行中手动左键拖动底层应用滚动条 -> 立即让出自动滚动进入手动 30Hz 拼接态
+    EXPECT_TRUE(ScrollCaptureOverlay::shouldPauseAutoScrollOnManualPointerDown(false, false, false));
+    EXPECT_FALSE(ScrollCaptureOverlay::shouldPauseAutoScrollOnManualPointerDown(true, false, false));
+    EXPECT_FALSE(ScrollCaptureOverlay::shouldPauseAutoScrollOnManualPointerDown(false, true, false));
+    EXPECT_FALSE(ScrollCaptureOverlay::shouldPauseAutoScrollOnManualPointerDown(false, false, true));
+}
+
+TEST(CaptureShortcutHintsSsotTest, DisabledStatePersistsAcrossConfigReloadAndRegionBridge) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::filesystem::path prevConfigPath = cfg.configFilePath();
+    const std::filesystem::path tempDir =
+        std::filesystem::temp_directory_path() /
+        (L"tools3000_hint_ssot_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempDir, ec);
+
+    struct RestoreConfigGuard {
+        std::filesystem::path prevPath;
+        std::filesystem::path tempDirPath;
+        ~RestoreConfigGuard() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            c.shutdown();
+            if (!prevPath.empty()) {
+                (void)c.initialize(prevPath.parent_path(), prevPath.filename().string());
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(tempDirPath, rmEc);
+        }
+    } guard{prevConfigPath, tempDir};
+
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempDir, "config.json"));
+    ASSERT_TRUE(cfg.set<bool>("/capture/showShortcutHints", false));
+    ASSERT_TRUE(cfg.flush());
+
+    // 模拟进程重启 / 系统重启后重新加载 config.json
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempDir, "config.json"));
+    EXPECT_FALSE(cfg.get<bool>("/capture/showShortcutHints", true));
+
+    // RegionWorkflowBridge 必须严格读取配置 SSOT，绝不再硬编码 true (#519)
+    const auto optsWhenDisabled =
+        tools3000::capture::region_workflow_detail::buildInteractiveRegionWorkflowCaptureOptions();
+    EXPECT_FALSE(optsWhenDisabled.showShortcutHints);
+
+    // 重新开启并重启加载后应同步恢复为 true
+    ASSERT_TRUE(cfg.set<bool>("/capture/showShortcutHints", true));
+    ASSERT_TRUE(cfg.flush());
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempDir, "config.json"));
+    EXPECT_TRUE(cfg.get<bool>("/capture/showShortcutHints", false));
+    const auto optsWhenEnabled =
+        tools3000::capture::region_workflow_detail::buildInteractiveRegionWorkflowCaptureOptions();
+    EXPECT_TRUE(optsWhenEnabled.showShortcutHints);
 }

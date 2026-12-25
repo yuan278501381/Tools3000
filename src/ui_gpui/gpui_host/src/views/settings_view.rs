@@ -47,7 +47,7 @@ use tools3000_settings_model::{
 };
 use tools3000_todo_engine::{
     detect_microsoft_todo_local_dbs, import_from_file, import_from_microsoft_todo_sqlite,
-    today_iso_date, DetectedMicrosoftTodoDb, QuickAddParams, TodoStore, LIST_MY_DAY,
+    today_iso_date, DetectedMicrosoftTodoDb, TodoStore,
 };
 
 use crate::assets_icons::{lucide_svg, nav_icon_name};
@@ -940,6 +940,7 @@ pub struct SettingsAppView {
     pub(super) todo_counts: (usize, usize, usize, usize), // (my_day, important, planned, completed)
     pub(super) todo_detected_ms_dbs: Vec<DetectedMicrosoftTodoDb>,
     pub(super) todo_last_import_summary: Option<String>,
+    pub(super) todo_last_export_path: Option<std::path::PathBuf>,
     pub(super) todo_importing: bool,
 
     // ── 截图/贴图/录屏/历史/OCR/剪贴板 ──
@@ -1034,6 +1035,7 @@ pub struct SettingsAppView {
     pub(super) choice_dropdown_anchors: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     pub(super) choice_dropdown_scroll_handle: ScrollHandle,
     pub(super) choice_dropdown_highlight_idx: Option<usize>,
+    facet_portal_host: settings_choice_dropdown::FacetPortalHost,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1093,7 +1095,7 @@ impl SettingsAppView {
                 .map(|ent| {
                     let s = ent.read(cx);
                     let rec = s.recording_hotkey.is_some() || s.inline_hotkey_target.is_some();
-                    let modal_esc = (s.active_modal.is_some() || s.gesture_editor_open || s.wf_create_open)
+                    let modal_esc = (s.active_modal.is_some() || s.gesture_editor_open || s.wf_create_open || s.te_form_open)
                         && key.eq_ignore_ascii_case("escape");
                     let fb_form = !rec
                         && matches!(s.active_modal, Some(ActiveModal::Feedback))
@@ -1387,6 +1389,7 @@ impl SettingsAppView {
                 "oneCommander": true,
                 "arke": true,
                 "directoryOpus": true,
+                "xyplorer": true,
                 "desktop360": true,
                 "contextMenuPreview": false,
             }),
@@ -1470,6 +1473,7 @@ impl SettingsAppView {
             todo_counts: (0, 0, 0, 0),
             todo_detected_ms_dbs: Vec::new(),
             todo_last_import_summary: None,
+            todo_last_export_path: None,
             todo_importing: false,
             pin_group_state: json!({}),
             saved_regions: Vec::new(),
@@ -1554,6 +1558,7 @@ impl SettingsAppView {
             choice_dropdown_anchors: std::rc::Rc::new(std::cell::RefCell::new(HashMap::new())),
             choice_dropdown_scroll_handle: ScrollHandle::new(),
             choice_dropdown_highlight_idx: None,
+            facet_portal_host: settings_choice_dropdown::FacetPortalHost::new(),
             _subscriptions: subs,
         };
         view.refresh_todo_local_state();
@@ -1704,6 +1709,7 @@ impl SettingsAppView {
             || self.active_modal.is_some()
             || self.gesture_editor_open
             || self.wf_create_open
+            || self.te_form_open
             || self.feedback_submitting
     }
 
@@ -1974,6 +1980,7 @@ impl SettingsAppView {
             if prev_page == "window_manager" {
                 pages_wm_tabs::clear_ws_app_icon_cache();
             }
+            if prev_page == "text_expander" { self.te_form_open = false; }
             self.text_inputs.clear();
             self.text_input_placeholders.clear();
             self.page_anim_seq = self.page_anim_seq.wrapping_add(1);
@@ -2476,59 +2483,6 @@ impl SettingsAppView {
             self.todo_counts = (c.my_day, c.important, c.planned, c.completed);
         }
         self.todo_detected_ms_dbs = detect_microsoft_todo_local_dbs();
-    }
-
-    pub(super) fn quick_add_todo_task(&mut self, title: &str, cx: &mut Context<Self>) {
-        let trimmed = title.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        match TodoStore::open(TodoStore::default_data_dir()) {
-            Ok(mut store) => {
-                let res = store.add_task(QuickAddParams {
-                    title: trimmed.to_string(),
-                    list_id: LIST_MY_DAY.to_string(),
-                    in_my_day: true,
-                    ..Default::default()
-                });
-                match res {
-                    Ok(_) => {
-                        self.refresh_todo_local_state();
-                        self.toast_text = Some((
-                            fmt_bilingual(
-                                "已添加至「我的一天」：{{title}}",
-                                "Added to My Day: {{title}}",
-                                &[("title", trimmed)],
-                            ),
-                            false,
-                        ));
-                    }
-                    Err(e) => {
-                        let es = e.to_string();
-                        self.toast_text = Some((
-                            fmt_bilingual(
-                                "写入待办失败：{{err}}",
-                                "Failed to save task: {{err}}",
-                                &[("err", es.as_str())],
-                            ),
-                            true,
-                        ));
-                    }
-                }
-            }
-            Err(e) => {
-                let es = e.to_string();
-                self.toast_text = Some((
-                    fmt_bilingual(
-                        "无法打开待办存储：{{err}}",
-                        "Failed to open To Do storage: {{err}}",
-                        &[("err", es.as_str())],
-                    ),
-                    true,
-                ));
-            }
-        }
-        cx.notify();
     }
 
     pub(super) fn import_ms_todo_local_db(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -4193,6 +4147,7 @@ impl SettingsAppView {
             .entry(def.domain.to_string())
             .or_insert_with(|| json!({}));
         write_dotted_value(dom, def.field_path, normalized.clone());
+        pages_media::sync_clipboard_optimistic_fields(dom, def, &normalized);
 
         // 全局「相邻分区窗口间距」变更时乐观同步各布局的 gap，
         // 让同页的显示器实时预览与布局缩略图无需等待后端刷新即可立即呈现新像素间距
@@ -5249,11 +5204,9 @@ impl SettingsAppView {
             }
             return;
         }
-        // 1.65 动作流可拖动居中编辑弹窗打开时按 Esc 优雅关闭（保留底层列表滚动位置）
-        if self.wf_create_open && key == "escape" {
-            self.close_workflow_editor_modal(window, cx);
-            return;
-        }
+        // 1.65 动作流 / 快捷短语可拖动居中编辑弹窗打开时按 Esc 优雅关闭（保留底层列表滚动位置）
+        if self.wf_create_open && key == "escape" { self.close_workflow_editor_modal(window, cx); return; }
+        if self.te_form_open && key == "escape" { self.close_text_expander_modal(cx); return; }
         // 2. 模态窗打开时按 Esc 立即关闭，Onboarding 支持左右方向键切步
         if let Some(modal) = self.active_modal.clone() {
             if key == "escape" {
@@ -7030,6 +6983,7 @@ impl SettingsAppView {
 impl Render for SettingsAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::theme_bridge::sync_window_rem_size(window);
+        self.facet_portal_host.clear_frame_portal();
         // 按当前激活页面与模态窗按需懒建输入控件，并自动淘汰非活跃页的输入实体与订阅
         self.ensure_inputs_for_active_context(window, cx);
         // 若导航刚触发了清空搜索（如全局搜索态下点击左侧菜单/IPC 跳页），先同步重置输入实体，避免旧文本反写覆盖
@@ -7879,7 +7833,7 @@ impl Render for SettingsAppView {
             )
             // 4. 顶栏语言 / 外观与材质实体浮卡层（严防 Mica 透字重影，与模态窗互斥）
             .when_some(
-                if self.active_modal.is_none() && !self.gesture_editor_open && !self.wf_create_open {
+                if self.active_modal.is_none() && !self.gesture_editor_open && !self.wf_create_open && !self.te_form_open {
                     self.render_topbar_popover_overlay(
                         pal,
                         f32::from(viewport_w),
@@ -7891,9 +7845,9 @@ impl Render for SettingsAppView {
                 },
                 |root, pop_el| root.child(pop_el),
             )
-            // 4.5 设置项 >=7 项顶层浮层下拉菜单 Portal（0 布局抖动 / 0 裁切 / 常驻纤细滚动条）
+            // 4.5 设置项下拉器 / 全站声明式筛选菜单顶层 Portal（0 布局抖动 / 0 裁切 / 自动翻转）
             .when_some(
-                self.render_choice_dropdown_overlay(pal, f32::from(viewport_w), f32::from(viewport_h), cx),
+                self.render_inline_dropdown_overlays(pal, f32::from(viewport_w), f32::from(viewport_h), cx),
                 |root, dd_el| root.child(dd_el),
             )
             // 5. 手势规则新建 / 编辑居中悬浮模态窗（独立于列表滚动条，随时点击即在屏幕正中呈现）
@@ -7905,14 +7859,15 @@ impl Render for SettingsAppView {
                 },
                 |root, gst_modal_el| root.child(gst_modal_el),
             )
-            // 5.5 动作流新建 / 编辑 / 复制改写可拖动居中悬浮模态窗（独立于列表滚动条，保留底层浏览位置）
+            // 5.5 动作流 / 快捷短语可拖动居中悬浮编辑模态窗（独立于列表滚动条，保留底层浏览位置）
             .when_some(
                 if self.active_modal.is_none() {
                     self.render_workflow_editor_modal(pal, window, cx)
+                        .or_else(|| self.render_text_expander_editor_modal(pal, window, cx))
                 } else {
                     None
                 },
-                |root, wf_modal_el| root.child(wf_modal_el),
+                |root, modal_el| root.child(modal_el),
             )
             // 6. 全局内嵌模态窗层 (Onboarding / Feedback / WhatsNew / Confirm / WindowPicker / HotkeyExclusion)
             .when_some(self.render_active_modal(pal, window, cx), |root, modal_el| {

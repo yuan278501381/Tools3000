@@ -386,10 +386,11 @@ TEST(QuickLookFileDialogTest, AdapterMaskDefaultsAndDynamicToggleRoundTrip) {
     EXPECT_EQ(reg.adapterMask(), 0u);
     EXPECT_FALSE(reg.getAdapterSettings().fileDialog);
 
-    // 7 项全开等于 kDefaultAll
-    reg.setAdapterSettings(QuickLookAdapterSettings{true, true, true, true, true, true, true});
+    // 8 项全开等于 kDefaultAll
+    reg.setAdapterSettings(QuickLookAdapterSettings{true, true, true, true, true, true, true, true});
     EXPECT_EQ(reg.adapterMask(), QuickLookAdapterMask::kDefaultAll);
     EXPECT_TRUE(reg.getAdapterSettings().fileDialog);
+    EXPECT_TRUE(reg.getAdapterSettings().xyplorer);
 }
 
 TEST(QuickLookFileDialogTest, ConfigReloadPersistsAndTogglesFileDialogAdapter) {

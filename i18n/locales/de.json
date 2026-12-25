@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Dateien in OneCommander per Leertaste schnell vorschauen (gibt beim Umbenennen/Filtern automatisch frei)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Dateien in Arke per Leertaste über die native Arke-Integrations-API vorschauen"
+    "quickLookAdapterArkeHint": "Dateien in Arke per Leertaste über die native Arke-Integrations-API vorschauen",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Leertaste bei ausgewählten Dateien in XYplorer für die Schnellvorschau über das native WM_COPYDATA-Protokoll drücken (ohne Zwischenablage)"
   },
   "capture": {
     "title": "Screenshot-Einstellungen",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Aktive App stummschalten",
         "desc": "Vom rechten Bildschirmrand nach links wischen, um die aktive App stummzuschalten oder die Stummschaltung aufzuheben"
+      },
+      "toggleDesktopIcons": {
+        "name": "Desktopsymbole umschalten",
+        "desc": "Doppelklicken Sie auf eine freie Stelle des Windows-Desktops, um Desktopsymbole aus- oder einzublenden"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Desktop anzeigen (Doppelklick)",
+        "desc": "Doppelklicken Sie auf eine freie Stelle der Windows-Taskleiste, um den Desktop anzuzeigen oder Fenster wiederherzustellen"
       }
     },
     "triggerEdgeLeftWheel": "Linker Bildschirmrand + Mausrad",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "Richtlinie für Tab-schließen-Geste",
     "closeTabFallbackPolicyDesc": "Standardmäßig wird nur sicher Ctrl+W weitergeleitet, damit Mehrfach-Tab-Apps nie das gesamte Fenster schließen; Intelligentes Schließen schließt Fenster ohne Tabs direkt, und App-Ausnahmen lassen sich in den App-Regeln überschreiben",
     "closeTabPolicyPassthrough": "Nur Tab schließen (Ctrl+W)",
-    "closeTabPolicySmartClose": "Intelligent schließen (Fenster ohne Tabs schließen)"
+    "closeTabPolicySmartClose": "Intelligent schließen (Fenster ohne Tabs schließen)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Doppelklick auf freie Fläche"
+    }
   },
   "hotcorner": {
     "title": "Aktive Ecken & Ränder",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "Startmenü anzeigen",
       "scrollToTop": "Nach oben scrollen",
       "scrollToBottom": "Nach unten scrollen",
-      "disableGesturesForCurrentApp": "Aktuelle App zu Gesten-Nicht-stören hinzufügen"
+      "disableGesturesForCurrentApp": "Aktuelle App zu Gesten-Nicht-stören hinzufügen",
+      "toggleDesktopIcons": "Desktopsymbole umschalten"
     },
     "hotkeyHintSingleKey": "Unterstützt Einzeltasten (z. B. Delete, Backspace, Enter) und Tastenkombinationen",
     "programRunMode": "Startmodus",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "Intelligenter Kontrast",
     "appearanceSection": "Tasten-Erscheinungsbild & Farben",
     "quickToggleShortcut": "Tastenkürzel zum Umschalten der Tastaturanzeige",
-    "quickToggleShortcutDesc": "Tastaturanzeige bei Live-Demos oder Aufnahmen schnell ein- oder ausblenden"
+    "quickToggleShortcutDesc": "Tastaturanzeige bei Live-Demos oder Aufnahmen schnell ein- oder ausblenden",
+    "posTopLeftShort": "Oben links",
+    "posTopCenterShort": "Oben Mitte",
+    "posTopRightShort": "Oben rechts",
+    "posMiddleLeft": "Mitte links",
+    "posCenter": "Mitte",
+    "posMiddleRight": "Mitte rechts",
+    "posBottomLeftShort": "Unten links",
+    "posBottomCenterShort": "Unten Mitte",
+    "posBottomRightShort": "Unten rechts",
+    "stageTitle9Grid": "Keycast 3x3 Live-Positionierungsraster",
+    "stageSubtitle9Grid": "Klicken Sie auf eines der 9 Felder im Mini-Monitor für sofortige Positionierung mit Live-Vorschau auf dem Desktop; unterstützt X/Y-Feinversatz und Alt+Ziehen",
+    "offsetXLabel": "X-Versatz",
+    "offsetYLabel": "Y-Versatz",
+    "resetOffset": "Versatz zurücksetzen",
+    "offsetBadge": "Versatz: {{x}}, {{y}} px",
+    "customDragBadge": "Frei verschoben ({{x}}, {{y}})",
+    "snapBackToGrid": "Am Raster ausrichten",
+    "dragTip": "Tipp: Halten Sie Alt gedrückt und ziehen Sie die sichtbare Tastenkapsel mit der linken Maustaste frei über den Bildschirm",
+    "positionSwitchedLive": "Keycast nach \"{{position}}\" mit Live-Vorschau verschoben",
+    "offsetUpdatedLive": "Keycast-Versatz auf ({{x}}, {{y}}) px aktualisiert",
+    "offsetResetLive": "Keycast-Versatz auf Null zurückgesetzt",
+    "animOptSlide": "Gleiten",
+    "animOptPop": "Aufpoppen",
+    "animOptFade": "Einblenden",
+    "animOptNone": "Keine"
   },
   "quicklook": {
     "emptyTitle": "Datei im Datei-Explorer auswählen und Leertaste drücken",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "Vorschaubereich ausblenden",
     "tipEnableMinimalMode": "Minimalmodus aktivieren (nur Suche und Liste)",
     "tipDisableMinimalMode": "Minimalmodus beenden (Symbolleiste wiederherstellen)",
-    "actionPinToScreen": "Auf Bildschirm anheften"
+    "actionPinToScreen": "Auf Bildschirm anheften",
+    "modeCenter": "Zentriert",
+    "posModeDesc": "Nahe am Mauszeiger, zentriert auf dem Bildschirm, an der letzten Position oder an festen Koordinaten öffnen",
+    "popupWidthTitle": "Fensterbreite",
+    "popupWidthDesc": "Breite des Zwischenablage-Fensters festlegen (380-2400 px); wirkt sofort",
+    "popupHeightTitle": "Fensterhöhe",
+    "popupHeightDesc": "Höhe des Zwischenablage-Fensters festlegen (360-1600 px); wirkt sofort",
+    "lockSizeAndBoundsTitle": "Fenstergröße fixieren (im festen Modus auch Position)",
+    "lockSizeAndBoundsDesc": "Hält Breite und Höhe strikt fest gegen versehentliches Skalieren oder Spaltenwechsel; sperrt im festen Modus auch das Verschieben"
   },
   "clipboardPage": {
     "overviewGroup": "Dauerhafter Zwischenablage-Verlauf",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "Tipp: Beliebige Tagesversätze wie {{example}} werden ebenfalls unterstützt",
     "sampleDateLabel": "Aktuelles Datum",
     "sampleNowLabel": "Aktuelles Datum & Uhrzeit",
-    "sampleThxLabel": "Schneller Dank"
+    "sampleThxLabel": "Schneller Dank",
+    "appScopeAddedToast": "Ziel-Apps hinzugefügt: {{apps}}",
+    "appScopeAlreadyAddedToast": "Diese Apps sind bereits in der Liste",
+    "appScopeBadgeExcludeMany": "Außer {{count}} Apps",
+    "appScopeBadgeExcludeOne": "Außer {{app}}",
+    "appScopeBadgeOnlyMany": "Nur {{count}} Apps",
+    "appScopeBadgeOnlyOne": "Nur {{app}}",
+    "appScopeBlacklist": "Apps ausschließen",
+    "appScopeBlacklistTip": "Pausiert diesen Baustein in den genannten Apps; globaler Passwortmanager-Schutz behält stets höchste Priorität.",
+    "appScopeEmptyHint": "Noch keine Apps hinzugefügt. .exe-Namen eingeben, laufende App wählen oder Bildschirm-Fensterwähler nutzen.",
+    "appScopeInputPlaceholder": "Prozessname eingeben (z. B. wechat.exe, code.exe)...",
+    "appScopePickRunning": "Laufende App wählen",
+    "appScopePickerTitle": "Ziel-App für Regel wählen",
+    "appScopeRemoveApp": "Aus App-Liste entfernen",
+    "appScopeTitle": "App-Geltungsbereich",
+    "appScopeTooltipBlacklist": "Pausiert in: {{apps}}",
+    "appScopeTooltipWhitelist": "Nur aktiv in: {{apps}}",
+    "appScopeWhitelist": "Nur bestimmte Apps",
+    "appScopeWhitelistTip": "Mit der Whitelist kann derselbe Auslöser pro App unterschiedliche Inhalte einfügen und globale Regeln überschreiben.",
+    "errDuplicateScopeTrigger": "Dieser Auslöser existiert bereits im selben Geltungsbereich. Wählen Sie „Nur bestimmte Apps“ mit unterschiedlichen Apps.",
+    "errEmptyScopeApps": "Fügen Sie mindestens eine Ziel-App hinzu (z. B. wechat.exe) oder wechseln Sie zurück zu Alle Apps"
   },
   "backup": {
     "title": "Cloud- & Synchronisationsordner-Sicherung",
@@ -7511,6 +7578,32 @@
     "todo_0287": "Nuanyang-Düne",
     "todo_0288": "Gletscher-Morgennebel",
     "todo_0289": "Xiaguang Feiyun",
+    "todo_0290": "Backup & KI-Zusammenfassung",
+    "todo_0291": "Lokales Markdown-Backup",
+    "todo_0292": "Komplettes Markdown exportieren & anzeigen",
+    "todo_0293": "Backup-Ordner öffnen",
+    "todo_0294": "KI-Wochen- / Monatsbericht",
+    "todo_0295": "Wochenzusammenfassung kopieren (Markdown)",
+    "todo_0296": "Monatszusammenfassung kopieren (Markdown)",
+    "todo_0297": "Gesamtes Markdown kopieren",
+    "todo_0298": "Direkt in DeepSeek, Doubao oder ChatGPT einfügen, um Wochen- oder Monatsberichte zu erstellen",
+    "todo_0299": "Aufgaben-Backup-Ordner geöffnet",
+    "todo_0300": "Aufgaben-Backup-Ordner konnte nicht geöffnet werden",
+    "todo_0301": "Wochenzusammenfassung (Markdown) kopiert – direkt in eine KI für den Wochenbericht einfügen",
+    "todo_0302": "Monatszusammenfassung (Markdown) kopiert – direkt in eine KI für den Monatsbericht einfügen",
+    "todo_0303": "Vollständiges Aufgaben-Markdown in die Zwischenablage kopiert",
+    "todo_0304": "Markdown-Export fehlgeschlagen: {{err}}",
+    "todo_0305": "Exportierte Markdown-Datei im Ordner angezeigt",
+    "todo_0306": "Exportierte Markdown-Datei existiert nicht mehr",
+    "todo_0307": "Markdown kopieren",
+    "todo_0308": "Backup-Ordner & KI-Zusammenfassung",
+    "todo_0309": "Lokale Daten und Markdown-Backups liegen sicher im aktuellen Aufgaben-Datenordner. Öffnen Sie frühere Dateien mit einem Klick oder kopieren Sie Wochen- und Monatszusammenfassungen für KI-Berichte.",
+    "todo_0310": "Backup-Ordner öffnen",
+    "todo_0311": "Vollständiges Markdown exportieren",
+    "todo_0312": "Wochenzusammenfassung kopieren",
+    "todo_0313": "Monatszusammenfassung kopieren",
+    "todo_0314": "Aufgabenspeicher konnte nicht gelesen werden: {{err}}",
+    "todo_0315": "Zuletzt exportiert: {{path}}",
     "quicklook_0001": "Der native Audio-Encoder des Systems unterstützt derzeit keine direkte Wiedergabe dieses Formats. Bitte klicken Sie auf \"Öffnen\", um einen externen Player zu verwenden.",
     "quicklook_0002": "In das Dokument eingebettete Bilder ({{count}}-Bilder)",
     "quicklook_0003": "Schachbrettmuster",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "Zielordner nicht gefunden oder Laufwerk offline. Bitte prüfen Sie die Erreichbarkeit.",
     "errGenericInspectFailed": "Der Zielordner ist nicht verfügbar. Bitte wählen Sie einen anderen lokalen Ordner.",
     "errGenericMigrateFailed": "Wechsel des Datenordners konnte nicht gestartet werden. Ihre Originaldaten bleiben zu 100% erhalten."
+  },
+  "filterBar": {
+    "trigger": "Filtern",
+    "clearAll": "Filter zurücksetzen",
+    "showAll": "Alle anzeigen",
+    "resolvedAlertEmpty": "Alle Probleme in diesem Filter wurden behoben",
+    "filteredEmpty": "Keine Einträge entsprechen den aktuellen Filtern",
+    "dimStatus": "Status",
+    "dimDomain": "Bereich",
+    "dimStarred": "Favoriten",
+    "allDomains": "Alle Bereiche",
+    "allApps": "Alle Apps",
+    "starredOnly": "Nur Favoriten",
+    "pendingRestart": "Neustart erforderlich",
+    "loadError": "Ladefehler",
+    "externalConflict": "Externer Konflikt"
   }
 }

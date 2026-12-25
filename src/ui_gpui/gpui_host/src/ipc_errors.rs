@@ -112,11 +112,14 @@ pub fn friendly_backend_error(raw: &str) -> String {
             "End-to-end encryption is enabled. Please enter an encryption passphrase first.",
         );
     }
+    if lower.contains("empty_scope_apps") {
+        return i18n::tr_zh_str(
+            "请至少添加一个目标应用进程（如 wechat.exe），或切回「全部应用」",
+        );
+    }
     if lower.contains("duplicate_trigger") {
-        return i18n::t_or_str(
-            "",
-            "已存在相同的快捷短语触发词，请更换一个缩写",
-            "This Text Expander trigger already exists. Please use a different abbreviation.",
+        return i18n::tr_zh_str(
+            "同一生效应用范围下已存在相同触发词；若需按应用区分不同展开内容，请切换为「仅指定应用」并选择不同软件",
         );
     }
     if lower.contains("workflow_disabled") {
@@ -199,12 +202,15 @@ mod tests {
         );
         assert!(friendly_backend_error("search service initializing").contains("索引服务"));
         assert!(friendly_backend_error("invalid_webdav_url").contains("WebDAV"));
+        assert!(friendly_backend_error("empty_scope_apps").contains("wechat.exe"));
         assert!(friendly_backend_error("duplicate_trigger").contains("触发词"));
         assert!(friendly_backend_error("").contains("请稍后重试"));
 
         // 切至英文时返回对应英文友好错误提示
         crate::i18n::set_locale_state("en", None, None, Some(""), Some(std::collections::HashMap::new()));
         assert!(friendly_backend_error("window kit is not running").contains("Window Manager engine"));
+        assert!(friendly_backend_error("empty_scope_apps").contains("target app"));
+        assert!(friendly_backend_error("duplicate_trigger").contains("same app scope"));
         assert!(friendly_backend_error("").contains("try again"));
         crate::i18n::set_locale_state("zh-CN", None, None, Some(""), Some(std::collections::HashMap::new()));
     }

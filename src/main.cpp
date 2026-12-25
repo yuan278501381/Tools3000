@@ -61,6 +61,7 @@
 #include "core/utils/WinCallbackGuard.h"
 #include "core/utils/SharedGpuContext.h"
 #include "core/utils/ProcessShutdownCoordinator.h"
+#include "core/utils/SystemPowerPolicy.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/QuickLookSelectionProvider.h"
 #include "core/utils/QuickLookCompatPipeServer.h"
@@ -97,6 +98,7 @@
 #include "tray/TrayIcon.h"
 #include "ui/ExplorerTypeToSearchBridge.h"
 #include "ui/IClipboardPopupHost.h"
+#include "ui/ClipboardPopupPolicy.h"
 #include "ui/SlintClipboardWindow.h"
 #include "ui/FileLocksmithWindow.h"
 #include "ui/QuickLookWindow.h"
@@ -952,6 +954,8 @@ MultiImagePickOutcome pickFeedbackImageFilesOutOfProcess(size_t maxCount) {
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                     LPWSTR /*lpCmdLine*/, int /*nCmdShow*/) {
     if (const auto migRc = tools3000::ui::tryRunDataDirMigrationWorkerFromCmdLine(); migRc.has_value()) return *migRc;
+    // 最早期挂载轻量全局异常过滤器，覆盖短命 --worker / --unlock / 单实例探测与提权交接退场路径，杜绝无堆栈静默崩溃
+    tools3000::core::CrashHandler::install(tools3000::core::WinUtils::getAppDataDirectory() / L"crashdumps");
     // 独立短命重型任务 Worker 子进程模式 (--worker=file-dialog|shell-action|shell-menu|preview-host|ocr|studio-export|record-encode|media-probe)
     // 跳过单实例互斥锁、全局钩子、托盘与主日志锁，由 OS 在退场后 100% 物理+虚拟双归零。
     if (const auto workerMode = commandLineStringValue(L"--worker="); workerMode.has_value() && !workerMode->empty()) {
@@ -1145,9 +1149,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     // 绑定当前进程树至 Job Object (带 KILL_ON_JOB_CLOSE 死亡绑定)
     tools3000::core::WinUtils::getProcessJobObject();
 
-    // ── 3. 崩溃处理器 ───────────────────────────────────────────────────
-    auto dumpDir = tools3000::core::WinUtils::getAppDataDirectory() / L"crashdumps";
-    tools3000::core::CrashHandler::install(dumpDir);
+    // ── 3. 崩溃处理器（重新锚定异常过滤器，防止 COM/子系统初始化覆写） ──
+    tools3000::core::CrashHandler::reinstallFilter();
 
     // ── 4. 预先探测语言设置以使首行日志即刻生效 ──────────────────────────
     std::string startupLanguage = "auto";
@@ -1358,6 +1361,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             tools3000::core::Logger::shutdown();
             releaseSingleInstanceMutex();
             CoUninitialize();
+            // 全部持久化资源与单实例锁已安全释放，与正常退出路径保持一致跳过 LdrShutdownProcess 静态析构竞态
+            ::TerminateProcess(::GetCurrentProcess(), 0);
             return 0;
         }
         LOG_WARN("自动提权被取消或失败，以普通权限继续运行");
@@ -2524,6 +2529,7 @@ void initializeSubsystems(HWND hwnd) {
     {
         auto& hm = tools3000::core::HotkeyManager::instance();
         const bool captureEnabledAtLaunch = pm.isEnabledAtLaunch("capture");
+        // Open Translator 打开独立翻译工作台，完全不依赖 capture 截图插件，严禁被 capture 门禁联动关闭。
         hm.setHotkeysFeatureEnabled({
             "Screenshot",
             "Repeat Last Capture",
@@ -2539,7 +2545,6 @@ void initializeSubsystems(HWND hwnd) {
             "Mute System Audio",
             "Mute Microphone",
             "Translate Selection",
-            "Open Translator",
         }, captureEnabledAtLaunch);
         hm.setHotkeyFeatureEnabled("Pause Gestures", pm.isEnabledAtLaunch("gesture"));
     }
@@ -3211,8 +3216,7 @@ void initializeSubsystems(HWND hwnd) {
         if (!std::filesystem::exists(target, ec)) {
             std::filesystem::create_directories(target, ec);
         }
-        const HINSTANCE hInst = ShellExecuteW(nullptr, L"open", target.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        const bool ok = reinterpret_cast<INT_PTR>(hInst) > 32;
+        const bool ok = tools3000::core::WinUtils::openDirectory(target.wstring());
         return {{"success", ok}, {"path", tools3000::core::WinUtils::wstringToUtf8(target.wstring())}};
     });
 
@@ -4327,62 +4331,12 @@ void initializeSubsystems(HWND hwnd) {
                 s.autoFocusSearchOnShow = params["autoFocusSearchOnShow"].get<bool>();
             }
             (void)tools3000::clipboard::ClipboardManager::applyDensitySettingsPatch(s, params); // handles "listDensity", "rememberDensityPerCategory", "listDensityByCategory", "resetListDensityByCategory"
-            bool placementChanged = false;
-            if (params.contains("showPreviewPane") && params["showPreviewPane"].is_boolean()) {
-                s.showPreviewPane = params["showPreviewPane"].get<bool>();
-                placementChanged = true;
-            }
-            if (params.contains("minimalMode") && params["minimalMode"].is_boolean()) {
-                s.minimalMode = params["minimalMode"].get<bool>();
-                placementChanged = true;
-            }
             if (params.contains("hoverPreviewMode") && params["hoverPreviewMode"].is_string()) {
                 s.hoverPreviewMode = tools3000::clipboard::ClipboardManager::normalizeHoverPreviewMode(
                     params["hoverPreviewMode"].get<std::string>());
             }
-            if (params.contains("windowPositionMode") && params["windowPositionMode"].is_string()) {
-                s.windowPositionMode = params["windowPositionMode"].get<std::string>();
-                placementChanged = true;
-            }
-            if (params.contains("windowWidthDip") && params["windowWidthDip"].is_number_integer()) {
-                s.windowWidthDip = params["windowWidthDip"].get<int>();
-                if (!s.showPreviewPane || s.minimalMode) {
-                    s.singlePaneWidthDip = s.windowWidthDip;
-                } else {
-                    s.splitPaneWidthDip = s.windowWidthDip;
-                }
-                placementChanged = true;
-            }
-            if (params.contains("singlePaneWidthDip") && params["singlePaneWidthDip"].is_number_integer()) {
-                s.singlePaneWidthDip = params["singlePaneWidthDip"].get<int>();
-                placementChanged = true;
-            }
-            if (params.contains("splitPaneWidthDip") && params["splitPaneWidthDip"].is_number_integer()) {
-                s.splitPaneWidthDip = params["splitPaneWidthDip"].get<int>();
-                placementChanged = true;
-            }
-            if (params.contains("windowHeightDip") && params["windowHeightDip"].is_number_integer()) {
-                s.windowHeightDip = params["windowHeightDip"].get<int>();
-                placementChanged = true;
-            }
-            if (params.contains("fixedX") && params["fixedX"].is_number_integer()) {
-                s.fixedX = params["fixedX"].get<int>();
-                s.hasFixedAnchor = true;
-                placementChanged = true;
-            }
-            if (params.contains("fixedY") && params["fixedY"].is_number_integer()) {
-                s.fixedY = params["fixedY"].get<int>();
-                s.hasFixedAnchor = true;
-                placementChanged = true;
-            }
-            if (params.contains("fixedMonitorDevice") && params["fixedMonitorDevice"].is_string()) {
-                s.fixedMonitorDevice = params["fixedMonitorDevice"].get<std::string>();
-                placementChanged = true;
-            }
-            if (params.contains("lockWindowBounds") && params["lockWindowBounds"].is_boolean()) {
-                s.lockWindowBounds = params["lockWindowBounds"].get<bool>();
-                placementChanged = true;
-            }
+            // handles "showPreviewPane", "minimalMode", "windowPositionMode", "windowWidthDip", "singlePaneWidthDip", "splitPaneWidthDip", "windowHeightDip", "hasFixedAnchor", "fixedX", "fixedY", "fixedMonitorDevice", "lockWindowBounds"
+            const bool placementChanged = tools3000::ui::ClipboardPopupPolicy::applyPlacementSettingsPatch(s, params);
             if (params.contains("excludedApps") && params["excludedApps"].is_string()) s.excludedApps = params["excludedApps"].get<std::string>();
             bool pasteQueueConfigChanged = false;
             if (params.contains("pasteQueueHijackCtrlV") && params["pasteQueueHijackCtrlV"].is_boolean()) {
@@ -5041,6 +4995,16 @@ void initializeSubsystems(HWND hwnd) {
 
     // 6. 初始化本次启动获准加载的插件
     pm.initializePlugins();
+
+    // 独立翻译窗口打开命令归属主程序常驻（不依赖 capture 截图插件是否启用/卸载）
+    tools3000::core::MessageBridge::instance().registerHostHandler(
+        "translate.openWindow", [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string text = params.is_object() ? params.value("text", std::string{}) : std::string{};
+            const bool autoTr = params.is_object() ? params.value("autoTranslate", !text.empty()) : false;
+            tools3000::core::EventBus::instance().publish(
+                tools3000::core::ActionOpenTranslatorEvent{text, autoTr});
+            return {{"success", true}};
+        });
 
     // 6.5. 启动前台窗口全屏/游戏感知守护（精准订阅 FOREGROUND 与 MOVESIZEEND..MINIMIZEEND，
     // 彻底避开 SCROLLINGSTART / CAPTURESTART / MENUSTART 等高频系统噪声污染 UI 主线程消息队列）
@@ -5889,9 +5853,14 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (msg == WM_WTSSESSION_CHANGE) {
-        tools3000::core::EventBus::instance().publish(tools3000::core::CancelTransientUiEvent{});
-        tools3000::core::EventBus::instance().publish(tools3000::core::SystemSessionChangedEvent{static_cast<uint32_t>(wParam)});
-        if (wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_LOGOFF) {
+        const auto sessionEvent = static_cast<uint32_t>(wParam);
+        if (tools3000::core::SystemPowerPolicy::shouldBroadcastSessionInterruption(sessionEvent)) {
+            tools3000::core::EventBus::instance().publish(tools3000::core::SystemSessionChangedEvent{sessionEvent});
+        }
+        if (tools3000::core::SystemPowerPolicy::shouldCancelTransientUiOnSessionChange(sessionEvent)) {
+            tools3000::core::EventBus::instance().publish(tools3000::core::CancelTransientUiEvent{});
+        }
+        if (tools3000::core::SystemPowerPolicy::isSessionDepartureEvent(sessionEvent)) {
             LOG_INFO("检测到 Windows 系统会话锁屏或注销 (0x{:X})，主动挂起渲染并释放物理内存", wParam);
             tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
             tools3000::keyboard_remapper::MouseRemapper::instance().resetRuntimeState();
@@ -5924,9 +5893,13 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             }
             return TRUE;
         }
+        const auto powerEvent = static_cast<uint32_t>(wParam);
+        if (!tools3000::core::SystemPowerPolicy::shouldBroadcastPowerInterruption(powerEvent)) {
+            return TRUE;
+        }
+        tools3000::core::EventBus::instance().publish(tools3000::core::SystemPowerChangedEvent{powerEvent});
         tools3000::core::EventBus::instance().publish(tools3000::core::CancelTransientUiEvent{});
-        tools3000::core::EventBus::instance().publish(tools3000::core::SystemPowerChangedEvent{static_cast<uint32_t>(wParam)});
-        if (wParam == PBT_APMSUSPEND) {
+        if (tools3000::core::SystemPowerPolicy::isPowerSuspendEvent(powerEvent)) {
             LOG_INFO("检测到系统进入休眠或睡眠 (0x{:X})，主动挂起渲染并释放物理内存", wParam);
             tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
             tools3000::keyboard_remapper::MouseRemapper::instance().resetRuntimeState();
@@ -5934,7 +5907,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             tools3000::ui::SpotlightOverlay::instance().dismiss();
             tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();
             tools3000::core::WinUtils::trimWorkingSet();
-        } else if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
+        } else if (tools3000::core::SystemPowerPolicy::isPowerResumeEvent(powerEvent)) {
             LOG_INFO("检测到系统从休眠或睡眠中唤醒 (0x{:X})，防御性重置输入拦截状态", wParam);
             // 延迟 20 秒等待 Wi-Fi / DHCP 网络恢复就绪后再静默检查更新与补拉失败下载
             g_pendingUpdateCheckFromResume = true;

@@ -83,6 +83,7 @@ std::string toUpperAscii(std::string_view text) {
 }
 
 constexpr double kLeadingInertiaMaxPx = 38.0;
+constexpr double kLeadingInertiaLargeStrokeRatio = 0.12;
 constexpr double kLeadingInertiaMaxRatio = 0.28;
 constexpr double kLeadingInertiaMinSecondSegPx = 60.0;
 
@@ -186,12 +187,13 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
         }
     }
 
-    // 第 2 级：高速连划起笔微惯性回拉裁噪
+    // 第 2 级：高速连划起笔微惯性回拉裁噪（大尺寸轨迹按次段长度 12% 比例放宽上限，严禁固定 38px 阻断大框起笔抖动裁噪）
     if (simplifiedSegments && simplifiedSegments->size() >= 3) {
         const auto& seg0 = (*simplifiedSegments)[0];
         const auto& seg1 = (*simplifiedSegments)[1];
+        const double maxLeadingPx = (std::max)(kLeadingInertiaMaxPx * s, seg1.length * kLeadingInertiaLargeStrokeRatio);
         if (seg0.length > 0.0 &&
-            seg0.length <= kLeadingInertiaMaxPx * s &&
+            seg0.length <= maxLeadingPx &&
             seg1.length >= kLeadingInertiaMinSecondSegPx * s &&
             seg0.length <= seg1.length * kLeadingInertiaMaxRatio) {
             std::vector<Direction> trimmedDirs;
@@ -653,6 +655,9 @@ void GestureEngine::stop() {
     hook.setScreenRecordActive(false);
     hook.setRockerConfig(false, false, false, m_minSegmentDistance.load(std::memory_order_relaxed), false);
     hook.setBoundStrokeSuffixMask(StrokeSuffixMask::None);
+    m_leftDoubleClickArmed.store(false, std::memory_order_release);
+    hook.setLeftDoubleClickArmed(false);
+    resetEmptySpaceDoubleClickState();
     hook.resetRockerStateForTesting();
     hook.setBypassHook(false);
     hook.setIsTracking(false);
@@ -2632,65 +2637,52 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
 
                 // 维护左键按住状态与 < 6px 防误伤位移护栏（用于 LButton+RClick 摇杆）
                 if (event.type == MouseEventType::Move) {
-                    if (m_leftHoldActive && !m_leftHoldMovedTooFar &&
-                        !isWithinRockerLeftMoveLimit(m_leftHoldStartPt, event.position)) {
-                        m_leftHoldMovedTooFar = true;
-                    }
+                    if (m_leftHoldActive && !m_leftHoldMovedTooFar && !isWithinRockerLeftMoveLimit(m_leftHoldStartPt, event.position)) m_leftHoldMovedTooFar = true;
+                    if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) observeEmptySpaceDoubleClickIdleEvent(event, deferredCallback);
                     return false;
                 }
                 if (event.type == MouseEventType::LeftUp) {
-                    m_leftHoldActive = false;
-                    m_leftHoldMovedTooFar = false;
+                    m_leftHoldActive = false; m_leftHoldMovedTooFar = false;
+                    if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) observeEmptySpaceDoubleClickIdleEvent(event, deferredCallback);
                     return false;
                 }
 
                 // 按住修饰键临时放行 (bypassModifier)：最高优先级直通原生行为，优先于修饰键手势前缀与摇杆
                 const GestureBypassModifier bypassMod = m_bypassModifier.load(std::memory_order_acquire);
-                if (bypassMod != GestureBypassModifier::None &&
-                    isBypassModifierActiveInMask(bypassMod, event.modifiers)) {
-                    if (event.type == MouseEventType::LeftDown) {
-                        m_leftHoldActive = false;
-                        m_leftHoldMovedTooFar = false;
-                    }
+                if (bypassMod != GestureBypassModifier::None && isBypassModifierActiveInMask(bypassMod, event.modifiers)) {
+                    if (event.type == MouseEventType::LeftDown) { m_leftHoldActive = false; m_leftHoldMovedTooFar = false; }
+                    if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) resetEmptySpaceDoubleClickState();
                     return false;
                 }
 
                 // #332 权威左键快照自愈：若底层钩子已确认左键未按住，立即清除过期左键锚点态
-                if (shouldClearStaleLeftHold(m_leftHoldActive, event.hasLeftHoldTruth, event.leftHoldTruth)) {
-                    m_leftHoldActive = false;
-                    m_leftHoldMovedTooFar = false;
-                }
+                if (shouldClearStaleLeftHold(m_leftHoldActive, event.hasLeftHoldTruth, event.leftHoldTruth)) { m_leftHoldActive = false; m_leftHoldMovedTooFar = false; }
 
                 // 摇杆路径 B/D (LButton+RClick / LButton+MClick)：按住左键且位移 < 6px 时按下右键或中键
-                if ((event.type == MouseEventType::RightDown || event.type == MouseEventType::MiddleDown) &&
-                    m_leftHoldActive &&
-                    m_enableRockerGestures.load(std::memory_order_acquire)) {
+                if ((event.type == MouseEventType::RightDown || event.type == MouseEventType::MiddleDown) && m_leftHoldActive && m_enableRockerGestures.load(std::memory_order_acquire)) {
                     const bool isMiddle = (event.type == MouseEventType::MiddleDown);
-                    const bool rockerConsumed = handleLeftHoldRockerDownLocked(
-                        event,
-                        isMiddle ? kRockerCodeLeftMiddle : kRockerCodeLeftRight,
-                        isMiddle ? m_leftRockerSwallowMiddleUp : m_leftRockerSwallowRightUp);
+                    const bool rockerConsumed = handleLeftHoldRockerDownLocked(event, isMiddle ? kRockerCodeLeftMiddle : kRockerCodeLeftRight, isMiddle ? m_leftRockerSwallowMiddleUp : m_leftRockerSwallowRightUp);
                     if (shouldReinjectSuppressedRockerMiss(event.downWasSuppressed, rockerConsumed)) {
                         MouseHook::instance().clearSwallowUpForTrigger(event.type);
                         reinjectTriggerClick(event.type, true);
                     }
+                    if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) resetEmptySpaceDoubleClickState();
                     return rockerConsumed;
                 }
 
                 // 普通左键按下（未开启左键手势触发时）：记录摇杆锚点并 100% 透传左键
-                if (event.type == MouseEventType::LeftDown &&
-                    !isGestureTriggerDown(event.type, MouseHook::instance().triggerMode(),
-                                          MouseHook::instance().activeTriggerMask(), event.edgeZone)) {
+                if (event.type == MouseEventType::LeftDown && !isGestureTriggerDown(event.type, MouseHook::instance().triggerMode(), MouseHook::instance().activeTriggerMask(), event.edgeZone)) {
                     m_rightRockerSwallowLeftUp = false;
                     if (m_enableRockerGestures.load(std::memory_order_acquire)) {
-                        m_leftHoldActive = true;
-                        m_leftHoldMovedTooFar = false;
-                        m_leftHoldStartPt = event.position;
-                        m_leftHoldStartWindow = event.foregroundWindow;
-                        m_leftHoldPrevFg = event.foregroundWindow;
+                        m_leftHoldActive = true; m_leftHoldMovedTooFar = false; m_leftHoldStartPt = event.position; m_leftHoldStartWindow = event.foregroundWindow; m_leftHoldPrevFg = event.foregroundWindow;
+                    }
+                    if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) {
+                        observeEmptySpaceDoubleClickIdleEvent(event, deferredCallback);
+                        if (deferredCallback) { lock.unlock(); deferredCallback(); }
                     }
                     return false;
                 }
+                if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) resetEmptySpaceDoubleClickState();
 
                 if (event.type == MouseEventType::RightDown) {
                     m_leftRockerSwallowRightUp = false;
@@ -3011,9 +3003,13 @@ bool GestureEngine::handleStrokeSuffixLocked(const MouseEvent& event) {
         }
     }
     std::optional<GestureSpatialContext> suffixSpatialCtx;
-    if (const RECT bounds = computeTrackPointsScreenBounds(m_recognizer.points());
-        bounds.right > bounds.left && bounds.bottom > bounds.top) {
-        suffixSpatialCtx = GestureSpatialContext{bounds, m_trackingDpiScale};
+    const RECT suffixRawBounds = m_recognizer.rawScreenBounds();
+    const RECT suffixBounds = (suffixRawBounds.right > suffixRawBounds.left &&
+                               suffixRawBounds.bottom > suffixRawBounds.top)
+        ? suffixRawBounds
+        : computeTrackPointsScreenBounds(m_recognizer.points());
+    if (suffixBounds.right > suffixBounds.left && suffixBounds.bottom > suffixBounds.top) {
+        suffixSpatialCtx = GestureSpatialContext{suffixBounds, m_trackingDpiScale};
     }
     executeActionInternal(action, m_gestureStartWindow, m_previousForeground, m_gestureStartPt,
                           event.position, m_gestureEdgeZone != ScreenEdgeZone::None,
@@ -3968,9 +3964,13 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                 const POINT endPt = { event.position.x, event.position.y };
                 m_gestureEndPt = endPt;
                 std::optional<GestureSpatialContext> instantSpatialCtx;
-                if (const RECT bounds = computeTrackPointsScreenBounds(m_recognizer.points());
-                    bounds.right > bounds.left && bounds.bottom > bounds.top) {
-                    instantSpatialCtx = GestureSpatialContext{bounds, m_trackingDpiScale};
+                const RECT instantRawBounds = m_recognizer.rawScreenBounds();
+                const RECT instantBounds = (instantRawBounds.right > instantRawBounds.left &&
+                                            instantRawBounds.bottom > instantRawBounds.top)
+                    ? instantRawBounds
+                    : computeTrackPointsScreenBounds(m_recognizer.points());
+                if (instantBounds.right > instantBounds.left && instantBounds.bottom > instantBounds.top) {
+                    instantSpatialCtx = GestureSpatialContext{instantBounds, m_trackingDpiScale};
                 }
                 executeActionInternal(
                     resolved.mapping->action,
@@ -4097,6 +4097,7 @@ void GestureEngine::endTracking(const MouseEvent& event) {
 
     m_recognizer.addPoint(event.position.x, event.position.y);
     const std::vector<TrackPoint> rawPointsSnap = m_recognizer.points();
+    const RECT rawBoundsSnap = m_recognizer.rawScreenBounds();
     const bool scribbleCanceled = m_recognizer.isScribbleCanceled();
     auto result = m_recognizer.finalize();
     const bool hasValidResult = result && result->isValid();
@@ -4335,6 +4336,8 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         std::optional<GestureSpatialContext> spatialCtx;
         if (hasValidResult && result->hasValidScreenBounds()) {
             spatialCtx = result->spatialContext();
+        } else if (rawBoundsSnap.right > rawBoundsSnap.left && rawBoundsSnap.bottom > rawBoundsSnap.top) {
+            spatialCtx = GestureSpatialContext{rawBoundsSnap, trackingDpiScaleSnap};
         } else if (const RECT fallbackBounds = computeTrackPointsScreenBounds(rawPointsSnap);
                    fallbackBounds.right > fallbackBounds.left && fallbackBounds.bottom > fallbackBounds.top) {
             spatialCtx = GestureSpatialContext{fallbackBounds, trackingDpiScaleSnap};
@@ -5115,6 +5118,11 @@ void GestureEngine::loadFromConfig() {
         config.set<bool>("/gesture/browserProfileDRFixV1719Migrated", true);
         if (migratedBrowserDR) persistMigratedProfiles();
     }
+    if (!config.get<bool>("/gesture/emptySpaceDoubleClickPresetsV1Migrated", false)) {
+        const bool migratedDbl = migrateEmptySpaceDoubleClickPresets(loadedProfiles);
+        config.set<bool>("/gesture/emptySpaceDoubleClickPresetsV1Migrated", true);
+        if (migratedDbl) persistMigratedProfiles();
+    }
 
     // 加载用户自定义自由形状 (/gesture/customShapes)
     std::vector<CustomGestureShape> loadedShapes;
@@ -5390,6 +5398,7 @@ void GestureEngine::syncTriggerMask() {
     clearReinjectCircuitBreaker();
     syncRockerHookState();
     syncTaskbarBypass();
+    syncLeftDoubleClickHookState();
     LOG_INFO("手势触发掩码已同步: 0x{:08X}", mask);
 }
 

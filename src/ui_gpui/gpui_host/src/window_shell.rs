@@ -24,8 +24,10 @@ use tools3000_win32_shell::{
     apply_dwm_surface_backdrop, apply_dwm_surface_backdrop_force, apply_window_rect_two_stage,
     cleanup_dwm_backdrop_cache, force_foreground_window, force_hide_hwnd,
     install_gpui_maximize_backdrop_guard, is_any_mouse_button_down, is_cursor_outside_hwnd,
-    is_hwnd_flagged_full_monitor, probe_windows_gpu_environment, set_window_topmost,
-    window_dpi_scale, DwmBackdropMode, GpuAdapterClass, GpuEnvironmentReport, RenderFallbackPolicy,
+    is_hwnd_flagged_full_monitor, is_window_maximized, probe_windows_gpu_environment,
+    record_external_dwm_backdrop_mode, set_window_topmost, update_window_normal_placement_silently,
+    window_dpi_scale, DwmBackdropMode, GpuAdapterClass, GpuEnvironmentReport, PhysicalRect,
+    RenderFallbackPolicy,
 };
 use crate::theme_bridge::{
     current_surface_material, desired_gpui_background_appearance,
@@ -322,6 +324,16 @@ pub fn sync_all_app_windows_backdrop(dark: bool, material: SurfaceMaterial) {
     }
 }
 
+/// 当 GPUI 主窗跨「Opaque <-> Translucent」边界直接写入 Win32 `DWMWA_SYSTEMBACKDROP_TYPE` 时，
+/// 同步校准全部已打开主窗的 `dwm_backdrop_cache.mode`，杜绝缓存失步引发的重复写入或材质降级覆盖。
+pub fn record_main_windows_external_dwm_backdrop_mode(mode: DwmBackdropMode) {
+    for &title in MAIN_APP_WINDOW_TITLES {
+        if let Some(hwnd) = find_own_window_by_title(title) {
+            record_external_dwm_backdrop_mode(hwnd, mode);
+        }
+    }
+}
+
 /// 按窗口标题单向同步显示器 ICC 色彩空间（维护 `color_management <- window_shell` 单向 DAG，零反依赖）
 pub fn sync_color_profile_for_window_title(expected_title: &str) -> bool {
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
@@ -514,7 +526,22 @@ pub fn resize_and_center_own_window_dip(
     let phys_h = ((height_dip as f64 * ui_scale * scale).round() as i32).clamp(360.min(max_h), max_h);
     let x = wl + ((wr - wl - phys_w) / 2).max(0);
     let y = wt + ((wb - wt - phys_h) / 2).max(0);
-    apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, false);
+    if is_window_maximized(hwnd) {
+        // 最大化状态下切换预设尺寸：严禁对 WS_MAXIMIZE 窗口直接 SetWindowPos 缩框，先更新还原矩形再异步 SW_RESTORE
+        let normal_rect =
+            PhysicalRect::new(x, y, x.saturating_add(phys_w), y.saturating_add(phys_h));
+        let _ = update_window_normal_placement_silently(hwnd, normal_rect);
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindowAsync(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_RESTORE,
+                );
+            }
+        }
+    } else {
+        apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, false);
+    }
     true
 }
 

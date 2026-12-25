@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Pulsa Espacio sobre un archivo en OneCommander para vista previa rápida (cede al renombrar o filtrar)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Pulsa Espacio sobre un archivo en Arke para vista previa rápida mediante la API nativa de Arke"
+    "quickLookAdapterArkeHint": "Pulsa Espacio sobre un archivo en Arke para vista previa rápida mediante la API nativa de Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Pulsa Espacio en los archivos seleccionados de XYplorer para previsualizarlos mediante el protocolo nativo WM_COPYDATA (sin afectar al portapapeles)"
   },
   "capture": {
     "title": "Configuración de captura de pantalla",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Silenciar app activa",
         "desc": "Desliza hacia la izquierda desde el borde derecho para silenciar o activar la app activa"
+      },
+      "toggleDesktopIcons": {
+        "name": "Alternar iconos del escritorio",
+        "desc": "Haz doble clic izquierdo en un espacio vacío del escritorio de Windows para ocultar o mostrar los iconos"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Mostrar escritorio (doble clic)",
+        "desc": "Haz doble clic izquierdo en un espacio vacío de la barra de tareas de Windows para mostrar o restaurar el escritorio"
       }
     },
     "triggerEdgeLeftWheel": "Borde izquierdo + rueda",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "Política del gesto de cerrar pestaña",
     "closeTabFallbackPolicyDesc": "De forma predeterminada solo envía Ctrl+W de manera segura para evitar cerrar ventanas enteras en apps con pestañas; Cierre inteligente cierra directamente ventanas sin pestañas, y las excepciones por app pueden configurarse en Reglas de aplicaciones",
     "closeTabPolicyPassthrough": "Solo cerrar pestaña (Ctrl+W)",
-    "closeTabPolicySmartClose": "Cierre inteligente (cerrar ventanas sin pestañas)"
+    "closeTabPolicySmartClose": "Cierre inteligente (cerrar ventanas sin pestañas)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Doble clic en espacio vacío"
+    }
   },
   "hotcorner": {
     "title": "Esquinas y bordes activos",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "Mostrar menú Inicio",
       "scrollToTop": "Ir al principio",
       "scrollToBottom": "Ir al final",
-      "disableGesturesForCurrentApp": "Añadir aplicación actual a la lista de exclusión de gestos"
+      "disableGesturesForCurrentApp": "Añadir aplicación actual a la lista de exclusión de gestos",
+      "toggleDesktopIcons": "Alternar iconos del escritorio"
     },
     "hotkeyHintSingleKey": "Admite teclas individuales (p. ej. Delete, Backspace, Enter) y combinaciones",
     "programRunMode": "Modo de ejecución",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "Contraste inteligente",
     "appearanceSection": "Keycap Visual Style & Colors",
     "quickToggleShortcut": "Toggle Keycast Overlay Shortcut",
-    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings"
+    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings",
+    "posTopLeftShort": "Superior izquierda",
+    "posTopCenterShort": "Superior centro",
+    "posTopRightShort": "Superior derecha",
+    "posMiddleLeft": "Centro izquierda",
+    "posCenter": "Centro",
+    "posMiddleRight": "Centro derecha",
+    "posBottomLeftShort": "Inferior izquierda",
+    "posBottomCenterShort": "Inferior centro",
+    "posBottomRightShort": "Inferior derecha",
+    "stageTitle9Grid": "Cuadrícula 3x3 de Posicionamiento en Vivo de Keycast",
+    "stageSubtitle9Grid": "Haz clic en cualquiera de los 9 puntos del minimonitor para reubicar al instante con vista previa en vivo en el escritorio; admite ajuste fino X/Y y Alt+arrastrar",
+    "offsetXLabel": "Desplaz. X",
+    "offsetYLabel": "Desplaz. Y",
+    "resetOffset": "Restablecer desplazamiento",
+    "offsetBadge": "Desplaz.: {{x}}, {{y}} px",
+    "customDragBadge": "Arrastre libre ({{x}}, {{y}})",
+    "snapBackToGrid": "Ajustar a cuadrícula",
+    "dragTip": "Consejo: mantén Alt y arrastra la cápsula visible con clic izquierdo para colocarla libremente en pantalla",
+    "positionSwitchedLive": "Keycast movido a \"{{position}}\" con vista previa en vivo",
+    "offsetUpdatedLive": "Desplazamiento de Keycast actualizado a ({{x}}, {{y}}) px",
+    "offsetResetLive": "Desplazamiento de Keycast restablecido a cero",
+    "animOptSlide": "Deslizar",
+    "animOptPop": "Brote",
+    "animOptFade": "Fundido",
+    "animOptNone": "Ninguno"
   },
   "quicklook": {
     "emptyTitle": "Selecciona un archivo en el Explorador y pulsa Espacio",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "Ocultar panel de vista previa",
     "tipEnableMinimalMode": "Activar modo minimalista (solo búsqueda y lista)",
     "tipDisableMinimalMode": "Salir del modo minimalista (restaurar barra)",
-    "actionPinToScreen": "Fijar en pantalla"
+    "actionPinToScreen": "Fijar en pantalla",
+    "modeCenter": "Centrado",
+    "posModeDesc": "Abrir cerca del cursor, centrado en pantalla, en la última posición arrastrada o en coordenadas fijas",
+    "popupWidthTitle": "Ancho de la ventana",
+    "popupWidthDesc": "Establece el ancho de la ventana del portapapeles (380-2400 px); se aplica al instante",
+    "popupHeightTitle": "Alto de la ventana",
+    "popupHeightDesc": "Establece el alto de la ventana del portapapeles (360-1600 px); se aplica al instante",
+    "lockSizeAndBoundsTitle": "Fijar tamaño de ventana (y posición en modo Fijo)",
+    "lockSizeAndBoundsDesc": "Mantiene fijos el ancho y alto frente a cambios accidentales o al alternar el panel; en modo Fijo también bloquea el arrastre"
   },
   "clipboardPage": {
     "overviewGroup": "Historial Persistente del Portapapeles",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "Consejo: también se admiten desplazamientos de días como {{example}}",
     "sampleDateLabel": "Fecha actual",
     "sampleNowLabel": "Fecha y hora actuales",
-    "sampleThxLabel": "Agradecimiento rápido"
+    "sampleThxLabel": "Agradecimiento rápido",
+    "appScopeAddedToast": "Aplicaciones agregadas: {{apps}}",
+    "appScopeAlreadyAddedToast": "Estas aplicaciones ya están en la lista",
+    "appScopeBadgeExcludeMany": "Excepto {{count}} apps",
+    "appScopeBadgeExcludeOne": "Excepto {{app}}",
+    "appScopeBadgeOnlyMany": "Solo {{count}} apps",
+    "appScopeBadgeOnlyOne": "Solo {{app}}",
+    "appScopeBlacklist": "Excluir aplicaciones",
+    "appScopeBlacklistTip": "Pausa este fragmento en las apps listadas; la protección global de gestores de contraseñas siempre tiene máxima prioridad.",
+    "appScopeEmptyHint": "Aún no hay apps agregadas. Escribe un .exe, elige una app en ejecución o usa el selector en pantalla.",
+    "appScopeInputPlaceholder": "Nombre del proceso (ej. wechat.exe, code.exe)...",
+    "appScopePickRunning": "Elegir app activa",
+    "appScopePickerTitle": "Seleccionar aplicación objetivo",
+    "appScopeRemoveApp": "Quitar de la lista",
+    "appScopeTitle": "Alcance de aplicaciones",
+    "appScopeTooltipBlacklist": "Pausado en: {{apps}}",
+    "appScopeTooltipWhitelist": "Activo solo en: {{apps}}",
+    "appScopeWhitelist": "Solo apps especificadas",
+    "appScopeWhitelistTip": "La lista blanca permite que el mismo disparador expanda contenido distinto por app y prevalece sobre las reglas globales.",
+    "errDuplicateScopeTrigger": "Ya existe este disparador en el mismo alcance. Usa «Solo apps especificadas» con apps distintas para expandir diferente en cada app.",
+    "errEmptyScopeApps": "Agrega al menos una aplicación objetivo (ej. wechat.exe) o vuelve a Todas las apps"
   },
   "backup": {
     "title": "Copia de seguridad en nube y carpeta sincronizada",
@@ -7511,6 +7578,32 @@
     "todo_0287": "Duna Nuanyang",
     "todo_0288": "niebla matutina del glaciar",
     "todo_0289": "Xiaguang Feiyun",
+    "todo_0290": "Copia de seguridad y resumen IA",
+    "todo_0291": "Copia local en Markdown",
+    "todo_0292": "Exportar todo en Markdown y mostrar archivo",
+    "todo_0293": "Abrir carpeta de copias",
+    "todo_0294": "Resumen semanal / mensual para IA",
+    "todo_0295": "Copiar resumen semanal (Markdown)",
+    "todo_0296": "Copiar resumen mensual (Markdown)",
+    "todo_0297": "Copiar todo el Markdown",
+    "todo_0298": "Pégalo directamente en DeepSeek, Doubao o ChatGPT para generar informes semanales o mensuales",
+    "todo_0299": "Carpeta de copias de tareas abierta",
+    "todo_0300": "No se pudo abrir la carpeta de copias de tareas",
+    "todo_0301": "Resumen semanal (Markdown) copiado; pégalo en la IA para generar tu informe semanal",
+    "todo_0302": "Resumen mensual (Markdown) copiado; pégalo en la IA para generar tu informe mensual",
+    "todo_0303": "Markdown completo de tareas copiado al portapapeles",
+    "todo_0304": "Error al exportar Markdown: {{err}}",
+    "todo_0305": "Archivo Markdown exportado mostrado en la carpeta",
+    "todo_0306": "El archivo Markdown exportado ya no existe",
+    "todo_0307": "Copiar Markdown",
+    "todo_0308": "Carpeta de copias y exportación para IA",
+    "todo_0309": "Los datos locales y las copias Markdown se guardan en la carpeta activa de tareas. Accede al instante a tus archivos o copia resúmenes semanales y mensuales para informes con IA.",
+    "todo_0310": "Abrir carpeta de copias",
+    "todo_0311": "Exportar Markdown completo",
+    "todo_0312": "Copiar resumen semanal",
+    "todo_0313": "Copiar resumen mensual",
+    "todo_0314": "Error al leer el almacenamiento de tareas: {{err}}",
+    "todo_0315": "Última exportación: {{path}}",
     "quicklook_0001": "El codificador de audio nativo del sistema actualmente no admite la reproducción directa de este formato. Por favor, haga clic en \"Abrir\" para usar un reproductor externo.",
     "quicklook_0002": "Imágenes incrustadas en el documento (imágenes {{count}})",
     "quicklook_0003": "Tablero de ajedrez",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "No se encontró la carpeta de destino o la unidad está sin conexión. Comprueba que la ruta sea accesible.",
     "errGenericInspectFailed": "La carpeta de destino no está disponible. Selecciona otra carpeta local.",
     "errGenericMigrateFailed": "Error al iniciar el cambio de carpeta de datos. Tus datos originales permanecen 100% intactos."
+  },
+  "filterBar": {
+    "trigger": "Filtrar",
+    "clearAll": "Limpiar filtros",
+    "showAll": "Mostrar todo",
+    "resolvedAlertEmpty": "Todos los problemas de este filtro se han resuelto",
+    "filteredEmpty": "Ningún elemento coincide con los filtros actuales",
+    "dimStatus": "Estado",
+    "dimDomain": "Dominio",
+    "dimStarred": "Favoritos",
+    "allDomains": "Todos los dominios",
+    "allApps": "Todas las aplicaciones",
+    "starredOnly": "Solo favoritos",
+    "pendingRestart": "Reinicio necesario",
+    "loadError": "Error de carga",
+    "externalConflict": "Conflicto externo"
   }
 }

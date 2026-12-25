@@ -20,7 +20,9 @@ struct KeycastSettings {
     bool autoBypassFullscreen = true;
     std::string filterMode = "smart_shortcuts";
     bool includeFunctionKeys = false; // "smart_shortcuts", "with_single_modifiers", "all_keys"
-    std::string position = "top_left";         // "top_left", "top_center", "top_right", "bottom_left", "bottom_center", "bottom_right"
+    std::string position = "top_left";         // 3x3 九宫格: top_left/top_center/top_right/middle_left/center/middle_right/bottom_left/bottom_center/bottom_right
+    int offsetX = 0;                           // 相对当前九宫格锚点的水平微调偏移 (逻辑 px, -300~300)
+    int offsetY = 0;                           // 相对当前九宫格锚点的垂直微调偏移 (逻辑 px, -300~300)
     bool hasCustomPosition = false;            // Alt + 左键拖拽定位持久化开关
     int customX = 0;                           // 自定义屏幕 X 坐标
     int customY = 0;                           // 自定义屏幕 Y 坐标
@@ -64,6 +66,8 @@ struct KeycastItem {
 struct KeycastRow {
     std::vector<KeycastItem> items;
     uint64_t lastActiveTime = 0;
+    int customHoldMs = 0;       // 非 0 时覆盖全局停留时长（用于 3x3 定位实时预览短促脉冲）
+    bool isPreview = false;     // 标记当前行为位置定位预览脉冲（连续点击九宫格时平滑替换防堆积）
     float offsetY = 0.0f;       // 当前垂直位移插值
     float targetOffsetY = 0.0f; // 目标垂直位移
     float opacity = 1.0f;
@@ -81,6 +85,12 @@ public:
     void pushKey(const std::string& keyStr);
     void pushKey(const tools3000::core::KeycastKeyInfo& keyInfo);
     void pushKey(const std::vector<std::string>& tokens, const std::string& rawKey);
+
+    /// 触发定位实时预览脉冲（立即重定位并展示短促示例键帽，连续切换锚点时无堆积覆盖）
+    void showPositionPreview(
+        const std::string& sampleCombo = "Ctrl + Shift + K",
+        int previewDurationMs = 1500,
+        bool forceIfDisabled = false);
 
     /// 获取配置
     KeycastSettings getSettings() const;

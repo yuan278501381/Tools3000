@@ -245,6 +245,7 @@ private:
 
     void syncHotkeysLocked();
     void unregisterAllHotkeys();
+    void shutdownInternal(bool unregisterHotkeys);
     void pushStateChangedEvents() const;
 
     nlohmann::json runBoundedOneShotCli(

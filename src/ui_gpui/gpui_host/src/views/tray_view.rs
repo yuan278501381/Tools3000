@@ -729,6 +729,15 @@ impl TrayPatchQueue {
     }
 }
 
+fn parse_toggle_plugin_response(val: &Value) -> (bool, bool) {
+    let ok = val.get("success").and_then(Value::as_bool).unwrap_or(true);
+    let restart_required = val
+        .get("restartRequired")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    (ok, restart_required)
+}
+
 fn parse_plugins_patch(val: &Value) -> Option<TrayAsyncPatch> {
     let arr = val.as_array()?;
     let mut active = HashSet::new();
@@ -1732,11 +1741,7 @@ impl TrayMenuView {
                 "plugins.setEnabled",
                 json!({ "id": spec.plugin_id, "enabled": will_enable }),
                 move |val| {
-                    let ok = val.get("success").and_then(Value::as_bool).unwrap_or(true);
-                    let rr = val
-                        .get("restartRequired")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
+                    let (ok, rr) = parse_toggle_plugin_response(&val);
                     Self::push_patch(
                         &q,
                         TrayAsyncPatch::TogglePluginDone {
@@ -1801,11 +1806,7 @@ impl TrayMenuView {
                 "plugins.setEnabled",
                 json!({ "id": "gesture", "enabled": will_enable }),
                 move |val| {
-                    let ok = val.get("success").and_then(Value::as_bool).unwrap_or(true);
-                    let rr = val
-                        .get("restartRequired")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
+                    let (ok, rr) = parse_toggle_plugin_response(&val);
                     Self::push_patch(
                         &q,
                         TrayAsyncPatch::TogglePluginDone {
@@ -1849,11 +1850,7 @@ impl TrayMenuView {
                 "plugins.setEnabled",
                 json!({ "id": "remote_boost", "enabled": next }),
                 move |val| {
-                    let ok = val.get("success").and_then(Value::as_bool).unwrap_or(true);
-                    let rr = val
-                        .get("restartRequired")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
+                    let (ok, rr) = parse_toggle_plugin_response(&val);
                     Self::push_patch(
                         &q,
                         TrayAsyncPatch::TogglePluginDone {
@@ -4327,5 +4324,21 @@ mod tests {
         ));
         // 核验默认托盘高度已为「独立翻译窗 + 屏幕画图」行留足空间（绝不溢出截断）
         assert!(TRAY_DEFAULT_HEIGHT_DIP >= 684.0);
+    }
+
+    #[test]
+    fn tray_hot_toggle_keeps_restart_banner_hidden_unless_extension_needs_restart() {
+        assert_eq!(parse_toggle_plugin_response(&json!({ "success": true, "restartRequired": false })), (true, false));
+        assert_eq!(parse_toggle_plugin_response(&json!({ "success": true, "restartRequired": true })), (true, true));
+        let hot_off = parse_plugins_patch(&json!([
+            { "id": "gesture", "enabled": false, "active": false, "restartRequired": false },
+            { "id": "capture", "enabled": true, "active": true, "restartRequired": false }
+        ])).expect("plugins patch");
+        assert!(matches!(hot_off, TrayAsyncPatch::Plugins { ref active, pending_restart: Some(false) } if !active.contains("gesture") && active.contains("capture")));
+        let ext_pending = parse_plugins_patch(&json!([
+            { "id": "gesture", "enabled": false, "active": false, "restartRequired": false },
+            { "id": "third_party_ext", "enabled": false, "active": false, "restartRequired": true }
+        ])).expect("plugins patch");
+        assert!(matches!(ext_pending, TrayAsyncPatch::Plugins { pending_restart: Some(true), .. }));
     }
 }

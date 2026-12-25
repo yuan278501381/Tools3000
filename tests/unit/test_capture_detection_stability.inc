@@ -55,6 +55,18 @@ TEST(CaptureDetectionStabilityTest, MultiMonitorCaptureOverlaySelfExclusionAndCo
         }
     } clsCleanup{hInst, kOverlayCls, regOverlay, kTargetCls, regTarget};
 
+    // 前序高耗时 CPU 测试（如视频编码）未泵送主线程 Win32 消息队列超过 5s 时，
+    // win32k 会将本测试线程标记为 Hung 并为新显示的 primaryOverlay/secondaryOverlay 生成 DWM `Ghost` 替身窗；
+    // 建窗前与显窗后立即排空消息队列即可恢复健康状态，避免 DWM 鬼窗覆盖 targetWnd。
+    auto pumpMainThreadQueue = []() {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    };
+    pumpMainThreadQueue();
+
     const int baseX = vx + 180;
     const int baseY = vy + 140;
     HWND targetWnd = CreateWindowExW(
@@ -99,12 +111,35 @@ TEST(CaptureDetectionStabilityTest, MultiMonitorCaptureOverlaySelfExclusionAndCo
     ShowWindow(secondaryOverlay, SW_SHOWNOACTIVATE);
     SetWindowPos(primaryOverlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     SetWindowPos(secondaryOverlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    pumpMainThreadQueue();
 
     // 显式传全量句柄与仅传主句柄（靠类名兜底）均必须准确识别副屏覆盖层遮挡
     EXPECT_TRUE(isAnyCaptureOverlayCoveringPoint({primaryOverlay, secondaryOverlay}, ptPrimary));
     EXPECT_TRUE(isAnyCaptureOverlayCoveringPoint({primaryOverlay, secondaryOverlay}, ptSecondary));
     EXPECT_TRUE(isAnyCaptureOverlayCoveringPoint({primaryOverlay}, ptSecondary));
     EXPECT_FALSE(isAnyCaptureOverlayCoveringPoint({primaryOverlay, secondaryOverlay}, ptOutside));
+
+    auto describeHwnd = [](HWND h) -> std::string {
+        if (!h) return "null";
+        wchar_t cls[128] = {}, title[128] = {};
+        GetClassNameW(h, cls, 128);
+        GetWindowTextW(h, title, 128);
+        RECT rc{};
+        GetWindowRect(h, &rc);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        const LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        auto w2u = [](const wchar_t* w) {
+            std::string s;
+            for (; w && *w; ++w) s.push_back((*w < 128) ? static_cast<char>(*w) : '?');
+            return s;
+        };
+        return "cls='" + w2u(cls) + "' title='" + w2u(title) + "' pid=" + std::to_string(pid) +
+               " selfPid=" + std::to_string(GetCurrentProcessId()) +
+               " ex=0x" + std::to_string(static_cast<unsigned long long>(ex)) +
+               " rc=[" + std::to_string(rc.left) + "," + std::to_string(rc.top) + "," +
+               std::to_string(rc.right) + "," + std::to_string(rc.bottom) + "]";
+    };
 
     // 3. 无论是否显式传入 secondaryOverlay，WindowElementDetector::beginSession 都必须彻底自排除
     //    全部 Tools3000_CaptureOverlay 窗口，绝不让副屏覆盖层泄漏进 Z-Order 快照
@@ -119,8 +154,8 @@ TEST(CaptureDetectionStabilityTest, MultiMonitorCaptureOverlaySelfExclusionAndCo
         EXPECT_NE(hitPrimary, secondaryOverlay);
         EXPECT_NE(hitSecondary, primaryOverlay);
         EXPECT_NE(hitSecondary, secondaryOverlay);
-        EXPECT_EQ(hitPrimary, targetWnd);
-        EXPECT_EQ(hitSecondary, targetWnd);
+        EXPECT_EQ(hitPrimary, targetWnd) << "hitPrimary: " << describeHwnd(hitPrimary) << " vs target: " << describeHwnd(targetWnd);
+        EXPECT_EQ(hitSecondary, targetWnd) << "hitSecondary: " << describeHwnd(hitSecondary) << " vs target: " << describeHwnd(targetWnd);
         detector.endSession();
     }
     {
@@ -131,7 +166,7 @@ TEST(CaptureDetectionStabilityTest, MultiMonitorCaptureOverlaySelfExclusionAndCo
         (void)detector.querySync(ptSecondary, &hitSecondary);
         EXPECT_NE(hitSecondary, primaryOverlay);
         EXPECT_NE(hitSecondary, secondaryOverlay);
-        EXPECT_EQ(hitSecondary, targetWnd);
+        EXPECT_EQ(hitSecondary, targetWnd) << "hitSecondary2: " << describeHwnd(hitSecondary) << " vs target: " << describeHwnd(targetWnd);
         detector.endSession();
     }
 }

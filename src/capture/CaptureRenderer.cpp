@@ -720,6 +720,14 @@ void CaptureRenderer::releaseWindowResources() {
     endElementDragSprite();
     m_whiteBrush.Reset();
     m_blackBrush.Reset();
+    m_selSoftHaloBrush.Reset();
+    m_selOuterEdgeBrush.Reset();
+    m_selInnerCrystalBrush.Reset();
+    m_selHandleShadowBrush.Reset();
+    m_selHandleFillBrush.Reset();
+    m_selHandleRingBrush.Reset();
+    m_selHandleRingHoverBrush.Reset();
+    m_lastShortcutAvoidQpc = 0;
     m_loupeInfoBgBrush.Reset();
     m_loupePrimaryTextBrush.Reset();
     m_loupeSecondaryTextBrush.Reset();
@@ -1553,10 +1561,25 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
     if (!bgra.isContinuous()) bgra = bgra.clone();
 
     // Per-Monitor 多视口与单视口 DXGI 管线：仅裁剪上传每块真实物理屏子区域并 GPU 烘焙静态暗底，
-    // 彻底避免 5280x2560 巨型 54MB 单纹理与每帧全屏 Alpha 混合！
-    if (!m_viewports.empty() && !m_useLayeredDcTarget) {
+    // 彻底避免 5280x2560 巨型 54MB 单纹理与每帧全屏 Alpha 混合；
+    // 但对于超出显示器视口范围的超长/超宽文档图（如长截图精修工作台 #512），严禁按视口矩形裁切截断下半截像素，
+    // 必须跳过视口切片并上传完整文档至 m_screenBitmap / m_screenTiles 供滚动缩放舞台全高度渲染。
+    const bool uploadFullDocument =
+        !m_viewports.empty() && !m_useLayeredDcTarget &&
+        multi_monitor_policy::shouldUploadFullDocumentBitmap(bgra.cols, bgra.rows, m_viewportSpecsCache);
+    if (!m_viewports.empty() && !m_useLayeredDcTarget && !uploadFullDocument) {
         if (uploadMultiViewportBitmaps(bgra, alphaMode)) {
             return true;
+        }
+    }
+    if (uploadFullDocument) {
+        for (auto& vp : m_viewports) {
+            vp.screenBitmap.Reset();
+            vp.dimmedScreenBitmap.Reset();
+            vp.screenTiles.clear();
+            vp.screenTilesW = 0;
+            vp.screenTilesH = 0;
+            vp.dirty = true;
         }
     }
 
@@ -1575,10 +1598,13 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
             m_screenTiles.clear();
             m_screenTilesW = bgra.cols;
             m_screenTilesH = bgra.rows;
-            if (!m_useLayeredDcTarget) {
+            if (!m_useLayeredDcTarget && !uploadFullDocument) {
                 rebuildBlurredBackdropBitmap(bgra);
             }
-            invalidate();
+            if (!m_viewports.empty()) {
+                markAllViewportsDirty();
+            }
+            invalidate(true);
             return true;
         }
         m_screenBitmap.Reset();
@@ -1589,10 +1615,13 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
         return false;
     }
 
-    if (!m_useLayeredDcTarget) {
+    if (!m_useLayeredDcTarget && !uploadFullDocument) {
         rebuildBlurredBackdropBitmap(bgra);
     }
-    invalidate();
+    if (!m_viewports.empty()) {
+        markAllViewportsDirty();
+    }
+    invalidate(true);
     return true;
 }
 
@@ -1665,17 +1694,36 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
     float effectiveRadius = state.effectiveCornerRadius();
     float radius = effectiveRadius * scale;
 
-    ComPtr<ID2D1SolidColorBrush> softHaloBrush, outerEdgeBrush, innerCrystalBrush;
-    ComPtr<ID2D1SolidColorBrush> handleShadowBrush, handleWhiteBrush, handleRingBrush, handleRingHoverBrush;
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSelectionSoftHalo, softHaloBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSelectionOuterFrame, outerEdgeBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSelectionInnerFrame, innerCrystalBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleShadow, handleShadowBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleFill, handleWhiteBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleBorder, handleRingBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleBorderHover, handleRingHoverBrush.GetAddressOf());
+    if (!m_selSoftHaloBrush) {
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSelectionSoftHalo, m_selSoftHaloBrush.GetAddressOf());
+    }
+    if (!m_selOuterEdgeBrush) {
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSelectionOuterFrame, m_selOuterEdgeBrush.GetAddressOf());
+    }
+    if (!m_selInnerCrystalBrush) {
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSelectionInnerFrame, m_selInnerCrystalBrush.GetAddressOf());
+    }
+    if (!m_selHandleShadowBrush) {
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleShadow, m_selHandleShadowBrush.GetAddressOf());
+    }
+    if (!m_selHandleFillBrush) {
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleFill, m_selHandleFillBrush.GetAddressOf());
+    }
+    if (!m_selHandleRingBrush) {
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleBorder, m_selHandleRingBrush.GetAddressOf());
+    }
+    if (!m_selHandleRingHoverBrush) {
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleBorderHover, m_selHandleRingHoverBrush.GetAddressOf());
+    }
+    ID2D1SolidColorBrush* softHaloBrush = m_selSoftHaloBrush.Get();
+    ID2D1SolidColorBrush* outerEdgeBrush = m_selOuterEdgeBrush.Get();
+    ID2D1SolidColorBrush* innerCrystalBrush = m_selInnerCrystalBrush.Get();
+    ID2D1SolidColorBrush* handleShadowBrush = m_selHandleShadowBrush.Get();
+    ID2D1SolidColorBrush* handleWhiteBrush = m_selHandleFillBrush.Get();
+    ID2D1SolidColorBrush* handleRingBrush = m_selHandleRingBrush.Get();
+    ID2D1SolidColorBrush* handleRingHoverBrush = m_selHandleRingHoverBrush.Get();
 
-    ID2D1Brush* crystalBrush = innerCrystalBrush ? static_cast<ID2D1Brush*>(innerCrystalBrush.Get())
+    ID2D1Brush* crystalBrush = innerCrystalBrush ? static_cast<ID2D1Brush*>(innerCrystalBrush)
                                                  : static_cast<ID2D1Brush*>(m_borderBrush.Get());
 
     // 1. 选区边框：Apple / CleanShot X 极简微晶双线（2 层极细腻贴边柔暗影衬托 + 1.15px 晶润纯白微光主线，纯白网页清晰且零色偏）
@@ -1690,20 +1738,20 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
         if (radius > 0.5f) {
             auto rrect = D2D1::RoundedRect(rect, radius, radius);
             if (softHaloBrush) {
-                m_renderTarget->DrawRoundedRectangle(rrect, softHaloBrush.Get(), 2.55f * scale);
+                m_renderTarget->DrawRoundedRectangle(rrect, softHaloBrush, 2.55f * scale);
             }
             if (outerEdgeBrush) {
-                m_renderTarget->DrawRoundedRectangle(rrect, outerEdgeBrush.Get(), 1.80f * scale);
+                m_renderTarget->DrawRoundedRectangle(rrect, outerEdgeBrush, 1.80f * scale);
             }
             if (crystalBrush) {
                 m_renderTarget->DrawRoundedRectangle(rrect, crystalBrush, 1.15f * scale);
             }
         } else {
             if (softHaloBrush) {
-                m_renderTarget->DrawRectangle(rect, softHaloBrush.Get(), 2.55f * scale);
+                m_renderTarget->DrawRectangle(rect, softHaloBrush, 2.55f * scale);
             }
             if (outerEdgeBrush) {
-                m_renderTarget->DrawRectangle(rect, outerEdgeBrush.Get(), 1.80f * scale);
+                m_renderTarget->DrawRectangle(rect, outerEdgeBrush, 1.80f * scale);
             }
             if (crystalBrush) {
                 m_renderTarget->DrawRectangle(rect, crystalBrush, 1.15f * scale);
@@ -1750,15 +1798,15 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
         if (handleShadowBrush) {
             m_renderTarget->FillEllipse(
                 D2D1::Ellipse(D2D1::Point2F(pt.x, pt.y + 0.6f * scale), dotRadius + 0.65f * scale, dotRadius + 0.65f * scale),
-                handleShadowBrush.Get());
+                handleShadowBrush);
         }
         const auto ellipse = D2D1::Ellipse(pt, dotRadius, dotRadius);
         if (handleWhiteBrush) {
-            m_renderTarget->FillEllipse(ellipse, handleWhiteBrush.Get());
+            m_renderTarget->FillEllipse(ellipse, handleWhiteBrush);
         }
         ID2D1Brush* ringBr = (isHoveredHandle && handleRingHoverBrush)
-            ? static_cast<ID2D1Brush*>(handleRingHoverBrush.Get())
-            : static_cast<ID2D1Brush*>(handleRingBrush.Get());
+            ? static_cast<ID2D1Brush*>(handleRingHoverBrush)
+            : static_cast<ID2D1Brush*>(handleRingBrush);
         if (ringBr) {
             m_renderTarget->DrawEllipse(ellipse, ringBr, (isHoveredHandle ? 1.15f : 0.95f) * scale);
         }

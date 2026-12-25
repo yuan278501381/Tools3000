@@ -17,7 +17,7 @@
 //   - keyboard_remapper.rs : 键盘映射、冲突保护与 CapsLock 超键层工作台
 //   - dialog_enhancer.rs   : 文件对话框增强工作台
 //   - file_locksmith.rs    : 文件占用解锁诊断工作台
-//   - keycast.rs           : 按键回显 6 方位实时微预览工作台
+//   - keycast.rs           : 按键回显 3x3 九宫格实时定位工作台
 //   - spotlight.rs         : 聚光灯与鼠标特效工作台
 //   - remote_boost.rs      : 远程控制增强工作台
 // ─────────────────────────────────────────────────────────────────────────────
@@ -602,9 +602,9 @@ mod control_page_tests {
             active_cmds.len(),
             "active builtin command count must match non-deprecated filtered commands"
         );
-        assert_eq!(active_cmds.len(), 60);
+        assert_eq!(active_cmds.len(), 61);
 
-        // 锁定屏幕、区域截图、切换虚拟桌面及新增 #51~#61 扩展命令必须使用语义图标而非硬编码闪电 zap
+        // 锁定屏幕、区域截图、切换虚拟桌面及新增 #51~#62 扩展命令必须使用语义图标而非硬编码闪电 zap
         assert_eq!(SettingsAppView::builtin_command_icon(8), "lock");
         assert_eq!(SettingsAppView::builtin_command_icon(10), "camera");
         assert_eq!(SettingsAppView::builtin_command_icon(24), "volume-x");
@@ -619,6 +619,7 @@ mod control_page_tests {
         assert_eq!(SettingsAppView::builtin_command_icon(59), "scan-text");
         assert_eq!(SettingsAppView::builtin_command_icon(60), "camera");
         assert_eq!(SettingsAppView::builtin_command_icon(61), "scan-text");
+        assert_eq!(SettingsAppView::builtin_command_icon(62), "monitor");
 
         let mut distinct_icons = std::collections::HashSet::new();
         for cmd in &active_cmds {

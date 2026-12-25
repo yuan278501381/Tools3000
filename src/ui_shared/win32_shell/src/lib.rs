@@ -11,10 +11,11 @@ pub use chrome::{
     has_active_translucent_backdrop, hit_test_8way_rect, install_gpui_ime_observer,
     install_gpui_maximize_backdrop_guard, install_universal_frameless_subclass,
     is_any_mouse_button_down, is_cursor_outside_hwnd, is_ime_composing, is_window_maximized,
-    pack_wm_size_lparam, probe_backdrop_capabilities, query_windows_build_number,
-    reassert_dwm_surface_backdrop, resolve_effective_dwm_backdrop,
-    resolve_ime_composing_from_composition_lparam, set_window_maximized, set_window_topmost,
-    uninstall_universal_frameless_subclass, unpack_wm_size_lparam, window_dpi_scale,
+    pack_wm_size_lparam, probe_backdrop_capabilities, query_desired_maximized_outer_rect,
+    query_windows_build_number, reassert_dwm_surface_backdrop, record_external_dwm_backdrop_mode,
+    resolve_effective_dwm_backdrop, resolve_ime_composing_from_composition_lparam,
+    set_window_maximized, set_window_topmost, uninstall_universal_frameless_subclass,
+    unpack_wm_size_lparam, update_window_normal_placement_silently, window_dpi_scale,
     BackdropCapabilityReport, DwmBackdropDiff, DwmBackdropMode, SwapchainResyncAction,
     SwapchainResyncTracker, UniversalWindowChromeConfig,
 };
@@ -23,10 +24,16 @@ pub use hardware_probe::{
     RenderFallbackPolicy,
 };
 pub use maximize_guard::{
-    clamp_maximized_windowpos_rect, compute_maximized_work_rect, compute_minmax_maximize_bounds,
-    is_hwnd_flagged_full_monitor, is_immersive_color_set_setting_name,
-    is_rect_covering_full_monitor, is_window_covering_full_monitor, resize_frame_thickness_for_dpi,
-    AutoHideTaskbarEdge, PhysicalRect, AUTOHIDE_TASKBAR_INSET_PX, FULLSCREEN_DWM_GUARD_INSET_PX,
+    clamp_maximized_nccalcsize_rect, clamp_maximized_windowpos_rect,
+    compute_desired_maximized_outer_rect, compute_maximized_work_rect,
+    compute_minmax_maximize_bounds, is_hwnd_flagged_full_monitor,
+    is_immersive_color_set_setting_name, is_rect_covering_full_monitor,
+    is_window_covering_full_monitor, query_desired_maximized_outer_rect_for_monitor,
+    query_primary_monitor_work_origin, resize_frame_thickness_for_dpi,
+    screen_rect_to_workspace_rect, should_heal_shrunken_maximized_window,
+    workspace_rect_to_screen_rect, AutoHideTaskbarEdge, PhysicalRect, AUTOHIDE_TASKBAR_INSET_PX,
+    FULLSCREEN_DWM_GUARD_INSET_PX, MAXIMIZED_HEAL_COVERAGE_PERCENT, MAXIMIZED_HEAL_TOLERANCE_PX,
+    MAXIMIZED_OUTER_COVERAGE_PERCENT,
 };
 pub use portable_paths::{
     is_portable_mode, migrate_legacy_dir_if_portable, migrate_legacy_file_if_portable,

@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Pressione Espaço em arquivos selecionados no OneCommander para pré-visualizar (libera ao renomear ou filtrar)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Pressione Espaço em arquivos selecionados no Arke para pré-visualizar via API nativa do Arke"
+    "quickLookAdapterArkeHint": "Pressione Espaço em arquivos selecionados no Arke para pré-visualizar via API nativa do Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Pressione Espaço nos arquivos selecionados no XYplorer para visualizar via protocolo nativo WM_COPYDATA (sem usar a área de transferência)"
   },
   "capture": {
     "title": "Configurações de Captura de Tela",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Silenciar app ativo",
         "desc": "Deslize para a esquerda na borda direita para silenciar ou reativar o som do app ativo"
+      },
+      "toggleDesktopIcons": {
+        "name": "Alternar ícones da área de trabalho",
+        "desc": "Clique duas vezes no espaço vazio da área de trabalho do Windows para ocultar ou mostrar os ícones"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Mostrar área de trabalho (clique duplo)",
+        "desc": "Clique duas vezes no espaço vazio da barra de tarefas do Windows para mostrar ou restaurar a área de trabalho"
       }
     },
     "triggerEdgeLeftWheel": "Borda esquerda + roda do mouse",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "Política do gesto de fechar aba",
     "closeTabFallbackPolicyDesc": "Por padrão, envia apenas Ctrl+W com segurança para que aplicativos com abas nunca fechem a janela inteira; o Fechamento Inteligente fecha diretamente janelas sem abas, e exceções por aplicativo podem ser definidas em Regras de Aplicativos",
     "closeTabPolicyPassthrough": "Fechar apenas aba (Ctrl+W)",
-    "closeTabPolicySmartClose": "Fechamento inteligente (fechar janelas sem abas)"
+    "closeTabPolicySmartClose": "Fechamento inteligente (fechar janelas sem abas)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Clique duplo no espaço vazio"
+    }
   },
   "hotcorner": {
     "title": "Cantos e Bordas Ativas",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "Mostrar menu Iniciar",
       "scrollToTop": "Rolar para o topo",
       "scrollToBottom": "Rolar para o fim",
-      "disableGesturesForCurrentApp": "Adicionar aplicativo atual à lista de exceções de gestos"
+      "disableGesturesForCurrentApp": "Adicionar aplicativo atual à lista de exceções de gestos",
+      "toggleDesktopIcons": "Alternar ícones da área de trabalho"
     },
     "hotkeyHintSingleKey": "Suporta teclas únicas (ex.: Delete, Backspace, Enter) e combinações de teclas",
     "programRunMode": "Modo de execução",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "Contraste auto",
     "appearanceSection": "Keycap Visual Style & Colors",
     "quickToggleShortcut": "Toggle Keycast Overlay Shortcut",
-    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings"
+    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings",
+    "posTopLeftShort": "Superior esquerdo",
+    "posTopCenterShort": "Superior central",
+    "posTopRightShort": "Superior direito",
+    "posMiddleLeft": "Centro esquerdo",
+    "posCenter": "Centro",
+    "posMiddleRight": "Centro direito",
+    "posBottomLeftShort": "Inferior esquerdo",
+    "posBottomCenterShort": "Inferior central",
+    "posBottomRightShort": "Inferior direito",
+    "stageTitle9Grid": "Grade 3x3 de Posicionamento em Tempo Real do Keycast",
+    "stageSubtitle9Grid": "Clique em qualquer um dos 9 pontos no minimonitor para reposicionar na hora com prévia ao vivo na área de trabalho; suporta ajuste fino X/Y e Alt+arrastar",
+    "offsetXLabel": "Desloc. X",
+    "offsetYLabel": "Desloc. Y",
+    "resetOffset": "Zerar deslocamento",
+    "offsetBadge": "Desloc.: {{x}}, {{y}} px",
+    "customDragBadge": "Posição manual ({{x}}, {{y}})",
+    "snapBackToGrid": "Alinhar à grade",
+    "dragTip": "Dica: segure Alt + arraste com o botão esquerdo na cápsula visível para movê-la livremente pela tela",
+    "positionSwitchedLive": "Keycast movido para \"{{position}}\" com prévia ao vivo",
+    "offsetUpdatedLive": "Deslocamento do Keycast atualizado para ({{x}}, {{y}}) px",
+    "offsetResetLive": "Deslocamento do Keycast redefinido para zero",
+    "animOptSlide": "Deslizar",
+    "animOptPop": "Saltar",
+    "animOptFade": "Esmaecer",
+    "animOptNone": "Nenhum"
   },
   "quicklook": {
     "emptyTitle": "Selecione um arquivo no Explorador de Arquivos e pressione Espaço",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "Ocultar painel de visualização",
     "tipEnableMinimalMode": "Ativar modo minimalista (apenas busca e lista)",
     "tipDisableMinimalMode": "Sair do modo minimalista (restaurar barra)",
-    "actionPinToScreen": "Fixar na tela"
+    "actionPinToScreen": "Fixar na tela",
+    "modeCenter": "Centralizar",
+    "posModeDesc": "Abrir perto do cursor, centralizado na tela, na última posição arrastada ou em coordenadas fixas",
+    "popupWidthTitle": "Largura da janela",
+    "popupWidthDesc": "Define a largura da janela da área de transferência (380-2400 px); aplica imediatamente",
+    "popupHeightTitle": "Altura da janela",
+    "popupHeightDesc": "Define a altura da janela da área de transferência (360-1600 px); aplica imediatamente",
+    "lockSizeAndBoundsTitle": "Fixar tamanho da janela (e posição no modo Fixo)",
+    "lockSizeAndBoundsDesc": "Mantém largura e altura fixas contra redimensionamento acidental ou troca de painel; no modo Fixo também bloqueia arrastar"
   },
   "clipboardPage": {
     "overviewGroup": "Histórico Persistente da Área de Transferência",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "Dica: deslocamentos de dias como {{example}} também são suportados",
     "sampleDateLabel": "Data atual",
     "sampleNowLabel": "Data e hora atuais",
-    "sampleThxLabel": "Agradecimento rápido"
+    "sampleThxLabel": "Agradecimento rápido",
+    "appScopeAddedToast": "Aplicativos adicionados: {{apps}}",
+    "appScopeAlreadyAddedToast": "Estes aplicativos já estão na lista",
+    "appScopeBadgeExcludeMany": "Exceto {{count}} apps",
+    "appScopeBadgeExcludeOne": "Exceto {{app}}",
+    "appScopeBadgeOnlyMany": "Apenas {{count}} apps",
+    "appScopeBadgeOnlyOne": "Apenas {{app}}",
+    "appScopeBlacklist": "Excluir aplicativos",
+    "appScopeBlacklistTip": "Pausa este trecho nos apps listados; a proteção global de gerenciadores de senhas sempre tem prioridade máxima.",
+    "appScopeEmptyHint": "Nenhum app adicionado. Digite um .exe, escolha um app em execução ou use o seletor de janela na tela.",
+    "appScopeInputPlaceholder": "Nome do processo (ex.: wechat.exe, code.exe)...",
+    "appScopePickRunning": "Escolher app em execução",
+    "appScopePickerTitle": "Selecionar aplicativo alvo",
+    "appScopeRemoveApp": "Remover da lista",
+    "appScopeTitle": "Escopo de aplicativos",
+    "appScopeTooltipBlacklist": "Pausado em: {{apps}}",
+    "appScopeTooltipWhitelist": "Ativo apenas em: {{apps}}",
+    "appScopeWhitelist": "Apenas apps específicos",
+    "appScopeWhitelistTip": "A lista de permissão permite que o mesmo gatilho expanda conteúdos diferentes por app e substitui regras globais.",
+    "errDuplicateScopeTrigger": "Já existe um gatilho igual neste escopo. Use «Apenas apps específicos» com apps diferentes para expandir de forma distinta.",
+    "errEmptyScopeApps": "Adicione pelo menos um aplicativo (ex.: wechat.exe) ou volte para Todos os apps"
   },
   "backup": {
     "title": "Backup em Nuvem e Pasta Sincronizada",
@@ -7511,6 +7578,32 @@
     "todo_0287": "Duna Nuanyang",
     "todo_0288": "névoa matinal da geleira",
     "todo_0289": "Xiaguang Feiyun",
+    "todo_0290": "Backup e Resumo para IA",
+    "todo_0291": "Backup Local em Markdown",
+    "todo_0292": "Exportar Todo Markdown e Mostrar Arquivo",
+    "todo_0293": "Abrir Pasta de Backup",
+    "todo_0294": "Resumo Semanal / Mensal para IA",
+    "todo_0295": "Copiar Resumo Semanal (Markdown)",
+    "todo_0296": "Copiar Resumo Mensal (Markdown)",
+    "todo_0297": "Copiar Todo o Markdown",
+    "todo_0298": "Cole diretamente no DeepSeek, Doubao ou ChatGPT para gerar relatórios semanais ou mensais",
+    "todo_0299": "Pasta de backup de tarefas aberta",
+    "todo_0300": "Falha ao abrir a pasta de backup de tarefas",
+    "todo_0301": "Resumo semanal de tarefas (Markdown) copiado; cole na IA para gerar o relatório semanal",
+    "todo_0302": "Resumo mensal de tarefas (Markdown) copiado; cole na IA para gerar o relatório mensal",
+    "todo_0303": "Markdown completo das tarefas copiado para a área de transferência",
+    "todo_0304": "Falha ao exportar Markdown: {{err}}",
+    "todo_0305": "Arquivo Markdown exportado localizado na pasta",
+    "todo_0306": "O arquivo Markdown exportado não existe mais",
+    "todo_0307": "Copiar Markdown",
+    "todo_0308": "Pasta de Backup e Exportação de Resumo IA",
+    "todo_0309": "Os dados locais e backups em Markdown ficam salvos na pasta atual de tarefas. Abra os arquivos antigos em um clique ou copie resumos semanais e mensais estruturados para relatórios com IA.",
+    "todo_0310": "Abrir Pasta de Backup",
+    "todo_0311": "Exportar Markdown Completo",
+    "todo_0312": "Copiar Resumo Semanal",
+    "todo_0313": "Copiar Resumo Mensal",
+    "todo_0314": "Falha ao ler o armazenamento de tarefas: {{err}}",
+    "todo_0315": "Última exportação: {{path}}",
     "quicklook_0001": "O codificador de áudio nativo do sistema atualmente não suporta reprodução direta deste formato. Por favor, clique em \"Abrir\" para usar um player externo.",
     "quicklook_0002": "Imagens incorporadas no documento (imagens {{count}})",
     "quicklook_0003": "Tabuleiro de xadrez",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "Pasta de destino não encontrada ou unidade offline. Verifique se o caminho está disponível.",
     "errGenericInspectFailed": "A pasta de destino não está disponível. Escolha outra pasta local.",
     "errGenericMigrateFailed": "Falha ao iniciar a troca da pasta de dados. Seus dados originais permanecem 100% intactos."
+  },
+  "filterBar": {
+    "trigger": "Filtrar",
+    "clearAll": "Limpar filtros",
+    "showAll": "Mostrar tudo",
+    "resolvedAlertEmpty": "Todos os problemas neste filtro foram resolvidos",
+    "filteredEmpty": "Nenhum item corresponde aos filtros atuais",
+    "dimStatus": "Status",
+    "dimDomain": "Domínio",
+    "dimStarred": "Favoritos",
+    "allDomains": "Todos os domínios",
+    "allApps": "Todos os aplicativos",
+    "starredOnly": "Somente favoritos",
+    "pendingRestart": "Reinicialização necessária",
+    "loadError": "Erro de carregamento",
+    "externalConflict": "Conflito externo"
   }
 }

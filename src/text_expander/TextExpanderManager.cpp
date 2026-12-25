@@ -25,6 +25,7 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <sstream>
 #include <unordered_map>
@@ -35,7 +36,6 @@ namespace {
 
 constexpr ULONG_PTR kInjectedExtraInfoTag = 0x54334B54u;  // "T3KT"
 constexpr ULONGLONG kTypingIdleResetMs = 5000;
-constexpr DWORD kRestoreClipboardDelayMs = 160;
 constexpr size_t kMaxPendingJobs = 8;
 constexpr size_t kMaxSingleClipboardBlobBytes = 16u * 1024u * 1024u;
 constexpr size_t kMaxTotalClipboardSnapshotBytes = 32u * 1024u * 1024u;
@@ -278,87 +278,7 @@ TextExpanderManager::ScriptExpansionResult runTextExpanderExternalScript(
     return out;
 }
 
-/// 注册并缓存三项 Windows 官方剪贴板隐私排除格式与本模块 Nonce 指纹格式
-struct PrivateClipboardFormats {
-    UINT excludeMonitor = 0;
-    UINT canIncludeHistory = 0;
-    UINT viewerIgnore = 0;
-    UINT textExpanderNonce = 0;
-    UINT png = 0;
-    UINT html = 0;
-    UINT rtf = 0;
-
-    static const PrivateClipboardFormats& get() {
-        static const PrivateClipboardFormats formats = []() {
-            PrivateClipboardFormats f;
-            f.excludeMonitor = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
-            f.canIncludeHistory = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
-            f.viewerIgnore = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
-            f.textExpanderNonce = RegisterClipboardFormatW(L"Tools3000_TextExpander_Nonce");
-            f.png = RegisterClipboardFormatW(L"PNG");
-            f.html = RegisterClipboardFormatW(L"HTML Format");
-            f.rtf = RegisterClipboardFormatW(L"Rich Text Format");
-            return f;
-        }();
-        return formats;
-    }
-};
-
 std::atomic<uint64_t> g_textExpanderClipboardNonce{0};
-
-bool setClipboardBytesFormat(UINT format, const void* data, size_t size) noexcept {
-    if (format == 0 || !data || size == 0) return false;
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, size);
-    if (!hMem) return false;
-    void* ptr = GlobalLock(hMem);
-    if (!ptr) {
-        GlobalFree(hMem);
-        return false;
-    }
-    std::memcpy(ptr, data, size);
-    GlobalUnlock(hMem);
-    if (!SetClipboardData(format, hMem)) {
-        GlobalFree(hMem);
-        return false;
-    }
-    return true;
-}
-
-bool setClipboardDwordFormat(UINT format, DWORD value) noexcept {
-    return setClipboardBytesFormat(format, &value, sizeof(DWORD));
-}
-
-bool clipboardNonceMatchesLocked(UINT nonceFormat, uint64_t expectedNonce) noexcept {
-    if (nonceFormat == 0 || expectedNonce == 0 || !IsClipboardFormatAvailable(nonceFormat)) {
-        return false;
-    }
-    HANDLE hData = GetClipboardData(nonceFormat);
-    if (!hData) return false;
-    const SIZE_T sz = GlobalSize(hData);
-    if (sz < sizeof(uint64_t)) return false;
-    const void* ptr = GlobalLock(hData);
-    if (!ptr) return false;
-    uint64_t currentNonce = 0;
-    std::memcpy(&currentNonce, ptr, sizeof(uint64_t));
-    GlobalUnlock(hData);
-    return currentNonce == expectedNonce;
-}
-
-class ScopedInternalClipboardBypass final {
-public:
-    ScopedInternalClipboardBypass() noexcept {
-        tools3000::clipboard::ClipboardManager::instance().beginInternalClipboardBypass();
-    }
-    ~ScopedInternalClipboardBypass() noexcept {
-        tools3000::clipboard::ClipboardManager::instance().endInternalClipboardBypass(m_finalSeq);
-    }
-    void setFinalSequence(DWORD seq) noexcept {
-        m_finalSeq = seq;
-    }
-
-private:
-    DWORD m_finalSeq = 0;
-};
 
 bool isModifierVirtualKey(DWORD vk) noexcept {
     switch (vk) {
@@ -497,6 +417,7 @@ bool hasDuplicateTrigger(
         if (!candidate.id.empty() && existing.id == candidate.id) continue;
         if (existing.mode != candidate.mode) continue;
         if (existing.matchMode != candidate.matchMode) continue;
+        if (!rulesHaveScopeConflict(existing, candidate)) continue;
 
         const std::wstring existW = detail::utf8ToUtf16(existing.trigger);
         if (candidate.matchMode == MatchMode::Regex) {
@@ -559,6 +480,11 @@ bool validateRuleCandidate(const TextExpanderRule& rule, std::string& outError) 
             outError = "empty_external_script";
             return false;
         }
+    }
+
+    if (rule.appScopeMode != AppScopeMode::All && rule.apps.empty()) {
+        outError = "empty_scope_apps";
+        return false;
     }
     return true;
 }
@@ -802,6 +728,11 @@ nlohmann::json TextExpanderManager::upsertRule(const nlohmann::json& params) {
     if (!ruleFromJson(params, candidate)) {
         return {{"success", false}, {"error", "invalid_rule"}};
     }
+    if (candidate.appScopeMode == AppScopeMode::All) {
+        candidate.apps.clear();
+    } else {
+        candidate.apps = normalizeRuleApps(candidate.apps);
+    }
 
     std::string validationError;
     if (!validateRuleCandidate(candidate, validationError)) {
@@ -955,15 +886,16 @@ nlohmann::json TextExpanderManager::importRules(const nlohmann::json& params) {
             parsed.id = generateRuleId();
         }
 
-        // 若同 ID 或同触发词已存在则覆盖更新，否则追加
+        // 若同 ID 或同触发词且作用域冲突的规则已存在则覆盖更新，否则允许跨应用同触发词共存追加
         bool merged = false;
         const std::wstring parsedLower = detail::toLowerWide(detail::utf8ToUtf16(parsed.trigger));
         for (auto& existing : nextRules) {
             const bool sameId = existing.id == parsed.id;
-            const bool sameTrigger = existing.mode == parsed.mode &&
+            const bool sameTriggerConflict = existing.mode == parsed.mode &&
                 existing.matchMode == parsed.matchMode &&
+                rulesHaveScopeConflict(existing, parsed) &&
                 detail::toLowerWide(detail::utf8ToUtf16(existing.trigger)) == parsedLower;
-            if (sameId || sameTrigger) {
+            if (sameId || sameTriggerConflict) {
                 parsed.id = existing.id;
                 existing = parsed;
                 merged = true;
@@ -1131,7 +1063,17 @@ nlohmann::json TextExpanderManager::testRuleJson(const nlohmann::json& params) c
         };
     }
 
-    const auto match = TextExpanderMatcher::matchSampleInput(candidate, sampleW);
+    std::string activeProcessLower;
+    if (params.contains("activeProcess") && params["activeProcess"].is_string()) {
+        activeProcessLower = normalizeRuleAppName(params["activeProcess"].get<std::string>());
+    } else if (params.contains("process") && params["process"].is_string()) {
+        activeProcessLower = normalizeRuleAppName(params["process"].get<std::string>());
+    } else if (candidate.appScopeMode == AppScopeMode::Whitelist && !candidate.apps.empty()) {
+        // 沙箱试跑未显式指定进程时，对白名单规则自动代入其首个白名单应用，便于在编辑器内验证触发与脚本输出
+        activeProcessLower = candidate.apps.front();
+    }
+
+    const auto match = TextExpanderMatcher::matchSampleInput(candidate, sampleW, activeProcessLower);
     if (!match.has_value()) {
         return {
             {"success", true},
@@ -1315,6 +1257,14 @@ void TextExpanderManager::startRuntimeWorkers() {
     }
 
     if (!m_workerThread.joinable()) {
+        {
+            std::lock_guard jobLock(m_jobMutex);
+            if (!m_jobWakeEvent) {
+                m_jobWakeEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            } else {
+                ResetEvent(m_jobWakeEvent);
+            }
+        }
         m_workerRunning.store(true, std::memory_order_release);
         m_workerThread = std::thread([this]() { expansionWorkerLoop(); });
     }
@@ -1322,6 +1272,7 @@ void TextExpanderManager::startRuntimeWorkers() {
     m_lastCheckedHwnd = nullptr;
     m_lastCheckedPolicyEpoch = 0;
     m_lastHwndExcluded = false;
+    m_lastHwndExeLower.clear();
     m_lastKeyTickMs = 0;
     m_mouseClicked.store(false, std::memory_order_release);
     m_foregroundDirty.store(true, std::memory_order_release);
@@ -1357,12 +1308,18 @@ void TextExpanderManager::stopRuntimeWorkers() {
         subToUnsub = m_mouseActivitySubId;
         m_mouseActivitySubId = 0;
 
-        m_workerRunning.store(false, std::memory_order_release);
         {
             std::lock_guard jobLock(m_jobMutex);
+            m_workerRunning.store(false, std::memory_order_release);
             m_jobQueue.clear();
+            if (m_jobWakeEvent) {
+                SetEvent(m_jobWakeEvent);
+            }
         }
-        m_jobCv.notify_all();
+        const DWORD workerTid = m_workerThreadId.load(std::memory_order_acquire);
+        if (workerTid != 0) {
+            (void)PostThreadMessageW(workerTid, WM_NULL, 0, 0);
+        }
         if (m_workerThread.joinable()) {
             workerToJoin = std::move(m_workerThread);
         }
@@ -1373,6 +1330,19 @@ void TextExpanderManager::stopRuntimeWorkers() {
     }
     if (workerToJoin.joinable()) {
         workerToJoin.join();
+    }
+
+    HANDLE evToClose = nullptr;
+    {
+        std::lock_guard lifecycleLock(m_lifecycleMutex);
+        if (!m_workerThread.joinable()) {
+            std::lock_guard jobLock(m_jobMutex);
+            evToClose = m_jobWakeEvent;
+            m_jobWakeEvent = nullptr;
+        }
+    }
+    if (evToClose) {
+        CloseHandle(evToClose);
     }
 }
 
@@ -1404,21 +1374,32 @@ bool TextExpanderManager::isProcessExcluded(const std::string& lowerExeName) con
                lowerExeName) != m_settings.excludedProcesses.end();
 }
 
-bool TextExpanderManager::evaluateForegroundWindowExcluded(HWND fgHwnd) {
+bool TextExpanderManager::evaluateForegroundWindowPolicy(HWND fgHwnd, std::string& outExeLower) {
+    outExeLower.clear();
     if (!fgHwnd || !IsWindow(fgHwnd)) {
         return false;
     }
 
-    // 始终放行 Tools3000 自身进程，确保设置页“实时体验沙盒输入框”可直接试敲展开
     DWORD pid = 0;
     GetWindowThreadProcessId(fgHwnd, &pid);
+
+    const std::string exeName = tools3000::core::WinUtils::getProcessNameFromWindow(fgHwnd);
+    if (!exeName.empty()) {
+        outExeLower = normalizeRuleAppName(exeName);
+    }
+
+    // 始终放行 Tools3000 自身进程，确保设置页“实时体验沙盒输入框”可直接试敲展开
     if (pid == GetCurrentProcessId()) {
         return false;
     }
 
-    const std::string exeName = tools3000::core::WinUtils::getProcessNameFromWindow(fgHwnd);
-    if (exeName.empty()) return false;
-    return isProcessExcluded(toLowerAscii(exeName));
+    if (outExeLower.empty()) return false;
+    return isProcessExcluded(outExeLower);
+}
+
+bool TextExpanderManager::evaluateForegroundWindowExcluded(HWND fgHwnd) {
+    std::string ignoredExe;
+    return evaluateForegroundWindowPolicy(fgHwnd, ignoredExe);
 }
 
 bool TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
@@ -1436,6 +1417,8 @@ bool TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
     }
 
     // 2. 检测鼠标点击、窗口切换、或长时间打字停顿，及时清空旧缓冲防串词
+    //    同时仅查询一次前景进程名并缓存 m_lastHwndExeLower，零重复 Win32 查询！
+    //    全局敏感保护（11 个密码管理器/UAC）与全局 excludedProcesses 始终拥有最高一票否决权。
     const HWND fg = GetForegroundWindow();
     const uint64_t currentEpoch = m_policyEpoch.load(std::memory_order_acquire);
     const ULONGLONG nowTick = GetTickCount64();
@@ -1445,10 +1428,10 @@ bool TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
         resetBuffer = true;
         m_lastCheckedHwnd = fg;
         m_lastCheckedPolicyEpoch = currentEpoch;
-        m_lastHwndExcluded = evaluateForegroundWindowExcluded(fg);
+        m_lastHwndExcluded = evaluateForegroundWindowPolicy(fg, m_lastHwndExeLower);
     } else if (m_lastCheckedPolicyEpoch != currentEpoch) {
         m_lastCheckedPolicyEpoch = currentEpoch;
-        m_lastHwndExcluded = evaluateForegroundWindowExcluded(fg);
+        m_lastHwndExcluded = evaluateForegroundWindowPolicy(fg, m_lastHwndExeLower);
     }
 
     if (m_lastKeyTickMs != 0 && (nowTick - m_lastKeyTickMs) > kTypingIdleResetMs) {
@@ -1533,7 +1516,7 @@ bool TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
     {
         std::lock_guard lock(m_matcherMutex);
         for (int i = 0; i < translatedLen; ++i) {
-            match = m_matcher.pushChar(translated[i]);
+            match = m_matcher.pushChar(translated[i], m_lastHwndExeLower);
             if (match.has_value()) {
                 break;
             }
@@ -1574,40 +1557,218 @@ bool TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
         if (m_jobQueue.size() < kMaxPendingJobs) {
             m_jobQueue.push_back(std::move(job));
         }
+        if (m_jobWakeEvent) {
+            SetEvent(m_jobWakeEvent);
+        }
     }
-    m_jobCv.notify_one();
     return consumeDelimiter;
 }
 
-void TextExpanderManager::expansionWorkerLoop() {
-    while (m_workerRunning.load(std::memory_order_acquire)) {
-        ExpansionJob job;
-        {
-            std::unique_lock lock(m_jobMutex);
-            m_jobCv.wait(lock, [this]() {
-                return !m_workerRunning.load(std::memory_order_acquire) || !m_jobQueue.empty();
-            });
-            if (!m_workerRunning.load(std::memory_order_acquire)) {
-                break;
-            }
-            job = std::move(m_jobQueue.front());
-            m_jobQueue.pop_front();
-        }
+void TextExpanderManager::pumpWorkerMessagesFor(
+    DWORD durationMs, const std::function<bool()>& stopEarly) {
+    m_clipOwner.pumpMessagesFor(durationMs, stopEarly);
+}
 
-        executeExpansionJob(job);
+void TextExpanderManager::ensurePendingClipboardBypassActive() noexcept {
+    if (!m_pendingBypassActive) {
+        tools3000::clipboard::ClipboardManager::instance().beginInternalClipboardBypass();
+        m_pendingBypassActive = true;
     }
 }
 
-void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
-    // 1. 若触发分隔键已被钩子同步吞掉，仅需极短 4ms 确保触发词尾字符入队；否则让步 12ms 等待尾字符落地，再等待修饰键自然抬起
-    Sleep(job.delimiterConsumed ? 4 : 12);
-    waitModifiersReleased(120);
+void TextExpanderManager::releasePendingClipboardBypass(DWORD seqToSuppress) noexcept {
+    if (m_pendingBypassActive) {
+        m_pendingBypassActive = false;
+        tools3000::clipboard::ClipboardManager::instance().endInternalClipboardBypass(seqToSuppress);
+    }
+}
 
-    // 2. 按需捕获剪贴板快照（仅当模板或脚本显式引用剪贴板时提前抓取，避免无谓剪贴板竞争）
-    const bool needsClipboardInput = ruleNeedsClipboardInput(job.rule, job.replacementW);
+void TextExpanderManager::cancelPendingRestore(RestoreCancelReason reason) {
+    const bool wasActive = m_pendingRestore.schedule.active;
+    const uint64_t nowMs = GetTickCount64();
+    const std::string ruleId = m_pendingRestore.schedule.ruleId;
+    const bool consumed = m_pendingRestore.schedule.consumedByTarget;
+    const uint64_t consumeMs = m_pendingRestore.schedule.consumeLatencyMs();
+    const uint64_t restoreWaitMs = m_pendingRestore.schedule.elapsedSincePasteMs(nowMs);
+    const bool inherited = m_pendingRestore.schedule.hasInheritedOriginalSnapshot;
+    const DWORD expansionSeq = m_pendingRestore.expansionClipSeq;
+
+    m_pendingRestore.schedule.reset();
+    m_pendingRestore.originalSnapshot = ClipboardSnapshot{};
+    m_pendingRestore.expansionClipSeq = 0;
+    // 传入本轮展开写入时的 expansionSeq 而非 0，避免误抑制用户刚刚 Ctrl+C 产生的新剪贴板序列号
+    releasePendingClipboardBypass(expansionSeq);
+
+    if (wasActive) {
+        LOG_DEBUG("TextExpander clipboard restore finished: ruleId={} restored=false cancelReason={} consumed={} consumeMs={} restoreWaitMs={} inheritedSnapshot={}",
+                  ruleId, restoreCancelReasonName(reason), consumed, consumeMs, restoreWaitMs, inherited);
+    }
+}
+
+void TextExpanderManager::completePendingRestoreSuccess(DWORD restoredSeq, bool onExit) {
+    const uint64_t doneMs = GetTickCount64();
+    LOG_DEBUG("TextExpander clipboard restore completed: ruleId={} restored=true consumed={} consumeMs={} restoreWaitMs={} inheritedSnapshot={} restoredSeq={} onExit={}",
+              m_pendingRestore.schedule.ruleId,
+              m_pendingRestore.schedule.consumedByTarget,
+              m_pendingRestore.schedule.consumeLatencyMs(),
+              m_pendingRestore.schedule.elapsedSincePasteMs(doneMs),
+              m_pendingRestore.schedule.hasInheritedOriginalSnapshot,
+              restoredSeq,
+              onExit);
+    m_pendingRestore.schedule.reset();
+    m_pendingRestore.originalSnapshot = ClipboardSnapshot{};
+    m_pendingRestore.expansionClipSeq = 0;
+    releasePendingClipboardBypass(restoredSeq);
+}
+
+void TextExpanderManager::tryExecutePendingRestore() {
+    if (!m_pendingRestore.schedule.active) return;
+    if (m_clipOwner.isExternalOverwriteDetected()) {
+        cancelPendingRestore(RestoreCancelReason::ExternalClipboardOverwrite);
+        return;
+    }
+    if (m_clipOwner.isConsumedAfterPaste()) {
+        (void)m_pendingRestore.schedule.markConsumed(m_clipOwner.consumedAtTickMs());
+    }
+    if (!m_pendingRestore.schedule.isReadyToRestore(GetTickCount64())) return;
+
+    DWORD restoredSeq = 0;
+    bool postponed = false;
+    bool nonceMismatch = false;
+    bool externalOverwrite = false;
+    const bool ok = m_clipOwner.restoreSnapshotIfNonceMatches(
+        m_pendingRestore.originalSnapshot, m_pendingRestore.schedule.nonce,
+        /*postponeOnFreshConsume=*/true, restoredSeq, &postponed, &nonceMismatch, &externalOverwrite);
+
+    if (postponed) {
+        if (m_clipOwner.isConsumedAfterPaste()) {
+            (void)m_pendingRestore.schedule.markConsumed(m_clipOwner.consumedAtTickMs());
+        }
+        return;
+    }
+    if (externalOverwrite) { cancelPendingRestore(RestoreCancelReason::ExternalClipboardOverwrite); return; }
+    if (nonceMismatch) { cancelPendingRestore(RestoreCancelReason::NonceMismatchAtRestore); return; }
+    if (!ok) { cancelPendingRestore(RestoreCancelReason::RestoreWriteFailed); return; }
+    completePendingRestoreSuccess(restoredSeq, false);
+}
+
+void TextExpanderManager::finalizePendingRestoreOnWorkerExit() {
+    m_clipOwner.pumpPendingMessagesNow();
+    if (!m_pendingRestore.schedule.active) {
+        if (m_clipOwner.hasDeferredPayload()) (void)m_clipOwner.materializeDeferredIfOwned();
+        releasePendingClipboardBypass(0);
+        return;
+    }
+    if (m_clipOwner.isExternalOverwriteDetected()) {
+        cancelPendingRestore(RestoreCancelReason::ExternalClipboardOverwrite);
+        return;
+    }
+    DWORD restoredSeq = 0;
+    bool nonceMismatch = false;
+    bool externalOverwrite = false;
+    if (m_clipOwner.restoreSnapshotIfNonceMatches(
+            m_pendingRestore.originalSnapshot, m_pendingRestore.schedule.nonce,
+            /*postponeOnFreshConsume=*/false, restoredSeq, nullptr, &nonceMismatch, &externalOverwrite)) {
+        completePendingRestoreSuccess(restoredSeq, true);
+        return;
+    }
+    if (m_clipOwner.hasDeferredPayload()) (void)m_clipOwner.materializeDeferredIfOwned();
+    cancelPendingRestore(externalOverwrite ? RestoreCancelReason::ExternalClipboardOverwrite
+                         : (nonceMismatch ? RestoreCancelReason::NonceMismatchAtRestore
+                                          : RestoreCancelReason::WorkerStopping));
+}
+
+void TextExpanderManager::expansionWorkerLoop() {
+    m_workerThreadId.store(GetCurrentThreadId(), std::memory_order_release);
+    if (!m_clipOwner.create()) {
+        LOG_WARN("TextExpander: failed to create HWND_MESSAGE clipboard owner (err={})", GetLastError());
+    }
+
+    while (m_workerRunning.load(std::memory_order_acquire)) {
+        m_clipOwner.pumpPendingMessagesNow();
+        if (m_pendingRestore.schedule.active) tryExecutePendingRestore();
+
+        ExpansionJob job;
+        bool hasJob = false;
+        HANDLE wakeHandle = nullptr;
+        {
+            std::lock_guard lock(m_jobMutex);
+            if (!m_workerRunning.load(std::memory_order_acquire)) break;
+            if (!m_jobQueue.empty()) {
+                job = std::move(m_jobQueue.front());
+                m_jobQueue.pop_front();
+                hasJob = true;
+            } else {
+                wakeHandle = m_jobWakeEvent;
+                if (wakeHandle) ResetEvent(wakeHandle);
+            }
+        }
+        if (hasJob) {
+            executeExpansionJob(job);
+            continue;
+        }
+
+        DWORD timeoutMs = INFINITE;
+        if (m_pendingRestore.schedule.active) {
+            const uint64_t rem = m_pendingRestore.schedule.remainingWaitMs(GetTickCount64());
+            if (rem == 0u) continue;
+            timeoutMs = static_cast<DWORD>((std::min<uint64_t>)(rem, 60000u));
+        }
+        if (wakeHandle) {
+            (void)MsgWaitForMultipleObjectsEx(1, &wakeHandle, timeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        } else {
+            (void)MsgWaitForMultipleObjectsEx(
+                0, nullptr, (timeoutMs == INFINITE) ? 50u : timeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+    }
+
+    finalizePendingRestoreOnWorkerExit();
+    m_clipOwner.destroy();
+    m_workerThreadId.store(0, std::memory_order_release);
+}
+
+void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
+    auto pumpWaitFn = [this](DWORD ms) { pumpWorkerMessagesFor(ms); };
+
+    m_clipOwner.pumpPendingMessagesNow();
+    if (m_pendingRestore.schedule.active && m_clipOwner.isExternalOverwriteDetected()) {
+        cancelPendingRestore(RestoreCancelReason::ExternalClipboardOverwrite);
+    }
+
+    // 1. 若触发分隔键已被钩子同步吞掉，仅需极短 4ms 确保触发词尾字符入队；否则让步 12ms 等待尾字符落地，再等待修饰键自然抬起
+    pumpWorkerMessagesFor(job.delimiterConsumed ? 4u : 12u);
+    waitModifiersReleased(120u, pumpWaitFn);
+
+    // 2. 原始用户剪贴板快照获取（连发短语时直接继承挂起中的最原始快照 S0，严防误捕第 1 条短语）
     ClipboardSnapshot originalSnapshot{};
-    if (needsClipboardInput) {
+    bool inheritedOriginalSnapshot = false;
+    auto acquireOrInheritOriginalSnapshot = [&]() -> bool {
+        if (originalSnapshot.captured) {
+            return true;
+        }
+        if (m_pendingRestore.schedule.active) {
+            m_clipOwner.pumpPendingMessagesNow();
+            const bool prevNonceValid =
+                !m_clipOwner.isExternalOverwriteDetected() &&
+                m_clipOwner.probeNonceMatches(m_pendingRestore.schedule.nonce);
+            if (PendingRestoreSchedule::shouldInheritOriginalSnapshot(
+                    m_pendingRestore.schedule.active, prevNonceValid)) {
+                originalSnapshot = m_pendingRestore.originalSnapshot;
+                inheritedOriginalSnapshot = true;
+                return originalSnapshot.captured;
+            }
+            cancelPendingRestore(
+                m_clipOwner.isExternalOverwriteDetected()
+                    ? RestoreCancelReason::ExternalClipboardOverwrite
+                    : RestoreCancelReason::NonceMismatchAtRestore);
+        }
         originalSnapshot = captureClipboardSnapshot();
+        return originalSnapshot.captured;
+    };
+
+    const bool needsClipboardInput = ruleNeedsClipboardInput(job.rule, job.replacementW);
+    if (needsClipboardInput) {
+        (void)acquireOrInheritOriginalSnapshot();
     }
 
     // 3. 事务前置求值：先完成动态宏或 Lua/外部脚本求值并确认成功非空，再执行任何退格与粘贴，
@@ -1646,7 +1807,14 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
         }
     }
 
-    // 4. 仅在实际按键/剪贴板投递临界区挂起键盘观察，避免长脚本执行期阻塞无关键盘缓冲
+    // 4. 仅在实际按键/粘贴投递临界区挂起键盘观察，还原等待彻底解耦到工作线程异步消息循环
+    bool usedClipboardPath = false;
+    bool useDelayedRendering = false;
+    bool shouldArmPendingRestore = false;
+    uint64_t expansionNonce = 0;
+    uint64_t pasteDispatchedMs = 0;
+    DWORD expansionClipSeq = 0;
+
     {
         struct ExpandingGuard {
             std::atomic<bool>& flag;
@@ -1658,53 +1826,142 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
             }
         } guard(m_expanding);
 
-        // 双路径无痕投递（方案 A：纯 ASCII 短串零剪贴板直注；中文/长文本/多行采用全格式无损快照 + Nonce 指纹还原）
+        // 双路径无痕投递（方案 A：纯 ASCII 短串零剪贴板直注；中文/长文本/多行采用真实 HWND_MESSAGE 延迟渲染握手 + 异步无损还原）
         if (TextExpanderMatcher::isFastDirectUnicodeCandidate(expanded.text)) {
-            sendDirectUnicodeExpansion(job.eraseCount, expanded.text, expanded.moveLeftSteps);
+            sendDirectUnicodeExpansion(job.eraseCount, expanded.text, expanded.moveLeftSteps, pumpWaitFn);
+            LOG_DEBUG(
+                "TextExpander delivered: ruleId={} delivery=direct eraseCount={} moveLeft={} chars={}",
+                job.ruleId, job.eraseCount, expanded.moveLeftSteps, expanded.text.size());
         } else {
-            if (!originalSnapshot.captured && job.restoreClipboard) {
-                originalSnapshot = captureClipboardSnapshot();
+            usedClipboardPath = true;
+            if (job.restoreClipboard) {
+                if (inheritedOriginalSnapshot) {
+                    // 若脚本/模板求值耗时期间用户已按 Ctrl+C 覆盖剪贴板，放弃旧 S0 并重新捕获用户最新剪贴板
+                    m_clipOwner.pumpPendingMessagesNow();
+                    if (m_clipOwner.isExternalOverwriteDetected() ||
+                        (m_pendingRestore.schedule.active &&
+                         !m_clipOwner.probeNonceMatches(m_pendingRestore.schedule.nonce))) {
+                        cancelPendingRestore(
+                            m_clipOwner.isExternalOverwriteDetected()
+                                ? RestoreCancelReason::ExternalClipboardOverwrite
+                                : RestoreCancelReason::NonceMismatchAtRestore);
+                        originalSnapshot = ClipboardSnapshot{};
+                        inheritedOriginalSnapshot = false;
+                    }
+                }
+                (void)acquireOrInheritOriginalSnapshot();
+            } else if (m_pendingRestore.schedule.active) {
+                cancelPendingRestore(RestoreCancelReason::SupersededByNewExpansion);
             }
 
-            ScopedInternalClipboardBypass internalBypass;
-            const uint64_t expansionNonce = g_textExpanderClipboardNonce.fetch_add(1, std::memory_order_acq_rel) + 1;
-            const bool wroteClip = writeExpansionToClipboardWithNonce(expanded.text, expansionNonce);
+            useDelayedRendering = job.restoreClipboard && originalSnapshot.captured && m_clipOwner.isValid();
+            expansionNonce = g_textExpanderClipboardNonce.fetch_add(1, std::memory_order_acq_rel) + 1;
+
+            bool openedEphemeralBypass = false;
+            if (useDelayedRendering) {
+                ensurePendingClipboardBypassActive();
+            } else {
+                tools3000::clipboard::ClipboardManager::instance().beginInternalClipboardBypass();
+                openedEphemeralBypass = true;
+            }
+
+            bool wroteClip = false;
+            if (m_clipOwner.isValid()) {
+                wroteClip = m_clipOwner.writeUnicodeWithNonce(
+                    expanded.text, expansionNonce, useDelayedRendering, &expansionClipSeq);
+            } else {
+                wroteClip = writeExpansionToClipboardWithNonce(expanded.text, expansionNonce);
+                if (wroteClip) {
+                    expansionClipSeq = GetClipboardSequenceNumber();
+                }
+            }
+
+            if (openedEphemeralBypass) {
+                tools3000::clipboard::ClipboardManager::instance().endInternalClipboardBypass(expansionClipSeq);
+            }
+
             if (wroteClip) {
                 if (job.eraseCount > 0) {
                     sendBackspaces(job.eraseCount);
-                    Sleep(14);
-                }
-                sendPasteShortcutForWindow(job.targetFgHwnd);
-                if (expanded.moveLeftSteps > 0) {
-                    Sleep(18);
-                    sendLeftArrows(expanded.moveLeftSteps);
+                    const uint32_t postBackspaceMs = computePostBackspaceDelayMs(job.eraseCount);
+                    if (postBackspaceMs > 0) {
+                        pumpWorkerMessagesFor(postBackspaceMs);
+                    }
                 }
 
-                if (job.restoreClipboard && originalSnapshot.captured) {
-                    {
-                        std::unique_lock lock(m_jobMutex);
-                        m_jobCv.wait_for(
-                            lock,
-                            std::chrono::milliseconds(kRestoreClipboardDelayMs),
-                            [this]() { return !m_workerRunning.load(std::memory_order_acquire); });
+                sendPasteShortcutForWindow(
+                    job.targetFgHwnd,
+                    pumpWaitFn,
+                    [this, &pasteDispatchedMs]() {
+                        pasteDispatchedMs = GetTickCount64();
+                        m_clipOwner.markPasteDispatched(pasteDispatchedMs);
+                    });
+                if (pasteDispatchedMs == 0) {
+                    pasteDispatchedMs = GetTickCount64();
+                    m_clipOwner.markPasteDispatched(pasteDispatchedMs);
+                }
+
+                if (expanded.moveLeftSteps > 0) {
+                    if (useDelayedRendering) {
+                        pumpWorkerMessagesFor(kCursorLeftMaxWaitForConsumeMs, [this]() {
+                            return !m_workerRunning.load(std::memory_order_acquire) ||
+                                   m_clipOwner.isConsumedAfterPaste() ||
+                                   m_clipOwner.isExternalOverwriteDetected();
+                        });
                     }
                     if (m_workerRunning.load(std::memory_order_acquire)) {
-                        DWORD restoredSeq = 0;
-                        if (restoreClipboardSnapshotIfNonceMatches(originalSnapshot, expansionNonce, restoredSeq)) {
-                            internalBypass.setFinalSequence(restoredSeq);
-                        }
+                        pumpWorkerMessagesFor(kCursorLeftPostConsumeSettleMs, [this]() {
+                            return !m_workerRunning.load(std::memory_order_acquire);
+                        });
+                        sendLeftArrows(expanded.moveLeftSteps);
                     }
+                } else if (useDelayedRendering) {
+                    m_clipOwner.pumpPendingMessagesNow();
                 }
+
+                shouldArmPendingRestore = useDelayedRendering;
             } else {
+                if (useDelayedRendering && !m_pendingRestore.schedule.active) {
+                    releasePendingClipboardBypass(0);
+                }
                 LOG_WARN("TextExpander clipboard locked during paste; falling back to Unicode input");
-                sendDirectUnicodeExpansion(job.eraseCount, expanded.text, expanded.moveLeftSteps);
+                sendDirectUnicodeExpansion(job.eraseCount, expanded.text, expanded.moveLeftSteps, pumpWaitFn);
             }
         }
     }
 
-    // 5. 递增规则命中计数并持久化通知前端（位于后台异步工作线程，绝不在键盘钩子内执行）
+    // 5. 登记异步延迟还原调度状态并输出可观测性日志（此时 m_expanding 已释放，绝不阻塞后续连续输入）
+    if (usedClipboardPath && shouldArmPendingRestore) {
+        if (m_clipOwner.isExternalOverwriteDetected()) {
+            m_pendingRestore.originalSnapshot = ClipboardSnapshot{};
+            m_pendingRestore.schedule.reset();
+            m_pendingRestore.expansionClipSeq = expansionClipSeq;
+            releasePendingClipboardBypass(expansionClipSeq);
+            LOG_DEBUG("TextExpander delivered: ruleId={} delivery=clipboard delayedRender=true inheritedSnapshot={} eraseCount={} moveLeft={} consumed={} consumeMs=0 restoreScheduled=false cancelReason={}",
+                      job.ruleId, inheritedOriginalSnapshot, job.eraseCount, expanded.moveLeftSteps,
+                      m_clipOwner.isConsumedAfterPaste(),
+                      restoreCancelReasonName(RestoreCancelReason::ExternalClipboardOverwrite));
+        } else {
+            const bool consumedNow = m_clipOwner.isConsumedAfterPaste();
+            m_pendingRestore.originalSnapshot = std::move(originalSnapshot);
+            m_pendingRestore.expansionClipSeq = expansionClipSeq;
+            m_pendingRestore.schedule.arm(
+                job.ruleId, expansionNonce, pasteDispatchedMs,
+                consumedNow, consumedNow ? m_clipOwner.consumedAtTickMs() : 0u, inheritedOriginalSnapshot);
+            LOG_DEBUG("TextExpander delivered: ruleId={} delivery=clipboard delayedRender=true inheritedSnapshot={} eraseCount={} moveLeft={} consumed={} consumeMs={} prePasteRendered={} restoreScheduled=true",
+                      job.ruleId, inheritedOriginalSnapshot, job.eraseCount, expanded.moveLeftSteps,
+                      consumedNow, m_pendingRestore.schedule.consumeLatencyMs(), m_clipOwner.wasRenderedBeforePaste());
+        }
+    } else if (usedClipboardPath) {
+        LOG_DEBUG("TextExpander delivered: ruleId={} delivery=clipboard delayedRender=false inheritedSnapshot={} eraseCount={} moveLeft={} consumed=false consumeMs=0 restoreScheduled=false",
+                  job.ruleId, inheritedOriginalSnapshot, job.eraseCount, expanded.moveLeftSteps);
+    }
+
+    // 6. 递增规则命中计数并持久化通知前端（前后泵消息，避免写盘抖动影响目标应用 WM_RENDERFORMAT 响应）
+    m_clipOwner.pumpPendingMessagesNow();
     tools3000::core::StatsManager::instance().recordFeatureUsage("use_te");
     recordRuleHitAndNotify(job.ruleId);
+    m_clipOwner.pumpPendingMessagesNow();
 }
 
 void TextExpanderManager::recordRuleHitAndNotify(const std::string& ruleId) {
@@ -1796,7 +2053,7 @@ TextExpanderManager::ClipboardSnapshot TextExpanderManager::captureClipboardSnap
         return snap;
     }
 
-    const auto& fmt = PrivateClipboardFormats::get();
+    const auto& fmt = detail::PrivateClipboardFormats::get();
     const int totalFormats = CountClipboardFormats();
     if (totalFormats <= 0) {
         snap.captured = true;
@@ -1874,8 +2131,13 @@ TextExpanderManager::ClipboardSnapshot TextExpanderManager::captureClipboardSnap
 }
 
 bool TextExpanderManager::writeExpansionToClipboardWithNonce(const std::wstring& text, uint64_t nonce) {
+    detail::TemporaryClipboardOwner tempOwner;
+    if (!tempOwner) {
+        return false;
+    }
+
     tools3000::core::ScopedClipboardSession clipSession;
-    if (!clipSession.open(nullptr, 15, 10)) {
+    if (!clipSession.open(tempOwner.hwnd(), 15, 10)) {
         return false;
     }
 
@@ -1884,17 +2146,17 @@ bool TextExpanderManager::writeExpansionToClipboardWithNonce(const std::wstring&
     }
 
     const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    if (!setClipboardBytesFormat(CF_UNICODETEXT, text.c_str(), bytes)) {
+    if (!detail::setClipboardBytesFormat(CF_UNICODETEXT, text.c_str(), bytes)) {
         return false;
     }
 
     // 写入全部三项 Windows 官方隐私排除标记（防止系统 Win+V 录入临时短语）与唯一 Nonce 指纹
-    const auto& fmt = PrivateClipboardFormats::get();
-    (void)setClipboardDwordFormat(fmt.excludeMonitor, 1u);
-    (void)setClipboardDwordFormat(fmt.canIncludeHistory, 0u);
-    (void)setClipboardDwordFormat(fmt.viewerIgnore, 0u);
+    const auto& fmt = detail::PrivateClipboardFormats::get();
+    (void)detail::setClipboardDwordFormat(fmt.excludeMonitor, 1u);
+    (void)detail::setClipboardDwordFormat(fmt.canIncludeHistory, 0u);
+    (void)detail::setClipboardDwordFormat(fmt.viewerIgnore, 0u);
     if (fmt.textExpanderNonce != 0 && nonce != 0) {
-        (void)setClipboardBytesFormat(fmt.textExpanderNonce, &nonce, sizeof(nonce));
+        (void)detail::setClipboardBytesFormat(fmt.textExpanderNonce, &nonce, sizeof(nonce));
     }
     return true;
 }
@@ -1908,17 +2170,22 @@ bool TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(
         return false;
     }
 
+    detail::TemporaryClipboardOwner tempOwner;
+    if (!tempOwner) {
+        return false;
+    }
+
     // 稳健重试预算（最多 25 次 * 15ms = 375ms），防止目标软件刚完成 Ctrl+V 短暂持锁导致静默放弃还原
     bool restored = false;
     {
         tools3000::core::ScopedClipboardSession clipSession;
-        if (!clipSession.open(nullptr, 25, 15)) {
+        if (!clipSession.open(tempOwner.hwnd(), 25, 15)) {
             LOG_WARN("TextExpander: failed to reopen clipboard for lossless snapshot restore");
             return false;
         }
 
-        const auto& fmt = PrivateClipboardFormats::get();
-        if (!clipboardNonceMatchesLocked(fmt.textExpanderNonce, expectedNonce)) {
+        const auto& fmt = detail::PrivateClipboardFormats::get();
+        if (!detail::clipboardNonceMatchesLocked(fmt.textExpanderNonce, expectedNonce)) {
             // 用户在粘贴等待窗口期内主动执行了新的 Ctrl+C：绝不覆盖用户新复制的内容
             LOG_DEBUG("TextExpander: skipped clipboard restore because user updated clipboard during paste window");
             return false;
@@ -1929,23 +2196,7 @@ bool TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(
             return false;
         }
 
-        if (snapshot.wasEmpty) {
-            restored = true;
-        } else {
-            size_t restoredFormats = 0;
-            for (const auto& blob : snapshot.blobs) {
-                if (setClipboardBytesFormat(blob.format, blob.bytes.data(), blob.bytes.size())) {
-                    ++restoredFormats;
-                }
-            }
-            if (restoredFormats == 0 && !snapshot.plainText.empty()) {
-                const size_t bytes = (snapshot.plainText.size() + 1) * sizeof(wchar_t);
-                if (setClipboardBytesFormat(CF_UNICODETEXT, snapshot.plainText.c_str(), bytes)) {
-                    ++restoredFormats;
-                }
-            }
-            restored = (restoredFormats > 0);
-        }
+        restored = detail::writeSnapshotContentsLocked(snapshot);
     }
 
     if (restored) {
@@ -1955,7 +2206,9 @@ bool TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(
     return restored;
 }
 
-void TextExpanderManager::waitModifiersReleased(DWORD maxWaitMs) {
+void TextExpanderManager::waitModifiersReleased(
+    DWORD maxWaitMs,
+    const std::function<void(DWORD)>& waitFn) {
     const ULONGLONG deadline = GetTickCount64() + maxWaitMs;
     while (GetTickCount64() < deadline) {
         const bool anyMod =
@@ -1965,7 +2218,11 @@ void TextExpanderManager::waitModifiersReleased(DWORD maxWaitMs) {
         if (!anyMod) {
             return;
         }
-        Sleep(10);
+        if (waitFn) {
+            waitFn(10u);
+        } else {
+            Sleep(10u);
+        }
     }
 
     // 若超时仍按住 Shift（如用户敲大写触发词未及时抬手），发送防误触 KeyUp 保护
@@ -1991,13 +2248,23 @@ void TextExpanderManager::sendBackspaces(size_t count) {
 void TextExpanderManager::sendDirectUnicodeExpansion(
     size_t backspaces,
     std::wstring_view text,
-    size_t moveLeftSteps) {
+    size_t moveLeftSteps,
+    const std::function<void(DWORD)>& waitFn) {
+    auto waitStep = [&](DWORD ms) {
+        if (ms == 0u) return;
+        if (waitFn) {
+            waitFn(ms);
+        } else {
+            Sleep(ms);
+        }
+    };
+
     // 分阶段投递，严禁将 VK_BACK 与 KEYEVENTF_UNICODE 混入同一次 SendInput 零间隔砸出，
     // 根治 Win10/Electron/浏览器输入框吞退格与字符乱序问题。
-    // 阶段 1：先发送全部退格并短暂让步 12ms，待目标控件完成删字与选区刷新
+    // 阶段 1：先发送全部退格并按退格数自适应让步，待目标控件完成删字与选区刷新
     if (backspaces > 0) {
         sendBackspaces(backspaces);
-        Sleep(12);
+        waitStep(computePostBackspaceDelayMs(backspaces));
     }
 
     // 阶段 2：独立构建并发送展开正文
@@ -2022,12 +2289,24 @@ void TextExpanderManager::sendDirectUnicodeExpansion(
 
     // 阶段 3：短暂让步 8ms 后独立发送 {{cursor}} 左移方向键
     if (moveLeftSteps > 0) {
-        Sleep(8);
+        waitStep(8u);
         sendLeftArrows(moveLeftSteps);
     }
 }
 
-void TextExpanderManager::sendPasteShortcutForWindow(HWND targetFgHwnd) {
+void TextExpanderManager::sendPasteShortcutForWindow(
+    HWND targetFgHwnd,
+    const std::function<void(DWORD)>& waitFn,
+    const std::function<void()>& onBeforeMainKey) {
+    auto waitStep = [&](DWORD ms) {
+        if (ms == 0u) return;
+        if (waitFn) {
+            waitFn(ms);
+        } else {
+            Sleep(ms);
+        }
+    };
+
     using tools3000::clipboard::TerminalPasteKind;
     TerminalPasteKind termKind = TerminalPasteKind::NotTerminal;
     HWND hwnd = (targetFgHwnd && IsWindow(targetFgHwnd)) ? targetFgHwnd : GetForegroundWindow();
@@ -2045,33 +2324,36 @@ void TextExpanderManager::sendPasteShortcutForWindow(HWND targetFgHwnd) {
         termKind = tools3000::clipboard::classifyTerminalPasteTarget(clsView, exeLower);
     }
 
+    auto dispatchStagedCombo = [&](std::initializer_list<INPUT> modsDown,
+                                   WORD mainVk,
+                                   bool mainExtended,
+                                   std::initializer_list<INPUT> modsUp) {
+        std::vector<INPUT> down(modsDown);
+        SendInput(static_cast<UINT>(down.size()), down.data(), sizeof(INPUT));
+        waitStep(kPasteKeyStageDelayMs);
+        if (onBeforeMainKey) onBeforeMainKey();
+        INPUT mainKey[2] = {makeVkInput(mainVk, false, mainExtended), makeVkInput(mainVk, true, mainExtended)};
+        SendInput(2, mainKey, sizeof(INPUT));
+        waitStep(kPasteKeyStageDelayMs);
+        std::vector<INPUT> up(modsUp);
+        SendInput(static_cast<UINT>(up.size()), up.data(), sizeof(INPUT));
+    };
+
     if (termKind == TerminalPasteKind::ModernCtrlShiftV) {
-        INPUT inputs[6]{};
-        inputs[0] = makeVkInput(VK_CONTROL, false);
-        inputs[1] = makeVkInput(VK_SHIFT, false);
-        inputs[2] = makeVkInput('V', false);
-        inputs[3] = makeVkInput('V', true);
-        inputs[4] = makeVkInput(VK_SHIFT, true);
-        inputs[5] = makeVkInput(VK_CONTROL, true);
-        SendInput(6, inputs, sizeof(INPUT));
+        dispatchStagedCombo({makeVkInput(VK_LCONTROL, false), makeVkInput(VK_LSHIFT, false)},
+                            'V', false,
+                            {makeVkInput(VK_LSHIFT, true), makeVkInput(VK_LCONTROL, true)});
         return;
     }
     if (termKind == TerminalPasteKind::ShiftInsert) {
-        INPUT inputs[4]{};
-        inputs[0] = makeVkInput(VK_SHIFT, false);
-        inputs[1] = makeVkInput(VK_INSERT, false, true);
-        inputs[2] = makeVkInput(VK_INSERT, true, true);
-        inputs[3] = makeVkInput(VK_SHIFT, true);
-        SendInput(4, inputs, sizeof(INPUT));
+        dispatchStagedCombo({makeVkInput(VK_LSHIFT, false)},
+                            VK_INSERT, true,
+                            {makeVkInput(VK_LSHIFT, true)});
         return;
     }
-
-    INPUT inputs[4]{};
-    inputs[0] = makeVkInput(VK_CONTROL, false);
-    inputs[1] = makeVkInput('V', false);
-    inputs[2] = makeVkInput('V', true);
-    inputs[3] = makeVkInput(VK_CONTROL, true);
-    SendInput(4, inputs, sizeof(INPUT));
+    dispatchStagedCombo({makeVkInput(VK_LCONTROL, false)},
+                        'V', false,
+                        {makeVkInput(VK_LCONTROL, true)});
 }
 
 void TextExpanderManager::sendLeftArrows(size_t count) {

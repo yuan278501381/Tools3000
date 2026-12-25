@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander 檔案管理器",
     "quickLookAdapterOneCommanderHint": "在 OneCommander 中選取檔案按空白鍵快速預覽（重新命名或篩選輸入時自動放行空白鍵）",
     "quickLookAdapterArke": "Arke 檔案管理員",
-    "quickLookAdapterArkeHint": "在 Arke 中選取檔案按空白鍵快速預覽（透過 Arke 官方整合介面，輸入狀態自動放行）"
+    "quickLookAdapterArkeHint": "在 Arke 中選取檔案按空白鍵快速預覽（透過 Arke 官方整合介面，輸入狀態自動放行）",
+    "quickLookAdapterXyplorer": "XYplorer 檔案管理員",
+    "quickLookAdapterXyplorerHint": "在 XYplorer 中選取檔案按空白鍵快速預覽（透過官方 WM_COPYDATA 零剪貼簿協議，輸入狀態自動放行）"
   },
   "capture": {
     "title": "擷圖工具設定",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "靜音目前應用程式",
         "desc": "在螢幕右邊緣向左滑動，一鍵靜音或恢復目前應用程式音量"
+      },
+      "toggleDesktopIcons": {
+        "name": "切換桌面圖示",
+        "desc": "在 Windows 桌面空白處左鍵雙擊，一鍵隱藏或顯示桌面圖示"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "雙擊空白處顯示桌面",
+        "desc": "在 Windows 工作列空白處左鍵雙擊，一鍵最小化或還原全部視窗"
       }
     },
     "triggerEdgeLeftWheel": "螢幕左邊緣 + 滾輪",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "關閉分頁手勢策略",
     "closeTabFallbackPolicyDesc": "預設僅透傳 Ctrl+W 保障多分頁應用程式安全不誤關整個視窗；選擇「智慧關閉」後，非多分頁一般視窗將直接關閉視窗，單一應用程式例外也可在「應用規則」中單獨覆寫",
     "closeTabPolicyPassthrough": "僅關閉分頁 (Ctrl+W)",
-    "closeTabPolicySmartClose": "智慧關閉 (非多分頁直關視窗)"
+    "closeTabPolicySmartClose": "智慧關閉 (非多分頁直關視窗)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "左鍵雙擊空白處"
+    }
   },
   "hotcorner": {
     "title": "觸發角與貼邊",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "顯示開始功能表",
       "scrollToTop": "回到頂部",
       "scrollToBottom": "捲動到底部",
-      "disableGesturesForCurrentApp": "將目前應用程式加入手勢勿擾"
+      "disableGesturesForCurrentApp": "將目前應用程式加入手勢勿擾",
+      "toggleDesktopIcons": "切換桌面圖示"
     },
     "hotkeyHintSingleKey": "支援單一按鍵（如 Delete、Backspace、Enter）及任意組合鍵",
     "programRunMode": "執行模式",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "智慧高對比",
     "appearanceSection": "鍵帽視覺外觀與配色",
     "quickToggleShortcut": "快速開啟或關閉按鍵回顯快捷鍵",
-    "quickToggleShortcutDesc": "在錄課或簡報中途一鍵切換螢幕按鍵回顯狀態"
+    "quickToggleShortcutDesc": "在錄課或簡報中途一鍵切換螢幕按鍵回顯狀態",
+    "posTopLeftShort": "左上角",
+    "posTopCenterShort": "頂部置中",
+    "posTopRightShort": "右上角",
+    "posMiddleLeft": "左側置中",
+    "posCenter": "螢幕正中",
+    "posMiddleRight": "右側置中",
+    "posBottomLeftShort": "左下角",
+    "posBottomCenterShort": "底部置中",
+    "posBottomRightShort": "右下角",
+    "stageTitle9Grid": "按鍵回顯 3×3 九宮格即時定位工作台",
+    "stageSubtitle9Grid": "點擊迷你螢幕中任意九宮格錨點即刻重定位並在桌面觸發即時按鍵預覽；支援水平與垂直像素偏移微調及 Alt+拖曳自由停靠",
+    "offsetXLabel": "水平偏移",
+    "offsetYLabel": "垂直偏移",
+    "resetOffset": "偏移歸零",
+    "offsetBadge": "偏移：{{x}}, {{y}} px",
+    "customDragBadge": "自訂拖曳 ({{x}}, {{y}})",
+    "snapBackToGrid": "吸附回九宮格",
+    "dragTip": "提示：按鍵膠囊顯示時按住 Alt + 滑鼠左鍵可直接拖曳至桌面任意位置",
+    "positionSwitchedLive": "已定位至「{{position}}」並觸發桌面即時預覽",
+    "offsetUpdatedLive": "已將按鍵回顯偏移更新為 ({{x}}, {{y}}) px",
+    "offsetResetLive": "已將按鍵回顯偏移歸零",
+    "animOptSlide": "阻尼滑入",
+    "animOptPop": "氣泡彈出",
+    "animOptFade": "柔和淡入",
+    "animOptNone": "無動效"
   },
   "quicklook": {
     "emptyTitle": "在檔案總管中選取檔案並按空白鍵",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "隱藏預覽面板",
     "tipEnableMinimalMode": "開啟簡潔模式（僅保留搜尋與清單）",
     "tipDisableMinimalMode": "退出簡潔模式（恢復完整工具列）",
-    "actionPinToScreen": "螢幕貼圖"
+    "actionPinToScreen": "螢幕貼圖",
+    "modeCenter": "螢幕置中",
+    "posModeDesc": "跟隨游標彈出、螢幕置中、記住上次拖曳位置或固定絕對座標",
+    "popupWidthTitle": "面板彈出寬度",
+    "popupWidthDesc": "設定歷史剪貼簿彈窗寬度（380~2400 px），修改後立即生效",
+    "popupHeightTitle": "面板彈出高度",
+    "popupHeightDesc": "設定歷史剪貼簿彈窗高度（360~1600 px），修改後立即生效",
+    "lockSizeAndBoundsTitle": "固定彈窗尺寸（固定模式同步鎖位置）",
+    "lockSizeAndBoundsDesc": "保持彈窗寬高嚴格固定，防止誤拉縮放或切欄變寬；固定座標模式下同時禁止拖移位置"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪貼簿歷史",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "支援手寫任意天數偏移，例如 {{example}}",
     "sampleDateLabel": "目前日期",
     "sampleNowLabel": "目前日期與時間",
-    "sampleThxLabel": "快速致謝"
+    "sampleThxLabel": "快速致謝",
+    "appScopeAddedToast": "已新增生效應用程式：{{apps}}",
+    "appScopeAlreadyAddedToast": "這些應用程式已在清單中",
+    "appScopeBadgeExcludeMany": "排除 {{count}} 個應用程式",
+    "appScopeBadgeExcludeOne": "排除 {{app}}",
+    "appScopeBadgeOnlyMany": "僅 {{count}} 個應用程式",
+    "appScopeBadgeOnlyOne": "僅 {{app}}",
+    "appScopeBlacklist": "排除指定應用程式",
+    "appScopeBlacklistTip": "於已列出的應用程式中暫停此短語；全域密碼管理器等敏感應用程式保護始終維持最高優先權。",
+    "appScopeEmptyHint": "尚未新增應用程式；可手動輸入 .exe 名稱、從執行中應用程式挑選，或使用螢幕準星抓窗。",
+    "appScopeInputPlaceholder": "輸入處理程序名稱（如 wechat.exe、code.exe）...",
+    "appScopePickRunning": "從執行中應用程式選擇",
+    "appScopePickerTitle": "選擇規則生效應用程式",
+    "appScopeRemoveApp": "移出應用程式清單",
+    "appScopeTitle": "生效應用程式範圍",
+    "appScopeTooltipBlacklist": "於以下應用程式暫停生效：{{apps}}",
+    "appScopeTooltipWhitelist": "僅於以下應用程式生效：{{apps}}",
+    "appScopeWhitelist": "僅指定應用程式",
+    "appScopeWhitelistTip": "白名單可為同一觸發詞在不同應用程式設定不同內容，並自動優先覆寫全域預設規則。",
+    "errDuplicateScopeTrigger": "同一生效應用程式範圍下已存在相同觸發詞；若需依應用程式展開不同內容，請切換為「僅指定應用程式」並選擇不同軟體",
+    "errEmptyScopeApps": "請至少新增一個目標應用程式（如 wechat.exe），或切回「全部應用程式」"
   },
   "backup": {
     "title": "雲端與同步資料夾設定備份",
@@ -7511,6 +7578,32 @@
     "todo_0287": "暖陽沙丘",
     "todo_0288": "冰河晨霧",
     "todo_0289": "霞光緋雲",
+    "todo_0290": "備份與 AI 總結",
+    "todo_0291": "本機 Markdown 備份",
+    "todo_0292": "匯出全庫 Markdown 並定位檔案",
+    "todo_0293": "一鍵開啟備份目錄",
+    "todo_0294": "AI 週報 / 月報總結",
+    "todo_0295": "複製本週總結 (Markdown)",
+    "todo_0296": "複製本月總結 (Markdown)",
+    "todo_0297": "複製全庫 Markdown",
+    "todo_0298": "複製後可直接貼給 DeepSeek / 豆包 / ChatGPT 產生週報或月報",
+    "todo_0299": "已開啟待辦備份目錄",
+    "todo_0300": "開啟待辦備份目錄失敗",
+    "todo_0301": "已複製本週待辦總結 (Markdown)，可直接貼給 AI 產生週報",
+    "todo_0302": "已複製本月待辦總結 (Markdown)，可直接貼給 AI 產生月報",
+    "todo_0303": "已複製全庫待辦 Markdown 到剪貼簿",
+    "todo_0304": "匯出 Markdown 失敗：{{err}}",
+    "todo_0305": "已定位匯出的 Markdown 備份檔案",
+    "todo_0306": "匯出的 Markdown 檔案已不存在",
+    "todo_0307": "複製 Markdown",
+    "todo_0308": "備份目錄與 AI 總結匯出",
+    "todo_0309": "本機資料與 Markdown 備份皆安全存放於目前待辦資料目錄，可一鍵跳轉取得歷史檔案，或直接複製結構化週/月總結交給 AI 產生工作彙報。",
+    "todo_0310": "開啟備份目錄",
+    "todo_0311": "匯出全庫 Markdown",
+    "todo_0312": "複製本週總結",
+    "todo_0313": "複製本月總結",
+    "todo_0314": "讀取待辦儲存失敗：{{err}}",
+    "todo_0315": "最近已匯出：{{path}}",
     "quicklook_0001": "系統原生音訊編碼器暫不支援直接播放此格式，請點選「開啟」使用外部播放器",
     "quicklook_0002": "檔案內嵌影像 ({{count}} 張)",
     "quicklook_0003": "棋盤格",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "找不到目標目錄或目標磁碟已離線，請確認路徑可用",
     "errGenericInspectFailed": "目標目錄無法使用，請選擇其他本機資料夾",
     "errGenericMigrateFailed": "啟動資料目錄切換失敗，原始資料 100% 保留不受影響"
+  },
+  "filterBar": {
+    "trigger": "篩選",
+    "clearAll": "清除篩選",
+    "showAll": "檢視全部",
+    "resolvedAlertEmpty": "該類異常已全部處理完成",
+    "filteredEmpty": "目前篩選條件下暫無符合項目",
+    "dimStatus": "狀態",
+    "dimDomain": "功能域",
+    "dimStarred": "收藏",
+    "allDomains": "全部功能域",
+    "allApps": "全部應用程式",
+    "starredOnly": "僅收藏",
+    "pendingRestart": "待重新啟動",
+    "loadError": "載入異常",
+    "externalConflict": "外部衝突"
   }
 }

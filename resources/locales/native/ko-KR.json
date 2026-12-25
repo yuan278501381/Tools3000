@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "파일 잠금 확인 및 해제",
   "Inspect File Locks (Tools3000)": "파일 잠금 확인 및 해제 (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "전역 스크린샷 워터마크: 켜짐 (이후 모든 스크린샷에 적용)",
-  "Global Screenshot Watermark: OFF": "전역 스크린샷 워터마크: 꺼짐"
+  "Global Screenshot Watermark: OFF": "전역 스크린샷 워터마크: 꺼짐",
+  "Toggle Desktop Icons": "바탕 화면 아이콘 전환",
+  "Double-click empty desktop space to hide or show desktop icons": "Windows 바탕 화면 빈 공간을 왼쪽 더블 클릭하여 바탕 화면 아이콘을 숨기거나 표시합니다",
+  "Show Desktop (Double-Click)": "빈 공간 더블 클릭으로 바탕 화면 표시",
+  "Double-click empty taskbar space to show or restore desktop": "Windows 작업 표시줄 빈 공간을 왼쪽 더블 클릭하여 모든 창을 최소화하거나 복원합니다"
 }

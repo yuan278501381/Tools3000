@@ -390,6 +390,12 @@ pub(super) fn is_rocker_gesture_code(code: &str) -> bool {
     matches!(bare.as_str(), "LCLICK" | "RCLICK" | "MCLICK")
 }
 
+/// 判断手势编码是否为桌面/任务栏空白处左键双击 (`LDBL`)
+pub(super) fn is_empty_space_double_click_code(code: &str) -> bool {
+    let (_, _, _, bare) = parse_gesture_code_parts(code);
+    bare == "LDBL"
+}
+
 /// 判断手势编码是否为 32 点自由/几何形状编码（如 `SHAPE:circle` / `Middle+SHAPE:custom_1`）
 pub(super) fn is_shape_gesture_code(code: &str) -> bool {
     let (_, _, _, bare) = parse_gesture_code_parts(code);
@@ -455,6 +461,18 @@ pub(super) fn format_gesture_code_pretty(code: &str) -> (String, String) {
     }
     for m in mods {
         prefix_parts.push(m.to_string());
+    }
+
+    // 桌面/任务栏空白处左键双击专属人性化呈现（零 Emoji）
+    if bare == "LDBL" {
+        return (
+            prefix_parts.join(" + "),
+            i18n::t_or_str(
+                "gesture.emptySpaceDoubleClick.shortLabel",
+                "左键双击空白处",
+                "Double-Click Empty Space",
+            ),
+        );
     }
 
     // 双键摇杆手势专属人性化呈现（杜绝裸露 RButton+LClick / LButton+RClick / RButton+MClick 英文编码）
@@ -538,6 +556,7 @@ pub(super) fn gesture_mapping_matches_category(code: &str, cat: &str) -> bool {
                 && bare != "WHEELUP"
                 && bare != "WHEELDOWN"
                 && !is_rocker_gesture_code(code)
+                && !is_empty_space_double_click_code(code)
                 && !is_shape_gesture_code(code)
         }
         _ => true,
@@ -547,6 +566,10 @@ pub(super) fn gesture_mapping_matches_category(code: &str, cat: &str) -> bool {
 /// 推导手势编码依赖的 C++ 触发器键名
 pub(super) fn gesture_required_trigger_key(code: &str) -> &'static str {
     let (edge, btn, _mods, bare) = parse_gesture_code_parts(code);
+    if bare == "LDBL" {
+        // 空白处左键双击走独立零开销原子通道，绝不依赖也不拉起右键或左键拖拽触发器
+        return "";
+    }
     if let Some(e) = edge {
         let is_wheel = bare == "WHEELUP" || bare == "WHEELDOWN";
         let is_mclick = bare == "CLICK" && btn == "middle";
@@ -728,6 +751,8 @@ pub(super) fn localize_gesture_preset_text(raw: &str) -> String {
         "Refresh Desktop" => Some("刷新桌面"),
         "Open File Explorer" => Some("打开此电脑"),
         "Instant Search" => Some("全局秒搜"),
+        "Toggle Desktop Icons" => Some("切换桌面图标"),
+        "Show Desktop (Double-Click)" => Some("双击空白处显示桌面"),
         "Navigate back in browser or file explorer" => Some("网页/浏览器/文件管理器后退"),
         "Navigate forward in browser or file explorer" => Some("网页/浏览器/文件管理器前进"),
         "Hold right button and scroll up to switch to previous virtual desktop" => {
@@ -839,6 +864,12 @@ pub(super) fn localize_gesture_preset_text(raw: &str) -> String {
         "Switch to previous virtual desktop" => Some("向左滑动切换至上一个虚拟桌面"),
         "Switch to next virtual desktop" => Some("向右滑动切换至下一个虚拟桌面"),
         "Show or restore desktop" => Some("快速显示桌面或还原"),
+        "Double-click empty desktop space to hide or show desktop icons" => {
+            Some("在 Windows 桌面空白处左键双击，一键隐藏或显示桌面图标")
+        }
+        "Double-click empty taskbar space to show or restore desktop" => {
+            Some("在 Windows 任务栏空白处左键双击，一键最小化或还原全部窗口")
+        }
         _ => None,
     };
     if let Some(zh) = canonical_zh {
@@ -1039,6 +1070,7 @@ pub(super) fn rebuild_gesture_code(
             "WHEELUP" => "WheelUp".to_string(),
             "WHEELDOWN" => "WheelDown".to_string(),
             "CLICK" => "Click".to_string(),
+            "LDBL" => "LDBL".to_string(),
             "LCLICK" => "LClick".to_string(),
             "RCLICK" => "RClick".to_string(),
             "MCLICK" => "MClick".to_string(),
@@ -1072,7 +1104,7 @@ pub(super) fn append_gesture_direction(current: &str, token: &str) -> Result<Str
         || track_part.starts_with("SHAPE:")
         || matches!(
             track_part,
-            "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK" | "MCLICK"
+            "WHEELUP" | "WHEELDOWN" | "CLICK" | "LDBL" | "LCLICK" | "RCLICK" | "MCLICK"
         )
     {
         return Ok(rebuild_gesture_code(
@@ -1397,6 +1429,14 @@ pub(super) fn ensure_right_trigger_not_disabled(trigger_states: &Value) -> Value
 }
 
 pub(super) fn ensure_trigger_enabled_for_code(trigger_states: &Value, code: &str) -> Value {
+    if is_empty_space_double_click_code(code) {
+        // 空白处左键双击独立运行，绝不修改任务栏默认禁用的右键直通状态，也绝不误启左键拖拽手势
+        return if trigger_states.is_object() {
+            trigger_states.clone()
+        } else {
+            json!({})
+        };
+    }
     if is_rocker_gesture_code(code) {
         return ensure_right_trigger_not_disabled(trigger_states);
     }
@@ -1868,6 +1908,25 @@ mod gesture_rules_app_profile_tests {
         crate::i18n::set_locale_state("zh-CN", Some("zh"), Some(false), Some(""), Some(std::collections::HashMap::new()));
         assert_eq!(localize_gesture_preset_text("Undo"), "撤销");
         assert_eq!(localize_gesture_preset_text("Brightness Up"), "调高屏幕亮度");
+        assert_eq!(localize_gesture_preset_text("Toggle Desktop Icons"), "切换桌面图标");
+        assert_eq!(localize_gesture_preset_text("Show Desktop (Double-Click)"), "双击空白处显示桌面");
+
+        // 空白处左键双击 (LDBL) 编码展示、触发器隔离与任务栏右键直通保护校验
+        assert!(is_empty_space_double_click_code("LDBL"));
+        assert!(is_empty_space_double_click_code("ldbl"));
+        assert!(!is_empty_space_double_click_code("L"));
+        assert_eq!(gesture_required_trigger_key("LDBL"), "");
+        let tb_trigs = ensure_trigger_enabled_for_code(
+            &json!({ "right": "disabled", "left": "default" }),
+            "LDBL",
+        );
+        assert_eq!(tb_trigs["right"], "disabled");
+        assert_eq!(tb_trigs["left"], "default");
+        assert!(gesture_mapping_matches_category("LDBL", "all"));
+        assert!(!gesture_mapping_matches_category("LDBL", "right"));
+        let (pfx_zh, lbl_zh) = format_gesture_code_pretty("LDBL");
+        assert_eq!(pfx_zh, "");
+        assert_eq!(lbl_zh, "左键双击空白处");
     }
 
     #[test]

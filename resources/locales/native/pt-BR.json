@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "Inspecionar bloqueios de arquivo",
   "Inspect File Locks (Tools3000)": "Inspecionar bloqueios de arquivo (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "Marca d’água global de capturas: ATIVADA (para todas as próximas capturas)",
-  "Global Screenshot Watermark: OFF": "Marca d’água global de capturas: DESATIVADA"
+  "Global Screenshot Watermark: OFF": "Marca d’água global de capturas: DESATIVADA",
+  "Toggle Desktop Icons": "Alternar ícones da área de trabalho",
+  "Double-click empty desktop space to hide or show desktop icons": "Clique duas vezes no espaço vazio da área de trabalho do Windows para ocultar ou mostrar os ícones",
+  "Show Desktop (Double-Click)": "Mostrar área de trabalho (clique duplo)",
+  "Double-click empty taskbar space to show or restore desktop": "Clique duas vezes no espaço vazio da barra de tarefas do Windows para mostrar ou restaurar a área de trabalho"
 }

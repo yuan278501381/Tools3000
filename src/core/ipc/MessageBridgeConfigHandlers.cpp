@@ -1406,6 +1406,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
         const bool oneCommander = cfg.get<bool>("/quickLook/adapters/oneCommander", true);
         const bool arke = cfg.get<bool>("/quickLook/adapters/arke", true);
         const bool directoryOpus = cfg.get<bool>("/quickLook/adapters/directoryOpus", true);
+        const bool xyplorer = cfg.get<bool>("/quickLook/adapters/xyplorer", true);
         const bool desktop360 = cfg.get<bool>("/quickLook/adapters/desktop360", true);
         const bool contextMenuPreview = ShellIntegrationManager::isActionRegisteredInRegistry(
             ShellContextAction::QuickLookPreview);
@@ -1418,6 +1419,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 {"oneCommander", oneCommander},
                 {"arke", arke},
                 {"directoryOpus", directoryOpus},
+                {"xyplorer", xyplorer},
                 {"desktop360", desktop360},
                 {"contextMenuPreview", contextMenuPreview},
             }}
@@ -1474,6 +1476,13 @@ void registerConfigHandlers(MessageBridge& bridge) {
             next.directoryOpus = src["directoryOpus"].get<bool>();
             cfg.set<bool>("/quickLook/adapters/directoryOpus", next.directoryOpus);
         }
+        if (src.contains("xyplorer")) {
+            if (!src["xyplorer"].is_boolean()) {
+                return {{"success", false}, {"error", "xyplorer must be boolean"}};
+            }
+            next.xyplorer = src["xyplorer"].get<bool>();
+            cfg.set<bool>("/quickLook/adapters/xyplorer", next.xyplorer);
+        }
         if (src.contains("desktop360")) {
             if (!src["desktop360"].is_boolean()) {
                 return {{"success", false}, {"error", "desktop360 must be boolean"}};
@@ -1503,6 +1512,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 {"oneCommander", next.oneCommander},
                 {"arke", next.arke},
                 {"directoryOpus", next.directoryOpus},
+                {"xyplorer", next.xyplorer},
                 {"desktop360", next.desktop360},
                 {"contextMenuPreview", contextMenuPreview},
             }}

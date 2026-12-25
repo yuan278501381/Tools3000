@@ -1988,5 +1988,9 @@
   "Inspect File Locks": "Dateisperren prüfen",
   "Inspect File Locks (Tools3000)": "Dateisperren prüfen (Tools3000)",
   "Global Screenshot Watermark: ON (all future screenshots)": "Globales Screenshot-Wasserzeichen: EIN (für alle künftigen Screenshots)",
-  "Global Screenshot Watermark: OFF": "Globales Screenshot-Wasserzeichen: AUS"
+  "Global Screenshot Watermark: OFF": "Globales Screenshot-Wasserzeichen: AUS",
+  "Toggle Desktop Icons": "Desktopsymbole umschalten",
+  "Double-click empty desktop space to hide or show desktop icons": "Doppelklicken Sie auf eine freie Stelle des Windows-Desktops, um Desktopsymbole aus- oder einzublenden",
+  "Show Desktop (Double-Click)": "Desktop anzeigen (Doppelklick)",
+  "Double-click empty taskbar space to show or restore desktop": "Doppelklicken Sie auf eine freie Stelle der Windows-Taskleiste, um den Desktop anzuzeigen oder Fenster wiederherzustellen"
 }

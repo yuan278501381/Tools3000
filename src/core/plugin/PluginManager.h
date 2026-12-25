@@ -80,6 +80,13 @@ public:
     /// 查询插件本次启动时是否获准加载。
     bool isEnabledAtLaunch(const std::string& id) const;
 
+    /// 查询插件是否支持运行期零重启热启停（无需卸载 DLL 即可完整停用/恢复钩子、热键与服务）。
+    static bool supportsHotToggle(const std::string& id) noexcept;
+
+    /// 依据插件运行期加载态与热切换能力计算是否真正需要重启宿主进程。
+    static bool computeRestartRequired(const std::string& id, bool desiredEnabled,
+                                       bool initialized, bool enabledAtLaunch) noexcept;
+
     /// 启动期自动对齐并自愈历史分裂的插件配置单一事实源
     void reconcilePluginConfigs();
 

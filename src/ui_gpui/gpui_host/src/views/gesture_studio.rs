@@ -69,6 +69,8 @@ pub enum GestureVisualKind {
     Stroke(Vec<(f32, f32)>),
     Wheel { up: bool },
     Click,
+    /// 桌面/任务栏空白处左键双击 (`LDBL`)
+    DoubleClick,
     /// 双键摇杆手势：向右摇杆 (`RButton+LClick`) / 向左摇杆 (`LButton+RClick`) / 右中摇杆 (`RButton+MClick`) / 左中摇杆 (`LButton+MClick`)
     Rocker(RockerVisualKind),
     Empty,
@@ -417,6 +419,10 @@ pub fn parse_gesture_visual_spec(raw_code: &str) -> GestureVisualSpec {
         "WHEELUP" => GestureVisualKind::Wheel { up: true },
         "WHEELDOWN" => GestureVisualKind::Wheel { up: false },
         "CLICK" => GestureVisualKind::Click,
+        "LDBL" => {
+            trigger_button = GestureTriggerBtn::Left;
+            GestureVisualKind::DoubleClick
+        }
         "LCLICK" => GestureVisualKind::Rocker(RockerVisualKind::RightLeft),
         "RCLICK" => GestureVisualKind::Rocker(RockerVisualKind::LeftRight),
         "MCLICK" => GestureVisualKind::Rocker(if trigger_button == GestureTriggerBtn::Left {
@@ -1263,6 +1269,29 @@ fn paint_gesture_canvas_frame(
                                 (1.4 * scale).min(2.2),
                                 with_alpha(primary, alpha),
                             );
+                        }
+                        paint_circle_fill(window, cx_p, cy_p, 2.3 * scale, primary);
+                    }
+                }
+                GestureVisualKind::DoubleClick => {
+                    let scale = if is_large { 1.85 } else { 0.96 };
+                    let mw = 14.8 * scale;
+                    let mh = 22.8 * scale;
+                    let ox = x0 + w * 0.34 - mw * 0.5;
+                    let oy = y0 + (h - mh) * 0.5;
+                    paint_sleek_mouse_glyph(window, ox, oy, scale, GestureTriggerBtn::Left, GestureEdge::None, false, 0.0, primary, pal);
+                    let cx_p = x0 + w * 0.68;
+                    let cy_p = y0 + h * 0.5;
+                    if !animate {
+                        paint_ring_smooth(window, cx_p, cy_p, 8.2 * scale, 1.3 * scale, with_alpha(primary, 0.36));
+                        paint_ring_smooth(window, cx_p, cy_p, 5.0 * scale, 1.55 * scale, with_alpha(primary, 0.78));
+                        paint_circle_fill(window, cx_p, cy_p, 2.2 * scale, primary);
+                    } else {
+                        for wave in [0.0f32, 0.24f32] {
+                            let p = (delta + wave) % 1.0;
+                            let r = (2.4 + ease_out_cubic(p) * 7.8) * scale;
+                            let alpha = (p * std::f32::consts::PI).sin() * (1.0 - p * 0.5) * 0.9;
+                            paint_ring_smooth(window, cx_p, cy_p, r, (1.45 * scale).min(2.2), with_alpha(primary, alpha));
                         }
                         paint_circle_fill(window, cx_p, cy_p, 2.3 * scale, primary);
                     }

@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Press Space on selected files in OneCommander to preview (automatically yields while renaming or filtering)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Press Space on selected files in Arke to preview via the native Arke integration API"
+    "quickLookAdapterArkeHint": "Press Space on selected files in Arke to preview via the native Arke integration API",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Press Space on selected files in XYplorer to preview via the native WM_COPYDATA protocol (zero clipboard pollution)"
   },
   "capture": {
     "title": "Screen Capture Settings",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Mute Active App",
         "desc": "Swipe left from the right screen edge to mute or unmute the active app"
+      },
+      "toggleDesktopIcons": {
+        "name": "Toggle Desktop Icons",
+        "desc": "Double-click empty desktop space to hide or show desktop icons"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Show Desktop (Double-Click)",
+        "desc": "Double-click empty taskbar space to show or restore desktop"
       }
     },
     "triggerEdgeLeftWheel": "Left Screen Edge + Wheel",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "Close-Tab Gesture Policy",
     "closeTabFallbackPolicyDesc": "Defaults to safe Ctrl+W passthrough so multi-tab apps never close the entire window; Smart Close closes non-tabbed windows directly, and per-app exceptions can still be overridden in App Rules",
     "closeTabPolicyPassthrough": "Close Tab Only (Ctrl+W)",
-    "closeTabPolicySmartClose": "Smart Close (Close Non-Tabbed)"
+    "closeTabPolicySmartClose": "Smart Close (Close Non-Tabbed)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Double-Click Empty Space"
+    }
   },
   "hotcorner": {
     "title": "Hot Corners & Edges",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "Show Start Menu",
       "scrollToTop": "Scroll to Top",
       "scrollToBottom": "Scroll to Bottom",
-      "disableGesturesForCurrentApp": "Add Current App to Gesture Do-Not-Disturb"
+      "disableGesturesForCurrentApp": "Add Current App to Gesture Do-Not-Disturb",
+      "toggleDesktopIcons": "Toggle desktop icons"
     },
     "hotkeyHintSingleKey": "Supports single keys (e.g. Delete, Backspace, Enter) and key combinations",
     "programRunMode": "Launch Mode",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "Smart Contrast",
     "appearanceSection": "Keycap Visual Style & Colors",
     "quickToggleShortcut": "Toggle Keycast Overlay Shortcut",
-    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings"
+    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings",
+    "posTopLeftShort": "Top Left",
+    "posTopCenterShort": "Top Center",
+    "posTopRightShort": "Top Right",
+    "posMiddleLeft": "Middle Left",
+    "posCenter": "Center",
+    "posMiddleRight": "Middle Right",
+    "posBottomLeftShort": "Bottom Left",
+    "posBottomCenterShort": "Bottom Center",
+    "posBottomRightShort": "Bottom Right",
+    "stageTitle9Grid": "Keycast 3x3 Nine-Grid Live Positioning Stage",
+    "stageSubtitle9Grid": "Click any of the 9 anchor cells on the mini monitor to reposition immediately with a live desktop preview pulse; supports fine X/Y pixel offsets and Alt+drag",
+    "offsetXLabel": "X Offset",
+    "offsetYLabel": "Y Offset",
+    "resetOffset": "Reset Offset",
+    "offsetBadge": "Offset: {{x}}, {{y}} px",
+    "customDragBadge": "Custom Drag ({{x}}, {{y}})",
+    "snapBackToGrid": "Snap to Grid",
+    "dragTip": "Tip: Hold Alt + Left-Drag on the visible keycast capsule to reposition it freely anywhere on screen",
+    "positionSwitchedLive": "Moved keycast to \"{{position}}\" with live preview",
+    "offsetUpdatedLive": "Updated keycast offset to ({{x}}, {{y}}) px",
+    "offsetResetLive": "Reset keycast offset to zero",
+    "animOptSlide": "Slide",
+    "animOptPop": "Pop",
+    "animOptFade": "Fade",
+    "animOptNone": "None"
   },
   "quicklook": {
     "emptyTitle": "Select a file in File Explorer and press Space",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "Hide preview pane",
     "tipEnableMinimalMode": "Enable minimal mode (search & list only)",
     "tipDisableMinimalMode": "Exit minimal mode (restore full toolbar)",
-    "actionPinToScreen": "Pin to Screen"
+    "actionPinToScreen": "Pin to Screen",
+    "modeCenter": "Center",
+    "posModeDesc": "Open near cursor, centered on screen, at last dragged position, or at fixed coordinates",
+    "popupWidthTitle": "Popup Width",
+    "popupWidthDesc": "Set clipboard popup width (380-2400 px); applies immediately",
+    "popupHeightTitle": "Popup Height",
+    "popupHeightDesc": "Set clipboard popup height (360-1600 px); applies immediately",
+    "lockSizeAndBoundsTitle": "Lock Popup Size (and Fixed Position)",
+    "lockSizeAndBoundsDesc": "Keep popup width and height strictly fixed against accidental resize or pane-toggle drift; also prevents dragging in Fixed mode"
   },
   "clipboardPage": {
     "overviewGroup": "Persistent Clipboard History",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "Tip: arbitrary day offsets like {{example}} are also supported",
     "sampleDateLabel": "Current Date",
     "sampleNowLabel": "Current Date & Time",
-    "sampleThxLabel": "Quick Thanks"
+    "sampleThxLabel": "Quick Thanks",
+    "appScopeAddedToast": "Added target apps: {{apps}}",
+    "appScopeAlreadyAddedToast": "These apps are already in the list",
+    "appScopeBadgeExcludeMany": "Except {{count}} apps",
+    "appScopeBadgeExcludeOne": "Except {{app}}",
+    "appScopeBadgeOnlyMany": "Only {{count}} apps",
+    "appScopeBadgeOnlyOne": "Only {{app}}",
+    "appScopeBlacklist": "Exclude Apps",
+    "appScopeBlacklistTip": "Pauses this snippet in the listed apps; global password-manager protection always retains highest priority.",
+    "appScopeEmptyHint": "No apps added yet. Type a .exe name, pick a running app, or use the screen window picker.",
+    "appScopeInputPlaceholder": "Enter process name (e.g. wechat.exe, code.exe)...",
+    "appScopePickRunning": "Pick Running App",
+    "appScopePickerTitle": "Select Rule Target App",
+    "appScopeRemoveApp": "Remove from app list",
+    "appScopeTitle": "App Scope",
+    "appScopeTooltipBlacklist": "Paused in: {{apps}}",
+    "appScopeTooltipWhitelist": "Active only in: {{apps}}",
+    "appScopeWhitelist": "Only Specified Apps",
+    "appScopeWhitelistTip": "Whitelist lets the same trigger expand differently per app and automatically overrides global default rules.",
+    "errDuplicateScopeTrigger": "A rule with this trigger already exists in the same app scope. Switch to \"Only Specified Apps\" with distinct apps to expand differently per app.",
+    "errEmptyScopeApps": "Please add at least one target app (e.g. wechat.exe), or switch back to All Apps"
   },
   "backup": {
     "title": "Cloud & Sync Folder Backup",
@@ -7511,6 +7578,32 @@
     "todo_0287": "Nuanyang Dune",
     "todo_0288": "glacier morning fog",
     "todo_0289": "Xiaguang Feiyun",
+    "todo_0290": "Backup & AI Summary",
+    "todo_0291": "Local Markdown Backup",
+    "todo_0292": "Export Full Markdown & Reveal File",
+    "todo_0293": "Open Backup Folder",
+    "todo_0294": "AI Weekly / Monthly Summary",
+    "todo_0295": "Copy Weekly Summary (Markdown)",
+    "todo_0296": "Copy Monthly Summary (Markdown)",
+    "todo_0297": "Copy Full Markdown",
+    "todo_0298": "Paste directly into DeepSeek, Doubao, or ChatGPT to generate weekly or monthly reports",
+    "todo_0299": "Opened To Do backup folder",
+    "todo_0300": "Failed to open To Do backup folder",
+    "todo_0301": "Weekly To Do summary (Markdown) copied; paste directly into AI to generate a weekly report",
+    "todo_0302": "Monthly To Do summary (Markdown) copied; paste directly into AI to generate a monthly report",
+    "todo_0303": "Full To Do Markdown copied to clipboard",
+    "todo_0304": "Failed to export Markdown: {{err}}",
+    "todo_0305": "Revealed exported Markdown backup file",
+    "todo_0306": "Exported Markdown file no longer exists",
+    "todo_0307": "Copy Markdown",
+    "todo_0308": "Backup Folder & AI Summary Export",
+    "todo_0309": "Local data and Markdown backups are stored safely in the active To Do data folder. Jump directly to historical files or copy structured weekly/monthly summaries for AI reports.",
+    "todo_0310": "Open Backup Folder",
+    "todo_0311": "Export Full Markdown",
+    "todo_0312": "Copy Weekly Summary",
+    "todo_0313": "Copy Monthly Summary",
+    "todo_0314": "Failed to read To Do storage: {{err}}",
+    "todo_0315": "Last exported: {{path}}",
     "quicklook_0001": "The system's native audio encoder currently does not support direct playback of this format. Please click \"Open\" to use an external player.",
     "quicklook_0002": "Document embedded images ({{count}} images)",
     "quicklook_0003": "Checkerboard",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "Target folder not found or drive is offline. Please verify the path is accessible.",
     "errGenericInspectFailed": "The selected target folder is unavailable. Please choose another local folder.",
     "errGenericMigrateFailed": "Failed to start switching the data directory. Your original data remains 100% intact."
+  },
+  "filterBar": {
+    "trigger": "Filter",
+    "clearAll": "Clear filters",
+    "showAll": "Show all",
+    "resolvedAlertEmpty": "All issues in this filter have been resolved",
+    "filteredEmpty": "No items match the current filters",
+    "dimStatus": "Status",
+    "dimDomain": "Domain",
+    "dimStarred": "Favorites",
+    "allDomains": "All domains",
+    "allApps": "All apps",
+    "starredOnly": "Starred only",
+    "pendingRestart": "Restart required",
+    "loadError": "Load error",
+    "externalConflict": "External conflict"
   }
 }

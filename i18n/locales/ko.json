@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "OneCommander에서 선택한 파일에 Space 키로 빠른 미리 보기 (이름 바꾸기/필터 입력 시 자동 양보)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Arke에서 선택한 파일에 Space 키로 빠른 미리 보기 (Arke 공식 통합 API 사용)"
+    "quickLookAdapterArkeHint": "Arke에서 선택한 파일에 Space 키로 빠른 미리 보기 (Arke 공식 통합 API 사용)",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "XYplorer에서 선택한 파일을 Space 키로 미리 보기(네이티브 WM_COPYDATA 프로토콜, 클립보드 오염 없음)"
   },
   "capture": {
     "title": "스크린샷 설정",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "현재 앱 음소거",
         "desc": "화면 오른쪽 가장자리에서 왼쪽으로 밀어 현재 앱 음소거 전환"
+      },
+      "toggleDesktopIcons": {
+        "name": "바탕 화면 아이콘 전환",
+        "desc": "Windows 바탕 화면 빈 공간을 왼쪽 더블 클릭하여 바탕 화면 아이콘을 숨기거나 표시합니다"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "빈 공간 더블 클릭으로 바탕 화면 표시",
+        "desc": "Windows 작업 표시줄 빈 공간을 왼쪽 더블 클릭하여 모든 창을 최소화하거나 복원합니다"
       }
     },
     "triggerEdgeLeftWheel": "화면 왼쪽 가장자리 + 휠",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "탭 닫기 제스처 정책",
     "closeTabFallbackPolicyDesc": "기본값은 안전하게 Ctrl+W만 전달하여 다중 탭 앱의 전체 창이 실수로 닫히지 않도록 보호합니다. 스마트 닫기를 선택하면 비탭 일반 창을 바로 닫으며, 개별 앱 예외는 앱 규칙에서 재정의할 수 있습니다",
     "closeTabPolicyPassthrough": "탭만 닫기 (Ctrl+W)",
-    "closeTabPolicySmartClose": "스마트 닫기 (비탭 창 바로 닫기)"
+    "closeTabPolicySmartClose": "스마트 닫기 (비탭 창 바로 닫기)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "빈 공간 왼쪽 더블 클릭"
+    }
   },
   "hotcorner": {
     "title": "핫 코너 및 가장자리",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "시작 메뉴 표시",
       "scrollToTop": "맨 위로 스크롤",
       "scrollToBottom": "맨 아래로 스크롤",
-      "disableGesturesForCurrentApp": "현재 앱을 제스처 방해 금지 목록에 추가"
+      "disableGesturesForCurrentApp": "현재 앱을 제스처 방해 금지 목록에 추가",
+      "toggleDesktopIcons": "바탕 화면 아이콘 전환"
     },
     "hotkeyHintSingleKey": "단일 키(Delete, Backspace, Enter 등) 및 조합 단축키 모두 지원",
     "programRunMode": "실행 모드",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "스마트 대비",
     "appearanceSection": "Keycap Visual Style & Colors",
     "quickToggleShortcut": "Toggle Keycast Overlay Shortcut",
-    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings"
+    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings",
+    "posTopLeftShort": "왼쪽 상단",
+    "posTopCenterShort": "상단 중앙",
+    "posTopRightShort": "오른쪽 상단",
+    "posMiddleLeft": "왼쪽 중앙",
+    "posCenter": "화면 중앙",
+    "posMiddleRight": "오른쪽 중앙",
+    "posBottomLeftShort": "왼쪽 하단",
+    "posBottomCenterShort": "하단 중앙",
+    "posBottomRightShort": "오른쪽 하단",
+    "stageTitle9Grid": "키캐스트 3x3 실시간 위치 지정 스테이지",
+    "stageSubtitle9Grid": "미니 모니터의 9개 앵커 셀 중 하나를 클릭하면 즉시 재배치되고 바탕화면에서 실시간 미리보기가 표시됩니다. X/Y 픽셀 미세 조정 및 Alt+드래그 지원",
+    "offsetXLabel": "가로 오프셋",
+    "offsetYLabel": "세로 오프셋",
+    "resetOffset": "오프셋 초기화",
+    "offsetBadge": "오프셋: {{x}}, {{y}} px",
+    "customDragBadge": "사용자 드래그 ({{x}}, {{y}})",
+    "snapBackToGrid": "그리드에 맞춤",
+    "dragTip": "팁: 키 캡슐이 표시될 때 Alt + 왼쪽 클릭 드래그로 화면 어디든 자유롭게 이동할 수 있습니다",
+    "positionSwitchedLive": "\"{{position}}\" 위치로 이동하고 실시간 미리보기를 표시했습니다",
+    "offsetUpdatedLive": "키캐스트 오프셋을 ({{x}}, {{y}}) px로 업데이트했습니다",
+    "offsetResetLive": "키캐스트 오프셋을 0으로 초기화했습니다",
+    "animOptSlide": "슬라이드",
+    "animOptPop": "팝",
+    "animOptFade": "페이드",
+    "animOptNone": "없음"
   },
   "quicklook": {
     "emptyTitle": "파일 탐색기에서 파일을 선택하고 Space 키를 누르세요",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "미리보기 창 숨기기",
     "tipEnableMinimalMode": "간편 모드 켜기 (검색과 목록만 표시)",
     "tipDisableMinimalMode": "간편 모드 끄기 (전체 도구 모음 복원)",
-    "actionPinToScreen": "화면에 고정"
+    "actionPinToScreen": "화면에 고정",
+    "modeCenter": "화면 중앙",
+    "posModeDesc": "커서 근처, 화면 중앙, 마지막 드래그 위치 또는 고정 좌표에 팝업을 표시합니다",
+    "popupWidthTitle": "팝업 너비",
+    "popupWidthDesc": "클립보드 기록 팝업 너비를 설정합니다(380~2400 px, 즉시 적용)",
+    "popupHeightTitle": "팝업 높이",
+    "popupHeightDesc": "클립보드 기록 팝업 높이를 설정합니다(360~1600 px, 즉시 적용)",
+    "lockSizeAndBoundsTitle": "팝업 크기 고정(고정 모드에서는 위치도 잠금)",
+    "lockSizeAndBoundsDesc": "실수로 크기를 조절하거나 패널 전환으로 폭이 변하지 않도록 팝업 크기를 고정합니다. 고정 좌표 모드에서는 창 이동도 잠급니다"
   },
   "clipboardPage": {
     "overviewGroup": "영구 클립보드 기록",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "팁: {{example}}처럼 임의 일수 오프셋도 지원합니다",
     "sampleDateLabel": "현재 날짜",
     "sampleNowLabel": "현재 날짜 및 시간",
-    "sampleThxLabel": "빠른 감사 인사"
+    "sampleThxLabel": "빠른 감사 인사",
+    "appScopeAddedToast": "대상 앱 추가됨: {{apps}}",
+    "appScopeAlreadyAddedToast": "해당 앱이 이미 목록에 있습니다",
+    "appScopeBadgeExcludeMany": "{{count}}개 앱 제외",
+    "appScopeBadgeExcludeOne": "{{app}} 제외",
+    "appScopeBadgeOnlyMany": "{{count}}개 앱 전용",
+    "appScopeBadgeOnlyOne": "{{app}} 전용",
+    "appScopeBlacklist": "지정 앱 제외",
+    "appScopeBlacklistTip": "목록에 있는 앱에서는 이 스니펫이 중지되며, 전역 비밀번호 관리자 보호는 항상 최우선으로 유지됩니다.",
+    "appScopeEmptyHint": "추가된 앱이 없습니다. .exe 이름을 입력하거나 실행 중인 앱 선택 또는 화면 창 선택기를 사용하세요.",
+    "appScopeInputPlaceholder": "프로세스 이름 입력 (예: wechat.exe, code.exe)...",
+    "appScopePickRunning": "실행 중인 앱 선택",
+    "appScopePickerTitle": "규칙 대상 앱 선택",
+    "appScopeRemoveApp": "앱 목록에서 제거",
+    "appScopeTitle": "적용 앱 범위",
+    "appScopeTooltipBlacklist": "다음 앱에서 일시 중지: {{apps}}",
+    "appScopeTooltipWhitelist": "다음 앱에서만 활성: {{apps}}",
+    "appScopeWhitelist": "지정 앱에서만",
+    "appScopeWhitelistTip": "허용 목록을 사용하면 동일한 트리거로 앱마다 다른 내용을 확장할 수 있으며 전역 기본 규칙보다 우선 적용됩니다.",
+    "errDuplicateScopeTrigger": "동일한 적용 범위에 같은 트리거가 이미 있습니다. 앱별로 다르게 확장하려면 지정 앱에서만 모드로 서로 다른 앱을 선택하세요",
+    "errEmptyScopeApps": "대상 앱을 하나 이상 추가하거나(예: wechat.exe) 모든 앱으로 전환하세요"
   },
   "backup": {
     "title": "클라우드 및 동기화 폴더 설정 백업",
@@ -7511,6 +7578,32 @@
     "todo_0287": "누안양 사구",
     "todo_0288": "빙하 아침 안개",
     "todo_0289": "샤광 페이윤",
+    "todo_0290": "백업 및 AI 요약",
+    "todo_0291": "로컬 Markdown 백업",
+    "todo_0292": "전체 Markdown 내보내기 및 파일 위치 열기",
+    "todo_0293": "백업 폴더 바로 열기",
+    "todo_0294": "AI 주간 / 월간 요약",
+    "todo_0295": "이번 주 요약 복사 (Markdown)",
+    "todo_0296": "이번 달 요약 복사 (Markdown)",
+    "todo_0297": "전체 Markdown 복사",
+    "todo_0298": "복사 후 DeepSeek / Doubao / ChatGPT에 바로 붙여넣어 주간 또는 월간 보고서를 생성하세요",
+    "todo_0299": "할 일 백업 폴더를 열었습니다",
+    "todo_0300": "할 일 백업 폴더를 열지 못했습니다",
+    "todo_0301": "이번 주 할 일 요약(Markdown)을 복사했습니다. AI에 바로 붙여넣어 주간 보고서를 작성하세요",
+    "todo_0302": "이번 달 할 일 요약(Markdown)을 복사했습니다. AI에 바로 붙여넣어 월간 보고서를 작성하세요",
+    "todo_0303": "전체 할 일 Markdown을 클립보드에 복사했습니다",
+    "todo_0304": "Markdown 내보내기 실패: {{err}}",
+    "todo_0305": "내보낸 Markdown 백업 파일 위치를 열었습니다",
+    "todo_0306": "내보낸 Markdown 파일이 더 이상 존재하지 않습니다",
+    "todo_0307": "Markdown 복사",
+    "todo_0308": "백업 폴더 및 AI 요약 내보내기",
+    "todo_0309": "로컬 데이터와 Markdown 백업은 현재 할 일 데이터 폴더에 안전하게 저장됩니다. 기록 파일을 바로 열거나 구조화된 주간/월간 요약을 복사해 AI 보고서 작성에 활용하세요.",
+    "todo_0310": "백업 폴더 열기",
+    "todo_0311": "전체 Markdown 내보내기",
+    "todo_0312": "이번 주 요약 복사",
+    "todo_0313": "이번 달 요약 복사",
+    "todo_0314": "할 일 저장소 읽기 실패: {{err}}",
+    "todo_0315": "최근 내보낸 파일: {{path}}",
     "quicklook_0001": "시스템의 기본 오디오 인코더는 현재 이 형식의 직접 재생을 지원하지 않습니다. 외부 플레이어를 사용하려면 \"열기\"를 클릭하세요.",
     "quicklook_0002": "문서 삽입 이미지({{count}} 이미지)",
     "quicklook_0003": "체커보드",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "대상 폴더를 찾을 수 없거나 드라이브가 오프라인 상태입니다. 경로를 확인하세요.",
     "errGenericInspectFailed": "대상 폴더를 사용할 수 없습니다. 다른 로컬 폴더를 선택하세요.",
     "errGenericMigrateFailed": "데이터 폴더 전환을 시작하지 못했습니다. 원본 데이터는 100% 그대로 유지됩니다."
+  },
+  "filterBar": {
+    "trigger": "필터",
+    "clearAll": "필터 지우기",
+    "showAll": "모두 보기",
+    "resolvedAlertEmpty": "이 필터의 문제가 모두 해결되었습니다",
+    "filteredEmpty": "현재 필터 조건에 일치하는 항목이 없습니다",
+    "dimStatus": "상태",
+    "dimDomain": "영역",
+    "dimStarred": "즐겨찾기",
+    "allDomains": "모든 영역",
+    "allApps": "모든 앱",
+    "starredOnly": "즐겨찾기만",
+    "pendingRestart": "재시작 필요",
+    "loadError": "로드 오류",
+    "externalConflict": "외부 충돌"
   }
 }

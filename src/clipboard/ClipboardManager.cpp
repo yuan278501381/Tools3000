@@ -1353,10 +1353,7 @@ ClipboardSettings ClipboardManager::loadSettings() const {
     loaded.showPreviewPane = cfg.get<bool>("/clipboard/showPreviewPane", true);
     loaded.minimalMode = cfg.get<bool>("/clipboard/minimalMode", false);
     loaded.hoverPreviewMode = normalizeHoverPreviewMode(cfg.get<std::string>("/clipboard/hoverPreviewMode", "single_only"));
-    loaded.windowPositionMode = cfg.get<std::string>("/clipboard/windowPositionMode", "follow_mouse");
-    if (loaded.windowPositionMode != "follow_mouse" && loaded.windowPositionMode != "remember_last" && loaded.windowPositionMode != "fixed") {
-        loaded.windowPositionMode = "follow_mouse";
-    }
+    loaded.windowPositionMode = normalizeWindowPositionMode(cfg.get<std::string>("/clipboard/windowPositionMode", "follow_mouse"));
     loaded.windowWidthDip = std::clamp(cfg.get<int>("/clipboard/windowWidthDip", 760), 380, 2400);
     loaded.singlePaneWidthDip = std::clamp(cfg.get<int>("/clipboard/singlePaneWidthDip", 420), 380, 1200);
     loaded.splitPaneWidthDip = std::clamp(cfg.has("/clipboard/splitPaneWidthDip") ? cfg.get<int>("/clipboard/splitPaneWidthDip", 760) : loaded.windowWidthDip, 560, 2400);
@@ -1404,11 +1401,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
     if (clamped.rememberDensityPerCategory) clamped.densityScopeHintDismissed = true;
     clamped.listDensityByCategory = normalizeListDensityByCategory(clamped.listDensityByCategory);
     clamped.hoverPreviewMode = normalizeHoverPreviewMode(clamped.hoverPreviewMode);
-    if (clamped.windowPositionMode != "follow_mouse" &&
-        clamped.windowPositionMode != "remember_last" &&
-        clamped.windowPositionMode != "fixed") {
-        clamped.windowPositionMode = "follow_mouse";
-    }
+    clamped.windowPositionMode = normalizeWindowPositionMode(clamped.windowPositionMode);
     clamped.windowWidthDip = std::clamp(clamped.windowWidthDip, 380, 2400);
     clamped.singlePaneWidthDip = std::clamp(clamped.singlePaneWidthDip, 380, 1200);
     clamped.splitPaneWidthDip = std::clamp(clamped.splitPaneWidthDip, 560, 2400);

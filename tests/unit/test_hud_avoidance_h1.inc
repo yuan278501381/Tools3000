@@ -279,3 +279,166 @@ TEST(ShortcutHintAvoidanceH1Test, TieredHysteresisBlocksBounceBackNearHardAndYie
     RECT interEscaped{};
     EXPECT_FALSE(IntersectRect(&interEscaped, &escapedBounds, &displacedBounds));
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #509: 悬浮胶囊防多动逃逸与可点击稳定策略回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(HudAvoidanceEngineCursorStabilityTest, InteractiveConfigAndCursorApproachFreezePreventCatAndMouse) {
+    using namespace tools3000::capture;
+
+    const D2D1_RECT_F anchor = D2D1::RectF(200.0f, 200.0f, 700.0f, 600.0f);
+    const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
+    const float hudW = 140.0f;
+    const float hudH = 36.0f;
+
+    // 1. 交互式浮层显式配置 avoidCursor = false 时：即使初次放置 (previousEdge = -1) 也不躲避光标
+    {
+        HudPlacementConfig interactiveCfg;
+        interactiveCfg.edgeGap = 16.0f;
+        interactiveCfg.avoidCursor = false;
+
+        const D2D1_RECT_F cursorOverTopLeft = D2D1::RectF(210.0f, 140.0f, 266.0f, 196.0f);
+        const std::vector<HudObstacle> obs = {
+            {cursorOverTopLeft, HudObstacleType::Cursor, 3.0f}
+        };
+        const auto res = HudAvoidanceEngine::solvePlacement(
+            anchor, hudW, hudH, surface, obs, interactiveCfg, 1.0f, -1);
+        EXPECT_EQ(res.edge, HudAnchorEdge::TopLeft);
+    }
+
+    // 2. isFreeCursorSafetyObstacle 精准区分小型自由光标圈与 216x186 像素取色放大镜 (Loupe)
+    {
+        const HudObstacle smallCursor{D2D1::RectF(172.0f, 172.0f, 228.0f, 228.0f), HudObstacleType::Cursor, 3.0f};
+        const HudObstacle loupeHud{D2D1::RectF(222.0f, 222.0f, 438.0f, 408.0f), HudObstacleType::Cursor, 4.0f};
+        const HudObstacle toolbar{D2D1::RectF(200.0f, 150.0f, 250.0f, 200.0f), HudObstacleType::PrimaryToolbar, 2.5f};
+
+        EXPECT_TRUE(HudAvoidanceEngine::isFreeCursorSafetyObstacle(smallCursor, 28.0f, 1.0f));
+        EXPECT_FALSE(HudAvoidanceEngine::isFreeCursorSafetyObstacle(loupeHud, 28.0f, 1.0f));
+        EXPECT_FALSE(HudAvoidanceEngine::isFreeCursorSafetyObstacle(toolbar, 28.0f, 1.0f));
+    }
+
+    // 3. 已停稳尺寸胶囊 (previousEdge = InsideTopLeft 或 TopLeft) 在用户移动光标上前准备点击时：
+    //    原地锁定不逃跑，彻底消灭“猫捉老鼠”！
+    {
+        HudPlacementConfig cfg;
+        cfg.edgeGap = 16.0f;
+        cfg.cursorSafeRadius = 28.0f;
+        cfg.avoidCursor = true;
+        cfg.freezeOnCursorApproach = true;
+
+        // 模拟选区锁定后尺寸胶囊已停稳在 TopLeft (y = 200 - 36 - 16 = 148..184, x = 200..340)
+        const D2D1_RECT_F approachingCursor = D2D1::RectF(230.0f, 138.0f, 286.0f, 194.0f);
+        const std::vector<HudObstacle> cursorOnly = {
+            {approachingCursor, HudObstacleType::Cursor, 3.0f}
+        };
+        EXPECT_TRUE(HudAvoidanceEngine::shouldFreezeAnchorOnCursorApproach(
+            anchor, hudW, hudH, surface, cursorOnly, cfg, 1.0f, static_cast<int>(HudAnchorEdge::TopLeft)));
+
+        const auto lockedRes = HudAvoidanceEngine::solvePlacement(
+            anchor, hudW, hudH, surface, cursorOnly, cfg, 1.0f, static_cast<int>(HudAnchorEdge::TopLeft));
+        EXPECT_EQ(lockedRes.edge, HudAnchorEdge::TopLeft);
+
+        // 4. 一旦真实实体障碍物（工具栏/放大镜/标注）撞到已停稳锚点，必须立刻解除冻结正常让路！
+        const D2D1_RECT_F toolbarOverlap = D2D1::RectF(190.0f, 140.0f, 420.0f, 190.0f);
+        const std::vector<HudObstacle> cursorAndToolbar = {
+            {approachingCursor, HudObstacleType::Cursor, 3.0f},
+            {toolbarOverlap, HudObstacleType::PrimaryToolbar, 2.5f},
+        };
+        EXPECT_FALSE(HudAvoidanceEngine::shouldFreezeAnchorOnCursorApproach(
+            anchor, hudW, hudH, surface, cursorAndToolbar, cfg, 1.0f, static_cast<int>(HudAnchorEdge::TopLeft)));
+
+        const auto dodgedRes = HudAvoidanceEngine::solvePlacement(
+            anchor, hudW, hudH, surface, cursorAndToolbar, cfg, 1.0f, static_cast<int>(HudAnchorEdge::TopLeft));
+        EXPECT_NE(dodgedRes.edge, HudAnchorEdge::TopLeft);
+        EXPECT_FLOAT_EQ(HudAvoidanceEngine::intersectionArea(dodgedRes.rect, toolbarOverlap), 0.0f);
+
+        // 5. 216x186 像素取色放大镜撞击已停稳锚点时同样解除冻结正常让路
+        const D2D1_RECT_F loupeOverlap = D2D1::RectF(190.0f, 100.0f, 406.0f, 286.0f);
+        const std::vector<HudObstacle> loupeObs = {
+            {loupeOverlap, HudObstacleType::Cursor, 4.0f}
+        };
+        EXPECT_FALSE(HudAvoidanceEngine::shouldFreezeAnchorOnCursorApproach(
+            anchor, hudW, hudH, surface, loupeObs, cfg, 1.0f, static_cast<int>(HudAnchorEdge::TopLeft)));
+        const auto dodgedLoupe = HudAvoidanceEngine::solvePlacement(
+            anchor, hudW, hudH, surface, loupeObs, cfg, 1.0f, static_cast<int>(HudAnchorEdge::TopLeft));
+        EXPECT_NE(dodgedLoupe.edge, HudAnchorEdge::TopLeft);
+    }
+}
+
+TEST(ShortcutHintAvoidanceH1Test, FreeMovingCursorDoesNotTeleportCapsuleAndUsesProximityFade) {
+    using namespace tools3000::capture;
+
+    const RECT workArea{0, 0, 1920, 1040};
+    const int hudW = 420;
+    const int hudH = 44;
+    const float scale = 1.5f;
+    const POINT cursor{180, 990};
+    const LONG pad = static_cast<LONG>(std::lround(72.0f * scale));
+
+    // 1. 构造渲染端夹带的自由鼠标合成安全框 + 真实 Hard 工具栏 + 216x186 放大镜 + Soft 选区
+    const ShortcutAvoidObstacle syntheticCursor{
+        RECT{cursor.x - pad, cursor.y - pad, cursor.x + pad, cursor.y + pad},
+        ShortcutAvoidPriority::Hard
+    };
+    const ShortcutAvoidObstacle realToolbar{
+        RECT{680, 960, 1280, 1030},
+        ShortcutAvoidPriority::Hard
+    };
+    const ShortcutAvoidObstacle realLoupe{
+        RECT{cursor.x + 360, cursor.y - 360, cursor.x + 360 + 324, cursor.y - 360 + 279},
+        ShortcutAvoidPriority::Hard
+    };
+    const ShortcutAvoidObstacle softSelection{
+        RECT{0, 0, 1920, 1040},
+        ShortcutAvoidPriority::Soft
+    };
+
+    EXPECT_TRUE(ShortcutHintOverlay::isSyntheticCursorAvoidObstacle(syntheticCursor, cursor, true, scale));
+    EXPECT_FALSE(ShortcutHintOverlay::isSyntheticCursorAvoidObstacle(realToolbar, cursor, true, scale));
+    EXPECT_FALSE(ShortcutHintOverlay::isSyntheticCursorAvoidObstacle(realLoupe, cursor, true, scale));
+    EXPECT_FALSE(ShortcutHintOverlay::isSyntheticCursorAvoidObstacle(softSelection, cursor, true, scale));
+
+    const auto filtered = ShortcutHintOverlay::filterPositionAvoidObstacles(
+        {syntheticCursor, realToolbar, realLoupe, softSelection}, cursor, true, scale);
+    ASSERT_EQ(filtered.size(), 3u);
+
+    // 2. 过滤自由光标框后，默认左下角稳固不动（不再满屏乱跳），且光标近场仅柔和淡隐至 kGhostLayeredAlpha (30) 而非硬灭 0
+    const POINT stablePos = ShortcutHintOverlay::computeOptimalPosition(hudW, hudH, workArea, scale, filtered);
+    const int margin = static_cast<int>(ShortcutHintStyle::BaseScreenMargin * scale);
+    EXPECT_EQ(stablePos.x, workArea.left + margin);
+    EXPECT_EQ(stablePos.y, workArea.bottom - hudH - margin);
+
+    const RECT stableBounds{stablePos.x, stablePos.y, stablePos.x + hudW, stablePos.y + hudH};
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(stableBounds, workArea, filtered, cursor, true, scale),
+              ShortcutHintOverlay::kGhostLayeredAlpha);
+}
+
+TEST(RecordingIndicatorStabilityTest, ResizeHoverFreezeAndCompletedAutoDismissGuard) {
+    using namespace tools3000::capture;
+
+    // 1. 拖拽中一律禁止改变宽度或居中平移
+    EXPECT_FALSE(shouldAllowRecordingBarResize(true, false, false, 380, 420));
+    EXPECT_FALSE(shouldRecenterRecordingBarOnResize(true, false, false));
+
+    // 2. 鼠标悬停或按压按钮时：严禁收缩、严禁水平居中平移（确保暂停/停止按钮在光标下绝不移位）
+    EXPECT_FALSE(shouldAllowRecordingBarResize(false, true, false, 380, 320));
+    EXPECT_FALSE(shouldAllowRecordingBarResize(false, false, true, 380, 320));
+    EXPECT_FALSE(shouldRecenterRecordingBarOnResize(false, true, false));
+    EXPECT_FALSE(shouldRecenterRecordingBarOnResize(false, false, true));
+
+    //    悬停时若文本极长必须扩容防最右侧停止按钮被裁，允许原地向右扩容但禁止水平平移
+    EXPECT_TRUE(shouldAllowRecordingBarResize(false, true, false, 380, 412));
+
+    // 3. 非悬停时小幅收缩 (< 24 DIP) 被迟滞抑制防抽搐；显著收缩 (>= 24 DIP) 与扩容正常执行并允许居中
+    EXPECT_FALSE(shouldAllowRecordingBarResize(false, false, false, 380, 368));
+    EXPECT_TRUE(shouldAllowRecordingBarResize(false, false, false, 380, 350));
+    EXPECT_TRUE(shouldAllowRecordingBarResize(false, false, false, 380, 404));
+    EXPECT_TRUE(shouldRecenterRecordingBarOnResize(false, false, false));
+
+    // 4. 完成态快捷浮岛：悬停或按压期间绝不超时自动消失
+    EXPECT_FALSE(shouldAutoDismissCompletedIndicator(7500u, 8000u, false, false));
+    EXPECT_TRUE(shouldAutoDismissCompletedIndicator(8500u, 8000u, false, false));
+    EXPECT_FALSE(shouldAutoDismissCompletedIndicator(15000u, 8000u, true, false));
+    EXPECT_FALSE(shouldAutoDismissCompletedIndicator(15000u, 8000u, false, true));
+}

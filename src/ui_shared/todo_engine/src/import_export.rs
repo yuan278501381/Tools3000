@@ -98,6 +98,10 @@ struct ParsedTask {
     source_app: String,
 }
 
+pub use crate::summary_export::{
+    export_period_summary_markdown, resolve_summary_period_range, TodoSummaryPeriod,
+};
+
 /// 导出全量待办为结构清晰、人类可读的 Markdown 清单文档
 pub fn export_to_markdown(db: &TodoDatabase) -> String {
     let mut md = String::with_capacity(4096);

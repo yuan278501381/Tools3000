@@ -65,7 +65,7 @@ public:
 
 private:
     StatsManager() = default;
-    ~StatsManager() = default;
+    ~StatsManager();
 
     std::string getCurrentDateStr() const;
     void loadFromFile();

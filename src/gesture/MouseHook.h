@@ -314,6 +314,21 @@ public:
     bool isTriggerButtonDown() const noexcept { return m_triggerButtonDown.load(std::memory_order_relaxed); }
     MouseEventType activeTriggerDown() const noexcept { return m_activeTriggerDown.load(std::memory_order_relaxed); }
 
+    /// 查询低级鼠标钩子是否残留任意未收敛的触发/追踪/吞噬状态（用于系统唤醒后的精准输入隔离）
+    bool hasPendingTriggerState() const noexcept {
+        return m_triggerButtonDown.load(std::memory_order_acquire) ||
+               m_isTracking.load(std::memory_order_acquire) ||
+               m_activeTriggerDown.load(std::memory_order_acquire) != MouseEventType::Move ||
+               m_hardwareButtonMask.load(std::memory_order_acquire) != 0 ||
+               m_rockerSwallowLeftUp.load(std::memory_order_acquire) ||
+               m_rockerSwallowRightUp.load(std::memory_order_acquire) ||
+               m_rockerSwallowMiddleUp.load(std::memory_order_acquire) ||
+               m_suffixSwallowX1Up.load(std::memory_order_acquire) ||
+               m_suffixSwallowX2Up.load(std::memory_order_acquire) ||
+               m_leftHoldActive.load(std::memory_order_acquire) ||
+               m_leftDownEnqueued.load(std::memory_order_acquire);
+    }
+
     /// 查询底层物理/触控板触发按键是否仍处于真实按下态（用于防孤立 DOWN 注入导致系统右键粘滞与四指手势失效）
     bool isHardwareButtonPressed(MouseEventType trigger) const noexcept {
         uint32_t bit = 0;
@@ -406,6 +421,14 @@ public:
     /// 轨迹末端修饰键后缀 (Issue #272: +LClick/+MClick/+RClick/+WheelUp/+WheelDown/+X1Click/+X2Click) 无锁原子绑定掩码
     void setBoundStrokeSuffixMask(uint32_t mask) noexcept;
     uint32_t boundStrokeSuffixMask() const noexcept;
+
+    /// 桌面/任务栏空白处左键双击热路径原子武装标记（默认 false：未启用时 WM_LBUTTONDOWN 零额外开销）
+    void setLeftDoubleClickArmed(bool armed) noexcept {
+        m_leftDoubleClickArmed.store(armed, std::memory_order_release);
+    }
+    bool isLeftDoubleClickArmed() const noexcept {
+        return m_leftDoubleClickArmed.load(std::memory_order_relaxed);
+    }
 
     /// 屏幕录制模式同步（录制态屏蔽 bypassModifier / ignoreNext 干扰，并开放双键摇杆与轨迹后缀实时录制）
     void setScreenRecordActive(bool active) noexcept {
@@ -508,6 +531,7 @@ private:
     std::atomic<bool> m_suffixSwallowX1Up{false};
     std::atomic<bool> m_suffixSwallowX2Up{false};
     std::atomic<uint32_t> m_boundStrokeSuffixMask{0};
+    std::atomic<bool> m_leftDoubleClickArmed{false};
     std::atomic<bool> m_leftHoldActive{false};
     std::atomic<bool> m_leftHoldMovedBeyondLimit{false};
     std::atomic<bool> m_leftDownEnqueued{false};

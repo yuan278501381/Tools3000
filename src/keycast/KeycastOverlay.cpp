@@ -12,6 +12,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/KeyboardHook.h"
+#include "core/ipc/MessageBridge.h"
 #include <algorithm>
 #include <vector>
 #include <sstream>
@@ -163,8 +164,7 @@ bool isValidFilterMode(const std::string& v) noexcept {
 }
 
 bool isValidPosition(const std::string& v) noexcept {
-    return v == "top_left" || v == "top_center" || v == "top_right" ||
-           v == "bottom_left" || v == "bottom_center" || v == "bottom_right";
+    return KeycastStyle::isValidPositionString(v);
 }
 
 bool isValidKeyAnim(const std::string& v) noexcept {
@@ -232,6 +232,8 @@ bool KeycastOverlay::init() {
     loaded.filterMode = cfg.get<std::string>("/keycast/filterMode", "smart_shortcuts");
     loaded.includeFunctionKeys = cfg.get<bool>("/keycast/includeFunctionKeys", false);
     loaded.position = cfg.get<std::string>("/keycast/position", "top_left");
+    loaded.offsetX = cfg.get<int>("/keycast/offsetX", 0);
+    loaded.offsetY = cfg.get<int>("/keycast/offsetY", 0);
     loaded.hasCustomPosition = cfg.get<bool>("/keycast/hasCustomPosition", false);
     loaded.customX = cfg.get<int>("/keycast/customX", 0);
     loaded.customY = cfg.get<int>("/keycast/customY", 0);
@@ -303,9 +305,9 @@ KeycastSettings KeycastOverlay::sanitizeSettings(const KeycastSettings& raw) {
     if (!isValidFilterMode(s.filterMode)) {
         s.filterMode = "smart_shortcuts";
     }
-    if (!isValidPosition(s.position)) {
-        s.position = "top_left";
-    }
+    s.position = KeycastStyle::normalizePosition(s.position);
+    s.offsetX = std::clamp(s.offsetX, KeycastStyle::MinOffsetPx, KeycastStyle::MaxOffsetPx);
+    s.offsetY = std::clamp(s.offsetY, KeycastStyle::MinOffsetPx, KeycastStyle::MaxOffsetPx);
     if (!isValidKeyAnim(s.firstKeyAnim)) {
         s.firstKeyAnim = "slide";
     }
@@ -350,6 +352,8 @@ void KeycastOverlay::updateSettings(const KeycastSettings& settings) {
     cfg.set("/keycast/filterMode", sanitized.filterMode);
     cfg.set("/keycast/includeFunctionKeys", sanitized.includeFunctionKeys);
     cfg.set("/keycast/position", sanitized.position);
+    cfg.set("/keycast/offsetX", sanitized.offsetX);
+    cfg.set("/keycast/offsetY", sanitized.offsetY);
     cfg.set("/keycast/hasCustomPosition", sanitized.hasCustomPosition);
     cfg.set("/keycast/customX", sanitized.customX);
     cfg.set("/keycast/customY", sanitized.customY);
@@ -973,54 +977,22 @@ bool KeycastOverlay::updatePlacement() {
         return false;
     }
 
-    const KeycastDynamicMetrics dyn = computeKeycastMetrics(settings.fontSize, newScale);
+    const KeycastPlacementRect placement = KeycastStyle::computeOverlayPlacement(
+        bounds,
+        newScale,
+        settings.fontSize,
+        settings.position,
+        settings.offsetX,
+        settings.offsetY,
+        settings.hasCustomPosition,
+        settings.customX,
+        settings.customY,
+        docked);
 
-    int newWidth = 0;
-    int newHeight = 0;
-    if (docked) {
-        newWidth = static_cast<int>((std::max)(88.0f, targetW - 16.0f * newScale));
-        newHeight = static_cast<int>((std::max)(dyn.capsuleHeight + 12.0f * newScale,
-                                               (std::min)(targetH * 0.48f, dyn.rowStep * 2.5f + 20.0f * newScale)));
-    } else {
-        newWidth = static_cast<int>((std::min)(targetW * 0.70f, (std::max)(1200.0f * newScale, targetW * 0.50f + 64.0f * newScale)));
-        newHeight = static_cast<int>((std::min)(targetH * 0.85f, dyn.rowStep * 3.6f + 32.0f * newScale));
-    }
-    newWidth = std::clamp(newWidth, 1, static_cast<int>(targetW));
-    newHeight = std::clamp(newHeight, 1, static_cast<int>(targetH));
-
-    const int marginX = (std::max)(1, static_cast<int>(std::lround((docked ? 8.0f : 32.0f) * newScale)));
-    const int marginY = (std::max)(1, static_cast<int>(std::lround((docked ? 12.0f : 42.0f) * newScale)));
-
-    int x = bounds.left + marginX;
-    int y = bounds.top + marginY;
-
-    if (!docked && settings.hasCustomPosition) {
-        const int maxX = (std::max)(static_cast<int>(bounds.left), static_cast<int>(bounds.right) - newWidth);
-        const int maxY = (std::max)(static_cast<int>(bounds.top), static_cast<int>(bounds.bottom) - newHeight);
-        x = std::clamp(settings.customX, static_cast<int>(bounds.left), maxX);
-        y = std::clamp(settings.customY, static_cast<int>(bounds.top), maxY);
-    } else {
-        // 录屏选区停靠 (docked) 与桌面常规模式 100% 共享同一套 6 宫格方位逻辑，仅外包边界由屏幕切换为录制区域
-        if (settings.position == "top_left") {
-            x = bounds.left + marginX;
-            y = bounds.top + marginY;
-        } else if (settings.position == "bottom_left") {
-            x = bounds.left + marginX;
-            y = bounds.bottom - newHeight - marginY;
-        } else if (settings.position == "top_center") {
-            x = bounds.left + ((bounds.right - bounds.left) - newWidth) / 2;
-            y = bounds.top + marginY;
-        } else if (settings.position == "bottom_center") {
-            x = bounds.left + ((bounds.right - bounds.left) - newWidth) / 2;
-            y = bounds.bottom - newHeight - marginY;
-        } else if (settings.position == "top_right") {
-            x = bounds.right - newWidth - marginX;
-            y = bounds.top + marginY;
-        } else if (settings.position == "bottom_right") {
-            x = bounds.right - newWidth - marginX;
-            y = bounds.bottom - newHeight - marginY;
-        }
-    }
+    const int newWidth = placement.width;
+    const int newHeight = placement.height;
+    const int x = placement.x;
+    const int y = placement.y;
 
     {
         std::lock_guard<std::mutex> renderLock(m_renderMutex);
@@ -1041,6 +1013,73 @@ bool KeycastOverlay::updatePlacement() {
         m_hwnd, HWND_TOPMOST, x, y, newWidth, newHeight,
         SWP_NOACTIVATE | SWP_NOOWNERZORDER) != FALSE;
     return positioned;
+}
+
+void KeycastOverlay::showPositionPreview(
+    const std::string& sampleCombo,
+    int previewDurationMs,
+    bool forceIfDisabled) {
+    bool isDockedRecording = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        isDockedRecording = m_hasDockingRegion;
+    }
+
+    const KeycastSettings settings = getSettings();
+    if (!forceIfDisabled && !isDockedRecording && !settings.enabled) {
+        return;
+    }
+    if (!isDockedRecording && isCaptureOverlayVisible()) {
+        return;
+    }
+
+    const std::string effectiveCombo = sampleCombo.empty() ? std::string("Ctrl + Shift + K") : sampleCombo;
+    const std::vector<std::string> tokens = splitTokens(effectiveCombo);
+    if (tokens.empty()) {
+        return;
+    }
+
+    const int clampedDurationMs = std::clamp(
+        previewDurationMs,
+        KeycastStyle::MinPreviewDurationMs,
+        KeycastStyle::MaxPreviewDurationMs);
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const uint64_t now = GetTickCount64();
+
+        KeycastItem item;
+        item.rawKey = effectiveCombo;
+        item.tokens = tokens;
+        item.repeatCount = 1;
+        item.pushTime = now;
+        item.isFirstInRow = true;
+        item.offsetX = 0.0f;
+        item.offsetY = 0.0f;
+        item.scale = 0.90f;
+        item.scaleVel = 0.055f;
+        item.opacity = 0.22f;
+
+        KeycastRow previewRow;
+        previewRow.items.push_back(std::move(item));
+        previewRow.lastActiveTime = now;
+        previewRow.customHoldMs = clampedDurationMs;
+        previewRow.isPreview = true;
+        previewRow.offsetY = 0.0f;
+        previewRow.targetOffsetY = 0.0f;
+        previewRow.opacity = 1.0f;
+        previewRow.isExiting = false;
+
+        // 连续点击九宫格时直接原子替换为单行预览脉冲，杜绝旧位置残影堆积
+        m_rows.clear();
+        m_rows.push_back(std::move(previewRow));
+        m_lastRawKey = effectiveCombo;
+        m_lastGlobalPushTime = now;
+    }
+
+    if (m_hwnd) {
+        PostMessageW(m_hwnd, START_ANIMATION_MESSAGE, 0, 0);
+    }
 }
 
 void KeycastOverlay::pushKey(const std::string& keyStr) {
@@ -1151,6 +1190,11 @@ void KeycastOverlay::pushKey(const std::vector<std::string>& tokens, const std::
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        // 若当前展示的是定位预览脉冲，真实击键到来时立即清除预览行防混排
+        if (!m_rows.empty() && m_rows.back().isPreview) {
+            m_rows.clear();
+            m_lastRawKey.clear();
+        }
         const uint64_t now = GetTickCount64();
         const uint64_t mergeTimeout = static_cast<uint64_t>(std::clamp(settings.mergeTimeoutMs, 100, 10000));
         const bool isRecent = (now - m_lastGlobalPushTime <= mergeTimeout);
@@ -1220,10 +1264,8 @@ void KeycastOverlay::pushKey(const std::vector<std::string>& tokens, const std::
             }
         } else {
             // 超过可用宽度限制 或 超时停顿：智能换到新的一行，推移方向严格匹配停靠方位，杜绝顶部停靠累积负偏移冲出 DIB 顶边
-            const bool isBottomPlacement = m_hasDockingRegion ||
-                                           settings.position == "bottom_left" ||
-                                           settings.position == "bottom_center" ||
-                                           settings.position == "bottom_right";
+            const KeycastVerticalAlign vAlign = KeycastStyle::verticalAlign(KeycastStyle::parseAnchor(settings.position));
+            const bool isBottomPlacement = m_hasDockingRegion || (vAlign == KeycastVerticalAlign::Bottom);
             if (!m_rows.empty() && settings.rowCascadeAnim && isBottomPlacement) {
                 for (auto& row : m_rows) {
                     row.offsetY += 12.0f;
@@ -1661,14 +1703,28 @@ void KeycastOverlay::render() {
 
     const KeycastDynamicMetrics dyn = computeKeycastMetrics(settings.fontSize, m_dpiScale);
 
-    const bool isBottom = (settings.position == "bottom_left" ||
-                           settings.position == "bottom_center" ||
-                           settings.position == "bottom_right");
+    const KeycastAnchor anchor = KeycastStyle::parseAnchor(settings.position);
+    const KeycastHorizontalAlign hAlign = KeycastStyle::horizontalAlign(anchor);
+    const KeycastVerticalAlign vAlign = KeycastStyle::verticalAlign(anchor);
+    const bool isBottom = (vAlign == KeycastVerticalAlign::Bottom);
+    const bool isMiddle = (vAlign == KeycastVerticalAlign::Middle);
 
     const float topSafePad = (dockedNow ? 8.0f : 14.0f) * m_dpiScale;
     float currentY = topSafePad;
     const float edgePad = (dockedNow ? 6.0f : 12.0f) * m_dpiScale;
     const float maxAvailRowWidth = (std::max)(48.0f, static_cast<float>(m_width) - edgePad * 2.0f);
+
+    size_t visibleRowCount = 0;
+    for (const auto& row : localRows) {
+        if (row.opacity >= 0.02f) {
+            ++visibleRowCount;
+        }
+    }
+    const float middleTotalH = (visibleRowCount > 0)
+        ? (static_cast<float>(visibleRowCount - 1) * dyn.rowStep + dyn.capsuleHeight)
+        : dyn.capsuleHeight;
+    const float middleBaseY = (std::max)(4.0f * m_dpiScale, (static_cast<float>(m_height) - middleTotalH) / 2.0f);
+    size_t visibleRowIndex = 0;
 
     for (size_t r = 0; r < localRows.size(); ++r) {
         const auto& row = localRows[r];
@@ -1690,10 +1746,10 @@ void KeycastOverlay::render() {
 
         float startX = edgePad;
         float pivotX = edgePad;
-        if (settings.position == "bottom_center" || settings.position == "top_center") {
+        if (hAlign == KeycastHorizontalAlign::Center) {
             startX = (m_width - rowWidth) / 2.0f;
             pivotX = m_width / 2.0f;
-        } else if (settings.position == "top_right" || settings.position == "bottom_right") {
+        } else if (hAlign == KeycastHorizontalAlign::Right) {
             startX = m_width - edgePad - rowWidth;
             pivotX = m_width - edgePad;
         } else {
@@ -1701,14 +1757,21 @@ void KeycastOverlay::render() {
             pivotX = edgePad;
         }
 
-        // 3. 垂直排版计算：底部位置时最新行位于最底行，顶部位置时确保不越过 DIB 顶边安全阈值
+        // 3. 垂直排版计算：顶行向下增长、中行精确垂直居中、底行自底向上增长
         float actualY = 0.0f;
         if (isBottom) {
             float baseY = m_height - dyn.capsuleHeight - dyn.fontSize * 0.35f;
             actualY = baseY - static_cast<float>(localRows.size() - 1 - r) * dyn.rowStep + row.offsetY * m_dpiScale;
+        } else if (isMiddle) {
+            const float maxY = (std::max)(4.0f * m_dpiScale, static_cast<float>(m_height) - dyn.capsuleHeight - 4.0f * m_dpiScale);
+            actualY = std::clamp(
+                middleBaseY + static_cast<float>(visibleRowIndex) * dyn.rowStep + row.offsetY * m_dpiScale,
+                4.0f * m_dpiScale,
+                maxY);
         } else {
             actualY = (std::max)(4.0f * m_dpiScale, currentY + row.offsetY * m_dpiScale);
         }
+        ++visibleRowIndex;
 
         D2D1_MATRIX_3X2_F rowBaseTransform;
         m_renderTarget->GetTransform(&rowBaseTransform);
@@ -1877,18 +1940,19 @@ void KeycastOverlay::tickAnimation() {
         }
 
         // 3. 寿命到期 或 新行挤出时的平滑消融微漂移动效（顶部停靠严禁向上越界撞切顶边）
-        if (elapsed > holdTime || row.isExiting) {
+        const uint64_t rowHoldTime = (row.customHoldMs > 0)
+            ? static_cast<uint64_t>(std::clamp(row.customHoldMs, 200, 30000))
+            : holdTime;
+        if (elapsed > rowHoldTime || row.isExiting) {
             const float fadeSpeed = (row.isExiting ? 0.08f : 0.045f) * dt60;
             row.opacity = (std::max)(0.0f, row.opacity - fadeSpeed);
             if (settings.exitDriftAnim) {
-                const bool isBottomPlacement = m_hasDockingRegion ||
-                                               settings.position == "bottom_left" ||
-                                               settings.position == "bottom_center" ||
-                                               settings.position == "bottom_right";
-                if (isBottomPlacement) {
-                    row.targetOffsetY = (std::max)(row.targetOffsetY - 0.6f * dt60, -8.0f);
-                } else {
+                const KeycastVerticalAlign vAlign = KeycastStyle::verticalAlign(KeycastStyle::parseAnchor(settings.position));
+                const bool isTopPlacement = !m_hasDockingRegion && (vAlign == KeycastVerticalAlign::Top);
+                if (isTopPlacement) {
                     row.targetOffsetY = (std::min)(row.targetOffsetY + 0.45f * dt60, 6.0f);
+                } else {
+                    row.targetOffsetY = (std::max)(row.targetOffsetY - 0.6f * dt60, -8.0f);
                 }
             }
         }
@@ -1963,15 +2027,8 @@ void KeycastOverlay::commitDraggedPosition(int finalX, int finalY) {
 
     const float relX = static_cast<float>((clampedX + m_width / 2) - work.left) / static_cast<float>(workW);
     const float relY = static_cast<float>((clampedY + m_height / 2) - work.top) / static_cast<float>(workH);
-    const bool isBottom = (relY >= 0.5f);
-    std::string nearestAnchor;
-    if (relX < 0.34f) {
-        nearestAnchor = isBottom ? "bottom_left" : "top_left";
-    } else if (relX > 0.66f) {
-        nearestAnchor = isBottom ? "bottom_right" : "top_right";
-    } else {
-        nearestAnchor = isBottom ? "bottom_center" : "top_center";
-    }
+    const KeycastAnchor snappedAnchor = KeycastStyle::anchorFromNormalizedPoint(relX, relY);
+    const std::string nearestAnchor = KeycastStyle::anchorToCanonicalString(snappedAnchor);
 
     {
         std::lock_guard<std::mutex> renderLock(m_renderMutex);
@@ -1991,6 +2048,13 @@ void KeycastOverlay::commitDraggedPosition(int finalX, int finalY) {
     cfg.set("/keycast/customX", clampedX);
     cfg.set("/keycast/customY", clampedY);
     cfg.set("/keycast/position", nearestAnchor);
+
+    tools3000::core::MessageBridge::instance().pushEvent("keycast:configChanged", {
+        {"position", nearestAnchor},
+        {"hasCustomPosition", true},
+        {"customX", clampedX},
+        {"customY", clampedY}
+    });
 
     if (m_hwnd) {
         SetWindowPos(m_hwnd, HWND_TOPMOST, clampedX, clampedY, 0, 0,

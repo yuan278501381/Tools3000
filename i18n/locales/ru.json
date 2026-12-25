@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Нажимайте Пробел на файлах в OneCommander для быстрого просмотра (не мешает переименованию и фильтру)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Нажимайте Пробел на файлах в Arke для быстрого просмотра через официальный API Arke"
+    "quickLookAdapterArkeHint": "Нажимайте Пробел на файлах в Arke для быстрого просмотра через официальный API Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Нажмите Пробел в XYplorer для быстрого предпросмотра выбранных файлов через нативный протокол WM_COPYDATA (без буфера обмена)"
   },
   "capture": {
     "title": "Настройки снимков экрана",
@@ -1716,6 +1718,14 @@
       "appVolumeMute": {
         "name": "Без звука (активное приложение)",
         "desc": "Проведите влево от правого края экрана для переключения звука активного приложения"
+      },
+      "toggleDesktopIcons": {
+        "name": "Переключить значки рабочего стола",
+        "desc": "Двойной клик левой кнопкой по пустому месту рабочего стола Windows для скрытия или показа значков"
+      },
+      "taskbarDoubleClickShowDesktop": {
+        "name": "Показать рабочий стол (двойной клик)",
+        "desc": "Двойной клик левой кнопкой по пустому месту панели задач Windows для сворачивания или восстановления окон"
       }
     },
     "triggerEdgeLeftWheel": "Левый край + колесо",
@@ -1868,7 +1878,10 @@
     "closeTabFallbackPolicy": "Политика жеста закрытия вкладки",
     "closeTabFallbackPolicyDesc": "По умолчанию безопасно передаётся только Ctrl+W, чтобы не закрыть всё окно в приложениях с вкладками; «Умное закрытие» напрямую закрывает окна без вкладок, а исключения для отдельных приложений можно задать в «Правилах приложений»",
     "closeTabPolicyPassthrough": "Только вкладка (Ctrl+W)",
-    "closeTabPolicySmartClose": "Умное закрытие (закрывать окна без вкладок)"
+    "closeTabPolicySmartClose": "Умное закрытие (закрывать окна без вкладок)",
+    "emptySpaceDoubleClick": {
+      "shortLabel": "Двойной клик по пустому месту"
+    }
   },
   "hotcorner": {
     "title": "Активные углы и края",
@@ -2020,7 +2033,8 @@
       "showStartMenu": "Открыть меню «Пуск»",
       "scrollToTop": "Прокрутить наверх",
       "scrollToBottom": "Прокрутить вниз",
-      "disableGesturesForCurrentApp": "Добавить текущее приложение в исключения жестов"
+      "disableGesturesForCurrentApp": "Добавить текущее приложение в исключения жестов",
+      "toggleDesktopIcons": "Переключить значки рабочего стола"
     },
     "hotkeyHintSingleKey": "Поддерживает одиночные клавиши (Delete, Backspace, Enter и др.) и сочетания",
     "programRunMode": "Режим запуска",
@@ -3669,7 +3683,32 @@
     "restoreAutoContrast": "Автоконтраст",
     "appearanceSection": "Keycap Visual Style & Colors",
     "quickToggleShortcut": "Toggle Keycast Overlay Shortcut",
-    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings"
+    "quickToggleShortcutDesc": "Quickly enable or hide on-screen keystrokes during live demos or recordings",
+    "posTopLeftShort": "Вверху слева",
+    "posTopCenterShort": "Вверху по центру",
+    "posTopRightShort": "Вверху справа",
+    "posMiddleLeft": "Слева по центру",
+    "posCenter": "По центру",
+    "posMiddleRight": "Справа по центру",
+    "posBottomLeftShort": "Внизу слева",
+    "posBottomCenterShort": "Внизу по центру",
+    "posBottomRightShort": "Внизу справа",
+    "stageTitle9Grid": "Интерактивная сетка 3x3 для позиционирования Keycast",
+    "stageSubtitle9Grid": "Нажмите любую из 9 ячеек на мини-экране для мгновенного перемещения с живым предпросмотром на рабочем столе; поддерживается смещение X/Y и перетаскивание с Alt",
+    "offsetXLabel": "Смещение X",
+    "offsetYLabel": "Смещение Y",
+    "resetOffset": "Сбросить смещение",
+    "offsetBadge": "Смещение: {{x}}, {{y}} px",
+    "customDragBadge": "Своя позиция ({{x}}, {{y}})",
+    "snapBackToGrid": "Привязать к сетке",
+    "dragTip": "Совет: удерживайте Alt и перетащите видимую капсулу клавиш ЛКМ в любое место экрана",
+    "positionSwitchedLive": "Позиция переключена на \"{{position}}\" с живым предпросмотром",
+    "offsetUpdatedLive": "Смещение Keycast обновлено до ({{x}}, {{y}}) px",
+    "offsetResetLive": "Смещение Keycast сброшено в ноль",
+    "animOptSlide": "Сдвиг",
+    "animOptPop": "Всплытие",
+    "animOptFade": "Появление",
+    "animOptNone": "Нет"
   },
   "quicklook": {
     "emptyTitle": "Выберите файл в Проводнике и нажмите Space",
@@ -4404,7 +4443,15 @@
     "tipHidePreviewPane": "Скрыть панель предпросмотра",
     "tipEnableMinimalMode": "Включить компактный режим (только поиск и список)",
     "tipDisableMinimalMode": "Выйти из компактного режима (вернуть панель)",
-    "actionPinToScreen": "Закрепить на экране"
+    "actionPinToScreen": "Закрепить на экране",
+    "modeCenter": "По центру",
+    "posModeDesc": "Открывать рядом с курсором, по центру экрана, в последней позиции или по фиксированным координатам",
+    "popupWidthTitle": "Ширина окна",
+    "popupWidthDesc": "Задайте ширину окна истории буфера обмена (380-2400 px); применяется сразу",
+    "popupHeightTitle": "Высота окна",
+    "popupHeightDesc": "Задайте высоту окна истории буфера обмена (360-1600 px); применяется сразу",
+    "lockSizeAndBoundsTitle": "Зафиксировать размер окна (и позицию в фиксированном режиме)",
+    "lockSizeAndBoundsDesc": "Строго сохраняет ширину и высоту окна от случайного изменения размера или переключения панели; в фиксированном режиме также блокирует перетаскивание"
   },
   "clipboardPage": {
     "overviewGroup": "Постоянная история буфера обмена",
@@ -4757,7 +4804,27 @@
     "livePreviewOffsetHint": "Подсказка: поддерживается любое смещение дней, например {{example}}",
     "sampleDateLabel": "Текущая дата",
     "sampleNowLabel": "Текущие дата и время",
-    "sampleThxLabel": "Быстрая благодарность"
+    "sampleThxLabel": "Быстрая благодарность",
+    "appScopeAddedToast": "Добавлены приложения: {{apps}}",
+    "appScopeAlreadyAddedToast": "Эти приложения уже в списке",
+    "appScopeBadgeExcludeMany": "Кроме {{count}} прил.",
+    "appScopeBadgeExcludeOne": "Кроме {{app}}",
+    "appScopeBadgeOnlyMany": "Только {{count}} прил.",
+    "appScopeBadgeOnlyOne": "Только {{app}}",
+    "appScopeBlacklist": "Исключить приложения",
+    "appScopeBlacklistTip": "Отключает этот фрагмент в указанных приложениях; глобальная защита менеджеров паролей всегда имеет высший приоритет.",
+    "appScopeEmptyHint": "Приложения не добавлены. Введите имя .exe, выберите запущенное окно или укажите окно на экране.",
+    "appScopeInputPlaceholder": "Имя процесса (напр., wechat.exe, code.exe)...",
+    "appScopePickRunning": "Выбрать из запущенных",
+    "appScopePickerTitle": "Выбор целевого приложения",
+    "appScopeRemoveApp": "Удалить из списка",
+    "appScopeTitle": "Область приложений",
+    "appScopeTooltipBlacklist": "Приостановлено в: {{apps}}",
+    "appScopeTooltipWhitelist": "Активно только в: {{apps}}",
+    "appScopeWhitelist": "Только выбранные",
+    "appScopeWhitelistTip": "Белый список позволяет одному триггеру раскрывать разный текст в разных приложениях и имеет приоритет над общими правилами.",
+    "errDuplicateScopeTrigger": "Триггер уже существует в этой области приложений. Выберите «Только выбранные» с разными приложениями для разных шаблонов.",
+    "errEmptyScopeApps": "Добавьте хотя бы одно приложение (напр., wechat.exe) или переключитесь на «Все приложения»"
   },
   "backup": {
     "title": "Облачное и локальное резервное копирование",
@@ -7511,6 +7578,32 @@
     "todo_0287": "Дюна Нуаньян",
     "todo_0288": "туманное утро на леднике",
     "todo_0289": "Сягуан Фэйюн",
+    "todo_0290": "Резервное копирование и ИИ-сводка",
+    "todo_0291": "Локальная копия Markdown",
+    "todo_0292": "Экспортировать весь Markdown и показать файл",
+    "todo_0293": "Открыть папку резервных копий",
+    "todo_0294": "ИИ-сводка за неделю / месяц",
+    "todo_0295": "Скопировать сводку за неделю (Markdown)",
+    "todo_0296": "Скопировать сводку за месяц (Markdown)",
+    "todo_0297": "Скопировать весь Markdown",
+    "todo_0298": "Вставьте в DeepSeek, Doubao или ChatGPT для создания недельного или месячного отчета",
+    "todo_0299": "Папка резервных копий задач открыта",
+    "todo_0300": "Не удалось открыть папку резервных копий задач",
+    "todo_0301": "Сводка задач за неделю (Markdown) скопирована — вставьте ее в ИИ для недельного отчета",
+    "todo_0302": "Сводка задач за месяц (Markdown) скопирована — вставьте ее в ИИ для месячного отчета",
+    "todo_0303": "Полный Markdown списка задач скопирован в буфер обмена",
+    "todo_0304": "Ошибка экспорта Markdown: {{err}}",
+    "todo_0305": "Экспортированный файл Markdown открыт в проводнике",
+    "todo_0306": "Экспортированный файл Markdown больше не существует",
+    "todo_0307": "Копировать Markdown",
+    "todo_0308": "Папка резервных копий и экспорт сводки для ИИ",
+    "todo_0309": "Локальные данные и резервные копии Markdown хранятся в текущем каталоге задач. Открывайте прошлые файлы в один клик или копируйте сводки за неделю и месяц для ИИ-отчетов.",
+    "todo_0310": "Открыть папку копий",
+    "todo_0311": "Экспортировать весь Markdown",
+    "todo_0312": "Сводка за неделю",
+    "todo_0313": "Сводка за месяц",
+    "todo_0314": "Не удалось прочитать хранилище задач: {{err}}",
+    "todo_0315": "Последний экспорт: {{path}}",
     "quicklook_0001": "Встроенный аудиокодек системы в настоящее время не поддерживает прямое воспроизведение этого формата. Пожалуйста, нажмите «Открыть», чтобы использовать внешний плеер.",
     "quicklook_0002": "Встроенные изображения документа (изображения {{count}})",
     "quicklook_0003": "Шахматная доска",
@@ -11755,5 +11848,21 @@
     "errTargetNotFound": "Целевая папка не найдена или диск отключён. Проверьте доступность пути.",
     "errGenericInspectFailed": "Целевая папка недоступна. Выберите другую локальную папку.",
     "errGenericMigrateFailed": "Не удалось запустить смену папки данных. Исходные данные на 100% сохранены."
+  },
+  "filterBar": {
+    "trigger": "Фильтр",
+    "clearAll": "Сбросить фильтры",
+    "showAll": "Показать все",
+    "resolvedAlertEmpty": "Все проблемы в этом фильтре устранены",
+    "filteredEmpty": "Нет элементов, соответствующих текущим фильтрам",
+    "dimStatus": "Статус",
+    "dimDomain": "Раздел",
+    "dimStarred": "Избранное",
+    "allDomains": "Все разделы",
+    "allApps": "Все приложения",
+    "starredOnly": "Только избранное",
+    "pendingRestart": "Требуется перезапуск",
+    "loadError": "Ошибка загрузки",
+    "externalConflict": "Внешний конфликт"
   }
 }

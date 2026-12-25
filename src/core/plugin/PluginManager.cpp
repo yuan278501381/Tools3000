@@ -133,6 +133,24 @@ PluginManager& PluginManager::instance() {
     return inst;
 }
 
+bool PluginManager::supportsHotToggle(const std::string& id) noexcept {
+    // 5 个核心内置 DLL 插件均已在运行期完整支持钩子/热键/浮层/服务的真热停与热启，
+    // 无需卸载 DLL 或重启宿主进程；外部第三方非热卸载扩展仍诚实保留重启提示。
+    return id == "gesture" ||
+           id == "dialogenhancer" || id == "dialog_enhancer" ||
+           id == "keycast" ||
+           id == "search" ||
+           id == "capture";
+}
+
+bool PluginManager::computeRestartRequired(const std::string& id, bool desiredEnabled,
+                                           bool initialized, bool enabledAtLaunch) noexcept {
+    if (desiredEnabled) {
+        return !initialized && desiredEnabled != enabledAtLaunch;
+    }
+    return initialized && !supportsHotToggle(id);
+}
+
 void PluginManager::reconcilePluginConfigs() {
     auto& cfg = ConfigManager::instance();
     nlohmann::json patch = nlohmann::json::object();
@@ -630,9 +648,8 @@ std::vector<PluginStatus> PluginManager::getPluginStatuses() const {
     for (const auto& inst : m_plugins) {
         const bool desiredEnabled = configuredEnabled(inst.id);
         const bool isRunning = inst.initialized && desiredEnabled;
-        const bool restartRequired = desiredEnabled
-            ? (!inst.initialized && desiredEnabled != inst.enabledAtLaunch)
-            : inst.initialized;
+        const bool restartRequired = computeRestartRequired(
+            inst.id, desiredEnabled, inst.initialized, inst.enabledAtLaunch);
         std::string state;
         if (!inst.error.empty()) state = "failed";
         else if (restartRequired) state = "pendingRestart";
@@ -687,7 +704,7 @@ bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
         patch["plugins"]["remote_boost"] = {{"enabled", enabled}};
         patch["plugins"]["remote"] = {{"enabled", enabled}};
     } else if (it->id == "gesture") {
-        patch["gesture"] = {{"enabled", enabled}, {"paused", !enabled}};
+        patch["gesture"] = {{"enabled", enabled}, {"paused", false}};
         patch["plugins"]["gesture"] = {{"enabled", enabled}};
     } else if (it->id == "search") {
         patch["search"] = {{"enabled", enabled}};
@@ -806,7 +823,8 @@ bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
         return true;
     }
 
-    restartRequired = enabled ? !it->initialized : it->initialized;
+    restartRequired = computeRestartRequired(
+        it->id, enabled, it->initialized, it->enabledAtLaunch);
     return true;
 }
 

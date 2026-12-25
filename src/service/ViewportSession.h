@@ -240,7 +240,7 @@ struct ViewportSession {
         return (last > 0 && nowTick >= last) ? (nowTick - last) : 0ULL;
     }
 
-    void releaseBuffers() {
+    ~ViewportSession() {
         const bool hadLargeBuffer =
             entries32.capacity() >= 65536 || entries64.capacity() >= 65536;
         entries32.clear();
@@ -510,10 +510,9 @@ public:
             }
             released = std::move(m_activeSession);
         }
-        if (released) {
-            released->releaseBuffers();
-            released.reset();
-        }
+        // 严禁对共享 ViewportSession 就地清空容器（并发中的 fetchPage 仍持有 shared_ptr 读取 volumes），
+        // 交由最后一个 shared_ptr 归零后在 ~ViewportSession() 中安全释放与 HeapCompact。
+        released.reset();
         return true;
     }
 
@@ -523,10 +522,7 @@ public:
             std::unique_lock<std::shared_mutex> lock(m_mutex);
             released = std::move(m_activeSession);
         }
-        if (released) {
-            released->releaseBuffers();
-            released.reset();
-        }
+        released.reset();
     }
 
     /// 仅在当前视口会话闲置超过 minIdleMs 时释放，防止后台内存修剪误杀用户正在翻阅的活跃会话
@@ -542,7 +538,6 @@ public:
             released = std::move(m_activeSession);
         }
         if (released) {
-            released->releaseBuffers();
             released.reset();
             return true;
         }
@@ -638,10 +633,7 @@ private:
             evicted = std::move(m_activeSession);
             m_activeSession = std::move(sess);
         }
-        if (evicted) {
-            evicted->releaseBuffers();
-            evicted.reset();
-        }
+        evicted.reset();
         return newId;
     }
 

@@ -45,20 +45,11 @@ inline Direction oppositeDirection(Direction d) noexcept {
 }
 
 inline double clampDpiScale(double dpiScale) noexcept {
-    if (!std::isfinite(dpiScale)) return 1.0;
-    return (std::clamp)(dpiScale, 1.0, 4.0);
+    return clampGestureDpiScale(dpiScale);
 }
 
 inline double computeScaledMinSegmentPx(int minSegDp, double dpiScale) noexcept {
-    const double s = clampDpiScale(dpiScale);
-    const double base = static_cast<double>((std::max)(minSegDp, 1));
-    if (s <= 1.01) return base;
-    // 默认逻辑像素 (<= 32dp) 随 150%/175%/200% 缩放等比放大；
-    // 对历史上 4K 用户曾手动拉大 (> 32dp) 的阈值采用平滑衰减，严防二次放大过难触发。
-    if (base <= 32.0) {
-        return base * s;
-    }
-    return (std::min)(base * s, (std::max)(base, 32.0 * s + (base - 32.0) * 0.5));
+    return computeScaledGestureMinSegmentPx(minSegDp, dpiScale);
 }
 
 inline Direction sharedCardinalBetweenDiagonals(Direction d1, Direction d2) noexcept {
@@ -183,24 +174,27 @@ inline bool isJitterRebound(const DirectionSegment& segA,
                segB.length < minArm * 0.25;
     }
     // 2. 45度微小对角抖动 (正交 -> 邻近对角 -> 正交)：
-    //    带几何信息时必须校验中间段确为短毛刺，严禁把 382px 主斜臂 (如 D:29->DL:382->D:25) 吞进短正交段。
+    //    带几何信息时同时支持小手势固定容差与大画框长边比例容差（<=16% 邻臂总长），
+    //    严禁把 382px 主斜臂 (如 D:29->DL:382->D:25) 吞进短正交段。
     if ((a == Direction::Down && (b == Direction::DownRight || b == Direction::DownLeft)) ||
         (a == Direction::Up   && (b == Direction::UpRight   || b == Direction::UpLeft))   ||
         (a == Direction::Left && (b == Direction::UpLeft    || b == Direction::DownLeft)) ||
         (a == Direction::Right&& (b == Direction::UpRight   || b == Direction::DownRight))) {
         if (!hasGeom) return true;
         const double maxArm = (std::max)(segA.length, segC.length);
-        return segB.length <= 44.0 * s && segB.length < maxArm * 0.55;
+        const double maxJitterPx = (std::max)(44.0 * s, (segA.length + segC.length) * 0.16);
+        return segB.length <= maxJitterPx && segB.length < maxArm * 0.55;
     }
     // 3. 45度对角邻近正交抖动 (对角 -> 邻近正交 -> 对角，如 DR-D-DR, UR-R-UR；严防误伤 DR-UR-DR)：
-    //    带几何信息时同样校验中间正交段确为短毛刺，严禁抹杀长达数百像素的正交主段。
+    //    带几何信息时同样采用比例容差校验中间正交段确为短毛刺，严禁抹杀长达数百像素的正交主段。
     if ((a == Direction::DownRight && (b == Direction::Down || b == Direction::Right)) ||
         (a == Direction::DownLeft  && (b == Direction::Down || b == Direction::Left))  ||
         (a == Direction::UpRight   && (b == Direction::Up   || b == Direction::Right)) ||
         (a == Direction::UpLeft    && (b == Direction::Up   || b == Direction::Left))) {
         if (!hasGeom) return true;
         const double maxArm = (std::max)(segA.length, segC.length);
-        return segB.length <= 44.0 * s && segB.length < maxArm * 0.55;
+        const double maxJitterPx = (std::max)(44.0 * s, (segA.length + segC.length) * 0.16);
+        return segB.length <= maxJitterPx && segB.length < maxArm * 0.55;
     }
     return false;
 }
@@ -1025,8 +1019,12 @@ std::vector<DirectionSegment> simplifySegmentsDetailed(
             const Direction oppPrevPrev = oppositeCardinal(prevPrev);
             const bool hasGeomBack = segmentHasGeometry(current.back());
             if (oppPrevPrev != Direction::None && *completed == oppPrevPrev) {
-                // 反向回折第三笔（如反 C: R-D-DL -> R-D-L、U 形: D-R-UR -> D-R-U），补齐最小长度护栏防微抖
-                if (!hasGeomBack || current.back().length >= 16.0 * s) {
+                // 反向回折第三笔（如反 C: R-D-DL -> R-D-L、U 形: D-R-UR -> D-R-U），补齐最小长度护栏防微抖；
+                // 对已完成 4 边的大画框，末尾 <14% 邻边长度的微小收口斜钩直接裁除，严防把闭合框错升为 5 段。
+                const double minReverseLen = (current.size() >= 5)
+                    ? (std::max)(16.0 * s, current[current.size() - 2].length * 0.14)
+                    : (16.0 * s);
+                if (!hasGeomBack || current.back().length >= minReverseLen) {
                     current.back().dir = *completed;
                 } else {
                     current.pop_back();
@@ -1092,6 +1090,21 @@ std::vector<DirectionSegment> simplifySegmentsDetailed(
 
     resolveSharpDiagonalSegments(current);
     compressSegments(current);
+
+    // 比例闭合过冲裁剪（Issue #499）：大尺寸画框收笔时哪怕仅越过起笔角 5%~20%，绝对像素也会超过 24px 形成第 5 段；
+    // 仅当第 0..3 段严格构成 8 种正交闭合矩形循环、第 4 段沿第 0 段方向延续且长度不超过对应平行边 25%、
+    // 且第 3 边已走完对边 >=60% 时，安全裁除闭合过冲尾段（绝不影响 R-D-R-D-R 等非闭合 5 段手势）。
+    if (current.size() == 5 &&
+        segmentHasGeometry(current[0]) &&
+        segmentHasGeometry(current[4]) &&
+        isClosedOrthoBoxDirections(current[0].dir, current[1].dir, current[2].dir, current[3].dir) &&
+        current[4].dir == current[0].dir) {
+        const double maxOvershootLen = (std::min)(current[0].length, current[2].length) * 0.25;
+        if (current[4].length <= maxOvershootLen &&
+            current[3].length >= current[1].length * 0.60) {
+            current.pop_back();
+        }
+    }
 
     return current;
 }
@@ -1355,94 +1368,10 @@ double scoreNormalizedShapes(const std::array<ShapePt, kShapeSampleCount>& u,
     return score;
 }
 
-struct PathTopologyMetrics {
-    double totalAbsTurnDeg = 0.0;
-    size_t significantTurns = 0;
-    double tailAbsTurnDeg = 0.0;
-    double tailPathLen = 0.0;
-    double tailBboxDiag = 0.0;
-    size_t coarseCount = 0;
-};
-
-PathTopologyMetrics computePathTopologyMetrics(const std::vector<TrackPoint>& rawPoints,
-                                               double stepMinPx = 10.0,
-                                               double dpiScale = 1.0) noexcept {
-    PathTopologyMetrics m{};
-    if (rawPoints.size() < 3) return m;
-    const double s = clampDpiScale(dpiScale);
-    const double effStep = (std::max)(stepMinPx * s, 4.0);
-
-    std::vector<TrackPoint> coarse;
-    coarse.reserve(rawPoints.size());
-    coarse.push_back(rawPoints.front());
-    for (size_t i = 1; i < rawPoints.size(); ++i) {
-        const double d = std::hypot(static_cast<double>(rawPoints[i].x - coarse.back().x),
-                                    static_cast<double>(rawPoints[i].y - coarse.back().y));
-        if (d >= effStep) {
-            coarse.push_back(rawPoints[i]);
-        }
-    }
-    if (coarse.back().x != rawPoints.back().x || coarse.back().y != rawPoints.back().y) {
-        const double d = std::hypot(static_cast<double>(rawPoints.back().x - coarse.back().x),
-                                    static_cast<double>(rawPoints.back().y - coarse.back().y));
-        if (d >= effStep * 0.5) {
-            coarse.push_back(rawPoints.back());
-        }
-    }
-    m.coarseCount = coarse.size();
-    if (coarse.size() < 3) return m;
-
-    std::vector<double> segLens;
-    std::vector<double> segAngles;
-    segLens.reserve(coarse.size() - 1);
-    segAngles.reserve(coarse.size() - 1);
-    for (size_t i = 1; i < coarse.size(); ++i) {
-        const double dx = static_cast<double>(coarse[i].x - coarse[i - 1].x);
-        const double dy = static_cast<double>(coarse[i].y - coarse[i - 1].y);
-        const double len = std::hypot(dx, dy);
-        if (len < 1.0) continue;
-        segLens.push_back(len);
-        segAngles.push_back(segmentVectorAngleDeg(dx, dy));
-    }
-    if (segAngles.size() < 2) return m;
-
-    double accumSinceTurn = 0.0;
-    for (size_t i = 1; i < segAngles.size(); ++i) {
-        const double turn = circularDeltaDeg(segAngles[i - 1], segAngles[i]);
-        m.totalAbsTurnDeg += turn;
-        accumSinceTurn += turn;
-        if (accumSinceTurn >= 60.0) {
-            ++m.significantTurns;
-            accumSinceTurn = 0.0;
-        }
-    }
-
-    // 尾部局部滑动窗口（取末尾最多 420dp 弧长）：专捕“前段正常画、尾段原地画圈/涂抹反悔”
-    double tailLen = 0.0;
-    const double maxTailWindowPx = 420.0 * s;
-    size_t tailStartSeg = segLens.size() - 1;
-    while (tailStartSeg > 0 && tailLen < maxTailWindowPx) {
-        tailLen += segLens[tailStartSeg];
-        --tailStartSeg;
-    }
-    tailLen += segLens[tailStartSeg];
-
-    double tailTurn = 0.0;
-    for (size_t i = tailStartSeg + 1; i < segAngles.size(); ++i) {
-        tailTurn += circularDeltaDeg(segAngles[i - 1], segAngles[i]);
-    }
-    int minX = coarse[tailStartSeg].x, maxX = coarse[tailStartSeg].x;
-    int minY = coarse[tailStartSeg].y, maxY = coarse[tailStartSeg].y;
-    for (size_t i = tailStartSeg + 1; i < coarse.size(); ++i) {
-        minX = (std::min)(minX, coarse[i].x);
-        maxX = (std::max)(maxX, coarse[i].x);
-        minY = (std::min)(minY, coarse[i].y);
-        maxY = (std::max)(maxY, coarse[i].y);
-    }
-    m.tailAbsTurnDeg = tailTurn;
-    m.tailPathLen = tailLen;
-    m.tailBboxDiag = std::hypot(static_cast<double>(maxX - minX), static_cast<double>(maxY - minY));
-    return m;
+inline PathTopologyMetrics computePathTopologyMetrics(const std::vector<TrackPoint>& rawPoints,
+                                                      double stepMinPx = 10.0,
+                                                      double dpiScale = 1.0) noexcept {
+    return computeScaleInvariantPathTopology(rawPoints, stepMinPx, dpiScale);
 }
 
 double computeTemplateAbsTurnDeg(const std::vector<Direction>& dirs) noexcept {
@@ -1517,12 +1446,20 @@ CompiledShapeTemplate compileSingleShapeTemplate(const std::string& code,
         dirs[2] != dirs[0] && dirs[2] != dirs[1]) {
         pushProto({1.0, 0.5, 1.0}, false);
     }
+    // 针对 4 段正交闭合矩形手势（8 种 CW/CCW 起笔角），追加宽扁/窄高/比例缺口多原型并标记单位框通道
+    if (dirs.size() == 4 && isClosedOrthoBoxDirections(dirs[0], dirs[1], dirs[2], dirs[3])) {
+        tpl.isClosedOrthoBox = true;
+        pushProto({2.4, 1.0, 2.4, 1.0}, false);
+        pushProto({1.0, 2.4, 1.0, 2.4}, false);
+        pushProto({1.0, 1.0, 1.0, 0.72}, false);
+    }
     return tpl;
 }
 
 int scoreCompiledTemplate(const std::array<ShapePt, kShapeSampleCount>& normUser,
                           double userStraightness,
-                          const CompiledShapeTemplate& tpl) noexcept {
+                          const CompiledShapeTemplate& tpl,
+                          const ScaleInvariantBoxMetrics* unitBox = nullptr) noexcept {
     if (tpl.prototypeCount == 0 || tpl.segmentCount == 0) return 0;
     double bestScore = 0.0;
     for (size_t i = 0; i < tpl.prototypeCount; ++i) {
@@ -1540,6 +1477,20 @@ int scoreCompiledTemplate(const std::array<ShapePt, kShapeSampleCount>& normUser
         }
         if (score > bestScore) bestScore = score;
     }
+
+    // 4 边正交闭合方框专用：在确认几何上属于合法二维矩形后，于单位框 [0,1]x[0,1] 空间按该模板自身起笔角与绕向打分，
+    // 彻底消除 2:1~5:1 宽扁/窄高矩形的各向异性失分，同时严格区分 CW (R-D-L-U) 与 CCW (D-R-U-L)。
+    if (tpl.isClosedOrthoBox && unitBox && unitBox->isValidBox && tpl.prototypeCount > 0) {
+        const auto& unitProto = tpl.prototypes[0];
+        if (unitProto.hasPoly) {
+            double unitScore = scoreNormalizedShapes(unitBox->unitNorm, unitProto.normPoly);
+            if (unitProto.hasArc) {
+                unitScore = (std::max)(unitScore, scoreNormalizedShapes(unitBox->unitNorm, unitProto.normArc));
+            }
+            if (unitScore > bestScore) bestScore = unitScore;
+        }
+    }
+
     return static_cast<int>((std::clamp)(std::lround(bestScore), 0L, 100L));
 }
 
@@ -1569,6 +1520,10 @@ int computeGestureShapeSimilarity(const std::vector<TrackPoint>& rawPoints,
     if (totalLen < 12.0) return 0;
 
     const auto tpl = compileSingleShapeTemplate(bareDirectionCode, bareDirectionCode);
+    if (tpl.isClosedOrthoBox) {
+        const ScaleInvariantBoxMetrics unitBox = analyzeScaleInvariantBox(rawPoints, 14, 1.0);
+        return scoreCompiledTemplate(normUser, userStraightness, tpl, &unitBox);
+    }
     return scoreCompiledTemplate(normUser, userStraightness, tpl);
 }
 
@@ -1601,6 +1556,17 @@ std::optional<ShapeMatchResult> matchBestCompiledGestureShape(
 
     const PathTopologyMetrics userTopo = computePathTopologyMetrics(rawPoints, 12.0, s);
 
+    bool hasClosedBoxTemplate = false;
+    for (const auto& tpl : compiledTemplates) {
+        if (tpl.isClosedOrthoBox) {
+            hasClosedBoxTemplate = true;
+            break;
+        }
+    }
+    const ScaleInvariantBoxMetrics unitBox = hasClosedBoxTemplate
+        ? analyzeScaleInvariantBox(rawPoints, minSegmentDistance, s)
+        : ScaleInvariantBoxMetrics{};
+
     int bestScore = -1;
     int secondBestScore = -1;
     const CompiledShapeTemplate* bestTpl = nullptr;
@@ -1618,7 +1584,9 @@ std::optional<ShapeMatchResult> matchBestCompiledGestureShape(
             continue;
         }
 
-        const int score = scoreCompiledTemplate(normUser, userStraightness, tpl);
+        const int score = scoreCompiledTemplate(
+            normUser, userStraightness, tpl,
+            (tpl.isClosedOrthoBox && unitBox.isValidBox) ? &unitBox : nullptr);
         if (score > bestScore) {
             if (bestTpl && tpl.bareDirection != bestTpl->bareDirection) {
                 secondBestScore = bestScore;
@@ -1853,6 +1821,12 @@ void GestureRecognizer::reset() {
     m_currentDirection = Direction::None;
     m_hasSegmentStart = false;
     m_exceededMaxComplexity = false;
+    m_dynamicSampleScale = 1.0;
+    m_hasBounds = false;
+    m_boundsMinX = 0;
+    m_boundsMaxX = 0;
+    m_boundsMinY = 0;
+    m_boundsMaxY = 0;
     m_segmentStart = {0, 0};
     m_peakPoint = {0, 0};
     m_dirsDirty = true;
@@ -1877,6 +1851,11 @@ void GestureRecognizer::updateProfileHints(ProfileRecognitionHints hints) {
         return;
     }
     const bool wasExceeded = m_exceededMaxComplexity;
+    const bool hadBounds = m_hasBounds;
+    const int savedMinX = m_boundsMinX;
+    const int savedMaxX = m_boundsMaxX;
+    const int savedMinY = m_boundsMinY;
+    const int savedMaxY = m_boundsMaxY;
     std::vector<TrackPoint> savedPoints;
     savedPoints.swap(m_points);
     m_points.reserve(kMaxPoints);
@@ -1884,16 +1863,67 @@ void GestureRecognizer::updateProfileHints(ProfileRecognitionHints hints) {
     for (const auto& pt : savedPoints) {
         addPoint(pt.x, pt.y);
     }
+    if (hadBounds) {
+        if (!m_hasBounds) {
+            m_hasBounds = true;
+            m_boundsMinX = savedMinX;
+            m_boundsMaxX = savedMaxX;
+            m_boundsMinY = savedMinY;
+            m_boundsMaxY = savedMaxY;
+        } else {
+            m_boundsMinX = (std::min)(m_boundsMinX, savedMinX);
+            m_boundsMaxX = (std::max)(m_boundsMaxX, savedMaxX);
+            m_boundsMinY = (std::min)(m_boundsMinY, savedMinY);
+            m_boundsMaxY = (std::max)(m_boundsMaxY, savedMaxY);
+        }
+    }
     if (wasExceeded) {
         m_exceededMaxComplexity = true;
     }
 }
 
-void GestureRecognizer::addPoint(int x, int y) {
-    const double s = effectiveDpiScale();
-    const double minSampleDist = (std::max)(static_cast<double>(m_config.samplingInterval) * s, 1.0);
+void GestureRecognizer::compactPointsInPlace() noexcept {
+    if (m_points.size() < 4) return;
+    size_t idxMinX = 0;
+    size_t idxMaxX = 0;
+    size_t idxMinY = 0;
+    size_t idxMaxY = 0;
+    for (size_t i = 1; i < m_points.size(); ++i) {
+        if (m_points[i].x < m_points[idxMinX].x) idxMinX = i;
+        if (m_points[i].x > m_points[idxMaxX].x) idxMaxX = i;
+        if (m_points[i].y < m_points[idxMinY].y) idxMinY = i;
+        if (m_points[i].y > m_points[idxMaxY].y) idxMaxY = i;
+    }
+    const size_t lastIdx = m_points.size() - 1;
+    size_t write = 0;
+    for (size_t i = 0; i < m_points.size(); ++i) {
+        if ((i & 1u) == 0u || i == lastIdx ||
+            i == idxMinX || i == idxMaxX || i == idxMinY || i == idxMaxY) {
+            m_points[write++] = m_points[i];
+        }
+    }
+    m_points.resize(write);
+    m_dynamicSampleScale = (std::min)(m_dynamicSampleScale * 2.0, 8.0);
+}
 
-    // 采样过滤: 与上一个点距离太近则跳过 (96DPI 下默认 2px，高分屏按 DPI 归一化)
+void GestureRecognizer::addPoint(int x, int y) {
+    // 无论是否被采样过滤或在线降采样，始终更新精确物理屏幕包围盒（保证画框即截图 1px 精度）
+    if (!m_hasBounds) {
+        m_hasBounds = true;
+        m_boundsMinX = m_boundsMaxX = x;
+        m_boundsMinY = m_boundsMaxY = y;
+    } else {
+        m_boundsMinX = (std::min)(m_boundsMinX, x);
+        m_boundsMaxX = (std::max)(m_boundsMaxX, x);
+        m_boundsMinY = (std::min)(m_boundsMinY, y);
+        m_boundsMaxY = (std::max)(m_boundsMaxY, y);
+    }
+
+    const double s = effectiveDpiScale();
+    const double baseSampleDist = (std::max)(static_cast<double>(m_config.samplingInterval) * s, 1.0);
+    const double minSampleDist = baseSampleDist * m_dynamicSampleScale;
+
+    // 采样过滤: 与上一个点距离太近则跳过 (96DPI 下默认 2px，高分屏按 DPI 归一化，超长高回报率流自适应步进)
     if (!m_points.empty()) {
         const double dist = calculateDistance(m_points.back().x, m_points.back().y, x, y);
         if (dist < minSampleDist) {
@@ -1901,12 +1931,11 @@ void GestureRecognizer::addPoint(int x, int y) {
         }
     }
 
-    if (m_points.size() < kMaxPoints) {
-        m_points.push_back({x, y});
-    } else {
-        m_exceededMaxComplexity = true;
-        m_points.back() = {x, y};
+    if (m_points.size() >= kMaxPoints) {
+        // 原地保极值 2x 降采样：严禁因 1000Hz 高回报率或跨屏大画框触及 4096 点而截断尾边或错判复杂度超限
+        compactPointsInPlace();
     }
+    m_points.push_back({x, y});
 
     // 初始化段起点
     if (!m_hasSegmentStart) {
@@ -1974,7 +2003,10 @@ void GestureRecognizer::processPoints() {
                 return;
             }
             const size_t maxDirs = static_cast<size_t>((std::max)(m_config.maxDirections, 1));
-            if (m_directions.size() + 1 < maxDirs) {
+            // 原始段缓冲放宽至 4x（最低 48 段），避免大尺寸手绘方框因 4 个圆角过渡与长边微抖提前触及 maxDirections 被误杀；
+            // 真正的 maxDirections 上限契约在 isScribbleCanceled() 中基于化简后的有效方向段数严格裁决。
+            const size_t rawDirCap = (std::max)(maxDirs * 4, size_t(48));
+            if (m_directions.size() + 1 < rawDirCap) {
                 const double len = calculateDistance(
                     m_segmentStart.x, m_segmentStart.y, m_peakPoint.x, m_peakPoint.y);
                 m_directions.push_back(m_currentDirection);
@@ -1985,7 +2017,7 @@ void GestureRecognizer::processPoints() {
                 m_peakPoint = current;
                 m_dirsDirty = true;
             } else {
-                // 严格兑现 maxDirections 契约：超过最大方向段上限立即标记为超限无效，杜绝静默截断假装合法
+                // 极端原始段溢出立即标记为超限无效，杜绝恶意/失控无限堆叠
                 m_exceededMaxComplexity = true;
             }
         }
@@ -2197,6 +2229,12 @@ std::optional<GestureResult> GestureRecognizer::finalize() {
         minY = (std::min)(minY, m_points[i].y);
         maxY = (std::max)(maxY, m_points[i].y);
     }
+    if (m_hasBounds) {
+        minX = (std::min)(minX, m_boundsMinX);
+        maxX = (std::max)(maxX, m_boundsMaxX);
+        minY = (std::min)(minY, m_boundsMinY);
+        maxY = (std::max)(maxY, m_boundsMaxY);
+    }
     result.screenBounds = RECT{minX, minY, maxX, maxY};
     result.dpiScale = s;
     result.bboxWidth = maxX - minX;
@@ -2285,14 +2323,35 @@ DirectionCodeBits GestureRecognizer::currentPackedDirections() const noexcept {
 }
 
 bool GestureRecognizer::isScribbleCanceled() const {
-    // 超 maxDirections 或 kMaxPoints 永远强制判无效（无论 enableScribbleCancel 开关与否），严禁静默截断假装合法
+    // 1. 原始段数触及极端保护上限永远强制判无效（无论 enableScribbleCancel 开关与否）
     if (m_exceededMaxComplexity) return true;
+
+    const double s = effectiveDpiScale();
+    const size_t maxDirs = static_cast<size_t>((std::max)(m_config.maxDirections, 1));
+    const size_t totalDirCount = m_directions.size() +
+        ((m_currentDirection != Direction::None &&
+          (m_directions.empty() || m_directions.back() != m_currentDirection)) ? 1u : 0u);
+
+    // 2. 严格兑现 maxDirections 契约（无论 enableScribbleCancel 开关与否）：
+    //    仅当原始段数已超 maxDirs 时计算化简后段数；大画框圆角/微抖化简后仍 <= maxDirs 则安全放行，
+    //    真正超过 maxDirections 的复杂折线立即作废，杜绝静默截断假装合法。
+    if (totalDirCount > maxDirs) {
+        const double currentLen = calculateDistance(
+            m_segmentStart.x, m_segmentStart.y, m_peakPoint.x, m_peakPoint.y);
+        const TrackPoint currentDelta{m_peakPoint.x - m_segmentStart.x, m_peakPoint.y - m_segmentStart.y};
+        auto rawSegs = segmentsFrom(
+            m_directions, m_segmentLengths, m_segmentDeltas, m_currentDirection, currentLen, currentDelta);
+        auto simplifiedSegs = simplifySegmentsDetailed(
+            std::move(rawSegs), &m_points, s, m_config.angleToleranceDeg, m_config.profileHints);
+        if (simplifiedSegs.size() > maxDirs) {
+            return true;
+        }
+    }
+
     if (!m_config.enableScribbleCancel) return false;
     if (m_points.size() < 6) return false;
 
-    const double s = effectiveDpiScale();
-
-    // 1. 计算总移动路程与包围盒大小
+    // 3. 计算总移动路程与包围盒大小
     double totalDist = 0.0;
     int minX = m_points[0].x, maxX = m_points[0].x;
     int minY = m_points[0].y, maxY = m_points[0].y;
@@ -2307,31 +2366,36 @@ bool GestureRecognizer::isScribbleCanceled() const {
 
     const double bboxDiag = calculateDistance(minX, minY, maxX, maxY);
 
-    // 2. 检测真实 180° 近似往复反转次数（纳入当前未封口段 m_currentDirection；
-    //    仅当中间段与前后段夹角 >= 135° 时计为反向振荡，彻底停止误杀合法阶梯/W 形手势如 R-D-R-D-R / DR-UR-DR-UR-DR）
+    // 4. 检测真实 180° 近似往复反转次数（纳入当前未封口段 m_currentDirection；
+    //    仅当中间段与前后段夹角 >= 135° 且对大尺寸轨迹达到 >=3% 对角线幅度时计为有效反向振荡，
+    //    彻底停止误杀合法阶梯/W 形手势及大画框长边微抖）
     int reversals = 0;
-    const size_t totalDirCount = m_directions.size() +
-        ((m_currentDirection != Direction::None &&
-          (m_directions.empty() || m_directions.back() != m_currentDirection)) ? 1u : 0u);
+    const double currentSegLen = calculateDistance(
+        m_segmentStart.x, m_segmentStart.y, m_peakPoint.x, m_peakPoint.y);
     auto dirAt = [&](size_t idx) noexcept -> Direction {
         return (idx < m_directions.size()) ? m_directions[idx] : m_currentDirection;
     };
+    auto segLenAt = [&](size_t idx) noexcept -> double {
+        return (idx < m_segmentLengths.size()) ? m_segmentLengths[idx] : currentSegLen;
+    };
+    const double minLargeReversalLen = (bboxDiag > 500.0 * s) ? (bboxDiag * 0.03) : 0.0;
     for (size_t i = 2; i < totalDirCount; ++i) {
         const Direction prev = dirAt(i - 2);
         const Direction curr = dirAt(i - 1);
         const Direction next = dirAt(i);
         if (prev == next && prev != curr &&
+            segLenAt(i - 1) >= minLargeReversalLen &&
             circularDeltaDeg(directionCenterDeg(prev), directionCenterDeg(curr)) >= 135.0) {
             reversals++;
         }
     }
 
-    // 3. 螺旋打圈与局部尾段涂抹反悔检测（全距离阈值按 dpiScale 归一化）
+    // 5. 尺度不变 RDP 螺旋打圈与局部尾段涂抹反悔检测（全距离阈值按 dpiScale / bboxDiag 归一化）
     const PathTopologyMetrics topo = computePathTopologyMetrics(m_points, 10.0, s);
 
     if (reversals >= 3) return true;
     if (totalDist > 100.0 * s && bboxDiag < 50.0 * s && reversals >= 2) return true;
-    if (topo.coarseCount >= 10 && topo.totalAbsTurnDeg >= 600.0) return true;
+    if (topo.coarseCount >= 5 && topo.totalAbsTurnDeg >= 600.0) return true;
     if (topo.tailPathLen >= 160.0 * s && topo.tailAbsTurnDeg >= 420.0 &&
         (topo.tailBboxDiag < 1.0 || (topo.tailPathLen / topo.tailBboxDiag) >= 2.8)) {
         return true;

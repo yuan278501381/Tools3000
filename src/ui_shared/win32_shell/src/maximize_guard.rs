@@ -15,23 +15,31 @@ use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE,
     ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowLongPtrW, IsIconic, IsWindow, GWL_STYLE, MONITORINFOF_PRIMARY,
-    SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME, WS_THICKFRAME,
+    SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME, WS_CAPTION, WS_THICKFRAME,
 };
 
 /// 自动隐藏任务栏所在边保留的避让像素（兼顾边缘唤醒热区与打破 Windows 11 DWM 全屏 DirectFlip 判定）
 pub const AUTOHIDE_TASKBAR_INSET_PX: i32 = 2;
 /// 当显示器工作区与物理整屏完全重合且窗口启用硬件半透 DWM 材质时的底部安全退让像素（阻断 DWM 撤销 Mica 暴露纯黑底色）
 pub const FULLSCREEN_DWM_GUARD_INSET_PX: i32 = 1;
+/// 最大化外框覆盖目标工作区的最小百分比阈值：低于此尺度视为非最大化/分屏/异常缩框，严禁盲目覆写客户区
+pub const MAXIMIZED_OUTER_COVERAGE_PERCENT: i32 = 85;
+/// 最大化显现自愈最小覆盖百分比阈值：真实外框宽高低于目标最大化外框 95% 立即判定为异常缩框
+pub const MAXIMIZED_HEAL_COVERAGE_PERCENT: i32 = 95;
+/// 最大化显现自愈像素容差：允许常规边框/任务栏微小差异，短缺或原点偏移超过 32px 立即判定需自愈
+pub const MAXIMIZED_HEAL_TOLERANCE_PX: i32 = 32;
 
 /// 物理像素矩形（支持多屏负坐标与跨 DPI 纯逻辑几何计算）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +220,126 @@ pub fn compute_minmax_maximize_bounds(
     )
 }
 
+/// 纯函数：按目标安全客户区与窗口标题栏/缩放框厚度计算期望最大化物理外框（单一事实源）
+#[inline]
+pub const fn compute_desired_maximized_outer_rect(
+    target_client: PhysicalRect,
+    has_caption: bool,
+    frame_x: i32,
+    frame_y: i32,
+) -> PhysicalRect {
+    let fx = if has_caption && frame_x > 0 {
+        frame_x
+    } else {
+        0
+    };
+    let fy = if has_caption && frame_y > 0 {
+        frame_y
+    } else {
+        0
+    };
+    PhysicalRect::new(
+        target_client.left.saturating_sub(fx),
+        target_client.top.saturating_sub(fy),
+        target_client.right.saturating_add(fx),
+        target_client.bottom.saturating_add(fy),
+    )
+}
+
+/// 纯函数：将屏幕物理矩形换算为 Win32 `WINDOWPLACEMENT::rcNormalPosition` 工作区坐标系
+/// （减去主显示器工作区原点偏移，消除顶部/左侧停靠任务栏引起的坐标漂移）。
+#[inline]
+pub const fn screen_rect_to_workspace_rect(
+    screen: PhysicalRect,
+    primary_work_origin: (i32, i32),
+) -> PhysicalRect {
+    PhysicalRect::new(
+        screen.left.saturating_sub(primary_work_origin.0),
+        screen.top.saturating_sub(primary_work_origin.1),
+        screen.right.saturating_sub(primary_work_origin.0),
+        screen.bottom.saturating_sub(primary_work_origin.1),
+    )
+}
+
+/// 纯函数：将 Win32 `WINDOWPLACEMENT::rcNormalPosition` 工作区坐标系还原为屏幕物理矩形
+/// （加回主显示器工作区原点偏移）。
+#[inline]
+pub const fn workspace_rect_to_screen_rect(
+    workspace: PhysicalRect,
+    primary_work_origin: (i32, i32),
+) -> PhysicalRect {
+    PhysicalRect::new(
+        workspace.left.saturating_add(primary_work_origin.0),
+        workspace.top.saturating_add(primary_work_origin.1),
+        workspace.right.saturating_add(primary_work_origin.0),
+        workspace.bottom.saturating_add(primary_work_origin.1),
+    )
+}
+
+/// 纯函数（Issue #525 几何不变量护城河）：裁决最大化态 `WM_NCCALCSIZE` 对 `params.rgrc[0]` 的安全收敛结果。
+///
+/// 铁律不变量：
+/// - 绝对禁止把客户区撑大超过 `incoming_outer` 的真实物理边界；
+/// - 仅当 `incoming_outer` 确实达到最大化尺度（宽高均 >= `target_client` 的 85%）时，
+///   取 `incoming_outer` 与 `target_client` 的交集（仅向内裁剪，绝不向外扩张）；
+/// - 一旦 `incoming_outer` 远小于 `target_client`（如 `WS_MAXIMIZE` 窗被意外缩成 1950px 外框），
+///   返回 `None` 透传，物理阻断“Win32 外框 1950px vs GPUI SwapChain/客户区 2880px”撕裂！
+#[inline]
+pub fn clamp_maximized_nccalcsize_rect(
+    incoming_outer: PhysicalRect,
+    target_client: PhysicalRect,
+) -> Option<PhysicalRect> {
+    if !incoming_outer.is_valid() || !target_client.is_valid() {
+        return None;
+    }
+    let near_full_w = incoming_outer.width()
+        >= (target_client.width() * MAXIMIZED_OUTER_COVERAGE_PERCENT) / 100;
+    let near_full_h = incoming_outer.height()
+        >= (target_client.height() * MAXIMIZED_OUTER_COVERAGE_PERCENT) / 100;
+    if !near_full_w || !near_full_h {
+        return None;
+    }
+    let clamped = PhysicalRect::new(
+        incoming_outer.left.max(target_client.left),
+        incoming_outer.top.max(target_client.top),
+        incoming_outer.right.min(target_client.right),
+        incoming_outer.bottom.min(target_client.bottom),
+    );
+    if clamped.is_valid() {
+        Some(clamped)
+    } else {
+        None
+    }
+}
+
+/// 纯函数（Issue #525 显现自愈判定）：检测已带 `WS_MAXIMIZE` 窗口的真实外框是否显著小于
+/// 或显著偏离目标显示器的期望最大化外框（如 2880x1800 @ 200% 下卡在 1950x1084 缩框态）。
+///
+/// 正常最大化态（含边框微小误差、自动隐藏任务栏 2px 避让、DWM 1px 防护）返回 `false` 绝不误触发。
+#[inline]
+pub fn should_heal_shrunken_maximized_window(
+    window_rect: PhysicalRect,
+    target_outer: PhysicalRect,
+) -> bool {
+    if !window_rect.is_valid() || !target_outer.is_valid() {
+        return false;
+    }
+    let target_w = target_outer.width();
+    let target_h = target_outer.height();
+    let cur_w = window_rect.width();
+    let cur_h = window_rect.height();
+
+    let width_shrunk = cur_w < (target_w * MAXIMIZED_HEAL_COVERAGE_PERCENT) / 100
+        || (target_w - cur_w) > MAXIMIZED_HEAL_TOLERANCE_PX;
+    let height_shrunk = cur_h < (target_h * MAXIMIZED_HEAL_COVERAGE_PERCENT) / 100
+        || (target_h - cur_h) > MAXIMIZED_HEAL_TOLERANCE_PX;
+    let origin_shifted = (window_rect.left - target_outer.left).abs()
+        > MAXIMIZED_HEAL_TOLERANCE_PX
+        || (window_rect.top - target_outer.top).abs() > MAXIMIZED_HEAL_TOLERANCE_PX;
+
+    width_shrunk || height_shrunk || origin_shifted
+}
+
 /// 纯函数：在 `WM_WINDOWPOSCHANGING` 中裁决最大化窗口是否溢出目标外框（例如盖住任务栏或全屏边界）；
 /// 仅在 `proposed` 任一边超出 `desired_outer` 且确实具备覆盖屏幕尺度时返回收缩后的精确 `desired_outer`，
 /// 绝不误放大正常分屏或正在还原的窗口。
@@ -230,8 +358,10 @@ pub fn clamp_maximized_windowpos_rect(
     if !overflows {
         return None;
     }
-    let near_full_w = proposed.width() >= (desired_outer.width() * 85) / 100;
-    let near_full_h = proposed.height() >= (desired_outer.height() * 85) / 100;
+    let near_full_w =
+        proposed.width() >= (desired_outer.width() * MAXIMIZED_OUTER_COVERAGE_PERCENT) / 100;
+    let near_full_h =
+        proposed.height() >= (desired_outer.height() * MAXIMIZED_OUTER_COVERAGE_PERCENT) / 100;
     if near_full_w && near_full_h {
         Some(desired_outer)
     } else {
@@ -398,6 +528,42 @@ pub(crate) unsafe fn query_maximized_bounds_for_monitor(
     Some((monitor, work, target_client, is_primary))
 }
 
+/// 查询主显示器工作区相对其物理原点的偏移 `(rcWork.left - rcMonitor.left, rcWork.top - rcMonitor.top)`
+/// 用于 Win32 `WINDOWPLACEMENT::rcNormalPosition` 工作区坐标与屏幕坐标精确互转。
+pub fn query_primary_monitor_work_origin() -> (i32, i32) {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if hmon.0.is_null() {
+            return (0, 0);
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return (0, 0);
+        }
+        (
+            mi.rcWork.left.saturating_sub(mi.rcMonitor.left),
+            mi.rcWork.top.saturating_sub(mi.rcMonitor.top),
+        )
+    }
+}
+
+/// 按指定 `HMONITOR` 读取其有效 DPI（跨屏混合 DPI 时确保使用目标显示器而非旧窗口 DPI 计算边框厚度）
+pub(crate) unsafe fn query_monitor_effective_dpi(hmon: HMONITOR) -> Option<u32> {
+    if hmon.0.is_null() {
+        return None;
+    }
+    let mut dpi_x: u32 = 0;
+    let mut dpi_y: u32 = 0;
+    if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() && dpi_x >= 96 {
+        Some(dpi_x)
+    } else {
+        None
+    }
+}
+
 /// 按指定 DPI 查询标准可调窗口 (`WS_THICKFRAME`) 单边非客户区缩放边框物理像素厚度 `(frame_x, frame_y)`。
 /// 单一事实源：供最大化外框收敛、外框↔客户区坐标系换算共用，彻底消除 100%/125%/150%/200% DPI 边框偏差。
 pub fn resize_frame_thickness_for_dpi(dpi: u32) -> (i32, i32) {
@@ -417,6 +583,54 @@ pub(crate) unsafe fn window_resize_frame_thickness(hwnd: HWND) -> (i32, i32) {
     }
     let dpi = GetDpiForWindow(hwnd);
     resize_frame_thickness_for_dpi(if dpi == 0 { 96 } else { dpi })
+}
+
+pub(crate) unsafe fn window_resize_frame_thickness_for_monitor(
+    hwnd: HWND,
+    hmon: HMONITOR,
+) -> (i32, i32) {
+    let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (style & (WS_THICKFRAME.0 as isize)) == 0 {
+        return (0, 0);
+    }
+    let dpi = query_monitor_effective_dpi(hmon).unwrap_or_else(|| {
+        let d = GetDpiForWindow(hwnd);
+        if d == 0 {
+            96
+        } else {
+            d
+        }
+    });
+    resize_frame_thickness_for_dpi(dpi)
+}
+
+/// 单一事实源：计算指定窗口在目标显示器 `hmon` 上的期望最大化物理外框矩形（支持异构 DPI、
+/// 常驻/自动隐藏任务栏避让与 DWM 半透材质全屏保护），供复显落位与消息钩子共用。
+pub fn query_desired_maximized_outer_rect_for_monitor(
+    hwnd: HWND,
+    hmon: HMONITOR,
+    preserve_backdrop_guard: bool,
+) -> Option<PhysicalRect> {
+    if hwnd.0.is_null() || hmon.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return None;
+    }
+    unsafe {
+        let (_mon, _work, target_client, _is_primary) =
+            query_maximized_bounds_for_monitor(hmon, preserve_backdrop_guard)?;
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let has_caption = (style & (WS_CAPTION.0 as isize)) == (WS_CAPTION.0 as isize);
+        let (fx, fy) = if has_caption {
+            window_resize_frame_thickness_for_monitor(hwnd, hmon)
+        } else {
+            (0, 0)
+        };
+        Some(compute_desired_maximized_outer_rect(
+            target_client,
+            has_caption,
+            fx,
+            fy,
+        ))
+    }
 }
 
 pub(crate) unsafe fn is_immersive_color_set_lparam(lparam: LPARAM) -> bool {

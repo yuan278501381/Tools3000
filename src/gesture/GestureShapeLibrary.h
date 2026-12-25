@@ -67,6 +67,7 @@ struct CompiledNamedShapeTemplate {
     double templateClosureRatio = 1.0;
     double templateAbsTurnDeg = 180.0;
     std::vector<std::array<ShapeSamplePoint, kGestureShapeSampleCount>> prototypes;
+    std::vector<std::array<ShapeSamplePoint, kGestureShapeSampleCount>> unitBoxPrototypes; // 方形专用：单位框 [0,1]x[0,1] 尺度/纵横比不变原型（含 4 角与 4 边中点顺/逆时针）
 };
 
 namespace detail {
@@ -802,6 +803,24 @@ inline std::optional<CompiledNamedShapeTemplate> compileNamedShapeTemplate(
             detail::pushPrototypeFromPolyline(detail::buildPolygonCycle(verts, s, false), tpl.prototypes);
             detail::pushPrototypeFromPolyline(detail::buildPolygonCycle(verts, s, true), tpl.prototypes);
         }
+
+        // 预编译单位方框 [0,1]x[0,1] 16 组全起笔原型（4 角 + 4 边中点 x 顺/逆时针），
+        // 彻底解决任意宽高比（如 1600x400 / 400x1400）、任意尺寸 (>500x500) 与边中点起笔画框识别难题
+        const std::vector<ShapeSamplePoint> unitVerts = {
+            {0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}
+        };
+        for (size_t s = 0; s < unitVerts.size(); ++s) {
+            detail::pushPrototypeFromPolyline(detail::buildPolygonCycle(unitVerts, s, false), tpl.unitBoxPrototypes);
+            detail::pushPrototypeFromPolyline(detail::buildPolygonCycle(unitVerts, s, true), tpl.unitBoxPrototypes);
+        }
+        detail::pushPrototypeFromPolyline({{0.5, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}, {0.0, 0.0}, {0.5, 0.0}}, tpl.unitBoxPrototypes);
+        detail::pushPrototypeFromPolyline({{0.5, 0.0}, {0.0, 0.0}, {0.0, 1.0}, {1.0, 1.0}, {1.0, 0.0}, {0.5, 0.0}}, tpl.unitBoxPrototypes);
+        detail::pushPrototypeFromPolyline({{1.0, 0.5}, {1.0, 1.0}, {0.0, 1.0}, {0.0, 0.0}, {1.0, 0.0}, {1.0, 0.5}}, tpl.unitBoxPrototypes);
+        detail::pushPrototypeFromPolyline({{1.0, 0.5}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 1.0}, {1.0, 1.0}, {1.0, 0.5}}, tpl.unitBoxPrototypes);
+        detail::pushPrototypeFromPolyline({{0.5, 1.0}, {0.0, 1.0}, {0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.5, 1.0}}, tpl.unitBoxPrototypes);
+        detail::pushPrototypeFromPolyline({{0.5, 1.0}, {1.0, 1.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 1.0}, {0.5, 1.0}}, tpl.unitBoxPrototypes);
+        detail::pushPrototypeFromPolyline({{0.0, 0.5}, {0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}, {0.0, 0.5}}, tpl.unitBoxPrototypes);
+        detail::pushPrototypeFromPolyline({{0.0, 0.5}, {0.0, 1.0}, {1.0, 1.0}, {1.0, 0.0}, {0.0, 0.0}, {0.0, 0.5}}, tpl.unitBoxPrototypes);
         return tpl;
     }
 
@@ -962,6 +981,18 @@ inline std::optional<ShapeMatchResult> matchBestNamedShapeTemplate(
         return std::nullopt;
     }
 
+    // 仅当候选集包含方形或圆形时执行一次零堆分配单位框 [0,1]x[0,1] 矩形几何分析
+    bool needUnitBoxAnalysis = false;
+    for (const auto& tpl : compiledTemplates) {
+        if (tpl.shapeId == "square" || tpl.shapeId == "circle") {
+            needUnitBoxAnalysis = true;
+            break;
+        }
+    }
+    const ScaleInvariantBoxMetrics unitBox = needUnitBoxAnalysis
+        ? analyzeScaleInvariantBox(rawPoints, minSegmentDistance, s)
+        : ScaleInvariantBoxMetrics{};
+
     int bestScore = -1;
     int secondBestScore = -1;
     const CompiledNamedShapeTemplate* bestTpl = nullptr;
@@ -981,15 +1012,28 @@ inline std::optional<ShapeMatchResult> matchBestNamedShapeTemplate(
             if (sc > tplBest) tplBest = sc;
         }
 
-        // 闭合度几何一致性护栏
+        // 方形专用尺度/纵横比不变单位框打分（兼容大框、宽扁/窄高矩形、边中点起笔与比例缺口）
+        const bool matchedUnitBox =
+            (tpl.shapeId == "square") && unitBox.isValidBox && !tpl.unitBoxPrototypes.empty();
+        if (matchedUnitBox) {
+            for (const auto& proto : tpl.unitBoxPrototypes) {
+                const double sc = detail::scoreNormalizedNamedShape(unitBox.unitNorm, proto);
+                if (sc > tplBest) tplBest = sc;
+            }
+        }
+
+        // 闭合度几何一致性护栏（含三边开口 U 形防误触：开口占比 > 50% 且总转角 < 220° 绝非闭合圆/方/三角）
         if (tpl.isClosedLoop) {
-            if (feat.closureRatio > 0.72) {
+            if (!matchedUnitBox &&
+                (feat.closureRatio > 0.72 || (feat.closureRatio > 0.50 && feat.totalAbsTurnDeg < 220.0))) {
                 tplBest *= 0.68;
             }
-            // 圆形 vs 方形精确几何特征区分（圆度变异系数 + 局部急转角数）
-            if (tpl.shapeId == "circle" && feat.sharpCorners >= 3 && feat.radialCv >= 0.105) {
+            // 圆形 vs 方形精确几何特征区分（圆度变异系数 + 局部急转角数 + 单位框矩形判定）
+            if (tpl.shapeId == "circle" &&
+                (unitBox.isValidBox || (feat.sharpCorners >= 3 && feat.radialCv >= 0.105))) {
                 tplBest *= 0.87;
-            } else if (tpl.shapeId == "square" && feat.sharpCorners == 0 && feat.radialCv <= 0.075) {
+            } else if (tpl.shapeId == "square" && !matchedUnitBox &&
+                       feat.sharpCorners == 0 && feat.radialCv <= 0.075) {
                 tplBest *= 0.87;
             }
         } else if (tpl.templateClosureRatio > 0.65 && feat.closureRatio < 0.25) {

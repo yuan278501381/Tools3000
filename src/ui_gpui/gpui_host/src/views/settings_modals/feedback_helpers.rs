@@ -9,6 +9,13 @@ pub(super) const FEEDBACK_MAX_CLIPS: usize = 1;
 pub(super) const FEEDBACK_MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 pub(super) const FEEDBACK_MAX_CLIP_BYTES: usize = 5 * 1024 * 1024;
 pub(super) const FEEDBACK_MAX_TOTAL_MEDIA_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const FEEDBACK_MAX_IMAGE_DIM: u32 = 8192;
+pub(super) const FEEDBACK_MAX_IMAGE_PIXELS: u64 = 33_554_432;
+pub(super) const FEEDBACK_MAX_ANIM_DIM: u32 = 4096;
+pub(super) const FEEDBACK_MAX_ANIM_PIXELS: u64 = 16_777_216;
+const FEEDBACK_MAX_MP4_METADATA_BYTES: u64 = 256 * 1024;
+const FEEDBACK_WEBM_TAIL_SCAN_BYTES: usize = 64 * 1024;
+const FEEDBACK_MAX_CONTAINER_CHUNKS: usize = 16_384;
 pub(super) const FB_SCREENSHOTS_JSON_KEY: &str = "fb_screenshots_json";
 pub(super) const FB_CLIP_JSON_KEY: &str = "fb_clip_json";
 pub(super) const FEEDBACK_THUMB_CACHE_MAX: usize = 16;
@@ -620,29 +627,34 @@ pub(super) fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// 将反馈图片/动图 Data URI 解析为 GPUI Image 缩略图对象（视频返回 None，走矢量胶片封面）
+/// 将反馈图片/动图 Data URI 解析为 GPUI Image 缩略图对象（视频返回 None，走矢量胶片封面；解码前前置结构与像素炸弹拦截）
 pub(super) fn decode_feedback_data_uri_image(uri: &str) -> Option<Arc<Image>> {
     let (header, b64) = uri.split_once(";base64,")?;
     let low = header.to_ascii_lowercase();
     if low.contains("video/") {
         return None;
     }
-    let fmt = if low.contains("png") {
-        ImageFormat::Png
+    let (fmt, mime) = if low.contains("png") {
+        (ImageFormat::Png, "image/png")
     } else if low.contains("jpeg") || low.contains("jpg") {
-        ImageFormat::Jpeg
+        (ImageFormat::Jpeg, "image/jpeg")
     } else if low.contains("webp") {
-        ImageFormat::Webp
+        (ImageFormat::Webp, "image/webp")
     } else if low.contains("bmp") {
-        ImageFormat::Bmp
+        (ImageFormat::Bmp, "image/bmp")
     } else if low.contains("gif") {
-        ImageFormat::Gif
+        (ImageFormat::Gif, "image/gif")
     } else {
-        ImageFormat::Png
+        (ImageFormat::Png, "image/png")
     };
     let bytes = decode_base64_standard(b64)?;
     if bytes.is_empty() || bytes.len() > FEEDBACK_MAX_CLIP_BYTES {
         return None;
+    }
+    if mime == "image/bmp" {
+        validate_bmp_dimensions(&bytes).ok()?;
+    } else {
+        validate_feedback_media_structure(mime, &bytes).ok()?;
     }
     Some(Arc::new(Image::from_bytes(fmt, bytes)))
 }
@@ -774,6 +786,7 @@ pub(super) fn load_local_media_as_data_uri(path: &Path) -> Result<FeedbackLoaded
             "File content does not match its format or is corrupted",
         ));
     }
+    validate_feedback_media_structure(mime, &bytes)?;
     let default_name = if is_clip { "clip.gif" } else { "attachment.png" };
     let name = path
         .file_name()
@@ -792,5 +805,876 @@ pub(super) fn load_local_media_as_data_uri(path: &Path) -> Result<FeedbackLoaded
         }))
     } else {
         Ok(FeedbackLoadedMedia::Image { uri, name, size: sz })
+    }
+}
+
+fn err_media_corrupted() -> String {
+    i18n::t_or_str(
+        "",
+        "文件内容与扩展名不匹配或结构已损坏，无法附加",
+        "File content does not match its format or is structurally corrupted",
+    )
+}
+
+fn err_media_trailing_bytes() -> String {
+    i18n::t_or_str(
+        "",
+        "检测到文件末尾存在异常附加数据（疑似图种或拼接文件），已拒绝加载",
+        "Unexpected trailing payload detected after media end marker; file rejected for security",
+    )
+}
+
+fn err_media_pixel_bomb() -> String {
+    i18n::t_or_str(
+        "",
+        "图片分辨率过大（超出安全上限），已拦截以防止内存溢出",
+        "Image dimensions exceed safe limits and were blocked to prevent memory exhaustion",
+    )
+}
+
+fn err_media_embedded_archive() -> String {
+    i18n::t_or_str(
+        "",
+        "检测到媒体容器元数据中夹带异常压缩包数据，已拒绝加载",
+        "Embedded archive signature detected inside media metadata; file rejected for security",
+    )
+}
+
+fn validate_media_dimensions(width: u32, height: u32, is_animated: bool) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err(err_media_corrupted());
+    }
+    let max_dim = if is_animated {
+        FEEDBACK_MAX_ANIM_DIM
+    } else {
+        FEEDBACK_MAX_IMAGE_DIM
+    };
+    let max_pixels = if is_animated {
+        FEEDBACK_MAX_ANIM_PIXELS
+    } else {
+        FEEDBACK_MAX_IMAGE_PIXELS
+    };
+    let pixels = (width as u64).saturating_mul(height as u64);
+    if width > max_dim || height > max_dim || pixels > max_pixels {
+        return Err(err_media_pixel_bomb());
+    }
+    Ok(())
+}
+
+fn contains_archive_magic(slice: &[u8]) -> bool {
+    if slice.len() < 4 {
+        return false;
+    }
+    slice.windows(4).any(|w| {
+        w == b"Rar!" || w == b"PK\x03\x04" || w == [0x37, 0x7A, 0xBC, 0xAF]
+    })
+}
+
+fn contains_ebml_header_sig(slice: &[u8]) -> bool {
+    if slice.len() < 4 {
+        return false;
+    }
+    slice.windows(4).any(|w| w == [0x1A, 0x45, 0xDF, 0xA3])
+}
+
+fn validate_bmp_dimensions(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 26 || &bytes[0..2] != b"BM" {
+        return Err(err_media_corrupted());
+    }
+    let width = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]).unsigned_abs();
+    let height = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs();
+    validate_media_dimensions(width, height, false)
+}
+
+fn validate_png_structure(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 8 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err(err_media_corrupted());
+    }
+    let mut offset = 8usize;
+    let mut chunk_index = 0usize;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut is_animated = false;
+    let mut has_idat = false;
+    let mut saw_iend = false;
+
+    while offset < bytes.len() {
+        if chunk_index >= FEEDBACK_MAX_CONTAINER_CHUNKS {
+            return Err(err_media_corrupted());
+        }
+        if offset.checked_add(12).map_or(true, |end| end > bytes.len()) {
+            return Err(err_media_corrupted());
+        }
+        let chunk_len = u32::from_be_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]);
+        if chunk_len > 0x7FFF_FFFF {
+            return Err(err_media_corrupted());
+        }
+        let chunk_type = &bytes[offset + 4..offset + 8];
+        if !chunk_type.iter().all(|b| b.is_ascii_alphabetic()) {
+            return Err(err_media_corrupted());
+        }
+        let data_off = offset + 8;
+        let chunk_end = offset
+            .checked_add(12)
+            .and_then(|v| v.checked_add(chunk_len as usize))
+            .ok_or_else(err_media_corrupted)?;
+        if chunk_end > bytes.len() {
+            return Err(err_media_corrupted());
+        }
+
+        if chunk_index == 0 {
+            if chunk_type != b"IHDR" || chunk_len != 13 {
+                return Err(err_media_corrupted());
+            }
+            width = u32::from_be_bytes([
+                bytes[data_off],
+                bytes[data_off + 1],
+                bytes[data_off + 2],
+                bytes[data_off + 3],
+            ]);
+            height = u32::from_be_bytes([
+                bytes[data_off + 4],
+                bytes[data_off + 5],
+                bytes[data_off + 6],
+                bytes[data_off + 7],
+            ]);
+            validate_media_dimensions(width, height, false)?;
+        } else if chunk_type == b"IHDR" {
+            return Err(err_media_corrupted());
+        }
+
+        if chunk_type == b"IDAT" {
+            has_idat = true;
+        } else if chunk_type == b"acTL" {
+            if chunk_len != 8 {
+                return Err(err_media_corrupted());
+            }
+            is_animated = true;
+        } else if chunk_type == b"fcTL" && chunk_len != 26 {
+            return Err(err_media_corrupted());
+        }
+
+        if chunk_type == b"IEND" {
+            if chunk_len != 0 {
+                return Err(err_media_corrupted());
+            }
+            if chunk_end != bytes.len() {
+                return Err(err_media_trailing_bytes());
+            }
+            saw_iend = true;
+            break;
+        }
+
+        offset = chunk_end;
+        chunk_index += 1;
+    }
+
+    if !saw_iend || !has_idat {
+        return Err(err_media_corrupted());
+    }
+    validate_media_dimensions(width, height, is_animated)
+}
+
+fn is_jpeg_sof_marker(marker: u8) -> bool {
+    matches!(
+        marker,
+        0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+    )
+}
+
+fn validate_jpeg_structure(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF {
+        return Err(err_media_corrupted());
+    }
+    let mut offset = 2usize;
+    let mut saw_sof = false;
+    let mut saw_sos = false;
+    let mut saw_eoi = false;
+    let mut marker_count = 0usize;
+
+    while offset < bytes.len() {
+        if marker_count >= FEEDBACK_MAX_CONTAINER_CHUNKS || bytes[offset] != 0xFF {
+            return Err(err_media_corrupted());
+        }
+        while offset < bytes.len() && bytes[offset] == 0xFF {
+            offset += 1;
+        }
+        if offset >= bytes.len() {
+            return Err(err_media_corrupted());
+        }
+        let marker = bytes[offset];
+        offset += 1;
+        marker_count += 1;
+
+        if marker == 0x00 || marker == 0xD8 {
+            return Err(err_media_corrupted());
+        }
+        if marker == 0xD9 {
+            if offset != bytes.len() {
+                return Err(err_media_trailing_bytes());
+            }
+            saw_eoi = true;
+            break;
+        }
+        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+
+        if offset.checked_add(2).map_or(true, |end| end > bytes.len()) {
+            return Err(err_media_corrupted());
+        }
+        let seg_len = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]) as usize;
+        if seg_len < 2 {
+            return Err(err_media_corrupted());
+        }
+        let seg_end = offset.checked_add(seg_len).ok_or_else(err_media_corrupted)?;
+        if seg_end > bytes.len() {
+            return Err(err_media_corrupted());
+        }
+
+        if is_jpeg_sof_marker(marker) {
+            if seg_len < 8 {
+                return Err(err_media_corrupted());
+            }
+            let h = u16::from_be_bytes([bytes[offset + 3], bytes[offset + 4]]) as u32;
+            let w = u16::from_be_bytes([bytes[offset + 5], bytes[offset + 6]]) as u32;
+            validate_media_dimensions(w, h, false)?;
+            saw_sof = true;
+        } else if marker == 0xDA {
+            if !saw_sof {
+                return Err(err_media_corrupted());
+            }
+            saw_sos = true;
+            let mut scan_pos = seg_end;
+            let mut entropy_end: Option<usize> = None;
+            while scan_pos < bytes.len() {
+                if bytes[scan_pos] != 0xFF {
+                    scan_pos += 1;
+                    continue;
+                }
+                let ff_start = scan_pos;
+                let mut p = scan_pos + 1;
+                while p < bytes.len() && bytes[p] == 0xFF {
+                    p += 1;
+                }
+                if p >= bytes.len() {
+                    return Err(err_media_corrupted());
+                }
+                let next_byte = bytes[p];
+                if next_byte == 0x00 {
+                    if p != ff_start + 1 {
+                        return Err(err_media_corrupted());
+                    }
+                    scan_pos = p + 1;
+                    continue;
+                }
+                if (0xD0..=0xD7).contains(&next_byte) {
+                    scan_pos = p + 1;
+                    continue;
+                }
+                entropy_end = Some(ff_start);
+                break;
+            }
+            offset = entropy_end.ok_or_else(err_media_corrupted)?;
+            continue;
+        }
+
+        offset = seg_end;
+    }
+
+    if !saw_sof || !saw_sos || !saw_eoi {
+        return Err(err_media_corrupted());
+    }
+    Ok(())
+}
+
+fn validate_webp_structure(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Err(err_media_corrupted());
+    }
+    let riff_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if riff_size < 4 {
+        return Err(err_media_corrupted());
+    }
+    let declared_total = riff_size.checked_add(8).ok_or_else(err_media_corrupted)?;
+    if declared_total < bytes.len() {
+        return Err(err_media_trailing_bytes());
+    }
+    if declared_total > bytes.len() {
+        return Err(err_media_corrupted());
+    }
+
+    let mut offset = 12usize;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut is_animated = false;
+    let mut has_image_chunk = false;
+    let mut chunk_count = 0usize;
+
+    while offset < bytes.len() {
+        if chunk_count >= FEEDBACK_MAX_CONTAINER_CHUNKS
+            || offset.checked_add(8).map_or(true, |end| end > bytes.len())
+        {
+            return Err(err_media_corrupted());
+        }
+        let fourcc = &bytes[offset..offset + 4];
+        if !fourcc.iter().all(|b| (0x20..=0x7E).contains(b)) {
+            return Err(err_media_corrupted());
+        }
+        let chunk_size = u32::from_le_bytes([
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+        ]) as usize;
+        let data_off = offset + 8;
+        let data_end = data_off.checked_add(chunk_size).ok_or_else(err_media_corrupted)?;
+        if data_end > bytes.len() {
+            return Err(err_media_corrupted());
+        }
+        let pad = chunk_size & 1;
+        let padded_end = data_end.checked_add(pad).ok_or_else(err_media_corrupted)?;
+        let next_offset = if padded_end <= bytes.len() {
+            padded_end
+        } else if data_end == bytes.len() {
+            data_end
+        } else {
+            return Err(err_media_corrupted());
+        };
+
+        if fourcc == b"VP8 " {
+            if chunk_size < 10
+                || (bytes[data_off] & 0x01) != 0
+                || bytes[data_off + 3] != 0x9D
+                || bytes[data_off + 4] != 0x01
+                || bytes[data_off + 5] != 0x2A
+            {
+                return Err(err_media_corrupted());
+            }
+            let w = (u16::from_le_bytes([bytes[data_off + 6], bytes[data_off + 7]]) & 0x3FFF) as u32;
+            let h = (u16::from_le_bytes([bytes[data_off + 8], bytes[data_off + 9]]) & 0x3FFF) as u32;
+            if width == 0 && height == 0 {
+                width = w;
+                height = h;
+            }
+            has_image_chunk = true;
+        } else if fourcc == b"VP8L" {
+            if chunk_size < 5 || bytes[data_off] != 0x2F {
+                return Err(err_media_corrupted());
+            }
+            let bits = u32::from_le_bytes([
+                bytes[data_off + 1],
+                bytes[data_off + 2],
+                bytes[data_off + 3],
+                bytes[data_off + 4],
+            ]);
+            let w = (bits & 0x3FFF) + 1;
+            let h = ((bits >> 14) & 0x3FFF) + 1;
+            if width == 0 && height == 0 {
+                width = w;
+                height = h;
+            }
+            has_image_chunk = true;
+        } else if fourcc == b"VP8X" {
+            if chunk_size != 10 || chunk_count != 0 {
+                return Err(err_media_corrupted());
+            }
+            if (bytes[data_off] & 0x02) != 0 {
+                is_animated = true;
+            }
+            width = (bytes[data_off + 4] as u32
+                | ((bytes[data_off + 5] as u32) << 8)
+                | ((bytes[data_off + 6] as u32) << 16))
+                + 1;
+            height = (bytes[data_off + 7] as u32
+                | ((bytes[data_off + 8] as u32) << 8)
+                | ((bytes[data_off + 9] as u32) << 16))
+                + 1;
+        } else if fourcc == b"ANIM" {
+            if chunk_size < 6 {
+                return Err(err_media_corrupted());
+            }
+            is_animated = true;
+        } else if fourcc == b"ANMF" {
+            if chunk_size < 16 {
+                return Err(err_media_corrupted());
+            }
+            let fw = (bytes[data_off + 6] as u32
+                | ((bytes[data_off + 7] as u32) << 8)
+                | ((bytes[data_off + 8] as u32) << 16))
+                + 1;
+            let fh = (bytes[data_off + 9] as u32
+                | ((bytes[data_off + 10] as u32) << 8)
+                | ((bytes[data_off + 11] as u32) << 16))
+                + 1;
+            validate_media_dimensions(fw, fh, true)?;
+            is_animated = true;
+            has_image_chunk = true;
+        }
+
+        offset = next_offset;
+        chunk_count += 1;
+    }
+
+    if !has_image_chunk {
+        return Err(err_media_corrupted());
+    }
+    validate_media_dimensions(width, height, is_animated)
+}
+
+fn skip_gif_sub_blocks(bytes: &[u8], start_pos: usize) -> Option<usize> {
+    let mut pos = start_pos;
+    let mut sub_blocks = 0usize;
+    while pos < bytes.len() {
+        if sub_blocks >= FEEDBACK_MAX_CONTAINER_CHUNKS {
+            return None;
+        }
+        let len = bytes[pos] as usize;
+        pos += 1;
+        if len == 0 {
+            return Some(pos);
+        }
+        pos = pos.checked_add(len)?;
+        if pos > bytes.len() {
+            return None;
+        }
+        sub_blocks += 1;
+    }
+    None
+}
+
+fn validate_gif_structure(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 13 || (&bytes[0..6] != b"GIF87a" && &bytes[0..6] != b"GIF89a") {
+        return Err(err_media_corrupted());
+    }
+    let width = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+    let height = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+    validate_media_dimensions(width, height, true)?;
+
+    let packed = bytes[10];
+    let gct_size = if (packed & 0x80) != 0 {
+        3usize * (1usize << ((packed & 0x07) + 1))
+    } else {
+        0
+    };
+    let mut offset = 13usize.checked_add(gct_size).ok_or_else(err_media_corrupted)?;
+    if offset > bytes.len() {
+        return Err(err_media_corrupted());
+    }
+
+    let mut has_image = false;
+    let mut saw_trailer = false;
+    let mut block_count = 0usize;
+
+    while offset < bytes.len() {
+        if block_count >= FEEDBACK_MAX_CONTAINER_CHUNKS {
+            return Err(err_media_corrupted());
+        }
+        let introducer = bytes[offset];
+        block_count += 1;
+
+        if introducer == 0x3B {
+            offset += 1;
+            if offset != bytes.len() {
+                return Err(err_media_trailing_bytes());
+            }
+            saw_trailer = true;
+            break;
+        } else if introducer == 0x2C {
+            if offset.checked_add(10).map_or(true, |end| end > bytes.len()) {
+                return Err(err_media_corrupted());
+            }
+            let img_w = u16::from_le_bytes([bytes[offset + 5], bytes[offset + 6]]) as u32;
+            let img_h = u16::from_le_bytes([bytes[offset + 7], bytes[offset + 8]]) as u32;
+            validate_media_dimensions(img_w, img_h, true)?;
+            let img_packed = bytes[offset + 9];
+            let lct_size = if (img_packed & 0x80) != 0 {
+                3usize * (1usize << ((img_packed & 0x07) + 1))
+            } else {
+                0
+            };
+            let lzw_off = offset + 10 + lct_size;
+            if lzw_off >= bytes.len() {
+                return Err(err_media_corrupted());
+            }
+            let lzw_min = bytes[lzw_off];
+            if !(2..=12).contains(&lzw_min) {
+                return Err(err_media_corrupted());
+            }
+            offset = skip_gif_sub_blocks(bytes, lzw_off + 1).ok_or_else(err_media_corrupted)?;
+            has_image = true;
+        } else if introducer == 0x21 {
+            if offset.checked_add(2).map_or(true, |end| end > bytes.len()) {
+                return Err(err_media_corrupted());
+            }
+            let label = bytes[offset + 1];
+            let end_pos = skip_gif_sub_blocks(bytes, offset + 2).ok_or_else(err_media_corrupted)?;
+            if label == 0xF9 && (end_pos - offset != 8 || bytes[offset + 2] != 4) {
+                return Err(err_media_corrupted());
+            }
+            offset = end_pos;
+        } else {
+            return Err(err_media_corrupted());
+        }
+    }
+
+    if !saw_trailer || !has_image {
+        return Err(err_media_corrupted());
+    }
+    Ok(())
+}
+
+fn is_safe_mp4_top_box(box_type: &[u8]) -> bool {
+    matches!(
+        box_type,
+        b"ftyp"
+            | b"moov"
+            | b"mdat"
+            | b"free"
+            | b"skip"
+            | b"wide"
+            | b"meta"
+            | b"styp"
+            | b"sidx"
+            | b"moof"
+    )
+}
+
+fn validate_mp4_structure(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return Err(err_media_corrupted());
+    }
+    let mut offset = 0usize;
+    let mut box_index = 0usize;
+    let mut has_ftyp = false;
+    let mut has_moov = false;
+    let mut has_mdat = false;
+    let mut metadata_bytes = 0u64;
+
+    while offset < bytes.len() {
+        let complete = has_ftyp && has_moov && has_mdat;
+        if box_index >= FEEDBACK_MAX_CONTAINER_CHUNKS {
+            return Err(err_media_corrupted());
+        }
+        if offset.checked_add(8).map_or(true, |end| end > bytes.len()) {
+            return Err(if complete {
+                err_media_trailing_bytes()
+            } else {
+                err_media_corrupted()
+            });
+        }
+        let size32 = u32::from_be_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]);
+        let box_type = &bytes[offset + 4..offset + 8];
+        if !box_type.iter().all(|b| (0x20..=0x7E).contains(b)) {
+            return Err(if complete {
+                err_media_trailing_bytes()
+            } else {
+                err_media_corrupted()
+            });
+        }
+        if box_index == 0 && box_type != b"ftyp" {
+            return Err(err_media_corrupted());
+        }
+        if !is_safe_mp4_top_box(box_type) {
+            return Err(if complete {
+                err_media_trailing_bytes()
+            } else {
+                err_media_corrupted()
+            });
+        }
+        if size32 == 0 {
+            return Err(err_media_corrupted());
+        }
+        let (box_size, header_size) = if size32 == 1 {
+            if offset.checked_add(16).map_or(true, |end| end > bytes.len()) {
+                return Err(if complete {
+                    err_media_trailing_bytes()
+                } else {
+                    err_media_corrupted()
+                });
+            }
+            let sz64 = u64::from_be_bytes([
+                bytes[offset + 8],
+                bytes[offset + 9],
+                bytes[offset + 10],
+                bytes[offset + 11],
+                bytes[offset + 12],
+                bytes[offset + 13],
+                bytes[offset + 14],
+                bytes[offset + 15],
+            ]);
+            if sz64 < 16 || sz64 > bytes.len() as u64 {
+                return Err(if complete {
+                    err_media_trailing_bytes()
+                } else {
+                    err_media_corrupted()
+                });
+            }
+            (sz64 as usize, 16usize)
+        } else {
+            if size32 < 8 {
+                return Err(if complete {
+                    err_media_trailing_bytes()
+                } else {
+                    err_media_corrupted()
+                });
+            }
+            (size32 as usize, 8usize)
+        };
+        let box_end = offset.checked_add(box_size).ok_or_else(err_media_corrupted)?;
+        if box_end > bytes.len() {
+            return Err(if complete {
+                err_media_trailing_bytes()
+            } else {
+                err_media_corrupted()
+            });
+        }
+
+        match box_type {
+            b"ftyp" => has_ftyp = true,
+            b"moov" => has_moov = true,
+            b"mdat" => has_mdat = true,
+            b"free" | b"skip" | b"meta" => {
+                metadata_bytes = metadata_bytes.saturating_add(box_size as u64);
+                if metadata_bytes > FEEDBACK_MAX_MP4_METADATA_BYTES {
+                    return Err(err_media_corrupted());
+                }
+            }
+            _ => {}
+        }
+
+        if box_type != b"mdat" && contains_archive_magic(&bytes[offset + header_size..box_end]) {
+            return Err(err_media_embedded_archive());
+        }
+
+        offset = box_end;
+        box_index += 1;
+    }
+
+    if !has_ftyp || !has_moov || !has_mdat || offset != bytes.len() {
+        return Err(err_media_corrupted());
+    }
+    Ok(())
+}
+
+fn read_ebml_vint_len(first: u8, max_bytes: usize) -> Option<usize> {
+    if first == 0 {
+        return None;
+    }
+    for len in 1..=max_bytes {
+        if (first & (0x80u8 >> (len - 1))) != 0 {
+            return Some(len);
+        }
+    }
+    None
+}
+
+fn read_ebml_element_id(bytes: &[u8], pos: usize, end: usize) -> Option<(u32, usize)> {
+    if pos >= end {
+        return None;
+    }
+    let len = read_ebml_vint_len(bytes[pos], 4)?;
+    let next_pos = pos.checked_add(len)?;
+    if next_pos > end {
+        return None;
+    }
+    let mut id = 0u32;
+    for b in &bytes[pos..next_pos] {
+        id = (id << 8) | (*b as u32);
+    }
+    Some((id, next_pos))
+}
+
+fn read_ebml_data_size(bytes: &[u8], pos: usize, end: usize) -> Option<(Option<u64>, usize)> {
+    if pos >= end {
+        return None;
+    }
+    let first = bytes[pos];
+    let len = read_ebml_vint_len(first, 8)?;
+    let next_pos = pos.checked_add(len)?;
+    if next_pos > end {
+        return None;
+    }
+    let first_mask = (0x80u8 >> (len - 1)) - 1;
+    let first_val = first & first_mask;
+    let mut all_ones = first_val == first_mask;
+    let mut value = first_val as u64;
+    for &b in &bytes[pos + 1..next_pos] {
+        if b != 0xFF {
+            all_ones = false;
+        }
+        value = (value << 8) | (b as u64);
+    }
+    if all_ones {
+        Some((None, next_pos))
+    } else {
+        Some((Some(value), next_pos))
+    }
+}
+
+fn is_valid_webm_segment_child(id: u32) -> bool {
+    matches!(
+        id,
+        0x114D_9B74
+            | 0x1549_A966
+            | 0x1654_AE6B
+            | 0x1F43_B675
+            | 0x1C53_BB6B
+            | 0x1254_C367
+            | 0x1043_A770
+            | 0x1941_A469
+            | 0xEC
+            | 0xBF
+    )
+}
+
+fn validate_webm_structure(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 16 || bytes[0..4] != [0x1A, 0x45, 0xDF, 0xA3] {
+        return Err(err_media_corrupted());
+    }
+    let (ebml_sz_opt, hdr_start) =
+        read_ebml_data_size(bytes, 4, bytes.len()).ok_or_else(err_media_corrupted)?;
+    let ebml_sz = ebml_sz_opt.ok_or_else(err_media_corrupted)?;
+    if ebml_sz == 0 || ebml_sz > bytes.len() as u64 {
+        return Err(err_media_corrupted());
+    }
+    let ebml_end = hdr_start
+        .checked_add(ebml_sz as usize)
+        .ok_or_else(err_media_corrupted)?;
+    if ebml_end > bytes.len() {
+        return Err(err_media_corrupted());
+    }
+
+    let mut doc_type_is_webm = false;
+    let mut hdr_pos = hdr_start;
+    let mut hdr_count = 0usize;
+    while hdr_pos < ebml_end {
+        if hdr_count >= 128 {
+            return Err(err_media_corrupted());
+        }
+        let (id, after_id) =
+            read_ebml_element_id(bytes, hdr_pos, ebml_end).ok_or_else(err_media_corrupted)?;
+        let (sz_opt, val_start) =
+            read_ebml_data_size(bytes, after_id, ebml_end).ok_or_else(err_media_corrupted)?;
+        let sz = sz_opt.ok_or_else(err_media_corrupted)?;
+        let val_end = val_start
+            .checked_add(sz as usize)
+            .ok_or_else(err_media_corrupted)?;
+        if val_end > ebml_end {
+            return Err(err_media_corrupted());
+        }
+        if id == 0x4282 {
+            let mut trimmed_end = val_end;
+            while trimmed_end > val_start && bytes[trimmed_end - 1] == 0 {
+                trimmed_end -= 1;
+            }
+            doc_type_is_webm = &bytes[val_start..trimmed_end] == b"webm";
+        }
+        hdr_pos = val_end;
+        hdr_count += 1;
+    }
+    if !doc_type_is_webm {
+        return Err(err_media_corrupted());
+    }
+
+    if ebml_end.checked_add(5).map_or(true, |end| end > bytes.len())
+        || bytes[ebml_end..ebml_end + 4] != [0x18, 0x53, 0x80, 0x67]
+    {
+        return Err(err_media_corrupted());
+    }
+    let (seg_sz_opt, seg_body_start) =
+        read_ebml_data_size(bytes, ebml_end + 4, bytes.len()).ok_or_else(err_media_corrupted)?;
+
+    if let Some(seg_sz) = seg_sz_opt {
+        if seg_sz == 0 || seg_sz > bytes.len() as u64 {
+            return Err(err_media_corrupted());
+        }
+        let seg_end = seg_body_start
+            .checked_add(seg_sz as usize)
+            .ok_or_else(err_media_corrupted)?;
+        if seg_end > bytes.len() {
+            return Err(err_media_corrupted());
+        }
+        if seg_end < bytes.len() {
+            return Err(err_media_trailing_bytes());
+        }
+        return Ok(());
+    }
+
+    if seg_body_start >= bytes.len() {
+        return Err(err_media_corrupted());
+    }
+    let tail_start = bytes
+        .len()
+        .saturating_sub(FEEDBACK_WEBM_TAIL_SCAN_BYTES)
+        .max(seg_body_start);
+    if contains_archive_magic(&bytes[tail_start..])
+        || contains_ebml_header_sig(&bytes[seg_body_start..])
+    {
+        return Err(err_media_trailing_bytes());
+    }
+
+    let mut cur = seg_body_start;
+    let mut children = 0usize;
+    while cur < bytes.len() {
+        if children >= FEEDBACK_MAX_CONTAINER_CHUNKS {
+            return Err(err_media_corrupted());
+        }
+        let (id, after_id) =
+            read_ebml_element_id(bytes, cur, bytes.len()).ok_or_else(err_media_trailing_bytes)?;
+        if !is_valid_webm_segment_child(id) {
+            return Err(err_media_trailing_bytes());
+        }
+        let (sz_opt, val_start) =
+            read_ebml_data_size(bytes, after_id, bytes.len()).ok_or_else(err_media_corrupted)?;
+        match sz_opt {
+            None => {
+                if id != 0x1F43_B675 {
+                    return Err(err_media_corrupted());
+                }
+                break;
+            }
+            Some(sz) => {
+                if sz > bytes.len() as u64 {
+                    return Err(err_media_corrupted());
+                }
+                let child_end = val_start
+                    .checked_add(sz as usize)
+                    .ok_or_else(err_media_corrupted)?;
+                if child_end > bytes.len() {
+                    return Err(err_media_corrupted());
+                }
+                cur = child_end;
+            }
+        }
+        children += 1;
+    }
+
+    Ok(())
+}
+
+/// 客户端前置媒体容器结构与像素炸弹守卫（零外部 crate 依赖，与边缘网关 media_security.js 100% 同构）
+pub(super) fn validate_feedback_media_structure(mime: &str, bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err(err_media_corrupted());
+    }
+    match mime {
+        "image/png" => validate_png_structure(bytes),
+        "image/jpeg" => validate_jpeg_structure(bytes),
+        "image/webp" => validate_webp_structure(bytes),
+        "image/gif" => validate_gif_structure(bytes),
+        "video/mp4" => validate_mp4_structure(bytes),
+        "video/webm" => validate_webm_structure(bytes),
+        _ => Err(err_media_corrupted()),
     }
 }
