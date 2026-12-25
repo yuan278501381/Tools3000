@@ -717,15 +717,29 @@ try {
     Write-Host "  [OK] .mp4 QuickLook 视频预览与 MFPlay/故事板管线稳定零崩溃！" -ForegroundColor Green
 
     # 优雅关闭主进程并校验：0 CRITICAL/FATAL + 0 孤儿 worker + 0 文件句柄锁死
-    $descBeforeClose = [V1721E2EWin32]::GetDescendantPids([uint32]$proc2.Id)
+    # 严格按进程 StartTime >= root.StartTime 过滤，彻底免疫 Windows 已回收 ParentPID 被开机常驻系统进程（如 csrss）误匹配
+    $rootStartTime = $null
+    try { $rootStartTime = $proc2.StartTime } catch {}
+    $descBeforeClose = @()
+    foreach ($candPid in [V1721E2EWin32]::GetDescendantPids([uint32]$proc2.Id)) {
+        $candProc = Get-Process -Id $candPid -ErrorAction SilentlyContinue
+        if (-not $candProc) { continue }
+        $candStart = $null
+        try { $candStart = $candProc.StartTime } catch { continue }
+        if ($rootStartTime -and $candStart -lt $rootStartTime) { continue }
+        $descBeforeClose += [PSCustomObject]@{ Id = $candPid; StartTime = $candStart; Name = $candProc.ProcessName }
+    }
     Stop-IsolatedProcessTree -Proc $proc2
     Start-Sleep -Milliseconds 400
 
-    foreach ($dpid in $descBeforeClose) {
-        $stillAlive = Get-Process -Id $dpid -ErrorAction SilentlyContinue
+    foreach ($desc in $descBeforeClose) {
+        $stillAlive = Get-Process -Id $desc.Id -ErrorAction SilentlyContinue
         if ($stillAlive) {
-            try { Stop-Process -Id $dpid -Force -ErrorAction SilentlyContinue } catch {}
-            throw "[3/4] 检测到 QuickLook 子进程/隔离 Worker 退出后残留孤儿进程 (PID=$dpid, Name=$($stillAlive.ProcessName))！"
+            $liveStart = $null
+            try { $liveStart = $stillAlive.StartTime } catch {}
+            if ($liveStart -and $liveStart -ne $desc.StartTime) { continue }
+            try { Stop-Process -Id $desc.Id -Force -ErrorAction SilentlyContinue } catch {}
+            throw "[3/4] 检测到 QuickLook 子进程/隔离 Worker 退出后残留孤儿进程 (PID=$($desc.Id), Name=$($stillAlive.ProcessName))！"
         }
     }
     Assert-ZeroExclusiveFileLock -Path $pptxPath
