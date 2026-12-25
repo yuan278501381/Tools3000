@@ -1062,7 +1062,7 @@ public:
                 return {{"success", false}, {"error", "no gesture settings supplied"}};
             }
             static const std::unordered_set<std::string> allowed = {
-                "enabled", "paused", "triggerButton", "trailVisible",
+                "enabled", "paused", "moduleToggle", "triggerButton", "trailVisible",
                 "trailFadeEnabled", "showActionHint", "autoBypassFullscreen",
                 "loopVirtualDesktop",
                 "autoBypassProRightClickApps",
@@ -1083,6 +1083,7 @@ public:
             }
             if ((params.contains("enabled") && !params["enabled"].is_boolean()) ||
                 (params.contains("paused") && !params["paused"].is_boolean()) ||
+                (params.contains("moduleToggle") && !params["moduleToggle"].is_boolean()) ||
                 (params.contains("trailVisible") && !params["trailVisible"].is_boolean()) ||
                 (params.contains("trailFadeEnabled") && !params["trailFadeEnabled"].is_boolean()) ||
                 (params.contains("showActionHint") && !params["showActionHint"].is_boolean()) ||
@@ -1129,6 +1130,7 @@ public:
 
             const bool hasEnabledParam = params.contains("enabled");
             const bool hasPausedParam = params.contains("paused");
+            const bool moduleToggle = params.value("moduleToggle", false);
             const bool targetEnabled = hasEnabledParam ? params["enabled"].get<bool>() : engine.isEnabled();
             const bool targetPaused = hasPausedParam
                 ? params["paused"].get<bool>()
@@ -1276,6 +1278,15 @@ public:
                 const bool prevEnabled = engine.isEnabled();
                 stateApplied = engine.setEnabled(targetEnabled, true);
                 if (stateApplied) {
+                    if (moduleToggle) {
+                        // 模块级总开关热停/热启同步控制触发角运行时，但不改写 /gesture/hotCorners/enabled 持久配置
+                        auto& hce = tools3000::gesture::HotCornerEngine::instance();
+                        if (!targetEnabled) {
+                            hce.stop();
+                        } else if (hce.isEnabled()) {
+                            hce.start();
+                        }
+                    }
                     tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Pause Gestures", targetEnabled);
                     if (targetEnabled && hasPausedParam && targetPaused) {
                         stateApplied = engine.setPaused(true);

@@ -22241,6 +22241,26 @@ TEST(HotkeyManagerTest, RealWin32TimerMessageAutoHealsAndStopsIdleWakeups) {
     DestroyWindow(hostHwnd);
 }
 
+TEST(PluginManagerHotToggleTest, BuiltinHotToggleablePluginsNeverRequireRestartOnDisable) {
+    using tools3000::core::PluginManager;
+
+    for (const char* id : {"gesture", "dialogenhancer", "dialog_enhancer", "keycast", "search", "capture"}) {
+        EXPECT_TRUE(PluginManager::supportsHotToggle(id)) << "id=" << id;
+        // 运行中热关闭 -> 零重启 (restartRequired == false)
+        EXPECT_FALSE(PluginManager::computeRestartRequired(id, false, true, true)) << "id=" << id;
+        // 关闭后再次热开启 -> 零重启
+        EXPECT_FALSE(PluginManager::computeRestartRequired(id, true, true, true)) << "id=" << id;
+        // 冷启禁用态下保持关闭 -> 零重启
+        EXPECT_FALSE(PluginManager::computeRestartRequired(id, false, false, false)) << "id=" << id;
+    }
+
+    // 外部非热卸载第三方扩展关闭已初始化 DLL 时仍诚实提示需要重启
+    EXPECT_FALSE(PluginManager::supportsHotToggle("third_party_demo"));
+    EXPECT_TRUE(PluginManager::computeRestartRequired("third_party_demo", false, true, true));
+    EXPECT_FALSE(PluginManager::computeRestartRequired("third_party_demo", true, true, true));
+    EXPECT_FALSE(PluginManager::computeRestartRequired("third_party_demo", false, false, false));
+}
+
 
 
 

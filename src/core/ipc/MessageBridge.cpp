@@ -1678,6 +1678,7 @@ void MessageBridge::registerBuiltinHandlers() {
             if (MessageBridge::instance().hasHandler("keycast.updateSettings")) {
                 MessageBridge::instance().invokeHandler("keycast.updateSettings", {{"enabled", enabled}});
             }
+            HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Keycast", enabled);
 
             bool restartRequired = false;
             std::string error;
@@ -1685,6 +1686,7 @@ void MessageBridge::registerBuiltinHandlers() {
                 id, enabled, restartRequired, error);
             if (success) {
                 MessageBridge::instance().pushEvent("keycast:configChanged", {{"enabled", enabled}});
+                MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", "keycast"}, {"enabled", enabled}});
                 MessageBridge::instance().pushEvent("plugins:changed", {{"id", "keycast"}, {"enabled", enabled}});
                 releasePluginResourcesAndTrim();
             }
@@ -1700,7 +1702,10 @@ void MessageBridge::registerBuiltinHandlers() {
             ConfigManager::instance().set<bool>("/gesture/paused", false);
             ConfigManager::instance().set<bool>("/plugins/gesture/enabled", enabled);
             if (MessageBridge::instance().hasHandler("gesture.updateSettings")) {
-                MessageBridge::instance().invokeHandler("gesture.updateSettings", {{"enabled", enabled}});
+                MessageBridge::instance().invokeHandler("gesture.updateSettings", {
+                    {"enabled", enabled},
+                    {"moduleToggle", true}
+                });
             }
             // 主功能开关关闭时同步物理卸下并从快捷键一览表隐藏「暂停鼠标手势」；
             // 仅绑定主开关，绝不与「临时暂停手势」挂钩，防止用户按暂停热键后无法再按一次恢复。
@@ -1751,12 +1756,21 @@ void MessageBridge::registerBuiltinHandlers() {
             static const std::vector<std::string> kCaptureFeatureHotkeys = {
                 "Screenshot",
                 "Repeat Last Capture",
+                "Delayed Capture",
+                "Quick Fullscreen Capture",
+                "Quick Window Capture",
+                "Quick Pin Capture",
+                "Quick Copy Capture",
+                "Quick OCR Capture",
+                "Quick Translate Capture",
                 "Record",
+                "Quick Fullscreen Record",
                 "Record Pause",
                 "Record Snapshot",
                 "OCR",
                 "Pin Toggle",
                 "Pin Paste",
+                "Pin Undo Close",
                 "Pin Hide All",
                 "Pin Arrange",
                 "Mute System Audio",
