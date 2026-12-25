@@ -53,7 +53,7 @@ fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
-    // 注意：gpui-pre 静态库已自带 PerMonitorV2 RT_MANIFEST(ID=1)，此处仅嵌入官方 app.ico 与版本信息，
+    // 注意：官方 gpui (0.3.0) 静态库已自带 PerMonitorV2 RT_MANIFEST(ID=1)，此处仅嵌入官方 app.ico 与版本信息，
     // 避免 CVTRES CVT1100 重复 MANIFEST 冲突。
 
     let rc_path = manifest_dir.join("gpui_host.rc");

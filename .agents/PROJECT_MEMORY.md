@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-25] GPUI 阶段 1 稳定主线升级：`gpui-kit 1.1.0` + 官方独立 `gpui 0.3.0` (`chore/upgrade-gpui-kit-1-1`)
+- **1. 升级动因与路线权衡（阶段 1 官方主线先行，阶段 2 数据驱动再评估 `gpui-fast`）**：
+  - `gpui-pre` 快照在 `0.3.16` 正式停更；`gpui-kit 1.0/1.1` 进入 SemVer 1.x 稳定期并将默认后端切换至 Zed 官方独立 crate `gpui =0.3.0` + `gpui_platform =0.3.0`（在 `default-features = false` 下沿用兼容性特性名 `"gpui-pre"` 路由至官方 `gpui 0.3.0`，零额外 `x11`/`web-threads` 依赖，且 `build.rs` 原本未嵌 `RT_MANIFEST`，0 `CVT1100` 冲突）。
+  - 保留全部自研 Windows 护城河不动（因上游仍存在 `gpui#218` 缺 `cancel_ime`、`gpui#221` Win11 `Blurred` 失效、`gpui#1014` 跨覆盖窗拖出、`gpui#1000` VSync 双帧等 Open Issues）：继续保留 `theme_bridge.rs` `MicaBackdrop`/`Opaque`（ClearType）、`win32_shell` `install_gpui_maximize_backdrop_guard` & 零 `ImmGetContext` `WM_IME_*` 状态追踪、`UipiDropBridgeRegistry` 及启动器全窗 Capture 拖放防御。
+- **2. 面向双后端的源码兼容加固 (`src/ui_gpui/gpui_host/Cargo.toml`, `build.rs`, `typography.rs`, `Cargo.lock`)**：
+  - `typography.rs` 的 `tabular_num_features()` 及单测去除对 `FontFeatures.0` 私有元组字段的直接构造与断言，改用 `OnceLock<FontFeatures>` + 公共 `serde_json::from_str(r#"{"tnum":1,"lnum":1}"#)` 与 `tag_value_list()`（保留零堆分配 `Arc::clone` 与地址相等断言），天然兼容官方 `gpui 0.3+` 与未来 `gpui-fast` 双后端。
+  - 核查确认全仓 0 处引用 `IconName` / `Colorize::mix` / `gpui_kit::base`，`settings-root-container` 的 `.track_focus(&self.root_focus_handle)` 位于内层滚动容器之外（免疫 `gpui-kit#4759` 聚焦回顶风险）。
+- **3. 实测验收基线**：
+  - **Release 体积净瘦身**：`Tools3000_GpuiHost.exe`（本地非 LTO Release）由 `57.07 MB`（`59,844,096 B`）降至 **`54.76 MB`（`57,418,240 B`），净减 `2.31 MB`（`-2,425,856 B`）**，`fxc.exe` 着色器编译 0 报错；
+  - **测试与门禁**：Rust 5 大核心 crate 单测 492/492 通过（`gpui_host` 382 + `settings_model` 53 + `todo_engine` 29 + `win32_shell` 24 + `design_tokens` 4），13 重静态门禁全部通过；
+  - **实机验证**：`verify-packaged-smoke.ps1` 288 次心跳 0 超时（maxStall=2ms、0 僵尸线程、0 孤儿进程），`test_memory_lifecycle_e2e.ps1` 冷启主进程 PrivWS=16.34MB / 静置 6s GPUI CPU 增量 `0.000s`，独立实机像素探针打开设置中心（`1210x886`、`pingMs=7ms`、22 色桶 / 1224 非黑采样点、`wsMB=171.3 MB`、`handles=880`）优雅关窗退出 0 panic/0 异常日志。
+
 ### [2026-12-25] 全局热键期望状态对账引擎、有界退避自愈与手动重检冲突闭环 (`fix/hotkey-desired-state-reconcile`)
 - **1. 实机事故根因复盘（VMware + 外部瞬时占坑导致 ~20 项永久假外部冲突）**：
   - 旧版 `HotkeyManager` 5 路挂起/恢复（`setRemoteSuspended`、`setPaused`、`syncFullscreenSuspensionLocked`、`syncCaptureModalSuspensionLocked`、`syncAppExclusionsLocked`）均采用脆弱的边沿消费状态机：恢复时立即抹除 `suspendedBy*` 标志并尝试一次性 `RegisterHotKey`，一旦遭遇瞬时 `ERROR_HOTKEY_ALREADY_REGISTERED (1409)`（例如进出 VMware/ToDesk 期间被重启中的三方软件或 `--lifecycle-test-instance` 测试实例短暂占位），即把 `registered` 置为 `false` 且无任何告警日志；后续再次进出挂起态时因挂起分支只标记 `if (entry.registered)`、恢复分支只恢复 `if (entry.suspendedBy*)`，导致这些热键永久锁死在假“外部冲突”态；且设置页「重新检测冲突」按钮仅调用只读 `hotkey.getAll`，无法夺回已释放槽位。

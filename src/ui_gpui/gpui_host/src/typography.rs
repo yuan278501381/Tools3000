@@ -15,7 +15,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{OnceLock, RwLock};
 
 use gpui_kit::{px, FontFeatures, FontWeight, Pixels, Styled};
 #[cfg(not(test))]
@@ -321,15 +321,16 @@ pub fn quantize_type_size(raw: f32) -> f32 {
 }
 
 /// 零分配共享 OpenType 等宽齐线数字特性（tabular-nums + lining-nums）
+/// 通过公共 serde 契约一次性初始化并缓存 `FontFeatures`，摆脱对内部元组字段的依赖，
+/// 100% 兼容官方 `gpui 0.3+` 与 `gpui-fast` 双后端（后续每次调用仅 `Arc::clone`，零堆分配）。
 pub fn tabular_num_features() -> FontFeatures {
-    static TABULAR_NUMS: OnceLock<Arc<Vec<(String, u32)>>> = OnceLock::new();
-    let list = TABULAR_NUMS.get_or_init(|| {
-        Arc::new(vec![
-            ("tnum".to_string(), 1),
-            ("lnum".to_string(), 1),
-        ])
-    });
-    FontFeatures(Arc::clone(list))
+    static TABULAR_NUMS: OnceLock<FontFeatures> = OnceLock::new();
+    TABULAR_NUMS
+        .get_or_init(|| {
+            serde_json::from_str(r#"{"tnum":1,"lnum":1}"#)
+                .expect("valid static OpenType tabular-nums FontFeatures")
+        })
+        .clone()
 }
 
 /// 全域可复用排版语义扩展 Trait（对任意 GPUI Styled 元素一行声明完整字号/行高/字重/等宽数字）
@@ -434,9 +435,18 @@ mod tests {
     fn tabular_num_features_enables_tnum_and_lnum_without_reallocation() {
         let f1 = tabular_num_features();
         let f2 = tabular_num_features();
-        assert!(Arc::ptr_eq(&f1.0, &f2.0));
-        assert!(f1.0.iter().any(|(tag, v)| tag == "tnum" && *v == 1));
-        assert!(f1.0.iter().any(|(tag, v)| tag == "lnum" && *v == 1));
+        assert!(std::ptr::eq(
+            f1.tag_value_list().as_ptr(),
+            f2.tag_value_list().as_ptr()
+        ));
+        assert!(f1
+            .tag_value_list()
+            .iter()
+            .any(|(tag, v)| AsRef::<str>::as_ref(tag) == "tnum" && *v == 1));
+        assert!(f1
+            .tag_value_list()
+            .iter()
+            .any(|(tag, v)| AsRef::<str>::as_ref(tag) == "lnum" && *v == 1));
     }
 
     #[test]
