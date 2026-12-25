@@ -852,3 +852,41 @@ TEST(SharedGpuContextTest, SharedD2DDeviceReuseAndColdTrimZeroHandleGrowth) {
         << "Shared D3D11/D2D1 device reuse + trim leaked handles: before="
         << handlesBefore << ", after=" << handlesAfter;
 }
+
+TEST(SharedGpuContextTest, SharedDCompositionDeviceReuseAndInvalidateRebuild) {
+    namespace gpu = tools3000::core::gpu;
+
+    Microsoft::WRL::ComPtr<IDCompositionDevice> dcomp0;
+    const HRESULT hr0 = gpu::acquireSharedDCompositionDevice(dcomp0.GetAddressOf());
+    if (FAILED(hr0) || !dcomp0) {
+        GTEST_SKIP() << "DirectComposition unavailable in this headless session";
+    }
+    const std::string adapterDesc = gpu::describeSharedGpuAdapter();
+    EXPECT_FALSE(adapterDesc.empty());
+    EXPECT_NE(adapterDesc, "uninitialized");
+
+    IDCompositionDevice* const firstPtr = dcomp0.Get();
+    dcomp0.Reset();
+
+    DWORD handlesBefore = 0;
+    ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &handlesBefore));
+    for (int i = 0; i < 12; ++i) {
+        Microsoft::WRL::ComPtr<IDCompositionDevice> dc;
+        ASSERT_HRESULT_SUCCEEDED(gpu::acquireSharedDCompositionDevice(dc.GetAddressOf()));
+        EXPECT_EQ(dc.Get(), firstPtr);
+        dc.Reset();
+    }
+    DWORD handlesAfter = 0;
+    ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &handlesAfter));
+    EXPECT_LE(static_cast<int>(handlesAfter) - static_cast<int>(handlesBefore), 2)
+        << "Shared IDCompositionDevice repeated acquire/release leaked handles: before="
+        << handlesBefore << ", after=" << handlesAfter;
+
+    // 模拟设备丢失/拓扑失效后 invalidateSharedD2DDevice 必须同步重置 dcomp 并成功重建
+    gpu::invalidateSharedD2DDevice();
+    Microsoft::WRL::ComPtr<IDCompositionDevice> dcompRebuilt;
+    ASSERT_HRESULT_SUCCEEDED(gpu::acquireSharedDCompositionDevice(dcompRebuilt.GetAddressOf()));
+    ASSERT_NE(dcompRebuilt.Get(), nullptr);
+    dcompRebuilt.Reset();
+    gpu::trimSharedGpuDevice();
+}

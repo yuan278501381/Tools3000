@@ -1816,6 +1816,9 @@ public:
                 {"afterSelectionAction", config.get<std::string>("/capture/afterSelectionAction", "toolbar")},
                 {"doubleClickCopyWhileMarking", config.get<bool>("/capture/doubleClickCopyWhileMarking", true)},
                 {"elementDetectGranularity", config.get<std::string>("/capture/elementDetectGranularity", "standard")},
+                {"overlayRenderer", tools3000::capture::multi_monitor_policy::overlayRendererPreferenceToString(
+                    tools3000::capture::multi_monitor_policy::parseOverlayRendererPreference(
+                        config.get<std::string>("/capture/overlayRenderer", "auto")))},
                 {"copyColorAutoExit", config.get<bool>("/capture/copyColorAutoExit", true)},
                 {"scrollAutoStart", config.get<bool>("/capture/scrollAutoStart", false)},
                 {"captureDelaySeconds", std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10)},
@@ -2168,6 +2171,7 @@ public:
                     return failJson("invalid pinGroupBarMode");
                 if (key == "afterSelectionAction" && (!value.is_string() || !inSv({"toolbar", "copy", "pin", "ocr", "translate"}, value.get_ref<const std::string&>()))) return failJson("invalid afterSelectionAction");
                 if (key == "elementDetectGranularity" && (!value.is_string() || !inSv({"standard", "fine"}, value.get_ref<const std::string&>()))) return failJson("invalid elementDetectGranularity");
+                if (key == "overlayRenderer" && (!value.is_string() || !inSv({"auto", "dcomp", "software"}, value.get_ref<const std::string&>()))) return failJson("invalid overlayRenderer");
                 if (key == "toolbarOrder" || key == "toolbarHidden") {
                     if (!value.is_array() || value.size() > 64) {
                         return failJson("invalid " + key);
@@ -2189,7 +2193,7 @@ public:
                         "regionHistoryKey", "pinDoubleClickAction", "pinFoldThumbnailMode",
                         "pinZoomAnchorMode", "pinMiddleClickAction", "pinInteractionMode",
                         "pinToolbarTriggerMode", "pinBorderStyle", "pinGroupBarMode",
-                        "afterSelectionAction", "elementDetectGranularity", "toolbarOrder", "toolbarHidden"
+                        "afterSelectionAction", "elementDetectGranularity", "overlayRenderer", "toolbarOrder", "toolbarHidden"
                     }, key) &&
                     !isCaptureShortcutKey(key) &&
                     !boolKeys.contains(key))

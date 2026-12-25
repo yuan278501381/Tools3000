@@ -28,8 +28,10 @@
 #include <d2d1.h>
 #include <d2d1_1.h>
 #include <d3d11.h>
+#include <dcomp.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
+#include <string>
 
 namespace tools3000::core::gpu {
 
@@ -40,13 +42,22 @@ TOOLS3000CORE_API HRESULT acquireSharedD2DFactory(ID2D1Factory1** outFactory) no
 /// 便捷重载：以 ID2D1Factory* 形态获取同一进程级共享工厂（兼容旧 ID2D1Factory 成员）
 TOOLS3000CORE_API HRESULT acquireSharedD2DFactory(ID2D1Factory** outFactory) noexcept;
 
-/// 获取进程级共享 D3D11/D2D1 设备组（优先低功耗核显，已启用 ID3D10Multithread 多线程保护，
-/// 内建 GetDeviceRemovedReason() 检测与自动自愈重建）
+/// 获取进程级共享 D3D11/D2D1 设备组（优先拥有活跃显示输出的低功耗物理适配器，已启用
+/// ID3D10Multithread 多线程保护，内建 GetDeviceRemovedReason() 与 IDXGIFactory::IsCurrent()
+/// 双重过期检测与自动自愈重建）
 TOOLS3000CORE_API HRESULT acquireSharedD2DDevice(
     ID3D11Device** outD3dDevice,
     ID3D11DeviceContext** outD3dContext,
     ID2D1Device** outD2dDevice,
     IDXGIFactory2** outDxgiFactory) noexcept;
+
+/// 获取与进程级共享 D3D11 设备同源绑定的共享 IDCompositionDevice（动态解析 dcomp.dll，
+/// 随共享设备丢失或 DXGI Factory 过期同步重建；精简系统/无 DComp 环境返回失败供安全降级）
+TOOLS3000CORE_API HRESULT acquireSharedDCompositionDevice(
+    IDCompositionDevice** outDcompDevice) noexcept;
+
+/// 返回当前共享 GPU 设备绑定的适配器可读名称与 PCI 标识（纯 ASCII，供首帧诊断日志使用）
+TOOLS3000CORE_API std::string describeSharedGpuAdapter() noexcept;
 
 /// 冷路径同步清退共享 D2D1/D3D11/DXGI 缓存与驱动表面池（释放 SwapChain 后调用）
 TOOLS3000CORE_API void trimSharedGpuDevice() noexcept;

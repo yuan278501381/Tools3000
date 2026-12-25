@@ -529,12 +529,26 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
     if (m_d2dDeviceContext) {
         m_d2dDeviceContext->SetTarget(nullptr);
     }
+    if (m_singleDcompVisual) {
+        (void)m_singleDcompVisual->SetContent(nullptr);
+    }
+    if (m_singleDcompTarget) {
+        (void)m_singleDcompTarget->SetRoot(nullptr);
+    }
+    if ((m_singleDcompVisual || m_singleDcompTarget) && m_dcompDevice) {
+        (void)m_dcompDevice->Commit();
+    }
+    m_singleDcompVisual.Reset();
+    m_singleDcompTarget.Reset();
+    m_dcompDevice.Reset();
     m_swapChainTarget.Reset();
     m_d2dDeviceContext.Reset();
     m_swapChain.Reset();
     m_renderTarget.Reset();
     m_hwndRenderTarget.Reset();
     m_dcRenderTarget.Reset();
+    m_activeBackendName.clear();
+    m_firstPresentLogged = false;
 
     if (m_useLayeredDcTarget) {
         const auto dcProps = D2D1::RenderTargetProperties(
@@ -552,78 +566,132 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
         m_renderTarget->SetDpi(96.0f, 96.0f);
         // 透明预乘表面强制灰度抗锯齿，杜绝 ClearType 次像素写入 0-alpha 破洞
         m_renderTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        m_activeBackendName = "layered_dc";
         if (!ensureLayeredSurface(clientW, clientH)) {
             return false;
         }
     } else {
-        // 现代 Direct2D 1.1 + DXGI Flip-Model 管线（进程共享低功耗 D3D11/D2D1 设备 + 会话级 SwapChain）：
-        // 1. 彻底消除 Win11 重复 D2D1CreateFactory 导致的每次 +8 Event 句柄泄漏；
-        // 2. 避免 Legacy ID2D1HwndRenderTarget 在共享工厂下滞留 200~300MB 私有提交；
-        // 3. 硬件上限超界（超宽多屏/精简虚拟驱动）自动降级为软件 HwndRenderTarget，100% 兜底可用。
-        bool swapChainReady = false;
-        ComPtr<ID3D11Device> d3dDev;
-        ComPtr<ID3D11DeviceContext> d3dCtx;
-        ComPtr<ID2D1Device> d2dDev;
-        ComPtr<IDXGIFactory2> dxgiFac;
-        if (SUCCEEDED(tools3000::core::gpu::acquireSharedD2DDevice(
-                d3dDev.GetAddressOf(), d3dCtx.GetAddressOf(),
-                d2dDev.GetAddressOf(), dxgiFac.GetAddressOf())) &&
-            d3dDev && d2dDev && dxgiFac) {
-            DXGI_SWAP_CHAIN_DESC1 scd{};
-            scd.Width = static_cast<UINT>(clientW);
-            scd.Height = static_cast<UINT>(clientH);
-            scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            scd.Stereo = FALSE;
-            scd.SampleDesc.Count = 1;
-            scd.SampleDesc.Quality = 0;
-            scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-            scd.BufferCount = 2;
-            scd.Scaling = DXGI_SCALING_STRETCH;
-            scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-            scd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+        // 现代 Direct2D 1.1 + DirectComposition 合成管线（与 Win11 Snipping Tool 同源）：
+        // 1. 彻底淘汰裸全屏 CreateSwapChainForHwnd(FLIP_DISCARD)，100% 免疫 Win11 26H2 + NVIDIA DirectFlip/MPO 黑屏；
+        // 2. 进程级复用共享 ID2D1Factory1 / ID3D11Device / IDCompositionDevice，0 内核 Event 句柄泄漏、0 驱动内存膨胀；
+        // 3. 硬件/DirectComposition 不可用或用户显式选择 Software 模式时，由标准无 WS_EX_NOREDIRECTIONBITMAP 窗口
+        //    直走软件 ID2D1HwndRenderTarget，100% 兜底可见。
+        const bool hasNoRedir =
+            m_hwnd && ((GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0);
+        const bool allowDcomp =
+            hasNoRedir && (m_rendererPreference != CaptureOverlayRendererPreference::Software);
 
-            ComPtr<IDXGISwapChain1> sc;
-            hr = dxgiFac->CreateSwapChainForHwnd(d3dDev.Get(), m_hwnd, &scd, nullptr, nullptr, sc.GetAddressOf());
-            if (FAILED(hr)) {
-                // 兼容低版本 Win10 / 虚拟显卡：降级 FLIP_SEQUENTIAL 或 DISCARD
-                scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-                hr = dxgiFac->CreateSwapChainForHwnd(d3dDev.Get(), m_hwnd, &scd, nullptr, nullptr, sc.GetAddressOf());
-            }
-            if (SUCCEEDED(hr) && sc) {
-                (void)dxgiFac->MakeWindowAssociation(m_hwnd, DXGI_MWA_NO_ALT_ENTER);
-                ComPtr<ID2D1DeviceContext> dc;
-                ComPtr<IDXGISurface> backBuffer;
-                ComPtr<ID2D1Bitmap1> targetBmp;
-                if (SUCCEEDED(d2dDev->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, dc.GetAddressOf())) &&
-                    dc &&
-                    SUCCEEDED(sc->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf()))) &&
-                    backBuffer &&
-                    SUCCEEDED(dc->CreateBitmapFromDxgiSurface(
-                        backBuffer.Get(),
-                        D2D1::BitmapProperties1(
-                            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                            96.0f, 96.0f),
-                        targetBmp.GetAddressOf())) &&
-                    targetBmp) {
-                    dc->SetTarget(targetBmp.Get());
-                    dc->SetDpi(96.0f, 96.0f);
-                    m_swapChain = std::move(sc);
-                    m_d2dDeviceContext = std::move(dc);
-                    m_swapChainTarget = std::move(targetBmp);
-                    m_renderTarget = m_d2dDeviceContext;
-                    swapChainReady = true;
+        bool swapChainReady = false;
+        if (allowDcomp) {
+            ComPtr<ID3D11Device> d3dDev;
+            ComPtr<ID3D11DeviceContext> d3dCtx;
+            ComPtr<ID2D1Device> d2dDev;
+            ComPtr<IDXGIFactory2> dxgiFac;
+            ComPtr<IDCompositionDevice> dcompDev;
+            if (SUCCEEDED(tools3000::core::gpu::acquireSharedD2DDevice(
+                    d3dDev.GetAddressOf(), d3dCtx.GetAddressOf(),
+                    d2dDev.GetAddressOf(), dxgiFac.GetAddressOf())) &&
+                d3dDev && d2dDev && dxgiFac &&
+                SUCCEEDED(tools3000::core::gpu::acquireSharedDCompositionDevice(dcompDev.GetAddressOf())) &&
+                dcompDev) {
+                struct Attempt {
+                    DXGI_SWAP_EFFECT swapEffect;
+                    DXGI_ALPHA_MODE alphaMode;
+                };
+                constexpr Attempt kAttempts[] = {
+                    {DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_ALPHA_MODE_IGNORE},
+                    {DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_ALPHA_MODE_PREMULTIPLIED},
+                    {DXGI_SWAP_EFFECT_FLIP_DISCARD,    DXGI_ALPHA_MODE_PREMULTIPLIED},
+                };
+
+                ComPtr<IDXGISwapChain1> sc;
+                DXGI_SWAP_CHAIN_DESC1 chosenDesc{};
+                hr = E_FAIL;
+                for (const auto& attempt : kAttempts) {
+                    DXGI_SWAP_CHAIN_DESC1 scd{};
+                    scd.Width = static_cast<UINT>(clientW);
+                    scd.Height = static_cast<UINT>(clientH);
+                    scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                    scd.Stereo = FALSE;
+                    scd.SampleDesc.Count = 1;
+                    scd.SampleDesc.Quality = 0;
+                    scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+                    scd.BufferCount = 2;
+                    scd.Scaling = DXGI_SCALING_STRETCH;
+                    scd.SwapEffect = attempt.swapEffect;
+                    scd.AlphaMode = attempt.alphaMode;
+                    hr = dxgiFac->CreateSwapChainForComposition(
+                        d3dDev.Get(), &scd, nullptr, sc.ReleaseAndGetAddressOf());
+                    if (SUCCEEDED(hr) && sc) {
+                        chosenDesc = scd;
+                        break;
+                    }
+                }
+
+                if (SUCCEEDED(hr) && sc) {
+                    ComPtr<IDCompositionTarget> target;
+                    ComPtr<IDCompositionVisual> visual;
+                    ComPtr<ID2D1DeviceContext> dc;
+                    ComPtr<IDXGISurface> backBuffer;
+                    ComPtr<ID2D1Bitmap1> targetBmp;
+                    const D2D1_ALPHA_MODE d2dAlpha =
+                        multi_monitor_policy::resolveD2DAlphaModeForSwapChain(chosenDesc.AlphaMode);
+                    if (SUCCEEDED(hr = dcompDev->CreateTargetForHwnd(m_hwnd, TRUE, target.GetAddressOf())) && target &&
+                        SUCCEEDED(hr = dcompDev->CreateVisual(visual.GetAddressOf())) && visual &&
+                        SUCCEEDED(hr = visual->SetContent(sc.Get())) &&
+                        SUCCEEDED(hr = target->SetRoot(visual.Get())) &&
+                        SUCCEEDED(hr = dcompDev->Commit()) &&
+                        SUCCEEDED(hr = d2dDev->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, dc.GetAddressOf())) && dc &&
+                        SUCCEEDED(hr = sc->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf()))) && backBuffer &&
+                        SUCCEEDED(hr = dc->CreateBitmapFromDxgiSurface(
+                            backBuffer.Get(),
+                            D2D1::BitmapProperties1(
+                                D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, d2dAlpha),
+                                96.0f, 96.0f),
+                            targetBmp.GetAddressOf())) && targetBmp) {
+                        dc->SetTarget(targetBmp.Get());
+                        dc->SetDpi(96.0f, 96.0f);
+                        dc->SetTextAntialiasMode(
+                            d2dAlpha == D2D1_ALPHA_MODE_PREMULTIPLIED
+                                ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+                                : D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
+                        m_dcompDevice = std::move(dcompDev);
+                        m_singleDcompTarget = std::move(target);
+                        m_singleDcompVisual = std::move(visual);
+                        m_singleSwapEffect = chosenDesc.SwapEffect;
+                        m_swapChain = std::move(sc);
+                        m_d2dDeviceContext = std::move(dc);
+                        m_swapChainTarget = std::move(targetBmp);
+                        m_renderTarget = m_d2dDeviceContext;
+                        m_activeBackendName = (chosenDesc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)
+                            ? "dcomp_flip_seq"
+                            : "dcomp_flip_discard";
+                        swapChainReady = true;
+                    } else {
+                        if (visual) (void)visual->SetContent(nullptr);
+                        if (target) (void)target->SetRoot(nullptr);
+                        (void)dcompDev->Commit();
+                    }
                 }
             }
         }
 
         if (!swapChainReady) {
+            if (hasNoRedir) {
+                // 带 WS_EX_NOREDIRECTIONBITMAP 的窗口不支持 ID2D1HwndRenderTarget；返回 false 让宿主摘除该标志重建窗口
+                LOG_WARN("CaptureRenderer: DirectComposition unavailable on WS_EX_NOREDIRECTIONBITMAP window (hr=0x{:08X}), requesting software window rebuild",
+                         static_cast<unsigned>(hr));
+                return false;
+            }
             auto hwndProps = D2D1::HwndRenderTargetProperties(
                 m_hwnd, D2D1::SizeU(static_cast<UINT32>(clientW), static_cast<UINT32>(clientH)),
                 D2D1_PRESENT_OPTIONS_IMMEDIATELY
             );
-            LOG_WARN("CaptureRenderer: DXGI SwapChain unavailable (hr=0x{:08X}), falling back to software D2D",
-                     static_cast<unsigned>(hr));
+            if (m_rendererPreference != CaptureOverlayRendererPreference::Software) {
+                LOG_WARN("CaptureRenderer: DirectComposition unavailable (hr=0x{:08X}), falling back to software D2D",
+                         static_cast<unsigned>(hr));
+            }
             auto swProps = D2D1::RenderTargetProperties(
                 D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
@@ -632,6 +700,7 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
             if (FAILED(hr)) return false;
             m_renderTarget = m_hwndRenderTarget;
             m_renderTarget->SetDpi(96.0f, 96.0f);
+            m_activeBackendName = "software_d2d";
         }
     }
 
@@ -704,6 +773,18 @@ void CaptureRenderer::releaseWindowResources() {
 
     const bool hadSwapChain = (m_swapChain != nullptr) || !m_viewports.empty();
     releaseViewportSurfaces();
+    if (m_singleDcompVisual) {
+        (void)m_singleDcompVisual->SetContent(nullptr);
+    }
+    if (m_singleDcompTarget) {
+        (void)m_singleDcompTarget->SetRoot(nullptr);
+    }
+    if ((m_singleDcompVisual || m_singleDcompTarget) && m_dcompDevice) {
+        (void)m_dcompDevice->Commit();
+    }
+    m_singleDcompVisual.Reset();
+    m_singleDcompTarget.Reset();
+    m_dcompDevice.Reset();
     if (m_d2dDeviceContext) {
         m_d2dDeviceContext->SetTarget(nullptr);
     }
@@ -716,6 +797,8 @@ void CaptureRenderer::releaseWindowResources() {
     m_renderTarget.Reset();
     m_hwndRenderTarget.Reset();
     m_dcRenderTarget.Reset();
+    m_activeBackendName.clear();
+    m_firstPresentLogged = false;
     releaseLayeredSurface();
     m_useLayeredDcTarget = false;
     m_layeredPresentPosted = false;
@@ -902,6 +985,32 @@ HRESULT CaptureRenderer::endAndPresentFrame(const CaptureState& state) noexcept 
         hr = m_swapChain->Present(0, 0);
         if (hr == DXGI_STATUS_OCCLUDED) {
             hr = S_OK;
+        }
+        if (SUCCEEDED(hr) && m_dcompDevice) {
+            (void)m_dcompDevice->Commit();
+        }
+    }
+    if (!m_firstPresentLogged) {
+        m_firstPresentLogged = true;
+        const char* swapLabel = m_swapChain
+            ? multi_monitor_policy::swapEffectToString(m_singleSwapEffect)
+            : "hwnd_software";
+        if (SUCCEEDED(hr)) {
+            LOG_INFO(
+                "CaptureOverlay first frame presented: backend={}, pref={}, adapter={}, swapEffect={}, viewports=1, hr=0x{:08X}",
+                m_activeBackendName.empty() ? "unknown" : m_activeBackendName,
+                multi_monitor_policy::overlayRendererPreferenceToString(m_rendererPreference),
+                m_swapChain ? tools3000::core::gpu::describeSharedGpuAdapter() : "software",
+                swapLabel,
+                static_cast<uint32_t>(hr));
+        } else {
+            LOG_WARN(
+                "CaptureOverlay first frame present failed: backend={}, pref={}, adapter={}, swapEffect={}, viewports=1, hr=0x{:08X}",
+                m_activeBackendName.empty() ? "unknown" : m_activeBackendName,
+                multi_monitor_policy::overlayRendererPreferenceToString(m_rendererPreference),
+                m_swapChain ? tools3000::core::gpu::describeSharedGpuAdapter() : "software",
+                swapLabel,
+                static_cast<uint32_t>(hr));
         }
     }
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == D2DERR_RECREATE_TARGET) {

@@ -10,6 +10,7 @@
 #include <d2d1.h>
 #include <d2d1_1.h>
 #include <d3d11.h>
+#include <dcomp.h>
 #include <dxgi1_2.h>
 #include <dxgi1_3.h>
 #include <dwrite.h>
@@ -48,6 +49,10 @@ public:
     bool isLayeredPerPixelAlpha() const noexcept { return m_useLayeredDcTarget; }
     void clearLayeredPresentPosted() noexcept { m_layeredPresentPosted = false; }
     bool isMultiViewportActive() const noexcept { return m_viewports.size() > 1; }
+    bool isUsingDirectComposition() const noexcept { return m_dcompDevice != nullptr && (!m_viewports.empty() || m_singleDcompTarget != nullptr); }
+    void setRendererPreference(CaptureOverlayRendererPreference pref) noexcept { m_rendererPreference = pref; }
+    CaptureOverlayRendererPreference rendererPreference() const noexcept { return m_rendererPreference; }
+    const std::string& activeBackendName() const noexcept { return m_activeBackendName; }
     D2D1_SIZE_F logicalCanvasSize() const noexcept;
     void setDisplayRefreshHz(uint32_t hz) noexcept;
     void markAllViewportsDirty() noexcept;
@@ -134,6 +139,11 @@ private:
         HWND hwnd = nullptr;
         CaptureMonitorViewportSpec spec{};
         Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain;
+        Microsoft::WRL::ComPtr<IDCompositionTarget> dcompTarget;
+        Microsoft::WRL::ComPtr<IDCompositionVisual> dcompVisual;
+        DXGI_SWAP_EFFECT swapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        DXGI_ALPHA_MODE alphaMode = DXGI_ALPHA_MODE_IGNORE;
+        bool dcompVisualAttached = false;
         HANDLE frameLatencyWaitableObject = nullptr;
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap;
         Microsoft::WRL::ComPtr<ID2D1Bitmap> screenBitmap;
@@ -226,6 +236,13 @@ private:
     Microsoft::WRL::ComPtr<IDXGISwapChain1> m_swapChain;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> m_d2dDeviceContext;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> m_swapChainTarget;
+    Microsoft::WRL::ComPtr<IDCompositionDevice> m_dcompDevice;
+    Microsoft::WRL::ComPtr<IDCompositionTarget> m_singleDcompTarget;
+    Microsoft::WRL::ComPtr<IDCompositionVisual> m_singleDcompVisual;
+    DXGI_SWAP_EFFECT m_singleSwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    CaptureOverlayRendererPreference m_rendererPreference = CaptureOverlayRendererPreference::Auto;
+    std::string m_activeBackendName;
+    bool m_firstPresentLogged = false;
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_hwndRenderTarget;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_dcRenderTarget;
     bool m_useLayeredDcTarget = false;

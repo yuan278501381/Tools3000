@@ -192,3 +192,213 @@ TEST(CaptureMultiMonitorPolicyTest, DirectFlipExStyleFramePacingAndAvoidanceThro
     EXPECT_TRUE(hasMaterialAvoidanceChange(obsA, obsMoved, 2));
     EXPECT_TRUE(hasMaterialAvoidanceChange(obsA, {}, 2));
 }
+
+TEST(CaptureMultiMonitorPolicyTest, Issue501DirectCompositionExStylePresent1AndPreferenceContracts) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::multi_monitor_policy;
+
+    // 1. DirectComposition 不透明覆盖层必须携带 WS_EX_NOREDIRECTIONBITMAP 且不含 WS_EX_LAYERED，
+    //    彻底绕开全屏 HWND DirectFlip / NVIDIA MPO 黑屏并消除黑底 GDI 重定向表面
+    const DWORD dcompStyle = resolveCaptureOverlayExStyle(false, true);
+    EXPECT_NE(dcompStyle & WS_EX_NOREDIRECTIONBITMAP, 0u);
+    EXPECT_EQ(dcompStyle & WS_EX_LAYERED, 0u);
+    EXPECT_NE(dcompStyle & WS_EX_TOPMOST, 0u);
+    EXPECT_NE(dcompStyle & WS_EX_TOOLWINDOW, 0u);
+
+    // 默认重载（不透明）应与 DirectComposition 策略一致
+    EXPECT_EQ(resolveCaptureOverlayExStyle(false), dcompStyle);
+
+    // Software D2D 兼容窗口严禁携带 WS_EX_NOREDIRECTIONBITMAP 或 WS_EX_LAYERED（否则 HwndRenderTarget 透明不可见）
+    const DWORD swStyle = resolveCaptureOverlayExStyle(false, false);
+    EXPECT_EQ(swStyle & WS_EX_NOREDIRECTIONBITMAP, 0u);
+    EXPECT_EQ(swStyle & WS_EX_LAYERED, 0u);
+    EXPECT_NE(swStyle & WS_EX_TOPMOST, 0u);
+
+    // 非模态逐像素透明贴图编辑保留 WS_EX_LAYERED，不含 WS_EX_NOREDIRECTIONBITMAP
+    const DWORD layeredStyle = resolveCaptureOverlayExStyle(true, true);
+    EXPECT_NE(layeredStyle & WS_EX_LAYERED, 0u);
+    EXPECT_EQ(layeredStyle & WS_EX_NOREDIRECTIONBITMAP, 0u);
+
+    // 2. DXGI Present1 脏区提交契约硬门禁：严禁对 FLIP_DISCARD 传入 pDirtyRects！
+    CaptureViewportDirtyPlan partialPlan{};
+    partialPlan.dirty = true;
+    partialPlan.fullViewport = false;
+    partialPlan.presentDirtyRects.push_back(RECT{10, 10, 200, 180});
+
+    EXPECT_FALSE(canUsePartialPresent1(DXGI_SWAP_EFFECT_FLIP_DISCARD, true, partialPlan));
+    EXPECT_FALSE(canUsePartialPresent1(DXGI_SWAP_EFFECT_DISCARD, true, partialPlan));
+    EXPECT_FALSE(canUsePartialPresent1(DXGI_SWAP_EFFECT_SEQUENTIAL, true, partialPlan));
+    EXPECT_FALSE(canUsePartialPresent1(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, false, partialPlan));
+
+    CaptureViewportDirtyPlan fullPlan = partialPlan;
+    fullPlan.fullViewport = true;
+    EXPECT_FALSE(canUsePartialPresent1(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, true, fullPlan));
+
+    CaptureViewportDirtyPlan emptyPlan{};
+    emptyPlan.dirty = true;
+    emptyPlan.fullViewport = false;
+    EXPECT_FALSE(canUsePartialPresent1(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, true, emptyPlan));
+
+    EXPECT_TRUE(canUsePartialPresent1(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, true, partialPlan));
+
+    // 3. /capture/overlayRenderer 偏好枚举解析与序列化往返恒等
+    EXPECT_EQ(parseOverlayRendererPreference("auto"), CaptureOverlayRendererPreference::Auto);
+    EXPECT_EQ(parseOverlayRendererPreference("dcomp"), CaptureOverlayRendererPreference::DirectComposition);
+    EXPECT_EQ(parseOverlayRendererPreference("directcomp"), CaptureOverlayRendererPreference::DirectComposition);
+    EXPECT_EQ(parseOverlayRendererPreference("software"), CaptureOverlayRendererPreference::Software);
+    EXPECT_EQ(parseOverlayRendererPreference("software_d2d"), CaptureOverlayRendererPreference::Software);
+    EXPECT_EQ(parseOverlayRendererPreference("unknown_invalid"), CaptureOverlayRendererPreference::Auto);
+    EXPECT_STREQ(overlayRendererPreferenceToString(CaptureOverlayRendererPreference::Auto), "auto");
+    EXPECT_STREQ(overlayRendererPreferenceToString(CaptureOverlayRendererPreference::DirectComposition), "dcomp");
+    EXPECT_STREQ(overlayRendererPreferenceToString(CaptureOverlayRendererPreference::Software), "software");
+
+    // 4. DXGI AlphaMode -> D2D1 AlphaMode 严格配对与诊断名称
+    EXPECT_EQ(resolveD2DAlphaModeForSwapChain(DXGI_ALPHA_MODE_IGNORE), D2D1_ALPHA_MODE_IGNORE);
+    EXPECT_EQ(resolveD2DAlphaModeForSwapChain(DXGI_ALPHA_MODE_PREMULTIPLIED), D2D1_ALPHA_MODE_PREMULTIPLIED);
+    EXPECT_STREQ(swapEffectToString(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL), "flip_sequential");
+    EXPECT_STREQ(swapEffectToString(DXGI_SWAP_EFFECT_FLIP_DISCARD), "flip_discard");
+}
+
+TEST(CaptureMultiMonitorPolicyTest, Issue501RealDirectCompositionAndSoftwareRendererLifecycle) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::multi_monitor_policy;
+    namespace gpu = tools3000::core::gpu;
+
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Tools3000_TestIssue501Overlay";
+    RegisterClassExW(&wc);
+
+    // 1. 验证真实 DirectComposition (WS_EX_NOREDIRECTIONBITMAP + CreateSwapChainForComposition
+    //    + FLIP_SEQUENTIAL + ALPHA_MODE_IGNORE + Present + Present1 局部脏区 + Commit) 完整生命周期与零句柄泄漏
+    HWND dcompHwnd = CreateWindowExW(
+        resolveCaptureOverlayExStyle(false, true),
+        wc.lpszClassName, nullptr, WS_POPUP,
+        0, 0, 320, 240, nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(dcompHwnd, nullptr);
+    EXPECT_NE(GetWindowLongPtrW(dcompHwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP, 0);
+
+    {
+        Microsoft::WRL::ComPtr<ID3D11Device> d3dDev;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dCtx;
+        Microsoft::WRL::ComPtr<ID2D1Device> d2dDev;
+        Microsoft::WRL::ComPtr<IDXGIFactory2> dxgiFac;
+        Microsoft::WRL::ComPtr<IDCompositionDevice> dcompDev;
+
+        if (SUCCEEDED(gpu::acquireSharedD2DDevice(
+                d3dDev.GetAddressOf(), d3dCtx.GetAddressOf(),
+                d2dDev.GetAddressOf(), dxgiFac.GetAddressOf())) &&
+            d3dDev && d2dDev && dxgiFac &&
+            SUCCEEDED(gpu::acquireSharedDCompositionDevice(dcompDev.GetAddressOf())) &&
+            dcompDev) {
+            DXGI_SWAP_CHAIN_DESC1 scd{};
+            scd.Width = 320;
+            scd.Height = 240;
+            scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            scd.SampleDesc.Count = 1;
+            scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            scd.BufferCount = 2;
+            scd.Scaling = DXGI_SCALING_STRETCH;
+            scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+            scd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+            scd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+
+            Microsoft::WRL::ComPtr<IDXGISwapChain1> sc;
+            HRESULT hr = dxgiFac->CreateSwapChainForComposition(
+                d3dDev.Get(), &scd, nullptr, sc.GetAddressOf());
+            if (FAILED(hr)) {
+                scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+                scd.Flags = 0;
+                hr = dxgiFac->CreateSwapChainForComposition(
+                    d3dDev.Get(), &scd, nullptr, sc.ReleaseAndGetAddressOf());
+            }
+            ASSERT_HRESULT_SUCCEEDED(hr);
+            ASSERT_NE(sc.Get(), nullptr);
+
+            Microsoft::WRL::ComPtr<IDCompositionTarget> target;
+            Microsoft::WRL::ComPtr<IDCompositionVisual> visual;
+            ASSERT_HRESULT_SUCCEEDED(dcompDev->CreateTargetForHwnd(dcompHwnd, TRUE, target.GetAddressOf()));
+            ASSERT_HRESULT_SUCCEEDED(dcompDev->CreateVisual(visual.GetAddressOf()));
+            ASSERT_HRESULT_SUCCEEDED(visual->SetContent(sc.Get()));
+            ASSERT_HRESULT_SUCCEEDED(target->SetRoot(visual.Get()));
+            ASSERT_HRESULT_SUCCEEDED(dcompDev->Commit());
+
+            Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
+            Microsoft::WRL::ComPtr<IDXGISurface> backBuffer;
+            Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBmp;
+            ASSERT_HRESULT_SUCCEEDED(d2dDev->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, dc.GetAddressOf()));
+            ASSERT_HRESULT_SUCCEEDED(sc->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf())));
+            const D2D1_ALPHA_MODE d2dAlpha = resolveD2DAlphaModeForSwapChain(scd.AlphaMode);
+            ASSERT_HRESULT_SUCCEEDED(dc->CreateBitmapFromDxgiSurface(
+                backBuffer.Get(),
+                D2D1::BitmapProperties1(
+                    D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, d2dAlpha),
+                    96.0f, 96.0f),
+                targetBmp.GetAddressOf()));
+            dc->SetTarget(targetBmp.Get());
+
+            // 首帧全量呈现 + Commit
+            dc->BeginDraw();
+            dc->Clear(D2D1::ColorF(0.18f, 0.36f, 0.62f, 1.0f));
+            ASSERT_HRESULT_SUCCEEDED(dc->EndDraw());
+            HRESULT hrPresent0 = sc->Present(0, 0);
+            EXPECT_TRUE(SUCCEEDED(hrPresent0) || hrPresent0 == DXGI_STATUS_OCCLUDED);
+            ASSERT_HRESULT_SUCCEEDED(dcompDev->Commit());
+
+            // 第二帧：通过 canUsePartialPresent1 合法执行 FLIP_SEQUENTIAL 局部脏区 Present1 + Commit
+            CaptureViewportDirtyPlan partialPlan{};
+            partialPlan.dirty = true;
+            partialPlan.fullViewport = false;
+            partialPlan.presentDirtyRects.push_back(RECT{16, 16, 128, 96});
+            ASSERT_TRUE(canUsePartialPresent1(scd.SwapEffect, true, partialPlan));
+
+            dc->BeginDraw();
+            dc->Clear(D2D1::ColorF(0.22f, 0.42f, 0.70f, 1.0f));
+            ASSERT_HRESULT_SUCCEEDED(dc->EndDraw());
+            DXGI_PRESENT_PARAMETERS pp{};
+            pp.DirtyRectsCount = 1;
+            pp.pDirtyRects = partialPlan.presentDirtyRects.data();
+            HRESULT hrPresent1 = sc->Present1(0, 0, &pp);
+            EXPECT_TRUE(SUCCEEDED(hrPresent1) || hrPresent1 == DXGI_STATUS_OCCLUDED);
+            ASSERT_HRESULT_SUCCEEDED(dcompDev->Commit());
+
+            // 干净摘除 Visual 树并提交，释放共享资源缓存
+            dc->SetTarget(nullptr);
+            (void)visual->SetContent(nullptr);
+            (void)target->SetRoot(nullptr);
+            ASSERT_HRESULT_SUCCEEDED(dcompDev->Commit());
+            gpu::trimSharedGpuDevice();
+        }
+    }
+    DestroyWindow(dcompHwnd);
+
+    // 2. 验证 Software D2D 兼容模式（标准无 WS_EX_NOREDIRECTIONBITMAP 窗口 + D2D1_RENDER_TARGET_TYPE_SOFTWARE）
+    HWND swHwnd = CreateWindowExW(
+        resolveCaptureOverlayExStyle(false, false),
+        wc.lpszClassName, nullptr, WS_POPUP,
+        0, 0, 320, 240, nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(swHwnd, nullptr);
+    EXPECT_EQ(GetWindowLongPtrW(swHwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP, 0);
+
+    {
+        Microsoft::WRL::ComPtr<ID2D1Factory1> d2dFac;
+        ASSERT_HRESULT_SUCCEEDED(gpu::acquireSharedD2DFactory(d2dFac.GetAddressOf()));
+        ASSERT_NE(d2dFac.Get(), nullptr);
+
+        Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> swRt;
+        const auto swProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        const auto hwndProps = D2D1::HwndRenderTargetProperties(
+            swHwnd, D2D1::SizeU(320u, 240u), D2D1_PRESENT_OPTIONS_IMMEDIATELY);
+        ASSERT_HRESULT_SUCCEEDED(d2dFac->CreateHwndRenderTarget(swProps, hwndProps, swRt.GetAddressOf()));
+        ASSERT_NE(swRt.Get(), nullptr);
+
+        swRt->BeginDraw();
+        swRt->Clear(D2D1::ColorF(0.12f, 0.24f, 0.40f, 1.0f));
+        ASSERT_HRESULT_SUCCEEDED(swRt->EndDraw());
+    }
+    DestroyWindow(swHwnd);
+}

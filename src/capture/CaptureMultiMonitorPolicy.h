@@ -20,12 +20,27 @@
 
 #include <windows.h>
 #include <d2d1.h>
+#include <dxgi1_2.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
+#ifndef WS_EX_NOREDIRECTIONBITMAP
+#define WS_EX_NOREDIRECTIONBITMAP 0x00200000L
+#endif
+
 namespace tools3000::capture {
+
+/// 截图覆盖层呈现引擎偏好（单一事实源配置键：/capture/overlayRenderer）
+enum class CaptureOverlayRendererPreference {
+    Auto,               // 默认：优先 DirectComposition 硬件合成，失败自动安全降级 Software D2D
+    DirectComposition,  // 强制优先 DirectComposition（异常不可用时仍保底降级 Software D2D）
+    Software,           // 纯软件兼容模式（D2D1_RENDER_TARGET_TYPE_SOFTWARE，免疫异常显卡驱动）
+};
+
+inline constexpr const char* kCaptureOverlayRendererConfigKey = "/capture/overlayRenderer";
 
 /// 单块物理显示器覆盖层视口的不可变几何规格
 struct CaptureMonitorViewportSpec {
@@ -414,12 +429,78 @@ inline bool hasMaterialAvoidanceChange(
     return false;
 }
 
-/// 纯策略：常规全屏截图/多屏覆盖层绝不使用 WS_EX_LAYERED（解锁 DXGI Flip-Model DirectFlip 硬件直通），
-/// 仅非模态逐像素透明贴图编辑启用 WS_EX_LAYERED。
-inline constexpr DWORD resolveCaptureOverlayExStyle(bool layeredPerPixelAlpha) noexcept {
-    return layeredPerPixelAlpha
-        ? (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED)
+/// 解析 /capture/overlayRenderer 配置值为强类型偏好枚举（非法或未知值回落 Auto）
+inline constexpr CaptureOverlayRendererPreference parseOverlayRendererPreference(
+    std::string_view raw) noexcept {
+    if (raw == "dcomp" || raw == "directcomp" || raw == "directcomposition") {
+        return CaptureOverlayRendererPreference::DirectComposition;
+    }
+    if (raw == "software" || raw == "software_d2d" || raw == "sw") {
+        return CaptureOverlayRendererPreference::Software;
+    }
+    return CaptureOverlayRendererPreference::Auto;
+}
+
+/// 将渲染偏好枚举序列化为规范配置字符串（1:1 对齐 schema.rs 与 config.json）
+inline constexpr const char* overlayRendererPreferenceToString(
+    CaptureOverlayRendererPreference pref) noexcept {
+    switch (pref) {
+        case CaptureOverlayRendererPreference::DirectComposition: return "dcomp";
+        case CaptureOverlayRendererPreference::Software:          return "software";
+        case CaptureOverlayRendererPreference::Auto:
+        default:                                                  return "auto";
+    }
+}
+
+/// 纯策略：决定截图覆盖层 HWND 扩展样式
+/// - layeredPerPixelAlpha == true（非模态贴图二次标注）：启用 WS_EX_LAYERED 逐像素透明；
+/// - useDirectComposition == true（默认不透明全屏/多屏）：启用 WS_EX_NOREDIRECTIONBITMAP，
+///   走 DWM DirectComposition 合成树（与 Win11 Snipping Tool 同源），彻底绕开裸全屏 HWND
+///   DirectFlip / NVIDIA MPO 扫描输出黑屏缺陷并净省每屏 GDI 重定向显存；
+/// - useDirectComposition == false（Software D2D 兼容模式）：不带 WS_EX_NOREDIRECTIONBITMAP，
+///   保障 ID2D1HwndRenderTarget 100% 正常可见。
+inline constexpr DWORD resolveCaptureOverlayExStyle(
+    bool layeredPerPixelAlpha,
+    bool useDirectComposition = true) noexcept {
+    if (layeredPerPixelAlpha) {
+        return WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
+    }
+    return useDirectComposition
+        ? (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP)
         : (WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
+}
+
+/// DXGI 规范硬门禁：判定当前视口能否合法调用携带非空 pDirtyRects 的 Present1
+/// - 按微软 DXGI 契约：FLIP_DISCARD 呈现后不保留后缓冲内容，绝不允许传 pDirtyRects；
+/// - 仅当 SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL、首帧已完成全量提交、
+///   非全视口重绘且存在非空脏矩形时返回 true，其余一律强制走全帧 Present(0, 0)。
+inline bool canUsePartialPresent1(
+    DXGI_SWAP_EFFECT swapEffect,
+    bool hasPresentedOnce,
+    const CaptureViewportDirtyPlan& dirtyPlan) noexcept {
+    return swapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL &&
+           hasPresentedOnce &&
+           !dirtyPlan.fullViewport &&
+           !dirtyPlan.presentDirtyRects.empty();
+}
+
+/// 将 DXGI SwapChain AlphaMode 1:1 映射为 Direct2D Target Bitmap 兼容 AlphaMode
+inline constexpr D2D1_ALPHA_MODE resolveD2DAlphaModeForSwapChain(
+    DXGI_ALPHA_MODE dxgiAlphaMode) noexcept {
+    return (dxgiAlphaMode == DXGI_ALPHA_MODE_IGNORE)
+        ? D2D1_ALPHA_MODE_IGNORE
+        : D2D1_ALPHA_MODE_PREMULTIPLIED;
+}
+
+/// 将 DXGI_SWAP_EFFECT 转为可读纯 ASCII 标签（供首帧诊断日志输出）
+inline constexpr const char* swapEffectToString(DXGI_SWAP_EFFECT effect) noexcept {
+    switch (effect) {
+        case DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL: return "flip_sequential";
+        case DXGI_SWAP_EFFECT_FLIP_DISCARD:    return "flip_discard";
+        case DXGI_SWAP_EFFECT_SEQUENTIAL:      return "sequential";
+        case DXGI_SWAP_EFFECT_DISCARD:         return "discard";
+        default:                               return "unknown";
+    }
 }
 
 } // namespace multi_monitor_policy
