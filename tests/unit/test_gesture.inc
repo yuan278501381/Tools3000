@@ -13534,3 +13534,276 @@ TEST(GestureIssue499EmptySpaceDoubleClickTest, EndToEndEngineDispatchRespectsTar
     EXPECT_EQ(showDesktopHits.load(), 1);
     EXPECT_EQ(toggleIconsHits.load(), 1);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GitHub Issue #524: 系统电源广播 (WM_POWERBROADCAST) 与会话变更
+// (WM_WTSSESSION_CHANGE) 输入隔离纯策略及 EventBus 端到端防回退测试
+// ─────────────────────────────────────────────────────────────────────────────
+#include "core/utils/SystemPowerPolicy.h"
+
+TEST(SystemPowerPolicyTest, PowerTelemetryNeverTriggersInterruptionOrInputFlush) {
+    namespace Policy = tools3000::core::SystemPowerPolicy;
+
+    // 校验策略常量与 Win32 SDK 宏 1:1 对齐
+    static_assert(Policy::kPbtApmSuspend == PBT_APMSUSPEND);
+    static_assert(Policy::kPbtApmResumeCritical == PBT_APMRESUMECRITICAL);
+    static_assert(Policy::kPbtApmResumeSuspend == PBT_APMRESUMESUSPEND);
+    static_assert(Policy::kPbtApmPowerStatusChange == PBT_APMPOWERSTATUSCHANGE);
+    static_assert(Policy::kPbtApmResumeAutomatic == PBT_APMRESUMEAUTOMATIC);
+    static_assert(Policy::kPbtPowerSettingChange == PBT_POWERSETTINGCHANGE);
+
+    // Issue #524 根因守卫：笔记本 ACPI EC / USB-C PD / UPS 约 ~1Hz 广播的电池状态变更
+    // PBT_APMPOWERSTATUSCHANGE (0x000A) 绝不能触发中断广播或紧急刷清修饰键
+    static_assert(!Policy::isPowerStateTransitionEvent(PBT_APMPOWERSTATUSCHANGE));
+    static_assert(!Policy::shouldBroadcastPowerInterruption(PBT_APMPOWERSTATUSCHANGE));
+    static_assert(!Policy::shouldFlushInputOnPowerEvent(PBT_APMPOWERSTATUSCHANGE));
+    static_assert(!Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMPOWERSTATUSCHANGE, false));
+    static_assert(!Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMPOWERSTATUSCHANGE, true));
+
+    EXPECT_FALSE(Policy::isPowerStateTransitionEvent(PBT_APMPOWERSTATUSCHANGE));
+    EXPECT_FALSE(Policy::shouldBroadcastPowerInterruption(PBT_APMPOWERSTATUSCHANGE));
+    EXPECT_FALSE(Policy::shouldFlushInputOnPowerEvent(PBT_APMPOWERSTATUSCHANGE));
+    EXPECT_FALSE(Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMPOWERSTATUSCHANGE, true));
+
+    // PBT_POWERSETTINGCHANGE (0x8013) 走独立 GUID 分支，绝不误入非 setting 广播路径
+    static_assert(!Policy::isPowerStateTransitionEvent(PBT_POWERSETTINGCHANGE));
+    static_assert(!Policy::shouldBroadcastPowerInterruption(PBT_POWERSETTINGCHANGE));
+    static_assert(!Policy::shouldFlushInputOnPowerEvent(PBT_POWERSETTINGCHANGE));
+    static_assert(!Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_POWERSETTINGCHANGE, true));
+
+    EXPECT_FALSE(Policy::isPowerStateTransitionEvent(PBT_POWERSETTINGCHANGE));
+    EXPECT_FALSE(Policy::shouldBroadcastPowerInterruption(PBT_POWERSETTINGCHANGE));
+    EXPECT_FALSE(Policy::shouldFlushInputOnPowerEvent(PBT_POWERSETTINGCHANGE));
+
+    // 其他历史/OEM/未知电源广播值一律静默放行
+    constexpr std::array<uint32_t, 6> kIgnoredPowerEvents = {
+        0x0000u,  // PBT_APMQUERYSUSPEND
+        0x0001u,  // PBT_APMQUERYSTANDBY
+        0x0002u,  // PBT_APMQUERYSUSPENDFAILED
+        0x0009u,  // PBT_APMBATTERYLOW
+        0x000Bu,  // PBT_APMOEMEVENT
+        0xFFFFu,
+    };
+    for (uint32_t ev : kIgnoredPowerEvents) {
+        EXPECT_FALSE(Policy::isPowerStateTransitionEvent(ev));
+        EXPECT_FALSE(Policy::shouldBroadcastPowerInterruption(ev));
+        EXPECT_FALSE(Policy::shouldFlushInputOnPowerEvent(ev));
+        EXPECT_FALSE(Policy::shouldEmergencyFlushInputOnPowerEvent(ev, true));
+    }
+}
+
+TEST(SystemPowerPolicyTest, RealSuspendAndResumeTransitionsClassifiedAccurately) {
+    namespace Policy = tools3000::core::SystemPowerPolicy;
+
+    // 真实休眠：广播 + 无论是否活跃均强制刷清
+    static_assert(Policy::isPowerStateTransitionEvent(PBT_APMSUSPEND));
+    static_assert(Policy::isPowerSuspendEvent(PBT_APMSUSPEND));
+    static_assert(!Policy::isPowerResumeEvent(PBT_APMSUSPEND));
+    static_assert(Policy::shouldBroadcastPowerInterruption(PBT_APMSUSPEND));
+    static_assert(Policy::shouldFlushInputOnPowerEvent(PBT_APMSUSPEND));
+    static_assert(Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMSUSPEND, false));
+    static_assert(Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMSUSPEND, true));
+
+    EXPECT_TRUE(Policy::isPowerStateTransitionEvent(PBT_APMSUSPEND));
+    EXPECT_TRUE(Policy::shouldBroadcastPowerInterruption(PBT_APMSUSPEND));
+    EXPECT_TRUE(Policy::shouldFlushInputOnPowerEvent(PBT_APMSUSPEND));
+    EXPECT_TRUE(Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMSUSPEND, false));
+    EXPECT_TRUE(Policy::shouldEmergencyFlushInputOnPowerEvent(PBT_APMSUSPEND, true));
+
+    // 真实唤醒恢复：广播 + 状态复位；仅当确实存在活跃手势/残留触发态时才 SendInput 刷清，
+    // 空闲态绝不切断用户唤醒后刚按下的 Shift/Ctrl
+    constexpr std::array<uint32_t, 3> kResumeEvents = {
+        PBT_APMRESUMEAUTOMATIC,
+        PBT_APMRESUMESUSPEND,
+        PBT_APMRESUMECRITICAL,
+    };
+    for (uint32_t ev : kResumeEvents) {
+        EXPECT_TRUE(Policy::isPowerStateTransitionEvent(ev));
+        EXPECT_FALSE(Policy::isPowerSuspendEvent(ev));
+        EXPECT_TRUE(Policy::isPowerResumeEvent(ev));
+        EXPECT_TRUE(Policy::shouldBroadcastPowerInterruption(ev));
+        EXPECT_TRUE(Policy::shouldFlushInputOnPowerEvent(ev));
+        EXPECT_FALSE(Policy::shouldEmergencyFlushInputOnPowerEvent(ev, false));
+        EXPECT_TRUE(Policy::shouldEmergencyFlushInputOnPowerEvent(ev, true));
+    }
+}
+
+TEST(SystemPowerPolicyTest, SessionDepartureVsResumeRoutingIsExact) {
+    namespace Policy = tools3000::core::SystemPowerPolicy;
+
+    static_assert(Policy::kWtsConsoleConnect == WTS_CONSOLE_CONNECT);
+    static_assert(Policy::kWtsConsoleDisconnect == WTS_CONSOLE_DISCONNECT);
+    static_assert(Policy::kWtsRemoteConnect == WTS_REMOTE_CONNECT);
+    static_assert(Policy::kWtsRemoteDisconnect == WTS_REMOTE_DISCONNECT);
+    static_assert(Policy::kWtsSessionLogon == WTS_SESSION_LOGON);
+    static_assert(Policy::kWtsSessionLogoff == WTS_SESSION_LOGOFF);
+    static_assert(Policy::kWtsSessionLock == WTS_SESSION_LOCK);
+    static_assert(Policy::kWtsSessionUnlock == WTS_SESSION_UNLOCK);
+    static_assert(Policy::kWtsSessionRemoteControl == WTS_SESSION_REMOTE_CONTROL);
+
+    // 退场/断开会话：必然丢失抬起事件 -> 取消瞬态 UI + 广播 + 刷清输入
+    constexpr std::array<uint32_t, 4> kDepartureEvents = {
+        WTS_SESSION_LOCK,
+        WTS_SESSION_LOGOFF,
+        WTS_CONSOLE_DISCONNECT,
+        WTS_REMOTE_DISCONNECT,
+    };
+    for (uint32_t ev : kDepartureEvents) {
+        EXPECT_TRUE(Policy::isSessionDepartureEvent(ev));
+        EXPECT_TRUE(Policy::shouldBroadcastSessionInterruption(ev));
+        EXPECT_TRUE(Policy::shouldCancelTransientUiOnSessionChange(ev));
+        EXPECT_TRUE(Policy::shouldFlushInputOnSessionChange(ev));
+    }
+
+    // 恢复/普通会话通知：解锁与登录绝不误切用户刚按下的键
+    constexpr std::array<uint32_t, 6> kNonDepartureEvents = {
+        WTS_SESSION_UNLOCK,
+        WTS_SESSION_LOGON,
+        WTS_CONSOLE_CONNECT,
+        WTS_REMOTE_CONNECT,
+        WTS_SESSION_REMOTE_CONTROL,
+        0x00FFu,
+    };
+    for (uint32_t ev : kNonDepartureEvents) {
+        EXPECT_FALSE(Policy::isSessionDepartureEvent(ev));
+        EXPECT_FALSE(Policy::shouldBroadcastSessionInterruption(ev));
+        EXPECT_FALSE(Policy::shouldCancelTransientUiOnSessionChange(ev));
+        EXPECT_FALSE(Policy::shouldFlushInputOnSessionChange(ev));
+    }
+}
+
+TEST(SystemPowerPolicyTest, HighFrequencyPowerStatusEventsThroughEventBusNeverFlushInput) {
+    namespace Policy = tools3000::core::SystemPowerPolicy;
+    auto& bus = tools3000::core::EventBus::instance();
+
+    std::atomic<int> resetCalls{0};
+    std::atomic<int> flushCalls{0};
+    std::atomic<bool> simulatedActiveState{false};
+
+    tools3000::core::ScopedSubscription powerSub(
+        bus.subscribe<tools3000::core::SystemPowerChangedEvent>(
+            [&](const tools3000::core::SystemPowerChangedEvent& ev) {
+                (void)Policy::handlePowerChangedIsolation(
+                    ev.powerEvent,
+                    [&]() {
+                        resetCalls.fetch_add(1, std::memory_order_relaxed);
+                        return simulatedActiveState.load(std::memory_order_acquire);
+                    },
+                    [&]() {
+                        flushCalls.fetch_add(1, std::memory_order_relaxed);
+                    });
+            }));
+
+    tools3000::core::ScopedSubscription sessionSub(
+        bus.subscribe<tools3000::core::SystemSessionChangedEvent>(
+            [&](const tools3000::core::SystemSessionChangedEvent& ev) {
+                (void)Policy::handleSessionChangedIsolation(
+                    ev.sessionEvent,
+                    [&]() {
+                        resetCalls.fetch_add(1, std::memory_order_relaxed);
+                        return simulatedActiveState.load(std::memory_order_acquire);
+                    },
+                    [&]() {
+                        flushCalls.fetch_add(1, std::memory_order_relaxed);
+                    });
+            }));
+
+    // 1. 模拟笔记本 ~1Hz 连续广播 120 次 PBT_APMPOWERSTATUSCHANGE（即使存在活跃手势态也绝不误切）
+    simulatedActiveState.store(true, std::memory_order_release);
+    for (int i = 0; i < 120; ++i) {
+        bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMPOWERSTATUSCHANGE});
+    }
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_POWERSETTINGCHANGE});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_SESSION_UNLOCK});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_SESSION_LOGON});
+    EXPECT_EQ(resetCalls.load(), 0);
+    EXPECT_EQ(flushCalls.load(), 0);
+
+    // 2. 真实系统唤醒（空闲态）：仅重置触发态，绝不调用 emergencyFlushInputState()
+    simulatedActiveState.store(false, std::memory_order_release);
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMRESUMEAUTOMATIC});
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMRESUMESUSPEND});
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMRESUMECRITICAL});
+    EXPECT_EQ(resetCalls.load(), 3);
+    EXPECT_EQ(flushCalls.load(), 0);
+
+    // 3. 真实系统唤醒（残留活跃手势/触发态）：重置并精准触发一次 emergencyFlushInputState()
+    simulatedActiveState.store(true, std::memory_order_release);
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMRESUMEAUTOMATIC});
+    EXPECT_EQ(resetCalls.load(), 4);
+    EXPECT_EQ(flushCalls.load(), 1);
+
+    // 4. 真实休眠与会话锁屏/断开（即使空闲态也无条件退场清理）
+    simulatedActiveState.store(false, std::memory_order_release);
+    bus.publish(tools3000::core::SystemPowerChangedEvent{PBT_APMSUSPEND});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_SESSION_LOCK});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_SESSION_LOGOFF});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_CONSOLE_DISCONNECT});
+    bus.publish(tools3000::core::SystemSessionChangedEvent{WTS_REMOTE_DISCONNECT});
+    EXPECT_EQ(resetCalls.load(), 9);
+    EXPECT_EQ(flushCalls.load(), 6);
+}
+
+TEST(SystemPowerPolicyTest, MouseHookPendingStateDrivesResumeFlushPrecision) {
+    namespace Policy = tools3000::core::SystemPowerPolicy;
+    auto& hook = tools3000::gesture::MouseHook::instance();
+    auto& engine = tools3000::gesture::GestureEngine::instance();
+
+    struct CleanupGuard {
+        ~CleanupGuard() {
+            tools3000::gesture::GestureEngine::instance().cancelActiveGesture();
+            tools3000::gesture::MouseHook::instance().resetTriggerState();
+        }
+    } guard;
+
+    engine.cancelActiveGesture();
+    hook.resetTriggerState();
+    ASSERT_FALSE(hook.hasPendingTriggerState());
+
+    int flushCount = 0;
+    auto runPowerEvent = [&](uint32_t ev) {
+        return Policy::handlePowerChangedIsolation(
+            ev,
+            [&]() {
+                const bool hadPendingHook = hook.hasPendingTriggerState();
+                const bool cancelledRecord = engine.cancelScreenRecord("cancelled");
+                const bool cancelledGesture = engine.cancelActiveGesture();
+                hook.resetTriggerState();
+                return hadPendingHook || cancelledRecord || cancelledGesture;
+            },
+            [&]() { ++flushCount; });
+    };
+
+    // 1. 存在残留追踪态时，PBT_APMPOWERSTATUSCHANGE 绝不打断追踪、不触发 flush
+    hook.setIsTracking(true);
+    ASSERT_TRUE(hook.hasPendingTriggerState());
+    const auto telemetryOutcome = runPowerEvent(PBT_APMPOWERSTATUSCHANGE);
+    EXPECT_FALSE(telemetryOutcome.handled);
+    EXPECT_FALSE(telemetryOutcome.stateReset);
+    EXPECT_FALSE(telemetryOutcome.emergencyFlushed);
+    EXPECT_TRUE(hook.hasPendingTriggerState());
+    EXPECT_EQ(flushCount, 0);
+
+    // 2. 真实系统唤醒且存在残留追踪态 -> 重置钩子状态并精准触发一次 emergency flush
+    const auto resumeActiveOutcome = runPowerEvent(PBT_APMRESUMEAUTOMATIC);
+    EXPECT_TRUE(resumeActiveOutcome.handled);
+    EXPECT_TRUE(resumeActiveOutcome.stateReset);
+    EXPECT_TRUE(resumeActiveOutcome.emergencyFlushed);
+    EXPECT_FALSE(hook.hasPendingTriggerState());
+    EXPECT_EQ(flushCount, 1);
+
+    // 3. 已归于空闲态后再次收到系统唤醒 -> 仅重置触发态，绝不误发 SendInput(KEYUP)
+    const auto resumeIdleOutcome = runPowerEvent(PBT_APMRESUMESUSPEND);
+    EXPECT_TRUE(resumeIdleOutcome.handled);
+    EXPECT_TRUE(resumeIdleOutcome.stateReset);
+    EXPECT_FALSE(resumeIdleOutcome.emergencyFlushed);
+    EXPECT_FALSE(hook.hasPendingTriggerState());
+    EXPECT_EQ(flushCount, 1);
+
+    // 4. 空闲态进入休眠 -> 退场瞬间无条件 flush，防止休眠期丢失键鼠抬起
+    const auto suspendOutcome = runPowerEvent(PBT_APMSUSPEND);
+    EXPECT_TRUE(suspendOutcome.handled);
+    EXPECT_TRUE(suspendOutcome.stateReset);
+    EXPECT_TRUE(suspendOutcome.emergencyFlushed);
+    EXPECT_EQ(flushCount, 2);
+}

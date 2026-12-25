@@ -61,6 +61,7 @@
 #include "core/utils/WinCallbackGuard.h"
 #include "core/utils/SharedGpuContext.h"
 #include "core/utils/ProcessShutdownCoordinator.h"
+#include "core/utils/SystemPowerPolicy.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/QuickLookSelectionProvider.h"
 #include "core/utils/QuickLookCompatPipeServer.h"
@@ -5853,9 +5854,14 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (msg == WM_WTSSESSION_CHANGE) {
-        tools3000::core::EventBus::instance().publish(tools3000::core::CancelTransientUiEvent{});
-        tools3000::core::EventBus::instance().publish(tools3000::core::SystemSessionChangedEvent{static_cast<uint32_t>(wParam)});
-        if (wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_LOGOFF) {
+        const auto sessionEvent = static_cast<uint32_t>(wParam);
+        if (tools3000::core::SystemPowerPolicy::shouldBroadcastSessionInterruption(sessionEvent)) {
+            tools3000::core::EventBus::instance().publish(tools3000::core::SystemSessionChangedEvent{sessionEvent});
+        }
+        if (tools3000::core::SystemPowerPolicy::shouldCancelTransientUiOnSessionChange(sessionEvent)) {
+            tools3000::core::EventBus::instance().publish(tools3000::core::CancelTransientUiEvent{});
+        }
+        if (tools3000::core::SystemPowerPolicy::isSessionDepartureEvent(sessionEvent)) {
             LOG_INFO("检测到 Windows 系统会话锁屏或注销 (0x{:X})，主动挂起渲染并释放物理内存", wParam);
             tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
             tools3000::keyboard_remapper::MouseRemapper::instance().resetRuntimeState();
@@ -5888,9 +5894,13 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             }
             return TRUE;
         }
+        const auto powerEvent = static_cast<uint32_t>(wParam);
+        if (!tools3000::core::SystemPowerPolicy::shouldBroadcastPowerInterruption(powerEvent)) {
+            return TRUE;
+        }
+        tools3000::core::EventBus::instance().publish(tools3000::core::SystemPowerChangedEvent{powerEvent});
         tools3000::core::EventBus::instance().publish(tools3000::core::CancelTransientUiEvent{});
-        tools3000::core::EventBus::instance().publish(tools3000::core::SystemPowerChangedEvent{static_cast<uint32_t>(wParam)});
-        if (wParam == PBT_APMSUSPEND) {
+        if (tools3000::core::SystemPowerPolicy::isPowerSuspendEvent(powerEvent)) {
             LOG_INFO("检测到系统进入休眠或睡眠 (0x{:X})，主动挂起渲染并释放物理内存", wParam);
             tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
             tools3000::keyboard_remapper::MouseRemapper::instance().resetRuntimeState();
@@ -5898,7 +5908,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             tools3000::ui::SpotlightOverlay::instance().dismiss();
             tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();
             tools3000::core::WinUtils::trimWorkingSet();
-        } else if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
+        } else if (tools3000::core::SystemPowerPolicy::isPowerResumeEvent(powerEvent)) {
             LOG_INFO("检测到系统从休眠或睡眠中唤醒 (0x{:X})，防御性重置输入拦截状态", wParam);
             // 延迟 20 秒等待 Wi-Fi / DHCP 网络恢复就绪后再静默检查更新与补拉失败下载
             g_pendingUpdateCheckFromResume = true;

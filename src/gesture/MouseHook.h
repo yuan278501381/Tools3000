@@ -314,6 +314,21 @@ public:
     bool isTriggerButtonDown() const noexcept { return m_triggerButtonDown.load(std::memory_order_relaxed); }
     MouseEventType activeTriggerDown() const noexcept { return m_activeTriggerDown.load(std::memory_order_relaxed); }
 
+    /// 查询低级鼠标钩子是否残留任意未收敛的触发/追踪/吞噬状态（用于系统唤醒后的精准输入隔离）
+    bool hasPendingTriggerState() const noexcept {
+        return m_triggerButtonDown.load(std::memory_order_acquire) ||
+               m_isTracking.load(std::memory_order_acquire) ||
+               m_activeTriggerDown.load(std::memory_order_acquire) != MouseEventType::Move ||
+               m_hardwareButtonMask.load(std::memory_order_acquire) != 0 ||
+               m_rockerSwallowLeftUp.load(std::memory_order_acquire) ||
+               m_rockerSwallowRightUp.load(std::memory_order_acquire) ||
+               m_rockerSwallowMiddleUp.load(std::memory_order_acquire) ||
+               m_suffixSwallowX1Up.load(std::memory_order_acquire) ||
+               m_suffixSwallowX2Up.load(std::memory_order_acquire) ||
+               m_leftHoldActive.load(std::memory_order_acquire) ||
+               m_leftDownEnqueued.load(std::memory_order_acquire);
+    }
+
     /// 查询底层物理/触控板触发按键是否仍处于真实按下态（用于防孤立 DOWN 注入导致系统右键粘滞与四指手势失效）
     bool isHardwareButtonPressed(MouseEventType trigger) const noexcept {
         uint32_t bit = 0;
