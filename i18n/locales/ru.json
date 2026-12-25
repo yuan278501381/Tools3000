@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Нажимайте Пробел на файлах в OneCommander для быстрого просмотра (не мешает переименованию и фильтру)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Нажимайте Пробел на файлах в Arke для быстрого просмотра через официальный API Arke"
+    "quickLookAdapterArkeHint": "Нажимайте Пробел на файлах в Arke для быстрого просмотра через официальный API Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Нажмите Пробел в XYplorer для быстрого предпросмотра выбранных файлов через нативный протокол WM_COPYDATA (без буфера обмена)"
   },
   "capture": {
     "title": "Настройки снимков экрана",

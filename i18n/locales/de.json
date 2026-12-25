@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Dateien in OneCommander per Leertaste schnell vorschauen (gibt beim Umbenennen/Filtern automatisch frei)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Dateien in Arke per Leertaste über die native Arke-Integrations-API vorschauen"
+    "quickLookAdapterArkeHint": "Dateien in Arke per Leertaste über die native Arke-Integrations-API vorschauen",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Leertaste bei ausgewählten Dateien in XYplorer für die Schnellvorschau über das native WM_COPYDATA-Protokoll drücken (ohne Zwischenablage)"
   },
   "capture": {
     "title": "Screenshot-Einstellungen",

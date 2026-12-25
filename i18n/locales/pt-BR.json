@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Pressione Espaço em arquivos selecionados no OneCommander para pré-visualizar (libera ao renomear ou filtrar)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Pressione Espaço em arquivos selecionados no Arke para pré-visualizar via API nativa do Arke"
+    "quickLookAdapterArkeHint": "Pressione Espaço em arquivos selecionados no Arke para pré-visualizar via API nativa do Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Pressione Espaço nos arquivos selecionados no XYplorer para visualizar via protocolo nativo WM_COPYDATA (sem usar a área de transferência)"
   },
   "capture": {
     "title": "Configurações de Captura de Tela",

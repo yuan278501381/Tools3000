@@ -13752,6 +13752,327 @@ TEST(ArkeIntegrationClientTest, ParsesStateAndExchangesLiveCopyDataLoopback) {
     }
 }
 
+// #505 防回退：XYplorer 原生适配器（窗口/焦点热路径门控、WM_COPYDATA 编码与解码、路径清洗、实时回环与开关持久化）
+TEST(QuickLookXyplorerAdapterTest, RegistrationFastPathDetectionAndGuardMatrix) {
+    using tools3000::core::FileManagerAdapterRegistry;
+    using tools3000::core::FileManagerKind;
+    using tools3000::core::QuickLookSelectionRegistry;
+    using tools3000::core::XyplorerIntegrationClient;
+
+    // 1. 统一文件管理器注册表识别与强进程绑定（ThunderRT6FormDC 为 VB6 通用类名，严禁误伤其它 VB6 程序）
+    EXPECT_EQ(FileManagerAdapterRegistry::identifyFileManager(L"xyplorer.exe", L"ThunderRT6FormDC"),
+              FileManagerKind::Xyplorer);
+    EXPECT_EQ(FileManagerAdapterRegistry::identifyFileManager(L"C:\\Tools\\XYplorer\\XYplorer.exe", L"ThunderRT6FormDC"),
+              FileManagerKind::Xyplorer);
+    EXPECT_EQ(FileManagerAdapterRegistry::identifyFileManager(L"xyplorer.exe", L"#32770"),
+              FileManagerKind::None);
+
+    EXPECT_TRUE(XyplorerIntegrationClient::isXyplorerWindow(L"ThunderRT6FormDC", L"xyplorer.exe"));
+    EXPECT_TRUE(XyplorerIntegrationClient::isXyplorerWindow(L"THUNDERRT6FORMDC", L"C:\\Apps\\XYplorer.EXE"));
+    EXPECT_TRUE(XyplorerIntegrationClient::isXyplorerWindow(L"ThunderRT6Main", L"xyplorer.exe"));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isXyplorerWindow(L"ThunderRT6FormDC", L"xyplorer.exe"));
+
+    // 非 xyplorer.exe 进程、系统对话框或空类名必须严拦
+    EXPECT_FALSE(XyplorerIntegrationClient::isXyplorerWindow(L"ThunderRT6FormDC", L"legacy_vb6_app.exe"));
+    EXPECT_FALSE(XyplorerIntegrationClient::isXyplorerWindow(L"ThunderRT6FormDC", L""));
+    EXPECT_FALSE(XyplorerIntegrationClient::isXyplorerWindow(L"#32770", L"xyplorer.exe"));
+    EXPECT_FALSE(XyplorerIntegrationClient::isXyplorerWindow(L"#32768", L"xyplorer.exe"));
+    EXPECT_FALSE(XyplorerIntegrationClient::isXyplorerWindow(L"tooltips_class32", L"xyplorer.exe"));
+    EXPECT_FALSE(XyplorerIntegrationClient::isXyplorerWindow(L"", L"xyplorer.exe"));
+    EXPECT_FALSE(XyplorerIntegrationClient::isXyplorerWindow(L"CabinetWClass", L"explorer.exe"));
+
+    // 2. 热路径文件列表放行与地址栏/搜索框/目录树/按钮/输入法/Caret/菜单态严拦
+    for (const wchar_t* allowedFocus : {
+             L"SysListView32",
+             L"ThunderRT6ListView",
+             L"ListView20WndClass",
+             L"ThunderRT6PictureBoxDC",
+             L"ThunderRT6UserControlDC",
+             L"ThunderRT6FormDC",
+             L"ThunderRT6Main",
+         }) {
+        EXPECT_TRUE(QuickLookSelectionRegistry::isXyplorerFileListClass(allowedFocus));
+        EXPECT_TRUE(QuickLookSelectionRegistry::evaluateXyplorerFastPath(
+            L"ThunderRT6FormDC", L"xyplorer.exe", allowedFocus, /*hasCaret=*/false, /*inMenuMode=*/false));
+        EXPECT_FALSE(QuickLookSelectionRegistry::evaluateXyplorerFastPath(
+            L"ThunderRT6FormDC", L"xyplorer.exe", allowedFocus, /*hasCaret=*/true, /*inMenuMode=*/false));
+        EXPECT_FALSE(QuickLookSelectionRegistry::evaluateXyplorerFastPath(
+            L"ThunderRT6FormDC", L"xyplorer.exe", allowedFocus, /*hasCaret=*/false, /*inMenuMode=*/true));
+    }
+
+    for (const wchar_t* blockedFocus : {
+             L"",
+             L"Edit",
+             L"ThunderRT6TextBox",
+             L"ThunderRT6ComboBox",
+             L"ThunderRT6RTB",
+             L"RichEdit20W",
+             L"ComboBox",
+             L"SearchBox",
+             L"SysTreeView32",
+             L"ThunderRT6TreeView",
+             L"Button",
+             L"ThunderRT6CommandButton",
+             L"ThunderRT6CheckBox",
+             L"ThunderRT6OptionButton",
+             L"MSCTFIME UI",
+             L"SoPY_Comp",
+         }) {
+        EXPECT_FALSE(QuickLookSelectionRegistry::isXyplorerFileListClass(blockedFocus));
+        EXPECT_FALSE(QuickLookSelectionRegistry::evaluateXyplorerFastPath(
+            L"ThunderRT6FormDC", L"xyplorer.exe", blockedFocus, false, false));
+    }
+}
+
+TEST(QuickLookXyplorerAdapterTest, CopyDataPayloadEncodingReplyParsingAndLiveLoopback) {
+    using tools3000::core::XyplorerIntegrationClient;
+    namespace fs = std::filesystem;
+
+    // 1. WM_COPYDATA 脚本生成与 UTF-16LE 载荷编码验证
+    EXPECT_TRUE(XyplorerIntegrationClient::buildSelectedItemsQueryScript(nullptr).empty());
+    EXPECT_TRUE(XyplorerIntegrationClient::buildActivePathQueryScript(nullptr).empty());
+    EXPECT_EQ(XyplorerIntegrationClient::kRemoteScriptDwData, 4194305u);
+    EXPECT_EQ(XyplorerIntegrationClient::kRemoteScriptDwData, 0x00400001u);
+
+    const HWND fakeReply = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(0x12345));
+    const std::wstring selScript = XyplorerIntegrationClient::buildSelectedItemsQueryScript(fakeReply);
+    EXPECT_NE(selScript.find(L"::"), std::wstring::npos);
+    EXPECT_NE(selScript.find(L"SelectedItemsPathNames"), std::wstring::npos);
+    EXPECT_NE(selScript.find(L"<curitem>"), std::wstring::npos);
+    EXPECT_NE(selScript.find(L"copydata 74565, \"$r\", 2;"), std::wstring::npos);
+
+    const auto payload = XyplorerIntegrationClient::encodeScriptCopyDataPayload(selScript);
+    EXPECT_EQ(payload.dwData, XyplorerIntegrationClient::kRemoteScriptDwData);
+    EXPECT_EQ(payload.scriptW, selScript);
+    EXPECT_EQ(payload.cbData, static_cast<DWORD>(selScript.size() * sizeof(wchar_t)));
+
+    // 自动补全缺失 "::" 前缀
+    const auto autoPrefixed = XyplorerIntegrationClient::encodeScriptCopyDataPayload(L"copydata 1, \"x\", 2;");
+    EXPECT_EQ(autoPrefixed.dwData, 4194305u);
+    EXPECT_EQ(autoPrefixed.scriptW, L"::copydata 1, \"x\", 2;");
+    EXPECT_EQ(autoPrefixed.cbData, static_cast<DWORD>(autoPrefixed.scriptW.size() * sizeof(wchar_t)));
+
+    // 2. 回包字节解码（UTF-16LE 含中文路径、带尾部 NUL、窄字符兜底、空载荷）
+    const std::wstring utf16Sample = L"D:\\文档\\演示, 最终版.pdf|E:\\Photos\\cat.png";
+    std::vector<wchar_t> utf16WithNul(utf16Sample.begin(), utf16Sample.end());
+    utf16WithNul.push_back(L'\0');
+    EXPECT_EQ(
+        XyplorerIntegrationClient::decodeCopyDataReplyBytes(
+            utf16WithNul.data(), static_cast<DWORD>(utf16WithNul.size() * sizeof(wchar_t))),
+        utf16Sample);
+    EXPECT_TRUE(XyplorerIntegrationClient::decodeCopyDataReplyBytes(nullptr, 10).empty());
+    EXPECT_TRUE(XyplorerIntegrationClient::decodeCopyDataReplyBytes(utf16WithNul.data(), 0).empty());
+
+    const std::string narrowSample = "C:\\Work\\readme.md";
+    EXPECT_EQ(
+        XyplorerIntegrationClient::decodeCopyDataReplyBytes(
+            narrowSample.data(), static_cast<DWORD>(narrowSample.size())),
+        L"C:\\Work\\readme.md");
+
+    // 3. 管道/多行/引号/虚拟路径/去重/空选区解析
+    const std::wstring mixedReply =
+        L"  \"C:/Work/Report, 2026.pdf\" | "
+        L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D} |\r\n"
+        L"shell:Desktop\n"
+        L"paper:MyPaperFolder|ftp://example.com/a.txt|<curitem>|relative\\bad.txt|\n"
+        L"\x202A" L"D:\\Media\\clip.mp4\\\r\n"
+        L"c:\\work\\report, 2026.pdf|"
+        L"\\\\fileserver\\shared\\spec.docx";
+    const auto parsed = XyplorerIntegrationClient::parseSelectedItemsReply(
+        mixedReply, /*requireExistingOnDisk=*/false);
+    ASSERT_EQ(parsed.size(), 3u);
+    EXPECT_EQ(parsed[0], L"C:\\Work\\Report, 2026.pdf");
+    EXPECT_EQ(parsed[1], L"D:\\Media\\clip.mp4");
+    EXPECT_EQ(parsed[2], L"\\\\fileserver\\shared\\spec.docx");
+
+    EXPECT_TRUE(XyplorerIntegrationClient::parseSelectedItemsReply(L"", false).empty());
+    EXPECT_TRUE(XyplorerIntegrationClient::parseSelectedItemsReply(L"  | \r\n | <curitem> ", false).empty());
+    EXPECT_EQ(XyplorerIntegrationClient::parseActivePathReply(L"\"E:/Work/Proj/\"\r\nignored", false),
+              L"E:\\Work\\Proj");
+    EXPECT_TRUE(XyplorerIntegrationClient::parseActivePathReply(L"paper:VirtualList", false).empty());
+
+    // 4. 磁盘存在性过滤（保留真实存在文件与目录，剔除不存在路径）
+    std::error_code ec;
+    const fs::path tmpDir = fs::temp_directory_path(ec) /
+                            (L"t3k_ql_xyplorer_test_" + std::to_wstring(GetCurrentProcessId()));
+    fs::remove_all(tmpDir, ec);
+    ASSERT_TRUE(fs::create_directories(tmpDir, ec));
+    struct TmpCleanGuard {
+        fs::path dir;
+        ~TmpCleanGuard() {
+            std::error_code cleanEc;
+            fs::remove_all(dir, cleanEc);
+        }
+    } tmpGuard{tmpDir};
+
+    const fs::path realFile = tmpDir / L"preview, target.txt";
+    const fs::path missingFile = tmpDir / L"ghost_missing.txt";
+    {
+        std::ofstream(realFile) << "xyplorer quicklook";
+    }
+    const std::wstring diskReply =
+        L"\"" + missingFile.wstring() + L"\"|\"" + realFile.wstring() + L"\"";
+    const auto existingOnly = XyplorerIntegrationClient::parseSelectedItemsReply(
+        diskReply, /*requireExistingOnDisk=*/true);
+    ASSERT_EQ(existingOnly.size(), 1u);
+    EXPECT_EQ(fs::path(existingOnly[0]), realFile);
+
+    // 5. 真实 Win32 WM_COPYDATA 双向同步回环交换测试（零剪贴板触碰）
+    struct MockXyState {
+        ULONG_PTR receivedDwData = 0;
+        std::wstring receivedScript;
+        std::wstring replyToSend;
+    } mockState{};
+    mockState.replyToSend = missingFile.wstring() + L"|" + realFile.wstring();
+
+    const wchar_t* kMockCls = L"T3K_MockXyplorerLoopbackWnd";
+    WNDCLASSEXW mockWc{};
+    mockWc.cbSize = sizeof(mockWc);
+    mockWc.hInstance = GetModuleHandleW(nullptr);
+    mockWc.lpszClassName = kMockCls;
+    mockWc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) -> LRESULT {
+        if (msg == WM_COPYDATA) {
+            auto* st = reinterpret_cast<MockXyState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lParam);
+            HWND replyTarget = reinterpret_cast<HWND>(wParam);
+            if (st && cds && cds->lpData && cds->cbData > 0 && replyTarget) {
+                st->receivedDwData = cds->dwData;
+                st->receivedScript = XyplorerIntegrationClient::decodeCopyDataReplyBytes(
+                    cds->lpData, cds->cbData);
+                COPYDATASTRUCT back{};
+                back.dwData = XyplorerIntegrationClient::kResolveAndReturnDwData;
+                back.cbData = static_cast<DWORD>(st->replyToSend.size() * sizeof(wchar_t));
+                back.lpData = const_cast<wchar_t*>(st->replyToSend.data());
+                SendMessageW(replyTarget, WM_COPYDATA, reinterpret_cast<WPARAM>(hwnd),
+                             reinterpret_cast<LPARAM>(&back));
+                return TRUE;
+            }
+            return FALSE;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    };
+    const bool registeredFresh = (RegisterClassExW(&mockWc) != 0);
+    HWND mockHwnd = CreateWindowExW(
+        0, kMockCls, L"Mock XYplorer", WS_POPUP,
+        0, 0, 10, 10, HWND_MESSAGE, nullptr, mockWc.hInstance, nullptr);
+    ASSERT_NE(mockHwnd, nullptr);
+    SetWindowLongPtrW(mockHwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&mockState));
+
+    const auto loopbackReply = XyplorerIntegrationClient::exchangeSelectedItemsWithTestWindow(
+        mockHwnd, 250, /*requireExistingOnDisk=*/true);
+    EXPECT_TRUE(loopbackReply.ipcSucceeded);
+    EXPECT_EQ(mockState.receivedDwData, XyplorerIntegrationClient::kRemoteScriptDwData);
+    EXPECT_NE(mockState.receivedScript.find(L"SelectedItemsPathNames"), std::wstring::npos);
+    ASSERT_EQ(loopbackReply.selectedPaths.size(), 1u);
+    EXPECT_EQ(fs::path(loopbackReply.selectedPaths[0]), realFile);
+
+    // 模拟空选区回包：ipcSucceeded 为 true 且 selectedPaths 为空
+    mockState.replyToSend.clear();
+    const auto emptyLoopback = XyplorerIntegrationClient::exchangeSelectedItemsWithTestWindow(
+        mockHwnd, 250, /*requireExistingOnDisk=*/true);
+    EXPECT_TRUE(emptyLoopback.ipcSucceeded);
+    EXPECT_TRUE(emptyLoopback.selectedPaths.empty());
+
+    DestroyWindow(mockHwnd);
+    if (registeredFresh) {
+        UnregisterClassW(kMockCls, mockWc.hInstance);
+    }
+}
+
+TEST(QuickLookXyplorerAdapterTest, AdapterToggleBitmaskConfigAndIpcRoundTrip) {
+    using tools3000::core::ConfigManager;
+    using tools3000::core::MessageBridge;
+    using tools3000::core::QuickLookAdapterMask;
+    using tools3000::core::QuickLookAdapterSettings;
+    using tools3000::core::QuickLookSelectionRegistry;
+    namespace fs = std::filesystem;
+
+    // 1. 位掩码与默认值契约
+    EXPECT_EQ(QuickLookAdapterMask::kXyplorer, 1u << 7);
+    EXPECT_NE(QuickLookAdapterMask::kDefaultAll & QuickLookAdapterMask::kXyplorer, 0u);
+    QuickLookAdapterSettings defaults{};
+    EXPECT_TRUE(defaults.xyplorer);
+
+    auto& reg = QuickLookSelectionRegistry::instance();
+    const auto prevAdapters = reg.getAdapterSettings();
+
+    std::error_code ec;
+    const fs::path cfgDir = fs::temp_directory_path(ec) /
+                            (L"t3k_ql_xy_cfg_" + std::to_wstring(GetCurrentProcessId()));
+    fs::remove_all(cfgDir, ec);
+    ASSERT_TRUE(fs::create_directories(cfgDir, ec));
+
+    auto& cfg = ConfigManager::instance();
+    const auto prevCfgPath = cfg.configFilePath();
+    ASSERT_TRUE(cfg.initialize(cfgDir));
+    struct RestoreGuard {
+        fs::path tempDir;
+        fs::path prevPath;
+        QuickLookAdapterSettings orig;
+        ~RestoreGuard() {
+            QuickLookSelectionRegistry::instance().setAdapterSettings(orig);
+            if (!prevPath.empty()) {
+                (void)ConfigManager::instance().initialize(prevPath.parent_path());
+            } else {
+                ConfigManager::instance().shutdown();
+            }
+            std::error_code rmEc;
+            fs::remove_all(tempDir, rmEc);
+        }
+    } restoreGuard{cfgDir, prevCfgPath, prevAdapters};
+
+    // 2. 单独开关 xyplorer 位掩码验证
+    reg.setAdapterSettings(QuickLookAdapterSettings{false, false, false, false, false, false, false, true});
+    EXPECT_EQ(reg.adapterMask(), QuickLookAdapterMask::kXyplorer);
+    EXPECT_TRUE(reg.getAdapterSettings().xyplorer);
+    EXPECT_FALSE(reg.getAdapterSettings().totalCommander);
+
+    reg.setAdapterSettings(QuickLookAdapterSettings{false, false, false, false, false, false, false, false});
+    EXPECT_EQ(reg.adapterMask(), 0u);
+    EXPECT_FALSE(reg.getAdapterSettings().xyplorer);
+
+    // 3. ConfigManager 默认值与持久化热重载
+    reg.reloadFromConfig();
+    EXPECT_TRUE(reg.getAdapterSettings().xyplorer);
+    EXPECT_NE(reg.adapterMask() & QuickLookAdapterMask::kXyplorer, 0u);
+
+    cfg.set<bool>("/quickLook/adapters/xyplorer", false);
+    reg.reloadFromConfig();
+    EXPECT_FALSE(reg.getAdapterSettings().xyplorer);
+    EXPECT_EQ(reg.adapterMask() & QuickLookAdapterMask::kXyplorer, 0u);
+
+    // 4. MessageBridge quicklook.getSettings / quicklook.updateSettings IPC 端到端往返
+    auto& bridge = MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+    ASSERT_TRUE(bridge.hasHandler("quicklook.getSettings"));
+    ASSERT_TRUE(bridge.hasHandler("quicklook.updateSettings"));
+
+    const auto badResp = bridge.invokeHandler(
+        "quicklook.updateSettings",
+        nlohmann::json{{"adapters", {{"xyplorer", "invalid"}}}});
+    EXPECT_FALSE(badResp.value("success", true));
+
+    const auto enableResp = bridge.invokeHandler(
+        "quicklook.updateSettings",
+        nlohmann::json{{"adapters", {{"xyplorer", true}}}});
+    ASSERT_TRUE(enableResp.value("success", false));
+    ASSERT_TRUE(enableResp.contains("adapters"));
+    EXPECT_TRUE(enableResp["adapters"].value("xyplorer", false));
+    EXPECT_TRUE(reg.getAdapterSettings().xyplorer);
+
+    const auto disableResp = bridge.invokeHandler(
+        "quicklook.updateSettings",
+        nlohmann::json{{"adapters", {{"xyplorer", false}}}});
+    ASSERT_TRUE(disableResp.value("success", false));
+    EXPECT_FALSE(disableResp["adapters"].value("xyplorer", true));
+    EXPECT_FALSE(reg.getAdapterSettings().xyplorer);
+
+    const auto getResp = bridge.invokeHandler("quicklook.getSettings", nlohmann::json::object());
+    ASSERT_TRUE(getResp.value("success", false));
+    ASSERT_TRUE(getResp.contains("adapters"));
+    EXPECT_FALSE(getResp["adapters"].value("xyplorer", true));
+}
+
 TEST(WinUtilsTest, ProcessNameFallbackAndNtDevicePathExtraction) {
     using tools3000::core::WinUtils;
 

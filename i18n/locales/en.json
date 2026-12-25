@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Press Space on selected files in OneCommander to preview (automatically yields while renaming or filtering)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Press Space on selected files in Arke to preview via the native Arke integration API"
+    "quickLookAdapterArkeHint": "Press Space on selected files in Arke to preview via the native Arke integration API",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Press Space on selected files in XYplorer to preview via the native WM_COPYDATA protocol (zero clipboard pollution)"
   },
   "capture": {
     "title": "Screen Capture Settings",

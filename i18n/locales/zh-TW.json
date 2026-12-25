@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander 檔案管理器",
     "quickLookAdapterOneCommanderHint": "在 OneCommander 中選取檔案按空白鍵快速預覽（重新命名或篩選輸入時自動放行空白鍵）",
     "quickLookAdapterArke": "Arke 檔案管理員",
-    "quickLookAdapterArkeHint": "在 Arke 中選取檔案按空白鍵快速預覽（透過 Arke 官方整合介面，輸入狀態自動放行）"
+    "quickLookAdapterArkeHint": "在 Arke 中選取檔案按空白鍵快速預覽（透過 Arke 官方整合介面，輸入狀態自動放行）",
+    "quickLookAdapterXyplorer": "XYplorer 檔案管理員",
+    "quickLookAdapterXyplorerHint": "在 XYplorer 中選取檔案按空白鍵快速預覽（透過官方 WM_COPYDATA 零剪貼簿協議，輸入狀態自動放行）"
   },
   "capture": {
     "title": "擷圖工具設定",

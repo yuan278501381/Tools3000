@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Premi Spazio sui file in OneCommander per l’anteprima rapida (cede automaticamente durante rinomina/filtro)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Premi Spazio sui file in Arke per l’anteprima rapida tramite API nativa di Arke"
+    "quickLookAdapterArkeHint": "Premi Spazio sui file in Arke per l’anteprima rapida tramite API nativa di Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Premi Spazio sui file selezionati in XYplorer per l'anteprima tramite il protocollo nativo WM_COPYDATA (senza usare gli appunti)"
   },
   "capture": {
     "title": "Impostazioni acquisizione schermo",

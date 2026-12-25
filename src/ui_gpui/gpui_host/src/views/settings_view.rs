@@ -1388,6 +1388,7 @@ impl SettingsAppView {
                 "oneCommander": true,
                 "arke": true,
                 "directoryOpus": true,
+                "xyplorer": true,
                 "desktop360": true,
                 "contextMenuPreview": false,
             }),

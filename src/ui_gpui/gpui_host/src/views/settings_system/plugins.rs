@@ -415,14 +415,15 @@ impl SettingsAppView {
             }),
         );
 
-        // QuickLook 8 项场景适配与右键预览入口芯片（fileDialog 默认 true，contextMenuPreview 默认 false）
-        let ql_adapters: [(&str, String, bool); 8] = [
+        // QuickLook 9 项场景适配与右键预览入口芯片（fileDialog 默认 true，contextMenuPreview 默认 false）
+        let ql_adapters: [(&str, String, bool); 9] = [
             ("fileDialog", i18n::tr_zh_str("文件选择对话框"), true),
             ("totalCommander", "Total Commander".to_string(), true),
             ("coodesker", i18n::tr_zh_str("酷呆桌面 (Coodesker)"), true),
             ("oneCommander", "OneCommander".to_string(), true),
             ("arke", "Arke".to_string(), true),
             ("directoryOpus", "Directory Opus 13".to_string(), true),
+            ("xyplorer", "XYplorer".to_string(), true),
             ("desktop360", i18n::t_or_str("", "360 桌面助手", "360 Desktop"), true),
             ("contextMenuPreview", i18n::tr_zh_str("资源管理器右键菜单"), false),
         ];

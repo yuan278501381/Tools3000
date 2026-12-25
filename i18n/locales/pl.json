@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Naciśnij Spację na plikach w OneCommander dla szybkiego podglądu (automatycznie ustępuje przy zmianie nazwy/filtrowaniu)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Naciśnij Spację na plikach w Arke dla szybkiego podglądu przez natywne API Arke"
+    "quickLookAdapterArkeHint": "Naciśnij Spację na plikach w Arke dla szybkiego podglądu przez natywne API Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Naciśnij Spację na zaznaczonych plikach w XYplorer, aby wyświetlić podgląd przez natywny protokół WM_COPYDATA (bez użycia schowka)"
   },
   "capture": {
     "title": "Ustawienia zrzutów ekranu",

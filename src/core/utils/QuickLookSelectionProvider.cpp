@@ -8,6 +8,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/ArkeIntegrationClient.h"
 #include "core/utils/DirectoryOpusHelper.h"
+#include "core/utils/XyplorerIntegrationClient.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/WindowContextResolver.h"
 
@@ -36,6 +37,7 @@ constexpr const char* kCfgAdapterArke = "/quickLook/adapters/arke";
 constexpr const char* kCfgAdapterDirectoryOpus = "/quickLook/adapters/directoryOpus";
 constexpr const char* kCfgAdapterDesktop360 = "/quickLook/adapters/desktop360";
 constexpr const char* kCfgAdapterFileDialog = "/quickLook/adapters/fileDialog";
+constexpr const char* kCfgAdapterXyplorer = "/quickLook/adapters/xyplorer";
 
 struct ScopedStaComGuard {
     HRESULT hr = E_FAIL;
@@ -309,6 +311,33 @@ std::optional<std::wstring> extractExistingFilePathFromRawText(std::wstring_view
     }
     if (s.size() >= 5 && s[0] == L'\\' && s[1] == L'\\' && s[2] != L'\\') {
         return s;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::wstring> matchedPathOrNull(QuickLookResolveResult res) {
+    if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
+        return res.filePath;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::wstring> resolveFromUiaCandidateLabels(
+    const FocusedUiaSnapshot& uia,
+    const std::vector<std::wstring>& dirs) {
+    for (const auto& raw : uia.candidateLabels) {
+        if (auto direct = extractExistingFilePathFromRawText(raw); direct.has_value()) {
+            return direct;
+        }
+    }
+    if (dirs.empty()) return std::nullopt;
+    for (const auto& raw : uia.candidateLabels) {
+        const std::wstring itemName = QuickLookSelectionRegistry::parseOneCommanderItemName(raw);
+        if (itemName.empty()) continue;
+        if (auto hit = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(itemName, dirs);
+            hit.has_value()) {
+            return hit;
+        }
     }
     return std::nullopt;
 }
@@ -1230,11 +1259,7 @@ public:
     }
 
     std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
-        auto res = resolveSelectedFileEx(fgRoot);
-        if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
-            return res.filePath;
-        }
-        return std::nullopt;
+        return matchedPathOrNull(resolveSelectedFileEx(fgRoot));
     }
 
     QuickLookResolveResult resolveSelectedFileEx(HWND fgRoot) const override {
@@ -1248,32 +1273,19 @@ public:
             return out;
         }
 
-        // 1. 先检查是否有直接暴露的完整绝对路径（Tooltip / Value / Name）
-        for (const auto& raw : uia.candidateLabels) {
-            if (auto direct = extractExistingFilePathFromRawText(raw); direct.has_value()) {
-                out.status = QuickLookResolveStatus::MatchedFile;
-                out.filePath = std::move(*direct);
-                return out;
-            }
-        }
-
-        // 2. 毫秒级直取 OneCommander 官方 AutomationId="CurrentPathGet" 当前激活面板目录
-        const std::wstring activeDir = queryOneCommanderCurrentPathW(fgRoot);
-        if (activeDir.empty()) {
+        // 1. 先检查是否有直接暴露的完整绝对路径（Tooltip / Value / Name），零额外目录查询
+        if (auto direct = resolveFromUiaCandidateLabels(uia, {}); direct.has_value()) {
+            out.status = QuickLookResolveStatus::MatchedFile;
+            out.filePath = std::move(*direct);
             return out;
         }
-        const std::vector<std::wstring> dirs{activeDir};
 
-        // 3. 在候选 UIA 文本标签中逐个校验真实存在的文件/文件夹名（自动过滤大小/日期等非文件名列）
-        for (const auto& raw : uia.candidateLabels) {
-            const std::wstring itemName = QuickLookSelectionRegistry::parseOneCommanderItemName(raw);
-            if (itemName.empty()) continue;
-            if (auto hit = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(itemName, dirs);
-                hit.has_value()) {
-                out.status = QuickLookResolveStatus::MatchedFile;
-                out.filePath = std::move(*hit);
-                return out;
-            }
+        // 2. 毫秒级直取 OneCommander 官方 AutomationId="CurrentPathGet" 当前激活面板目录并匹配候选文件名
+        const std::wstring activeDir = queryOneCommanderCurrentPathW(fgRoot);
+        if (activeDir.empty()) return out;
+        if (auto hit = resolveFromUiaCandidateLabels(uia, {activeDir}); hit.has_value()) {
+            out.status = QuickLookResolveStatus::MatchedFile;
+            out.filePath = std::move(*hit);
         }
         return out;
     }
@@ -1307,11 +1319,7 @@ public:
     }
 
     std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
-        auto res = resolveSelectedFileEx(fgRoot);
-        if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
-            return res.filePath;
-        }
-        return std::nullopt;
+        return matchedPathOrNull(resolveSelectedFileEx(fgRoot));
     }
 
     QuickLookResolveResult resolveSelectedFileEx(HWND fgRoot) const override {
@@ -1379,11 +1387,7 @@ public:
     }
 
     std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
-        auto res = resolveSelectedFileEx(fgRoot);
-        if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
-            return res.filePath;
-        }
-        return std::nullopt;
+        return matchedPathOrNull(resolveSelectedFileEx(fgRoot));
     }
 
     QuickLookResolveResult resolveSelectedFileEx(HWND fgRoot) const override {
@@ -1439,22 +1443,10 @@ public:
             out.status = QuickLookResolveStatus::TextInputFocused;
             return out;
         }
-        for (const auto& raw : uia.candidateLabels) {
-            if (auto direct = extractExistingFilePathFromRawText(raw); direct.has_value()) {
-                out.status = QuickLookResolveStatus::MatchedFile;
-                out.filePath = std::move(*direct);
-                return out;
-            }
-        }
-        for (const auto& raw : uia.candidateLabels) {
-            const std::wstring itemName = QuickLookSelectionRegistry::parseOneCommanderItemName(raw);
-            if (itemName.empty()) continue;
-            if (auto hit = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(itemName, candidateDirs);
-                hit.has_value()) {
-                out.status = QuickLookResolveStatus::MatchedFile;
-                out.filePath = std::move(*hit);
-                return out;
-            }
+        if (auto hit = resolveFromUiaCandidateLabels(uia, candidateDirs); hit.has_value()) {
+            out.status = QuickLookResolveStatus::MatchedFile;
+            out.filePath = std::move(*hit);
+            return out;
         }
         return out;
     }
@@ -1627,6 +1619,82 @@ public:
     }
 };
 
+// ── Provider 8: XYplorer (官方 WM_COPYDATA 零剪贴板查询 + UIA 回退) ──────────
+
+class XyplorerQuickLookProvider final : public IQuickLookSelectionProvider {
+public:
+    const char* id() const noexcept override { return "xyplorer"; }
+    bool isEnabled(uint32_t mask) const noexcept override {
+        return (mask & QuickLookAdapterMask::kXyplorer) != 0;
+    }
+
+    bool canHandleFast(
+        HWND,
+        std::wstring_view rootClass,
+        std::wstring_view processNameLower,
+        HWND focusHwnd,
+        std::wstring_view focusClass,
+        bool hasCaret,
+        bool inMenuMode) const noexcept override {
+        if (!XyplorerIntegrationClient::evaluateFastPath(
+                rootClass, processNameLower, focusClass, hasCaret, inMenuMode)) {
+            return false;
+        }
+        return !(focusHwnd && IsWindow(focusHwnd) && hasVisibleDirectEditChildFast(focusHwnd));
+    }
+
+    std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
+        return matchedPathOrNull(resolveSelectedFileEx(fgRoot));
+    }
+
+    QuickLookResolveResult resolveSelectedFileEx(HWND fgRoot) const override {
+        QuickLookResolveResult out{};
+        if (!fgRoot || !IsWindow(fgRoot)) return out;
+
+        // 轨 0（UIA 编辑框护栏）：地址栏/过滤框/内联重命名获焦时安全透传空格
+        const FocusedUiaSnapshot uiaFast = queryFocusedUiaElementSnapshot(/*expandItemCandidates=*/false);
+        if (uiaFast.isEditableTextInput) {
+            out.status = QuickLookResolveStatus::TextInputFocused;
+            return out;
+        }
+
+        // 轨 1（官方金标准）：WM_COPYDATA (4194305) 执行 copydata <replyHwnd>, "$r", 2 零剪贴板回传路径
+        const XyplorerSelectionReply reply = XyplorerIntegrationClient::querySelectedItems(
+            fgRoot, XyplorerIntegrationClient::kCopyDataTimeoutMs, /*requireExistingOnDisk=*/true);
+        if (!reply.selectedPaths.empty()) {
+            out.status = QuickLookResolveStatus::MatchedFile;
+            out.filePath = reply.selectedPaths.front();
+            return out;
+        }
+        if (reply.ipcSucceeded) {
+            return out;
+        }
+
+        // 轨 2（优雅回退）：IPC 不可达时走单点 UIA 焦点标签 + 标题/控件目录解析（零剪贴板污染）
+        std::vector<std::wstring> dirs;
+        if (const std::wstring titleDir = extractExistingDirectoryFromText(readTopWindowTitleFastW(fgRoot));
+            !titleDir.empty()) {
+            dirs.push_back(titleDir);
+        } else {
+            const WindowContextInfo ctx = resolveWindowContext(fgRoot);
+            if (!ctx.workingDir.empty()) {
+                dirs.push_back(WinUtils::utf8ToWstring(ctx.workingDir));
+            }
+        }
+        const FocusedUiaSnapshot uia = queryFocusedUiaElementSnapshot(/*expandItemCandidates=*/true);
+        if (uia.isEditableTextInput) {
+            out.status = QuickLookResolveStatus::TextInputFocused;
+            return out;
+        }
+        if (auto hit = resolveFromUiaCandidateLabels(uia, dirs); hit.has_value()) {
+            out.status = QuickLookResolveStatus::MatchedFile;
+            out.filePath = std::move(*hit);
+            return out;
+        }
+        return out;
+    }
+};
+
 struct CollectedQuickLookFocus {
     HWND focusHwnd = nullptr;
     std::wstring focusClass;
@@ -1744,6 +1812,7 @@ QuickLookSelectionRegistry::QuickLookSelectionRegistry() {
     m_providers.push_back(std::make_shared<TotalCommanderQuickLookProvider>());
     m_providers.push_back(std::make_shared<OneCommanderQuickLookProvider>());
     m_providers.push_back(std::make_shared<ArkeQuickLookProvider>());
+    m_providers.push_back(std::make_shared<XyplorerQuickLookProvider>());
 }
 
 void QuickLookSelectionRegistry::registerProvider(std::shared_ptr<IQuickLookSelectionProvider> provider) {
@@ -1762,6 +1831,7 @@ void QuickLookSelectionRegistry::reloadFromConfig() {
     s.directoryOpus = cfg.get<bool>(kCfgAdapterDirectoryOpus, true);
     s.desktop360 = cfg.get<bool>(kCfgAdapterDesktop360, true);
     s.fileDialog = cfg.get<bool>(kCfgAdapterFileDialog, true);
+    s.xyplorer = cfg.get<bool>(kCfgAdapterXyplorer, true);
     setAdapterSettings(s);
 }
 
@@ -1774,6 +1844,7 @@ void QuickLookSelectionRegistry::setAdapterSettings(const QuickLookAdapterSettin
     if (settings.directoryOpus) mask |= QuickLookAdapterMask::kDirectoryOpus;
     if (settings.desktop360) mask |= QuickLookAdapterMask::kDesktop360;
     if (settings.fileDialog) mask |= QuickLookAdapterMask::kFileDialog;
+    if (settings.xyplorer) mask |= QuickLookAdapterMask::kXyplorer;
     m_adapterMask.store(mask, std::memory_order_release);
 }
 
@@ -1787,6 +1858,7 @@ QuickLookAdapterSettings QuickLookSelectionRegistry::getAdapterSettings() const 
     s.directoryOpus = (mask & QuickLookAdapterMask::kDirectoryOpus) != 0;
     s.desktop360 = (mask & QuickLookAdapterMask::kDesktop360) != 0;
     s.fileDialog = (mask & QuickLookAdapterMask::kFileDialog) != 0;
+    s.xyplorer = (mask & QuickLookAdapterMask::kXyplorer) != 0;
     return s;
 }
 
@@ -1930,6 +2002,26 @@ bool QuickLookSelectionRegistry::evaluateDirectoryOpusFastPath(
     if (focusClass.empty()) return false;
     if (isTextInputControlClass(focusClass)) return false;
     return isDirectoryOpusFileListClass(focusClass);
+}
+
+bool QuickLookSelectionRegistry::isXyplorerWindow(
+    std::wstring_view rootClass,
+    std::wstring_view processNameLower) noexcept {
+    return XyplorerIntegrationClient::isXyplorerWindow(rootClass, processNameLower);
+}
+
+bool QuickLookSelectionRegistry::isXyplorerFileListClass(std::wstring_view focusClass) noexcept {
+    return XyplorerIntegrationClient::isXyplorerFileListClass(focusClass);
+}
+
+bool QuickLookSelectionRegistry::evaluateXyplorerFastPath(
+    std::wstring_view rootClass,
+    std::wstring_view processNameLower,
+    std::wstring_view focusClass,
+    bool hasCaret,
+    bool inMenuMode) noexcept {
+    return XyplorerIntegrationClient::evaluateFastPath(
+        rootClass, processNameLower, focusClass, hasCaret, inMenuMode);
 }
 
 bool QuickLookSelectionRegistry::isDesktop360Window(

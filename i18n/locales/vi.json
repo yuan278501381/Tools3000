@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Nhấn Phím cách trên tệp trong OneCommander để xem nhanh (tự nhường khi đổi tên hoặc lọc)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Nhấn Phím cách trên tệp trong Arke để xem nhanh qua API tích hợp gốc của Arke"
+    "quickLookAdapterArkeHint": "Nhấn Phím cách trên tệp trong Arke để xem nhanh qua API tích hợp gốc của Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Nhấn phím Cách trên tệp đã chọn trong XYplorer để xem nhanh qua giao thức WM_COPYDATA gốc (không làm bẩn khay nhớ tạm)"
   },
   "capture": {
     "title": "Cài đặt chụp màn hình",

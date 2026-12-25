@@ -6,6 +6,8 @@
 #include "core/logger/Logger.h"
 #include "core/utils/ArkeIntegrationClient.h"
 #include "core/utils/DirectoryOpusHelper.h"
+#include "core/utils/FileManagerAdapterRegistry.h"
+#include "core/utils/XyplorerIntegrationClient.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -737,6 +739,19 @@ WindowContextInfo resolveWindowContext(HWND targetHwnd) {
                    _stricmp(info.processName.c_str(), "OneCommanderV3.exe") == 0) {
             info.isFileManager = true;
             resolvedDirW = queryOneCommanderCurrentPathW(root);
+        } else if (FileManagerAdapterRegistry::identifyFileManager(info.processName, cls) ==
+                   FileManagerKind::Xyplorer) {
+            info.isFileManager = true;
+            if (auto xyDir = XyplorerIntegrationClient::queryActiveFolder(root, 120);
+                xyDir.has_value() && isDirectoryExistingFast(*xyDir)) {
+                resolvedDirW = *xyDir;
+            }
+            if (resolvedDirW.empty()) {
+                resolvedDirW = extractExistingDirectoryFromText(readWindowTextSafe(root, 512));
+            }
+            if (resolvedDirW.empty()) {
+                resolvedDirW = queryChildControlsFolderW(root, {L"ThunderRT6TextBox", L"Edit"});
+            }
         } else if (cls == L"#32770") {
             resolvedDirW = queryChildControlsFolderW(root, {L"ToolbarWindow32", L"Edit"});
         } else {

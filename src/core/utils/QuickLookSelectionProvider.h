@@ -38,9 +38,10 @@ struct QuickLookAdapterMask {
     static constexpr uint32_t kDirectoryOpus  = 1u << 4;
     static constexpr uint32_t kDesktop360     = 1u << 5;
     static constexpr uint32_t kFileDialog     = 1u << 6;
+    static constexpr uint32_t kXyplorer       = 1u << 7;
     static constexpr uint32_t kDefaultAll     =
         kTotalCommander | kCoodesker | kOneCommander | kArke |
-        kDirectoryOpus | kDesktop360 | kFileDialog;
+        kDirectoryOpus | kDesktop360 | kFileDialog | kXyplorer;
 };
 
 struct QuickLookAdapterSettings {
@@ -51,6 +52,7 @@ struct QuickLookAdapterSettings {
     bool directoryOpus = true;
     bool desktop360 = true;
     bool fileDialog = true;
+    bool xyplorer = true;
 
     constexpr QuickLookAdapterSettings() noexcept = default;
     constexpr QuickLookAdapterSettings(
@@ -60,14 +62,16 @@ struct QuickLookAdapterSettings {
         bool ak,
         bool dopus = false,
         bool d360 = false,
-        bool fd = false) noexcept
+        bool fd = false,
+        bool xyp = false) noexcept
         : totalCommander(tc),
           coodesker(cd),
           oneCommander(oc),
           arke(ak),
           directoryOpus(dopus),
           desktop360(d360),
-          fileDialog(fd) {}
+          fileDialog(fd),
+          xyplorer(xyp) {}
 };
 
 enum class QuickLookResolveStatus : uint8_t {
@@ -164,6 +168,20 @@ public:
 
     /// 纯静态判定：Directory Opus 1000Hz 热路径是否应放行空格快速预览（100% 离线可测）
     static bool evaluateDirectoryOpusFastPath(
+        std::wstring_view rootClass,
+        std::wstring_view processNameLower,
+        std::wstring_view focusClass,
+        bool hasCaret,
+        bool inMenuMode) noexcept;
+
+    /// 判断窗口类名与进程名是否属于 XYplorer 文件管理器主窗口（强绑定 xyplorer.exe 防误伤其它 VB6 应用）
+    static bool isXyplorerWindow(std::wstring_view rootClass, std::wstring_view processNameLower) noexcept;
+
+    /// 判断焦点控件类名是否属于 XYplorer 文件列表区（排除地址栏/过滤框/目录树/按钮/输入法）
+    static bool isXyplorerFileListClass(std::wstring_view focusClass) noexcept;
+
+    /// 纯静态判定：XYplorer 1000Hz 热路径是否应放行空格快速预览（100% 离线可测）
+    static bool evaluateXyplorerFastPath(
         std::wstring_view rootClass,
         std::wstring_view processNameLower,
         std::wstring_view focusClass,

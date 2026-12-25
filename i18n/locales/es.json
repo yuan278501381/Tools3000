@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Pulsa Espacio sobre un archivo en OneCommander para vista previa rápida (cede al renombrar o filtrar)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Pulsa Espacio sobre un archivo en Arke para vista previa rápida mediante la API nativa de Arke"
+    "quickLookAdapterArkeHint": "Pulsa Espacio sobre un archivo en Arke para vista previa rápida mediante la API nativa de Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Pulsa Espacio en los archivos seleccionados de XYplorer para previsualizarlos mediante el protocolo nativo WM_COPYDATA (sin afectar al portapapeles)"
   },
   "capture": {
     "title": "Configuración de captura de pantalla",

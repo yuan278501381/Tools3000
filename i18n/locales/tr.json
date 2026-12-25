@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "OneCommander içinde seçili dosyalarda Boşluk ile hızlı önizleme (ad değiştirme/filtreleme sırasında otomatik bırakır)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Arke içinde seçili dosyalarda resmi Arke entegrasyon API’si ile Boşluk önizlemesi"
+    "quickLookAdapterArkeHint": "Arke içinde seçili dosyalarda resmi Arke entegrasyon API’si ile Boşluk önizlemesi",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "XYplorer içinde seçili dosyaları yerel WM_COPYDATA protokolüyle (panoyu kirletmeden) önizlemek için Boşluk tuşuna basın"
   },
   "capture": {
     "title": "Ekran Yakalama Ayarları",

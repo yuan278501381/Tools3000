@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "اضغط المسافة لمعاينة الملف المحدد في OneCommander بسرعة (يتراجع تلقائياً عند إعادة التسمية أو التصفية)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "اضغط المسافة لمعاينة الملف المحدد في Arke بسرعة عبر واجهة التكامل الرسمية"
+    "quickLookAdapterArkeHint": "اضغط المسافة لمعاينة الملف المحدد في Arke بسرعة عبر واجهة التكامل الرسمية",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "اضغط على مفتاح المسافة لمعاينة الملفات المحددة في XYplorer عبر بروتوكول WM_COPYDATA الأصلي دون استخدام الحافظة"
   },
   "capture": {
     "title": "إعدادات التقاط الشاشة",

@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander 文件管理器",
     "quickLookAdapterOneCommanderHint": "在 OneCommander 中选中文件按空格快速预览（重命名或过滤输入时自动放行空格）",
     "quickLookAdapterArke": "Arke 文件管理器",
-    "quickLookAdapterArkeHint": "在 Arke 中选中文件按空格快速预览（基于 Arke 官方集成协议，输入态自动放行）"
+    "quickLookAdapterArkeHint": "在 Arke 中选中文件按空格快速预览（基于 Arke 官方集成协议，输入态自动放行）",
+    "quickLookAdapterXyplorer": "XYplorer 文件管理器",
+    "quickLookAdapterXyplorerHint": "在 XYplorer 中选中文件按空格快速预览（基于官方 WM_COPYDATA 零剪贴板协议，输入态自动放行）"
   },
   "capture": {
     "title": "截屏工具设置",

@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "OneCommander에서 선택한 파일에 Space 키로 빠른 미리 보기 (이름 바꾸기/필터 입력 시 자동 양보)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Arke에서 선택한 파일에 Space 키로 빠른 미리 보기 (Arke 공식 통합 API 사용)"
+    "quickLookAdapterArkeHint": "Arke에서 선택한 파일에 Space 키로 빠른 미리 보기 (Arke 공식 통합 API 사용)",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "XYplorer에서 선택한 파일을 Space 키로 미리 보기(네이티브 WM_COPYDATA 프로토콜, 클립보드 오염 없음)"
   },
   "capture": {
     "title": "스크린샷 설정",

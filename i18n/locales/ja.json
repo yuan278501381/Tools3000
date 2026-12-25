@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "OneCommanderでファイル選択時にSpaceキーでクイックプレビュー（名前変更・フィルタ入力時は自動回避）",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Arkeでファイル選択時にSpaceキーでクイックプレビュー（公式統合API経由）"
+    "quickLookAdapterArkeHint": "Arkeでファイル選択時にSpaceキーでクイックプレビュー（公式統合API経由）",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "XYplorer で選択したファイルを Space キーでクイックプレビュー（ネイティブ WM_COPYDATA 方式・クリップボード非汚染）"
   },
   "capture": {
     "title": "キャプチャ設定",

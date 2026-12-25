@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Appuyez sur Espace sur un fichier dans OneCommander pour l’aperçu rapide (cède automatiquement lors du renommage/filtrage)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Appuyez sur Espace sur un fichier dans Arke pour l’aperçu rapide via l’API officielle Arke"
+    "quickLookAdapterArkeHint": "Appuyez sur Espace sur un fichier dans Arke pour l’aperçu rapide via l’API officielle Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Appuyez sur Espace sur les fichiers sélectionnés dans XYplorer pour les prévisualiser via le protocole natif WM_COPYDATA (sans toucher au presse-papiers)"
   },
   "capture": {
     "title": "Paramètres de capture d'écran",

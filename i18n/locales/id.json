@@ -610,7 +610,9 @@
     "quickLookAdapterOneCommander": "OneCommander",
     "quickLookAdapterOneCommanderHint": "Tekan Spasi pada file di OneCommander untuk pratinjau cepat (otomatis mengalah saat mengganti nama/memfilter)",
     "quickLookAdapterArke": "Arke",
-    "quickLookAdapterArkeHint": "Tekan Spasi pada file di Arke untuk pratinjau cepat melalui API integrasi bawaan Arke"
+    "quickLookAdapterArkeHint": "Tekan Spasi pada file di Arke untuk pratinjau cepat melalui API integrasi bawaan Arke",
+    "quickLookAdapterXyplorer": "XYplorer",
+    "quickLookAdapterXyplorerHint": "Tekan Spasi pada file yang dipilih di XYplorer untuk pratinjau melalui protokol WM_COPYDATA bawaan (tanpa mengubah papan klip)"
   },
   "capture": {
     "title": "Pengaturan Tangkapan Layar",
