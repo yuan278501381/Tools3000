@@ -426,6 +426,34 @@ jobs:
           retention-days: 1
           compression-level: 1
 
+      - name: Stage Internal Release PDB Symbols (Private Forensics Archive)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $SymDir = "Output\Symbols"
+          if (Test-Path $SymDir) { Remove-Item -Recurse -Force $SymDir }
+          New-Item -ItemType Directory -Path $SymDir -Force | Out-Null
+          $BinDir = "build\bin\Release"
+          $copied = 0
+          foreach ($pdb in (Get-ChildItem -Path $BinDir -Filter "*.pdb" -Recurse -File -ErrorAction SilentlyContinue)) {
+            if ($pdb.Name -like "Tools3000Tests*") { continue }
+            $rel = [System.IO.Path]::GetRelativePath((Resolve-Path $BinDir).Path, $pdb.FullName)
+            $dst = Join-Path $SymDir $rel
+            $dstParent = Split-Path -Parent $dst
+            if (-not (Test-Path $dstParent)) { New-Item -ItemType Directory -Path $dstParent -Force | Out-Null }
+            Copy-Item -LiteralPath $pdb.FullName -Destination $dst -Force
+            $copied++
+          }
+          Write-Host "[OK] Staged $copied internal Release PDB symbol files for crash forensics." -ForegroundColor Green
+
+      - name: Upload Internal Release PDB Symbols Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: t3k-cpp-symbols-${{ needs.preflight.outputs.target_arch }}
+          path: Output\Symbols
+          retention-days: 90
+          compression-level: 6
+
   # ═══════════════════════════════════════════════════════════════════════════
   # Job 3: Build & Test Unified Rust Workspace (云机 B, 与 build-cpp 100% 并行)
   # ═══════════════════════════════════════════════════════════════════════════

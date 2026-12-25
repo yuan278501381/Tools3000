@@ -701,9 +701,7 @@ WindowKitController& WindowKitController::instance() {
     return inst;
 }
 
-WindowKitController::~WindowKitController() {
-    shutdown();
-}
+WindowKitController::~WindowKitController() { shutdownInternal(/*unregisterHotkeys=*/false); }
 
 bool WindowKitController::isRunningDesired() const noexcept {
     return m_shouldRun.load(std::memory_order_acquire);
@@ -1923,16 +1921,15 @@ void WindowKitController::initialize() {
     }
 }
 
-void WindowKitController::shutdown() {
+void WindowKitController::shutdown() { shutdownInternal(/*unregisterHotkeys=*/true); }
+void WindowKitController::shutdownInternal(bool unregisterHotkeys) {
     m_shuttingDown.store(true, std::memory_order_release);
     m_shouldRun.store(false, std::memory_order_release);
     stopWatchdog();
-    unregisterAllHotkeys();
-    {
-        std::lock_guard lock(m_mutex);
-        stopManagedProcessLocked(kGracefulShutdownTimeoutMs);
-        m_initialized = false;
-    }
+    if (unregisterHotkeys) unregisterAllHotkeys();
+    std::lock_guard lock(m_mutex);
+    stopManagedProcessLocked(kGracefulShutdownTimeoutMs);
+    m_initialized = false;
 }
 
 nlohmann::json WindowKitController::getSettingsJson() const {

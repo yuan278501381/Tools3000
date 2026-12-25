@@ -8035,6 +8035,7 @@ TEST(FeedbackAndArchiveTest, TenRulePrivacyRedactionAndZipRoundTrip) {
         "Email=tester.alice@example.org\n"
         "Url=https://admin:MyPass123@intranet.local/api\n"
         "PublicIP=198.51.100.42 LocalIP=127.0.0.1\n"
+        "WerLine=Process=Tools3000_Service.exe (1.7.4.0) FaultModule=Tools3000Core.dll (1.7.20.0) version=1.7.20.0 v1.7.20.0\n"
         "Phone=13812345678\n"
         "IdCard=110101199003071234\n"
         "SID=S-1-5-21-3623811015-3361044348-30300820-1013\n";
@@ -8049,6 +8050,9 @@ TEST(FeedbackAndArchiveTest, TenRulePrivacyRedactionAndZipRoundTrip) {
     EXPECT_EQ(report.redactedText.find("MyPass123"), std::string::npos);
     EXPECT_EQ(report.redactedText.find("198.51.100.42"), std::string::npos);
     EXPECT_NE(report.redactedText.find("127.0.0.1"), std::string::npos);  // 保留回环地址便于本地排障
+    EXPECT_NE(report.redactedText.find("Tools3000_Service.exe (1.7.4.0)"), std::string::npos);
+    EXPECT_NE(report.redactedText.find("Tools3000Core.dll (1.7.20.0)"), std::string::npos);
+    EXPECT_NE(report.redactedText.find("version=1.7.20.0 v1.7.20.0"), std::string::npos);
     EXPECT_EQ(report.redactedText.find("13812345678"), std::string::npos);
     EXPECT_EQ(report.redactedText.find("110101199003071234"), std::string::npos);
     EXPECT_EQ(report.redactedText.find("3623811015-3361044348"), std::string::npos);

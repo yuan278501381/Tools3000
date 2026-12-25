@@ -1167,9 +1167,41 @@ RedactionReport FeedbackDiagnosticService::redactSensitiveText(const std::string
             R"(\bS-1-5-21-\d+-\d+-\d+-\d+\b)");
         applyRule(kWinSid, "S-1-5-21-[REDACTED_SID]");
 
-        // 8. 非回环 IPv4 地址 (放行 127.0.0.1 / 0.0.0.0 便于诊断本地绑定)
+        // 8. 非回环 IPv4 地址 (放行 127.0.0.1 / 0.0.0.0 便于诊断本地绑定，并豁免 4 段式软件/模块版本号防误脱敏)
         static const std::regex kIpv4(
             R"(\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b)");
+        auto isFourPartVersionToken = [](const std::string& text, size_t matchPos, size_t matchLen) -> bool {
+            // 1) 前缀显式版本标记：v1.7.20.0 / version=1.7.20.0 / ver: 1.7.20.0 / build 10.0.26300.1
+            if (matchPos > 0) {
+                const char prev = text[matchPos - 1];
+                if ((prev == 'v' || prev == 'V') &&
+                    (matchPos == 1 || !std::isalnum(static_cast<unsigned char>(text[matchPos - 2])))) {
+                    return true;
+                }
+            }
+            const size_t prefixStart = (matchPos > 64) ? (matchPos - 64) : 0;
+            std::string prefix = text.substr(prefixStart, matchPos - prefixStart);
+            std::transform(prefix.begin(), prefix.end(), prefix.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            // 2) 括号内紧跟可执行/DLL 模块名或 WER Process/FaultModule 上下文：Tools3000_Service.exe (1.7.4.0)
+            if (matchPos > 0 && text[matchPos - 1] == '(' &&
+                (matchPos + matchLen) < text.size() && text[matchPos + matchLen] == ')') {
+                if (prefix.find(".exe") != std::string::npos ||
+                    prefix.find(".dll") != std::string::npos ||
+                    prefix.find(".sys") != std::string::npos ||
+                    prefix.find("process=") != std::string::npos ||
+                    prefix.find("faultmodule=") != std::string::npos ||
+                    prefix.find("module=") != std::string::npos ||
+                    prefix.find("version") != std::string::npos) {
+                    return true;
+                }
+            }
+            // 3) 行内显式 version/ver/fileversion/productversion/osversion/build 键值对上下文
+            static const std::regex kVersionKeyPrefix(
+                R"((?:file|product|app|module|os|driver|kernel)?\s*(?:version|ver|build)\s*[:=\s\(]+v?$)");
+            return std::regex_search(prefix, kVersionKeyPrefix);
+        };
         {
             std::string out;
             out.reserve(report.redactedText.size());
@@ -1179,10 +1211,14 @@ RedactionReport FeedbackDiagnosticService::redactSensitiveText(const std::string
             for (auto it = begin; it != end; ++it) {
                 const auto& m = *it;
                 const std::string ip = m.str();
-                if (ip == "127.0.0.1" || ip == "0.0.0.0") continue;
-                out.append(report.redactedText, lastPos, static_cast<size_t>(m.position()) - lastPos);
+                const size_t pos = static_cast<size_t>(m.position());
+                const size_t len = static_cast<size_t>(m.length());
+                if (ip == "127.0.0.1" || ip == "0.0.0.0" || isFourPartVersionToken(report.redactedText, pos, len)) {
+                    continue;
+                }
+                out.append(report.redactedText, lastPos, pos - lastPos);
                 out.append("[REDACTED_IP]");
-                lastPos = static_cast<size_t>(m.position() + m.length());
+                lastPos = pos + len;
                 ++report.totalReplacements;
             }
             if (lastPos > 0) {

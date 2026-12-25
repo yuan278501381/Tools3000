@@ -2637,47 +2637,31 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
 
                 // 维护左键按住状态与 < 6px 防误伤位移护栏（用于 LButton+RClick 摇杆）
                 if (event.type == MouseEventType::Move) {
-                    if (m_leftHoldActive && !m_leftHoldMovedTooFar &&
-                        !isWithinRockerLeftMoveLimit(m_leftHoldStartPt, event.position)) {
-                        m_leftHoldMovedTooFar = true;
-                    }
+                    if (m_leftHoldActive && !m_leftHoldMovedTooFar && !isWithinRockerLeftMoveLimit(m_leftHoldStartPt, event.position)) m_leftHoldMovedTooFar = true;
                     if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) observeEmptySpaceDoubleClickIdleEvent(event, deferredCallback);
                     return false;
                 }
                 if (event.type == MouseEventType::LeftUp) {
-                    m_leftHoldActive = false;
-                    m_leftHoldMovedTooFar = false;
+                    m_leftHoldActive = false; m_leftHoldMovedTooFar = false;
                     if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) observeEmptySpaceDoubleClickIdleEvent(event, deferredCallback);
                     return false;
                 }
 
                 // 按住修饰键临时放行 (bypassModifier)：最高优先级直通原生行为，优先于修饰键手势前缀与摇杆
                 const GestureBypassModifier bypassMod = m_bypassModifier.load(std::memory_order_acquire);
-                if (bypassMod != GestureBypassModifier::None &&
-                    isBypassModifierActiveInMask(bypassMod, event.modifiers)) {
-                    if (event.type == MouseEventType::LeftDown) {
-                        m_leftHoldActive = false;
-                        m_leftHoldMovedTooFar = false;
-                    }
+                if (bypassMod != GestureBypassModifier::None && isBypassModifierActiveInMask(bypassMod, event.modifiers)) {
+                    if (event.type == MouseEventType::LeftDown) { m_leftHoldActive = false; m_leftHoldMovedTooFar = false; }
                     if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) resetEmptySpaceDoubleClickState();
                     return false;
                 }
 
                 // #332 权威左键快照自愈：若底层钩子已确认左键未按住，立即清除过期左键锚点态
-                if (shouldClearStaleLeftHold(m_leftHoldActive, event.hasLeftHoldTruth, event.leftHoldTruth)) {
-                    m_leftHoldActive = false;
-                    m_leftHoldMovedTooFar = false;
-                }
+                if (shouldClearStaleLeftHold(m_leftHoldActive, event.hasLeftHoldTruth, event.leftHoldTruth)) { m_leftHoldActive = false; m_leftHoldMovedTooFar = false; }
 
                 // 摇杆路径 B/D (LButton+RClick / LButton+MClick)：按住左键且位移 < 6px 时按下右键或中键
-                if ((event.type == MouseEventType::RightDown || event.type == MouseEventType::MiddleDown) &&
-                    m_leftHoldActive &&
-                    m_enableRockerGestures.load(std::memory_order_acquire)) {
+                if ((event.type == MouseEventType::RightDown || event.type == MouseEventType::MiddleDown) && m_leftHoldActive && m_enableRockerGestures.load(std::memory_order_acquire)) {
                     const bool isMiddle = (event.type == MouseEventType::MiddleDown);
-                    const bool rockerConsumed = handleLeftHoldRockerDownLocked(
-                        event,
-                        isMiddle ? kRockerCodeLeftMiddle : kRockerCodeLeftRight,
-                        isMiddle ? m_leftRockerSwallowMiddleUp : m_leftRockerSwallowRightUp);
+                    const bool rockerConsumed = handleLeftHoldRockerDownLocked(event, isMiddle ? kRockerCodeLeftMiddle : kRockerCodeLeftRight, isMiddle ? m_leftRockerSwallowMiddleUp : m_leftRockerSwallowRightUp);
                     if (shouldReinjectSuppressedRockerMiss(event.downWasSuppressed, rockerConsumed)) {
                         MouseHook::instance().clearSwallowUpForTrigger(event.type);
                         reinjectTriggerClick(event.type, true);
@@ -2687,16 +2671,10 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                 }
 
                 // 普通左键按下（未开启左键手势触发时）：记录摇杆锚点并 100% 透传左键
-                if (event.type == MouseEventType::LeftDown &&
-                    !isGestureTriggerDown(event.type, MouseHook::instance().triggerMode(),
-                                          MouseHook::instance().activeTriggerMask(), event.edgeZone)) {
+                if (event.type == MouseEventType::LeftDown && !isGestureTriggerDown(event.type, MouseHook::instance().triggerMode(), MouseHook::instance().activeTriggerMask(), event.edgeZone)) {
                     m_rightRockerSwallowLeftUp = false;
                     if (m_enableRockerGestures.load(std::memory_order_acquire)) {
-                        m_leftHoldActive = true;
-                        m_leftHoldMovedTooFar = false;
-                        m_leftHoldStartPt = event.position;
-                        m_leftHoldStartWindow = event.foregroundWindow;
-                        m_leftHoldPrevFg = event.foregroundWindow;
+                        m_leftHoldActive = true; m_leftHoldMovedTooFar = false; m_leftHoldStartPt = event.position; m_leftHoldStartWindow = event.foregroundWindow; m_leftHoldPrevFg = event.foregroundWindow;
                     }
                     if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) {
                         observeEmptySpaceDoubleClickIdleEvent(event, deferredCallback);

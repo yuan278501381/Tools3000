@@ -953,6 +953,8 @@ MultiImagePickOutcome pickFeedbackImageFilesOutOfProcess(size_t maxCount) {
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                     LPWSTR /*lpCmdLine*/, int /*nCmdShow*/) {
     if (const auto migRc = tools3000::ui::tryRunDataDirMigrationWorkerFromCmdLine(); migRc.has_value()) return *migRc;
+    // 最早期挂载轻量全局异常过滤器，覆盖短命 --worker / --unlock / 单实例探测与提权交接退场路径，杜绝无堆栈静默崩溃
+    tools3000::core::CrashHandler::install(tools3000::core::WinUtils::getAppDataDirectory() / L"crashdumps");
     // 独立短命重型任务 Worker 子进程模式 (--worker=file-dialog|shell-action|shell-menu|preview-host|ocr|studio-export|record-encode|media-probe)
     // 跳过单实例互斥锁、全局钩子、托盘与主日志锁，由 OS 在退场后 100% 物理+虚拟双归零。
     if (const auto workerMode = commandLineStringValue(L"--worker="); workerMode.has_value() && !workerMode->empty()) {
@@ -1146,9 +1148,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     // 绑定当前进程树至 Job Object (带 KILL_ON_JOB_CLOSE 死亡绑定)
     tools3000::core::WinUtils::getProcessJobObject();
 
-    // ── 3. 崩溃处理器 ───────────────────────────────────────────────────
-    auto dumpDir = tools3000::core::WinUtils::getAppDataDirectory() / L"crashdumps";
-    tools3000::core::CrashHandler::install(dumpDir);
+    // ── 3. 崩溃处理器（重新锚定异常过滤器，防止 COM/子系统初始化覆写） ──
+    tools3000::core::CrashHandler::reinstallFilter();
 
     // ── 4. 预先探测语言设置以使首行日志即刻生效 ──────────────────────────
     std::string startupLanguage = "auto";
@@ -1359,6 +1360,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             tools3000::core::Logger::shutdown();
             releaseSingleInstanceMutex();
             CoUninitialize();
+            // 全部持久化资源与单实例锁已安全释放，与正常退出路径保持一致跳过 LdrShutdownProcess 静态析构竞态
+            ::TerminateProcess(::GetCurrentProcess(), 0);
             return 0;
         }
         LOG_WARN("自动提权被取消或失败，以普通权限继续运行");
