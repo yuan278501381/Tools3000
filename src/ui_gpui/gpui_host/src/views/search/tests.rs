@@ -195,11 +195,25 @@ mod suite {
             ".\\Sub"
         );
         assert_eq!(localize_index_phase("syncing"), "正在同步变更");
-        assert!(SYNTAX_GUIDE_ITEMS.len() >= 41);
+        assert!(SYNTAX_GUIDE_ITEMS.len() >= 43);
         assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "dc:thisweek"));
         assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "wfn:Cargo.toml"));
         assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "后缀:pdf;docx"));
         assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "lnk:code"));
+        assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "sizedupe: size:>1mb"));
+        assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "dupe: *.pdf"));
+        assert!(has_search_scope_prefix("dupe:"));
+        assert!(has_search_scope_prefix("sizedupe: ext:mp4;mkv"));
+        assert!(has_search_scope_prefix("同大小: 报告"));
+        assert!(has_search_scope_prefix("重复: *.pdf"));
+        assert_eq!(
+            compose_backend_query("sizedupe:", "video", None, None),
+            "video: sizedupe:"
+        );
+        assert_eq!(
+            compose_backend_query("dupe: *.pdf", "doc", None, None),
+            "doc: dupe: *.pdf"
+        );
         assert_eq!(
             compose_backend_query("dm:today", "doc", None, None),
             "doc: dm:today"

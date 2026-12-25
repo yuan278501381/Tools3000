@@ -16,6 +16,9 @@
 
 namespace tools3000::core {
 
+static_assert(KeyPressRepeatFilter::kMaxTrackedSlots == StatsManager::kTrackedKeySlotCount,
+              "KeyPressRepeatFilter slot count must match StatsManager::kTrackedKeySlotCount");
+
 namespace {
 constexpr uint8_t kPhysBitLCtrl  = KeyboardHook::kPhysBitLCtrl;
 constexpr uint8_t kPhysBitRCtrl  = KeyboardHook::kPhysBitRCtrl;
@@ -676,6 +679,7 @@ void KeyboardHook::resetPhysicalModifierStateForTesting() noexcept {
     }
     m_lastSeenSidecarAltComboSeq.store(SharedInputCoherence::instance().altComboSeq(), std::memory_order_release);
     m_doubleTapResetPending.store(true, std::memory_order_release);
+    m_statsRepeatFilter.resetAll();
 }
 
 bool KeyboardHook::install() {
@@ -835,6 +839,7 @@ void KeyboardHook::uninstallInternal(bool clearDesiredInstalled) {
         m_hasConsumedContextVk.store(false, std::memory_order_release);
     }
     clearConsumedTextExpanderVks();
+    m_statsRepeatFilter.resetAll();
     {
         std::lock_guard lock(m_callbackMutex);
         reclaimRetiredCallbacksLocked();
@@ -1609,6 +1614,16 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                 const bool isExternalInjected = (data->flags & LLKHF_INJECTED) != 0;
                 const bool allowConservativeInputLayer = !isExternalInjected || s_allowInjectedKeyboard;
                 const bool isUnitTestSynthetic = (data->dwExtraInfo == kTestInjectedExtraInfoTag);
+                const int statsVk = (data->vkCode == VK_RETURN && (data->flags & LLKHF_EXTENDED) != 0)
+                    ? 0x10D
+                    : static_cast<int>(data->vkCode);
+                // 关键不变量：收到任何物理（非外部注入）WM_KEYUP / WM_SYSKEYUP 时，
+                // 无论当前是否处于截图覆盖层、全屏避让态或后续是否被拦截器提前消费，
+                // 必须最先清零该键在去连发位图中的按压位，杜绝卡键永久丢计数 (#533)。
+                if (allowConservativeInputLayer &&
+                    (wParam == WM_KEYUP || wParam == WM_SYSKEYUP)) {
+                    self.m_statsRepeatFilter.onKeyUp(statsVk);
+                }
                 // 统一维护欧洲键盘布局 AltGr 合成 Left-Ctrl (scanCode 0x21D / 0x02xx) 与物理修饰键位图状态机，
                 // 消除 Keycast 插件在主线程重复安装第二条 WH_KEYBOARD_LL 的系统钩子开销，并支撑粘贴队列按住 Alt 连敲 Q 无缝连射。
                 {
@@ -2280,13 +2295,15 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
 
                 const bool captureOverlayActive = self.isAnyCaptureOverlayVisible();
 
-                // 截图/长截图选区微调期间（如 WASD/方向键）与外部注入按键不污染日常打字统计
+                // 截图/长截图选区微调期间（如 WASD/方向键）与外部注入按键不污染日常打字统计；
+                // 默认经无锁 KeyPressRepeatFilter 过滤 OS HID 长按自动连发，仅计物理按压次数 (#533)。
                 if (allowConservativeInputLayer && !captureOverlayActive &&
                     (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
-                    const int statsVk = (data->vkCode == VK_RETURN && (data->flags & LLKHF_EXTENDED) != 0)
-                        ? 0x10D
-                        : static_cast<int>(data->vkCode);
-                    StatsManager::instance().recordKey(statsVk);
+                    auto& stats = StatsManager::instance();
+                    if (stats.isCollectionEnabled() &&
+                        self.m_statsRepeatFilter.onKeyDown(statsVk, stats.isCountKeyRepeat())) {
+                        stats.recordKey(statsVk);
+                    }
                 }
 
                 // --- 广义组合键回显与修饰键状态机 ---

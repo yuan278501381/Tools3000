@@ -30,6 +30,15 @@ struct TOOLS3000CORE_API DailyStats {
 
 class TOOLS3000CORE_API StatsManager {
 public:
+    /// 统计配置键与默认值单一事实源
+    static constexpr const char* kConfigKeyEnabled = "/stats/enabled";
+    static constexpr const char* kConfigKeyCountKeyRepeat = "/stats/countKeyRepeat";
+    static constexpr bool kDefaultCollectionEnabled = true;
+    static constexpr bool kDefaultCountKeyRepeat = false;
+
+    /// 系统低级钩子无锁计数槽容量：覆盖标准 VK (0x00..0xFF) 与扩展合成键码（如小键盘回车 0x10D）
+    static constexpr size_t kTrackedKeySlotCount = 512;
+
     static StatsManager& instance();
 
     void initialize();
@@ -37,6 +46,12 @@ public:
 
     /// OS 关机快车道专用：零 join 同步合并当前未落盘原子统计并原子写入 stats.json
     void flushForShutdown();
+
+    // 采集开关与连发策略（原子无锁，热同步自 /stats/enabled 与 /stats/countKeyRepeat）
+    void setCollectionEnabled(bool enabled) noexcept;
+    bool isCollectionEnabled() const noexcept;
+    void setCountKeyRepeat(bool enabled) noexcept;
+    bool isCountKeyRepeat() const noexcept;
 
     // 记录事件
     void recordKey(int virtualKey);
@@ -62,6 +77,7 @@ public:
     nlohmann::json getHistory(int days);
     nlohmann::json getTotalStats();
     void clearToday();
+    void clearAll();
 
 private:
     StatsManager() = default;
@@ -97,12 +113,12 @@ private:
     std::atomic<uint64_t> m_pendingFeatureMask{0};     // 无锁热路径待合并白名单短码位图
     
     std::atomic<bool> m_initialized{false};
+    std::atomic<bool> m_collectionEnabled{kDefaultCollectionEnabled};
+    std::atomic<bool> m_countKeyRepeat{kDefaultCountKeyRepeat};
     uint64_t m_lastSaveTick = 0;
     bool m_dirty = false;
 
     // 系统低级钩子只做无锁原子累加；合并、跨日和磁盘 I/O 由后台线程处理。
-    // 容量 512 覆盖标准 VK (0x00..0xFF) 与扩展合成键码（如小键盘回车 0x10D）。
-    static constexpr size_t kTrackedKeySlotCount = 512;
     std::array<std::atomic<uint64_t>, kTrackedKeySlotCount> m_pendingKeys{};
     std::atomic<uint64_t> m_pendingTotalKeys{0};
     std::atomic<uint64_t> m_pendingLeftClicks{0};

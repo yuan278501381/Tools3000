@@ -7,14 +7,12 @@ pub mod ledger;
 pub mod model;
 pub mod nlp;
 pub mod store;
-pub mod summary_export;
 
 pub use import_export::{
     detect_microsoft_todo_local_dbs, export_list_to_plain_text, export_list_to_printable_html,
-    export_period_summary_markdown, export_to_json, export_to_markdown, import_from_csv_str,
-    import_from_file, import_from_json_str, import_from_markdown_str,
-    import_from_microsoft_todo_sqlite, resolve_summary_period_range, DetectedMicrosoftTodoDb,
-    ImportSummary, TodoSummaryPeriod,
+    export_to_json, export_to_markdown, import_from_csv_str, import_from_file,
+    import_from_json_str, import_from_markdown_str, import_from_microsoft_todo_sqlite,
+    DetectedMicrosoftTodoDb, ImportSummary,
 };
 pub use ledger::{
     attention_priority, recompute_task_rollup, step_ledger_entries, task_needs_attention,

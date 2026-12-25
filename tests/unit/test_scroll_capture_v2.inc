@@ -12,6 +12,7 @@
 #include "capture/ScrollCapture.h"
 #include "capture/ScrollFilmstripDockPolicy.h"
 #include "capture/ScrollPanCanvas.h"
+#include "capture/ScrollStitchGuards.h"
 
 #include <gtest/gtest.h>
 #include <opencv2/imgproc.hpp>
@@ -553,4 +554,506 @@ TEST(ScrollCaptureV2Test, DockAutoFollowJumpAndTopPrependCropPreservationRegress
         topOnlyCropped, 1151, 1716, 1151, 1916, engineUnshifted, false);
     EXPECT_EQ(afterAppend.topRow, 100);
     EXPECT_EQ(afterAppend.bottomRow, 1916);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GitHub #532 专项防回退回归测试（4 项长截图防重叠/防截断算法加固）
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(ScrollCaptureV2Test, ShortSegmentTailDupGuardBlocksOverlapAndExemptsRepeatingTable) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::scroll_guards;
+
+    constexpr int kW = 480;
+    const cv::Mat doc = buildScrollV2RichVerticalDoc(kW, 900);
+    const cv::Mat tail = doc.rowRange(0, 480).clone();
+
+    // 1. 28px / 36px / 48px 短段复读（紧邻最末尾 0px 偏移与回跳 72px 偏移）必须全部精准拦截
+    for (int segH : {28, 36, 48}) {
+        const cv::Mat dupAtVeryEnd = tail.rowRange(tail.rows - segH, tail.rows).clone();
+        double endScore = 0.0;
+        EXPECT_TRUE(isShortDuplicateSegmentInTail(tail, dupAtVeryEnd, &endScore))
+            << "Adjacent short duplicate segment must be blocked, segH=" << segH;
+        EXPECT_GE(endScore, 0.94);
+
+        const cv::Mat dupNearTail = tail.rowRange(tail.rows - segH - 72, tail.rows - 72).clone();
+        double nearScore = 0.0;
+        EXPECT_TRUE(isShortDuplicateSegmentInTail(tail, dupNearTail, &nearScore))
+            << "Nearby short duplicate segment must be blocked, segH=" << segH;
+        EXPECT_GE(nearScore, 0.94);
+
+        // 全新未出现过的正文短段必须 100% 放行（零误杀）
+        const cv::Mat freshSeg = doc.rowRange(480, 480 + segH).clone();
+        EXPECT_FALSE(isShortDuplicateSegmentInTail(tail, freshSeg))
+            << "Fresh short segment must never be falsely blocked, segH=" << segH;
+
+        // 仅 1~2 行文字内容发生变化的近似短段必须放行（杜绝截尾误杀不同消息）
+        cv::Mat alteredSeg = dupAtVeryEnd.clone();
+        cv::rectangle(alteredSeg, cv::Rect(40, 2, kW - 100, 14), cv::Scalar(246, 248, 252), cv::FILLED);
+        cv::putText(alteredSeg, "CHANGED_LINE_999", cv::Point(52, 13),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.45, cv::Scalar(20, 24, 30), 1, cv::LINE_AA);
+        EXPECT_FALSE(isShortDuplicateSegmentInTail(tail, alteredSeg))
+            << "Short segment with different text lines must pass, segH=" << segH;
+    }
+
+    // 2. 纯色/弱纹理空白间隔短段（36px）必须放行，绝不误拦截段落空行
+    const cv::Mat blankSeg(36, kW, CV_8UC3, cv::Scalar(246, 248, 252));
+    EXPECT_FALSE(isShortDuplicateSegmentInTail(tail, blankSeg));
+
+    // 3. 周期性等高重复表格豁免：等高完全相同表格行在 28~48px 短步滚动时绝不得误拦截！
+    constexpr int kTableRowH = 28;
+    cv::Mat repeatingTable(960, kW, CV_8UC3, cv::Scalar(250, 251, 253));
+    for (int y = 0; y < repeatingTable.rows; y += kTableRowH) {
+        cv::line(repeatingTable, cv::Point(16, y), cv::Point(kW - 16, y), cv::Scalar(208, 214, 222), 1);
+        cv::rectangle(repeatingTable, cv::Rect(28, y + 6, 110, 14), cv::Scalar(52, 58, 68), cv::FILLED);
+        cv::rectangle(repeatingTable, cv::Rect(180, y + 6, 130, 14), cv::Scalar(74, 82, 96), cv::FILLED);
+        cv::rectangle(repeatingTable, cv::Rect(350, y + 6, 80, 14), cv::Scalar(92, 102, 118), cv::FILLED);
+    }
+    const cv::Mat tableTail = repeatingTable.rowRange(0, 420).clone();
+    for (int segH : {28, 36, 48}) {
+        const cv::Mat tableNextSeg = repeatingTable.rowRange(420, 420 + segH).clone();
+        EXPECT_FALSE(isShortDuplicateSegmentInTail(tableTail, tableNextSeg))
+            << "Periodic repeating table row must be exempted, segH=" << segH;
+    }
+
+    // 4. 端到端 stitchFrames() 验证：含轻微递增行号的重复表格以 36px 小步连续滚动 6 步零截断
+    cv::Mat tableDoc(960, kW, CV_8UC3, cv::Scalar(250, 251, 253));
+    for (int y = 0; y < tableDoc.rows; y += kTableRowH) {
+        const int rIdx = y / kTableRowH;
+        cv::line(tableDoc, cv::Point(16, y), cv::Point(kW - 16, y), cv::Scalar(208, 214, 222), 1);
+        cv::rectangle(tableDoc, cv::Rect(28, y + 6, 110, 14), cv::Scalar(52, 58, 68), cv::FILLED);
+        cv::rectangle(tableDoc, cv::Rect(180, y + 6, 130, 14), cv::Scalar(74, 82, 96), cv::FILLED);
+        cv::putText(tableDoc, "R" + std::to_string(rIdx), cv::Point(340, y + 19),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.44, cv::Scalar(34, 40, 50), 1, cv::LINE_AA);
+    }
+    std::vector<cv::Mat> smallStepFrames;
+    constexpr int kSmallStep = 36;
+    constexpr int kViewH = 360;
+    for (int i = 0; i <= 6; ++i) {
+        smallStepFrames.push_back(tableDoc.rowRange(i * kSmallStep, i * kSmallStep + kViewH).clone());
+    }
+    const cv::Mat stitchedTable = ScrollCapture::instance().stitchFrames(smallStepFrames, 20);
+    ASSERT_FALSE(stitchedTable.empty());
+    EXPECT_NEAR(stitchedTable.rows, kViewH + 6 * kSmallStep, 4);
+}
+
+TEST(ScrollCaptureV2Test, StickyBottomEmpiricalLockPreventsDynamicContentTruncation) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::scroll_guards;
+
+    constexpr int kW = 480;
+    constexpr int kViewH = 420;
+    constexpr int kStep = 120;
+    const cv::Mat doc = buildScrollV2RichVerticalDoc(kW, 1200);
+
+    // 场景 A1：普通无底栏页面滚入新正文，强行提出 60px 底栏裁剪 -> 原地不静止，立即归零保护正文
+    {
+        const cv::Mat prev = doc.rowRange(0, kViewH).clone();
+        const cv::Mat curr = doc.rowRange(kStep, kStep + kViewH).clone();
+        const auto ver = verifyAndClampStickyBottomTrim(prev, curr, 60, kStep, 0);
+        EXPECT_EQ(ver.verifiedTrimRows, 0);
+        EXPECT_TRUE(ver.rejectedAsMovingContent);
+    }
+
+    // 场景 A2：普通无底栏页面底部 60px 在两帧凑巧有相似正文，但 prev 底部纹理行随滚动完整上移了 kStep
+    //         -> 反动态正文移动实证锁必须识别并拒裁，杜绝腰斩！
+    {
+        cv::Mat prev = doc.rowRange(0, kViewH).clone();
+        cv::Mat curr = doc.rowRange(kStep, kStep + kViewH).clone();
+        // 让 curr 最底部 60px 恰巧与 prev 最底部 60px 相同，同时 prev 底部 60px 已正常上移至 curr[kViewH-60-kStep, kViewH-kStep)
+        prev.rowRange(kViewH - 60, kViewH).copyTo(curr.rowRange(kViewH - 60, kViewH));
+        const auto ver = verifyAndClampStickyBottomTrim(prev, curr, 60, kStep, 0);
+        EXPECT_EQ(ver.verifiedTrimRows, 0);
+        EXPECT_TRUE(ver.rejectedAsMovingContent);
+    }
+
+    // 场景 A3：普通无底栏页面从 0 突然跳出一段 64px 纯白/纯色底部留白 -> 禁止将纯色底边误裁为固定底栏！
+    {
+        cv::Mat prev = doc.rowRange(0, kViewH).clone();
+        cv::Mat curr = doc.rowRange(kStep, kStep + kViewH).clone();
+        prev.rowRange(kViewH - 64, kViewH).setTo(cv::Scalar(246, 248, 252));
+        curr.rowRange(kViewH - 64, kViewH).setTo(cv::Scalar(246, 248, 252));
+        const auto ver = verifyAndClampStickyBottomTrim(prev, curr, 64, kStep, 0);
+        EXPECT_EQ(ver.verifiedTrimRows, 0);
+        EXPECT_TRUE(ver.rejectedAsMovingContent);
+    }
+
+    // 场景 B：真实固定底栏（18px 顶部纯色内边距 + 62px 固定输入框 + 2px 闪烁光标）必须 100% 精准放行！
+    {
+        constexpr int kFooterH = 80;
+        cv::Mat prev = doc.rowRange(0, kViewH).clone();
+        cv::Mat curr = doc.rowRange(kStep, kStep + kViewH).clone();
+        auto paintFooter = [&](cv::Mat& f, bool blink) {
+            const int top = kViewH - kFooterH;
+            f.rowRange(top, kViewH).setTo(cv::Scalar(30, 32, 38));
+            cv::rectangle(f, cv::Rect(24, top + 18, kW - 48, kFooterH - 28), cv::Scalar(58, 62, 74), cv::FILLED);
+            cv::rectangle(f, cv::Rect(24, top + 18, kW - 48, kFooterH - 28), cv::Scalar(110, 118, 134), 1);
+            cv::putText(f, "Send a message...", cv::Point(40, top + 48),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(185, 190, 202), 1, cv::LINE_AA);
+            if (blink) {
+                cv::line(f, cv::Point(36, top + 30), cv::Point(36, top + 54), cv::Scalar(245, 245, 250), 2);
+            }
+        };
+        paintFooter(prev, true);
+        paintFooter(curr, false);
+
+        const auto ver = verifyAndClampStickyBottomTrim(prev, curr, kFooterH, kStep, 0);
+        EXPECT_EQ(ver.verifiedTrimRows, kFooterH);
+        EXPECT_GE(ver.staticRowRatio, 0.85);
+        EXPECT_LE(ver.overallZeroMad, 4.0);
+        EXPECT_FALSE(ver.rejectedAsMovingContent);
+    }
+
+    // 场景 C：端到端 stitchFrames() 验证普通无底栏文档包含大段弱纹理留白时，0 像素腰斩截断
+    {
+        cv::Mat pageDoc = buildScrollV2RichVerticalDoc(kW, 1100);
+        // 在正文中间留出一段 72px 纯白段落间隔
+        pageDoc.rowRange(420, 492).setTo(cv::Scalar(246, 248, 252));
+        const std::vector<cv::Mat> frames = {
+            pageDoc.rowRange(0, kViewH).clone(),
+            pageDoc.rowRange(120, 120 + kViewH).clone(),
+            pageDoc.rowRange(240, 240 + kViewH).clone(),
+            pageDoc.rowRange(360, 360 + kViewH).clone(),
+        };
+        const cv::Mat stitched = ScrollCapture::instance().stitchFrames(frames, 20);
+        ASSERT_FALSE(stitched.empty());
+        const int expectedH = kViewH + 360;
+        ASSERT_NEAR(stitched.rows, expectedH, 4);
+        if (stitched.rows == expectedH) {
+            cv::Mat diff;
+            cv::absdiff(stitched, pageDoc.rowRange(0, expectedH), diff);
+            const cv::Scalar m = cv::mean(diff);
+            EXPECT_LT((m[0] + m[1] + m[2]) / 3.0, 1.2);
+        }
+    }
+}
+
+TEST(ScrollCaptureV2Test, ManualResyncGuardPrevents256msFalseReanchorAndRecoversViaRelaxedOverlap) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::scroll_guards;
+
+    // 1. 生产策略 ManualResyncGuard 单元测试：
+    //    - 静止 100 帧（5000ms）绝不触发无条件断档重锚
+    //    - 未满 1200ms 宽限窗口绝不触发，保护用户向上微回找回旧锚点
+    //    - 未满 3 次前滚或累计位移 < max(80, dynH / 3) 绝不触发
+    //    - 仅当 >= 3 次前滚命中 && >= max(80, dynH / 3) && >= 1200ms 时才放行重锚
+    {
+        ManualResyncGuard guard(ManualResyncPolicy::production());
+        constexpr int kDynH = 600; // max(80, 600 / 3) = 200px
+        guard.beginTracking(1000);
+
+        for (int i = 1; i <= 100; ++i) {
+            const auto d = guard.onStep(/*isUnchanged=*/true, false, false, 0, kDynH, 2, 1000 + i * 50ULL);
+            EXPECT_EQ(d, ManualResyncDecision::TrackContinue)
+                << "Stationary samples must never trigger blind resync at sample=" << i;
+        }
+        EXPECT_EQ(guard.stableSamples(), 100);
+
+        // 重置并检验 1200ms 宽限窗口保护：即使 600ms 内连续 3 步共滚 240px，也不得提前断档重锚
+        guard.reset();
+        guard.beginTracking(2000);
+        EXPECT_EQ(guard.onStep(false, false, true, 80, kDynH, 2, 2200), ManualResyncDecision::TrackContinue);
+        EXPECT_EQ(guard.onStep(false, false, true, 80, kDynH, 2, 2400), ManualResyncDecision::TrackContinue);
+        EXPECT_EQ(guard.onStep(false, false, true, 80, kDynH, 2, 2600), ManualResyncDecision::TrackContinue);
+
+        // 向上微回立即重置新区域计数与宽限窗口
+        EXPECT_EQ(guard.onStep(false, true, false, 0, kDynH, 2, 2700), ManualResyncDecision::ResetChainToCurrent);
+        EXPECT_EQ(guard.forwardHits(), 0);
+        EXPECT_EQ(guard.accumulatedForwardPx(), 0);
+
+        // 满 1200ms 后但仅 2 次前滚（220px）或 3 次但距离不足 200px，均不得触发
+        EXPECT_EQ(guard.onStep(false, false, true, 60, kDynH, 2, 3200), ManualResyncDecision::TrackContinue);
+        EXPECT_EQ(guard.onStep(false, false, true, 60, kDynH, 2, 3700), ManualResyncDecision::TrackContinue);
+        EXPECT_EQ(guard.onStep(false, false, true, 60, kDynH, 2, 4100), ManualResyncDecision::TrackContinue); // 180px < 200px
+        // 第 4 次前滚累计达到 240px >= 200px 且耗时 1500ms >= 1200ms -> 放行重锚！
+        EXPECT_EQ(guard.onStep(false, false, true, 60, kDynH, 2, 4200), ManualResyncDecision::ReadyToResync);
+    }
+
+    // 2. 重锚前宽松局部重叠复核：大视口 (540px) 仅剩 32px 窄重叠（常规 68px 模板带漏匹配）必须精准找回！
+    {
+        constexpr int kW = 420;
+        constexpr int kViewH = 540;
+        constexpr int kNarrowOverlap = 32;
+        constexpr int kDelta = kViewH - kNarrowOverlap; // 508px
+        const cv::Mat doc = buildScrollV2RichVerticalDoc(kW, 1400);
+        const cv::Mat fLast = doc.rowRange(0, kViewH).clone();
+        const cv::Mat fCand = doc.rowRange(kDelta, kDelta + kViewH).clone();
+
+        const auto relaxed = tryRelaxedLocalOverlapRecovery(fLast, fCand, 0, 0);
+        ASSERT_TRUE(relaxed.found);
+        EXPECT_NEAR(relaxed.delta, kDelta, 2);
+        EXPECT_NEAR(relaxed.overlapRows, kNarrowOverlap, 2);
+        EXPECT_GE(relaxed.confidence, 0.92);
+
+        // 彻底无重叠的两帧必须返回 found == false（绝不乱配）
+        const cv::Mat fDisjoint = doc.rowRange(720, 720 + kViewH).clone();
+        const auto disjointRes = tryRelaxedLocalOverlapRecovery(fLast, fDisjoint, 0, 0);
+        EXPECT_FALSE(disjointRes.found);
+    }
+
+    // 3. 端到端手动后台轮询实测：失配后原地静止 420ms（远超旧版 256ms 误重锚阈值）绝不硬拼整屏，
+    //    随后用户向上微回找回重叠带立即无损恢复拼接！
+    {
+        constexpr int kW = 280;
+        constexpr int kViewH = 300;
+        const cv::Mat doc = buildScrollV2RichVerticalDoc(kW, 1200);
+        std::atomic<int> curOffset{0};
+        std::atomic<int> stagnantSamplesAt540{0};
+
+        class ManualHoldBackend final : public ICaptureBackend {
+        public:
+            ManualHoldBackend(const cv::Mat& docRef, std::atomic<int>& offRef, std::atomic<int>& cntRef)
+                : m_doc(docRef), m_off(offRef), m_cnt(cntRef) {}
+            const CaptureBackendInfo& info() const noexcept override { return m_info; }
+            bool initialize(const CaptureRegion&, std::string&) override { return true; }
+            bool capture(CaptureFrameView& out, std::string&) override {
+                const int off = m_off.load(std::memory_order_acquire);
+                if (off == 540) m_cnt.fetch_add(1, std::memory_order_acq_rel);
+                m_cur = m_doc.rowRange(off, off + 300).clone();
+                out.data = m_cur.data;
+                out.stride = static_cast<int>(m_cur.step);
+                out.width = m_cur.cols;
+                out.height = m_cur.rows;
+                out.format = CapturePixelFormat::Bgr24;
+                return true;
+            }
+            void releaseFrame() noexcept override {}
+            void shutdown() noexcept override { m_cur.release(); }
+        private:
+            CaptureBackendInfo m_info{"memory", "ManualHoldBackend", true, false, {}};
+            const cv::Mat& m_doc;
+            std::atomic<int>& m_off;
+            std::atomic<int>& m_cnt;
+            cv::Mat m_cur;
+        };
+
+        setCaptureBackendFactoryForTesting([&]() {
+            return std::make_unique<ManualHoldBackend>(doc, curOffset, stagnantSamplesAt540);
+        });
+
+        auto& sc = ScrollCapture::instance();
+        sc.shutdown();
+        ScrollCaptureResult completed{};
+        sc.setCompletionCallback([&](const ScrollCaptureResult& r) { completed = r; });
+
+        ScrollCaptureOptions opts{};
+        opts.mode = ScrollMode::Manual;
+        opts.manualBackgroundPolling = true;
+        opts.forceManualPollForMemoryTest = true;
+        opts.captureRect = {0, 0, kW, kViewH};
+        sc.start(opts);
+
+        for (int i = 0; i < 100 && sc.currentFrameCount() < 1; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_EQ(sc.currentFrameCount(), 1);
+
+        // 跳到完全无重叠的 Y=540 并静止超过 400ms 且采样 >= 16 次（2 倍于旧版 8 次 / 256ms 误重锚阈值）
+        const std::uint64_t holdStartMs = GetTickCount64();
+        curOffset.store(540, std::memory_order_release);
+        for (int i = 0; i < 200; ++i) {
+            if (stagnantSamplesAt540.load(std::memory_order_acquire) >= 16 &&
+                GetTickCount64() - holdStartMs >= 400ULL) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        EXPECT_GE(stagnantSamplesAt540.load(std::memory_order_acquire), 16);
+        EXPECT_GE(GetTickCount64() - holdStartMs, 400ULL);
+        EXPECT_TRUE(sc.isOverlapLost()) << "Stationary mismatch must NOT auto-resync after 256ms";
+        EXPECT_EQ(sc.currentFrameCount(), 1);
+        EXPECT_EQ(sc.stitchedDimensions().cy, kViewH);
+
+        // 用户向上微回至 Y=120 找回重叠 -> 立刻无损接上，零断档零重叠！
+        curOffset.store(120, std::memory_order_release);
+        for (int i = 0; i < 100 && (sc.isOverlapLost() || sc.currentFrameCount() < 2); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_FALSE(sc.isOverlapLost());
+        EXPECT_EQ(sc.currentFrameCount(), 2);
+
+        sc.stop();
+        ASSERT_TRUE(completed.success);
+        EXPECT_NEAR(completed.stitchedImage.rows, kViewH + 120, 3);
+        sc.shutdown();
+        setCaptureBackendFactoryForTesting(nullptr);
+    }
+
+    // 4. 端到端重锚前宽松局部重叠门禁实测：大视口 (540px) 首帧 Y=0 后跳至仅剩 32px 窄重叠的 Y=508（触发失配），
+    //    随后平稳向下慢滚 Y=588 (+80px, <135px 仍不重锚) -> Y=668 (累计 160px >= 135px 触发重锚前门禁)：
+    //    重锚前宽松局部重叠复核必须抓回 32px 重叠，最终整图精确为 668 + 540 = 1208px，
+    //    杜绝把整张 508 硬拼进来造成 32px 重叠 (1240px)！
+    {
+        constexpr int kW = 360;
+        constexpr int kViewH = 540;
+        const cv::Mat doc = buildScrollV2RichVerticalDoc(kW, 1800);
+        std::atomic<int> curOffset{0};
+        std::atomic<int> sampled588{0};
+        std::atomic<int> sampled668{0};
+
+        class NarrowOverlapBackend final : public ICaptureBackend {
+        public:
+            NarrowOverlapBackend(const cv::Mat& docRef, std::atomic<int>& offRef,
+                                 std::atomic<int>& c588, std::atomic<int>& c668)
+                : m_doc(docRef), m_off(offRef), m_c588(c588), m_c668(c668) {}
+            const CaptureBackendInfo& info() const noexcept override { return m_info; }
+            bool initialize(const CaptureRegion&, std::string&) override { return true; }
+            bool capture(CaptureFrameView& out, std::string&) override {
+                const int off = m_off.load(std::memory_order_acquire);
+                if (off == 588) m_c588.fetch_add(1, std::memory_order_acq_rel);
+                if (off == 668) m_c668.fetch_add(1, std::memory_order_acq_rel);
+                m_cur = m_doc.rowRange(off, off + 540).clone();
+                out.data = m_cur.data;
+                out.stride = static_cast<int>(m_cur.step);
+                out.width = m_cur.cols;
+                out.height = m_cur.rows;
+                out.format = CapturePixelFormat::Bgr24;
+                return true;
+            }
+            void releaseFrame() noexcept override {}
+            void shutdown() noexcept override { m_cur.release(); }
+        private:
+            CaptureBackendInfo m_info{"memory", "NarrowOverlapBackend", true, false, {}};
+            const cv::Mat& m_doc;
+            std::atomic<int>& m_off;
+            std::atomic<int>& m_c588;
+            std::atomic<int>& m_c668;
+            cv::Mat m_cur;
+        };
+
+        setCaptureBackendFactoryForTesting([&]() {
+            return std::make_unique<NarrowOverlapBackend>(doc, curOffset, sampled588, sampled668);
+        });
+
+        auto& sc = ScrollCapture::instance();
+        sc.shutdown();
+        ScrollCaptureResult completed{};
+        sc.setCompletionCallback([&](const ScrollCaptureResult& r) { completed = r; });
+
+        ScrollCaptureOptions opts{};
+        opts.mode = ScrollMode::Manual;
+        opts.manualBackgroundPolling = true;
+        opts.forceManualPollForMemoryTest = true;
+        opts.captureRect = {0, 0, kW, kViewH};
+        sc.start(opts);
+
+        for (int i = 0; i < 100 && sc.currentFrameCount() < 1; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_EQ(sc.currentFrameCount(), 1);
+
+        // 跳到仅剩 32px 窄重叠的 Y=508 -> 触发常规匹配失配
+        curOffset.store(508, std::memory_order_release);
+        for (int i = 0; i < 120 && !sc.isOverlapLost(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        ASSERT_TRUE(sc.isOverlapLost());
+
+        // 在新位置平稳前滚两步 (588 -> 668，累计 160px >= 135px) 触发重锚前门禁
+        curOffset.store(588, std::memory_order_release);
+        for (int i = 0; i < 120 && sampled588.load(std::memory_order_acquire) < 2; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_TRUE(sc.isOverlapLost()); // 1 步 80px 绝不提前重锚
+        curOffset.store(668, std::memory_order_release);
+        for (int i = 0; i < 200 && sc.isOverlapLost(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_FALSE(sc.isOverlapLost());
+
+        sc.stop();
+        ASSERT_TRUE(completed.success);
+        // 精确还原 0..1208px，绝不可出现整屏硬拼导致的 1240px（32px 重叠）！
+        EXPECT_NEAR(completed.stitchedImage.rows, 668 + kViewH, 4);
+        sc.shutdown();
+        setCaptureBackendFactoryForTesting(nullptr);
+    }
+}
+
+TEST(ScrollCaptureV2Test, AutoScrollRecoverySeparatesLazyLoadStagnationFromOvershootMismatch) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::scroll_guards;
+
+    // 1. 生产策略状态机精确验证：分支 1（真正静止/懒加载）与 分支 2（超调失配）完全解耦
+    {
+        AutoScrollRecoveryStateMachine sm(AutoScrollRecoveryPolicy::production());
+        int wheelUnits = 360;
+        constexpr int kMinWheel = 48;
+
+        // 连续 2 次静止：第 1 次 Continue，第 2 次必须触发 260ms 懒加载沉降核验！
+        EXPECT_EQ(sm.onUnchangedOrRebound(true, false), AutoScrollNonMatchAction::Continue);
+        EXPECT_EQ(sm.stagnantProbes(), 1);
+        EXPECT_EQ(sm.overshootFailures(), 0);
+
+        EXPECT_EQ(sm.onUnchangedOrRebound(true, false), AutoScrollNonMatchAction::WaitLazyLoadAndRecheck);
+        EXPECT_EQ(sm.stagnantProbes(), 2);
+        EXPECT_EQ(sm.policy().lazyLoadWaitMs, 260);
+
+        // 若懒加载沉降后成功出图前滚 -> 计数器全部清零
+        sm.onForwardSuccess();
+        EXPECT_EQ(sm.stagnantProbes(), 0);
+        EXPECT_EQ(sm.overshootFailures(), 0);
+
+        // 连续 3 次静止 -> 第 3 次才确认真正触底 StopAtBottom
+        EXPECT_EQ(sm.onUnchangedOrRebound(true, false), AutoScrollNonMatchAction::Continue);
+        EXPECT_EQ(sm.onUnchangedOrRebound(true, false), AutoScrollNonMatchAction::WaitLazyLoadAndRecheck);
+        EXPECT_EQ(sm.onUnchangedOrRebound(true, false), AutoScrollNonMatchAction::StopAtBottom);
+        sm.reset();
+
+        // 关键隔离断言：2 次静止后紧跟 1 次超调失配，绝不能触发 StopAtBottom！
+        // 超调失配独立记入 overshootFailures 并把 wheelUnits 压降至 45%
+        EXPECT_EQ(sm.onUnchangedOrRebound(true, false), AutoScrollNonMatchAction::Continue);
+        EXPECT_EQ(sm.onUnchangedOrRebound(true, false), AutoScrollNonMatchAction::WaitLazyLoadAndRecheck);
+        EXPECT_EQ(sm.onOvershootMismatch(wheelUnits, kMinWheel), AutoScrollNonMatchAction::Continue);
+        EXPECT_EQ(sm.stagnantProbes(), 0);
+        EXPECT_EQ(sm.overshootFailures(), 1);
+        EXPECT_EQ(wheelUnits, 162); // round(360 * 0.45)
+
+        // 连续第 2 次超调 -> Continue，步长再次按 45% 压降
+        EXPECT_EQ(sm.onOvershootMismatch(wheelUnits, kMinWheel), AutoScrollNonMatchAction::Continue);
+        EXPECT_EQ(sm.overshootFailures(), 2);
+        EXPECT_EQ(wheelUnits, 73); // round(162 * 0.45)
+
+        // 连续第 3 次超调 -> 安全驻留 HoldForManualOvershoot，等待用户手动接管
+        EXPECT_EQ(sm.onOvershootMismatch(wheelUnits, kMinWheel), AutoScrollNonMatchAction::HoldForManualOvershoot);
+        EXPECT_EQ(sm.overshootFailures(), 3);
+        EXPECT_EQ(wheelUnits, kMinWheel); // clamped to minWheelUnits
+    }
+
+    // 2. 端到端自动滚动实测：连续 3 轮富纹理超调失配帧不得在第 1 帧就按静止触底结束，
+    //    而应在耗尽 3 轮恢复后安全进入 HoldAtBottom 并保留 isOverlapLost() 提示用户手动接管
+    {
+        constexpr int kW = 320;
+        constexpr int kViewH = 300;
+        const cv::Mat doc = buildScrollV2RichVerticalDoc(kW, 2000);
+        const std::vector<cv::Mat> overshootSeq = {
+            doc.rowRange(0, kViewH).clone(),
+            doc.rowRange(500, 500 + kViewH).clone(),
+            doc.rowRange(1000, 1000 + kViewH).clone(),
+            doc.rowRange(1500, 1500 + kViewH).clone(),
+        };
+
+        setCaptureBackendFactoryForTesting([overshootSeq]() {
+            return std::make_unique<ScrollV2SequenceBackend>(overshootSeq);
+        });
+
+        auto& sc = ScrollCapture::instance();
+        sc.shutdown();
+        ScrollCaptureOptions opts{};
+        opts.mode = ScrollMode::Auto;
+        opts.interactiveHoldAtBottom = true;
+        opts.captureRect = {0, 0, kW, kViewH};
+        sc.start(opts);
+
+        for (int i = 0; i < 150 && sc.runtimeState() == ScrollRuntimeState::AutoScrolling; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_EQ(sc.runtimeState(), ScrollRuntimeState::HoldAtBottom);
+        EXPECT_FALSE(sc.isAutoScrolling());
+        EXPECT_TRUE(sc.isOverlapLost());
+        EXPECT_EQ(sc.currentFrameCount(), 1); // 绝不静默硬拼无重叠超调帧！
+
+        sc.shutdown();
+        setCaptureBackendFactoryForTesting(nullptr);
+    }
 }

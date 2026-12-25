@@ -1,29 +1,25 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// todo/backup_export.rs — 待办 Markdown 备份一键直达与 AI 周/月总结交付模块
+// todo/backup_export.rs — 待办本地 Markdown 备份与目录直达模块
 //
 // 职责：
 //   1. 统一安全打开目录 / 高亮定位文件通道（联机统一走 C++ `system.openFolder`，
 //      支持用户自定义文件管理器与前台焦点移交；离线独立模式回退 explorer.exe）；
 //   2. 全库 Markdown 落盘导出（自动创建目录，100% 遵循 TodoStore::default_data_dir() SSOT）；
-//   3. 顶栏「备份」下拉入口与紧凑备份/AI 总结浮层菜单；
-//   4. 导出后状态条一键直达胶囊（「打开所在文件夹」定位选中 + 「复制 Markdown」）。
+//   3. 顶栏「备份」下拉入口与紧凑本地备份浮层菜单；
+//   4. 导出后状态条一键直达胶囊（「打开所在文件夹」定位选中 + 收起）。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::path::{Path, PathBuf};
 
-use chrono::Local;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
-    div, px, ClipboardItem, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, px, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
-use tools3000_todo_engine::{
-    export_period_summary_markdown, export_to_markdown, today_iso_date, TodoDatabase, TodoStore,
-    TodoSummaryPeriod,
-};
+use tools3000_todo_engine::{export_to_markdown, today_iso_date, TodoDatabase, TodoStore};
 
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
@@ -64,14 +60,6 @@ pub(crate) fn export_todo_database_markdown_to_dir(
 pub(crate) fn export_todo_database_markdown_file(db: &TodoDatabase) -> Result<PathBuf, String> {
     let dir = todo_backup_dir();
     export_todo_database_markdown_to_dir(db, &dir, &today_iso_date())
-}
-
-/// 生成本周或本月的 AI 友好待办总结 Markdown（自动取当前本地日期）
-pub(crate) fn build_current_period_summary_markdown(
-    db: &TodoDatabase,
-    period: TodoSummaryPeriod,
-) -> String {
-    export_period_summary_markdown(db, period, Local::now().date_naive())
 }
 
 /// 离线未连接 C++ 主进程时的安全文件管理器兜底启动
@@ -124,14 +112,6 @@ pub(crate) fn open_or_reveal_path_with_host(
 }
 
 impl TodoAppView {
-    /// 写入文本到系统剪贴板（GPUI 原生剪贴板 + 联机宿主双重保障）
-    fn write_markdown_to_clipboard(&self, md: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(md.clone()));
-        if is_ipc_connected() {
-            call_rpc("todo", "todo.copyText", json!({ "text": md }), |_| {});
-        }
-    }
-
     /// 导出全库 Markdown 并立即定位选中刚导出的文件
     pub(super) fn export_full_markdown_and_reveal(&mut self, cx: &mut Context<Self>) {
         self.active_popover = ActivePopover::None;
@@ -252,35 +232,6 @@ impl TodoAppView {
         cx.notify();
     }
 
-    /// 复制周期总结（本周 / 本月）Markdown 到系统剪贴板
-    pub(super) fn copy_period_summary_markdown(
-        &mut self,
-        period: TodoSummaryPeriod,
-        cx: &mut Context<Self>,
-    ) {
-        self.active_popover = ActivePopover::None;
-        let md = build_current_period_summary_markdown(self.store.database(), period);
-        self.write_markdown_to_clipboard(md, cx);
-        self.status_notice = Some(match period {
-            TodoSummaryPeriod::ThisWeek => {
-                i18n::tr_zh_str("已复制本周待办总结 (Markdown)，可直接粘贴给 AI 生成周报")
-            }
-            TodoSummaryPeriod::ThisMonth => {
-                i18n::tr_zh_str("已复制本月待办总结 (Markdown)，可直接粘贴给 AI 生成月报")
-            }
-        });
-        cx.notify();
-    }
-
-    /// 复制全库待办 Markdown 到系统剪贴板
-    pub(super) fn copy_full_markdown_to_clipboard(&mut self, cx: &mut Context<Self>) {
-        self.active_popover = ActivePopover::None;
-        let md = export_to_markdown(self.store.database());
-        self.write_markdown_to_clipboard(md, cx);
-        self.status_notice = Some(i18n::tr_zh_str("已复制全库待办 Markdown 到剪贴板"));
-        cx.notify();
-    }
-
     /// 顶栏宽窗「备份」下拉按钮
     pub(super) fn render_topbar_backup_button(
         &self,
@@ -310,7 +261,7 @@ impl TodoAppView {
                 })
                 .hover(|s| s.bg(pal.wash_strong)),
         )
-        .tooltip(|w, cx| Tooltip::new(i18n::tr_zh("备份与 AI 总结")).build(w, cx))
+        .tooltip(|w, cx| Tooltip::new(i18n::tr_zh("本地备份")).build(w, cx))
         .on_click(cx.listener(|this, _, _, cx| {
             this.toggle_popover(ActivePopover::BackupMenu, cx);
         }))
@@ -367,7 +318,7 @@ impl TodoAppView {
                 })
                 .hover(|s| s.bg(pal.wash_strong)),
         )
-        .tooltip(|w, cx| Tooltip::new(i18n::tr_zh("备份与 AI 总结")).build(w, cx))
+        .tooltip(|w, cx| Tooltip::new(i18n::tr_zh("本地备份")).build(w, cx))
         .on_click(cx.listener(|this, _, _, cx| {
             this.toggle_popover(ActivePopover::BackupMenu, cx);
         }))
@@ -424,23 +375,10 @@ impl TodoAppView {
                 )
         };
 
-        let section_hdr = |title: SharedString| {
-            div()
-                .w_full()
-                .px(px(12.0))
-                .pt(px(8.0))
-                .pb(px(4.0))
-                .text_size(fpx(TYPE_CAPTION))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(pal.text_muted)
-                .text_start_dir()
-                .child(title)
-        };
-
         shell.child(
             v_flex()
                 .w_full()
-                .pb(px(8.0))
+                .pb(px(6.0))
                 // 顶部标题与备份路径速览
                 .child(
                     v_flex()
@@ -469,7 +407,7 @@ impl TodoAppView {
                                                 .text_size(fpx(TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
-                                                .child(i18n::tr_zh("备份与 AI 总结")),
+                                                .child(i18n::tr_zh("本地备份")),
                                         ),
                                 )
                                 .child(
@@ -506,89 +444,38 @@ impl TodoAppView {
                         ),
                 )
                 .child(flat_divider(pal))
-                // 分组 1：本地 Markdown 备份与目录直达
-                .child(section_hdr(i18n::tr_zh("本地 Markdown 备份")))
+                // 本地 Markdown 备份与目录直达操作
                 .child(
-                    menu_row(
-                        "todo-backup-export-reveal",
-                        "file-text",
-                        i18n::tr_zh("导出全库 Markdown 并定位文件"),
-                        true,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.export_full_markdown_and_reveal(cx);
-                    })),
-                )
-                .child(
-                    menu_row(
-                        "todo-backup-open-dir",
-                        "folder-open",
-                        i18n::tr_zh("一键打开备份目录"),
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_backup_directory(cx);
-                    })),
-                )
-                .child(div().my(px(4.0)).child(flat_divider(pal)))
-                // 分组 2：AI 周报 / 月报一键复制
-                .child(section_hdr(i18n::tr_zh("AI 周报 / 月报总结")))
-                .child(
-                    menu_row(
-                        "todo-backup-copy-week",
-                        "calendar",
-                        i18n::tr_zh("复制本周总结 (Markdown)"),
-                        true,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.copy_period_summary_markdown(TodoSummaryPeriod::ThisWeek, cx);
-                    })),
-                )
-                .child(
-                    menu_row(
-                        "todo-backup-copy-month",
-                        "sparkles",
-                        i18n::tr_zh("复制本月总结 (Markdown)"),
-                        true,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.copy_period_summary_markdown(TodoSummaryPeriod::ThisMonth, cx);
-                    })),
-                )
-                .child(
-                    menu_row(
-                        "todo-backup-copy-all",
-                        "copy",
-                        i18n::tr_zh("复制全库 Markdown"),
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.copy_full_markdown_to_clipboard(cx);
-                    })),
-                )
-                // 底部 AI 场景提示条
-                .child(
-                    div()
-                        .mx(px(10.0))
-                        .mt(px(6.0))
-                        .px(px(9.0))
-                        .py(px(6.0))
-                        .rounded(px(R_CONTROL))
-                        .bg(pal.surface_elevated)
-                        .border_1()
-                        .border_color(pal.border_hairline)
-                        .text_size(fpx(TYPE_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(pal.text_muted)
-                        .text_start_dir()
-                        .child(i18n::tr_zh(
-                            "复制后可直接粘贴给 DeepSeek / 豆包 / ChatGPT 生成周报或月报",
-                        )),
+                    v_flex()
+                        .w_full()
+                        .pt(px(4.0))
+                        .child(
+                            menu_row(
+                                "todo-backup-export-reveal",
+                                "file-text",
+                                i18n::tr_zh("导出全库 Markdown 并定位文件"),
+                                true,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.export_full_markdown_and_reveal(cx);
+                            })),
+                        )
+                        .child(
+                            menu_row(
+                                "todo-backup-open-dir",
+                                "folder-open",
+                                i18n::tr_zh("一键打开备份目录"),
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_backup_directory(cx);
+                            })),
+                        ),
                 ),
         )
     }
 
-    /// 导出成功后的状态条一键直达胶囊（「打开所在文件夹」定位文件 + 「复制 Markdown」+ 收起）
+    /// 导出成功后的状态条一键直达胶囊（「打开所在文件夹」定位文件 + 收起）
     pub(super) fn render_status_export_actions(
         &self,
         pal: GpuiPalette,
@@ -632,36 +519,6 @@ impl TodoAppView {
                                 .text_color(pal.accent_text)
                                 .whitespace_nowrap()
                                 .child(i18n::tr_zh("打开所在文件夹")),
-                        ),
-                )
-                .child(
-                    h_dir()
-                        .id("todo-status-copy-export")
-                        .h(spx(21.0))
-                        .px(px(8.0))
-                        .gap(px(4.0))
-                        .items_center()
-                        .rounded(px(99.0))
-                        .cursor_pointer()
-                        .bg(pal.surface_elevated)
-                        .border_1()
-                        .border_color(pal.border_subtle)
-                        .hover(move |s| s.bg(pal.wash_strong))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.copy_full_markdown_to_clipboard(cx);
-                        }))
-                        .child(
-                            lucide_svg("copy", 11.5)
-                                .flex_shrink_0()
-                                .text_color(pal.text_secondary),
-                        )
-                        .child(
-                            div()
-                                .text_size(fpx(TYPE_CAPTION))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.text_primary)
-                                .whitespace_nowrap()
-                                .child(i18n::tr_zh("复制 Markdown")),
                         ),
                 )
                 .child(
@@ -787,6 +644,21 @@ mod tests {
         let mut store2 = TodoStore::open(base.join("store2")).expect("open store2");
         let summary = import_from_markdown_str(&mut store2, &content).expect("import back");
         assert_eq!(summary.tasks_imported, 1);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn export_empty_todo_database_writes_valid_markdown_header() {
+        let base = temp_export_dir("empty_db");
+        let export_dir = base.join("empty_backup_dir");
+        let empty_db = TodoDatabase::default();
+
+        let out_path = export_todo_database_markdown_to_dir(&empty_db, &export_dir, "2026-12-25")
+            .expect("export empty db");
+        assert!(out_path.is_file());
+        let content = std::fs::read_to_string(&out_path).expect("read empty md");
+        assert!(content.starts_with("# Tools3000 To Do Export"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

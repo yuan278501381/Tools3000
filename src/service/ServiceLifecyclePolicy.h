@@ -16,10 +16,15 @@
 #include <windows.h>
 #include <wtsapi32.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <span>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace tools3000::service::lifecycle {
 
@@ -340,6 +345,228 @@ struct CooperativeTrimCheckpointInput {
     const CooperativeTrimCheckpointInput& in) noexcept {
     return evaluateCooperativeTrimYield(in) == IdleTrimAbortReason::Allowed;
 }
+
+/// 线程安全收口原语：禁止任何 `joinable()` 的 `std::thread` 未 join/detach 即析构
+/// 触发 `std::terminate()` -> `ucrtbase.dll 0xc0000409 (BEX64)`。
+inline void safeJoinThread(std::thread& t) noexcept {
+    if (!t.joinable()) {
+        return;
+    }
+    try {
+        if (t.get_id() == std::this_thread::get_id()) {
+            t.detach();
+        } else {
+            t.join();
+        }
+    } catch (...) {
+        try {
+            if (t.joinable()) {
+                t.detach();
+            }
+        } catch (...) {
+        }
+    }
+}
+
+/// 单线程 RAII 退场守卫：即使所在作用域发生早退或 C++ 异常栈展开，
+/// 仍先执行可选的停止钩子再安全 join，彻底杜绝未 join 线程析构触发 `0xc0000409`。
+class ScopedThreadGuard {
+public:
+    ScopedThreadGuard() noexcept = default;
+    explicit ScopedThreadGuard(std::thread&& t) noexcept : m_thread(std::move(t)) {}
+
+    template <typename Fn, typename... Args>
+    explicit ScopedThreadGuard(Fn&& fn, Args&&... args)
+        : m_thread(std::forward<Fn>(fn), std::forward<Args>(args)...) {}
+
+    ~ScopedThreadGuard() noexcept {
+        join();
+    }
+
+    ScopedThreadGuard(const ScopedThreadGuard&) = delete;
+    ScopedThreadGuard& operator=(const ScopedThreadGuard&) = delete;
+    ScopedThreadGuard(ScopedThreadGuard&& other) noexcept
+        : m_thread(std::move(other.m_thread)) {}
+    ScopedThreadGuard& operator=(ScopedThreadGuard&& other) noexcept {
+        if (this != &other) {
+            join();
+            m_thread = std::move(other.m_thread);
+        }
+        return *this;
+    }
+
+    [[nodiscard]] bool joinable() const noexcept { return m_thread.joinable(); }
+
+    void join() noexcept {
+        safeJoinThread(m_thread);
+    }
+
+private:
+    std::thread m_thread;
+};
+
+/// 线程数组 RAII 退场守卫：保护 `pipeWorkers` / `indexThreads` / `rebuild workers` 等动态集合，
+/// 在部分创建失败、早退或异常栈展开时自动安全 join 全部已启动线程。
+class ScopedThreadVectorGuard {
+public:
+    ScopedThreadVectorGuard() noexcept = default;
+    explicit ScopedThreadVectorGuard(size_t reserveCount) {
+        m_threads.reserve(reserveCount);
+    }
+
+    ~ScopedThreadVectorGuard() noexcept {
+        joinAll();
+    }
+
+    ScopedThreadVectorGuard(const ScopedThreadVectorGuard&) = delete;
+    ScopedThreadVectorGuard& operator=(const ScopedThreadVectorGuard&) = delete;
+
+    void reserve(size_t n) { m_threads.reserve(n); }
+    [[nodiscard]] size_t size() const noexcept { return m_threads.size(); }
+    [[nodiscard]] bool empty() const noexcept { return m_threads.empty(); }
+
+    template <typename Fn, typename... Args>
+    void emplace_back(Fn&& fn, Args&&... args) {
+        m_threads.reserve(m_threads.size() + 1u);
+        m_threads.emplace_back(std::forward<Fn>(fn), std::forward<Args>(args)...);
+    }
+
+    void joinAll() noexcept {
+        for (auto& t : m_threads) {
+            safeJoinThread(t);
+        }
+        m_threads.clear();
+    }
+
+private:
+    std::vector<std::thread> m_threads;
+};
+
+/// 动态后台任务安全注册表（替代裸全局 `std::vector<std::thread>`）：
+/// 1. 每次提交新任务前先将已完成线程移出锁外安全回收（零内存泄漏、零持锁 join 死锁）；
+/// 2. 所有任务线程体强制套入 `try/catch (...)` 屏障，彻底阻断异常逃逸触发 `std::terminate()`；
+/// 3. `shutdownAndJoinAll()` 持锁原子关闭接单开关，杜绝关停期与静态析构期有新线程挤入；
+/// 4. 析构期兜底 `shutdownAndJoinAll()`，100% 免疫进程退出时的 `0xc0000409`。
+class SafeDynamicThreadRegistry {
+public:
+    SafeDynamicThreadRegistry() noexcept = default;
+
+    ~SafeDynamicThreadRegistry() noexcept {
+        shutdownAndJoinAll();
+    }
+
+    SafeDynamicThreadRegistry(const SafeDynamicThreadRegistry&) = delete;
+    SafeDynamicThreadRegistry& operator=(const SafeDynamicThreadRegistry&) = delete;
+
+    void setAccepting(bool accepting) noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_accepting = accepting;
+        } catch (...) {
+        }
+    }
+
+    [[nodiscard]] bool isAccepting() const noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            return m_accepting;
+        } catch (...) {
+            return false;
+        }
+    }
+
+    template <typename Fn>
+    [[nodiscard]] bool tryLaunch(Fn&& task) noexcept {
+        std::vector<std::thread> finishedToJoin;
+        bool launched = false;
+        try {
+            auto done = std::make_shared<std::atomic<bool>>(false);
+            std::lock_guard<std::mutex> lock(m_mutex);
+            collectFinishedLocked(finishedToJoin);
+            if (m_accepting) {
+                m_workers.reserve(m_workers.size() + 1u);
+                std::thread worker([fn = std::forward<Fn>(task), done]() mutable noexcept {
+                    try {
+                        fn();
+                    } catch (...) {
+                    }
+                    done->store(true, std::memory_order_release);
+                });
+                m_workers.push_back(WorkerSlot{std::move(done), std::move(worker)});
+                launched = true;
+            }
+        } catch (...) {
+            launched = false;
+        }
+        for (auto& t : finishedToJoin) {
+            safeJoinThread(t);
+        }
+        return launched;
+    }
+
+    void reapFinished() noexcept {
+        std::vector<std::thread> finishedToJoin;
+        try {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            collectFinishedLocked(finishedToJoin);
+        } catch (...) {
+        }
+        for (auto& t : finishedToJoin) {
+            safeJoinThread(t);
+        }
+    }
+
+    void shutdownAndJoinAll() noexcept {
+        std::vector<std::thread> allToJoin;
+        try {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_accepting = false;
+            allToJoin.reserve(m_workers.size());
+            for (auto& slot : m_workers) {
+                if (slot.thread.joinable()) {
+                    allToJoin.push_back(std::move(slot.thread));
+                }
+            }
+            m_workers.clear();
+        } catch (...) {
+        }
+        for (auto& t : allToJoin) {
+            safeJoinThread(t);
+        }
+    }
+
+    [[nodiscard]] size_t trackedCount() const noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            return m_workers.size();
+        } catch (...) {
+            return 0;
+        }
+    }
+
+private:
+    struct WorkerSlot {
+        std::shared_ptr<std::atomic<bool>> done;
+        std::thread thread;
+    };
+
+    void collectFinishedLocked(std::vector<std::thread>& outFinished) {
+        for (auto it = m_workers.begin(); it != m_workers.end();) {
+            if (!it->done || it->done->load(std::memory_order_acquire)) {
+                if (it->thread.joinable()) {
+                    outFinished.push_back(std::move(it->thread));
+                }
+                it = m_workers.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    mutable std::mutex m_mutex;
+    bool m_accepting = true;
+    std::vector<WorkerSlot> m_workers;
+};
 
 }  // namespace tools3000::service::lifecycle
 

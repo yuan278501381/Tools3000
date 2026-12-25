@@ -56,12 +56,15 @@ public:
     QuickLookPreviewHostClient& operator=(const QuickLookPreviewHostClient&) = delete;
 
     /// 启动隔离 Worker 渲染指定文件到屏幕矩形 screenRect；返回本次会话 ID（0 表示启动失败）
+    /// notifyRelayHwnd 为主进程隐藏中继窗（接收 WM_QUICKLOOK_PREVIEW_HOST_*），
+    /// ownerQuickLookHwnd 为 GPUI QuickLook 窗口（供 Worker 保活检测，可为空）
     uint32_t startPreview(
-        HWND parentQuickLookHwnd,
+        HWND notifyRelayHwnd,
         const std::wstring& filePath,
         const std::wstring& clsidStr,
         const RECT& screenRect,
-        bool darkTheme);
+        bool darkTheme,
+        HWND ownerQuickLookHwnd = nullptr);
 
     /// 实时同步内容区屏幕矩形（窗口移动/缩放时调用）
     void syncScreenRect(const RECT& screenRect, bool visible);

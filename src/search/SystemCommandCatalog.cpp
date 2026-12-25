@@ -1989,20 +1989,22 @@ bool SystemCommandCatalog::shouldMixLauncherInGeneralQuery(std::string_view rawQ
         return false;
     }
 
-    static constexpr std::array<std::string_view, 45> kDisqualifyingOps = {
+    static constexpr std::array<std::string_view, 50> kDisqualifyingOps = {
         "content:", "c:", "ext:", "path:", "parent:", "p:", "file:", "folder:", "dir:",
         "size:", "dm:", "date:", "modified:", "dc:", "datecreated:", "regex:", "r:",
         "case:", "cs:", "exact:", "wfn:", "wholefilename:", "ww:", "wholeword:",
         "startwith:", "endwith:", "empty:", "len:", "depth:", "parents:",
+        "dupe:", "sizedupe:", "namedupe:", "size-dupe:", "name-dupe:",
         "bm:", "app:", "cmd:", "set:", "setting:", "settings:",
         "doc:", "pic:", "img:", "image:", "code:", "video:", "audio:", "archive:", "zip:"
     };
     const std::string low = toLowerAscii(trimmed);
-    static constexpr std::array<std::string_view, 8> kZhDisqualifyingOps = {
+    static constexpr std::array<std::string_view, 10> kZhDisqualifyingOps = {
         "\xE5\x86\x85\xE5\xAE\xB9:", "\xE5\x90\x8E\xE7\xBC\x80:", "\xE5\xA4\xA7\xE5\xB0\x8F:",
         "\xE6\x97\xA5\xE6\x9C\x9F:", "\xE4\xBF\xAE\xE6\x94\xB9\xE6\x97\xA5\xE6\x9C\x9F:",
         "\xE5\x88\x9B\xE5\xBB\xBA\xE6\x97\xA5\xE6\x9C\x9F:", "\xE8\xB7\xAF\xE5\xBE\x84:",
-        "\xE6\x96\x87\xE4\xBB\xB6\xE5\xA4\xB9:"
+        "\xE6\x96\x87\xE4\xBB\xB6\xE5\xA4\xB9:",
+        "\xE9\x87\x8D\xE5\xA4\x8D:", "\xE5\x90\x8C\xE5\xA4\xA7\xE5\xB0\x8F:"
     };
     for (const auto& zop : kZhDisqualifyingOps) {
         if (low.find(zop) != std::string::npos) return false;

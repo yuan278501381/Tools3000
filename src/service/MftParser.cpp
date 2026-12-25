@@ -315,13 +315,20 @@ void QueryThreadPool::ensureStarted() {
     m_started = true;
     m_workers.reserve(m_workerCount);
     for (size_t i = 0; i < m_workerCount; ++i) {
-        m_workers.emplace_back(&QueryThreadPool::workerLoop, this);
+        try {
+            m_workers.emplace_back(&QueryThreadPool::workerLoop, this);
+        } catch (...) {
+            break;
+        }
+    }
+    if (m_workers.empty()) {
+        m_started = false;
     }
 }
 
 void QueryThreadPool::shutdown() noexcept {
     std::vector<std::thread> toJoin;
-    {
+    try {
         std::lock_guard<std::mutex> lk(m_mutex);
         if (!m_started && m_workers.empty()) {
             return;
@@ -329,16 +336,32 @@ void QueryThreadPool::shutdown() noexcept {
         m_stopping = true;
         toJoin.swap(m_workers);
         m_started = false;
+    } catch (...) {
     }
     m_workCv.notify_all();
     for (auto& w : toJoin) {
-        if (w.joinable() && w.get_id() != std::this_thread::get_id()) {
-            w.join();
+        if (!w.joinable()) {
+            continue;
+        }
+        try {
+            if (w.get_id() == std::this_thread::get_id()) {
+                w.detach();
+            } else {
+                w.join();
+            }
+        } catch (...) {
+            try {
+                if (w.joinable()) {
+                    w.detach();
+                }
+            } catch (...) {
+            }
         }
     }
-    {
+    try {
         std::lock_guard<std::mutex> lk(m_mutex);
         m_stopping = false;
+    } catch (...) {
     }
 }
 
@@ -396,17 +419,20 @@ bool QueryThreadPool::stealOneTask() {
 }
 
 void QueryThreadPool::workerLoop() {
-    while (true) {
-        if (stealOneTask()) {
-            continue;
+    try {
+        while (true) {
+            if (stealOneTask()) {
+                continue;
+            }
+            std::unique_lock<std::mutex> lk(m_mutex);
+            m_workCv.wait(lk, [this]() {
+                return m_stopping || !m_batches.empty();
+            });
+            if (m_stopping && m_batches.empty()) {
+                return;
+            }
         }
-        std::unique_lock<std::mutex> lk(m_mutex);
-        m_workCv.wait(lk, [this]() {
-            return m_stopping || !m_batches.empty();
-        });
-        if (m_stopping && m_batches.empty()) {
-            return;
-        }
+    } catch (...) {
     }
 }
 
@@ -486,7 +512,10 @@ MftParser::MftParser() : m_DriveLetter('C'), m_hVolume(INVALID_HANDLE_VALUE) {
 
 MftParser::~MftParser() {
     requestStop();
-    StopListening();
+    try {
+        StopListening();
+    } catch (...) {
+    }
     releaseVolumeHandleForRemoval();
     resetParserJournalIdState(this);
 }
@@ -892,6 +921,7 @@ void MftParser::processUsnEventBatch(
 }
 
 void MftParser::UsnListenerLoop() {
+    try {
     READ_USN_JOURNAL_DATA_V0 rujd = {0};
     {
         std::lock_guard<std::mutex> usnLock(m_UsnMutex);
@@ -1031,9 +1061,21 @@ void MftParser::UsnListenerLoop() {
         }
         Sleep(50); // Prevent 100% CPU on fast changes
     }
+    } catch (const std::exception& e) {
+        try {
+            spdlog::error("Drive {}: USN listener loop terminated on exception: {}", m_DriveLetter, e.what());
+        } catch (...) {
+        }
+    } catch (...) {
+        try {
+            spdlog::error("Drive {}: USN listener loop terminated on unknown exception", m_DriveLetter);
+        } catch (...) {
+        }
+    }
 }
 
 void MftParser::BackgroundHydrateLoop() {
+    try {
     ScopedBackgroundIoPriority bgIoGuard;
 
     auto shouldAbort = [this]() noexcept {
@@ -1200,6 +1242,17 @@ void MftParser::BackgroundHydrateLoop() {
     }
 
     flushHydratedBatch();
+    } catch (const std::exception& e) {
+        try {
+            spdlog::error("Drive {}: background hydration loop terminated on exception: {}", m_DriveLetter, e.what());
+        } catch (...) {
+        }
+    } catch (...) {
+        try {
+            spdlog::error("Drive {}: background hydration loop terminated on unknown exception", m_DriveLetter);
+        } catch (...) {
+        }
+    }
 }
 
 void MftParser::StartListening() {
@@ -1211,44 +1264,91 @@ void MftParser::StartListening() {
     }
     StopListening();
     if (m_VolumeRemoved.load(std::memory_order_acquire) ||
+        m_StopRequested.load(std::memory_order_acquire) ||
+        m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    std::lock_guard<std::mutex> lifecycleLock(m_ThreadLifecycleMutex);
+    if (m_ListenerThread || m_HydrationThread ||
+        m_VolumeRemoved.load(std::memory_order_acquire) ||
+        m_StopRequested.load(std::memory_order_acquire) ||
         m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE) {
         return;
     }
     m_StopHydration.store(false, std::memory_order_release);
     m_IsListening.store(true, std::memory_order_release);
-    m_ListenerThread = std::make_unique<std::thread>(&MftParser::UsnListenerLoop, this);
+    try {
+        m_ListenerThread = std::make_unique<std::thread>(&MftParser::UsnListenerLoop, this);
+    } catch (const std::exception& e) {
+        m_IsListening.store(false, std::memory_order_release);
+        spdlog::error("Drive {}: failed to start USN listener thread: {}", m_DriveLetter, e.what());
+        return;
+    } catch (...) {
+        m_IsListening.store(false, std::memory_order_release);
+        return;
+    }
     // 机械硬盘（HDD）随机寻道仅 ~100 IOPS：跳过全盘数十万目录的后台随机预水合，
     // 搜索结果页已具备按需实时元数据水合，彻底杜绝机械盘持续 100% 磁盘占用与系统卡顿。
     if (m_IsRotationalDisk) {
         spdlog::info("Drive {}: rotational HDD detected (disk #{}); skipping background random directory hydration to protect disk I/O",
                      m_DriveLetter, m_PhysicalDiskNumber);
     } else {
-        m_HydrationThread = std::make_unique<std::thread>(&MftParser::BackgroundHydrateLoop, this);
+        try {
+            m_HydrationThread = std::make_unique<std::thread>(&MftParser::BackgroundHydrateLoop, this);
+        } catch (const std::exception& e) {
+            spdlog::warn("Drive {}: failed to start background hydration thread: {}", m_DriveLetter, e.what());
+        } catch (...) {
+        }
     }
 }
 
 void MftParser::StopListening() {
-    m_IsListening.store(false, std::memory_order_release);
-    m_StopHydration.store(true, std::memory_order_release);
-    if (HANDLE hActiveDir = m_ActiveDirHandleForCancel.load(std::memory_order_acquire);
-        hActiveDir != INVALID_HANDLE_VALUE && hActiveDir != nullptr) {
-        CancelIoEx(hActiveDir, nullptr);
+    auto safeJoinPtr = [](std::unique_ptr<std::thread>& tPtr) noexcept {
+        if (!tPtr) return;
+        if (tPtr->joinable()) {
+            try {
+                if (tPtr->get_id() == std::this_thread::get_id()) {
+                    tPtr->detach();
+                } else {
+                    tPtr->join();
+                }
+            } catch (...) {
+                try {
+                    if (tPtr->joinable()) {
+                        tPtr->detach();
+                    }
+                } catch (...) {
+                }
+            }
+        }
+        tPtr.reset();
+    };
+
+    std::unique_ptr<std::thread> hydrationToJoin;
+    std::unique_ptr<std::thread> listenerToJoin;
+    {
+        std::lock_guard<std::mutex> lifecycleLock(m_ThreadLifecycleMutex);
+        m_IsListening.store(false, std::memory_order_release);
+        m_StopHydration.store(true, std::memory_order_release);
+        if (HANDLE hActiveDir = m_ActiveDirHandleForCancel.load(std::memory_order_acquire);
+            hActiveDir != INVALID_HANDLE_VALUE && hActiveDir != nullptr) {
+            CancelIoEx(hActiveDir, nullptr);
+        }
+        if (HANDLE hVol = m_RawVolumeHandleForCancel.load(std::memory_order_acquire);
+            hVol != INVALID_HANDLE_VALUE && hVol != nullptr) {
+            CancelIoEx(hVol, nullptr);
+        }
+        hydrationToJoin = std::move(m_HydrationThread);
+        listenerToJoin = std::move(m_ListenerThread);
     }
-    if (HANDLE hVol = m_RawVolumeHandleForCancel.load(std::memory_order_acquire);
-        hVol != INVALID_HANDLE_VALUE && hVol != nullptr) {
-        CancelIoEx(hVol, nullptr);
-    }
-    if (m_HydrationThread && m_HydrationThread->joinable()) {
-        m_HydrationThread->join();
-    }
-    m_HydrationThread.reset();
-    if (m_ListenerThread && m_ListenerThread->joinable()) {
-        m_ListenerThread->join();
-    }
-    m_ListenerThread.reset();
+    safeJoinPtr(hydrationToJoin);
+    safeJoinPtr(listenerToJoin);
     if (!m_StopRequested.load(std::memory_order_acquire) &&
         !m_VolumeRemoved.load(std::memory_order_acquire)) {
-        flushPendingUsnChanges();
+        try {
+            flushPendingUsnChanges();
+        } catch (...) {
+        }
     }
 }
 

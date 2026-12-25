@@ -36,6 +36,7 @@
 #include "SensitivePathGuard.h"
 #include "ServiceLifecyclePolicy.h"
 #include "ServiceMemoryPolicy.h"
+#include "ServiceRuntimeSupport.h"
 #include "PersistenceMetrics.h"
 #include "VolumeIndexPolicy.h"
 #include "QueryThreadPool.h"
@@ -79,8 +80,7 @@ std::atomic<bool> g_RebuildInProgress{false};
 std::atomic<bool> g_SnapshotInProgress{false};
 std::atomic<int> g_InitialIndexWorkers{0};
 std::atomic<int> g_DynamicIndexWorkers{0};
-std::mutex g_DynamicWorkerThreadsMutex;
-std::vector<std::thread> g_DynamicWorkerThreads;
+tools3000::service::lifecycle::SafeDynamicThreadRegistry g_DynamicWorkers;
 std::atomic<HWND> g_HotplugWindow{nullptr};
 std::atomic<DWORD> g_KnownDriveMask{0};
 std::atomic<bool> g_AcceptBackgroundJobs{true};
@@ -335,111 +335,8 @@ void flushHistoryAndSaveSnapshotIfNeeded(bool forceSave);
 
 namespace {
 
-std::filesystem::path getServiceExeDirectory() {
-    std::vector<wchar_t> buffer(MAX_PATH, L'\0');
-    while (buffer.size() <= 32768) {
-        SetLastError(ERROR_SUCCESS);
-        const DWORD copied = GetModuleFileNameW(
-            nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-        if (copied == 0) {
-            return {};
-        }
-        if (copied < buffer.size() - 1 && GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
-            return std::filesystem::path(std::wstring(buffer.data(), copied)).parent_path();
-        }
-        if (buffer.size() >= 32768) {
-            return std::filesystem::path(std::wstring(buffer.data(), copied)).parent_path();
-        }
-        buffer.resize(buffer.size() * 2, L'\0');
-    }
-    return {};
-}
-
-std::filesystem::path detectPortableDataDirBesideServiceExe() {
-    const std::filesystem::path exeDir = getServiceExeDirectory();
-    if (exeDir.empty()) {
-        return {};
-    }
-    std::error_code ec;
-    if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) {
-        return exeDir / L".tools3000";
-    }
-    ec.clear();
-    if (std::filesystem::is_directory(exeDir / L"data", ec)) {
-        return exeDir / L"data";
-    }
-    ec.clear();
-    if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) {
-        return exeDir / L"portable_data";
-    }
-    ec.clear();
-    if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
-        !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
-        return exeDir / L"data";
-    }
-    return {};
-}
-
 std::wstring resolveServiceDbPath() {
-    const bool isLocalSystem = tools3000::service::pipe_auth::isCurrentProcessLocalSystem();
-
-    // CRIT-05: Standard installed SCM LocalSystem service keeps its snapshot in its own protected
-    // profile directory; however, if the service binary explicitly resides in a portable directory
-    // (`.tools3000` / `data` / `portable_data` / `portable.flag` without `unins000.exe`) and passes
-    // reparse-point safety checks, keep the snapshot beside the portable installation instead of
-    // leaking hundreds of megabytes into `C:\Windows\System32\config\systemprofile`.
-    if (isLocalSystem) {
-        const std::filesystem::path portableDir = detectPortableDataDirBesideServiceExe();
-        if (!portableDir.empty() &&
-            !tools3000::common::pathContainsReparsePoint(portableDir.wstring()) &&
-            tools3000::common::ensureDirectorySafeNoReparse(portableDir.wstring())) {
-            return (portableDir / L"Tools3000.db").wstring();
-        }
-        return L"";
-    }
-
-    auto makeDbPathInDir = [](const std::filesystem::path& dir, bool syncEnvRoot) -> std::wstring {
-        if (dir.empty()) return L"";
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        if (syncEnvRoot && dir.is_absolute()) {
-            const DWORD existingLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
-            if (existingLen <= 1) {
-                (void)SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", dir.c_str());
-            }
-        }
-        return (dir / L"Tools3000.db").wstring();
-    };
-
-    // 1. Explicit --db-dir= argument passed by SearchPlugin (from WinUtils::getAppDataDirectory()).
-    if (!g_CustomDbDir.empty()) {
-        const std::filesystem::path argPath(g_CustomDbDir);
-        if (argPath.is_absolute()) {
-            return makeDbPathInDir(argPath, /*syncEnvRoot=*/true);
-        }
-        spdlog::warn("Ignoring non-absolute --db-dir argument");
-    }
-
-    // 2. TOOLS3000_DATA_ROOT environment variable (aligned with WinUtils::getAppDataDirectory()).
-    const DWORD envLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
-    if (envLen > 1) {
-        std::vector<wchar_t> envBuf(envLen, L'\0');
-        const DWORD copied = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", envBuf.data(), envLen);
-        if (copied > 0 && copied < envLen) {
-            const std::filesystem::path envPath(std::wstring(envBuf.data(), copied));
-            if (envPath.is_absolute()) {
-                return makeDbPathInDir(envPath, /*syncEnvRoot=*/false);
-            }
-        }
-    }
-
-    // 3. Standalone portable auto-detection next to Tools3000_Service.exe.
-    const std::filesystem::path portableDir = detectPortableDataDirBesideServiceExe();
-    if (!portableDir.empty()) {
-        return makeDbPathInDir(portableDir, /*syncEnvRoot=*/true);
-    }
-
-    return L"";
+    return tools3000::service::runtime_support::resolveServiceDbPath(g_CustomDbDir);
 }
 
 constexpr DWORD kServiceShutdownHardTimeoutMs = 6000;
@@ -651,11 +548,21 @@ void unloadVolumeKeysAsync(const std::vector<std::string>& keys, const char* rea
     if (!removed.empty()) {
         invalidateContentPlanCache(
             tools3000::service::content::ContentPlanInvalidationReason::VolumeMountOrUnload);
-        std::lock_guard<std::mutex> workerLock(g_DynamicWorkerThreadsMutex);
-        g_DynamicWorkerThreads.emplace_back([toDrop = std::move(removed)]() mutable {
-            for (auto& p : toDrop) if (p) p->StopListening();
+        const bool launched = g_DynamicWorkers.tryLaunch([toDrop = std::move(removed)]() mutable {
+            for (auto& p : toDrop) {
+                if (p) {
+                    try {
+                        p->StopListening();
+                    } catch (...) {
+                    }
+                }
+            }
             toDrop.clear();
         });
+        if (!launched) {
+            // 服务已在停机通道中拒绝新增后台线程：绝不泄漏或往已关停队列强塞 std::thread
+            spdlog::debug("unloadVolumeKeysAsync skipped async worker launch because service is stopping");
+        }
     }
 }
 
@@ -676,15 +583,21 @@ void handleVolumeDeviceEvent(DWORD eventType, LPVOID eventData) {
         }
     } else if (action == vp::DeviceRemovalAction::RestoreAfterQueryRemoveFailed) {
         if (keys.empty() || !g_IsRunning.load(std::memory_order_acquire) || !g_AcceptBackgroundJobs.load(std::memory_order_acquire)) return;
-        std::lock_guard<std::mutex> workerLock(g_DynamicWorkerThreadsMutex);
-        g_DynamicWorkerThreads.emplace_back([keys]() {
-            for (const auto& p : snapshotParsers()) {
-                if (!p || !p->isVolumeRemoved()) continue;
-                if (g_IndexExcludeStore.isExcludedVolume(p->getVolumeKey(), p->getDriveLetter())) continue;
-                if (std::find(keys.begin(), keys.end(), p->getVolumeKey()) != keys.end() && p->reopenVolumeHandleAndResume()) {
-                    registerVolumeDeviceNotify(p);
-                    spdlog::info("DBT_DEVICEQUERYREMOVEFAILED on volume {}: restored handle and USN listener", p->getVolumeKey());
+        (void)g_DynamicWorkers.tryLaunch([keys]() {
+            try {
+                for (const auto& p : snapshotParsers()) {
+                    if (!p || !p->isVolumeRemoved()) continue;
+                    if (!g_IsRunning.load(std::memory_order_acquire) || !g_AcceptBackgroundJobs.load(std::memory_order_acquire)) break;
+                    if (g_IndexExcludeStore.isExcludedVolume(p->getVolumeKey(), p->getDriveLetter())) continue;
+                    if (std::find(keys.begin(), keys.end(), p->getVolumeKey()) != keys.end() && p->reopenVolumeHandleAndResume()) {
+                        registerVolumeDeviceNotify(p);
+                        spdlog::info("DBT_DEVICEQUERYREMOVEFAILED on volume {}: restored handle and USN listener", p->getVolumeKey());
+                    }
                 }
+            } catch (const std::exception& e) {
+                spdlog::error("DBT_DEVICEQUERYREMOVEFAILED restore worker failed: {}", e.what());
+            } catch (...) {
+                spdlog::error("DBT_DEVICEQUERYREMOVEFAILED restore worker failed with unknown exception");
             }
         });
     } else if (action == vp::DeviceRemovalAction::UnloadRemovedVolume && !keys.empty()) {
@@ -746,25 +659,30 @@ bool mountDynamicVolumeDescriptorAsync(const tools3000::common::volume_mount::Vo
 
     const std::string volKey = desc.volumeKey;
     g_DynamicIndexWorkers.fetch_add(1, std::memory_order_acq_rel);
-    {
-        std::lock_guard<std::mutex> workerLock(g_DynamicWorkerThreadsMutex);
-        g_DynamicWorkerThreads.emplace_back([parser, volKey]() {
-            try {
-                parser->EnumerateFiles();
-                if (g_IsRunning.load(std::memory_order_acquire) &&
-                    g_AcceptBackgroundJobs.load(std::memory_order_acquire)) {
-                    parser->StartListening();
-                }
-                invalidateContentPlanCache(
-                    tools3000::service::content::ContentPlanInvalidationReason::VolumeMountOrUnload);
-                spdlog::info("Dynamically indexed volume {}", volKey);
-            } catch (const std::exception& e) {
-                spdlog::error("Dynamic indexing failed on volume {}: {}", volKey, e.what());
-            } catch (...) {
-                spdlog::error("Dynamic indexing failed on volume {} with unknown exception", volKey);
+    const bool launched = g_DynamicWorkers.tryLaunch([parser, volKey]() {
+        struct ScopedDynamicCountGuard {
+            ~ScopedDynamicCountGuard() noexcept {
+                g_DynamicIndexWorkers.fetch_sub(1, std::memory_order_acq_rel);
             }
-            g_DynamicIndexWorkers.fetch_sub(1, std::memory_order_acq_rel);
-        });
+        } countGuard;
+        try {
+            parser->EnumerateFiles();
+            if (g_IsRunning.load(std::memory_order_acquire) &&
+                g_AcceptBackgroundJobs.load(std::memory_order_acquire)) {
+                parser->StartListening();
+            }
+            invalidateContentPlanCache(
+                tools3000::service::content::ContentPlanInvalidationReason::VolumeMountOrUnload);
+            spdlog::info("Dynamically indexed volume {}", volKey);
+        } catch (const std::exception& e) {
+            spdlog::error("Dynamic indexing failed on volume {}: {}", volKey, e.what());
+        } catch (...) {
+            spdlog::error("Dynamic indexing failed on volume {} with unknown exception", volKey);
+        }
+    });
+    if (!launched) {
+        g_DynamicIndexWorkers.fetch_sub(1, std::memory_order_acq_rel);
+        return false;
     }
     return true;
 }
@@ -896,6 +814,7 @@ LRESULT CALLBACK HotplugSinkWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 }
 
 void DeviceHotplugWatcherThread() {
+    try {
     const HINSTANCE hInst = GetModuleHandleW(nullptr);
     constexpr const wchar_t* kClassName = L"Tools3000_ServiceHotplugSink";
 
@@ -938,10 +857,18 @@ void DeviceHotplugWatcherThread() {
         DispatchMessageW(&msg);
     }
     g_HotplugWindow.store(nullptr, std::memory_order_release);
+    } catch (const std::exception& e) {
+        g_HotplugWindow.store(nullptr, std::memory_order_release);
+        spdlog::error("DeviceHotplugWatcherThread terminated on exception: {}", e.what());
+    } catch (...) {
+        g_HotplugWindow.store(nullptr, std::memory_order_release);
+        spdlog::error("DeviceHotplugWatcherThread terminated on unknown exception");
+    }
 }
 
 void stopBackgroundJobs() {
     g_AcceptBackgroundJobs.store(false, std::memory_order_release);
+    g_DynamicWorkers.setAccepting(false);
     invalidateContentPlanCache(
         tools3000::service::content::ContentPlanInvalidationReason::ServiceShutdown);
     for (auto& parser : snapshotParsers()) {
@@ -950,21 +877,29 @@ void stopBackgroundJobs() {
 
     std::jthread rebuild;
     std::jthread snapshot;
+    std::jthread pipePoke;
     {
         std::lock_guard lock(g_BackgroundJobMutex);
         if (g_RebuildJob.joinable()) g_RebuildJob.request_stop();
         if (g_SnapshotJob.joinable()) g_SnapshotJob.request_stop();
+        if (g_PipePokeJob.joinable()) g_PipePokeJob.request_stop();
         rebuild = std::move(g_RebuildJob);
         snapshot = std::move(g_SnapshotJob);
+        pipePoke = std::move(g_PipePokeJob);
     }
-    std::vector<std::thread> dynamicWorkers;
-    {
-        std::lock_guard<std::mutex> workerLock(g_DynamicWorkerThreadsMutex);
-        dynamicWorkers = std::move(g_DynamicWorkerThreads);
+    try {
+        if (pipePoke.joinable()) pipePoke.join();
+    } catch (...) {
     }
-    for (auto& w : dynamicWorkers) {
-        if (w.joinable()) w.join();
+    try {
+        if (rebuild.joinable()) rebuild.join();
+    } catch (...) {
     }
+    try {
+        if (snapshot.joinable()) snapshot.join();
+    } catch (...) {
+    }
+    g_DynamicWorkers.shutdownAndJoinAll();
 }
 
 struct ScopedBackgroundIoMode {
@@ -1229,56 +1164,69 @@ bool scheduleRebuild() {
         if (parser) parser->resetStopRequest();
     }
     g_RebuildJob = std::jthread([parsers = std::move(parsers)](std::stop_token stop) {
-        for (const auto& parser : parsers) {
-            if (parser) parser->StopListening();
-        }
-        const auto diskGroups = groupVolumesByPhysicalDisk(parsers);
-        std::vector<std::thread> workers;
-        workers.reserve(diskGroups.size());
-        for (const auto& group : diskGroups) {
-            workers.emplace_back([group, stop]() {
-                ScopedBackgroundIoMode bgIo(
-                    tools3000::service::ServiceStoragePolicy::shouldUseBackgroundIoForVolumeScan(
-                        groupContainsRotationalDisk(group)));
-                for (const auto& parser : group) {
-                    if (!parser || stop.stop_requested()) break;
+        struct RebuildFlagReset {
+            ~RebuildFlagReset() noexcept {
+                g_RebuildInProgress.store(false, std::memory_order_release);
+            }
+        } rebuildResetGuard;
+        try {
+            for (const auto& parser : parsers) {
+                if (parser) parser->StopListening();
+            }
+            const auto diskGroups = groupVolumesByPhysicalDisk(parsers);
+            tools3000::service::lifecycle::ScopedThreadVectorGuard workers(diskGroups.size());
+            for (const auto& group : diskGroups) {
+                workers.emplace_back([group, stop]() noexcept {
                     try {
-                        parser->EnumerateFiles();
-                        if (!stop.stop_requested()) parser->StartListening();
-                    } catch (const std::exception& e) {
-                        spdlog::error("Rebuild failed on drive {}: {}", parser->getDriveLetter(), e.what());
+                        ScopedBackgroundIoMode bgIo(
+                            tools3000::service::ServiceStoragePolicy::shouldUseBackgroundIoForVolumeScan(
+                                groupContainsRotationalDisk(group)));
+                        for (const auto& parser : group) {
+                            if (!parser || stop.stop_requested()) break;
+                            try {
+                                parser->EnumerateFiles();
+                                if (!stop.stop_requested()) parser->StartListening();
+                            } catch (const std::exception& e) {
+                                spdlog::error("Rebuild failed on drive {}: {}", parser->getDriveLetter(), e.what());
+                            } catch (...) {
+                                spdlog::error("Rebuild failed on drive {} with unknown exception", parser->getDriveLetter());
+                            }
+                        }
                     } catch (...) {
-                        spdlog::error("Rebuild failed on drive {} with unknown exception", parser->getDriveLetter());
+                    }
+                });
+            }
+            workers.joinAll();
+            invalidateContentPlanCache(
+                tools3000::service::content::ContentPlanInvalidationReason::VolumeRebuild);
+            try {
+                if (!stop.stop_requested()) {
+                    ScopedBackgroundIoMode bgIo;
+                    const auto rawParsers = toRawParserPointers(parsers);
+                    const bool anyRebuildFailed = std::any_of(rawParsers.begin(), rawParsers.end(),
+                        [](const MftParser* p) { return p && p->lastEnumerateFailed(); });
+                    if (anyRebuildFailed) {
+                        spdlog::warn("Rebuild snapshot skipped: one or more volumes failed enumeration; preserving existing healthy snapshot");
+                    } else if (tools3000::service::db::DatabaseManager::instance().saveSnapshot(rawParsers)) {
+                        const uint64_t savedTick = GetTickCount64();
+                        recordPersistedUsns(rawParsers);
+                        g_LastSnapshotSavedTick.store(savedTick, std::memory_order_release);
+                        g_LastFullCompactTick.store(savedTick, std::memory_order_release);
                     }
                 }
-            });
-        }
-        for (auto& worker : workers) if (worker.joinable()) worker.join();
-        invalidateContentPlanCache(
-            tools3000::service::content::ContentPlanInvalidationReason::VolumeRebuild);
-        try {
+            } catch (const std::exception& e) {
+                spdlog::error("Rebuild snapshot failed: {}", e.what());
+            } catch (...) {
+                spdlog::error("Rebuild snapshot failed with unknown exception");
+            }
+            g_RebuildInProgress.store(false, std::memory_order_release);
             if (!stop.stop_requested()) {
-                ScopedBackgroundIoMode bgIo;
-                const auto rawParsers = toRawParserPointers(parsers);
-                const bool anyRebuildFailed = std::any_of(rawParsers.begin(), rawParsers.end(),
-                    [](const MftParser* p) { return p && p->lastEnumerateFailed(); });
-                if (anyRebuildFailed) {
-                    spdlog::warn("Rebuild snapshot skipped: one or more volumes failed enumeration; preserving existing healthy snapshot");
-                } else if (tools3000::service::db::DatabaseManager::instance().saveSnapshot(rawParsers)) {
-                    const uint64_t savedTick = GetTickCount64();
-                    recordPersistedUsns(rawParsers);
-                    g_LastSnapshotSavedTick.store(savedTick, std::memory_order_release);
-                    g_LastFullCompactTick.store(savedTick, std::memory_order_release);
-                }
+                PerformGentlePostWorkTrim("rebuild");
             }
         } catch (const std::exception& e) {
-            spdlog::error("Rebuild snapshot failed: {}", e.what());
+            spdlog::error("Rebuild background job failed: {}", e.what());
         } catch (...) {
-            spdlog::error("Rebuild snapshot failed with unknown exception");
-        }
-        g_RebuildInProgress.store(false, std::memory_order_release);
-        if (!stop.stop_requested()) {
-            PerformGentlePostWorkTrim("rebuild");
+            spdlog::error("Rebuild background job failed with unknown exception");
         }
     });
     return true;
@@ -1295,28 +1243,46 @@ void RequestServiceShutdown() {
         PostMessageW(hotplugHwnd, WM_CLOSE, 0, 0);
     }
 
-    g_PipePokeJob = std::jthread([](std::stop_token stop) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        const auto pokePipe = [](const std::string& name) -> bool {
-            if (name.empty()) return false;
-            const std::wstring wideName(name.begin(), name.end());
-            HANDLE poke = CreateFileW(wideName.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
-                                      nullptr, OPEN_EXISTING, 0, nullptr);
-            if (poke == INVALID_HANDLE_VALUE) {
-                return GetLastError() != ERROR_FILE_NOT_FOUND;
-            }
-            CloseHandle(poke);
-            return true;
-        };
-        while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
-            const bool mainAlive = pokePipe(g_SearchPipeName);
-            const bool compatAlive = pokePipe(g_CompatTokenPipeName);
-            if (!mainAlive && !compatAlive) {
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    try {
+        std::string mainPipeCopy = g_SearchPipeName;
+        std::string compatPipeCopy = g_CompatTokenPipeName;
+        std::jthread prevPoke;
+        {
+            std::lock_guard<std::mutex> lock(g_BackgroundJobMutex);
+            prevPoke = std::move(g_PipePokeJob);
+            g_PipePokeJob = std::jthread([mainPipeCopy = std::move(mainPipeCopy),
+                                          compatPipeCopy = std::move(compatPipeCopy)](std::stop_token stop) noexcept {
+                try {
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                    const auto pokePipe = [](const std::string& name) noexcept -> bool {
+                        if (name.empty()) return false;
+                        const std::wstring wideName(name.begin(), name.end());
+                        HANDLE poke = CreateFileW(wideName.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+                                                  nullptr, OPEN_EXISTING, 0, nullptr);
+                        if (poke == INVALID_HANDLE_VALUE) {
+                            return GetLastError() != ERROR_FILE_NOT_FOUND;
+                        }
+                        CloseHandle(poke);
+                        return true;
+                    };
+                    while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+                        const bool mainAlive = pokePipe(mainPipeCopy);
+                        const bool compatAlive = pokePipe(compatPipeCopy);
+                        if (!mainAlive && !compatAlive) {
+                            break;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
+                } catch (...) {
+                }
+            });
         }
-    });
+        if (prevPoke.joinable()) {
+            prevPoke.request_stop();
+            prevPoke.join();
+        }
+    } catch (...) {
+    }
 }
 
 bool PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
@@ -1535,7 +1501,9 @@ void flushHistoryAndSaveSnapshotIfNeeded(bool forceSave) {
 
 void MemoryPolicyWatchdogThread() {
     spdlog::info("Memory policy watchdog thread started.");
+    try {
     while (g_IsRunning.load(std::memory_order_acquire)) {
+        try {
         const DWORD waitRes = (g_ServiceStopEvent != INVALID_HANDLE_VALUE && g_ServiceStopEvent != nullptr)
             ? WaitForSingleObject(g_ServiceStopEvent, 15000)
             : WAIT_TIMEOUT;
@@ -1546,6 +1514,8 @@ void MemoryPolicyWatchdogThread() {
             std::this_thread::sleep_for(std::chrono::seconds(15));
             if (!g_IsRunning.load(std::memory_order_acquire)) break;
         }
+
+        g_DynamicWorkers.reapFinished();
 
         if (!g_SearchIndexReady.load(std::memory_order_acquire) ||
             g_InFlightUserQueries.load(std::memory_order_acquire) > 0 ||
@@ -1655,156 +1625,30 @@ void MemoryPolicyWatchdogThread() {
                 PerformServiceMemoryTrim();
             }
         }
+        } catch (const std::exception& e) {
+            spdlog::error("Memory policy watchdog iteration failed: {}", e.what());
+        } catch (...) {
+            spdlog::error("Memory policy watchdog iteration failed with unknown exception");
+        }
+    }
+    } catch (const std::exception& e) {
+        spdlog::error("Memory policy watchdog thread terminated on exception: {}", e.what());
+    } catch (...) {
+        spdlog::error("Memory policy watchdog thread terminated on unknown exception");
     }
     spdlog::info("Memory policy watchdog thread stopped.");
 }
 
 std::string WStringToString(const std::wstring& wstr) {
-    if (wstr.empty()) return std::string();
-    int size_needed = WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), NULL, 0, NULL, NULL);
-    std::string strTo(size_needed, 0);
-    WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), &strTo[0], size_needed, NULL, NULL);
-    return strTo;
+    return tools3000::service::runtime_support::wideToUtf8Bounded(wstr);
 }
 
 std::wstring StringToWString(const std::string& str) {
-    if (str.empty()) return std::wstring();
-    int size_needed = MultiByteToWideChar(CP_UTF8, 0, &str[0], (int)str.size(), NULL, 0);
-    std::wstring wstrTo(size_needed, 0);
-    MultiByteToWideChar(CP_UTF8, 0, &str[0], (int)str.size(), &wstrTo[0], size_needed);
-    return wstrTo;
+    return tools3000::service::runtime_support::utf8ToWideBounded(str);
 }
 
-namespace {
-
-// 跨代码页宽字符安全滚动日志 Sink：直接基于 Win32 CreateFileW 写入 UTF-8 日志，
-// 彻底免疫无 8.3 短文件名卷与简/繁/日/韩/俄/西/葡等全 8 语种路径导致的窄串失败。
-class WideServiceRotatingFileSink final : public spdlog::sinks::base_sink<std::mutex> {
-public:
-    WideServiceRotatingFileSink(std::filesystem::path basePath, size_t maxFileSize, size_t maxFiles)
-        : m_basePath(std::move(basePath)),
-          m_maxFileSize(maxFileSize > 0 ? maxFileSize : 5 * 1024 * 1024),
-          m_maxFiles(maxFiles) {
-        openLocked();
-    }
-
-    ~WideServiceRotatingFileSink() override {
-        closeLocked();
-    }
-
-protected:
-    void sink_it_(const spdlog::details::log_msg& msg) override {
-        spdlog::memory_buf_t formatted;
-        base_sink<std::mutex>::formatter_->format(msg, formatted);
-        if (m_handle == INVALID_HANDLE_VALUE) {
-            openLocked();
-        }
-        if (m_handle == INVALID_HANDLE_VALUE) return;
-
-        if (m_currentSize + formatted.size() > m_maxFileSize) {
-            rotateLocked();
-        }
-        if (m_handle == INVALID_HANDLE_VALUE) return;
-
-        DWORD written = 0;
-        if (WriteFile(m_handle, formatted.data(), static_cast<DWORD>(formatted.size()), &written, nullptr)) {
-            m_currentSize += written;
-        }
-    }
-
-    void flush_() override {
-        if (m_handle != INVALID_HANDLE_VALUE) {
-            FlushFileBuffers(m_handle);
-        }
-    }
-
-private:
-    std::filesystem::path rotatedPath(size_t index) const {
-        if (index == 0) return m_basePath;
-        std::wstring p = m_basePath.wstring();
-        const size_t dot = p.find_last_of(L'.');
-        if (dot != std::wstring::npos && dot > m_basePath.parent_path().wstring().size()) {
-            return std::filesystem::path(p.substr(0, dot) + L"." + std::to_wstring(index) + p.substr(dot));
-        }
-        return std::filesystem::path(p + L"." + std::to_wstring(index));
-    }
-
-    void openLocked() {
-        closeLocked();
-        std::error_code ec;
-        std::filesystem::create_directories(m_basePath.parent_path(), ec);
-        m_handle = CreateFileW(
-            m_basePath.wstring().c_str(),
-            FILE_APPEND_DATA,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
-            OPEN_ALWAYS,
-            FILE_ATTRIBUTE_NORMAL,
-            nullptr);
-        if (m_handle != INVALID_HANDLE_VALUE) {
-            LARGE_INTEGER sz{};
-            if (GetFileSizeEx(m_handle, &sz) && sz.QuadPart >= 0) {
-                m_currentSize = static_cast<size_t>(sz.QuadPart);
-            } else {
-                m_currentSize = 0;
-            }
-        }
-    }
-
-    void closeLocked() {
-        if (m_handle != INVALID_HANDLE_VALUE) {
-            CloseHandle(m_handle);
-            m_handle = INVALID_HANDLE_VALUE;
-        }
-    }
-
-    void rotateLocked() {
-        closeLocked();
-        std::error_code ec;
-        for (size_t i = m_maxFiles; i > 0; --i) {
-            const auto src = rotatedPath(i - 1);
-            const auto dst = rotatedPath(i);
-            if (!std::filesystem::exists(src, ec)) continue;
-            if (i == m_maxFiles) {
-                std::filesystem::remove(dst, ec);
-            }
-            MoveFileExW(src.wstring().c_str(), dst.wstring().c_str(), MOVEFILE_REPLACE_EXISTING);
-        }
-        openLocked();
-    }
-
-    std::filesystem::path m_basePath;
-    size_t m_maxFileSize;
-    size_t m_maxFiles;
-    HANDLE m_handle = INVALID_HANDLE_VALUE;
-    size_t m_currentSize = 0;
-};
-
-}  // namespace
-
 void InitLogger() {
-    try {
-        auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
-        std::filesystem::path logDir;
-        PWSTR programData = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramData, KF_FLAG_CREATE, nullptr,
-                                           &programData)) && programData) {
-            logDir = std::filesystem::path(programData) / L"Tools3000" / L"logs";
-            CoTaskMemFree(programData);
-        } else {
-            logDir = std::filesystem::temp_directory_path() / L"Tools3000" / L"logs";
-        }
-        std::filesystem::create_directories(logDir);
-        auto file_sink = std::make_shared<WideServiceRotatingFileSink>(
-            logDir / L"Tools3000_Service.log", 5 * 1024 * 1024, 3);
-        spdlog::sinks_init_list sink_list = { console_sink, file_sink };
-        auto logger = std::make_shared<spdlog::logger>("service", sink_list.begin(), sink_list.end());
-        spdlog::set_default_logger(logger);
-        spdlog::set_level(spdlog::level::info);
-        spdlog::flush_on(spdlog::level::info);
-    } catch (const spdlog::spdlog_ex& ex) {
-        std::cout << "Log init failed: " << ex.what() << std::endl;
-    }
+    tools3000::service::runtime_support::initServiceLogger();
 }
 
 // --------------------------------------------------------------------------------------
@@ -2402,6 +2246,8 @@ nlohmann::json ProcessSearchQuery(
                     uint64_t newSessionId = 0;
                     size_t totalMatched = 0;
                     const char* sessionModeStr = "sorted_4b";
+                    SearchDuplicateMode vpDuplicateMode = SearchDuplicateMode::None;
+                    size_t vpDuplicateGroups = 0;
 
                     if (useDirectZeroCopy) {
                         // 模式 A（2,000 万行仅占 ~20 KB，零排序，毫秒直出！）
@@ -2432,6 +2278,7 @@ nlohmann::json ProcessSearchQuery(
                     } else {
                         // 模式 B（有词检索或全盘显式列排序：4 字节紧凑编码 + 多核并行原地排序）
                         const SearchExpression vpExpr = isEmptyBrowse ? SearchExpression{} : SearchExpression::parse(vpQuery, vpParseOpts);
+                        vpDuplicateMode = vpExpr.duplicateMode();
                         std::vector<ViewportSlotHit> allHits;
                         std::vector<std::pair<size_t, size_t>> volumeSpans;
                         volumeSpans.reserve(activeVolumes.size());
@@ -2454,45 +2301,68 @@ nlohmann::json ProcessSearchQuery(
                             return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
                         }
 
-                        totalMatched = allHits.size();
-                        std::vector<ViewportSortKeyEntry> sortKeys(totalMatched);
-                        const bool needRunHistory =
-                            (sortField == ViewportSortField::RunCount) ||
-                            (sortField == ViewportSortField::Relevance && !isEmptyBrowse);
-                        tools3000::service::db::RunHistorySnapshot runSnap;
-                        std::unordered_set<std::wstring> runBasenames;
-                        if (needRunHistory) {
-                            runSnap = tools3000::service::db::RunHistoryManager::instance().captureSnapshot();
-                            runBasenames = tools3000::service::viewport::buildRunHistoryBasenamesLower(runSnap);
-                        }
-
-                        for (size_t vi = 0; vi < activeVolumes.size(); ++vi) {
+                        if (vpExpr.hasDuplicateFilter()) {
+                            const auto dupeOutcome = tools3000::service::filterDuplicateViewportHits(
+                                activeVolumes, vpDuplicateMode, allHits, volumeSpans, vpCancelled);
+                            vpDuplicateGroups = dupeOutcome.totalGroups;
                             if (vpCancelled()) {
                                 return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
                             }
-                            const auto [bIdx, eIdx] = volumeSpans[vi];
-                            if (bIdx < eIdx) {
-                                activeVolumes[vi]->ExtractViewportSortKeys(
-                                    allHits,
-                                    bIdx,
-                                    eIdx,
-                                    sortField,
-                                    isEmptyBrowse,
-                                    needRunHistory ? &runSnap : nullptr,
-                                    needRunHistory ? &runBasenames : nullptr,
-                                    sortKeys,
-                                    vpCancelled,
-                                    vpFolderFileOrder);
-                            }
                         }
 
-                        // 排序键已全部提取完毕，立即释放 ViewportSlotHit 降低 2,000 万行内存峰值
-                        allHits.clear();
-                        allHits.shrink_to_fit();
+                        totalMatched = allHits.size();
+                        std::vector<ViewportSortKeyEntry> sortKeys;
 
-                        if (!tools3000::service::viewport::sortViewportKeysParallel(
-                                sortKeys, sortField, sortAsc, isEmptyBrowse, vpCancelled)) {
-                            return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+                        if (vpExpr.hasDuplicateFilter() && sortField == ViewportSortField::Relevance) {
+                            // 重复文件直觉默认排序：
+                            // - sizedupe: 按 fileSize 降序 + 完整路径升序（最大浪费空间组自动置顶紧挨）
+                            // - dupe: 按 filename 升序 + fileSize 降序（同名文件绝对紧挨方便对比）
+                            if (!tools3000::service::sortDuplicateViewportHits(
+                                    activeVolumes, vpDuplicateMode, allHits, sortKeys, vpCancelled)) {
+                                return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+                            }
+                            allHits.clear();
+                            allHits.shrink_to_fit();
+                        } else {
+                            sortKeys.resize(totalMatched);
+                            const bool needRunHistory =
+                                (sortField == ViewportSortField::RunCount) ||
+                                (sortField == ViewportSortField::Relevance && !isEmptyBrowse);
+                            tools3000::service::db::RunHistorySnapshot runSnap;
+                            std::unordered_set<std::wstring> runBasenames;
+                            if (needRunHistory) {
+                                runSnap = tools3000::service::db::RunHistoryManager::instance().captureSnapshot();
+                                runBasenames = tools3000::service::viewport::buildRunHistoryBasenamesLower(runSnap);
+                            }
+
+                            for (size_t vi = 0; vi < activeVolumes.size(); ++vi) {
+                                if (vpCancelled()) {
+                                    return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+                                }
+                                const auto [bIdx, eIdx] = volumeSpans[vi];
+                                if (bIdx < eIdx) {
+                                    activeVolumes[vi]->ExtractViewportSortKeys(
+                                        allHits,
+                                        bIdx,
+                                        eIdx,
+                                        sortField,
+                                        isEmptyBrowse,
+                                        needRunHistory ? &runSnap : nullptr,
+                                        needRunHistory ? &runBasenames : nullptr,
+                                        sortKeys,
+                                        vpCancelled,
+                                        vpFolderFileOrder);
+                                }
+                            }
+
+                            // 排序键已全部提取完毕，立即释放 ViewportSlotHit 降低 2,000 万行内存峰值
+                            allHits.clear();
+                            allHits.shrink_to_fit();
+
+                            if (!tools3000::service::viewport::sortViewportKeysParallel(
+                                    sortKeys, sortField, sortAsc, isEmptyBrowse, vpCancelled)) {
+                                return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+                            }
                         }
 
                         if (vpMaxResults > 0 && sortKeys.size() > vpMaxResults) {
@@ -2562,6 +2432,10 @@ nlohmann::json ProcessSearchQuery(
                         {"cancelled", false},
                         {"results", std::move(arr)}
                     };
+                    if (vpDuplicateMode != SearchDuplicateMode::None) {
+                        vpResp["duplicateMode"] = (vpDuplicateMode == SearchDuplicateMode::FileSize) ? "size" : "name";
+                        vpResp["duplicateGroups"] = vpDuplicateGroups;
+                    }
                     if (!vpIndexingDrives.empty()) {
                         vpResp["partialIndex"] = true;
                         vpResp["indexingDrives"] = tools3000::service::volume_policy::drivesToJsonArray(vpIndexingDrives);
@@ -2895,6 +2769,22 @@ nlohmann::json ProcessSearchQuery(
         const SearchExpression& activeExpr = (queryStr == wQuery)
             ? expr
             : fallbackExpr.emplace(SearchExpression::parse(queryStr, parseOpts));
+
+        if (activeExpr.hasDuplicateFilter()) {
+            return tools3000::service::runCrossVolumeDuplicateSearch(
+                activeParsers,
+                queryStr,
+                activeExpr,
+                excludeOpts,
+                parseOpts,
+                isCancelled,
+                maxCount,
+                authSession.isAdmin,
+                [&authSession](const std::wstring& fullPath) {
+                    return tools3000::service::pipe_auth::isPathAllowedForClient(fullPath, authSession);
+                },
+                normalizeCandidatePathKey);
+        }
 
         std::vector<std::vector<SearchResult>> perVolumeResults(activeParsers.size());
         // 每个卷的 `MftParser::Search` 内部已在叶级满血调用 `QueryThreadPool::parallelFor` 并行扫描全部分片，
@@ -3803,11 +3693,12 @@ void PipeWorkerThread(
 ) {
     namespace frame = tools3000::service::pipe;
 
+    try {
     OverlappedIoTransfer transfer;
     HANDLE connectEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     struct EventGuard {
         HANDLE h;
-        ~EventGuard() { if (h) CloseHandle(h); }
+        ~EventGuard() noexcept { if (h) CloseHandle(h); }
     } connectGuard{connectEvent};
 
     while (g_IsRunning.load()) {
@@ -3848,6 +3739,7 @@ void PipeWorkerThread(
             tools3000::service::pipe_auth::PipeClientAuthSession authSession;
 
             while (g_IsRunning.load()) {
+                try {
                 char header[frame::HeaderSize] = {};
                 if (!transfer.readExact(hPipe, header, sizeof(header), 60000)) break;
 
@@ -3903,7 +3795,10 @@ void PipeWorkerThread(
                     StringToWString(request),
                     authSession
                 );
-                const std::string response = responseJson.dump();
+                // 强制使用 UTF-8 replace 容错序列化，杜绝损坏文档内容片段或孤立 UTF-16 代理项触发
+                // `nlohmann::json::type_error` 逃逸 `std::thread` 导致 `ucrtbase.dll 0xc0000409 (BEX64)`！
+                const std::string response = responseJson.dump(
+                    -1, ' ', false, nlohmann::json::error_handler_t::replace);
                 if (!frame::fitsInFrame(response.size())) {
                     spdlog::error("Pipe: response exceeds single-frame limit ({} bytes), disconnecting client", response.size());
                     break;
@@ -3913,12 +3808,30 @@ void PipeWorkerThread(
                     frame::encodeFrameHeader(static_cast<uint32_t>(response.size()));
                 if (!transfer.writeExact(hPipe, responseHeader.data(), responseHeader.size(), 10000)) break;
                 if (!transfer.writeExact(hPipe, response.data(), response.size(), 30000)) break;
+                } catch (const std::exception& e) {
+                    spdlog::error("Pipe worker caught exception while processing request: {}", e.what());
+                    const std::string errBody =
+                        R"({"results":[],"available":true,"error":"internal search request error"})";
+                    const auto errHeader =
+                        frame::encodeFrameHeader(static_cast<uint32_t>(errBody.size()));
+                    (void)transfer.writeExact(hPipe, errHeader.data(), errHeader.size(), 2000);
+                    (void)transfer.writeExact(hPipe, errBody.data(), errBody.size(), 2000);
+                    break;
+                } catch (...) {
+                    spdlog::error("Pipe worker caught unknown exception while processing request");
+                    break;
+                }
             }
         }
 
         CancelIo(hPipe);
         DisconnectNamedPipe(hPipe);
         CloseHandle(hPipe);
+    }
+    } catch (const std::exception& e) {
+        spdlog::error("PipeWorkerThread terminated on exception: {}", e.what());
+    } catch (...) {
+        spdlog::error("PipeWorkerThread terminated on unknown exception");
     }
 }
 
@@ -3928,6 +3841,25 @@ void IPCServerThread() {
     // Build restricted DACL + Medium Mandatory Integrity Label (`S:(ML;;NW;;;ME)`) before creating pipes.
     PSECURITY_DESCRIPTOR pipeDescriptor = nullptr;
     SECURITY_ATTRIBUTES pipeSecurity{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
+    PSECURITY_DESCRIPTOR compatPipeDescriptor = nullptr;
+    SECURITY_ATTRIBUTES compatPipeSecurity{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
+
+    struct DescriptorCleanupGuard {
+        PSECURITY_DESCRIPTOR& mainDesc;
+        PSECURITY_DESCRIPTOR& compatDesc;
+        ~DescriptorCleanupGuard() noexcept {
+            if (compatDesc) {
+                LocalFree(compatDesc);
+                compatDesc = nullptr;
+            }
+            if (mainDesc) {
+                LocalFree(mainDesc);
+                mainDesc = nullptr;
+            }
+        }
+    } descriptorGuard{pipeDescriptor, compatPipeDescriptor};
+
+    try {
     const std::optional<std::wstring> securitySddl = g_UseKernelServicePipeSddl
         ? std::optional<std::wstring>(tools3000::service::pipe_endpoint::makeKernelServiceSecurityDescriptor())
         : tools3000::service::pipe_endpoint::makeSecurityDescriptor(g_SearchClientSid);
@@ -3941,8 +3873,6 @@ void IPCServerThread() {
     }
     pipeSecurity.lpSecurityDescriptor = pipeDescriptor;
 
-    PSECURITY_DESCRIPTOR compatPipeDescriptor = nullptr;
-    SECURITY_ATTRIBUTES compatPipeSecurity{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
     if (!g_CompatTokenPipeName.empty() && !g_CompatTokenClientSid.empty()) {
         const auto compatSddl =
             tools3000::service::pipe_endpoint::makeSecurityDescriptor(g_CompatTokenClientSid);
@@ -3958,8 +3888,33 @@ void IPCServerThread() {
     const size_t compatPipeWorkerCount = (compatPipeDescriptor != nullptr)
         ? tools3000::service::lifecycle::kCompatPipeWorkerCount
         : 0u;
-    std::vector<std::thread> pipeWorkers;
-    pipeWorkers.reserve(mainPipeWorkerCount + compatPipeWorkerCount);
+    tools3000::service::lifecycle::ScopedThreadVectorGuard pipeWorkers(mainPipeWorkerCount + compatPipeWorkerCount);
+    tools3000::service::lifecycle::ScopedThreadVectorGuard indexThreads;
+    tools3000::service::lifecycle::ScopedThreadGuard hotplugThread;
+    tools3000::service::lifecycle::ScopedThreadGuard memoryWatchdogThread;
+
+    // 逆序栈展开兜底守卫：若后续初始化或运行期抛出任何异常，先通知所有线程退出再由上述 RAII 守卫安全 join，
+    // 绝不因 `joinable()` 的 `std::thread` 析构触发 `std::terminate()` (`0xc0000409`)。
+    struct IpcAbnormalExitGuard {
+        bool normalShutdown = false;
+        ~IpcAbnormalExitGuard() noexcept {
+            if (!normalShutdown) {
+                g_IsRunning.store(false, std::memory_order_release);
+                g_QueryConcurrencyGate.notifyAll();
+                if (g_ServiceStopEvent != INVALID_HANDLE_VALUE && g_ServiceStopEvent != nullptr) {
+                    SetEvent(g_ServiceStopEvent);
+                }
+                if (HWND hotplugHwnd = g_HotplugWindow.exchange(nullptr, std::memory_order_acq_rel)) {
+                    PostMessageW(hotplugHwnd, WM_CLOSE, 0, 0);
+                }
+                try {
+                    stopBackgroundJobs();
+                } catch (...) {
+                }
+            }
+        }
+    } abnormalExitGuard;
+
     for (size_t i = 0; i < mainPipeWorkerCount; ++i) {
         pipeWorkers.emplace_back(
             PipeWorkerThread,
@@ -3992,6 +3947,7 @@ void IPCServerThread() {
                  WStringToString(tools3000::service::db::DatabaseManager::instance().getDbPath()));
 
     g_AcceptBackgroundJobs.store(true, std::memory_order_release);
+    g_DynamicWorkers.setAccepting(true);
 
     // 扫描全部本地固定卷（传统盘符卷 + 无盘符目录挂载卷，统一由 VolumeMountPolicy 按 Everything 1.5 去重策略发现）
     g_KnownDriveMask.store(GetLogicalDrives(), std::memory_order_release);
@@ -4032,33 +3988,43 @@ void IPCServerThread() {
         rawParsers, &needsV3Upgrade, &deltaSidecarLoaded);
     const auto loadElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - loadStart).count();
-    std::vector<std::thread> indexThreads;
 
     auto launchGroupedInitialScans = [&indexThreads](const std::vector<std::shared_ptr<MftParser>>& toScan, const char* tag) {
         const auto diskGroups = groupVolumesByPhysicalDisk(toScan);
         for (const auto& group : diskGroups) {
             g_InitialIndexWorkers.fetch_add(1, std::memory_order_relaxed);
-            indexThreads.emplace_back([group, tag]() {
-                ScopedBackgroundIoMode bgIo(
-                    tools3000::service::ServiceStoragePolicy::shouldUseBackgroundIoForVolumeScan(
-                        groupContainsRotationalDisk(group)));
-                for (const auto& pShared : group) {
-                    if (!pShared || !g_IsRunning.load(std::memory_order_acquire)) break;
-                    const std::string volKey = pShared->getVolumeKey();
-                    try {
-                        pShared->EnumerateFiles();
-                        if (g_IsRunning.load(std::memory_order_acquire) && !pShared->isVolumeRemoved()) {
-                            pShared->StartListening();
+            try {
+                indexThreads.emplace_back([group, tag]() noexcept {
+                    struct ScopedInitCountGuard {
+                        ~ScopedInitCountGuard() noexcept {
+                            g_InitialIndexWorkers.fetch_sub(1, std::memory_order_release);
                         }
-                        spdlog::info("Indexed volume {} ({})", volKey, tag);
-                    } catch (const std::exception& e) {
-                        spdlog::error("Initial indexing failed on volume {}: {}", volKey, e.what());
+                    } initCountGuard;
+                    try {
+                        ScopedBackgroundIoMode bgIo(
+                            tools3000::service::ServiceStoragePolicy::shouldUseBackgroundIoForVolumeScan(
+                                groupContainsRotationalDisk(group)));
+                        for (const auto& pShared : group) {
+                            if (!pShared || !g_IsRunning.load(std::memory_order_acquire)) break;
+                            const std::string volKey = pShared->getVolumeKey();
+                            try {
+                                pShared->EnumerateFiles();
+                                if (g_IsRunning.load(std::memory_order_acquire) && !pShared->isVolumeRemoved()) {
+                                    pShared->StartListening();
+                                }
+                                spdlog::info("Indexed volume {} ({})", volKey, tag);
+                            } catch (const std::exception& e) {
+                                spdlog::error("Initial indexing failed on volume {}: {}", volKey, e.what());
+                            } catch (...) {
+                                spdlog::error("Initial indexing failed on volume {} with unknown exception", volKey);
+                            }
+                        }
                     } catch (...) {
-                        spdlog::error("Initial indexing failed on volume {} with unknown exception", volKey);
                     }
-                }
+                });
+            } catch (...) {
                 g_InitialIndexWorkers.fetch_sub(1, std::memory_order_release);
-            });
+            }
         }
     };
 
@@ -4092,32 +4058,20 @@ void IPCServerThread() {
     markUserActivity();
     g_SearchIndexReady.store(true, std::memory_order_release);
 
-    std::thread hotplugThread(DeviceHotplugWatcherThread);
-    std::thread memoryWatchdogThread(MemoryPolicyWatchdogThread);
+    hotplugThread = tools3000::service::lifecycle::ScopedThreadGuard(DeviceHotplugWatcherThread);
+    memoryWatchdogThread = tools3000::service::lifecycle::ScopedThreadGuard(MemoryPolicyWatchdogThread);
 
-    for (auto& w : pipeWorkers) {
-        if (w.joinable()) w.join();
-    }
+    pipeWorkers.joinAll();
     g_SearchIndexReady.store(false, std::memory_order_release);
     g_ParsersAssembled.store(false, std::memory_order_release);
     g_VolumeNotifyRegistry.unregisterAll();
-    if (memoryWatchdogThread.joinable()) {
-        memoryWatchdogThread.join();
-    }
+    memoryWatchdogThread.join();
     if (HWND hotplugHwnd = g_HotplugWindow.exchange(nullptr, std::memory_order_acq_rel)) {
         PostMessageW(hotplugHwnd, WM_CLOSE, 0, 0);
     }
-    if (hotplugThread.joinable()) {
-        hotplugThread.join();
-    }
-    if (g_PipePokeJob.joinable()) {
-        g_PipePokeJob.request_stop();
-        g_PipePokeJob.join();
-    }
+    hotplugThread.join();
     stopBackgroundJobs();
-    for (auto& t : indexThreads) {
-        if (t.joinable()) t.join();
-    }
+    indexThreads.joinAll();
     std::vector<std::shared_ptr<MftParser>> remainingParsers;
     {
         std::unique_lock<std::shared_mutex> lock(g_ParsersMutex);
@@ -4125,13 +4079,51 @@ void IPCServerThread() {
         g_MftParsers.clear();
     }
     for (auto& parser : remainingParsers) {
-        if (parser) parser->StopListening();
+        if (parser) {
+            try {
+                parser->StopListening();
+            } catch (...) {
+            }
+        }
+    }
+    // 在进程进入静态析构期前显式收口历史刷盘线程与异步目录刷新线程，彻底杜绝退出期 join 竞态
+    try {
+        tools3000::service::db::RunHistoryManager::instance().flush();
+        tools3000::service::db::SearchHistoryManager::instance().save();
+    } catch (...) {
     }
     tools3000::service::launcher::AppsFolderCatalog::instance().shutdown();
     tools3000::service::QueryThreadPool::instance().shutdown();
-    if (compatPipeDescriptor) LocalFree(compatPipeDescriptor);
-    if (pipeDescriptor) LocalFree(pipeDescriptor);
+    stopBackgroundJobs();
+    abnormalExitGuard.normalShutdown = true;
     spdlog::info("IPC Server Thread stopped.");
+    } catch (const std::exception& e) {
+        spdlog::error("IPCServerThread terminated on exception: {}", e.what());
+        g_IsRunning.store(false, std::memory_order_release);
+        if (g_ServiceStopEvent != INVALID_HANDLE_VALUE && g_ServiceStopEvent != nullptr) {
+            SetEvent(g_ServiceStopEvent);
+        }
+        try {
+            tools3000::service::db::RunHistoryManager::instance().flush();
+            tools3000::service::db::SearchHistoryManager::instance().save();
+        } catch (...) {
+        }
+        tools3000::service::launcher::AppsFolderCatalog::instance().shutdown();
+        tools3000::service::QueryThreadPool::instance().shutdown();
+    } catch (...) {
+        spdlog::error("IPCServerThread terminated on unknown exception");
+        g_IsRunning.store(false, std::memory_order_release);
+        if (g_ServiceStopEvent != INVALID_HANDLE_VALUE && g_ServiceStopEvent != nullptr) {
+            SetEvent(g_ServiceStopEvent);
+        }
+        try {
+            tools3000::service::db::RunHistoryManager::instance().flush();
+            tools3000::service::db::SearchHistoryManager::instance().save();
+        } catch (...) {
+        }
+        tools3000::service::launcher::AppsFolderCatalog::instance().shutdown();
+        tools3000::service::QueryThreadPool::instance().shutdown();
+    }
 }
 
 // --------------------------------------------------------------------------------------
@@ -4264,19 +4256,24 @@ void WINAPI ServiceMain(DWORD argc, LPTSTR *argv) {
 
     spdlog::info("Service started successfully.");
     g_IsRunning = true;
-    
-    // Start IPC Thread
-    std::thread ipcThread(IPCServerThread);
 
-    // Wait for stop event
-    WaitForSingleObject(g_ServiceStopEvent, INFINITE);
+    // Start IPC Thread under RAII guard so any exception or early exit cleanly stops & joins it.
+    {
+        tools3000::service::lifecycle::ScopedThreadGuard ipcThread(IPCServerThread);
 
-    // 在销毁内存解析器前落盘最新 USN 增量快照（由一次性原子标志防重复写盘），
-    // 确保快速启动关机 / 注销 / 系统重启后下次按需启动搜索服务时秒级恢复、无需重扫全盘。
-    flushHistoryAndSaveSnapshotIfNeeded(false);
+        // Wait for stop event
+        WaitForSingleObject(g_ServiceStopEvent, INFINITE);
 
-    RequestServiceShutdown();
-    if (ipcThread.joinable()) ipcThread.join();
+        // 在销毁内存解析器前落盘最新 USN 增量快照（由一次性原子标志防重复写盘），
+        // 确保快速启动关机 / 注销 / 系统重启后下次按需启动搜索服务时秒级恢复、无需重扫全盘。
+        try {
+            flushHistoryAndSaveSnapshotIfNeeded(false);
+        } catch (...) {
+        }
+
+        RequestServiceShutdown();
+        ipcThread.join();
+    }
 
     CloseHandle(g_ServiceStopEvent);
     g_ServiceStopEvent = INVALID_HANDLE_VALUE;
@@ -4293,60 +4290,10 @@ void WINAPI ServiceMain(DWORD argc, LPTSTR *argv) {
     disarmServiceShutdownHardWatchdog();
 }
 
-// 索引持有 USN 日志游标与内存索引，多开会导致重复扫描和不一致。互斥量在进程
-// 退出时由内核释放，因此崩溃不会留下永久阻塞；创建失败则必须安全失败，不能放行
-// 第二个服务实例。
-enum class SingleInstanceLockResult {
-    Acquired,
-    AlreadyRunning,
-    Failed,
-};
+using tools3000::service::runtime_support::SingleInstanceLockResult;
 
 static SingleInstanceLockResult AcquireSingleInstanceLock() {
-    static HANDLE lock = nullptr;
-
-    // Isolated portable harness mode (`--portable-isolated`) uses a per-token mutex so
-    // isolated lifecycle verification harnesses can coexist with an installed SCM service.
-    bool isolatedPortable = false;
-    std::wstring isolatedToken;
-    int wideArgc = 0;
-    LPWSTR* wideArgv = CommandLineToArgvW(GetCommandLineW(), &wideArgc);
-    if (wideArgv) {
-        for (int i = 1; i < wideArgc; ++i) {
-            const std::wstring_view arg = wideArgv[i] ? wideArgv[i] : L"";
-            constexpr std::wstring_view tokenPrefix = L"--pipe-token=";
-            if (arg == L"--portable-isolated") {
-                isolatedPortable = true;
-            } else if (arg.starts_with(tokenPrefix)) {
-                isolatedToken = std::wstring(arg.substr(tokenPrefix.size()));
-            }
-        }
-        LocalFree(wideArgv);
-    }
-
-    if (isolatedPortable && !isolatedToken.empty()) {
-        const std::wstring mutexName = L"Local\\Tools3000_Service_Instance_" + isolatedToken;
-        lock = CreateMutexW(nullptr, TRUE, mutexName.c_str());
-    } else {
-        // Primary cross-session singleton lock (`HIGH-10`): `Global\Tools3000_Service_Instance`.
-        // Gracefully falls back to `Local\Tools3000_Service_Instance` on `ERROR_ACCESS_DENIED`
-        // for unprivileged debug/portable runs.
-        lock = CreateMutexW(nullptr, TRUE, L"Global\\Tools3000_Service_Instance");
-        if (!lock && GetLastError() == ERROR_ACCESS_DENIED) {
-            lock = CreateMutexW(nullptr, TRUE, L"Local\\Tools3000_Service_Instance");
-        }
-    }
-
-    if (!lock) {
-        spdlog::error("Unable to acquire search-service singleton mutex: {}", GetLastError());
-        return SingleInstanceLockResult::Failed;
-    }
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        CloseHandle(lock);
-        lock = nullptr;
-        return SingleInstanceLockResult::AlreadyRunning;
-    }
-    return SingleInstanceLockResult::Acquired;
+    return tools3000::service::runtime_support::acquireServiceSingleInstanceLock();
 }
 
 int main(int argc, char** argv) {
@@ -4369,12 +4316,17 @@ int main(int argc, char** argv) {
         SetConsoleCtrlHandler(StandaloneConsoleCtrlHandler, TRUE);
         g_ServiceStopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
         g_IsRunning = true;
-        std::thread ipcThread(IPCServerThread);
-        std::cout << "Press ENTER to stop..." << std::endl;
-        std::cin.get();
-        flushHistoryAndSaveSnapshotIfNeeded(false);
-        RequestServiceShutdown();
-        if (ipcThread.joinable()) ipcThread.join();
+        {
+            tools3000::service::lifecycle::ScopedThreadGuard ipcThread(IPCServerThread);
+            std::cout << "Press ENTER to stop..." << std::endl;
+            std::cin.get();
+            try {
+                flushHistoryAndSaveSnapshotIfNeeded(false);
+            } catch (...) {
+            }
+            RequestServiceShutdown();
+            ipcThread.join();
+        }
         SetConsoleCtrlHandler(StandaloneConsoleCtrlHandler, FALSE);
         CloseHandle(g_ServiceStopEvent);
         g_ServiceStopEvent = INVALID_HANDLE_VALUE;

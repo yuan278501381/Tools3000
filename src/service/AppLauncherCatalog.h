@@ -389,7 +389,7 @@ public:
         return s_catalog;
     }
 
-    ~AppsFolderCatalog() {
+    ~AppsFolderCatalog() noexcept {
         shutdown();
     }
 
@@ -399,11 +399,12 @@ public:
         m_sessions.shrink_to_fit();
     }
 
-    void shutdown() {
+    void shutdown() noexcept {
         m_shuttingDown.store(true, std::memory_order_release);
         std::vector<std::thread> workersToJoin;
-        {
+        try {
             std::lock_guard<std::mutex> lock(m_mutex);
+            workersToJoin.reserve(m_refreshWorkers.size());
             for (auto& w : m_refreshWorkers) {
                 if (w.thread.joinable()) {
                     workersToJoin.push_back(std::move(w.thread));
@@ -412,11 +413,10 @@ public:
             m_refreshWorkers.clear();
             m_sessions.clear();
             m_sessions.shrink_to_fit();
+        } catch (...) {
         }
         for (auto& t : workersToJoin) {
-            if (t.joinable()) {
-                t.join();
-            }
+            joinThreadSafe(t);
         }
     }
 
@@ -428,17 +428,22 @@ public:
         const std::wstring key = clientSid.empty() ? L"__default__" : std::wstring(clientSid);
         const auto now = std::chrono::steady_clock::now();
 
+        std::vector<CachedAppEntry> freshHit;
         std::vector<CachedAppEntry> staleEntries;
+        std::vector<std::thread> finishedToJoin;
+        bool hasFresh = false;
         bool hasStale = false;
         bool shouldTriggerAsyncRefresh = false;
 
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            reapFinishedWorkersLocked();
+            collectFinishedWorkersLocked(finishedToJoin);
             for (auto& session : m_sessions) {
                 if (session.sidKey == key) {
                     if ((now - session.capturedAt) < kCacheTtl) {
-                        return session.entries;
+                        freshHit = session.entries;
+                        hasFresh = true;
+                        break;
                     }
                     staleEntries = session.entries;
                     hasStale = true;
@@ -449,6 +454,12 @@ public:
                     break;
                 }
             }
+        }
+        for (auto& t : finishedToJoin) {
+            joinThreadSafe(t);
+        }
+        if (hasFresh) {
+            return freshHit;
         }
 
         if (hasStale) {
@@ -552,11 +563,31 @@ private:
         std::thread thread;
     };
 
-    void reapFinishedWorkersLocked() {
+    static void joinThreadSafe(std::thread& t) noexcept {
+        if (!t.joinable()) {
+            return;
+        }
+        try {
+            if (t.get_id() == std::this_thread::get_id()) {
+                t.detach();
+            } else {
+                t.join();
+            }
+        } catch (...) {
+            try {
+                if (t.joinable()) {
+                    t.detach();
+                }
+            } catch (...) {
+            }
+        }
+    }
+
+    void collectFinishedWorkersLocked(std::vector<std::thread>& outFinished) {
         for (auto it = m_refreshWorkers.begin(); it != m_refreshWorkers.end();) {
-            if (it->done && it->done->load(std::memory_order_acquire)) {
+            if (!it->done || it->done->load(std::memory_order_acquire)) {
                 if (it->thread.joinable()) {
-                    it->thread.join();
+                    outFinished.push_back(std::move(it->thread));
                 }
                 it = m_refreshWorkers.erase(it);
             } else {
@@ -623,39 +654,63 @@ private:
         }
 
         auto doneFlag = std::make_shared<std::atomic<bool>>(false);
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_shuttingDown.load(std::memory_order_acquire)) {
-            if (dupToken) CloseHandle(dupToken);
-            for (auto& session : m_sessions) {
-                if (session.sidKey == key) {
-                    session.refreshing = false;
-                    break;
+        std::vector<std::thread> finishedToJoin;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            collectFinishedWorkersLocked(finishedToJoin);
+            if (m_shuttingDown.load(std::memory_order_acquire)) {
+                if (dupToken) CloseHandle(dupToken);
+                for (auto& session : m_sessions) {
+                    if (session.sidKey == key) {
+                        session.refreshing = false;
+                        break;
+                    }
                 }
-            }
-            return;
-        }
-        reapFinishedWorkersLocked();
-        m_refreshWorkers.push_back(RefreshWorker{
-            doneFlag,
-            std::thread([this, key, dupToken, isSameUserProcessSid, clientSid = std::move(clientSid), doneFlag]() {
-                struct TokenGuard {
-                    HANDLE h;
-                    ~TokenGuard() { if (h) CloseHandle(h); }
-                } tokenGuard{dupToken};
+            } else {
                 try {
-                    if (!m_shuttingDown.load(std::memory_order_acquire)) {
-                        std::vector<CachedAppEntry> fresh = enumerateFromShell(
-                            dupToken, isSameUserProcessSid, clientSid);
-                        if (!m_shuttingDown.load(std::memory_order_acquire)) {
-                            storeSessionSnapshot(key, fresh);
+                    // 先扩容再创建线程，防止 push_back 抛 bad_alloc 导致已启动临时 std::thread 析构触发 std::terminate
+                    m_refreshWorkers.reserve(m_refreshWorkers.size() + 1u);
+                    std::thread worker([this, key, dupToken, isSameUserProcessSid,
+                                        clientSid = std::move(clientSid), doneFlag]() noexcept {
+                        struct TokenGuard {
+                            HANDLE h;
+                            ~TokenGuard() noexcept { if (h) CloseHandle(h); }
+                        } tokenGuard{dupToken};
+                        try {
+                            if (!m_shuttingDown.load(std::memory_order_acquire)) {
+                                std::vector<CachedAppEntry> fresh = enumerateFromShell(
+                                    dupToken, isSameUserProcessSid, clientSid);
+                                if (!m_shuttingDown.load(std::memory_order_acquire)) {
+                                    storeSessionSnapshot(key, fresh);
+                                } else {
+                                    clearRefreshingFlag(key);
+                                }
+                            } else {
+                                clearRefreshingFlag(key);
+                            }
+                        } catch (...) {
+                            try {
+                                clearRefreshingFlag(key);
+                            } catch (...) {
+                            }
+                        }
+                        doneFlag->store(true, std::memory_order_release);
+                    });
+                    m_refreshWorkers.push_back(RefreshWorker{std::move(doneFlag), std::move(worker)});
+                } catch (...) {
+                    if (dupToken) CloseHandle(dupToken);
+                    for (auto& session : m_sessions) {
+                        if (session.sidKey == key) {
+                            session.refreshing = false;
+                            break;
                         }
                     }
-                } catch (...) {
-                    clearRefreshingFlag(key);
                 }
-                doneFlag->store(true, std::memory_order_release);
-            })
-        });
+            }
+        }
+        for (auto& t : finishedToJoin) {
+            joinThreadSafe(t);
+        }
     }
 
     static std::vector<CachedAppEntry> enumerateFromShell(

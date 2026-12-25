@@ -5,6 +5,7 @@
 #include "core/hotkey/KeyTranslator.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/ModifierDoubleTapDetector.h"
+#include "core/stats/KeyPressRepeatFilter.h"
 
 #include <windows.h>
 #include <atomic>
@@ -284,6 +285,9 @@ public:
     void setScreenAnnotatorDrawing(bool drawing) noexcept;
     bool isScreenAnnotatorDrawing() const noexcept;
 
+    /// 重置按键统计去连发位图（用于关闭键鼠统计、锁屏/休眠或紧急状态复位，防卡键丢计数）
+    void resetStatsRepeatFilter() noexcept;
+
     /// 受控自动化测试按键注入入口（严格仅在 TOOLS3000_ALLOW_INJECTED_KEYBOARD=1 时生效，供无活动输入桌面的后台 CI 会话驱动完整回显管线）
     bool injectTestKeyEvent(DWORD vkCode, UINT scanCode, bool isKeyUp, DWORD flags = LLKHF_INJECTED);
 
@@ -449,6 +453,7 @@ private:
     std::unordered_set<DWORD> m_pressedHookVks;
     std::unordered_map<DWORD, uint64_t> m_pressedHookVkTickMs;
     mutable std::mutex m_hookHotkeyMutex;
+    KeyPressRepeatFilter m_statsRepeatFilter;
 };
 
 } // namespace tools3000::core

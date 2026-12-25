@@ -378,17 +378,19 @@ bool BrowserBookmarkIndex::shouldMixBookmarksInGeneralQuery(std::string_view raw
     }
 
     // 排除所有显式文件搜索操作符与专用前缀，做到 100% 零语法冲突
-    static constexpr std::array<std::string_view, 45> kFileOps = {
+    static constexpr std::array<std::string_view, 50> kFileOps = {
         "content:", "c:", "ext:", "path:", "parent:", "p:", "file:", "folder:", "dir:",
         "size:", "dm:", "date:", "modified:", "dc:", "datecreated:", "regex:", "r:",
         "case:", "cs:", "exact:", "wfn:", "wholefilename:", "ww:", "wholeword:",
         "startwith:", "endwith:", "empty:", "len:", "depth:", "parents:",
+        "dupe:", "sizedupe:", "namedupe:", "size-dupe:", "name-dupe:",
         "app:", "cmd:", "bm:", "set:", "setting:", "settings:",
         "doc:", "pic:", "img:", "image:", "code:", "video:", "audio:", "archive:", "zip:"
     };
     const std::string low = toLowerAscii(trimmed);
-    static constexpr std::array<std::string_view, 8> kZhFileOps = {
-        "内容:", "后缀:", "大小:", "日期:", "修改日期:", "创建日期:", "路径:", "文件夹:"
+    static constexpr std::array<std::string_view, 10> kZhFileOps = {
+        "内容:", "后缀:", "大小:", "日期:", "修改日期:", "创建日期:", "路径:", "文件夹:",
+        "重复:", "同大小:"
     };
     for (const auto& zop : kZhFileOps) {
         if (low.find(zop) != std::string::npos) return false;

@@ -48,6 +48,12 @@ struct FileRecordInit {
     uint64_t lastWriteTime = 0;
 };
 
+enum class SearchDuplicateMode : uint8_t {
+    None = 0,
+    FileName = 1,  // dupe:, namedupe:, 重复:（按文件名不区分大小写判重，自动排除文件夹）
+    FileSize = 2,  // sizedupe:, size-dupe:, 同大小:（按精确字节大小 > 0 判重，自动排除文件夹与 0 字节文件）
+};
+
 enum class SearchFilterType {
     None,
     FileOnly,      // file:, 文件:
@@ -143,10 +149,13 @@ public:
         const SearchParseOptions& options = {}
     );
 
-    bool isEmpty() const { return m_orGroups.empty(); }
+    bool isEmpty() const { return m_orGroups.empty() && m_duplicateMode == SearchDuplicateMode::None; }
     bool requiresFullPath() const { return m_requiresFullPath; }
+    bool needsMetadata() const noexcept { return m_needsMetadata; }
     bool hasContentFilter() const { return m_hasContentFilter; }
     bool hasRegexClause() const noexcept { return m_hasRegexClause; }
+    SearchDuplicateMode duplicateMode() const noexcept { return m_duplicateMode; }
+    bool hasDuplicateFilter() const noexcept { return m_duplicateMode != SearchDuplicateMode::None; }
     bool isPinyinEnabled() const { return m_pinyinEnabled; }
     bool isCaseSensitive() const { return m_caseSensitive; }
     const std::wstring& getContentQuery() const { return m_contentQuery; }
@@ -226,8 +235,10 @@ private:
     std::vector<SearchOrGroup> m_orGroups;
     std::vector<DirSegmentPredicate> m_slashDirPredicates;
     bool m_requiresFullPath = false;
+    bool m_needsMetadata = false;
     bool m_hasContentFilter = false;
     bool m_hasRegexClause = false;
+    SearchDuplicateMode m_duplicateMode = SearchDuplicateMode::None;
     bool m_hasPureExtensionGroup = false;
     bool m_hasFolderOnlyFilter = false;
     bool m_isAsciiQuery = false;

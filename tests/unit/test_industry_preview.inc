@@ -691,3 +691,677 @@ TEST(IndustryPreviewTest, DecodesPsbVersion2Cmyk16BitAndShellThumbnailZeroGdiLea
 
     std::filesystem::remove_all(tempDir, ec);
 }
+
+#include "ui/QuickLookOfficePdfWorker.h"
+
+namespace industry_preview_test {
+
+void appendLe64(std::vector<uint8_t>& buf, uint64_t v) {
+    for (int i = 0; i < 8; ++i) {
+        buf.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFFu));
+    }
+}
+
+void writeZip64Archive(
+    const std::filesystem::path& zipPath,
+    const std::vector<std::pair<std::string, std::vector<uint8_t>>>& entries) {
+    struct CdRec {
+        std::string name;
+        uint32_t crc;
+        uint64_t compLen;
+        uint64_t uncompLen;
+        uint64_t localOff;
+    };
+    std::vector<uint8_t> out;
+    std::vector<CdRec> cds;
+
+    for (const auto& [name, data] : entries) {
+        const uint64_t localOff = out.size();
+        const uint32_t crc = static_cast<uint32_t>(
+            crc32(0L, data.data(), static_cast<uInt>(data.size())));
+
+        std::vector<uint8_t> compBuf(data.size() + 64u);
+        z_stream zs{};
+        deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
+        zs.next_in = const_cast<Bytef*>(data.data());
+        zs.avail_in = static_cast<uInt>(data.size());
+        zs.next_out = compBuf.data();
+        zs.avail_out = static_cast<uInt>(compBuf.size());
+        deflate(&zs, Z_FINISH);
+        const uint64_t compLen = zs.total_out;
+        deflateEnd(&zs);
+
+        appendLe32(out, 0x04034b50u);
+        appendLe16(out, 45u); // Version needed 4.5 (ZIP64)
+        appendLe16(out, 0u);
+        appendLe16(out, 8u);
+        appendLe16(out, 0u);
+        appendLe16(out, 0u);
+        appendLe32(out, crc);
+        appendLe32(out, 0xFFFFFFFFu); // ZIP64 sentinel in local header
+        appendLe32(out, 0xFFFFFFFFu);
+        appendLe16(out, static_cast<uint16_t>(name.size()));
+        appendLe16(out, 20u); // Extra field: 4B hdr + 16B sizes
+        out.insert(out.end(), name.begin(), name.end());
+        appendLe16(out, 0x0001u);
+        appendLe16(out, 16u);
+        appendLe64(out, static_cast<uint64_t>(data.size()));
+        appendLe64(out, compLen);
+        out.insert(out.end(), compBuf.begin(), compBuf.begin() + static_cast<std::ptrdiff_t>(compLen));
+
+        cds.push_back({name, crc, compLen, static_cast<uint64_t>(data.size()), localOff});
+    }
+
+    const uint64_t cdOff = out.size();
+    for (const auto& c : cds) {
+        // ZIP64 Extra Field (0x0001): uncompressedSize -> compressedSize -> localHeaderOffset
+        std::vector<uint8_t> extra;
+        appendLe16(extra, 0x0001u);
+        appendLe16(extra, 24u);
+        appendLe64(extra, c.uncompLen);
+        appendLe64(extra, c.compLen);
+        appendLe64(extra, c.localOff);
+
+        appendLe32(out, 0x02014b50u);
+        appendLe16(out, 45u);
+        appendLe16(out, 45u);
+        appendLe16(out, 0u);
+        appendLe16(out, 8u);
+        appendLe16(out, 0u);
+        appendLe16(out, 0u);
+        appendLe32(out, c.crc);
+        appendLe32(out, 0xFFFFFFFFu); // Trigger ZIP64 Extra Field parse
+        appendLe32(out, 0xFFFFFFFFu);
+        appendLe16(out, static_cast<uint16_t>(c.name.size()));
+        appendLe16(out, static_cast<uint16_t>(extra.size()));
+        appendLe16(out, 0u);
+        appendLe16(out, 0u);
+        appendLe16(out, 0u);
+        appendLe32(out, 0u);
+        appendLe32(out, 0xFFFFFFFFu); // Trigger ZIP64 localHeaderOffset parse
+        out.insert(out.end(), c.name.begin(), c.name.end());
+        out.insert(out.end(), extra.begin(), extra.end());
+    }
+    const uint64_t cdLen = out.size() - cdOff;
+
+    // ZIP64 End of Central Directory Record (0x06064b50)
+    const uint64_t eocd64Off = out.size();
+    appendLe32(out, 0x06064b50u);
+    appendLe64(out, 44u);
+    appendLe16(out, 45u);
+    appendLe16(out, 45u);
+    appendLe32(out, 0u);
+    appendLe32(out, 0u);
+    appendLe64(out, static_cast<uint64_t>(cds.size()));
+    appendLe64(out, static_cast<uint64_t>(cds.size()));
+    appendLe64(out, cdLen);
+    appendLe64(out, cdOff);
+
+    // ZIP64 EOCD Locator (0x07064b50)
+    appendLe32(out, 0x07064b50u);
+    appendLe32(out, 0u);
+    appendLe64(out, eocd64Off);
+    appendLe32(out, 1u);
+
+    // Standard EOCD with ZIP64 sentinels
+    appendLe32(out, 0x06054b50u);
+    appendLe16(out, 0u);
+    appendLe16(out, 0u);
+    appendLe16(out, 0xFFFFu);
+    appendLe16(out, 0xFFFFu);
+    appendLe32(out, 0xFFFFFFFFu);
+    appendLe32(out, 0xFFFFFFFFu);
+    appendLe16(out, 0u);
+
+    writeAllBytes(zipPath, out.data(), out.size());
+}
+
+std::vector<uint8_t> makePptRecord(uint16_t recVer, uint16_t recInst, uint16_t recType, const std::vector<uint8_t>& body) {
+    std::vector<uint8_t> out;
+    out.reserve(8 + body.size());
+    const uint16_t verInst = static_cast<uint16_t>((recVer & 0x0Fu) | ((recInst & 0x0FFFu) << 4));
+    appendLe16(out, verInst);
+    appendLe16(out, recType);
+    appendLe32(out, static_cast<uint32_t>(body.size()));
+    out.insert(out.end(), body.begin(), body.end());
+    return out;
+}
+
+std::vector<uint8_t> makePptTextCharsAtom(const std::u16string& text) {
+    std::vector<uint8_t> body;
+    body.reserve(text.size() * 2);
+    for (char16_t ch : text) {
+        appendLe16(body, static_cast<uint16_t>(ch));
+    }
+    return makePptRecord(0x0u, 0x0u, 0x0FA0u, body);
+}
+
+std::vector<uint8_t> makePptTextBytesAtom(const std::string& asciiOrCp1252) {
+    std::vector<uint8_t> body(asciiOrCp1252.begin(), asciiOrCp1252.end());
+    return makePptRecord(0x0u, 0x0u, 0x0FA8u, body);
+}
+
+std::vector<uint8_t> makePptTextHeaderAtom(uint32_t textType) {
+    std::vector<uint8_t> body;
+    appendLe32(body, textType);
+    return makePptRecord(0x0u, 0x0u, 0x0F9Fu, body);
+}
+
+void writeDirEntry128(
+    uint8_t* dst,
+    const std::u16string& name,
+    uint8_t objType,
+    uint32_t startSec,
+    uint32_t sizeBytes) {
+    std::memset(dst, 0, 128);
+    const size_t chars = (std::min<size_t>)(name.size(), 31u);
+    for (size_t i = 0; i < chars; ++i) {
+        dst[i * 2] = static_cast<uint8_t>(name[i] & 0xFFu);
+        dst[i * 2 + 1] = static_cast<uint8_t>((name[i] >> 8) & 0xFFu);
+    }
+    const uint16_t nameByteLen = static_cast<uint16_t>((chars + 1u) * 2u);
+    dst[64] = static_cast<uint8_t>(nameByteLen & 0xFFu);
+    dst[65] = static_cast<uint8_t>((nameByteLen >> 8) & 0xFFu);
+    dst[66] = objType;
+    dst[67] = 1; // Black node
+    const uint32_t noStream = 0xFFFFFFFFu;
+    std::memcpy(dst + 68, &noStream, 4);
+    std::memcpy(dst + 72, &noStream, 4);
+    std::memcpy(dst + 76, &noStream, 4);
+    std::memcpy(dst + 116, &startSec, 4);
+    std::memcpy(dst + 120, &sizeBytes, 4);
+}
+
+std::vector<uint8_t> buildOle2CompoundFileV3(
+    const std::vector<std::pair<std::u16string, std::vector<uint8_t>>>& streams,
+    bool useMiniStreamForSmall = false) {
+    static constexpr size_t kSec = 512;
+    static constexpr size_t kMiniSec = 64;
+    static constexpr uint32_t kEndOfChain = 0xFFFFFFFEu;
+    static constexpr uint32_t kFreeSect = 0xFFFFFFFFu;
+    static constexpr uint32_t kFatSect = 0xFFFFFFFDu;
+
+    std::vector<std::vector<uint8_t>> sectors;
+    std::vector<uint32_t> fat;
+    auto allocChain = [&](const std::vector<uint8_t>& data) -> uint32_t {
+        if (data.empty()) return kEndOfChain;
+        const size_t nSec = (data.size() + kSec - 1) / kSec;
+        const uint32_t first = static_cast<uint32_t>(sectors.size());
+        for (size_t i = 0; i < nSec; ++i) {
+            std::vector<uint8_t> blk(kSec, 0);
+            const size_t off = i * kSec;
+            const size_t take = (std::min<size_t>)(kSec, data.size() - off);
+            std::memcpy(blk.data(), data.data() + off, take);
+            sectors.push_back(std::move(blk));
+            fat.push_back((i + 1 < nSec) ? static_cast<uint32_t>(first + i + 1) : kEndOfChain);
+        }
+        return first;
+    };
+
+    std::vector<uint8_t> miniStreamBytes;
+    std::vector<uint32_t> miniFat;
+    auto allocMiniChain = [&](const std::vector<uint8_t>& data) -> uint32_t {
+        if (data.empty()) return kEndOfChain;
+        const size_t nMini = (data.size() + kMiniSec - 1) / kMiniSec;
+        const uint32_t first = static_cast<uint32_t>(miniFat.size());
+        for (size_t i = 0; i < nMini; ++i) {
+            const size_t off = i * kMiniSec;
+            const size_t take = (std::min<size_t>)(kMiniSec, data.size() - off);
+            const size_t dstOff = miniStreamBytes.size();
+            miniStreamBytes.resize(dstOff + kMiniSec, 0);
+            std::memcpy(miniStreamBytes.data() + dstOff, data.data() + off, take);
+            miniFat.push_back((i + 1 < nMini) ? static_cast<uint32_t>(first + i + 1) : kEndOfChain);
+        }
+        return first;
+    };
+
+    struct PlacedStream {
+        std::u16string name;
+        uint32_t startSec;
+        uint32_t size;
+    };
+    std::vector<PlacedStream> placed;
+    for (const auto& [name, data] : streams) {
+        uint32_t startSec = kEndOfChain;
+        if (useMiniStreamForSmall && data.size() < 4096) {
+            startSec = allocMiniChain(data);
+        } else {
+            startSec = allocChain(data);
+        }
+        placed.push_back({name, startSec, static_cast<uint32_t>(data.size())});
+    }
+
+    const uint32_t miniStreamStart = miniStreamBytes.empty() ? kEndOfChain : allocChain(miniStreamBytes);
+    uint32_t miniFatStart = kEndOfChain;
+    uint32_t numMiniFatSectors = 0;
+    if (!miniFat.empty()) {
+        std::vector<uint8_t> mfRaw;
+        mfRaw.reserve(miniFat.size() * 4);
+        for (uint32_t v : miniFat) appendLe32(mfRaw, v);
+        miniFatStart = allocChain(mfRaw);
+        numMiniFatSectors = static_cast<uint32_t>((mfRaw.size() + kSec - 1) / kSec);
+    }
+
+    const size_t totalDirEntries = 1 + placed.size();
+    const size_t dirBytesLen = ((totalDirEntries * 128u + kSec - 1) / kSec) * kSec;
+    std::vector<uint8_t> dirBuf(dirBytesLen, 0);
+    writeDirEntry128(dirBuf.data(), u"Root Entry", 5, miniStreamStart, static_cast<uint32_t>(miniStreamBytes.size()));
+    for (size_t i = 0; i < placed.size(); ++i) {
+        writeDirEntry128(dirBuf.data() + (i + 1) * 128u, placed[i].name, 2, placed[i].startSec, placed[i].size);
+    }
+    const uint32_t firstDirSec = allocChain(dirBuf);
+
+    // Reserve 1 FAT sector (handles up to 128 sectors = 64 KB)
+    const uint32_t fatSecId = static_cast<uint32_t>(sectors.size());
+    fat.push_back(kFatSect);
+    std::vector<uint8_t> fatSecBytes(kSec, 0xFF);
+    for (size_t i = 0; i < fat.size() && i < 128u; ++i) {
+        std::memcpy(fatSecBytes.data() + i * 4u, &fat[i], 4);
+    }
+    sectors.push_back(std::move(fatSecBytes));
+
+    // Build 512-byte CFBF v3 Header
+    std::vector<uint8_t> file(kSec, 0);
+    const uint8_t sig[8] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
+    std::memcpy(file.data(), sig, 8);
+    const uint16_t minorVer = 0x003Eu, majorVer = 0x0003u, byteOrder = 0xFFFEu, secShift = 9u, miniShift = 6u;
+    std::memcpy(file.data() + 0x18, &minorVer, 2);
+    std::memcpy(file.data() + 0x1A, &majorVer, 2);
+    std::memcpy(file.data() + 0x1C, &byteOrder, 2);
+    std::memcpy(file.data() + 0x1E, &secShift, 2);
+    std::memcpy(file.data() + 0x20, &miniShift, 2);
+    const uint32_t numFat = 1u, miniCutoff = 4096u;
+    std::memcpy(file.data() + 0x2C, &numFat, 4);
+    std::memcpy(file.data() + 0x30, &firstDirSec, 4);
+    std::memcpy(file.data() + 0x38, &miniCutoff, 4);
+    std::memcpy(file.data() + 0x3C, &miniFatStart, 4);
+    std::memcpy(file.data() + 0x40, &numMiniFatSectors, 4);
+    std::memcpy(file.data() + 0x44, &kEndOfChain, 4);
+    for (size_t i = 0; i < 109u; ++i) {
+        const uint32_t val = (i == 0) ? fatSecId : kFreeSect;
+        std::memcpy(file.data() + 0x4C + i * 4u, &val, 4);
+    }
+    for (const auto& s : sectors) {
+        file.insert(file.end(), s.begin(), s.end());
+    }
+    return file;
+}
+
+} // namespace industry_preview_test
+
+TEST(IndustryPreviewTest, ParsesZip64PptxArchiveWithExtraFieldAndEocd64) {
+    using tools3000::core::OfficeAndPdfPreview;
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_Zip64Pptx_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    const auto imgPng = industry_preview_test::makeTinyValidPng(32, 24, 15, 130, 210);
+    auto toBytes = [](const std::string& s) { return std::vector<uint8_t>(s.begin(), s.end()); };
+
+    const std::string presXml =
+        R"(<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>)";
+    const std::string presRels =
+        R"(<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="/ppt/slides/slide1.xml"/></Relationships>)";
+    const std::string slideRels =
+        R"(<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/ppt/media/hero.png"/></Relationships>)";
+    const std::string slideXml =
+        R"(<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>ZIP64 Deck Cover</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rIdImg1"/></p:blipFill></p:pic></p:spTree></p:cSld></p:sld>)";
+
+    const auto pptxPath = tempDir / L"large_export_zip64.pptx";
+    industry_preview_test::writeZip64Archive(pptxPath, {
+        {"ppt/presentation.xml", toBytes(presXml)},
+        {"ppt/_rels/presentation.xml.rels", toBytes(presRels)},
+        {"ppt/slides/slide1.xml", toBytes(slideXml)},
+        {"ppt/slides/_rels/slide1.xml.rels", toBytes(slideRels)},
+        {"ppt/media/hero.png", imgPng}
+    });
+
+    const auto res = OfficeAndPdfPreview::extractPptxPresentationPreview(pptxPath.wstring());
+    ASSERT_TRUE(res.ok);
+    EXPECT_FALSE(res.emptyPresentation);
+    ASSERT_EQ(res.slides.size(), 1u);
+    EXPECT_EQ(res.slides[0].title, "ZIP64 Deck Cover");
+    ASSERT_EQ(res.slides[0].images.size(), 1u);
+    EXPECT_EQ(res.slides[0].images[0].rfind("data:image/png;base64,", 0), 0u);
+
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(IndustryPreviewTest, ExtractsPptxShapeFillBackgroundGroupAlternateContentAndThumbnailFallback) {
+    using tools3000::core::OfficeAndPdfPreview;
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_PptxBlindSpots_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    const auto pngShape = industry_preview_test::makeTinyValidPng(24, 24, 200, 40, 40);
+    const auto pngBg = industry_preview_test::makeTinyValidPng(24, 24, 40, 200, 40);
+    const auto pngGrp = industry_preview_test::makeTinyValidPng(24, 24, 40, 40, 200);
+    const auto pngChoice = industry_preview_test::makeTinyValidPng(24, 24, 240, 180, 20);
+    const auto pngFallback = industry_preview_test::makeTinyValidPng(24, 24, 180, 20, 240);
+    const auto pngLayout = industry_preview_test::makeTinyValidPng(24, 24, 20, 180, 240);
+    auto toBytes = [](const std::string& s) { return std::vector<uint8_t>(s.begin(), s.end()); };
+
+    const std::string presXml =
+        R"(<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/><p:sldId id="258" r:id="rId3"/></p:sldIdLst></p:presentation>)";
+    const std::string presRels =
+        R"(<?xml version="1.0" encoding="UTF-8"?><Relationships><Relationship Id="rId1" Type=".../slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type=".../slide" Target="/ppt/slides/slide2.xml"/><Relationship Id="rId3" Type=".../slide" Target="slides/slide3.xml"/></Relationships>)";
+
+    // Slide 1: <p:bg> background image (backslash + uppercase path) + <p:sp><p:spPr><a:blipFill> shape-fill image (leading slash)
+    const std::string slide1Rels =
+        R"(<?xml version="1.0" encoding="UTF-8"?><Relationships><Relationship Id="rIdShape" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/ppt/media/shape_fill.png"/><Relationship Id="rIdBg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="\PPT\Media\SlideBg.PNG"/></Relationships>)";
+    const std::string slide1Xml =
+        R"(<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:bg><p:bgPr><a:blipFill><a:blip r:embed="rIdBg"/></a:blipFill></p:bgPr></p:bg><p:spTree><p:sp><p:spPr><a:blipFill><a:blip r:embed="rIdShape"/></a:blipFill></p:spPr><p:txBody><a:p><a:r><a:t>Shape With Fill Image</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>)";
+
+    // Slide 2: <p:grpSp> nested shapes + <mc:AlternateContent> (non-empty Choice must NOT duplicate Fallback; empty Choice MUST fall back)
+    const std::string slide2Rels =
+        R"(<?xml version="1.0" encoding="UTF-8"?><Relationships><Relationship Id="rIdGrp" Type=".../image" Target="../media/grp.png"/><Relationship Id="rIdCh" Type=".../image" Target="../media/choice.png"/><Relationship Id="rIdFb" Type=".../image" Target="../media/fallback.png"/></Relationships>)";
+    const std::string slide2Xml =
+        R"(<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:grpSp><p:sp><p:txBody><a:p><a:r><a:t>Grouped Title</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip embed="rIdGrp"/></p:blipFill></p:pic></p:grpSp><mc:AlternateContent><mc:Choice Requires="a14"><p:sp><p:txBody><a:p><a:r><a:t>Choice Unique Text</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rIdCh"/></p:blipFill></p:pic></mc:Choice><mc:Fallback><p:sp><p:txBody><a:p><a:r><a:t>Duplicate Fallback Must Skip</a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback></mc:AlternateContent><mc:AlternateContent><mc:Choice Requires="p15"><p:unknown3dModel/></mc:Choice><mc:Fallback><p:sp><p:txBody><a:p><a:r><a:t>Fallback Triggered Text</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rIdFb"/></p:blipFill></p:pic></mc:Fallback></mc:AlternateContent></p:spTree></p:cSld></p:sld>)";
+
+    // Slide 3: Empty slide body with slideLayout relationship containing a layout background image
+    const std::string slide3Rels =
+        R"(<?xml version="1.0" encoding="UTF-8"?><Relationships><Relationship Id="rIdLay" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>)";
+    const std::string slide3Xml =
+        R"(<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree/></p:cSld></p:sld>)";
+    const std::string layout1Rels =
+        R"(<?xml version="1.0" encoding="UTF-8"?><Relationships><Relationship Id="rIdLayImg" Type=".../image" Target="../media/layout_bg.png"/></Relationships>)";
+    const std::string layout1Xml =
+        R"(<?xml version="1.0" encoding="UTF-8"?><p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:bg><p:bgPr><a:blipFill><a:blip r:embed="rIdLayImg"/></a:blipFill></p:bgPr></p:bg></p:cSld></p:sldLayout>)";
+
+    const auto complexPath = tempDir / L"design_wps.pptx";
+    industry_preview_test::writeBinaryZipArchive(complexPath, {
+        {"ppt/presentation.xml", toBytes(presXml)},
+        {"ppt/_rels/presentation.xml.rels", toBytes(presRels)},
+        {"ppt/slides/slide1.xml", toBytes(slide1Xml)},
+        {"ppt/slides/_rels/slide1.xml.rels", toBytes(slide1Rels)},
+        {"ppt/slides/slide2.xml", toBytes(slide2Xml)},
+        {"ppt/slides/_rels/slide2.xml.rels", toBytes(slide2Rels)},
+        {"ppt/slides/slide3.xml", toBytes(slide3Xml)},
+        {"ppt/slides/_rels/slide3.xml.rels", toBytes(slide3Rels)},
+        {"ppt/slideLayouts/slideLayout1.xml", toBytes(layout1Xml)},
+        {"ppt/slideLayouts/_rels/slideLayout1.xml.rels", toBytes(layout1Rels)},
+        {"ppt/media/shape_fill.png", pngShape},
+        {"ppt/media/slidebg.png", pngBg},
+        {"ppt/media/grp.png", pngGrp},
+        {"ppt/media/choice.png", pngChoice},
+        {"ppt/media/fallback.png", pngFallback},
+        {"ppt/media/layout_bg.png", pngLayout}
+    });
+
+    const auto res = OfficeAndPdfPreview::extractPptxPresentationPreview(complexPath.wstring());
+    ASSERT_TRUE(res.ok);
+    EXPECT_FALSE(res.emptyPresentation);
+    ASSERT_EQ(res.slides.size(), 3u);
+
+    // Slide 1: shape fill + bg image
+    EXPECT_EQ(res.slides[0].title, "Shape With Fill Image");
+    ASSERT_EQ(res.slides[0].images.size(), 2u);
+
+    // Slide 2: grpSp + Choice (no duplicate Fallback) + Fallback when Choice empty
+    EXPECT_EQ(res.slides[1].title, "Grouped Title");
+    ASSERT_EQ(res.slides[1].images.size(), 3u);
+    std::string joinedSlide2;
+    for (const auto& blk : res.slides[1].bodyBlocks) joinedSlide2 += blk + "\n";
+    EXPECT_NE(joinedSlide2.find("Choice Unique Text"), std::string::npos);
+    EXPECT_EQ(joinedSlide2.find("Duplicate Fallback Must Skip"), std::string::npos);
+    EXPECT_NE(joinedSlide2.find("Fallback Triggered Text"), std::string::npos);
+
+    // Slide 3: layout fallback image
+    ASSERT_EQ(res.slides[2].images.size(), 1u);
+
+    // Thumbnail fallback test: completely empty slides + docProps/thumbnail.jpeg
+    const std::vector<uint8_t> minimalJpeg = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xD9
+    };
+    const auto thumbDeckPath = tempDir / L"empty_with_thumb.pptx";
+    industry_preview_test::writeBinaryZipArchive(thumbDeckPath, {
+        {"ppt/presentation.xml", toBytes(R"(<?xml version="1.0"?><p:presentation><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>)")},
+        {"ppt/_rels/presentation.xml.rels", toBytes(R"(<?xml version="1.0"?><Relationships><Relationship Id="rId1" Type=".../slide" Target="slides/slide1.xml"/></Relationships>)")},
+        {"ppt/slides/slide1.xml", toBytes(R"(<?xml version="1.0"?><p:sld><p:cSld><p:spTree/></p:cSld></p:sld>)")},
+        {"docProps/thumbnail.jpeg", minimalJpeg}
+    });
+
+    const auto thumbRes = OfficeAndPdfPreview::extractPptxPresentationPreview(thumbDeckPath.wstring());
+    ASSERT_TRUE(thumbRes.ok);
+    EXPECT_FALSE(thumbRes.emptyPresentation);
+    ASSERT_EQ(thumbRes.slides.size(), 1u);
+    ASSERT_EQ(thumbRes.slides[0].images.size(), 1u);
+    EXPECT_EQ(thumbRes.slides[0].images[0].rfind("data:image/jpeg;base64,", 0), 0u);
+
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(IndustryPreviewTest, ExtractsLegacyOle2PptSlidesChineseTextNotesAndPicturesZeroLock) {
+    using tools3000::core::OfficeAndPdfPreview;
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_LegacyPpt_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    // Current User stream (RT_CurrentUserAtom 0x0FF6, unencrypted token 0xE391C05F)
+    std::vector<uint8_t> curUserBody;
+    industry_preview_test::appendLe32(curUserBody, 0x14u);       // size
+    industry_preview_test::appendLe32(curUserBody, 0xE391C05Fu); // unencrypted headerToken
+    industry_preview_test::appendLe32(curUserBody, 0u);
+    const auto curUserStream = industry_preview_test::makePptRecord(0u, 0u, 0x0FF6u, curUserBody);
+
+    // PowerPoint Document stream:
+    // 1. RT_DocumentAtom (16:9 slideSize)
+    std::vector<uint8_t> docAtomBody;
+    industry_preview_test::appendLe32(docAtomBody, 5760u);
+    industry_preview_test::appendLe32(docAtomBody, 3240u);
+    auto pptDocStream = industry_preview_test::makePptRecord(0u, 0u, 0x03E9u, docAtomBody);
+
+    // 2. RT_MainMaster (0x03F8) containing master placeholder noise (must be ignored)
+    const auto masterNoise = industry_preview_test::makePptTextBytesAtom("Click to edit Master title style");
+    const auto masterRec = industry_preview_test::makePptRecord(0xFu, 0u, 0x03F8u, masterNoise);
+    pptDocStream.insert(pptDocStream.end(), masterRec.begin(), masterRec.end());
+
+    // 3. RT_Slide #1 (0x03EE): UTF-16LE Chinese Title ("2026 季度架构复盘") + Body ("零依赖解析\r秒开渲染") + placeholder noise
+    std::vector<uint8_t> slide1Inner;
+    auto appendRec = [](std::vector<uint8_t>& dst, const std::vector<uint8_t>& src) {
+        dst.insert(dst.end(), src.begin(), src.end());
+    };
+    appendRec(slide1Inner, industry_preview_test::makePptTextHeaderAtom(0u)); // Title
+    appendRec(slide1Inner, industry_preview_test::makePptTextCharsAtom(u"2026 \u5B63\u5EA6\u67B6\u6784\u590D\u76D8"));
+    appendRec(slide1Inner, industry_preview_test::makePptTextHeaderAtom(1u)); // Body
+    appendRec(slide1Inner, industry_preview_test::makePptTextCharsAtom(u"\u96F6\u4F9D\u8D56\u89E3\u6790\r\u79D2\u5F00\u6E32\u67D3"));
+    appendRec(slide1Inner, industry_preview_test::makePptTextBytesAtom("Click to add subtitle"));
+    const auto slide1Rec = industry_preview_test::makePptRecord(0xFu, 0u, 0x03EEu, slide1Inner);
+    appendRec(pptDocStream, slide1Rec);
+
+    // 4. RT_Slide #2 (0x03EE): RT_TextBytesAtom English bullets
+    std::vector<uint8_t> slide2Inner;
+    appendRec(slide2Inner, industry_preview_test::makePptTextBytesAtom("Legacy PPT 97-2003 Slide Two\rZero External Dependencies"));
+    const auto slide2Rec = industry_preview_test::makePptRecord(0xFu, 0u, 0x03EEu, slide2Inner);
+    appendRec(pptDocStream, slide2Rec);
+
+    // 5. RT_Notes (0x03F0)
+    const auto noteAtom = industry_preview_test::makePptTextBytesAtom("Speaker note for slide one");
+    const auto notesRec = industry_preview_test::makePptRecord(0xFu, 0u, 0x03F0u, noteAtom);
+    appendRec(pptDocStream, notesRec);
+
+    // Pictures stream: OfficeArt PNG BLIP (0xF01E, instance 0x6E0, 16B UID + 1B tag + PNG)
+    const auto embeddedPng = industry_preview_test::makeTinyValidPng(48, 36, 30, 120, 220);
+    std::vector<uint8_t> blipPayload(17, 0x42);
+    blipPayload[16] = 0xFF;
+    blipPayload.insert(blipPayload.end(), embeddedPng.begin(), embeddedPng.end());
+    const auto picturesStream = industry_preview_test::makePptRecord(0u, 0x6E0u, 0xF01Eu, blipPayload);
+
+    // Verify both regular FAT chain and MiniFAT/MiniStream storage modes!
+    for (bool useMini : {false, true}) {
+        const auto pptBytes = industry_preview_test::buildOle2CompoundFileV3({
+            {u"Current User", curUserStream},
+            {u"PowerPoint Document", pptDocStream},
+            {u"Pictures", picturesStream}
+        }, useMini);
+
+        const auto pptPath = tempDir / (useMini ? L"legacy_mini.ppt" : L"legacy_fat.ppt");
+        industry_preview_test::writeAllBytes(pptPath, pptBytes.data(), pptBytes.size());
+
+        const auto res = OfficeAndPdfPreview::extractLegacyPptPresentationPreview(pptPath.wstring(), 40);
+        ASSERT_TRUE(res.ok);
+        EXPECT_FALSE(res.emptyPresentation);
+        EXPECT_FALSE(res.encryptedOrUnsupported);
+        EXPECT_NEAR(res.slideAspectRatio, 16.0 / 9.0, 0.02);
+        ASSERT_EQ(res.slides.size(), 2u);
+
+        EXPECT_EQ(res.slides[0].title, "2026 \xE5\xAD\xA3\xE5\xBA\xA6\xE6\x9E\xB6\xE6\x9E\x84\xE5\xA4\x8D\xE7\x9B\x98");
+        ASSERT_EQ(res.slides[0].bodyBlocks.size(), 2u);
+        EXPECT_EQ(res.slides[0].bodyBlocks[0], "\xE9\x9B\xB6\xE4\xBE\x9D\xE8\xB5\x96\xE8\xA7\xA3\xE6\x9E\x90");
+        EXPECT_EQ(res.slides[0].bodyBlocks[1], "\xE7\xA7\x92\xE5\xBC\x80\xE6\xB8\xB2\xE6\x9F\x93");
+        EXPECT_EQ(res.slides[0].notes, "Speaker note for slide one");
+        ASSERT_EQ(res.slides[0].images.size(), 1u);
+        EXPECT_EQ(res.slides[0].images[0].rfind("data:image/png;base64,", 0), 0u);
+
+        EXPECT_EQ(res.slides[1].title, "Legacy PPT 97-2003 Slide Two");
+        ASSERT_EQ(res.slides[1].bodyBlocks.size(), 1u);
+        EXPECT_EQ(res.slides[1].bodyBlocks[0], "Zero External Dependencies");
+
+        // Zero file lock verification
+        EXPECT_TRUE(std::filesystem::remove(pptPath, ec));
+    }
+
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(IndustryPreviewTest, HandlesMalformedCyclicAndEncryptedLegacyPptSafely) {
+    using tools3000::core::OfficeAndPdfPreview;
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_LegacyPptBad_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    // 1. Truncated OLE2 file (128 bytes)
+    std::vector<uint8_t> truncated(128, 0);
+    const uint8_t sig[8] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
+    std::memcpy(truncated.data(), sig, 8);
+    const auto truncPath = tempDir / L"truncated.ppt";
+    industry_preview_test::writeAllBytes(truncPath, truncated.data(), truncated.size());
+    const auto truncRes = OfficeAndPdfPreview::extractLegacyPptPresentationPreview(truncPath.wstring());
+    EXPECT_FALSE(truncRes.ok);
+
+    // 2. Malicious cyclic FAT chain (FAT[0] = 0 self-loop) -> must return cleanly without hanging
+    auto cyclicBytes = industry_preview_test::buildOle2CompoundFileV3({
+        {u"PowerPoint Document", std::vector<uint8_t>(600, 0x11)}
+    }, false);
+    ASSERT_GE(cyclicBytes.size(), 1024u);
+    const size_t lastSecOff = cyclicBytes.size() - 512u;
+    const uint32_t selfLoop = 0u;
+    std::memcpy(cyclicBytes.data() + lastSecOff, &selfLoop, 4);
+    const auto cyclicPath = tempDir / L"cyclic_fat.ppt";
+    industry_preview_test::writeAllBytes(cyclicPath, cyclicBytes.data(), cyclicBytes.size());
+    const auto cyclicRes = OfficeAndPdfPreview::extractLegacyPptPresentationPreview(cyclicPath.wstring());
+    EXPECT_FALSE(cyclicRes.ok);
+
+    // 3. Encrypted OLE2 PPT via Current User encrypted headerToken (0xF3D1C4DF)
+    std::vector<uint8_t> encCurBody;
+    industry_preview_test::appendLe32(encCurBody, 0x14u);
+    industry_preview_test::appendLe32(encCurBody, 0xF3D1C4DFu); // Encrypted token
+    industry_preview_test::appendLe32(encCurBody, 0u);
+    const auto encCurStream = industry_preview_test::makePptRecord(0u, 0u, 0x0FF6u, encCurBody);
+    const auto encPptBytes = industry_preview_test::buildOle2CompoundFileV3({
+        {u"Current User", encCurStream},
+        {u"PowerPoint Document", industry_preview_test::makePptTextBytesAtom("Hidden")}
+    }, false);
+    const auto encPptPath = tempDir / L"encrypted_curuser.ppt";
+    industry_preview_test::writeAllBytes(encPptPath, encPptBytes.data(), encPptBytes.size());
+    const auto encRes = OfficeAndPdfPreview::extractLegacyPptPresentationPreview(encPptPath.wstring());
+    EXPECT_FALSE(encRes.ok);
+    EXPECT_TRUE(encRes.encryptedOrUnsupported);
+
+    // 4. Encrypted OLE2 PPT via RT_DocumentEncryptionAtom (0x2F18)
+    const auto encAtomStream = industry_preview_test::makePptRecord(0u, 0u, 0x2F18u, {1, 2, 3, 4});
+    const auto encAtomBytes = industry_preview_test::buildOle2CompoundFileV3({
+        {u"PowerPoint Document", encAtomStream}
+    }, false);
+    const auto encAtomPath = tempDir / L"encrypted_atom.ppt";
+    industry_preview_test::writeAllBytes(encAtomPath, encAtomBytes.data(), encAtomBytes.size());
+    const auto encAtomRes = OfficeAndPdfPreview::extractLegacyPptPresentationPreview(encAtomPath.wstring());
+    EXPECT_FALSE(encAtomRes.ok);
+    EXPECT_TRUE(encAtomRes.encryptedOrUnsupported);
+
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(IndustryPreviewTest, OfficePdfWorkerExtensionCacheKeyAndLruEviction) {
+    using tools3000::ui::isOfficePdfConvertibleExtension;
+    using tools3000::ui::computeOfficePdfCacheKey;
+    using tools3000::ui::pruneOfficePdfCacheDirectory;
+
+    // 1. Convertible extension allowlist coverage
+    for (const char* ext : {"ppt", "pptx", "pptm", "ppsx", "dps", "doc", "docx", "docm", "wps", "rtf"}) {
+        EXPECT_TRUE(isOfficePdfConvertibleExtension(ext)) << "ext=" << ext;
+    }
+    for (const char* ext : {"", "pdf", "png", "jpg", "txt", "xlsx", "xls", "exe", "zip", ".ppt"}) {
+        EXPECT_FALSE(isOfficePdfConvertibleExtension(ext)) << "ext=" << ext;
+    }
+
+    // 2. Deterministic SHA-256 cache key verification
+    const std::string k1 = computeOfficePdfCacheKey(L"c:\\docs\\deck.ppt", 7700000ULL, 133500000000000000ULL);
+    const std::string k2 = computeOfficePdfCacheKey(L"c:\\docs\\deck.ppt", 7700000ULL, 133500000000000000ULL);
+    const std::string kDiffSize = computeOfficePdfCacheKey(L"c:\\docs\\deck.ppt", 7700001ULL, 133500000000000000ULL);
+    const std::string kDiffTime = computeOfficePdfCacheKey(L"c:\\docs\\deck.ppt", 7700000ULL, 133500000000000001ULL);
+    const std::string kDiffPath = computeOfficePdfCacheKey(L"d:\\docs\\deck.ppt", 7700000ULL, 133500000000000000ULL);
+
+    EXPECT_EQ(k1.size(), 64u);
+    EXPECT_EQ(k1, k2);
+    EXPECT_NE(k1, kDiffSize);
+    EXPECT_NE(k1, kDiffTime);
+    EXPECT_NE(k1, kDiffPath);
+    for (char c : k1) {
+        const bool isLowerHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        EXPECT_TRUE(isLowerHex);
+    }
+
+    // 3. LRU eviction by file count and total bytes
+    std::error_code ec;
+    const auto cacheDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_OfficePdfLru_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(cacheDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(cacheDir, ec));
+
+    auto setMtime = [](const std::filesystem::path& p, uint64_t ticks) {
+        HANDLE h = CreateFileW(p.wstring().c_str(), FILE_WRITE_ATTRIBUTES,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(h, INVALID_HANDLE_VALUE);
+        FILETIME ft{};
+        ft.dwLowDateTime = static_cast<DWORD>(ticks & 0xFFFFFFFFULL);
+        ft.dwHighDateTime = static_cast<DWORD>((ticks >> 32) & 0xFFFFFFFFULL);
+        ASSERT_TRUE(SetFileTime(h, nullptr, nullptr, &ft));
+        CloseHandle(h);
+    };
+
+    const std::string fakePdf1KB = "%PDF-1.7\n" + std::string(1015, 'A');
+    const uint64_t baseTicks = 133500000000000000ULL;
+    for (int i = 0; i < 6; ++i) {
+        const auto p = cacheDir / (L"item_" + std::to_wstring(i) + L".pdf");
+        industry_preview_test::writeAllBytes(p, fakePdf1KB.data(), fakePdf1KB.size());
+        setMtime(p, baseTicks + static_cast<uint64_t>(i) * 10000000ULL); // item_0 oldest, item_5 newest
+    }
+
+    // Evict down to 3 files -> item_0, item_1, item_2 must be removed; item_3, item_4, item_5 kept
+    pruneOfficePdfCacheDirectory(cacheDir, 3, 10ULL * 1024ULL * 1024ULL);
+    EXPECT_FALSE(std::filesystem::exists(cacheDir / L"item_0.pdf", ec));
+    EXPECT_FALSE(std::filesystem::exists(cacheDir / L"item_1.pdf", ec));
+    EXPECT_FALSE(std::filesystem::exists(cacheDir / L"item_2.pdf", ec));
+    EXPECT_TRUE(std::filesystem::exists(cacheDir / L"item_3.pdf", ec));
+    EXPECT_TRUE(std::filesystem::exists(cacheDir / L"item_4.pdf", ec));
+    EXPECT_TRUE(std::filesystem::exists(cacheDir / L"item_5.pdf", ec));
+
+    // Evict down to 2048 bytes -> item_3 (oldest remaining) must be removed; item_4 & item_5 kept
+    pruneOfficePdfCacheDirectory(cacheDir, 10, 2048ULL);
+    EXPECT_FALSE(std::filesystem::exists(cacheDir / L"item_3.pdf", ec));
+    EXPECT_TRUE(std::filesystem::exists(cacheDir / L"item_4.pdf", ec));
+    EXPECT_TRUE(std::filesystem::exists(cacheDir / L"item_5.pdf", ec));
+
+    std::filesystem::remove_all(cacheDir, ec);
+}

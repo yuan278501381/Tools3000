@@ -224,6 +224,22 @@ void syncRuntimeSettingsFromConfig(const char* source) {
 
     tools3000::core::KeyboardHook::instance().syncConfigCache();
 
+    // 同步按键统计采集总开关与长按连发策略至运行期原子状态
+    {
+        const bool statsEnabled = config.get<bool>(
+            tools3000::core::StatsManager::kConfigKeyEnabled,
+            tools3000::core::StatsManager::kDefaultCollectionEnabled);
+        const bool statsCountKeyRepeat = config.get<bool>(
+            tools3000::core::StatsManager::kConfigKeyCountKeyRepeat,
+            tools3000::core::StatsManager::kDefaultCountKeyRepeat);
+        auto& statsMgr = tools3000::core::StatsManager::instance();
+        statsMgr.setCollectionEnabled(statsEnabled);
+        statsMgr.setCountKeyRepeat(statsCountKeyRepeat);
+        if (!statsEnabled) {
+            tools3000::core::KeyboardHook::instance().resetStatsRepeatFilter();
+        }
+    }
+
     auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
     hotkeyMgr.setUserFullscreenExemptHotkeys(readFullscreenExemptHotkeysFromConfig());
     for (const auto& entry : hotkeyMgr.getAllHotkeys()) {
@@ -332,6 +348,77 @@ void registerConfigHandlers(MessageBridge& bridge) {
     bridge.registerHandler("stats.clearToday", [](const json&) -> json {
         StatsManager::instance().clearToday();
         return {{"success", true}};
+    });
+    bridge.registerHandler("stats.clearAll", [](const json&) -> json {
+        StatsManager::instance().clearAll();
+        LOG_INFO("All keyboard and mouse statistics cleared");
+        return {{"success", true}};
+    });
+    bridge.registerHandler("stats.getSettings", [](const json&) -> json {
+        const auto& cfg = ConfigManager::instance();
+        return {
+            {"enabled", cfg.get<bool>(
+                StatsManager::kConfigKeyEnabled, StatsManager::kDefaultCollectionEnabled)},
+            {"countKeyRepeat", cfg.get<bool>(
+                StatsManager::kConfigKeyCountKeyRepeat, StatsManager::kDefaultCountKeyRepeat)}
+        };
+    });
+    bridge.registerHandler("stats.updateSettings", [](const json& params) -> json {
+        if (!params.is_object()) {
+            return {{"success", false}, {"error", "invalid stats settings"}};
+        }
+        auto& cfg = ConfigManager::instance();
+        auto& stats = StatsManager::instance();
+        bool enabled = cfg.get<bool>(
+            StatsManager::kConfigKeyEnabled, StatsManager::kDefaultCollectionEnabled);
+        bool countKeyRepeat = cfg.get<bool>(
+            StatsManager::kConfigKeyCountKeyRepeat, StatsManager::kDefaultCountKeyRepeat);
+
+        bool hasEnabled = false;
+        bool hasCountKeyRepeat = false;
+        if (params.contains("enabled")) {
+            if (!params["enabled"].is_boolean()) {
+                return {{"success", false}, {"error", "enabled must be boolean"}};
+            }
+            enabled = params["enabled"].get<bool>();
+            hasEnabled = true;
+        }
+        if (params.contains("countKeyRepeat")) {
+            if (!params["countKeyRepeat"].is_boolean()) {
+                return {{"success", false}, {"error", "countKeyRepeat must be boolean"}};
+            }
+            countKeyRepeat = params["countKeyRepeat"].get<bool>();
+            hasCountKeyRepeat = true;
+        }
+
+        if (hasEnabled) {
+            if (!cfg.set<bool>(StatsManager::kConfigKeyEnabled, enabled)) {
+                return {{"success", false}, {"error", "failed to persist stats enabled"}};
+            }
+            stats.setCollectionEnabled(enabled);
+            if (!enabled) {
+                KeyboardHook::instance().resetStatsRepeatFilter();
+            }
+        }
+        if (hasCountKeyRepeat) {
+            if (!cfg.set<bool>(StatsManager::kConfigKeyCountKeyRepeat, countKeyRepeat)) {
+                return {{"success", false}, {"error", "failed to persist stats countKeyRepeat"}};
+            }
+            stats.setCountKeyRepeat(countKeyRepeat);
+        }
+
+        if (hasEnabled || hasCountKeyRepeat) {
+            (void)cfg.flush();
+            MessageBridge::instance().pushEvent("settings:domainsInvalidated", {
+                {"domains", json::array({"stats"})}
+            });
+            LOG_INFO("Stats settings updated: enabled={}, countKeyRepeat={}", enabled, countKeyRepeat);
+        }
+        return {
+            {"success", true},
+            {"enabled", enabled},
+            {"countKeyRepeat", countKeyRepeat}
+        };
     });
     bridge.registerHandler("stats.getKeyboardLockStates", [](const json&) -> json {
 #if defined(_WIN32)

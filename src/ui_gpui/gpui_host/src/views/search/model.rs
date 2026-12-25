@@ -1556,7 +1556,9 @@ pub(super) const SYNTAX_GUIDE_ITEMS: &[SyntaxGuideItem] = &[
     SyntaxGuideItem { tab: "logic", group: "大小写", example: "case:Tools3000", desc: "强制区分大小写精确匹配", highlight: false },
     SyntaxGuideItem { tab: "logic", group: "拼音", example: "pinyin:wd", desc: "显式按拼音首字母或全拼检索中文文件名", highlight: false },
     SyntaxGuideItem { tab: "logic", group: "禁拼音", example: "nopy:wd", desc: "关闭本词拼音展开，仅按英文字面匹配", highlight: false },
-    // 大小时间、直达通道与计算器 (12)
+    // 大小时间、直达通道与计算器 (14)
+    SyntaxGuideItem { tab: "meta_calc", group: "同大小重复", example: "sizedupe: size:>1mb", desc: "跨全盘查找体积相同的重复文件（支持同大小:、按体积降序成组对比）", highlight: true },
+    SyntaxGuideItem { tab: "meta_calc", group: "同名重复", example: "dupe: *.pdf", desc: "跨全盘查找同名重复文件（支持重复:、同名紧挨排列方便对比）", highlight: false },
     SyntaxGuideItem { tab: "meta_calc", group: "文件体积", example: "size:>10mb", desc: "按体积筛选（支持 kb/mb/gb、区间 1mb..50mb 与 > < >= <=）", highlight: true },
     SyntaxGuideItem { tab: "meta_calc", group: "体积档位", example: "size:gigantic", desc: "Everything 档位词（empty/tiny/small/medium/large/huge/gigantic）", highlight: false },
     SyntaxGuideItem { tab: "meta_calc", group: "修改时间", example: "dm:today", desc: "按修改日期筛选（today/yesterday/thisweek/2026-12）", highlight: true },

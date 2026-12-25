@@ -1,5 +1,6 @@
 #include "SearchExpression.h"
 #include "SearchPathPrefixCoalescer.h"
+#include "SearchCategoryMacros.h"
 #include "PinyinEngine.h"
 #include "SearchRequestLimits.h"
 #include "content/ContentSearchEngine.h"
@@ -10,12 +11,16 @@
 
 namespace {
 
+using tools3000::service::detail::CategoryMacroSpec;
 using tools3000::service::detail::RawQueryToken;
 using tools3000::service::detail::coalesceUnquotedSpacePathTokens;
 using tools3000::service::detail::expandEnvStrings;
 using tools3000::service::detail::fastTowLower;
 using tools3000::service::detail::isDrivePathStart;
 using tools3000::service::detail::isUncPathStart;
+using tools3000::service::detail::kCategoryMacros;
+using tools3000::service::detail::matchCategoryMacroToken;
+using tools3000::service::detail::matchDuplicateDirectivePrefix;
 using tools3000::service::detail::normalizeFullwidthOperatorColon;
 using tools3000::service::detail::normalizePathSeparators;
 using tools3000::service::detail::startsWithAsciiOrExactNoCase;
@@ -532,102 +537,6 @@ uint64_t computePathDepth(std::wstring_view fullPath) noexcept {
         }
     }
     return depth;
-}
-
-struct CategoryMacroSpec {
-    std::wstring_view canonicalId;
-    const std::wstring_view* aliases;
-    size_t aliasCount;
-    const std::wstring_view* extensions;
-    size_t extensionCount;
-};
-
-constexpr std::wstring_view kDocMacroAliases[] = {L"doc:", L"docs:", L"document:", L"文档:"};
-constexpr std::wstring_view kDocMacroExtensions[] = {
-    L"doc", L"docx", L"docm", L"dot", L"dotx", L"dotm",
-    L"xls", L"xlsx", L"xlsm", L"xlsb", L"xlt", L"xltx", L"xltm", L"xlam",
-    L"ppt", L"pptx", L"pptm", L"pot", L"potx", L"potm", L"pps", L"ppsx", L"ppsm", L"sldx", L"sldm",
-    L"pdf", L"txt", L"md", L"markdown", L"rtf", L"csv", L"tsv", L"wri",
-    L"wps", L"wpt", L"et", L"ett", L"dps", L"dpt",
-    L"ofd", L"xps", L"odt", L"ods", L"odp", L"ott", L"ots", L"otp", L"fodt", L"fods", L"fodp", L"wpd",
-    L"vsd", L"vsdx", L"pub",
-    L"pages", L"numbers", L"key",
-    L"epub", L"mobi", L"azw", L"azw3", L"djvu", L"fb2", L"chm",
-    L"mht", L"mhtml", L"eml", L"msg", L"one", L"xmind", L"mmap", L"opml",
-    L"tex", L"bib", L"rst", L"adoc", L"org"
-};
-
-constexpr std::wstring_view kPicMacroAliases[] = {L"pic:", L"img:", L"image:", L"图片:"};
-constexpr std::wstring_view kPicMacroExtensions[] = {
-    L"jpg", L"jpeg", L"png", L"webp", L"gif", L"bmp", L"svg", L"ico", L"tif", L"tiff",
-    L"avif", L"heic", L"heif", L"jxl",
-    L"raw", L"dng", L"cr2", L"cr3", L"nef", L"arw", L"orf", L"rw2", L"raf",
-    L"psd", L"psb", L"ai", L"eps", L"cdr", L"xcf", L"sketch", L"fig",
-    L"tga", L"dds", L"exr", L"hdr", L"cur"
-};
-
-constexpr std::wstring_view kVideoMacroAliases[] = {L"video:", L"vid:", L"视频:"};
-constexpr std::wstring_view kVideoMacroExtensions[] = {
-    L"mp4", L"mkv", L"avi", L"mov", L"wmv", L"flv", L"webm", L"m4v",
-    L"mpg", L"mpeg", L"m2ts", L"rm", L"rmvb", L"3gp", L"vob",
-    L"asf", L"f4v", L"ogv", L"mp2", L"divx"
-};
-
-constexpr std::wstring_view kAudioMacroAliases[] = {L"audio:", L"音频:"};
-constexpr std::wstring_view kAudioMacroExtensions[] = {
-    L"mp3", L"wav", L"flac", L"aac", L"m4a", L"ogg", L"opus", L"wma",
-    L"ape", L"alac", L"aiff", L"aif", L"amr", L"mid", L"midi", L"wv",
-    L"dsf", L"dff", L"mka", L"ac3", L"m4b"
-};
-
-constexpr std::wstring_view kArchiveMacroAliases[] = {L"archive:", L"zip:", L"压缩包:"};
-constexpr std::wstring_view kArchiveMacroExtensions[] = {
-    L"zip", L"rar", L"7z", L"tar", L"gz", L"tgz", L"bz2", L"xz", L"zst", L"lz4",
-    L"cab", L"iso", L"img", L"dmg", L"wim", L"esd",
-    L"jar", L"war", L"ear", L"apk", L"ipa", L"crx", L"xpi", L"deb"
-};
-
-constexpr std::wstring_view kCodeMacroAliases[] = {L"code:", L"代码:"};
-constexpr std::wstring_view kCodeMacroExtensions[] = {
-    L"cpp", L"c", L"h", L"hpp", L"hxx", L"cc", L"cxx", L"inl", L"cs",
-    L"rs", L"go", L"zig", L"v", L"nim", L"odin", L"d",
-    L"java", L"kt", L"kts", L"scala", L"groovy", L"dart", L"swift", L"m", L"mm",
-    L"ts", L"tsx", L"mts", L"cts", L"js", L"jsx", L"mjs", L"cjs",
-    L"vue", L"svelte", L"astro", L"html", L"htm", L"css", L"scss", L"sass", L"less",
-    L"py", L"pyw", L"pyi", L"rb", L"php", L"pl", L"pm", L"lua",
-    L"sh", L"bash", L"zsh", L"ps1", L"psm1", L"psd1", L"bat", L"cmd", L"vbs", L"ahk", L"au3",
-    L"sql", L"prc", L"fnc", L"trg", L"pks", L"pkb", L"pls", L"ch", L"pld", L"abap",
-    L"asm", L"s", L"glsl", L"hlsl", L"wgsl",
-    L"json", L"jsonc", L"json5", L"yaml", L"yml", L"toml", L"xml", L"xaml",
-    L"ini", L"cfg", L"conf", L"proto", L"graphql", L"gql", L"cmake", L"gradle", L"diff", L"patch"
-};
-
-constexpr std::wstring_view kShortcutMacroAliases[] = {L"lnk:", L"shortcut:", L"shortcuts:", L"快捷方式:"};
-constexpr std::wstring_view kShortcutMacroExtensions[] = {
-    L"lnk", L"url", L"appref-ms", L"desklink"
-};
-
-constexpr CategoryMacroSpec kCategoryMacros[] = {
-    {L"doc", kDocMacroAliases, std::size(kDocMacroAliases), kDocMacroExtensions, std::size(kDocMacroExtensions)},
-    {L"image", kPicMacroAliases, std::size(kPicMacroAliases), kPicMacroExtensions, std::size(kPicMacroExtensions)},
-    {L"video", kVideoMacroAliases, std::size(kVideoMacroAliases), kVideoMacroExtensions, std::size(kVideoMacroExtensions)},
-    {L"audio", kAudioMacroAliases, std::size(kAudioMacroAliases), kAudioMacroExtensions, std::size(kAudioMacroExtensions)},
-    {L"archive", kArchiveMacroAliases, std::size(kArchiveMacroAliases), kArchiveMacroExtensions, std::size(kArchiveMacroExtensions)},
-    {L"code", kCodeMacroAliases, std::size(kCodeMacroAliases), kCodeMacroExtensions, std::size(kCodeMacroExtensions)},
-    {L"shortcut", kShortcutMacroAliases, std::size(kShortcutMacroAliases), kShortcutMacroExtensions, std::size(kShortcutMacroExtensions)},
-};
-
-const CategoryMacroSpec* matchCategoryMacroToken(std::wstring_view token, size_t& outPrefixLen) noexcept {
-    for (const auto& spec : kCategoryMacros) {
-        for (size_t i = 0; i < spec.aliasCount; ++i) {
-            const std::wstring_view alias = spec.aliases[i];
-            if (startsWithAsciiOrExactNoCase(token, alias)) {
-                outPrefixLen = alias.size();
-                return &spec;
-            }
-        }
-    }
-    return nullptr;
 }
 
 void populateClausePinyinPattern(SearchClause& clause) {
@@ -1261,6 +1170,7 @@ bool isClauseRecordLocalOnly(const SearchClause& clause) noexcept {
 
 void SearchExpression::recomputePathRequirement(const SearchParseOptions& options) {
     m_requiresFullPath = options.matchPath;
+    m_needsMetadata = (m_duplicateMode == SearchDuplicateMode::FileSize);
     m_hasRegexClause = false;
 
     for (auto& group : m_orGroups) {
@@ -1306,6 +1216,9 @@ void SearchExpression::recomputePathRequirement(const SearchParseOptions& option
                 clause.filterType == SearchFilterType::DateCreated ||
                 clause.filterType == SearchFilterType::Empty ||
                 clause.filterType == SearchFilterType::PathDepth) {
+                if (clause.filterType != SearchFilterType::PathDepth) {
+                    m_needsMetadata = true;
+                }
                 // 磁盘属性/路径深度过滤仅在需要时回溯完整路径，绝不污染其他普通词子的路径匹配语义
                 m_requiresFullPath = true;
                 continue;
@@ -1840,6 +1753,23 @@ SearchExpression SearchExpression::parse(const std::wstring& query, const Search
                     }
                     continue;
                 }
+                // 拆分紧贴重复文件指令的关键词（如 `dupe:*.pdf`、`sizedupe:报告`、`同大小:视频` -> `sizedupe:` + `报告`）
+                size_t dupePrefixLen = 0;
+                if (!hasNeg &&
+                    matchDuplicateDirectivePrefix(body, dupePrefixLen) != SearchDuplicateMode::None &&
+                    dupePrefixLen < body.size()) {
+                    std::wstring dupePart(body.substr(0, dupePrefixLen));
+                    std::wstring remainder(body.substr(dupePrefixLen));
+                    splitMacroTokens.push_back(RawQueryToken{std::move(dupePart), false});
+                    if (!remainder.empty()) {
+                        const bool remQuoted = remainder.size() >= 2 && remainder.front() == L'"' && remainder.back() == L'"';
+                        if (remQuoted) {
+                            stripOuterQuotes(remainder);
+                        }
+                        splitMacroTokens.push_back(RawQueryToken{std::move(remainder), remQuoted});
+                    }
+                    continue;
+                }
             }
             // 拆分非取反的 `file:`/`folder:` 与内嵌修饰符堆叠（如 `file:nopath:*open*` -> `file:` + `nopath:*open*`）
             if (!tok.quotedLiteral && !tok.text.empty() && tok.text.front() != L'!') {
@@ -1896,6 +1826,30 @@ SearchExpression SearchExpression::parse(const std::wstring& query, const Search
         const std::wstring lowerToken = normalize(token);
         if (!rawTok.quotedLiteral && (lowerToken.starts_with(L"sort:") || lowerToken.starts_with(L"orderby:"))) {
             continue;
+        }
+        if (!rawTok.quotedLiteral && !token.empty() && token.front() != L'!') {
+            std::wstring normDupTok = token;
+            normalizeFullwidthOperatorColon(normDupTok);
+            size_t dupLen = 0;
+            const SearchDuplicateMode parsedDup = matchDuplicateDirectivePrefix(normDupTok, dupLen);
+            if (parsedDup != SearchDuplicateMode::None && dupLen == normDupTok.size()) {
+                expr.m_duplicateMode = parsedDup;
+                // 重复文件模式自动排除文件夹，同时确保裸 `dupe:` / `sizedupe:` 不被视作空查询
+                SearchClause fileOnlyClause;
+                fileOnlyClause.filterType = SearchFilterType::FileOnly;
+                if (nextIsOr && !expr.m_orGroups.empty()) {
+                    expr.m_orGroups.back().clauses.push_back(std::move(fileOnlyClause));
+                    nextIsOr = false;
+                } else {
+                    SearchOrGroup newGroup;
+                    newGroup.clauses.push_back(std::move(fileOnlyClause));
+                    expr.m_orGroups.push_back(std::move(newGroup));
+                    nextIsOr = false;
+                }
+                inContentMode = false;
+                awaitingContentOperand = false;
+                continue;
+            }
         }
 
         SearchClause clause = parseSingleToken(rawTok, options);

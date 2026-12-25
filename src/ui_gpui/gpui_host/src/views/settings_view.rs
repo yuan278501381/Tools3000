@@ -104,6 +104,8 @@ mod pages_system;
 use pages_system::{is_bare_single_key_hotkey, sided_space_hotkey_suggestion};
 #[path = "stats_studio.rs"]
 mod stats_studio;
+#[path = "stats_policy_bar.rs"]
+mod stats_policy_bar;
 #[path = "settings_media/mod.rs"]
 mod pages_media;
 #[path = "settings_control/mod.rs"]
@@ -1017,6 +1019,8 @@ pub struct SettingsAppView {
     pub(super) stats_total: Value,
     pub(super) stats_lock_states: Value,
     pub(super) stats_clear_confirm: bool,
+    pub(super) stats_enabled: bool,
+    pub(super) stats_count_key_repeat: bool,
     pub(super) perf_profile: Value,
     pub(super) perf_metrics: Value,
     pub(super) system_info: Value,
@@ -1542,6 +1546,8 @@ impl SettingsAppView {
             stats_total: json!({}),
             stats_lock_states: json!({}),
             stats_clear_confirm: false,
+            stats_enabled: true,
+            stats_count_key_repeat: false,
             perf_profile: json!({}),
             perf_metrics: json!({}),
             system_info: json!({}),
@@ -2912,6 +2918,7 @@ impl SettingsAppView {
                 self.fetch_rpc_into("_remote_state", "remote.getState", json!({}), cx);
             }
             "stats" => {
+                self.fetch_rpc_into("_stats_settings", "stats.getSettings", json!({}), cx);
                 self.fetch_rpc_into("_stats_today", "stats.getToday", json!({}), cx);
                 let days = match self.stats_range {
                     "year" => 366,
@@ -3446,6 +3453,14 @@ impl SettingsAppView {
                 }
                 "_remote_state" => {
                     self.remote_state = v;
+                }
+                "_stats_settings" => {
+                    if let Some(en) = v.get("enabled").and_then(Value::as_bool) {
+                        self.stats_enabled = en;
+                    }
+                    if let Some(rep) = v.get("countKeyRepeat").and_then(Value::as_bool) {
+                        self.stats_count_key_repeat = rep;
+                    }
                 }
                 "_stats_today" => {
                     self.stats_today = v;

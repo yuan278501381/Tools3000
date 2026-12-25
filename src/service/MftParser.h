@@ -296,6 +296,18 @@ public:
         fn(m_Store);
     }
 
+    // 仅允许在已持有 `withReadLock` 共享读锁的回调内部调用：零锁拼接完整路径（供跨卷重复组路径 tie-break 使用）
+    std::wstring buildFullPathLocked(uint64_t fileReferenceNumber) const {
+        return buildFullPath(static_cast<DWORDLONG>(fileReferenceNumber));
+    }
+
+    // 仅对少量未水合 SSD 候选在严格时间预算内轻量按需水合 fileSize（用于 `sizedupe:` 窄范围查询，绝不阻塞大盘）；
+    // 若水合触发只读基线 `promoteBaselineToDelta` 迁槽，同步将最新逻辑 slotIdx 就地回写给调用方。
+    void hydrateSmallUnhydratedSizesBounded(
+        std::vector<uint32_t>& inOutCandidateSlots,
+        uint32_t maxBudgetMs,
+        const CancellationCheck& isCancelled);
+
     // 仅物化单页（<= 256 行）完整路径与元数据，毫秒级响应虚拟视口翻页
     std::vector<SearchResult> MaterializeViewportSlice(
         const std::vector<uint32_t>& slotIndices,
@@ -495,6 +507,7 @@ private:
     std::atomic<bool> m_LastEnumerateFailed{false};
 
     // Listener & Low-priority Background Hydration Threads
+    mutable std::mutex m_ThreadLifecycleMutex;
     std::atomic<bool> m_IsListening{false};
     std::atomic<bool> m_StopRequested{false};
     std::atomic<bool> m_StopHydration{false};
@@ -571,3 +584,5 @@ private:
     std::atomic<uint64_t> m_EstimatedRecords{0};
     std::atomic<uint64_t> m_MeaningfulUsnMutationCount{0};
 };
+
+#include "DuplicateFileEngine.h"

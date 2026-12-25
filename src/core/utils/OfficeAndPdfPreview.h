@@ -95,6 +95,10 @@ public:
         const std::wstring& filePath,
         size_t maxSlides = 40);
 
+    static PresentationPreviewResult extractLegacyPptPresentationPreview(
+        const std::wstring& filePath,
+        size_t maxSlides = 40);
+
     static DocumentPreviewResult extractLegacyOfficePreview(
         const std::wstring& filePath,
         size_t maxChars = 131072);

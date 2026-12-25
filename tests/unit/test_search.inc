@@ -11471,6 +11471,550 @@ TEST(SearchPluginMetadataAndUiPrefsTest, DefaultFiltersDollarNtfsMetadataAndPers
     }
 }
 
+// ============================================================================
+// #532 附带崩溃根治：Tools3000_Service.exe 0xc0000409 线程退场与异常屏障回归测试
+// ============================================================================
+
+TEST(ServiceLifecycleThreadSafetyTest, SafeDynamicThreadRegistryReapsHandlesExceptionsAndRejectsAfterShutdown) {
+    using tools3000::service::lifecycle::SafeDynamicThreadRegistry;
+
+    SafeDynamicThreadRegistry registry;
+    EXPECT_TRUE(registry.isAccepting());
+
+    std::atomic<int> completed{0};
+    std::atomic<int> threwCount{0};
+
+    // 1. 并发投递正常任务与主动抛出未捕获异常的任务，验证异常绝不逃逸至 std::terminate (0xc0000409)
+    for (int i = 0; i < 12; ++i) {
+        const bool ok = registry.tryLaunch([i, &completed, &threwCount]() {
+            if (i % 3 == 0) {
+                threwCount.fetch_add(1, std::memory_order_relaxed);
+                throw std::runtime_error("simulated worker exception");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            completed.fetch_add(1, std::memory_order_relaxed);
+        });
+        EXPECT_TRUE(ok);
+    }
+
+    // 等待全部短任务完成并验证 reapFinished() 在锁外安全回收不残留僵尸线程
+    for (int wait = 0; wait < 200; ++wait) {
+        registry.reapFinished();
+        if (registry.trackedCount() == 0u) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_EQ(threwCount.load(std::memory_order_relaxed), 4);
+    EXPECT_EQ(completed.load(std::memory_order_relaxed), 8);
+    EXPECT_EQ(registry.trackedCount(), 0u);
+
+    // 2. 启动长任务后立即调用 shutdownAndJoinAll()，验证同步等待退场且关停后拒绝所有新投递
+    std::atomic<bool> slowFinished{false};
+    ASSERT_TRUE(registry.tryLaunch([&slowFinished]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        slowFinished.store(true, std::memory_order_release);
+    }));
+    registry.shutdownAndJoinAll();
+    EXPECT_TRUE(slowFinished.load(std::memory_order_acquire));
+    EXPECT_FALSE(registry.isAccepting());
+    EXPECT_EQ(registry.trackedCount(), 0u);
+
+    std::atomic<bool> rejectedRan{false};
+    EXPECT_FALSE(registry.tryLaunch([&rejectedRan]() {
+        rejectedRan.store(true, std::memory_order_release);
+    }));
+    EXPECT_FALSE(rejectedRan.load(std::memory_order_acquire));
+}
+
+TEST(ServiceLifecycleThreadSafetyTest, ScopedThreadGuardsSafeJoinOnExceptionUnwind) {
+    using tools3000::service::lifecycle::ScopedThreadGuard;
+    using tools3000::service::lifecycle::ScopedThreadVectorGuard;
+
+    std::atomic<int> finishedCount{0};
+    bool caughtExpected = false;
+
+    try {
+        ScopedThreadGuard singleGuard([&finishedCount]() noexcept {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            finishedCount.fetch_add(1, std::memory_order_release);
+        });
+        ScopedThreadVectorGuard vecGuard(4);
+        for (int i = 0; i < 4; ++i) {
+            vecGuard.emplace_back([&finishedCount]() noexcept {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                finishedCount.fetch_add(1, std::memory_order_release);
+            });
+        }
+        EXPECT_TRUE(singleGuard.joinable());
+        EXPECT_EQ(vecGuard.size(), 4u);
+        // 模拟 standalone 早退或异常栈展开：若使用裸 std::thread，析构会直接触发 std::terminate()
+        throw std::runtime_error("simulated early abort");
+    } catch (const std::runtime_error&) {
+        caughtExpected = true;
+    }
+
+    EXPECT_TRUE(caughtExpected);
+    EXPECT_EQ(finishedCount.load(std::memory_order_acquire), 5);
+}
+
+TEST(ServiceLifecycleThreadSafetyTest, MftParserConcurrentStopListeningAndRunHistoryRapidSchedule) {
+    // 1. MftParser 并发反复 StopListening() 与析构，验证 m_ThreadLifecycleMutex 串行化无竞争无崩溃
+    {
+        MftParser parser;
+        parser.Initialize('C');
+        parser.setRealTimeValidation(false);
+        std::vector<std::thread> stoppers;
+        stoppers.reserve(4);
+        for (int i = 0; i < 4; ++i) {
+            stoppers.emplace_back([&parser]() noexcept {
+                for (int k = 0; k < 20; ++k) {
+                    parser.StopListening();
+                }
+            });
+        }
+        for (auto& t : stoppers) {
+            t.join();
+        }
+    }
+
+    // 2. RunHistoryManager 高频 recordRun + flush 交错，验证后台刷盘线程安全接力与退出回收
+    wchar_t tempDirBuf[MAX_PATH]{};
+    ASSERT_GT(GetTempPathW(MAX_PATH, tempDirBuf), 0u);
+    const std::filesystem::path histFile =
+        std::filesystem::path(tempDirBuf) / L"t3k_run_history_thread_safety_test.json";
+    std::error_code ec;
+    std::filesystem::remove(histFile, ec);
+
+    auto& runMgr = tools3000::service::db::RunHistoryManager::instance();
+    const std::wstring prevPath = runMgr.getFilePath();
+    runMgr.init(histFile.wstring());
+    for (int i = 0; i < 20; ++i) {
+        runMgr.recordRun(L"C:\\Temp\\SafetyTest_" + std::to_wstring(i % 5) + L".txt");
+        if (i % 4 == 0) {
+            runMgr.flush();
+        }
+    }
+    runMgr.flush();
+    EXPECT_GE(runMgr.getRunCount(L"C:\\Temp\\SafetyTest_0.txt"), 1);
+
+    runMgr.init(prevPath);
+    std::filesystem::remove(histFile, ec);
+}
+
+// ============================================================================
+// #529 重复文件查找与对比：全局搜索原生 dupe: / sizedupe: 引擎单元测试
+// ============================================================================
+
+TEST(DuplicateSearchTest, ExpressionParsingAndMetadataFlags) {
+    auto makeRec = [](const wchar_t* name, bool isDir, uint64_t size) {
+        FileRecord rec{};
+        rec.fileName = name;
+        rec.normalizedName = name;
+        rec.isDirectory = isDir;
+        rec.fileSize = size;
+        return rec;
+    };
+
+    // 1. 裸算子（含中英文别名与全角冒号）均不被视为空查询，且自动排除文件夹
+    {
+        const auto eDupe = SearchExpression::parse(L"dupe:");
+        EXPECT_FALSE(eDupe.isEmpty());
+        EXPECT_TRUE(eDupe.hasDuplicateFilter());
+        EXPECT_EQ(eDupe.duplicateMode(), SearchDuplicateMode::FileName);
+        EXPECT_FALSE(eDupe.needsMetadata());
+
+        const auto fileRec = makeRec(L"report.pdf", false, 4096);
+        const auto dirRec = makeRec(L"report.pdf", true, 0);
+        EXPECT_TRUE(eDupe.matches(fileRec, L'C'));
+        EXPECT_FALSE(eDupe.matches(dirRec, L'C'));
+    }
+    {
+        const auto eCnDupe = SearchExpression::parse(L"\u91CD\u590D\uFF1A"); // 重复：
+        EXPECT_FALSE(eCnDupe.isEmpty());
+        EXPECT_EQ(eCnDupe.duplicateMode(), SearchDuplicateMode::FileName);
+    }
+    {
+        const auto eSizeDupe = SearchExpression::parse(L"sizedupe:");
+        EXPECT_FALSE(eSizeDupe.isEmpty());
+        EXPECT_TRUE(eSizeDupe.hasDuplicateFilter());
+        EXPECT_EQ(eSizeDupe.duplicateMode(), SearchDuplicateMode::FileSize);
+        EXPECT_TRUE(eSizeDupe.needsMetadata());
+
+        const auto fileRec = makeRec(L"photo.jpg", false, 1024);
+        const auto dirRec = makeRec(L"photo.jpg", true, 0);
+        EXPECT_TRUE(eSizeDupe.matches(fileRec, L'C'));
+        EXPECT_FALSE(eSizeDupe.matches(dirRec, L'C'));
+    }
+    {
+        const auto eCnSizeDupe = SearchExpression::parse(L"\u540C\u5927\u5C0F:"); // 同大小:
+        EXPECT_FALSE(eCnSizeDupe.isEmpty());
+        EXPECT_EQ(eCnSizeDupe.duplicateMode(), SearchDuplicateMode::FileSize);
+        EXPECT_TRUE(eCnSizeDupe.needsMetadata());
+    }
+
+    // 2. 紧贴式与复合表达式解析：dupe:*.pdf / sizedupe: ext:png size:>1kb / sizedupe: D:\Photos size:>1mb
+    {
+        const auto expr = SearchExpression::parse(L"dupe:*.pdf");
+        EXPECT_EQ(expr.duplicateMode(), SearchDuplicateMode::FileName);
+        EXPECT_TRUE(expr.matches(makeRec(L"contract.pdf", false, 512), L'C'));
+        EXPECT_FALSE(expr.matches(makeRec(L"contract.docx", false, 512), L'C'));
+        EXPECT_FALSE(expr.matches(makeRec(L"contract.pdf", true, 0), L'C'));
+    }
+    {
+        const auto expr = SearchExpression::parse(L"sizedupe: ext:png size:>1kb");
+        EXPECT_EQ(expr.duplicateMode(), SearchDuplicateMode::FileSize);
+        EXPECT_TRUE(expr.needsMetadata());
+        EXPECT_TRUE(expr.matches(makeRec(L"shot.png", false, 4096), L'C'));
+        EXPECT_FALSE(expr.matches(makeRec(L"tiny.png", false, 512), L'C'));
+        EXPECT_FALSE(expr.matches(makeRec(L"shot.jpg", false, 4096), L'C'));
+        EXPECT_FALSE(expr.matches(makeRec(L"shot.png", true, 4096), L'C'));
+    }
+    {
+        const auto expr = SearchExpression::parse(L"sizedupe: D:\\Photos size:>1mb");
+        EXPECT_EQ(expr.duplicateMode(), SearchDuplicateMode::FileSize);
+        EXPECT_TRUE(expr.needsMetadata());
+        EXPECT_TRUE(expr.requiresFullPath());
+        const auto recOk = makeRec(L"img_01.jpg", false, 2ULL * 1024ULL * 1024ULL);
+        EXPECT_TRUE(expr.matches(recOk, L'D', L"D:\\Photos\\2026\\img_01.jpg"));
+        EXPECT_FALSE(expr.matches(recOk, L'C', L"C:\\Users\\img_01.jpg"));
+    }
+    {
+        // 紧贴中文关键词（含全角冒号）：sizedupe:报告 / 同大小：报告
+        const auto expr = SearchExpression::parse(L"sizedupe:\u62A5\u544A");
+        EXPECT_EQ(expr.duplicateMode(), SearchDuplicateMode::FileSize);
+        EXPECT_TRUE(expr.matches(makeRec(L"\u5E74\u5EA6\u62A5\u544A.docx", false, 2048), L'C'));
+        EXPECT_FALSE(expr.matches(makeRec(L"notes.docx", false, 2048), L'C'));
+
+        const auto exprFw = SearchExpression::parse(L"\u540C\u5927\u5C0F\uFF1A\u62A5\u544A");
+        EXPECT_EQ(exprFw.duplicateMode(), SearchDuplicateMode::FileSize);
+        EXPECT_TRUE(exprFw.needsMetadata());
+        EXPECT_TRUE(exprFw.matches(makeRec(L"\u5E74\u5EA6\u62A5\u544A.docx", false, 2048), L'C'));
+        EXPECT_FALSE(exprFw.matches(makeRec(L"notes.docx", false, 2048), L'C'));
+    }
+}
+
+TEST(DuplicateSearchTest, CrossVolumeSizeDupeFiltersAndSortsBySizeDescPathAsc) {
+    auto volC = std::make_shared<MftParser>();
+    volC->Initialize('C');
+    volC->setRealTimeValidation(false);
+
+    auto volD = std::make_shared<MftParser>();
+    volD->Initialize('D');
+    volD->setRealTimeValidation(false);
+
+    auto makeRec = [](uint64_t frn, uint64_t parent, const wchar_t* name, bool isDir, uint64_t size) {
+        FileRecordInit r{};
+        r.fileReferenceNumber = frn;
+        r.parentFileReferenceNumber = parent;
+        r.fileName = name;
+        r.isDirectory = isDir;
+        r.fileAttributes = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
+        r.fileSize = size;
+        r.lastWriteTime = 133800000000000000ULL;
+        return r;
+    };
+
+    // C 盘：包含目录、0 字节空文件、唯一文件、跨卷重复大视频(5MB)、单卷重复小图(2048B)
+    std::vector<FileRecordInit> recsC = {
+        makeRec(10, 0, L"Media", true, 0),
+        makeRec(11, 10, L"movie_copy.mp4", false, 5ULL * 1024ULL * 1024ULL),   // 与 D:\Backup\archive.mkv 同大小(5MB)
+        makeRec(12, 10, L"zero_a.txt", false, 0ULL),                           // 0 字节必须被 sizedupe: 排除
+        makeRec(13, 10, L"unique_c.bin", false, 9999ULL),                      // 唯一大小，必须剔除
+        makeRec(14, 10, L"icon_z.png", false, 2048ULL),                        // 单卷同大小组
+        makeRec(15, 10, L"icon_a.png", false, 2048ULL),                        // 单卷同大小组
+        makeRec(16, 10, L"FakeDirSameSize", true, 5ULL * 1024ULL * 1024ULL),   // 目录必须排除
+    };
+    ASSERT_TRUE(volC->importSnapshot(std::move(recsC), 100ULL, volC->getVolumeSerialNumber()));
+
+    // D 盘：跨卷同大小(5MB)、跨卷 0 字节文件、唯一文件
+    std::vector<FileRecordInit> recsD = {
+        makeRec(20, 0, L"Backup", true, 0),
+        makeRec(21, 20, L"archive.mkv", false, 5ULL * 1024ULL * 1024ULL),      // 与 C:\Media\movie_copy.mp4 跨卷同大小(5MB)
+        makeRec(22, 20, L"zero_b.txt", false, 0ULL),                           // 0 字节必须排除
+        makeRec(23, 20, L"unique_d.mkv", false, 123456ULL),                    // 唯一大小，必须剔除
+    };
+    ASSERT_TRUE(volD->importSnapshot(std::move(recsD), 200ULL, volD->getVolumeSerialNumber()));
+
+    std::vector<std::shared_ptr<MftParser>> volumes = {volC, volD};
+
+    auto runCrossVolumeDuplicateQuery = [&](const std::wstring& query) {
+        const auto expr = SearchExpression::parse(query);
+        std::vector<ViewportSlotHit> allHits;
+        std::vector<std::pair<size_t, size_t>> volSpans(volumes.size(), {0u, 0u});
+        for (size_t vi = 0; vi < volumes.size(); ++vi) {
+            const size_t begin = allHits.size();
+            volumes[vi]->CollectViewportSlots(
+                static_cast<uint16_t>(vi), query, SearchExcludeOptions{}, {}, SearchParseOptions{}, allHits, &expr);
+            volSpans[vi] = {begin, allHits.size()};
+        }
+        const auto stats = tools3000::service::filterDuplicateViewportHits(
+            volumes, expr.duplicateMode(), allHits, volSpans);
+        std::vector<ViewportSortKeyEntry> sortKeys;
+        EXPECT_TRUE(tools3000::service::sortDuplicateViewportHits(
+            volumes, expr.duplicateMode(), allHits, sortKeys));
+        std::vector<SearchResult> ordered;
+        ordered.reserve(sortKeys.size());
+        for (const auto& key : sortKeys) {
+            auto one = volumes[key.volumeIdx]->MaterializeViewportSlice({key.slotIdx}, false);
+            if (!one.empty()) ordered.push_back(std::move(one.front()));
+        }
+        return std::make_pair(stats, std::move(ordered));
+    };
+
+    // 1. 全盘 sizedupe: -> 应检出 2 组共 4 个文件；按 fileSize DESC + 完整路径 ASC 排列
+    {
+        auto [stats, res] = runCrossVolumeDuplicateQuery(L"sizedupe:");
+        EXPECT_EQ(stats.totalGroups, 2u);
+        ASSERT_EQ(res.size(), 4u);
+
+        // 第一组：5MB 跨卷重复组，C:\... 排在 D:\... 前
+        EXPECT_EQ(res[0].fileSize, 5ULL * 1024ULL * 1024ULL);
+        EXPECT_EQ(res[0].fullPath, L"C:\\Media\\movie_copy.mp4");
+        EXPECT_EQ(res[1].fileSize, 5ULL * 1024ULL * 1024ULL);
+        EXPECT_EQ(res[1].fullPath, L"D:\\Backup\\archive.mkv");
+
+        // 第二组：2048B 单卷重复组，icon_a.png 排在 icon_z.png 前
+        EXPECT_EQ(res[2].fileSize, 2048ULL);
+        EXPECT_EQ(res[2].fullPath, L"C:\\Media\\icon_a.png");
+        EXPECT_EQ(res[3].fileSize, 2048ULL);
+        EXPECT_EQ(res[3].fullPath, L"C:\\Media\\icon_z.png");
+    }
+
+    // 2. 复合筛选：sizedupe: ext:mp4;mkv -> 仅保留跨卷 5MB 重复视频组（彻底过滤 png/txt/bin）
+    {
+        auto [stats, res] = runCrossVolumeDuplicateQuery(L"sizedupe: ext:mp4;mkv");
+        EXPECT_EQ(stats.totalGroups, 1u);
+        ASSERT_EQ(res.size(), 2u);
+        EXPECT_EQ(res[0].fullPath, L"C:\\Media\\movie_copy.mp4");
+        EXPECT_EQ(res[1].fullPath, L"D:\\Backup\\archive.mkv");
+    }
+
+    // 3. 单卷 MftParser::Search(L"sizedupe:") 也遵循同源去重与排序（仅命中 C 盘 2048B 组）
+    {
+        const auto singleHits = volC->Search(L"sizedupe:", 100);
+        ASSERT_EQ(singleHits.size(), 2u);
+        EXPECT_EQ(singleHits[0].fullPath, L"C:\\Media\\icon_a.png");
+        EXPECT_EQ(singleHits[1].fullPath, L"C:\\Media\\icon_z.png");
+    }
+}
+
+TEST(DuplicateSearchTest, CrossVolumeNameDupeCaseInsensitiveAndSortsByNameAscSizeDesc) {
+    auto volC = std::make_shared<MftParser>();
+    volC->Initialize('C');
+    volC->setRealTimeValidation(false);
+
+    auto volD = std::make_shared<MftParser>();
+    volD->Initialize('D');
+    volD->setRealTimeValidation(false);
+
+    auto makeRec = [](uint64_t frn, uint64_t parent, const wchar_t* name, bool isDir, uint64_t size) {
+        FileRecordInit r{};
+        r.fileReferenceNumber = frn;
+        r.parentFileReferenceNumber = parent;
+        r.fileName = name;
+        r.isDirectory = isDir;
+        r.fileAttributes = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
+        r.fileSize = size;
+        r.lastWriteTime = 133800000000000000ULL;
+        return r;
+    };
+
+    std::vector<FileRecordInit> recsC = {
+        makeRec(10, 0, L"Docs", true, 0),
+        makeRec(11, 10, L"Report.PDF", false, 1024ULL),        // 与 D 盘 report.pdf 跨卷大小写不敏感同名
+        makeRec(12, 10, L"empty.txt", false, 0ULL),            // 0 字节同名在 dupe: 下应保留
+        makeRec(13, 10, L"OnlyOnce.pdf", false, 8192ULL),      // 唯一文件名，必须剔除
+        makeRec(14, 10, L"SameDir", true, 0ULL),               // 同名目录必须剔除
+    };
+    ASSERT_TRUE(volC->importSnapshot(std::move(recsC), 100ULL, volC->getVolumeSerialNumber()));
+
+    std::vector<FileRecordInit> recsD = {
+        makeRec(20, 0, L"Archive", true, 0),
+        makeRec(21, 20, L"report.pdf", false, 8192ULL),        // 同名更大体积，组内应排在 1024B 前
+        makeRec(22, 20, L"EMPTY.TXT", false, 0ULL),            // 0 字节同名
+        makeRec(23, 20, L"SameDir", true, 0ULL),               // 同名目录必须剔除
+    };
+    ASSERT_TRUE(volD->importSnapshot(std::move(recsD), 200ULL, volD->getVolumeSerialNumber()));
+
+    std::vector<std::shared_ptr<MftParser>> volumes = {volC, volD};
+
+    auto runNameDupe = [&](const std::wstring& query) {
+        const auto expr = SearchExpression::parse(query);
+        std::vector<ViewportSlotHit> allHits;
+        std::vector<std::pair<size_t, size_t>> volSpans(volumes.size(), {0u, 0u});
+        for (size_t vi = 0; vi < volumes.size(); ++vi) {
+            const size_t begin = allHits.size();
+            volumes[vi]->CollectViewportSlots(
+                static_cast<uint16_t>(vi), query, SearchExcludeOptions{}, {}, SearchParseOptions{}, allHits, &expr);
+            volSpans[vi] = {begin, allHits.size()};
+        }
+        const auto stats = tools3000::service::filterDuplicateViewportHits(
+            volumes, expr.duplicateMode(), allHits, volSpans);
+        std::vector<ViewportSortKeyEntry> sortKeys;
+        EXPECT_TRUE(tools3000::service::sortDuplicateViewportHits(
+            volumes, expr.duplicateMode(), allHits, sortKeys));
+        std::vector<SearchResult> ordered;
+        ordered.reserve(sortKeys.size());
+        for (const auto& key : sortKeys) {
+            auto one = volumes[key.volumeIdx]->MaterializeViewportSlice({key.slotIdx}, false);
+            if (!one.empty()) ordered.push_back(std::move(one.front()));
+        }
+        return std::make_pair(stats, std::move(ordered));
+    };
+
+    // 1. 全盘 dupe: -> 按 filename ASC + fileSize DESC + path ASC 排列（empty.txt 组在前，report.pdf 组在后且 8192B 在前）
+    {
+        auto [stats, res] = runNameDupe(L"dupe:");
+        EXPECT_EQ(stats.totalGroups, 2u);
+        ASSERT_EQ(res.size(), 4u);
+        EXPECT_EQ(res[0].fullPath, L"C:\\Docs\\empty.txt");
+        EXPECT_EQ(res[1].fullPath, L"D:\\Archive\\EMPTY.TXT");
+        EXPECT_EQ(res[2].fullPath, L"D:\\Archive\\report.pdf");
+        EXPECT_EQ(res[2].fileSize, 8192ULL);
+        EXPECT_EQ(res[3].fullPath, L"C:\\Docs\\Report.PDF");
+        EXPECT_EQ(res[3].fileSize, 1024ULL);
+    }
+
+    // 2. 复合筛选：dupe: *.pdf -> 仅保留跨卷重复 PDF 组，剔除 empty.txt 与唯一 OnlyOnce.pdf
+    {
+        auto [stats, res] = runNameDupe(L"dupe: *.pdf");
+        EXPECT_EQ(stats.totalGroups, 1u);
+        ASSERT_EQ(res.size(), 2u);
+        EXPECT_EQ(res[0].fullPath, L"D:\\Archive\\report.pdf");
+        EXPECT_EQ(res[1].fullPath, L"C:\\Docs\\Report.PDF");
+    }
+
+    // 3. 验证非管理员 ACL 复核函数 filterAndSortDuplicateSearchResults 剔除因 ACL 被过滤后降为孤儿的文件
+    {
+        std::vector<SearchResult> postAcl;
+        SearchResult orphan{};
+        orphan.fileName = L"secret.pdf";
+        orphan.fullPath = L"C:\\Public\\secret.pdf";
+        orphan.fileSize = 4096ULL;
+        SearchResult pairA{};
+        pairA.fileName = L"a.bin";
+        pairA.fullPath = L"D:\\Z\\a.bin";
+        pairA.fileSize = 10000ULL;
+        SearchResult pairB{};
+        pairB.fileName = L"b.bin";
+        pairB.fullPath = L"C:\\A\\b.bin";
+        pairB.fileSize = 10000ULL;
+        postAcl.push_back(orphan);
+        postAcl.push_back(pairA);
+        postAcl.push_back(pairB);
+
+        const size_t groups = tools3000::service::filterAndSortDuplicateSearchResults(
+            postAcl, SearchDuplicateMode::FileSize);
+        EXPECT_EQ(groups, 1u);
+        ASSERT_EQ(postAcl.size(), 2u);
+        EXPECT_EQ(postAcl[0].fullPath, L"C:\\A\\b.bin");
+        EXPECT_EQ(postAcl[1].fullPath, L"D:\\Z\\a.bin");
+    }
+}
+
+TEST(DuplicateFileSearchTest, SizeDupeHydratesUnhydratedMappedBaselineWithoutSlotInvalidation) {
+    namespace fs = std::filesystem;
+    const auto tag = std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64());
+    const fs::path tempRoot = fs::temp_directory_path() / (L"t3k_sizedupe_base_" + tag);
+    const fs::path dbFile = tempRoot / L"snapshot.db";
+    std::error_code ec;
+    fs::remove_all(tempRoot, ec);
+    fs::create_directories(tempRoot, ec);
+
+    // 在真实磁盘目录中写入两个精确 1357 字节不同名文件 + 一个 97 字节唯一文件
+    auto writeFixedBytes = [](const fs::path& p, size_t n, char ch) {
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.is_open());
+        std::string buf(n, ch);
+        ofs.write(buf.data(), static_cast<std::streamsize>(buf.size()));
+    };
+    const fs::path fileA = tempRoot / L"alpha_same.dat";
+    const fs::path fileB = tempRoot / L"beta_same.dat";
+    const fs::path fileU = tempRoot / L"unique_one.dat";
+    writeFixedBytes(fileA, 1357, 'A');
+    writeFixedBytes(fileB, 1357, 'B');
+    writeFixedBytes(fileU, 97, 'U');
+
+    // 从 tempRoot 逐级构建目录链（不含盘符根）用于 MftParser buildFullPath 精确指向真实磁盘文件
+    const std::wstring rootStr = tempRoot.wstring();
+    ASSERT_GE(rootStr.size(), 3u);
+    const char drive = static_cast<char>(std::toupper(static_cast<unsigned char>(rootStr[0])));
+
+    std::vector<std::wstring> parts;
+    for (const auto& comp : tempRoot.relative_path()) {
+        if (!comp.empty()) parts.push_back(comp.wstring());
+    }
+    ASSERT_FALSE(parts.empty());
+
+    std::vector<FileRecordInit> seed;
+    uint64_t nextFrn = 100;
+    uint64_t parentFrn = 0;
+    for (const auto& dirName : parts) {
+        FileRecordInit d{};
+        d.fileReferenceNumber = nextFrn;
+        d.parentFileReferenceNumber = parentFrn;
+        d.fileName = dirName;
+        d.isDirectory = true;
+        d.fileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+        seed.push_back(std::move(d));
+        parentFrn = nextFrn++;
+    }
+    auto addUnhydratedFile = [&](const wchar_t* fname) {
+        FileRecordInit f{};
+        f.fileReferenceNumber = nextFrn++;
+        f.parentFileReferenceNumber = parentFrn;
+        f.fileName = fname;
+        f.isDirectory = false;
+        f.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+        f.fileSize = 0;  // 故意未水合，模拟刚从 MFT 枚举落盘的只读基线
+        seed.push_back(std::move(f));
+    };
+    addUnhydratedFile(L"alpha_same.dat");
+    addUnhydratedFile(L"beta_same.dat");
+    addUnhydratedFile(L"unique_one.dat");
+
+    auto parser = std::make_shared<MftParser>();
+    ASSERT_TRUE(parser->Initialize(drive));
+    ASSERT_TRUE(parser->importSnapshot(std::move(seed), 100ULL, parser->getVolumeSerialNumber()));
+
+    tools3000::service::db::DatabaseManager dbMgr;
+    dbMgr.init(dbFile.wstring());
+    std::vector<MftParser*> list{parser.get()};
+    ASSERT_TRUE(dbMgr.saveSnapshot(list));
+    ASSERT_TRUE(parser->isMappedBaselineActive());
+
+    // 直接首次执行 sizedupe:：必须触发基线水合 -> promoteBaselineToDelta -> slotIdx 重映射，绝不读出 nullptr
+    const std::wstring query = L"\"" + rootStr + L"\" sizedupe:";
+    const SearchExpression expr = SearchExpression::parse(query);
+    ASSERT_EQ(expr.duplicateMode(), SearchDuplicateMode::FileSize);
+
+    std::vector<std::shared_ptr<MftParser>> volumes{parser};
+    std::vector<ViewportSlotHit> hits;
+    std::vector<std::pair<size_t, size_t>> spans;
+    parser->CollectViewportSlots(0, query, {}, {}, {}, hits, &expr);
+    spans.emplace_back(0, hits.size());
+    ASSERT_EQ(hits.size(), 3u);
+
+    const auto outcome = tools3000::service::filterDuplicateViewportHits(
+        volumes, expr.duplicateMode(), hits, spans);
+    EXPECT_EQ(outcome.totalGroups, 1u);
+    ASSERT_EQ(hits.size(), 2u);
+
+    std::vector<ViewportSortKeyEntry> sortKeys;
+    ASSERT_TRUE(tools3000::service::sortDuplicateViewportHits(
+        volumes, expr.duplicateMode(), hits, sortKeys));
+    ASSERT_EQ(sortKeys.size(), 2u);
+
+    std::vector<uint32_t> slots{sortKeys[0].slotIdx, sortKeys[1].slotIdx};
+    const auto res = parser->MaterializeViewportSlice(slots, false);
+    ASSERT_EQ(res.size(), 2u);
+    EXPECT_EQ(res[0].fileSize, 1357ULL);
+    EXPECT_EQ(res[1].fileSize, 1357ULL);
+
+    parser->importSnapshot(std::vector<FileRecordInit>{}, 0, 0);
+    fs::remove_all(tempRoot, ec);
+}
+
+
 
 
 
