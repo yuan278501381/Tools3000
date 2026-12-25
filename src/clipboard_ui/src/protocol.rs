@@ -35,6 +35,7 @@ pub struct ShowPayload {
     pub position_mode: String,
     pub fixed_locked: bool,
     pub lock_bounds: bool,
+    pub size_locked: bool,
     pub split_ratio: f32,
     pub show_epoch: u64,
     pub ui_scale: Option<f32>,
@@ -60,6 +61,7 @@ pub struct WindowStatePayload {
     pub position_mode: String,
     pub fixed_locked: bool,
     pub lock_bounds: bool,
+    pub size_locked: bool,
 }
 
 fn default_true() -> bool {
@@ -473,7 +475,7 @@ pub struct DiagnosticsSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::ShowPayload;
+    use super::{ShowPayload, WindowStatePayload};
 
     #[test]
     fn show_payload_defaults_auto_focus_search_to_false() {
@@ -481,16 +483,26 @@ mod tests {
             .expect("valid show payload");
         assert!(parsed.preserve_focus);
         assert!(!parsed.auto_focus_search);
+        assert!(!parsed.size_locked);
         assert_eq!(parsed.dpi, 144);
     }
 
     #[test]
     fn show_payload_parses_auto_focus_search_flag() {
         let parsed: ShowPayload =
-            serde_json::from_str(r#"{"preserveFocus":false,"autoFocusSearch":true,"showEpoch":7}"#)
+            serde_json::from_str(r#"{"preserveFocus":false,"autoFocusSearch":true,"showEpoch":7,"sizeLocked":true,"lockBounds":false}"#)
                 .expect("valid show payload");
         assert!(!parsed.preserve_focus);
         assert!(parsed.auto_focus_search);
+        assert!(parsed.size_locked);
+        assert!(!parsed.lock_bounds);
         assert_eq!(parsed.show_epoch, 7);
+
+        let ws: WindowStatePayload =
+            serde_json::from_str(r#"{"positionMode":"follow_mouse","fixedLocked":false,"lockBounds":false,"sizeLocked":true}"#)
+                .expect("valid window state payload");
+        assert_eq!(ws.position_mode, "follow_mouse");
+        assert!(!ws.lock_bounds);
+        assert!(ws.size_locked);
     }
 }

@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "隐藏预览面板",
     "tipEnableMinimalMode": "开启简洁模式（仅保留搜索与列表）",
     "tipDisableMinimalMode": "退出简洁模式（恢复完整工具栏）",
-    "actionPinToScreen": "屏幕贴图"
+    "actionPinToScreen": "屏幕贴图",
+    "modeCenter": "屏幕居中",
+    "posModeDesc": "跟随光标弹出、屏幕居中、记住上次拖拽位置或固定绝对坐标",
+    "popupWidthTitle": "面板弹出宽度",
+    "popupWidthDesc": "设定历史剪贴板弹窗宽度（380~2400 px），修改后立即生效",
+    "popupHeightTitle": "面板弹出高度",
+    "popupHeightDesc": "设定历史剪贴板弹窗高度（360~1600 px），修改后立即生效",
+    "lockSizeAndBoundsTitle": "固定弹窗尺寸（固定模式同步锁位置）",
+    "lockSizeAndBoundsDesc": "保持弹窗宽高严格固定，防止误拉缩放或切栏变宽；固定坐标模式下同时禁止拖移位置"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪贴板历史",

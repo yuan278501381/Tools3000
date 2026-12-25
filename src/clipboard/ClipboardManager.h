@@ -86,7 +86,7 @@ struct ClipboardSettings {
     bool minimalMode = false;
     /// 卡片悬停窗外放大预览策略 (#160): "off" | "single_only" (推荐默认，仅单栏/极简模式) | "always"
     std::string hoverPreviewMode = "single_only";
-    /// 窗口位置模式: "follow_mouse" (跟随光标所在显示器居中) | "remember_last" (记住上次位置与大小) | "fixed" (固定位置与大小)
+    /// 窗口位置模式: "follow_mouse" (跟随光标位置) | "center" (当前显示器居中) | "remember_last" (记住上次位置与大小) | "fixed" (固定位置与大小)
     std::string windowPositionMode = "follow_mouse";
     int windowWidthDip = 760;
     /// 单栏/极简模式独立记忆宽度 (DIP, 380..1200, 默认 420，#159)
@@ -291,6 +291,14 @@ public:
         return "single_only";
     }
 
+    /// 归一化剪贴板窗口定位模式: "follow_mouse" | "center" | "remember_last" | "fixed"
+    static inline std::string normalizeWindowPositionMode(std::string_view raw) {
+        if (raw == "follow_mouse" || raw == "center" || raw == "remember_last" || raw == "fixed") {
+            return std::string(raw);
+        }
+        return "follow_mouse";
+    }
+
     static inline std::string normalizeListDensity(std::string_view raw) {
         size_t s = 0;
         while (s < raw.size() && std::isspace(static_cast<unsigned char>(raw[s]))) ++s;
@@ -400,7 +408,7 @@ public:
             {"showPreviewPane", s.showPreviewPane},
             {"minimalMode", s.minimalMode},
             {"hoverPreviewMode", normalizeHoverPreviewMode(s.hoverPreviewMode)},
-            {"windowPositionMode", s.windowPositionMode},
+            {"windowPositionMode", normalizeWindowPositionMode(s.windowPositionMode)},
             {"windowWidthDip", s.windowWidthDip},
             {"singlePaneWidthDip", s.singlePaneWidthDip},
             {"splitPaneWidthDip", s.splitPaneWidthDip},

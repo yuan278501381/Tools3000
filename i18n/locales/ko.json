@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "미리보기 창 숨기기",
     "tipEnableMinimalMode": "간편 모드 켜기 (검색과 목록만 표시)",
     "tipDisableMinimalMode": "간편 모드 끄기 (전체 도구 모음 복원)",
-    "actionPinToScreen": "화면에 고정"
+    "actionPinToScreen": "화면에 고정",
+    "modeCenter": "화면 중앙",
+    "posModeDesc": "커서 근처, 화면 중앙, 마지막 드래그 위치 또는 고정 좌표에 팝업을 표시합니다",
+    "popupWidthTitle": "팝업 너비",
+    "popupWidthDesc": "클립보드 기록 팝업 너비를 설정합니다(380~2400 px, 즉시 적용)",
+    "popupHeightTitle": "팝업 높이",
+    "popupHeightDesc": "클립보드 기록 팝업 높이를 설정합니다(360~1600 px, 즉시 적용)",
+    "lockSizeAndBoundsTitle": "팝업 크기 고정(고정 모드에서는 위치도 잠금)",
+    "lockSizeAndBoundsDesc": "실수로 크기를 조절하거나 패널 전환으로 폭이 변하지 않도록 팝업 크기를 고정합니다. 고정 좌표 모드에서는 창 이동도 잠급니다"
   },
   "clipboardPage": {
     "overviewGroup": "영구 클립보드 기록",

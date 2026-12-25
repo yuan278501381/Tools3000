@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "Önizleme bölmesini gizle",
     "tipEnableMinimalMode": "Minimal modu aç (yalnızca arama ve liste)",
     "tipDisableMinimalMode": "Minimal moddan çık (araç çubuğunu geri yükle)",
-    "actionPinToScreen": "Ekrana Sabitle"
+    "actionPinToScreen": "Ekrana Sabitle",
+    "modeCenter": "Ortala",
+    "posModeDesc": "İmlecin yanında, ekran ortasında, son sürüklenen konumda veya sabit koordinatlarda aç",
+    "popupWidthTitle": "Pencere genişliği",
+    "popupWidthDesc": "Pano penceresi genişliğini ayarlayın (380-2400 px); anında uygulanır",
+    "popupHeightTitle": "Pencere yüksekliği",
+    "popupHeightDesc": "Pano penceresi yüksekliğini ayarlayın (360-1600 px); anında uygulanır",
+    "lockSizeAndBoundsTitle": "Pencere boyutunu kilitle (Sabit modda konumu da kilitle)",
+    "lockSizeAndBoundsDesc": "Yanlışlıkla yeniden boyutlandırmaya veya panel geçişine karşı pencere genişlik ve yüksekliğini sabit tutar; Sabit modda sürüklemeyi de engeller"
   },
   "clipboardPage": {
     "overviewGroup": "Kalıcı Pano Geçmişi",

@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "Ukryj panel podglądu",
     "tipEnableMinimalMode": "Włącz tryb minimalistyczny (tylko wyszukiwanie i lista)",
     "tipDisableMinimalMode": "Wyłącz tryb minimalistyczny (przywróć pasek)",
-    "actionPinToScreen": "Przypnij do ekranu"
+    "actionPinToScreen": "Przypnij do ekranu",
+    "modeCenter": "Wyśrodkuj",
+    "posModeDesc": "Otwieraj przy kursorze, na środku ekranu, w ostatniej pozycji lub w stałych współrzędnych",
+    "popupWidthTitle": "Szerokość okna",
+    "popupWidthDesc": "Ustaw szerokość okna schowka (380-2400 px); działa natychmiast",
+    "popupHeightTitle": "Wysokość okna",
+    "popupHeightDesc": "Ustaw wysokość okna schowka (360-1600 px); działa natychmiast",
+    "lockSizeAndBoundsTitle": "Zablokuj rozmiar okna (w trybie Stałym też pozycję)",
+    "lockSizeAndBoundsDesc": "Utrzymuje stałą szerokość i wysokość okna mimo przypadkowej zmiany rozmiaru lub przełączania panelu; w trybie Stałym blokuje też przesuwanie"
   },
   "clipboardPage": {
     "overviewGroup": "Trwała historia Schowka",

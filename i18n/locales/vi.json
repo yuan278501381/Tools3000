@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "Ẩn khung xem trước",
     "tipEnableMinimalMode": "Bật chế độ tối giản (chỉ tìm kiếm và danh sách)",
     "tipDisableMinimalMode": "Tắt chế độ tối giản (khôi phục thanh công cụ)",
-    "actionPinToScreen": "Ghim lên màn hình"
+    "actionPinToScreen": "Ghim lên màn hình",
+    "modeCenter": "Chính giữa",
+    "posModeDesc": "Mở gần con trỏ, chính giữa màn hình, tại vị trí kéo gần nhất hoặc tọa độ cố định",
+    "popupWidthTitle": "Chiều rộng bảng",
+    "popupWidthDesc": "Đặt chiều rộng cửa sổ bảng nhớ tạm (380-2400 px); áp dụng ngay lập tức",
+    "popupHeightTitle": "Chiều cao bảng",
+    "popupHeightDesc": "Đặt chiều cao cửa sổ bảng nhớ tạm (360-1600 px); áp dụng ngay lập tức",
+    "lockSizeAndBoundsTitle": "Khóa kích thước bảng (khóa cả vị trí ở chế độ Cố định)",
+    "lockSizeAndBoundsDesc": "Giữ cố định chiều rộng và chiều cao cửa sổ, tránh kéo nhầm hoặc đổi kích thước khi bật/tắt khung xem trước; chế độ Cố định khóa cả di chuyển"
   },
   "clipboardPage": {
     "overviewGroup": "Lịch sử Bảng nhớ tạm bền vững",

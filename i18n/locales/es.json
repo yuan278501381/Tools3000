@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "Ocultar panel de vista previa",
     "tipEnableMinimalMode": "Activar modo minimalista (solo búsqueda y lista)",
     "tipDisableMinimalMode": "Salir del modo minimalista (restaurar barra)",
-    "actionPinToScreen": "Fijar en pantalla"
+    "actionPinToScreen": "Fijar en pantalla",
+    "modeCenter": "Centrado",
+    "posModeDesc": "Abrir cerca del cursor, centrado en pantalla, en la última posición arrastrada o en coordenadas fijas",
+    "popupWidthTitle": "Ancho de la ventana",
+    "popupWidthDesc": "Establece el ancho de la ventana del portapapeles (380-2400 px); se aplica al instante",
+    "popupHeightTitle": "Alto de la ventana",
+    "popupHeightDesc": "Establece el alto de la ventana del portapapeles (360-1600 px); se aplica al instante",
+    "lockSizeAndBoundsTitle": "Fijar tamaño de ventana (y posición en modo Fijo)",
+    "lockSizeAndBoundsDesc": "Mantiene fijos el ancho y alto frente a cambios accidentales o al alternar el panel; en modo Fijo también bloquea el arrastre"
   },
   "clipboardPage": {
     "overviewGroup": "Historial Persistente del Portapapeles",

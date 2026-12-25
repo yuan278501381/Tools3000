@@ -79,6 +79,69 @@ pub(super) fn parse_clipboard_excluded_apps(val: Option<&Value>) -> Vec<String> 
 }
 
 
+/// 乐观同步剪贴板定位与尺寸关联字段（确保编辑 fixedX/fixedY、单双栏或弹窗宽度后同页状态即时一致）
+pub(in crate::views::settings_view) fn sync_clipboard_optimistic_fields(
+    dom: &mut Value,
+    def: &'static SettingDef,
+    normalized: &Value,
+) {
+    if def.domain != "clipboard" {
+        return;
+    }
+    match def.id {
+        "clip-fixed-x" | "clip-fixed-y" => {
+            write_dotted_value(dom, "hasFixedAnchor", json!(true));
+            write_dotted_value(dom, "fixedMonitorDevice", json!(""));
+        }
+        "clip-win-w" => {
+            if let Some(w) = normalized.as_i64() {
+                let show_preview = dom
+                    .get("showPreviewPane")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let minimal = dom
+                    .get("minimalMode")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !show_preview || minimal {
+                    write_dotted_value(dom, "singlePaneWidthDip", json!(w.clamp(380, 1200)));
+                } else {
+                    write_dotted_value(dom, "splitPaneWidthDip", json!(w.clamp(560, 2400)));
+                }
+            }
+        }
+        "clip-preview-pane" | "clip-minimal" => {
+            let locked = dom
+                .get("lockWindowBounds")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !locked {
+                let show_preview = dom
+                    .get("showPreviewPane")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let minimal = dom
+                    .get("minimalMode")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let next_w = if !show_preview || minimal {
+                    dom.get("singlePaneWidthDip")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(420)
+                        .clamp(380, 1200)
+                } else {
+                    dom.get("splitPaneWidthDip")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(760)
+                        .clamp(560, 2400)
+                };
+                write_dotted_value(dom, "windowWidthDip", json!(next_w));
+            }
+        }
+        _ => {}
+    }
+}
+
 impl SettingsAppView {
     // ═══════════════════════════════════════════════════════════════════════════
     // 5. 历史剪贴板工作台 (clipboard) — 双页签高定重构 (behavior / privacy)

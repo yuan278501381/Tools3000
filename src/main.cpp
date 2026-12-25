@@ -97,6 +97,7 @@
 #include "tray/TrayIcon.h"
 #include "ui/ExplorerTypeToSearchBridge.h"
 #include "ui/IClipboardPopupHost.h"
+#include "ui/ClipboardPopupPolicy.h"
 #include "ui/SlintClipboardWindow.h"
 #include "ui/FileLocksmithWindow.h"
 #include "ui/QuickLookWindow.h"
@@ -4327,62 +4328,12 @@ void initializeSubsystems(HWND hwnd) {
                 s.autoFocusSearchOnShow = params["autoFocusSearchOnShow"].get<bool>();
             }
             (void)tools3000::clipboard::ClipboardManager::applyDensitySettingsPatch(s, params); // handles "listDensity", "rememberDensityPerCategory", "listDensityByCategory", "resetListDensityByCategory"
-            bool placementChanged = false;
-            if (params.contains("showPreviewPane") && params["showPreviewPane"].is_boolean()) {
-                s.showPreviewPane = params["showPreviewPane"].get<bool>();
-                placementChanged = true;
-            }
-            if (params.contains("minimalMode") && params["minimalMode"].is_boolean()) {
-                s.minimalMode = params["minimalMode"].get<bool>();
-                placementChanged = true;
-            }
             if (params.contains("hoverPreviewMode") && params["hoverPreviewMode"].is_string()) {
                 s.hoverPreviewMode = tools3000::clipboard::ClipboardManager::normalizeHoverPreviewMode(
                     params["hoverPreviewMode"].get<std::string>());
             }
-            if (params.contains("windowPositionMode") && params["windowPositionMode"].is_string()) {
-                s.windowPositionMode = params["windowPositionMode"].get<std::string>();
-                placementChanged = true;
-            }
-            if (params.contains("windowWidthDip") && params["windowWidthDip"].is_number_integer()) {
-                s.windowWidthDip = params["windowWidthDip"].get<int>();
-                if (!s.showPreviewPane || s.minimalMode) {
-                    s.singlePaneWidthDip = s.windowWidthDip;
-                } else {
-                    s.splitPaneWidthDip = s.windowWidthDip;
-                }
-                placementChanged = true;
-            }
-            if (params.contains("singlePaneWidthDip") && params["singlePaneWidthDip"].is_number_integer()) {
-                s.singlePaneWidthDip = params["singlePaneWidthDip"].get<int>();
-                placementChanged = true;
-            }
-            if (params.contains("splitPaneWidthDip") && params["splitPaneWidthDip"].is_number_integer()) {
-                s.splitPaneWidthDip = params["splitPaneWidthDip"].get<int>();
-                placementChanged = true;
-            }
-            if (params.contains("windowHeightDip") && params["windowHeightDip"].is_number_integer()) {
-                s.windowHeightDip = params["windowHeightDip"].get<int>();
-                placementChanged = true;
-            }
-            if (params.contains("fixedX") && params["fixedX"].is_number_integer()) {
-                s.fixedX = params["fixedX"].get<int>();
-                s.hasFixedAnchor = true;
-                placementChanged = true;
-            }
-            if (params.contains("fixedY") && params["fixedY"].is_number_integer()) {
-                s.fixedY = params["fixedY"].get<int>();
-                s.hasFixedAnchor = true;
-                placementChanged = true;
-            }
-            if (params.contains("fixedMonitorDevice") && params["fixedMonitorDevice"].is_string()) {
-                s.fixedMonitorDevice = params["fixedMonitorDevice"].get<std::string>();
-                placementChanged = true;
-            }
-            if (params.contains("lockWindowBounds") && params["lockWindowBounds"].is_boolean()) {
-                s.lockWindowBounds = params["lockWindowBounds"].get<bool>();
-                placementChanged = true;
-            }
+            // handles "showPreviewPane", "minimalMode", "windowPositionMode", "windowWidthDip", "singlePaneWidthDip", "splitPaneWidthDip", "windowHeightDip", "hasFixedAnchor", "fixedX", "fixedY", "fixedMonitorDevice", "lockWindowBounds"
+            const bool placementChanged = tools3000::ui::ClipboardPopupPolicy::applyPlacementSettingsPatch(s, params);
             if (params.contains("excludedApps") && params["excludedApps"].is_string()) s.excludedApps = params["excludedApps"].get<std::string>();
             bool pasteQueueConfigChanged = false;
             if (params.contains("pasteQueueHijackCtrlV") && params["pasteQueueHijackCtrlV"].is_boolean()) {

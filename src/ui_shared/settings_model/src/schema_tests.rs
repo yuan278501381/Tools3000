@@ -2055,3 +2055,66 @@
             }
         }
     }
+
+    #[test]
+    fn issue_518_521_clipboard_placement_modes_and_standard_size_schema_contract() {
+        let pos_mode = find_setting_by_id("clip-pos-mode").expect("clip-pos-mode must exist");
+        let win_w = find_setting_by_id("clip-win-w").expect("clip-win-w must exist");
+        let win_h = find_setting_by_id("clip-win-h").expect("clip-win-h must exist");
+        let lock_bounds = find_setting_by_id("clip-lock-bounds").expect("clip-lock-bounds must exist");
+        let fixed_x = find_setting_by_id("clip-fixed-x").expect("clip-fixed-x must exist");
+        let fixed_y = find_setting_by_id("clip-fixed-y").expect("clip-fixed-y must exist");
+
+        // #521: 4 种显式定位模式（follow_mouse / center / remember_last / fixed）
+        let mode_vals: Vec<&str> = pos_mode.choices.iter().map(|c| c.value).collect();
+        assert_eq!(mode_vals, vec!["follow_mouse", "center", "remember_last", "fixed"]);
+        assert_eq!(pos_mode.level, SettingLevel::Standard);
+
+        // #518: 弹窗宽高提升至 Standard 默认直显，不再藏于高级折叠区
+        assert_eq!(win_w.level, SettingLevel::Standard);
+        assert_eq!(win_h.level, SettingLevel::Standard);
+        assert_eq!(lock_bounds.level, SettingLevel::Standard);
+
+        let domains = HashMap::new();
+        let zh_i18n = SettingsI18n::from_tag("zh-CN");
+        let std_out = query_settings(
+            &domains,
+            &zh_i18n,
+            &QueryFilter {
+                page_id: "clipboard",
+                sub_tab: "behavior",
+                view_mode: SettingsViewMode::Standard,
+                page_advanced_expanded: false,
+                ..Default::default()
+            },
+        );
+        for id in ["clip-pos-mode", "clip-win-w", "clip-win-h", "clip-lock-bounds"] {
+            assert!(
+                std_out.primary_items.iter().any(|d| d.id == id),
+                "{id} must be directly visible in Standard view"
+            );
+        }
+
+        // #521: 在设置页编辑 fixedX / fixedY 自动附带 hasFixedAnchor: true
+        let (mx, px) = build_domain_update_rpc_with_context(&domains, fixed_x, json!(180)).unwrap();
+        assert_eq!((mx.as_str(), px), ("clipboard.updateSettings", json!({"hasFixedAnchor": true, "fixedX": 180})));
+        let (my, py) = build_domain_update_rpc_with_context(&domains, fixed_y, json!(140)).unwrap();
+        assert_eq!((my.as_str(), py), ("clipboard.updateSettings", json!({"hasFixedAnchor": true, "fixedY": 140})));
+
+        // 全语种翻译存在且非中文语种无中文回退泄漏
+        for lang in ["zh", "zh-TW", "en", "ja", "ko", "ru", "pt-BR", "es", "de", "fr", "pl", "tr", "vi", "it", "id", "ar"] {
+            let loc = SettingsI18n::from_tag(lang);
+            let center_opt = pos_mode.choices.iter().find(|c| c.value == "center").unwrap();
+            let center_lbl = loc.t_or_bilingual(center_opt.label_key, center_opt.fallback_zh, center_opt.fallback_en);
+            assert!(!center_lbl.is_empty(), "empty center label for {lang}");
+            for def in [pos_mode, win_w, win_h, lock_bounds] {
+                let lbl = loc.t_or_bilingual(def.label_key, def.fallback_zh, def.fallback_en);
+                let desc = loc.t_or_bilingual(def.desc_key, def.desc_fallback_zh, def.desc_fallback_en);
+                assert!(!lbl.is_empty(), "empty label for {} in {lang}", def.id);
+                assert!(!desc.is_empty(), "empty desc for {} in {lang}", def.id);
+                if lang != "zh" && lang != "zh-TW" {
+                    assert_ne!(desc, def.desc_fallback_zh, "locale {lang} leaked zh desc for {}", def.id);
+                }
+            }
+        }
+    }

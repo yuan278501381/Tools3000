@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "プレビューペインを非表示",
     "tipEnableMinimalMode": "シンプルモードを有効化（検索とリストのみ）",
     "tipDisableMinimalMode": "シンプルモードを終了（ツールバーを復元）",
-    "actionPinToScreen": "画面にピン留め"
+    "actionPinToScreen": "画面にピン留め",
+    "modeCenter": "画面中央",
+    "posModeDesc": "カーソル付近、画面中央、前回のドラッグ位置、または固定座標で表示します",
+    "popupWidthTitle": "ポップアップ幅",
+    "popupWidthDesc": "クリップボード履歴ポップアップの幅を設定します（380~2400 px、即時反映）",
+    "popupHeightTitle": "ポップアップ高さ",
+    "popupHeightDesc": "クリップボード履歴ポップアップの高さを設定します（360~1600 px、即時反映）",
+    "lockSizeAndBoundsTitle": "ポップアップサイズを固定（固定モード時は位置も固定）",
+    "lockSizeAndBoundsDesc": "誤ったリサイズやペイン切替による幅変化を防ぎ、ポップアップの縦横サイズを固定します。固定座標モード時は位置移動も禁止します"
   },
   "clipboardPage": {
     "overviewGroup": "永続クリップボード履歴",

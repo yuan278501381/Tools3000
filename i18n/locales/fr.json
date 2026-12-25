@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "Masquer le volet d'aperçu",
     "tipEnableMinimalMode": "Activer le mode minimal (recherche et liste uniquement)",
     "tipDisableMinimalMode": "Quitter le mode minimal (restaurer la barre)",
-    "actionPinToScreen": "Épingler à l'écran"
+    "actionPinToScreen": "Épingler à l'écran",
+    "modeCenter": "Centré",
+    "posModeDesc": "Ouvrir près du curseur, centré à l'écran, à la dernière position ou aux coordonnées fixes",
+    "popupWidthTitle": "Largeur du panneau",
+    "popupWidthDesc": "Définit la largeur du panneau du presse-papiers (380-2400 px) ; appliqué immédiatement",
+    "popupHeightTitle": "Hauteur du panneau",
+    "popupHeightDesc": "Définit la hauteur du panneau du presse-papiers (360-1600 px) ; appliqué immédiatement",
+    "lockSizeAndBoundsTitle": "Verrouiller la taille (et la position en mode Fixe)",
+    "lockSizeAndBoundsDesc": "Maintient la largeur et la hauteur strictement fixes contre tout redimensionnement involontaire ; bloque aussi le déplacement en mode Fixe"
   },
   "clipboardPage": {
     "overviewGroup": "Historique persistant du presse-papiers",

@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "Sembunyikan panel pratinjau",
     "tipEnableMinimalMode": "Aktifkan mode ringkas (hanya pencarian dan daftar)",
     "tipDisableMinimalMode": "Keluar dari mode ringkas (pulihkan bilah alat)",
-    "actionPinToScreen": "Sematkan ke Layar"
+    "actionPinToScreen": "Sematkan ke Layar",
+    "modeCenter": "Tengah layar",
+    "posModeDesc": "Buka dekat kursor, di tengah layar, di posisi geser terakhir, atau pada koordinat tetap",
+    "popupWidthTitle": "Lebar jendela",
+    "popupWidthDesc": "Atur lebar jendela papan klip (380-2400 px); langsung diterapkan",
+    "popupHeightTitle": "Tinggi jendela",
+    "popupHeightDesc": "Atur tinggi jendela papan klip (360-1600 px); langsung diterapkan",
+    "lockSizeAndBoundsTitle": "Kunci ukuran jendela (dan posisi pada mode Tetap)",
+    "lockSizeAndBoundsDesc": "Menjaga lebar dan tinggi jendela tetap terkunci dari ubah ukuran tak sengaja atau ganti panel; di mode Tetap juga mengunci posisi geser"
   },
   "clipboardPage": {
     "overviewGroup": "Riwayat Papan Klip Persisten",

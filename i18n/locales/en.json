@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "Hide preview pane",
     "tipEnableMinimalMode": "Enable minimal mode (search & list only)",
     "tipDisableMinimalMode": "Exit minimal mode (restore full toolbar)",
-    "actionPinToScreen": "Pin to Screen"
+    "actionPinToScreen": "Pin to Screen",
+    "modeCenter": "Center",
+    "posModeDesc": "Open near cursor, centered on screen, at last dragged position, or at fixed coordinates",
+    "popupWidthTitle": "Popup Width",
+    "popupWidthDesc": "Set clipboard popup width (380-2400 px); applies immediately",
+    "popupHeightTitle": "Popup Height",
+    "popupHeightDesc": "Set clipboard popup height (360-1600 px); applies immediately",
+    "lockSizeAndBoundsTitle": "Lock Popup Size (and Fixed Position)",
+    "lockSizeAndBoundsDesc": "Keep popup width and height strictly fixed against accidental resize or pane-toggle drift; also prevents dragging in Fixed mode"
   },
   "clipboardPage": {
     "overviewGroup": "Persistent Clipboard History",

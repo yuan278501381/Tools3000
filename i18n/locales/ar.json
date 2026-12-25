@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "إخفاء جزء المعاينة",
     "tipEnableMinimalMode": "تفعيل الوضع البسيط (البحث والقائمة فقط)",
     "tipDisableMinimalMode": "إنهاء الوضع البسيط (استعادة شريط الأدوات)",
-    "actionPinToScreen": "تثبيت على الشاشة"
+    "actionPinToScreen": "تثبيت على الشاشة",
+    "modeCenter": "توسيط الشاشة",
+    "posModeDesc": "الفتح بجوار المؤشر أو في وسط الشاشة أو في آخر موضع تم سحبه أو عند إحداثيات ثابتة",
+    "popupWidthTitle": "عرض اللوحة",
+    "popupWidthDesc": "تحديد عرض نافذة الحافظة (380-2400 px)؛ يطبق فورا",
+    "popupHeightTitle": "ارتفاع اللوحة",
+    "popupHeightDesc": "تحديد ارتفاع نافذة الحافظة (360-1600 px)؛ يطبق فورا",
+    "lockSizeAndBoundsTitle": "تثبيت حجم اللوحة (والموضع في الوضع الثابت)",
+    "lockSizeAndBoundsDesc": "يحافظ على عرض النافذة وارتفاعها ثابتين لمنع تغيير الحجم بالخطأ أو عند تبديل اللوحة؛ ويمنع السحب أيضا في الوضع الثابت"
   },
   "clipboardPage": {
     "overviewGroup": "سجل الحافظة الدائم",

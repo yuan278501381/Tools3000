@@ -3,9 +3,10 @@
 // ClipboardPopupPolicy.h — 剪贴板原生悬浮面板纯策略与多屏混合 DPI 定位求解器 (SSOT)
 //
 // 职责 (SRP / 零 WebView2 依赖 / 零 HWND 离线可测):
-//   1. 多屏混合 DPI 零错乱定位求解器（follow_mouse / remember_last / fixed + 拔副屏归一化回退）；
-//   2. 无焦点悬浮态失焦自动隐藏与热键显隐裁决（含拖拽驻留、不关粘贴宽限与 hideOnBlur 门控）；
-//   3. 合法粘贴目标前台窗口过滤与归一化。
+//   1. 多屏混合 DPI 零错乱定位求解器（follow_mouse / center / remember_last / fixed + 拔副屏归一化回退）；
+//   2. 固定弹窗宽/高锁定与单双栏自适应宽度策略（#159 / #518）；
+//   3. 无焦点悬浮态失焦自动隐藏与热键显隐裁决（含拖拽驻留、不关粘贴宽限与 hideOnBlur 门控）；
+//   4. 合法粘贴目标前台窗口过滤与归一化。
 // ─────────────────────────────────────────────────────────────────────────────
 
 #ifndef TOOLS3000_UI_CLIPBOARDPOPUPPOLICY_H
@@ -56,6 +57,45 @@ struct ClipboardPopupPolicy {
             return std::clamp(singlePaneWidthDip, MIN_WINDOW_WIDTH_DIP, MAX_SINGLE_PANE_WIDTH_DIP);
         }
         return std::clamp(splitPaneWidthDip, MIN_SPLIT_PANE_WIDTH_DIP, 2400);
+    }
+
+    /// 解析剪贴板配置当前生效的逻辑弹窗宽度 (DIP)（#159 + #518）：
+    /// - 开启 lockWindowBounds（锁定/固定弹窗尺寸）时，严格采用 windowWidthDip（380..2400），
+    ///   单栏/双栏/极简模式切换绝不发生宽度漂移；
+    /// - 未锁定时以单/双栏记忆宽度为主；若用户显式设置了 windowWidthDip（含突破传统单/双栏软边界
+    ///   如双栏下显式设 480px 或单栏下设 1400px，或直接修改 windowWidthDip 字段），立即生效不吞值。
+    static inline int resolveEffectiveWidthDip(
+        const tools3000::clipboard::ClipboardSettings& cfg) noexcept {
+        const int clampedWindowW = std::clamp(cfg.windowWidthDip, MIN_WINDOW_WIDTH_DIP, 2400);
+        if (cfg.lockWindowBounds) {
+            return clampedWindowW;
+        }
+        const bool isSingle = isEffectiveSinglePaneMode(cfg.showPreviewPane, cfg.minimalMode);
+        const int modeW = effectiveWidthDipForMode(
+            cfg.showPreviewPane, cfg.minimalMode, cfg.singlePaneWidthDip, cfg.splitPaneWidthDip);
+        if (clampedWindowW == modeW) {
+            return modeW;
+        }
+        if (isSingle) {
+            if (cfg.singlePaneWidthDip == MAX_SINGLE_PANE_WIDTH_DIP && clampedWindowW > MAX_SINGLE_PANE_WIDTH_DIP) {
+                return clampedWindowW;
+            }
+            if (cfg.singlePaneWidthDip == DEFAULT_SINGLE_PANE_WIDTH_DIP &&
+                clampedWindowW != DEFAULT_SINGLE_PANE_WIDTH_DIP &&
+                clampedWindowW != cfg.splitPaneWidthDip) {
+                return clampedWindowW;
+            }
+            return modeW;
+        }
+        if (cfg.splitPaneWidthDip == MIN_SPLIT_PANE_WIDTH_DIP && clampedWindowW < MIN_SPLIT_PANE_WIDTH_DIP) {
+            return clampedWindowW;
+        }
+        if (cfg.splitPaneWidthDip == DEFAULT_SPLIT_PANE_WIDTH_DIP &&
+            clampedWindowW != DEFAULT_SPLIT_PANE_WIDTH_DIP &&
+            clampedWindowW != cfg.singlePaneWidthDip) {
+            return clampedWindowW;
+        }
+        return modeW;
     }
 
     /// 切换单栏/双栏时的窗口宽度平滑伸缩求解器（#159）：
@@ -140,7 +180,7 @@ struct ClipboardPopupPolicy {
     };
 
     struct PlacementInput {
-        std::string mode = "follow_mouse";  // "follow_mouse" | "remember_last" | "fixed"
+        std::string mode = "follow_mouse";  // "follow_mouse" | "center" | "remember_last" | "fixed"
         int widthDip = 760;
         int heightDip = 560;
         bool hasAnchor = false;
@@ -149,6 +189,9 @@ struct ClipboardPopupPolicy {
         double anchorRelX = 0.5;
         double anchorRelY = 0.38;
         std::string anchorMonitorDevice;
+        bool hasCursorPos = false;
+        int cursorX = 0;
+        int cursorY = 0;
     };
 
     struct ResolvedPlacement {
@@ -158,9 +201,11 @@ struct ClipboardPopupPolicy {
         bool usedFallbackMonitor = false;
     };
 
-    /// 世界级多屏零错乱定位求解器：
-    /// - follow_mouse: 恒定居中于当前活动/鼠标显示器黄金视区，严格按目标屏 DPI 换算逻辑 DIP 宽高；
-    /// - remember_last / fixed: 优先命中记录显示器与精确坐标；当外接副屏拔掉时按相对锚点安全回退主屏可见区，绝不掉出屏幕外。
+    /// 世界级多屏零错乱定位求解器（4 种显式定位模式，100% 向后兼容，#521）：
+    /// - follow_mouse: 有实时光标坐标时锚定在光标附近（右下方优先，靠边智能翻转并严格钳制于光标屏工作区内，绝不压任务栏）；无光标坐标时安全回退黄金居中；
+    /// - center: 恒定居中于当前活动显示器黄金视区（(workW-targetW)/2, (workH-targetH)*0.38）；
+    /// - remember_last: 记住上次拖动位置，首次拖动前回退黄金居中；拔副屏按相对锚点平滑回退主屏；
+    /// - fixed: 精准落位于固定坐标 (fixedX, fixedY)；未绑定设备名时按坐标反查/吸附最近显示器并安全钳制。
     static inline ResolvedPlacement resolveTargetPlacement(
         const PlacementInput& input,
         const std::vector<MonitorLayoutTarget>& monitors,
@@ -186,33 +231,72 @@ struct ClipboardPopupPolicy {
             }
             return &monitors.front();
         };
+        auto distSqToRect = [](int px, int py, const RECT& r) -> int64_t {
+            const int64_t dx = (px < r.left) ? (static_cast<int64_t>(r.left) - px)
+                                             : ((px >= r.right) ? (static_cast<int64_t>(px) - r.right + 1) : 0);
+            const int64_t dy = (py < r.top) ? (static_cast<int64_t>(r.top) - py)
+                                            : ((py >= r.bottom) ? (static_cast<int64_t>(py) - r.bottom + 1) : 0);
+            return dx * dx + dy * dy;
+        };
+        auto findContainingMonitor = [&](int px, int py) -> const MonitorLayoutTarget* {
+            for (const auto& m : monitors) {
+                if (px >= m.workArea.left && px < m.workArea.right &&
+                    py >= m.workArea.top && py < m.workArea.bottom) {
+                    return &m;
+                }
+            }
+            return nullptr;
+        };
+        auto findNearestMonitor = [&](int px, int py) -> const MonitorLayoutTarget* {
+            const MonitorLayoutTarget* best = &monitors.front();
+            int64_t bestDist = distSqToRect(px, py, best->workArea);
+            for (size_t i = 1; i < monitors.size(); ++i) {
+                const int64_t d = distSqToRect(px, py, monitors[i].workArea);
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = &monitors[i];
+                }
+            }
+            return best;
+        };
 
-        const MonitorLayoutTarget* activeMon = findByDevice(activeMonitorDevice);
-        if (!activeMon) activeMon = findPrimary();
+        const MonitorLayoutTarget* activeMonByDev = findByDevice(activeMonitorDevice);
+        const MonitorLayoutTarget* activeMon = activeMonByDev ? activeMonByDev : findPrimary();
 
+        const bool isFollowMouse = (input.mode == "follow_mouse");
+        const bool useCursorPlacement = isFollowMouse && input.hasCursorPos;
         const bool useSavedAnchor =
             (input.mode == "fixed" || input.mode == "remember_last") && input.hasAnchor;
 
         const MonitorLayoutTarget* targetMon = activeMon;
         bool exactMonitorFound = false;
-        if (useSavedAnchor) {
-            if (const auto* byDev = findByDevice(input.anchorMonitorDevice)) {
-                targetMon = byDev;
-                exactMonitorFound = true;
+        if (useCursorPlacement) {
+            if (const auto* hit = findContainingMonitor(input.cursorX, input.cursorY)) {
+                targetMon = hit;
+            } else if (activeMonByDev &&
+                       distSqToRect(input.cursorX, input.cursorY, activeMonByDev->workArea) <= 200LL * 200LL) {
+                // 光标落在任务栏/屏边非工作区时，优先尊重 Win32 MonitorFromPoint 给出的活动屏设备名
+                targetMon = activeMonByDev;
             } else {
-                // 兼容仅填写了 X/Y 坐标但未绑定设备名的场景：按坐标落点反查显示器
-                for (const auto& m : monitors) {
-                    if (input.anchorX >= m.workArea.left && input.anchorX < m.workArea.right &&
-                        input.anchorY >= m.workArea.top && input.anchorY < m.workArea.bottom) {
-                        targetMon = &m;
-                        exactMonitorFound = true;
-                        break;
-                    }
-                }
-                if (!exactMonitorFound) {
+                targetMon = findNearestMonitor(input.cursorX, input.cursorY);
+            }
+        } else if (useSavedAnchor) {
+            if (!input.anchorMonitorDevice.empty()) {
+                if (const auto* byDev = findByDevice(input.anchorMonitorDevice)) {
+                    targetMon = byDev;
+                    exactMonitorFound = true;
+                } else {
                     targetMon = findPrimary();
                     out.usedFallbackMonitor = true;
                 }
+            } else if (const auto* hit = findContainingMonitor(input.anchorX, input.anchorY)) {
+                // 仅填写了 X/Y 坐标且未绑定设备名：按坐标落点反查目标显示器
+                targetMon = hit;
+                exactMonitorFound = true;
+            } else {
+                // 未绑定设备名且手动输入的坐标贴边/位于任务栏区：吸附到最近显示器并按边界钳制
+                targetMon = findNearestMonitor(input.anchorX, input.anchorY);
+                exactMonitorFound = true;
             }
         }
 
@@ -231,8 +315,42 @@ struct ClipboardPopupPolicy {
 
         int x = 0;
         int y = 0;
-        if (!useSavedAnchor) {
-            // follow_mouse 或首次尚未记录锚点：在当前活动显示器黄金视区居中（左右预留边距防紧贴）
+        if (useCursorPlacement) {
+            // follow_mouse 实时光标跟随：优先在光标右下方舒适展开，触边自动智能翻转，并严格钳制于工作区内（绝不遮挡任务栏）
+            const int pad = tools3000::core::dpi::scaleMetric(8, scale);
+            const int offsetX = tools3000::core::dpi::scaleMetric(12, scale);
+            const int offsetY = tools3000::core::dpi::scaleMetric(16, scale);
+            const int safeLeft = (workW > targetW + pad * 2) ? (work.left + pad) : static_cast<int>(work.left);
+            const int safeRight = (workW > targetW + pad * 2) ? (work.right - pad) : static_cast<int>(work.right);
+            const int safeTop = (workH > targetH + pad * 2) ? (work.top + pad) : static_cast<int>(work.top);
+            const int safeBottom = (workH > targetH + pad * 2) ? (work.bottom - pad) : static_cast<int>(work.bottom);
+            const int maxLeft = (std::max)(static_cast<int>(work.left), safeRight - targetW);
+            const int maxTop = (std::max)(static_cast<int>(work.top), safeBottom - targetH);
+
+            const int prefX = input.cursorX + offsetX;
+            if (prefX >= safeLeft && prefX + targetW <= safeRight) {
+                x = prefX;
+            } else if (input.cursorX - offsetX - targetW >= safeLeft &&
+                       input.cursorX - offsetX <= safeRight) {
+                x = input.cursorX - offsetX - targetW;
+            } else {
+                x = std::clamp(prefX, safeLeft, maxLeft);
+            }
+
+            const int prefY = input.cursorY + offsetY;
+            if (prefY >= safeTop && prefY + targetH <= safeBottom) {
+                y = prefY;
+            } else if (input.cursorY - offsetY - targetH >= safeTop &&
+                       input.cursorY - offsetY <= safeBottom) {
+                y = input.cursorY - offsetY - targetH;
+            } else {
+                y = std::clamp(prefY, safeTop, maxTop);
+            }
+
+            x = std::clamp(x, static_cast<int>(work.left), static_cast<int>(work.right - targetW));
+            y = std::clamp(y, static_cast<int>(work.top), static_cast<int>(work.bottom - targetH));
+        } else if (!useSavedAnchor) {
+            // center、无光标坐标的 follow_mouse 回退，或首次尚未记录锚点的 remember_last/fixed：在当前活动显示器黄金视区居中
             const int maxCenterW = (std::max)(minW, workW - 32);
             const int maxCenterH = (std::max)(minH, workH - 32);
             targetW = (std::min)(targetW, maxCenterW);
@@ -407,25 +525,22 @@ struct ClipboardPopupPolicy {
         return (std::max)(1, static_cast<int>(std::lround(baseDip * mult)));
     }
 
-    /// 根据当前剪贴板配置与目标显示器 UI 缩放倍率构造定位求解输入（#453 fixed 与 remember_last 锚点彻底隔离）
+    /// 根据当前剪贴板配置与目标显示器 UI 缩放倍率构造定位求解输入（#453 fixed 与 remember_last 锚点彻底隔离，#518 宽/高锁定直通）
     static inline PlacementInput buildScaledPlacementInput(
         const tools3000::clipboard::ClipboardSettings& cfg,
         float uiScale) {
         PlacementInput pin{};
-        pin.mode = cfg.windowPositionMode;
-        pin.widthDip = scaleDipByUiMultiplier(
-            effectiveWidthDipForMode(
-                cfg.showPreviewPane, cfg.minimalMode, cfg.singlePaneWidthDip, cfg.splitPaneWidthDip),
-            uiScale);
-        pin.heightDip = scaleDipByUiMultiplier(cfg.windowHeightDip, uiScale);
-        if (cfg.windowPositionMode == "fixed") {
+        pin.mode = tools3000::clipboard::ClipboardManager::normalizeWindowPositionMode(cfg.windowPositionMode);
+        pin.widthDip = scaleDipByUiMultiplier(resolveEffectiveWidthDip(cfg), uiScale);
+        pin.heightDip = scaleDipByUiMultiplier(std::clamp(cfg.windowHeightDip, MIN_WINDOW_HEIGHT_DIP, 1600), uiScale);
+        if (pin.mode == "fixed") {
             pin.hasAnchor = cfg.hasFixedAnchor;
             pin.anchorX = cfg.fixedX;
             pin.anchorY = cfg.fixedY;
             pin.anchorRelX = cfg.fixedRelX;
             pin.anchorRelY = cfg.fixedRelY;
             pin.anchorMonitorDevice = cfg.fixedMonitorDevice;
-        } else if (cfg.windowPositionMode == "remember_last") {
+        } else if (pin.mode == "remember_last") {
             if (cfg.hasLastAnchor) {
                 pin.hasAnchor = true;
                 pin.anchorX = cfg.lastX;
@@ -454,12 +569,109 @@ struct ClipboardPopupPolicy {
     static inline void persistModeWidthDip(
         tools3000::clipboard::ClipboardSettings& s,
         int dipW) noexcept {
-        s.windowWidthDip = dipW;
+        s.windowWidthDip = std::clamp(dipW, MIN_WINDOW_WIDTH_DIP, 2400);
         if (isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode)) {
             s.singlePaneWidthDip = std::clamp(dipW, MIN_WINDOW_WIDTH_DIP, MAX_SINGLE_PANE_WIDTH_DIP);
         } else {
             s.splitPaneWidthDip = std::clamp(dipW, MIN_SPLIT_PANE_WIDTH_DIP, 2400);
         }
+    }
+
+    /// 统一应用设置页提交的窗口定位与尺寸补丁（main.cpp clipboard.updateSettings 与离线单测唯一事实源，#518/#521）：
+    /// - 归一化 windowPositionMode（follow_mouse / center / remember_last / fixed）；
+    /// - 修改 fixedX / fixedY 时自动置 hasFixedAnchor = true，且若未显式提供 fixedMonitorDevice 则清空旧设备绑定，确保跨屏手填坐标立即生效；
+    /// - 修改 windowWidthDip 时立即同步当前栏位宽度（singlePaneWidthDip / splitPaneWidthDip），避免旧栏位宽度覆盖新设定；
+    /// - 仅切换 showPreviewPane / minimalMode 且未锁定尺寸时，同步 windowWidthDip 为目标栏位宽度。
+    static inline bool applyPlacementSettingsPatch(
+        tools3000::clipboard::ClipboardSettings& s,
+        const nlohmann::json& params) {
+        if (!params.is_object()) return false;
+        bool placementChanged = false;
+        const bool wasSingle = isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode);
+        bool paneToggled = false;
+
+        if (params.contains("showPreviewPane") && params["showPreviewPane"].is_boolean()) {
+            s.showPreviewPane = params["showPreviewPane"].get<bool>();
+            paneToggled = true;
+            placementChanged = true;
+        }
+        if (params.contains("minimalMode") && params["minimalMode"].is_boolean()) {
+            s.minimalMode = params["minimalMode"].get<bool>();
+            paneToggled = true;
+            placementChanged = true;
+        }
+        if (params.contains("windowPositionMode") && params["windowPositionMode"].is_string()) {
+            s.windowPositionMode = tools3000::clipboard::ClipboardManager::normalizeWindowPositionMode(
+                params["windowPositionMode"].get<std::string>());
+            placementChanged = true;
+        }
+        if (params.contains("lockWindowBounds") && params["lockWindowBounds"].is_boolean()) {
+            s.lockWindowBounds = params["lockWindowBounds"].get<bool>();
+            placementChanged = true;
+        }
+
+        const bool widthProvided =
+            params.contains("windowWidthDip") && params["windowWidthDip"].is_number_integer();
+        if (widthProvided) {
+            persistModeWidthDip(s, params["windowWidthDip"].get<int>());
+            placementChanged = true;
+        }
+        if (params.contains("singlePaneWidthDip") && params["singlePaneWidthDip"].is_number_integer()) {
+            s.singlePaneWidthDip = std::clamp(
+                params["singlePaneWidthDip"].get<int>(), MIN_WINDOW_WIDTH_DIP, MAX_SINGLE_PANE_WIDTH_DIP);
+            if (!widthProvided && isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode) && !s.lockWindowBounds) {
+                s.windowWidthDip = s.singlePaneWidthDip;
+            }
+            placementChanged = true;
+        }
+        if (params.contains("splitPaneWidthDip") && params["splitPaneWidthDip"].is_number_integer()) {
+            s.splitPaneWidthDip = std::clamp(
+                params["splitPaneWidthDip"].get<int>(), MIN_SPLIT_PANE_WIDTH_DIP, 2400);
+            if (!widthProvided && !isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode) && !s.lockWindowBounds) {
+                s.windowWidthDip = s.splitPaneWidthDip;
+            }
+            placementChanged = true;
+        }
+        if (paneToggled && !widthProvided && !s.lockWindowBounds &&
+            !params.contains("singlePaneWidthDip") && !params.contains("splitPaneWidthDip")) {
+            const bool nowSingle = isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode);
+            if (wasSingle != nowSingle) {
+                s.windowWidthDip = effectiveWidthDipForMode(
+                    s.showPreviewPane, s.minimalMode, s.singlePaneWidthDip, s.splitPaneWidthDip);
+            }
+        }
+        if (params.contains("windowHeightDip") && params["windowHeightDip"].is_number_integer()) {
+            s.windowHeightDip = std::clamp(
+                params["windowHeightDip"].get<int>(), MIN_WINDOW_HEIGHT_DIP, 1600);
+            placementChanged = true;
+        }
+
+        const bool hasFixedMonParam =
+            params.contains("fixedMonitorDevice") && params["fixedMonitorDevice"].is_string();
+        bool fixedCoordEdited = false;
+        if (params.contains("hasFixedAnchor") && params["hasFixedAnchor"].is_boolean()) {
+            s.hasFixedAnchor = params["hasFixedAnchor"].get<bool>();
+            placementChanged = true;
+        }
+        if (params.contains("fixedX") && params["fixedX"].is_number_integer()) {
+            s.fixedX = params["fixedX"].get<int>();
+            s.hasFixedAnchor = true;
+            fixedCoordEdited = true;
+            placementChanged = true;
+        }
+        if (params.contains("fixedY") && params["fixedY"].is_number_integer()) {
+            s.fixedY = params["fixedY"].get<int>();
+            s.hasFixedAnchor = true;
+            fixedCoordEdited = true;
+            placementChanged = true;
+        }
+        if (hasFixedMonParam) {
+            s.fixedMonitorDevice = params["fixedMonitorDevice"].get<std::string>();
+            placementChanged = true;
+        } else if (fixedCoordEdited) {
+            s.fixedMonitorDevice.clear();
+        }
+        return placementChanged;
     }
 
     struct BoundsChangedOutcome {
@@ -468,10 +680,11 @@ struct ClipboardPopupPolicy {
         bool sizeUpdated = false;
     };
 
-    /// 窗口边界变更正交持久化策略 (#453)：
-    /// - remember_last: 仅更新独立记忆锚点 last* 与窗口 DIP 宽高，绝不触碰 fixed*；
+    /// 窗口边界变更正交持久化策略 (#453 + #518/#521)：
+    /// - lockWindowBounds 开启时：全 4 种模式均严禁覆写宽高 DIP（杜绝误拉缩放漂移）；remember_last 下仍允许更新拖移后的 last* 位置锚点；
+    /// - remember_last: 仅更新独立记忆锚点 last* 与（未锁尺寸时的）窗口 DIP 宽高，绝不触碰 fixed*；
     /// - fixed: 无论 lockWindowBounds 开关与否，用户临时拖移绝不覆写 fixed*；仅在 !lockWindowBounds 且 DIP 宽高变化时更新尺寸；
-    /// - follow_mouse: 仅在 DIP 宽高变化时更新尺寸，纯拖移 0 改写、0 写盘。
+    /// - follow_mouse / center: 仅在 !lockWindowBounds 且 DIP 宽高变化时更新尺寸，纯拖移 0 改写、0 写盘。
     static inline BoundsChangedOutcome applyBoundsChangedToSettings(
         tools3000::clipboard::ClipboardSettings& s,
         int left,
@@ -485,7 +698,7 @@ struct ClipboardPopupPolicy {
         BoundsChangedOutcome out{};
         const bool isSingle = isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode);
         const int curModeW = isSingle ? s.singlePaneWidthDip : s.splitPaneWidthDip;
-        const bool sizeChanged =
+        const bool sizeChanged = !s.lockWindowBounds &&
             (s.windowWidthDip != dipW || curModeW != dipW || s.windowHeightDip != dipH);
 
         if (s.windowPositionMode == "remember_last") {
@@ -502,26 +715,27 @@ struct ClipboardPopupPolicy {
             const double clampedRelY = std::clamp(relY, 0.0, 1.0);
             const bool anchorChanged =
                 !s.hasLastAnchor || s.lastX != left || s.lastY != top || s.lastMonitorDevice != monitorDevice;
-            if (sizeChanged || anchorChanged) {
+            if (sizeChanged) {
                 persistModeWidthDip(s, dipW);
                 s.windowHeightDip = dipH;
+                out.sizeUpdated = true;
+            }
+            if (anchorChanged) {
                 s.hasLastAnchor = true;
                 s.lastX = left;
                 s.lastY = top;
                 s.lastRelX = clampedRelX;
                 s.lastRelY = clampedRelY;
                 s.lastMonitorDevice = monitorDevice;
-                out.settingsChanged = true;
-                out.lastAnchorUpdated = anchorChanged;
-                out.sizeUpdated = sizeChanged;
+                out.lastAnchorUpdated = true;
             }
+            out.settingsChanged = out.sizeUpdated || out.lastAnchorUpdated;
             return out;
         }
 
-        if (s.windowPositionMode == "fixed") {
-            if (s.lockWindowBounds) {
-                return out;
-            }
+        if (s.windowPositionMode == "fixed" ||
+            s.windowPositionMode == "follow_mouse" ||
+            s.windowPositionMode == "center") {
             if (sizeChanged) {
                 persistModeWidthDip(s, dipW);
                 s.windowHeightDip = dipH;
@@ -529,13 +743,6 @@ struct ClipboardPopupPolicy {
                 out.sizeUpdated = true;
             }
             return out;
-        }
-
-        if (s.windowPositionMode == "follow_mouse" && sizeChanged) {
-            persistModeWidthDip(s, dipW);
-            s.windowHeightDip = dipH;
-            out.settingsChanged = true;
-            out.sizeUpdated = true;
         }
         return out;
     }

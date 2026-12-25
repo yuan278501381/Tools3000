@@ -1591,6 +1591,7 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
         win.set_is_maximized(ws.maximized);
         win.set_fixed_locked(ws.fixed_locked);
         win.set_bounds_locked(ws.lock_bounds);
+        win.set_size_locked(ws.size_locked);
     }
     apply_i18n_and_theme_to_window(win);
     crate::pin_order::sync_can_reorder_pinned(win);
@@ -1696,7 +1697,9 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     });
 
     win.on_drag_resize_requested(|dir_code| {
-        let locked = with_state(|st| st.window_state.lock_bounds || st.window_state.maximized)
+        let locked = with_state(|st| {
+            st.window_state.lock_bounds || st.window_state.size_locked || st.window_state.maximized
+        })
             .unwrap_or(false);
         if locked {
             return;
@@ -3858,6 +3861,7 @@ pub fn show_window(payload: ShowPayload) -> bool {
                 position_mode: payload.position_mode.clone(),
                 fixed_locked: payload.fixed_locked,
                 lock_bounds: payload.lock_bounds,
+                size_locked: payload.size_locked,
             };
             // 每次呼出重置瞬态多选、首行激活与拖拽标记，确保回到干净首行体验
             st.multi_select_mode = false;
@@ -4463,6 +4467,7 @@ pub fn set_window_state(ws: WindowStatePayload) {
             w.set_is_maximized(ws.maximized);
             w.set_fixed_locked(ws.fixed_locked);
             w.set_bounds_locked(ws.lock_bounds);
+            w.set_size_locked(ws.size_locked);
             if let Some(hwnd) = extract_win32_hwnd(w.window()) {
                 set_window_maximized(hwnd, ws.maximized);
                 apply_popup_chrome(hwnd, dark, 12, ws.maximized);

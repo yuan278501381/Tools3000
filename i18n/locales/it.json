@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "Nascondi riquadro anteprima",
     "tipEnableMinimalMode": "Attiva modalità minima (solo ricerca ed elenco)",
     "tipDisableMinimalMode": "Esci dalla modalità minima (ripristina barra)",
-    "actionPinToScreen": "Fissa su schermo"
+    "actionPinToScreen": "Fissa su schermo",
+    "modeCenter": "Al centro",
+    "posModeDesc": "Apri vicino al cursore, al centro dello schermo, nell'ultima posizione o a coordinate fisse",
+    "popupWidthTitle": "Larghezza pannello",
+    "popupWidthDesc": "Imposta la larghezza della finestra degli appunti (380-2400 px); effetto immediato",
+    "popupHeightTitle": "Altezza pannello",
+    "popupHeightDesc": "Imposta l'altezza della finestra degli appunti (360-1600 px); effetto immediato",
+    "lockSizeAndBoundsTitle": "Blocca dimensioni pannello (e posizione in modalità Fissa)",
+    "lockSizeAndBoundsDesc": "Mantiene larghezza e altezza fisse contro ridimensionamenti accidentali o cambio pannello; in modalità Fissa blocca anche il trascinamento"
   },
   "clipboardPage": {
     "overviewGroup": "Cronologia Appunti persistente",

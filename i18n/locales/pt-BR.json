@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "Ocultar painel de visualização",
     "tipEnableMinimalMode": "Ativar modo minimalista (apenas busca e lista)",
     "tipDisableMinimalMode": "Sair do modo minimalista (restaurar barra)",
-    "actionPinToScreen": "Fixar na tela"
+    "actionPinToScreen": "Fixar na tela",
+    "modeCenter": "Centralizar",
+    "posModeDesc": "Abrir perto do cursor, centralizado na tela, na última posição arrastada ou em coordenadas fixas",
+    "popupWidthTitle": "Largura da janela",
+    "popupWidthDesc": "Define a largura da janela da área de transferência (380-2400 px); aplica imediatamente",
+    "popupHeightTitle": "Altura da janela",
+    "popupHeightDesc": "Define a altura da janela da área de transferência (360-1600 px); aplica imediatamente",
+    "lockSizeAndBoundsTitle": "Fixar tamanho da janela (e posição no modo Fixo)",
+    "lockSizeAndBoundsDesc": "Mantém largura e altura fixas contra redimensionamento acidental ou troca de painel; no modo Fixo também bloqueia arrastar"
   },
   "clipboardPage": {
     "overviewGroup": "Histórico Persistente da Área de Transferência",

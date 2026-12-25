@@ -88,6 +88,7 @@ mod text_expander_modal;
 mod todo_settings;
 
 pub(super) use capture_history::clear_history_thumbnail_cache;
+pub(super) use clipboard::sync_clipboard_optimistic_fields;
 
 pub(in self) use capture_recording_studio::format_monitor_device_label;
 pub(in self) use capture_toolbar::DEFAULT_CAPTURE_ACTION_SHORTCUTS;

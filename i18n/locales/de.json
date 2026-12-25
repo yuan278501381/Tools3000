@@ -4431,7 +4431,15 @@
     "tipHidePreviewPane": "Vorschaubereich ausblenden",
     "tipEnableMinimalMode": "Minimalmodus aktivieren (nur Suche und Liste)",
     "tipDisableMinimalMode": "Minimalmodus beenden (Symbolleiste wiederherstellen)",
-    "actionPinToScreen": "Auf Bildschirm anheften"
+    "actionPinToScreen": "Auf Bildschirm anheften",
+    "modeCenter": "Zentriert",
+    "posModeDesc": "Nahe am Mauszeiger, zentriert auf dem Bildschirm, an der letzten Position oder an festen Koordinaten öffnen",
+    "popupWidthTitle": "Fensterbreite",
+    "popupWidthDesc": "Breite des Zwischenablage-Fensters festlegen (380-2400 px); wirkt sofort",
+    "popupHeightTitle": "Fensterhöhe",
+    "popupHeightDesc": "Höhe des Zwischenablage-Fensters festlegen (360-1600 px); wirkt sofort",
+    "lockSizeAndBoundsTitle": "Fenstergröße fixieren (im festen Modus auch Position)",
+    "lockSizeAndBoundsDesc": "Hält Breite und Höhe strikt fest gegen versehentliches Skalieren oder Spaltenwechsel; sperrt im festen Modus auch das Verschieben"
   },
   "clipboardPage": {
     "overviewGroup": "Dauerhafter Zwischenablage-Verlauf",
