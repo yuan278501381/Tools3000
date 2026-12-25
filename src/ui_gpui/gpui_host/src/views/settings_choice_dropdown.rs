@@ -256,6 +256,7 @@ impl SettingsAppView {
         self.active_modal.is_none()
             && !self.gesture_editor_open
             && !self.wf_create_open
+            && !self.te_form_open
             && self.active_topbar_popover.is_none()
             && self.open_choice_dropdown_id().is_some()
             && matches!(
@@ -495,6 +496,7 @@ impl SettingsAppView {
         if self.active_modal.is_some()
             || self.gesture_editor_open
             || self.wf_create_open
+            || self.te_form_open
             || self.active_topbar_popover.is_some()
             || self.open_choice_dropdown_id().is_some()
         {
@@ -940,6 +942,7 @@ impl SettingsAppView {
         if self.active_modal.is_some()
             || self.gesture_editor_open
             || self.wf_create_open
+            || self.te_form_open
             || self.active_topbar_popover.is_some()
         {
             return None;

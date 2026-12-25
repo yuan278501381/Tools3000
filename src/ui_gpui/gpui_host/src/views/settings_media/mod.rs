@@ -13,7 +13,8 @@
 //   - ocr_translate_profiles.rs  : 已配置翻译服务卡片、分组添加与编辑测速
 //   - ocr_models.rs              : OCR/修补/小语种离线模型包管理与进度轮询
 //   - clipboard.rs               : 历史剪贴板行为与隐私排除名单
-//   - text_expander.rs           : 快捷短语宏编辑器与实时预览沙盒
+//   - text_expander.rs           : 快捷短语列表、实时体验沙盒与敏感进程避让工作台
+//   - text_expander_modal.rs     : 快捷短语新建/编辑居中可拖拽悬浮弹窗
 //   - picasa_viewer.rs           : Picasa 看图器格式关联与快捷键
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -61,14 +62,13 @@ pub(in self) use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiP
 pub(in self) use crate::typography::TypographyExt;
 pub(in self) use crate::ui_primitives::{
     app_icon_badge, collapsible_section_card, collapsible_section_header, elevated_card,
-    entity_chip_remove_btn, find_offline_pack_spec, flat_divider,
-    get_cached_process_icon, gradient_hero_card, kbd_combo,
+    entity_chip_remove_btn, find_offline_pack_spec, flat_divider, floating_shadows,
+    get_cached_process_icon, gradient_hero_card, hotkey_empty_prompt, kbd_combo,
     kbd_combo_compact, micro_tag, notice_banner, offline_model_manifest_panel, pill_shadows,
     pulsing_status_pill, removable_entity_chip_custom_icon, removable_entity_chip_with_icon,
     section_heading, segmented_item, segmented_track, status_pill, t3k_btn_icon, t3k_input,
     t3k_textarea, truncated_text_with_tooltip, OfflineModelPackSpec, OfflineModelPanelActions,
-    BTN_H_COMPACT,
-    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
 };
 
 mod capture;
@@ -84,6 +84,7 @@ mod ocr_translate_catalog;
 mod ocr_translate_profiles;
 mod picasa_viewer;
 mod text_expander;
+mod text_expander_modal;
 mod todo_settings;
 
 pub(super) use capture_history::clear_history_thumbnail_cache;

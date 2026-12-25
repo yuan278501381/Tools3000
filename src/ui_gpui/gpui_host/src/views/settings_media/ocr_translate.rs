@@ -5,6 +5,45 @@
 use super::*;
 pub(super) use super::ocr_translate_catalog::*;
 
+/// 解析内联热键槽位的实时显示值（单一事实源）：
+/// - `hotkeys` 域尚未加载（`None` 或空对象，如离线独立预览）时，回退至 `offline_default`；
+/// - `hotkeys` 域已加载且目标键存在但为空串/空白/非字符串（用户显式清空解绑）时，严格返回 `None`，绝不伪造过期默认值；
+/// - `hotkeys` 域已加载为非空对象但缺失目标键时，返回 `None`（未绑定）。
+pub(super) fn resolve_live_hotkey_display(
+    hotkeys_domain: Option<&Value>,
+    hotkey_name: &str,
+    offline_default: &str,
+) -> Option<String> {
+    let fallback = || {
+        let d = offline_default.trim();
+        if d.is_empty() {
+            None
+        } else {
+            Some(d.to_string())
+        }
+    };
+    match hotkeys_domain.and_then(Value::as_object) {
+        None => fallback(),
+        Some(map) => match map.get(hotkey_name) {
+            Some(val) => {
+                let trimmed = val.as_str().map(str::trim).unwrap_or("");
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            None => {
+                if map.is_empty() {
+                    fallback()
+                } else {
+                    None
+                }
+            }
+        },
+    }
+}
+
 impl SettingsAppView {
     /// OCR Tab 2 (`translate`): 顶部独立翻译工作台入口 + 统一 SSOT 翻译服务与通道卡 + AI 风格/术语表
     pub(super) fn render_ocr_translate_workbench(
@@ -31,15 +70,11 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let open_win_hotkey = self
-            .domains
-            .get("hotkeys")
-            .and_then(|h| h.get("Open Translator"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Alt+Shift+T")
-            .to_string();
+        let open_win_hotkey = resolve_live_hotkey_display(
+            self.domains.get("hotkeys"),
+            "Open Translator",
+            "Alt+Shift+T",
+        );
 
         // 惰性创建并自动与后端同步自定义提示词及专业术语表多行编辑框
         let custom_prompt_area = self.get_or_create_textarea_bilingual(
@@ -165,7 +200,22 @@ impl SettingsAppView {
                                     .flex_shrink_0()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(kbd_combo_compact(&open_win_hotkey, pal))
+                                    .child(match open_win_hotkey.as_deref() {
+                                        Some(hk) => kbd_combo_compact(hk, pal).into_any_element(),
+                                        None => div()
+                                            .px(px(5.0))
+                                            .py(px(2.5))
+                                            .flex_shrink_0()
+                                            .rounded(px(R_CHIP))
+                                            .bg(pal.surface_elevated)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .child(hotkey_empty_prompt(
+                                                i18n::t_or("", "未绑定", "Unbound"),
+                                                pal,
+                                            ))
+                                            .into_any_element(),
+                                    })
                                     .child(
                                         std_button(
                                             "tr-open-standalone-win",
@@ -878,5 +928,73 @@ impl SettingsAppView {
                         err_msg
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_translator_hotkey_respects_explicit_empty_unbind_and_offline_fallback() {
+        // 1. 离线独立预览（hotkeys 域尚未加载或为空占位对象）回退默认值 Alt+Shift+T
+        assert_eq!(
+            resolve_live_hotkey_display(None, "Open Translator", "Alt+Shift+T"),
+            Some("Alt+Shift+T".to_string())
+        );
+        assert_eq!(
+            resolve_live_hotkey_display(Some(&json!({})), "Open Translator", "Alt+Shift+T"),
+            Some("Alt+Shift+T".to_string())
+        );
+
+        // 2. 用户显式清空/解绑（存在键且为空串/空白/null）严禁伪造过期默认值 Alt+Shift+T
+        assert_eq!(
+            resolve_live_hotkey_display(
+                Some(&json!({ "Open Translator": "" })),
+                "Open Translator",
+                "Alt+Shift+T"
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_live_hotkey_display(
+                Some(&json!({ "Open Translator": "   " })),
+                "Open Translator",
+                "Alt+Shift+T"
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_live_hotkey_display(
+                Some(&json!({ "Open Translator": Value::Null })),
+                "Open Translator",
+                "Alt+Shift+T"
+            ),
+            None
+        );
+
+        // 3. 已加载非空热键域但缺失目标键时返回未绑定（None）
+        assert_eq!(
+            resolve_live_hotkey_display(
+                Some(&json!({ "Screenshot": "Alt+A" })),
+                "Open Translator",
+                "Alt+Shift+T"
+            ),
+            None
+        );
+
+        // 4. 正常绑定或自定义改键时原样裁剪返回
+        assert_eq!(
+            resolve_live_hotkey_display(
+                Some(&json!({ "Open Translator": " Ctrl+Alt+T " })),
+                "Open Translator",
+                "Alt+Shift+T"
+            ),
+            Some("Ctrl+Alt+T".to_string())
+        );
+        assert_eq!(
+            resolve_live_hotkey_display(None, "Open Translator", "   "),
+            None
+        );
     }
 }

@@ -2524,6 +2524,7 @@ void initializeSubsystems(HWND hwnd) {
     {
         auto& hm = tools3000::core::HotkeyManager::instance();
         const bool captureEnabledAtLaunch = pm.isEnabledAtLaunch("capture");
+        // Open Translator 打开独立翻译工作台，完全不依赖 capture 截图插件，严禁被 capture 门禁联动关闭。
         hm.setHotkeysFeatureEnabled({
             "Screenshot",
             "Repeat Last Capture",
@@ -2539,7 +2540,6 @@ void initializeSubsystems(HWND hwnd) {
             "Mute System Audio",
             "Mute Microphone",
             "Translate Selection",
-            "Open Translator",
         }, captureEnabledAtLaunch);
         hm.setHotkeyFeatureEnabled("Pause Gestures", pm.isEnabledAtLaunch("gesture"));
     }
@@ -5041,6 +5041,16 @@ void initializeSubsystems(HWND hwnd) {
 
     // 6. 初始化本次启动获准加载的插件
     pm.initializePlugins();
+
+    // 独立翻译窗口打开命令归属主程序常驻（不依赖 capture 截图插件是否启用/卸载）
+    tools3000::core::MessageBridge::instance().registerHostHandler(
+        "translate.openWindow", [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string text = params.is_object() ? params.value("text", std::string{}) : std::string{};
+            const bool autoTr = params.is_object() ? params.value("autoTranslate", !text.empty()) : false;
+            tools3000::core::EventBus::instance().publish(
+                tools3000::core::ActionOpenTranslatorEvent{text, autoTr});
+            return {{"success", true}};
+        });
 
     // 6.5. 启动前台窗口全屏/游戏感知守护（精准订阅 FOREGROUND 与 MOVESIZEEND..MINIMIZEEND，
     // 彻底避开 SCROLLINGSTART / CAPTURESTART / MENUSTART 等高频系统噪声污染 UI 主线程消息队列）
