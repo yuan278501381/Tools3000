@@ -1935,9 +1935,6 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
     auto* crystalBrush = selectionBorderBrush(state, CaptureHudPalette::kSelectionInnerFrame.a);
     ID2D1SolidColorBrush* handleShadowBrush = m_selHandleShadowBrush.Get();
     auto* handleFillBrush = m_selHandleFillBrush.Get();
-    if (handleFillBrush) {
-        handleFillBrush->SetColor(state.selectionColorWithOpacity(CaptureHudPalette::kHandleFill.a));
-    }
     ID2D1SolidColorBrush* handleRingBrush = m_selHandleRingBrush.Get();
     ID2D1SolidColorBrush* handleRingHoverBrush = m_selHandleRingHoverBrush.Get();
 

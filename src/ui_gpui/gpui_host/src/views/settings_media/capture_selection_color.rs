@@ -9,58 +9,18 @@ const SELECTION_BORDER_COLORS: &[(u32, &str)] = &[
     (0x8B5CF6, "capture.selectionPurple"),
 ];
 
-fn swap_red_blue(color: u32) -> u32 {
-    color.swap_bytes() >> 8
-}
-
-fn choose_selection_border_color(current: u32) -> Option<u32> {
-    use windows::Win32::Foundation::COLORREF;
-    use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
-
-    let owner = crate::window_shell::find_own_window_by_title("Tools3000 设置中心")?;
-    let mut custom_colors = [COLORREF(0xFFFFFF); 16];
-    let mut dialog = CHOOSECOLORW {
-        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
-        hwndOwner: owner,
-        rgbResult: COLORREF(swap_red_blue(current)),
-        lpCustColors: custom_colors.as_mut_ptr(),
-        Flags: CC_RGBINIT | CC_FULLOPEN,
-        ..Default::default()
-    };
-    unsafe { ChooseColorW(&mut dialog) }
-        .as_bool()
-        .then(|| swap_red_blue(dialog.rgbResult.0))
-}
-
 impl SettingsAppView {
-    fn choose_custom_selection_border(
-        &self,
-        def: &'static SettingDef,
-        current: u32,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |this, cx| {
-            let picked = cx
-                .background_executor()
-                .spawn(async move { choose_selection_border_color(current) })
-                .await;
-            if let Some(color) = picked {
-                let _ = this.update(cx, |view, cx| {
-                    view.commit_setting(def, json!(format!("#{color:06X}")), cx);
-                });
-            }
-        })
-        .detach();
-    }
-
     pub(in crate::views::settings_view) fn render_selection_border_colors(
-        &self,
+        &mut self,
         def: &'static SettingDef,
         value: &str,
         pal: GpuiPalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let current = parse_hex_color(value).unwrap_or(0xFFFFFF);
+        let custom_input = self.ensure_setting_input(def, value, window, cx);
+        let custom_input_apply = custom_input.clone();
         let custom = !SELECTION_BORDER_COLORS.iter().any(|&(color, _)| color == current);
         let choices = SELECTION_BORDER_COLORS
             .iter()
@@ -108,12 +68,32 @@ impl SettingsAppView {
                             .hover(move |style| style.border_color(pal.border_strong))
                     })
                     .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-                    .on_click(cx.listener(move |view, _, _, cx| match preset {
-                        Some(color) => view.commit_setting(def, json!(format!("#{color:06X}")), cx),
-                        None => view.choose_custom_selection_border(def, current, cx),
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(color) = preset {
+                            view.commit_setting(def, json!(format!("#{color:06X}")), cx);
+                        }
                     }))
                     .child(dot)
             }))
+            .child(
+                h_dir()
+                    .gap(px(4.0))
+                    .items_center()
+                    .child(div().w(px(108.0)).child(t3k_input(&custom_input, BTN_H_COMPACT)))
+                    .child(
+                        std_button(
+                            SharedString::from(format!("col-apply-{}", def.id)),
+                            i18n::t_or("common.apply", "应用", "Apply"),
+                            BTN_H_COMPACT,
+                        )
+                        .outline()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let next = custom_input_apply.read(cx).value().trim().to_string();
+                            if let Some(color) = parse_hex_color(&next) {
+                                this.commit_setting(def, json!(format!("#{color:06X}")), cx);
+                            }
+                        })),
+                    )
     }
 }
 
@@ -122,11 +102,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selection_border_colors_round_trip_through_windows_colorref() {
-        assert_eq!(swap_red_blue(0x1280E6), 0xE68012);
+    fn selection_border_colors_round_trip_through_hex() {
         assert_eq!(SELECTION_BORDER_COLORS.len(), 6);
         for &(color, key) in SELECTION_BORDER_COLORS {
-            assert_eq!(swap_red_blue(swap_red_blue(color)), color);
             assert_eq!(parse_hex_color(&format!("#{color:06X}")), Some(color));
             for &(locale, _, _) in tools3000_settings_model::i18n::SUPPORTED_LANGUAGES {
                 assert!(!tools3000_settings_model::lookup_builtin(locale, key).is_empty());

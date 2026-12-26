@@ -31020,13 +31020,13 @@ TEST(PinWindowShadowAndPluginBridgeRegressionTest, GlobalShowShadowIdempotencyWa
         loadSelectionHudPreferencesFromConfig(selection, true);
         EXPECT_EQ(selection.selectionBorderColor, (MarkupColor{0x12, 0x80, 0xE6, 255}));
         const auto border = selection.selectionColorWithOpacity(CaptureHudPalette::kSelectionInnerFrame.a);
-        const auto handle = selection.selectionColorWithOpacity(CaptureHudPalette::kHandleFill.a);
+        const auto handle = CaptureHudPalette::kHandleFill;
         EXPECT_FLOAT_EQ(border.r, 0x12 / 255.0f);
         EXPECT_FLOAT_EQ(border.g, 0x80 / 255.0f);
         EXPECT_FLOAT_EQ(border.b, 0xE6 / 255.0f);
-        EXPECT_FLOAT_EQ(handle.r, border.r);
-        EXPECT_FLOAT_EQ(handle.g, border.g);
-        EXPECT_FLOAT_EQ(handle.b, border.b);
+        EXPECT_FLOAT_EQ(handle.r, 1.0f);
+        EXPECT_FLOAT_EQ(handle.g, 1.0f);
+        EXPECT_FLOAT_EQ(handle.b, 1.0f);
         EXPECT_FLOAT_EQ(border.a, 0.97f);
         EXPECT_FLOAT_EQ(handle.a, 0.99f);
         selection.mode = OverlayMode::RecordRegion;
