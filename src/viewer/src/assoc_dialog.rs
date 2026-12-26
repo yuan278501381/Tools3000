@@ -21,10 +21,11 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::sync::Once;
 use windows::core::PCWSTR;
+use windows::Foundation::Numerics::Vector2 as D2D_POINT_2F;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
-    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
+    D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory1, ID2D1HwndRenderTarget, ID2D1RenderTarget,
@@ -395,7 +396,7 @@ pub(crate) fn detect_system_dark_theme() -> bool {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(sub.as_ptr()),
-            0,
+            None,
             KEY_READ,
             &mut hkey,
         )
@@ -424,12 +425,12 @@ pub(crate) fn detect_system_dark_theme() -> bool {
 fn resolve_font_chain<'a>(dw: &IDWriteFactory, candidates: &[&'a str]) -> &'a str {
     unsafe {
         let mut collection = None;
-        if dw.GetSystemFontCollection(&mut collection, false).is_ok() {
-            if let Some(col) = collection {
+        if dw.GetSystemFontCollection(&mut collection, false).is_ok()
+            && let Some(col) = collection {
                 for &fam in candidates {
                     let w = to_wide(fam);
                     let mut idx = 0u32;
-                    let mut exists = windows::Win32::Foundation::BOOL(0);
+                    let mut exists = windows::core::BOOL(0);
                     if col
                         .FindFamilyName(PCWSTR(w.as_ptr()), &mut idx, &mut exists)
                         .is_ok()
@@ -439,7 +440,6 @@ fn resolve_font_chain<'a>(dw: &IDWriteFactory, candidates: &[&'a str]) -> &'a st
                     }
                 }
             }
-        }
     }
     candidates.last().copied().unwrap_or("Segoe UI")
 }
@@ -802,7 +802,7 @@ unsafe fn draw_text_with(
     fmt: &IDWriteTextFormat,
     bounds: D2D_RECT_F,
     color: D2D1_COLOR_F,
-) {
+) { unsafe {
     brush.SetColor(&color);
     let wide: Vec<u16> = text.encode_utf16().collect();
     rt.DrawText(
@@ -813,7 +813,7 @@ unsafe fn draw_text_with(
         D2D1_DRAW_TEXT_OPTIONS_CLIP,
         DWRITE_MEASURING_MODE_NATURAL,
     );
-}
+}}
 
 unsafe fn draw_focus_ring(
     rt: &ID2D1RenderTarget,
@@ -821,7 +821,7 @@ unsafe fn draw_focus_ring(
     rect: D2D_RECT_F,
     radius: f32,
     color: D2D1_COLOR_F,
-) {
+) { unsafe {
     let ring_rc = rect_f(
         rect.left - 2.0,
         rect.top - 2.0,
@@ -835,7 +835,7 @@ unsafe fn draw_focus_ring(
     };
     brush.SetColor(&color);
     rt.DrawRoundedRectangle(&rr, brush, 2.0, None);
-}
+}}
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_button_with(
@@ -850,7 +850,7 @@ unsafe fn draw_button_with(
     radius: f32,
     focused: bool,
     focus_color: D2D1_COLOR_F,
-) {
+) { unsafe {
     let rr = D2D1_ROUNDED_RECT {
         rect,
         radiusX: radius,
@@ -867,7 +867,7 @@ unsafe fn draw_button_with(
     }
     let text_rect = rect_f(rect.left + 8.0, rect.top, rect.right - 8.0, rect.bottom);
     draw_text_with(rt, brush, label, fmt, text_rect, text_color);
-}
+}}
 
 struct PaintAssocArgs<'a> {
     rt: &'a ID2D1RenderTarget,
@@ -1407,8 +1407,8 @@ fn ensure_class_registered() {
 fn load_embedded_icons(hinst: HINSTANCE) -> (HICON, HICON) {
     unsafe {
         let doc_icon = LoadImageW(
-            hinst,
-            PCWSTR(2usize as *const u16),
+            Some(hinst),
+            PCWSTR(std::ptr::dangling::<u16>()),
             IMAGE_ICON,
             256,
             256,
@@ -1417,8 +1417,8 @@ fn load_embedded_icons(hinst: HINSTANCE) -> (HICON, HICON) {
         .map(|h| HICON(h.0))
         .unwrap_or_default();
         let app_icon = LoadImageW(
-            hinst,
-            PCWSTR(1usize as *const u16),
+            Some(hinst),
+            PCWSTR(std::ptr::dangling::<u16>()),
             IMAGE_ICON,
             128,
             128,
@@ -1506,7 +1506,7 @@ pub fn dump_assoc_dialog_preview(
             brush: &brush,
             dw: &dw,
             formats: &formats,
-            check_stroke: check_stroke.as_ref().map(|v| &**v),
+            check_stroke: check_stroke.as_deref(),
             layout: &layout,
             lang,
             dark,
@@ -1596,13 +1596,12 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
 
         // 单实例复用：若已存在打开的文件关联配置窗，直接激活置前，绝不叠开多窗
         let cls_w = to_wide(ASSOC_WINDOW_CLASS);
-        if let Ok(existing) = FindWindowW(PCWSTR(cls_w.as_ptr()), PCWSTR::null()) {
-            if !existing.0.is_null() && IsWindow(existing).as_bool() {
+        if let Ok(existing) = FindWindowW(PCWSTR(cls_w.as_ptr()), PCWSTR::null())
+            && !existing.0.is_null() && IsWindow(Some(existing)).as_bool() {
                 let _ = ShowWindow(existing, SW_RESTORE);
                 let _ = SetForegroundWindow(existing);
                 return AssocDialogOutcome::Closed;
             }
-        }
 
         let com_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         ensure_class_registered();
@@ -1614,7 +1613,7 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
             return AssocDialogOutcome::Closed;
         };
         let hinst: HINSTANCE = hmod.into();
-        let has_parent = !parent.0.is_null() && IsWindow(parent).as_bool();
+        let has_parent = !parent.0.is_null() && IsWindow(Some(parent)).as_bool();
 
         let Ok(d2d_factory) = D2D1CreateFactory::<ID2D1Factory1>(
             D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -1752,9 +1751,9 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
             y,
             dlg_w,
             dlg_h,
-            parent,
+            (!parent.0.is_null()).then_some(parent),
             None,
-            hinst,
+            Some(hinst),
             None,
         ) else {
             if !state.doc_icon.is_invalid() {
@@ -1796,14 +1795,14 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
             let _ = SendMessageW(
                 hwnd,
                 WM_SETICON,
-                WPARAM(ICON_SMALL as usize),
-                LPARAM(state.app_icon.0 as isize),
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(state.app_icon.0 as isize)),
             );
             let _ = SendMessageW(
                 hwnd,
                 WM_SETICON,
-                WPARAM(ICON_BIG as usize),
-                LPARAM(state.app_icon.0 as isize),
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(state.app_icon.0 as isize)),
             );
         }
 
@@ -1812,10 +1811,10 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
-        let _ = InvalidateRect(hwnd, None, false);
+        let _ = InvalidateRect(Some(hwnd), None, false);
 
         let mut msg = MSG::default();
-        while !state.done && IsWindow(hwnd).as_bool() {
+        while !state.done && IsWindow(Some(hwnd)).as_bool() {
             let ret = GetMessageW(&mut msg, None, 0, 0);
             if ret.0 <= 0 {
                 break;
@@ -1828,7 +1827,7 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
             let _ = EnableWindow(parent, true);
             let _ = SetForegroundWindow(parent);
         }
-        if IsWindow(hwnd).as_bool() {
+        if IsWindow(Some(hwnd)).as_bool() {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(hwnd);
         }
@@ -1867,7 +1866,7 @@ impl AssocDialogState {
         self.locked_group_count = locked;
     }
 
-    unsafe fn ensure_render_target(&mut self, hwnd: HWND) -> bool {
+    unsafe fn ensure_render_target(&mut self, hwnd: HWND) -> bool { unsafe {
         if self.rt.is_some() && self.solid_brush.is_some() {
             return true;
         }
@@ -1910,27 +1909,27 @@ impl AssocDialogState {
         self.solid_brush = Some(brush);
         self.rt = Some(rt);
         true
-    }
+    }}
 
-    unsafe fn activate_item(&mut self, hwnd: HWND, item: HitItem) {
+    unsafe fn activate_item(&mut self, hwnd: HWND, item: HitItem) { unsafe {
         let s = self.lang.strings();
         match item {
             HitItem::Row(i) => {
                 self.checked[i] = !self.checked[i];
                 self.focused_item = HitItem::Row(i);
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             HitItem::BtnSelectAll => {
                 self.checked = [true; 8];
                 self.focused_item = item;
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             HitItem::BtnCommon => {
                 for (i, grp) in FORMAT_GROUPS.iter().enumerate() {
                     self.checked[i] = grp.common_default;
                 }
                 self.focused_item = item;
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             HitItem::BtnUnregister => {
                 match unregister_user_file_associations() {
@@ -1948,9 +1947,9 @@ impl AssocDialogState {
                 }
                 if self.has_parent {
                     self.done = true;
-                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                 } else {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
             }
             HitItem::BtnApplyOnly | HitItem::BtnApplyDefault => {
@@ -1994,17 +1993,17 @@ impl AssocDialogState {
                 }
                 if self.has_parent {
                     self.done = true;
-                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                 } else {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
             }
             HitItem::BtnClose => {
                 self.done = true;
-                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
-    }
+    }}
 }
 
 unsafe extern "system" fn assoc_wnd_proc(
@@ -2012,7 +2011,7 @@ unsafe extern "system" fn assoc_wnd_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AssocDialogState;
     if !ptr.is_null() {
         let st = &mut *ptr;
@@ -2044,7 +2043,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                         height: ph,
                     });
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 return LRESULT(0);
             }
             WM_SIZE => {
@@ -2057,7 +2056,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                             height: ph,
                         });
                     }
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 return LRESULT(0);
             }
@@ -2069,7 +2068,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                         st.cursor_arrow
                     };
                     if !cur.is_invalid() {
-                        SetCursor(cur);
+                        SetCursor(Some(cur));
                         return LRESULT(1);
                     }
                 }
@@ -2091,7 +2090,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                 let hit = hit_test(&st.layout, px * dip_scale, py * dip_scale);
                 if hit != st.hovered {
                     st.hovered = hit;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 return LRESULT(0);
             }
@@ -2100,14 +2099,14 @@ unsafe extern "system" fn assoc_wnd_proc(
                 if st.hovered.is_some() || st.pressed.is_some() {
                     st.hovered = None;
                     st.pressed = None;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 return LRESULT(0);
             }
             WM_CAPTURECHANGED | WM_KILLFOCUS => {
                 if st.pressed.is_some() {
                     st.pressed = None;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 return LRESULT(0);
             }
@@ -2122,7 +2121,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                     st.focused_item = h;
                     SetCapture(hwnd);
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
@@ -2133,12 +2132,11 @@ unsafe extern "system" fn assoc_wnd_proc(
                 let hit = hit_test(&st.layout, px * dip_scale, py * dip_scale);
                 let prev_pressed = st.pressed.take();
                 st.hovered = hit;
-                let _ = InvalidateRect(hwnd, None, false);
-                if let (Some(p), Some(h)) = (prev_pressed, hit) {
-                    if p == h {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                if let (Some(p), Some(h)) = (prev_pressed, hit)
+                    && p == h {
                         st.activate_item(hwnd, h);
                     }
-                }
                 return LRESULT(0);
             }
             WM_KEYDOWN => {
@@ -2146,13 +2144,13 @@ unsafe extern "system" fn assoc_wnd_proc(
                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
                 if vk == VK_ESCAPE.0 {
                     st.done = true;
-                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                     return LRESULT(0);
                 }
                 if vk == VK_TAB.0 {
                     st.focused_item = cycle_focus(st.focused_item, shift);
                     st.focus_visible = true;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                     return LRESULT(0);
                 }
                 if vk == VK_UP.0 {
@@ -2162,7 +2160,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                     };
                     st.focused_item = HitItem::Row(next_row);
                     st.focus_visible = true;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                     return LRESULT(0);
                 }
                 if vk == VK_DOWN.0 {
@@ -2172,7 +2170,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                     };
                     st.focused_item = HitItem::Row(next_row);
                     st.focus_visible = true;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                     return LRESULT(0);
                 }
                 if vk == VK_SPACE.0 {
@@ -2193,8 +2191,8 @@ unsafe extern "system" fn assoc_wnd_proc(
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let _ = BeginPaint(hwnd, &mut ps);
-                if st.ensure_render_target(hwnd) {
-                    if let (Some(rt), Some(brush)) = (st.rt.clone(), st.solid_brush.clone()) {
+                if st.ensure_render_target(hwnd)
+                    && let (Some(rt), Some(brush)) = (st.rt.clone(), st.solid_brush.clone()) {
                         let base_rt: ID2D1RenderTarget = rt.into();
                         base_rt.BeginDraw();
                         paint_assoc_ui(&PaintAssocArgs {
@@ -2202,7 +2200,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                             brush: &brush,
                             dw: &st.dwrite_factory,
                             formats: &st.formats,
-                            check_stroke: st.check_stroke.as_ref().map(|v| &**v),
+                            check_stroke: st.check_stroke.as_deref(),
                             layout: &st.layout,
                             lang: st.lang,
                             dark: st.dark,
@@ -2227,7 +2225,6 @@ unsafe extern "system" fn assoc_wnd_proc(
                             st.rt = None;
                         }
                     }
-                }
                 let _ = EndPaint(hwnd, &ps);
                 return LRESULT(0);
             }
@@ -2246,7 +2243,7 @@ unsafe extern "system" fn assoc_wnd_proc(
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
-}
+}}
 
 #[cfg(test)]
 mod tests {

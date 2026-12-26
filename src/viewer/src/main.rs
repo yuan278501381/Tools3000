@@ -53,7 +53,7 @@ fn show_message_box(title: &str, body: &str, is_error: bool, lang: ViewerLanguag
             style |= MB_RTLREADING | MB_RIGHT;
         }
         let _ = MessageBoxW(
-            HWND::default(),
+            None,
             PCWSTR(wb.as_ptr()),
             PCWSTR(wt.as_ptr()),
             style,
@@ -96,7 +96,7 @@ pub fn pick_image_via_dialog(owner: HWND, lang: ViewerLanguage) -> Option<PathBu
             let _ = dlg.SetFileTypes(&filters);
             let title_w = to_wide(s.open_dialog_title);
             let _ = dlg.SetTitle(PCWSTR(title_w.as_ptr()));
-            dlg.Show(owner).ok()?;
+            dlg.Show((!owner.0.is_null()).then_some(owner)).ok()?;
             let item = dlg.GetResult().ok()?;
             let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
             let p_str = pwstr.to_string().ok();
@@ -311,7 +311,7 @@ const CHILD_UI_SHUTDOWN_LEVEL: u32 = 0x300;
 const SHUTDOWN_NORETRY_FLAG: u32 = 0x0000_0001;
 
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn SetProcessShutdownParameters(dwLevel: u32, dwFlags: u32) -> i32;
 }
 

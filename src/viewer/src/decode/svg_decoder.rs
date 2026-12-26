@@ -115,7 +115,7 @@ fn render_svg_tree_to_bgra(
 
     // tiny-skia 输出的是预乘 RGBA8，只需原地交换 R/B 即得 Direct2D 预乘 BGRA8
     let mut data = pixmap.take();
-    for chunk in data.chunks_exact_mut(4) {
+    for chunk in data.as_chunks_mut::<4>().0 {
         chunk.swap(0, 2);
     }
     Ok(data)

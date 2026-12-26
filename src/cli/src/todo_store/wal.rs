@@ -39,7 +39,7 @@ mod win32_fs {
     const ERROR_ACCESS_DENIED: u32 = 5;
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn MoveFileExW(
             lp_existing_file_name: *const u16,
             lp_new_file_name: *const u16,

@@ -39,12 +39,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use windows::core::{Interface, HRESULT, PCWSTR};
-use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
+use windows::Foundation::Numerics::{Matrix3x2, Vector2 as D2D_POINT_2F};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
+    D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1BitmapBrush1, ID2D1Device, ID2D1DeviceContext,
@@ -142,12 +142,12 @@ fn p2(x: f32, y: f32) -> D2D_POINT_2F {
 
 fn matrix_scale(sx: f32, sy: f32) -> Matrix3x2 {
     Matrix3x2 {
-        M11: sx,
-        M12: 0.0,
-        M21: 0.0,
-        M22: sy,
-        M31: 0.0,
-        M32: 0.0,
+        m11: sx,
+        m12: 0.0,
+        m21: 0.0,
+        m22: sy,
+        m31: 0.0,
+        m32: 0.0,
     }
 }
 
@@ -376,8 +376,8 @@ impl ViewerRenderer {
             // 优先绑定低功耗核显/集显（DXGI_GPU_PREFERENCE_MINIMUM_POWER），
             // 防止双显笔记本（Optimus / AMD Switchable）看图时误唤醒独显并白烧功耗与显存；
             // 老系统或虚拟机自动平滑降级默认硬件或 WARP 软件渲染。
-            if let Ok(factory6) = CreateDXGIFactory1::<IDXGIFactory6>() {
-                if let Ok(adapter) = factory6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+            if let Ok(factory6) = CreateDXGIFactory1::<IDXGIFactory6>()
+                && let Ok(adapter) = factory6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
                     0,
                     DXGI_GPU_PREFERENCE_MINIMUM_POWER,
                 ) {
@@ -389,7 +389,7 @@ impl ViewerRenderer {
                         let _ = D3D11CreateDevice(
                             &adapter,
                             D3D_DRIVER_TYPE_UNKNOWN,
-                            None,
+                            HMODULE::default(),
                             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                             Some(&feature_levels),
                             D3D11_SDK_VERSION,
@@ -399,12 +399,11 @@ impl ViewerRenderer {
                         );
                     }
                 }
-            }
             if device_opt.is_none() {
                 let hr = D3D11CreateDevice(
                     None,
                     D3D_DRIVER_TYPE_HARDWARE,
-                    None,
+                    HMODULE::default(),
                     D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                     Some(&feature_levels),
                     D3D11_SDK_VERSION,
@@ -416,7 +415,7 @@ impl ViewerRenderer {
                     D3D11CreateDevice(
                         None,
                         D3D_DRIVER_TYPE_WARP,
-                        None,
+                        HMODULE::default(),
                         D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                         Some(&feature_levels),
                         D3D11_SDK_VERSION,
@@ -1107,9 +1106,9 @@ impl ViewerRenderer {
         radius: f32,
         clockwise: bool,
         large_arc: bool,
-    ) -> Option<ID2D1PathGeometry> {
+    ) -> Option<ID2D1PathGeometry> { unsafe {
         build_arc_geometry_with(&self.d2d_factory, start, end, radius, clockwise, large_arc)
-    }
+    }}
 
     fn ensure_main_frame_uploaded(&mut self, path: &PathBuf, frame_idx: usize, frame: &ImageFrame) {
         let same_key = match &self.uploaded_key {
@@ -1279,12 +1278,11 @@ impl ViewerRenderer {
 
         // 刷新当前可见胶片缩略图 LRU 时间戳，保护可见窗口不被后台淘汰
         for item in &params.layout.filmstrip_items {
-            if let Some(p) = params.sibling_paths.get(item.index) {
-                if let Some(ut) = self.thumb_bitmaps.get_mut(p) {
+            if let Some(p) = params.sibling_paths.get(item.index)
+                && let Some(ut) = self.thumb_bitmaps.get_mut(p) {
                     self.thumb_lru_tick = self.thumb_lru_tick.wrapping_add(1);
                     ut.last_used_tick = self.thumb_lru_tick;
                 }
-            }
         }
 
         // ─── 1. 原版 Picasa 灵魂打开弹入 (`Opening` 420ms) 与两段式实体坍缩关闭 (`Closing` 340ms) ───
@@ -1374,15 +1372,14 @@ impl ViewerRenderer {
         };
 
         // ─── 2.5 硬件 D3D11 360° 球面全景 Pass（在 Direct2D BeginDraw 之前渲染至共享 BackBuffer）───
-        if !params.panorama_mode {
-            if let Some(pano) = self.pano_gpu.as_mut() {
+        if !params.panorama_mode
+            && let Some(pano) = self.pano_gpu.as_mut() {
                 pano.release_texture();
             }
-        }
 
         let mut pano_rendered = false;
-        if params.panorama_mode && !is_closing && effective_error.is_none() {
-            if let (Some(img), Some(src_tex)) = (params.image, self.main_texture.as_ref()) {
+        if params.panorama_mode && !is_closing && effective_error.is_none()
+            && let (Some(img), Some(src_tex)) = (params.image, self.main_texture.as_ref()) {
                 if self.pano_gpu.is_none() && !self.pano_gpu_failed {
                     match PanoramaGpuRenderer::new(&self.d3d_device) {
                         Ok(gpu) => self.pano_gpu = Some(gpu),
@@ -1397,8 +1394,8 @@ impl ViewerRenderer {
                         } else {
                             self.offscreen_tex.clone()
                         };
-                    if let Some(target_tex) = target_tex {
-                        if pano
+                    if let Some(target_tex) = target_tex
+                        && pano
                             .sync_from_gpu_texture(
                                 &self.d3d_device,
                                 &self.d3d_ctx,
@@ -1447,10 +1444,8 @@ impl ViewerRenderer {
                                 pano_rendered = true;
                             }
                         }
-                    }
                 }
             }
-        }
 
         let eff_dim = params
             .close_snapshot
@@ -1529,8 +1524,8 @@ impl ViewerRenderer {
                 }
 
                 // ─── 图层 2a：离场旧图
-                if slide_active {
-                    if let Some(out) = self.outgoing_slide.as_ref() {
+                if slide_active
+                    && let Some(out) = self.outgoing_slide.as_ref() {
                         let (out_dx, out_scale, out_opacity) = if params.slide_is_crossfade {
                             (0.0, 1.0, (1.0 - slide_eased) * img_life_alpha)
                         } else {
@@ -1561,7 +1556,6 @@ impl ViewerRenderer {
                             );
                         }
                     }
-                }
 
                 // ─── 图层 2b：中央无框悬浮相片画布
                 let (in_dx, in_slide_scale, in_opacity) = if slide_active {
@@ -1754,13 +1748,11 @@ impl ViewerRenderer {
             };
             let reg_hud_alpha = (hud_life_alpha * reg_cinema_fade).clamp(0.0, 1.0);
 
-            if !params.panorama_mode {
-                if let Some(sel) = params.selection_box {
-                    if reg_hud_alpha > 0.05 {
+            if !params.panorama_mode
+                && let Some(sel) = params.selection_box
+                    && reg_hud_alpha > 0.05 {
                         self.draw_selection_box(sel);
                     }
-                }
-            }
 
             if reg_hud_alpha > 0.02 {
                 if let (Some(outer), Some(inner), Some(img), Some(bmp)) = (
@@ -1791,11 +1783,10 @@ impl ViewerRenderer {
             }
 
             // ─── 图层 4：按 I 键呼出的左上角真 EXIF 玻璃卡
-            if params.show_info && reg_hud_alpha > 0.02 {
-                if let (Some(card_rc), Some(img)) = (params.layout.info_card_rect, params.image) {
+            if params.show_info && reg_hud_alpha > 0.02
+                && let (Some(card_rc), Some(img)) = (params.layout.info_card_rect, params.image) {
                     self.draw_info_card(card_rc, img, params.dpi, params.lang, reg_hud_alpha);
                 }
-            }
 
             // ─── 图层 4b：原版 Picasa 招牌正中央悬浮缩放倍率 / 360° FOV 胶囊
             if !is_closing && reg_hud_alpha > 0.02 && params.zoom_badge_alpha > 0.01 {
@@ -1839,11 +1830,10 @@ impl ViewerRenderer {
             }
 
             // ─── 图层 7：瞬态提示条 Toast
-            if !is_closing {
-                if let Some(toast) = params.toast_text {
+            if !is_closing
+                && let Some(toast) = params.toast_text {
                     self.draw_toast(params.view_w, params.view_h, toast);
                 }
-            }
 
             self.finish_and_present()
         }
@@ -1856,7 +1846,7 @@ impl ViewerRenderer {
         params: &RenderFrameParams<'_>,
         pose: SlideshowPortalSnapshot,
         opacity: f32,
-    ) {
+    ) { unsafe {
         let (bitmap, width, height, has_alpha) = match (params.image, self.main_bitmap.as_ref()) {
             (Some(img), Some(bmp)) => (bmp, img.width, img.height, img.has_alpha),
             _ => {
@@ -1904,9 +1894,9 @@ impl ViewerRenderer {
             params.dpi,
         );
         self.d2d_ctx.PopLayer();
-    }
+    }}
 
-    unsafe fn finish_and_present(&self) -> Result<(), RenderError> {
+    unsafe fn finish_and_present(&self) -> Result<(), RenderError> { unsafe {
         self.d2d_ctx
             .EndDraw(None, None)
             .map_err(|e| classify_win_err("D2D EndDraw 失败", e))?;
@@ -1925,10 +1915,11 @@ impl ViewerRenderer {
             self.d3d_ctx.Flush();
         }
         Ok(())
-    }
+    }}
 
     /// 基于精确 2D 盒式高斯积分贴图的 9 宫格硬件加速投影（物理等价 2D Gaussian Blur，
     /// 四角绝对圆润无任何台阶痕，且在 4K 120Hz 任意角度旋转与弹入坍缩全程每帧耗时 < 0.03ms）
+    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_gaussian_box_shadow_local(
         &self,
         left: f32,
@@ -1938,7 +1929,7 @@ impl ViewerRenderer {
         blur_spread_dip: f32,
         offset_y_dip: f32,
         opacity: f32,
-    ) {
+    ) { unsafe {
         let op = opacity.clamp(0.0, 1.0);
         if op <= 0.005 {
             return;
@@ -2002,7 +1993,7 @@ impl ViewerRenderer {
                 );
             }
         }
-    }
+    }}
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_image_surface(
@@ -2024,7 +2015,7 @@ impl ViewerRenderer {
         checker_fade: f32,
         prefer_fast_linear: bool,
         dpi: f32,
-    ) {
+    ) { unsafe {
         let bmp_sz = bmp.GetSize();
         let bmp_w = bmp_sz.width.max(1.0);
         let bmp_h = bmp_sz.height.max(1.0);
@@ -2060,14 +2051,14 @@ impl ViewerRenderer {
             visual_flip_y
         };
         let dip_orient_mat = matrix_scale(fx, fy)
-            * Matrix3x2::rotation(rotation_deg, 0.0, 0.0)
+            * Matrix3x2::rotation(rotation_deg)
             * Matrix3x2::translation(cx, cy);
 
         // 原版 Picasa 纯净无白边悬浮质感：双层高斯 9 宫格落影紧贴照片真实边缘（柔和环境投影 + 贴边接触投影）
         let frame_vis = (1.0 - cinema_dim).clamp(0.0, 1.0);
         if frame_vis > 0.01 {
             let shadow_mat = matrix_scale(fx.abs(), fy.abs())
-                * Matrix3x2::rotation(rotation_deg, 0.0, 0.0)
+                * Matrix3x2::rotation(rotation_deg)
                 * Matrix3x2::translation(cx, cy);
             self.d2d_ctx.SetTransform(&shadow_mat);
             let base_op = (opacity.powf(1.15) * frame_vis).clamp(0.0, 1.0);
@@ -2092,7 +2083,7 @@ impl ViewerRenderer {
         }
 
         let tex_mat = matrix_scale(dip_per_px * fx, dip_per_px * fy)
-            * Matrix3x2::rotation(rotation_deg, 0.0, 0.0)
+            * Matrix3x2::rotation(rotation_deg)
             * Matrix3x2::translation(cx, cy);
         self.d2d_ctx.SetTransform(&tex_mat);
 
@@ -2162,7 +2153,7 @@ impl ViewerRenderer {
         }
 
         self.d2d_ctx.SetTransform(&Matrix3x2::identity());
-    }
+    }}
 
     #[cfg(test)]
     pub(crate) fn caption_dwrite_handles(&self) -> (&IDWriteFactory, &IDWriteTextFormat) {
@@ -2170,7 +2161,7 @@ impl ViewerRenderer {
     }
 
     /// 原版 Picasa 招牌正中央缩放倍率 / 360° 视场角全天候暗曜石微晶药丸胶囊（停止缩放后柔和淡出）
-    unsafe fn draw_zoom_badge(&self, view_w: f32, view_h: f32, label: &str, alpha: f32) {
+    unsafe fn draw_zoom_badge(&self, view_w: f32, view_h: f32, label: &str, alpha: f32) { unsafe {
         draw_zoom_badge_pill(
             &self.d2d_ctx,
             &self.dwrite,
@@ -2181,7 +2172,7 @@ impl ViewerRenderer {
             label,
             alpha,
         );
-    }
+    }}
 
     /// 360° 全景模式专属右上角微晶玻璃罗盘与视场角胶囊（单击一键平滑回正水平中心）
     unsafe fn draw_panorama_compass_hud(
@@ -2190,7 +2181,7 @@ impl ViewerRenderer {
         cam: &PanoramaCamera,
         is_hover: bool,
         alpha: f32,
-    ) {
+    ) { unsafe {
         draw_obsidian_pill(&self.d2d_ctx, &self.brush, rc, alpha, is_hover);
 
         // 左侧实时旋转矢量罗盘
@@ -2233,8 +2224,8 @@ impl ViewerRenderer {
         let side_l = rot_pt(-2.5, 0.0);
         let side_r = rot_pt(2.5, 0.0);
 
-        if let Ok(n_geom) = self.d2d_factory.CreatePathGeometry() {
-            if let Ok(sink) = n_geom.Open() {
+        if let Ok(n_geom) = self.d2d_factory.CreatePathGeometry()
+            && let Ok(sink) = n_geom.Open() {
                 sink.BeginFigure(tip_n, D2D1_FIGURE_BEGIN_FILLED);
                 sink.AddLine(side_r);
                 sink.AddLine(side_l);
@@ -2245,9 +2236,8 @@ impl ViewerRenderer {
                     self.d2d_ctx.FillGeometry(&n_geom, &self.brush, None);
                 }
             }
-        }
-        if let Ok(s_geom) = self.d2d_factory.CreatePathGeometry() {
-            if let Ok(sink) = s_geom.Open() {
+        if let Ok(s_geom) = self.d2d_factory.CreatePathGeometry()
+            && let Ok(sink) = s_geom.Open() {
                 sink.BeginFigure(tip_s, D2D1_FIGURE_BEGIN_FILLED);
                 sink.AddLine(side_l);
                 sink.AddLine(side_r);
@@ -2258,7 +2248,6 @@ impl ViewerRenderer {
                     self.d2d_ctx.FillGeometry(&s_geom, &self.brush, None);
                 }
             }
-        }
         self.brush
             .SetColor(&color_alpha([1.0, 1.0, 1.0, 0.96], alpha));
         self.d2d_ctx.FillEllipse(
@@ -2288,9 +2277,9 @@ impl ViewerRenderer {
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
             Default::default(),
         );
-    }
+    }}
 
-    unsafe fn draw_selection_box(&self, raw: RectF) {
+    unsafe fn draw_selection_box(&self, raw: RectF) { unsafe {
         let r = raw.normalized();
         if r.width() < 2.0 || r.height() < 2.0 {
             return;
@@ -2300,7 +2289,7 @@ impl ViewerRenderer {
         self.brush.SetColor(&color_alpha(COLOR_ACCENT, 0.92));
         self.d2d_ctx
             .DrawRectangle(&to_d2d_rect(r), &self.brush, 1.5, None);
-    }
+    }}
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_minimap(
@@ -2313,7 +2302,7 @@ impl ViewerRenderer {
         outer: RectF,
         inner: RectF,
         alpha: f32,
-    ) {
+    ) { unsafe {
         let rr = D2D1_ROUNDED_RECT {
             rect: to_d2d_rect(outer),
             radiusX: 8.0,
@@ -2332,7 +2321,7 @@ impl ViewerRenderer {
         let fx = if camera.flip_x { -1.0 } else { 1.0 };
         let fy = if camera.flip_y { -1.0 } else { 1.0 };
         let mat = matrix_scale(scale * fx, scale * fy)
-            * Matrix3x2::rotation(camera.rotation.degrees(), 0.0, 0.0)
+            * Matrix3x2::rotation(camera.rotation.degrees())
             * Matrix3x2::translation(cx, cy);
         self.d2d_ctx.SetTransform(&mat);
         let dst = D2D_RECT_F {
@@ -2367,10 +2356,10 @@ impl ViewerRenderer {
         self.d2d_ctx.FillRectangle(&vp_rc, &self.brush);
         self.brush.SetColor(&color_alpha(COLOR_ACCENT, alpha));
         self.d2d_ctx.DrawRectangle(&vp_rc, &self.brush, 1.6, None);
-    }
+    }}
 
     /// 底部正上方微文件名与按钮悬停提示共享全天候暗曜石微晶胶囊 (ss/statustext)
-    unsafe fn draw_bottom_status_text(&self, params: &RenderFrameParams<'_>, alpha: f32) {
+    unsafe fn draw_bottom_status_text(&self, params: &RenderFrameParams<'_>, alpha: f32) { unsafe {
         let hovered_tip = params
             .layout
             .hovered_status_tip(params.hovered, params.lang);
@@ -2391,10 +2380,10 @@ impl ViewerRenderer {
             camera: params.camera,
             alpha,
         });
-    }
+    }}
 
     /// 浮层态顶部中央极简克制拖拽抓手
-    unsafe fn draw_overlay_drag_handle(&self, params: &RenderFrameParams<'_>, alpha: f32) {
+    unsafe fn draw_overlay_drag_handle(&self, params: &RenderFrameParams<'_>, alpha: f32) { unsafe {
         let Some(rc) = params.layout.top_drag_handle_rect else {
             return;
         };
@@ -2405,9 +2394,9 @@ impl ViewerRenderer {
             params.hovered == HitTarget::OverlayDragHandle,
             alpha,
         );
-    }
+    }}
 
-    unsafe fn draw_corner_close_button(&self, params: &RenderFrameParams<'_>, alpha: f32) {
+    unsafe fn draw_corner_close_button(&self, params: &RenderFrameParams<'_>, alpha: f32) { unsafe {
         let h = params.close_hover_anim.clamp(0.0, 1.0);
         let r = params.layout.close_corner_radius;
         let origin = p2(params.view_w, 0.0);
@@ -2444,13 +2433,13 @@ impl ViewerRenderer {
             2.0,
             &self.stroke_round,
         );
-    }
+    }}
 
     unsafe fn draw_toolbar_with_integrated_filmstrip(
         &self,
         params: &RenderFrameParams<'_>,
         alpha: f32,
-    ) {
+    ) { unsafe {
         let bar = params.layout.toolbar_rect;
 
         // 底栏渐变复用同一支画刷。
@@ -2483,9 +2472,9 @@ impl ViewerRenderer {
                 }
             }
         }
-    }
+    }}
 
-    unsafe fn draw_integrated_filmstrip(&self, params: &RenderFrameParams<'_>, alpha: f32) {
+    unsafe fn draw_integrated_filmstrip(&self, params: &RenderFrameParams<'_>, alpha: f32) { unsafe {
         if !params.open_anim_armed {
             return;
         }
@@ -2615,12 +2604,12 @@ impl ViewerRenderer {
                             let mut prev_mat = Matrix3x2::identity();
                             self.d2d_ctx.GetTransform(&mut prev_mat);
                             let flip_y = Matrix3x2 {
-                                M11: 1.0,
-                                M12: 0.0,
-                                M21: 0.0,
-                                M22: -1.0,
-                                M31: 0.0,
-                                M32: refl_top + dst.bottom,
+                                m11: 1.0,
+                                m12: 0.0,
+                                m21: 0.0,
+                                m22: -1.0,
+                                m31: 0.0,
+                                m32: refl_top + dst.bottom,
                             };
                             self.d2d_ctx.SetTransform(&(flip_y * prev_mat));
                             self.d2d_ctx.DrawBitmap(
@@ -2684,8 +2673,8 @@ impl ViewerRenderer {
             }
 
             // 整条胶片带倒影区合并单次预缓存线性渐变遮罩（0 帧内 COM 渐变刷创建）
-            if band_right > band_left && bar_bottom > band_top + 1.0 {
-                if let Some(fade_grad) = self.refl_fade_brush.as_ref() {
+            if band_right > band_left && bar_bottom > band_top + 1.0
+                && let Some(fade_grad) = self.refl_fade_brush.as_ref() {
                     fade_grad.SetStartPoint(p2(band_left, band_top));
                     fade_grad.SetEndPoint(p2(band_left, bar_bottom));
                     fade_grad.SetOpacity(alpha.clamp(0.0, 1.0));
@@ -2697,16 +2686,15 @@ impl ViewerRenderer {
                     };
                     self.d2d_ctx.FillRectangle(&band_rc, fade_grad);
                 }
-            }
         }
-    }
+    }}
 
     unsafe fn draw_toolbar_button(
         &self,
         btn: &ToolbarButtonLayout,
         params: &RenderFrameParams<'_>,
         alpha: f32,
-    ) {
+    ) { unsafe {
         let is_hover = params.hovered == HitTarget::ToolbarButton(btn.action);
         let cx = btn.rect.center_x();
         let cy = btn.rect.center_y();
@@ -2839,9 +2827,9 @@ impl ViewerRenderer {
                 &self.brush,
             );
         }
-    }
+    }}
 
-    unsafe fn draw_anim_bar(&self, params: &RenderFrameParams<'_>, alpha: f32) {
+    unsafe fn draw_anim_bar(&self, params: &RenderFrameParams<'_>, alpha: f32) { unsafe {
         let Some(bar) = params.layout.anim_bar_rect else {
             return;
         };
@@ -2930,9 +2918,9 @@ impl ViewerRenderer {
         for btn in &params.layout.anim_buttons {
             self.draw_toolbar_button(btn, params, alpha);
         }
-    }
+    }}
 
-    unsafe fn draw_play_triangle(&self, cx: f32, cy: f32, r: f32) {
+    unsafe fn draw_play_triangle(&self, cx: f32, cy: f32, r: f32) { unsafe {
         if let Some(geom) = self.geoms.play_tri_unit.as_ref() {
             let mut prev_mat = Matrix3x2::identity();
             self.d2d_ctx.GetTransform(&mut prev_mat);
@@ -2941,10 +2929,10 @@ impl ViewerRenderer {
             self.d2d_ctx.FillGeometry(geom, &self.brush, None);
             self.d2d_ctx.SetTransform(&prev_mat);
         }
-    }
+    }}
 
     /// 经典旋转矢量图标（复用预烘焙几何体，0 帧内路径分配）
-    unsafe fn draw_rotate_icon(&self, cx: f32, cy: f32, ccw: bool) {
+    unsafe fn draw_rotate_icon(&self, cx: f32, cy: f32, ccw: bool) { unsafe {
         let (arc, head) = if ccw {
             (
                 self.geoms.rot_ccw_arc.as_ref(),
@@ -2968,10 +2956,10 @@ impl ViewerRenderer {
             self.d2d_ctx.FillGeometry(h, &self.brush, None);
         }
         self.d2d_ctx.SetTransform(&prev_mat);
-    }
+    }}
 
     /// 专业图像软件高辨识度「对称轴双三角镜像」水平/垂直翻转图标（复用预烘焙几何体）
-    unsafe fn draw_flip_icon(&self, cx: f32, cy: f32, horizontal: bool, alpha: f32) {
+    unsafe fn draw_flip_icon(&self, cx: f32, cy: f32, horizontal: bool, alpha: f32) { unsafe {
         let cur_col = self.brush.GetColor();
         let mut prev_mat = Matrix3x2::identity();
         self.d2d_ctx.GetTransform(&mut prev_mat);
@@ -3025,10 +3013,10 @@ impl ViewerRenderer {
             }
         }
         self.d2d_ctx.SetTransform(&prev_mat);
-    }
+    }}
 
     /// 极简高辨识度「四角取景扫描框 + 排版文字行」矢量 OCR 图标（复用预烘焙取景框几何体，0 帧内 COM 分配）
-    unsafe fn draw_ocr_icon(&self, cx: f32, cy: f32) {
+    unsafe fn draw_ocr_icon(&self, cx: f32, cy: f32) { unsafe {
         let mut prev_mat = Matrix3x2::identity();
         self.d2d_ctx.GetTransform(&mut prev_mat);
         self.d2d_ctx
@@ -3048,10 +3036,10 @@ impl ViewerRenderer {
             );
         }
         self.d2d_ctx.SetTransform(&prev_mat);
-    }
+    }}
 
     /// 极简高辨识度纯矢量打印机图标（复用预烘焙几何体：进纸盒 + 圆角机身 + 出纸页 + 状态指示圆点）
-    unsafe fn draw_printer_icon(&self, cx: f32, cy: f32) {
+    unsafe fn draw_printer_icon(&self, cx: f32, cy: f32) { unsafe {
         let mut prev_mat = Matrix3x2::identity();
         self.d2d_ctx.GetTransform(&mut prev_mat);
         self.d2d_ctx
@@ -3077,7 +3065,7 @@ impl ViewerRenderer {
             &self.stroke_round,
         );
         self.d2d_ctx.SetTransform(&prev_mat);
-    }
+    }}
 
     unsafe fn draw_vector_icon(
         &self,
@@ -3086,7 +3074,7 @@ impl ViewerRenderer {
         active: bool,
         anim_speed: f32,
         alpha: f32,
-    ) {
+    ) { unsafe {
         let cx = rc.center_x();
         let cy = rc.center_y();
         let sw = 1.85f32;
@@ -3275,7 +3263,7 @@ impl ViewerRenderer {
             }
             _ => {}
         }
-    }
+    }}
 
     unsafe fn draw_info_card(
         &self,
@@ -3284,7 +3272,7 @@ impl ViewerRenderer {
         dpi: f32,
         lang: ViewerLanguage,
         alpha: f32,
-    ) {
+    ) { unsafe {
         let s = lang.strings();
         draw_rounded_card_shadow(&self.d2d_ctx, &self.brush, rc, 10.0, alpha);
         let rr = D2D1_ROUNDED_RECT {
@@ -3396,9 +3384,9 @@ impl ViewerRenderer {
             );
             y += 24.5;
         }
-    }
+    }}
 
-    unsafe fn draw_toast(&self, view_w: f32, _view_h: f32, text: &str) {
+    unsafe fn draw_toast(&self, view_w: f32, _view_h: f32, text: &str) { unsafe {
         draw_toast_pill(
             &self.d2d_ctx,
             &self.dwrite,
@@ -3407,7 +3395,7 @@ impl ViewerRenderer {
             view_w,
             text,
         );
-    }
+    }}
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_center_status(
@@ -3419,7 +3407,7 @@ impl ViewerRenderer {
         is_error: bool,
         spin_phase_sec: f32,
         alpha: f32,
-    ) {
+    ) { unsafe {
         let (box_w, box_h) = if is_error {
             (420.0f32.min(view_w - 40.0), 236.0f32)
         } else {
@@ -3565,10 +3553,10 @@ impl ViewerRenderer {
                 Default::default(),
             );
         }
-    }
+    }}
 }
 
-unsafe fn create_gpu_checker_brush(d2d_ctx: &ID2D1DeviceContext) -> Result<ID2D1BitmapBrush1, String> {
+unsafe fn create_gpu_checker_brush(d2d_ctx: &ID2D1DeviceContext) -> Result<ID2D1BitmapBrush1, String> { unsafe {
     const SZ: usize = 20;
     const HALF: usize = 10;
     let mut pixels = [0u8; SZ * SZ * 4];
@@ -3613,7 +3601,7 @@ unsafe fn create_gpu_checker_brush(d2d_ctx: &ID2D1DeviceContext) -> Result<ID2D1
     d2d_ctx
         .CreateBitmapBrush(&bmp, Some(&bb_props), None)
         .map_err(|e| format!("创建棋盘格 GPU 画刷失败: {e}"))
-}
+}}
 
 /// 高精度高斯误差函数 `erf(x)`（Abramowitz-Stegun 7.1.26，最大误差 < 1.5e-7），
 /// 用于数学解析烘焙精确 2D 盒式高斯阴影贴图
@@ -3623,16 +3611,16 @@ fn erf_approx(x: f32) -> f32 {
     let ax = x.abs();
     let t = 1.0 / (1.0 + 0.3275911 * ax);
     let poly = t
-        * (0.254829592
-            + t * (-0.284496736
-                + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+        * (0.254_829_6
+            + t * (-0.284_496_72
+                + t * (1.421_413_8 + t * (-1.453_152_1 + t * 1.061_405_4))));
     sign * (1.0 - poly * (-ax * ax).exp())
 }
 
 /// 烘焙 192x192 精确解析 2D 高斯模糊阴影 9-Slice GPU 纹理（耗时 < 0.3ms，显存仅 144KB）
 unsafe fn create_gaussian_shadow_9slice_bitmap(
     d2d_ctx: &ID2D1DeviceContext,
-) -> Result<ID2D1Bitmap1, String> {
+) -> Result<ID2D1Bitmap1, String> { unsafe {
     const SZ: usize = 192;
     const BOX_MIN: f32 = 56.0;
     const BOX_MAX: f32 = 136.0; // 内核 80x80，外扩羽化 56px（> 3.5 * sigma），四角 100% 平滑衰减至 0
@@ -3640,19 +3628,18 @@ unsafe fn create_gaussian_shadow_9slice_bitmap(
     let inv_sqrt2_sigma = 1.0 / (std::f32::consts::SQRT_2 * SIGMA);
 
     let mut lut_1d = [0.0f32; SZ];
-    for i in 0..SZ {
+    for (i, slot) in lut_1d.iter_mut().enumerate() {
         let p = i as f32 + 0.5;
         let v = 0.5
             * (erf_approx((p - BOX_MIN) * inv_sqrt2_sigma)
                 - erf_approx((p - BOX_MAX) * inv_sqrt2_sigma));
-        lut_1d[i] = v.clamp(0.0, 1.0);
+        *slot = v.clamp(0.0, 1.0);
     }
 
     let mut pixels = vec![0u8; SZ * SZ * 4];
-    for y in 0..SZ {
-        let ay = lut_1d[y];
-        for x in 0..SZ {
-            let a = (lut_1d[x] * ay).clamp(0.0, 1.0);
+    for (y, &ay) in lut_1d.iter().enumerate() {
+        for (x, &ax) in lut_1d.iter().enumerate() {
+            let a = (ax * ay).clamp(0.0, 1.0);
             // 边缘 2px 软归零防止双线性采样钳制出微弱黑边
             let edge_fade_x = (x.min(SZ - 1 - x) as f32 / 2.0).min(1.0);
             let edge_fade_y = (y.min(SZ - 1 - y) as f32 / 2.0).min(1.0);
@@ -3687,7 +3674,7 @@ unsafe fn create_gaussian_shadow_9slice_bitmap(
             &props,
         )
         .map_err(|e| format!("创建 2D 高斯阴影 9-Slice GPU 位图失败: {e}"))
-}
+}}
 
 fn resolve_available_font<'a>(
     dwrite: &IDWriteFactory,
@@ -3696,11 +3683,11 @@ fn resolve_available_font<'a>(
 ) -> &'a str {
     unsafe {
         let mut collection = None;
-        if dwrite.GetSystemFontCollection(&mut collection, false).is_ok() {
-            if let Some(col) = collection {
+        if dwrite.GetSystemFontCollection(&mut collection, false).is_ok()
+            && let Some(col) = collection {
                 let wpref = to_wide(preferred);
                 let mut index = 0u32;
-                let mut exists = windows::Win32::Foundation::BOOL(0);
+                let mut exists = windows::core::BOOL(0);
                 if col
                     .FindFamilyName(PCWSTR(wpref.as_ptr()), &mut index, &mut exists)
                     .is_ok()
@@ -3709,7 +3696,6 @@ fn resolve_available_font<'a>(
                     return preferred;
                 }
             }
-        }
     }
     fallback
 }
@@ -3801,7 +3787,7 @@ unsafe fn create_linear_gradient_brush(
     end: D2D_POINT_2F,
     stops: &[(f32, [f32; 4])],
     alpha: f32,
-) -> Option<ID2D1LinearGradientBrush> {
+) -> Option<ID2D1LinearGradientBrush> { unsafe {
     let d2d_stops: Vec<D2D1_GRADIENT_STOP> = stops
         .iter()
         .map(|(pos, col)| D2D1_GRADIENT_STOP {
@@ -3830,12 +3816,12 @@ unsafe fn create_linear_gradient_brush(
     d2d_ctx
         .CreateLinearGradientBrush(&props, Some(&bprops), &col)
         .ok()
-}
+}}
 
 unsafe fn build_polygon_geometry_with(
     factory: &ID2D1Factory1,
     pts: &[D2D_POINT_2F],
-) -> Option<ID2D1PathGeometry> {
+) -> Option<ID2D1PathGeometry> { unsafe {
     if pts.len() < 3 {
         return None;
     }
@@ -3848,7 +3834,7 @@ unsafe fn build_polygon_geometry_with(
     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
     sink.Close().ok()?;
     Some(geom.into())
-}
+}}
 
 unsafe fn build_arc_geometry_with(
     factory: &ID2D1Factory1,
@@ -3857,7 +3843,7 @@ unsafe fn build_arc_geometry_with(
     radius: f32,
     clockwise: bool,
     large_arc: bool,
-) -> Option<ID2D1PathGeometry> {
+) -> Option<ID2D1PathGeometry> { unsafe {
     let geom = factory.CreatePathGeometry().ok()?;
     let sink = geom.Open().ok()?;
     sink.BeginFigure(start, D2D1_FIGURE_BEGIN_HOLLOW);
@@ -3882,9 +3868,9 @@ unsafe fn build_arc_geometry_with(
     sink.EndFigure(D2D1_FIGURE_END_OPEN);
     sink.Close().ok()?;
     Some(geom.into())
-}
+}}
 
-unsafe fn build_unit_crystal_cap(factory: &ID2D1Factory1) -> Option<ID2D1PathGeometry> {
+unsafe fn build_unit_crystal_cap(factory: &ID2D1Factory1) -> Option<ID2D1PathGeometry> { unsafe {
     // 单位半径 r = 1.0，对应默认半径 ~21.4 DIP 的比例
     let y_off = -2.2f32 / 21.4f32;
     let dx = (1.0 - y_off * y_off).max(0.01).sqrt();
@@ -3910,10 +3896,10 @@ unsafe fn build_unit_crystal_cap(factory: &ID2D1Factory1) -> Option<ID2D1PathGeo
     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
     sink.Close().ok()?;
     Some(geom.into())
-}
+}}
 
 /// 预烘焙 OCR 图标的四角圆润取景扫描框路径（中心原点，总宽 12.8 x 高 11.6 DIP）
-unsafe fn build_ocr_frame_geometry(factory: &ID2D1Factory1) -> Option<ID2D1PathGeometry> {
+unsafe fn build_ocr_frame_geometry(factory: &ID2D1Factory1) -> Option<ID2D1PathGeometry> { unsafe {
     let hx = 6.4f32;
     let hy = 5.8f32;
     let arm = 3.2f32;
@@ -3980,10 +3966,10 @@ unsafe fn build_ocr_frame_geometry(factory: &ID2D1Factory1) -> Option<ID2D1PathG
 
     sink.Close().ok()?;
     Some(geom.into())
-}
+}}
 
 /// 预烘焙极简高辨识度打印机矢量路径（中心原点，总宽 12.8 x 高 12.0 DIP，致敬 Lucide printer 轮廓）
-unsafe fn build_printer_icon_geometry(factory: &ID2D1Factory1) -> Option<ID2D1PathGeometry> {
+unsafe fn build_printer_icon_geometry(factory: &ID2D1Factory1) -> Option<ID2D1PathGeometry> { unsafe {
     let geom = factory.CreatePathGeometry().ok()?;
     let sink = geom.Open().ok()?;
     let body_r = 1.6f32;
@@ -4045,9 +4031,9 @@ unsafe fn build_printer_icon_geometry(factory: &ID2D1Factory1) -> Option<ID2D1Pa
 
     sink.Close().ok()?;
     Some(geom.into())
-}
+}}
 
-unsafe fn build_static_geometries(factory: &ID2D1Factory1) -> StaticGeometries {
+unsafe fn build_static_geometries(factory: &ID2D1Factory1) -> StaticGeometries { unsafe {
     let play_tri_unit = build_polygon_geometry_with(
         factory,
         &[p2(-0.62, -0.84), p2(0.90, 0.0), p2(-0.62, 0.84)],
@@ -4137,7 +4123,7 @@ unsafe fn build_static_geometries(factory: &ID2D1Factory1) -> StaticGeometries {
         ocr_frame,
         printer_icon,
     }
-}
+}}
 
 /// 极小图标 / 像素画（最大边 <= 128px）在精确整数倍放大（2x / 3x / 4x...）下采用邻近像素点对点渲染，
 /// 杜绝 Favicon / 像素艺术被高阶滤波涂抹发虚；普通照片与非整数倍放大走 GPU HighQualityCubic 细腻平滑。
@@ -4173,7 +4159,7 @@ mod tests {
 
     fn solid_opaque_image(w: u32, h: u32, b: u8, g: u8, r: u8) -> SharedImage {
         let mut px = vec![0u8; (w * h * 4) as usize];
-        for c in px.chunks_exact_mut(4) {
+        for c in px.as_chunks_mut::<4>().0 {
             c[0] = b;
             c[1] = g;
             c[2] = r;

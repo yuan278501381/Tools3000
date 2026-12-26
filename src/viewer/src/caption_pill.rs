@@ -19,7 +19,8 @@ use crate::types::{RectF, SharedImage};
 use crate::ui_layout::{compute_hud_pill_rect, truncate_filename_preserving_ext, HitTarget};
 use crate::viewport::ViewportCamera;
 use std::path::PathBuf;
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
+use windows::Foundation::Numerics::Vector2 as D2D_POINT_2F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext, ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_ROUNDED_RECT,
@@ -86,11 +87,13 @@ pub(crate) fn measure_text_width(
     }
 }
 
+pub(crate) type CaptionRuns = (String, Vec<(u32, u32)>, Vec<(u32, u32)>);
+
 /// 组装底部文件名与次级元信息完整文本，并精确计算各段 UTF-16 code unit 区间供 DirectWrite 分层着色
 pub(crate) fn build_caption_runs(
     primary: &str,
     meta_segments: &[String],
-) -> (String, Vec<(u32, u32)>, Vec<(u32, u32)>) {
+) -> CaptionRuns {
     let mut full = String::with_capacity(primary.len() + meta_segments.len() * 16);
     full.push_str(primary);
     let mut utf16_pos = primary.encode_utf16().count() as u32;
@@ -120,7 +123,7 @@ pub(crate) unsafe fn draw_rounded_card_shadow(
     rc: RectF,
     radius: f32,
     alpha: f32,
-) {
+) { unsafe {
     brush.SetColor(&color_alpha(COLOR_HUD_PILL_SHADOW_OUTER, alpha));
     d2d_ctx.FillRoundedRectangle(
         &D2D1_ROUNDED_RECT {
@@ -149,7 +152,7 @@ pub(crate) unsafe fn draw_rounded_card_shadow(
         },
         brush,
     );
-}
+}}
 
 /// 全天候暗曜石微晶药丸胶囊底衬（Apple Photos / QuickLook / Lightroom 视觉基准）
 /// - 双层柔和环境外投影（浅色/纯白大理石上利落立体，纯黑影院背景上无缝隐形）
@@ -160,7 +163,7 @@ pub(crate) unsafe fn draw_obsidian_pill(
     rc: RectF,
     alpha: f32,
     hovered: bool,
-) {
+) { unsafe {
     let radius = rc.height() * 0.5;
     draw_rounded_card_shadow(d2d_ctx, brush, rc, radius, alpha);
 
@@ -195,7 +198,7 @@ pub(crate) unsafe fn draw_obsidian_pill(
     };
     brush.SetColor(&color_alpha(border, alpha));
     d2d_ctx.DrawRoundedRectangle(&border_rr, brush, 1.0, None);
-}
+}}
 
 /// 正中央缩放倍率 / 360° FOV 全天候暗曜石微晶药丸胶囊
 #[allow(clippy::too_many_arguments)]
@@ -208,7 +211,7 @@ pub(crate) unsafe fn draw_zoom_badge_pill(
     view_h: f32,
     label: &str,
     alpha: f32,
-) {
+) { unsafe {
     let measured = measure_text_width(dwrite, fmt_zoom_badge, label);
     let max_w = ZOOM_BADGE_MAX_W_DIP.min((view_w - 40.0).max(ZOOM_BADGE_MIN_W_DIP));
     let bounds = RectF::new(
@@ -236,7 +239,7 @@ pub(crate) unsafe fn draw_zoom_badge_pill(
         D2D1_DRAW_TEXT_OPTIONS_CLIP,
         Default::default(),
     );
-}
+}}
 
 /// 顶部瞬态提示 Toast 全天候暗曜石微晶药丸胶囊
 pub(crate) unsafe fn draw_toast_pill(
@@ -246,7 +249,7 @@ pub(crate) unsafe fn draw_toast_pill(
     fmt_ui_center: &IDWriteTextFormat,
     view_w: f32,
     text: &str,
-) {
+) { unsafe {
     let measured = measure_text_width(dwrite, fmt_ui_center, text);
     let max_w = (view_w - 40.0).clamp(TOAST_PILL_MIN_W_DIP, TOAST_PILL_MAX_W_DIP);
     let bounds = RectF::new(
@@ -280,7 +283,7 @@ pub(crate) unsafe fn draw_toast_pill(
         D2D1_DRAW_TEXT_OPTIONS_CLIP,
         Default::default(),
     );
-}
+}}
 
 /// 浮层态顶部中央极简克制拖拽抓手：
 /// - 静止未悬停时呈现带极轻暗曜石衬底的 44×4 DIP 柔白胶囊，在纯白与纯黑图片顶缘皆清晰优雅；
@@ -291,7 +294,7 @@ pub(crate) unsafe fn draw_overlay_drag_handle_pill(
     rc: RectF,
     is_hovered: bool,
     alpha: f32,
-) {
+) { unsafe {
     if alpha <= 0.015 {
         return;
     }
@@ -342,7 +345,7 @@ pub(crate) unsafe fn draw_overlay_drag_handle_pill(
         brush.SetColor(&color_alpha(COLOR_HUD_DRAG_HANDLE_CORE, alpha));
         d2d_ctx.FillRoundedRectangle(&core, brush);
     }
-}
+}}
 
 pub(crate) struct BottomCaptionDrawContext<'a> {
     pub d2d_ctx: &'a ID2D1DeviceContext,
@@ -363,7 +366,7 @@ pub(crate) struct BottomCaptionDrawContext<'a> {
 }
 
 /// 底部正上方微文件名与按钮悬停提示共享全天候暗曜石微晶胶囊 (ss/statustext)
-pub(crate) unsafe fn draw_bottom_caption_pill(ctx: &BottomCaptionDrawContext<'_>) {
+pub(crate) unsafe fn draw_bottom_caption_pill(ctx: &BottomCaptionDrawContext<'_>) { unsafe {
     let rc = ctx.caption_bounds;
     if rc.width() < 24.0 || rc.height() < 8.0 {
         return;
@@ -482,7 +485,7 @@ pub(crate) unsafe fn draw_bottom_caption_pill(ctx: &BottomCaptionDrawContext<'_>
             Default::default(),
         );
     }
-}
+}}
 
 fn build_default_status_parts(
     sibling_paths: &[PathBuf],
@@ -546,7 +549,7 @@ pub(crate) fn fit_status_parts_to_width(
     primary: &str,
     meta_segments: &[String],
     max_text_w: f32,
-) -> (String, Vec<(u32, u32)>, Vec<(u32, u32)>) {
+) -> CaptionRuns {
     let (full, seps, metas) = build_caption_runs(primary, meta_segments);
     if measure_text_width(dwrite, fmt_ltr, &full) <= max_text_w {
         return (full, seps, metas);

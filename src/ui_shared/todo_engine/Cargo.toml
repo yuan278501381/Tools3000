@@ -1,7 +1,8 @@
 [package]
 name = "tools3000_todo_engine"
 version.workspace = true
-edition.workspace = true
+edition = "2024"
+rust-version = "1.95"
 license.workspace = true
 publish = false
 

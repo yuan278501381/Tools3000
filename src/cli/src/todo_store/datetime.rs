@@ -173,7 +173,7 @@ struct SystemTimeWin {
 }
 
 #[cfg(windows)]
-extern "system" {
+unsafe extern "system" {
     fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
 }
 

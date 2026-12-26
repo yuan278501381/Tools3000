@@ -121,7 +121,7 @@ fn connect_pipe_with_retry(pipe_name: &str, access: u32, timeout_ms: u64) -> Res
                 None,
                 OPEN_EXISTING,
                 FILE_ATTRIBUTE_NORMAL,
-                HANDLE::default(),
+                None,
             )
         };
         if let Ok(handle) = h {

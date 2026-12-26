@@ -142,7 +142,7 @@ pub mod ui_scale {
             const HKEY_CURRENT_USER_RAW: isize = -2147483647_isize; // 0x80000001
             const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
             #[link(name = "advapi32")]
-            extern "system" {
+            unsafe extern "system" {
                 fn RegGetValueW(
                     hkey: isize,
                     sub_key: *const u16,
@@ -440,7 +440,7 @@ pub fn resolve_theme_palette(dark: bool, accent_id: &str) -> ThemePalette {
 #[cfg(windows)]
 pub fn detect_windows_ui_locale() -> &'static str {
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetUserDefaultUILanguage() -> u16;
     }
     let lang_id = unsafe { GetUserDefaultUILanguage() };

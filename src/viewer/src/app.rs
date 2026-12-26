@@ -211,11 +211,10 @@ fn compute_window_center_compensation_dip(old_rect: RECT, new_rect: RECT, dpi: f
 
 /// 生成标准窗口标题：`"{文件名} - Tools3000 Picasa Viewer"`
 fn format_window_title(path: Option<&Path>) -> String {
-    if let Some(name) = path.and_then(|p| p.file_name()).map(|s| s.to_string_lossy()) {
-        if !name.is_empty() {
+    if let Some(name) = path.and_then(|p| p.file_name()).map(|s| s.to_string_lossy())
+        && !name.is_empty() {
             return format!("{name} - {APP_WINDOW_TITLE}");
         }
-    }
     APP_WINDOW_TITLE.to_string()
 }
 
@@ -380,8 +379,8 @@ fn merge_scanned_siblings(
         {
             return Some((scanned, pos));
         }
-        if let Some(cur_name) = cur.file_name().map(|n| n.to_string_lossy().to_lowercase()) {
-            if let Some(pos) = scanned.iter().position(|p| {
+        if let Some(cur_name) = cur.file_name().map(|n| n.to_string_lossy().to_lowercase())
+            && let Some(pos) = scanned.iter().position(|p| {
                 p.file_name()
                     .map(|n| n.to_string_lossy().to_lowercase())
                     .as_deref()
@@ -389,7 +388,6 @@ fn merge_scanned_siblings(
             }) {
                 return Some((scanned, pos));
             }
-        }
         // 若扫描结果中因文件系统瞬态漏掉当前文件，保底保留当前文件于首位
         scanned.insert(0, cur.to_path_buf());
         return Some((scanned, 0));
@@ -686,7 +684,7 @@ impl ViewerApp {
             toast: None,
         });
 
-        let hwnd = create_viewer_window(&mut *app, initial_window_mode, persisted_window_rect)?;
+        let hwnd = create_viewer_window(&mut app, initial_window_mode, persisted_window_rect)?;
         app.hwnd = hwnd;
         app.cache.set_notify_hwnd(hwnd);
         // 拿到窗口句柄后立即在后台线程异步扫描同目录兄弟图片，与首图解码/GPU 初始化完全并行
@@ -713,11 +711,10 @@ impl ViewerApp {
         // 给后台解码线程最多 30ms 超短快取窗口：绝大多数本地图片首帧直接高清命中
         let wait_deadline = Instant::now() + Duration::from_millis(30);
         while Instant::now() < wait_deadline {
-            if let Some(p) = app.current_path() {
-                if app.cache.get_cached_image(p).is_some() {
+            if let Some(p) = app.current_path()
+                && app.cache.get_cached_image(p).is_some() {
                     break;
                 }
-            }
             std::thread::sleep(Duration::from_millis(2));
         }
 
@@ -829,7 +826,7 @@ impl ViewerApp {
                 if hwnd_raw != 0 {
                     unsafe {
                         let _ = PostMessageW(
-                            HWND(hwnd_raw as *mut _),
+                            Some(HWND(hwnd_raw as *mut _)),
                             WM_VIEWER_SIBLINGS_READY,
                             WPARAM(generation as usize),
                             LPARAM(0),
@@ -922,7 +919,12 @@ impl ViewerApp {
         self.apply_windowed_style_and_rect(outer, false, false);
         unsafe {
             let _ = ReleaseCapture();
-            let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+            let _ = SendMessageW(
+                hwnd,
+                WM_NCLBUTTONDOWN,
+                Some(WPARAM(HTCAPTION as usize)),
+                Some(LPARAM(0)),
+            );
         }
     }
 
@@ -1160,7 +1162,7 @@ impl ViewerApp {
                 };
             let _ = SetWindowPos(
                 hwnd,
-                HWND_NOTOPMOST,
+                Some(HWND_NOTOPMOST),
                 outer.left,
                 outer.top,
                 outer_w,
@@ -1183,11 +1185,10 @@ impl ViewerApp {
             let phys_h = (client_rc.bottom - client_rc.top).max(1) as u32;
             self.view_w = phys_w as f32 * 96.0 / self.dpi;
             self.view_h = phys_h as f32 * 96.0 / self.dpi;
-            if let Some(r) = self.renderer.as_mut() {
-                if let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi) {
+            if let Some(r) = self.renderer.as_mut()
+                && let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi) {
                     need_recreate = true;
                 }
-            }
         }
         if need_recreate {
             let _ = self.recreate_renderer();
@@ -1259,7 +1260,7 @@ impl ViewerApp {
                 };
                 let _ = SetWindowPos(
                     hwnd,
-                    HWND_TOPMOST,
+                    Some(HWND_TOPMOST),
                     r.left,
                     r.top,
                     w,
@@ -1279,11 +1280,10 @@ impl ViewerApp {
             let phys_h = (client_rc.bottom - client_rc.top).max(1) as u32;
             self.view_w = phys_w as f32 * 96.0 / self.dpi;
             self.view_h = phys_h as f32 * 96.0 / self.dpi;
-            if let Some(r) = self.renderer.as_mut() {
-                if let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi) {
+            if let Some(r) = self.renderer.as_mut()
+                && let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi) {
                     need_recreate = true;
                 }
-            }
         }
         if need_recreate {
             let _ = self.recreate_renderer();
@@ -1547,7 +1547,7 @@ impl ViewerApp {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
                 let _ = SetWindowPos(
                     self.hwnd,
-                    HWND_TOPMOST,
+                    Some(HWND_TOPMOST),
                     0,
                     0,
                     0,
@@ -1707,11 +1707,10 @@ impl ViewerApp {
         });
 
         let in_slideshow = self.is_slideshow();
-        if let Some(prev_img) = self.current_image.as_ref() {
-            if let Some(r) = self.renderer.as_mut() {
+        if let Some(prev_img) = self.current_image.as_ref()
+            && let Some(r) = self.renderer.as_mut() {
                 r.capture_outgoing_for_slide(&self.camera, prev_img);
             }
-        }
 
         self.current_index = target;
         self.user_adjusted_viewport_for_current = false;
@@ -1945,11 +1944,10 @@ impl ViewerApp {
                         r.ensure_thumb_uploaded(path, &thumb, &protected);
                         self.memory_trim_dirty = true;
                     }
-                } else if self.cache.is_thumb_failed(path) {
-                    if let Some(r) = self.renderer.as_mut() {
+                } else if self.cache.is_thumb_failed(path)
+                    && let Some(r) = self.renderer.as_mut() {
                         r.mark_thumb_failed(path);
                     }
-                }
             }
         }
     }
@@ -2243,22 +2241,20 @@ impl ViewerApp {
             }
             ToolbarAction::AnimPrevFrame => {
                 self.touch_activity();
-                if let Some(img) = self.current_image.as_ref() {
-                    if img.is_animated() {
+                if let Some(img) = self.current_image.as_ref()
+                    && img.is_animated() {
                         self.anim_playing = false;
                         self.frame_index =
                             (self.frame_index + img.frames.len() - 1) % img.frames.len();
                     }
-                }
             }
             ToolbarAction::AnimNextFrame => {
                 self.touch_activity();
-                if let Some(img) = self.current_image.as_ref() {
-                    if img.is_animated() {
+                if let Some(img) = self.current_image.as_ref()
+                    && img.is_animated() {
                         self.anim_playing = false;
                         self.frame_index = (self.frame_index + 1) % img.frames.len();
                     }
-                }
             }
             ToolbarAction::AnimCycleSpeed => {
                 self.touch_activity();
@@ -2342,11 +2338,10 @@ impl ViewerApp {
             }
             ToolbarAction::CopyPath => {
                 self.touch_activity();
-                if let Some(path) = self.current_path() {
-                    if copy_path_to_clipboard(self.hwnd, path) {
+                if let Some(path) = self.current_path()
+                    && copy_path_to_clipboard(self.hwnd, path) {
                         self.show_toast(s.toast_copied_path);
                     }
-                }
             }
             ToolbarAction::SetAsWallpaper => {
                 self.touch_activity();
@@ -2608,12 +2603,11 @@ impl ViewerApp {
             }
         }
 
-        if let Some(r) = self.renderer.as_ref() {
-            if self.open_anim_armed && r.has_active_thumb_growth(now, self.open_started_at) {
+        if let Some(r) = self.renderer.as_ref()
+            && self.open_anim_armed && r.has_active_thumb_growth(now, self.open_started_at) {
                 dirty = true;
                 keep_ticking = true;
             }
-        }
 
         // 3. 切图微位移 (165ms) / 幻灯片光学双图层交叉叠化 (1050ms)
         let waiting_for_slide = self.slide_is_crossfade
@@ -2710,12 +2704,11 @@ impl ViewerApp {
         }
 
         let vis_indices: Vec<usize> = self.layout.filmstrip_items.iter().map(|i| i.index).collect();
-        if let Some(r) = self.renderer.as_mut() {
-            if r.step_filmstrip_hover_anim(self.hovered, &vis_indices, dt) {
+        if let Some(r) = self.renderer.as_mut()
+            && r.step_filmstrip_hover_anim(self.hovered, &vis_indices, dt) {
                 dirty = true;
                 keep_ticking = true;
             }
-        }
 
         // 6. 按钮按住自动连发
         if let Some((act, pressed_at, last_rep)) = self.held_repeat_action {
@@ -2754,9 +2747,9 @@ impl ViewerApp {
         }
 
         // 9. 动图播放帧推进
-        if self.anim_playing && !self.dragging_anim_scrubber {
-            if let Some(img) = self.current_image.as_ref() {
-                if img.is_animated() {
+        if self.anim_playing && !self.dragging_anim_scrubber
+            && let Some(img) = self.current_image.as_ref()
+                && img.is_animated() {
                     keep_ticking = true;
                     let cur_delay = img.frames[self.frame_index % img.frames.len()].delay_ms;
                     let scaled_ms = ((cur_delay as f32) / self.anim_speed()).max(12.0) as u64;
@@ -2767,8 +2760,6 @@ impl ViewerApp {
                         dirty = true;
                     }
                 }
-            }
-        }
 
         // 10. 常规看图态底栏与右上角关闭扇形常驻可见；幻灯片放映态全屏纯黑绝对纯净（1:1 还原原版 Picasa）
         self.ui_opacity = if self.is_slideshow() { 0.0 } else { 1.0 };
@@ -2837,16 +2828,14 @@ impl ViewerApp {
         };
 
         // 1. 动图下一帧精确到期时间
-        if self.anim_playing && !self.dragging_anim_scrubber {
-            if let Some(img) = self.current_image.as_ref() {
-                if img.is_animated() {
+        if self.anim_playing && !self.dragging_anim_scrubber
+            && let Some(img) = self.current_image.as_ref()
+                && img.is_animated() {
                     let cur_delay = img.frames[self.frame_index % img.frames.len()].delay_ms;
                     let scaled_ms = ((cur_delay as f32) / self.anim_speed()).max(12.0) as u64;
                     let elapsed = now.duration_since(self.last_frame_step).as_millis() as u64;
                     consider(scaled_ms.saturating_sub(elapsed).max(1));
                 }
-            }
-        }
 
         // 2. 幻灯片自动切换精确到期时间
         if self.is_slideshow() && !self.slideshow_paused && self.siblings.len() > 1 {
@@ -2896,8 +2885,7 @@ impl ViewerApp {
 
     fn update_anim_scrubber_drag(&mut self, dip_x: f32) {
         if let (Some(sc), Some(img)) = (self.layout.anim_scrubber_rect, self.current_image.as_ref())
-        {
-            if img.frames.len() > 1 {
+            && img.frames.len() > 1 {
                 let x0 = sc.left + 4.0;
                 let span = (sc.width() - 8.0).max(1.0);
                 let frac = ((dip_x - x0) / span).clamp(0.0, 1.0);
@@ -2908,7 +2896,6 @@ impl ViewerApp {
                 self.recompute_layout();
                 self.render_now();
             }
-        }
     }
 
     fn update_minimap_drag(&mut self, dip_x: f32, dip_y: f32) {
@@ -2959,8 +2946,8 @@ impl ViewerApp {
                     !img.has_cpu_pixels(safe_idx)
                 })
                 .unwrap_or(false);
-            if needs_reload {
-                if let Some(path) = self.current_path().cloned() {
+            if needs_reload
+                && let Some(path) = self.current_path().cloned() {
                     if let Ok(redecoded) = crate::decode::decode_image_file(&path) {
                         self.current_image = Some(Arc::new(redecoded));
                     } else {
@@ -2969,7 +2956,6 @@ impl ViewerApp {
                             .request_image_and_neighbors(&self.siblings, self.current_index);
                     }
                 }
-            }
             self.memory_trim_dirty = true;
             self.recompute_layout();
             self.request_thumbs_for_visible_filmstrip();
@@ -3115,12 +3101,11 @@ impl ViewerApp {
                 panorama_mode: self.panorama_mode,
                 panorama_camera: &self.panorama_camera,
             };
-            if let Some(renderer) = self.renderer.as_mut() {
-                if renderer.render(&params).is_ok() {
+            if let Some(renderer) = self.renderer.as_mut()
+                && renderer.render(&params).is_ok() {
                     self.presented_frames = self.presented_frames.saturating_add(1);
                     rendered_ok = true;
                 }
-            }
         }
         if self.panorama_mode
             && self
@@ -3217,11 +3202,10 @@ impl ViewerApp {
                     }
                 }
             }
-            if let Some(r) = self.renderer.as_mut() {
-                if let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, clamped_dpi) {
+            if let Some(r) = self.renderer.as_mut()
+                && let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, clamped_dpi) {
                     need_recreate = true;
                 }
-            }
         }
         if need_recreate {
             let _ = self.recreate_renderer();
@@ -3419,12 +3403,11 @@ impl ViewerApp {
                         }
                     }
                     let mut need_recreate = false;
-                    if let Some(r) = self.renderer.as_mut() {
-                        if let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi)
+                    if let Some(r) = self.renderer.as_mut()
+                        && let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi)
                         {
                             need_recreate = true;
                         }
-                    }
                     if need_recreate {
                         let _ = self.recreate_renderer();
                     }
@@ -3666,8 +3649,8 @@ impl ViewerApp {
                                 let _ = SendMessageW(
                                     hwnd,
                                     WM_NCLBUTTONDOWN,
-                                    WPARAM(HTCAPTION as usize),
-                                    LPARAM(0),
+                                    Some(WPARAM(HTCAPTION as usize)),
+                                    Some(LPARAM(0)),
                                 );
                             }
                         }
@@ -3684,8 +3667,8 @@ impl ViewerApp {
                             let _ = SendMessageW(
                                 hwnd,
                                 WM_NCLBUTTONDOWN,
-                                WPARAM(HTCAPTION as usize),
-                                LPARAM(0),
+                                Some(WPARAM(HTCAPTION as usize)),
+                                Some(LPARAM(0)),
                             );
                         }
                     }
@@ -3924,14 +3907,13 @@ impl ViewerApp {
                 if self.selecting_zoom_box {
                     self.selecting_zoom_box = false;
                     let (iw, ih) = self.current_image_dims();
-                    if let Some(sel) = self.selection_box.take() {
-                        if iw > 0.0 && ih > 0.0 {
+                    if let Some(sel) = self.selection_box.take()
+                        && iw > 0.0 && ih > 0.0 {
                             self.mark_user_viewport_adjusted();
                             self.camera
                                 .zoom_to_screen_rect(sel, iw, ih, self.view_w, self.view_h);
                             self.show_zoom_badge();
                         }
-                    }
                     unsafe {
                         let _ = ReleaseCapture();
                     }
@@ -4123,8 +4105,8 @@ impl ViewerApp {
                                 let _ = SendMessageW(
                                     hwnd,
                                     WM_NCLBUTTONDOWN,
-                                    WPARAM(HTCAPTION as usize),
-                                    LPARAM(0),
+                                    Some(WPARAM(HTCAPTION as usize)),
+                                    Some(LPARAM(0)),
                                 );
                             }
                         }
@@ -4141,16 +4123,16 @@ impl ViewerApp {
                             let _ = SendMessageW(
                                 hwnd,
                                 WM_NCLBUTTONDOWN,
-                                WPARAM(HTCAPTION as usize),
-                                LPARAM(0),
+                                Some(WPARAM(HTCAPTION as usize)),
+                                Some(LPARAM(0)),
                             );
                         }
                     }
                     return Some(LRESULT(0));
                 }
-                if self.dragging_image {
-                    if let Some(img) = self.current_image.as_ref() {
-                        if img.is_animated() {
+                if self.dragging_image
+                    && let Some(img) = self.current_image.as_ref()
+                        && img.is_animated() {
                             self.anim_playing = false;
                             let len = img.frames.len() as isize;
                             let step = if wheel_delta > 0.0 { -1 } else { 1 };
@@ -4161,8 +4143,6 @@ impl ViewerApp {
                             self.render_now();
                             return Some(LRESULT(0));
                         }
-                    }
-                }
 
                 let hit =
                     self.layout
@@ -4430,7 +4410,7 @@ impl ViewerApp {
         }
     }
 
-    unsafe fn apply_dpi_matched_icons(&mut self, hwnd: HWND, dpi: u32) {
+    unsafe fn apply_dpi_matched_icons(&mut self, hwnd: HWND, dpi: u32) { unsafe {
         let Ok(hmod) = GetModuleHandleW(None) else {
             return;
         };
@@ -4446,8 +4426,8 @@ impl ViewerApp {
             let _ = SendMessageW(
                 hwnd,
                 WM_SETICON,
-                WPARAM(ICON_BIG as usize),
-                LPARAM(new_big.0 as isize),
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(new_big.0 as isize)),
             );
             if !self.big_icon.is_invalid() && self.big_icon != new_big {
                 let _ = DestroyIcon(self.big_icon);
@@ -4459,25 +4439,35 @@ impl ViewerApp {
             let _ = SendMessageW(
                 hwnd,
                 WM_SETICON,
-                WPARAM(ICON_SMALL as usize),
-                LPARAM(new_sm.0 as isize),
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(new_sm.0 as isize)),
             );
             if !self.small_icon.is_invalid() && self.small_icon != new_sm {
                 let _ = DestroyIcon(self.small_icon);
             }
             self.small_icon = new_sm;
         }
-    }
+    }}
 
     fn destroy_owned_icons(&mut self, hwnd: HWND) {
         unsafe {
             if !self.big_icon.is_invalid() {
-                let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(0));
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(0)),
+                );
                 let _ = DestroyIcon(self.big_icon);
                 self.big_icon = HICON::default();
             }
             if !self.small_icon.is_invalid() {
-                let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(0));
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(0)),
+                );
                 let _ = DestroyIcon(self.small_icon);
                 self.small_icon = HICON::default();
             }
@@ -4485,17 +4475,17 @@ impl ViewerApp {
     }
 }
 
-unsafe fn load_embedded_icon(hinst: HINSTANCE, cx: i32, cy: i32, shared: bool) -> HICON {
+unsafe fn load_embedded_icon(hinst: HINSTANCE, cx: i32, cy: i32, shared: bool) -> HICON { unsafe {
     let flags = if shared {
         LR_DEFAULTCOLOR | LR_SHARED
     } else {
         LR_DEFAULTCOLOR
     };
-    let res_id = PCWSTR(1usize as *const u16);
-    LoadImageW(hinst, res_id, IMAGE_ICON, cx, cy, flags)
+    let res_id = PCWSTR(std::ptr::dangling::<u16>());
+    LoadImageW(Some(hinst), res_id, IMAGE_ICON, cx, cy, flags)
         .map(|h| HICON(h.0))
         .unwrap_or_default()
-}
+}}
 
 fn create_viewer_window(
     app: &mut ViewerApp,
@@ -4610,7 +4600,7 @@ fn create_viewer_window(
             h,
             None,
             None,
-            hinst,
+            Some(hinst),
             Some(app as *mut ViewerApp as *const _),
         )
         .map_err(|e| format!("CreateWindowExW 失败: {e}"))?;
@@ -4626,15 +4616,14 @@ unsafe extern "system" fn viewer_wnd_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ViewerApp;
-    if !ptr.is_null() {
-        if let Some(res) = (*ptr).handle_message(hwnd, msg, wparam, lparam) {
+    if !ptr.is_null()
+        && let Some(res) = (*ptr).handle_message(hwnd, msg, wparam, lparam) {
             return res;
         }
-    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
-}
+}}
 
 /// 统一裁决 OCR 识字 (`Ctrl+Shift+O` 或单键 `T`) 与打开文件 (`O` / `Ctrl+O`) 快捷键，杜绝 `O` 截胡 `Ctrl+Shift+O`
 pub(crate) fn resolve_ocr_or_open_shortcut(

@@ -17,7 +17,7 @@
 use crate::types::{BackdropMode, DecodeError, ExifField, ImageFormatKind};
 
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn GetUserDefaultUILanguage() -> u16;
 }
 

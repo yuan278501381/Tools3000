@@ -205,6 +205,7 @@ pub(crate) fn resolve_frame_for_export(
 }
 
 /// 交互式另存当前帧/当前图为无损 PNG（内部按需重解已释放的 CPU 像素），返回可选轻提示文案
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn export_current_frame_png_interactive(
     hwnd: HWND,
     img: &DecodedImage,
@@ -618,7 +619,12 @@ pub fn preferred_paper_orientation(img_w: u32, img_h: u32) -> i16 {
 /// `out = min(255, c_premul + (255 - a))`，彻底杜绝透明 PNG 在白纸上印出黑底或黑边。
 pub fn composite_premul_bgra_on_white(bgra_premul: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; bgra_premul.len()];
-    for (s, d) in bgra_premul.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+    for (s, d) in bgra_premul
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<4>().0.iter_mut())
+    {
         let a = s[3];
         if a == 255 {
             d[0] = s[0];
@@ -840,10 +846,10 @@ impl Drop for PrintDialogResources {
                 let _ = DeleteDC(self.hdc);
             }
             if !self.h_dev_mode.is_invalid() {
-                let _ = GlobalFree(self.h_dev_mode);
+                let _ = GlobalFree(Some(self.h_dev_mode));
             }
             if !self.h_dev_names.is_invalid() {
-                let _ = GlobalFree(self.h_dev_names);
+                let _ = GlobalFree(Some(self.h_dev_names));
             }
         }
     }
@@ -874,7 +880,7 @@ pub fn spawn_print_job(
             if hwnd_raw != 0 {
                 unsafe {
                     let _ = PostMessageW(
-                        HWND(hwnd_raw as *mut _),
+                        Some(HWND(hwnd_raw as *mut _)),
                         WM_VIEWER_PRINT_DONE,
                         WPARAM(0),
                         LPARAM(0),
@@ -974,7 +980,7 @@ unsafe extern "system" fn shell_process_ref_query_interface(
     this: *mut c_void,
     iid: *const GUID,
     interface: *mut *mut c_void,
-) -> HRESULT {
+) -> HRESULT { unsafe {
     if interface.is_null() {
         return E_POINTER;
     }
@@ -986,18 +992,18 @@ unsafe extern "system" fn shell_process_ref_query_interface(
     } else {
         E_NOINTERFACE
     }
-}
+}}
 
-unsafe extern "system" fn shell_process_ref_add_ref(this: *mut c_void) -> u32 {
+unsafe extern "system" fn shell_process_ref_add_ref(this: *mut c_void) -> u32 { unsafe {
     let obj = &*(this as *const ShellProcessRefObject);
     let next = obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1;
     if obj.state.tracking_armed.load(Ordering::Acquire) {
         obj.state.external_addref_seen.store(true, Ordering::Release);
     }
     next
-}
+}}
 
-unsafe extern "system" fn shell_process_ref_release(this: *mut c_void) -> u32 {
+unsafe extern "system" fn shell_process_ref_release(this: *mut c_void) -> u32 { unsafe {
     let prev = (*this.cast::<ShellProcessRefObject>())
         .ref_count
         .fetch_sub(1, Ordering::AcqRel);
@@ -1012,7 +1018,7 @@ unsafe extern "system" fn shell_process_ref_release(this: *mut c_void) -> u32 {
         state.mark_completed();
     }
     next
-}
+}}
 
 /// 创建一对 `(IUnknown, Arc<ShellProcessRefState>)` 用于注册 `SHSetInstanceExplorer`
 fn create_shell_process_ref() -> (IUnknown, Arc<ShellProcessRefState>) {
@@ -1032,10 +1038,10 @@ struct InstanceExplorerGuard {
 }
 
 impl InstanceExplorerGuard {
-    unsafe fn register(unk: &IUnknown) -> Self {
+    unsafe fn register(unk: &IUnknown) -> Self { unsafe {
         SHSetInstanceExplorer(Some(unk));
         Self { active: true }
-    }
+    }}
 
     fn clear(&mut self) {
         if self.active {
@@ -1140,7 +1146,7 @@ fn query_shell_print_executable(image_path: &Path) -> Option<PathBuf> {
             ASSOCSTR_EXECUTABLE,
             PCWSTR(ext_w.as_ptr()),
             PCWSTR(verb_w.as_ptr()),
-            PWSTR(std::ptr::null_mut()),
+            None,
             &mut len,
         );
         if !hr.is_ok() || len <= 1 || len > 32768 {
@@ -1152,7 +1158,7 @@ fn query_shell_print_executable(image_path: &Path) -> Option<PathBuf> {
             ASSOCSTR_EXECUTABLE,
             PCWSTR(ext_w.as_ptr()),
             PCWSTR(verb_w.as_ptr()),
-            PWSTR(buf.as_mut_ptr()),
+            Some(PWSTR(buf.as_mut_ptr())),
             &mut len,
         );
         if !hr2.is_ok() {
@@ -1278,7 +1284,7 @@ fn resolve_request_frame(req: &PrintJobRequest, abs_source: &Path) -> Result<Ima
 }
 
 /// 为单个本地图片构造标准 Shell `IDataObject`（支持 `CF_HDROP` 与 `Shell IDList Array`）
-unsafe fn create_shell_data_object_for_file(path: &Path) -> Result<IDataObject, String> {
+unsafe fn create_shell_data_object_for_file(path: &Path) -> Result<IDataObject, String> { unsafe {
     let norm_path = normalize_path_for_shell(path);
     let wide = to_wide_os(norm_path.as_os_str());
     let pidl_raw = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
@@ -1299,7 +1305,7 @@ unsafe fn create_shell_data_object_for_file(path: &Path) -> Result<IDataObject, 
 
     let child_slice = [child_pidl as *const ITEMIDLIST];
     if let Ok(data_obj) =
-        folder.GetUIObjectOf::<_, IDataObject>(HWND::default(), &child_slice, None)
+        folder.GetUIObjectOf::<IDataObject>(HWND::default(), &child_slice, None)
     {
         return Ok(data_obj);
     }
@@ -1320,7 +1326,7 @@ unsafe fn create_shell_data_object_for_file(path: &Path) -> Result<IDataObject, 
         None::<&IDataObject>,
     )
     .map_err(|e| format!("SHCreateDataObject failed: {e}"))
-}
+}}
 
 /// 主通道 1A：通过进程内优先 COM `CLSID_PhotoPrintingWizard` (`photowiz.dll`) + `IDropTarget::Drop`
 /// 呼出 Windows 系统「打印图片」向导，并在当前 STA 线程持续泵送 COM RPC 消息直至向导线程彻底退出。
@@ -1386,14 +1392,13 @@ fn launch_shell_execute_print(image_path: &Path) -> Result<(), String> {
     if let (Some(target_exe), Ok(current_exe)) = (
         query_shell_print_executable(image_path),
         std::env::current_exe(),
-    ) {
-        if is_shell_print_target_self(&target_exe, &current_exe) {
+    )
+        && is_shell_print_target_self(&target_exe, &current_exe) {
             return Err(format!(
                 "blocked self-loop shell print verb pointing to {}",
                 target_exe.display()
             ));
         }
-    }
 
     let norm_path = normalize_path_for_shell(image_path);
     let verb = to_wide_str("print");
@@ -1466,10 +1471,10 @@ fn print_via_gdi_fallback(frame: &ImageFrame, source_path: &Path) -> Result<Prin
         }
 
         // 3. 查询打印机可打印区域与物理 DPI，并精确计算等比自适应居中矩形
-        let page_w = GetDeviceCaps(hdc, GET_DEVICE_CAPS_INDEX(HORZRES.0));
-        let page_h = GetDeviceCaps(hdc, GET_DEVICE_CAPS_INDEX(VERTRES.0));
-        let dpi_x = GetDeviceCaps(hdc, GET_DEVICE_CAPS_INDEX(LOGPIXELSX.0));
-        let dpi_y = GetDeviceCaps(hdc, GET_DEVICE_CAPS_INDEX(LOGPIXELSY.0));
+        let page_w = GetDeviceCaps(Some(hdc), GET_DEVICE_CAPS_INDEX(HORZRES.0));
+        let page_h = GetDeviceCaps(Some(hdc), GET_DEVICE_CAPS_INDEX(VERTRES.0));
+        let dpi_x = GetDeviceCaps(Some(hdc), GET_DEVICE_CAPS_INDEX(LOGPIXELSX.0));
+        let dpi_y = GetDeviceCaps(Some(hdc), GET_DEVICE_CAPS_INDEX(LOGPIXELSY.0));
         let dest = compute_gdi_fit_rect(frame.width, frame.height, page_w, page_h, dpi_x, dpi_y, 0)
             .ok_or_else(|| {
                 format!("invalid printer surface geometry ({page_w}x{page_h})")
@@ -2108,7 +2113,7 @@ mod tests {
             width: 4,
             height: 4,
             delay_ms: 0,
-            bgra_premul: vec![120, 80, 200, 255].repeat(16),
+            bgra_premul: [120, 80, 200, 255].repeat(16),
         };
         crate::integration::save_premul_bgra_as_png(&src_frame, &file).expect("保存测试 PNG");
 

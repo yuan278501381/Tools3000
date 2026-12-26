@@ -1,9 +1,10 @@
 [package]
 name = "tools3000_clipboard_rs"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.95"
 description = "Zero-dependency Rust persistent storage, deduplication and sub-millisecond search kernel for Tools3000 Clipboard Manager"
-license = "GPL-3.0-only"
+license.workspace = true
 
 [lib]
 name = "tools3000_clipboard_rs"

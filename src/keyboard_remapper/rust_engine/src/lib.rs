@@ -992,65 +992,65 @@ fn target_from_ffi(target_type: u8, target_mods: u8, target_vk: u32, payload_ind
 // C ABI FFI 导出层
 // ─────────────────────────────────────────────────────────────────────────────
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn t3k_remap_create() -> *mut RemapperEngine {
     Box::into_raw(Box::new(RemapperEngine::new()))
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_remap_destroy(ptr: *mut RemapperEngine) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_remap_destroy(ptr: *mut RemapperEngine) { unsafe {
     if !ptr.is_null() {
         drop(Box::from_raw(ptr));
     }
-}
+}}
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_remap_set_enabled(ptr: *mut RemapperEngine, enabled: u8) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_remap_set_enabled(ptr: *mut RemapperEngine, enabled: u8) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         engine.set_enabled(enabled != 0);
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_set_fullscreen_suspended(
     ptr: *mut RemapperEngine,
     suspended: u8,
-) {
+) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         engine.set_fullscreen_suspended(suspended != 0);
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_has_fullscreen_allowed_rules(
     ptr: *const RemapperEngine,
-) -> u8 {
+) -> u8 { unsafe {
     match ptr.as_ref() {
         Some(engine) if engine.has_fullscreen_allowed_rules() => 1,
         _ => 0,
     }
-}
+}}
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_remap_reset_state(ptr: *mut RemapperEngine) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_remap_reset_state(ptr: *mut RemapperEngine) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         engine.reset_state();
     }
-}
+}}
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_remap_has_active_state(ptr: *const RemapperEngine) -> u8 {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_remap_has_active_state(ptr: *const RemapperEngine) -> u8 { unsafe {
     match ptr.as_ref() {
         Some(engine) if engine.has_active_state() => 1,
         _ => 0,
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_get_trigger_bitmap(
     ptr: *const RemapperEngine,
     out_words: *mut u64,
-) {
+) { unsafe {
     if let Some(engine) = ptr.as_ref() {
         if !out_words.is_null() {
             let bits = engine.trigger_vk_bitmap();
@@ -1058,22 +1058,22 @@ pub unsafe extern "C" fn t3k_remap_get_trigger_bitmap(
             dst.copy_from_slice(&bits);
         }
     }
-}
+}}
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_remap_clear_rules(ptr: *mut RemapperEngine) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_remap_clear_rules(ptr: *mut RemapperEngine) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         engine.clear_rules();
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_set_caps_options(
     ptr: *mut RemapperEngine,
     caps_layer_enabled: u8,
     tap_action_code: u8,
     shift_caps_native: u8,
-) {
+) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         let tap = match tap_action_code {
             1 => CapsTapAction::Escape,
@@ -1082,14 +1082,14 @@ pub unsafe extern "C" fn t3k_remap_set_caps_options(
         };
         engine.set_caps_options(caps_layer_enabled != 0, tap, shift_caps_native != 0);
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_add_excluded_app(
     ptr: *mut RemapperEngine,
     exe_utf8: *const u8,
     exe_len: usize,
-) {
+) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         if !exe_utf8.is_null() && exe_len > 0 {
             let bytes = slice::from_raw_parts(exe_utf8, exe_len);
@@ -1098,25 +1098,25 @@ pub unsafe extern "C" fn t3k_remap_add_excluded_app(
             }
         }
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_add_passthrough_shortcut(
     ptr: *mut RemapperEngine,
     mods: u8,
     vk: u32,
-) {
+) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         engine.add_passthrough_shortcut(mods, vk);
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_add_text(
     ptr: *mut RemapperEngine,
     text_utf8: *const u8,
     text_len: usize,
-) -> u32 {
+) -> u32 { unsafe {
     if let Some(engine) = ptr.as_mut() {
         if !text_utf8.is_null() && text_len > 0 {
             let bytes = slice::from_raw_parts(text_utf8, text_len);
@@ -1126,15 +1126,15 @@ pub unsafe extern "C" fn t3k_remap_add_text(
         }
     }
     u32::MAX
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_get_text(
     ptr: *const RemapperEngine,
     text_index: u32,
     out_ptr: *mut *const u8,
     out_len: *mut usize,
-) -> u8 {
+) -> u8 { unsafe {
     if let Some(engine) = ptr.as_ref() {
         if let Some(text) = engine.get_text(text_index) {
             if !out_ptr.is_null() {
@@ -1147,10 +1147,10 @@ pub unsafe extern "C" fn t3k_remap_get_text(
         }
     }
     0
-}
+}}
 
 /// rule_kind: 0 = single key rule, 1 = shortcut rule, 2 = caps leader layer rule
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_add_rule(
     ptr: *mut RemapperEngine,
     rule_kind: u8,
@@ -1162,7 +1162,7 @@ pub unsafe extern "C" fn t3k_remap_add_rule(
     target_mods: u8,
     target_vk: u32,
     payload_index: u32,
-) {
+) { unsafe {
     let Some(engine) = ptr.as_mut() else {
         return;
     };
@@ -1197,9 +1197,9 @@ pub unsafe extern "C" fn t3k_remap_add_rule(
         2 => engine.add_caps_rule_with_options(app_str, trigger_vk, target, allow_in_fullscreen),
         _ => {}
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_process_key(
     ptr: *mut RemapperEngine,
     vk: u32,
@@ -1210,7 +1210,7 @@ pub unsafe extern "C" fn t3k_remap_process_key(
     out_actions: *mut RemapOutputAction,
     max_actions: usize,
     out_count: *mut usize,
-) -> u8 {
+) -> u8 { unsafe {
     let Some(engine) = ptr.as_mut() else {
         return 0;
     };
@@ -1231,7 +1231,7 @@ pub unsafe extern "C" fn t3k_remap_process_key(
         *out_count = copy_len;
     }
     if consumed { 1 } else { 0 }
-}
+}}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 单元测试 (覆盖 Issue #58 全场景 + CapsLock 引导层 + 滚键防卡键 + 安全护栏)

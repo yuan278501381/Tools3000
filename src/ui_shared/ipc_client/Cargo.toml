@@ -1,7 +1,8 @@
 [package]
 name = "tools3000_ipc_client"
 version.workspace = true
-edition.workspace = true
+edition = "2024"
+rust-version = "1.95"
 license.workspace = true
 publish = false
 
@@ -12,4 +13,11 @@ crate-type = ["rlib"]
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-windows.workspace = true
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

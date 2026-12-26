@@ -68,7 +68,7 @@ pub type T3kEmitSnippetFn = Option<
 >;
 
 #[inline]
-unsafe fn safe_u8_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+unsafe fn safe_u8_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> { unsafe {
     if ptr.is_null() || len > (isize::MAX as usize) {
         return None;
     }
@@ -76,10 +76,10 @@ unsafe fn safe_u8_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
         return Some(&[]);
     }
     Some(slice::from_raw_parts(ptr, len))
-}
+}}
 
 #[inline]
-unsafe fn safe_copy_slice<'a, T: Copy>(ptr: *const T, len: usize) -> Option<Cow<'a, [T]>> {
+unsafe fn safe_copy_slice<'a, T: Copy>(ptr: *const T, len: usize) -> Option<Cow<'a, [T]>> { unsafe {
     if ptr.is_null() {
         return None;
     }
@@ -99,14 +99,14 @@ unsafe fn safe_copy_slice<'a, T: Copy>(ptr: *const T, len: usize) -> Option<Cow<
         }
         Some(Cow::Owned(owned))
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_detect_encoding(
     data_ptr: *const u8,
     len: usize,
     out_bom_offset: *mut usize,
-) -> u32 {
+) -> u32 { unsafe {
     if !out_bom_offset.is_null() && (out_bom_offset as usize) % align_of::<usize>() == 0 {
         *out_bom_offset = 0;
     } else if !out_bom_offset.is_null() {
@@ -127,16 +127,16 @@ pub unsafe extern "C" fn t3k_rs_detect_encoding(
         }
     }
     enc as u32
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_find_ascii_pattern(
     data_ptr: *const u8,
     data_len: usize,
     pat_ptr: *const u8,
     pat_len: usize,
     case_sensitive: u8,
-) -> usize {
+) -> usize { unsafe {
     if data_len == 0 || pat_len == 0 || data_len < pat_len {
         return usize::MAX;
     }
@@ -147,15 +147,15 @@ pub unsafe extern "C" fn t3k_rs_find_ascii_pattern(
         return usize::MAX;
     };
     find_ascii_bytes_simd(hay, needle, case_sensitive != 0).unwrap_or(usize::MAX)
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_find_exact_bytes(
     data_ptr: *const u8,
     data_len: usize,
     pat_ptr: *const u8,
     pat_len: usize,
-) -> usize {
+) -> usize { unsafe {
     if data_len == 0 || pat_len == 0 || data_len < pat_len {
         return usize::MAX;
     }
@@ -166,9 +166,9 @@ pub unsafe extern "C" fn t3k_rs_find_exact_bytes(
         return usize::MAX;
     };
     find_exact_bytes_simd(hay, needle).unwrap_or(usize::MAX)
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_match_utf16_document(
     text_ptr: *const u16,
     text_len: usize,
@@ -180,7 +180,7 @@ pub unsafe extern "C" fn t3k_rs_match_utf16_document(
     cancel_ctx: *const std::ffi::c_void,
     emit_fn: T3kEmitSnippetFn,
     emit_ctx: *mut std::ffi::c_void,
-) -> u8 {
+) -> u8 { unsafe {
     if text_len == 0 || terms_count == 0 {
         return 0;
     }
@@ -237,7 +237,7 @@ pub unsafe extern "C" fn t3k_rs_match_utf16_document(
     }
 
     u8::from(matcher.finalize(emit_fn, emit_ctx))
-}
+}}
 
 /// Checks whether a UTF-8 byte slice may contain Latin diacritics (Latin-1/Ext-A/Ext-B,
 /// Turkish İ/ı, Polish, German, French, Vietnamese precomposed/NFD marks). Pure ASCII and
@@ -269,7 +269,7 @@ unsafe fn line_find_term_byte_offset(
     line_bytes: &[u8],
     term_byte_info: &T3kByteTermVariants,
     case_sensitive: bool,
-) -> Option<usize> {
+) -> Option<usize> { unsafe {
     if term_byte_info.is_ascii != 0 {
         if term_byte_info.ascii_len == 0 {
             return None;
@@ -298,7 +298,7 @@ unsafe fn line_find_term_byte_offset(
         }
     }
     best
-}
+}}
 
 fn decode_bytes_to_u16_with_fallback(
     bytes: &[u8],
@@ -349,7 +349,7 @@ fn decode_bytes_to_u16_with_fallback(
 
 /// Scans a byte buffer (UTF-8 / GBK / MixedText / UTF-16LE / UTF-16BE)
 /// with SIMD newline leapfrogging and zero line-by-line heap allocations for non-matching lines.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
     body_ptr: *const u8,
     body_len: usize,
@@ -365,7 +365,7 @@ pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
     fallback_ctx: *const std::ffi::c_void,
     emit_fn: T3kEmitSnippetFn,
     emit_ctx: *mut std::ffi::c_void,
-) -> u8 {
+) -> u8 { unsafe {
     if body_len == 0 || terms_count == 0 {
         return 0;
     }
@@ -650,20 +650,20 @@ pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
     }
 
     u8::from(matcher.finalize(emit_fn, emit_ctx))
-}
+}}
 
 /// Compiles a UTF-16 regular expression into a linear-time O(N) Thompson NFA automaton.
 /// Status written to `out_status`:
 /// - 1: Compiled into `out_handle` (must be freed via `t3k_rs_regex_free`)
 /// - 2: Valid or complex syntax requiring non-regular feature (e.g. backreference/lookaround)
 /// - 0: Invalid regular expression syntax or null input
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_regex_compile(
     pat_ptr: *const u16,
     pat_len: usize,
     case_sensitive: u8,
     out_status: *mut u32,
-) -> *mut T3kRegexHandle {
+) -> *mut T3kRegexHandle { unsafe {
     let write_status = |code: u32| {
         if !out_status.is_null() {
             if (out_status as usize) % align_of::<u32>() == 0 {
@@ -699,21 +699,21 @@ pub unsafe extern "C" fn t3k_rs_regex_compile(
             ptr::null_mut()
         }
     }
-}
+}}
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_rs_regex_free(handle: *mut T3kRegexHandle) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_rs_regex_free(handle: *mut T3kRegexHandle) { unsafe {
     if !handle.is_null() {
         drop(Box::from_raw(handle));
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_regex_is_match(
     handle: *const T3kRegexHandle,
     text_ptr: *const u16,
     text_len: usize,
-) -> u8 {
+) -> u8 { unsafe {
     if handle.is_null() {
         return 0;
     }
@@ -724,4 +724,4 @@ pub unsafe extern "C" fn t3k_rs_regex_is_match(
         return 0;
     };
     u8::from((&(*handle).inner).is_match(&text_cow))
-}
+}}

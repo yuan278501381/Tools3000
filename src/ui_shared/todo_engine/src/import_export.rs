@@ -2075,7 +2075,7 @@ mod win_sqlite_bridge {
     const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
         fn GetProcAddress(hModule: *mut c_void, lpProcName: *const c_char) -> *const c_void;
         fn FreeLibrary(hLibModule: *mut c_void) -> c_int;
@@ -2146,12 +2146,12 @@ mod win_sqlite_bridge {
             }
 
             unsafe fn load_sym<T>(module: *mut c_void, name: &[u8]) -> Result<T, String> {
-                let ptr = GetProcAddress(module, name.as_ptr() as *const c_char);
+                let ptr = unsafe { GetProcAddress(module, name.as_ptr() as *const c_char) };
                 if ptr.is_null() {
                     let sym = String::from_utf8_lossy(name);
                     return Err(format!("missing_sqlite_symbol:{sym}"));
                 }
-                Ok(std::mem::transmute_copy(&ptr))
+                Ok(unsafe { std::mem::transmute_copy(&ptr) })
             }
 
             unsafe {

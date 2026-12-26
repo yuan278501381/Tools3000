@@ -154,7 +154,7 @@ struct ProcessInformation {
 }
 
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn GetLastError() -> Dword;
     fn CloseHandle(handle: Handle) -> Bool;
     fn LocalFree(hmem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
@@ -205,7 +205,7 @@ extern "system" {
 }
 
 #[link(name = "advapi32")]
-extern "system" {
+unsafe extern "system" {
     fn OpenProcessToken(
         process_handle: Handle,
         desired_access: Dword,
