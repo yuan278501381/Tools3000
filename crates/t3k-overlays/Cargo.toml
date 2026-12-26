@@ -1,0 +1,29 @@
+[package]
+name = "t3k-overlays"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 纯 Rust 2024 系统原生浮层全家桶（Toast/粘贴队列/直框、聚光灯、电影级缩放、屏幕画图、划词翻译、QuickLook、宿主假死自愈、文件解锁与待办提醒）"
+
+[lib]
+name = "t3k_overlays"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-graphics = { path = "../t3k-graphics" }
+t3k-system = { path = "../t3k-system" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-config = { path = "../t3k-config" }
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+serde.workspace = true
+serde_json.workspace = true
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
