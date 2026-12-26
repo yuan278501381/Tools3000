@@ -1,0 +1,517 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// views/clipboard/ipc_handlers.rs — 下行 IPC 命令处理、媒体解码消费、缓存修剪与诊断
+// ─────────────────────────────────────────────────────────────────────────────
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use gpui_kit::{Context, Window};
+use serde_json::{json, Value};
+use t3k_clipboard_ui_core::a11y_theme::{clamp_ui_scale, resolve_clipboard_effective_ui_scale};
+use t3k_clipboard_ui_core::domain::parse_file_entries;
+use t3k_clipboard_ui_core::hover_preview::hover_preview_allowed_for_settings;
+use t3k_clipboard_ui_core::i18n::LocaleBundle;
+use t3k_clipboard_ui_core::media::{DecodedMediaResult, ImageCacheKey};
+use t3k_clipboard_ui_core::protocol::{
+    normalize_list_density, sanitize_density_by_category, AppMetaDto, AppearancePayload,
+    ClipboardItemDto, DiagnosticsSnapshot, GroupsSnapshotDto, QuerySnapshotDto, QueueStateDto,
+    SettingsPayload, ShowPayload, TrashSnapshotDto, WindowStatePayload,
+};
+use t3k_clipboard_ui_core::scroll_pool::prefetch_thumbs_around;
+use t3k_clipboard_ui_core::selection::SelectionState;
+use t3k_clipboard_ui_core::state_helpers::plan_items_snapshot_update;
+
+use crate::theme_bridge::{apply_gpui_theme, normalize_accent_id};
+
+use super::role_host::emit_clipboard_action;
+use super::{win32_bridge, ClipboardAppView};
+
+impl ClipboardAppView {
+    pub fn apply_show_payload(
+        &mut self,
+        payload: ShowPayload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.visible = true;
+        self.dpi = payload.dpi.max(96);
+        self.pinned = payload.pinned;
+        self.maximized = payload.maximized;
+        self.fixed_locked = payload.fixed_locked;
+        self.bounds_locked = payload.lock_bounds;
+        self.size_locked = payload.size_locked;
+        if payload.split_ratio.is_finite() && (0.30..=0.75).contains(&payload.split_ratio) {
+            self.split_ratio = payload.split_ratio;
+        }
+        if let Some(u) = payload.ui_scale {
+            self.user_ui_scale = clamp_ui_scale(u);
+            self.recompute_effective_ui_scale();
+        }
+        self.show_epoch = payload.show_epoch;
+        win32_bridge::set_show_epoch(payload.show_epoch);
+        self.reset_ephemeral_ui_state();
+
+        let hwnd = win32_bridge::active_hwnd();
+        win32_bridge::apply_popup_chrome(hwnd, self.dark, 12, self.maximized);
+        win32_bridge::set_no_activate_mode(hwnd, payload.preserve_focus);
+        let topmost = self.pinned || payload.preserve_focus;
+        if payload.rect.width() >= 300 && payload.rect.height() >= 240 && !self.maximized {
+            win32_bridge::apply_window_rect_two_stage(
+                hwnd,
+                payload.rect.left,
+                payload.rect.top,
+                payload.rect.right,
+                payload.rect.bottom,
+                topmost,
+            );
+        }
+        if self.maximized {
+            win32_bridge::set_window_maximized(hwnd, true);
+        }
+        win32_bridge::show_hwnd_no_activate(hwnd, topmost);
+
+        if payload.auto_focus_search {
+            self.request_interactive_focus();
+            self.focus_search_input(window, cx);
+        }
+        self.sync_active_preview_and_media(cx);
+        cx.notify();
+    }
+
+    pub fn apply_hide(&mut self, cx: &mut Context<Self>) {
+        self.visible = false;
+        self.window_focused = false;
+        self.cancel_hover_preview_now();
+        self.reset_ephemeral_ui_state();
+        let hwnd = win32_bridge::active_hwnd();
+        let _guard = win32_bridge::ScopedLocalHideGuard::enter();
+        win32_bridge::force_hide_hwnd(hwnd, false);
+        cx.notify();
+    }
+
+    pub fn apply_appearance(
+        &mut self,
+        payload: AppearancePayload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dark = payload.dark;
+        if !payload.accent_color.trim().is_empty() {
+            self.accent_id = normalize_accent_id(&payload.accent_color).to_string();
+        }
+        if let Some(u) = payload.ui_scale {
+            self.user_ui_scale = clamp_ui_scale(u);
+        }
+        self.high_contrast = tools3000_win32_shell::runtime_capabilities().high_contrast;
+        self.recompute_effective_ui_scale();
+
+        let tag = if payload.language_tag.trim().is_empty() {
+            self.last_synced_lang_tag.clone()
+        } else {
+            payload.language_tag.clone()
+        };
+        self.locale = LocaleBundle::new(&tag, payload.is_rtl, payload.custom_overrides);
+        self.sync_cached_input_placeholders(&tag, window, cx);
+
+        apply_gpui_theme(self.dark, &self.accent_id, Some(window), cx);
+        let hwnd = win32_bridge::active_hwnd();
+        win32_bridge::apply_popup_chrome(hwnd, self.dark, 12, self.maximized);
+        cx.notify();
+    }
+
+    pub fn apply_settings(
+        &mut self,
+        mut s: SettingsPayload,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        s.list_density = normalize_list_density(&s.list_density).to_string();
+        s.list_density_by_category = sanitize_density_by_category(&s.list_density_by_category);
+        if self.trash.sync_retention_days(s.trash_retention_days) {
+            emit_clipboard_action("exitTrashMode", json!({}));
+        }
+        if !hover_preview_allowed_for_settings(&s) {
+            self.cancel_hover_preview_now();
+        }
+        self.settings = s;
+        cx.notify();
+    }
+
+    pub fn apply_groups(&mut self, snap: GroupsSnapshotDto, cx: &mut Context<Self>) {
+        self.groups = snap.groups;
+        if let Some(active) = snap.active_group_id {
+            self.active_group_id = active;
+        } else if !self.active_group_id.is_empty()
+            && !self.groups.iter().any(|g| g.id == self.active_group_id)
+        {
+            self.active_group_id.clear();
+        }
+        cx.notify();
+    }
+
+    pub fn apply_queue_state(&mut self, q: QueueStateDto, cx: &mut Context<Self>) {
+        self.queue_state = q;
+        cx.notify();
+    }
+
+    pub fn apply_window_state(&mut self, ws: WindowStatePayload, cx: &mut Context<Self>) {
+        self.pinned = ws.pinned;
+        self.maximized = ws.maximized;
+        self.fixed_locked = ws.fixed_locked;
+        self.bounds_locked = ws.lock_bounds;
+        self.size_locked = ws.size_locked;
+        let hwnd = win32_bridge::active_hwnd();
+        win32_bridge::set_window_maximized(hwnd, self.maximized);
+        cx.notify();
+    }
+
+    pub fn apply_items_snapshot(
+        &mut self,
+        snap: QuerySnapshotDto,
+        request_seq: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if request_seq != 0 && request_seq < self.query_seq {
+            return;
+        }
+        self.is_loading = false;
+        self.total_count = snap.total;
+        self.matched_count = snap.matched;
+        self.pinned_count = snap.pinned_count;
+        self.trash.trash_count = snap.trash_count;
+
+        let outcome = plan_items_snapshot_update(
+            &self.items,
+            &snap.items,
+            &self.selection,
+            &mut self.pin_order.pending_focus_item_id,
+        );
+        self.items = snap.items;
+        self.selection = outcome.selection;
+        self.clamp_list_scroll();
+        if let Some(follow_row) = outcome.follow_row {
+            self.ensure_row_visible(follow_row);
+        }
+        self.sync_active_preview_and_media(cx);
+        self.prefetch_visible_thumbs();
+        cx.notify();
+    }
+
+    pub fn apply_trash_snapshot(
+        &mut self,
+        snap: TrashSnapshotDto,
+        request_seq: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if request_seq != 0 && request_seq < self.query_seq {
+            return;
+        }
+        self.is_loading = false;
+        self.trash.trash_mode = true;
+        self.trash.trash_count = snap.trash_count;
+        self.trash.retention_days = snap.retention_days;
+        self.total_count = snap.total;
+        self.matched_count = snap.matched;
+        self.items = snap.items;
+        self.selection = SelectionState::default();
+        self.clamp_list_scroll();
+        self.sync_active_preview_and_media(cx);
+        cx.notify();
+    }
+
+    pub fn apply_item_detail(&mut self, id: u64, raw: Value, cx: &mut Context<Self>) {
+        if let Some(has_sc) = raw.get("hasSidecar").and_then(Value::as_bool) {
+            if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
+                it.has_sidecar = has_sc;
+            }
+            if let Some(d) = self.detail_item.as_mut().filter(|d| d.id == id) {
+                d.has_sidecar = has_sc;
+            }
+        }
+        if let Ok(full) = serde_json::from_value::<ClipboardItemDto>(raw) {
+            if full.id == id
+                && (!full.preview.is_empty() || full.text.is_some() || !full.image_file.is_empty())
+            {
+                if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
+                    if full.text.is_some() {
+                        it.text = full.text.clone();
+                    }
+                    it.has_sidecar = it.has_sidecar || full.has_sidecar;
+                }
+                if self.active_item().is_some_and(|a| a.id == id) {
+                    self.detail_item = Some(full);
+                    self.trigger_detail_media_and_files();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn apply_app_meta(&mut self, map: HashMap<String, AppMetaDto>, cx: &mut Context<Self>) {
+        if let Ok(mut mc) = self.media_cache.lock() {
+            for (k, meta) in map {
+                mc.upsert_app_meta(k, meta.name, meta.icon_data_url);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn apply_bounds(
+        &mut self,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        maximized: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.maximized = maximized;
+        let hwnd = win32_bridge::active_hwnd();
+        if maximized {
+            win32_bridge::set_window_maximized(hwnd, true);
+        } else {
+            win32_bridge::set_window_maximized(hwnd, false);
+            win32_bridge::apply_window_rect_two_stage(hwnd, left, top, right, bottom, self.pinned);
+        }
+        cx.notify();
+    }
+
+    pub fn apply_no_activate(&mut self, no_activate: bool) {
+        let hwnd = win32_bridge::active_hwnd();
+        win32_bridge::set_no_activate_mode(hwnd, no_activate);
+        if no_activate {
+            self.window_focused = false;
+        }
+    }
+
+    pub fn apply_topmost(&mut self, topmost: bool) {
+        let hwnd = win32_bridge::active_hwnd();
+        win32_bridge::set_window_topmost(hwnd, topmost);
+    }
+
+    pub fn focus_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_interactive_focus();
+        self.search_input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn set_loading(&mut self, loading: bool, cx: &mut Context<Self>) {
+        self.is_loading = loading;
+        cx.notify();
+    }
+
+    pub fn set_blobs_dir(&mut self, dir: PathBuf) {
+        self.blobs_dir = dir.clone();
+        if let Ok(mut mc) = self.media_cache.lock() {
+            mc.set_blobs_dir(dir);
+        }
+    }
+
+    pub fn configure_cache_budget(&mut self, max_thumbs: usize) {
+        self.image_handles.set_max_thumbs(max_thumbs);
+        if let Ok(mut mc) = self.media_cache.lock() {
+            mc.set_max_thumbs(max_thumbs);
+        }
+    }
+
+    pub fn trim_caches_tiered(
+        &mut self,
+        clear_preview: bool,
+        keep_hot_thumbs: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.image_handles.trim_tiered(clear_preview, keep_hot_thumbs);
+        if let Ok(mut mc) = self.media_cache.lock() {
+            mc.trim_tiered(clear_preview, keep_hot_thumbs);
+        }
+        if clear_preview {
+            self.detail_item = None;
+            self.detail_file_entries.clear();
+        }
+        cx.notify();
+    }
+
+    pub fn collect_diagnostics(
+        &self,
+        last_show_us: u64,
+        cold_init_us: u64,
+        noto_sc_loaded: bool,
+        native_drag_triggers: u64,
+    ) -> DiagnosticsSnapshot {
+        let (thumb_entries, max_thumbs, skipped, icon_entries) = self
+            .media_cache
+            .lock()
+            .map(|mc| {
+                (
+                    mc.thumb_count(),
+                    mc.max_thumbs(),
+                    mc.skipped_stale_thumbs(),
+                    mc.icon_count(),
+                )
+            })
+            .unwrap_or((0, 180, 0, 0));
+        DiagnosticsSnapshot {
+            last_show_us,
+            cold_init_us,
+            font_decode_us: 0,
+            noto_sc_loaded,
+            thumb_cache_entries: thumb_entries,
+            max_thumb_entries: max_thumbs,
+            skipped_stale_thumbs: skipped,
+            icon_cache_entries: icon_entries,
+            native_drag_triggers,
+            visible: self.visible,
+            hwnd: win32_bridge::active_hwnd_raw(),
+        }
+    }
+
+    pub(crate) fn sync_cached_input_placeholders(
+        &mut self,
+        lang_tag: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_synced_lang_tag = lang_tag.to_string();
+        let search_ph = self.tr("searchPlaceholder");
+        let group_ph = self.tr("newGroupPlaceholder");
+        let note_ph = self.tr("notePlaceholder");
+        self.search_input
+            .update(cx, |s, cx| s.set_placeholder(search_ph, window, cx));
+        self.new_group_input
+            .update(cx, |s, cx| s.set_placeholder(group_ph, window, cx));
+        self.note_input
+            .update(cx, |s, cx| s.set_placeholder(note_ph, window, cx));
+    }
+
+    pub(crate) fn recompute_effective_ui_scale(&mut self) {
+        let sys_ts = tools3000_win32_shell::runtime_capabilities().text_scale_factor;
+        self.effective_ui_scale =
+            resolve_clipboard_effective_ui_scale(self.user_ui_scale, sys_ts);
+    }
+
+    pub(crate) fn consume_decoded_media_batch(
+        &mut self,
+        batch: Vec<DecodedMediaResult>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for res in batch {
+            match res {
+                DecodedMediaResult::Thumb { key, bitmap } => {
+                    let _ = self.image_handles.get_or_build_thumb(&key, &bitmap);
+                    if let Ok(mut mc) = self.media_cache.lock() {
+                        mc.insert_decoded(DecodedMediaResult::Thumb { key, bitmap });
+                    }
+                    changed = true;
+                }
+                DecodedMediaResult::Preview {
+                    item_id,
+                    key,
+                    bitmap,
+                } => {
+                    let _ = self
+                        .image_handles
+                        .get_or_build_preview(item_id, &key, &bitmap);
+                    if let Ok(mut mc) = self.media_cache.lock() {
+                        mc.insert_decoded(DecodedMediaResult::Preview {
+                            item_id,
+                            key,
+                            bitmap,
+                        });
+                    }
+                    changed = true;
+                }
+                DecodedMediaResult::AppIcon { app_key, bitmap } => {
+                    let _ = self.image_handles.get_or_build_app_icon(&app_key, &bitmap);
+                    if let Ok(mut mc) = self.media_cache.lock() {
+                        mc.insert_decoded(DecodedMediaResult::AppIcon { app_key, bitmap });
+                    }
+                    changed = true;
+                }
+                DecodedMediaResult::FileEntries {
+                    item_id,
+                    generation,
+                    entries,
+                } => {
+                    if generation == self.detail_file_probe_gen
+                        && self.active_item().is_some_and(|a| a.id == item_id)
+                    {
+                        self.detail_file_entries = entries;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn sync_active_preview_and_media(&mut self, _cx: &mut Context<Self>) {
+        let Some(active) = self.active_item().cloned() else {
+            self.detail_item = None;
+            self.detail_file_entries.clear();
+            emit_clipboard_action("setActivePreviewTarget", json!({ "imageItemId": 0 }));
+            return;
+        };
+        let img_id = if active.kind == "image" { active.id } else { 0 };
+        emit_clipboard_action("setActivePreviewTarget", json!({ "imageItemId": img_id }));
+        let need_fetch_detail = active.text.is_none() && active.kind != "image";
+        self.detail_item = Some(active.clone());
+        self.detail_is_editing = false;
+        self.trigger_detail_media_and_files();
+        if need_fetch_detail {
+            emit_clipboard_action("getItem", json!({ "id": active.id }));
+        }
+    }
+
+    pub(crate) fn trigger_detail_media_and_files(&mut self) {
+        let Some(item) = self.detail_item.clone() else {
+            return;
+        };
+        if item.kind == "image" && !item.image_file.is_empty() {
+            let dpi_scale = (self.dpi as f32 / 96.0).max(1.0);
+            let max_w = (680.0 * dpi_scale).round() as u32;
+            let max_h = (520.0 * dpi_scale).round() as u32;
+            let key = ImageCacheKey {
+                file_name: item.image_file.clone(),
+                max_w: max_w.clamp(160, 1920),
+                max_h: max_h.clamp(120, 1280),
+            };
+            if let Ok(mut mc) = self.media_cache.lock() {
+                if let Some(bmp) = mc.request_preview(item.id, &item.image_file, max_w, max_h) {
+                    let _ = self.image_handles.get_or_build_preview(item.id, &key, &bmp);
+                }
+            }
+        } else if item.kind == "files" {
+            let raw = item
+                .text
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(item.preview.as_str());
+            self.detail_file_entries = parse_file_entries(raw, false);
+            if let Ok(mut mc) = self.media_cache.lock() {
+                self.detail_file_probe_gen = mc.request_file_probe(item.id, raw.to_string());
+            }
+        } else {
+            self.detail_file_entries.clear();
+        }
+    }
+
+    pub fn prefetch_visible_thumbs(&mut self) {
+        let rh = self.row_height_px();
+        let first_row = if rh > 0.0 {
+            (self.list_scroll_y.max(0.0) / rh).floor() as usize
+        } else {
+            0
+        };
+        let dpi_scale = (self.dpi as f32 / 96.0).max(1.0);
+        prefetch_thumbs_around(
+            Some(&self.media_cache),
+            &self.items,
+            first_row,
+            dpi_scale,
+            self.effective_ui_scale,
+        );
+    }
+}

@@ -185,6 +185,13 @@ Microsoft::WRL::ComPtr<IDropSource> createNativeDropSource();
 /// 在拥有窗口的 STA 主线程中启动混合双引擎拖拽（优先 OLE，跨 UIPI 或选区拒收时自动落点直贴）
 NativeDragOutcome startNativeDragForItem(uint64_t itemId, HWND sourceClipboardHwnd = nullptr);
 
+/// 独立第二引擎落点智能直贴入口：供进程隔离的 GPUI 剪贴板宿主在同线程 OLE DoDragDrop
+/// 未被目标消费（跨 UIPI / 纯文本防空吞 / 选区拒收）时补齐安全落点校验、聚焦与无痕粘贴。
+NativeDragOutcome executeSmartDropPasteForItem(
+    uint64_t itemId,
+    POINT dropPt,
+    HWND sourceClipboardHwnd = nullptr);
+
 }  // namespace tools3000::clipboard
 
 #endif  // TOOLS3000_CLIPBOARD_CLIPBOARDNATIVEDRAG_H

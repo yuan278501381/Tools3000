@@ -405,6 +405,13 @@ bool shouldGrantForegroundForHostCommand(std::string_view method) noexcept {
            method == "restore";
 }
 
+bool shouldGrantForegroundForHostCommandPayload(std::string_view method, const json& payload) noexcept {
+    if (method == "show" && payload.is_object() && payload.value("preserveFocus", false)) {
+        return false;
+    }
+    return shouldGrantForegroundForHostCommand(method);
+}
+
 bool shouldGrantForegroundForHostEvent(std::string_view method) noexcept {
     return method == "show" ||
            method == "toggle" ||
@@ -417,6 +424,16 @@ bool shouldGrantForegroundForHostEvent(std::string_view method) noexcept {
 
 NativeUiHostClient& NativeUiHostClient::gpuiInstance() {
     static NativeUiHostClient inst(kGpuiHostExeName, L"Tools3000_GpuiHost", "gpui_ui_host", true);
+    return inst;
+}
+
+NativeUiHostClient& NativeUiHostClient::clipboardInstance() {
+    static NativeUiHostClient inst(
+        kGpuiHostExeName,
+        L"Tools3000_GpuiClipHost",
+        "gpui_clipboard_host",
+        /*registerGlobalEventPusher=*/false,
+        L"--role clipboard");
     return inst;
 }
 
@@ -625,6 +642,10 @@ bool NativeUiHostClient::tryStartSessionOnceLocked(bool allowMediumIl,
                            L" --pipe " + quoteCommandArg(pipePrefix) +
                            L" --parent-pid " + std::to_wstring(selfPid) +
                            L" --app-dir " + quoteCommandArg(appDir.wstring());
+    if (!m_extraArgs.empty()) {
+        cmdLine += L" ";
+        cmdLine += m_extraArgs;
+    }
 
     // Least-Privilege UI / Privileged Core Split：
     // 管理员态父进程优先通过桌面 Shell 进程令牌以 Medium IL 拉起纯 UI 渲染宿主，
@@ -1000,7 +1021,7 @@ bool NativeUiHostClient::sendCommand(const std::string& target, const std::strin
     if (!m_connected.load(std::memory_order_acquire)) {
         if (!ensureConnected()) return false;
     }
-    if (shouldGrantForegroundForHostCommand(method)) {
+    if (shouldGrantForegroundForHostCommandPayload(method, payload)) {
         grantForegroundToHost();
     }
     json env = {

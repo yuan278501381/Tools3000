@@ -1929,6 +1929,13 @@ fn main() {
         return;
     }
 
+    // Multi-Call 独立角色分流：`--role clipboard` / `--standalone=clipboard` 仅启动剪贴板精简进程
+    let raw_args: Vec<String> = std::env::args().collect();
+    if let Some(clip_cfg) = views::clipboard::role_host::resolve_clipboard_role_config_from_args(&raw_args) {
+        views::clipboard::role_host::run_clipboard_role_app(clip_cfg, diag);
+        return;
+    }
+
     let rx = init_command_channel();
     let standalone = parse_standalone_mode();
     let pipe_outcome = try_connect_parent_pipe_detailed(&diag);

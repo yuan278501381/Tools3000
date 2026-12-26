@@ -171,6 +171,25 @@ const LUCIDE_SVGS: &[(&str, &str)] = &[
     ("t3k-icons/skip-back.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="4" y="5" width="2.6" height="14" rx="1"/><path d="M18.8 5.6c.8-.52 1.85.06 1.85 1.02v10.76c0 .96-1.05 1.54-1.85 1.02l-8.4-5.38a1.2 1.2 0 0 1 0-2.04l8.4-5.38z"/></svg>"##),
     ("t3k-icons/skip-forward.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M5.2 5.6c-.8-.52-1.85.06-1.85 1.02v10.76c0 .96 1.05 1.54 1.85 1.02l8.4-5.38a1.2 1.2 0 0 0 0-2.04L5.2 5.6z"/><rect x="17.4" y="5" width="2.6" height="14" rx="1"/></svg>"##),
     ("t3k-icons/corner-down-left.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg>"##),
+    // ── 剪贴板 GPUI 专属增量 18 枚官方 Lucide 24x24 矢量图标（SSOT）──────────
+    ("t3k-icons/arrow-right-to-line.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12H3"/><path d="m11 18 6-6-6-6"/><path d="M21 5v14"/></svg>"##),
+    ("t3k-icons/arrow-up-to-line.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14"/><path d="m18 13-6-6-6 6"/><path d="M12 7v14"/></svg>"##),
+    ("t3k-icons/circle-dot.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></svg>"##),
+    ("t3k-icons/file-pen-line.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m18 5-2.414-2.414A2 2 0 0 0 14.172 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2"/><path d="M21.378 12.626a1 1 0 0 0-3.004-3.004l-4.01 4.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/><path d="M8 18h1"/></svg>"##),
+    ("t3k-icons/languages.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>"##),
+    ("t3k-icons/layout-list.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/><path d="M14 4h7"/><path d="M14 9h7"/><path d="M14 15h7"/><path d="M14 20h7"/></svg>"##),
+    ("t3k-icons/list-checks.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/></svg>"##),
+    ("t3k-icons/locate-fixed.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="2" x2="5" y1="12" y2="12"/><line x1="19" x2="22" y1="12" y2="12"/><line x1="12" x2="12" y1="2" y2="5"/><line x1="12" x2="12" y1="19" y2="22"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3"/></svg>"##),
+    ("t3k-icons/panel-right.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>"##),
+    ("t3k-icons/panel-right-close.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/></svg>"##),
+    ("t3k-icons/pin-off.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="m2 2 20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/></svg>"##),
+    ("t3k-icons/rows-2.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 12h18"/></svg>"##),
+    ("t3k-icons/rows-3.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/></svg>"##),
+    ("t3k-icons/rows-4.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 7.5H3"/><path d="M21 12H3"/><path d="M21 16.5H3"/></svg>"##),
+    ("t3k-icons/split.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M8 3H3v5"/><path d="M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3"/><path d="m15 9 6-6"/></svg>"##),
+    ("t3k-icons/square.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/></svg>"##),
+    ("t3k-icons/square-stop.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/></svg>"##),
+    ("t3k-icons/sticky-note.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 9a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2z"/><path d="M15 3v5a1 1 0 0 0 1 1h5"/></svg>"##),
 ];
 
 impl AssetSource for Tools3000Assets {
@@ -202,6 +221,9 @@ pub fn t3k_icon_path(name: &str) -> SharedString {
         "sliders" => "sliders-horizontal",
         "refresh" => "refresh-cw",
         "edit" | "edit-3" => "pencil",
+        "close" => "x",
+        "maximize2" => "maximize-2",
+        "minimize2" => "minimize-2",
         other => other,
     };
     SharedString::from(format!("t3k-icons/{canonical}.svg"))
@@ -252,10 +274,23 @@ mod tests {
             "rotate-cw", "table-2", "type", "volume-x", "volume-1", "wrap-text",
             "key-win", "key-backspace", "key-play-pause", "key-stop",
             "arrow-right", "skip-back", "skip-forward", "corner-down-left", "ban",
+            // 剪贴板 GPUI 新增 18 枚矢量图标 + #464 图标语义分化核验
+            "arrow-right-to-line", "arrow-up-to-line", "circle-dot", "file-pen-line",
+            "languages", "layout-list", "list-checks", "locate-fixed", "panel-right",
+            "panel-right-close", "pin-off", "rows-2", "rows-3", "rows-4", "split",
+            "square", "square-stop", "sticky-note", "pencil",
         ] {
             let path = t3k_icon_path(name);
             let loaded = Tools3000Assets.load(path.as_ref()).expect("load ok");
             assert!(loaded.is_some(), "missing embedded svg for tray icon {name} -> {path}");
+            if let Some(bytes) = loaded {
+                let svg_text = std::str::from_utf8(&bytes).expect("utf8 svg");
+                assert!(
+                    svg_text.contains("currentColor"),
+                    "svg must use currentColor for theme tinting: {path}"
+                );
+            }
         }
+        assert_ne!(t3k_icon_path("file-pen-line"), t3k_icon_path("pencil"));
     }
 }

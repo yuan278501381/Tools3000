@@ -1,0 +1,1097 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// views/clipboard/role_host.rs — `--role clipboard` Multi-Call 独立进程宿主入口
+//
+// 核心工程铁律：
+//   1. 仅注册 `target = "clipboard"` 与 `"*"` 的精简 IPC 处理器；
+//   2. 绝不发送 `--role main` 的 `general.getSettings` 引导请求（严守隐藏态 0 唤醒）；
+//   3. 窗口标题严格锁定 `"Tools3000_ClipboardUi"`，无缝兼容既有 E2E 脚本与 C++ 窗口识别；
+//   4. 保留 `QuitMode::Explicit`、思源黑体异步按需加载、3 级缓存/窗口销毁 (`purgeWindow`)
+//      与遥测诊断快照上报 (`diagnostics`)；
+//   5. 支持 `--standalone=clipboard` 独立直开预览与本地交互调试。
+// ─────────────────────────────────────────────────────────────────────────────
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::Instant;
+
+use gpui_kit::{
+    px, size, AnyWindowHandle, App, AppContext as _, Bounds, Entity, QuitMode,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions,
+};
+use serde_json::{json, Value};
+use t3k_clipboard_ui_core::protocol::{
+    AppMetaDto, AppearancePayload, ClipboardItemDto, DiagnosticsSnapshot, GroupsSnapshotDto,
+    NavKeyPayload, QuerySnapshotDto, QueueStateDto, SettingsPayload, ShowPayload, TrashSnapshotDto,
+    UndoToastPayload, WindowStatePayload,
+};
+use tools3000_ipc_client::{
+    emit_event, parse_host_pipe_args, register_target_handler, start_duplex_pipe_session,
+    HostEnvelope, PipeSessionHandle, TargetHandlerFn,
+};
+
+use crate::assets_icons::Tools3000Assets;
+use crate::host_router::{
+    resolve_gpui_host_boot_action, sibling_main_exe_path, try_forward_launch_sibling_main_exe,
+    write_boot_failure_diagnostic, GpuiHostBootAction, PipeConnectOutcome,
+};
+use crate::memory_governor::trim_own_working_set;
+use crate::theme_bridge::{
+    apply_gpui_theme, detect_system_dark_mode, has_preferred_cjk_font_installed,
+    normalize_accent_id, read_bundled_font_bytes, register_bundled_font_bytes,
+    set_current_surface_material, SurfaceMaterial,
+};
+use crate::window_shell::{find_own_window_by_title, GpuiHostDiagnostics};
+
+use super::win32_bridge;
+use super::ClipboardAppView;
+
+pub const CLIPBOARD_WINDOW_TITLE: &str = "Tools3000_ClipboardUi";
+
+#[derive(Debug, Clone)]
+pub struct ClipboardRoleLaunchConfig {
+    pub standalone: bool,
+    #[allow(dead_code)]
+    pub app_dir: PathBuf,
+    pub blobs_dir: PathBuf,
+    pub initial_dark: bool,
+    pub initial_accent: String,
+    pub initial_lang: Option<String>,
+}
+
+/// C++ 宿主下发至 `--role clipboard` 的全部精简命令集（仅消费 `clipboard` 与 `*` 目标）
+#[derive(Debug, Clone)]
+pub enum ClipboardHostCommand {
+    Show(ShowPayload),
+    Hide,
+    SetAppearance(AppearancePayload),
+    SetSettings(SettingsPayload),
+    SetGroups(GroupsSnapshotDto),
+    SetQueueState(QueueStateDto),
+    SetWindowState(WindowStatePayload),
+    SetItemsSnapshot {
+        snapshot: QuerySnapshotDto,
+        request_seq: u64,
+    },
+    SetTrashSnapshot {
+        snapshot: TrashSnapshotDto,
+        request_seq: u64,
+    },
+    SetItemDetail {
+        id: u64,
+        raw: Value,
+    },
+    UpsertAppMeta(HashMap<String, AppMetaDto>),
+    ApplyBounds {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        maximized: bool,
+    },
+    FocusSearch,
+    SetNoActivate(bool),
+    SetTopmost(bool),
+    DispatchNavKey(NavKeyPayload),
+    NotifyDragEnded,
+    ShowToast(String),
+    ShowUndoToast(UndoToastPayload),
+    SetLoading(bool),
+    SetBlobsDir(PathBuf),
+    ConfigureCacheBudget(usize),
+    TrimCachesTiered {
+        clear_preview: bool,
+        keep_hot_thumbs: Option<usize>,
+    },
+    PurgeWindow,
+    RequestDiagnostics,
+    Shutdown,
+}
+
+static CLIP_CMD_TX: OnceLock<Mutex<Option<mpsc::Sender<ClipboardHostCommand>>>> = OnceLock::new();
+static CLIP_SESSION_SLOT: OnceLock<Mutex<Option<PipeSessionHandle>>> = OnceLock::new();
+static CLIP_IPC_CONNECTED: AtomicBool = AtomicBool::new(false);
+static CLIP_LAST_SHOW_US: AtomicU64 = AtomicU64::new(0);
+static CLIP_COLD_INIT_US: AtomicU64 = AtomicU64::new(0);
+static CLIP_NOTO_LOADED: AtomicBool = AtomicBool::new(false);
+static CLIP_NATIVE_DRAG_TRIGGERS: AtomicU64 = AtomicU64::new(0);
+
+pub fn is_clipboard_ipc_connected() -> bool {
+    CLIP_IPC_CONNECTED.load(Ordering::Acquire)
+}
+
+pub fn record_native_drag_trigger() {
+    CLIP_NATIVE_DRAG_TRIGGERS.fetch_add(1, Ordering::AcqRel);
+}
+
+pub fn emit_clipboard_action(method: &str, payload: Value) {
+    if is_clipboard_ipc_connected() {
+        let _ = emit_event("clipboard", method, payload);
+    }
+}
+
+fn init_clip_cmd_channel() -> mpsc::Receiver<ClipboardHostCommand> {
+    let (tx, rx) = mpsc::channel();
+    let slot = CLIP_CMD_TX.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = slot.lock() {
+        *g = Some(tx);
+    }
+    rx
+}
+
+fn push_clip_cmd(cmd: ClipboardHostCommand) {
+    if let Some(slot) = CLIP_CMD_TX.get() {
+        if let Ok(g) = slot.lock() {
+            if let Some(tx) = g.as_ref() {
+                let _ = tx.send(cmd);
+            }
+        }
+    }
+}
+
+/// 纯函数：解析下行 `HostEnvelope` 为 `ClipboardHostCommand`（仅接收 `"clipboard"` 与 `"*"` 目标）
+pub fn decode_clipboard_envelope(env: &HostEnvelope) -> Option<ClipboardHostCommand> {
+    let target = env.target.as_str();
+    if target != "clipboard" && target != "*" && target != "broadcast" {
+        return None;
+    }
+    let method = env.method.as_str();
+    let p = &env.payload;
+
+    match (target, method) {
+        ("clipboard", "show") => {
+            let parsed: ShowPayload = serde_json::from_value(p.clone()).unwrap_or_default();
+            Some(ClipboardHostCommand::Show(parsed))
+        }
+        ("clipboard", "hide") => Some(ClipboardHostCommand::Hide),
+        (_, "setAppearance") | ("*", "appearance:changed") | ("*", "themeChanged") => {
+            let mut app: AppearancePayload = serde_json::from_value(p.clone()).unwrap_or_default();
+            if p.get("dark").is_none() {
+                if let Some(d) = crate::host_router::parse_effective_dark(p) {
+                    app.dark = d;
+                }
+            }
+            if app.language_tag.is_empty() {
+                if let Some(lang) = p
+                    .get("resolvedLanguage")
+                    .or_else(|| p.get("language"))
+                    .and_then(Value::as_str)
+                {
+                    app.language_tag = lang.to_string();
+                }
+            }
+            Some(ClipboardHostCommand::SetAppearance(app))
+        }
+        ("clipboard", "setSettings") => {
+            let parsed: SettingsPayload = serde_json::from_value(p.clone()).unwrap_or_default();
+            Some(ClipboardHostCommand::SetSettings(parsed))
+        }
+        ("clipboard", "setGroups") => {
+            let parsed: GroupsSnapshotDto = if p.is_array() {
+                let groups = serde_json::from_value(p.clone()).unwrap_or_default();
+                GroupsSnapshotDto {
+                    groups,
+                    active_group_id: None,
+                }
+            } else {
+                serde_json::from_value(p.clone()).unwrap_or_default()
+            };
+            Some(ClipboardHostCommand::SetGroups(parsed))
+        }
+        ("clipboard", "setQueueState") => {
+            let parsed: QueueStateDto = serde_json::from_value(p.clone()).unwrap_or_default();
+            Some(ClipboardHostCommand::SetQueueState(parsed))
+        }
+        ("clipboard", "setWindowState") => {
+            let parsed: WindowStatePayload = serde_json::from_value(p.clone()).unwrap_or_default();
+            Some(ClipboardHostCommand::SetWindowState(parsed))
+        }
+        ("clipboard", "setItemsSnapshot") => {
+            let request_seq = p.get("requestSeq").and_then(Value::as_u64).unwrap_or(0);
+            let snap_val = p.get("snapshot").unwrap_or(p);
+            let snapshot: QuerySnapshotDto =
+                serde_json::from_value(snap_val.clone()).unwrap_or_default();
+            Some(ClipboardHostCommand::SetItemsSnapshot {
+                snapshot,
+                request_seq,
+            })
+        }
+        ("clipboard", "setTrashSnapshot") => {
+            let request_seq = p.get("requestSeq").and_then(Value::as_u64).unwrap_or(0);
+            let snap_val = p.get("snapshot").unwrap_or(p);
+            let snapshot: TrashSnapshotDto =
+                serde_json::from_value(snap_val.clone()).unwrap_or_default();
+            Some(ClipboardHostCommand::SetTrashSnapshot {
+                snapshot,
+                request_seq,
+            })
+        }
+        ("clipboard", "setItemDetail") => {
+            let id = p.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let raw = p.get("item").cloned().unwrap_or_else(|| p.clone());
+            Some(ClipboardHostCommand::SetItemDetail { id, raw })
+        }
+        ("clipboard", "upsertAppMeta") => {
+            let src = p.get("apps").unwrap_or(p);
+            let map: HashMap<String, AppMetaDto> =
+                serde_json::from_value(src.clone()).unwrap_or_default();
+            Some(ClipboardHostCommand::UpsertAppMeta(map))
+        }
+        ("clipboard", "applyBounds") => Some(ClipboardHostCommand::ApplyBounds {
+            left: p.get("left").and_then(Value::as_i64).unwrap_or(0) as i32,
+            top: p.get("top").and_then(Value::as_i64).unwrap_or(0) as i32,
+            right: p.get("right").and_then(Value::as_i64).unwrap_or(760) as i32,
+            bottom: p.get("bottom").and_then(Value::as_i64).unwrap_or(560) as i32,
+            maximized: p.get("maximized").and_then(Value::as_bool).unwrap_or(false),
+        }),
+        ("clipboard", "focusSearch") => Some(ClipboardHostCommand::FocusSearch),
+        ("clipboard", "setNoActivate") => Some(ClipboardHostCommand::SetNoActivate(
+            p.get("noActivate").and_then(Value::as_bool).unwrap_or(true),
+        )),
+        ("clipboard", "setTopmost") => Some(ClipboardHostCommand::SetTopmost(
+            p.get("topmost").and_then(Value::as_bool).unwrap_or(false),
+        )),
+        ("clipboard", "dispatchNavKey") => {
+            let parsed: NavKeyPayload = serde_json::from_value(p.clone()).unwrap_or_default();
+            Some(ClipboardHostCommand::DispatchNavKey(parsed))
+        }
+        ("clipboard", "notifyDragEnded") => Some(ClipboardHostCommand::NotifyDragEnded),
+        ("clipboard", "showToast") => {
+            let text = p
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Some(ClipboardHostCommand::ShowToast(text))
+        }
+        ("clipboard", "showUndoToast") => {
+            let parsed: UndoToastPayload = serde_json::from_value(p.clone()).unwrap_or_default();
+            Some(ClipboardHostCommand::ShowUndoToast(parsed))
+        }
+        ("clipboard", "setLoading") => Some(ClipboardHostCommand::SetLoading(
+            p.get("loading").and_then(Value::as_bool).unwrap_or(false),
+        )),
+        ("clipboard", "setBlobsDir") => p
+            .get("blobsDir")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| ClipboardHostCommand::SetBlobsDir(PathBuf::from(s))),
+        ("clipboard", "configureCacheBudget") => Some(ClipboardHostCommand::ConfigureCacheBudget(
+            p.get("maxThumbs")
+                .and_then(Value::as_u64)
+                .unwrap_or(180) as usize,
+        )),
+        ("clipboard", "trimCaches") => Some(ClipboardHostCommand::TrimCachesTiered {
+            clear_preview: true,
+            keep_hot_thumbs: Some(0),
+        }),
+        ("clipboard", "trimCachesTiered") => {
+            let clear_preview = p
+                .get("clearPreview")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let raw_keep = p
+                .get("keepHotThumbs")
+                .and_then(Value::as_i64)
+                .unwrap_or(-1);
+            let keep_hot_thumbs = if raw_keep < 0 {
+                None
+            } else {
+                Some(raw_keep as usize)
+            };
+            Some(ClipboardHostCommand::TrimCachesTiered {
+                clear_preview,
+                keep_hot_thumbs,
+            })
+        }
+        ("clipboard", "purgeWindow") => Some(ClipboardHostCommand::PurgeWindow),
+        ("clipboard", "getDiagnostics") => Some(ClipboardHostCommand::RequestDiagnostics),
+        (_, "shutdown") => Some(ClipboardHostCommand::Shutdown),
+        _ => None,
+    }
+}
+
+fn handle_clipboard_envelope(env: HostEnvelope) {
+    if let Some(cmd) = decode_clipboard_envelope(&env) {
+        push_clip_cmd(cmd);
+    }
+}
+
+fn try_connect_clipboard_pipe(diag: &GpuiHostDiagnostics) -> PipeConnectOutcome {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(pipe_args) = parse_host_pipe_args(&args) else {
+        return PipeConnectOutcome::NotRequested;
+    };
+
+    // 仅注册 "clipboard" 与 "*"，彻底与 --role main 的 8 目标隔离
+    let handler: TargetHandlerFn = Arc::new(handle_clipboard_envelope);
+    register_target_handler("clipboard", Arc::clone(&handler));
+    register_target_handler("*", Arc::clone(&handler));
+
+    let hello = json!({
+        "engine": "gpui",
+        "role": "clipboard",
+        "gpuiVersion": diag.gpui_version,
+        "gpuiKitVersion": diag.gpui_kit_version,
+        "pid": diag.pid,
+        "workingSetMb": diag.working_set_mb,
+        "gpu": diag.gpu,
+    });
+
+    let on_shutdown = Arc::new(|| {
+        CLIP_IPC_CONNECTED.store(false, Ordering::Release);
+        push_clip_cmd(ClipboardHostCommand::Shutdown);
+    });
+
+    match start_duplex_pipe_session(pipe_args, hello, on_shutdown) {
+        Ok(handle) => {
+            CLIP_IPC_CONNECTED.store(true, Ordering::Release);
+            let slot = CLIP_SESSION_SLOT.get_or_init(|| Mutex::new(None));
+            if let Ok(mut g) = slot.lock() {
+                *g = Some(handle);
+            }
+            PipeConnectOutcome::Connected
+        }
+        Err(e) => PipeConnectOutcome::Failed(e),
+    }
+}
+
+/// 进程级持久化预载缓存：在 `Show` 创建窗口前到达的 Appearance / Settings / Groups / Queue / BlobsDir
+/// 会先暂存于此并在窗口首帧创建时原子灌入，同时跨 `purgeWindow` 重建保留最新态！
+#[derive(Default)]
+struct ClipboardRoleState {
+    window: Option<(AnyWindowHandle, Entity<ClipboardAppView>)>,
+    opening: bool,
+    blobs_dir: PathBuf,
+    max_thumbs: usize,
+    pending_appearance: Option<AppearancePayload>,
+    pending_settings: Option<SettingsPayload>,
+    pending_groups: Option<GroupsSnapshotDto>,
+    pending_queue: Option<QueueStateDto>,
+    pending_window_state: Option<WindowStatePayload>,
+    pending_items: Option<(QuerySnapshotDto, u64)>,
+    pending_trash: Option<(TrashSnapshotDto, u64)>,
+    pending_app_meta: HashMap<String, AppMetaDto>,
+    pending_show: Option<ShowPayload>,
+    deferred_after_open: Vec<ClipboardHostCommand>,
+}
+
+fn build_clipboard_window_options(show: Option<&ShowPayload>) -> WindowOptions {
+    let (w, h) = show
+        .map(|s| {
+            let scale = (s.dpi.max(96) as f32) / 96.0;
+            let lw = (s.rect.width() as f32 / scale).clamp(380.0, 2200.0);
+            let lh = (s.rect.height() as f32 / scale).clamp(360.0, 1400.0);
+            (lw, lh)
+        })
+        .unwrap_or((760.0, 560.0));
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: gpui_kit::point(px(0.0), px(0.0)),
+            size: size(px(w), px(h)),
+        })),
+        titlebar: None,
+        focus: show.map(|s| !s.preserve_focus).unwrap_or(true),
+        show: false, // 始终先隐藏创建，待子类挂载、样式剥离、两阶段落位后原子揭幕，0 闪跳
+        kind: WindowKind::Normal,
+        is_movable: false,
+        is_resizable: true,
+        is_minimizable: false,
+        window_decorations: Some(WindowDecorations::Client),
+        window_background: WindowBackgroundAppearance::Opaque,
+        window_min_size: Some(size(px(380.0), px(360.0))),
+        ..Default::default()
+    }
+}
+
+fn make_standalone_demo_items() -> QuerySnapshotDto {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1_760_000_000_000);
+    QuerySnapshotDto {
+        total: 4,
+        matched: 4,
+        pinned_count: 1,
+        hidden_pinned_count: 0,
+        trash_count: 0,
+        items: vec![
+            ClipboardItemDto {
+                id: 1,
+                kind: "text".into(),
+                preview: "Tools3000 GPUI 0.3 原生剪贴板独立进程 (--role clipboard) 预览条目".into(),
+                text: Some("Tools3000 GPUI 0.3 原生剪贴板独立进程 (--role clipboard) 预览条目\n支持 5000 条虚拟滚动、多选有序合并粘贴、粘贴队列与三入口拖出贴图。".into()),
+                char_count: 74,
+                line_count: 2,
+                source_app: "Code.exe".into(),
+                byte_size: 186,
+                created_at: now_ms - 45_000,
+                updated_at: now_ms - 45_000,
+                pinned: true,
+                pin_order: 2000,
+                copy_count: 3,
+                ..Default::default()
+            },
+            ClipboardItemDto {
+                id: 2,
+                kind: "color".into(),
+                preview: "#2563EB".into(),
+                text: Some("#2563EB".into()),
+                color_hex: "#2563EB".into(),
+                source_app: "Figma.exe".into(),
+                byte_size: 7,
+                created_at: now_ms - 180_000,
+                updated_at: now_ms - 180_000,
+                ..Default::default()
+            },
+            ClipboardItemDto {
+                id: 3,
+                kind: "files".into(),
+                preview: "C:\\Users\\demo\\Documents\\architecture.md".into(),
+                text: Some("C:\\Users\\demo\\Documents\\architecture.md\nC:\\Users\\demo\\Pictures\\preview.png".into()),
+                line_count: 2,
+                source_app: "explorer.exe".into(),
+                byte_size: 84,
+                created_at: now_ms - 600_000,
+                updated_at: now_ms - 600_000,
+                ..Default::default()
+            },
+            ClipboardItemDto {
+                id: 4,
+                kind: "text".into(),
+                preview: "https://github.com/yuan278501381/tools3000".into(),
+                text: Some("https://github.com/yuan278501381/tools3000".into()),
+                has_rich_text: true,
+                note: "官方仓库链接".into(),
+                char_count: 42,
+                line_count: 1,
+                source_app: "msedge.exe".into(),
+                byte_size: 42,
+                created_at: now_ms - 1_200_000,
+                updated_at: now_ms - 1_200_000,
+                ..Default::default()
+            },
+        ],
+    }
+}
+
+fn ensure_clipboard_window_and_show(
+    state: Rc<RefCell<ClipboardRoleState>>,
+    show: ShowPayload,
+    standalone: bool,
+    cx: &mut App,
+) {
+    let show_start = Instant::now();
+
+    let existing = state.borrow().window.clone();
+    if let Some((handle, view)) = existing {
+        let ok = handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.apply_show_payload(show.clone(), window, cx));
+            })
+            .is_ok();
+        if ok {
+            CLIP_LAST_SHOW_US.store(show_start.elapsed().as_micros() as u64, Ordering::Release);
+            return;
+        }
+        state.borrow_mut().window = None;
+    }
+
+    {
+        let mut st = state.borrow_mut();
+        st.pending_show = Some(show.clone());
+        if st.opening {
+            return;
+        }
+        st.opening = true;
+    }
+
+    let opts = build_clipboard_window_options(Some(&show));
+    let state_for_build = Rc::clone(&state);
+    let show_for_open = show.clone();
+    let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        window.set_window_title(CLIPBOARD_WINDOW_TITLE);
+        let st = state_for_build.borrow();
+        let init_dark = st
+            .pending_appearance
+            .as_ref()
+            .map(|a| a.dark)
+            .unwrap_or_else(detect_system_dark_mode);
+        let init_accent = st
+            .pending_appearance
+            .as_ref()
+            .map(|a| normalize_accent_id(&a.accent_color).to_string())
+            .unwrap_or_else(|| "blue".to_string());
+        let blobs_dir = st.blobs_dir.clone();
+        let max_thumbs = st.max_thumbs;
+        drop(st);
+
+        apply_gpui_theme(init_dark, &init_accent, Some(window), cx);
+        cx.new(|cx| ClipboardAppView::new(blobs_dir, max_thumbs, init_dark, init_accent, window, cx))
+    });
+
+    cx.spawn(async move |cx| {
+        let res = task.await;
+        cx.update(|cx| {
+            let Ok((handle, view)) = res else {
+                state.borrow_mut().opening = false;
+                return;
+            };
+
+            let (
+                app_opt,
+                settings_opt,
+                groups_opt,
+                queue_opt,
+                win_state_opt,
+                items_opt,
+                trash_opt,
+                app_meta,
+                latest_show,
+                deferred,
+            ) = {
+                let mut st = state.borrow_mut();
+                st.opening = false;
+                st.window = Some((handle, view.clone()));
+                (
+                    st.pending_appearance.clone(),
+                    st.pending_settings.clone(),
+                    st.pending_groups.clone(),
+                    st.pending_queue.clone(),
+                    st.pending_window_state.clone(),
+                    st.pending_items.take(),
+                    st.pending_trash.take(),
+                    std::mem::take(&mut st.pending_app_meta),
+                    st.pending_show.take().unwrap_or(show_for_open),
+                    std::mem::take(&mut st.deferred_after_open),
+                )
+            };
+
+            // 绑定 Win32 HWND 子类与上报 `windowReady`
+            if let Some(hwnd) = find_own_window_by_title(CLIPBOARD_WINDOW_TITLE) {
+                let raw_hwnd = hwnd.0 as isize;
+                win32_bridge::set_active_hwnd(raw_hwnd);
+                win32_bridge::ensure_window_subclass(hwnd);
+                win32_bridge::sanitize_frameless_window_styles(hwnd);
+                win32_bridge::set_no_activate_mode(hwnd, latest_show.preserve_focus);
+                emit_clipboard_action("windowReady", json!({ "hwnd": raw_hwnd as i64 }));
+            }
+
+            let _ = handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| {
+                    v.attach_win32_sinks(window, cx);
+                    if let Some(a) = app_opt {
+                        v.apply_appearance(a, window, cx);
+                    }
+                    if let Some(s) = settings_opt {
+                        v.apply_settings(s, window, cx);
+                    }
+                    if let Some(g) = groups_opt {
+                        v.apply_groups(g, cx);
+                    }
+                    if let Some(q) = queue_opt {
+                        v.apply_queue_state(q, cx);
+                    }
+                    if let Some(ws) = win_state_opt {
+                        v.apply_window_state(ws, cx);
+                    }
+                    if !app_meta.is_empty() {
+                        v.apply_app_meta(app_meta, cx);
+                    }
+                    if let Some((snap, seq)) = items_opt {
+                        v.apply_items_snapshot(snap, seq, cx);
+                    } else if standalone {
+                        v.apply_items_snapshot(make_standalone_demo_items(), 1, cx);
+                    }
+                    if let Some((tsnap, seq)) = trash_opt {
+                        v.apply_trash_snapshot(tsnap, seq, cx);
+                    }
+                    v.apply_show_payload(latest_show, window, cx);
+                    for cmd in deferred {
+                        dispatch_command_to_view(v, cmd, window, cx);
+                    }
+                });
+            });
+
+            CLIP_LAST_SHOW_US.store(show_start.elapsed().as_micros() as u64, Ordering::Release);
+        });
+    })
+    .detach();
+}
+
+fn dispatch_command_to_view(
+    view: &mut ClipboardAppView,
+    cmd: ClipboardHostCommand,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<ClipboardAppView>,
+) {
+    match cmd {
+        ClipboardHostCommand::Show(payload) => view.apply_show_payload(payload, window, cx),
+        ClipboardHostCommand::Hide => view.apply_hide(cx),
+        ClipboardHostCommand::SetAppearance(app) => view.apply_appearance(app, window, cx),
+        ClipboardHostCommand::SetSettings(s) => view.apply_settings(s, window, cx),
+        ClipboardHostCommand::SetGroups(g) => view.apply_groups(g, cx),
+        ClipboardHostCommand::SetQueueState(q) => view.apply_queue_state(q, cx),
+        ClipboardHostCommand::SetWindowState(ws) => view.apply_window_state(ws, cx),
+        ClipboardHostCommand::SetItemsSnapshot {
+            snapshot,
+            request_seq,
+        } => view.apply_items_snapshot(snapshot, request_seq, cx),
+        ClipboardHostCommand::SetTrashSnapshot {
+            snapshot,
+            request_seq,
+        } => view.apply_trash_snapshot(snapshot, request_seq, cx),
+        ClipboardHostCommand::SetItemDetail { id, raw } => view.apply_item_detail(id, raw, cx),
+        ClipboardHostCommand::UpsertAppMeta(map) => view.apply_app_meta(map, cx),
+        ClipboardHostCommand::ApplyBounds {
+            left,
+            top,
+            right,
+            bottom,
+            maximized,
+        } => view.apply_bounds(left, top, right, bottom, maximized, cx),
+        ClipboardHostCommand::FocusSearch => view.focus_search_input(window, cx),
+        ClipboardHostCommand::SetNoActivate(na) => view.apply_no_activate(na),
+        ClipboardHostCommand::SetTopmost(tm) => view.apply_topmost(tm),
+        ClipboardHostCommand::DispatchNavKey(nav) => view.handle_nav_key_payload(nav, window, cx),
+        ClipboardHostCommand::NotifyDragEnded => view.on_drag_ended(cx),
+        ClipboardHostCommand::ShowToast(text) => view.show_toast(text, cx),
+        ClipboardHostCommand::ShowUndoToast(p) => view.apply_undo_toast(p, cx),
+        ClipboardHostCommand::SetLoading(loading) => view.set_loading(loading, cx),
+        ClipboardHostCommand::SetBlobsDir(dir) => view.set_blobs_dir(dir),
+        ClipboardHostCommand::ConfigureCacheBudget(max_thumbs) => {
+            view.configure_cache_budget(max_thumbs)
+        }
+        ClipboardHostCommand::TrimCachesTiered {
+            clear_preview,
+            keep_hot_thumbs,
+        } => view.trim_caches_tiered(clear_preview, keep_hot_thumbs, cx),
+        ClipboardHostCommand::RequestDiagnostics => {
+            let snap = view.collect_diagnostics(
+                CLIP_LAST_SHOW_US.load(Ordering::Acquire),
+                CLIP_COLD_INIT_US.load(Ordering::Acquire),
+                CLIP_NOTO_LOADED.load(Ordering::Acquire),
+                CLIP_NATIVE_DRAG_TRIGGERS.load(Ordering::Acquire),
+            );
+            emit_clipboard_action("diagnostics", json!(snap));
+        }
+        ClipboardHostCommand::PurgeWindow | ClipboardHostCommand::Shutdown => {}
+    }
+}
+
+fn emit_idle_diagnostics(state: &ClipboardRoleState) {
+    let snap = DiagnosticsSnapshot {
+        last_show_us: CLIP_LAST_SHOW_US.load(Ordering::Acquire),
+        cold_init_us: CLIP_COLD_INIT_US.load(Ordering::Acquire),
+        font_decode_us: 0,
+        noto_sc_loaded: CLIP_NOTO_LOADED.load(Ordering::Acquire),
+        thumb_cache_entries: 0,
+        max_thumb_entries: state.max_thumbs,
+        skipped_stale_thumbs: 0,
+        icon_cache_entries: 0,
+        native_drag_triggers: CLIP_NATIVE_DRAG_TRIGGERS.load(Ordering::Acquire),
+        visible: false,
+        hwnd: win32_bridge::active_hwnd_raw(),
+    };
+    emit_clipboard_action("diagnostics", json!(snap));
+}
+
+/// `--role clipboard` 与 `--standalone=clipboard` 独立进程主入口
+pub fn run_clipboard_role_app(cfg: ClipboardRoleLaunchConfig, diag: GpuiHostDiagnostics) {
+    let boot_started = Instant::now();
+    let rx = init_clip_cmd_channel();
+
+    let pipe_outcome = if cfg.standalone {
+        PipeConnectOutcome::NotRequested
+    } else {
+        try_connect_clipboard_pipe(&diag)
+    };
+    let standalone_str = cfg.standalone.then_some("clipboard");
+    let boot_action = resolve_gpui_host_boot_action(
+        &pipe_outcome,
+        standalone_str,
+        sibling_main_exe_path().is_some(),
+    );
+    let ipc_ok = match boot_action {
+        GpuiHostBootAction::HostedIpc => true,
+        GpuiHostBootAction::FailClosedExit(reason) => {
+            write_boot_failure_diagnostic(&reason);
+            std::process::exit(2);
+        }
+        GpuiHostBootAction::ForwardToMainExe => {
+            if try_forward_launch_sibling_main_exe() {
+                return;
+            }
+            write_boot_failure_diagnostic("clipboard role direct launch forward failed");
+            std::process::exit(3);
+        }
+        GpuiHostBootAction::Standalone(_) => false,
+    };
+
+    // 剪贴板进程沿用纯净瓷纸实底（Opaque + 3x ClearType），杜绝跨窗透字与闪烁
+    set_current_surface_material(SurfaceMaterial::Solid);
+    if let Some(ref lang) = cfg.initial_lang {
+        let _ = crate::i18n::set_locale_state(lang, None, None, None, None);
+    }
+
+    let initial_dark = cfg.initial_dark;
+    let initial_accent = cfg.initial_accent.clone();
+    let initial_blobs_dir = cfg.blobs_dir.clone();
+    let standalone = cfg.standalone;
+
+    gpui_kit::application()
+        .with_assets(Tools3000Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            if ipc_ok {
+                // 托管模式下窗口销毁 (`purgeWindow`) 绝不退出进程，保持极速热待命
+                cx.set_quit_mode(QuitMode::Explicit);
+            }
+            apply_gpui_theme(initial_dark, &initial_accent, None, cx);
+
+            // 异步按需加载内置思源黑体 500（绝不发 `general.getSettings` IPC 唤醒主进程）
+            if !has_preferred_cjk_font_installed(cx) {
+                cx.spawn(async move |cx| {
+                    let loaded = cx
+                        .background_executor()
+                        .spawn(async { read_bundled_font_bytes() })
+                        .await;
+                    if let Some((_path, bytes)) = loaded {
+                        cx.update(|cx| {
+                            register_bundled_font_bytes(cx, bytes);
+                            CLIP_NOTO_LOADED.store(true, Ordering::Release);
+                        });
+                    }
+                })
+                .detach();
+            } else {
+                CLIP_NOTO_LOADED.store(true, Ordering::Release);
+            }
+
+            CLIP_COLD_INIT_US.store(boot_started.elapsed().as_micros() as u64, Ordering::Release);
+
+            let state = Rc::new(RefCell::new(ClipboardRoleState {
+                blobs_dir: initial_blobs_dir,
+                max_thumbs: 180,
+                ..Default::default()
+            }));
+
+            {
+                let state_closed = Rc::clone(&state);
+                cx.on_window_closed(move |_cx, closed_id| {
+                    let mut st = state_closed.borrow_mut();
+                    if st
+                        .window
+                        .as_ref()
+                        .is_some_and(|(h, _)| h.window_id() == closed_id)
+                    {
+                        st.window = None;
+                        win32_bridge::set_active_hwnd(0);
+                        win32_bridge::cleanup_thread_local_sinks();
+                    }
+                })
+                .detach();
+            }
+
+            if standalone {
+                ensure_clipboard_window_and_show(
+                    Rc::clone(&state),
+                    ShowPayload {
+                        rect: t3k_clipboard_ui_core::protocol::RectSpec {
+                            left: 140,
+                            top: 100,
+                            right: 900,
+                            bottom: 660,
+                        },
+                        dpi: 96,
+                        preserve_focus: false,
+                        auto_focus_search: false,
+                        split_ratio: 0.56,
+                        show_epoch: 1,
+                        ..Default::default()
+                    },
+                    true,
+                    cx,
+                );
+            }
+
+            let rx_shared = Arc::new(Mutex::new(rx));
+            let state_loop = Rc::clone(&state);
+            cx.spawn(async move |cx| {
+                loop {
+                    let rx_bg = Arc::clone(&rx_shared);
+                    let batch = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let Ok(guard) = rx_bg.lock() else {
+                                return Vec::new();
+                            };
+                            let Ok(first) = guard.recv() else {
+                                return Vec::new();
+                            };
+                            let mut items = vec![first];
+                            while let Ok(next) = guard.try_recv() {
+                                items.push(next);
+                            }
+                            items
+                        })
+                        .await;
+                    if batch.is_empty() {
+                        break;
+                    }
+
+                    for cmd in batch {
+                        let st_rc = Rc::clone(&state_loop);
+                        let should_quit = cx.update(|cx| {
+                            match cmd {
+                                ClipboardHostCommand::Shutdown => {
+                                    win32_bridge::cleanup_thread_local_sinks();
+                                    cx.quit();
+                                    return true;
+                                }
+                                ClipboardHostCommand::Show(show_payload) => {
+                                    ensure_clipboard_window_and_show(
+                                        st_rc,
+                                        show_payload,
+                                        standalone,
+                                        cx,
+                                    );
+                                    return false;
+                                }
+                                ClipboardHostCommand::PurgeWindow => {
+                                    let handle_opt = {
+                                        let mut st = st_rc.borrow_mut();
+                                        st.window.take().map(|(h, _)| h)
+                                    };
+                                    win32_bridge::set_active_hwnd(0);
+                                    win32_bridge::cleanup_thread_local_sinks();
+                                    if let Some(h) = handle_opt {
+                                        let _ = h.update(cx, |_, window, _| {
+                                            window.remove_window();
+                                        });
+                                        // 冷路径：窗口彻底销毁后温和修剪工作集
+                                        let _ = trim_own_working_set(false, false);
+                                    }
+                                    return false;
+                                }
+                                other => {
+                                    // 同步更新预载状态，确保未建窗或重建后仍保留最新权威状态
+                                    let slot = {
+                                        let mut st = st_rc.borrow_mut();
+                                        match &other {
+                                            ClipboardHostCommand::SetAppearance(a) => {
+                                                st.pending_appearance = Some(a.clone());
+                                            }
+                                            ClipboardHostCommand::SetSettings(s) => {
+                                                st.pending_settings = Some(s.clone());
+                                            }
+                                            ClipboardHostCommand::SetGroups(g) => {
+                                                st.pending_groups = Some(g.clone());
+                                            }
+                                            ClipboardHostCommand::SetQueueState(q) => {
+                                                st.pending_queue = Some(q.clone());
+                                            }
+                                            ClipboardHostCommand::SetWindowState(ws) => {
+                                                st.pending_window_state = Some(ws.clone());
+                                            }
+                                            ClipboardHostCommand::SetItemsSnapshot {
+                                                snapshot,
+                                                request_seq,
+                                            } => {
+                                                st.pending_items =
+                                                    Some((snapshot.clone(), *request_seq));
+                                            }
+                                            ClipboardHostCommand::SetTrashSnapshot {
+                                                snapshot,
+                                                request_seq,
+                                            } => {
+                                                st.pending_trash =
+                                                    Some((snapshot.clone(), *request_seq));
+                                            }
+                                            ClipboardHostCommand::UpsertAppMeta(m) => {
+                                                for (k, v) in m {
+                                                    st.pending_app_meta.insert(k.clone(), v.clone());
+                                                }
+                                            }
+                                            ClipboardHostCommand::SetBlobsDir(dir) => {
+                                                st.blobs_dir = dir.clone();
+                                            }
+                                            ClipboardHostCommand::ConfigureCacheBudget(n) => {
+                                                st.max_thumbs = (*n).clamp(32, 256);
+                                            }
+                                            _ => {}
+                                        }
+                                        if st.window.is_none() {
+                                            if matches!(other, ClipboardHostCommand::RequestDiagnostics)
+                                            {
+                                                emit_idle_diagnostics(&st);
+                                            } else if st.opening {
+                                                st.deferred_after_open.push(other);
+                                            }
+                                            return false;
+                                        }
+                                        st.window.clone()
+                                    };
+                                    if let Some((handle, view)) = slot {
+                                        let _ = handle.update(cx, |_, window, cx| {
+                                            view.update(cx, |v, cx| {
+                                                dispatch_command_to_view(v, other, window, cx);
+                                            });
+                                        });
+                                    }
+                                }
+                            }
+                            false
+                        });
+                        if should_quit {
+                            return;
+                        }
+                    }
+                }
+            })
+            .detach();
+        });
+}
+
+/// 解析命令行 `--role` / `--app-dir` / `--blobs-dir` 构造剪贴板角色配置（纯逻辑可离线测试）
+pub fn resolve_clipboard_role_config_from_args(args: &[String]) -> Option<ClipboardRoleLaunchConfig> {
+    let find_flag = |flag: &str| -> Option<String> {
+        let eq = format!("{flag}=");
+        for (i, a) in args.iter().enumerate() {
+            if let Some(v) = a.strip_prefix(&eq) {
+                return Some(v.to_string());
+            }
+            if a == flag {
+                return args.get(i + 1).cloned();
+            }
+        }
+        None
+    };
+
+    let role = find_flag("--role")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "main".to_string());
+    let standalone_mode = find_flag("--standalone").map(|s| s.trim().to_ascii_lowercase());
+    let is_clipboard_standalone = standalone_mode.as_deref() == Some("clipboard");
+    if role != "clipboard" && !is_clipboard_standalone {
+        return None;
+    }
+
+    let app_dir = find_flag("--app-dir")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let blobs_dir = find_flag("--blobs-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            tools3000_win32_shell::portable_paths::resolve_tools3000_data_dir()
+                .map(|d| d.join("clipboard").join("blobs"))
+                .unwrap_or_else(|| app_dir.join("clipboard").join("blobs"))
+        });
+
+    let initial_dark = if args.iter().any(|a| a == "--dark") {
+        true
+    } else if args.iter().any(|a| a == "--light") {
+        false
+    } else {
+        detect_system_dark_mode()
+    };
+    let initial_accent = find_flag("--accent")
+        .map(|s| normalize_accent_id(&s).to_string())
+        .unwrap_or_else(|| "blue".to_string());
+    let initial_lang = find_flag("--lang");
+
+    Some(ClipboardRoleLaunchConfig {
+        standalone: is_clipboard_standalone,
+        app_dir,
+        blobs_dir,
+        initial_dark,
+        initial_accent,
+        initial_lang,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_arg_parser_routes_clipboard_and_standalone_cleanly() {
+        let main_args = vec!["Tools3000_GpuiHost.exe".to_string()];
+        assert!(resolve_clipboard_role_config_from_args(&main_args).is_none());
+
+        let role_args = vec![
+            "Tools3000_GpuiHost.exe".to_string(),
+            "--role".to_string(),
+            "clipboard".to_string(),
+            "--app-dir".to_string(),
+            "C:\\Tools3000".to_string(),
+            "--blobs-dir".to_string(),
+            "D:\\Data\\blobs".to_string(),
+            "--dark".to_string(),
+        ];
+        let cfg = resolve_clipboard_role_config_from_args(&role_args).expect("clipboard role");
+        assert!(!cfg.standalone);
+        assert_eq!(cfg.app_dir, PathBuf::from("C:\\Tools3000"));
+        assert_eq!(cfg.blobs_dir, PathBuf::from("D:\\Data\\blobs"));
+        assert!(cfg.initial_dark);
+
+        let sa_args = vec![
+            "Tools3000_GpuiHost.exe".to_string(),
+            "--standalone=clipboard".to_string(),
+        ];
+        let sa = resolve_clipboard_role_config_from_args(&sa_args).expect("standalone clipboard");
+        assert!(sa.standalone);
+    }
+
+    #[test]
+    fn decode_clipboard_envelope_ignores_unrelated_targets_and_parses_all_commands() {
+        assert!(decode_clipboard_envelope(&HostEnvelope {
+            kind: "cmd".into(),
+            id: 0,
+            target: "search".into(),
+            method: "show".into(),
+            payload: json!({}),
+        })
+        .is_none());
+
+        assert!(matches!(
+            decode_clipboard_envelope(&HostEnvelope {
+                kind: "cmd".into(),
+                id: 0,
+                target: "clipboard".into(),
+                method: "show".into(),
+                payload: json!({ "preserveFocus": true, "showEpoch": 5 }),
+            }),
+            Some(ClipboardHostCommand::Show(p)) if p.preserve_focus && p.show_epoch == 5
+        ));
+
+        assert!(matches!(
+            decode_clipboard_envelope(&HostEnvelope {
+                kind: "cmd".into(),
+                id: 0,
+                target: "clipboard".into(),
+                method: "trimCachesTiered".into(),
+                payload: json!({ "clearPreview": true, "keepHotThumbs": 24 }),
+            }),
+            Some(ClipboardHostCommand::TrimCachesTiered {
+                clear_preview: true,
+                keep_hot_thumbs: Some(24),
+            })
+        ));
+
+        assert!(matches!(
+            decode_clipboard_envelope(&HostEnvelope {
+                kind: "event".into(),
+                id: 0,
+                target: "*".into(),
+                method: "appearance:changed".into(),
+                payload: json!({ "theme": "dark", "accentColor": "mint" }),
+            }),
+            Some(ClipboardHostCommand::SetAppearance(a)) if a.dark && a.accent_color == "mint"
+        ));
+    }
+}

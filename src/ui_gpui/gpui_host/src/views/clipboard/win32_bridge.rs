@@ -1,0 +1,1283 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// views/clipboard/win32_bridge.rs — GPUI 剪贴板窗口 Win32 深度融合与安全子类
+//
+// 100% 承袭 Tools3000 剪贴板悬浮窗全部历史修复与系统铁律：
+//   1. 无焦点悬浮（WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW + WM_MOUSEACTIVATE -> MA_NOACTIVATE）；
+//   2. 跨系统圆角双保险（Win11 纯硬件 DWMWCP_ROUND，Win10/Server/RDP 自动 RGN 降级，最大化 0 圆角）
+//      + 无边框非客户区保护（WM_NCCALCSIZE / WM_GETMINMAXINFO / WM_STYLECHANGING / WM_NCACTIVATE / 条件 WM_NCPAINT）；
+//   3. WM_CLOSE 0ms 隐藏（绝不销毁热窗）+ WM_QUERYENDSESSION/WM_ENDSESSION 0ms 放行关机；
+//   4. KeyboardPipeline 拦截 SC_KEYMENU / SC_CONTEXTHELP / WM_HELP / WM_MENUCHAR；
+//   5. IME 组合态追踪 + ImmGetCompositionStringW 实时自愈；
+//   6. WM_SETTINGCHANGE / WM_THEMECHANGED / WM_SYSCOLORCHANGE / WM_DWMCOMPOSITIONCHANGED 热同步；
+//   7. WM_CLIP_BEGIN_NATIVE_DRAG / WM_CLIP_BEGIN_PIN_DRAG 脱离 GPUI 借用栈于顶层消息泵同步派发；
+//   8. 异步 WM_SYSCOMMAND SC_MOVE 拖移与 8 向 SC_SIZE 缩放 + 两阶段跨混合 DPI 精准落位。
+// ─────────────────────────────────────────────────────────────────────────────
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::ffi::c_void;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+use t3k_clipboard_ui_core::win32_policy::{
+    resolve_win32_enter_fallback_key, resolve_win32_group_nav_command,
+    resolve_win32_shortcut_command, should_emit_window_activated, should_emit_window_deactivated,
+    should_notify_capabilities_refresh, strip_frameless_caption_style, strip_frameless_ex_style,
+    theme_background_colorref_for_contrast, unpack_group_nav_wparam, pack_group_nav_wparam,
+    LocalWin32Event, MIN_WINDOW_HEIGHT_DIP, MIN_WINDOW_WIDTH_DIP,
+};
+use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DwmIsCompositionEnabled, DwmSetWindowAttribute,
+    DWMWA_NCRENDERING_ENABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    CreateRoundRectRgn, CreateSolidBrush, DeleteObject, FillRect, GetMonitorInfoW,
+    MonitorFromWindow, ScreenToClient, SetWindowRgn, HDC, HRGN, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetKeyState, ReleaseCapture, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LWIN,
+    VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, GetClientRect, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, ASFW_ANY, GWL_EXSTYLE,
+    GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, MA_NOACTIVATE, MINMAXINFO, MNC_CLOSE,
+    NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SIZE_MINIMIZED, SM_REMOTESESSION,
+    SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE,
+    WM_APP, WM_CLOSE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_ENTERSIZEMOVE,
+    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_MENUCHAR,
+    WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_QUERYENDSESSION,
+    WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+};
+
+const CLIP_SUBCLASS_ID: usize = 0x5433_4743; // "T3GC"
+const WM_CLIP_BEGIN_NATIVE_DRAG: u32 = WM_APP + 0x51;
+const WM_CLIP_BEGIN_PIN_DRAG: u32 = WM_APP + 0x52;
+const WM_CLIP_GROUP_NAV_FALLBACK: u32 = WM_APP + 0x53;
+const WM_CLIP_ENTER_FALLBACK: u32 = WM_APP + 0x54;
+const WM_CLIP_ESCAPE_FALLBACK: u32 = WM_APP + 0x55;
+
+const WM_IME_STARTCOMPOSITION_MSG: u32 = 0x010D;
+const WM_IME_ENDCOMPOSITION_MSG: u32 = 0x010E;
+const WM_SYSCOLORCHANGE_MSG: u32 = 0x0015;
+const WM_THEMECHANGED_MSG: u32 = 0x031A;
+const VK_PROCESSKEY_CODE: u16 = 0x00E5;
+const GCS_COMPSTR: u32 = 0x0008;
+
+static CLIP_NO_ACTIVATE_MODE: AtomicBool = AtomicBool::new(true);
+static CLIP_ACTIVE_HWND: AtomicIsize = AtomicIsize::new(0);
+static CLIP_SHOW_EPOCH: AtomicU64 = AtomicU64::new(0);
+static CLIP_IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
+static CLIP_USING_WIN10_RGN: AtomicBool = AtomicBool::new(false);
+static CLIP_IME_COMPOSING: AtomicBool = AtomicBool::new(false);
+static CLIP_LAST_DARK: AtomicBool = AtomicBool::new(false);
+static CLIP_LAST_MAXIMIZED: AtomicBool = AtomicBool::new(false);
+static CLIP_SUPPRESS_DEACTIVATE_NOTIFY: AtomicBool = AtomicBool::new(false);
+static CLIP_OS_SHUTDOWN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static CLIP_LAST_CAPS_REVISION: AtomicU64 = AtomicU64::new(0);
+static UNDO_TOAST_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+static PENDING_NATIVE_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
+static PENDING_PIN_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
+static PENDING_PIN_DRAG_TRIGGER: AtomicU32 = AtomicU32::new(0);
+
+static ESCAPE_HANDLED_BY_GPUI: AtomicBool = AtomicBool::new(false);
+static ESCAPE_FALLBACK_POSTED: AtomicBool = AtomicBool::new(false);
+static ENTER_HANDLED_BY_GPUI: AtomicBool = AtomicBool::new(false);
+static ENTER_FALLBACK_POSTED: AtomicBool = AtomicBool::new(false);
+static ENTER_FALLBACK_SHIFT: AtomicBool = AtomicBool::new(false);
+static GROUP_NAV_SEQ: AtomicU64 = AtomicU64::new(0);
+static GROUP_NAV_HANDLED_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub type HostEventSink = Rc<dyn Fn(&str, Value) + 'static>;
+pub type LocalEventSink = Rc<dyn Fn(LocalWin32Event) + 'static>;
+pub type NativeDragSink = Rc<dyn Fn(HWND, u64, bool) + 'static>;
+pub type PinDragSink = Rc<dyn Fn(HWND, u64, u32, bool) + 'static>;
+pub type CloseRequestSink = Rc<dyn Fn() + 'static>;
+pub type EscapeFallbackSink = Rc<dyn Fn() + 'static>;
+
+thread_local! {
+    static SUBCLASSED_HWNDS: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
+    static HOST_EVENT_SINK: RefCell<Option<HostEventSink>> = RefCell::new(None);
+    static LOCAL_EVENT_SINK: RefCell<Option<LocalEventSink>> = RefCell::new(None);
+    static NATIVE_DRAG_SINK: RefCell<Option<NativeDragSink>> = RefCell::new(None);
+    static PIN_DRAG_SINK: RefCell<Option<PinDragSink>> = RefCell::new(None);
+    static CLOSE_REQUEST_SINK: RefCell<Option<CloseRequestSink>> = RefCell::new(None);
+    static ESCAPE_FALLBACK_SINK: RefCell<Option<EscapeFallbackSink>> = RefCell::new(None);
+}
+
+pub fn set_host_event_sink(sink: Option<HostEventSink>) {
+    HOST_EVENT_SINK.with(|c| *c.borrow_mut() = sink);
+}
+
+pub fn set_local_event_sink(sink: Option<LocalEventSink>) {
+    LOCAL_EVENT_SINK.with(|c| *c.borrow_mut() = sink);
+}
+
+pub fn set_native_drag_sink(sink: Option<NativeDragSink>) {
+    NATIVE_DRAG_SINK.with(|c| *c.borrow_mut() = sink);
+}
+
+pub fn set_pin_drag_sink(sink: Option<PinDragSink>) {
+    PIN_DRAG_SINK.with(|c| *c.borrow_mut() = sink);
+}
+
+pub fn set_close_request_sink(sink: Option<CloseRequestSink>) {
+    CLOSE_REQUEST_SINK.with(|c| *c.borrow_mut() = sink);
+}
+
+pub fn set_escape_fallback_sink(sink: Option<EscapeFallbackSink>) {
+    ESCAPE_FALLBACK_SINK.with(|c| *c.borrow_mut() = sink);
+}
+
+pub fn cleanup_thread_local_sinks() {
+    set_host_event_sink(None);
+    set_local_event_sink(None);
+    set_native_drag_sink(None);
+    set_pin_drag_sink(None);
+    set_close_request_sink(None);
+    set_escape_fallback_sink(None);
+    CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
+    CLIP_IME_COMPOSING.store(false, Ordering::Release);
+    PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
+    PENDING_PIN_DRAG_ITEM_ID.store(0, Ordering::Release);
+    PENDING_PIN_DRAG_TRIGGER.store(0, Ordering::Release);
+    CLIP_SUPPRESS_DEACTIVATE_NOTIFY.store(false, Ordering::Release);
+    UNDO_TOAST_ACTIVE.store(false, Ordering::Release);
+}
+
+fn emit_host(method: &str, payload: Value) {
+    let cb = HOST_EVENT_SINK.with(|c| c.borrow().clone());
+    if let Some(f) = cb {
+        f(method, payload);
+    }
+}
+
+fn emit_local(ev: LocalWin32Event) {
+    let cb = LOCAL_EVENT_SINK.with(|c| c.borrow().clone());
+    if let Some(f) = cb {
+        f(ev);
+    }
+}
+
+/// RAII 本地主动隐藏抑制守卫（防止粘贴归焦/Esc/关闭时发出伪 `windowDeactivated`）
+pub struct ScopedLocalHideGuard {
+    prev: bool,
+}
+
+impl ScopedLocalHideGuard {
+    pub fn enter() -> Self {
+        let prev = CLIP_SUPPRESS_DEACTIVATE_NOTIFY.swap(true, Ordering::AcqRel);
+        Self { prev }
+    }
+}
+
+impl Drop for ScopedLocalHideGuard {
+    fn drop(&mut self) {
+        CLIP_SUPPRESS_DEACTIVATE_NOTIFY.store(self.prev, Ordering::Release);
+    }
+}
+
+#[inline]
+pub fn set_active_hwnd(hwnd: isize) {
+    CLIP_ACTIVE_HWND.store(hwnd, Ordering::Release);
+}
+
+#[inline]
+pub fn active_hwnd_raw() -> isize {
+    CLIP_ACTIVE_HWND.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn active_hwnd() -> HWND {
+    HWND(CLIP_ACTIVE_HWND.load(Ordering::Acquire) as *mut c_void)
+}
+
+#[inline]
+pub fn set_show_epoch(epoch: u64) {
+    if epoch > 0 {
+        CLIP_SHOW_EPOCH.store(epoch, Ordering::Release);
+    }
+}
+
+#[inline]
+pub fn current_show_epoch() -> u64 {
+    CLIP_SHOW_EPOCH.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn set_undo_toast_active(active: bool) {
+    UNDO_TOAST_ACTIVE.store(active, Ordering::Release);
+}
+
+#[inline]
+pub fn mark_escape_handled() {
+    ESCAPE_HANDLED_BY_GPUI.store(true, Ordering::Release);
+}
+
+#[inline]
+pub fn mark_enter_handled() {
+    ENTER_HANDLED_BY_GPUI.store(true, Ordering::Release);
+}
+
+#[inline]
+pub fn mark_group_nav_handled() {
+    let cur = GROUP_NAV_SEQ.load(Ordering::Acquire);
+    GROUP_NAV_HANDLED_SEQ.fetch_max(cur, Ordering::AcqRel);
+}
+
+#[inline]
+#[allow(dead_code)]
+pub fn is_os_shutdown_in_progress() -> bool {
+    CLIP_OS_SHUTDOWN_IN_PROGRESS.load(Ordering::Acquire)
+}
+
+#[inline]
+#[allow(dead_code)]
+pub fn is_in_size_move() -> bool {
+    CLIP_IN_SIZE_MOVE.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn is_ime_composing() -> bool {
+    CLIP_IME_COMPOSING.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn is_primary_mouse_button_down() -> bool {
+    unsafe {
+        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON.0 as i32
+        } else {
+            VK_LBUTTON.0 as i32
+        };
+        (GetAsyncKeyState(vk) as u16 & 0x8000) != 0
+    }
+}
+
+#[inline]
+pub fn is_middle_mouse_button_down() -> bool {
+    unsafe { (GetAsyncKeyState(VK_MBUTTON.0 as i32) as u16 & 0x8000) != 0 }
+}
+
+#[inline]
+pub fn is_pin_drag_button_down(trigger_kind: u32) -> bool {
+    if trigger_kind == 2 {
+        is_middle_mouse_button_down()
+    } else {
+        is_primary_mouse_button_down()
+    }
+}
+
+#[inline]
+pub fn is_window_visible(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    unsafe { IsWindow(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() }
+}
+
+#[inline]
+pub fn is_window_maximized(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    unsafe { IsZoomed(hwnd).as_bool() }
+}
+
+#[inline]
+pub fn is_hwnd_foreground(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    unsafe { IsWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd }
+}
+
+pub fn allow_foreground_handoff_if_active(hwnd: HWND) -> bool {
+    let was_fg = is_hwnd_foreground(hwnd);
+    if was_fg {
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+    }
+    was_fg
+}
+
+/// 0.1ms 极速隐藏并释放 Win32 前台权（专供粘贴快路径），返回隐藏前本窗是否位于前台
+pub fn hide_hwnd_fast_release_foreground(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return false;
+    }
+    let was_fg = allow_foreground_handoff_if_active(hwnd);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    was_fg
+}
+
+/// 显示窗口而不抢夺当前外部应用前景焦点
+pub fn show_hwnd_no_activate(hwnd: HWND, topmost: bool) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return;
+    }
+    set_window_topmost(hwnd, topmost);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+
+/// 0ms 本地强制隐藏，确保 X 按钮 / Esc / WM_CLOSE 永不被阻塞
+pub fn force_hide_hwnd(hwnd: HWND, keep_topmost: bool) {
+    CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
+    CLIP_IME_COMPOSING.store(false, Ordering::Release);
+    PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
+    PENDING_PIN_DRAG_ITEM_ID.store(0, Ordering::Release);
+    PENDING_PIN_DRAG_TRIGGER.store(0, Ordering::Release);
+    ESCAPE_HANDLED_BY_GPUI.store(false, Ordering::Release);
+    ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
+    ENTER_HANDLED_BY_GPUI.store(false, Ordering::Release);
+    ENTER_FALLBACK_POSTED.store(false, Ordering::Release);
+    ENTER_FALLBACK_SHIFT.store(false, Ordering::Release);
+    mark_group_nav_handled();
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return;
+    }
+    set_no_activate_mode(hwnd, true);
+    if !keep_topmost {
+        set_window_topmost(hwnd, false);
+    }
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+/// 异步投递至顶层消息泵执行同线程原生 OLE 拖拽（完全脱离 GPUI 回调借用栈）
+pub fn request_begin_native_drag(hwnd: HWND, item_id: u64) -> bool {
+    if hwnd.0.is_null() || item_id == 0 || !unsafe { IsWindow(hwnd).as_bool() } {
+        return false;
+    }
+    PENDING_NATIVE_DRAG_ITEM_ID.store(item_id, Ordering::Release);
+    unsafe { PostMessageW(hwnd, WM_CLIP_BEGIN_NATIVE_DRAG, WPARAM(0), LPARAM(0)).is_ok() }
+}
+
+/// 异步投递至顶层消息泵执行 #561-B 三入口拖出贴图模态追踪
+pub fn request_begin_pin_drag(hwnd: HWND, item_id: u64, trigger_kind: u32) -> bool {
+    if hwnd.0.is_null() || item_id == 0 || trigger_kind == 0 || !unsafe { IsWindow(hwnd).as_bool() }
+    {
+        return false;
+    }
+    PENDING_PIN_DRAG_TRIGGER.store(trigger_kind, Ordering::Release);
+    PENDING_PIN_DRAG_ITEM_ID.store(item_id, Ordering::Release);
+    unsafe { PostMessageW(hwnd, WM_CLIP_BEGIN_PIN_DRAG, WPARAM(0), LPARAM(0)).is_ok() }
+}
+
+pub fn set_no_activate_mode(hwnd: HWND, no_activate: bool) {
+    CLIP_NO_ACTIVATE_MODE.store(no_activate, Ordering::Release);
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return;
+    }
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = if no_activate {
+            ex | WS_EX_TOOLWINDOW.0 as isize | WS_EX_NOACTIVATE.0 as isize
+        } else {
+            (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_NOACTIVATE.0 as isize)
+        };
+        if next != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND(std::ptr::null_mut()),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+pub fn activate_window_for_typing(hwnd: HWND) {
+    set_no_activate_mode(hwnd, false);
+    if !hwnd.0.is_null() && unsafe { IsWindow(hwnd).as_bool() } {
+        unsafe {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+pub fn set_window_topmost(hwnd: HWND, topmost: bool) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return;
+    }
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = if topmost {
+            ex | WS_EX_TOPMOST.0 as isize
+        } else {
+            ex & !(WS_EX_TOPMOST.0 as isize)
+        };
+        if next != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+        let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let _ = SetWindowPos(
+            hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+pub fn set_window_maximized(hwnd: HWND, maximized: bool) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return;
+    }
+    if is_window_maximized(hwnd) == maximized {
+        return;
+    }
+    CLIP_LAST_MAXIMIZED.store(maximized, Ordering::Release);
+    unsafe {
+        let _ = ShowWindow(hwnd, if maximized { SW_MAXIMIZE } else { SW_RESTORE });
+    }
+}
+
+/// 两阶段跨混合 DPI 零漂移精准落位
+pub fn apply_window_rect_two_stage(
+    hwnd: HWND,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    topmost: bool,
+) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return;
+    }
+    let target_w = (right - left).max(300);
+    let target_h = (bottom - top).max(240);
+    let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            insert_after,
+            left,
+            top,
+            target_w,
+            target_h,
+            SWP_NOACTIVATE,
+        );
+        let mut actual = RECT::default();
+        if GetWindowRect(hwnd, &mut actual).is_ok()
+            && (actual.left != left
+                || actual.top != top
+                || (actual.right - actual.left) != target_w
+                || (actual.bottom - actual.top) != target_h)
+        {
+            let _ = SetWindowPos(
+                hwnd,
+                insert_after,
+                left,
+                top,
+                target_w,
+                target_h,
+                SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+#[inline]
+fn pack_lparam(x: i32, y: i32) -> LPARAM {
+    let lx = (x as i16) as u16 as isize;
+    let ly = (y as i16) as u16 as isize;
+    LPARAM((ly << 16) | lx)
+}
+
+/// 异步触发原生 `SC_MOVE` 拖移窗口（先摘除 WS_EX_NOACTIVATE 并获焦防静默失败）
+pub fn begin_window_drag_move(hwnd: HWND) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } || is_window_maximized(hwnd) {
+        return;
+    }
+    if !is_primary_mouse_button_down() {
+        return;
+    }
+    set_no_activate_mode(hwnd, false);
+    emit_host("requestFocus", json!({}));
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        let _ = ReleaseCapture();
+        let mut pt = POINT::default();
+        let lp = if GetCursorPos(&mut pt).is_ok() {
+            pack_lparam(pt.x, pt.y)
+        } else {
+            LPARAM(0)
+        };
+        let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(0xF012), lp);
+    }
+}
+
+/// 异步触发 8 向原生 `SC_SIZE` 拖拽缩放（1=N,2=S,3=W,4=E,5=NW,6=NE,7=SW,8=SE）
+pub fn begin_window_drag_resize(hwnd: HWND, dir_code: i32) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } || is_window_maximized(hwnd) {
+        return;
+    }
+    if !is_primary_mouse_button_down() {
+        return;
+    }
+    let sc_size: usize = match dir_code {
+        1 => 0xF003,
+        2 => 0xF006,
+        3 => 0xF001,
+        4 => 0xF002,
+        5 => 0xF004,
+        6 => 0xF005,
+        7 => 0xF007,
+        8 => 0xF008,
+        _ => return,
+    };
+    set_no_activate_mode(hwnd, false);
+    emit_host("requestFocus", json!({}));
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        let _ = ReleaseCapture();
+        let mut pt = POINT::default();
+        let lp = if GetCursorPos(&mut pt).is_ok() {
+            pack_lparam(pt.x, pt.y)
+        } else {
+            LPARAM(0)
+        };
+        let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(sc_size), lp);
+    }
+}
+
+/// 实时校验物理鼠标光标是否位于当前剪贴板窗口客户区内（阻断拖放后幽灵悬停预览）
+pub fn is_cursor_inside_client_area(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || !is_window_visible(hwnd) {
+        return false;
+    }
+    unsafe {
+        let mut pt = POINT::default();
+        let mut rc = RECT::default();
+        GetCursorPos(&mut pt).is_ok()
+            && ScreenToClient(hwnd, &mut pt).as_bool()
+            && GetClientRect(hwnd, &mut rc).is_ok()
+            && pt.x >= rc.left
+            && pt.x < rc.right
+            && pt.y >= rc.top
+            && pt.y < rc.bottom
+    }
+}
+
+/// 实时查询窗口物理屏幕矩形与 DPI
+#[allow(dead_code)]
+pub fn query_window_dpi(hwnd: HWND) -> u32 {
+    if hwnd.0.is_null() {
+        return 96;
+    }
+    unsafe { GetDpiForWindow(hwnd).max(96) }
+}
+
+type ImmGetContextFn = unsafe extern "system" fn(HWND) -> isize;
+type ImmGetCompositionStringWFn = unsafe extern "system" fn(isize, u32, *mut c_void, u32) -> i32;
+type ImmReleaseContextFn = unsafe extern "system" fn(HWND, isize) -> i32;
+
+struct Imm32Api {
+    get_context: ImmGetContextFn,
+    get_comp_str_w: ImmGetCompositionStringWFn,
+    release_context: ImmReleaseContextFn,
+}
+
+fn imm32_api() -> Option<&'static Imm32Api> {
+    static CACHED: OnceLock<Option<Imm32Api>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| unsafe {
+            let hmod = GetModuleHandleW(windows::core::w!("imm32.dll"))
+                .or_else(|_| LoadLibraryW(windows::core::w!("imm32.dll")))
+                .ok()?;
+            let p_get = GetProcAddress(hmod, windows::core::s!("ImmGetContext"))?;
+            let p_str = GetProcAddress(hmod, windows::core::s!("ImmGetCompositionStringW"))?;
+            let p_rel = GetProcAddress(hmod, windows::core::s!("ImmReleaseContext"))?;
+            Some(Imm32Api {
+                get_context: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    ImmGetContextFn,
+                >(p_get),
+                get_comp_str_w: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    ImmGetCompositionStringWFn,
+                >(p_str),
+                release_context: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    ImmReleaseContextFn,
+                >(p_rel),
+            })
+        })
+        .as_ref()
+}
+
+/// 实时核验并自愈 IME 组字态（杜绝第三方中文输入法切窗漏发 WM_IME_ENDCOMPOSITION 锁死 Enter/Esc）
+pub fn reconcile_ime_composing_state(hwnd: HWND) -> bool {
+    if !CLIP_IME_COMPOSING.load(Ordering::Acquire) {
+        return false;
+    }
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        if CLIP_IME_COMPOSING.swap(false, Ordering::AcqRel) {
+            emit_local(LocalWin32Event::ImeChanged(false));
+        }
+        return false;
+    }
+    let Some(api) = imm32_api() else {
+        return CLIP_IME_COMPOSING.load(Ordering::Acquire);
+    };
+    let genuinely_composing = unsafe {
+        let himc = (api.get_context)(hwnd);
+        if himc == 0 {
+            false
+        } else {
+            let bytes = (api.get_comp_str_w)(himc, GCS_COMPSTR, std::ptr::null_mut(), 0);
+            let _ = (api.release_context)(hwnd, himc);
+            bytes > 0
+        }
+    };
+    if !genuinely_composing && CLIP_IME_COMPOSING.swap(false, Ordering::AcqRel) {
+        emit_local(LocalWin32Event::ImeChanged(false));
+    }
+    genuinely_composing
+}
+
+fn is_windows_11_or_later() -> bool {
+    static CACHED: OnceLock<bool> = OnceLock::new();
+    *CACHED.get_or_init(|| {
+        type RtlGetVersionFn = unsafe extern "system" fn(*mut Osversioninfoexw) -> i32;
+        #[repr(C)]
+        struct Osversioninfoexw {
+            dw_os_version_info_size: u32,
+            dw_major_version: u32,
+            dw_minor_version: u32,
+            dw_build_number: u32,
+            dw_platform_id: u32,
+            sz_csd_version: [u16; 128],
+            w_service_pack_major: u16,
+            w_service_pack_minor: u16,
+            w_suite_mask: u16,
+            w_product_type: u8,
+            w_reserved: u8,
+        }
+        unsafe {
+            let Some(hmod) = GetModuleHandleW(windows::core::w!("ntdll.dll")).ok() else {
+                return false;
+            };
+            let Some(proc) = GetProcAddress(hmod, windows::core::s!("RtlGetVersion")) else {
+                return false;
+            };
+            let f: RtlGetVersionFn = std::mem::transmute(proc);
+            let mut info: Osversioninfoexw = std::mem::zeroed();
+            info.dw_os_version_info_size = std::mem::size_of::<Osversioninfoexw>() as u32;
+            if f(&mut info) == 0 {
+                info.dw_major_version > 10
+                    || (info.dw_major_version == 10 && info.dw_build_number >= 22000)
+            } else {
+                false
+            }
+        }
+    })
+}
+
+pub fn should_use_win11_hardware_corners() -> bool {
+    if !is_windows_11_or_later() {
+        return false;
+    }
+    unsafe {
+        if GetSystemMetrics(SM_REMOTESESSION) != 0 {
+            return false;
+        }
+        DwmIsCompositionEnabled().map(|b| b.as_bool()).unwrap_or(false)
+    }
+}
+
+unsafe fn apply_win10_round_region(hwnd: HWND, radius_dip: i32) {
+    let mut rc = RECT::default();
+    if GetWindowRect(hwnd, &mut rc).is_ok() {
+        let w = (rc.right - rc.left).max(1);
+        let h = (rc.bottom - rc.top).max(1);
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let r = ((radius_dip as f32 * dpi as f32 / 96.0).round() as i32).max(2);
+        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
+        if !rgn.0.is_null() && SetWindowRgn(hwnd, rgn, false) == 0 {
+            let _ = DeleteObject(rgn);
+        }
+    }
+}
+
+pub fn sanitize_frameless_window_styles(hwnd: HWND) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return;
+    }
+    unsafe {
+        let cur_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let clean_style = strip_frameless_caption_style(cur_style);
+        let style_changed = clean_style != cur_style;
+        if style_changed {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style as isize);
+        }
+        let cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let clean_ex = strip_frameless_ex_style(cur_ex);
+        let ex_changed = clean_ex != cur_ex;
+        if ex_changed {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, clean_ex as isize);
+        }
+        if style_changed || ex_changed {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND(std::ptr::null_mut()),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+/// 跨系统圆角双保险与暗色 DWM 属性同步（严守无边框双保险铁律）
+pub fn apply_popup_chrome(hwnd: HWND, dark: bool, radius_dip: i32, maximized: bool) {
+    CLIP_LAST_DARK.store(dark, Ordering::Release);
+    CLIP_LAST_MAXIMIZED.store(maximized, Ordering::Release);
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return;
+    }
+    ensure_window_subclass(hwnd);
+    sanitize_frameless_window_styles(hwnd);
+    unsafe {
+        let dark_val: i32 = if dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_val as *const _ as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+
+        let corner_pref = if maximized || radius_dip <= 0 {
+            DWMWCP_DONOTROUND
+        } else {
+            DWMWCP_ROUND
+        };
+        let hw_corners = should_use_win11_hardware_corners();
+        let dwm_ok = hw_corners
+            && DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner_pref as *const _ as *const c_void,
+                std::mem::size_of_val(&corner_pref) as u32,
+            )
+            .is_ok();
+
+        if maximized || radius_dip <= 0 || dwm_ok {
+            CLIP_USING_WIN10_RGN.store(false, Ordering::Release);
+            let _ = SetWindowRgn(hwnd, HRGN(std::ptr::null_mut()), false);
+        } else {
+            CLIP_USING_WIN10_RGN.store(true, Ordering::Release);
+            apply_win10_round_region(hwnd, radius_dip);
+        }
+    }
+}
+
+pub fn ensure_window_subclass(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    let raw = hwnd.0 as isize;
+    let needs = SUBCLASSED_HWNDS.with(|s| !s.borrow().contains(&raw));
+    if !needs {
+        return;
+    }
+    unsafe {
+        if SetWindowSubclass(hwnd, Some(clip_gpui_subclass_proc), CLIP_SUBCLASS_ID, 0).as_bool() {
+            SUBCLASSED_HWNDS.with(|s| {
+                s.borrow_mut().insert(raw);
+            });
+            CLIP_LAST_MAXIMIZED.store(IsZoomed(hwnd).as_bool(), Ordering::Release);
+        }
+    }
+}
+
+unsafe fn query_monitor_info(hwnd: HWND) -> Option<MONITORINFO> {
+    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if hmon.0.is_null() {
+        return None;
+    }
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+        Some(mi)
+    } else {
+        None
+    }
+}
+
+unsafe extern "system" fn clip_gpui_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid: usize,
+    ref_data: usize,
+) -> LRESULT {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        clip_gpui_subclass_proc_inner(hwnd, msg, wparam, lparam, uid, ref_data)
+    })) {
+        Ok(res) => res,
+        Err(_) => DefSubclassProc(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn clip_gpui_subclass_proc_inner(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _uid: usize,
+    _ref_data: usize,
+) -> LRESULT {
+    match msg {
+        WM_NCDESTROY => {
+            let raw = hwnd.0 as isize;
+            SUBCLASSED_HWNDS.with(|s| {
+                if let Ok(mut set) = s.try_borrow_mut() {
+                    set.remove(&raw);
+                }
+            });
+            let _ = RemoveWindowSubclass(hwnd, Some(clip_gpui_subclass_proc), CLIP_SUBCLASS_ID);
+        }
+        WM_CLIP_BEGIN_NATIVE_DRAG => {
+            let item_id = PENDING_NATIVE_DRAG_ITEM_ID.swap(0, Ordering::AcqRel);
+            if item_id != 0 {
+                let btn_down = is_primary_mouse_button_down();
+                let _ = ReleaseCapture();
+                let cb = NATIVE_DRAG_SINK.with(|c| c.borrow().clone());
+                if let Some(f) = cb {
+                    f(hwnd, item_id, btn_down);
+                }
+                emit_local(LocalWin32Event::PointerGrabCancel);
+            }
+            return LRESULT(0);
+        }
+        WM_CLIP_BEGIN_PIN_DRAG => {
+            let item_id = PENDING_PIN_DRAG_ITEM_ID.swap(0, Ordering::AcqRel);
+            let trigger_kind = PENDING_PIN_DRAG_TRIGGER.swap(0, Ordering::AcqRel);
+            if item_id != 0 && trigger_kind != 0 {
+                let btn_down = is_pin_drag_button_down(trigger_kind);
+                let _ = ReleaseCapture();
+                let cb = PIN_DRAG_SINK.with(|c| c.borrow().clone());
+                if let Some(f) = cb {
+                    f(hwnd, item_id, trigger_kind, btn_down);
+                }
+                emit_local(LocalWin32Event::PointerGrabCancel);
+            }
+            return LRESULT(0);
+        }
+        WM_CLIP_ESCAPE_FALLBACK => {
+            ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
+            if !ESCAPE_HANDLED_BY_GPUI.swap(false, Ordering::AcqRel)
+                && is_window_visible(hwnd)
+                && !reconcile_ime_composing_state(hwnd)
+            {
+                let cb = ESCAPE_FALLBACK_SINK.with(|c| c.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                } else {
+                    force_hide_hwnd(hwnd, false);
+                    emit_host("hideWindow", json!({ "showEpoch": current_show_epoch() }));
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_CLIP_GROUP_NAV_FALLBACK => {
+            let seq = (lparam.0 as usize) as u64;
+            let (step, is_bare_arrow) = unpack_group_nav_wparam(wparam.0);
+            if seq > GROUP_NAV_HANDLED_SEQ.load(Ordering::Acquire)
+                && is_window_visible(hwnd)
+                && !reconcile_ime_composing_state(hwnd)
+            {
+                GROUP_NAV_HANDLED_SEQ.fetch_max(seq, Ordering::AcqRel);
+                emit_local(LocalWin32Event::GroupNavFallback {
+                    step,
+                    is_bare_arrow,
+                });
+            }
+            return LRESULT(0);
+        }
+        WM_CLIP_ENTER_FALLBACK => {
+            ENTER_FALLBACK_POSTED.store(false, Ordering::Release);
+            let handled = ENTER_HANDLED_BY_GPUI.swap(false, Ordering::AcqRel);
+            let shift = ENTER_FALLBACK_SHIFT.swap(false, Ordering::AcqRel);
+            if !handled && is_window_visible(hwnd) && !reconcile_ime_composing_state(hwnd) {
+                emit_local(LocalWin32Event::EnterFallback { shift });
+            }
+            return LRESULT(0);
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let vk = (wparam.0 & 0xFFFF) as u16;
+            let ime_composing = if vk == VK_PROCESSKEY_CODE {
+                is_ime_composing()
+            } else {
+                reconcile_ime_composing_state(hwnd)
+            };
+            if is_window_visible(hwnd) && !ime_composing {
+                let is_mod_down = |mod_vk: i32| -> bool {
+                    ((GetKeyState(mod_vk) as u16) & 0x8000) != 0
+                        || ((GetAsyncKeyState(mod_vk) as u16) & 0x8000) != 0
+                };
+                let ctrl = is_mod_down(VK_CONTROL.0 as i32);
+                let alt = is_mod_down(VK_MENU.0 as i32)
+                    || msg == WM_SYSKEYDOWN
+                    || ((lparam.0 as usize) & 0x2000_0000) != 0;
+                let shift = is_mod_down(VK_SHIFT.0 as i32);
+                let win_down = is_mod_down(VK_LWIN.0 as i32) || is_mod_down(VK_RWIN.0 as i32);
+                if ctrl
+                    && !alt
+                    && !shift
+                    && !win_down
+                    && vk == 0x5A
+                    && UNDO_TOAST_ACTIVE.load(Ordering::Acquire)
+                {
+                    emit_local(LocalWin32Event::KeyCommand {
+                        key: "UndoTrash",
+                        digit: 0,
+                        alt: false,
+                        ctrl: true,
+                        shift: false,
+                    });
+                    return LRESULT(0);
+                }
+                if let Some((cmd_key, digit)) =
+                    resolve_win32_shortcut_command(vk, ctrl, alt, shift, win_down)
+                {
+                    emit_local(LocalWin32Event::KeyCommand {
+                        key: cmd_key,
+                        digit,
+                        alt,
+                        ctrl,
+                        shift,
+                    });
+                    return LRESULT(0);
+                }
+                if let Some((step, is_bare_arrow)) =
+                    resolve_win32_group_nav_command(vk, ctrl, alt, shift, win_down)
+                {
+                    let seq = GROUP_NAV_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+                    let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    if GROUP_NAV_HANDLED_SEQ.load(Ordering::Acquire) < seq
+                        && is_window_visible(hwnd)
+                        && !reconcile_ime_composing_state(hwnd)
+                    {
+                        let _ = PostMessageW(
+                            hwnd,
+                            WM_CLIP_GROUP_NAV_FALLBACK,
+                            WPARAM(pack_group_nav_wparam(step, is_bare_arrow)),
+                            LPARAM((seq as usize) as isize),
+                        );
+                    }
+                    if msg == WM_SYSKEYDOWN && alt && !ctrl {
+                        return LRESULT(0);
+                    }
+                    return res;
+                }
+                if msg == WM_KEYDOWN {
+                    if let Some(shift_for_enter) =
+                        resolve_win32_enter_fallback_key(vk, ctrl, alt, shift, win_down)
+                    {
+                        ENTER_HANDLED_BY_GPUI.store(false, Ordering::Release);
+                        let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                        if !ENTER_HANDLED_BY_GPUI.load(Ordering::Acquire)
+                            && is_window_visible(hwnd)
+                            && !reconcile_ime_composing_state(hwnd)
+                        {
+                            ENTER_FALLBACK_SHIFT.store(shift_for_enter, Ordering::Release);
+                            if !ENTER_FALLBACK_POSTED.swap(true, Ordering::AcqRel)
+                                && PostMessageW(hwnd, WM_CLIP_ENTER_FALLBACK, WPARAM(0), LPARAM(0))
+                                    .is_err()
+                            {
+                                ENTER_FALLBACK_POSTED.store(false, Ordering::Release);
+                            }
+                        }
+                        return res;
+                    }
+                }
+                if msg == WM_KEYDOWN && wparam.0 == VK_ESCAPE.0 as usize {
+                    ESCAPE_HANDLED_BY_GPUI.store(false, Ordering::Release);
+                    let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    if !ESCAPE_HANDLED_BY_GPUI.load(Ordering::Acquire)
+                        && is_window_visible(hwnd)
+                        && !reconcile_ime_composing_state(hwnd)
+                        && !ESCAPE_FALLBACK_POSTED.swap(true, Ordering::AcqRel)
+                        && PostMessageW(hwnd, WM_CLIP_ESCAPE_FALLBACK, WPARAM(0), LPARAM(0))
+                            .is_err()
+                    {
+                        ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
+                    }
+                    return res;
+                }
+            }
+        }
+        WM_QUERYENDSESSION => {
+            CLIP_OS_SHUTDOWN_IN_PROGRESS.store(true, Ordering::Release);
+            return LRESULT(1);
+        }
+        WM_ENDSESSION => {
+            let ending = wparam.0 != 0;
+            CLIP_OS_SHUTDOWN_IN_PROGRESS.store(ending, Ordering::Release);
+            if ending {
+                force_hide_hwnd(hwnd, false);
+            }
+            emit_host("osEndSession", json!({ "ending": ending }));
+            return LRESULT(0);
+        }
+        WM_CLOSE => {
+            if CLIP_OS_SHUTDOWN_IN_PROGRESS.load(Ordering::Acquire) {
+                force_hide_hwnd(hwnd, false);
+                emit_host("osEndSession", json!({ "ending": true }));
+                return LRESULT(0);
+            }
+            let cb = CLOSE_REQUEST_SINK.with(|c| c.borrow().clone());
+            if let Some(f) = cb {
+                f();
+            } else {
+                force_hide_hwnd(hwnd, false);
+                emit_host("hideWindow", json!({ "showEpoch": current_show_epoch() }));
+            }
+            return LRESULT(0);
+        }
+        WM_GETMINMAXINFO => {
+            if lparam.0 != 0 {
+                let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+                let dpi = GetDpiForWindow(hwnd).max(96) as f32;
+                let scale = dpi / 96.0;
+                mmi.ptMinTrackSize.x = (MIN_WINDOW_WIDTH_DIP as f32 * scale).round() as i32;
+                mmi.ptMinTrackSize.y = (MIN_WINDOW_HEIGHT_DIP as f32 * scale).round() as i32;
+                if let Some(mi) = query_monitor_info(hwnd) {
+                    mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                    mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                    mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                    mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+                }
+                return LRESULT(0);
+            }
+        }
+        WM_STYLECHANGING => {
+            if lparam.0 != 0 {
+                let ss = &mut *(lparam.0 as *mut STYLESTRUCT);
+                if wparam.0 as i32 == GWL_STYLE.0 {
+                    ss.styleNew = strip_frameless_caption_style(ss.styleNew);
+                } else if wparam.0 as i32 == GWL_EXSTYLE.0 {
+                    ss.styleNew = strip_frameless_ex_style(ss.styleNew);
+                }
+            }
+        }
+        WM_NCCALCSIZE => {
+            if wparam.0 != 0 && lparam.0 != 0 && IsZoomed(hwnd).as_bool() {
+                if let Some(mi) = query_monitor_info(hwnd) {
+                    let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                    params.rgrc[0] = mi.rcWork;
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_NCACTIVATE => {
+            if !IsIconic(hwnd).as_bool() {
+                return DefSubclassProc(hwnd, msg, wparam, LPARAM(-1));
+            }
+        }
+        WM_NCPAINT => {
+            if !should_use_win11_hardware_corners() || CLIP_USING_WIN10_RGN.load(Ordering::Acquire)
+            {
+                return LRESULT(0);
+            }
+            let mut nc_enabled = BOOL(1);
+            let dwm_query_ok = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_ENABLED,
+                &mut nc_enabled as *mut _ as *mut c_void,
+                std::mem::size_of::<BOOL>() as u32,
+            )
+            .is_ok();
+            if !dwm_query_ok || !nc_enabled.as_bool() {
+                return LRESULT(0);
+            }
+        }
+        WM_ERASEBKGND => {
+            if wparam.0 != 0 {
+                let hdc = HDC(wparam.0 as *mut c_void);
+                let mut rc = RECT::default();
+                if GetClientRect(hwnd, &mut rc).is_ok() {
+                    let dark = CLIP_LAST_DARK.load(Ordering::Acquire);
+                    let hc = tools3000_win32_shell::runtime_capabilities().high_contrast;
+                    let brush = CreateSolidBrush(COLORREF(
+                        theme_background_colorref_for_contrast(dark, hc),
+                    ));
+                    if !brush.0.is_null() {
+                        let _ = FillRect(hdc, &rc, brush);
+                        let _ = DeleteObject(brush);
+                    }
+                }
+            }
+            return LRESULT(1);
+        }
+        WM_DWMCOMPOSITIONCHANGED => {
+            let caps = tools3000_win32_shell::refresh_runtime_capabilities();
+            let prev_rev = CLIP_LAST_CAPS_REVISION.swap(caps.revision, Ordering::AcqRel);
+            let dark = CLIP_LAST_DARK.load(Ordering::Acquire);
+            let maxd = IsZoomed(hwnd).as_bool();
+            apply_popup_chrome(hwnd, dark, 12, maxd);
+            if should_notify_capabilities_refresh(prev_rev, caps.revision) {
+                emit_local(LocalWin32Event::SystemCapabilitiesChanged);
+            }
+        }
+        WM_SETTINGCHANGE | WM_THEMECHANGED_MSG | WM_SYSCOLORCHANGE_MSG => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            let caps = tools3000_win32_shell::refresh_runtime_capabilities();
+            let prev_rev = CLIP_LAST_CAPS_REVISION.swap(caps.revision, Ordering::AcqRel);
+            if should_notify_capabilities_refresh(prev_rev, caps.revision) {
+                let dark = CLIP_LAST_DARK.load(Ordering::Acquire);
+                let maxd = IsZoomed(hwnd).as_bool();
+                apply_popup_chrome(hwnd, dark, 12, maxd);
+                emit_local(LocalWin32Event::SystemCapabilitiesChanged);
+            }
+            return res;
+        }
+        WM_SIZE => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            let maxd = IsZoomed(hwnd).as_bool();
+            let prev_maxd = CLIP_LAST_MAXIMIZED.swap(maxd, Ordering::AcqRel);
+            if maxd != prev_maxd {
+                let dark = CLIP_LAST_DARK.load(Ordering::Acquire);
+                apply_popup_chrome(hwnd, dark, 12, maxd);
+                emit_local(LocalWin32Event::MaximizedChanged(maxd));
+                emit_host("maximizeChanged", json!({ "maximized": maxd }));
+            } else if !maxd
+                && wparam.0 != SIZE_MINIMIZED as usize
+                && CLIP_USING_WIN10_RGN.load(Ordering::Acquire)
+            {
+                let w = (lparam.0 & 0xFFFF) as i32;
+                let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+                if w > 0 && h > 0 {
+                    apply_win10_round_region(hwnd, 12);
+                }
+            }
+            return res;
+        }
+        WM_MOUSEACTIVATE => {
+            if CLIP_NO_ACTIVATE_MODE.load(Ordering::Acquire) {
+                return LRESULT(MA_NOACTIVATE as isize);
+            }
+        }
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+        }
+        WM_HELP => return LRESULT(0),
+        WM_MENUCHAR => return LRESULT(((MNC_CLOSE as usize) << 16) as isize),
+        WM_IME_STARTCOMPOSITION_MSG => {
+            CLIP_IME_COMPOSING.store(true, Ordering::Release);
+            emit_local(LocalWin32Event::ImeChanged(true));
+        }
+        WM_IME_ENDCOMPOSITION_MSG => {
+            CLIP_IME_COMPOSING.store(false, Ordering::Release);
+            emit_local(LocalWin32Event::ImeChanged(false));
+        }
+        WM_ACTIVATE => {
+            let state = (wparam.0 & 0xFFFF) as u32;
+            let active = state != WA_INACTIVE;
+            let no_activate = CLIP_NO_ACTIVATE_MODE.load(Ordering::Acquire);
+            if active {
+                if should_emit_window_activated(active, no_activate) {
+                    emit_local(LocalWin32Event::FocusChanged(true));
+                    emit_host("windowActivated", json!({}));
+                }
+            } else {
+                emit_local(LocalWin32Event::FocusChanged(false));
+                if CLIP_IME_COMPOSING.swap(false, Ordering::AcqRel) {
+                    emit_local(LocalWin32Event::ImeChanged(false));
+                }
+                if should_emit_window_deactivated(
+                    false,
+                    CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire),
+                ) {
+                    emit_host(
+                        "windowDeactivated",
+                        json!({ "showEpoch": current_show_epoch() }),
+                    );
+                }
+            }
+        }
+        WM_ENTERSIZEMOVE => {
+            CLIP_IN_SIZE_MOVE.store(true, Ordering::Release);
+            emit_host("sizeMoveBegin", json!({}));
+        }
+        WM_EXITSIZEMOVE => {
+            CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
+            let mut rc = RECT::default();
+            if GetWindowRect(hwnd, &mut rc).is_ok() {
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                let maxd = IsZoomed(hwnd).as_bool();
+                let dark = CLIP_LAST_DARK.load(Ordering::Acquire);
+                apply_popup_chrome(hwnd, dark, 12, maxd);
+                emit_host(
+                    "boundsChanged",
+                    json!({
+                        "left": rc.left,
+                        "top": rc.top,
+                        "right": rc.right,
+                        "bottom": rc.bottom,
+                        "dpi": dpi,
+                        "maximized": maxd,
+                    }),
+                );
+            }
+            emit_local(LocalWin32Event::PointerGrabCancel);
+        }
+        WM_DPICHANGED => {
+            let dpi = ((wparam.0 & 0xFFFF) as u32).max(96);
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            let dark = CLIP_LAST_DARK.load(Ordering::Acquire);
+            let maxd = IsZoomed(hwnd).as_bool();
+            apply_popup_chrome(hwnd, dark, 12, maxd);
+            emit_local(LocalWin32Event::DpiChanged(dpi));
+            emit_host("dpiChanged", json!({ "dpi": dpi }));
+            return res;
+        }
+        _ => {}
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}

@@ -95,8 +95,6 @@ const FORBIDDEN_HOST_CRATES = [
   'tools3000_window_kit',
   'viewer',
   'tools3000_viewer',
-  'clipboard_ui',
-  'tools3000_clipboard_ui',
   'cli',
   'tools3000_cli',
 ];
@@ -106,7 +104,6 @@ const FORBIDDEN_HOST_PATH_SEGMENTS = new Set([
   'ui_gpui',
   'window_kit',
   'viewer',
-  'clipboard_ui',
   'cli',
 ]);
 
@@ -156,7 +153,6 @@ const LEGACY_LINE_CEILINGS = {
   'src/viewer/src/renderer.rs': 5450,
   'src/viewer/src/app.rs': 5100,
   'src/window_kit/src/features/layout_editor.rs': 4950,
-  'src/clipboard_ui/src/ui_runtime.rs': 4650,
   'src/viewer/src/i18n.rs': 4100,
   'src/window_kit/src/ui_slint/mod.rs': 3600,
   'src/ui_shared/todo_engine/src/import_export.rs': 3500,

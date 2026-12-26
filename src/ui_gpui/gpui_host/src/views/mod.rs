@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod micro_guide;
 pub mod quicklook;
 pub mod search;

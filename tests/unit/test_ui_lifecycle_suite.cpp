@@ -31,7 +31,7 @@
 #include "ui/KeyboardPipeline.h"
 #include "ui/IClipboardPopupHost.h"
 #include "ui/ClipboardPopupPolicy.h"
-#include "ui/ClipboardUiFfi.h"
+#include "ui/SlintClipboardWindow.h"
 #include "clipboard/ClipboardManager.h"
 #include "keyboard_remapper/KeyboardRemapper.h"
 #include "keyboard_remapper/MouseRemapper.h"

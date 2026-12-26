@@ -49,6 +49,9 @@ std::wstring queryCurrentProcessUserSidString() noexcept;
 /// 纯策略判定：向 GPUI 宿主发送该命令前是否需提前调用 AllowSetForegroundWindow(hostPid)。
 bool shouldGrantForegroundForHostCommand(std::string_view method) noexcept;
 
+/// 纯策略判定（含载荷感知）：无焦点呼出（如剪贴板 preserveFocus=true 的 show）绝不授权抢焦。
+bool shouldGrantForegroundForHostCommandPayload(std::string_view method, const json& payload) noexcept;
+
 /// 纯策略判定：向 GPUI 宿主推送该事件前是否需提前调用 AllowSetForegroundWindow(hostPid)。
 bool shouldGrantForegroundForHostEvent(std::string_view method) noexcept;
 
@@ -65,6 +68,9 @@ public:
     using ReadyCallback = std::function<void(const json& hostInfo)>;
 
     static NativeUiHostClient& gpuiInstance();
+
+    /// 独立剪贴板角色 Multi-Call 宿主单例（Tools3000_GpuiHost.exe --role clipboard，独立管道，不注册全局事件推送）
+    static NativeUiHostClient& clipboardInstance();
 
     static std::filesystem::path resolveHostExePath(const wchar_t* exeName = L"Tools3000_GpuiHost.exe");
     static bool isGpuiHostAvailable();
@@ -112,11 +118,13 @@ private:
     explicit NativeUiHostClient(std::wstring exeName = L"Tools3000_GpuiHost.exe",
                                 std::wstring pipeTag = L"Tools3000_GpuiHost",
                                 std::string eventPusherName = "gpui_ui_host",
-                                bool registerGlobalEventPusher = true)
+                                bool registerGlobalEventPusher = true,
+                                std::wstring extraArgs = {})
         : m_exeName(std::move(exeName)),
           m_pipeTag(std::move(pipeTag)),
           m_eventPusherName(std::move(eventPusherName)),
-          m_registerGlobalEventPusher(registerGlobalEventPusher) {}
+          m_registerGlobalEventPusher(registerGlobalEventPusher),
+          m_extraArgs(std::move(extraArgs)) {}
     ~NativeUiHostClient();
     NativeUiHostClient(const NativeUiHostClient&) = delete;
     NativeUiHostClient& operator=(const NativeUiHostClient&) = delete;
@@ -125,6 +133,7 @@ private:
     std::wstring m_pipeTag;
     std::string m_eventPusherName;
     bool m_registerGlobalEventPusher = true;
+    std::wstring m_extraArgs;
 
     struct OutboundItem {
         std::string payload;

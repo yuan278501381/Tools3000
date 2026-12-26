@@ -1479,4 +1479,68 @@ NativeDragOutcome startNativeDragForItem(uint64_t itemId, HWND sourceClipboardHw
     return outcome;
 }
 
+NativeDragOutcome executeSmartDropPasteForItem(
+    uint64_t itemId,
+    POINT dropPt,
+    HWND sourceClipboardHwnd) {
+    NativeDragOutcome outcome{};
+    outcome.dropScreenPt = dropPt;
+    if (itemId == 0) {
+        return outcome;
+    }
+
+    bool inClientArea = false;
+    TerminalPasteKind terminalKind = TerminalPasteKind::NotTerminal;
+    bool isMultiProcessWebHost = false;
+    bool preserveActiveInlineEdit = false;
+    bool hitNativeNonOleEdit = false;
+    HWND targetRoot = resolveSafeExternalDropTarget(
+        dropPt,
+        sourceClipboardHwnd,
+        inClientArea,
+        terminalKind,
+        isMultiProcessWebHost,
+        preserveActiveInlineEdit,
+        hitNativeNonOleEdit);
+    outcome.targetRootHwnd = targetRoot;
+
+    if (!targetRoot || !inClientArea) {
+        outcome.status = NativeDragStatus::Cancelled;
+        return outcome;
+    }
+
+    const auto settings = ClipboardManager::instance().getSettings();
+    const bool forcePlainText =
+        settings.plainTextByDefault ||
+        preserveActiveInlineEdit ||
+        (terminalKind != TerminalPasteKind::NotTerminal);
+    const bool written = ClipboardManager::instance().activateItem(
+        itemId,
+        forcePlainText,
+        /*autoPaste=*/false,
+        nullptr);
+    if (!written) {
+        outcome.status = NativeDragStatus::FailedOrSkipped;
+        return outcome;
+    }
+
+    LOG_INFO(
+        "ClipboardNativeDrag: executeSmartDropPasteForItem at ({}, {}) for item {} (termKind={}, webHost={}, inlineEdit={})",
+        dropPt.x,
+        dropPt.y,
+        itemId,
+        static_cast<unsigned>(terminalKind),
+        isMultiProcessWebHost,
+        preserveActiveInlineEdit);
+    dispatchSmartDropPasteAsync(
+        targetRoot,
+        dropPt,
+        sourceClipboardHwnd,
+        terminalKind,
+        isMultiProcessWebHost,
+        preserveActiveInlineEdit);
+    outcome.status = NativeDragStatus::DroppedBySmartPaste;
+    return outcome;
+}
+
 }  // namespace tools3000::clipboard
