@@ -2009,5 +2009,9 @@
   "Zoom Out": "Alejar",
   "Reset Zoom (100%)": "Restablecer zoom (100%)",
   "Zoom In": "Acercar",
-  "Fit to Window": "Ajustar a la ventana"
+  "Fit to Window": "Ajustar a la ventana",
+  "Cloud-Only File (Not Downloaded Locally)": "Archivo solo en la nube (no descargado localmente)",
+  "This file is currently stored online-only (OneDrive / iCloud). Content reading was skipped to avoid triggering an automatic download. Press Enter to download and open it with the default app.": "Este archivo está almacenado solo en línea (OneDrive / iCloud). Se omitió la lectura del contenido para evitar descargas automáticas. Pulsa Enter para descargarlo y abrirlo con la aplicación predeterminada.",
+  "Network Path Unreachable or Timed Out": "Ruta de red inaccesible o tiempo agotado",
+  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "El recurso compartido de red está sin conexión o agotó el tiempo de espera. El disyuntor de seguridad detuvo la lectura para mantener QuickLook ágil. Comprueba tu red e inténtalo de nuevo."
 }

@@ -15,8 +15,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 #[cfg(not(test))]
-use std::sync::{OnceLock, RwLock};
+use std::sync::RwLock;
 
 use gpui_kit::{Div, SharedString, Styled, TextAlign};
 use tools3000_design_tokens::{is_rtl_locale, resolve_locale_with_hint};
@@ -188,13 +189,157 @@ pub fn current_settings_i18n() -> SettingsI18n {
     })
 }
 
-/// 按字典键 4 级查表并返回 `SharedString`（`custom_overrides -> active_locale -> en -> key`）
-pub fn t(key: &str) -> SharedString {
-    t_str(key).into()
+/// 伪本地化膨胀实验室常量（`TOOLS3000_PSEUDO_LOCALE=1` 激活，100% 零 Emoji）
+const PSEUDO_PREFIX: &str = "[!! ";
+const PSEUDO_SUFFIX: &str = " !!]";
+const PSEUDO_PAD_CHAR: char = '·';
+const PSEUDO_EXPANSION_RATIO: f32 = 0.45;
+const PSEUDO_MIN_PAD_UNITS: usize = 3;
+const PSEUDO_PAD_GROUP_SIZE: usize = 6;
+const PSEUDO_PLACEHOLDER_VISUAL_UNITS: usize = 4;
+
+/// 零开销短路检测是否启用 `TOOLS3000_PSEUDO_LOCALE=1` 伪本地化膨胀实验室（默认 `false`，正常运行时仅 1 条分支）
+#[inline]
+pub fn is_pseudo_locale_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("TOOLS3000_PSEUDO_LOCALE")
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false)
+    })
 }
 
-/// 按字典键 4 级查表并返回 `String`
-pub fn t_str(key: &str) -> String {
+/// 扫描并匹配动态占位符（`{{param}}`、`{0}`、`{name}`）的结束字节偏移，确保伪本地化绝不破坏插值替换
+fn find_placeholder_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start).copied() != Some(b'{') {
+        return None;
+    }
+    // 1. 双花括号命名占位符：{{param}}
+    if bytes.get(start + 1).copied() == Some(b'{') {
+        let mut i = start + 2;
+        let mut has_non_ws = false;
+        while i + 1 < bytes.len() {
+            let b = bytes[i];
+            if b == b'}' && bytes[i + 1] == b'}' {
+                return if has_non_ws { Some(i + 2) } else { None };
+            }
+            if matches!(b, b'{' | b'}' | b'\r' | b'\n') {
+                return None;
+            }
+            if !b.is_ascii_whitespace() {
+                has_non_ws = true;
+            }
+            i += 1;
+        }
+        return None;
+    }
+    // 2. 单花括号位置/命名占位符：{0} / {1} / {name}
+    let mut i = start + 1;
+    let mut len = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'}' {
+            return if len > 0 { Some(i + 1) } else { None };
+        }
+        if !(b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return None;
+        }
+        len += 1;
+        i += 1;
+    }
+    None
+}
+
+#[inline]
+fn char_visual_units(ch: char) -> usize {
+    if ch.is_control() {
+        return 0;
+    }
+    let cp = ch as u32;
+    let is_wide = matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2E80..=0x9FFF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+    );
+    if is_wide { 2 } else { 1 }
+}
+
+/// 纯函数：对非空文案施加约 45% 视觉宽度安全膨胀并包裹 `[!! ... ····· !!]` 截断探测边界。
+///
+/// 铁律保障：
+///   - 空串与纯空白原样返回；已包裹文案幂等返回防双层套娃；
+///   - 严格跳过并原样保护所有动态占位符（`{{param}}`、`{0}`、`{1}`、`{name}`），绝不破坏插值替换；
+///   - 100% 零 Unicode Emoji，且极短词（如 `"OK"`）亦保证清晰可见膨胀。
+pub fn pseudo_localize_text(input: &str) -> String {
+    if input.is_empty() || input.trim().is_empty() {
+        return input.to_string();
+    }
+    if input.starts_with(PSEUDO_PREFIX) && input.ends_with(PSEUDO_SUFFIX) {
+        return input.to_string();
+    }
+
+    let bytes = input.as_bytes();
+    let mut body = String::with_capacity(input.len());
+    let mut visual_units: usize = 0;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            if let Some(end) = find_placeholder_end(bytes, i) {
+                body.push_str(&input[i..end]);
+                visual_units += PSEUDO_PLACEHOLDER_VISUAL_UNITS;
+                i = end;
+                continue;
+            }
+        }
+        if let Some(ch) = input[i..].chars().next() {
+            body.push(ch);
+            visual_units += char_visual_units(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    let pad_dots = ((visual_units as f32) * PSEUDO_EXPANSION_RATIO)
+        .ceil()
+        .max(PSEUDO_MIN_PAD_UNITS as f32) as usize;
+
+    let mut out = String::with_capacity(
+        PSEUDO_PREFIX.len() + body.len() + 1 + pad_dots * 3 + PSEUDO_SUFFIX.len(),
+    );
+    out.push_str(PSEUDO_PREFIX);
+    out.push_str(&body);
+    out.push(' ');
+    for idx in 0..pad_dots {
+        if idx > 0 && idx % PSEUDO_PAD_GROUP_SIZE == 0 {
+            out.push(' ');
+        }
+        out.push(PSEUDO_PAD_CHAR);
+    }
+    out.push_str(PSEUDO_SUFFIX);
+    out
+}
+
+#[inline]
+fn maybe_pseudo_localize(text: String) -> String {
+    if is_pseudo_locale_enabled() {
+        pseudo_localize_text(&text)
+    } else {
+        text
+    }
+}
+
+fn raw_t_str(key: &str) -> String {
     if key.is_empty() {
         return String::new();
     }
@@ -216,6 +361,16 @@ pub fn t_str(key: &str) -> String {
     })
 }
 
+/// 按字典键 4 级查表并返回 `SharedString`（`custom_overrides -> active_locale -> en -> key`）
+pub fn t(key: &str) -> SharedString {
+    t_str(key).into()
+}
+
+/// 按字典键 4 级查表并返回 `String`
+pub fn t_str(key: &str) -> String {
+    maybe_pseudo_localize(raw_t_str(key))
+}
+
 /// 按字典键查表并带参数插值（在 RTL 模式下自动对路径/快捷键/数字/拉丁技术令牌施加 LRI..PDI 隔离）
 pub fn tf(key: &str, args: &[(&str, &str)]) -> SharedString {
     tf_str(key, args).into()
@@ -223,25 +378,9 @@ pub fn tf(key: &str, args: &[(&str, &str)]) -> SharedString {
 
 /// 按字典键查表并带参数插值返回 `String`
 pub fn tf_str(key: &str, args: &[(&str, &str)]) -> String {
-    let (tmpl, rtl) = with_runtime_read(|rt| {
-        let raw = if let Some(ov) = rt.custom_overrides.get(key).filter(|s| !s.is_empty()) {
-            ov.clone()
-        } else {
-            let hit = lookup_builtin(&rt.resolved_code, key);
-            if !hit.is_empty() {
-                hit.to_string()
-            } else {
-                let en = lookup_builtin("en", key);
-                if !en.is_empty() {
-                    en.to_string()
-                } else {
-                    key.to_string()
-                }
-            }
-        };
-        (raw, rt.is_rtl)
-    });
-    format_interpolated(&tmpl, args, rtl)
+    let rtl = is_rtl();
+    let tmpl = raw_t_str(key);
+    maybe_pseudo_localize(format_interpolated(&tmpl, args, rtl))
 }
 
 /// 按 key 优先查 16 语种词典，未命中时按当前语种智能回退至中文或英文
@@ -250,7 +389,7 @@ pub fn t_or(key: &str, fallback_zh: &str, fallback_en: &str) -> SharedString {
 }
 
 pub fn t_or_str(key: &str, fallback_zh: &str, fallback_en: &str) -> String {
-    with_runtime_read(|rt| {
+    let raw = with_runtime_read(|rt| {
         if !key.is_empty() {
             if let Some(ov) = rt.custom_overrides.get(key) {
                 if !ov.is_empty() {
@@ -290,7 +429,8 @@ pub fn t_or_str(key: &str, fallback_zh: &str, fallback_en: &str) -> String {
             return fallback_en.to_string();
         }
         fallback_zh.to_string()
-    })
+    });
+    maybe_pseudo_localize(raw)
 }
 
 /// 通过唯一事实源中文原文 O(log N) 反查官方 Key 并输出当前活跃 16 语种/自定义包译文
@@ -299,10 +439,12 @@ pub fn tr_zh(zh: &str) -> SharedString {
 }
 
 pub fn tr_zh_str(zh: &str) -> String {
-    if let Some(key) = lookup_key_by_zh(zh) {
-        return t_str(key);
-    }
-    zh.to_string()
+    let raw = if let Some(key) = lookup_key_by_zh(zh) {
+        raw_t_str(key)
+    } else {
+        zh.to_string()
+    };
+    maybe_pseudo_localize(raw)
 }
 
 /// 通过唯一事实源中文模板（使用 `{{var}}` 命名占位符）反查官方 Key，
@@ -314,11 +456,11 @@ pub fn tr_zh_fmt(zh_template: &str, args: &[(&str, &str)]) -> SharedString {
 pub fn tr_zh_fmt_str(zh_template: &str, args: &[(&str, &str)]) -> String {
     let rtl = is_rtl();
     let tmpl = if let Some(key) = lookup_key_by_zh(zh_template) {
-        t_str(key)
+        raw_t_str(key)
     } else {
         zh_template.to_string()
     };
-    format_interpolated(&tmpl, args, rtl)
+    maybe_pseudo_localize(format_interpolated(&tmpl, args, rtl))
 }
 
 /// 在 RTL 模式下为路径、快捷键、版本号、进程名、URL 等技术令牌施加 UAX #9 LRI..PDI 隔离
@@ -512,5 +654,71 @@ mod tests {
             }
         }
         set_locale_state("zh-CN", None, None, Some(""), Some(HashMap::new()));
+    }
+
+    #[test]
+    fn pseudo_localize_text_preserves_placeholders_expands_safely_and_forbids_emoji() {
+        let is_emoji_codepoint = |c: char| -> bool {
+            let cp = c as u32;
+            matches!(
+                cp,
+                0x1F300..=0x1FAFF
+                    | 0x2600..=0x27BF
+                    | 0xFE0F
+                    | 0x200D
+                    | 0x1F1E6..=0x1F1FF
+            )
+        };
+
+        // 1. 空串与纯空白边界原样返回
+        assert_eq!(pseudo_localize_text(""), "");
+        assert_eq!(pseudo_localize_text("   "), "   ");
+
+        // 2. 极短词可见膨胀且边界清晰
+        let ok_pseudo = pseudo_localize_text("OK");
+        assert!(ok_pseudo.starts_with("[!! "));
+        assert!(ok_pseudo.ends_with(" !!]"));
+        assert!(ok_pseudo.contains("OK"));
+        assert!(ok_pseudo.chars().filter(|&c| c == '·').count() >= PSEUDO_MIN_PAD_UNITS);
+        assert!(!ok_pseudo.chars().any(is_emoji_codepoint));
+
+        // 3. 占位符保护（{{v1}} / {{name}} / {0} / {1}）且插值替换 100% 正常工作
+        let build_tmpl = pseudo_localize_text("Build {{v1}}");
+        assert!(build_tmpl.contains("{{v1}}"));
+        let build_done = format_interpolated(&build_tmpl, &[("v1", "22631")], false);
+        assert!(build_done.starts_with("[!! "));
+        assert!(build_done.ends_with(" !!]"));
+        assert!(build_done.contains("Build 22631"));
+        assert!(!build_done.contains("{{v1}}"));
+
+        let zh_named = pseudo_localize_text("常用搜索 · {{name}}");
+        assert!(zh_named.contains("{{name}}"));
+        let zh_named_done = format_interpolated(&zh_named, &[("name", "Docs")], false);
+        assert!(zh_named_done.contains("常用搜索 · Docs"));
+        assert!(!zh_named_done.contains("{{name}}"));
+
+        let indexed = pseudo_localize_text("Item {0} of {1}");
+        assert!(indexed.contains("{0}") && indexed.contains("{1}"));
+        let indexed_done =
+            format_interpolated(&indexed, &[("a", "3"), ("b", "10")], false);
+        assert!(indexed_done.contains("Item 3 of 10"));
+        assert!(!indexed_done.contains("{0}") && !indexed_done.contains("{1}"));
+
+        // 4. 长句按视觉长度增加约 40%~50% 安全填充（40 列 -> 18 个填充点 = 45%）
+        let long_en = "Search settings, modules, or shortcuts..";
+        let long_pseudo = pseudo_localize_text(long_en);
+        let dot_count = long_pseudo.chars().filter(|&c| c == '·').count();
+        let ratio = dot_count as f32 / long_en.chars().count() as f32;
+        assert!(
+            (0.40..=0.50).contains(&ratio),
+            "expected 40%~50% pad ratio for long string, got {ratio:.2} ({dot_count} dots)"
+        );
+        assert!(!long_pseudo.chars().any(is_emoji_codepoint));
+
+        // 5. 幂等防双层套娃 & 孤立花括号不 panic
+        assert_eq!(pseudo_localize_text(&ok_pseudo), ok_pseudo);
+        let broken_brace = pseudo_localize_text("Config {unclosed");
+        assert!(broken_brace.contains("Config {unclosed"));
+        assert!(broken_brace.starts_with("[!! ") && broken_brace.ends_with(" !!]"));
     }
 }

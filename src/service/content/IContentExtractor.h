@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../../common/SafePathProbe.h"
+
 #include <array>
 #include <cstdint>
 #include <cwctype>
@@ -14,14 +16,12 @@ namespace tools3000::service::content {
 using CancellationCheck = std::function<bool()>;
 
 // Windows 10/11 云占位文件（OneDrive 按需文件 / iCloud / 企业网盘）属性掩码：
-// 全文搜索必须零水合跳过，严禁触发云端强制回源下载导致卡死。
+// 直接复用 common/SafePathProbe.h 单一事实源，全文搜索必须零水合跳过，严禁触发云端强制回源下载导致卡死。
 constexpr uint32_t kCloudPlaceholderFileAttributes =
-    0x00001000u /* FILE_ATTRIBUTE_OFFLINE */ |
-    0x00040000u /* FILE_ATTRIBUTE_RECALL_ON_OPEN */ |
-    0x00400000u /* FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS */;
+    static_cast<uint32_t>(tools3000::common::safe_path::kCloudPlaceholderAttrMask);
 
 inline bool isCloudPlaceholderAttributes(uint32_t attrs) noexcept {
-    return (attrs & kCloudPlaceholderFileAttributes) != 0;
+    return tools3000::common::safe_path::isCloudPlaceholderAttributes(static_cast<DWORD>(attrs));
 }
 
 // ── 扩展名分类单一事实源（SSOT）───────────────────────────────────────────────

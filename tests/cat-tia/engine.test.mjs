@@ -29,11 +29,18 @@ import {
 import { ReceiptCacheStore } from '../../scripts/cat-tia/cache-store.mjs';
 import {
   analyzeImpactAndSafety,
+  discoverAllUnits,
   discoverE2eUnits,
   discoverRustUnits,
   discoverStaticGateUnits,
   parseTargetTlogInputs,
 } from '../../scripts/cat-tia/discovery.mjs';
+import {
+  runCompatInvariantsAudit,
+  scanGpuiShrinkNowrapFile,
+  scanLocaleFloatToStringFile,
+  scanRawSyncFileProbeFile,
+} from '../../scripts/gates/check-compat-invariants.mjs';
 import { scheduleWithResourcePools } from '../../scripts/cat-tia/scheduler.mjs';
 import { killProcessTree, spawnCapture, groupExecutionEntries } from '../../scripts/cat-tia/engine.mjs';
 import { MAX_RECEIPTS_PER_UNIT, RESOURCE_POOL } from '../../scripts/cat-tia/constants.mjs';
@@ -216,7 +223,7 @@ test('4. 面向未来增删功能的零配置自发现 (Rust Crate + E2E 脚本 
     assert.equal(e2eUnits.length, 1);
     assert.equal(e2eUnits[0].id, 'e2e:magic-feature');
 
-    // 验证真实仓库 6 项核心静态门禁完全脱离 ui/package.json 独立发现
+    // 验证真实仓库核心静态门禁完全脱离 ui/package.json 独立发现（含 compat-invariants）
     const realGates = discoverStaticGateUnits(REPO_ROOT).map((u) => u.id);
     for (const expectedId of [
       'gate:i18n',
@@ -225,6 +232,7 @@ test('4. 面向未来增删功能的零配置自发现 (Rust Crate + E2E 脚本 
       'gate:trim-workingset',
       'gate:path-encoding',
       'gate:module-insights-sync',
+      'gate:compat-invariants',
     ]) {
       assert.ok(realGates.includes(expectedId), `仓库静态门禁缺失: ${expectedId}`);
     }
@@ -809,6 +817,215 @@ test('11. 共享会话 E2E 自发现、默认 isolated 兼容、Fail-Closed Harn
       /重复的 @t3k-e2e-id/,
       '重复 @t3k-e2e-id 必须被 Fail-Closed 拦截'
     );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反拦截、只降不升棘轮、CAT-TIA 纳管与真仓绿灯', () => {
+  const tmp = makeTempDir('compat_gate');
+  try {
+    // 1. 构造合规最小仓库骨架 -> 4 重红线应全部绿灯通过
+    writeFile(
+      path.join(tmp, 'src', 'capture', 'CaptureState.h'),
+      `
+        class CaptureState {
+          template <typename Fn>
+          void forEachActivePopupRect(Fn&& fn) const { fn(D2D1_RECT_F{}); }
+          template <typename Fn>
+          void forEachActiveOverlayRect(Fn&& fn) const { forEachActivePopupRect(fn); }
+          bool isPointBlockedByCapturePopup(POINT pt) const noexcept {
+            bool b = false;
+            forEachActivePopupRect([&](const D2D1_RECT_F&) { b = true; });
+            return b;
+          }
+        };
+      `
+    );
+    writeFile(
+      path.join(tmp, 'src', 'capture', 'CaptureFrameDirtyBounds.h'),
+      `
+        inline CaptureFrameVisualBounds collectDynamicHudBounds(const CaptureState& state) {
+          CaptureFrameVisualBounds b{};
+          state.forEachActiveOverlayRect([&](const D2D1_RECT_F&) {});
+          return b;
+        }
+      `
+    );
+    writeFile(
+      path.join(tmp, 'src', 'capture', 'CaptureModelessPinHelper.h'),
+      `
+        inline RECT computeLayeredDirtyRect(const CaptureState& state) noexcept {
+          state.forEachActiveOverlayRect([&](const D2D1_RECT_F&) {});
+          return RECT{};
+        }
+        inline std::vector<RECT> collectModelessInteractiveRects(const CaptureState& state) {
+          state.forEachActiveOverlayRect([&](const D2D1_RECT_F&) {});
+          return {};
+        }
+      `
+    );
+    writeFile(
+      path.join(tmp, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_modals', 'whats_new.rs'),
+      `
+        enum AttributionLayout { InlineTrailing, SubtitleBelow }
+        fn choose_attribution_layout(attr: &str, title: &str) -> AttributionLayout {
+          if attr.len() > 30 || title.len() > 48 { AttributionLayout::SubtitleBelow } else { AttributionLayout::InlineTrailing }
+        }
+        fn render() {
+          let layout = choose_attribution_layout("a", "b");
+          match layout {
+            AttributionLayout::SubtitleBelow => { div().w_full(); }
+            AttributionLayout::InlineTrailing => { h_dir().flex_wrap().child(div().flex_shrink_0().whitespace_normal()); }
+          }
+        }
+      `
+    );
+    writeFile(
+      path.join(tmp, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'safe_view.rs'),
+      `
+        fn render_safe() {
+          // 合法: 有 truncate 护栏
+          let _a = div().flex_shrink_0().max_w(px(120.0)).truncate().whitespace_nowrap();
+          // compat-nowrap-safe: 固定短按钮
+          let _b = div().flex_shrink_0().whitespace_nowrap();
+        }
+      `
+    );
+    writeFile(
+      path.join(tmp, 'src', 'ui', 'LegacyProbe.cpp'),
+      `
+        // 注释里的 GetFileAttributesW(p) 与字符串 "SHGetFileInfoW(p)" 不得误报
+        void legacyFn(const wchar_t* p) {
+          const char* s = "GetFileAttributesW(fake)";
+          DWORD a = GetFileAttributesW(p);
+          (void)s; (void)a;
+        }
+      `
+    );
+    writeFile(
+      path.join(tmp, 'src', 'ui', 'SafePathProbe.h'),
+      'inline DWORD probePathSafe(const wchar_t* p) { return GetFileAttributesW(p); }\n'
+    );
+    writeFile(
+      path.join(tmp, 'src', 'core', 'Serializer.cpp'),
+      `
+        struct Metric { double dpiScale = 1.5; int count = 3; };
+        int zoomPercent(float s) { return static_cast<int>(s * 100.0f); }
+        std::string safeSerialize(int n, float ratio, const Metric& m) {
+          return std::to_string(n) + "|" +
+                 std::to_string(static_cast<int>(ratio * 100.0f)) + "|" +
+                 std::to_string(std::lround(m.dpiScale)) + "|" +
+                 std::to_string(zoomPercent(ratio));
+        }
+      `
+    );
+
+    const okAudit = runCompatInvariantsAudit(tmp, {
+      gpuiShrinkNowrapCeilings: {},
+      rawSyncFileProbeCeilings: { 'src/ui/LegacyProbe.cpp': 2 },
+      localeFloatToStringCeilings: {},
+    });
+    assert.equal(okAudit.passed, true, `合规骨架必须通过，实际违规=${okAudit.violations.join('\n')}`);
+    assert.equal(okAudit.stats.gate3RawProbeTotal, 1, '注释/字符串/SafePathProbe.h 不得误计');
+    assert.ok(
+      okAudit.infos.some((l) => l.includes('[Ratchet-Tighten]') && l.includes('src/ui/LegacyProbe.cpp')),
+      '低于棘轮上限时应输出收紧提示'
+    );
+
+    // 2. Gate 1 负用例：绕过 forEachActiveOverlayRect / forEachActivePopupRect 必须精准拦截
+    writeFile(
+      path.join(tmp, 'src', 'capture', 'CaptureFrameDirtyBounds.h'),
+      'inline CaptureFrameVisualBounds collectDynamicHudBounds(const CaptureState&) { return {}; }\n'
+    );
+    writeFile(
+      path.join(tmp, 'src', 'capture', 'CaptureModelessPinHelper.h'),
+      'inline RECT computeLayeredDirtyRect(const CaptureState&) noexcept { return RECT{}; }\n'
+    );
+
+    // 3. Gate 2 负用例：whats_new.rs #547 回归 + 新 view 文件无护栏挤压必须拦截
+    writeFile(
+      path.join(tmp, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_modals', 'whats_new.rs'),
+      `
+        fn render_regressed() {
+          let inline_attr_el = div().flex_shrink_0().whitespace_nowrap();
+        }
+      `
+    );
+    writeFile(
+      path.join(tmp, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'new_crushing_view.rs'),
+      `
+        fn render_bad() {
+          let _el = div().flex_shrink_0().px(px(6.0)).whitespace_nowrap().child(dynamic_credits);
+        }
+      `
+    );
+
+    // 4. Gate 3 负用例：新文件裸调用 GetFileAttributesW / SHGetFileInfoW 必须 0 容忍拦截
+    writeFile(
+      path.join(tmp, 'src', 'dialog', 'NewRawProbe.cpp'),
+      'void f(const wchar_t* p) { GetFileAttributesW(p); SHGetFileInfoW(p, 0, nullptr, 0, 0); }\n'
+    );
+
+    // 5. Gate 4 负用例：浮点字面量/强转/局部 float/纯浮点成员 std::to_string 必须拦截
+    writeFile(
+      path.join(tmp, 'src', 'core', 'BadFloatJson.cpp'),
+      `
+        struct RenderCfg { double dpiScale = 1.25; };
+        void bad(float ratio, const RenderCfg& cfg) {
+          auto a = std::to_string(1.5);
+          auto b = std::to_string(static_cast<double>(42));
+          auto c = std::to_string(ratio);
+          auto d = std::to_string(cfg.dpiScale);
+          auto e = std::to_string(ratio * 100);
+          (void)a; (void)b; (void)c; (void)d; (void)e;
+        }
+      `
+    );
+
+    const badAudit = runCompatInvariantsAudit(tmp, {
+      gpuiShrinkNowrapCeilings: {},
+      rawSyncFileProbeCeilings: { 'src/ui/LegacyProbe.cpp': 1 },
+      localeFloatToStringCeilings: {},
+    });
+    assert.equal(badAudit.passed, false, '4 重负用例必须全部触发拦截');
+    const joined = badAudit.violations.join('\n');
+    assert.match(joined, /\[Rule-C1-CaptureOverlayDirtySSOT\].*collectDynamicHudBounds/);
+    assert.match(joined, /\[Rule-C1-CaptureOverlayDirtySSOT\].*computeLayeredDirtyRect/);
+    assert.match(joined, /\[Rule-C2-GpuiFlexNoCrushTitle\].*choose_attribution_layout/);
+    assert.match(joined, /\[Rule-C2-GpuiFlexNoCrushTitle\].*inline_attr_el/);
+    assert.match(joined, /\[Rule-C2-GpuiFlexNoCrushTitle\].*new_crushing_view\.rs/);
+    assert.match(joined, /\[Rule-C3-RawSyncFileProbe\].*NewRawProbe\.cpp/);
+    assert.match(joined, /\[Rule-C4-LocaleFloatToString\].*BadFloatJson\.cpp/);
+
+    // 精确校验单文件扫描器命中数（5 处浮点 std::to_string 全部命中）
+    const g4Hits = scanLocaleFloatToStringFile(
+      'src/core/BadFloatJson.cpp',
+      fs.readFileSync(path.join(tmp, 'src', 'core', 'BadFloatJson.cpp'), 'utf8'),
+      new Set(['dpiScale'])
+    );
+    assert.equal(g4Hits.length, 5, `应检出全部 5 处浮点 std::to_string，实际=${JSON.stringify(g4Hits)}`);
+    assert.equal(scanRawSyncFileProbeFile('src/dialog/NewRawProbe.cpp', 'void x(){GetFileAttributesW(p);}').length, 1);
+    assert.equal(scanGpuiShrinkNowrapFile('src/ui_gpui/gpui_host/src/views/x.rs', 'div().flex_shrink_0().whitespace_nowrap()').length, 1);
+
+    // 6. 真实仓库 4 重兼容门禁必须 100% 绿灯，且 CAT-TIA 精准纳管无 Fail-Closed 雪崩、0 Unicode Emoji
+    const realAudit = runCompatInvariantsAudit(REPO_ROOT);
+    assert.equal(realAudit.passed, true, `真实仓库兼容红线门禁应通过，违规=${realAudit.violations.join('\n')}`);
+    assert.ok(realAudit.stats.gate1Contracts >= 5);
+    assert.equal(realAudit.stats.gate4FloatToStringTotal, 0);
+
+    const units = discoverAllUnits(REPO_ROOT, { scopes: ['gates'] });
+    const impact = analyzeImpactAndSafety(REPO_ROOT, units, [
+      'scripts/gates/check-compat-invariants.mjs',
+      'scripts/gates/run-static-gates.mjs',
+    ]);
+    assert.equal(impact.conservativeFallback, false, '兼容门禁脚本不得触发 Fail-Closed 未映射回退');
+    assert.ok(impact.affectedUnitIds.has('gate:compat-invariants'), '修改门禁脚本必须命中 gate:compat-invariants');
+    assert.ok(impact.affectedUnitIds.has('engine:cat-tia'), '修改门禁脚本必须联动命中 engine:cat-tia');
+
+    const emojiRx = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+    const gateSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'gates', 'check-compat-invariants.mjs'), 'utf8');
+    assert.equal(emojiRx.test(gateSrc), false, 'check-compat-invariants.mjs 严禁包含任何 Unicode Emoji');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

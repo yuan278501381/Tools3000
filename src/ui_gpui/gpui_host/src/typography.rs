@@ -18,14 +18,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use gpui_kit::{px, FontFeatures, FontWeight, Pixels, Styled};
-#[cfg(not(test))]
-use tools3000_design_tokens::ui_scale::query_system_text_scale_percent;
-#[cfg(test)]
-use tools3000_design_tokens::ui_scale::MIN_SYSTEM_TEXT_SCALE_PCT;
 use tools3000_design_tokens::should_prefer_hinted_cjk_font;
 use tools3000_design_tokens::ui_scale::{
     clamp_user_scale, normalize_ui_scale_pref, resolve_user_scale_with_text_scale, scale_dim_px,
-    scale_font_px, DEFAULT_PREF, DEFAULT_USER_SCALE,
+    scale_font_px, DEFAULT_PREF, DEFAULT_USER_SCALE, MIN_SYSTEM_TEXT_SCALE_PCT,
 };
 
 /// 物理键盘 3D 模型专属硬件丝印微刻（仅限键帽计数与 NUM/CAPS/SCRL 金属铭牌，严禁用于常规 UI）
@@ -73,18 +69,62 @@ fn last_monitor_metrics_lock() -> &'static RwLock<(i32, i32, f32)> {
     LAST_MONITOR_METRICS.get_or_init(|| RwLock::new((1920, 1080, 1.0)))
 }
 
+/// Windows 辅助功能「文本大小 (TextScaleFactor)」协同边界常量
+pub const TEXT_SCALE_PASSTHROUGH_EPSILON: f32 = 1.01;
+pub const TEXT_SCALE_SYSTEM_MIN: f32 = 1.0;
+pub const TEXT_SCALE_SYSTEM_MAX: f32 = 2.25;
+pub const TEXT_SCALE_EFFECTIVE_MAX: f32 = 1.35;
+const TEXT_SCALE_CURVE_ALPHA: f32 = 2.5;
+
+/// 纯函数：安全协同 Windows 辅助功能「文本大小 (TextScaleFactor)」与用户 UI 缩放偏好。
+///
+/// 规则：
+///   1. 当 `system_text_scale <= 1.01`（或非有限值）时恒定返回 `1.0`（99% 常规用户零变化）；
+///   2. 当用户已显式偏离默认缩放（非 `""` / `"standard"` / `"auto"` / `"system"` / `"default"`）时，
+///      返回 `1.0`，绝不与用户手动选择的固定档位二次叠加；
+///   3. 当用户未偏离默认缩放且系统开启辅助功能文本放大（`1.05..=2.25`）时，经严格单调凹曲线平滑压缩至
+///      有界上限 `1.35`，兼顾无障碍可读性与高密度桌面工具栏不溢出。
+pub fn resolve_effective_text_scale(user_ui_scale_id: &str, system_text_scale: f32) -> f32 {
+    if !system_text_scale.is_finite() || system_text_scale <= TEXT_SCALE_PASSTHROUGH_EPSILON {
+        return 1.0;
+    }
+    let id = user_ui_scale_id.trim().to_ascii_lowercase();
+    let is_default_pref = matches!(
+        id.as_str(),
+        "" | "standard" | "auto" | "system" | "default"
+    );
+    if !is_default_pref {
+        return 1.0;
+    }
+    let clamped = system_text_scale.clamp(TEXT_SCALE_SYSTEM_MIN, TEXT_SCALE_SYSTEM_MAX);
+    let span = TEXT_SCALE_SYSTEM_MAX - TEXT_SCALE_SYSTEM_MIN;
+    let t = ((clamped - TEXT_SCALE_SYSTEM_MIN) / span).clamp(0.0, 1.0);
+    let shaped = ((1.0 + TEXT_SCALE_CURVE_ALPHA) * t) / (1.0 + TEXT_SCALE_CURVE_ALPHA * t);
+    let max_gain = TEXT_SCALE_EFFECTIVE_MAX - 1.0;
+    (1.0 + max_gain * shaped).clamp(1.0, TEXT_SCALE_EFFECTIVE_MAX)
+}
+
 fn recompute_and_store_ui_scale(pref: &str, phys_w: i32, phys_h: i32, dpi_scale: f32) -> f32 {
-    #[cfg(test)]
-    let text_scale_pct = MIN_SYSTEM_TEXT_SCALE_PCT;
-    #[cfg(not(test))]
-    let text_scale_pct = query_system_text_scale_percent();
-    let resolved = clamp_user_scale(resolve_user_scale_with_text_scale(
+    let base_scale = resolve_user_scale_with_text_scale(
         pref,
         phys_w,
         phys_h,
         dpi_scale,
-        text_scale_pct,
-    ));
+        MIN_SYSTEM_TEXT_SCALE_PCT,
+    );
+    #[cfg(not(test))]
+    let resolved = {
+        let sys_text_scale = tools3000_win32_shell::runtime_capabilities().text_scale_factor;
+        let text_boost = resolve_effective_text_scale(pref, sys_text_scale);
+        let merged = if text_boost > TEXT_SCALE_PASSTHROUGH_EPSILON {
+            base_scale.max(text_boost)
+        } else {
+            base_scale
+        };
+        clamp_user_scale(merged)
+    };
+    #[cfg(test)]
+    let resolved = clamp_user_scale(base_scale);
     let next_bits = resolved.to_bits();
     let prev_bits = UI_SCALE_FACTOR_BITS.swap(next_bits, Ordering::AcqRel);
     let next_hinted = should_prefer_hinted_cjk_font(dpi_scale, resolved);
@@ -826,6 +866,59 @@ mod tests {
         assert!(
             raw_button_hits.is_empty(),
             "Found forbidden raw Button::new(...) in views/ (must use ui_primitives::t3k_button / std_button): {raw_button_hits:#?}"
+        );
+    }
+
+    #[test]
+    fn resolve_effective_text_scale_protects_default_users_and_caps_accessibility_boost() {
+        // 1. 常规系统文本缩放 (<= 1.01) 或非法输入：99% 常规用户零变化返回 1.0
+        for sys in [0.0, -1.0, 0.75, 1.0, 1.005, 1.01, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                resolve_effective_text_scale("standard", sys),
+                1.0,
+                "expected 1.0 for system_text_scale={sys:?}"
+            );
+            assert_eq!(resolve_effective_text_scale("auto", sys), 1.0);
+        }
+
+        // 2. 用户手动偏离默认档位时绝不二次叠加系统文本缩放
+        for explicit in ["85", "90", "100", "110", "125", "150", "compact", "comfortable", "large"]
+        {
+            assert_eq!(
+                resolve_effective_text_scale(explicit, 1.5),
+                1.0,
+                "manual user pref '{explicit}' must not double-scale with system text scale"
+            );
+            assert_eq!(resolve_effective_text_scale(explicit, 2.25), 1.0);
+        }
+
+        // 3. 默认偏好（"standard" / "auto" / "" / "default"）在 1.05..=2.25 严格单调递增且平滑封顶 1.35
+        let samples = [1.05_f32, 1.15, 1.25, 1.50, 1.75, 2.00, 2.25];
+        let mut prev = 1.0_f32;
+        for sys in samples {
+            let eff = resolve_effective_text_scale("standard", sys);
+            assert!(
+                eff > prev,
+                "effective scale must strictly increase: sys={sys}, eff={eff}, prev={prev}"
+            );
+            assert!(
+                eff <= TEXT_SCALE_EFFECTIVE_MAX + 0.0001,
+                "effective scale must not exceed {}: sys={sys}, eff={eff}",
+                TEXT_SCALE_EFFECTIVE_MAX
+            );
+            assert_eq!(eff, resolve_effective_text_scale("auto", sys));
+            assert_eq!(eff, resolve_effective_text_scale("", sys));
+            prev = eff;
+        }
+
+        // 上界精确收敛至 1.35，且超界值（如 3.0）严格钳制在 1.35
+        assert!(
+            (resolve_effective_text_scale("standard", 2.25) - TEXT_SCALE_EFFECTIVE_MAX).abs()
+                < 0.0001
+        );
+        assert!(
+            (resolve_effective_text_scale("standard", 3.5) - TEXT_SCALE_EFFECTIVE_MAX).abs()
+                < 0.0001
         );
     }
 }

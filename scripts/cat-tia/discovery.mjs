@@ -487,6 +487,7 @@ export function discoverStaticGateUnits(projectRoot) {
     'check-path-encoding.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-module-insights-sync.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-resilience.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
+    'check-compat-invariants.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
     'check-resource-hygiene.mjs': () => [
       ...cppSourceFiles,
       ...rustSourceFiles,
@@ -852,6 +853,8 @@ export function discoverAllUnits(projectRoot, { arch = 'x64', config = 'Release'
         path.join(projectRoot, 'scripts', 'ReleaseHelpers.ps1'),
         path.join(projectRoot, 'scripts', 'release.ps1'),
         path.join(projectRoot, 'scripts', 'test.ps1'),
+        path.join(projectRoot, 'scripts', 'gates', 'check-compat-invariants.mjs'),
+        path.join(projectRoot, 'scripts', 'gates', 'run-static-gates.mjs'),
       ].filter((p) => fs.existsSync(p));
       units.push({
         id: 'engine:cat-tia',

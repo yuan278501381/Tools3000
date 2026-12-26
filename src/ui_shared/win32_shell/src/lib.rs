@@ -1,12 +1,22 @@
+pub mod capabilities;
 pub mod chrome;
 pub mod hardware_probe;
 pub mod maximize_guard;
 pub mod portable_paths;
 
+pub use capabilities::{
+    clamp_text_scale_factor, parse_env_bool, parse_env_text_scale, probe_raw_runtime_env,
+    refresh_runtime_capabilities, resolve_runtime_capabilities, runtime_capabilities,
+    BackdropTier, RawRuntimeEnv, RenderTier, RuntimeCapabilities, RuntimeChaosOverrides,
+    MAX_TEXT_SCALE_FACTOR, MIN_TEXT_SCALE_FACTOR, WIN10_SIMULATED_BUILD,
+    WIN11_BACKDROP_MIN_BUILD, WIN11_MIN_BUILD,
+};
+
 pub use chrome::{
     apply_dwm_popup_surface_backdrop, apply_dwm_popup_surface_backdrop_force,
     apply_dwm_surface_backdrop, apply_dwm_surface_backdrop_force, apply_universal_chrome,
-    apply_window_rect_two_stage, center_window_with_dip_size, cleanup_dwm_backdrop_cache,
+    apply_window_rect_two_stage, backdrop_capability_report_from_runtime,
+    center_window_with_dip_size, cleanup_dwm_backdrop_cache,
     compute_dwm_backdrop_diff, force_foreground_window, force_hide_hwnd,
     has_active_translucent_backdrop, hit_test_8way_rect, install_gpui_ime_observer,
     install_gpui_maximize_backdrop_guard, install_universal_frameless_subclass,

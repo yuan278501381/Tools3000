@@ -1,4 +1,5 @@
 #pragma once
+#include "common/SafePathProbe.h"
 #include "core/utils/WinUtils.h"
 #include <windows.h>
 #include <algorithm>
@@ -15,6 +16,8 @@ struct DecodedTextPreview {
     bool fileOpened = false;
     bool isReadableText = false;
     bool truncated = false;
+    bool blockedCloudPlaceholder = false;
+    bool blockedNetworkUnavailable = false;
     std::string encoding;
     std::string utf8Text;
     std::string hexDump;
@@ -313,10 +316,23 @@ public:
         uintmax_t totalFileSize,
         size_t maxPreviewBytes = kMaxTextPreviewBytes) {
         DecodedTextPreview res;
+        const auto probe = tools3000::common::safe_path::probePathSafe(filePath);
+        if (probe.isCloudPlaceholder) {
+            res.blockedCloudPlaceholder = true;
+            return res;
+        }
+        if (probe.isNetworkFailure()) {
+            res.blockedNetworkUnavailable = true;
+            return res;
+        }
+        if (!probe.isAccessibleFile()) {
+            return res;
+        }
+        const std::wstring& effectivePath = probe.resolvedPath;
         const size_t clampedMax = (std::clamp)(
             maxPreviewBytes, static_cast<size_t>(4 * 1024), static_cast<size_t>(2 * 1024 * 1024));
         HANDLE hFile = CreateFileW(
-            filePath.c_str(),
+            effectivePath.c_str(),
             GENERIC_READ,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr,

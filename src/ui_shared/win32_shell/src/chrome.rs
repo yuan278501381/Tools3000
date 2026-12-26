@@ -21,8 +21,9 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DWM_WINDOW_CORNER_PREFERENCE,
 };
-use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
-use crate::hardware_probe::{probe_windows_gpu_environment, GpuAdapterClass, RenderFallbackPolicy};
+use crate::capabilities::{
+    runtime_capabilities, BackdropTier, RenderTier, RuntimeCapabilities, WIN11_BACKDROP_MIN_BUILD,
+};
 use crate::maximize_guard::{
     clamp_maximized_nccalcsize_rect, clamp_maximized_windowpos_rect,
     compute_minmax_maximize_bounds, is_immersive_color_set_lparam,
@@ -471,6 +472,7 @@ pub fn apply_universal_chrome(hwnd: HWND, cfg: &UniversalWindowChromeConfig) {
             DWMWCP_ROUND
         };
         let dwm_round_ok = dwm_enabled
+            && runtime_capabilities().is_win11
             && DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -692,7 +694,7 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
                         }
                     });
                     let dwm_enabled = DwmIsCompositionEnabled().map(|b| b.as_bool()).unwrap_or(false);
-                    if dwm_enabled {
+                    if dwm_enabled && runtime_capabilities().is_win11 {
                         let pref: DWM_WINDOW_CORNER_PREFERENCE = if now_maximized {
                             DWMWCP_DONOTROUND
                         } else {
@@ -1783,20 +1785,7 @@ pub struct BackdropCapabilityReport {
 
 /// 通过 ntdll!RtlGetVersion 读取真实 Windows 内核 Build 号（不受清单虚拟化欺骗，x64 / ARM64 通用）
 pub fn query_windows_build_number() -> u32 {
-    #[link(name = "ntdll")]
-    extern "system" {
-        fn RtlGetVersion(lpVersionInformation: *mut OSVERSIONINFOW) -> i32;
-    }
-    let mut info = OSVERSIONINFOW {
-        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    let status = unsafe { RtlGetVersion(&mut info) };
-    if status == 0 {
-        info.dwBuildNumber
-    } else {
-        0
-    }
+    crate::capabilities::query_os_build_and_server().0
 }
 
 /// 纯函数：根据主机硬件与系统能力裁决实际生效的 DWM 材质（Win10 / VM / WARP / RDP 自动回退纯色瓷纸）
@@ -1812,43 +1801,58 @@ pub const fn resolve_effective_dwm_backdrop(
     }
 }
 
-/// 探测本机是否支持 Windows 11 22H2+ 原生硬件 DWM 云母与亚克力合成（结果缓存，O(1) 零抖动）
+/// 纯函数：由 `RuntimeCapabilities` 确定性推导 `BackdropCapabilityReport`（尊重 Win10 / 高对比度 / WARP 混沌仿真与透明开关）
+pub fn backdrop_capability_report_from_runtime(
+    caps: &RuntimeCapabilities,
+) -> BackdropCapabilityReport {
+    let supports_win11_backdrop = matches!(caps.backdrop_tier, BackdropTier::Win11MicaAndAcrylic);
+    let is_software_or_remote = caps.is_remote_session
+        || matches!(caps.render_tier, RenderTier::SoftwareWarp)
+        || (matches!(caps.render_tier, RenderTier::HardwareReduced)
+            && !caps.is_windows_server
+            && caps.dwm_composition_enabled);
+
+    let summary_zh = if caps.high_contrast {
+        "系统已启用高对比度模式，半透材质自动切换为高对比纯色实底".to_string()
+    } else if supports_win11_backdrop {
+        format!(
+            "Windows 11 原生 DWM 硬件材质已就绪 (Build {})",
+            caps.os_build
+        )
+    } else if caps.is_windows_server {
+        format!(
+            "当前为 Windows Server 环境 (Build {})，半透材质自动平滑降级为纯净瓷纸",
+            caps.os_build
+        )
+    } else if !caps.dwm_composition_enabled {
+        "系统桌面窗口合成 (DWM) 未启用，材质自动平滑降级为纯净瓷纸".to_string()
+    } else if !caps.transparency_enabled {
+        "系统已关闭窗口透明效果，半透材质自动平滑降级为纯净瓷纸".to_string()
+    } else if caps.os_build > 0 && caps.os_build < WIN11_BACKDROP_MIN_BUILD {
+        format!(
+            "当前系统 Build {} 低于 Win11 22H2，云母与亚克力自动平滑降级为纯净瓷纸",
+            caps.os_build
+        )
+    } else {
+        "当前为虚拟机 / 远程桌面或软渲染环境，半透材质自动平滑降级为纯净瓷纸".to_string()
+    };
+
+    BackdropCapabilityReport {
+        windows_build: caps.os_build,
+        dwm_composition_enabled: caps.dwm_composition_enabled,
+        is_software_or_remote,
+        supports_win11_backdrop,
+        summary_zh,
+    }
+}
+
+/// 探测本机是否支持 Windows 11 22H2+ 原生硬件 DWM 云母与亚克力合成（结果缓存，O(1) 零抖动；
+/// 自动联动 `RuntimeCapabilities`，支持 `TOOLS3000_SIMULATE_WIN10=1` 与 `TOOLS3000_SIMULATE_HIGH_CONTRAST=1`）
 pub fn probe_backdrop_capabilities() -> &'static BackdropCapabilityReport {
     static CAP: OnceLock<BackdropCapabilityReport> = OnceLock::new();
     CAP.get_or_init(|| {
-        let windows_build = query_windows_build_number();
-        let dwm_composition_enabled = unsafe {
-            DwmIsCompositionEnabled()
-                .map(|b| b.as_bool())
-                .unwrap_or(false)
-        };
-        let gpu = probe_windows_gpu_environment();
-        let is_software_or_remote = gpu.is_remote_session
-            || matches!(gpu.recommended_policy, RenderFallbackPolicy::SoftwareWarp)
-            || matches!(
-                gpu.adapter_class,
-                GpuAdapterClass::SoftwareWarp | GpuAdapterClass::VirtualGpu
-            );
-        let supports_win11_backdrop =
-            windows_build >= 22621 && dwm_composition_enabled && !is_software_or_remote;
-
-        let summary_zh = if supports_win11_backdrop {
-            format!("Windows 11 原生 DWM 硬件材质已就绪 (Build {windows_build})")
-        } else if is_software_or_remote {
-            "当前为虚拟机 / 远程桌面或软渲染环境，半透材质自动平滑降级为纯净瓷纸".to_string()
-        } else if windows_build > 0 && windows_build < 22621 {
-            format!("当前系统 Build {windows_build} 低于 Win11 22H2，云母与亚克力自动平滑降级为纯净瓷纸")
-        } else {
-            "系统桌面窗口合成 (DWM) 未启用，材质自动平滑降级为纯净瓷纸".to_string()
-        };
-
-        BackdropCapabilityReport {
-            windows_build,
-            dwm_composition_enabled,
-            is_software_or_remote,
-            supports_win11_backdrop,
-            summary_zh,
-        }
+        let caps = runtime_capabilities();
+        backdrop_capability_report_from_runtime(&caps)
     })
 }
 

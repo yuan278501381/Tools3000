@@ -1,4 +1,5 @@
 #include "ui/QuickLookPreviewHost.h"
+#include "common/SafePathProbe.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
 
@@ -295,6 +296,13 @@ int runQuickLookPreviewHostWorker(const std::filesystem::path& jobJsonPath) {
         return 4;
     }
 
+    const auto probe = tools3000::common::safe_path::probePathSafe(filePath);
+    if (!probe.isAccessibleFile()) {
+        notifyParentStatus(false);
+        return 4;
+    }
+    const std::wstring effectiveFilePath = probe.resolvedPath;
+
     CLSID clsid{};
     if (FAILED(CLSIDFromString(clsidStr.c_str(), &clsid)) || IsEqualCLSID(clsid, CLSID_NULL)) {
         notifyParentStatus(false);
@@ -359,7 +367,7 @@ int runQuickLookPreviewHostWorker(const std::filesystem::path& jobJsonPath) {
     {
         IInitializeWithStream* initStream = nullptr;
         if (SUCCEEDED(handler->QueryInterface(IID_IInitializeWithStream, reinterpret_cast<void**>(&initStream))) && initStream) {
-            if (createInMemoryIStreamFromFileZeroLock(filePath, &memStream) && memStream) {
+            if (createInMemoryIStreamFromFileZeroLock(effectiveFilePath, &memStream) && memStream) {
                 if (SUCCEEDED(initStream->Initialize(memStream, STGM_READ))) {
                     initialized = true;
                 }
@@ -372,7 +380,7 @@ int runQuickLookPreviewHostWorker(const std::filesystem::path& jobJsonPath) {
     if (!initialized) {
         IInitializeWithFile* initFile = nullptr;
         if (SUCCEEDED(handler->QueryInterface(IID_IInitializeWithFile, reinterpret_cast<void**>(&initFile))) && initFile) {
-            if (SUCCEEDED(initFile->Initialize(filePath.c_str(), STGM_READ))) {
+            if (SUCCEEDED(initFile->Initialize(effectiveFilePath.c_str(), STGM_READ))) {
                 initialized = true;
             }
             initFile->Release();
@@ -384,7 +392,7 @@ int runQuickLookPreviewHostWorker(const std::filesystem::path& jobJsonPath) {
         IInitializeWithItem* initItem = nullptr;
         if (SUCCEEDED(handler->QueryInterface(IID_IInitializeWithItem, reinterpret_cast<void**>(&initItem))) && initItem) {
             IShellItem* item = nullptr;
-            if (SUCCEEDED(SHCreateItemFromParsingName(filePath.c_str(), nullptr, IID_IShellItem, reinterpret_cast<void**>(&item))) && item) {
+            if (SUCCEEDED(SHCreateItemFromParsingName(effectiveFilePath.c_str(), nullptr, IID_IShellItem, reinterpret_cast<void**>(&item))) && item) {
                 if (SUCCEEDED(initItem->Initialize(item, STGM_READ))) {
                     initialized = true;
                 }
@@ -499,6 +507,14 @@ uint32_t QuickLookPreviewHostClient::startPreview(
         return 0;
     }
 
+    const auto probe = tools3000::common::safe_path::probePathSafe(filePath);
+    if (!probe.isAccessibleFile()) {
+        LOG_WARN("QuickLookPreviewHost: skipped unsafe or unavailable preview target, status={}",
+                 static_cast<int>(probe.status));
+        return 0;
+    }
+    const std::wstring& effectivePath = probe.resolvedPath;
+
     const std::filesystem::path exePath = tools3000::core::WinUtils::getExePath();
     if (exePath.empty()) {
         return 0;
@@ -519,7 +535,7 @@ uint32_t QuickLookPreviewHostClient::startPreview(
         {"ownerHwnd", static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ownerQuickLookHwnd))},
         {"sessionId", sid},
         {"clsid", tools3000::core::WinUtils::wstringToUtf8(clsidStr)},
-        {"filePath", tools3000::core::WinUtils::wstringToUtf8(filePath)},
+        {"filePath", tools3000::core::WinUtils::wstringToUtf8(effectivePath)},
         {"darkTheme", darkTheme},
         {"left", static_cast<int>(screenRect.left)},
         {"top", static_cast<int>(screenRect.top)},

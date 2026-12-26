@@ -30,6 +30,7 @@
 #include "core/hotkey/SharedInputCoherence.h"
 #include "core/utils/AutoThemeScheduler.h"
 #include "core/utils/SystemResourceProfile.h"
+#include "core/utils/RuntimeCapabilities.h"
 #include <objbase.h>
 #include <psapi.h>
 #include <sddl.h>
@@ -3338,6 +3339,9 @@ void initializeSubsystems(HWND hwnd) {
             tools3000::core::WinUtils::utf8ToWstring(pathUtf8), false);
         return {{"success", ok}};
     });
+    tools3000::core::MessageBridge::instance().registerHostHandler("system.getRuntimeCapabilities", [](const nlohmann::json&) -> nlohmann::json {
+        return tools3000::core::RuntimeCapabilities::instance().snapshot().toJson();
+    });
     tools3000::core::MessageBridge::instance().registerHostHandler("system.getShellMenuConfig", [](const nlohmann::json&) -> nlohmann::json {
         bool shiftOnlyReg = false;
         const bool registered = tools3000::core::FileLocksmithEngine::isExplorerContextMenuRegistered(&shiftOnlyReg);
@@ -5957,6 +5961,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (msg == WM_SETTINGCHANGE || msg == WM_THEMECHANGED) {
+        tools3000::core::RuntimeCapabilities::instance().refresh();
         tools3000::core::WinUtils::applyNativeMenuTheme();
         tools3000::tray::TrayIcon::instance().refreshThemeIcon();
         auto& cfg = tools3000::core::ConfigManager::instance();
@@ -5971,11 +5976,13 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (msg == WM_DISPLAYCHANGE) {
+        tools3000::core::RuntimeCapabilities::instance().refresh();
         tools3000::ui::CinemaZoomEngine::instance().handleSystemInterruption("display_change");
         return 0;
     }
 
     if (msg == WM_WTSSESSION_CHANGE) {
+        tools3000::core::RuntimeCapabilities::instance().refresh();
         const auto sessionEvent = static_cast<uint32_t>(wParam);
         if (tools3000::core::SystemPowerPolicy::shouldBroadcastSessionInterruption(sessionEvent)) {
             tools3000::core::EventBus::instance().publish(tools3000::core::SystemSessionChangedEvent{sessionEvent});
@@ -6001,6 +6008,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (msg == WM_POWERBROADCAST) {
+        tools3000::core::RuntimeCapabilities::instance().refresh();
         if (wParam == PBT_POWERSETTINGCHANGE && lParam != 0) {
             const auto* setting = reinterpret_cast<const POWERBROADCAST_SETTING*>(lParam);
             if (setting->PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting->DataLength >= 1) {

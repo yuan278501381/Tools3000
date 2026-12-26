@@ -8,6 +8,7 @@
 
 #include "DialogNavigator.h"
 #include "DialogNonStandardUiaHelper.h"
+#include "common/SafePathProbe.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
 #include "core/stats/StatsManager.h"
@@ -116,49 +117,76 @@ bool pathsEqualIgnoreCaseW(const std::wstring& a, const std::wstring& b) {
 }
 
 bool isRemoteUncPath(const std::wstring& path) noexcept {
-    if (path.size() < 3) return false;
-    if ((path[0] == L'\\' || path[0] == L'/') && (path[1] == L'\\' || path[1] == L'/')) {
-        if (path[2] == L'.') return false;
-        if (path[2] == L'?') {
-            if (path.size() >= 6 && std::iswalpha(path[4]) && path[5] == L':') {
-                return false;
-            }
-            return true;
-        }
-        return true;
-    }
-    return false;
+    return tools3000::common::safe_path::isUncPath(path);
 }
 
 bool hasPlausibleUncShareSyntax(const std::wstring& path) noexcept {
-    if (!isRemoteUncPath(path)) return false;
-    size_t pos = 2;
-    if (path.rfind(L"\\\\?\\UNC\\", 0) == 0 || path.rfind(L"\\\\?\\unc\\", 0) == 0) {
-        pos = 8;
-    }
-    const size_t slash = path.find_first_of(L"\\/", pos);
-    if (slash == std::wstring::npos || slash == pos || slash + 1 >= path.size()) {
-        return false;
-    }
-    return path[slash + 1] != L'\\' && path[slash + 1] != L'/';
+    return tools3000::common::safe_path::hasValidUncShareSyntax(path);
 }
 
 bool isDirectoryFastNonBlocking(const std::wstring& candidate) noexcept {
     if (candidate.empty()) return false;
-    if (isRemoteUncPath(candidate)) {
-        return hasPlausibleUncShareSyntax(candidate);
+    namespace sp = tools3000::common::safe_path;
+    if (sp::isUncPath(candidate)) {
+        return sp::hasValidUncShareSyntax(candidate);
     }
-    const DWORD attributes = GetFileAttributesW(candidate.c_str());
-    return attributes != INVALID_FILE_ATTRIBUTES &&
-           (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    try {
+        sp::SafeProbeOptions opts;
+        opts.timeoutMs = 80u;
+        opts.blockCloudPlaceholder = false;
+        return sp::probePathSafe(candidate, opts).isAccessibleDirectory();
+    } catch (...) {
+        return false;
+    }
 }
 
 bool isPathExistingFastNonBlocking(const std::wstring& candidate) noexcept {
     if (candidate.empty()) return false;
-    if (isRemoteUncPath(candidate)) {
-        return hasPlausibleUncShareSyntax(candidate);
+    namespace sp = tools3000::common::safe_path;
+    if (sp::isUncPath(candidate)) {
+        return sp::hasValidUncShareSyntax(candidate);
     }
-    return GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES;
+    try {
+        sp::SafeProbeOptions opts;
+        opts.timeoutMs = 80u;
+        opts.blockCloudPlaceholder = false;
+        return sp::probePathSafe(candidate, opts).isOk();
+    } catch (...) {
+        return false;
+    }
+}
+
+bool resolveNavigableDirectorySafe(const std::wstring& candidate, std::wstring& outResolvedPath) {
+    outResolvedPath.clear();
+    if (candidate.empty()) return false;
+
+    namespace sp = tools3000::common::safe_path;
+    const sp::PathMediaClass media = sp::classifyPathMedia(candidate);
+    if ((media == sp::PathMediaClass::NetworkUnc || media == sp::PathMediaClass::Wsl) &&
+        !sp::hasValidUncShareSyntax(candidate)) {
+        return false;
+    }
+
+    const auto& disp = tools3000::core::MainThreadDispatcher::instance();
+    if (sp::isNetworkOrRemoteMedia(media) && disp.isInitialized() && disp.isOwnerThread()) {
+        return false;
+    }
+
+    sp::SafeProbeOptions opts;
+    opts.timeoutMs = kUncProbeTimeoutMs;
+    opts.blockCloudPlaceholder = false;
+    opts.allowElevatedMappedDriveFallback = true;
+    opts.useCircuitBreaker = true;
+    const sp::SafePathProbeResult probe = sp::probePathSafe(candidate, opts);
+    if (probe.isNetworkFailure()) {
+        LOG_WARN("DialogNavigator: remote path probe timed out or circuit-open, skipping offline share");
+        return false;
+    }
+    if (!probe.isAccessibleDirectory()) {
+        return false;
+    }
+    outResolvedPath = probe.resolvedPath.empty() ? candidate : probe.resolvedPath;
+    return true;
 }
 
 bool isVisibleNonEmptyRect(HWND hwnd) noexcept {
@@ -1277,40 +1305,11 @@ HWND DialogNavigator::findOkButtonControl(HWND dialogHwnd) {
 }
 
 // ============================================================
-// 受管单线程 UNC 异步探测槽（彻底消灭 std::thread::detach）
+// 网络/映射盘安全目录探测（统一委托 common/SafePathProbe.h 熔断与 UAC UNC 回退）
 // ============================================================
-void DialogNavigator::ensureProbeWorkerStarted() {
-    std::lock_guard lock(m_probeMutex);
-    if (m_probeRunning.load(std::memory_order_acquire)) return;
-    if (m_probeWorker.joinable()) {
-        m_probeWorker.join();
-    }
-    m_probeRunning.store(true, std::memory_order_release);
-    m_probeWorker = std::thread([this]() noexcept {
-        probeWorkerLoop();
-    });
-}
+void DialogNavigator::ensureProbeWorkerStarted() {}
 
-void DialogNavigator::probeWorkerLoop() {
-    while (m_probeRunning.load(std::memory_order_acquire)) {
-        std::optional<UncProbeRequest> req;
-        {
-            std::unique_lock lock(m_probeMutex);
-            m_probeCv.wait(lock, [this]() {
-                return !m_probeRunning.load(std::memory_order_acquire) || m_probeRequest.has_value();
-            });
-            if (!m_probeRunning.load(std::memory_order_acquire)) break;
-            req = std::move(m_probeRequest);
-            m_probeRequest.reset();
-        }
-        if (req && req->attrs && req->done) {
-            const DWORD attrs = GetFileAttributesW(req->path.c_str());
-            req->attrs->store(attrs, std::memory_order_release);
-            req->done->store(true, std::memory_order_release);
-            m_probeDoneCv.notify_all();
-        }
-    }
-}
+void DialogNavigator::probeWorkerLoop() {}
 
 void DialogNavigator::shutdownProbeWorker() {
     m_probeRunning.store(false, std::memory_order_release);
@@ -1321,55 +1320,13 @@ void DialogNavigator::shutdownProbeWorker() {
     m_probeCv.notify_all();
     m_probeDoneCv.notify_all();
     if (m_probeWorker.joinable() && m_probeWorker.get_id() != std::this_thread::get_id()) {
-        // 如果后台探测正卡在离线 SMB 的 GetFileAttributesW，立即通过 CancelSynchronousIo 唤醒并安全 join
-        HANDLE hThread = static_cast<HANDLE>(m_probeWorker.native_handle());
-        if (hThread) {
-            CancelSynchronousIo(hThread);
-        }
         m_probeWorker.join();
     }
 }
 
 bool DialogNavigator::verifyNavigableDirectoryBounded(const std::wstring& candidate) {
-    if (candidate.empty()) return false;
-    if (!isRemoteUncPath(candidate)) {
-        const DWORD attrs = GetFileAttributesW(candidate.c_str());
-        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    }
-    if (!hasPlausibleUncShareSyntax(candidate)) {
-        return false;
-    }
-    const auto& disp = tools3000::core::MainThreadDispatcher::instance();
-    if (disp.isInitialized() && disp.isOwnerThread()) {
-        return false;
-    }
-
-    ensureProbeWorkerStarted();
-    auto attrs = std::make_shared<std::atomic<DWORD>>(INVALID_FILE_ATTRIBUTES);
-    auto done = std::make_shared<std::atomic<bool>>(false);
-    {
-        std::lock_guard lock(m_probeMutex);
-        if (!m_probeRunning.load(std::memory_order_acquire)) return false;
-        m_probeRequest = UncProbeRequest{candidate, attrs, done};
-    }
-    m_probeCv.notify_one();
-
-    {
-        std::unique_lock lock(m_probeMutex);
-        const bool completed = m_probeDoneCv.wait_for(
-            lock, std::chrono::milliseconds(kUncProbeTimeoutMs),
-            [&]() { return done->load(std::memory_order_acquire) || !m_probeRunning.load(std::memory_order_acquire); });
-        if (!completed || !done->load(std::memory_order_acquire)) {
-            if (m_probeWorker.joinable()) {
-                HANDLE hThread = static_cast<HANDLE>(m_probeWorker.native_handle());
-                if (hThread) CancelSynchronousIo(hThread);
-            }
-            LOG_WARN("DialogNavigator: UNC path attribute probe timed out (>200ms), skipping offline share");
-            return false;
-        }
-    }
-    const DWORD resultAttrs = attrs->load(std::memory_order_acquire);
-    return resultAttrs != INVALID_FILE_ATTRIBUTES && (resultAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    std::wstring resolved;
+    return resolveNavigableDirectorySafe(candidate, resolved);
 }
 
 // ============================================================
@@ -2184,9 +2141,9 @@ bool DialogNavigator::navigateToFolderInternal(HWND dialogHwnd,
                                                uint64_t navEpoch) {
     if (!dialogHwnd || !IsWindow(dialogHwnd) || folderPath.empty()) return false;
 
-    const std::wstring wPath = tools3000::core::WinUtils::utf8ToWstring(folderPath);
-    if (wPath.empty()) return false;
-    if (!verifyNavigableDirectoryBounded(wPath)) {
+    const std::wstring rawWPath = tools3000::core::WinUtils::utf8ToWstring(folderPath);
+    std::wstring wPath;
+    if (rawWPath.empty() || !resolveNavigableDirectorySafe(rawWPath, wPath)) {
         LOG_WARN("DialogNavigator: reject navigating to non-directory or non-existent path: {}", folderPath);
         return false;
     }
@@ -2454,8 +2411,9 @@ bool DialogNavigator::navigateNonStandardDialogInternal(HWND dialogHwnd,
         return false;
     }
 
-    const std::wstring wPath = normalizeComparePathW(tools3000::core::WinUtils::utf8ToWstring(folderPath));
-    if (wPath.empty() || !verifyNavigableDirectoryBounded(wPath)) {
+    const std::wstring rawWPath = normalizeComparePathW(tools3000::core::WinUtils::utf8ToWstring(folderPath));
+    std::wstring wPath;
+    if (rawWPath.empty() || !resolveNavigableDirectorySafe(rawWPath, wPath)) {
         return false;
     }
 
