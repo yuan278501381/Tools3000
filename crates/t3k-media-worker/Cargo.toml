@@ -25,6 +25,9 @@ t3k-logging = { path = "../t3k-logging" }
 t3k-system = { path = "../t3k-system" }
 t3k-graphics = { path = "../t3k-graphics" }
 t3k-capture-record = { path = "../t3k-capture-record" }
+t3k-capture-markup = { path = "../t3k-capture-markup" }
+t3k-ocr = { path = "../t3k-ocr", default-features = false, features = ["worker-ort"] }
+png = "0.17"
 serde.workspace = true
 serde_json.workspace = true
 windows = { package = "windows", version = "0.101.0", features = [

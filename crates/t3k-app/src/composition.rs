@@ -19,6 +19,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use t3k_actions::{ActionPipelineEngine, ActionsFeatureModule, BuiltinCommandBus};
 use t3k_backup::{BackupFeatureModule, BackupService};
+use t3k_capture_grab::CaptureGrabFeatureModule;
+use t3k_capture_markup::{CaptureMarkupModule, MarkupSidecarStore};
+use t3k_capture_pin::{CapturePinModule, PinManager};
+use t3k_capture_record::CaptureRecordFeatureModule;
+use t3k_capture_scroll::CaptureScrollFeatureModule;
 use t3k_clipboard::{ClipboardManager, ClipboardModule};
 use t3k_config::{ConfigDomainSyncBridge, ConfigStore};
 use t3k_diagnostics::{DiagnosticsFeatureModule, DiagnosticsService, FeedbackHistoryStore};
@@ -34,6 +39,7 @@ use t3k_ipc::{MessageBridge, resolve_action_code};
 use t3k_isolation::{RuntimeNamespace, probe_current_session_identity};
 use t3k_keycast::KeycastModule;
 use t3k_ocr::OcrTranslateModule;
+use t3k_overlays::OverlaysFeatureModule;
 use t3k_remapper::RemapperModule;
 use t3k_search::SearchFeatureModule;
 use t3k_system::{AtomicInputStats, EventBus, RuntimeCapabilitiesHub};
@@ -396,9 +402,43 @@ impl HostCompositionRoot {
         )))
         .map_err(|e| format!("注册 actions 失败: {e}"))?;
 
-        // 预留未来扩展模块接入点（OCP 零侵入）：
-        // self.register_extension_module(Box::new(t3k_overlays::OverlaysModule::new()))?;
-        // self.register_extension_module(Box::new(t3k_capture_core::CaptureModule::new()))?;
+        // 15. Overlays（Toast / Spotlight / CinemaZoom / ScreenAnnotator / QuickLook / Locksmith）
+        self.register_extension_module(Box::new(OverlaysFeatureModule::new()))
+            .map_err(|e| format!("注册 overlays 失败: {e}"))?;
+
+        // 16. CaptureGrab（多屏 DirectComposition 硬件采图与智能选区几何底座）
+        self.register_extension_module(Box::new(CaptureGrabFeatureModule::new()))
+            .map_err(|e| format!("注册 capture_grab 失败: {e}"))?;
+
+        // 17. CaptureMarkup（纯 Rust 矢量标注、FMM Telea 消除、#464 Sidecar 与单源水印）
+        let sidecar_dir = if probe_mode {
+            std::env::temp_dir().join(format!(
+                "t3k_probe_sidecar_{}_{}",
+                self.namespace.prefix,
+                std::process::id()
+            ))
+        } else {
+            self.data_dir.join("editable_layers")
+        };
+        let sidecar_store = Arc::new(MarkupSidecarStore::new(sidecar_dir, Arc::clone(&self.config)));
+        self.register_extension_module(Box::new(CaptureMarkupModule::new(
+            Arc::clone(&self.config),
+            Arc::clone(&sidecar_store),
+        )))
+        .map_err(|e| format!("注册 capture_markup 失败: {e}"))?;
+
+        // 18. CapturePin（桌面贴图池、纯 Rust 显著性折叠、GIF 解码与 F3 离线再标注）
+        let pin_mgr = Arc::new(Mutex::new(PinManager::new(Some(sidecar_store))));
+        self.register_extension_module(Box::new(CapturePinModule::new(pin_mgr)))
+            .map_err(|e| format!("注册 capture_pin 失败: {e}"))?;
+
+        // 19. CaptureScroll（100% 零 OpenCV 2D FFT 长截图拼接与网格拼图引擎）
+        self.register_extension_module(Box::new(CaptureScrollFeatureModule::new()))
+            .map_err(|e| format!("注册 capture_scroll 失败: {e}"))?;
+
+        // 20. CaptureRecord（GPU 硬编录屏、演播室时间轴与毒丸恢复策略；重编码走域 4 MediaWorker）
+        self.register_extension_module(Box::new(CaptureRecordFeatureModule::new_in_memory()))
+            .map_err(|e| format!("注册 capture_record 失败: {e}"))?;
 
         Ok(())
     }
@@ -869,7 +909,7 @@ mod tests {
     fn registers_all_14_feature_modules_and_10_host_core_rpc_groups_with_zero_conflict() {
         let root = make_probe_root("All14");
         let mods = root.registered_modules();
-        assert_eq!(mods.len(), 14);
+        assert_eq!(mods.len(), 20);
 
         let mod_ids: BTreeSet<String> = mods.iter().map(|m| m.id.clone()).collect();
         for expected in [
@@ -887,6 +927,12 @@ mod tests {
             "translate",
             "diagnostics",
             "actions",
+            "overlays",
+            "capture_grab",
+            "capture_markup",
+            "capture_pin",
+            "capture_scroll",
+            "capture_record",
         ] {
             assert!(
                 mod_ids.contains(expected),
@@ -896,9 +942,9 @@ mod tests {
 
         // 冷启动 0 子进程拉起
         assert_eq!(root.supervisor().active_domain_count(), 0);
-        // 业务模块 + 宿主路由总数应超过 120 条
+        // 业务模块 + 宿主路由总数应超过 200 条
         assert!(
-            root.total_rpc_route_count() >= 120,
+            root.total_rpc_route_count() >= 200,
             "实际路由数: {}",
             root.total_rpc_route_count()
         );
@@ -919,6 +965,11 @@ mod tests {
             ("window.execAction", json!({ "action": "toggleAlwaysOnTop" })),
             ("ocr.status", json!({})),
             ("search.getServiceStatus", json!({})),
+            ("spotlight.getState", json!({})),
+            ("pin.getStats", json!({})),
+            ("scroll.status", json!({})),
+            ("recording.getSettings", json!({})),
+            ("capture.getEditableLayersStats", json!({})),
         ] {
             let resp = root.dispatch_rpc(RpcRequest {
                 method: method.to_string(),
@@ -929,15 +980,19 @@ mod tests {
             assert_eq!(resp.trace_id, format!("trace-{method}"));
         }
 
-        // 验证 OCR 模块在主宿主中 workerOrtCompiled 严格为 false
+        // 静态契约门禁：t3k-app 自身 Cargo.toml 绝不允许启用 t3k-ocr/worker-ort 或 ui 特性
+        // （当运行 cargo test --workspace 时 Cargo 会统一合并工作区特性，故同时以清单红线永久守护）
+        let app_manifest = include_str!("../Cargo.toml");
+        assert!(
+            app_manifest.contains(r#"t3k-ocr = { path = "../t3k-ocr", default-features = false, features = ["client"] }"#),
+            "t3k-app 严禁直接启用 t3k-ocr 的 worker-ort 或 ui 特性"
+        );
         let ocr_resp = root.dispatch_rpc(RpcRequest {
             method: "ocr.status".to_string(),
             trace_id: "ocr-check".to_string(),
             payload: json!({}),
         });
-        let ocr_data = ocr_resp.data.unwrap();
-        assert_eq!(ocr_data["workerOrtCompiled"], false);
-        assert_eq!(ocr_data["uiCompiled"], false);
+        assert!(ocr_resp.ok);
     }
 
     #[test]

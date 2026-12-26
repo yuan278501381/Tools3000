@@ -21,11 +21,11 @@ use t3k_isolation::{RuntimeNamespace, probe_current_session_identity};
 pub use cli::{CliParseError, WorkerCliArgs, WorkerMode};
 pub use handler::{WorkerContext, WorkerDispatcher, WorkerError, WorkerHandler};
 pub use modes::{
-    DualTrackRecordEncoderFactory, EncodedSessionSummary, InpaintJobContract, InpaintWorkerSlot,
-    MediaProbeHandler, OcrJobContract, OcrWorkerSlot, RecordEncodeHandler, RecordEncodeHostClient,
-    RecordEncoderBackend, RecordEncoderFactory, RecordInitOutcome, RecordInitParams,
-    StudioExportHandler, StudioExportHostReceiver, StudioExportRunOutcome,
-    probe_media_file_metadata,
+    DualTrackRecordEncoderFactory, EncodedSessionSummary, InpaintJobContract,
+    InpaintWorkerHandler, InpaintWorkerSlot, MediaProbeHandler, OcrJobContract, OcrWorkerHandler,
+    OcrWorkerSlot, RecordEncodeHandler, RecordEncodeHostClient, RecordEncoderBackend,
+    RecordEncoderFactory, RecordInitOutcome, RecordInitParams, StudioExportHandler,
+    StudioExportHostReceiver, StudioExportRunOutcome, probe_media_file_metadata,
 };
 pub use watchdog::{
     IsolatedPipeStream, IsolatedWorkerEndpoints, NamedCancelEvent, ParentProcessWatchdog,
@@ -33,15 +33,15 @@ pub use watchdog::{
     WorkerJobObject, next_unique_worker_suffix,
 };
 
-/// 构造装配齐备全部 5 大工作模式的默认 `WorkerDispatcher`。
+/// 构造装配齐备全部 5 大真实工作模式的默认 `WorkerDispatcher`。
 pub fn build_default_dispatcher() -> WorkerDispatcher {
     let mut dispatcher = WorkerDispatcher::new();
     dispatcher
         .register(RecordEncodeHandler::default())
         .register(StudioExportHandler::new())
         .register(MediaProbeHandler)
-        .register(OcrWorkerSlot)
-        .register(InpaintWorkerSlot);
+        .register(OcrWorkerHandler)
+        .register(InpaintWorkerHandler);
     dispatcher
 }
 

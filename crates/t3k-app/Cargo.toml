@@ -46,6 +46,12 @@ t3k-clipboard = { path = "../t3k-clipboard" }
 t3k-dialog = { path = "../t3k-dialog" }
 t3k-gesture = { path = "../t3k-gesture" }
 t3k-search = { path = "../t3k-search" }
+t3k-overlays = { path = "../t3k-overlays" }
+t3k-capture-grab = { path = "../t3k-capture-grab" }
+t3k-capture-markup = { path = "../t3k-capture-markup" }
+t3k-capture-pin = { path = "../t3k-capture-pin" }
+t3k-capture-scroll = { path = "../t3k-capture-scroll" }
+t3k-capture-record = { path = "../t3k-capture-record" }
 # 严守冷启 0 重型 DLL 红线：仅启用 client，绝不启用 worker-ort (onnxruntime) 或 ui (t3k-graphics)
 t3k-ocr = { path = "../t3k-ocr", default-features = false, features = ["client"] }
 serde.workspace = true

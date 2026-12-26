@@ -304,7 +304,7 @@ pub fn run_startup_probe(
 
     let ok = heavy_dll_audit.zero_heavy_dll_passed
         && active_domains == 0
-        && modules.len() >= 14
+        && modules.len() >= 20
         && !session.user_sid.is_empty();
 
     Ok(StartupProbeReport {
@@ -373,7 +373,7 @@ mod tests {
         assert!(report.ok, "probe 报告应全部通过: {report:?}");
         assert!(report.user_sid_valid);
         assert_eq!(report.active_domains, 0);
-        assert_eq!(report.module_count, 14);
+        assert_eq!(report.module_count, 20);
         assert!(report.total_rpc_routes >= 120);
         assert!(
             report.heavy_dll_audit.zero_heavy_dll_passed,

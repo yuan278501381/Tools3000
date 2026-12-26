@@ -6759,6 +6759,11 @@ dependencies = [
  "serde_json",
  "t3k-actions",
  "t3k-backup",
+ "t3k-capture-grab",
+ "t3k-capture-markup",
+ "t3k-capture-pin",
+ "t3k-capture-record",
+ "t3k-capture-scroll",
  "t3k-clipboard",
  "t3k-config",
  "t3k-diagnostics",
@@ -6773,6 +6778,7 @@ dependencies = [
  "t3k-logging",
  "t3k-lua",
  "t3k-ocr",
+ "t3k-overlays",
  "t3k-remapper",
  "t3k-search",
  "t3k-system",
@@ -7059,12 +7065,15 @@ dependencies = [
 name = "t3k-media-worker"
 version = "1.7.25"
 dependencies = [
+ "png 0.17.16",
  "serde",
  "serde_json",
+ "t3k-capture-markup",
  "t3k-capture-record",
  "t3k-graphics",
  "t3k-isolation",
  "t3k-logging",
+ "t3k-ocr",
  "t3k-system",
  "windows 0.101.0",
 ]

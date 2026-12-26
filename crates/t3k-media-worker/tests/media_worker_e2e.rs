@@ -438,6 +438,11 @@ fn ocr_and_inpaint_extension_slots_are_extensible_via_worker_handler_trait() {
     let mut dispatcher = build_default_dispatcher();
     assert!(dispatcher.has_handler(WorkerMode::Ocr));
     assert!(dispatcher.has_handler(WorkerMode::Inpaint));
+    assert_eq!(dispatcher.handler_name(WorkerMode::Ocr), Some("t3k_ocr_worker"));
+    assert_eq!(
+        dispatcher.handler_name(WorkerMode::Inpaint),
+        Some("t3k_inpaint_worker")
+    );
 
     let ocr_ctx = build_worker_context(WorkerCliArgs {
         mode: WorkerMode::Ocr,
@@ -448,6 +453,13 @@ fn ocr_and_inpaint_extension_slots_are_extensible_via_worker_handler_trait() {
         idle_seconds: None,
         trace_id: None,
     });
+    assert_eq!(
+        dispatcher.dispatch(&ocr_ctx),
+        Err(WorkerError::MissingRequiredArg("--pipe or --job"))
+    );
+
+    // 验证空槽位占位实现返回 HandlerNotInstalled
+    dispatcher.register(OcrWorkerSlot);
     assert_eq!(
         dispatcher.dispatch(&ocr_ctx),
         Err(WorkerError::HandlerNotInstalled(WorkerMode::Ocr))
@@ -469,6 +481,141 @@ fn ocr_and_inpaint_extension_slots_are_extensible_via_worker_handler_trait() {
     dispatcher.register(CustomOcrHandler);
     assert_eq!(dispatcher.handler_name(WorkerMode::Ocr), Some("custom_t3k_ocr_handler"));
     assert_eq!(dispatcher.dispatch(&ocr_ctx), Ok(42));
+}
+
+#[test]
+fn real_isolated_pipe_t3or_v4_ocr_worker_ping_recognize_and_shutdown() {
+    use std::io::Write;
+    use t3k_ocr::{
+        RecognizeMeta, RequestHeader, WorkerCommand, generate_qr_code_image,
+        read_ocr_results_with_stages, write_recognize_meta, write_request_header,
+    };
+
+    let ns = RuntimeNamespace::from_lookup(|_| None);
+    let endpoints = IsolatedWorkerEndpoints::for_current_session(&ns, "ocr_e2e").unwrap();
+    let mut server =
+        IsolatedPipeStream::create_server(&endpoints.pipe_name, &endpoints.sddl).unwrap();
+
+    let pipe_name = endpoints.pipe_name.clone();
+    let worker = thread::spawn(move || {
+        let ctx = build_worker_context(WorkerCliArgs {
+            mode: WorkerMode::Ocr,
+            pipe_name: Some(pipe_name),
+            parent_pid: None,
+            job_file: None,
+            cancel_event_name: None,
+            idle_seconds: Some(30),
+            trace_id: Some("trace-ocr-e2e".to_string()),
+        });
+        build_default_dispatcher().dispatch(&ctx)
+    });
+
+    server.accept().unwrap();
+
+    // 1. Ping 握手
+    write_request_header(&mut server, RequestHeader::new(WorkerCommand::Ping)).unwrap();
+    server.flush().unwrap();
+    let (ping_resp, _) = read_ocr_results_with_stages(&mut server, |_| {}).unwrap();
+    assert!(!ping_resp.active_tier.is_empty());
+
+    // 2. 生成纯 Rust QR 二维码并经 T3OR v4 发送 Recognize 验证端到端解码回传
+    let qr_img = generate_qr_code_image("https://tools3000.local/rust-e2e", 220).unwrap();
+    write_request_header(&mut server, RequestHeader::new(WorkerCommand::Recognize)).unwrap();
+    write_recognize_meta(
+        &mut server,
+        RecognizeMeta {
+            width: qr_img.width as i32,
+            height: qr_img.height as i32,
+            channels: qr_img.format.channels() as i32,
+            step_bytes: (qr_img.width as usize * qr_img.format.channels()) as i32,
+            image_bytes: qr_img.data.len() as u64,
+        },
+    )
+    .unwrap();
+    server.write_all(&qr_img.data).unwrap();
+    server.flush().unwrap();
+
+    let (rec_resp, _) = read_ocr_results_with_stages(&mut server, |_| {}).unwrap();
+    assert!(
+        rec_resp
+            .lines
+            .iter()
+            .any(|l| l.text.contains("https://tools3000.local/rust-e2e")),
+        "expected QR text in T3OR v4 response, got: {:?}",
+        rec_resp.lines
+    );
+
+    // 3. Shutdown 优雅退出
+    write_request_header(&mut server, RequestHeader::new(WorkerCommand::Shutdown)).unwrap();
+    server.flush().unwrap();
+    drop(server);
+    assert_eq!(worker.join().unwrap().unwrap(), 0);
+}
+
+#[test]
+fn real_inpaint_worker_repairs_masked_png_atomically() {
+    use t3k_capture_markup::{decode_png_bytes_to_bgra, encode_image_png_bytes};
+
+    let dir = unique_temp_dir("inpaint_e2e");
+    let input_path = dir.join("input.png");
+    let mask_path = dir.join("mask.png");
+    let output_path = dir.join("repaired.png");
+    let job_path = dir.join("inpaint_job.json");
+
+    // 构造 64x48 纯色蓝底图并在中心 (26..38, 18..30) 涂黑污点
+    let mut input =
+        ImageBuf::filled_bgra(64, 48, PixelFormat::Bgra8Straight, [200, 140, 80, 255]).unwrap();
+    let mut mask =
+        ImageBuf::filled_bgra(64, 48, PixelFormat::Bgra8Straight, [0, 0, 0, 255]).unwrap();
+    for y in 18..30 {
+        let in_row = input.row_mut(y);
+        let mk_row = mask.row_mut(y);
+        for x in 26..38 {
+            let o = (x as usize) * 4;
+            in_row[o..o + 4].copy_from_slice(&[0, 0, 0, 255]);
+            mk_row[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+
+    std::fs::write(
+        &input_path,
+        encode_image_png_bytes(&input, png::Compression::Fast).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &mask_path,
+        encode_image_png_bytes(&mask, png::Compression::Fast).unwrap(),
+    )
+    .unwrap();
+
+    let contract = InpaintJobContract {
+        input_image_path: input_path.to_string_lossy().into_owned(),
+        mask_image_path: mask_path.to_string_lossy().into_owned(),
+        output_image_path: output_path.to_string_lossy().into_owned(),
+        trace_id: "trace-inpaint-e2e".to_string(),
+    };
+    std::fs::write(&job_path, serde_json::to_string(&contract).unwrap()).unwrap();
+
+    let ctx = build_worker_context(WorkerCliArgs {
+        mode: WorkerMode::Inpaint,
+        pipe_name: None,
+        parent_pid: None,
+        job_file: Some(job_path),
+        cancel_event_name: None,
+        idle_seconds: None,
+        trace_id: Some("trace-inpaint-e2e".to_string()),
+    });
+    assert_eq!(build_default_dispatcher().dispatch(&ctx).unwrap(), 0);
+
+    let out_bytes = std::fs::read(&output_path).unwrap();
+    let repaired = decode_png_bytes_to_bgra(&out_bytes).unwrap();
+    let center_row = repaired.row(24);
+    let o = 32 * 4;
+    assert!((center_row[o] as i32 - 200).abs() <= 10);
+    assert!((center_row[o + 1] as i32 - 140).abs() <= 10);
+    assert!((center_row[o + 2] as i32 - 80).abs() <= 10);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

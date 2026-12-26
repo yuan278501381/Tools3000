@@ -101,7 +101,7 @@ fn end_to_end_rpc_dispatch_and_probe_startup_report_contract() {
     let data_dir = std::env::temp_dir().join(&ns.prefix);
     let report = run_startup_probe(ns.clone(), "Main", data_dir.clone()).expect("run probe");
     assert!(report.ok);
-    assert_eq!(report.module_count, 14);
+    assert_eq!(report.module_count, 20);
     assert_eq!(report.active_domains, 0);
     assert!(report.heavy_dll_audit.zero_heavy_dll_passed);
     assert!(report.heavy_dll_audit.forbidden_static_violations.is_empty());
