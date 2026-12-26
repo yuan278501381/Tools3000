@@ -6,6 +6,17 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-26] GPUI 五档表面材质光学分层与毛玻璃通透度世界级精调 (`feat/surface-material-optical-refinement`)
+- **1. 实机根因与光学分层配方 (`src/ui_gpui/gpui_host/src/theme_bridge.rs`)**：
+  - **实机暗坑**：Windows 11 22H2/24H2 (`Build 26300`) 原生 `DWMSBT_TRANSIENTWINDOW` 自身已内建系统级 Acrylic Tint + Luminosity（浅色 ~45%–55% 亮雾、深色 ~60% 深灰雾）；此前 GPUI 在 `window_bg` 叠加 `58% / 62%`、`paper_bg` 叠 `36%`、`surface_bg` 叠 `77% / 81%`，导致深色亚克力卡片复合阻光高达 `95.4%`（肉眼几乎退化为纯净瓷纸）、浅色亚克力呈现左侧灰暗而右侧死白割裂；同时 `Mica` (`paper_bg 86%`) 与 `MicaAlt` (`paper_bg 74%`) 在低饱和灰白壁纸上区分度极弱。
+  - **光学分层终局**：
+    - `Mica` vs `MicaAlt` 拉开 >=20% 画布阻光档差（浅色 `paper_bg`: `73% -> 48%`，深色 `59% -> 38%`），`MicaAlt` 侧栏几乎裸吃 `DWMSBT_TABBEDWINDOW`（`0.8% / 3.9%`）；
+    - `Acrylic` 采用「轻冰霜护栏 + 极轻透光沟槽 + 霜面浮卡 + 水晶切边」四层架构：浅色 `window_bg 37.6% (0x60) + paper_bg 18.0% (0x2E) + surface_bg 65.1% (0xA6)`（画布复合阻光 `48.8%`）、深色 `window_bg 32.2% (0x52) + paper_bg 18.8% (0x30) + surface_bg 54.9% (0x8C)`（画布复合阻光 `44.9%`），独立悬浮窗 `floating_glass_bg` 同步降至 `49.4% / 52.5%`；并为 `Acrylic` / `MicaAlt` 提供专属冷蓝/冰霜高光 `border_hairline / border_subtle / border_strong`。
+- **2. 玻璃顶部内高光、诚实小样条与实时光学机制说明 (`ui_primitives.rs`, `general.rs`, `theme_bridge.rs`, `ui_primitives_tests.rs`)**：
+  - `card_shadows_for_palette` 仅对半透材质注入 `1px` `inset: true` 顶部玻璃高光（Glass Specular Rim），实底瓷纸/暖纸零侵入；
+  - 校准 `MATERIAL_PRESETS` 小样条色板消除高饱和渐变带来的预期落差，并在设置中心表面材质卡下方复用既有 16 语种词典实时展示当前选中材质的底层机制说明（一眼辨明「采桌面壁纸」vs「实时透背后窗口」）；
+  - 新增 `acrylic_layered_surfaces_keep_wcag_readability_under_extreme_backdrops` 数学 sRGB 相对亮度对比度单测（锁死浅色压纯黑/深色压纯白全层级 WCAG AAA/AA 红线），实机 Build 26300 全屏 DPI 验证浅/深全档效果显著拉开。
+
 ### [2026-12-26] v1.7.22 双通道 Beta/灰度熔断、To Do 汇总驾驶舱、#511/#534/#535/#536/#537/#538/#464 全领域闭环与节日微醺点缀 (`feat/beta-channel-and-staged-rollout`)
 - **1. `#537` 键盘映射全屏应用单条精准豁免与 4 条防回归铁律 (`rust_engine/src/lib.rs`, `KeyboardRemapper*.{h,cpp}`, `src/main.cpp`, `keyboard_remapper.rs`, `test_remapper_fullscreen_v1722.inc`)**：
   - **零 ABI 破坏透传**：复用 `t3k_remap_add_rule` 中 `trigger_mods` 空闲最高位 `REMAP_RULE_FLAG_ALLOW_IN_FULLSCREEN = 0x80` 传入每条规则豁免标志，并导出 `t3k_remap_set_fullscreen_suspended` 与 `t3k_remap_has_fullscreen_allowed_rules`；
