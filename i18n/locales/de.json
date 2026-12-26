@@ -10628,7 +10628,7 @@
     "todoSplitterDragTip": "Ziehen zum Anpassen · Doppelklick zum Zurücksetzen",
     "todoSplitterResetToast": "Standard-Spaltenbreiten wiederhergestellt",
     "ocrRememberWindowSizeTitle": "Größe des OCR- & Übersetzungsfensters merken",
-    "ocrRememberWindowSizeDesc": "Merkt sich die geänderte Fenstergröße DPI-übergreifend; Doppelklick auf die leere Titelleiste stellt die automatische Größe wieder her",
+    "ocrRememberWindowSizeDesc": "Größe des OCR-/Übersetzungsfensters DPI-übergreifend merken; Doppelklick auf Titelleiste maximiert/stellt wieder her, Strg+Doppelklick oder Mittelklick-Doppelklick setzt zurück",
     "v1712_fb_autoTrackProgressHint": "Verfolgt den Fortschritt automatisch — Antworten des Autors und Korrekturstatus unter „Mein Feedback“",
     "v1712_fb_trackInMyFeedback": "In „Mein Feedback“ verfolgen",
     "v1712_fb_sidebarTipUnread": "Feedback & Diagnoseprotokolle ({{count}} ungelesene Updates)",
@@ -12278,6 +12278,22 @@
     "k331": "„Nur Windows-Apps“ nutzen & aktivieren",
     "k332": "„Nur Windows-Apps“ nutzen & anwenden",
     "k333": "Systemdesign-Änderung bestätigen",
-    "k334": "Vor dem Ändern der Windows-Design-Registrierung ist Ihre ausdrückliche Bestätigung erforderlich"
+    "k334": "Vor dem Ändern der Windows-Design-Registrierung ist Ihre ausdrückliche Bestätigung erforderlich",
+    "k335": "Standard-Suchbereich auf „{{name}}“ gesetzt",
+    "k336": "Standard-Suchbereich auf angeheftete Suche „{{name}}“ gesetzt",
+    "k337": "Angeheftete Suche · {{name}}",
+    "k338": "Native Windows 11 Hardware-DWM-Komposition ist aktiv (Build {{v1}}). Alle 5 Oberflächenmaterialien werden voll unterstützt.",
+    "k339": "Diese Umgebung unterstützt kein Windows 11 Hardware-DWM für Mica oder Acrylic und nutzt Solide Keramik. Sie können frei zwischen Solider Keramik und Warmem Papier wechseln.",
+    "k340": "Derzeit als Solide Keramik dargestellt · {{desc}}",
+    "k341": "{{desc}} (erfordert Windows 11 22H2+ Hardware-DWM; in dieser Umgebung nicht verfügbar)",
+    "k342": "Nur Win11",
+    "k343": "Alle (Standard)",
+    "k344": "Standardbereich beim Öffnen",
+    "k345": "Standard-Suchbereich beim Öffnen",
+    "k346": "Integrierte Kategorien",
+    "k347": "Standard-Suchbereich auf Alle (Standard) zurückgesetzt",
+    "k348": "Speichern Sie oben per Sternsymbol eine angeheftete Suche, um sie hier als Standard festzulegen",
+    "k349": "Gilt beim Öffnen per Kurzbefehl mit leerem Eingabefeld; Ordnerfilter oder vorhandene Eingaben bleiben erhalten",
+    "k350": "Noch keine angehefteten Suchen: Markieren Sie im Suchfenster eine Suche per Stern, um sie hier als Standard zu wählen"
   }
 }

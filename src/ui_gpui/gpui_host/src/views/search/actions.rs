@@ -233,6 +233,8 @@ impl SearchAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_apply_default_scope_on_settings_sync = false;
+        self.last_applied_launch_scope = None;
         let prev_cat = self.category;
         // 若从「文档」或「代码」直切「全文」，保留子范围（如「全文 · 文档」）
         if cat == "content" {

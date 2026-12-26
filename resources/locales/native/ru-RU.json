@@ -2003,5 +2003,11 @@
   " - Gesture Paused": " — Жесты приостановлены",
   "Editable vector layers restored · Drag edges to expand canvas": "Редактируемые векторные слои восстановлены · Потяните края для расширения холста",
   "Modeless Annotate · Drag edges to expand canvas": "Немодальная аннотация · Потяните края для расширения холста",
-  "Failed to load image; please check if the file exists": "Не удалось загрузить изображение; проверьте наличие файла"
+  "Failed to load image; please check if the file exists": "Не удалось загрузить изображение; проверьте наличие файла",
+  "Maximize": "Развернуть",
+  "Restore": "Восстановить",
+  "Zoom Out": "Уменьшить",
+  "Reset Zoom (100%)": "Сбросить масштаб (100%)",
+  "Zoom In": "Увеличить",
+  "Fit to Window": "По размеру окна"
 }

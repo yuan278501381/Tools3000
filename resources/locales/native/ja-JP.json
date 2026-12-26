@@ -2003,5 +2003,11 @@
   " - Gesture Paused": " - ジェスチャー一時停止中",
   "Editable vector layers restored · Drag edges to expand canvas": "編集可能なベクターレイヤーを復元しました · 端をドラッグしてキャンバスを拡張",
   "Modeless Annotate · Drag edges to expand canvas": "モードレス注釈 · 端をドラッグしてキャンバスを拡張",
-  "Failed to load image; please check if the file exists": "画像を読み込めませんでした。ファイルが存在するか確認してください"
+  "Failed to load image; please check if the file exists": "画像を読み込めませんでした。ファイルが存在するか確認してください",
+  "Maximize": "最大化",
+  "Restore": "元のサイズに戻す",
+  "Zoom Out": "縮小",
+  "Reset Zoom (100%)": "ズームをリセット (100%)",
+  "Zoom In": "拡大",
+  "Fit to Window": "ウィンドウに合わせる"
 }

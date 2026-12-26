@@ -118,9 +118,11 @@ pub(in self) use query_pipeline::{
     notify_search_window_shown_only, parse_hit_from_json, parse_pinned_searches_from_value,
     request_search_service_warmup, should_defer_initial_empty_search,
     should_warmup_service_on_window_show, is_service_standby_state,
-    should_show_prefs_first_run_hint,
+    resolve_default_launch_scope, resolved_pinned_search_category,
+    should_apply_default_launch_scope, should_show_prefs_first_run_hint,
     sort_hits, strip_leading_category_prefix, tokenize_quote_aware,
-    LiveWatchRefreshGuard, SettingsFetchSingleflight,
+    LiveWatchRefreshGuard, ResolvedDefaultLaunchScope, SettingsFetchSingleflight,
+    DEFAULT_LAUNCH_CATEGORY_IDS,
 };
 
 pub(in self) use search_column_modals::{ColumnManagerModalState, PropertyPickerModalState};
@@ -460,6 +462,9 @@ pub struct SearchAppView {
     region: tools3000_settings_model::region::RegionProfile,
     settings: SearchUserSettings,
     initial_settings_loaded: bool,
+    pending_apply_default_scope_on_settings_sync: bool,
+    last_applied_launch_scope: Option<ResolvedDefaultLaunchScope>,
+    pending_sync_query_input_and_placeholder: bool,
     local_empty_query_override: Option<(bool, Instant)>,
     settings_fetch_singleflight: SettingsFetchSingleflight,
     db_stats: DbStatsInfo,
@@ -841,6 +846,8 @@ impl SearchAppView {
                 InputEvent::Change => {
                     let next = state.read(cx).value().to_string();
                     if next != this.query {
+                        this.pending_apply_default_scope_on_settings_sync = false;
+                        this.last_applied_launch_scope = None;
                         // 空框直接键入 `?` / `？` 时，立即丝滑呼出语法速查浮层并保持搜索框干净
                         if this.query.is_empty()
                             && (next == "?" || next == "？")
@@ -1060,6 +1067,7 @@ impl SearchAppView {
 
         let calc_initial = eval_quick_calculator(&init_q);
         let init_highlights = extract_highlight_keywords(&init_q);
+        let has_explicit_launch_args = !init_q.trim().is_empty() || init_scope.is_some();
         let mut view = Self {
             dark,
             accent,
@@ -1190,6 +1198,9 @@ impl SearchAppView {
             region: tools3000_settings_model::region::RegionProfile::Global,
             settings: SearchUserSettings::default(),
             initial_settings_loaded: false,
+            pending_apply_default_scope_on_settings_sync: !has_explicit_launch_args,
+            last_applied_launch_scope: None,
+            pending_sync_query_input_and_placeholder: false,
             local_empty_query_override: None,
             settings_fetch_singleflight: SettingsFetchSingleflight::default(),
             db_stats: DbStatsInfo::default(),
@@ -1371,11 +1382,64 @@ impl SearchAppView {
         self.pinned_popover_open = false;
         self.ensure_elevated_uipi_drop_bridge();
         notify_search_window_shown_only();
-        let next_q_preview = initial_query.as_deref().unwrap_or(self.query.as_str());
+
+        let explicit_initial_query = initial_query.filter(|q| !q.is_empty());
+        let had_non_empty_initial_query = explicit_initial_query.is_some();
+        let mut applied_pinned_launch_scope = false;
+        let mut launch_scope_triggered = false;
+        let mut cleared_by_setting = false;
+
+        if let Some(q) = explicit_initial_query {
+            self.pending_apply_default_scope_on_settings_sync = false;
+            self.last_applied_launch_scope = None;
+            self.query = q.clone();
+            self.query_input.update(cx, |st, cx| {
+                st.set_value(q, window, cx);
+            });
+        } else {
+            if self.settings.clear_query_on_show && !self.query.is_empty() {
+                self.query.clear();
+                self.query_input.update(cx, |st, cx| {
+                    st.set_value(String::new(), window, cx);
+                });
+                cleared_by_setting = true;
+            }
+            if should_apply_default_launch_scope(
+                false,
+                self.folder_scope.is_some(),
+                &self.query,
+                self.folder_scope.as_deref(),
+                self.active_web_engine_id.is_some(),
+            ) {
+                if self.initial_settings_loaded {
+                    let resolved = resolve_default_launch_scope(&self.settings);
+                    applied_pinned_launch_scope =
+                        matches!(resolved, ResolvedDefaultLaunchScope::PinnedSearch(_));
+                    launch_scope_triggered =
+                        self.apply_resolved_default_launch_scope_state(&resolved);
+                    self.pending_sync_query_input_and_placeholder = false;
+                    let synced_q = self.query.clone();
+                    self.query_input.update(cx, |st, cx| {
+                        if st.value().to_string() != synced_q {
+                            st.set_value(synced_q, window, cx);
+                        }
+                    });
+                    self.last_applied_launch_scope = Some(resolved);
+                    self.pending_apply_default_scope_on_settings_sync = true;
+                } else {
+                    self.last_applied_launch_scope = None;
+                    self.pending_apply_default_scope_on_settings_sync = true;
+                }
+            } else {
+                self.pending_apply_default_scope_on_settings_sync = false;
+                self.last_applied_launch_scope = None;
+            }
+        }
+
         if self.initial_settings_loaded
             && should_warmup_service_on_window_show(
                 &self.settings,
-                next_q_preview,
+                &self.query,
                 self.folder_scope.is_some(),
                 self.category,
                 self.search_mode,
@@ -1394,22 +1458,27 @@ impl SearchAppView {
         self.fetch_general_seasonal_settings(cx);
         self.sync_seasonal_motion_loop(cx);
 
-        let mut had_non_empty_initial_query = false;
-        if let Some(q) = initial_query {
-            if !q.is_empty() {
-                had_non_empty_initial_query = true;
-                self.query = q.clone();
-                self.query_input.update(cx, |st, cx| {
-                    st.set_value(q, window, cx);
-                });
+        if had_non_empty_initial_query {
+            self.trigger_search(cx);
+        } else if launch_scope_triggered || cleared_by_setting {
+            let is_bare_empty_quick_launch = self.category == "all"
+                && self.query.trim().is_empty()
+                && self.folder_scope.is_none()
+                && !self.settings.empty_query_show_all;
+            if is_bare_empty_quick_launch {
+                self.query_seq = self.query_seq.wrapping_add(1);
+                self.close_active_viewport_session();
+                self.results.clear();
+                self.elapsed_ms = 0;
+                self.searching = false;
+                self.service_initializing = false;
+                self.error_banner = None;
+                self.selected_idx = None;
+                self.vscroll_row_pos = 0.0;
+                self.var_vscroll_px = 0.0;
+            } else {
                 self.trigger_search(cx);
             }
-        } else if self.settings.clear_query_on_show && !self.query.is_empty() {
-            self.query.clear();
-            self.query_input.update(cx, |st, cx| {
-                st.set_value(String::new(), window, cx);
-            });
-            self.trigger_search(cx);
         } else if !scope_already_triggered
             && !self.has_any_rows()
             && !should_defer_initial_empty_search(
@@ -1420,7 +1489,8 @@ impl SearchAppView {
             )
             && (self.settings.empty_query_show_all
                 || !self.query.trim().is_empty()
-                || self.folder_scope.is_some())
+                || self.folder_scope.is_some()
+                || self.category != "all")
         {
             // 隐藏释放会话缓冲后，再次呼出搜索无缝恢复全量/当前检索视图
             self.trigger_search(cx);
@@ -1435,7 +1505,9 @@ impl SearchAppView {
             }
         }
         self.sync_input_placeholder(window, cx);
-        let should_select_all = !had_non_empty_initial_query && !self.query.is_empty();
+        let should_select_all = !had_non_empty_initial_query
+            && !applied_pinned_launch_scope
+            && !self.query.is_empty();
         self.query_input.update(cx, |st, cx| {
             st.focus(window, cx);
             if should_select_all {
@@ -1458,6 +1530,8 @@ impl SearchAppView {
         if self.folder_scope == normalized {
             return false;
         }
+        self.pending_apply_default_scope_on_settings_sync = false;
+        self.last_applied_launch_scope = None;
         self.folder_scope = normalized;
         if self.folder_scope.is_some()
             && (self.category == "app" || self.category == "bookmark" || self.category == "system")

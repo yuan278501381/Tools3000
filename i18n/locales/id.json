@@ -10628,7 +10628,7 @@
     "todoSplitterDragTip": "Seret untuk ubah lebar · Klik ganda untuk reset",
     "todoSplitterResetToast": "Lebar panel default dipulihkan",
     "ocrRememberWindowSizeTitle": "Ingat Ukuran Jendela OCR & Terjemahan",
-    "ocrRememberWindowSizeDesc": "Mengingat ukuran jendela hasil yang diubah lintas DPI; klik ganda area kosong bilah judul untuk mengembalikan ukuran otomatis",
+    "ocrRememberWindowSizeDesc": "Ingat ukuran jendela OCR/terjemahan lintas DPI; klik ganda bilah judul untuk memaksimalkan/memulihkan, atau Ctrl+klik ganda / klik ganda tombol tengah untuk mereset",
     "v1712_fb_autoTrackProgressHint": "Melacak progres secara otomatis — lihat balasan penulis dan status perbaikan di Masukan Saya",
     "v1712_fb_trackInMyFeedback": "Lacak di Masukan Saya",
     "v1712_fb_sidebarTipUnread": "Masukan & Log Diagnostik ({{count}} pembaruan belum dibaca)",
@@ -12278,6 +12278,22 @@
     "k331": "Gunakan \"Hanya aplikasi Windows\" & Aktifkan",
     "k332": "Gunakan \"Hanya aplikasi Windows\" & Terapkan",
     "k333": "Konfirmasi Perubahan Tema Sistem",
-    "k334": "Diperlukan konfirmasi eksplisit Anda sebelum mengubah registri tema Windows"
+    "k334": "Diperlukan konfirmasi eksplisit Anda sebelum mengubah registri tema Windows",
+    "k335": "Cakupan pencarian bawaan diatur ke \"{{name}}\"",
+    "k336": "Cakupan bawaan diatur ke pencarian disematkan \"{{name}}\"",
+    "k337": "Pencarian Disematkan · {{name}}",
+    "k338": "Komposisi DWM perangkat keras asli Windows 11 aktif (Build {{v1}}). Kelima material permukaan didukung sepenuhnya.",
+    "k339": "Lingkungan ini tidak mendukung material Mica dan Acrylic DWM perangkat keras Windows 11 sehingga ditampilkan sebagai Keramik Solid. Anda tetap bebas beralih antara Keramik Solid dan Kertas Hangat.",
+    "k340": "Saat ini ditampilkan sebagai Keramik Solid · {{desc}}",
+    "k341": "{{desc}} (memerlukan dukungan DWM perangkat keras Windows 11 22H2+; tidak tersedia di lingkungan ini)",
+    "k342": "Khusus Win11",
+    "k343": "Semua (Bawaan)",
+    "k344": "Cakupan bawaan saat dibuka",
+    "k345": "Cakupan Pencarian Bawaan Saat Dibuka",
+    "k346": "Kategori Bawaan",
+    "k347": "Cakupan pencarian bawaan dikembalikan ke Semua (Bawaan)",
+    "k348": "Simpan pencarian disematkan lewat ikon bintang di atas untuk menjadikannya cakupan bawaan di sini",
+    "k349": "Diterapkan saat dibuka lewat pintasan dengan kotak input kosong; folder khusus atau kueri aktif tetap dipertahankan",
+    "k350": "Belum ada pencarian disematkan: beri bintang di jendela Pencarian untuk memilihnya sebagai cakupan bawaan di sini"
   }
 }

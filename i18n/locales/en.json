@@ -10628,7 +10628,7 @@
     "todoSplitterDragTip": "Drag to resize · Double-click to reset",
     "todoSplitterResetToast": "Restored default pane widths",
     "ocrRememberWindowSizeTitle": "Remember OCR & Translate Window Size",
-    "ocrRememberWindowSizeDesc": "Remember resized OCR/translate window dimensions across DPIs; double-click the title bar blank area to reset",
+    "ocrRememberWindowSizeDesc": "Remember resized OCR/translate window dimensions across DPIs; double-click the title bar to maximize/restore, or Ctrl+double-click / middle-double-click to reset",
     "v1712_fb_autoTrackProgressHint": "Tracks issue progress automatically — view author replies and fix status in My Feedback",
     "v1712_fb_trackInMyFeedback": "Track in My Feedback",
     "v1712_fb_sidebarTipUnread": "Feedback & Diagnostic Logs ({{count}} unread updates)",
@@ -12278,6 +12278,22 @@
     "k331": "Use \"Windows apps only\" & Enable",
     "k332": "Use \"Windows apps only\" & Apply",
     "k333": "Confirm & Update System Theme",
-    "k334": "Explicit confirmation is required before modifying the Windows theme registry"
+    "k334": "Explicit confirmation is required before modifying the Windows theme registry",
+    "k335": "Default search scope set to \"{{name}}\"",
+    "k336": "Default search scope set to pinned search \"{{name}}\"",
+    "k337": "Pinned Search · {{name}}",
+    "k338": "Windows 11 native hardware DWM composition is active (Build {{v1}}). All 5 surface materials are fully supported.",
+    "k339": "This environment does not support Windows 11 hardware DWM Mica or Acrylic surfaces and renders as Solid Ceramic. You can switch freely between Solid Ceramic and Warm Paper.",
+    "k340": "Currently rendered as Solid Ceramic · {{desc}}",
+    "k341": "{{desc}} (Requires Windows 11 22H2+ hardware DWM support; unavailable in this environment)",
+    "k342": "Win11 Only",
+    "k343": "All (Default)",
+    "k344": "Default scope on open",
+    "k345": "Default Search Scope on Open",
+    "k346": "Built-in Categories",
+    "k347": "Reset default search scope to All (Default)",
+    "k348": "Save a pinned search via the top star icon to set it as your default scope here",
+    "k349": "Applied on bare hotkey launch when input is empty; explicit folder context or existing query is always preserved",
+    "k350": "No pinned searches yet: star a saved search in the Search window to select it as your default scope here"
   }
 }

@@ -12,6 +12,333 @@ use super::search_table::{SearchColumn, TableColId};
 use super::search_web_rank::{active_result_order_preset, RESULT_ORDER_PRESETS};
 
 impl SearchAppView {
+    // ── 热键呼出默认范围（内置分类 / 常用搜索，双端同步 SSOT） ────────────────
+
+    pub(super) fn set_default_launch_category(
+        &mut self,
+        cat_id: &'static str,
+        label: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.default_category = cat_id.to_string();
+        self.settings.default_pinned_search_id.clear();
+        self.save_settings_patch(json!({
+            "defaultCategory": cat_id,
+            "defaultPinnedSearchId": "",
+            "uiPreferences": {
+                "defaultCategory": cat_id,
+                "defaultPinnedSearchId": "",
+            }
+        }));
+        self.action_notice = Some(i18n::tr_zh_fmt_str(
+            "已将呼出默认范围设为「{{name}}」",
+            &[("name", label.as_str())],
+        ));
+        cx.notify();
+    }
+
+    pub(super) fn set_default_launch_pinned_search(
+        &mut self,
+        pinned_id: String,
+        pinned_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.default_pinned_search_id = pinned_id.clone();
+        self.save_settings_patch(json!({
+            "defaultPinnedSearchId": &pinned_id,
+            "uiPreferences": {
+                "defaultPinnedSearchId": &pinned_id,
+            }
+        }));
+        self.action_notice = Some(i18n::tr_zh_fmt_str(
+            "已将呼出默认范围设为常用搜索「{{name}}」",
+            &[("name", pinned_name.as_str())],
+        ));
+        cx.notify();
+    }
+
+    pub(super) fn render_prefs_default_launch_scope_section(
+        &self,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let resolved = resolve_default_launch_scope(&self.settings);
+        let active_cat_id: Option<&'static str> = match &resolved {
+            ResolvedDefaultLaunchScope::Category(cid) => Some(*cid),
+            ResolvedDefaultLaunchScope::PinnedSearch(_) => None,
+        };
+        let active_pinned_id: Option<String> = match &resolved {
+            ResolvedDefaultLaunchScope::PinnedSearch(item) => Some(item.id.clone()),
+            ResolvedDefaultLaunchScope::Category(_) => None,
+        };
+        let is_non_default = !matches!(resolved, ResolvedDefaultLaunchScope::Category("all"));
+        let active_summary: SharedString = match &resolved {
+            ResolvedDefaultLaunchScope::Category("all") => {
+                i18n::t_or("", "全部（默认）", "All (Default)")
+            }
+            ResolvedDefaultLaunchScope::Category(cid) => SEARCH_CATEGORIES
+                .iter()
+                .find(|c| c.id == *cid)
+                .map(|c| SharedString::from(localized_category_label(c.id, c.label).to_string()))
+                .unwrap_or_else(|| i18n::t_or("", "全部（默认）", "All (Default)")),
+            ResolvedDefaultLaunchScope::PinnedSearch(item) => {
+                SharedString::from(i18n::tr_zh_fmt_str(
+                    "常用搜索 · {{name}}",
+                    &[("name", item.name.as_str())],
+                ))
+            }
+        };
+
+        let cats: Vec<CategorySpec> = DEFAULT_LAUNCH_CATEGORY_IDS
+            .iter()
+            .filter_map(|&cid| SEARCH_CATEGORIES.iter().find(|c| c.id == cid).copied())
+            .filter(|c| {
+                c.id == "all"
+                    || !self
+                        .settings
+                        .hidden_categories
+                        .iter()
+                        .any(|h| h.eq_ignore_ascii_case(c.id))
+            })
+            .collect();
+        let pinned_items = self.settings.pinned_searches.clone();
+        let default_all_label = i18n::t_or_str("", "全部（默认）", "All (Default)");
+
+        v_flex()
+            .w_full()
+            .gap(px(6.0))
+            .child(
+                h_dir()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        h_dir()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_secondary)
+                                    .child(i18n::t_or(
+                                        "",
+                                        "呼出默认范围",
+                                        "Default scope on open",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .max_w(px(170.0))
+                                    .truncate()
+                                    .px(px(6.0))
+                                    .py(px(1.5))
+                                    .rounded(px(R_CHIP))
+                                    .bg(if is_non_default {
+                                        pal.accent_soft
+                                    } else {
+                                        pal.surface_elevated
+                                    })
+                                    .border_1()
+                                    .border_color(if is_non_default {
+                                        pal.accent_border
+                                    } else {
+                                        pal.border_hairline
+                                    })
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_non_default {
+                                        pal.accent_text
+                                    } else {
+                                        pal.text_muted
+                                    })
+                                    .child(active_summary),
+                            ),
+                    )
+                    .when(is_non_default, |r| {
+                        let reset_lbl = default_all_label.clone();
+                        r.child(
+                            div()
+                                .id("prefs-def-scope-reset")
+                                .flex_shrink_0()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(pal.wash_strong))
+                                .text_size(fpx(TYPE_CAPTION))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.accent_text)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_default_launch_category("all", reset_lbl.clone(), cx);
+                                }))
+                                .child(i18n::tr_zh("恢复默认")),
+                        )
+                    }),
+            )
+            // 内置分类胶囊组
+            .child(
+                h_dir()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(px(4.5))
+                    .children(cats.into_iter().map(|spec| {
+                        let cid = spec.id;
+                        let selected = active_cat_id == Some(cid);
+                        let lbl_str = if cid == "all" {
+                            i18n::t_or_str("", "全部（默认）", "All (Default)")
+                        } else {
+                            localized_category_label(spec.id, spec.label).to_string()
+                        };
+                        let lbl_clk = lbl_str.clone();
+                        div()
+                            .id(SharedString::from(format!("prefs-def-cat-{cid}")))
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .rounded(px(R_CHIP))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .border_1()
+                            .when(selected, |d| {
+                                d.bg(pal.accent_soft)
+                                    .border_color(pal.accent_border)
+                                    .text_color(pal.accent_text)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .when(!selected, |d| {
+                                d.bg(pal.surface_elevated)
+                                    .border_color(pal.border_hairline)
+                                    .text_color(pal.text_secondary)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .hover(|s| s.bg(pal.wash_strong).text_color(pal.text_primary))
+                            })
+                            .text_size(fpx(TYPE_CAPTION))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_default_launch_category(cid, lbl_clk.clone(), cx);
+                            }))
+                            .child(lbl_str)
+                    })),
+            )
+            // 已保存常用搜索胶囊组
+            .child(if pinned_items.is_empty() {
+                div()
+                    .w_full()
+                    .text_start_dir()
+                    .text_size(fpx(TYPE_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_muted)
+                    .child(i18n::t_or(
+                        "",
+                        "在顶栏星标收藏常用搜索后，可在此设为热键呼出默认范围",
+                        "Save a pinned search via the top star icon to set it as your default scope here",
+                    ))
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .w_full()
+                    .gap(px(4.5))
+                    .child(
+                        div()
+                            .w_full()
+                            .text_start_dir()
+                            .text_size(fpx(TYPE_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_muted)
+                            .child(i18n::tr_zh("常用搜索")),
+                    )
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(px(4.5))
+                            .children(pinned_items.into_iter().enumerate().map(|(idx, item)| {
+                                let selected =
+                                    active_pinned_id.as_deref() == Some(item.id.as_str());
+                                let pid_clk = item.id.clone();
+                                let pname_clk = item.name.clone();
+                                let chip_label = i18n::tr_zh_fmt_str(
+                                    "常用搜索 · {{name}}",
+                                    &[("name", item.name.as_str())],
+                                );
+                                let detail_tip = {
+                                    let mut parts: Vec<String> = Vec::new();
+                                    if let Some(ref sc) = item.folder_scope {
+                                        if !sc.trim().is_empty() {
+                                            parts.push(sc.clone());
+                                        }
+                                    }
+                                    if !item.query.trim().is_empty() {
+                                        parts.push(item.query.clone());
+                                    }
+                                    if parts.is_empty() {
+                                        chip_label.clone()
+                                    } else {
+                                        format!("{} ({})", item.name, parts.join(" · "))
+                                    }
+                                };
+                                let tip_ss = SharedString::from(detail_tip);
+                                h_dir()
+                                    .id(SharedString::from(format!("prefs-def-pin-{idx}")))
+                                    .h(px(24.0))
+                                    .max_w(px(240.0))
+                                    .px(px(8.0))
+                                    .gap(px(4.5))
+                                    .rounded(px(R_CHIP))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .border_1()
+                                    .when(selected, |d| {
+                                        d.bg(pal.accent_soft)
+                                            .border_color(pal.accent_border)
+                                            .text_color(pal.accent_text)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                    })
+                                    .when(!selected, |d| {
+                                        d.bg(pal.surface_elevated)
+                                            .border_color(pal.border_hairline)
+                                            .text_color(pal.text_secondary)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .hover(|s| {
+                                                s.bg(pal.wash_strong).text_color(pal.text_primary)
+                                            })
+                                    })
+                                    .tooltip(move |w, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tip_ss.clone())
+                                            .build(w, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_default_launch_pinned_search(
+                                            pid_clk.clone(),
+                                            pname_clk.clone(),
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        lucide_svg("star", 11.5).text_color(if selected {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_muted
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .child(chip_label),
+                                    )
+                            })),
+                    )
+                    .into_any_element()
+            })
+    }
+
     // ── 分类标签可见性管理 ───────────────────────────────────────────────────
 
     /// 切换单个分类标签的可见性并持久化（`all` 不可隐藏；若隐藏当前选中分类则自动回退至 `all`）
@@ -463,6 +790,9 @@ impl SearchAppView {
                             ),
                     ),
             )
+            .child(flat_divider(pal))
+            // 2b. 热键呼出默认范围（内置分类 / 已保存常用搜索，与设置中心实时双向同步）
+            .child(self.render_prefs_default_launch_scope_section(pal, cx))
             .child(flat_divider(pal))
             // 3. 分类标签显示设置（一键勾选显示/隐藏各分类 + 恢复默认）
             .child(

@@ -2003,5 +2003,11 @@
   " - Gesture Paused": " - الإيماءات متوقفة مؤقتًا",
   "Editable vector layers restored · Drag edges to expand canvas": "تمت استعادة طبقات المتجهات القابلة للتعديل · اسحب الحواف لتوسيع اللوحة",
   "Modeless Annotate · Drag edges to expand canvas": "تعليق توضيحي غير مقيد · اسحب الحواف لتوسيع اللوحة",
-  "Failed to load image; please check if the file exists": "تعذر تحميل الصورة؛ يرجى التحقق من وجود الملف"
+  "Failed to load image; please check if the file exists": "تعذر تحميل الصورة؛ يرجى التحقق من وجود الملف",
+  "Maximize": "تكبير",
+  "Restore": "استعادة",
+  "Zoom Out": "تصغير",
+  "Reset Zoom (100%)": "إعادة ضبط التكبير (100%)",
+  "Zoom In": "تكبير العرض",
+  "Fit to Window": "ملاءمة للنافذة"
 }

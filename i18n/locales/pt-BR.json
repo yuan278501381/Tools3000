@@ -10628,7 +10628,7 @@
     "todoSplitterDragTip": "Arraste para redimensionar · Clique duplo para restaurar",
     "todoSplitterResetToast": "Largura padrão dos painéis restaurada",
     "ocrRememberWindowSizeTitle": "Lembrar tamanho da janela de OCR e tradução",
-    "ocrRememberWindowSizeDesc": "Memoriza o tamanho ajustado entre monitores/DPI; dê clique duplo na barra de título vazia para restaurar o ajuste automático",
+    "ocrRememberWindowSizeDesc": "Lembrar o tamanho da janela de OCR/tradução entre DPIs; clique duas vezes na barra de título para maximizar/restaurar, ou Ctrl+duplo clique / clique duplo do meio para redefinir",
     "v1712_fb_autoTrackProgressHint": "Acompanha o progresso automaticamente — veja respostas do autor e correções em Meu Feedback",
     "v1712_fb_trackInMyFeedback": "Acompanhar em Meu Feedback",
     "v1712_fb_sidebarTipUnread": "Feedback e logs de diagnóstico ({{count}} atualizações não lidas)",
@@ -12278,6 +12278,22 @@
     "k331": "Usar \"Apenas aplicativos do Windows\" e ativar",
     "k332": "Usar \"Apenas aplicativos do Windows\" e aplicar",
     "k333": "Confirmar alteração do tema do sistema",
-    "k334": "É necessária sua confirmação explícita antes de modificar o registro de temas do Windows"
+    "k334": "É necessária sua confirmação explícita antes de modificar o registro de temas do Windows",
+    "k335": "Escopo padrão de busca definido como \"{{name}}\"",
+    "k336": "Escopo padrão definido para a busca fixada \"{{name}}\"",
+    "k337": "Busca fixada · {{name}}",
+    "k338": "A composição DWM por hardware do Windows 11 está ativa (Build {{v1}}). Todos os 5 materiais de superfície estão disponíveis.",
+    "k339": "Este ambiente não suporta os materiais de hardware Mica e Acrylic do Windows 11 e é exibido como Cerâmica Sólida. Você pode alternar livremente entre Cerâmica Sólida e Papel Quente.",
+    "k340": "Exibido atualmente como Cerâmica Sólida · {{desc}}",
+    "k341": "{{desc}} (requer suporte de hardware DWM do Windows 11 22H2+; indisponível neste ambiente)",
+    "k342": "Só Win11",
+    "k343": "Tudo (Padrão)",
+    "k344": "Escopo padrão ao abrir",
+    "k345": "Escopo Padrão ao Abrir a Busca",
+    "k346": "Categorias Integradas",
+    "k347": "Escopo padrão restaurado para Tudo (Padrão)",
+    "k348": "Salve uma busca fixada pelo ícone de estrela no topo para defini-la como padrão aqui",
+    "k349": "Aplicado ao abrir por atalho com o campo vazio; pasta explícita ou texto existente são sempre preservados",
+    "k350": "Nenhuma busca fixada ainda: marque uma busca com estrela na janela de Busca para selecioná-la como padrão aqui"
   }
 }

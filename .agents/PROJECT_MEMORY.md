@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-26] 12 维全域兼容性地基演进蓝图（已拍板：下阶段第一优先级先打地基）
+- **战略共识**：在完成 `fix/issues-541-547-capture-compat` 发版后，**下一顺位优先落地全域兼容性地基，再做其他新功能**，用公共隔离底座与结构性不变式代替“后期不断返工补洞”。
+- **12 维完整覆盖域**：① OS 与桌面壳（Win10/Win11/WinServer 2019–2025/LTSC/N·KN/第三方任务栏壳）；② 显示拓扑与虚拟屏（100%–300% 混合 DPI、负坐标副屏、多刷、`DWMWA_CLOAKED` 虚拟桌面、IDD 虚拟屏与非标分辨率）；③ 图形与色彩管理（独显/核显/WARP 软渲染、RDP 设备丢失重建、HDR/Win11 ACM FP16 色调映射、广色域 ICC、夜间模式 Gamma）；④ 存储/网络硬盘与云盘（SMB/NAS 映射盘 `Z:` & UNC、WebDAV/WinFsp/Dokan、OneDrive/iCloud `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` 占位防爆盘、UAC 管理员映射盘断层、ReFS/exFAT/FAT32、>260 长路径、符号链接循环）；⑤ 输入/远控/全屏游戏（1000–8000Hz 鼠标、多国键盘布局、CJK IME、远控嵌套钩子、反作弊全屏）；⑥ 音频与编解码（蓝牙 HFP/A2DP、多声道/高采样率环回、NVENC/QSV/AMF 碎片、WinServer/N 版缺 Media Foundation）；⑦ 权限/安全/多会话（UIPI、标准用户、DLP 透明加密、受控文件夹、DRM 黑屏、WinServer 多并发 RDP 会话）；⑧ 国际化与区域（16 语种 +40%~80% 文本膨胀、RTL/BiDi、欧洲逗号小数点 `C-Locale` 隔离、非公历/DST）；⑨ 无障碍与系统覆盖（独立于 DPI 的系统 `TextScaleFactor` 100%~225%、高对比度、降动画/关透明）；⑩ 硬件资源与生命周期（x64/ARM64、HDD/SSD、低内存、休眠唤醒与锁屏自愈）；⑪ 网络与企业代理（断网零阻塞、PAC/认证/TLS 审计代理）；⑫ 安装部署与数据安全（便携/标准版、跨版本迁移、`AtomicFileWriter` 防断电损坏）。
+- **已拍板三期地基顺序**：
+  1. **地基一期（防死机/防爆盘）**：`SafePathProbe`（云占位符零触发下载 + SMB/WebDAV 网络盘异步超时熔断 + UAC 映射盘兼容）+ `RuntimeCapabilities` 全局环境能力单一事实源中枢；
+  2. **地基二期（防画错/防返工）**：开发机混沌仿真开关（`SIMULATE_WARP` / `DEBUG_DIRTY_RECTS` / `SIMULATE_WIN10` / `PSEUDO_LOCALE` / `SIMULATE_SLOW_PATH`）与静态/单测兼容门禁棘轮；
+  3. **地基三期（专业体验天花板）**：色彩管线对齐（HDR/ACM/ICC）、虚拟桌面 `DWMWA_CLOAKED` 感知与系统 `TextScaleFactor` / 高对比度覆盖。
+
+### [2026-12-26] #541–#547 社区批修复与 WinServer 2019 / Win10 截图兼容性能专项 (`fix/issues-541-547-capture-compat`)
+- **`#541` 搜索 `|` 死循环根治 (`SearchQueryConfigUtils.h`, `SearchPlugin.cpp`, `query_guards.rs`)**：`queryHasExplicitShortcutPrefix` 漏跳过 `'|'` 却在遇到 `'|'` 时 `break` 导致索引不前进、打满 `MessageBridge` 异步线程池连本地「应用」也卡死；全仓收敛至 SSOT `anyQueryToken`/`forEachQueryToken` + 循环进度单调守卫。
+- **WinServer 2019 `FLIP_SEQUENTIAL` 弹层右下截断根治 (`CaptureState.h`, `CaptureFrameDirtyBounds.h`, `CaptureRendererMultiMonitor.cpp`, `CaptureModelessPinHelper.h`)**：建立 `forEachActivePopupRect` / `forEachActiveOverlayRect` SSOT 同步驱动命中拦截与脏区提交，并修正 `renderAllDirtyViewports` 为 `EndDraw()` 后二次采集 + 38px 底部阴影外扩 + 上一帧关闭过渡并集。
+- **Win10 / WARP 拖动工具栏卡顿根治 (`FloatingGlassBar.{h,cpp}`, `CaptureRenderer*.cpp`, `CaptureInputMouse.cpp`)**：新增 `isDraggingToolbar` 静态场景缓存预烘焙（松手即释显存）、WARP/交互期轻量光学直绘（跳过逐帧 `ID2D1Layer`/`PushLayer`、7 画刷收敛为 1 画刷 `SetColor` 复用）及 1000Hz 步调合批。
+- **`#542`/`#543`/`#544`/`#545`/`#546`/`#547`**：按键统计页指针点击开关归还根焦点防空格误切；剪贴板静态置顶迁至元信息行、悬浮条改排 `[复制 · 贴图? · 重标注? · 置顶 | 删除(最右危险红)]`；Win10 表面材质去伪按钮胶囊并按方案 B 将硬件云母/亚克力置灰标「需 Win11」（保留现有 6 色不做自定义取色/底图）；OCR 对照窗补齐原生三连控 `— / □ / ×` + 工作区安全最大化 + 底部微晶缩放胶囊（最高 500%、光标中心缩放与拖拽平移）；全局搜索暴露「呼出默认范围」（全部分类 / 指定常用搜索，严守 `DEMAND_START` 与零覆盖）；更新日志多人/超长致谢自动折行副行保标题宽度。
+
 ### [2026-12-26] GPUI 五档表面材质光学分层与毛玻璃通透度世界级精调 (`feat/surface-material-optical-refinement`)
 - **1. 实机根因与光学分层配方 (`src/ui_gpui/gpui_host/src/theme_bridge.rs`)**：
   - **实机暗坑**：Windows 11 22H2/24H2 (`Build 26300`) 原生 `DWMSBT_TRANSIENTWINDOW` 自身已内建系统级 Acrylic Tint + Luminosity（浅色 ~45%–55% 亮雾、深色 ~60% 深灰雾）；此前 GPUI 在 `window_bg` 叠加 `58% / 62%`、`paper_bg` 叠 `36%`、`surface_bg` 叠 `77% / 81%`，导致深色亚克力卡片复合阻光高达 `95.4%`（肉眼几乎退化为纯净瓷纸）、浅色亚克力呈现左侧灰暗而右侧死白割裂；同时 `Mica` (`paper_bg 86%`) 与 `MicaAlt` (`paper_bg 74%`) 在低饱和灰白壁纸上区分度极弱。

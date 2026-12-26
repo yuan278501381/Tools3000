@@ -15,6 +15,7 @@
 #define TOOLS3000_CAPTURE_CAPTUREMODELESSPINHELPER_H
 
 #include "capture/CaptureState.h"
+#include "capture/CaptureMultiMonitorPolicy.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureSelectionGeometry.h"
 #include "capture/MarkupBaseHelper.h"
@@ -163,6 +164,11 @@ inline RECT computeLayeredDirtyRect(
             cur.bottom = (std::max)(cur.bottom, b);
         }
     };
+    auto includeGlassRectF = [&](const D2D1_RECT_F& r) noexcept {
+        if (r.right <= r.left || r.bottom <= r.top) return;
+        const D2D1_RECT_F expanded = multi_monitor_policy::expandRectForGlassShadow(r, scale);
+        includeRectF(expanded, 0.0f);
+    };
 
     const float x1 = static_cast<float>((std::min)(state.dragStart.x, state.dragEnd.x));
     const float y1 = static_cast<float>((std::min)(state.dragStart.y, state.dragEnd.y));
@@ -176,25 +182,12 @@ inline RECT computeLayeredDirtyRect(
         includeRectF(D2D1::RectF(x1, y1, x2, y2), selPad);
     }
 
-    const float uiPad = 24.0f * scale;
-    includeRectF(state.sizeHudRect, uiPad);
-    if (state.isSizeMenuOpen) includeRectF(state.sizeMenuRect, uiPad);
-    if (state.aspectRatioPopup.visible) includeRectF(state.aspectRatioPopup.panelRect, uiPad);
-    includeRectF(state.primaryToolbarRect, uiPad);
-    if (!state.secondaryToolbarButtons.empty()) includeRectF(state.secondaryToolbarRect, uiPad);
-    if (!state.selectionSideButtons.empty()) includeRectF(state.selectionSideRect, uiPad);
-    if (state.openSubmenu != SubmenuType::None) includeRectF(state.openSubmenuRect, uiPad);
-    if (state.sliderPopup.type != SliderPopupType::None) includeRectF(state.sliderPopup.popupRect, uiPad);
-    if (state.stylePopover.type != StylePopoverType::None) includeRectF(state.stylePopover.popupRect, uiPad);
-    if (state.dropdownMenu.type != DropdownType::None) {
-        includeRectF(state.dropdownMenu.menuRect, uiPad);
-        includeRectF(state.dropdownMenu.childMenuRect, uiPad);
-    }
-    if (state.toolbarCustomizer.visible) includeRectF(state.toolbarCustomizer.panelRect, uiPad);
-    if (!state.detectedQrText.empty()) includeRectF(state.qrChipRect, uiPad);
-    if (state.qrResultPopup.visible) includeRectF(state.qrResultPopup.panelRect, uiPad);
-    includeRectF(state.hierarchyBadgeRect, uiPad);
-    if (toastRect) includeRectF(*toastRect, uiPad);
+    includeGlassRectF(state.sizeHudRect);
+    includeGlassRectF(state.primaryToolbarRect);
+    if (!state.secondaryToolbarButtons.empty()) includeGlassRectF(state.secondaryToolbarRect);
+    if (!state.selectionSideButtons.empty()) includeGlassRectF(state.selectionSideRect);
+    state.forEachActiveOverlayRect(includeGlassRectF);
+    if (toastRect) includeGlassRectF(*toastRect);
 
     if (state.isMarkupToolActive &&
         (state.currentTool == MarkupTool::Magnifier ||
@@ -343,23 +336,15 @@ inline std::vector<RECT> collectModelessInteractiveRects(
         pushRectF(state.selectionSideRect, barPadY, barPadX, barPadY, barPadX);
     }
 
-    // 3. 尺寸 HUD、弹出菜单、色板、滑块、工具栏定制、二维码与浮动提示
-    const float uiPad = 26.0f * scale;
-    pushUniform(state.sizeHudRect, uiPad);
-    if (state.isSizeMenuOpen) pushUniform(state.sizeMenuRect, uiPad);
-    if (state.aspectRatioPopup.visible) pushUniform(state.aspectRatioPopup.panelRect, uiPad);
-    if (state.openSubmenu != SubmenuType::None) pushUniform(state.openSubmenuRect, uiPad);
-    if (state.sliderPopup.type != SliderPopupType::None) pushUniform(state.sliderPopup.popupRect, uiPad);
-    if (state.stylePopover.type != StylePopoverType::None) pushUniform(state.stylePopover.popupRect, uiPad);
-    if (state.dropdownMenu.type != DropdownType::None) {
-        pushUniform(state.dropdownMenu.menuRect, uiPad);
-        pushUniform(state.dropdownMenu.childMenuRect, uiPad);
-    }
-    if (state.toolbarCustomizer.visible) pushUniform(state.toolbarCustomizer.panelRect, uiPad);
-    if (!state.detectedQrText.empty()) pushUniform(state.qrChipRect, uiPad);
-    if (state.qrResultPopup.visible) pushUniform(state.qrResultPopup.panelRect, uiPad);
-    pushUniform(state.hierarchyBadgeRect, uiPad);
-    if (toastRect) pushUniform(*toastRect, uiPad);
+    // 3. 尺寸 HUD、全部活跃悬浮弹出层（SSOT）与浮动提示
+    auto pushGlassOverlay = [&](const D2D1_RECT_F& r) {
+        if (r.right <= r.left || r.bottom <= r.top) return;
+        const D2D1_RECT_F expanded = multi_monitor_policy::expandRectForGlassShadow(r, scale);
+        pushUniform(expanded, 0.0f);
+    };
+    pushGlassOverlay(state.sizeHudRect);
+    state.forEachActiveOverlayRect(pushGlassOverlay);
+    if (toastRect) pushGlassOverlay(*toastRect);
 
     return rects;
 }

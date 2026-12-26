@@ -558,12 +558,9 @@ mod tests {
         );
     }
 
-    /// 与 list_pane.slint 同构的静态蓝图钉与行内操作条几何求解模型（防回退验证 <= 1px 空间不变性 + 全按钮 0px 零重叠）
+    /// 与 list_pane.slint 同构的行内操作条几何求解模型（防回退验证安全排序 + 1px 竖线隔离 + 全按钮 0px 零重叠 #543）
     #[derive(Debug)]
     struct InlineBarGeometry {
-        static_pin_center: (f32, f32),
-        act_pin_center: (f32, f32),
-        del_to_pin_dist: f32,
         /// 从左到右按物理坐标排序后的可见按钮区间 (id, left, right)
         ordered_slots: Vec<(&'static str, f32, f32)>,
         bar_left: f32,
@@ -573,7 +570,7 @@ mod tests {
         sep_w: f32,
     }
 
-    fn eval_inline_pin_anchor_geometry(
+    fn eval_inline_action_bar_geometry(
         card_w: f32,
         density: &str,
         ui_scale: f32,
@@ -585,86 +582,60 @@ mod tests {
         let pad_x = 2.0_f32;
         let gap = 2.0_f32;
         let sep_w = 7.0_f32;
-        let (trail_pad, bar_h, static_cy, bar_y) = match density {
-            "compact" => {
-                let card_h = (34.0 * ui_scale).round() - 4.0;
-                let bh = (22.0 * ui_scale).round();
-                ((8.0 * ui_scale).round(), bh, card_h * 0.5, (card_h - bh) * 0.5)
-            }
-            "standard" => {
-                let bh = (24.0 * ui_scale).round();
-                let r1_top = (4.0 * ui_scale).round();
-                let r1_h = (32.0 * ui_scale).round();
-                ((10.0 * ui_scale).round(), bh, r1_top + r1_h * 0.5, r1_top + (r1_h - bh) * 0.5)
-            }
-            _ => {
-                let bh = (24.0 * ui_scale).round();
-                let r1_top = (7.0 * ui_scale).round();
-                let r1_h = (22.0 * ui_scale).round();
-                ((11.0 * ui_scale).round(), bh, r1_top + r1_h * 0.5, r1_top + (r1_h - bh) * 0.5)
-            }
+        let trail_pad = match density {
+            "compact" => (8.0 * ui_scale).round(),
+            "standard" => (10.0 * ui_scale).round(),
+            _ => (11.0 * ui_scale).round(),
         };
         let eff_reannotate = can_reannotate && density != "compact";
         let bar_inset = trail_pad - pad_x;
-        let normal_content_w = btn_w
-            + sep_w
-            + btn_w
-            + if eff_reannotate { gap + btn_w } else { 0.0 }
+        let safe_group_w = btn_w
             + if can_pin_screen { gap + btn_w } else { 0.0 }
+            + if eff_reannotate { gap + btn_w } else { 0.0 }
             + gap
             + btn_w;
+        let normal_content_w = safe_group_w + sep_w + btn_w;
         let bar_w = normal_content_w + pad_x * 2.0;
         let bar_x = if is_rtl { bar_inset } else { card_w - bar_w - bar_inset };
 
-        let static_cx = if is_rtl {
-            trail_pad + btn_w * 0.5
-        } else {
-            card_w - trail_pad - btn_w * 0.5
-        };
-
-        let del_x = bar_x + if is_rtl { bar_w - pad_x - btn_w } else { pad_x };
-        let copy_x = bar_x
+        let copy_x = bar_x + if is_rtl { bar_w - pad_x - btn_w } else { pad_x };
+        let pin_item_x = bar_x
             + if is_rtl {
-                pad_x
-                    + btn_w
-                    + gap
-                    + if can_pin_screen { btn_w + gap } else { 0.0 }
-                    + if eff_reannotate { btn_w + gap } else { 0.0 }
+                bar_w - pad_x - btn_w - gap - btn_w
             } else {
-                pad_x + btn_w + sep_w
+                pad_x + btn_w + gap
             };
         let reannotate_x = bar_x
             + if is_rtl {
+                bar_w
+                    - pad_x
+                    - btn_w
+                    - gap
+                    - if can_pin_screen { btn_w + gap } else { 0.0 }
+                    - btn_w
+            } else {
                 pad_x + btn_w + gap + if can_pin_screen { btn_w + gap } else { 0.0 }
-            } else {
-                pad_x + btn_w + sep_w + btn_w + gap
             };
-        let pin_item_x = bar_x
+        let act_pin_x = bar_x
             + if is_rtl {
-                pad_x + btn_w + gap
+                pad_x + btn_w + sep_w
             } else {
-                pad_x + btn_w + sep_w + btn_w + gap + if eff_reannotate { btn_w + gap } else { 0.0 }
+                pad_x + safe_group_w - btn_w
             };
-        let act_pin_x = bar_x + if is_rtl { pad_x } else { bar_w - pad_x - btn_w };
+        let del_x = bar_x + if is_rtl { pad_x } else { bar_w - pad_x - btn_w };
 
-        let mut slots = vec![("delete", del_x, del_x + btn_w), ("copy", copy_x, copy_x + btn_w)];
-        if eff_reannotate {
-            slots.push(("reannotate", reannotate_x, reannotate_x + btn_w));
-        }
+        let mut slots = vec![("copy", copy_x, copy_x + btn_w)];
         if can_pin_screen {
             slots.push(("pinItem", pin_item_x, pin_item_x + btn_w));
         }
+        if eff_reannotate {
+            slots.push(("reannotate", reannotate_x, reannotate_x + btn_w));
+        }
         slots.push(("pin", act_pin_x, act_pin_x + btn_w));
+        slots.push(("delete", del_x, del_x + btn_w));
         slots.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
 
-        let act_pin_cx = act_pin_x + btn_w * 0.5;
-        let act_pin_cy = bar_y + bar_h * 0.5;
-        let act_del_cx = del_x + btn_w * 0.5;
-
         InlineBarGeometry {
-            static_pin_center: (static_cx, static_cy),
-            act_pin_center: (act_pin_cx, act_pin_cy),
-            del_to_pin_dist: (act_pin_cx - act_del_cx).abs(),
             ordered_slots: slots,
             bar_left: bar_x,
             bar_right: bar_x + bar_w,
@@ -675,14 +646,14 @@ mod tests {
     }
 
     #[test]
-    fn inline_pin_anchor_aligns_within_1px_and_separates_delete_across_scales_and_rtl() {
+    fn inline_actions_place_safe_actions_first_and_isolate_delete_at_trailing_end_across_scales_and_rtl() {
         for ui_scale in [0.85_f32, 1.0, 1.12, 1.25, 1.5] {
             for is_rtl in [false, true] {
                 for (can_reannotate, can_pin_screen) in
                     [(true, true), (false, true), (false, false)]
                 {
                     for density in ["comfortable", "standard", "compact"] {
-                        let g = eval_inline_pin_anchor_geometry(
+                        let g = eval_inline_action_bar_geometry(
                             412.0,
                             density,
                             ui_scale,
@@ -690,35 +661,29 @@ mod tests {
                             can_reannotate,
                             can_pin_screen,
                         );
-                        let (sx, sy) = g.static_pin_center;
-                        let (ax, ay) = g.act_pin_center;
-                        assert!(
-                            (sx - ax).abs() <= 0.001 && (sy - ay).abs() <= 0.001,
-                            "pin anchor drift detected: density={density}, scale={ui_scale}, rtl={is_rtl}, reannotate={can_reannotate}, static=({sx},{sy}), act_pin=({ax},{ay})"
-                        );
 
-                        // 校验首尾紧贴内边距、LTR/RTL 顺序精确镜像且所有相邻按钮 0px 重叠
+                        // 校验首尾紧贴内边距、LTR 为 [复制][贴图?][重新标注?][置顶] | [删除]、RTL 精确镜像且 0px 重叠
                         let eff_reannotate = can_reannotate && density != "compact";
                         let expected: Vec<&'static str> = if is_rtl {
-                            let mut v = vec!["pin"];
-                            if can_pin_screen {
-                                v.push("pinItem");
-                            }
+                            let mut v = vec!["delete", "pin"];
                             if eff_reannotate {
                                 v.push("reannotate");
+                            }
+                            if can_pin_screen {
+                                v.push("pinItem");
                             }
                             v.push("copy");
-                            v.push("delete");
                             v
                         } else {
-                            let mut v = vec!["delete", "copy"];
-                            if eff_reannotate {
-                                v.push("reannotate");
-                            }
+                            let mut v = vec!["copy"];
                             if can_pin_screen {
                                 v.push("pinItem");
                             }
+                            if eff_reannotate {
+                                v.push("reannotate");
+                            }
                             v.push("pin");
+                            v.push("delete");
                             v
                         };
                         let actual_ids: Vec<&'static str> =
@@ -731,8 +696,8 @@ mod tests {
                         assert!((g.ordered_slots.last().unwrap().2 - (g.bar_right - g.pad_x)).abs() <= 0.001);
                         for pair in g.ordered_slots.windows(2) {
                             let spacing = pair[1].1 - pair[0].2;
-                            let is_del_sep = (pair[0].0 == "delete" && pair[1].0 == "copy")
-                                || (pair[0].0 == "copy" && pair[1].0 == "delete");
+                            let is_del_sep = (pair[0].0 == "pin" && pair[1].0 == "delete")
+                                || (pair[0].0 == "delete" && pair[1].0 == "pin");
                             let expected_spacing = if is_del_sep { g.sep_w } else { g.gap };
                             assert!(
                                 (spacing - expected_spacing).abs() <= 0.001,
@@ -741,20 +706,6 @@ mod tests {
                                 pair[1].0
                             );
                         }
-
-                        let min_expected_dist = if eff_reannotate && can_pin_screen {
-                            88.0 * ui_scale
-                        } else if can_pin_screen {
-                            65.0 * ui_scale
-                        } else {
-                            45.0 * ui_scale
-                        };
-                        assert!(
-                            g.del_to_pin_dist >= min_expected_dist,
-                            "delete button too close to pin anchor: dist={} < {}",
-                            g.del_to_pin_dist,
-                            min_expected_dist
-                        );
                     }
                 }
             }
@@ -762,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn slint_list_pane_enforces_pin_spatial_invariance_unambiguous_grip_and_handle_breathing_gap() {
+    fn slint_list_pane_enforces_safe_inline_actions_order_danger_delete_and_handle_breathing_gap() {
         let list_src = include_str!("../ui/list_pane.slint");
 
         // 1. 6 点拖拽图标 grip-vertical 全文件仅允许用于左侧 pin-reorder-handle，绝不在未置顶卡片右侧出现歧义图标
@@ -777,25 +728,37 @@ mod tests {
         assert!(list_src.contains("property <length> handle-gap-w:"));
         assert!(list_src.contains("property <length> handle-slot-w: self.handle-visual-w + self.handle-gap-w;"));
 
-        // 3. 行内快捷操作条严格按 [删除] | 1px分隔线 | [仅复制] [重新标注?] [贴图?] [置顶/取消置顶] 顺序声明且对置顶项保留删除能力
+        // 3. 行内快捷操作条严格按 [仅复制] [贴图?] [重新标注?] [置顶/取消置顶] | 1px分隔线 | [删除(末端红)] 顺序声明 (#543)
         let bar_start = list_src
             .find("inline-actions-bar := Rectangle")
             .expect("inline-actions-bar");
         let bar_src = &list_src[bar_start..];
-        let del_pos = bar_src.find("act-del-ta := TouchArea").expect("act-del-ta");
         let copy_pos = bar_src.find("act-copy-ta := TouchArea").expect("act-copy-ta");
-        let reannotate_pos = bar_src.find("act-reannotate-ta := TouchArea").expect("act-reannotate-ta");
         let pin_img_pos = bar_src.find("act-pin-img-ta := TouchArea").expect("act-pin-img-ta");
+        let reannotate_pos = bar_src.find("act-reannotate-ta := TouchArea").expect("act-reannotate-ta");
         let pin_pos = bar_src.find("act-pin-ta := TouchArea").expect("act-pin-ta");
+        let del_pos = bar_src.find("act-del-ta := TouchArea").expect("act-del-ta");
         assert!(
-            del_pos < copy_pos && copy_pos < reannotate_pos && reannotate_pos < pin_img_pos && pin_img_pos < pin_pos,
-            "inline actions bar must declare Delete | Copy | Reannotate | PinToScreen | Pin(anchor) order"
+            copy_pos < pin_img_pos
+                && pin_img_pos < reannotate_pos
+                && reannotate_pos < pin_pos
+                && pin_pos < del_pos,
+            "inline actions bar must declare Copy | PinToScreen | Reannotate | Pin | Delete(trailing) order (#543)"
         );
         assert!(
             bar_src.contains("width: 1px;") && bar_src.contains("inline-actions-bar.sep-w"),
-            "inline actions bar must include a 1px vertical separator isolating Delete"
+            "inline actions bar must include a 1px vertical separator isolating trailing Delete"
         );
-        // 确认置顶条目依旧允许行内删除（不受 !root.item.pinned 禁用）
+        // 确认删除按钮常态即带柔和危险红提示（绝不再是中性灰）且置顶条目依旧允许行内删除
+        let del_block_start = bar_src[..del_pos]
+            .rfind("Rectangle {")
+            .expect("delete button rectangle");
+        let del_block = &bar_src[del_block_start..del_pos];
+        assert!(
+            del_block.contains("ThemeTokens.danger.with-alpha(")
+                && !del_block.contains("ThemeTokens.text-secondary"),
+            "inline Delete button must show subtle danger red at rest instead of neutral gray (#543)"
+        );
         assert!(
             bar_src.contains("act-del-ta := TouchArea {\n                    enabled: card-box.show-inline-actions && !root.trash-mode;")
                 || bar_src.contains("act-del-ta := TouchArea {\r\n                    enabled: card-box.show-inline-actions && !root.trash-mode;"),

@@ -2003,5 +2003,11 @@
   " - Gesture Paused": " - Gesten pausiert",
   "Editable vector layers restored · Drag edges to expand canvas": "Bearbeitbare Vektorebenen wiederhergestellt · Ränder ziehen zum Erweitern der Leinwand",
   "Modeless Annotate · Drag edges to expand canvas": "Modusloses Markieren · Ränder ziehen zum Erweitern der Leinwand",
-  "Failed to load image; please check if the file exists": "Bild konnte nicht geladen werden; bitte prüfen Sie, ob die Datei existiert"
+  "Failed to load image; please check if the file exists": "Bild konnte nicht geladen werden; bitte prüfen Sie, ob die Datei existiert",
+  "Maximize": "Maximieren",
+  "Restore": "Wiederherstellen",
+  "Zoom Out": "Verkleinern",
+  "Reset Zoom (100%)": "Zoom zurücksetzen (100%)",
+  "Zoom In": "Vergrößern",
+  "Fit to Window": "An Fenster anpassen"
 }

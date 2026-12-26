@@ -12,6 +12,7 @@
 //   4. 极细微晶边界描边与多态按键微晶胶囊 (Interactive Pills & Separators)
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include <cstddef>
 #include <d2d1.h>
 #include <wrl/client.h>
 #include <opencv2/core.hpp>
@@ -140,11 +141,49 @@ public:
         const GlassBackdropContext* m_previous = nullptr;
     };
 
+    /// RAII 作用域：在拖拽热路径或纯 CPU WARP 软渲染帧内为所有浮岛启用轻量光学快速路径
+    class ScopedFastInteractiveMode {
+    public:
+        explicit ScopedFastInteractiveMode(bool enabled) noexcept
+            : m_previous(exchangeFastInteractiveMode(enabled)) {}
+        ~ScopedFastInteractiveMode() { exchangeFastInteractiveMode(m_previous); }
+        ScopedFastInteractiveMode(const ScopedFastInteractiveMode&) = delete;
+        ScopedFastInteractiveMode& operator=(const ScopedFastInteractiveMode&) = delete;
+
+    private:
+        bool m_previous = false;
+    };
+
+    /// 微晶玻璃面板绘制选项（支持显式开启拖拽期/WARP 轻量快速路径）
+    struct StyleOptions {
+        bool isDark = false;
+        float shadowScale = 1.0f;
+        bool fastInteractiveMode = false;
+    };
+
+    /// 微晶玻璃面板渲染管线决策结果（纯策略单一事实源，供 drawGlassPanel 与防回退单测共用）
+    struct GlassPanelRenderPlan {
+        size_t shadowLayerCount = 0;
+        bool useLiveBackdropLayer = false;
+        bool useBodyGradient = false;
+        bool useRimGradient = false;
+    };
+
+    /// 解析当前微晶玻璃面板应采用的渲染管线规格：
+    /// - 硬件 GPU 静止态（fastInteractiveMode == false）：完整 7 层光学投影 + 离屏毛玻璃折射 + 垂直渐变主体与高光棱；
+    /// - 拖拽热路径或 WARP 软渲染（fastInteractiveMode == true）：收敛为 2 层平滑外投影 + 0 离屏 PushLayer + 实底微晶与内描边。
+    static GlassPanelRenderPlan resolveGlassPanelRenderPlan(
+        bool fullSurfaceWindowMode,
+        bool hasLiveBackdrop,
+        bool fastInteractiveMode) noexcept;
+
     /// 解析当前全套动态微晶调色板（雪瓷白 / 黑曜石玻璃 + 用户强调色）
     static ThemePalette resolveThemePalette() noexcept;
     // Only scoped UI draws may override the sRGB palette. Image pixels never use it.
     static const ThemePalette* exchangeDisplayPalette(const ThemePalette* palette) noexcept;
     static const GlassBackdropContext* exchangeGlassBackdrop(const GlassBackdropContext* context) noexcept;
+    static bool exchangeFastInteractiveMode(bool enabled) noexcept;
+    static bool isFastInteractiveModeActive() noexcept;
     static ThemePalette resolveThemePalette(bool isDark) noexcept;
 
     // Direct2D overlays use a tinted surface; never blur the captured image itself.
@@ -152,6 +191,13 @@ public:
     static D2D1_COLOR_F contrastingInk(D2D1_COLOR_F background) noexcept;
     /// Legacy dark HUD used by pinned images.
     static ThemePalette resolveHudPalette() noexcept;
+
+    /// 绘制通用微晶玻璃浮岛底板（完整配置重载，支持 fastInteractiveMode）
+    static void drawGlassPanel(
+        ID2D1RenderTarget* rt,
+        const D2D1_RECT_F& rect,
+        float radius,
+        const StyleOptions& options);
 
     /// 绘制通用微晶玻璃浮岛底板
     /// @param shadowScale 外阴影按 DPI 缩放倍率（默认 1.0f 保持历史画布内调用一致；独立高分屏分层浮窗传入 dpiScale 以避免 175%+ 圆角透明穿透）

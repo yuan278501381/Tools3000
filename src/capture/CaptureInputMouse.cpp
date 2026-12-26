@@ -1664,13 +1664,14 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (m_state->isDraggingToolbar) {
                 if ((wParam & MK_LBUTTON) == 0) {
                     m_state->isDraggingToolbar = false;
+                    m_renderer->invalidate(true);
                 } else {
                     m_state->hasCustomToolbarPos = true;
                     m_state->customToolbarOrigin = D2D1::Point2F(
                         static_cast<float>(m_state->currentCursor.x) - m_state->toolbarDragOffset.x,
                         static_cast<float>(m_state->currentCursor.y) - m_state->toolbarDragOffset.y);
                     m_state->toolbarLayoutValid = false;
-                    m_renderer->invalidate();
+                    m_renderer->invalidate(false);
                     m_state->lastMousePos = m_state->currentCursor;
                     updateHoverCursor(m_state->currentCursor);
                     return 0;
@@ -2239,7 +2240,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
             if (m_state->isDraggingToolbar) {
                 m_state->isDraggingToolbar = false;
-                m_renderer->invalidate();
+                m_renderer->invalidate(true);
                 updateHoverCursor(m_state->currentCursor);
                 return 0;
             }

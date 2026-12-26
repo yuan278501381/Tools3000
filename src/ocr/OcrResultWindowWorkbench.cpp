@@ -435,9 +435,9 @@ float OcrResultWindow::textSubBarHeight(float paneWidth) const noexcept {
 void OcrResultWindow::computePaneRects(int clientW, int clientH,
                                        D2D1_RECT_F& outCanvasPane,
                                        D2D1_RECT_F& outTextPane) const noexcept {
-    const float padding = OcrResultStyle::BasePadding * m_scale;
-    const float header = OcrResultStyle::BaseHeaderHeight * m_scale;
-    const float footer = OcrResultStyle::BaseFooterHeight * m_scale;
+    const float padding = effectivePadding();
+    const float header = effectiveHeaderHeight();
+    const float footer = effectiveFooterHeight();
     const float ctxH = contextToolbarHeight();
     const float vpLeft = padding;
     const float vpTop = header + ctxH;
@@ -473,26 +473,17 @@ bool OcrResultWindow::computeImageDestRect(const D2D1_RECT_F& canvasPane,
     const cv::Mat& activeImg = (m_showingTranslated && !m_peekingOriginal && !m_translatedImageBgra.empty())
         ? m_translatedImageBgra
         : m_sourceImageBgra;
-    if (activeImg.empty() || activeImg.cols <= 0 || activeImg.rows <= 0) {
+    const OcrCanvasImageMetrics m = OcrResultViewMath::computeCanvasImageMetrics(
+        canvasPane, activeImg.cols, activeImg.rows,
+        m_canvasZoom, m_canvasPanX, m_canvasPanY,
+        m_scale, canvasBottomPanClearance());
+    if (!m.valid) {
         outImageRect = {};
         outImgScale = 1.0f;
         return false;
     }
-    const float inset = 8.0f * m_scale;
-    const float availW = (std::max)(1.0f, (canvasPane.right - canvasPane.left) - inset * 2.0f);
-    const float availH = (std::max)(1.0f, (canvasPane.bottom - canvasPane.top) - inset * 2.0f);
-    const float fitScale = (std::min)(
-        availW / static_cast<float>(activeImg.cols),
-        availH / static_cast<float>(activeImg.rows));
-    const float baseScale = (std::min)(fitScale, 1.5f * m_scale);
-    const float effectiveScale = (std::max)(0.05f, baseScale * std::clamp(m_canvasZoom, 0.5f, 4.0f));
-    const float drawW = static_cast<float>(activeImg.cols) * effectiveScale;
-    const float drawH = static_cast<float>(activeImg.rows) * effectiveScale;
-    const float cx = (canvasPane.left + canvasPane.right) * 0.5f + m_canvasPanX;
-    const float cy = (canvasPane.top + canvasPane.bottom) * 0.5f + m_canvasPanY;
-    outImageRect = D2D1::RectF(cx - drawW * 0.5f, cy - drawH * 0.5f,
-                               cx + drawW * 0.5f, cy + drawH * 0.5f);
-    outImgScale = effectiveScale;
+    outImageRect = m.imageRect;
+    outImgScale = m.effectiveScale;
     return true;
 }
 
@@ -894,6 +885,7 @@ void OcrResultWindow::showWorkbenchLoading(const cv::Mat& previewImage,
         ShowWindow(m_hwnd, SW_SHOW);
         SetTimer(m_hwnd, FadeTimerIdWb, FadeIntervalMsWb, nullptr);
     } else {
+        if (IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
         KillTimer(m_hwnd, FadeTimerIdWb);
         m_currentAlpha = 255.0f;
     }
@@ -1024,6 +1016,7 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
         ShowWindow(m_hwnd, SW_SHOW);
         SetTimer(m_hwnd, FadeTimerIdWb, FadeIntervalMsWb, nullptr);
     } else {
+        if (IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
         KillTimer(m_hwnd, FadeTimerIdWb);
         m_currentAlpha = 255.0f;
     }
@@ -1051,6 +1044,8 @@ void OcrResultWindow::setViewMode(OcrViewMode mode, bool persist) {
 }
 
 void OcrResultWindow::resetSavedWindowSizeToAdaptive() {
+    m_isMaximized = false;
+    m_hasRestoreRect = false;
     tools3000::core::ConfigManager::instance().mergePatch(
         {{"ocr",
           {{"resultWindowWidthDip", 0},
@@ -1072,7 +1067,7 @@ void OcrResultWindow::resetSavedWindowSizeToAdaptive() {
 }
 
 void OcrResultWindow::persistWindowGeometryDelta(int startX, int startY, int startW, int startH) {
-    if (!m_hwnd || m_updatingPlacement || IsZoomed(m_hwnd)) return;
+    if (!m_hwnd || m_updatingPlacement || m_isMaximized || IsZoomed(m_hwnd)) return;
     RECT wr{};
     if (!GetWindowRect(m_hwnd, &wr)) return;
 
@@ -2137,7 +2132,7 @@ bool OcrResultWindow::handleInlineOrFindChar(wchar_t ch, bool control) {
 void OcrResultWindow::renderContextToolbar(int width, float topY, bool chinese) {
     if (!m_renderTarget || !hasContextToolbar()) return;
     const float scale = m_scale;
-    const float padding = OcrResultStyle::BasePadding * scale;
+    const float padding = effectivePadding();
     const float barH = BaseContextToolbarH * scale;
     const float pillH = 22.0f * scale;
     const float pillTop = topY + (barH - pillH) * 0.5f;

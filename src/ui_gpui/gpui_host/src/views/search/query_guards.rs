@@ -580,7 +580,7 @@ pub(super) fn is_file_service_disabled_in_all_view(settings: &SearchUserSettings
     dis_folder && dis_file && !default_is_content
 }
 
-/// 判定输入是否包含显式文件/全文/快捷方式限定语法或路径分隔符
+/// 判定输入是否包含显式文件/全文/快捷方式限定语法或路径分隔符（与 C++ `queryHasExplicitFileServiceSyntax` 100% 同构，原生兼容 `|` 或运算符）
 pub(super) fn has_explicit_file_service_syntax(query: &str) -> bool {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -589,16 +589,101 @@ pub(super) fn has_explicit_file_service_syntax(query: &str) -> bool {
     if trimmed.contains('\\') || trimmed.contains('/') {
         return true;
     }
-    let norm = normalize_fullwidth_colon(trimmed).to_ascii_lowercase();
+    if query_has_content_syntax(trimmed) {
+        return true;
+    }
     const FILE_PREFIXES: &[&str] = &[
         "content:", "ext:", "folder:", "dir:", "doc:", "pic:", "img:", "image:", "audio:",
         "code:", "video:", "archive:", "zip:", "lnk:", "shortcut:", "shortcuts:", "快捷方式:",
         "size:", "dm:", "dc:", "regex:", "r:", "path:", "file:",
         "dupe:", "sizedupe:", "namedupe:", "size-dupe:", "name-dupe:", "重复:", "同大小:",
     ];
-    FILE_PREFIXES.iter().any(|pfx| {
-        norm.starts_with(pfx) || norm.contains(&format!(" {pfx}"))
-    })
+    for tok in tokenize_quote_aware(trimmed) {
+        if tok == "|" {
+            continue;
+        }
+        let norm = normalize_fullwidth_colon(&tok);
+        let body = norm.strip_prefix('!').unwrap_or(&norm);
+        if body.is_empty() {
+            continue;
+        }
+        let lower = body.to_ascii_lowercase();
+        if FILE_PREFIXES
+            .iter()
+            .any(|pfx| lower.starts_with(pfx) || body.starts_with(pfx))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 呼出搜索时允许作为「默认分类」选中的内置分类 ID（有序 SSOT，排除按需触发的 `content` 正文扫描标签）
+pub(super) const DEFAULT_LAUNCH_CATEGORY_IDS: &[&str] = &[
+    "all", "app", "file", "folder", "doc", "image", "code", "video", "audio", "archive",
+    "bookmark", "system", "shortcut",
+];
+
+/// 热键无参呼出全局搜索时解析出的默认范围（SSOT：常用搜索优先，删除/缺失时优雅回退至默认分类，最终兜底 `"all"`）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ResolvedDefaultLaunchScope {
+    Category(&'static str),
+    PinnedSearch(PinnedSearchItem),
+}
+
+pub(super) fn resolve_default_launch_scope(
+    settings: &SearchUserSettings,
+) -> ResolvedDefaultLaunchScope {
+    let pinned_id = settings.default_pinned_search_id.trim();
+    if !pinned_id.is_empty() {
+        if let Some(item) = settings
+            .pinned_searches
+            .iter()
+            .find(|p| p.id == pinned_id)
+        {
+            return ResolvedDefaultLaunchScope::PinnedSearch(item.clone());
+        }
+    }
+    let cat = SEARCH_CATEGORIES
+        .iter()
+        .find(|c| c.id == settings.default_category.as_str() && c.id != "content")
+        .map(|c| c.id)
+        .filter(|cid| {
+            *cid == "all"
+                || !settings
+                    .hidden_categories
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case(cid))
+        })
+        .unwrap_or("all");
+    ResolvedDefaultLaunchScope::Category(cat)
+}
+
+/// 判定某次呼出是否满足「自动套用默认范围」的全部严格前提：
+/// - 无显式传入非空 `initial_query`；
+/// - 无显式传入 `folder_scope` 且当前无目录作用域胶囊；
+/// - 当前输入框为空（用户隐藏前留有未清空内容时绝不强行洗掉）；
+/// - 当前未处于网页搜索引擎胶囊态。
+pub(super) fn should_apply_default_launch_scope(
+    has_explicit_initial_query: bool,
+    has_explicit_folder_scope: bool,
+    current_query: &str,
+    current_folder_scope: Option<&str>,
+    has_active_web_engine: bool,
+) -> bool {
+    !has_explicit_initial_query
+        && !has_explicit_folder_scope
+        && current_query.trim().is_empty()
+        && current_folder_scope.is_none()
+        && !has_active_web_engine
+}
+
+/// 规范化常用搜索项对应的内置分类 ID
+pub(super) fn resolved_pinned_search_category(item: &PinnedSearchItem) -> &'static str {
+    item.category
+        .as_deref()
+        .and_then(|cid| SEARCH_CATEGORIES.iter().find(|c| c.id == cid).map(|c| c.id))
+        .unwrap_or("all")
 }
 
 /// 搜索服务两级惰性唤醒 · 第一级（窗口呼出守卫）：

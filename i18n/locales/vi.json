@@ -10628,7 +10628,7 @@
     "todoSplitterDragTip": "Kéo để chỉnh độ rộng · Nhấp đúp để khôi phục mặc định",
     "todoSplitterResetToast": "Đã khôi phục độ rộng khung mặc định",
     "ocrRememberWindowSizeTitle": "Ghi nhớ kích thước cửa sổ OCR & Dịch",
-    "ocrRememberWindowSizeDesc": "Tự động ghi nhớ kích thước cửa sổ đã kéo chỉnh theo DPI; nhấp đúp vùng trống thanh tiêu đề để khôi phục tự động",
+    "ocrRememberWindowSizeDesc": "Ghi nhớ kích thước cửa sổ OCR/dịch giữa các mức DPI; nhấp đúp thanh tiêu đề để phóng to/khôi phục, hoặc Ctrl+nhấp đúp / nhấp đúp nút giữa để đặt lại",
     "v1712_fb_autoTrackProgressHint": "Tự động theo dõi tiến độ — xem phản hồi của tác giả và trạng thái sửa lỗi trong Phản hồi của tôi",
     "v1712_fb_trackInMyFeedback": "Theo dõi trong Phản hồi của tôi",
     "v1712_fb_sidebarTipUnread": "Phản hồi & Nhật ký chẩn đoán ({{count}} cập nhật chưa đọc)",
@@ -12278,6 +12278,22 @@
     "k331": "Dùng \"Chỉ ứng dụng Windows\" & Bật",
     "k332": "Dùng \"Chỉ ứng dụng Windows\" & Áp dụng",
     "k333": "Xác nhận thay đổi chủ đề hệ thống",
-    "k334": "Cần có xác nhận rõ ràng của bạn trước khi sửa đổi sổ đăng ký chủ đề Windows"
+    "k334": "Cần có xác nhận rõ ràng của bạn trước khi sửa đổi sổ đăng ký chủ đề Windows",
+    "k335": "Đã đặt phạm vi tìm kiếm mặc định thành \"{{name}}\"",
+    "k336": "Đã đặt phạm vi mặc định thành tìm kiếm đã ghim \"{{name}}\"",
+    "k337": "Tìm kiếm đã ghim · {{name}}",
+    "k338": "Kết xuất DWM phần cứng gốc của Windows 11 đang bật (Build {{v1}}). Cả 5 chất liệu bề mặt đều được hỗ trợ đầy đủ.",
+    "k339": "Môi trường này không hỗ trợ chất liệu Mica và Acrylic DWM phần cứng của Windows 11 nên hiển thị bằng Gốm Tinh Khiết. Bạn vẫn có thể chuyển đổi tự do giữa Gốm Tinh Khiết và Giấy Ấm.",
+    "k340": "Hiện đang hiển thị bằng Gốm Tinh Khiết · {{desc}}",
+    "k341": "{{desc}} (yêu cầu hỗ trợ DWM phần cứng Windows 11 22H2+; không khả dụng trong môi trường này)",
+    "k342": "Chỉ Win11",
+    "k343": "Tất cả (Mặc định)",
+    "k344": "Phạm vi mặc định khi mở",
+    "k345": "Phạm Vi Tìm Kiếm Mặc Định Khi Mở",
+    "k346": "Danh Mục Có Sẵn",
+    "k347": "Đã đặt lại phạm vi tìm kiếm mặc định về Tất cả (Mặc định)",
+    "k348": "Lưu tìm kiếm đã ghim bằng biểu tượng ngôi sao phía trên để đặt làm phạm vi mặc định tại đây",
+    "k349": "Áp dụng khi mở bằng phím tắt với ô nhập trống; thư mục chỉ định hoặc nội dung đang gõ luôn được giữ nguyên",
+    "k350": "Chưa có tìm kiếm đã ghim: hãy đánh dấu sao một truy vấn trong cửa sổ Tìm kiếm để chọn làm mặc định tại đây"
   }
 }

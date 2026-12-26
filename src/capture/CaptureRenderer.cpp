@@ -559,6 +559,8 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
     m_checkerTileValid = false;
     m_activeBackendName.clear();
     m_firstPresentLogged = false;
+    m_isSoftwareAdapter = false;
+    invalidateToolbarDragSceneCache();
 
     if (m_useLayeredDcTarget) {
         const auto dcProps = D2D1::RenderTargetProperties(
@@ -577,6 +579,7 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
         // 透明预乘表面强制灰度抗锯齿，杜绝 ClearType 次像素写入 0-alpha 破洞
         m_renderTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         m_activeBackendName = "layered_dc";
+        m_isSoftwareAdapter = true;
         if (!ensureLayeredSurface(clientW, clientH)) {
             return false;
         }
@@ -683,6 +686,7 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
                         m_d2dDeviceContext = std::move(dc);
                         m_swapChainTarget = std::move(targetBmp);
                         m_renderTarget = m_d2dDeviceContext;
+                        m_isSoftwareAdapter = renderer_detail::detectSoftwareAdapterFromD3D11Device(d3dDev.Get());
                         if (m_transparentComposition) {
                             m_activeBackendName = (chosenDesc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)
                                 ? "dcomp_transparent_flip_seq"
@@ -726,6 +730,7 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
             m_renderTarget = m_hwndRenderTarget;
             m_renderTarget->SetDpi(96.0f, 96.0f);
             m_activeBackendName = "software_d2d";
+            m_isSoftwareAdapter = true;
         }
     }
 
@@ -743,6 +748,8 @@ void CaptureRenderer::releaseWindowResources() {
         KillTimer(m_hwnd, kFramePacingTimerId);
     }
     endElementDragSprite();
+    invalidateToolbarDragSceneCache();
+    m_isSoftwareAdapter = false;
     m_whiteBrush.Reset();
     m_blackBrush.Reset();
     m_selSoftHaloBrush.Reset();
@@ -1555,6 +1562,7 @@ bool CaptureRenderer::updateDpiScale(float scale) {
         std::abs(scale - m_textScale) < 0.01f) {
         return true;
     }
+    invalidateToolbarDragSceneCache();
     return createTextFormatsForScale(scale);
 }
 
@@ -1686,6 +1694,7 @@ void CaptureRenderer::updateBlurredBackdropForScreenRect(const RECT& screenRect)
 }
 
 bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
+    invalidateToolbarDragSceneCache();
     m_screenBitmap.Reset();
     if (!m_useLayeredDcTarget && !m_transparentComposition) {
         m_blurredBackdropBitmap.Reset();
@@ -2003,7 +2012,9 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
     // 3. Figma / PixPin 级内侧圆角调节手柄（小选区内部彻底隐藏手柄，避免遮挡微型内容，改由外部工具栏调节）
     // 当光标正悬停在当前激活矩形标注的内角圆角手柄上时，静默退避选区圆角手柄，避免同角双圆环视觉冲突
     POINT selectionCornerCursor = state.currentCursor;
-    if (!state.isAdjustingCornerRadius &&
+    if (state.isDraggingToolbar) {
+        selectionCornerCursor = {-100000, -100000};
+    } else if (!state.isAdjustingCornerRadius &&
         state.activeElement && state.activeElement->isActive &&
         state.activeElement->supportsCornerRadiusHandles()) {
         const cv::Point localPt(

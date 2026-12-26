@@ -80,10 +80,32 @@ inline std::vector<std::string> mergeDisabledContentExtensions(
     return merged;
 }
 
-inline bool hasExplicitContentQuerySyntax(std::string_view query) {
+inline bool startsWithIgnoreCaseAscii(std::string_view text, std::string_view prefix) noexcept {
+    if (text.size() < prefix.size()) return false;
+    for (std::size_t k = 0; k < prefix.size(); ++k) {
+        const unsigned char a = static_cast<unsigned char>(text[k]);
+        const unsigned char b = static_cast<unsigned char>(prefix[k]);
+        const unsigned char la =
+            (a >= 'A' && a <= 'Z') ? static_cast<unsigned char>(a - 'A' + 'a') : a;
+        const unsigned char lb =
+            (b >= 'A' && b <= 'Z') ? static_cast<unsigned char>(b - 'A' + 'a') : b;
+        if (la != lb) return false;
+    }
+    return true;
+}
+
+/// 单一事实源查询词元遍历原语（SSOT）：
+/// - 正确跳过顶层空白与 `|` 或运算符分隔符；
+/// - 保留双引号内含空白与 `|` 的完整词元；
+/// - 内置防御性单调进度守卫：无论外层或内层处于何种边界输入，单轮迭代均严格推进索引 `i`，
+///   从结构上 100% 杜绝死循环（根治 Issue #541）。
+template <typename Fn>
+inline bool anyQueryToken(std::string_view query, Fn&& predicate)
+    noexcept(noexcept(predicate(std::string_view{}))) {
     std::size_t i = 0;
     const std::size_t n = query.size();
     while (i < n) {
+        const std::size_t iterStart = i;
         while (i < n && (std::isspace(static_cast<unsigned char>(query[i])) || query[i] == '|')) {
             ++i;
         }
@@ -104,40 +126,132 @@ inline bool hasExplicitContentQuerySyntax(std::string_view query) {
             ++i;
         }
 
-        std::string_view token = query.substr(tokenStart, i - tokenStart);
+        if (i > tokenStart) {
+            if (predicate(query.substr(tokenStart, i - tokenStart))) {
+                return true;
+            }
+        }
+        // 防御性单调进度守卫：确保任何异常分支下索引严格前进
+        if (i <= iterStart) {
+            ++i;
+        }
+    }
+    return false;
+}
+
+template <typename Fn>
+inline void forEachQueryToken(std::string_view query, Fn&& visitor)
+    noexcept(noexcept(visitor(std::string_view{}))) {
+    (void)anyQueryToken(
+        query,
+        [&](std::string_view token) noexcept(noexcept(visitor(std::string_view{}))) -> bool {
+            visitor(token);
+            return false;
+        });
+}
+
+inline bool hasExplicitContentQuerySyntax(std::string_view query) noexcept {
+    return anyQueryToken(query, [](std::string_view token) noexcept -> bool {
         if (!token.empty() && token.front() == '!') {
             token.remove_prefix(1);
         }
-        if (token.empty()) continue;
-
-        auto startsWithIgnoreCaseAscii = [](std::string_view text, std::string_view prefix) {
-            if (text.size() < prefix.size()) return false;
-            for (std::size_t k = 0; k < prefix.size(); ++k) {
-                if (std::tolower(static_cast<unsigned char>(text[k])) !=
-                    std::tolower(static_cast<unsigned char>(prefix[k]))) {
-                    return false;
-                }
-            }
-            return true;
-        };
+        if (token.empty()) return false;
 
         if (startsWithIgnoreCaseAscii(token, "content:")) {
             return true;
         }
-        // UTF-8 "内容:" -> "\xE5\x86\x85\xE5\xAE\xB9:"
-        if (token.starts_with("\xE5\x86\x85\xE5\xAE\xB9:")) {
+        // UTF-8 "内容:" / "内容：" / "文档内容:" / "文档内容："
+        if (token.starts_with("\xE5\x86\x85\xE5\xAE\xB9:") ||
+            token.starts_with("\xE5\x86\x85\xE5\xAE\xB9\xEF\xBC\x9A") ||
+            token.starts_with("\xE6\x96\x87\xE6\xA1\xA3\xE5\x86\x85\xE5\xAE\xB9:") ||
+            token.starts_with("\xE6\x96\x87\xE6\xA1\xA3\xE5\x86\x85\xE5\xAE\xB9\xEF\xBC\x9A")) {
             return true;
         }
         if (startsWithIgnoreCaseAscii(token, "c:") && token.size() > 2 &&
             token[2] != '\\' && token[2] != '/') {
             return true;
         }
-    }
-    return false;
+        return false;
+    });
+}
+
+/// 判定查询是否显式请求检索 `$` 开头的 NTFS 系统元数据（如 `$Txf` / `folder:$RmMetadata` / `C:\$Extend`）
+inline bool queryRequestsDollarMetadata(std::string_view query) noexcept {
+    return anyQueryToken(query, [](std::string_view tok) noexcept -> bool {
+        if (tok.empty() || tok.front() == '!') return false;
+        while (tok.size() >= 2 && tok.front() == '"' && tok.back() == '"') {
+            tok.remove_prefix(1);
+            tok.remove_suffix(1);
+        }
+        while (!tok.empty()) {
+            const std::size_t colon = tok.find(':');
+            if (colon == std::string_view::npos || colon == 0) break;
+            // 保留盘符前缀（如 C:\$Extend），仅剥离修饰符前缀（如 folder:$RmMetadata / file:$Txf）
+            if (colon == 1 && std::isalpha(static_cast<unsigned char>(tok[0])) &&
+                (tok.size() == 2 || tok[2] == '\\' || tok[2] == '/')) {
+                break;
+            }
+            tok.remove_prefix(colon + 1);
+            while (!tok.empty() && tok.front() == '"') tok.remove_prefix(1);
+        }
+        if (tok.empty()) return false;
+        return tok.front() == '$' || tok.find("\\$") != std::string_view::npos ||
+               tok.find("/$") != std::string_view::npos;
+    });
 }
 
 inline constexpr bool isPipeTransientBusyError(DWORD pipeError) noexcept {
     return pipeError == ERROR_PIPE_BUSY || pipeError == ERROR_SEM_TIMEOUT;
+}
+
+/// 规整呼出默认搜索分类 ID（向后兼容：空值、"content" 或非法值统一安全回退至 "all"）
+inline std::string normalizeDefaultSearchCategory(std::string_view raw) {
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front()))) raw.remove_prefix(1);
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back()))) raw.remove_suffix(1);
+    std::string lower;
+    lower.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        lower.push_back((ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : static_cast<char>(ch));
+    }
+    static constexpr std::string_view kAllowedCategories[] = {
+        "all", "app", "file", "folder", "bookmark", "system",
+        "doc", "image", "video", "audio", "code", "archive", "shortcut"
+    };
+    for (const std::string_view allowed : kAllowedCategories) {
+        if (lower == allowed) {
+            return lower;
+        }
+    }
+    return "all";
+}
+
+/// 规整呼出默认「常用搜索」ID（去空白、限长 128 字节）
+inline std::string normalizeDefaultPinnedSearchId(std::string_view raw) {
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front()))) raw.remove_prefix(1);
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back()))) raw.remove_suffix(1);
+    if (raw.empty() || raw.size() > 128u) {
+        return {};
+    }
+    return std::string(raw);
+}
+
+/// 校验并返回当前有效的默认「常用搜索」ID：仅当该 ID 存在于已保存 `pinnedSearches` 数组中时保留，
+/// 否则返回空串以便调用方优雅回退至 `defaultCategory`（再兜底 `"all"`）。
+inline std::string resolveEffectiveDefaultPinnedSearchId(
+    std::string_view rawId,
+    const nlohmann::json& pinnedSearches) {
+    std::string clean = normalizeDefaultPinnedSearchId(rawId);
+    if (clean.empty() || !pinnedSearches.is_array()) {
+        return {};
+    }
+    for (const auto& item : pinnedSearches) {
+        if (!item.is_object()) continue;
+        const auto idIt = item.find("id");
+        if (idIt != item.end() && idIt->is_string() && idIt->get_ref<const std::string&>() == clean) {
+            return clean;
+        }
+    }
+    return {};
 }
 
 /// 规整并截断置顶搜索条目数组（默认上限 48 条，剔除空查询且无目录限定的无效项）
@@ -311,47 +425,17 @@ inline ResultTypeSyncPatch reconcileSearchResultTypeSettings(
 
 /// 判定查询文本是否显式包含快捷方式筛选前缀（lnk: / shortcut: / shortcuts: / 快捷方式:）
 inline bool queryHasExplicitShortcutPrefix(std::string_view query) noexcept {
-    std::size_t i = 0;
-    const std::size_t n = query.size();
-    while (i < n) {
-        while (i < n && std::isspace(static_cast<unsigned char>(query[i]))) ++i;
-        if (i >= n) break;
-        const std::size_t tokenStart = i;
-        bool inQuotes = false;
-        while (i < n) {
-            const char ch = query[i];
-            if (ch == '"') {
-                inQuotes = !inQuotes;
-                ++i;
-                continue;
-            }
-            if (!inQuotes && (std::isspace(static_cast<unsigned char>(ch)) || ch == '|')) {
-                break;
-            }
-            ++i;
-        }
-        std::string_view token = query.substr(tokenStart, i - tokenStart);
+    return anyQueryToken(query, [](std::string_view token) noexcept -> bool {
         if (!token.empty() && token.front() == '!') {
             token.remove_prefix(1);
         }
-        auto startsWithNoCase = [](std::string_view text, std::string_view prefix) noexcept {
-            if (text.size() < prefix.size()) return false;
-            for (std::size_t k = 0; k < prefix.size(); ++k) {
-                if (std::tolower(static_cast<unsigned char>(text[k])) !=
-                    std::tolower(static_cast<unsigned char>(prefix[k]))) {
-                    return false;
-                }
-            }
-            return true;
-        };
-        if (startsWithNoCase(token, "lnk:") ||
-            startsWithNoCase(token, "shortcut:") ||
-            startsWithNoCase(token, "shortcuts:") ||
-            token.starts_with("\xE5\xBF\xAB\xE6\x8D\xB7\xE6\x96\xB9\xE5\xBC\x8F:")) {
-            return true;
-        }
-    }
-    return false;
+        if (token.empty()) return false;
+        return startsWithIgnoreCaseAscii(token, "lnk:") ||
+               startsWithIgnoreCaseAscii(token, "shortcut:") ||
+               startsWithIgnoreCaseAscii(token, "shortcuts:") ||
+               token.starts_with("\xE5\xBF\xAB\xE6\x8D\xB7\xE6\x96\xB9\xE5\xBC\x8F:") ||
+               token.starts_with("\xE5\xBF\xAB\xE6\x8D\xB7\xE6\x96\xB9\xE5\xBC\x8F\xEF\xBC\x9A");
+    });
 }
 
 /// 解析 `openViewport` 的文件/文件夹/快捷方式过滤位与最大命中封顶（请求参数优先，缺省回退全局配置）
@@ -405,7 +489,7 @@ inline ViewportFilterOptions resolveViewportFilterOptions(
 }
 
 /// 判定查询是否显式带有依赖全盘文件/正文索引服务的限定语法前缀或路径分隔符
-inline bool queryHasExplicitFileServiceSyntax(std::string_view rawQuery) {
+inline bool queryHasExplicitFileServiceSyntax(std::string_view rawQuery) noexcept {
     while (!rawQuery.empty() && std::isspace(static_cast<unsigned char>(rawQuery.front()))) {
         rawQuery.remove_prefix(1);
     }
@@ -413,16 +497,10 @@ inline bool queryHasExplicitFileServiceSyntax(std::string_view rawQuery) {
     if (rawQuery.find('\\') != std::string_view::npos || rawQuery.find('/') != std::string_view::npos) {
         return true;
     }
-    if (queryHasExplicitShortcutPrefix(rawQuery)) {
+    if (queryHasExplicitShortcutPrefix(rawQuery) || hasExplicitContentQuerySyntax(rawQuery)) {
         return true;
     }
-    std::string lower;
-    lower.reserve((std::min<size_t>)(rawQuery.size(), 96u));
-    for (size_t i = 0; i < rawQuery.size() && i < 96u; ++i) {
-        const unsigned char c = static_cast<unsigned char>(rawQuery[i]);
-        lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
-    }
-    static constexpr const char* kFilePrefixes[] = {
+    static constexpr std::string_view kFilePrefixes[] = {
         "content:", "ext:", "folder:", "dir:", "doc:", "pic:", "img:", "image:",
         "audio:", "code:", "video:", "archive:", "zip:", "size:", "dm:", "dc:",
         "regex:", "r:", "path:", "file:", "dupe:", "sizedupe:", "namedupe:",
@@ -430,12 +508,18 @@ inline bool queryHasExplicitFileServiceSyntax(std::string_view rawQuery) {
         "\xE9\x87\x8D\xE5\xA4\x8D:", "\xE5\x90\x8C\xE5\xA4\xA7\xE5\xB0\x8F:",
         "\xE9\x87\x8D\xE5\xA4\x8D\xEF\xBC\x9A", "\xE5\x90\x8C\xE5\xA4\xA7\xE5\xB0\x8F\xEF\xBC\x9A",
     };
-    for (const char* pfx : kFilePrefixes) {
-        const size_t len = std::char_traits<char>::length(pfx);
-        if (lower.compare(0, len, pfx) == 0) return true;
-        if (lower.find(std::string(" ") + pfx) != std::string::npos) return true;
-    }
-    return false;
+    return anyQueryToken(rawQuery, [](std::string_view token) noexcept -> bool {
+        if (!token.empty() && token.front() == '!') {
+            token.remove_prefix(1);
+        }
+        if (token.empty()) return false;
+        for (const std::string_view pfx : kFilePrefixes) {
+            if (startsWithIgnoreCaseAscii(token, pfx)) {
+                return true;
+            }
+        }
+        return false;
+    });
 }
 
 /// 两级惰性唤醒后端硬守卫：当用户同时关闭了「文件夹」与「文件」且本次查询无目录作用域、

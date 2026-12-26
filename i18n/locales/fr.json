@@ -10628,7 +10628,7 @@
     "todoSplitterDragTip": "Glisser pour redimensionner · Double-clic pour réinitialiser",
     "todoSplitterResetToast": "Largeur des panneaux par défaut restaurée",
     "ocrRememberWindowSizeTitle": "Mémoriser la taille de la fenêtre OCR et traduction",
-    "ocrRememberWindowSizeDesc": "Mémorise la taille redimensionnée selon le DPI ; double-cliquez sur une zone vide de la barre de titre pour réinitialiser",
+    "ocrRememberWindowSizeDesc": "Mémoriser la taille de la fenêtre OCR/traduction selon le DPI ; double-clic sur la barre de titre pour agrandir/restaurer, Ctrl+double-clic ou double-clic milieu pour réinitialiser",
     "v1712_fb_autoTrackProgressHint": "Suit automatiquement l’avancement : consultez les réponses de l’auteur et les correctifs dans « Mes retours »",
     "v1712_fb_trackInMyFeedback": "Suivre dans « Mes retours »",
     "v1712_fb_sidebarTipUnread": "Retours et journaux de diagnostic ({{count}} mises à jour non lues)",
@@ -12278,6 +12278,22 @@
     "k331": "Utiliser « Applications Windows uniquement » et activer",
     "k332": "Utiliser « Applications Windows uniquement » et appliquer",
     "k333": "Confirmer la modification du thème système",
-    "k334": "Votre confirmation explicite est requise avant de modifier le registre de thème Windows"
+    "k334": "Votre confirmation explicite est requise avant de modifier le registre de thème Windows",
+    "k335": "Portée de recherche par défaut définie sur « {{name}} »",
+    "k336": "Portée par défaut définie sur la recherche épinglée « {{name}} »",
+    "k337": "Recherche épinglée · {{name}}",
+    "k338": "La composition DWM matérielle native de Windows 11 est active (Build {{v1}}). Les 5 matériaux de surface sont pleinement pris en charge.",
+    "k339": "Cet environnement ne prend pas en charge Mica ni Acrylic matériels sous Windows 11 et affiche Céramique Solide. Vous pouvez basculer librement entre Céramique Solide et Papier Chaud.",
+    "k340": "Actuellement affiché en Céramique Solide · {{desc}}",
+    "k341": "{{desc}} (nécessite la prise en charge matérielle DWM de Windows 11 22H2+ ; indisponible ici)",
+    "k342": "Win11 uniquement",
+    "k343": "Tout (Par défaut)",
+    "k344": "Portée à l’ouverture",
+    "k345": "Portée de Recherche à l’Ouverture",
+    "k346": "Catégories Intégrées",
+    "k347": "Portée par défaut réinitialisée sur Tout (Par défaut)",
+    "k348": "Enregistrez une recherche épinglée via l’étoile en haut pour la définir par défaut ici",
+    "k349": "Appliqué lors d’un lancement par raccourci avec champ vide ; un dossier explicite ou une saisie en cours reste préservé",
+    "k350": "Aucune recherche épinglée : ajoutez-en une via l’étoile dans la fenêtre Recherche pour la choisir ici par défaut"
   }
 }

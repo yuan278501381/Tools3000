@@ -141,7 +141,7 @@ export component ClipListCard inherits Rectangle {
         property <length> handle-gap-w: round((root.is-compact ? 5.0 : 6.0) * ThemeTokens.ui-scale) * 1px;
         property <length> handle-slot-w: self.handle-visual-w + self.handle-gap-w;
 
-        // 静态蓝图钉与行内操作条共享尾端锚点 SSOT（确保 LTR/RTL 任意 ui-scale 下原位 0px 零跳变变形）
+        // 行内操作条统一尺寸与边距 SSOT（全 3 档密度与 LTR/RTL 共享）
         property <length> inline-btn-w: round(22.0 * ThemeTokens.ui-scale) * 1px;
         property <length> inline-trash-btn-w: round(24.0 * ThemeTokens.ui-scale) * 1px;
         property <length> inline-btn-h: round(20.0 * ThemeTokens.ui-scale) * 1px;
@@ -276,28 +276,13 @@ export component ClipListCard inherits Rectangle {
             padding-bottom: round(7.0 * ThemeTokens.ui-scale) * 1px;
             spacing: round(5.0 * ThemeTokens.ui-scale) * 1px;
 
-            // ── Row 1: (RTL尾端静态置顶锚点) + 编号/复选框 + 类型图标 + 来源应用胶囊 + 富文本/分组 + 右侧徽标与尾端静态置顶锚点 ──
+            // ── Row 1: 编号/复选框 + 类型图标 + 来源应用胶囊 + 富文本/分组 + 右侧队列/重复计数徽标 ──
             HorizontalLayout {
                 height: round(22.0 * ThemeTokens.ui-scale) * 1px;
                 spacing: round(6.0 * ThemeTokens.ui-scale) * 1px;
                 alignment: stretch;
 
-                // RTL 静置态尾端(最左)蓝图钉锚点：与悬停后行内条最左「取消置顶」按钮中心 0px 对齐
-                if ThemeTokens.is-rtl && root.item.pinned && !card-box.show-inline-actions : Rectangle {
-                    width: card-box.inline-btn-w;
-                    height: parent.height;
-                    horizontal-stretch: 0;
-                    background: transparent;
-                    VectorIcon {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        icon-source: LucideIcons.pin;
-                        icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
-                        icon-color: ThemeTokens.accent;
-                    }
-                }
-
-                // 左侧信息簇（min-width: 0 + clip 保证任意多标签/备注永不挤偏尾端蓝图钉 0px 锚点）
+                // 左侧信息簇（min-width: 0 + clip 防止长标签/备注溢出）
                 Rectangle {
                     horizontal-stretch: 1;
                     min-width: 0px;
@@ -475,7 +460,7 @@ export component ClipListCard inherits Rectangle {
                     }
                 }
 
-                // 右侧徽标簇（Q1 队列顺位 / xN 重复计数 / LTR 尾端静态蓝图钉锚点）
+                // 右侧徽标簇（Q1 队列顺位 / xN 重复计数）
                 HorizontalLayout {
                     horizontal-stretch: 0;
                     spacing: 5px;
@@ -504,21 +489,6 @@ export component ClipListCard inherits Rectangle {
                     if root.item.copy-count-label != "" : CodeBadge {
                         y: (parent.height - self.height) / 2;
                         text: root.item.copy-count-label;
-                    }
-
-                    // LTR 静置态尾端(最右)蓝图钉锚点：与悬停后行内条最右「取消置顶」按钮中心 0px 对齐，杜绝原地变形为删除
-                    if !ThemeTokens.is-rtl && root.item.pinned && !card-box.show-inline-actions : Rectangle {
-                        width: card-box.inline-btn-w;
-                        height: parent.height;
-                        horizontal-stretch: 0;
-                        background: transparent;
-                        VectorIcon {
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            icon-source: LucideIcons.pin;
-                            icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
-                            icon-color: ThemeTokens.accent;
-                        }
                     }
                 }
             }
@@ -627,27 +597,52 @@ export component ClipListCard inherits Rectangle {
                 }
             }
 
-            // ── Row 3: 底部元信息（尺寸/大小/字符数 + 相对时间） ──
+            // ── Row 3: 底部元信息（尺寸/大小/字符数 + 已置顶静态图钉指示 + 相对时间） ──
             HorizontalLayout {
                 height: round(18.0 * ThemeTokens.ui-scale) * 1px;
+                spacing: round(6.0 * ThemeTokens.ui-scale) * 1px;
                 alignment: space-between;
 
                 Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
                     text: root.item.meta-left;
                     font-size: ThemeTokens.font-caption;
                     font-weight: 500;
                     color: ThemeTokens.text-secondary;
                     vertical-alignment: center;
+                    horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                     overflow: elide;
                 }
 
-                Text {
-                    text: root.item.meta-right;
-                    font-family: ThemeTokens.mono-font-family;
-                    font-size: ThemeTokens.font-caption;
-                    font-weight: root.trash-mode ? 600 : 500;
-                    color: root.trash-mode ? ThemeTokens.warning : ThemeTokens.text-secondary;
-                    vertical-alignment: center;
+                // 静态「已置顶」图钉常驻底部元信息时间戳旁（不与右上角悬浮条争位，RTL 自动镜像）
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: round(5.0 * ThemeTokens.ui-scale) * 1px;
+                    alignment: end;
+
+                    if !ThemeTokens.is-rtl && root.item.pinned : VectorIcon {
+                        y: (parent.height - self.height) / 2;
+                        icon-source: LucideIcons.pin;
+                        icon-size: round(12.0 * ThemeTokens.ui-scale) * 1px;
+                        icon-color: ThemeTokens.accent;
+                    }
+
+                    Text {
+                        text: root.item.meta-right;
+                        font-family: ThemeTokens.mono-font-family;
+                        font-size: ThemeTokens.font-caption;
+                        font-weight: root.trash-mode ? 600 : 500;
+                        color: root.trash-mode ? ThemeTokens.warning : ThemeTokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+
+                    if ThemeTokens.is-rtl && root.item.pinned : VectorIcon {
+                        y: (parent.height - self.height) / 2;
+                        icon-source: LucideIcons.pin;
+                        icon-size: round(12.0 * ThemeTokens.ui-scale) * 1px;
+                        icon-color: ThemeTokens.accent;
+                    }
                 }
             }
         }
@@ -982,22 +977,7 @@ export component ClipListCard inherits Rectangle {
             spacing: round(6.0 * ThemeTokens.ui-scale) * 1px;
             alignment: stretch;
 
-            // RTL 紧凑行尾端(最左)蓝图钉锚点：与悬停后行内条最左「取消置顶」按钮中心 0px 对齐
-            if ThemeTokens.is-rtl && root.item.pinned && !card-box.show-inline-actions : Rectangle {
-                width: card-box.inline-btn-w;
-                height: parent.height;
-                horizontal-stretch: 0;
-                background: transparent;
-                VectorIcon {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    icon-source: LucideIcons.pin;
-                    icon-size: round(12.0 * ThemeTokens.ui-scale) * 1px;
-                    icon-color: ThemeTokens.accent;
-                }
-            }
-
-            // 左侧序号/复选框 + 迷你类型图标/20x20缩略图/14x14色块 + 队列徽标
+            // 左侧序号/复选框 + 迷你类型图标/20x20缩略图/14x14色块 + 静态已置顶图钉 + 队列徽标
             HorizontalLayout {
                 horizontal-stretch: 0;
                 spacing: round(5.0 * ThemeTokens.ui-scale) * 1px;
@@ -1072,6 +1052,14 @@ export component ClipListCard inherits Rectangle {
                     icon-color: ThemeTokens.text-secondary;
                 }
 
+                // 紧凑单行静态「已置顶」图钉常驻左侧类型图标旁，悬停弹出操作条时不闪隐、不挤压操作条
+                if root.item.pinned : VectorIcon {
+                    y: (parent.height - self.height) / 2;
+                    icon-source: LucideIcons.pin;
+                    icon-size: round(12.0 * ThemeTokens.ui-scale) * 1px;
+                    icon-color: ThemeTokens.accent;
+                }
+
                 if root.item.queue-badge != "" : Rectangle {
                     height: round(18.0 * ThemeTokens.ui-scale) * 1px;
                     y: (parent.height - self.height) / 2;
@@ -1141,7 +1129,7 @@ export component ClipListCard inherits Rectangle {
                 }
             }
 
-            // 右侧非悬停态：简短时间 + LTR 尾端静态蓝图钉锚点（与悬停行内条最右「取消置顶」0px 对齐，永不压在删除按钮上）
+            // 右侧非悬停态：简短时间（悬停时让位给行内快捷操作条）
             if !card-box.show-inline-actions : HorizontalLayout {
                 horizontal-stretch: 0;
                 spacing: 4px;
@@ -1154,20 +1142,6 @@ export component ClipListCard inherits Rectangle {
                     font-weight: root.trash-mode ? 600 : 500;
                     color: root.trash-mode ? ThemeTokens.warning : ThemeTokens.text-secondary;
                     vertical-alignment: center;
-                }
-
-                if !ThemeTokens.is-rtl && root.item.pinned : Rectangle {
-                    width: card-box.inline-btn-w;
-                    height: parent.height;
-                    horizontal-stretch: 0;
-                    background: transparent;
-                    VectorIcon {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        icon-source: LucideIcons.pin;
-                        icon-size: round(12.0 * ThemeTokens.ui-scale) * 1px;
-                        icon-color: ThemeTokens.accent;
-                    }
                 }
             }
         }
@@ -1246,9 +1220,9 @@ export component ClipListCard inherits Rectangle {
         }
 
         // 行内快捷操作浮条（悬停或选中且非多选模式显示；置于 card-ta 上层严格吃掉点击事件绝不误触发粘贴/拖放）
-        // 空间不变性锚定布局（全 3 档密度统一、LTR/RTL 完整镜像、0 隐形占位间隙）：
-        //   LTR 常规态向左展开：[删除] | 1px 分隔线 | [仅复制] [重新标注?] [贴图?] [置顶/取消置顶 — 最右锚点与静态蓝图钉 0px 对齐]
-        //   RTL 常规态向右展开：[置顶/取消置顶 — 最左锚点与静态蓝图钉 0px 对齐] [贴图?] [重新标注?] [仅复制] | 1px 分隔线 | [删除]
+        // 安全防误删布局（对标 Raycast / Paste / Maccy，全 3 档密度统一、LTR/RTL 完整镜像、0px 重叠 #543）：
+        //   LTR 常规态（左 -> 右）：[仅复制] [贴图?] [重新标注?] [置顶/取消置顶] | 1px 柔和分隔线 | [删除(柔和危险红)]
+        //   RTL 常规态（左 -> 右）：[删除(柔和危险红)] | 1px 柔和分隔线 | [置顶/取消置顶] [重新标注?] [贴图?] [仅复制]
         inline-actions-bar := Rectangle {
             property <bool> can-reannotate: !root.trash-mode && !root.is-compact && root.item.kind == "image";
             property <bool> can-pin-screen: !root.trash-mode && (root.item.kind == "image"
@@ -1260,10 +1234,11 @@ export component ClipListCard inherits Rectangle {
             property <length> btn-h: card-box.inline-btn-h;
             property <length> gap: card-box.inline-btn-gap;
             property <length> sep-w: card-box.inline-sep-w;
-            property <length> normal-content-w: self.btn-w + self.sep-w + self.btn-w
-                + (self.can-reannotate ? (self.gap + self.btn-w) : 0px)
+            property <length> safe-group-w: self.btn-w
                 + (self.can-pin-screen ? (self.gap + self.btn-w) : 0px)
+                + (self.can-reannotate ? (self.gap + self.btn-w) : 0px)
                 + self.gap + self.btn-w;
+            property <length> normal-content-w: self.safe-group-w + self.sep-w + self.btn-w;
             property <length> trash-content-w: self.trash-btn-w + self.gap + self.trash-btn-w;
 
             visible: card-box.show-inline-actions;
@@ -1335,7 +1310,7 @@ export component ClipListCard inherits Rectangle {
                 }
             }
 
-            // 回收站专属动作 2：彻底删除
+            // 回收站专属动作 2：彻底删除（常态柔和危险红，悬停鲜明红底/红字）
             Rectangle {
                 visible: root.trash-mode;
                 x: ThemeTokens.is-rtl
@@ -1346,13 +1321,19 @@ export component ClipListCard inherits Rectangle {
                 height: inline-actions-bar.btn-h;
                 clip: true;
                 border-radius: 5px;
-                background: act-purge-ta.has-hover ? ThemeTokens.danger-soft-bg : transparent;
+                background: act-purge-ta.has-hover
+                    ? ThemeTokens.danger.with-alpha(ThemeTokens.dark ? 0.28 : 0.18)
+                    : ThemeTokens.danger.with-alpha(ThemeTokens.dark ? 0.10 : 0.06);
+                border-width: act-purge-ta.has-hover ? 1px : 0px;
+                border-color: ThemeTokens.danger-border;
                 VectorIcon {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     icon-source: LucideIcons.trash;
                     icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
-                    icon-color: act-purge-ta.has-hover ? ThemeTokens.danger : ThemeTokens.text-secondary;
+                    icon-color: act-purge-ta.has-hover
+                        ? ThemeTokens.danger
+                        : ThemeTokens.danger.with-alpha(ThemeTokens.dark ? 0.85 : 0.82);
                 }
                 act-purge-ta := TouchArea {
                     enabled: card-box.show-inline-actions && root.trash-mode;
@@ -1371,61 +1352,12 @@ export component ClipListCard inherits Rectangle {
                 }
             }
 
-            // 常规动作 1（最远端）：删除（保留置顶项行内删除能力；与尾端置顶锚点相距 ~77px 并由 1px 分隔线隔离）
+            // 常规动作 1（起始安全位）：仅复制
             Rectangle {
                 visible: !root.trash-mode;
                 x: ThemeTokens.is-rtl
                     ? (parent.width - inline-actions-bar.pad-x - inline-actions-bar.btn-w)
                     : inline-actions-bar.pad-x;
-                y: (parent.height - self.height) / 2;
-                width: !root.trash-mode ? inline-actions-bar.btn-w : 0px;
-                height: inline-actions-bar.btn-h;
-                clip: true;
-                border-radius: 5px;
-                background: act-del-ta.has-hover ? ThemeTokens.danger-soft-bg : transparent;
-                VectorIcon {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    icon-source: LucideIcons.trash;
-                    icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
-                    icon-color: act-del-ta.has-hover ? ThemeTokens.danger : ThemeTokens.text-secondary;
-                }
-                act-del-ta := TouchArea {
-                    enabled: card-box.show-inline-actions && !root.trash-mode;
-                    mouse-cursor: pointer;
-                    changed has-hover => {
-                        root.hover-tooltip(
-                            self.has-hover ? I18nStrings.action-delete : "",
-                            self.absolute-position.x + self.width / 2,
-                            self.absolute-position.y + self.height + 6px
-                        );
-                    }
-                    clicked => {
-                        root.hover-tooltip("", 0px, 0px);
-                        root.card-inline-action(root.item.index, "delete");
-                    }
-                }
-            }
-
-            // 1px 垂直分隔线：清晰区隔破坏性「删除」与常规动作簇
-            if !root.trash-mode : Rectangle {
-                x: (ThemeTokens.is-rtl
-                    ? (parent.width - inline-actions-bar.pad-x - inline-actions-bar.btn-w - inline-actions-bar.sep-w)
-                    : (inline-actions-bar.pad-x + inline-actions-bar.btn-w)) + (inline-actions-bar.sep-w - 1px) / 2;
-                y: (parent.height - self.height) / 2;
-                width: 1px;
-                height: round(12.0 * ThemeTokens.ui-scale) * 1px;
-                background: ThemeTokens.border-strong;
-            }
-
-            // 常规动作 2：仅复制
-            Rectangle {
-                visible: !root.trash-mode;
-                x: ThemeTokens.is-rtl
-                    ? (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.gap
-                        + (inline-actions-bar.can-pin-screen ? (inline-actions-bar.btn-w + inline-actions-bar.gap) : 0px)
-                        + (inline-actions-bar.can-reannotate ? (inline-actions-bar.btn-w + inline-actions-bar.gap) : 0px))
-                    : (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.sep-w);
                 y: (parent.height - self.height) / 2;
                 width: !root.trash-mode ? inline-actions-bar.btn-w : 0px;
                 height: inline-actions-bar.btn-h;
@@ -1456,50 +1388,12 @@ export component ClipListCard inherits Rectangle {
                 }
             }
 
-            // 常规动作 2.5：重新标注（图片条目 + 舒适/标准密度显示；极窄紧凑单行优雅隐藏回退至右键菜单）
-            Rectangle {
-                visible: inline-actions-bar.can-reannotate;
-                x: ThemeTokens.is-rtl
-                    ? (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.gap
-                        + (inline-actions-bar.can-pin-screen ? (inline-actions-bar.btn-w + inline-actions-bar.gap) : 0px))
-                    : (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.sep-w + inline-actions-bar.btn-w + inline-actions-bar.gap);
-                y: (parent.height - self.height) / 2;
-                width: inline-actions-bar.can-reannotate ? inline-actions-bar.btn-w : 0px;
-                height: inline-actions-bar.btn-h;
-                clip: true;
-                border-radius: 5px;
-                background: act-reannotate-ta.has-hover ? ThemeTokens.accent-soft-bg : transparent;
-                VectorIcon {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    icon-source: LucideIcons.pencil;
-                    icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
-                    icon-color: act-reannotate-ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-secondary;
-                }
-                act-reannotate-ta := TouchArea {
-                    enabled: card-box.show-inline-actions && inline-actions-bar.can-reannotate;
-                    mouse-cursor: pointer;
-                    changed has-hover => {
-                        root.hover-tooltip(
-                            self.has-hover ? I18nStrings.action-reannotate : "",
-                            self.absolute-position.x + self.width / 2,
-                            self.absolute-position.y + self.height + 6px
-                        );
-                    }
-                    clicked => {
-                        root.hover-tooltip("", 0px, 0px);
-                        root.card-inline-action(root.item.index, "reannotate");
-                    }
-                }
-            }
-
-            // 常规动作 3：贴图到桌面（图片 / 文本 / 色值全类型支持）
+            // 常规动作 2：贴图到桌面（图片 / 文本 / 色值全类型支持）
             Rectangle {
                 visible: inline-actions-bar.can-pin-screen;
                 x: ThemeTokens.is-rtl
-                    ? (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.gap)
-                    : (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.sep-w + inline-actions-bar.btn-w + inline-actions-bar.gap
-                        + (inline-actions-bar.can-reannotate ? (inline-actions-bar.btn-w + inline-actions-bar.gap) : 0px));
+                    ? (parent.width - inline-actions-bar.pad-x - inline-actions-bar.btn-w - inline-actions-bar.gap - inline-actions-bar.btn-w)
+                    : (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.gap);
                 y: (parent.height - self.height) / 2;
                 width: inline-actions-bar.can-pin-screen ? inline-actions-bar.btn-w : 0px;
                 height: inline-actions-bar.btn-h;
@@ -1530,12 +1424,51 @@ export component ClipListCard inherits Rectangle {
                 }
             }
 
-            // 常规动作 4（尾端锚点）：置顶 / 取消置顶（LTR 最右、RTL 最左，与静置蓝图钉中心 0px 原位重合）
+            // 常规动作 3：重新标注（图片条目 + 舒适/标准密度显示；极窄紧凑单行优雅隐藏回退至右键菜单）
+            Rectangle {
+                visible: inline-actions-bar.can-reannotate;
+                x: ThemeTokens.is-rtl
+                    ? (parent.width - inline-actions-bar.pad-x - inline-actions-bar.btn-w - inline-actions-bar.gap
+                        - (inline-actions-bar.can-pin-screen ? (inline-actions-bar.btn-w + inline-actions-bar.gap) : 0px)
+                        - inline-actions-bar.btn-w)
+                    : (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.gap
+                        + (inline-actions-bar.can-pin-screen ? (inline-actions-bar.btn-w + inline-actions-bar.gap) : 0px));
+                y: (parent.height - self.height) / 2;
+                width: inline-actions-bar.can-reannotate ? inline-actions-bar.btn-w : 0px;
+                height: inline-actions-bar.btn-h;
+                clip: true;
+                border-radius: 5px;
+                background: act-reannotate-ta.has-hover ? ThemeTokens.accent-soft-bg : transparent;
+                VectorIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    icon-source: LucideIcons.pencil;
+                    icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
+                    icon-color: act-reannotate-ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-secondary;
+                }
+                act-reannotate-ta := TouchArea {
+                    enabled: card-box.show-inline-actions && inline-actions-bar.can-reannotate;
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        root.hover-tooltip(
+                            self.has-hover ? I18nStrings.action-reannotate : "",
+                            self.absolute-position.x + self.width / 2,
+                            self.absolute-position.y + self.height + 6px
+                        );
+                    }
+                    clicked => {
+                        root.hover-tooltip("", 0px, 0px);
+                        root.card-inline-action(root.item.index, "reannotate");
+                    }
+                }
+            }
+
+            // 常规动作 4：置顶 / 取消置顶（位于安全操作簇末尾，1px 竖线之前）
             Rectangle {
                 visible: !root.trash-mode;
                 x: ThemeTokens.is-rtl
-                    ? inline-actions-bar.pad-x
-                    : (parent.width - inline-actions-bar.pad-x - inline-actions-bar.btn-w);
+                    ? (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.sep-w)
+                    : (inline-actions-bar.pad-x + inline-actions-bar.safe-group-w - inline-actions-bar.btn-w);
                 y: (parent.height - self.height) / 2;
                 width: !root.trash-mode ? inline-actions-bar.btn-w : 0px;
                 height: inline-actions-bar.btn-h;
@@ -1566,6 +1499,59 @@ export component ClipListCard inherits Rectangle {
                     clicked => {
                         root.hover-tooltip("", 0px, 0px);
                         root.card-inline-action(root.item.index, "pin");
+                    }
+                }
+            }
+
+            // 1px 柔和垂直分隔线：将高频安全操作簇与最右末端破坏性「删除」清晰隔离
+            if !root.trash-mode : Rectangle {
+                x: (ThemeTokens.is-rtl
+                    ? (inline-actions-bar.pad-x + inline-actions-bar.btn-w)
+                    : (inline-actions-bar.pad-x + inline-actions-bar.safe-group-w)) + (inline-actions-bar.sep-w - 1px) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 1px;
+                height: round(12.0 * ThemeTokens.ui-scale) * 1px;
+                background: ThemeTokens.border-strong;
+            }
+
+            // 常规动作 5（最右末端 / RTL 最左末端）：删除（常态柔和危险红提示，悬停鲜明红底/红字，彻底告别中性灰误删）
+            Rectangle {
+                visible: !root.trash-mode;
+                x: ThemeTokens.is-rtl
+                    ? inline-actions-bar.pad-x
+                    : (parent.width - inline-actions-bar.pad-x - inline-actions-bar.btn-w);
+                y: (parent.height - self.height) / 2;
+                width: !root.trash-mode ? inline-actions-bar.btn-w : 0px;
+                height: inline-actions-bar.btn-h;
+                clip: true;
+                border-radius: 5px;
+                background: act-del-ta.has-hover
+                    ? ThemeTokens.danger.with-alpha(ThemeTokens.dark ? 0.28 : 0.18)
+                    : ThemeTokens.danger.with-alpha(ThemeTokens.dark ? 0.10 : 0.06);
+                border-width: act-del-ta.has-hover ? 1px : 0px;
+                border-color: ThemeTokens.danger-border;
+                VectorIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    icon-source: LucideIcons.trash;
+                    icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
+                    icon-color: act-del-ta.has-hover
+                        ? ThemeTokens.danger
+                        : ThemeTokens.danger.with-alpha(ThemeTokens.dark ? 0.85 : 0.82);
+                }
+                act-del-ta := TouchArea {
+                    enabled: card-box.show-inline-actions && !root.trash-mode;
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        root.hover-tooltip(
+                            self.has-hover ? I18nStrings.action-delete : "",
+                            self.absolute-position.x + self.width / 2,
+                            self.absolute-position.y + self.height + 6px
+                        );
+                    }
+                    clicked => {
+                        root.hover-tooltip("", 0px, 0px);
+                        root.card-inline-action(root.item.index, "delete");
                     }
                 }
             }

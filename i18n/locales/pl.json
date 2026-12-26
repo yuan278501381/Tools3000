@@ -10628,7 +10628,7 @@
     "todoSplitterDragTip": "Przeciągnij, aby zmienić szerokość · Dwuklik przywraca domyślną",
     "todoSplitterResetToast": "Przywrócono domyślne szerokości paneli",
     "ocrRememberWindowSizeTitle": "Zapamiętaj rozmiar okna OCR i tłumaczenia",
-    "ocrRememberWindowSizeDesc": "Zapamiętuje zmieniony rozmiar okna niezależnie od DPI; dwuklik w puste miejsce paska tytułu przywraca automatyczny rozmiar",
+    "ocrRememberWindowSizeDesc": "Zapamiętuj rozmiar okna OCR/tłumaczenia między DPI; podwójne kliknięcie paska tytułu maksymalizuje/przywraca, a Ctrl+podwójne kliknięcie lub podwójne kliknięcie środkowym przyciskiem resetuje",
     "v1712_fb_autoTrackProgressHint": "Automatycznie śledzi postęp — zobacz odpowiedzi autora i status naprawy w „Moje zgłoszenia”",
     "v1712_fb_trackInMyFeedback": "Śledź w „Moje zgłoszenia”",
     "v1712_fb_sidebarTipUnread": "Zgłoszenia i logi diagnostyczne ({{count}} nieprzeczytane aktualizacje)",
@@ -12278,6 +12278,22 @@
     "k331": "Użyj „Tylko aplikacje Windows” i włącz",
     "k332": "Użyj „Tylko aplikacje Windows” i zastosuj",
     "k333": "Potwierdź zmianę motywu systemu",
-    "k334": "Przed modyfikacją rejestru motywu Windows wymagane jest wyraźne potwierdzenie"
+    "k334": "Przed modyfikacją rejestru motywu Windows wymagane jest wyraźne potwierdzenie",
+    "k335": "Domyślny zakres wyszukiwania ustawiono na „{{name}}”",
+    "k336": "Domyślny zakres ustawiono na przypięte wyszukiwanie „{{name}}”",
+    "k337": "Przypięte wyszukiwanie · {{name}}",
+    "k338": "Natywna sprzętowa kompozycja DWM Windows 11 jest aktywna (Build {{v1}}). Wszystkie 5 materiałów powierzchni działa w pełni.",
+    "k339": "To środowisko nie obsługuje sprzętowych materiałów Mica i Acrylic systemu Windows 11 i używa Czystej Ceramiki. Możesz swobodnie przełączać między Czystą Ceramiką a Ciepłym Papierem.",
+    "k340": "Obecnie wyświetlane jako Czysta Ceramika · {{desc}}",
+    "k341": "{{desc}} (wymaga sprzętowego DWM w Windows 11 22H2+; niedostępne w tym środowisku)",
+    "k342": "Tylko Win11",
+    "k343": "Wszystko (Domyślnie)",
+    "k344": "Domyślny zakres po otwarciu",
+    "k345": "Domyślny Zakres Wyszukiwania po Otwarciu",
+    "k346": "Wbudowane Kategorie",
+    "k347": "Przywrócono domyślny zakres wyszukiwania: Wszystko",
+    "k348": "Zapisz przypięte wyszukiwanie gwiazdką na górze, aby ustawić je tutaj jako domyślne",
+    "k349": "Stosowane przy otwarciu skrótem z pustym polem; jawny folder lub wpisane zapytanie pozostają zachowane",
+    "k350": "Brak przypiętych wyszukiwań: oznacz wyszukiwanie gwiazdką w oknie Wyszukiwania, aby wybrać je tutaj jako domyślne"
   }
 }

@@ -83,6 +83,31 @@ inline uint32_t queryMonitorRefreshHz(HWND hwnd) noexcept {
     return 60u;
 }
 
+/// 通过 D3D11 设备真实 DXGI 适配器描述符探测当前是否运行在 WARP / Microsoft Basic Render Driver 软件渲染后端
+inline bool detectSoftwareAdapterFromD3D11Device(ID3D11Device* d3dDev) noexcept {
+    if (!d3dDev) return false;
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDev;
+    if (FAILED(d3dDev->QueryInterface(IID_PPV_ARGS(dxgiDev.GetAddressOf()))) || !dxgiDev) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    if (FAILED(dxgiDev->GetAdapter(adapter.GetAddressOf())) || !adapter) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter1;
+    if (SUCCEEDED(adapter.As(&adapter1)) && adapter1) {
+        DXGI_ADAPTER_DESC1 desc1{};
+        if (SUCCEEDED(adapter1->GetDesc1(&desc1))) {
+            return multi_monitor_policy::isSoftwareDxgiAdapter(desc1.VendorId, desc1.DeviceId, desc1.Flags);
+        }
+    }
+    DXGI_ADAPTER_DESC desc{};
+    if (SUCCEEDED(adapter->GetDesc(&desc))) {
+        return multi_monitor_policy::isSoftwareDxgiAdapter(desc.VendorId, desc.DeviceId, 0u);
+    }
+    return false;
+}
+
 } // namespace tools3000::capture::renderer_detail
 
 #endif // TOOLS3000_CAPTURE_CAPTURERENDERERINTERNAL_H

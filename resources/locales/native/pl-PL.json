@@ -2003,5 +2003,11 @@
   " - Gesture Paused": " — Gesty wstrzymane",
   "Editable vector layers restored · Drag edges to expand canvas": "Przywrócono edytowalne warstwy wektorowe · Przeciągnij krawędzie, aby powiększyć płótno",
   "Modeless Annotate · Drag edges to expand canvas": "Adnotacja niemodalna · Przeciągnij krawędzie, aby powiększyć płótno",
-  "Failed to load image; please check if the file exists": "Nie udało się wczytać obrazu; sprawdź, czy plik istnieje"
+  "Failed to load image; please check if the file exists": "Nie udało się wczytać obrazu; sprawdź, czy plik istnieje",
+  "Maximize": "Maksymalizuj",
+  "Restore": "Przywróć",
+  "Zoom Out": "Pomniejsz",
+  "Reset Zoom (100%)": "Resetuj powiększenie (100%)",
+  "Zoom In": "Powiększ",
+  "Fit to Window": "Dopasuj do okna"
 }

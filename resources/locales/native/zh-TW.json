@@ -2003,5 +2003,11 @@
   " - Gesture Paused": " — 手勢已暫停",
   "Editable vector layers restored · Drag edges to expand canvas": "已恢復可編輯向量圖層 · 拖動選區邊緣可擴展畫布",
   "Modeless Annotate · Drag edges to expand canvas": "非模態標註模式 · 拖動選區邊緣可擴展畫布",
-  "Failed to load image; please check if the file exists": "無法載入該圖片，請檢查檔案是否存在"
+  "Failed to load image; please check if the file exists": "無法載入該圖片，請檢查檔案是否存在",
+  "Maximize": "最大化",
+  "Restore": "還原",
+  "Zoom Out": "縮小",
+  "Reset Zoom (100%)": "重設縮放 (100%)",
+  "Zoom In": "放大",
+  "Fit to Window": "符合視窗"
 }

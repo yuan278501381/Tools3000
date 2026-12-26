@@ -66,6 +66,7 @@ mod backup_sync;
 mod contextual_hotkeys_catalog;
 mod custom_lang_banner;
 mod drop_bridge;
+mod file_manager;
 mod general;
 mod hotkey_conflict_ui;
 mod hotkeys;

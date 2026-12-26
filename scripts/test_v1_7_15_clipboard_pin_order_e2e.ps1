@@ -388,6 +388,7 @@ public static class ClipPinOrderE2E {
             if (ver >= 3) { deletedAt = BitConverter.ToInt64(raw, pos); pos += 8; }
             long pinOrder = 0;
             if (ver >= 4) { pinOrder = BitConverter.ToInt64(raw, pos); pos += 8; }
+            if (ver >= 5) { ReadStr(raw, ref pos); } // source_group_key
             if (deletedAt == 0) {
                 info.Entries.Add(new SnapshotRecord {
                     Id = id, Pinned = pinned, PinOrder = pinOrder, UpdatedMs = updatedMs, DeletedAtMs = deletedAt, Text = text
@@ -672,8 +673,8 @@ function Assert-PinnedOrder([string[]]$ExpectedTexts, [string]$StageLabel) {
         }
         return $true
     }
-    if ($snap.Version -ne 4) {
-        throw "[ERROR] 期望 V4 快照格式，实际版本=$($snap.Version)"
+    if ($snap.Version -lt 4) {
+        throw "[ERROR] 期望 V4+ 快照格式，实际版本=$($snap.Version)"
     }
     $orders = @($snap.Entries | Where-Object { $_.Pinned } | ForEach-Object { "$($_.Text):$($_.PinOrder)" })
     Write-Host "[OK] $StageLabel 实测顺序准确: $($orders -join ' > ')" -ForegroundColor Green
