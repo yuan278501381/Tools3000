@@ -12,6 +12,7 @@ members = [
     "crates/t3k-ipc",
     "crates/t3k-lua",
     "crates/t3k-service",
+    "crates/t3k-graphics",
     "src/cli",
     "src/window_kit",
     "src/viewer",
