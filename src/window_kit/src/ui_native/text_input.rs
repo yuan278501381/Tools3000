@@ -18,8 +18,9 @@ use crate::ui_native::theme::{with_alpha, ThemePalette};
 use crate::ui_native::widgets::{fill_rect, RectF};
 use std::ffi::c_void;
 use std::time::Instant;
+use windows::Foundation::Numerics::Vector2 as D2D_POINT_2F;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::{
     ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -628,8 +629,8 @@ impl NativeTextInput {
             return self.text.len();
         };
         let local_x = mouse_x - rect.x + self.scroll_x;
-        let mut is_trailing = windows::Win32::Foundation::BOOL(0);
-        let mut is_inside = windows::Win32::Foundation::BOOL(0);
+        let mut is_trailing = windows::core::BOOL(0);
+        let mut is_inside = windows::core::BOOL(0);
         let mut metrics = DWRITE_HIT_TEST_METRICS::default();
         let ok = unsafe {
             layout
@@ -875,18 +876,20 @@ unsafe fn read_imm_string(
     himc: windows::Win32::UI::Input::Ime::HIMC,
     gcs: IME_COMPOSITION_STRING,
 ) -> Option<String> {
-    let byte_len = ImmGetCompositionStringW(himc, gcs, None, 0);
+    let byte_len = unsafe { ImmGetCompositionStringW(himc, gcs, None, 0) };
     if byte_len <= 0 {
         return None;
     }
     let u16_len = (byte_len as usize) / 2;
     let mut buf = vec![0u16; u16_len];
-    let copied = ImmGetCompositionStringW(
-        himc,
-        gcs,
-        Some(buf.as_mut_ptr() as *mut c_void),
-        (buf.len() * 2) as u32,
-    );
+    let copied = unsafe {
+        ImmGetCompositionStringW(
+            himc,
+            gcs,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            (buf.len() * 2) as u32,
+        )
+    };
     if copied <= 0 {
         return None;
     }
@@ -896,7 +899,7 @@ unsafe fn read_imm_string(
 
 fn read_clipboard_text() -> Option<String> {
     unsafe {
-        if OpenClipboard(HWND::default()).is_err() {
+        if OpenClipboard(None).is_err() {
             return None;
         }
         let result = (|| {

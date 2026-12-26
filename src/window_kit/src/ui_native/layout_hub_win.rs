@@ -225,12 +225,12 @@ impl LayoutHubNativeWindow {
             if matches!(state.modal_mode, 2 | 3) {
                 win.name_input.set_focused(true);
                 unsafe {
-                    let _ = SetTimer(win.hwnd, TIMER_HUB_CARET, CARET_BLINK_MS, None);
+                    let _ = SetTimer(Some(win.hwnd), TIMER_HUB_CARET, CARET_BLINK_MS, None);
                 }
             } else {
                 win.name_input.set_focused(false);
                 unsafe {
-                    let _ = KillTimer(win.hwnd, TIMER_HUB_CARET);
+                    let _ = KillTimer(Some(win.hwnd), TIMER_HUB_CARET);
                 }
             }
         }
@@ -252,7 +252,7 @@ impl LayoutHubNativeWindow {
             unsafe {
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
-                let _ = SetFocus(hwnd);
+                let _ = SetFocus(Some(hwnd));
             }
         } else {
             let is_max = unsafe { IsZoomed(hwnd).as_bool() };
@@ -269,7 +269,7 @@ impl LayoutHubNativeWindow {
             }
         }
         unsafe {
-            let _ = InvalidateRect(hwnd, None, false);
+            let _ = InvalidateRect(Some(hwnd), None, false);
         }
         Ok(())
     }
@@ -290,9 +290,9 @@ impl LayoutHubNativeWindow {
             st.desktops.clear();
             st.draft_thumbs.clear();
         }
-        if !self.hwnd.0.is_null() && unsafe { IsWindow(self.hwnd).as_bool() } {
+        if !self.hwnd.0.is_null() && unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
             unsafe {
-                let _ = KillTimer(self.hwnd, TIMER_HUB_CARET);
+                let _ = KillTimer(Some(self.hwnd), TIMER_HUB_CARET);
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
         }
@@ -311,7 +311,7 @@ impl LayoutHubNativeWindow {
     pub fn destroy(&mut self) {
         self.hide();
         self.surface.release();
-        if !self.hwnd.0.is_null() && unsafe { IsWindow(self.hwnd).as_bool() } {
+        if !self.hwnd.0.is_null() && unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
             unsafe {
                 let _ = DestroyWindow(self.hwnd);
             }
@@ -594,7 +594,7 @@ unsafe extern "system" fn hub_wnd_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     let res = catch_unwind(AssertUnwindSafe(|| {
         let spec = HUB_SLOT.with(|c| {
             c.try_borrow()
@@ -621,7 +621,7 @@ unsafe extern "system" fn hub_wnd_proc(
                     }
                 });
                 apply_frameless_chrome(hwnd, spec.dark, w, h, IsZoomed(hwnd).as_bool(), spec.radius_dip);
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_PAINT => {
@@ -648,7 +648,7 @@ unsafe extern "system" fn hub_wnd_proc(
                             .unwrap_or(false)
                     });
                     if changed {
-                        let _ = InvalidateRect(hwnd, None, false);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
                     }
                     return LRESULT(0);
                 }
@@ -662,12 +662,12 @@ unsafe extern "system" fn hub_wnd_proc(
                         .unwrap_or(0)
                 });
                 if matches!(modal, 2 | 3) {
-                    let _ = SetTimer(hwnd, TIMER_HUB_CARET, CARET_BLINK_MS, None);
+                    let _ = SetTimer(Some(hwnd), TIMER_HUB_CARET, CARET_BLINK_MS, None);
                 }
                 LRESULT(0)
             }
             WM_KILLFOCUS => {
-                let _ = KillTimer(hwnd, TIMER_HUB_CARET);
+                let _ = KillTimer(Some(hwnd), TIMER_HUB_CARET);
                 LRESULT(0)
             }
             WM_MOUSEWHEEL => {
@@ -683,7 +683,7 @@ unsafe extern "system" fn hub_wnd_proc(
                     false
                 });
                 if changed {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }
@@ -743,7 +743,7 @@ unsafe extern "system" fn hub_wnd_proc(
                     let _ = TrackMouseEvent(&mut tme);
                 }
                 if repaint {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }
@@ -756,7 +756,7 @@ unsafe extern "system" fn hub_wnd_proc(
                         }
                     }
                 });
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_SETCURSOR => {
@@ -805,7 +805,7 @@ unsafe extern "system" fn hub_wnd_proc(
                             }
                         }
                     });
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }
@@ -1001,7 +1001,7 @@ unsafe extern "system" fn hub_wnd_proc(
                 if drag_win {
                     begin_native_window_move(hwnd);
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
@@ -1016,7 +1016,7 @@ unsafe extern "system" fn hub_wnd_proc(
                     }
                 });
                 let _ = ReleaseCapture();
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_KEYDOWN => {
@@ -1067,7 +1067,7 @@ unsafe extern "system" fn hub_wnd_proc(
                     return LRESULT(0);
                 }
                 if handled {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                     return LRESULT(0);
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1081,7 +1081,7 @@ unsafe extern "system" fn hub_wnd_proc(
                         .unwrap_or(false)
                 });
                 if changed {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }
@@ -1105,7 +1105,7 @@ unsafe extern "system" fn hub_wnd_proc(
                         }
                     }
                 });
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_IME_ENDCOMPOSITION => {
@@ -1116,7 +1116,7 @@ unsafe extern "system" fn hub_wnd_proc(
                         }
                     }
                 });
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_CLOSE => {
@@ -1134,4 +1134,4 @@ unsafe extern "system" fn hub_wnd_proc(
         }
     }));
     res.unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
-}
+}}

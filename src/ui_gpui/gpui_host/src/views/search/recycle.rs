@@ -65,9 +65,9 @@ pub(super) fn confirm_and_recycle(
     }
     let question = wide(&question);
     recycle_paths(hwnd, paths, || unsafe {
-        IsWindow(hwnd).as_bool()
+        IsWindow(Some(hwnd)).as_bool()
             && MessageBoxW(
-                hwnd,
+                Some(hwnd),
                 PCWSTR(question.as_ptr()),
                 w!("Tools3000"),
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,

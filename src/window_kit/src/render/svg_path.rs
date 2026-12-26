@@ -8,10 +8,10 @@
 use crate::core::geometry::clamp_finite_f32;
 use crate::render::d2d::SharedGraphics;
 use std::cell::RefCell;
-use windows::Foundation::Numerics::Matrix3x2;
+use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN, D2D_POINT_2F, D2D_SIZE_F,
+    D2D1_FIGURE_END_OPEN, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Factory, ID2D1GeometrySink, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
@@ -258,8 +258,8 @@ impl<'a> PathScanner<'a> {
 }
 
 #[inline]
-fn pt(x: f32, y: f32) -> D2D_POINT_2F {
-    D2D_POINT_2F { x, y }
+fn pt(x: f32, y: f32) -> Vector2 {
+    Vector2 { x, y }
 }
 
 /// 将任意标准 SVG Path 字符串解析为设备无关 `ID2D1PathGeometry`（24x24 原生矢量空间）
@@ -673,12 +673,12 @@ impl IconCache {
         let scale = safe_size / 24.0;
         let local_stroke = clamp_finite_f32(stroke_width, 0.8, 4.0);
         let transform = Matrix3x2 {
-            M11: scale,
-            M12: 0.0,
-            M21: 0.0,
-            M22: scale,
-            M31: x,
-            M32: y,
+            m11: scale,
+            m12: 0.0,
+            m21: 0.0,
+            m22: scale,
+            m31: x,
+            m32: y,
         };
         unsafe {
             let mut prev = Matrix3x2::default();

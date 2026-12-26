@@ -1741,7 +1741,7 @@ impl TodoAppView {
         att: &TodoAttachment,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let tid_rm = task_id.to_string();
         let aid_rm = att.id.clone();
         let open_path = att.path.clone();

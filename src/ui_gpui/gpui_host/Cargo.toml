@@ -2,6 +2,7 @@
 name = "tools3000_gpui_host"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -25,10 +26,10 @@ tools3000_design_tokens = { path = "../../ui_shared/design_tokens" }
 tools3000_todo_engine = { path = "../../ui_shared/todo_engine" }
 tools3000_settings_model = { path = "../../ui_shared/settings_model" }
 t3k-clipboard-ui-core = { path = "../../../crates/t3k-clipboard-ui-core" }
-windows-core = "0.58"
-windows = { version = "0.58", features = [
-    "implement",
+windows-core.workspace = true
+windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",

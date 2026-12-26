@@ -29,7 +29,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, ResetEvent};
 
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn ProcessIdToSessionId(dwProcessId: u32, pSessionId: *mut u32) -> i32;
 }
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
@@ -612,7 +612,7 @@ fn query_virtual_desktop_id_list() -> Vec<String> {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            0,
+            Some(0),
             KEY_READ,
             &mut hkey,
         )
@@ -667,7 +667,7 @@ fn read_reg_guid(key_path: &str, value_name: &str) -> Option<String> {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            0,
+            Some(0),
             KEY_READ,
             &mut hkey,
         )
@@ -710,7 +710,7 @@ fn query_virtual_desktop_custom_name(desktop_guid: &str) -> Option<String> {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            0,
+            Some(0),
             KEY_READ,
             &mut hkey,
         )
@@ -894,7 +894,7 @@ impl VirtualDesktopRegWatcher {
             let root_ok = RegOpenKeyExW(
                 HKEY_CURRENT_USER,
                 PCWSTR(root_path.as_ptr()),
-                0,
+                Some(0),
                 KEY_NOTIFY | KEY_READ,
                 &mut hkey_root,
             )
@@ -910,7 +910,7 @@ impl VirtualDesktopRegWatcher {
                 RegOpenKeyExW(
                     HKEY_CURRENT_USER,
                     PCWSTR(session_path.as_ptr()),
-                    0,
+                    Some(0),
                     KEY_NOTIFY | KEY_READ,
                     &mut hkey_session,
                 )
@@ -948,10 +948,10 @@ impl VirtualDesktopRegWatcher {
             let _ = ResetEvent(self.event);
             let flags = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET;
             if !self.hkey_root.is_invalid() {
-                let _ = RegNotifyChangeKeyValue(self.hkey_root, true, flags, self.event, true);
+                let _ = RegNotifyChangeKeyValue(self.hkey_root, true, flags, Some(self.event), true);
             }
             if !self.hkey_session.is_invalid() {
-                let _ = RegNotifyChangeKeyValue(self.hkey_session, false, flags, self.event, true);
+                let _ = RegNotifyChangeKeyValue(self.hkey_session, false, flags, Some(self.event), true);
             }
         }
     }
@@ -1085,7 +1085,7 @@ pub fn apply_cross_os_popup_chrome(
             if radius_px > 0 {
                 let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius_px * 2, radius_px * 2);
                 if !rgn.is_invalid() {
-                    let _ = SetWindowRgn(hwnd, rgn, false);
+                    let _ = SetWindowRgn(hwnd, Some(rgn), false);
                 }
             } else {
                 let _ = SetWindowRgn(hwnd, None, false);

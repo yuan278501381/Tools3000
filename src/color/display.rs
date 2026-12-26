@@ -660,7 +660,7 @@ impl Default for DisplayConfigModeInfo {
 }
 
 #[link(name = "user32")]
-extern "system" {
+unsafe extern "system" {
     fn GetDisplayConfigBufferSizes(
         flags: u32,
         num_path_array_elements: *mut u32,
@@ -680,7 +680,7 @@ extern "system" {
 }
 
 #[link(name = "gdi32")]
-extern "system" {
+unsafe extern "system" {
     fn CreateDCW(
         pwsz_driver: *const u16,
         pwsz_device: *const u16,

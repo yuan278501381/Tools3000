@@ -27,7 +27,7 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use windows::core::{Interface, BSTR, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GENERIC_READ, HANDLE, HWND, LPARAM, LRESULT, SIZE, TRUE, WPARAM,
+    CloseHandle, GENERIC_READ, HANDLE, HWND, LPARAM, LRESULT, PROPERTYKEY, SIZE, TRUE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDIBits,
@@ -50,7 +50,7 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Shell::PropertiesSystem::{
-    IPropertyStore, PSGetPropertyKeyFromName, SHGetPropertyStoreForWindow, PROPERTYKEY,
+    IPropertyStore, PSGetPropertyKeyFromName, SHGetPropertyStoreForWindow,
 };
 use windows::Win32::UI::Shell::{
     BHID_SFUIObject, IExtractIconW, IShellItem, IShellItemImageFactory,
@@ -87,7 +87,7 @@ impl Drop for OwnedBitmap {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
             unsafe {
-                let _ = DeleteObject(self.0);
+                let _ = DeleteObject(self.0.into());
             }
         }
     }
@@ -141,8 +141,8 @@ type GetPackagePathByFullNameFn =
 
 unsafe fn resolve_kernel32_proc(name: windows::core::PCSTR) -> Option<*const c_void> {
     let k32 = to_wide("kernel32.dll");
-    let module = GetModuleHandleW(PCWSTR(k32.as_ptr())).ok()?;
-    GetProcAddress(module, name).map(|p| p as *const c_void)
+    let module = unsafe { GetModuleHandleW(PCWSTR(k32.as_ptr())).ok()? };
+    unsafe { GetProcAddress(module, name).map(|p| p as *const c_void) }
 }
 
 /// 查询指定进程句柄的官方 AUMID（对 UWP、MSIX、WinUI 3 100% 精准）
@@ -238,7 +238,7 @@ pub fn query_window_property_store_aumid(hwnd: HWND) -> Option<String> {
         let name = to_wide("System.AppUserModel.ID");
         PSGetPropertyKeyFromName(PCWSTR(name.as_ptr()), &mut key).ok()?;
         let val = store.GetValue(&key).ok()?;
-        let s = BSTR::try_from(&val).ok()?.to_string();
+        let s = BSTR::try_from(&val).ok()?.display().to_string();
         let trimmed = s.trim();
         if trimmed.is_empty() {
             None
@@ -1032,7 +1032,7 @@ fn hbitmap_to_rgba8(hbmp: HBITMAP, maybe_premultiplied: bool) -> Option<(u32, u3
     unsafe {
         let mut bm = BITMAP::default();
         if GetObjectW(
-            hbmp,
+            hbmp.into(),
             size_of::<BITMAP>() as i32,
             Some(&mut bm as *mut BITMAP as *mut c_void),
         ) == 0
@@ -1354,7 +1354,7 @@ pub fn rgba8_to_owned_hicon(width: u32, height: u32, rgba: &[u8]) -> Option<Safe
             ..Default::default()
         };
         let mut bits_ptr: *mut c_void = std::ptr::null_mut();
-        let color_bmp = match CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) {
+        let color_bmp = match CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) {
             Ok(b) if !b.is_invalid() && !bits_ptr.is_null() => b,
             _ => {
                 let _ = DeleteDC(hdc);

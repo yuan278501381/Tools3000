@@ -716,7 +716,7 @@ pub fn read_ui_scale_pref_from_config() -> String {
 }
 
 #[link(name = "shcore")]
-extern "system" {
+unsafe extern "system" {
     fn GetDpiForMonitor(
         hmonitor: *mut core::ffi::c_void,
         dpi_type: u32,
@@ -2055,7 +2055,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
     let dwm_lock = LAST_DWM_BROADCAST.get_or_init(|| Mutex::new(None));
     let prev_dwm = dwm_lock.lock().ok().and_then(|g| *g);
     let order = resolve_backdrop_transition_order(prev_dwm, dark, next_effective);
-    let gen = BACKDROP_TRANSITION_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let generation = BACKDROP_TRANSITION_GEN.fetch_add(1, Ordering::AcqRel) + 1;
 
     // 阶段 1（前置 DWM）：非「半透明 -> 不透明」转换且需变更 DWM 时，先切回透明背景清除并设好底层材质再绘新帧
     let mut current_win = window;
@@ -2214,7 +2214,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
                 cx.background_executor()
                     .timer(Duration::from_millis(36))
                     .await;
-                if BACKDROP_TRANSITION_GEN.load(Ordering::Acquire) != gen {
+                if BACKDROP_TRANSITION_GEN.load(Ordering::Acquire) != generation {
                     return;
                 }
                 let latest_mat = current_surface_material();

@@ -384,7 +384,7 @@ impl SettingsAppView {
         pal: GpuiPalette,
         is_narrow: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let providers: [(&str, String); 3] = [
             ("folder", i18n::tr_zh_str("同步盘文件夹")),
             ("webdav", i18n::tr_zh_str("WebDAV 网盘")),

@@ -983,14 +983,14 @@ fn post_message_to_host(msg_name: &str, wp: usize, lp: isize) -> bool {
         let Ok(host_hwnd) = FindWindowW(PCWSTR(host_cls.as_ptr()), PCWSTR::null()) else {
             return false;
         };
-        if host_hwnd.0.is_null() || !IsWindow(host_hwnd).as_bool() {
+        if host_hwnd.0.is_null() || !IsWindow(Some(host_hwnd)).as_bool() {
             return false;
         }
         let msg_id = RegisterWindowMessageW(PCWSTR(msg_wide.as_ptr()));
         if msg_id == 0 {
             return false;
         }
-        PostMessageW(host_hwnd, msg_id, WPARAM(wp), LPARAM(lp)).is_ok()
+        PostMessageW(Some(host_hwnd), msg_id, WPARAM(wp), LPARAM(lp)).is_ok()
     }
 }
 

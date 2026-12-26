@@ -390,7 +390,7 @@ fn count_capturable_windows(excluded_apps: &[String], exclude_hwnd: Option<HWND>
 fn destroy_frame_strips(strips: Vec<HWND>) {
     unsafe {
         for h in strips {
-            if IsWindow(h).as_bool() {
+            if IsWindow(Some(h)).as_bool() {
                 let _ = ShowWindow(h, SW_HIDE);
                 let _ = DestroyWindow(h);
             }
@@ -406,7 +406,7 @@ fn notify_host_capture_result(captured: bool, restore_settings: bool, trace_id: 
             if msg_id != 0 {
                 unsafe {
                     let _ = PostMessageW(
-                        host_hwnd,
+                        Some(host_hwnd),
                         msg_id,
                         WPARAM(if captured { 1 } else { 0 }),
                         LPARAM(if restore_settings { 1 } else { 0 }),
@@ -478,7 +478,7 @@ fn create_all_red_frame_strips(monitors: &[MonitorInfo]) -> Vec<HWND> {
                     sr.height().max(1),
                     None,
                     None,
-                    hinst,
+                    Some(hinst),
                     None,
                 )
             } {
@@ -498,7 +498,7 @@ unsafe extern "system" fn red_strip_wnd_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     if msg == WM_PAINT {
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(hwnd, &mut ps);
@@ -506,9 +506,9 @@ unsafe extern "system" fn red_strip_wnd_proc(
         let _ = GetClientRect(hwnd, &mut rc);
         let brush = CreateSolidBrush(CAPTURE_FRAME_COLORREF);
         let _ = FillRect(hdc, &rc, brush);
-        let _ = DeleteObject(brush);
+        let _ = DeleteObject(brush.into());
         let _ = EndPaint(hwnd, &ps);
         return LRESULT(0);
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
-}
+}}

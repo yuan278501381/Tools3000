@@ -661,12 +661,12 @@ unsafe fn apply_restored_window_placement(
     use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SW_RESTORE};
 
-    let current_is_zoomed = IsZoomed(hwnd).as_bool();
-    let current_is_visible = IsWindowVisible(hwnd).as_bool();
-    let current_hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let current_is_zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
+    let current_is_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    let current_hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     let same_monitor = !current_hmon.0.is_null() && current_hmon == target_hmon;
     let mut cur_rc = RECT::default();
-    let current_window_rect = if GetWindowRect(hwnd, &mut cur_rc).is_ok() {
+    let current_window_rect = if unsafe { GetWindowRect(hwnd, &mut cur_rc) }.is_ok() {
         Some(PhysicalRect::from(cur_rc))
     } else {
         None
@@ -701,7 +701,7 @@ unsafe fn apply_restored_window_placement(
         } => {
             let _ = update_window_normal_placement_silently(hwnd, normal_rect);
             if async_restore_now {
-                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+                let _ = unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
             }
         }
         WindowRestorePlan::StageNormalRectBeforeMaximize { normal_rect } => {
@@ -751,7 +751,7 @@ fn restore_named_window_placement_and_check_maximized(
         return (false, false);
     };
     let want_maximized = unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return (false, false);
         }
         if IsWindowVisible(hwnd).as_bool() && !is_hwnd_on_current_virtual_desktop(hwnd) {
@@ -997,7 +997,7 @@ fn save_named_window_placement(
         return;
     };
     unsafe {
-        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return;
         }
         let maximized = IsZoomed(hwnd).as_bool();
@@ -1100,7 +1100,7 @@ pub fn restore_search_window_placement_and_check_maximized(expected_title: &str)
         return (false, false);
     };
     let want_maximized = unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return (false, false);
         }
         // 多虚拟桌面守护：若窗口仍挂在旧虚拟桌面上，先异步隐藏再显现即可自动迁移至当前活动虚拟桌面，绝不强切桌面，也不重入 WndProc

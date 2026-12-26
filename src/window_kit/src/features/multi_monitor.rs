@@ -124,7 +124,7 @@ impl MultiMonitorManager {
 
         if self.centered_hwnds.len() > 256 {
             self.centered_hwnds
-                .retain(|&raw| unsafe { IsWindow(HWND(raw as *mut std::ffi::c_void)).as_bool() });
+                .retain(|&raw| unsafe { IsWindow(Some(HWND(raw as *mut std::ffi::c_void))).as_bool() });
         }
         self.centered_hwnds.insert(key);
 
@@ -355,7 +355,7 @@ impl MultiMonitorManager {
     pub fn list_tray_windows(&self) -> Vec<(HWND, String)> {
         self.tray_entries
             .values()
-            .filter(|e| unsafe { IsWindow(e.target_hwnd).as_bool() })
+            .filter(|e| unsafe { IsWindow(Some(e.target_hwnd)).as_bool() })
             .map(|e| (e.target_hwnd, e.tip.clone()))
             .collect()
     }
@@ -369,7 +369,7 @@ impl MultiMonitorManager {
         let keys: Vec<u32> = self.tray_entries.keys().copied().collect();
         for uid in keys {
             if let Some(entry) = self.tray_entries.get(&uid) {
-                if unsafe { IsWindow(entry.target_hwnd).as_bool() }
+                if unsafe { IsWindow(Some(entry.target_hwnd)).as_bool() }
                     && self.register_tray_icon(
                         entry.uid,
                         &entry.tip,
@@ -498,11 +498,11 @@ impl MultiMonitorManager {
                 flags,
                 pt.x,
                 pt.y,
-                0,
+                Some(0),
                 self.control_hwnd,
                 None,
             );
-            let _ = PostMessageW(self.control_hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(self.control_hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(hmenu);
 
             match cmd.0 as u32 {
@@ -562,7 +562,7 @@ impl MultiMonitorManager {
             .tray_entries
             .iter()
             .filter_map(|(&uid, e)| {
-                if unsafe { !IsWindow(e.target_hwnd).as_bool() } {
+                if unsafe { !IsWindow(Some(e.target_hwnd)).as_bool() } {
                     Some(uid)
                 } else {
                     None
@@ -601,7 +601,7 @@ impl Drop for MultiMonitorManager {
 
 fn restore_single_window(entry: &TrayMinimizedEntry) -> bool {
     unsafe {
-        if !IsWindow(entry.target_hwnd).as_bool() || is_hung_window(entry.target_hwnd) {
+        if !IsWindow(Some(entry.target_hwnd)).as_bool() || is_hung_window(entry.target_hwnd) {
             return false;
         }
         if !is_window_on_current_virtual_desktop(entry.target_hwnd) {

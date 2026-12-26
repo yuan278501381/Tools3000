@@ -36,7 +36,8 @@ use crate::theme_bridge::{
 };
 use crate::typography::{current_ui_scale_factor, sync_ui_scale_for_monitor};
 use tools3000_design_tokens::ui_scale::clamp_user_scale;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -76,7 +77,9 @@ pub fn configure_gpu_fallback_before_app_start() -> (GpuEnvironmentReport, bool)
     let mut applied = false;
     if matches!(report.recommended_policy, RenderFallbackPolicy::SoftwareWarp) {
         if std::env::var("GPUI_WINDOWS_USE_WARP").is_err() {
-            std::env::set_var("GPUI_WINDOWS_USE_WARP", "1");
+            unsafe {
+                std::env::set_var("GPUI_WINDOWS_USE_WARP", "1");
+            }
             applied = true;
         }
     }
@@ -117,7 +120,9 @@ pub fn configure_gpu_fallback_fast_before_app_start() -> (GpuEnvironmentReport, 
                 "warp" => {
                     let mut applied = false;
                     if std::env::var("GPUI_WINDOWS_USE_WARP").is_err() {
-                        std::env::set_var("GPUI_WINDOWS_USE_WARP", "1");
+                        unsafe {
+                            std::env::set_var("GPUI_WINDOWS_USE_WARP", "1");
+                        }
                         applied = true;
                     }
                     let report = GpuEnvironmentReport {
@@ -157,19 +162,21 @@ pub fn find_own_window_by_title(expected_title: &str) -> Option<HWND> {
     }
 
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let ctx = &mut *(lparam.0 as *mut SearchCtx);
-        let mut wpid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut wpid));
-        if wpid != ctx.pid {
-            return BOOL(1);
+        unsafe {
+            let ctx = &mut *(lparam.0 as *mut SearchCtx);
+            let mut wpid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut wpid));
+            if wpid != ctx.pid {
+                return BOOL(1);
+            }
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, &mut buf);
+            if len > 0 && buf[..len as usize] == ctx.target_utf16[..] {
+                ctx.found = Some(hwnd);
+                return BOOL(0);
+            }
+            BOOL(1)
         }
-        let mut buf = [0u16; 256];
-        let len = GetWindowTextW(hwnd, &mut buf);
-        if len > 0 && buf[..len as usize] == ctx.target_utf16[..] {
-            ctx.found = Some(hwnd);
-            return BOOL(0);
-        }
-        BOOL(1)
     }
 
     let mut ctx = SearchCtx {
@@ -439,7 +446,7 @@ pub fn compute_own_window_stage_screen_rect(
     use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic};
     let hwnd = find_own_window_by_title(expected_title)?;
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return None;
         }
         let visible = IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool();
@@ -493,7 +500,7 @@ pub fn fit_quicklook_window_on_cursor_monitor(
         return false;
     };
     unsafe {
-        if !IsWindow(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() || IsZoomed(hwnd).as_bool() {
             return false;
         }
         let hmon = if keep_center {
@@ -539,7 +546,7 @@ pub fn should_auto_dismiss_quicklook(quicklook_title: &str, search_title: &str) 
         return false;
     };
     unsafe {
-        if !IsWindow(ql_hwnd).as_bool() || !IsWindowVisible(ql_hwnd).as_bool() {
+        if !IsWindow(Some(ql_hwnd)).as_bool() || !IsWindowVisible(ql_hwnd).as_bool() {
             return false;
         }
         let fg = GetForegroundWindow();
@@ -566,7 +573,7 @@ pub fn reveal_and_focus_own_window(expected_title: &str) -> bool {
         let _ = poll_and_apply_runtime_env_changes(hwnd);
         let want_max = unsafe {
             use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
-            IsWindow(hwnd).as_bool() && IsZoomed(hwnd).as_bool()
+            IsWindow(Some(hwnd)).as_bool() && IsZoomed(hwnd).as_bool()
         };
         return force_foreground_window(hwnd, want_max, false);
     }
@@ -599,7 +606,7 @@ pub(crate) fn find_own_window_by_title_pub(expected_title: &str) -> Option<HWND>
 /// 判断自有 GPUI 窗口当前是否处于可见态
 pub fn is_own_window_visible(expected_title: &str) -> bool {
     find_own_window_by_title(expected_title)
-        .map(|h| unsafe { IsWindow(h).as_bool() && IsWindowVisible(h).as_bool() })
+        .map(|h| unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() })
         .unwrap_or(false)
 }
 
@@ -607,7 +614,7 @@ pub fn is_own_window_visible(expected_title: &str) -> bool {
 pub fn is_own_window_visible_and_unminimized(expected_title: &str) -> bool {
     find_own_window_by_title(expected_title)
         .map(|h| unsafe {
-            IsWindow(h).as_bool() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()
+            IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()
         })
         .unwrap_or(false)
 }
@@ -691,7 +698,7 @@ pub fn enter_compact_topmost_window(
     };
     let hwnd = find_own_window_by_title(expected_title)?;
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return None;
         }
         // 若此前处于最大化，异步恢复正常窗以便安全收缩，严防同步 ShowWindow 重入 WndProc
@@ -1052,7 +1059,7 @@ pub fn resize_popup_keeping_bottom_anchor_dip(
         return false;
     };
     unsafe {
-        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() || !IsWindowVisible(hwnd).as_bool() {
             return false;
         }
         let mut rc = RECT::default();
@@ -1193,7 +1200,7 @@ pub fn should_auto_dismiss_popup(expected_title: &str, invoker_dock_hwnd: i64) -
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
         return false;
     };
-    if !unsafe { IsWindow(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() } {
+    if !unsafe { IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() } {
         return false;
     }
 
@@ -1307,7 +1314,7 @@ pub fn build_app_window_options(
 }
 
 #[link(name = "shcore")]
-extern "system" {
+unsafe extern "system" {
     fn GetDpiForMonitor(
         hmonitor: *mut core::ffi::c_void,
         dpi_type: u32,
@@ -1467,7 +1474,7 @@ pub fn toggle_own_window_maximized(expected_title: &str) -> bool {
     };
     let _ = install_gpui_maximize_backdrop_guard(hwnd);
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return false;
         }
         let next_max = !IsZoomed(hwnd).as_bool();
@@ -1480,7 +1487,7 @@ pub fn toggle_own_window_maximized(expected_title: &str) -> bool {
 pub fn is_own_window_maximized(expected_title: &str) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
     find_own_window_by_title(expected_title)
-        .map(|h| unsafe { IsWindow(h).as_bool() && IsZoomed(h).as_bool() })
+        .map(|h| unsafe { IsWindow(Some(h)).as_bool() && IsZoomed(h).as_bool() })
         .unwrap_or(false)
 }
 
@@ -1489,7 +1496,7 @@ pub fn get_own_window_dip_size(expected_title: &str) -> Option<(f32, f32)> {
     use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
     let hwnd = find_own_window_by_title(expected_title)?;
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return None;
         }
         let mut rc = RECT::default();
@@ -1516,7 +1523,7 @@ pub fn is_search_window_foreground_on_current_desktop(expected_title: &str) -> b
         return false;
     };
     unsafe {
-        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() || !IsWindowVisible(hwnd).as_bool() {
             return false;
         }
         if !is_hwnd_on_current_virtual_desktop(hwnd) {
@@ -1548,7 +1555,7 @@ pub fn is_search_window_foreground_on_current_desktop(expected_title: &str) -> b
 pub fn is_foreground_exempt_from_search_blur() -> bool {
     unsafe {
         let fg = GetForegroundWindow();
-        if fg.0.is_null() || !IsWindow(fg).as_bool() {
+        if fg.0.is_null() || !IsWindow(Some(fg)).as_bool() {
             return false;
         }
         let mut fg_pid: u32 = 0;
@@ -1799,7 +1806,7 @@ where
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
         return false;
     };
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
 
@@ -1831,55 +1838,57 @@ where
         _uid: usize,
         _ref_data: usize,
     ) -> LRESULT {
-        let raw = hwnd.0 as isize;
-        if msg == WM_DROPFILES {
-            let hdrop = HDROP(wparam.0 as *mut std::ffi::c_void);
-            let count = DragQueryFileW(hdrop, u32::MAX, None);
-            let mut paths = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                let len = DragQueryFileW(hdrop, i, None);
-                if len == 0 {
-                    continue;
-                }
-                let mut buf = vec![0u16; (len as usize) + 1];
-                let copied = DragQueryFileW(hdrop, i, Some(&mut buf));
-                if copied > 0 {
-                    let s = String::from_utf16_lossy(&buf[..copied as usize]);
-                    if !s.trim().is_empty() {
-                        paths.push(std::path::PathBuf::from(s));
+        unsafe {
+            let raw = hwnd.0 as isize;
+            if msg == WM_DROPFILES {
+                let hdrop = HDROP(wparam.0 as *mut std::ffi::c_void);
+                let count = DragQueryFileW(hdrop, u32::MAX, None);
+                let mut paths = Vec::with_capacity(count as usize);
+                for i in 0..count {
+                    let len = DragQueryFileW(hdrop, i, None);
+                    if len == 0 {
+                        continue;
+                    }
+                    let mut buf = vec![0u16; (len as usize) + 1];
+                    let copied = DragQueryFileW(hdrop, i, Some(&mut buf));
+                    if copied > 0 {
+                        let s = String::from_utf16_lossy(&buf[..copied as usize]);
+                        if !s.trim().is_empty() {
+                            paths.push(std::path::PathBuf::from(s));
+                        }
                     }
                 }
-            }
-            DragFinish(hdrop);
-            if !paths.is_empty() {
-                if let Some(cb) = CALLBACKS
-                    .get()
-                    .and_then(|m| m.lock().ok())
-                    .and_then(|g| g.get(&raw).cloned())
-                {
-                    cb(paths);
+                DragFinish(hdrop);
+                if !paths.is_empty() {
+                    if let Some(cb) = CALLBACKS
+                        .get()
+                        .and_then(|m| m.lock().ok())
+                        .and_then(|g| g.get(&raw).cloned())
+                    {
+                        cb(paths);
+                    }
                 }
+                return LRESULT(0);
             }
-            return LRESULT(0);
+            if msg == WM_NCDESTROY {
+                if let Some(m) = CALLBACKS.get() {
+                    if let Ok(mut g) = m.lock() {
+                        g.remove(&raw);
+                    }
+                }
+                if let Some(reg) = INSTALLED_HWNDS.get() {
+                    if let Ok(mut g) = reg.lock() {
+                        g.unregister(raw);
+                    }
+                }
+                let _ = RemoveWindowSubclass(
+                    hwnd,
+                    Some(elevated_drop_subclass_proc),
+                    ELEVATED_DROP_SUBCLASS_ID,
+                );
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
         }
-        if msg == WM_NCDESTROY {
-            if let Some(m) = CALLBACKS.get() {
-                if let Ok(mut g) = m.lock() {
-                    g.remove(&raw);
-                }
-            }
-            if let Some(reg) = INSTALLED_HWNDS.get() {
-                if let Ok(mut g) = reg.lock() {
-                    g.unregister(raw);
-                }
-            }
-            let _ = RemoveWindowSubclass(
-                hwnd,
-                Some(elevated_drop_subclass_proc),
-                ELEVATED_DROP_SUBCLASS_ID,
-            );
-        }
-        DefSubclassProc(hwnd, msg, wparam, lparam)
     }
 
     let raw = hwnd.0 as isize;

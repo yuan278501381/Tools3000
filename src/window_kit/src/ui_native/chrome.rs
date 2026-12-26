@@ -23,7 +23,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, GetMonitorInfoW, MonitorFromRect,
     MonitorFromWindow, ScreenToClient, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-    HBITMAP, HBRUSH, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    HBITMAP, HBRUSH, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -191,9 +191,9 @@ pub fn create_frameless_popup_window(
             rect.top,
             w,
             h,
-            HWND::default(),
             None,
-            hinst,
+            None,
+            Some(hinst.into()),
             None,
         )
         .map_err(|e| format!("CreateWindowExW({class_name}) failed: {e}"))?;
@@ -227,7 +227,7 @@ pub fn apply_frameless_chrome(
     maximized: bool,
     radius_dip: i32,
 ) {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
     let is_max = maximized || unsafe { IsZoomed(hwnd).as_bool() };
@@ -240,7 +240,7 @@ pub fn apply_frameless_chrome(
 }
 
 pub fn refresh_frameless_chrome_from_window(hwnd: HWND, dark: bool, radius_dip: i32) {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
     let mut rc = RECT::default();
@@ -253,7 +253,7 @@ pub fn refresh_frameless_chrome_from_window(hwnd: HWND, dark: bool, radius_dip: 
 
 /// 动态切换 `WS_EX_NOACTIVATE`（供 QuickSwitch 零抢焦导航态 <-> 可聚焦中文搜索态瞬切）
 pub fn set_hwnd_no_activate(hwnd: HWND, no_activate: bool) {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
     unsafe {
@@ -272,13 +272,13 @@ pub fn set_hwnd_no_activate(hwnd: HWND, no_activate: bool) {
 
 /// 动态更新置顶 Z-Order（不抢焦）
 pub fn set_hwnd_topmost(hwnd: HWND, topmost: bool) {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
     unsafe {
         let _ = SetWindowPos(
             hwnd,
-            if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST },
+            if topmost { Some(HWND_TOPMOST) } else { Some(HWND_NOTOPMOST) },
             0,
             0,
             0,
@@ -295,7 +295,7 @@ pub fn begin_native_window_move(hwnd: HWND) {
     }
     unsafe {
         let _ = ReleaseCapture();
-        let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+        let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
     }
 }
 
@@ -406,7 +406,7 @@ pub fn handle_frameless_chrome_message(
                     let h = (suggested.bottom - suggested.top).max(64);
                     let _ = SetWindowPos(
                         hwnd,
-                        HWND::default(),
+                        None,
                         suggested.left,
                         suggested.top,
                         w,
@@ -469,7 +469,7 @@ pub fn position_frameless_window(
     topmost: bool,
     no_activate: bool,
 ) {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
     let flags = if no_activate {
@@ -481,7 +481,7 @@ pub fn position_frameless_window(
     unsafe {
         let _ = SetWindowPos(
             hwnd,
-            z,
+            Some(z),
             rect.left,
             rect.top,
             rect.width().max(120),
@@ -536,30 +536,30 @@ pub fn apply_native_cursor(hwnd: HWND, kind: NativeCursorKind) {
         match kind {
             NativeCursorKind::Arrow => {
                 if let Ok(hc) = LoadCursorW(None, IDC_ARROW) {
-                    let _ = SetCursor(hc);
+                    let _ = SetCursor(Some(hc));
                 }
             }
             NativeCursorKind::Hand => {
                 if let Ok(hc) = LoadCursorW(None, IDC_HAND) {
-                    let _ = SetCursor(hc);
+                    let _ = SetCursor(Some(hc));
                 }
             }
             NativeCursorKind::IBeam => {
                 if let Ok(hc) = LoadCursorW(None, IDC_IBEAM) {
-                    let _ = SetCursor(hc);
+                    let _ = SetCursor(Some(hc));
                 }
             }
             NativeCursorKind::ColResize => {
                 if let Ok(hc) = LoadCursorW(None, IDC_SIZEWE) {
-                    let _ = SetCursor(hc);
+                    let _ = SetCursor(Some(hc));
                 }
             }
             NativeCursorKind::Grab | NativeCursorKind::Grabbing => {
                 let grabbing = matches!(kind, NativeCursorKind::Grabbing);
                 if let Some(hc) = resolve_grab_hcursor_for_hwnd(hwnd, grabbing) {
-                    let _ = SetCursor(hc);
+                    let _ = SetCursor(Some(hc));
                 } else if let Ok(hc) = LoadCursorW(None, IDC_ARROW) {
-                    let _ = SetCursor(hc);
+                    let _ = SetCursor(Some(hc));
                 }
             }
         }
@@ -725,13 +725,13 @@ pub fn create_hand_hcursor_for_size(size_px: u32, grabbing: bool) -> isize {
         };
         let mut bits: *mut c_void = std::ptr::null_mut();
         let Ok(color_bmp) =
-            CreateDIBSection(HDC::default(), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+            CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
         else {
             return 0;
         };
         if color_bmp.0.is_null() || bits.is_null() {
             if !color_bmp.0.is_null() {
-                let _ = DeleteObject(color_bmp);
+                let _ = DeleteObject(color_bmp.into());
             }
             return 0;
         }
@@ -747,7 +747,7 @@ pub fn create_hand_hcursor_for_size(size_px: u32, grabbing: bool) -> isize {
             Some(mask_zeros.as_ptr() as *const c_void),
         );
         if mask_bmp.0.is_null() {
-            let _ = DeleteObject(color_bmp);
+            let _ = DeleteObject(color_bmp.into());
             return 0;
         }
 
@@ -760,8 +760,8 @@ pub fn create_hand_hcursor_for_size(size_px: u32, grabbing: bool) -> isize {
             hbmColor: color_bmp,
         };
         let created = CreateIconIndirect(&icon_info);
-        let _ = DeleteObject(color_bmp);
-        let _ = DeleteObject(mask_bmp);
+        let _ = DeleteObject(color_bmp.into());
+        let _ = DeleteObject(mask_bmp.into());
         match created {
             Ok(hicon) if !hicon.0.is_null() => hicon.0 as isize,
             _ => 0,

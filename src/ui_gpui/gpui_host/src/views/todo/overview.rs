@@ -1361,7 +1361,7 @@ impl TodoAppView {
         pal: GpuiPalette,
         toggle_scope: AccordionToggleScope,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let immersive = list_theme.immersive_canvas;
         let gkey = group.key.clone();
         let jump_list_id = group.target_list_id.clone();
@@ -1504,7 +1504,7 @@ impl TodoAppView {
         list_theme: &ResolvedListTheme,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let selected = self.overview_state.active_card == spec.card;
         let is_zero = spec.count == 0;
         let strip_color: Hsla = rgb(spec.strip_hex).into();

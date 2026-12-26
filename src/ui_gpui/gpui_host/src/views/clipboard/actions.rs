@@ -208,13 +208,13 @@ impl ClipboardAppView {
         if !self.clear_history_confirm {
             self.clear_history_confirm = true;
             self.clear_confirm_gen = self.clear_confirm_gen.wrapping_add(1);
-            let gen = self.clear_confirm_gen;
+            let generation = self.clear_confirm_gen;
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(CLEAR_CONFIRM_TIMEOUT_MS))
                     .await;
                 let _ = this.update(cx, |v, cx| {
-                    if v.clear_confirm_gen == gen && v.clear_history_confirm {
+                    if v.clear_confirm_gen == generation && v.clear_history_confirm {
                         v.clear_history_confirm = false;
                         cx.notify();
                     }
@@ -250,13 +250,13 @@ impl ClipboardAppView {
 
     pub fn click_empty_trash(&mut self, cx: &mut Context<Self>) {
         if !self.trash.empty_confirm_armed {
-            if let Some(gen) = self.trash.arm_empty_confirm() {
+            if let Some(generation) = self.trash.arm_empty_confirm() {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(EMPTY_CONFIRM_TIMEOUT_MS))
                         .await;
                     let _ = this.update(cx, |v, cx| {
-                        if v.trash.try_expire_empty_confirm(gen) {
+                        if v.trash.try_expire_empty_confirm(generation) {
                             cx.notify();
                         }
                     });
@@ -274,14 +274,14 @@ impl ClipboardAppView {
     }
 
     pub fn apply_undo_toast(&mut self, payload: UndoToastPayload, cx: &mut Context<Self>) {
-        if let Some(gen) = self.trash.arm_undo_toast(payload.ids) {
+        if let Some(generation) = self.trash.arm_undo_toast(payload.ids) {
             win32_bridge::set_undo_toast_active(true);
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(UNDO_TOAST_DURATION_MS))
                     .await;
                 let _ = this.update(cx, |v, cx| {
-                    if v.trash.try_expire_undo_toast(gen) {
+                    if v.trash.try_expire_undo_toast(generation) {
                         win32_bridge::set_undo_toast_active(false);
                         emit_clipboard_action("undoToastDismissed", json!({}));
                         cx.notify();
@@ -319,13 +319,13 @@ impl ClipboardAppView {
         }
         self.toast_text = text;
         self.toast_gen = self.toast_gen.wrapping_add(1);
-        let gen = self.toast_gen;
+        let generation = self.toast_gen;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(TOAST_DURATION_MS))
                 .await;
             let _ = this.update(cx, |v, cx| {
-                if v.toast_gen == gen {
+                if v.toast_gen == generation {
                     v.toast_text.clear();
                     cx.notify();
                 }
@@ -787,13 +787,13 @@ impl ClipboardAppView {
         }
         self.list_scroll_y = (self.list_scroll_y - delta_y).clamp(0.0, self.max_list_scroll_y());
         self.cancel_hover_preview_now();
-        let gen = self.scroll_freeze.on_scroll_activity();
+        let generation = self.scroll_freeze.on_scroll_activity();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(SCROLL_FREEZE_DEBOUNCE_MS))
                 .await;
             let _ = this.update(cx, |v, cx| {
-                if v.scroll_freeze.try_unfreeze(gen) {
+                if v.scroll_freeze.try_unfreeze(generation) {
                     cx.notify();
                 }
             });

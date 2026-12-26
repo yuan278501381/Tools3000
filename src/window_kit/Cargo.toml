@@ -2,6 +2,7 @@
 name = "tools3000_window_kit"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "Tools3000 native standalone Windows window management engine (Quick Switch, SnapZones, Workspaces, Always-on-Top, Opacity, Alt+Drag, Focus Border, Multi-Monitor & Tray)"
 license.workspace = true
 
@@ -13,7 +14,7 @@ path = "src/main.rs"
 tools3000_win32_shell = { path = "../ui_shared/win32_shell" }
 
 [dependencies.windows]
-version = "0.58"
+workspace = true
 features = [
     "Foundation_Numerics",
     "Win32_Devices_Display",

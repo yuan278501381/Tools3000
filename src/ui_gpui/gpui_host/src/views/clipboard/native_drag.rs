@@ -16,18 +16,18 @@
 //        窗内或取消上报 `pinDragCancelled { id, triggerKind, status }`。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::cell::{Cell, OnceCell};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use serde_json::json;
 use t3k_clipboard_ui_core::pin_drag_out::PinDragTrigger;
 use t3k_clipboard_ui_core::protocol::ClipboardItemDto;
-use windows::core::{implement, Error, HRESULT};
+use windows::core::{implement, Error, InRef, BOOL, HRESULT};
 use windows::Win32::Foundation::{
-    GlobalFree, BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
+    GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
     DV_E_DVASPECT, DV_E_FORMATETC, DV_E_LINDEX, DV_E_TYMED, E_INVALIDARG, E_NOTIMPL, E_POINTER,
     HGLOBAL, HWND, LPARAM, OLE_E_ADVISENOTSUPPORTED, POINT, RECT, S_FALSE, S_OK, WPARAM,
 };
@@ -252,51 +252,55 @@ pub fn should_bypass_ole_text_drop_for_exe(exe_lower: &str, single_http_url: boo
 }
 
 unsafe fn query_process_exe_lower_for_hwnd(hwnd: HWND) -> String {
-    if hwnd.0.is_null() || !IsWindow(hwnd).as_bool() {
-        return String::new();
+    unsafe {
+        if hwnd.0.is_null() || !IsWindow(Some(hwnd)).as_bool() {
+            return String::new();
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return String::new();
+        }
+        let Ok(hproc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return String::new();
+        };
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            hproc,
+            PROCESS_NAME_FORMAT(0),
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = windows::Win32::Foundation::CloseHandle(hproc);
+        if !ok || len == 0 {
+            return String::new();
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        Path::new(&full)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default()
     }
-    let mut pid: u32 = 0;
-    GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    if pid == 0 {
-        return String::new();
-    }
-    let Ok(hproc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-        return String::new();
-    };
-    let mut buf = [0u16; 520];
-    let mut len = buf.len() as u32;
-    let ok = QueryFullProcessImageNameW(
-        hproc,
-        PROCESS_NAME_FORMAT(0),
-        windows::core::PWSTR(buf.as_mut_ptr()),
-        &mut len,
-    )
-    .is_ok();
-    let _ = windows::Win32::Foundation::CloseHandle(hproc);
-    if !ok || len == 0 {
-        return String::new();
-    }
-    let full = String::from_utf16_lossy(&buf[..len as usize]);
-    Path::new(&full)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default()
 }
 
 unsafe fn alloc_hglobal_bytes(bytes: &[u8]) -> Option<HGLOBAL> {
     if bytes.is_empty() {
         return None;
     }
-    let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
-    let ptr = GlobalLock(h);
-    if ptr.is_null() {
-        let _ = GlobalFree(h);
-        return None;
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+        let ptr = GlobalLock(h);
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(h));
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+        let _ = GlobalUnlock(h);
+        Some(h)
     }
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
-    let _ = GlobalUnlock(h);
-    Some(h)
 }
 
 unsafe fn alloc_unicode_text_hglobal(text: &str) -> Option<HGLOBAL> {
@@ -304,9 +308,13 @@ unsafe fn alloc_unicode_text_hglobal(text: &str) -> Option<HGLOBAL> {
         return None;
     }
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let byte_slice =
-        std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * std::mem::size_of::<u16>());
-    alloc_hglobal_bytes(byte_slice)
+    unsafe {
+        let byte_slice = std::slice::from_raw_parts(
+            wide.as_ptr() as *const u8,
+            wide.len() * std::mem::size_of::<u16>(),
+        );
+        alloc_hglobal_bytes(byte_slice)
+    }
 }
 
 unsafe fn alloc_ansi_text_hglobal(text: &str) -> Option<HGLOBAL> {
@@ -318,7 +326,7 @@ unsafe fn alloc_ansi_text_hglobal(text: &str) -> Option<HGLOBAL> {
         .map(|c| if c.is_ascii() { c as u8 } else { b'?' })
         .collect();
     bytes.push(0);
-    alloc_hglobal_bytes(&bytes)
+    unsafe { alloc_hglobal_bytes(&bytes) }
 }
 
 unsafe fn alloc_hdrop_hglobal(paths: &[String]) -> Option<HGLOBAL> {
@@ -340,22 +348,24 @@ unsafe fn alloc_hdrop_hglobal(paths: &[String]) -> Option<HGLOBAL> {
 
     let header_len = std::mem::size_of::<DROPFILES>();
     let total_bytes = header_len + wide_chars.len() * std::mem::size_of::<u16>();
-    let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes).ok()?;
-    let ptr = GlobalLock(h) as *mut u8;
-    if ptr.is_null() {
-        let _ = GlobalFree(h);
-        return None;
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes).ok()?;
+        let ptr = GlobalLock(h) as *mut u8;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(h));
+            return None;
+        }
+        let df = ptr as *mut DROPFILES;
+        (*df).pFiles = header_len as u32;
+        (*df).fWide = BOOL(1);
+        std::ptr::copy_nonoverlapping(
+            wide_chars.as_ptr() as *const u8,
+            ptr.add(header_len),
+            wide_chars.len() * std::mem::size_of::<u16>(),
+        );
+        let _ = GlobalUnlock(h);
+        Some(h)
     }
-    let df = ptr as *mut DROPFILES;
-    (*df).pFiles = header_len as u32;
-    (*df).fWide = BOOL(1);
-    std::ptr::copy_nonoverlapping(
-        wide_chars.as_ptr() as *const u8,
-        ptr.add(header_len),
-        wide_chars.len() * std::mem::size_of::<u16>(),
-    );
-    let _ = GlobalUnlock(h);
-    Some(h)
 }
 
 /// 将原始 PNG 字节按需解码为 24bpp Bottom-Up CF_DIB（BITMPAINFOHEADER + BGR 扫描行）
@@ -395,10 +405,17 @@ pub fn decode_image_bytes_to_dib_24bpp(raw: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// `FORMATETC` 线程安全包装：`ptd` 恒为 `null_mut()`，不含任何线程亲和指针
+#[derive(Clone, Copy)]
+struct SendFormatEtc(FORMATETC);
+
+unsafe impl Send for SendFormatEtc {}
+unsafe impl Sync for SendFormatEtc {}
+
 #[implement(IEnumFORMATETC)]
 struct FormatEtcEnum {
-    formats: Vec<FORMATETC>,
-    index: Cell<usize>,
+    formats: Vec<SendFormatEtc>,
+    index: AtomicUsize,
 }
 
 impl IEnumFORMATETC_Impl for FormatEtcEnum_Impl {
@@ -410,15 +427,15 @@ impl IEnumFORMATETC_Impl for FormatEtcEnum_Impl {
             return E_INVALIDARG;
         }
         let mut fetched = 0u32;
-        let mut idx = self.index.get();
+        let mut idx = self.index.load(Ordering::Relaxed);
         while fetched < celt && idx < self.formats.len() {
             unsafe {
-                *rgelt.add(fetched as usize) = self.formats[idx];
+                *rgelt.add(fetched as usize) = self.formats[idx].0;
             }
             fetched += 1;
             idx += 1;
         }
-        self.index.set(idx);
+        self.index.store(idx, Ordering::Relaxed);
         if !pceltfetched.is_null() {
             unsafe {
                 *pceltfetched = fetched;
@@ -432,24 +449,27 @@ impl IEnumFORMATETC_Impl for FormatEtcEnum_Impl {
     }
 
     fn Skip(&self, celt: u32) -> windows::core::Result<()> {
-        let next = self.index.get().saturating_add(celt as usize);
+        let next = self
+            .index
+            .load(Ordering::Relaxed)
+            .saturating_add(celt as usize);
         if next > self.formats.len() {
-            self.index.set(self.formats.len());
+            self.index.store(self.formats.len(), Ordering::Relaxed);
             return Err(Error::from(S_FALSE));
         }
-        self.index.set(next);
+        self.index.store(next, Ordering::Relaxed);
         Ok(())
     }
 
     fn Reset(&self) -> windows::core::Result<()> {
-        self.index.set(0);
+        self.index.store(0, Ordering::Relaxed);
         Ok(())
     }
 
     fn Clone(&self) -> windows::core::Result<IEnumFORMATETC> {
         let cloned = FormatEtcEnum {
             formats: self.formats.clone(),
-            index: Cell::new(self.index.get()),
+            index: AtomicUsize::new(self.index.load(Ordering::Relaxed)),
         };
         Ok(cloned.into())
     }
@@ -458,13 +478,13 @@ impl IEnumFORMATETC_Impl for FormatEtcEnum_Impl {
 #[implement(IDataObject)]
 struct ClipDataObject {
     payload: NativeDragPayload,
-    formats: Vec<FORMATETC>,
+    formats: Vec<SendFormatEtc>,
     source_hwnd: isize,
     is_pure_text: bool,
     is_single_url: bool,
     any_data_retrieved: std::sync::Arc<AtomicBool>,
-    lazy_png: OnceCell<Option<Vec<u8>>>,
-    lazy_dib: OnceCell<Option<Vec<u8>>>,
+    lazy_png: OnceLock<Option<Vec<u8>>>,
+    lazy_dib: OnceLock<Option<Vec<u8>>>,
 }
 
 impl ClipDataObject {
@@ -478,13 +498,13 @@ impl ClipDataObject {
             if cf == 0 {
                 return;
             }
-            formats.push(FORMATETC {
+            formats.push(SendFormatEtc(FORMATETC {
                 cfFormat: cf,
                 ptd: std::ptr::null_mut(),
                 dwAspect: DVASPECT_CONTENT.0,
                 lindex: -1,
                 tymed: TYMED_HGLOBAL.0 as u32,
-            });
+            }));
         };
         if !payload.file_paths.is_empty() {
             add(CF_HDROP.0);
@@ -509,8 +529,8 @@ impl ClipDataObject {
             is_pure_text,
             is_single_url,
             any_data_retrieved,
-            lazy_png: OnceCell::new(),
-            lazy_dib: OnceCell::new(),
+            lazy_png: OnceLock::new(),
+            lazy_dib: OnceLock::new(),
         }
     }
 
@@ -524,7 +544,7 @@ impl ClipDataObject {
                 return false;
             }
             let hit = WindowFromPoint(pt);
-            if hit.0.is_null() || !IsWindow(hit).as_bool() {
+            if hit.0.is_null() || !IsWindow(Some(hit)).as_bool() {
                 return false;
             }
             let mut root = GetAncestor(hit, GA_ROOT);
@@ -560,7 +580,7 @@ impl ClipDataObject {
         if self.is_pure_text && self.cursor_is_bypass_or_self() {
             return DV_E_FORMATETC;
         }
-        if self.formats.iter().any(|s| s.cfFormat == f.cfFormat) {
+        if self.formats.iter().any(|s| s.0.cfFormat == f.cfFormat) {
             S_OK
         } else {
             DV_E_FORMATETC
@@ -678,7 +698,7 @@ impl IDataObject_Impl for ClipDataObject_Impl {
         };
         let en = FormatEtcEnum {
             formats: fmts,
-            index: Cell::new(0),
+            index: AtomicUsize::new(0),
         };
         Ok(en.into())
     }
@@ -687,7 +707,7 @@ impl IDataObject_Impl for ClipDataObject_Impl {
         &self,
         _pformatetc: *const FORMATETC,
         _advf: u32,
-        _padvsink: Option<&IAdviseSink>,
+        _padvsink: InRef<'_, IAdviseSink>,
     ) -> windows::core::Result<u32> {
         Err(Error::from(OLE_E_ADVISENOTSUPPORTED))
     }
@@ -780,27 +800,29 @@ unsafe extern "system" fn drag_watchdog_timer_proc(_: HWND, _: u32, _: usize, _:
     if ptr.is_null() {
         return;
     }
-    let ctx = &mut *ptr;
-    let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+    let ctx = unsafe { &mut *ptr };
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 };
     let primary_vk = if swapped { VK_RBUTTON.0 as i32 } else { VK_LBUTTON.0 as i32 };
     let secondary_vk = if swapped { VK_LBUTTON.0 as i32 } else { VK_RBUTTON.0 as i32 };
-    let lbtn_down = (GetAsyncKeyState(primary_vk) as u16 & 0x8000) != 0;
-    let esc_down = (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0;
-    let rbtn_down = (GetAsyncKeyState(secondary_vk) as u16 & 0x8000) != 0;
+    let lbtn_down = (unsafe { GetAsyncKeyState(primary_vk) } as u16 & 0x8000) != 0;
+    let esc_down = (unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } as u16 & 0x8000) != 0;
+    let rbtn_down = (unsafe { GetAsyncKeyState(secondary_vk) } as u16 & 0x8000) != 0;
     let mut pt = POINT::default();
-    let got_pt = GetCursorPos(&mut pt).is_ok();
+    let got_pt = unsafe { GetCursorPos(&mut pt) }.is_ok();
 
     let post_to_target = |msg: u32, wp: WPARAM| {
-        let cap = GetCapture();
-        let target = if !cap.0.is_null() && IsWindow(cap).as_bool() {
+        let cap = unsafe { GetCapture() };
+        let target = if !cap.0.is_null() && unsafe { IsWindow(Some(cap)) }.as_bool() {
             cap
-        } else if !ctx.source_hwnd.0.is_null() && IsWindow(ctx.source_hwnd).as_bool() {
+        } else if !ctx.source_hwnd.0.is_null()
+            && unsafe { IsWindow(Some(ctx.source_hwnd)) }.as_bool()
+        {
             ctx.source_hwnd
         } else {
             return;
         };
         let lp = LPARAM((((pt.y as i16) as u16 as isize) << 16) | ((pt.x as i16) as u16 as isize));
-        let _ = PostMessageW(target, msg, wp, lp);
+        let _ = unsafe { PostMessageW(Some(target), msg, wp, lp) };
     };
 
     if esc_down || rbtn_down {
@@ -884,7 +906,7 @@ pub fn run_same_thread_ole_drag(
         // 零失焦借用前景输入队列 + 16ms 看门狗保护
         let cur_tid = GetCurrentThreadId();
         let fg = GetForegroundWindow();
-        let fg_tid = if !fg.0.is_null() && IsWindow(fg).as_bool() {
+        let fg_tid = if !fg.0.is_null() && IsWindow(Some(fg)).as_bool() {
             GetWindowThreadProcessId(fg, None)
         } else {
             0
@@ -899,13 +921,13 @@ pub fn run_same_thread_ole_drag(
             has_last_pt: false,
         };
         let prev_wd = ACTIVE_WATCHDOG.with(|c| c.replace(&mut wd_ctx as *mut WatchdogCtx));
-        let timer_id = SetTimer(HWND(std::ptr::null_mut()), 0, 16, Some(drag_watchdog_timer_proc));
+        let timer_id = SetTimer(None, 0, 16, Some(drag_watchdog_timer_proc));
 
         let mut effect = DROPEFFECT_NONE;
         let drag_hr = DoDragDrop(&data_obj, &drop_src, DROPEFFECT_COPY | DROPEFFECT_LINK, &mut effect);
 
         if timer_id != 0 {
-            let _ = KillTimer(HWND(std::ptr::null_mut()), timer_id);
+            let _ = KillTimer(None, timer_id);
         }
         ACTIVE_WATCHDOG.with(|c| c.set(prev_wd));
         if attached {
@@ -918,7 +940,7 @@ pub fn run_same_thread_ole_drag(
         result.drop_y = drop_pt.y;
 
         let hit = WindowFromPoint(drop_pt);
-        let mut target_root = if !hit.0.is_null() && IsWindow(hit).as_bool() {
+        let mut target_root = if !hit.0.is_null() && IsWindow(Some(hit)).as_bool() {
             let r = GetAncestor(hit, GA_ROOT);
             if r.0.is_null() { hit } else { r }
         } else {
@@ -979,7 +1001,7 @@ pub fn run_same_thread_pin_drag_modal(source_hwnd: HWND, trigger: PinDragTrigger
         drop_x: 0,
         drop_y: 0,
     };
-    if source_hwnd.0.is_null() || !unsafe { IsWindow(source_hwnd).as_bool() } {
+    if source_hwnd.0.is_null() || !unsafe { IsWindow(Some(source_hwnd)).as_bool() } {
         out.status = PIN_DRAG_STATUS_CANCELLED_BY_WINDOW_LOST;
         return out;
     }
@@ -1019,7 +1041,7 @@ pub fn run_same_thread_pin_drag_modal(source_hwnd: HWND, trigger: PinDragTrigger
     loop {
         unsafe {
             let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, HWND(std::ptr::null_mut()), 0, 0, PM_REMOVE).as_bool() {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     PostQuitMessage(msg.wParam.0 as i32);
                     out.status = PIN_DRAG_STATUS_CANCELLED_BY_WINDOW_LOST;
@@ -1038,7 +1060,7 @@ pub fn run_same_thread_pin_drag_modal(source_hwnd: HWND, trigger: PinDragTrigger
             out.drop_y = cur_pt.y;
 
             let popup_valid =
-                IsWindow(source_hwnd).as_bool() && IsWindowVisible(source_hwnd).as_bool();
+                IsWindow(Some(source_hwnd)).as_bool() && IsWindowVisible(source_hwnd).as_bool();
             if !popup_valid {
                 out.status = PIN_DRAG_STATUS_CANCELLED_BY_WINDOW_LOST;
                 return out;

@@ -390,7 +390,7 @@ pub(crate) fn paint_quick_switch_frame(
         draw_soft_shadow(rt, brush, card_r, 16.0, 4.0, 10.0, pal.card_shadow);
         fill_rounded_rect(rt, brush, card_r, 16.0, pal.card_bg);
         stroke_rounded_rect(rt, brush, card_r, 16.0, 1.0, pal.border_subtle);
-        if let Some(ref bmp) = ctx.selected_bitmap {
+        if let Some(bmp) = ctx.selected_bitmap {
             let img_r = RectF::new(card_r.x + 12.0, card_r.y + 12.0, 40.0, 40.0);
             unsafe {
                 rt.DrawBitmap(bmp, Some(&img_r.to_d2d()), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);

@@ -354,12 +354,12 @@ pub(crate) fn should_use_no_activate_for_quick_switch(search_locked: bool) -> bo
 }
 
 pub fn begin_quick_switch_session() -> u64 {
-    let gen = QS_SESSION_SEQ
+    let generation = QS_SESSION_SEQ
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1)
         .max(1);
-    QS_ACTIVE_SESSION_GEN.store(gen, Ordering::Release);
-    gen
+    QS_ACTIVE_SESSION_GEN.store(generation, Ordering::Release);
+    generation
 }
 
 pub fn invalidate_quick_switch_session(expected_gen: u64) {
@@ -430,7 +430,7 @@ pub(crate) fn push_ui_event(evt: SlintUiEvent) {
     if raw != 0 {
         unsafe {
             let _ = PostMessageW(
-                HWND(raw as *mut c_void),
+                Some(HWND(raw as *mut c_void)),
                 WM_WK_INTERNAL_SLINT_EVENT,
                 WPARAM(0),
                 LPARAM(0),
@@ -513,7 +513,7 @@ fn ensure_ui_thread() -> bool {
 
             let mut msg = MSG::default();
             unsafe {
-                while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     let _ = TranslateMessage(&msg);
                     let _ = DispatchMessageW(&msg);
                 }
@@ -560,7 +560,7 @@ fn post_ui_command(cmd: UiCommand) -> bool {
     }
     unsafe {
         PostMessageW(
-            HWND(disp as *mut c_void),
+            Some(HWND(disp as *mut c_void)),
             WM_UI_DISPATCH,
             WPARAM(0),
             LPARAM(0),
@@ -583,9 +583,9 @@ fn create_dispatcher_hwnd() -> Result<HWND, String> {
             0,
             0,
             0,
-            HWND_MESSAGE,
+            Some(HWND_MESSAGE),
             None,
-            hinst,
+            Some(hinst.into()),
             None,
         )
         .map_err(|e| format!("CreateWindowExW(dispatcher) failed: {e}"))?;
@@ -609,12 +609,12 @@ unsafe extern "system" fn dispatcher_wnd_proc(
         }
         WM_UI_SHUTDOWN => {
             cleanup_all_windows_and_graphics();
-            PostQuitMessage(0);
+            unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }));
-    res.unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+    res.unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
 }
 
 fn drain_and_execute_commands() {
@@ -695,7 +695,7 @@ fn execute_ui_command(cmd: UiCommand) {
                         unsafe {
                             let _ = SetWindowPos(
                                 h,
-                                HWND_NOTOPMOST,
+                                Some(HWND_NOTOPMOST),
                                 0,
                                 0,
                                 0,
@@ -811,7 +811,7 @@ fn execute_ui_command(cmd: UiCommand) {
                         unsafe {
                             let _ = SetWindowPos(
                                 h,
-                                HWND_NOTOPMOST,
+                                Some(HWND_NOTOPMOST),
                                 0,
                                 0,
                                 0,
@@ -975,7 +975,7 @@ pub fn shutdown_slint_runtime() {
     if disp != 0 {
         unsafe {
             let _ = PostMessageW(
-                HWND(disp as *mut c_void),
+                Some(HWND(disp as *mut c_void)),
                 WM_UI_SHUTDOWN,
                 WPARAM(0),
                 LPARAM(0),

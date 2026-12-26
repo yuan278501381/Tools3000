@@ -69,7 +69,7 @@ pub const VSCROLL_TRACK_EDGE_PAD: f32 = 2.0;
 
 #[cfg(windows)]
 #[link(name = "user32")]
-extern "system" {
+unsafe extern "system" {
     fn GetAsyncKeyState(vkey: i32) -> i16;
     fn GetSystemMetrics(index: i32) -> i32;
 }

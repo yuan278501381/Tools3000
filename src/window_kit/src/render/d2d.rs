@@ -44,7 +44,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
-    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HDC,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
@@ -333,7 +333,7 @@ impl SharedGraphics {
                 for &fam in &candidates {
                     let wide = to_wide(fam);
                     let mut idx = 0u32;
-                    let mut exists = windows::Win32::Foundation::BOOL(0);
+                    let mut exists = windows::core::BOOL(0);
                     if unsafe {
                         col.FindFamilyName(PCWSTR(wide.as_ptr()), &mut idx, &mut exists)
                             .is_ok()
@@ -361,7 +361,7 @@ impl SharedGraphics {
                 for &fam in &candidates {
                     let wide = to_wide(fam);
                     let mut idx = 0u32;
-                    let mut exists = windows::Win32::Foundation::BOOL(0);
+                    let mut exists = windows::core::BOOL(0);
                     if unsafe {
                         col.FindFamilyName(PCWSTR(wide.as_ptr()), &mut idx, &mut exists)
                             .is_ok()
@@ -774,10 +774,10 @@ pub fn update_layered_window_alpha_only(hwnd: HWND, alpha: u8) {
     unsafe {
         let _ = UpdateLayeredWindow(
             hwnd,
-            HDC::default(),
             None,
             None,
-            HDC::default(),
+            None,
+            None,
             None,
             windows::Win32::Foundation::COLORREF(0),
             Some(&blend),
@@ -823,7 +823,7 @@ where
     let dc_rt = gfx.get_or_create_dc_target()?;
 
     unsafe {
-        let mem_dc = CreateCompatibleDC(HDC::default());
+        let mem_dc = CreateCompatibleDC(None);
         if mem_dc.is_invalid() {
             return Err("CreateCompatibleDC failed".to_string());
         }
@@ -842,7 +842,7 @@ where
         };
 
         let mut bits: *mut c_void = std::ptr::null_mut();
-        let dib = match CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+        let dib = match CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
             Ok(bmp) => bmp,
             Err(e) => {
                 let _ = DeleteDC(mem_dc);
@@ -850,7 +850,7 @@ where
             }
         };
 
-        let old_obj = SelectObject(mem_dc, dib);
+        let old_obj = SelectObject(mem_dc, dib.into());
         let bind_rect = RECT {
             left: 0,
             top: 0,
@@ -893,10 +893,10 @@ where
             };
             let _ = UpdateLayeredWindow(
                 hwnd,
-                HDC::default(),
+                None,
                 Some(&dst_pt),
                 Some(&size),
-                mem_dc,
+                Some(mem_dc),
                 Some(&src_pt),
                 windows::Win32::Foundation::COLORREF(0),
                 Some(&blend),
@@ -906,7 +906,7 @@ where
 
         // 立即归还 GDI 对象，杜绝任何句柄残留
         let _ = SelectObject(mem_dc, old_obj);
-        let _ = DeleteObject(dib);
+        let _ = DeleteObject(dib.into());
         let _ = DeleteDC(mem_dc);
 
         if let Some(err) = draw_err {

@@ -223,7 +223,7 @@ struct WinSystemTime {
     milliseconds: u16,
 }
 
-extern "system" {
+unsafe extern "system" {
     fn GetLocalTime(lp_system_time: *mut WinSystemTime);
 }
 

@@ -43,7 +43,7 @@ use std::sync::Once;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
+use windows::Foundation::Numerics::Vector2 as D2D_POINT_2F;
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DCRenderTarget, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_DASH, D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -378,7 +378,7 @@ impl EditorSurface {
         }
         let dc_rt = gfx.create_dc_target()?;
         unsafe {
-            let mem_dc = CreateCompatibleDC(HDC::default());
+            let mem_dc = CreateCompatibleDC(None);
             if mem_dc.is_invalid() {
                 return Err("CreateCompatibleDC failed".to_string());
             }
@@ -395,14 +395,14 @@ impl EditorSurface {
                 ..Default::default()
             };
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let dib = match CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let dib = match CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
                 Ok(bmp) => bmp,
                 Err(e) => {
                     let _ = DeleteDC(mem_dc);
                     return Err(format!("CreateDIBSection failed: {e}"));
                 }
             };
-            let old_obj = SelectObject(mem_dc, dib);
+            let old_obj = SelectObject(mem_dc, dib.into());
             let bind_rc = RECT {
                 left: 0,
                 top: 0,
@@ -411,7 +411,7 @@ impl EditorSurface {
             };
             if let Err(e) = dc_rt.BindDC(mem_dc, &bind_rc) {
                 SelectObject(mem_dc, old_obj);
-                let _ = DeleteObject(dib);
+                let _ = DeleteObject(dib.into());
                 let _ = DeleteDC(mem_dc);
                 return Err(format!("BindDC failed: {e}"));
             }
@@ -419,7 +419,7 @@ impl EditorSurface {
                 Ok(c) => c,
                 Err(e) => {
                     SelectObject(mem_dc, old_obj);
-                    let _ = DeleteObject(dib);
+                    let _ = DeleteObject(dib.into());
                     let _ = DeleteDC(mem_dc);
                     return Err(e);
                 }
@@ -470,10 +470,10 @@ impl EditorSurface {
             };
             UpdateLayeredWindow(
                 hwnd,
-                HDC::default(),
+                None,
                 Some(&dst_pt),
                 Some(&sz),
-                self.mem_dc,
+                Some(self.mem_dc),
                 Some(&src_pt),
                 COLORREF(0),
                 Some(&blend),
@@ -489,7 +489,7 @@ impl Drop for EditorSurface {
         unsafe {
             if !self.mem_dc.is_invalid() {
                 let _ = SelectObject(self.mem_dc, self.old_obj);
-                let _ = DeleteObject(self.dib);
+                let _ = DeleteObject(self.dib.into());
                 let _ = DeleteDC(self.mem_dc);
             }
         }
@@ -1697,7 +1697,7 @@ impl LayoutEditorManager {
         if let Some(sess) = &self.session {
             unsafe {
                 let _ = SetForegroundWindow(sess.hwnd);
-                let _ = SetFocus(sess.hwnd);
+                let _ = SetFocus(Some(sess.hwnd));
             }
             return true;
         }
@@ -1885,10 +1885,10 @@ impl LayoutEditorManager {
         sess.render(g);
 
         unsafe {
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, work.left, work.top, w, h, Default::default());
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), work.left, work.top, w, h, Default::default());
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
-            let _ = SetFocus(hwnd);
+            let _ = SetFocus(Some(hwnd));
         }
 
         EDITOR_CURSOR_KIND.store(CURSOR_ARROW, Ordering::Release);
@@ -1940,7 +1940,7 @@ impl LayoutEditorManager {
                 unsafe {
                     let _ = SetWindowPos(
                         sess.hwnd,
-                        HWND_TOPMOST,
+                        Some(HWND_TOPMOST),
                         next_mon.work_rect.left,
                         next_mon.work_rect.top,
                         w,
@@ -2256,7 +2256,7 @@ fn destroy_editor_session(
     drop(sess);
     unsafe {
         let _ = ReleaseCapture();
-        if IsWindow(hwnd).as_bool() {
+        if IsWindow(Some(hwnd)).as_bool() {
             let _ = ShowWindow(hwnd, SW_HIDE);
             let _ = DestroyWindow(hwnd);
         }
@@ -2271,7 +2271,7 @@ fn destroy_editor_session(
             if msg_id != 0 {
                 unsafe {
                     let _ = PostMessageW(
-                        host_hwnd,
+                        Some(host_hwnd),
                         msg_id,
                         WPARAM(if saved { 1 } else { 0 }),
                         LPARAM(restore_flag),
@@ -2797,7 +2797,7 @@ impl EditorSession {
         let prev = EDITOR_CURSOR_KIND.swap(kind, Ordering::AcqRel);
         if prev != kind {
             unsafe {
-                let _ = SetCursor(cursor_handle_for_kind(kind));
+                let _ = SetCursor(Some(cursor_handle_for_kind(kind)));
             }
         }
     }
@@ -4383,7 +4383,7 @@ fn create_layout_editor_window(work_rect: RectI) -> Option<HWND> {
             work_rect.height().max(1),
             None,
             None,
-            hinst,
+            Some(hinst),
             None,
         )
         .ok()
@@ -4395,12 +4395,12 @@ unsafe extern "system" fn layout_editor_wnd_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     if msg == WM_SETCURSOR {
         let hit_test = (lparam.0 as u32) & 0xFFFF;
         if hit_test == HTCLIENT {
             let kind = EDITOR_CURSOR_KIND.load(Ordering::Acquire);
-            let _ = SetCursor(cursor_handle_for_kind(kind));
+            let _ = SetCursor(Some(cursor_handle_for_kind(kind)));
             return LRESULT(1);
         }
     }
@@ -4414,7 +4414,7 @@ unsafe extern "system" fn layout_editor_wnd_proc(
                 EDITOR_LATEST_PT.store(pack_xy(x, y), Ordering::Release);
                 if EDITOR_MOVE_PENDING.swap(1, Ordering::AcqRel) == 0 {
                     let _ = PostMessageW(
-                        ctrl_hwnd,
+                        Some(ctrl_hwnd),
                         WM_WK_INTERNAL_EDITOR_EVENT,
                         WPARAM(ED_EVT_MOUSEMOVE),
                         LPARAM(0),
@@ -4424,7 +4424,7 @@ unsafe extern "system" fn layout_editor_wnd_proc(
             }
             WM_LBUTTONDOWN => {
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_EDITOR_EVENT,
                     WPARAM(ED_EVT_LBUTTONDOWN),
                     lparam,
@@ -4433,7 +4433,7 @@ unsafe extern "system" fn layout_editor_wnd_proc(
             }
             WM_LBUTTONUP => {
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_EDITOR_EVENT,
                     WPARAM(ED_EVT_LBUTTONUP),
                     lparam,
@@ -4442,7 +4442,7 @@ unsafe extern "system" fn layout_editor_wnd_proc(
             }
             WM_LBUTTONDBLCLK => {
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_EDITOR_EVENT,
                     WPARAM(ED_EVT_LBUTTONDBLCLK),
                     lparam,
@@ -4451,7 +4451,7 @@ unsafe extern "system" fn layout_editor_wnd_proc(
             }
             WM_RBUTTONDOWN => {
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_EDITOR_EVENT,
                     WPARAM(ED_EVT_RBUTTONDOWN),
                     lparam,
@@ -4465,7 +4465,7 @@ unsafe extern "system" fn layout_editor_wnd_proc(
                     return LRESULT(0);
                 }
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_EDITOR_EVENT,
                     WPARAM(ED_EVT_KEYDOWN),
                     LPARAM(wparam.0 as isize),
@@ -4474,7 +4474,7 @@ unsafe extern "system" fn layout_editor_wnd_proc(
             }
             WM_KEYUP | WM_SYSKEYUP => {
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_EDITOR_EVENT,
                     WPARAM(ED_EVT_KEYUP),
                     LPARAM(wparam.0 as isize),
@@ -4483,7 +4483,7 @@ unsafe extern "system" fn layout_editor_wnd_proc(
             }
             WM_CAPTURECHANGED => {
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_EDITOR_EVENT,
                     WPARAM(ED_EVT_CAPTURE_LOST),
                     LPARAM(0),
@@ -4492,7 +4492,7 @@ unsafe extern "system" fn layout_editor_wnd_proc(
             }
             WM_CLOSE => {
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_EDITOR_EVENT,
                     WPARAM(ED_EVT_CLOSE),
                     LPARAM(0),
@@ -4502,7 +4502,7 @@ unsafe extern "system" fn layout_editor_wnd_proc(
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as isize;
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_EDITOR_EVENT,
                     WPARAM(ED_EVT_MOUSEWHEEL),
                     LPARAM(delta),
@@ -4514,7 +4514,7 @@ unsafe extern "system" fn layout_editor_wnd_proc(
     }
 
     DefWindowProcW(hwnd, msg, wparam, lparam)
-}
+}}
 
 /// 纯函数：解析 Canvas 模式全画面唯一激活焦点（严格保证任意时刻至多高亮 1 个区域）
 /// 优先级：拖拽中目标 > 当前鼠标悬停区 > 键盘选中区（仅在有效下标范围内生效）

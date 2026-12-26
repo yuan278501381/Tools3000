@@ -20,8 +20,9 @@ use crate::core::win_utils::{get_window_class_name, resolve_windows_explorer_exe
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
-use windows::core::{Interface, GUID, PCWSTR, VARIANT};
+use windows::core::{Interface, GUID, PCWSTR};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::Storage::FileSystem::{
     GetDriveTypeW, FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAW,
 };
@@ -420,7 +421,7 @@ pub fn effective_entry_directory_for_jump(entry: &WorkspaceAppEntry) -> Option<S
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn find_active_shell_tab_hwnd(explorer_top: HWND) -> Option<HWND> {
-    if explorer_top.0.is_null() || !unsafe { IsWindow(explorer_top).as_bool() } {
+    if explorer_top.0.is_null() || !unsafe { IsWindow(Some(explorer_top)).as_bool() } {
         return None;
     }
     let cls = to_wide("ShellTabWindowClass");
@@ -428,7 +429,7 @@ fn find_active_shell_tab_hwnd(explorer_top: HWND) -> Option<HWND> {
     let mut cursor = HWND::default();
     loop {
         let next = unsafe {
-            FindWindowExW(explorer_top, cursor, PCWSTR(cls.as_ptr()), PCWSTR::null())
+            FindWindowExW(Some(explorer_top), Some(cursor), PCWSTR(cls.as_ptr()), PCWSTR::null())
         };
         let Ok(tab) = next else {
             break;
@@ -501,7 +502,7 @@ pub fn query_all_open_explorer_folders() -> HashMap<isize, String> {
                 continue;
             }
             let top_hwnd = HWND(top_raw.0 as *mut std::ffi::c_void);
-            if !IsWindow(top_hwnd).as_bool() {
+            if !IsWindow(Some(top_hwnd)).as_bool() {
                 continue;
             }
 
@@ -528,7 +529,7 @@ pub fn query_all_open_explorer_folders() -> HashMap<isize, String> {
 
             let mut folder_path: Option<String> = None;
             if let Ok(bstr_url) = app.LocationURL() {
-                let url_str = bstr_url.to_string();
+                let url_str = bstr_url.display().to_string();
                 if !url_str.is_empty() {
                     folder_path = decode_file_uri_to_windows_path(&url_str);
                 }

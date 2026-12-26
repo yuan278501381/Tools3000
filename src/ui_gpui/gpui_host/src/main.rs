@@ -1885,7 +1885,7 @@ fn register_shutdown_priority() {
     const GPUI_HOST_SHUTDOWN_LEVEL: u32 = 0x300;
     const SHUTDOWN_NORETRY_FLAG: u32 = 0x0000_0001;
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn SetProcessShutdownParameters(dwlevel: u32, dwflags: u32) -> i32;
     }
     unsafe {

@@ -43,7 +43,7 @@ const fn guid_from_registry_bytes(bytes: [u8; 16]) -> GUID {
 }
 
 #[link(name = "advapi32")]
-extern "system" {
+unsafe extern "system" {
     fn RegGetValueW(
         hkey: isize,
         lp_sub_key: *const u16,
@@ -56,7 +56,7 @@ extern "system" {
 }
 
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn GetCurrentProcessId() -> u32;
     fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
 }
@@ -154,7 +154,7 @@ fn is_valid_top_level_window(hwnd: HWND) -> bool {
         return false;
     }
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return false;
         }
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
@@ -189,7 +189,7 @@ pub(crate) fn parse_current_desktop_guid_from_registry_bytes(
 
 /// 查询窗口是否被 DWM 遮蔽隐藏（`DWMWA_CLOAKED`，例如位于非当前虚拟桌面或 UWP 挂起态）
 pub fn is_window_cloaked(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     let mut cloaked: u32 = 0;
@@ -251,7 +251,7 @@ pub const fn should_migrate_window_to_current_desktop(
 
 /// 通过公开 COM `IVirtualDesktopManager` 查询窗口是否位于当前激活虚拟桌面（失败安全兜底 `true`）
 pub fn is_window_on_current_virtual_desktop(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return true;
     }
     let com = ComApartmentGuard::enter();

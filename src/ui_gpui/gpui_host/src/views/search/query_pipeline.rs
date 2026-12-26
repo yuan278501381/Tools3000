@@ -557,7 +557,7 @@ pub(super) fn apply_local_window_topmost(pinned: bool) {
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
-                insert_after,
+                Some(insert_after),
                 0,
                 0,
                 0,
@@ -1447,7 +1447,7 @@ impl SearchAppView {
                     }
                 }
                 AsyncUiUpdate::PropertiesBatchLoaded {
-                    gen: _gen,
+                    generation: _gen,
                     paths,
                     props,
                     values,
@@ -2199,7 +2199,7 @@ impl SearchAppView {
             }
         }
         self.prop_cache.request_gen = self.prop_cache.request_gen.wrapping_add(1);
-        let gen = self.prop_cache.request_gen;
+        let generation = self.prop_cache.request_gen;
         let q = self.async_queue.clone();
         let props_clone = active_props.clone();
         self.ensure_async_pump(cx);
@@ -2207,7 +2207,7 @@ impl SearchAppView {
             "search",
             "search.batchGetProperties",
             json!({
-                "requestGen": gen,
+                "requestGen": generation,
                 "properties": active_props,
                 "items": items_json,
             }),
@@ -2246,7 +2246,7 @@ impl SearchAppView {
                 Self::push_async(
                     &q,
                     AsyncUiUpdate::PropertiesBatchLoaded {
-                        gen,
+                        generation,
                         paths: req_paths,
                         props: props_clone,
                         values: parsed,

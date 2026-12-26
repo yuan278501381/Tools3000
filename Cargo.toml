@@ -44,34 +44,17 @@ members = [
 
 [workspace.package]
 version = "1.7.25"
-edition = "2021"
+edition = "2024"
+rust-version = "1.95"
 license = "GPL-3.0-only"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# 微软官方 2026 最新 windows-rs 0.101.0 模块化生态（按阶段引入以避免 Cargo 1.100 unused_workspace_dependencies 警告）
+# 微软官方 2026 最新 windows-rs 0.101.0 模块化生态（全仓 24 个 crate 统一收口）
+windows = "0.101.0"
+windows-core = "0.101.0"
 windows-version = "0.101.0"
-# 既有未迁移 crate 的过渡期兼容版本（将在 Phase 1 全部升级至 windows 0.101.0 后移除）
-windows = { version = "0.58", features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Dwm",
-    "Win32_Graphics_Dxgi",
-    "Win32_Graphics_Gdi",
-    "Win32_Security",
-    "Win32_Storage_FileSystem",
-    "Win32_System_Com",
-    "Win32_System_IO",
-    "Win32_System_Pipes",
-    "Win32_System_SystemInformation",
-    "Win32_System_Threading",
-    "Win32_UI_Controls",
-    "Win32_UI_HiDpi",
-    "Win32_UI_Input_Ime",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
-] }
 
 # Dev / Test 瘦身与加速铁律：
 # 自有业务代码保留精准行号堆栈（line-tables-only），第三方依赖关闭完整 debuginfo，

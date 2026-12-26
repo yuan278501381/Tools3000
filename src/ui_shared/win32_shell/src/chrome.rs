@@ -420,14 +420,14 @@ fn apply_win10_round_region(hwnd: HWND, radius_dip: f32) {
         let diam = ((radius_dip * window_dpi_scale(hwnd) * 2.0).round() as i32).max(2);
         let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diam, diam);
         if !rgn.0.is_null() {
-            let _ = SetWindowRgn(hwnd, rgn, false);
+            let _ = SetWindowRgn(hwnd, Some(rgn), false);
         }
     }
 }
 
 /// 跨 Win10 / Win11 / Server / RDP 通用无边框圆角与 8 向缩放双保险
 pub fn apply_universal_chrome(hwnd: HWND, cfg: &UniversalWindowChromeConfig) {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
     let raw = hwnd.0 as isize;
@@ -524,7 +524,7 @@ pub fn apply_universal_chrome(hwnd: HWND, cfg: &UniversalWindowChromeConfig) {
         let insert_after = if cfg.topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
         let _ = SetWindowPos(
             hwnd,
-            insert_after,
+            Some(insert_after),
             0,
             0,
             0,
@@ -542,6 +542,7 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
     _uid: usize,
     _ref_data: usize,
 ) -> LRESULT {
+    unsafe {
     let raw = hwnd.0 as isize;
     match msg {
         WM_GETMINMAXINFO => {
@@ -803,6 +804,7 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
         _ => {}
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
 }
 
 unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
@@ -813,6 +815,7 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
     _uid: usize,
     _ref_data: usize,
 ) -> LRESULT {
+    unsafe {
     let raw = hwnd.0 as isize;
     match msg {
         WM_GETMINMAXINFO => {
@@ -966,7 +969,7 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
             }
             if let Some(action) = resync_action {
                 let _ = PostMessageW(
-                    hwnd,
+                    Some(hwnd),
                     WM_SIZE,
                     WPARAM(action.size_type),
                     pack_wm_size_lparam(action.width, action.height),
@@ -1004,7 +1007,7 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                                 });
                                 if should_post {
                                     let _ = PostMessageW(
-                                        hwnd,
+                                        Some(hwnd),
                                         WM_APP_HEAL_MAXIMIZED_GEOM,
                                         WPARAM(0),
                                         LPARAM(0),
@@ -1030,7 +1033,7 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                     });
                     if let Some(act) = action {
                         let _ = PostMessageW(
-                            hwnd,
+                            Some(hwnd),
                             WM_SIZE,
                             WPARAM(act.size_type),
                             pack_wm_size_lparam(act.width, act.height),
@@ -1056,7 +1059,7 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                     }
                 }
             });
-            if IsWindow(hwnd).as_bool() && IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+            if IsWindow(Some(hwnd)).as_bool() && IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
                 let mut wr = RECT::default();
                 if GetWindowRect(hwnd, &mut wr).is_ok() {
                     let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -1067,7 +1070,7 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                         ) {
                             let _ = SetWindowPos(
                                 hwnd,
-                                HWND::default(),
+                                None,
                                 desired_outer.left,
                                 desired_outer.top,
                                 desired_outer.width().max(1),
@@ -1097,7 +1100,7 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                                 });
                                 if let Some(act) = action {
                                     let _ = PostMessageW(
-                                        hwnd,
+                                        Some(hwnd),
                                         WM_SIZE,
                                         WPARAM(act.size_type),
                                         pack_wm_size_lparam(act.width, act.height),
@@ -1133,7 +1136,7 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                 });
                 if let Some(act) = action {
                     let _ = PostMessageW(
-                        hwnd,
+                        Some(hwnd),
                         WM_SIZE,
                         WPARAM(act.size_type),
                         pack_wm_size_lparam(act.width, act.height),
@@ -1191,6 +1194,7 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
         _ => {}
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
 }
 
 /// 为 GPUI 无边框主应用窗幂等挂载「最大化安全工作区 + DWM 材质与明暗保活」零干扰守护子类：
@@ -1199,7 +1203,7 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
 ///   彻底杜绝覆盖任务栏、4 边 8px 溢出裁切及 Win11 DWM 撤销 Mica/Acrylic 暴露 `(0,0,0,0)` 纯黑底色；
 /// - 监听最大化/还原边沿、`WM_DWMCOMPOSITIONCHANGED` 与系统 `ImmersiveColorSet` 广播，实时重申权威明暗与材质。
 pub fn install_gpui_maximize_backdrop_guard(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     let raw = hwnd.0 as isize;
@@ -1265,6 +1269,7 @@ unsafe extern "system" fn gpui_ime_observer_proc(
     _uid: usize,
     _ref_data: usize,
 ) -> LRESULT {
+    unsafe {
     let raw = hwnd.0 as isize;
     match msg {
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED => {
@@ -1291,13 +1296,14 @@ unsafe extern "system" fn gpui_ime_observer_proc(
         _ => {}
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
 }
 
 /// 为 GPUI 悬浮弹窗（极速添加待办 / 托盘菜单 / 超级面板）幂等挂载纯观测 IME 状态追踪子类：
 /// - 仅监听 `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION` / `WM_IME_ENDCOMPOSITION` 并 100% 透传；
 /// - 使 `is_ime_composing(hwnd)` 零 `ImmGetContext` 开销即刻命中，绝不干扰 Win11 TSF 输入法！
 pub fn install_gpui_ime_observer(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     let raw = hwnd.0 as isize;
@@ -1344,7 +1350,7 @@ pub fn install_gpui_ime_observer(hwnd: HWND) -> bool {
 
 /// 为任意无边框 HWND 挂载通用 Win32 8 向缩放/圆角/防闪框/IME 追踪 Subclass
 pub fn install_universal_frameless_subclass(hwnd: HWND, cfg: UniversalWindowChromeConfig) -> bool {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     let raw = hwnd.0 as isize;
@@ -1407,7 +1413,7 @@ pub fn update_window_normal_placement_silently(
     hwnd: HWND,
     normal_screen_rect: PhysicalRect,
 ) -> bool {
-    if hwnd.0.is_null() || !normal_screen_rect.is_valid() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !normal_screen_rect.is_valid() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     unsafe {
@@ -1442,7 +1448,7 @@ pub fn apply_window_rect_two_stage(
     topmost: bool,
     no_activate: bool,
 ) {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
     let set_once = || {
@@ -1457,7 +1463,7 @@ pub fn apply_window_rect_two_stage(
         }
         let insert = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
         unsafe {
-            let _ = SetWindowPos(hwnd, insert, x, y, w.max(1), h.max(1), flags);
+            let _ = SetWindowPos(hwnd, Some(insert), x, y, w.max(1), h.max(1), flags);
         }
     };
     let prev_dpi = unsafe { GetDpiForWindow(hwnd) };
@@ -1474,7 +1480,7 @@ pub fn center_window_with_dip_size(
     height_dip: i32,
     topmost: bool,
 ) -> Option<(u32, u32)> {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return None;
     }
     let scale = window_dpi_scale(hwnd).max(1.0);
@@ -1520,13 +1526,13 @@ pub fn center_window_with_dip_size(
 }
 
 pub fn set_window_topmost(hwnd: HWND, topmost: bool) {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
     unsafe {
         let _ = SetWindowPos(
             hwnd,
-            if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST },
+            Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }),
             0,
             0,
             0,
@@ -1537,7 +1543,7 @@ pub fn set_window_topmost(hwnd: HWND, topmost: bool) {
 }
 
 pub fn set_window_maximized(hwnd: HWND, maximized: bool) {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
     if is_window_maximized(hwnd) == maximized {
@@ -1550,7 +1556,7 @@ pub fn set_window_maximized(hwnd: HWND, maximized: bool) {
 }
 
 pub fn force_hide_hwnd(hwnd: HWND) {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
     // 必须使用 ShowWindowAsync 而非同步 ShowWindow，防止在 GPUI/Slint 回调持有 AppCell/Entity
@@ -1628,7 +1634,8 @@ unsafe fn probe_safe_attach_target_tid(fg: HWND, cur_tid: u32) -> Option<u32> {
     if fg.0.is_null() {
         return None;
     }
-    let fg_valid_window = IsWindow(fg).as_bool();
+    unsafe {
+    let fg_valid_window = IsWindow(Some(fg)).as_bool();
     if !fg_valid_window {
         return None;
     }
@@ -1678,11 +1685,12 @@ unsafe fn probe_safe_attach_target_tid(fg: HWND, cur_tid: u32) -> Option<u32> {
     } else {
         None
     }
+    }
 }
 
 /// 跨进程稳态前台激活与最小化还原（消除窗口卡在任务栏闪烁，且免疫外部截图覆盖层/挂起线程死锁）
 pub fn force_foreground_window(hwnd: HWND, want_maximized: bool, keep_topmost: bool) -> bool {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     // 跨虚拟桌面平滑呼出守卫：多桌面场景下先将停留在旧虚拟桌面的常驻窗无感迁入当前桌面，
@@ -1698,7 +1706,7 @@ pub fn force_foreground_window(hwnd: HWND, want_maximized: bool, keep_topmost: b
         let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
         if GetForegroundWindow() == hwnd {
-            let _ = SetFocus(hwnd);
+            let _ = SetFocus(Some(hwnd));
             return true;
         }
 
@@ -1711,14 +1719,14 @@ pub fn force_foreground_window(hwnd: HWND, want_maximized: bool, keep_topmost: b
             // 仅在目标线程实测 50ms 内健康响应且非外部截图覆盖层时才短时借道 AttachThreadInput
             let attached = AttachThreadInput(cur_tid, fg_tid, true).as_bool();
             if !keep_topmost {
-                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, swp_flags);
-                let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, swp_flags);
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, swp_flags);
+                let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, swp_flags);
             } else {
-                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, swp_flags);
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, swp_flags);
             }
             let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
-            let _ = SetFocus(hwnd);
+            let _ = SetFocus(Some(hwnd));
 
             if attached {
                 let _ = AttachThreadInput(cur_tid, fg_tid, false);
@@ -1732,15 +1740,15 @@ pub fn force_foreground_window(hwnd: HWND, want_maximized: bool, keep_topmost: b
             // 严禁 AttachThreadInput 与同步 SwitchToThisWindow，仅走无阻塞激活序列
             let _ = ShowWindowAsync(hwnd, show_cmd);
             if !keep_topmost {
-                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, swp_flags);
-                let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, swp_flags);
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, swp_flags);
+                let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, swp_flags);
             } else {
-                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, swp_flags);
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, swp_flags);
             }
             let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
             if GetForegroundWindow() == hwnd {
-                let _ = SetFocus(hwnd);
+                let _ = SetFocus(Some(hwnd));
             }
         }
         GetForegroundWindow() == hwnd
@@ -1758,7 +1766,7 @@ pub fn is_any_mouse_button_down() -> bool {
 }
 
 pub fn is_cursor_outside_hwnd(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     unsafe {
@@ -2009,7 +2017,7 @@ pub fn has_active_translucent_backdrop(hwnd: HWND) -> bool {
 /// 从每 HWND 权威缓存重申 DWM 沉浸明暗、边框色与系统表面材质（零闪屏恢复，供最大化/还原边沿、
 /// `WM_DWMCOMPOSITIONCHANGED` 与系统 `ImmersiveColorSet` 广播后即时纠偏）
 pub fn reassert_dwm_surface_backdrop(hwnd: HWND, re_extend_margins: bool) -> bool {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     let Some(state) = dwm_backdrop_cache()
@@ -2100,7 +2108,7 @@ pub fn apply_dwm_surface_backdrop(
     dark: bool,
     requested: DwmBackdropMode,
 ) -> bool {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     let cap = probe_backdrop_capabilities();
@@ -2173,7 +2181,7 @@ pub fn apply_dwm_surface_backdrop(
     if let Ok(mut map) = dwm_backdrop_cache().lock() {
         // 顺手清理已失效的旧句柄，避免长驻进程字典缓慢增长
         if map.len() > 32 {
-            map.retain(|&k, _| unsafe { IsWindow(HWND(k as *mut _)).as_bool() });
+            map.retain(|&k, _| unsafe { IsWindow(Some(HWND(k as *mut _))).as_bool() });
         }
         map.insert(
             raw,
@@ -2199,7 +2207,7 @@ pub fn apply_dwm_popup_surface_backdrop(
     dark: bool,
     requested: DwmBackdropMode,
 ) -> bool {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     // 幂等为悬浮弹窗挂载纯观测 IME 状态追踪子类，使 is_ime_composing(hwnd) 零 ImmGetContext 命中
@@ -2261,7 +2269,7 @@ mod epoch_tests {
             wparam: WPARAM,
             lparam: LPARAM,
         ) -> LRESULT {
-            DefWindowProcW(hwnd, msg, wparam, lparam)
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
 
         unsafe {
@@ -2292,15 +2300,15 @@ mod epoch_tests {
             assert!(install_gpui_maximize_backdrop_guard(hwnd));
 
             let before_display = display_or_theme_change_epoch();
-            let _ = SendMessageW(hwnd, WM_DISPLAYCHANGE, WPARAM(32), LPARAM(0));
+            let _ = SendMessageW(hwnd, WM_DISPLAYCHANGE, Some(WPARAM(32)), Some(LPARAM(0)));
             let after_display = display_or_theme_change_epoch();
             assert!(after_display > before_display);
 
-            let _ = SendMessageW(hwnd, WM_SETTINGCHANGE, WPARAM(0), LPARAM(0));
+            let _ = SendMessageW(hwnd, WM_SETTINGCHANGE, Some(WPARAM(0)), Some(LPARAM(0)));
             let after_setting = display_or_theme_change_epoch();
             assert!(after_setting > after_display);
 
-            let _ = SendMessageW(hwnd, WM_THEMECHANGED, WPARAM(0), LPARAM(0));
+            let _ = SendMessageW(hwnd, WM_THEMECHANGED, Some(WPARAM(0)), Some(LPARAM(0)));
             let after_theme = display_or_theme_change_epoch();
             assert!(after_theme > after_setting);
 

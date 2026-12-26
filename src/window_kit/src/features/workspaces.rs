@@ -103,7 +103,7 @@ fn push_runtime_event(ctrl_raw: isize, evt: WorkspaceRuntimeEvent) {
     if ctrl_raw != 0 {
         unsafe {
             let _ = PostMessageW(
-                HWND(ctrl_raw as *mut c_void),
+                Some(HWND(ctrl_raw as *mut c_void)),
                 WM_WK_INTERNAL_WORKSPACE_PROGRESS,
                 WPARAM(0),
                 LPARAM(0),
@@ -438,7 +438,7 @@ fn run_due_post_placement_verifications(
         let stage = item.verify_stage + 1;
         item.verify_stage = stage;
 
-        if !unsafe { IsWindow(item.hwnd).as_bool() } {
+        if !unsafe { IsWindow(Some(item.hwnd)).as_bool() } {
             item.verify_stage = 2;
             continue;
         }
@@ -910,7 +910,7 @@ pub fn launch_single_workspace_item_async(
         if ctrl_raw != 0 {
             unsafe {
                 let _ = PostMessageW(
-                    HWND(ctrl_raw as *mut c_void),
+                    Some(HWND(ctrl_raw as *mut c_void)),
                     WM_WK_INTERNAL_WORKSPACE_DONE,
                     WPARAM(if ok { 1 } else { 0 }),
                     LPARAM(0),
@@ -1019,7 +1019,7 @@ pub fn launch_workspace_async(
         if ctrl_raw != 0 {
             unsafe {
                 let _ = PostMessageW(
-                    HWND(ctrl_raw as *mut c_void),
+                    Some(HWND(ctrl_raw as *mut c_void)),
                     WM_WK_INTERNAL_WORKSPACE_DONE,
                     WPARAM(placed),
                     LPARAM(0),

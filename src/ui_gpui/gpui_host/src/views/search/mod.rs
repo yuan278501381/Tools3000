@@ -273,7 +273,7 @@ enum AsyncUiUpdate {
         error: Option<String>,
     },
     PropertiesBatchLoaded {
-        gen: u64,
+        generation: u64,
         paths: Vec<String>,
         props: Vec<String>,
         values: HashMap<String, HashMap<String, PropertyCellValue>>,

@@ -13,7 +13,7 @@ use crate::ui_native::widgets::{
 };
 use crate::ui_native::workspace_hub_win::{compute_row_buttons_layout, WsHubHit, WsHubLayout};
 use crate::ui_native::WorkspaceHubViewState;
-use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
+use windows::Foundation::Numerics::Vector2 as D2D_POINT_2F;
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE,

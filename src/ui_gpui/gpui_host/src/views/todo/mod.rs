@@ -2462,7 +2462,7 @@ impl TodoAppView {
         indented: bool,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let rtl = is_rtl();
         let active = self.active_view == list.id && self.search_query.trim().is_empty();
         let lid_open = list.id.clone();
@@ -3300,7 +3300,7 @@ impl TodoAppView {
         list_theme: &ResolvedListTheme,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let rtl = is_rtl();
         let selected = self.selected_task_id.as_deref() == Some(task.id.as_str());
         let tid_select = task.id.clone();

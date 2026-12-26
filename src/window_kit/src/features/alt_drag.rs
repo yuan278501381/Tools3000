@@ -273,7 +273,7 @@ impl AltDragManager {
             unsafe {
                 let _ = SetWindowPos(
                     target,
-                    HWND_TOP,
+                    Some(HWND_TOP),
                     shifted.left,
                     shifted.top,
                     0,
@@ -343,7 +343,7 @@ impl AltDragManager {
         let Some(sess) = self.session.as_ref() else {
             return;
         };
-        if unsafe { !IsWindow(sess.target).as_bool() } || is_hung_window(sess.target) {
+        if unsafe { !IsWindow(Some(sess.target)).as_bool() } || is_hung_window(sess.target) {
             self.session = None;
             return;
         }
@@ -371,7 +371,7 @@ impl AltDragManager {
                 unsafe {
                     let _ = SetWindowPos(
                         sess.target,
-                        HWND_TOP,
+                        Some(HWND_TOP),
                         nx,
                         ny,
                         0,
@@ -398,7 +398,7 @@ impl AltDragManager {
                 unsafe {
                     let _ = SetWindowPos(
                         sess.target,
-                        HWND_TOP,
+                        Some(HWND_TOP),
                         rect.left,
                         rect.top,
                         rect.width(),

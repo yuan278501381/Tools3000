@@ -11,7 +11,8 @@ use crate::render::d2d::{
 use crate::render::svg_path::{IconCache, LucideIcon};
 use crate::ui_native::theme::{with_alpha, ThemeFonts, ThemePalette};
 use crate::ui_native::LayoutThumbData;
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
+use windows::Foundation::Numerics::Vector2 as D2D_POINT_2F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
 };

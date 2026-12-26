@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::core::{w, GUID};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
     RegisterPowerSettingNotification, UnregisterPowerSettingNotification, POWERBROADCAST_SETTING,
@@ -125,7 +125,7 @@ unsafe extern "system" fn power_wnd_proc(
     if msg == WM_POWERBROADCAST {
         let pbt = wparam.0 as u32;
         if pbt == PBT_POWERSETTINGCHANGE && lparam.0 != 0 {
-            let setting = &*(lparam.0 as *const POWERBROADCAST_SETTING);
+            let setting = unsafe { &*(lparam.0 as *const POWERBROADCAST_SETTING) };
             if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 1 {
                 let val = setting.Data[0] as u32;
                 let off = classify_console_display_state(val);
@@ -141,7 +141,7 @@ unsafe extern "system" fn power_wnd_proc(
     if msg == WM_DESTROY {
         return LRESULT(0);
     }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 /// 启动后台零开销显示器电源监听线程（幂等，进程生命周期内仅启动一次）
@@ -170,9 +170,9 @@ pub fn start_display_power_monitor() {
                 0,
                 0,
                 0,
-                HWND_MESSAGE,
+                Some(HWND_MESSAGE),
                 None,
-                hinst,
+                Some(hinst),
                 None,
             ) else {
                 return;
@@ -181,13 +181,13 @@ pub fn start_display_power_monitor() {
                 return;
             }
             let notify = RegisterPowerSettingNotification(
-                hwnd,
+                HANDLE(hwnd.0),
                 &GUID_CONSOLE_DISPLAY_STATE as *const GUID,
                 DEVICE_NOTIFY_WINDOW_HANDLE,
             )
             .ok();
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, hwnd, 0, 0).as_bool() {
+            while GetMessageW(&mut msg, Some(hwnd), 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

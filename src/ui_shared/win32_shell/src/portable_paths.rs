@@ -39,7 +39,7 @@ pub fn read_hkcu_custom_data_dir() -> Option<PathBuf> {
         const ERROR_SUCCESS: i32 = 0;
 
         #[link(name = "advapi32")]
-        extern "system" {
+        unsafe extern "system" {
             fn RegGetValueW(
                 hkey: isize,
                 sub_key: *const u16,

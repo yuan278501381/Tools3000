@@ -93,13 +93,13 @@ pub fn notify_host_always_on_top_result(
     let msg_wide = to_wide(HOST_ALWAYS_ON_TOP_RESULT_MSG_NAME);
     let ok = unsafe {
         match FindWindowW(PCWSTR(host_cls.as_ptr()), PCWSTR::null()) {
-            Ok(host_hwnd) if !host_hwnd.0.is_null() && IsWindow(host_hwnd).as_bool() => {
+            Ok(host_hwnd) if !host_hwnd.0.is_null() && IsWindow(Some(host_hwnd)).as_bool() => {
                 let msg_id = RegisterWindowMessageW(PCWSTR(msg_wide.as_ptr()));
                 if msg_id == 0 {
                     false
                 } else {
                     PostMessageW(
-                        host_hwnd,
+                        Some(host_hwnd),
                         msg_id,
                         WPARAM(code),
                         LPARAM(target_hwnd.0 as isize),
@@ -194,7 +194,7 @@ impl AlwaysOnTopManager {
         let set_ok = unsafe {
             SetWindowPos(
                 hwnd,
-                HWND_TOPMOST,
+                Some(HWND_TOPMOST),
                 0,
                 0,
                 0,
@@ -251,7 +251,7 @@ impl AlwaysOnTopManager {
         trace_id: &str,
     ) -> AlwaysOnTopToggleOutcome {
         if target_hwnd.0.is_null()
-            || !unsafe { IsWindow(target_hwnd).as_bool() }
+            || !unsafe { IsWindow(Some(target_hwnd)).as_bool() }
             || !is_manageable_window(target_hwnd, false, &cfg.excluded_apps)
         {
             return AlwaysOnTopToggleOutcome::Ignored;
@@ -278,7 +278,7 @@ impl AlwaysOnTopManager {
             let set_ok = unsafe {
                 SetWindowPos(
                     target_hwnd,
-                    HWND_NOTOPMOST,
+                    Some(HWND_NOTOPMOST),
                     0,
                     0,
                     0,
@@ -311,7 +311,7 @@ impl AlwaysOnTopManager {
             let set_ok = unsafe {
                 SetWindowPos(
                     target_hwnd,
-                    HWND_TOPMOST,
+                    Some(HWND_TOPMOST),
                     0,
                     0,
                     0,
@@ -408,7 +408,7 @@ impl AlwaysOnTopManager {
         let show_border = cfg.always_on_top.show_border && cfg.features.always_on_top && !muted;
 
         for (&key, entry) in self.pinned.iter_mut() {
-            let valid = unsafe { IsWindow(entry.target).as_bool() };
+            let valid = unsafe { IsWindow(Some(entry.target)).as_bool() };
             if !valid {
                 stale_keys.push(key);
                 continue;
@@ -516,7 +516,7 @@ impl AlwaysOnTopManager {
                     if ((GetWindowLongPtrW(bh, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) == 0 {
                         let _ = SetWindowPos(
                             bh,
-                            HWND_TOPMOST,
+                            Some(HWND_TOPMOST),
                             0,
                             0,
                             0,
@@ -526,7 +526,7 @@ impl AlwaysOnTopManager {
                     }
                     let _ = SetWindowPos(
                         bh,
-                        z_anchor,
+                        Some(z_anchor),
                         0,
                         0,
                         0,
@@ -586,7 +586,7 @@ impl AlwaysOnTopManager {
                 if ((GetWindowLongPtrW(bh, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) == 0 {
                     let _ = SetWindowPos(
                         bh,
-                        HWND_TOPMOST,
+                        Some(HWND_TOPMOST),
                         bx,
                         by,
                         w,
@@ -597,7 +597,7 @@ impl AlwaysOnTopManager {
                 let show_flag = if !entry.last_visible { SWP_SHOWWINDOW } else { Default::default() };
                 let _ = SetWindowPos(
                     bh,
-                    z_anchor,
+                    Some(z_anchor),
                     bx,
                     by,
                     w,
@@ -639,7 +639,7 @@ impl Drop for AlwaysOnTopManager {
 fn destroy_border_hwnd(hwnd: Option<HWND>) {
     if let Some(h) = hwnd {
         unsafe {
-            if IsWindow(h).as_bool() {
+            if IsWindow(Some(h)).as_bool() {
                 let _ = DestroyWindow(h);
             }
         }
@@ -685,7 +685,7 @@ fn create_border_window() -> Option<HWND> {
             1,
             None,
             None,
-            hinst,
+            Some(hinst),
             None,
         )
         .ok()
@@ -698,7 +698,7 @@ unsafe extern "system" fn pin_border_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 #[cfg(test)]

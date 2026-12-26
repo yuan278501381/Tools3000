@@ -349,7 +349,7 @@ const RRF_RT_REG_DWORD_FLAG: u32 = 0x0000_0010;
 #[cfg(windows)]
 fn query_hkcu_dword(sub_key: &str, value_name: &str) -> Option<u32> {
     #[link(name = "advapi32")]
-    extern "system" {
+    unsafe extern "system" {
         fn RegGetValueW(
             hkey: isize,
             lp_sub_key: *const u16,
@@ -388,7 +388,7 @@ fn query_hkcu_dword(sub_key: &str, value_name: &str) -> Option<u32> {
 #[cfg(windows)]
 pub(crate) fn query_os_build_and_server() -> (u32, bool) {
     #[link(name = "ntdll")]
-    extern "system" {
+    unsafe extern "system" {
         fn RtlGetVersion(lp_version_information: *mut RtlOsVersionInfoExW) -> i32;
     }
     let mut info = RtlOsVersionInfoExW {

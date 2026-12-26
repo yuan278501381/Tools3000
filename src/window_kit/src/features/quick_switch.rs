@@ -593,7 +593,7 @@ impl QuickSwitchManager {
         if self.last_committed_hwnd != 0 {
             if let Some(t) = self.last_committed_at {
                 if t.elapsed().as_millis() <= COMMIT_FG_GRACE_MS
-                    && unsafe { IsWindow(HWND(self.last_committed_hwnd as *mut c_void)).as_bool() }
+                    && unsafe { IsWindow(Some(HWND(self.last_committed_hwnd as *mut c_void))).as_bool() }
                 {
                     // 极速乒乓期（<120ms）：若系统前景尚未完成异步切换，以刚提交目标为有效前景，确保二连敲稳切回原窗
                     if fg_root == 0 || fg_root != self.last_committed_hwnd {
@@ -1448,7 +1448,7 @@ impl QuickSwitchManager {
 
         if scope == SwitchScope::GlobalAll {
             for (thwnd, title) in tray_windows {
-                if unsafe { !IsWindow(*thwnd).as_bool() } {
+                if unsafe { !IsWindow(Some(*thwnd)).as_bool() } {
                     continue;
                 }
                 let (pid, proc_name, exe_path) = get_window_process_info(*thwnd);
@@ -1837,7 +1837,7 @@ impl QuickSwitchManager {
                     let msg_id = host_bounds_msg_id();
                     if msg_id != 0 {
                         unsafe {
-                            let _ = PostMessageW(host_hwnd, msg_id, WPARAM(1), LPARAM(0));
+                            let _ = PostMessageW(Some(host_hwnd), msg_id, WPARAM(1), LPARAM(0));
                         }
                     }
                 }

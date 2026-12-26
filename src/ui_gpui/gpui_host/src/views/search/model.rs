@@ -32,7 +32,7 @@ pub(super) struct WinSystemTime {
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn FileTimeToSystemTime(ft: *const WinFileTime, st: *mut WinSystemTime) -> i32;
     fn SystemTimeToTzSpecificLocalTime(
         tz: *const core::ffi::c_void,

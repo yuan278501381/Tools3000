@@ -394,7 +394,7 @@ impl FocusBorderManager {
 
         let fg_ex = unsafe { GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32 };
         if unsafe {
-            !IsWindow(fg).as_bool()
+            !IsWindow(Some(fg)).as_bool()
                 || !IsWindowVisible(fg).as_bool()
                 || IsIconic(fg).as_bool()
                 || is_hung_window(fg)
@@ -518,7 +518,7 @@ impl FocusBorderManager {
                     if !target_topmost && ((GetWindowLongPtrW(bh, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) != 0 {
                         let _ = SetWindowPos(
                             bh,
-                            HWND_NOTOPMOST,
+                            Some(HWND_NOTOPMOST),
                             0,
                             0,
                             0,
@@ -531,7 +531,7 @@ impl FocusBorderManager {
                     {
                         let _ = SetWindowPos(
                             bh,
-                            HWND_TOPMOST,
+                            Some(HWND_TOPMOST),
                             0,
                             0,
                             0,
@@ -541,7 +541,7 @@ impl FocusBorderManager {
                     }
                     let _ = SetWindowPos(
                         bh,
-                        z_anchor,
+                        Some(z_anchor),
                         0,
                         0,
                         0,
@@ -575,7 +575,7 @@ impl FocusBorderManager {
                 {
                     let _ = SetWindowPos(
                         bh,
-                        HWND_NOTOPMOST,
+                        Some(HWND_NOTOPMOST),
                         bx,
                         by,
                         0,
@@ -588,7 +588,7 @@ impl FocusBorderManager {
                 {
                     let _ = SetWindowPos(
                         bh,
-                        HWND_TOPMOST,
+                        Some(HWND_TOPMOST),
                         bx,
                         by,
                         0,
@@ -599,7 +599,7 @@ impl FocusBorderManager {
                 let show_flag = if !self.visible { SWP_SHOWWINDOW } else { Default::default() };
                 let _ = SetWindowPos(
                     bh,
-                    z_anchor,
+                    Some(z_anchor),
                     bx,
                     by,
                     0,
@@ -657,7 +657,7 @@ impl FocusBorderManager {
             {
                 let _ = SetWindowPos(
                     bh,
-                    HWND_NOTOPMOST,
+                    Some(HWND_NOTOPMOST),
                     bx,
                     by,
                     w,
@@ -670,7 +670,7 @@ impl FocusBorderManager {
             {
                 let _ = SetWindowPos(
                     bh,
-                    HWND_TOPMOST,
+                    Some(HWND_TOPMOST),
                     bx,
                     by,
                     w,
@@ -681,7 +681,7 @@ impl FocusBorderManager {
             let show_flag = if !self.visible { SWP_SHOWWINDOW } else { Default::default() };
             let _ = SetWindowPos(
                 bh,
-                z_anchor,
+                Some(z_anchor),
                 bx,
                 by,
                 w,
@@ -710,7 +710,7 @@ impl FocusBorderManager {
         gfx: Option<&SharedGraphics>,
     ) -> bool {
         let fg = unsafe { GetForegroundWindow() };
-        if fg.0.is_null() || unsafe { !IsWindow(fg).as_bool() || IsIconic(fg).as_bool() } {
+        if fg.0.is_null() || unsafe { !IsWindow(Some(fg)).as_bool() || IsIconic(fg).as_bool() } {
             return false;
         }
         let Some(rect) = get_window_visual_rect(fg) else {
@@ -767,7 +767,7 @@ impl FocusBorderManager {
         unsafe {
             let _ = SetWindowPos(
                 bh,
-                HWND_TOPMOST,
+                Some(HWND_TOPMOST),
                 bx,
                 by,
                 w,
@@ -788,7 +788,7 @@ impl FocusBorderManager {
         if self.visible {
             if let Some(bh) = self.overlay_hwnd {
                 unsafe {
-                    if IsWindow(bh).as_bool() {
+                    if IsWindow(Some(bh)).as_bool() {
                         let _ = ShowWindow(bh, SW_HIDE);
                     }
                 }
@@ -802,7 +802,7 @@ impl FocusBorderManager {
         if self.visible {
             if let Some(bh) = self.overlay_hwnd {
                 unsafe {
-                    if IsWindow(bh).as_bool() {
+                    if IsWindow(Some(bh)).as_bool() {
                         let _ = ShowWindow(bh, SW_HIDE);
                     }
                 }
@@ -818,7 +818,7 @@ impl FocusBorderManager {
         self.drag_hide = None;
         if let Some(bh) = self.overlay_hwnd.take() {
             unsafe {
-                if IsWindow(bh).as_bool() {
+                if IsWindow(Some(bh)).as_bool() {
                     let _ = DestroyWindow(bh);
                 }
             }
@@ -844,7 +844,7 @@ pub(crate) fn is_border_strictly_above_target(
     target_topmost: bool,
 ) -> bool {
     unsafe {
-        if !IsWindow(border_hwnd).as_bool() || !IsWindowVisible(border_hwnd).as_bool() {
+        if !IsWindow(Some(border_hwnd)).as_bool() || !IsWindowVisible(border_hwnd).as_bool() {
             return false;
         }
         let bh_topmost = ((GetWindowLongPtrW(border_hwnd, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) != 0;
@@ -946,7 +946,7 @@ fn create_focus_border_window() -> Option<HWND> {
             1,
             None,
             None,
-            hinst,
+            Some(hinst),
             None,
         )
         .ok()
@@ -959,7 +959,7 @@ unsafe extern "system" fn focus_border_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 #[cfg(test)]

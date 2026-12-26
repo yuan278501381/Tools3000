@@ -871,8 +871,8 @@ fn parse_tray_snapshot_patches(val: &Value) -> Option<Vec<TrayAsyncPatch>> {
     {
         patches.push(r);
     }
-    if let Some(gen) = obj.get("general").and_then(parse_general_settings_patch) {
-        patches.push(gen);
+    if let Some(general) = obj.get("general").and_then(parse_general_settings_patch) {
+        patches.push(general);
     }
     if let Some(upd) = obj.get("updateState").and_then(parse_update_banner) {
         patches.push(TrayAsyncPatch::UpdateState(upd));

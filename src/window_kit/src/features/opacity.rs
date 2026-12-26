@@ -190,7 +190,7 @@ impl OpacityManager {
             let hwnd = HWND(key as *mut std::ffi::c_void);
             unregister_opacity_recovery_hwnd(hwnd);
             unsafe {
-                if IsWindow(hwnd).as_bool() && !is_hung_window(hwnd) {
+                if IsWindow(Some(hwnd)).as_bool() && !is_hung_window(hwnd) {
                     let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
                     if st.added_layered_style {
                         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;

@@ -119,7 +119,7 @@ impl WorkspaceCaptureNativeWindow {
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
-            let _ = InvalidateRect(hwnd, None, false);
+            let _ = InvalidateRect(Some(hwnd), None, false);
         }
         Ok(())
     }
@@ -128,7 +128,7 @@ impl WorkspaceCaptureNativeWindow {
         self.visible = false;
         self.hover = CaptureHit::None;
         self.pressed = CaptureHit::None;
-        if !self.hwnd.0.is_null() && unsafe { IsWindow(self.hwnd).as_bool() } {
+        if !self.hwnd.0.is_null() && unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
@@ -142,7 +142,7 @@ impl WorkspaceCaptureNativeWindow {
     pub fn destroy(&mut self) {
         self.visible = false;
         self.surface.release();
-        if !self.hwnd.0.is_null() && unsafe { IsWindow(self.hwnd).as_bool() } {
+        if !self.hwnd.0.is_null() && unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
             unsafe {
                 let _ = DestroyWindow(self.hwnd);
             }
@@ -442,7 +442,7 @@ impl WorkspaceProgressNativeWindow {
         apply_frameless_chrome(hwnd, dark, w, h, false, 8);
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            let _ = InvalidateRect(hwnd, None, false);
+            let _ = InvalidateRect(Some(hwnd), None, false);
         }
         Ok(())
     }
@@ -452,7 +452,7 @@ impl WorkspaceProgressNativeWindow {
         self.stop_timer();
         self.displayed_progress = 0.0;
         self.target_progress = 0.0;
-        if !self.hwnd.0.is_null() && unsafe { IsWindow(self.hwnd).as_bool() } {
+        if !self.hwnd.0.is_null() && unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
@@ -467,7 +467,7 @@ impl WorkspaceProgressNativeWindow {
         self.visible = false;
         self.stop_timer();
         self.surface.release();
-        if !self.hwnd.0.is_null() && unsafe { IsWindow(self.hwnd).as_bool() } {
+        if !self.hwnd.0.is_null() && unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
             unsafe {
                 let _ = DestroyWindow(self.hwnd);
             }
@@ -479,7 +479,7 @@ impl WorkspaceProgressNativeWindow {
         if !self.timer_running && !self.hwnd.0.is_null() {
             unsafe {
                 let _ = SetTimer(
-                    self.hwnd,
+                    Some(self.hwnd),
                     TIMER_PROGRESS_SMOOTH,
                     PROGRESS_ANIM_INTERVAL_MS,
                     None,
@@ -492,7 +492,7 @@ impl WorkspaceProgressNativeWindow {
     fn stop_timer(&mut self) {
         if self.timer_running && !self.hwnd.0.is_null() {
             unsafe {
-                let _ = KillTimer(self.hwnd, TIMER_PROGRESS_SMOOTH);
+                let _ = KillTimer(Some(self.hwnd), TIMER_PROGRESS_SMOOTH);
             }
             self.timer_running = false;
         }
@@ -509,7 +509,7 @@ impl WorkspaceProgressNativeWindow {
         }
         if !self.hwnd.0.is_null() {
             unsafe {
-                let _ = InvalidateRect(self.hwnd, None, false);
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
         }
     }
@@ -646,7 +646,7 @@ unsafe extern "system" fn capture_wnd_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     let res = catch_unwind(AssertUnwindSafe(|| {
         let spec = WS_CAP_SLOT.with(|c| {
             c.try_borrow()
@@ -673,7 +673,7 @@ unsafe extern "system" fn capture_wnd_proc(
                     }
                 });
                 apply_frameless_chrome(hwnd, spec.dark, w, h, false, spec.radius_dip);
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_PAINT => {
@@ -722,7 +722,7 @@ unsafe extern "system" fn capture_wnd_proc(
                     let _ = TrackMouseEvent(&mut tme);
                 }
                 if changed {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }
@@ -736,7 +736,7 @@ unsafe extern "system" fn capture_wnd_proc(
                         }
                     }
                 });
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_SETCURSOR => {
@@ -773,7 +773,7 @@ unsafe extern "system" fn capture_wnd_proc(
                 if hit == CaptureHit::DragArea {
                     begin_native_window_move(hwnd);
                 } else {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }
@@ -804,7 +804,7 @@ unsafe extern "system" fn capture_wnd_proc(
                 if let Some(ev) = action {
                     push_ui_event(ev);
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_KEYDOWN => {
@@ -842,14 +842,14 @@ unsafe extern "system" fn capture_wnd_proc(
         }
     }));
     res.unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
-}
+}}
 
 unsafe extern "system" fn progress_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     let res = catch_unwind(AssertUnwindSafe(|| {
         let spec = WS_PROG_SLOT.with(|c| {
             c.try_borrow()
@@ -876,7 +876,7 @@ unsafe extern "system" fn progress_wnd_proc(
                     }
                 });
                 apply_frameless_chrome(hwnd, spec.dark, w, h, false, spec.radius_dip);
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_TIMER => {
@@ -921,4 +921,4 @@ unsafe extern "system" fn progress_wnd_proc(
         }
     }));
     res.unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
-}
+}}

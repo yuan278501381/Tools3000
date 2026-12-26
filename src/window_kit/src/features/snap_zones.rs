@@ -707,7 +707,7 @@ impl SnapZonesManager {
         // 定期清理已销毁窗口句柄，杜绝 HashSet 长期增长
         if self.auto_snapped_hwnds.len() > 256 {
             self.auto_snapped_hwnds
-                .retain(|&raw| unsafe { IsWindow(HWND(raw as *mut std::ffi::c_void)).as_bool() });
+                .retain(|&raw| unsafe { IsWindow(Some(HWND(raw as *mut std::ffi::c_void))).as_bool() });
         }
         self.auto_snapped_hwnds.insert(key);
 
@@ -1076,7 +1076,7 @@ impl SnapZonesManager {
         }
         if let Some(oh) = self.overlay_hwnd {
             unsafe {
-                if IsWindow(oh).as_bool() {
+                if IsWindow(Some(oh)).as_bool() {
                     let _ = ShowWindow(oh, SW_HIDE);
                 }
             }
@@ -1086,7 +1086,7 @@ impl SnapZonesManager {
     fn destroy_overlay_immediately(&mut self) {
         if let Some(oh) = self.overlay_hwnd.take() {
             unsafe {
-                if IsWindow(oh).as_bool() {
+                if IsWindow(Some(oh)).as_bool() {
                     let _ = ShowWindow(oh, SW_HIDE);
                     let _ = DestroyWindow(oh);
                 }
@@ -1354,7 +1354,7 @@ impl SnapZonesManager {
         }
 
         unsafe {
-            let _ = SetWindowPos(oh, HWND_TOPMOST, work.left, work.top, w, h, SWP_NOACTIVATE);
+            let _ = SetWindowPos(oh, Some(HWND_TOPMOST), work.left, work.top, w, h, SWP_NOACTIVATE);
             let _ = ShowWindow(oh, SW_SHOWNOACTIVATE);
         }
         true
@@ -1410,7 +1410,7 @@ fn create_snap_overlay_window() -> Option<HWND> {
             1,
             None,
             None,
-            hinst,
+            Some(hinst),
             None,
         )
         .ok()
@@ -1423,7 +1423,7 @@ unsafe extern "system" fn snap_overlay_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ const DRIVE_FIXED: u32 = 3;
 const DRIVE_RAMDISK: u32 = 6;
 
 #[cfg(windows)]
-extern "system" {
+unsafe extern "system" {
     fn GetDriveTypeW(lpRootPathName: *const u16) -> u32;
 }
 

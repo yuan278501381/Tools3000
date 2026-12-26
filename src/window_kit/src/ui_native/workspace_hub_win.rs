@@ -265,7 +265,7 @@ impl WorkspaceHubNativeWindow {
 
         win.ensure_selected_visible();
         unsafe {
-            let _ = InvalidateRect(hwnd, None, false);
+            let _ = InvalidateRect(Some(hwnd), None, false);
         }
         Ok(())
     }
@@ -281,8 +281,8 @@ impl WorkspaceHubNativeWindow {
     fn focus_search(&mut self) {
         if !self.hwnd.0.is_null() {
             unsafe {
-                let _ = SetFocus(self.hwnd);
-                let _ = SetTimer(self.hwnd, TIMER_WSHUB_CARET, CARET_BLINK_MS, None);
+                let _ = SetFocus(Some(self.hwnd));
+                let _ = SetTimer(Some(self.hwnd), TIMER_WSHUB_CARET, CARET_BLINK_MS, None);
             }
             self.input.set_focused(true);
         }
@@ -324,9 +324,9 @@ impl WorkspaceHubNativeWindow {
             st.tabs.clear();
             st.filter_text.clear();
         }
-        if !self.hwnd.0.is_null() && unsafe { IsWindow(self.hwnd).as_bool() } {
+        if !self.hwnd.0.is_null() && unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
             unsafe {
-                let _ = KillTimer(self.hwnd, TIMER_WSHUB_CARET);
+                let _ = KillTimer(Some(self.hwnd), TIMER_WSHUB_CARET);
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
         }
@@ -335,7 +335,7 @@ impl WorkspaceHubNativeWindow {
     pub fn destroy(&mut self) {
         self.hide_and_clear();
         self.surface.release();
-        if !self.hwnd.0.is_null() && unsafe { IsWindow(self.hwnd).as_bool() } {
+        if !self.hwnd.0.is_null() && unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
             unsafe {
                 let _ = DestroyWindow(self.hwnd);
             }
@@ -636,7 +636,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     let res = catch_unwind(AssertUnwindSafe(|| {
         let spec = WS_HUB_SLOT.with(|c| {
             c.try_borrow()
@@ -664,7 +664,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                     }
                 });
                 apply_frameless_chrome(hwnd, spec.dark, w, h, IsZoomed(hwnd).as_bool(), spec.radius_dip);
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_EXITSIZEMOVE => {
@@ -717,12 +717,12 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                         }
                     }
                 });
-                let _ = SetTimer(hwnd, TIMER_WSHUB_CARET, CARET_BLINK_MS, None);
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = SetTimer(Some(hwnd), TIMER_WSHUB_CARET, CARET_BLINK_MS, None);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_KILLFOCUS => {
-                let _ = KillTimer(hwnd, TIMER_WSHUB_CARET);
+                let _ = KillTimer(Some(hwnd), TIMER_WSHUB_CARET);
                 WS_HUB_SLOT.with(|c| {
                     if let Ok(mut opt) = c.try_borrow_mut() {
                         if let Some(win) = opt.as_mut() {
@@ -730,7 +730,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                         }
                     }
                 });
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_TIMER => {
@@ -742,7 +742,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                             .unwrap_or(false)
                     });
                     if changed {
-                        let _ = InvalidateRect(hwnd, None, false);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
                     }
                     return LRESULT(0);
                 }
@@ -762,7 +762,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                     false
                 });
                 if changed {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }
@@ -849,7 +849,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                     push_ui_event(SlintUiEvent::WsHubSelectRow(idx));
                 }
                 if repaint {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }
@@ -863,7 +863,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                         }
                     }
                 });
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_SETCURSOR => {
@@ -926,7 +926,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                         }
                     });
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
@@ -1028,7 +1028,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                 } else if drag_bg {
                     begin_native_window_move(hwnd);
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
@@ -1043,7 +1043,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                     }
                 });
                 let _ = ReleaseCapture();
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_KEYDOWN => {
@@ -1055,7 +1055,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                         .unwrap_or(false)
                 });
                 if handled {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                     return LRESULT(0);
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1076,7 +1076,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                     false
                 });
                 if changed {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }
@@ -1104,7 +1104,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                         }
                     }
                 });
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_IME_ENDCOMPOSITION => {
@@ -1115,7 +1115,7 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                         }
                     }
                 });
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_CLOSE => {
@@ -1133,4 +1133,4 @@ unsafe extern "system" fn ws_hub_wnd_proc(
         }
     }));
     res.unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
-}
+}}

@@ -354,7 +354,7 @@ impl LayoutHubManager {
         hide_layout_hub();
         if let Some(ph) = sess.preview_hwnd {
             unsafe {
-                if IsWindow(ph).as_bool() {
+                if IsWindow(Some(ph)).as_bool() {
                     let _ = ShowWindow(ph, SW_HIDE);
                     let _ = DestroyWindow(ph);
                 }
@@ -844,7 +844,7 @@ pub fn notify_host_hub_sync(
             if msg_id != 0 {
                 unsafe {
                     let _ = PostMessageW(
-                        host_hwnd,
+                        Some(host_hwnd),
                         msg_id,
                         WPARAM(if saved { 1 } else { 0 }),
                         LPARAM(if restore_settings { 1 } else { 0 }),
@@ -1311,7 +1311,7 @@ impl HubSession {
         });
 
         unsafe {
-            let _ = SetWindowPos(ph, HWND_TOPMOST, work.left, work.top, w, h, SWP_NOACTIVATE);
+            let _ = SetWindowPos(ph, Some(HWND_TOPMOST), work.left, work.top, w, h, SWP_NOACTIVATE);
             let _ = ShowWindow(ph, SW_SHOWNOACTIVATE);
         }
         // 确保前景 Slint LayoutHubWindow 始终严格位于底层磨砂预览正上方
@@ -1347,7 +1347,7 @@ fn create_hub_preview_window() -> Option<HWND> {
             1,
             None,
             None,
-            hinst,
+            Some(hinst),
             None,
         )
         .ok()
@@ -1360,7 +1360,7 @@ unsafe extern "system" fn hub_preview_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

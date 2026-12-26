@@ -16,14 +16,14 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use windows::core::{GUID, PCWSTR, PWSTR};
+use windows::core::{BOOL, GUID, PCWSTR, PWSTR};
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
     DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
     DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
     DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
 };
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
@@ -106,7 +106,7 @@ pub fn resolve_foreground_or_target_hwnd() -> HWND {
     let raw = ACTION_TARGET_HWND_OVERRIDE.load(Ordering::Acquire);
     if raw != 0 {
         let h = HWND(raw as *mut std::ffi::c_void);
-        if unsafe { IsWindow(h).as_bool() } {
+        if unsafe { IsWindow(Some(h)).as_bool() } {
             return h;
         }
     }
@@ -184,7 +184,7 @@ pub fn emergency_restore_all_tray_windows() {
         if raw != 0 {
             let hwnd = HWND(raw as *mut c_void);
             unsafe {
-                if IsWindow(hwnd).as_bool() {
+                if IsWindow(Some(hwnd)).as_bool() {
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     if IsIconic(hwnd).as_bool() {
                         let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -198,7 +198,7 @@ pub fn emergency_restore_all_tray_windows() {
         if raw != 0 {
             let hwnd = HWND(raw as *mut c_void);
             unsafe {
-                if IsWindow(hwnd).as_bool() && !IsHungAppWindow(hwnd).as_bool() {
+                if IsWindow(Some(hwnd)).as_bool() && !IsHungAppWindow(hwnd).as_bool() {
                     let _ = windows::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes(
                         hwnd,
                         windows::Win32::Foundation::COLORREF(0),
@@ -428,7 +428,7 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
         _hdc: HDC,
         _rc: *mut RECT,
         lparam: LPARAM,
-    ) -> BOOL {
+    ) -> BOOL { unsafe {
         let ctx = &mut *(lparam.0 as *mut EnumCtx);
         let mut mi = MONITORINFOEXW::default();
         mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
@@ -462,7 +462,7 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
             is_primary: (mi.monitorInfo.dwFlags & 1) != 0,
         });
         TRUE
-    }
+    }}
 
     let mut ctx = EnumCtx {
         list: Vec::new(),
@@ -470,7 +470,7 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
     };
     unsafe {
         let _ = EnumDisplayMonitors(
-            HDC::default(),
+            None,
             None,
             Some(callback),
             LPARAM(&mut ctx as *mut EnumCtx as isize),
@@ -553,7 +553,7 @@ pub struct WindowInfo {
 }
 
 pub fn is_hung_window(hwnd: HWND) -> bool {
-    unsafe { !IsWindow(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() }
+    unsafe { !IsWindow(Some(hwnd)).as_bool() || IsHungAppWindow(hwnd).as_bool() }
 }
 
 /// Windows DWMWA_CLOAKED 位掩码：Shell 隐藏（跨虚拟桌面或最小化/挂起态 UWP）
@@ -681,7 +681,7 @@ pub fn is_foreground_windows_native_task_switcher() -> bool {
             return false;
         }
         let mut cls_buf = [0u16; 256];
-        let len = GetClassNameW(hwnd, &mut cls_buf);
+        let len = unsafe { GetClassNameW(hwnd, &mut cls_buf) };
         if len <= 0 {
             return false;
         }
@@ -693,7 +693,7 @@ pub fn is_foreground_windows_native_task_switcher() -> bool {
             return true;
         }
         if wide_eq_ascii_ignore_case(cls_slice, NATIVE_TASK_SWITCHER_XAML_HOST_CLASS) {
-            if !IsWindowVisible(hwnd).as_bool() {
+            if !unsafe { IsWindowVisible(hwnd).as_bool() } {
                 return false;
             }
             let mut proc_buf = [0u16; 260];
@@ -760,7 +760,7 @@ pub fn find_uwp_core_window(frame_hwnd: HWND) -> Option<(HWND, u32, u32)> {
         fallback: Option<(HWND, u32, u32)>,
     }
 
-    unsafe extern "system" fn child_proc(child: HWND, lparam: LPARAM) -> BOOL {
+    unsafe extern "system" fn child_proc(child: HWND, lparam: LPARAM) -> BOOL { unsafe {
         let ctx = &mut *(lparam.0 as *mut ChildSearch);
         let cls = get_window_class_name(child);
         if cls.eq_ignore_ascii_case("Windows.UI.Core.CoreWindow") {
@@ -775,7 +775,7 @@ pub fn find_uwp_core_window(frame_hwnd: HWND) -> Option<(HWND, u32, u32)> {
             }
         }
         TRUE
-    }
+    }}
 
     let mut ctx = ChildSearch {
         frame_pid,
@@ -784,7 +784,7 @@ pub fn find_uwp_core_window(frame_hwnd: HWND) -> Option<(HWND, u32, u32)> {
     };
     unsafe {
         let _ = EnumChildWindows(
-            frame_hwnd,
+            Some(frame_hwnd),
             Some(child_proc),
             LPARAM(&mut ctx as *mut ChildSearch as isize),
         );
@@ -978,7 +978,7 @@ fn rasterize_hicon_to_bgra(hicon: HICON, target_px: u32) -> Option<(u32, Vec<u8>
             ..Default::default()
         };
         let mut unused_bits: *mut c_void = std::ptr::null_mut();
-        let hbmp = match CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut unused_bits, None, 0) {
+        let hbmp = match CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut unused_bits, None, 0) {
             Ok(b) if !b.is_invalid() => b,
             _ => {
                 let _ = DeleteDC(hdc);
@@ -987,7 +987,7 @@ fn rasterize_hicon_to_bgra(hicon: HICON, target_px: u32) -> Option<(u32, Vec<u8>
         };
         let _ = unused_bits;
 
-        let old = SelectObject(hdc, hbmp);
+        let old = SelectObject(hdc, hbmp.into());
         // 显式清空为全零 BGRA（透明底）后再光栅化 HICON
         let _ = PatBlt(hdc, 0, 0, sz as i32, sz as i32, BLACKNESS);
         let drawn = DrawIconEx(
@@ -1019,7 +1019,7 @@ fn rasterize_hicon_to_bgra(hicon: HICON, target_px: u32) -> Option<(u32, Vec<u8>
         } else {
             0
         };
-        let _ = DeleteObject(hbmp);
+        let _ = DeleteObject(hbmp.into());
         let _ = DeleteDC(hdc);
 
         if !drawn || copied_lines != sz as i32 {
@@ -1473,7 +1473,7 @@ pub fn spawn_process_with_elevation_policy(
                     primary_token,
                     LOGON_WITH_PROFILE,
                     PCWSTR(app_w.as_ptr()),
-                    cmd_pwstr,
+                    Some(cmd_pwstr),
                     PROCESS_CREATION_FLAGS::default(),
                     None,
                     PCWSTR::null(),
@@ -1512,7 +1512,7 @@ pub fn spawn_process_with_elevation_policy(
     };
     let res = unsafe {
         ShellExecuteW(
-            HWND::default(),
+            None,
             PCWSTR(verb.as_ptr()),
             PCWSTR(file.as_ptr()),
             params_ptr,
@@ -1551,7 +1551,7 @@ pub fn query_process_creation_time(pid: u32) -> u64 {
 /// 参考 AltTabio：自动寻址目标窗口最前活跃模态子窗并异步恢复激活（杜绝激活被模态对话框阻塞的父窗，同时兼容 UWP）
 pub fn activate_window_or_popup(hwnd: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::GetLastActivePopup;
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     let is_uwp = is_uwp_frame_class(&get_window_class_name(hwnd));
@@ -1562,7 +1562,7 @@ pub fn activate_window_or_popup(hwnd: HWND) -> bool {
     if !is_uwp
         && !popup.0.is_null()
         && popup != hwnd
-        && unsafe { IsWindow(popup).as_bool() && IsWindowVisible(popup).as_bool() }
+        && unsafe { IsWindow(Some(popup)).as_bool() && IsWindowVisible(popup).as_bool() }
     {
         if activate_window(popup) {
             return true;
@@ -1597,7 +1597,7 @@ pub fn get_exe_shell_icon(exe_path: &str, large: bool) -> Option<SafeIcon> {
 /// 采集单个窗口的完整候选元数据（安全无阻塞）
 pub fn inspect_window_meta(hwnd: HWND) -> Option<(WindowCandidateMeta, u32, String)> {
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return None;
         }
         let is_visible = IsWindowVisible(hwnd).as_bool();
@@ -1694,7 +1694,7 @@ pub fn is_top_level_window(hwnd: HWND) -> bool {
         return false;
     }
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return false;
         }
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
@@ -1767,7 +1767,7 @@ pub fn enumerate_user_windows(
         out: Vec<WindowInfo>,
     }
 
-    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL { unsafe {
         let state = &mut *(lparam.0 as *mut EnumState<'_>);
         if let Some((meta, pid, exe_path)) = inspect_window_meta(hwnd) {
             if pid != state.self_pid
@@ -1792,7 +1792,7 @@ pub fn enumerate_user_windows(
             }
         }
         TRUE
-    }
+    }}
 
     let mut state = EnumState {
         include_minimized,
@@ -1813,7 +1813,7 @@ pub fn enumerate_user_windows(
 /// 获取目标窗口精确可视外框（优先 DWMWA_EXTENDED_FRAME_BOUNDS，回退 GetWindowRect）
 pub fn get_window_visual_rect(hwnd: HWND) -> Option<RectI> {
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             return None;
         }
         let mut ext = RECT::default();
@@ -1854,7 +1854,7 @@ pub fn is_system_dark_mode() -> bool {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            0,
+            Some(0),
             KEY_READ,
             &mut hkey,
         )
@@ -1897,7 +1897,7 @@ pub fn place_window_visual_rect(hwnd: HWND, desired_visible: RectI) -> bool {
             // 最多等待 150ms 直到窗口实际退出最小化/最大化态且离开 -32000 离屏占位区，避免误算隐形边框导致移位缩放。
             let restore_deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
             while std::time::Instant::now() < restore_deadline {
-                if !IsWindow(hwnd).as_bool() {
+                if !IsWindow(Some(hwnd)).as_bool() {
                     return false;
                 }
                 let still_special = IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool();
@@ -1926,7 +1926,7 @@ pub fn place_window_visual_rect(hwnd: HWND, desired_visible: RectI) -> bool {
             let compensated = compensate_dwm_frame_bounds(desired_visible, win_rect, ext_rect);
             if SetWindowPos(
                 hwnd,
-                HWND_TOP,
+                Some(HWND_TOP),
                 compensated.left,
                 compensated.top,
                 compensated.width().max(64),
@@ -2084,7 +2084,7 @@ unsafe fn send_masked_alt_foreground_unlock(kbd_hook_installed: bool) {
         make_key(mask_vk, 0, KEYEVENTF_KEYUP),
         make_key(VK_LMENU, alt_scan, KEYEVENTF_KEYUP),
     ];
-    let sent = SendInput(&inputs, size_of::<INPUT>() as i32);
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
 
     if should_wait_synthetic_alt_unlock_drain(kbd_hook_installed, sent) {
         let deadline = std::time::Instant::now()
@@ -2108,7 +2108,7 @@ unsafe fn send_masked_alt_foreground_unlock(kbd_hook_installed: bool) {
 ///   彻底避免强行粘合撕裂双边进程输入队列导致 TSF/Rime 候选框错位与 Win11 记事本 XAML 焦点丢失；
 /// - `allow_alt_unlock = false`：用于用户仍可能按住物理 Alt 的场景，绝不注入任何 Alt 脉冲。
 pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
-    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     let is_uwp = is_uwp_frame_class(&get_window_class_name(hwnd));
@@ -2237,7 +2237,7 @@ pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
             let _ = SetForegroundWindow(hwnd);
             if !is_window_effectively_foreground(hwnd, core_hwnd) {
                 let _ = BringWindowToTop(hwnd);
-                let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                 let _ = SetForegroundWindow(hwnd);
             }
             if !is_window_effectively_foreground(hwnd, core_hwnd) {
@@ -2287,7 +2287,7 @@ pub fn activate_window(hwnd: HWND) -> bool {
 pub fn close_window_async(hwnd: HWND) {
     if !is_hung_window(hwnd) {
         unsafe {
-            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -2296,7 +2296,7 @@ pub fn close_window_async(hwnd: HWND) {
 pub fn minimize_window_async(hwnd: HWND) {
     if !is_hung_window(hwnd) {
         unsafe {
-            let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
+            let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
         }
     }
 }
@@ -2402,7 +2402,7 @@ pub fn get_virtual_desktop_name(desktop_guid: &str) -> Option<String> {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            0,
+            Some(0),
             KEY_READ,
             &mut hkey,
         )
@@ -2481,7 +2481,7 @@ pub fn enumerate_visible_windows_on_monitor(
 pub fn is_foreground_fullscreen() -> bool {
     unsafe {
         let fg = GetForegroundWindow();
-        if fg.0.is_null() || !IsWindow(fg).as_bool() || is_hung_window(fg) {
+        if fg.0.is_null() || !IsWindow(Some(fg)).as_bool() || is_hung_window(fg) {
             return false;
         }
         let cls = get_window_class_name(fg);
@@ -2629,7 +2629,7 @@ pub fn copy_text_to_clipboard(text: &str) -> bool {
     let wide = to_wide(text);
     let byte_len = wide.len() * std::mem::size_of::<u16>();
     unsafe {
-        if OpenClipboard(HWND::default()).is_err() {
+        if OpenClipboard(None).is_err() {
             return false;
         }
         let _ = EmptyClipboard();
@@ -2639,15 +2639,15 @@ pub fn copy_text_to_clipboard(text: &str) -> bool {
         };
         let ptr = GlobalLock(hmem);
         if ptr.is_null() {
-            let _ = GlobalFree(hmem);
+            let _ = GlobalFree(Some(hmem));
             let _ = CloseClipboard();
             return false;
         }
         std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, byte_len);
         let _ = GlobalUnlock(hmem);
-        let ok = SetClipboardData(CF_UNICODETEXT_ID, HANDLE(hmem.0)).is_ok();
+        let ok = SetClipboardData(CF_UNICODETEXT_ID, Some(HANDLE(hmem.0))).is_ok();
         if !ok {
-            let _ = GlobalFree(hmem);
+            let _ = GlobalFree(Some(hmem));
         }
         let _ = CloseClipboard();
         ok
@@ -2762,7 +2762,7 @@ pub const CHILD_UI_SHUTDOWN_LEVEL: u32 = 0x300;
 const SHUTDOWN_NORETRY_FLAG: u32 = 0x0000_0001;
 
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn SetProcessShutdownParameters(dwLevel: u32, dwFlags: u32) -> i32;
 }
 
@@ -2901,9 +2901,9 @@ mod tests {
                 100,
                 1200,
                 900,
-                HWND::default(),
-                HMENU::default(),
-                hinst,
+                None,
+                Some(HMENU::default()),
+                Some(hinst),
                 None,
             )
             .expect("create parent dialog window");
@@ -2920,9 +2920,9 @@ mod tests {
                 80,
                 960,
                 720,
-                parent,
-                HMENU::default(),
-                hinst,
+                Some(parent),
+                Some(HMENU::default()),
+                Some(hinst),
                 None,
             )
             .expect("create child ShellView window");
@@ -2930,8 +2930,8 @@ mod tests {
             let mut before_rc = RECT::default();
             GetWindowRect(child, &mut before_rc).expect("child rect before");
             let _ = MapWindowPoints(
-                HWND::default(),
-                parent,
+                None,
+                Some(parent),
                 std::slice::from_raw_parts_mut(&mut before_rc as *mut RECT as *mut POINT, 2),
             );
             assert_eq!((before_rc.left, before_rc.top), (160, 80));
@@ -2965,8 +2965,8 @@ mod tests {
             let mut after_rc = RECT::default();
             GetWindowRect(child, &mut after_rc).expect("child rect after");
             let _ = MapWindowPoints(
-                HWND::default(),
-                parent,
+                None,
+                Some(parent),
                 std::slice::from_raw_parts_mut(&mut after_rc as *mut RECT as *mut POINT, 2),
             );
             assert_eq!(

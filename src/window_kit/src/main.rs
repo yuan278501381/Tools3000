@@ -1260,7 +1260,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
     code: i32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     if code >= 0 && lparam.0 != 0 {
         let ctrl_raw = HOOK_CONTROL_HWND.load(Ordering::Acquire);
         if ctrl_raw != 0 {
@@ -1299,7 +1299,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         kb.time,
                     );
                 }
-                return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
+                return CallNextHookEx(None, code, wparam, lparam);
             }
 
             // 入口第一时间无锁维护物理修饰键位图（忽略注入键，杜绝外部 SendInput 污染真实物理按键状态）
@@ -1403,7 +1403,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 HOOK_SWALLOW_SAME_APP_UP_VK.store(0, Ordering::Release);
                 qs_alt_session_now = false;
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_ALT_RELEASED,
                     WPARAM(0),
                     LPARAM(0),
@@ -1579,7 +1579,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         qs_enabled_now, 2, kb.time,
                     );
                     let _ = PostMessageW(
-                        ctrl_hwnd,
+                        Some(ctrl_hwnd),
                         WM_WK_INTERNAL_ALT_TAB,
                         WPARAM(if reverse { 1usize } else { 0usize }),
                         LPARAM(if same_app { 1 } else { 0 }),
@@ -1607,7 +1607,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         qs_alt_session, qs_enabled_now, 3, kb.time,
                     );
                     let _ = PostMessageW(
-                        ctrl_hwnd,
+                        Some(ctrl_hwnd),
                         WM_WK_INTERNAL_QS_KEY,
                         WPARAM(target_vk as usize),
                         LPARAM(mod_mask),
@@ -1674,7 +1674,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     qs_enabled_now, 5, kb.time,
                 );
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_ALT_RELEASED,
                     WPARAM(0),
                     LPARAM(0),
@@ -1695,8 +1695,8 @@ unsafe extern "system" fn low_level_keyboard_proc(
             }
         }
     }
-    CallNextHookEx(HHOOK::default(), code, wparam, lparam)
-}
+    CallNextHookEx(None, code, wparam, lparam)
+}}
 
 /// 纯函数：判定低级鼠标钩子是否应拦截当前 WM_MOUSEWHEEL 用于磁吸分屏滚轮切布局。
 /// 仅当吸附浮层当前可见、滚轮切布局开关开启、当前存在 >= 2 个非空布局且不与 Alt+滚轮透明度冲突时返回步进方向 (+1/-1)，
@@ -1750,7 +1750,7 @@ fn should_arm_alt_menu_mask_on_overlay_wheel(alt_down: bool, msg: u32, over_tool
     alt_down && msg == WM_MOUSEWHEEL && over_tools3000_overlay
 }
 
-unsafe fn is_tools3000_interactive_overlay_at(pt: windows::Win32::Foundation::POINT) -> bool {
+unsafe fn is_tools3000_interactive_overlay_at(pt: windows::Win32::Foundation::POINT) -> bool { unsafe {
     use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, WindowFromPoint, GA_ROOT};
     let raw = WindowFromPoint(pt);
     if raw.0.is_null() {
@@ -1765,13 +1765,13 @@ unsafe fn is_tools3000_interactive_overlay_at(pt: windows::Win32::Foundation::PO
     }
     let cls = String::from_utf16_lossy(&buf[..len as usize]);
     is_tools3000_interactive_overlay_class(&cls)
-}
+}}
 
 unsafe extern "system" fn low_level_mouse_proc(
     code: i32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     if code >= 0 && lparam.0 != 0 && !HOOK_MUTED.load(Ordering::Acquire) {
         let ctrl_raw = HOOK_CONTROL_HWND.load(Ordering::Acquire);
         if ctrl_raw != 0 {
@@ -1788,18 +1788,18 @@ unsafe extern "system" fn low_level_mouse_proc(
                             .store(pack_point_i64(ms.pt.x, ms.pt.y), Ordering::Release);
                         if !ALT_DRAG_MOVE_PENDING.swap(true, Ordering::AcqRel) {
                             let _ = PostMessageW(
-                                ctrl_hwnd,
+                                Some(ctrl_hwnd),
                                 WM_WK_INTERNAL_ALT_DRAG_EVENT,
                                 WPARAM(ALT_DRAG_EVT_MOVE_TICK),
                                 LPARAM(0),
                             );
                         }
-                        return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
+                        return CallNextHookEx(None, code, wparam, lparam);
                     }
                     WM_LBUTTONUP if drag_state == 1 => {
                         HOOK_ALT_DRAG_ACTIVE.store(0, Ordering::Release);
                         let _ = PostMessageW(
-                            ctrl_hwnd,
+                            Some(ctrl_hwnd),
                             WM_WK_INTERNAL_ALT_DRAG_EVENT,
                             WPARAM(ALT_DRAG_EVT_END),
                             LPARAM(0),
@@ -1809,7 +1809,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                     WM_RBUTTONUP if drag_state == 2 => {
                         HOOK_ALT_DRAG_ACTIVE.store(0, Ordering::Release);
                         let _ = PostMessageW(
-                            ctrl_hwnd,
+                            Some(ctrl_hwnd),
                             WM_WK_INTERNAL_ALT_DRAG_EVENT,
                             WPARAM(ALT_DRAG_EVT_END),
                             LPARAM(0),
@@ -1825,7 +1825,7 @@ unsafe extern "system" fn low_level_mouse_proc(
             if qs_open_mouse && drag_state == 0 && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)
             {
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_QS_OUTSIDE_CLICK,
                     WPARAM(ms.pt.x as u32 as usize),
                     LPARAM(ms.pt.y as isize),
@@ -1854,7 +1854,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                     ALT_DRAG_LATEST_PT.store(pack_point_i64(ms.pt.x, ms.pt.y), Ordering::Release);
                     HOOK_ALT_DRAG_ACTIVE.store(1, Ordering::Release);
                     let _ = PostMessageW(
-                        ctrl_hwnd,
+                        Some(ctrl_hwnd),
                         WM_WK_INTERNAL_ALT_DRAG_EVENT,
                         WPARAM(ALT_DRAG_EVT_BEGIN_MOVE),
                         LPARAM(0),
@@ -1867,7 +1867,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                     ALT_DRAG_LATEST_PT.store(pack_point_i64(ms.pt.x, ms.pt.y), Ordering::Release);
                     HOOK_ALT_DRAG_ACTIVE.store(2, Ordering::Release);
                     let _ = PostMessageW(
-                        ctrl_hwnd,
+                        Some(ctrl_hwnd),
                         WM_WK_INTERNAL_ALT_DRAG_EVENT,
                         WPARAM(ALT_DRAG_EVT_BEGIN_RESIZE),
                         LPARAM(0),
@@ -1889,7 +1889,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                     crate::core::input_coherence::notify_alt_combo_consumed();
                     HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(true, Ordering::Release);
                     let delta = ((ms.mouseData >> 16) & 0xFFFF) as i16 as isize;
-                    let _ = PostMessageW(ctrl_hwnd, WM_WK_INTERNAL_OPACITY_WHEEL, WPARAM(0), LPARAM(delta));
+                    let _ = PostMessageW(Some(ctrl_hwnd), WM_WK_INTERNAL_OPACITY_WHEEL, WPARAM(0), LPARAM(delta));
                     return LRESULT(1);
                 }
             }
@@ -1906,7 +1906,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                     wheel_delta,
                 ) {
                     let _ = PostMessageW(
-                        ctrl_hwnd,
+                        Some(ctrl_hwnd),
                         WM_WK_INTERNAL_SNAP_CYCLE_LAYOUT,
                         WPARAM(0),
                         LPARAM(step as isize),
@@ -1925,7 +1925,7 @@ unsafe extern "system" fn low_level_mouse_proc(
             {
                 HOOK_SNAP_SWALLOW_RBUTTONUP.store(true, Ordering::Release);
                 let _ = PostMessageW(
-                    ctrl_hwnd,
+                    Some(ctrl_hwnd),
                     WM_WK_INTERNAL_SNAP_RIGHT_CLICK,
                     WPARAM(0),
                     LPARAM(0),
@@ -1934,8 +1934,8 @@ unsafe extern "system" fn low_level_mouse_proc(
             }
         }
     }
-    CallNextHookEx(HHOOK::default(), code, wparam, lparam)
-}
+    CallNextHookEx(None, code, wparam, lparam)
+}}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1.5 独立永不阻塞低级输入钩子线程 (Tools3000-InputHooks)
@@ -1959,7 +1959,7 @@ impl InputHookWorker {
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
                 // 强制初始化线程消息队列后再安装钩子并通告线程 ID，确保 spawn() 返回时 HOOK_*_INSTALLED 已反映真实挂钩状态
                 let mut msg = MSG::default();
-                let _ = PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_NOREMOVE);
+                let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
                 let tid = GetCurrentThreadId();
 
                 let mut kbd_hook: Option<HHOOK> = None;
@@ -1973,7 +1973,7 @@ impl InputHookWorker {
                         match SetWindowsHookExW(
                             WH_KEYBOARD_LL,
                             Some(low_level_keyboard_proc),
-                            hinst,
+                            Some(hinst),
                             0,
                         ) {
                             Ok(h) => {
@@ -2000,7 +2000,7 @@ impl InputHookWorker {
                         match SetWindowsHookExW(
                             WH_MOUSE_LL,
                             Some(low_level_mouse_proc),
-                            hinst,
+                            Some(hinst),
                             0,
                         ) {
                             Ok(h) => {
@@ -2027,7 +2027,7 @@ impl InputHookWorker {
                 sync_hooks(&mut kbd_hook, &mut mouse_hook);
                 let _ = tx.send(tid);
 
-                while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     if msg.message == WM_HOOK_THREAD_RECONCILE {
                         sync_hooks(&mut kbd_hook, &mut mouse_hook);
                     } else if msg.message == WM_HOOK_THREAD_REINSTALL {
@@ -2229,7 +2229,7 @@ impl ManagedRuntime {
             if need_timer {
                 if !self.border_reconcile_timer_active {
                     let _ = SetTimer(
-                        self.control_hwnd,
+                        Some(self.control_hwnd),
                         TIMER_BORDER_RECONCILE,
                         BORDER_RECONCILE_INTERVAL_MS,
                         None,
@@ -2237,7 +2237,7 @@ impl ManagedRuntime {
                     self.border_reconcile_timer_active = true;
                 }
             } else {
-                let _ = KillTimer(self.control_hwnd, TIMER_BORDER_RECONCILE);
+                let _ = KillTimer(Some(self.control_hwnd), TIMER_BORDER_RECONCILE);
                 self.border_reconcile_timer_active = false;
             }
         }
@@ -2280,7 +2280,7 @@ impl ManagedRuntime {
         if need && !self.anim_timer_active && !self.control_hwnd.0.is_null() {
             unsafe {
                 let _ = SetTimer(
-                    self.control_hwnd,
+                    Some(self.control_hwnd),
                     TIMER_ANIMATION_FRAME,
                     ANIMATION_FRAME_INTERVAL_MS,
                     None,
@@ -2289,7 +2289,7 @@ impl ManagedRuntime {
             self.anim_timer_active = true;
         } else if !need && self.anim_timer_active && !self.control_hwnd.0.is_null() {
             unsafe {
-                let _ = KillTimer(self.control_hwnd, TIMER_ANIMATION_FRAME);
+                let _ = KillTimer(Some(self.control_hwnd), TIMER_ANIMATION_FRAME);
             }
             self.anim_timer_active = false;
         }
@@ -2303,13 +2303,13 @@ impl ManagedRuntime {
         if !self.control_hwnd.0.is_null() {
             unsafe {
                 let _ = SetTimer(
-                    self.control_hwnd,
+                    Some(self.control_hwnd),
                     TIMER_COLD_PATH_TRIM,
                     COLD_PATH_TRIM_DELAY_MS,
                     None,
                 );
                 let _ = SetTimer(
-                    self.control_hwnd,
+                    Some(self.control_hwnd),
                     TIMER_SLINT_IDLE_PURGE,
                     SLINT_IDLE_PURGE_DELAY_MS,
                     None,
@@ -2322,7 +2322,7 @@ impl ManagedRuntime {
     fn cancel_slint_idle_purge(&self) {
         if !self.control_hwnd.0.is_null() {
             unsafe {
-                let _ = KillTimer(self.control_hwnd, TIMER_SLINT_IDLE_PURGE);
+                let _ = KillTimer(Some(self.control_hwnd), TIMER_SLINT_IDLE_PURGE);
             }
         }
     }
@@ -2401,7 +2401,7 @@ impl ManagedRuntime {
                 let h = SetWinEventHook(
                     EVENT_SYSTEM_MOVESIZESTART,
                     EVENT_SYSTEM_MOVESIZEEND,
-                    HINSTANCE::default(),
+                    None,
                     Some(win_event_proc),
                     0,
                     0,
@@ -2415,7 +2415,7 @@ impl ManagedRuntime {
                     let _ = UnhookWinEvent(h);
                 }
                 HOOK_SNAP_DRAGGING.store(false, Ordering::Release);
-                let _ = KillTimer(self.control_hwnd, TIMER_SNAP_DRAG_POLL);
+                let _ = KillTimer(Some(self.control_hwnd), TIMER_SNAP_DRAG_POLL);
                 self.snap_zones.cancel_and_cleanup();
             }
 
@@ -2424,7 +2424,7 @@ impl ManagedRuntime {
                 let h = SetWinEventHook(
                     EVENT_SYSTEM_FOREGROUND,
                     EVENT_SYSTEM_FOREGROUND,
-                    HINSTANCE::default(),
+                    None,
                     Some(win_event_proc),
                     0,
                     0,
@@ -2448,7 +2448,7 @@ impl ManagedRuntime {
                     let h = SetWinEventHook(
                         EVENT_OBJECT_LOCATIONCHANGE,
                         EVENT_OBJECT_LOCATIONCHANGE,
-                        HINSTANCE::default(),
+                        None,
                         Some(win_event_proc),
                         0,
                         0,
@@ -2462,7 +2462,7 @@ impl ManagedRuntime {
                     let h = SetWinEventHook(
                         EVENT_SYSTEM_MINIMIZESTART,
                         EVENT_SYSTEM_MINIMIZEEND,
-                        HINSTANCE::default(),
+                        None,
                         Some(win_event_proc),
                         0,
                         0,
@@ -2477,7 +2477,7 @@ impl ManagedRuntime {
                     let h = SetWinEventHook(
                         EVENT_OBJECT_HIDE,
                         EVENT_OBJECT_HIDE,
-                        HINSTANCE::default(),
+                        None,
                         Some(win_event_proc),
                         0,
                         0,
@@ -2491,7 +2491,7 @@ impl ManagedRuntime {
                     let h = SetWinEventHook(
                         EVENT_OBJECT_CLOAKED,
                         EVENT_OBJECT_CLOAKED,
-                        HINSTANCE::default(),
+                        None,
                         Some(win_event_proc),
                         0,
                         0,
@@ -2505,7 +2505,7 @@ impl ManagedRuntime {
                     let h = SetWinEventHook(
                         EVENT_SYSTEM_MOVESIZESTART,
                         EVENT_SYSTEM_MOVESIZEEND,
-                        HINSTANCE::default(),
+                        None,
                         Some(win_event_proc),
                         0,
                         0,
@@ -2533,7 +2533,7 @@ impl ManagedRuntime {
                 let h = SetWinEventHook(
                     EVENT_OBJECT_SHOW,
                     EVENT_OBJECT_SHOW,
-                    HINSTANCE::default(),
+                    None,
                     Some(win_event_proc),
                     0,
                     0,
@@ -2552,7 +2552,7 @@ impl ManagedRuntime {
                 let h = SetWinEventHook(
                     EVENT_OBJECT_DESTROY,
                     EVENT_OBJECT_DESTROY,
-                    HINSTANCE::default(),
+                    None,
                     Some(win_event_proc),
                     0,
                     0,
@@ -3231,7 +3231,7 @@ impl ManagedRuntime {
                 ) {
                     unsafe {
                         let _ = SetTimer(
-                            self.control_hwnd,
+                            Some(self.control_hwnd),
                             TIMER_BORDER_PREVIEW_HIDE,
                             BORDER_STYLE_PREVIEW_MS,
                             None,
@@ -3393,7 +3393,7 @@ impl ManagedRuntime {
 
     fn dispatch_zones_preview(&mut self, duration_ms: isize, trace_id: &str) {
         unsafe {
-            let _ = KillTimer(self.control_hwnd, TIMER_ZONES_PREVIEW_HIDE);
+            let _ = KillTimer(Some(self.control_hwnd), TIMER_ZONES_PREVIEW_HIDE);
         }
         if duration_ms <= 0 {
             self.snap_zones.hide_preview_overlay();
@@ -3409,7 +3409,7 @@ impl ManagedRuntime {
             ) {
                 unsafe {
                     let _ = SetTimer(
-                        self.control_hwnd,
+                        Some(self.control_hwnd),
                         TIMER_ZONES_PREVIEW_HIDE,
                         duration,
                         None,
@@ -3440,7 +3440,7 @@ impl ManagedRuntime {
                     HOOK_SNAP_DRAGGING.store(true, Ordering::Release);
                     unsafe {
                         let _ = SetTimer(
-                            self.control_hwnd,
+                            Some(self.control_hwnd),
                             TIMER_SNAP_DRAG_POLL,
                             SNAP_DRAG_POLL_INTERVAL_MS,
                             None,
@@ -3453,7 +3453,7 @@ impl ManagedRuntime {
                 self.focus_border.on_move_size_end();
                 HOOK_SNAP_DRAGGING.store(false, Ordering::Release);
                 unsafe {
-                    let _ = KillTimer(self.control_hwnd, TIMER_SNAP_DRAG_POLL);
+                    let _ = KillTimer(Some(self.control_hwnd), TIMER_SNAP_DRAG_POLL);
                 }
                 let trace_id = next_trace_id("snap");
                 if self
@@ -3662,7 +3662,7 @@ impl ManagedRuntime {
                 TIMER_WORKSPACE_PROGRESS_HIDE,
                 TIMER_QS_REVEAL,
             ] {
-                let _ = KillTimer(self.control_hwnd, timer_id);
+                let _ = KillTimer(Some(self.control_hwnd), timer_id);
             }
             self.anim_timer_active = false;
             self.border_reconcile_timer_active = false;
@@ -3749,7 +3749,7 @@ unsafe extern "system" fn control_wnd_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     let handled = RUNTIME.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
             return false;
@@ -3789,7 +3789,7 @@ unsafe extern "system" fn control_wnd_proc(
             WM_QUERYENDSESSION => true,
             WM_WK_INTERNAL_ALT_TAB => {
                 if rt.is_muted() || HOOK_NATIVE_ALT_TAB_SESSION.load(Ordering::Acquire) {
-                    let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
+                    let _ = KillTimer(Some(hwnd), TIMER_QS_REVEAL);
                     HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
                     if rt.quick_switch.is_open() {
                         let trace = next_trace_id("qs");
@@ -3816,9 +3816,9 @@ unsafe extern "system" fn control_wnd_proc(
                         );
                     }
                     if rt.quick_switch.is_pending_reveal() {
-                        let _ = SetTimer(hwnd, TIMER_QS_REVEAL, QS_REVEAL_DELAY_MS, None);
+                        let _ = SetTimer(Some(hwnd), TIMER_QS_REVEAL, QS_REVEAL_DELAY_MS, None);
                     } else {
-                        let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
+                        let _ = KillTimer(Some(hwnd), TIMER_QS_REVEAL);
                         if !rt.quick_switch.is_open() {
                             HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
                         }
@@ -3828,7 +3828,7 @@ unsafe extern "system" fn control_wnd_proc(
                 true
             }
             WM_WK_INTERNAL_ALT_RELEASED => {
-                let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
+                let _ = KillTimer(Some(hwnd), TIMER_QS_REVEAL);
                 let trace = next_trace_id("qs");
                 match rt.quick_switch.on_alt_released(&trace) {
                     QuickSwitchDelegatedAction::Closed => {
@@ -3855,7 +3855,7 @@ unsafe extern "system" fn control_wnd_proc(
                     .quick_switch
                     .handle_hook_key(vk, mod_mask, &rt.config, &trace);
                 if !rt.quick_switch.is_pending_reveal() {
-                    let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
+                    let _ = KillTimer(Some(hwnd), TIMER_QS_REVEAL);
                 }
                 match action {
                     QuickSwitchDelegatedAction::Closed => {
@@ -4150,7 +4150,7 @@ unsafe extern "system" fn control_wnd_proc(
                                 ) {
                                     HOOK_SNAP_DRAGGING.store(true, Ordering::Release);
                                     let _ = SetTimer(
-                                        rt.control_hwnd,
+                                        Some(rt.control_hwnd),
                                         TIMER_SNAP_DRAG_POLL,
                                         SNAP_DRAG_POLL_INTERVAL_MS,
                                         None,
@@ -4174,7 +4174,7 @@ unsafe extern "system" fn control_wnd_proc(
                         if let Some(moved_hwnd) = rt.alt_drag.end() {
                             if rt.snap_zones.is_dragging() {
                                 HOOK_SNAP_DRAGGING.store(false, Ordering::Release);
-                                let _ = KillTimer(rt.control_hwnd, TIMER_SNAP_DRAG_POLL);
+                                let _ = KillTimer(Some(rt.control_hwnd), TIMER_SNAP_DRAG_POLL);
                                 let trace = next_trace_id("snap");
                                 if rt.snap_zones.on_move_size_end(moved_hwnd, &rt.config, &trace) {
                                     rt.schedule_cold_path_trim();
@@ -4295,7 +4295,7 @@ unsafe extern "system" fn control_wnd_proc(
                             );
                             if finished {
                                 let _ = SetTimer(
-                                    hwnd,
+                                    Some(hwnd),
                                     TIMER_WORKSPACE_PROGRESS_HIDE,
                                     1600,
                                     None,
@@ -4375,7 +4375,7 @@ unsafe extern "system" fn control_wnd_proc(
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
                 let _ = SetTimer(
-                    hwnd,
+                    Some(hwnd),
                     TIMER_DISPLAY_CHANGE_DEBOUNCE,
                     DISPLAY_CHANGE_DEBOUNCE_MS,
                     None,
@@ -4412,12 +4412,12 @@ unsafe extern "system" fn control_wnd_proc(
                         rt.multi_monitor.prune_closed_tray_windows();
                     }
                     TIMER_DISPLAY_CHANGE_DEBOUNCE => {
-                        let _ = KillTimer(hwnd, TIMER_DISPLAY_CHANGE_DEBOUNCE);
+                        let _ = KillTimer(Some(hwnd), TIMER_DISPLAY_CHANGE_DEBOUNCE);
                         let trace = next_trace_id("topo");
                         rt.handle_topology_changed(&trace);
                     }
                     TIMER_COLD_PATH_TRIM => {
-                        let _ = KillTimer(hwnd, TIMER_COLD_PATH_TRIM);
+                        let _ = KillTimer(Some(hwnd), TIMER_COLD_PATH_TRIM);
                         // 仅在真正处于冷态（未拖拽、未开启速切卡片、未开启布局管理器/编辑器/工作区捕获、无活跃动效）时释放 D2D 工厂并收缩工作集
                         if !rt.quick_switch.is_open()
                             && !rt.layout_editor.is_open()
@@ -4433,7 +4433,7 @@ unsafe extern "system" fn control_wnd_proc(
                         }
                     }
                     TIMER_QS_REVEAL => {
-                        let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
+                        let _ = KillTimer(Some(hwnd), TIMER_QS_REVEAL);
                         if rt.quick_switch.is_pending_reveal() {
                             let trace = next_trace_id("qs");
                             if rt.is_muted() || HOOK_NATIVE_ALT_TAB_SESSION.load(Ordering::Acquire) {
@@ -4470,7 +4470,7 @@ unsafe extern "system" fn control_wnd_proc(
                         }
                     }
                     TIMER_SLINT_IDLE_PURGE => {
-                        let _ = KillTimer(hwnd, TIMER_SLINT_IDLE_PURGE);
+                        let _ = KillTimer(Some(hwnd), TIMER_SLINT_IDLE_PURGE);
                         // 闲置 25s 且全部 Slint 窗口均已关闭 -> 彻底 Drop 窗口池释放 16~32MB 软件渲染大帧缓冲
                         if !rt.quick_switch.is_open()
                             && !rt.layout_editor.is_open()
@@ -4490,7 +4490,7 @@ unsafe extern "system" fn control_wnd_proc(
                         }
                     }
                     TIMER_BORDER_PREVIEW_HIDE => {
-                        let _ = KillTimer(hwnd, TIMER_BORDER_PREVIEW_HIDE);
+                        let _ = KillTimer(Some(hwnd), TIMER_BORDER_PREVIEW_HIDE);
                         rt.focus_border.hide();
                         if rt.config.features.focus_border && !rt.is_muted() {
                             let qs_open = rt.quick_switch.is_open();
@@ -4504,7 +4504,7 @@ unsafe extern "system" fn control_wnd_proc(
                         rt.schedule_cold_path_trim();
                     }
                     TIMER_WORKSPACE_PROGRESS_HIDE => {
-                        let _ = KillTimer(hwnd, TIMER_WORKSPACE_PROGRESS_HIDE);
+                        let _ = KillTimer(Some(hwnd), TIMER_WORKSPACE_PROGRESS_HIDE);
                         rt.workspace_progress.hide_and_destroy();
                         rt.schedule_cold_path_trim();
                     }
@@ -4514,7 +4514,7 @@ unsafe extern "system" fn control_wnd_proc(
                             .on_drag_tick(&rt.config, rt.gfx.as_ref(), rt.is_muted());
                     }
                     TIMER_ZONES_PREVIEW_HIDE => {
-                        let _ = KillTimer(hwnd, TIMER_ZONES_PREVIEW_HIDE);
+                        let _ = KillTimer(Some(hwnd), TIMER_ZONES_PREVIEW_HIDE);
                         rt.snap_zones.hide_preview_overlay();
                         rt.schedule_cold_path_trim();
                     }
@@ -4580,7 +4580,7 @@ unsafe extern "system" fn control_wnd_proc(
                             overlay_active,
                         );
                         if !qs_more && !sz_more && !aot_more && !fb_more {
-                            let _ = KillTimer(hwnd, TIMER_ANIMATION_FRAME);
+                            let _ = KillTimer(Some(hwnd), TIMER_ANIMATION_FRAME);
                             rt.anim_timer_active = false;
                             if rt.gfx.is_some() {
                                 rt.schedule_cold_path_trim();
@@ -4609,7 +4609,7 @@ unsafe extern "system" fn control_wnd_proc(
     } else {
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
-}
+}}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 3. CLI 参数解析与一次性模式实现
@@ -4861,7 +4861,7 @@ fn run_managed(config_path: PathBuf, parent_pid: Option<u32>, isolated: bool) ->
             if let Ok(existing) = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) } {
                 if !existing.0.is_null() {
                     unsafe {
-                        let _ = PostMessageW(existing, WM_WK_RELOAD_CONFIG, WPARAM(0), LPARAM(0));
+                        let _ = PostMessageW(Some(existing), WM_WK_RELOAD_CONFIG, WPARAM(0), LPARAM(0));
                     }
                 }
             }
@@ -4921,7 +4921,7 @@ fn run_managed(config_path: PathBuf, parent_pid: Option<u32>, isolated: bool) ->
 
     unsafe {
         let _ = SetTimer(
-            control_hwnd,
+            Some(control_hwnd),
             TIMER_PARENT_WATCH,
             PARENT_WATCH_INTERVAL_MS,
             None,
@@ -4946,7 +4946,7 @@ fn run_managed(config_path: PathBuf, parent_pid: Option<u32>, isolated: bool) ->
     let mut quit_received = false;
     unsafe {
         while !quit_received {
-            while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     quit_received = true;
                     break;
@@ -4973,7 +4973,7 @@ fn run_managed(config_path: PathBuf, parent_pid: Option<u32>, isolated: bool) ->
                     w.rearm();
                 }
                 let _ = SetTimer(
-                    control_hwnd,
+                    Some(control_hwnd),
                     TIMER_DISPLAY_CHANGE_DEBOUNCE,
                     DISPLAY_CHANGE_DEBOUNCE_MS,
                     None,
@@ -5024,7 +5024,7 @@ fn create_control_window() -> Option<HWND> {
             0,
             None,
             None,
-            hinst,
+            Some(hinst),
             None,
         )
         .ok()
