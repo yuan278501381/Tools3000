@@ -1,0 +1,27 @@
+[package]
+name = "t3k-tray"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 系统托盘纯 Rust 2024 管理器（Shell_NotifyIconW、TaskbarCreated 自动重建、多屏负坐标高 DPI 锚点与 35ms Tooltip 消散保护）"
+
+[lib]
+name = "t3k_tray"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+serde.workspace = true
+serde_json.workspace = true
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

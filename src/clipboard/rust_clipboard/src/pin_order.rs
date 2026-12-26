@@ -77,6 +77,7 @@ impl StoreInner {
     /// - `action = +1` (PIN_MOVE_DOWN)：下移一位
     /// - `action = -2` (PIN_MOVE_TOP)：移至最顶
     /// - `action = +2` (PIN_MOVE_BOTTOM)：移至置顶区底部
+    ///
     /// 当 `visible_pinned_ids` 非空时按当前可见筛选/分组下的置顶列表所见即所得与相邻项互换或置首/置底。
     pub(crate) fn move_pinned_item(
         &mut self,
@@ -212,11 +213,10 @@ impl StoreInner {
         }
 
         for entry in &mut self.entries {
-            if !entry.is_trashed() && entry.pinned {
-                if let Some(&new_order) = rank_map.get(&entry.id) {
+            if !entry.is_trashed() && entry.pinned
+                && let Some(&new_order) = rank_map.get(&entry.id) {
                     entry.pin_order = new_order;
                 }
-            }
         }
 
         self.entries.sort_by(compare_entries);

@@ -1,0 +1,165 @@
+//! `t3k-remapper` 对 `t3k-extension-sdk::FeatureModule` 的统一扩展接入与 `keyboardRemapper.*` / `mouseRemapper.*` RPC 路由。
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use t3k_extension_sdk::{
+    ActivationPolicy, CompatDimension, ConfigSectionSpec, FaultDomain, FeatureModule,
+    ModuleDescriptor, RpcRegistrationError, RpcRouter,
+};
+use t3k_logging::t3k_info;
+
+use crate::constants::{KEYBOARD_CONFIG_SECTION, MODULE_ID, MOUSE_CONFIG_SECTION};
+use crate::keyboard::KeyboardRemapperController;
+use crate::mouse::MouseRemapperController;
+
+/// 键鼠统一映射功能模块（归属 `FaultDomain::CoreHost`，零 FFI 直连 `tools3000_kbd_remap_rs`）。
+pub struct RemapperModule {
+    keyboard: Arc<KeyboardRemapperController>,
+    mouse: Arc<MouseRemapperController>,
+}
+
+impl Default for RemapperModule {
+    fn default() -> Self {
+        Self::new(
+            Arc::new(KeyboardRemapperController::default()),
+            Arc::new(MouseRemapperController::default()),
+        )
+    }
+}
+
+impl RemapperModule {
+    pub fn new(
+        keyboard: Arc<KeyboardRemapperController>,
+        mouse: Arc<MouseRemapperController>,
+    ) -> Self {
+        Self { keyboard, mouse }
+    }
+
+    pub fn keyboard(&self) -> &Arc<KeyboardRemapperController> {
+        &self.keyboard
+    }
+
+    pub fn mouse(&self) -> &Arc<MouseRemapperController> {
+        &self.mouse
+    }
+}
+
+impl FeatureModule for RemapperModule {
+    fn descriptor(&self) -> ModuleDescriptor {
+        ModuleDescriptor {
+            id: MODULE_ID.to_string(),
+            i18n_namespace: MODULE_ID.to_string(),
+            fault_domain: FaultDomain::CoreHost,
+            activation_policy: ActivationPolicy::LazyOnCommand,
+            hotkeys: Vec::new(),
+            config_sections: vec![
+                ConfigSectionSpec {
+                    section_pointer: KEYBOARD_CONFIG_SECTION.to_string(),
+                    schema_version: 1,
+                    defaults: self.keyboard.get_settings_json(),
+                },
+                ConfigSectionSpec {
+                    section_pointer: MOUSE_CONFIG_SECTION.to_string(),
+                    schema_version: 1,
+                    defaults: self.mouse.get_settings_json(),
+                },
+            ],
+            compat_dimensions: vec![
+                CompatDimension::OsAndDesktopShell,
+                CompatDimension::HighRateInputAndFullscreenGuard,
+                CompatDimension::I18n16LocalesAndRtl,
+                CompatDimension::CrossArchAndPowerLifecycle,
+                CompatDimension::PortableAndAtomicPersistence,
+            ],
+        }
+    }
+
+    fn register_rpc(&self, router: &mut RpcRouter) -> Result<(), RpcRegistrationError> {
+        // ── keyboardRemapper.* ──
+        let kb = Arc::clone(&self.keyboard);
+        router.register_fn(MODULE_ID, "keyboardRemapper.getSettings", move |_req| {
+            Ok(kb.get_settings_json())
+        })?;
+
+        let kb = Arc::clone(&self.keyboard);
+        router.register_fn(MODULE_ID, "keyboardRemapper.updateSettings", move |req| {
+            Ok(kb.update_settings_json(&req.payload))
+        })?;
+
+        let kb = Arc::clone(&self.keyboard);
+        router.register_fn(MODULE_ID, "keyboardRemapper.applyPreset", move |req| {
+            let preset = req
+                .payload
+                .get("preset")
+                .or_else(|| req.payload.get("presetId"))
+                .and_then(Value::as_str)
+                .unwrap_or("arrows_ijkl");
+            Ok(kb.apply_preset(preset))
+        })?;
+
+        let kb = Arc::clone(&self.keyboard);
+        router.register_fn(
+            MODULE_ID,
+            "keyboardRemapper.testLaunchProgram",
+            move |req| {
+                let target = req.payload.get("program").unwrap_or(&req.payload);
+                Ok(kb.validate_program_launch(target))
+            },
+        )?;
+
+        router.register_fn(MODULE_ID, "keyboardRemapper.browseProgram", |_req| {
+            Ok(json!({
+                "success": true,
+                "cancelled": true,
+                "path": "",
+            }))
+        })?;
+
+        let kb = Arc::clone(&self.keyboard);
+        router.register_fn(MODULE_ID, "keyboardRemapper.resetState", move |_req| {
+            kb.reset_runtime_state();
+            Ok(json!({ "success": true }))
+        })?;
+
+        // ── mouseRemapper.* ──
+        let ms = Arc::clone(&self.mouse);
+        router.register_fn(MODULE_ID, "mouseRemapper.getSettings", move |_req| {
+            Ok(ms.get_settings_json())
+        })?;
+
+        let ms = Arc::clone(&self.mouse);
+        router.register_fn(MODULE_ID, "mouseRemapper.updateSettings", move |req| {
+            Ok(ms.update_settings_json(&req.payload))
+        })?;
+
+        let ms = Arc::clone(&self.mouse);
+        router.register_fn(MODULE_ID, "mouseRemapper.listDevices", move |_req| {
+            let devices = ms.enumerate_mouse_devices();
+            Ok(json!({
+                "success": true,
+                "devices": devices,
+            }))
+        })?;
+
+        let ms = Arc::clone(&self.mouse);
+        router.register_fn(MODULE_ID, "mouseRemapper.resetState", move |_req| {
+            ms.reset_runtime_state();
+            Ok(json!({ "success": true }))
+        })?;
+
+        Ok(())
+    }
+
+    fn on_activate(&self) -> Result<(), String> {
+        t3k_info!("[Remapper] 键鼠统一映射模块已按需激活 (FaultDomain::CoreHost, rlib 零 FFI)");
+        Ok(())
+    }
+
+    fn on_deactivate(&self) -> Result<(), String> {
+        self.keyboard.reset_runtime_state();
+        self.mouse.reset_runtime_state();
+        t3k_info!("[Remapper] 键鼠统一映射模块已优雅停用并复位按住键状态机");
+        Ok(())
+    }
+}

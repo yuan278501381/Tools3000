@@ -11,6 +11,8 @@
 //   4. 256 位兴趣位图 (Trigger Interest Mask) 供 C++ 钩子无锁快路径 <3ns 直通无关按键。
 // ─────────────────────────────────────────────────────────────────────────────
 
+#![allow(clippy::missing_safety_doc)]
+
 use std::collections::{HashMap, HashSet};
 use std::slice;
 
@@ -285,13 +287,11 @@ impl RemapperEngine {
         if !self.caps_layer_enabled {
             return false;
         }
-        if !fg_exe_lower.is_empty() {
-            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
-                if scope.caps_rules.values().any(|r| r.allow_in_fullscreen) {
+        if !fg_exe_lower.is_empty()
+            && let Some(scope) = self.app_scopes.get(fg_exe_lower)
+                && scope.caps_rules.values().any(|r| r.allow_in_fullscreen) {
                     return true;
                 }
-            }
-        }
         self.global_scope
             .caps_rules
             .values()
@@ -507,13 +507,11 @@ impl RemapperEngine {
     }
 
     fn lookup_key_rule(&self, fg_exe_lower: &str, vk: u32) -> Option<&SingleKeyRule> {
-        if !fg_exe_lower.is_empty() {
-            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
-                if let Some(r) = scope.key_rules.get(&vk) {
+        if !fg_exe_lower.is_empty()
+            && let Some(scope) = self.app_scopes.get(fg_exe_lower)
+                && let Some(r) = scope.key_rules.get(&vk) {
                     return (!self.fullscreen_suspended || r.allow_in_fullscreen).then_some(r);
                 }
-            }
-        }
         self.global_scope
             .key_rules
             .get(&vk)
@@ -527,14 +525,12 @@ impl RemapperEngine {
         vk: u32,
     ) -> Option<&RemapTarget> {
         let key = (mods & 0x0F, vk);
-        if !fg_exe_lower.is_empty() {
-            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
-                if let Some(entry) = scope.shortcut_rules.get(&key) {
+        if !fg_exe_lower.is_empty()
+            && let Some(scope) = self.app_scopes.get(fg_exe_lower)
+                && let Some(entry) = scope.shortcut_rules.get(&key) {
                     return (!self.fullscreen_suspended || entry.allow_in_fullscreen)
                         .then_some(&entry.target);
                 }
-            }
-        }
         self.global_scope
             .shortcut_rules
             .get(&key)
@@ -543,14 +539,12 @@ impl RemapperEngine {
     }
 
     fn lookup_caps_rule(&self, fg_exe_lower: &str, vk: u32) -> Option<&RemapTarget> {
-        if !fg_exe_lower.is_empty() {
-            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
-                if let Some(entry) = scope.caps_rules.get(&vk) {
+        if !fg_exe_lower.is_empty()
+            && let Some(scope) = self.app_scopes.get(fg_exe_lower)
+                && let Some(entry) = scope.caps_rules.get(&vk) {
                     return (!self.fullscreen_suspended || entry.allow_in_fullscreen)
                         .then_some(&entry.target);
                 }
-            }
-        }
         self.global_scope
             .caps_rules
             .get(&vk)
@@ -876,14 +870,13 @@ impl RemapperEngine {
             if is_modifier_vk(vk) {
                 return false;
             }
-            if is_down {
-                if let Some(target) = self.lookup_caps_rule(&fg_lower, vk).cloned() {
+            if is_down
+                && let Some(target) = self.lookup_caps_rule(&fg_lower, vk).cloned() {
                     self.caps_state = CapsLayerState::LayerActive;
                     // Caps 引导层保持修饰键正向透传（如 Caps+Shift+H -> Shift+Left 选字），严禁置位剥离标志
                     self.dispatch_target(vk, mods_mask, target, true, false, out);
                     return true;
                 }
-            }
             return false;
         }
 
@@ -893,14 +886,13 @@ impl RemapperEngine {
         }
 
         // 4. 快捷键映射 (Mods + Key -> Target)：优先于单键映射
-        if mods_mask != 0 && !is_modifier_vk(vk) {
-            if let Some(target) = self.lookup_shortcut_rule(&fg_lower, mods_mask, vk).cloned() {
+        if mods_mask != 0 && !is_modifier_vk(vk)
+            && let Some(target) = self.lookup_shortcut_rule(&fg_lower, mods_mask, vk).cloned() {
                 // 快捷键触发组合键/文本/程序均采用单次触发（防按住 Ctrl+Q 连关 20 个标签页）；
                 // 快捷键映射到单键（如 Ctrl+H -> Left）已消耗源修饰键，必须置位 strip_source_mods=true 防止串键！
                 self.dispatch_target(vk, mods_mask, target, false, true, out);
                 return true;
             }
-        }
 
         // 5. 单键映射 (Single Key -> Key / Combo / Program / Text / Disabled)
         if let Some(rule) = self.lookup_key_rule(&fg_lower, vk).cloned() {
@@ -962,7 +954,7 @@ fn is_os_protected_shortcut(mods_mask: u8, vk: u32) -> bool {
 fn normalize_exe(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"');
     let base = trimmed
-        .rsplit(|c| c == '\\' || c == '/')
+        .rsplit(['\\', '/'])
         .next()
         .unwrap_or(trimmed);
     base.to_ascii_lowercase()
@@ -1051,13 +1043,12 @@ pub unsafe extern "C" fn t3k_remap_get_trigger_bitmap(
     ptr: *const RemapperEngine,
     out_words: *mut u64,
 ) { unsafe {
-    if let Some(engine) = ptr.as_ref() {
-        if !out_words.is_null() {
+    if let Some(engine) = ptr.as_ref()
+        && !out_words.is_null() {
             let bits = engine.trigger_vk_bitmap();
             let dst = slice::from_raw_parts_mut(out_words, 4);
             dst.copy_from_slice(&bits);
         }
-    }
 }}
 
 #[unsafe(no_mangle)]
@@ -1090,14 +1081,13 @@ pub unsafe extern "C" fn t3k_remap_add_excluded_app(
     exe_utf8: *const u8,
     exe_len: usize,
 ) { unsafe {
-    if let Some(engine) = ptr.as_mut() {
-        if !exe_utf8.is_null() && exe_len > 0 {
+    if let Some(engine) = ptr.as_mut()
+        && !exe_utf8.is_null() && exe_len > 0 {
             let bytes = slice::from_raw_parts(exe_utf8, exe_len);
             if let Ok(s) = std::str::from_utf8(bytes) {
                 engine.add_excluded_app(s);
             }
         }
-    }
 }}
 
 #[unsafe(no_mangle)]
@@ -1117,14 +1107,13 @@ pub unsafe extern "C" fn t3k_remap_add_text(
     text_utf8: *const u8,
     text_len: usize,
 ) -> u32 { unsafe {
-    if let Some(engine) = ptr.as_mut() {
-        if !text_utf8.is_null() && text_len > 0 {
+    if let Some(engine) = ptr.as_mut()
+        && !text_utf8.is_null() && text_len > 0 {
             let bytes = slice::from_raw_parts(text_utf8, text_len);
             if let Ok(s) = std::str::from_utf8(bytes) {
                 return engine.add_text(s);
             }
         }
-    }
     u32::MAX
 }}
 
@@ -1135,8 +1124,8 @@ pub unsafe extern "C" fn t3k_remap_get_text(
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> u8 { unsafe {
-    if let Some(engine) = ptr.as_ref() {
-        if let Some(text) = engine.get_text(text_index) {
+    if let Some(engine) = ptr.as_ref()
+        && let Some(text) = engine.get_text(text_index) {
             if !out_ptr.is_null() {
                 *out_ptr = text.as_ptr();
             }
@@ -1145,7 +1134,6 @@ pub unsafe extern "C" fn t3k_remap_get_text(
             }
             return 1;
         }
-    }
     0
 }}
 

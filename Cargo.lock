@@ -6522,6 +6522,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3k-clipboard"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-extension-sdk",
+ "t3k-logging",
+ "t3k-system",
+ "tools3000_clipboard_rs",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "t3k-clipboard-ui-core"
 version = "1.7.25"
 dependencies = [
@@ -6631,6 +6644,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3k-keycast"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-extension-sdk",
+ "t3k-logging",
+ "t3k-system",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "t3k-logging"
 version = "1.7.25"
 dependencies = [
@@ -6647,6 +6672,20 @@ dependencies = [
  "serde_json",
  "t3k-logging",
  "t3k-system",
+]
+
+[[package]]
+name = "t3k-remapper"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-extension-sdk",
+ "t3k-hooks",
+ "t3k-logging",
+ "t3k-system",
+ "tools3000_kbd_remap_rs",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -6686,6 +6725,31 @@ dependencies = [
  "windows 0.101.0",
  "windows-registry 0.101.0",
  "windows-version 0.101.0",
+]
+
+[[package]]
+name = "t3k-text-expander"
+version = "1.7.25"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "t3k-extension-sdk",
+ "t3k-logging",
+ "t3k-lua",
+ "t3k-system",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "t3k-tray"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-extension-sdk",
+ "t3k-logging",
+ "windows 0.101.0",
 ]
 
 [[package]]
