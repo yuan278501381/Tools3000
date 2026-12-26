@@ -1,0 +1,592 @@
+//! `t3k-capture-pin` — Tools3000 纯 Rust 2024 桌面贴图系统（100% 零 OpenCV）。
+//!
+//! 涵盖能力：
+//! - 缩放/透明度/锚点策略 (`PinZoomPolicy`)、85% 超大外部贴图自适应 (`PinAutoFitPolicy`)、
+//!   多屏/负坐标边缘磁吸 (`PinSnapPolicy`)、`#472` 6 步 `28 * dpi_scale` 对角避让级联 (`PinSpawnCalculator`)、
+//!   安全文件命名 (`PinFileNamingPolicy`) 与 `#472`/`#473`/`#493` 焦点不跨进程抢焦 + `Esc` 1 下直关策略；
+//! - 纯 Rust 3x3 Sobel 梯度幅值 + 2D 积分图最优显著性折叠裁剪引擎 (`fold_saliency`)；
+//! - 纯 Rust `gif` crate 多帧动图解码与帧延迟调度（严格 **300 帧 / 64 MiB 内存硬保护上限**）；
+//! - 贴图实例池、`PinGroupManager` & `PinGridLayout` 不重叠网格排布、`PinRecycleBin` 有界后悔药、
+//!   `PinSessionStore` 原子持久化与多屏钳位、`PinMemoryGovernor` 热冷分级无损内存回收、
+//!   F3 查 `MarkupSidecarStore` 离线还原无水印可编辑图层与 `FeatureModule` 注册。
+
+pub mod constants;
+pub mod fold_saliency;
+pub mod gif_decoder;
+pub mod manager;
+pub mod policy;
+
+pub use fold_saliency::{
+    IntegralImage, PinFoldCropPlan, PinFoldSaliencyOptions, PinFoldSaliencyResult,
+    PinFoldThumbnailMode, PinFoldThumbnailPolicy, compute_smart_fold_crop_plan,
+    sobel_3x3_magnitude,
+};
+pub use gif_decoder::{
+    DecodedGifAnimation, GifDecodeLimits, GifPlaybackScheduler, PinGifDecoder,
+    normalize_gif_delay_ms,
+};
+pub use manager::{
+    CapturePinModule, ClosedPinSnapshot, CreatedPinInfo, GROUP_PALETTE_HEXES, LoadedPinSession,
+    PinAlignKind, PinGridItemInput, PinGroupCustomMeta, PinGroupManager, PinLosslessImageSlot,
+    PinManager, PinMemoryGovernor, PinRecycleBin, PinSessionDocument, PinSessionRecord,
+    PinSessionStore, PinWindow, compute_adaptive_pin_grid_tile_layout, make_solid_pin_image,
+};
+pub use policy::{
+    PinAutoFitPolicy, PinAutoFitResult, PinBorderStyle, PinCascadeTracker, PinDoubleClickAction,
+    PinEscapeAction, PinFileNamingPolicy, PinHistorySnapshot, PinHoverFocusInput,
+    PinMiddleClickAction, PinResolvedAnchor, PinSnapPolicy, PinSpawnCalculator, PinSpawnInput,
+    PinSpawnOrigin, PinToolbarTriggerMode, PinWheelAccumulator, PinZoomAnchorMode,
+    PinZoomAnchorSession, PinZoomPolicy, PinZoomStepResult, flip_image_axis,
+    has_exceeded_pin_drag_threshold, requires_pin_drag_start_threshold, resolve_pin_escape_action,
+    rotate_image_orthogonal, should_auto_focus_on_hover,
+};
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use gif::{Encoder as GifEncoder, Frame as GifFrame, Repeat};
+    use serde_json::json;
+    use t3k_capture_markup::{
+        MarkupColor, MarkupElement, MarkupRasterizer, MarkupSidecarStore, MarkupTool, PointI,
+    };
+    use t3k_config::ConfigStore;
+    use t3k_extension_sdk::{FaultDomain, ModuleRegistry, RpcRequest};
+    use t3k_graphics::{ImageBuf, PixelFormat, RectI};
+
+    use super::*;
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        static SEQ: AtomicUsize = AtomicUsize::new(1);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("t3k_pin_test_{tag}_{ts}_{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn build_synthetic_gif(w: u16, h: u16, frame_count: usize, delay_cs: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let palette = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+            let mut enc = GifEncoder::new(&mut out, w, h, &palette).unwrap();
+            enc.set_repeat(Repeat::Infinite).unwrap();
+            for i in 0..frame_count {
+                let color_idx = (i % 4) as u8;
+                let pixels = vec![color_idx; (w as usize) * (h as usize)];
+                let mut frame = GifFrame::from_indexed_pixels(w, h, pixels, None);
+                frame.delay = delay_cs;
+                enc.write_frame(&frame).unwrap();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn issue_472_473_493_focus_guard_esc_close_autofit_snap_and_6_step_cascade() {
+        // 1. #472/#473/#493 焦点安全：悬停切焦仅 fg_tid == self_tid 放行，绝不跨进程抢焦
+        assert!(should_auto_focus_on_hover(&PinHoverFocusInput {
+            is_window_focused: false,
+            is_click_through: false,
+            is_overlay_visible: false,
+            is_transient_popup_open: false,
+            fg_tid: 4200,
+            self_tid: 4200,
+        }));
+        assert!(!should_auto_focus_on_hover(&PinHoverFocusInput {
+            is_window_focused: false,
+            is_click_through: false,
+            is_overlay_visible: false,
+            is_transient_popup_open: false,
+            fg_tid: 9999,
+            self_tid: 4200,
+        }));
+        assert!(!should_auto_focus_on_hover(&PinHoverFocusInput {
+            is_window_focused: false,
+            is_click_through: true,
+            is_overlay_visible: false,
+            is_transient_popup_open: false,
+            fg_tid: 4200,
+            self_tid: 4200,
+        }));
+
+        // 2. Click 模式常规浮条绝不拦 Esc，无模态选区/选字态时 1 下 Esc 直关
+        assert_eq!(
+            resolve_pin_escape_action(false, false, true),
+            PinEscapeAction::ClosePin
+        );
+        assert_eq!(
+            resolve_pin_escape_action(true, true, true),
+            PinEscapeAction::ClearTextSelection
+        );
+        assert_eq!(
+            resolve_pin_escape_action(false, true, true),
+            PinEscapeAction::ExitTextSelectionMode
+        );
+
+        // 3. #493 自动适配：原地区域截图严守 1:1；超 85% 工作区外部贴图等比适配
+        let in_place = PinAutoFitPolicy::compute_initial_scale(
+            3840,
+            2160,
+            1920,
+            1040,
+            1.5,
+            PinSpawnOrigin::RegionCaptureInPlace,
+            true,
+        );
+        assert!(!in_place.fitted);
+        assert_eq!(in_place.scale, 1.0);
+
+        let external = PinAutoFitPolicy::compute_initial_scale(
+            3840,
+            2160,
+            1920,
+            1040,
+            1.0,
+            PinSpawnOrigin::ClipboardImage,
+            true,
+        );
+        assert!(external.fitted);
+        assert!(external.target_width <= 1632 && external.target_height <= 884);
+
+        // 4. #472 历史剪贴板 hideOnPin=false 连续贴图 6 步 28 * dpi_scale 对角避让级联
+        let work = RectI::new(-1920, 0, 0, 1040); // 多屏负坐标副屏验证
+        let avoid_clipboard = RectI::new(-1880, 100, -1480, 760);
+        let dpi = 1.5f32;
+        let expected_step = (28.0 * dpi as f64).round() as i32; // 42px
+        let mut tracker = PinCascadeTracker::default();
+        let mut origins = Vec::new();
+        for i in 0..7u64 {
+            let slot = tracker.next_slot(1000 + i * 300);
+            let pt = PinSpawnCalculator::compute_cascaded_origin(
+                320,
+                220,
+                work,
+                Some(avoid_clipboard),
+                slot,
+                dpi,
+            );
+            // 严格位于剪贴板窗口右侧安全净空区，绝不覆盖 avoid_clipboard
+            assert!(pt.x >= avoid_clipboard.right);
+            origins.push((slot, pt));
+        }
+        assert_eq!(origins[0].0, 0);
+        assert_eq!(origins[5].0, 5);
+        assert_eq!(origins[6].0, 0); // 第 7 次满 6 步循环归零
+        assert_eq!(origins[1].1.x - origins[0].1.x, expected_step);
+        assert_eq!(origins[1].1.y - origins[0].1.y, expected_step);
+
+        // 5. 多屏负坐标边缘磁吸 + Alt 临时禁用磁吸
+        let snap_px = PinSnapPolicy::compute_magnetic_snap_distance_px(6, 1.5, false);
+        assert_eq!(snap_px, 9);
+        assert_eq!(PinSnapPolicy::compute_magnetic_snap_distance_px(6, 1.5, true), 0);
+        let snapped = PinSnapPolicy::apply_magnetic_snap(
+            PointI::new(-1914, 5),
+            300,
+            200,
+            work,
+            &[],
+            snap_px,
+        );
+        assert_eq!(snapped, PointI::new(-1920, 0));
+
+        // 6. 缩放 100% 磁吸与 Alt ±1% 精细缩放 + 命名安全清洗
+        let snap100 = PinZoomPolicy::compute_wheel_zoom_target(0.95, 120, false, 800, 600);
+        assert!(snap100.snapped_to_100);
+        assert_eq!(snap100.target_scale, 1.0);
+        let fine = PinZoomPolicy::compute_wheel_zoom_target(1.0, 120, true, 800, 600);
+        assert!((fine.target_scale - 1.01).abs() < 1e-6);
+        assert_eq!(PinFileNamingPolicy::sanitize_note_for_filename("CON"), "CON_");
+        assert_eq!(
+            PinFileNamingPolicy::sanitize_note_for_filename("设计稿:v2/终版?.png"),
+            "设计稿_v2_终版_.png"
+        );
+    }
+
+    #[test]
+    fn pure_rust_sobel_and_integral_saliency_fold_crop_without_opencv() {
+        // 1. 极端纵长图（200 x 900），仅在 y=560..660 放高对比度内容带，其余为纯白留白
+        let mut tall =
+            ImageBuf::filled_bgra(200, 900, PixelFormat::Bgra8Straight, [250, 250, 250, 255])
+                .unwrap();
+        for y in 560..660u32 {
+            let row = tall.row_mut(y);
+            for x in 20..180u32 {
+                let o = (x as usize) * 4;
+                if ((x + y) & 3) == 0 {
+                    row[o..o + 4].copy_from_slice(&[30, 40, 230, 255]);
+                } else {
+                    row[o..o + 4].copy_from_slice(&[20, 20, 20, 255]);
+                }
+            }
+        }
+        let res = compute_smart_fold_crop_plan(&tall, &PinFoldSaliencyOptions::default());
+        assert!(res.used_saliency_band);
+        assert_eq!(res.plan.src_rect.width(), 200);
+        // 最优显著性窗口应精准包住 y=560..660 的内容带
+        assert!(res.plan.src_rect.top <= 565 && res.plan.src_rect.bottom >= 655);
+
+        // 2. 常规纵横比大留白图（300 x 300，仅中心 80x80 为高对比图形）-> 自动收紧留白 + 15% 呼吸边距
+        let mut sparse =
+            ImageBuf::filled_bgra(300, 300, PixelFormat::Bgra8Straight, [255, 255, 255, 255])
+                .unwrap();
+        for y in 110..190u32 {
+            let row = sparse.row_mut(y);
+            for x in 110..190u32 {
+                let o = (x as usize) * 4;
+                row[o..o + 4].copy_from_slice(&[220, 50, 30, 255]);
+            }
+        }
+        let res_sparse = compute_smart_fold_crop_plan(&sparse, &PinFoldSaliencyOptions::default());
+        assert!(res_sparse.tightened_uniform_margins);
+        assert!(res_sparse.plan.src_rect.width() < 300 && res_sparse.plan.src_rect.height() < 300);
+        assert!(res_sparse.plan.src_rect.left <= 110 && res_sparse.plan.src_rect.right >= 190);
+
+        // 3. 常规全画面照片（高纹理铺满）-> 反过度裁切护栏：100% 完整原图零裁切
+        let mut full_photo = ImageBuf::new_zeroed(240, 180, PixelFormat::Bgra8Straight).unwrap();
+        for y in 0..180u32 {
+            let row = full_photo.row_mut(y);
+            for x in 0..240u32 {
+                let o = (x as usize) * 4;
+                row[o] = ((x * 7 + y * 3) % 256) as u8;
+                row[o + 1] = ((x * 5 + y * 11) % 256) as u8;
+                row[o + 2] = ((x * 13 + y * 2) % 256) as u8;
+                row[o + 3] = 255;
+            }
+        }
+        let res_full = compute_smart_fold_crop_plan(&full_photo, &PinFoldSaliencyOptions::default());
+        assert!(!res_full.tightened_uniform_margins);
+        assert_eq!(res_full.plan.src_rect, RectI::new(0, 0, 240, 180));
+    }
+
+    #[test]
+    fn gif_decoder_enforces_300_frames_and_64mib_hard_limits_and_schedules_delays() {
+        // 1. 超过 300 帧的动图必须被严格截断在 300 帧
+        let gif_320 = build_synthetic_gif(16, 16, 320, 5);
+        assert!(PinGifDecoder::is_animated_gif_bytes(&gif_320));
+        let decoded = PinGifDecoder::decode_bytes(&gif_320).unwrap();
+        assert!(decoded.is_valid());
+        assert_eq!(decoded.frame_count(), constants::GIF_MAX_FRAMES);
+        assert!(decoded.truncated_by_frame_limit);
+        assert!(decoded.total_pixel_bytes <= constants::GIF_MAX_TOTAL_PIXEL_BYTES);
+        assert_eq!(decoded.delays_ms[0], 50); // 5 * 10ms = 50ms
+
+        // 2. 畸形超低延迟 (< 20ms -> 兜底 100ms) + 紧内存上限硬拦截验证（模拟 64 MiB 红线触发）
+        let gif_fast = build_synthetic_gif(64, 64, 20, 0);
+        let tight_limits = GifDecodeLimits {
+            max_frames: 300,
+            max_working_dim: 4096,
+            max_single_dim: 2048,
+            // 每帧 64*64*4 = 16384 字节，设预算 50000 字节 -> 最多只允许解 3 帧
+            max_total_pixel_bytes: 50_000,
+        };
+        let bounded = PinGifDecoder::decode_bytes_with_limits(&gif_fast, tight_limits).unwrap();
+        assert!(bounded.truncated_by_memory_limit);
+        assert_eq!(bounded.frame_count(), 3);
+        assert!(bounded.total_pixel_bytes <= tight_limits.max_total_pixel_bytes);
+        assert_eq!(bounded.delays_ms[0], 100); // 0ms 兜底 100ms
+
+        // 3. 播放调度器推进与暂停验证
+        let mut sched = GifPlaybackScheduler::from_animation(&bounded);
+        assert_eq!(sched.current_frame(), 0);
+        assert!(!sched.advance(50));
+        assert!(sched.advance(60));
+        assert_eq!(sched.current_frame(), 1);
+        sched.set_playing(false);
+        assert!(!sched.advance(500));
+        assert_eq!(sched.current_frame(), 1);
+    }
+
+    #[test]
+    fn pin_manager_groups_grid_recycle_bin_session_memory_governor_sidecar_and_rpc() {
+        let dir = unique_temp_dir("pin_mgr");
+        let sidecar_dir = dir.join("sidecars");
+        let session_dir = dir.join("session");
+        let cfg = Arc::new(ConfigStore::new());
+        let sidecar_store = Arc::new(MarkupSidecarStore::new(sidecar_dir, Arc::clone(&cfg)));
+
+        // 准备一张带标注并保存了 Sidecar 的截图，用于验证 F3 离线无水印可编辑图层还原
+        let clean_base = make_solid_pin_image(120, 80, [230, 230, 230, 255]).unwrap();
+        let mut elem = MarkupElement::new(1, MarkupTool::Rectangle);
+        elem.start_pt = PointI::new(10, 10);
+        elem.end_pt = PointI::new(60, 50);
+        elem.color = MarkupColor::RED;
+        let rendered = MarkupRasterizer::composite(&clean_base, &[elem.clone()]).unwrap();
+        assert!(
+            sidecar_store
+                .save_sidecar(&rendered, &clean_base, &[elem])
+                .unwrap()
+                .saved
+        );
+
+        let mut mgr = PinManager::new(Some(Arc::clone(&sidecar_store)));
+        // Tight memory governor budget (40 KB) to verify hot->cold compression
+        mgr.memory_governor = PinMemoryGovernor::with_budget(40_000);
+
+        let info1 = mgr.create_pin_from_image(PointI::new(100, 100), rendered);
+        assert!(info1.restored_from_sidecar);
+        assert_eq!(info1.restored_markup_count, 1);
+
+        let img2 = make_solid_pin_image(120, 80, [40, 140, 220, 255]).unwrap();
+        let info2 = mgr.create_pin_from_image(PointI::new(260, 120), img2);
+        assert!(!info2.restored_from_sidecar);
+
+        // 热/冷内存分级回收验证：总热内存超 40KB，旧贴图已自动无损降冷压缩
+        let cold_cnt = mgr.pins().iter().filter(|p| p.image_slot.is_cold()).count();
+        assert!(cold_cnt >= 1);
+
+        // 分组、过滤、不重叠网格排布验证
+        assert!(mgr.assign_group(info1.pin_id, 1));
+        assert!(mgr.assign_group(info2.pin_id, 2));
+        assert_eq!(mgr.set_group_filter(1), 1);
+        assert_eq!(mgr.set_group_filter(constants::PIN_FILTER_ALL_GROUPS), 2);
+
+        let wa = RectI::new(0, 0, 1920, 1040);
+        assert_eq!(mgr.arrange_visible_grid(wa, 1.0, false), 2);
+        let r0 = mgr.pins()[0].rect;
+        let r1 = mgr.pins()[1].rect;
+        assert!(!r0.intersects(r1));
+        assert!(wa.contains_rect(r0) && wa.contains_rect(r1));
+
+        // 原子会话持久化与多屏断连安全钳位验证
+        let session_store = PinSessionStore::new(session_dir.clone());
+        assert_eq!(session_store.save_session(mgr.pins(), &mgr.groups).unwrap(), 2);
+        let loaded_session = session_store
+            .load_session(&[RectI::new(0, 0, 1280, 720)], RectI::new(0, 0, 1280, 720))
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded_session.items.len(), 2);
+
+        // 关闭入回收站 + 后悔药完整恢复（保留标注与分组）
+        assert!(mgr.close_pin(info1.pin_id));
+        assert_eq!(mgr.pins().len(), 1);
+        assert_eq!(mgr.recycle_bin.count(), 1);
+        let restored_id = mgr.restore_last_closed().unwrap().unwrap();
+        assert_eq!(mgr.pins().len(), 2);
+        let restored_pin = mgr.get_pin(restored_id).unwrap();
+        assert_eq!(restored_pin.group_id, 1);
+        assert_eq!(restored_pin.markup_elements.len(), 1);
+
+        // FeatureModule 注册与核心 RPC 调度验证
+        let shared_mgr = Arc::new(Mutex::new(mgr));
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(CapturePinModule::new(Arc::clone(&shared_mgr))))
+            .unwrap();
+        assert_eq!(
+            reg.descriptors_in_domain(FaultDomain::CoreHost)[0].id,
+            "capture_pin"
+        );
+
+        let list_resp = reg.dispatch_rpc(&RpcRequest {
+            method: "pin.list".to_string(),
+            trace_id: "pin-1".to_string(),
+            payload: json!({}),
+        });
+        assert!(list_resp.ok);
+        assert_eq!(list_resp.data.unwrap()["total"], 2);
+
+        let close_all_resp = reg.dispatch_rpc(&RpcRequest {
+            method: "pin.closeAll".to_string(),
+            trace_id: "pin-2".to_string(),
+            payload: json!({}),
+        });
+        assert!(close_all_resp.ok);
+        assert_eq!(close_all_resp.data.unwrap()["closedCount"], 2);
+
+        let restore_resp = reg.dispatch_rpc(&RpcRequest {
+            method: "pin.restoreLastClosed".to_string(),
+            trace_id: "pin-3".to_string(),
+            payload: json!({}),
+        });
+        assert!(restore_resp.ok);
+        assert!(restore_resp.data.unwrap()["restoredPinId"].is_u64());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pin_zoom_wheel_accumulator_anchor_session_opacity_and_hud_adaptation() {
+        // 1. 精密触控板亚刻度累积（满 60 吐出 120）与反向自动清零
+        let mut acc = PinWheelAccumulator::default();
+        assert_eq!(acc.consume(30, 1000, true), 0);
+        assert_eq!(acc.consume(30, 1050, true), 120);
+        assert_eq!(acc.consume(40, 1100, true), 0);
+        assert_eq!(acc.consume(-60, 1120, true), -120);
+
+        // 2. 400ms 锚点会话复用消除连续 1% 微调漂移
+        let mut session = PinZoomAnchorSession::default();
+        let rect = RectI::new(100, 100, 500, 400);
+        let a1 = session.resolve(rect, Some((200.0, 200.0)), 1000, PinZoomAnchorMode::Cursor);
+        assert!(!a1.reused_session);
+        session.record_applied_rect(rect);
+        let a2 = session.resolve(rect, Some((201.0, 200.5)), 1100, PinZoomAnchorMode::Cursor);
+        assert!(a2.reused_session);
+        assert!((a2.rel_x - a1.rel_x).abs() < 1e-9);
+
+        // 3. 精细透明度调节（5% vs Alt 1%）与窄窗口 HUD 防溢出降级
+        assert!((PinZoomPolicy::compute_wheel_opacity_target(1.0, -120, false) - 0.95).abs() < 1e-5);
+        assert!((PinZoomPolicy::compute_wheel_opacity_target(1.0, -120, true) - 0.99).abs() < 1e-5);
+        let full_hud = PinZoomPolicy::format_zoom_hud_text(1.25, 400, 200, true, 300.0, 1.0, "Fine");
+        assert!(full_hud.contains("Fine") && full_hud.contains("500x250"));
+        let narrow_hud = PinZoomPolicy::format_zoom_hud_text(1.25, 400, 200, true, 70.0, 1.0, "Fine");
+        assert_eq!(narrow_hud, "125%");
+    }
+
+    #[test]
+    fn pin_fold_saliency_wide_banner_corner_fallback_and_unfold_zero_drift() {
+        // 1. 极端宽条图（600 x 120），显著内容带位于右侧 x=420..540
+        let mut wide =
+            ImageBuf::filled_bgra(600, 120, PixelFormat::Bgra8Straight, [245, 245, 245, 255])
+                .unwrap();
+        for y in 15..105u32 {
+            let row = wide.row_mut(y);
+            for x in 420..540u32 {
+                let o = (x as usize) * 4;
+                if ((x + y) & 3) == 0 {
+                    row[o..o + 4].copy_from_slice(&[20, 30, 220, 255]);
+                } else {
+                    row[o..o + 4].copy_from_slice(&[30, 30, 30, 255]);
+                }
+            }
+        }
+        let res = compute_smart_fold_crop_plan(&wide, &PinFoldSaliencyOptions::default());
+        assert!(res.used_saliency_band);
+        assert_eq!(res.plan.src_rect.height(), 120);
+        assert!(res.plan.src_rect.left <= 430 && res.plan.src_rect.right >= 530);
+
+        // 2. Corner 模式空透明角兜底：前景仅在右下角 (200..260, 200..260)，应自动贴合前景区
+        let corner_plan = PinFoldThumbnailPolicy::compute_corner_crop_plan(
+            300,
+            300,
+            1.0,
+            56,
+            None,
+            false,
+            Some(RectI::new(200, 200, 260, 260)),
+        );
+        assert!(corner_plan.src_rect.left >= 180 && corner_plan.src_rect.top >= 180);
+
+        // 3. 折叠未移动展开零漂移恢复原位；拖动后按新缩略图中心展开并钳制工作区
+        let wa = RectI::new(0, 0, 1920, 1040);
+        let saved = RectI::new(300, 200, 700, 500);
+        let fold_rc = RectI::new(460, 310, 540, 370);
+        let unfold_same =
+            PinFoldThumbnailPolicy::compute_unfold_window_rect(fold_rc, saved, false, (400, 300), wa);
+        assert_eq!(unfold_same, saved);
+        let moved_fold = RectI::new(1840, 960, 1920, 1020);
+        let unfold_moved = PinFoldThumbnailPolicy::compute_unfold_window_rect(
+            moved_fold,
+            saved,
+            true,
+            (400, 300),
+            wa,
+        );
+        assert!(wa.contains_rect(unfold_moved));
+    }
+
+    #[test]
+    fn gif_decoder_disposal_semantics_and_malformed_header_rejection() {
+        // 1. 非法签名直接报错不 panic
+        assert!(PinGifDecoder::decode_bytes(b"NOT_A_GIF").is_err());
+
+        // 2. 验证 DisposalMethod::Background 恢复透明像素（帧 0 填红并设 Background，帧 1 仅改局部 (2,2)）
+        let mut bytes = Vec::new();
+        {
+            let palette = [255, 0, 0, 0, 255, 0, 0, 0, 0, 255, 255, 255];
+            let mut enc = GifEncoder::new(&mut bytes, 8, 8, &palette).unwrap();
+            let mut f0 = GifFrame::from_indexed_pixels(8, 8, vec![0u8; 64], None);
+            f0.dispose = gif::DisposalMethod::Background;
+            f0.delay = 5;
+            enc.write_frame(&f0).unwrap();
+
+            let mut f1 = GifFrame::from_indexed_pixels(2, 2, vec![1u8; 4], None);
+            f1.left = 2;
+            f1.top = 2;
+            f1.dispose = gif::DisposalMethod::Keep;
+            f1.delay = 5;
+            enc.write_frame(&f1).unwrap();
+        }
+        let anim = PinGifDecoder::decode_bytes(&bytes).unwrap();
+        assert_eq!(anim.frame_count(), 2);
+        // 帧 0 (0,0) 为纯红不透明 (BGRA=[0,0,255,255])
+        assert_eq!(&anim.frames[0].row(0)[0..4], &[0, 0, 255, 255]);
+        // 帧 1 因帧 0 Background 清除，(0,0) 变为全透明 (A=0)，局部 (2,2) 为纯绿
+        assert_eq!(anim.frames[1].row(0)[3], 0);
+        assert_eq!(&anim.frames[1].row(2)[2 * 4..2 * 4 + 4], &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn pin_recycle_bin_limits_multimonitor_clamp_rotate_flip_and_alignment() {
+        // 1. 安全文件名路径穿越拦截 + 拔除副屏后的坐标钳位
+        assert!(PinSessionStore::is_safe_media_file_name("pin_12_v1.png"));
+        assert!(!PinSessionStore::is_safe_media_file_name("../pin_12_v1.png"));
+        assert!(!PinSessionStore::is_safe_media_file_name("evil.exe"));
+
+        let primary = RectI::new(0, 0, 1920, 1040);
+        let orphan_rect = RectI::new(-1600, 100, -1200, 400);
+        let clamped =
+            PinSessionStore::clamp_rect_to_available_monitors(orphan_rect, &[primary], primary);
+        assert!(primary.contains_rect(clamped));
+
+        // 2. 回收站有界字节上限 FIFO 淘汰验证
+        let mut bin = PinRecycleBin::new(10, 1200);
+        for i in 0..4 {
+            bin.push(ClosedPinSnapshot {
+                compressed_image_png: vec![i as u8; 300],
+                compressed_clean_base_png: Vec::new(),
+                markup_elements: Vec::new(),
+                source_text: String::new(),
+                note: format!("n{i}"),
+                gif_path: None,
+                rect: RectI::new(0, 0, 50, 50),
+                orig_width: 50,
+                orig_height: 50,
+                scale: 1.0,
+                opacity: 1.0,
+                card_corner_radius: 0.0,
+                inverted: false,
+                grayscale: false,
+                show_shadow: true,
+                show_border: true,
+                group_id: 0,
+            });
+        }
+        assert!(bin.total_bytes() <= 1200);
+        assert_eq!(bin.pop_latest().unwrap().note, "n3");
+
+        // 3. 正交旋转 90 度 + 水平翻转 + 分组对齐验证
+        let mut img = ImageBuf::new_zeroed(4, 2, PixelFormat::Bgra8Straight).unwrap();
+        img.row_mut(0)[0..4].copy_from_slice(&[10, 20, 30, 255]); // 左上角标记像素
+        let mut pin = PinWindow::new_image(1, PointI::new(120, 80), img, 1);
+        pin.rotate(90).unwrap();
+        assert_eq!((pin.orig_width, pin.orig_height), (2, 4));
+        // 顺时针旋转 90° 后原 (0,0) 落至新右上角 (1,0)
+        assert_eq!(
+            &pin.image_slot.materialize_hot().unwrap().row(0)[4..8],
+            &[10, 20, 30, 255]
+        );
+        pin.flip(true).unwrap();
+        // 水平翻转后从 (1,0) 回到 (0,0)
+        assert_eq!(
+            &pin.image_slot.materialize_hot().unwrap().row(0)[0..4],
+            &[10, 20, 30, 255]
+        );
+
+        let mut p2 = PinWindow::new_image(
+            2,
+            PointI::new(340, 210),
+            make_solid_pin_image(40, 40, [1, 2, 3, 255]).unwrap(),
+            2,
+        );
+        p2.visible = true;
+        let mut list = vec![pin, p2];
+        PinGroupManager::align_visible_pins(&mut list, PinAlignKind::Left);
+        assert_eq!(list[0].rect.left, list[1].rect.left);
+    }
+}

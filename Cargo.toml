@@ -30,6 +30,8 @@ members = [
     "crates/t3k-capture-scroll",
     "crates/t3k-overlays",
     "crates/t3k-capture-grab",
+    "crates/t3k-capture-markup",
+    "crates/t3k-capture-pin",
     "src/cli",
     "src/window_kit",
     "src/viewer",

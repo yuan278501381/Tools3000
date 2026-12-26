@@ -1,0 +1,30 @@
+[package]
+name = "t3k-capture-pin"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 纯 Rust 2024 桌面贴图系统（缩放/自适应/磁吸/焦点安全/6步级联策略、纯 Rust Sobel+积分图显著性折叠、300帧/64MiB GIF 解码与分组/回收站/会话/热冷内存治理，零 OpenCV）"
+
+[lib]
+name = "t3k_capture_pin"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-capture-markup = { path = "../t3k-capture-markup" }
+t3k-config = { path = "../t3k-config" }
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-graphics = { path = "../t3k-graphics" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+gif = "0.13"
+png = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

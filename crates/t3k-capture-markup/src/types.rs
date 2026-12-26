@@ -1,0 +1,1082 @@
+//! 截图矢量标注核心领域模型、图元几何与完整 Undo/Redo 命令栈。
+//!
+//! 严格零 OpenCV、零 Emoji，所有结构支持 `serde` 无损往返序列化（用于 `#464` Sidecar 持久化）。
+
+use serde::{Deserialize, Serialize};
+use t3k_graphics::{ColorF, RectI};
+
+use crate::constants::{DEFAULT_TEXT_LOGICAL_FONT_SIZE, MAX_UNDO_HISTORY_DEPTH};
+
+/// 整数像素二维坐标点（用于矢量标注控制点与轨迹点，兼容负坐标扩展画布）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PointI {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl PointI {
+    #[inline]
+    pub const fn new(x: i32, y: i32) -> Self {
+        Self { x, y }
+    }
+
+    #[inline]
+    pub const fn offset(self, dx: i32, dy: i32) -> Self {
+        Self {
+            x: self.x.saturating_add(dx),
+            y: self.y.saturating_add(dy),
+        }
+    }
+}
+
+/// 标注工具完整枚举（覆盖全部矢量图形、隐私打码、文字/曲面文字、智能消除与原位改字）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkupTool {
+    Rectangle,
+    RoundedRectangle,
+    Ellipse,
+    Line,
+    Arrow,
+    CurvedArrow,
+    DashedLine,
+    Pen,
+    Highlight,
+    Number,
+    Spotlight,
+    Mosaic,
+    Blur,
+    Text,
+    CurvedText,
+    Inpaint,
+    TextReplace,
+    Magnifier,
+    Watermark,
+    Eraser,
+}
+
+/// 截图标注工具参数隔离族（杜绝跨工具族颜色与线宽互串）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkupToolFamily {
+    /// 矩形/圆角矩形/椭圆/直线/虚线/箭头/曲线箭头/画笔/序号/聚光灯/水印。
+    ShapeLine,
+    /// 智能划词荧光笔/波浪线/下划线/矩形高亮。
+    Highlight,
+    /// 马赛克/高斯模糊/智能消除/橡皮擦。
+    PrivacyBrush,
+    /// 普通文字/曲面文字/原位改字。
+    Text,
+    /// 局部放大镜。
+    Magnifier,
+}
+
+impl MarkupTool {
+    /// 解析该工具所属的参数隔离族。
+    #[inline]
+    pub const fn family(self) -> MarkupToolFamily {
+        match self {
+            Self::Highlight => MarkupToolFamily::Highlight,
+            Self::Mosaic | Self::Blur | Self::Inpaint | Self::Eraser => {
+                MarkupToolFamily::PrivacyBrush
+            }
+            Self::Text | Self::CurvedText | Self::TextReplace => MarkupToolFamily::Text,
+            Self::Magnifier => MarkupToolFamily::Magnifier,
+            _ => MarkupToolFamily::ShapeLine,
+        }
+    }
+
+    /// 是否支持 `#551` 独立工具填充风格槽位（矩形族 / 椭圆 / 序号）。
+    #[inline]
+    pub const fn has_independent_fill_slot(self) -> bool {
+        matches!(
+            self,
+            Self::Rectangle | Self::RoundedRectangle | Self::Ellipse | Self::Number
+        )
+    }
+}
+
+/// 线条样式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineStyle {
+    #[default]
+    Solid = 0,
+    Dashed = 1,
+    Dotted = 2,
+    DashDot = 3,
+    Wavy = 4,
+}
+
+impl LineStyle {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Dashed,
+            2 => Self::Dotted,
+            3 => Self::DashDot,
+            4 => Self::Wavy,
+            _ => Self::Solid,
+        }
+    }
+}
+
+/// 箭头样式（8 种经典/现代/流线/锥形箭头）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrowStyle {
+    Standard = 0,
+    Thin = 1,
+    #[default]
+    Tech = 2,
+    DoubleEnded = 3,
+    SweepFade = 4,
+    CubicRibbon = 5,
+    HollowTapered = 6,
+    SolidTapered = 7,
+}
+
+impl ArrowStyle {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Standard,
+            1 => Self::Thin,
+            3 => Self::DoubleEnded,
+            4 => Self::SweepFade,
+            5 => Self::CubicRibbon,
+            6 => Self::HollowTapered,
+            7 => Self::SolidTapered,
+            _ => Self::Tech,
+        }
+    }
+
+    #[inline]
+    pub const fn is_tapered(self) -> bool {
+        matches!(self, Self::HollowTapered | Self::SolidTapered)
+    }
+}
+
+/// 线条起点/终点独立端点样式（10 种端点系统）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineCapStyle {
+    #[default]
+    None = 0,
+    OpenArrow = 1,
+    SolidTriangle = 2,
+    HollowTriangle = 3,
+    StealthArrow = 4,
+    SolidCircle = 5,
+    HollowCircle = 6,
+    SolidDiamond = 7,
+    HollowDiamond = 8,
+    BarStop = 9,
+}
+
+impl LineCapStyle {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::OpenArrow,
+            2 => Self::SolidTriangle,
+            3 => Self::HollowTriangle,
+            4 => Self::StealthArrow,
+            5 => Self::SolidCircle,
+            6 => Self::HollowCircle,
+            7 => Self::SolidDiamond,
+            8 => Self::HollowDiamond,
+            9 => Self::BarStop,
+            _ => Self::None,
+        }
+    }
+}
+
+/// 文字多行水平对齐方式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    #[default]
+    Left = 0,
+    Center = 1,
+    Right = 2,
+}
+
+impl TextAlign {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Center,
+            2 => Self::Right,
+            _ => Self::Left,
+        }
+    }
+}
+
+/// 文字工具四通道独立配色目标。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextColorTarget {
+    #[default]
+    Text = 0,
+    Outline = 1,
+    BoxBorder = 2,
+    BoxFill = 3,
+}
+
+/// 智能文字批注子模式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextMarkupMode {
+    #[default]
+    Highlight = 0,
+    WavyUnderline = 1,
+    StraightUnderline = 2,
+    RectRegion = 3,
+}
+
+impl TextMarkupMode {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::WavyUnderline,
+            2 => Self::StraightUnderline,
+            3 => Self::RectRegion,
+            _ => Self::Highlight,
+        }
+    }
+}
+
+/// 序号标号形状。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NumberBadgeShape {
+    #[default]
+    Circle = 0,
+    RoundedSquare = 1,
+}
+
+impl NumberBadgeShape {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::RoundedSquare,
+            _ => Self::Circle,
+        }
+    }
+}
+
+/// 序号编号制式（阿拉伯数字 / 大小写字母 / 罗马数字 / 中文数字）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NumberFormat {
+    #[default]
+    Arabic = 0,
+    UpperAlpha = 1,
+    LowerAlpha = 2,
+    Roman = 3,
+    Chinese = 4,
+}
+
+impl NumberFormat {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::UpperAlpha,
+            2 => Self::LowerAlpha,
+            3 => Self::Roman,
+            4 => Self::Chinese,
+            _ => Self::Arabic,
+        }
+    }
+
+    /// 格式化序号值（1-based）为展示文本。
+    pub fn format_value(self, value: i32) -> String {
+        let n = value.max(1);
+        match self {
+            Self::Arabic => n.to_string(),
+            Self::UpperAlpha => format_alpha(n, b'A'),
+            Self::LowerAlpha => format_alpha(n, b'a'),
+            Self::Roman => format_roman(n),
+            Self::Chinese => format_chinese(n),
+        }
+    }
+}
+
+fn format_alpha(mut n: i32, base: u8) -> String {
+    let mut chars = Vec::new();
+    while n > 0 {
+        n -= 1;
+        chars.push((base + (n % 26) as u8) as char);
+        n /= 26;
+    }
+    chars.reverse();
+    chars.into_iter().collect()
+}
+
+fn format_roman(mut n: i32) -> String {
+    const TABLE: &[(i32, &str)] = &[
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut out = String::new();
+    for &(val, sym) in TABLE {
+        while n >= val {
+            out.push_str(sym);
+            n -= val;
+        }
+    }
+    out
+}
+
+fn format_chinese(n: i32) -> String {
+    const DIGITS: &[&str] = &["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    if n < 10 {
+        return DIGITS[n as usize].to_string();
+    }
+    if n < 20 {
+        return if n == 10 {
+            "十".to_string()
+        } else {
+            format!("十{}", DIGITS[(n - 10) as usize])
+        };
+    }
+    if n < 100 {
+        let tens = (n / 10) as usize;
+        let ones = (n % 10) as usize;
+        return if ones == 0 {
+            format!("{}十", DIGITS[tens])
+        } else {
+            format!("{}十{}", DIGITS[tens], DIGITS[ones])
+        };
+    }
+    n.to_string()
+}
+
+/// 局部放大镜引出线样式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MagnifierCalloutStyle {
+    TangentFrustum = 0,
+    ElbowLeader = 1,
+    #[default]
+    DashedDirect = 2,
+    CenterPointer = 3,
+}
+
+impl MagnifierCalloutStyle {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::TangentFrustum,
+            1 => Self::ElbowLeader,
+            3 => Self::CenterPointer,
+            _ => Self::DashedDirect,
+        }
+    }
+}
+
+/// 标注颜色（RGBA 8-bit；`a == 0` 语义表示 `Auto` 自适应反色/高对比）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MarkupColor {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Default for MarkupColor {
+    fn default() -> Self {
+        Self::RED
+    }
+}
+
+impl MarkupColor {
+    pub const RED: Self = Self::rgba(244, 63, 94, 255);
+    pub const ORANGE: Self = Self::rgba(245, 158, 11, 255);
+    pub const YELLOW: Self = Self::rgba(234, 179, 8, 255);
+    pub const GREEN: Self = Self::rgba(16, 185, 129, 255);
+    pub const BLUE: Self = Self::rgba(59, 130, 246, 255);
+    pub const BLACK: Self = Self::rgba(30, 41, 59, 255);
+    pub const WHITE: Self = Self::rgba(255, 255, 255, 255);
+    pub const PURPLE: Self = Self::rgba(139, 92, 246, 255);
+    pub const DEFAULT_SHAPE_FILL: Self = Self::rgba(254, 243, 199, 255);
+    pub const DEFAULT_HIGHLIGHT: Self = Self::rgba(250, 204, 21, 255);
+    pub const AUTO: Self = Self::rgba(0, 0, 0, 0);
+
+    #[inline]
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
+
+    #[inline]
+    pub const fn is_auto(self) -> bool {
+        self.a == 0
+    }
+
+    #[inline]
+    pub const fn to_bgra(self) -> [u8; 4] {
+        [self.b, self.g, self.r, self.a]
+    }
+
+    #[inline]
+    pub fn to_color_f(self) -> ColorF {
+        ColorF::rgb_u8(self.r, self.g, self.b, self.a as f32 / 255.0)
+    }
+
+    /// 序列化为 `#rrggbb` / `#rrggbbaa` / `"auto"`（与 C++ `formatMarkupColorRgbaHex` 100% 一致）。
+    pub fn to_rgba_hex(self) -> String {
+        if self.is_auto() {
+            return "auto".to_string();
+        }
+        if self.a == 255 {
+            format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+        } else {
+            format!("#{:02x}{:02x}{:02x}{:02x}", self.r, self.g, self.b, self.a)
+        }
+    }
+
+    /// 解析颜色字符串，兼容 `"auto"` / `"black"` / `"white"` / `#rrggbb` / `#rrggbbaa`。
+    pub fn parse_rgba_hex(raw: &str, fallback: Self, allow_auto: bool) -> Self {
+        let s = raw.trim();
+        if s.is_empty() {
+            return fallback;
+        }
+        if s.eq_ignore_ascii_case("auto") {
+            return if allow_auto { Self::AUTO } else { fallback };
+        }
+        if s.eq_ignore_ascii_case("black") {
+            return Self::BLACK;
+        }
+        if s.eq_ignore_ascii_case("white") {
+            return Self::WHITE;
+        }
+        let bytes = s.as_bytes();
+        if bytes[0] == b'#' && (bytes.len() == 7 || bytes.len() == 9) {
+            let parse_u8 = |off: usize| -> Option<u8> {
+                let hi = (bytes[off] as char).to_digit(16)?;
+                let lo = (bytes[off + 1] as char).to_digit(16)?;
+                Some(((hi << 4) | lo) as u8)
+            };
+            if let (Some(r), Some(g), Some(b)) = (parse_u8(1), parse_u8(3), parse_u8(5)) {
+                let mut a = 255u8;
+                if bytes.len() == 9 {
+                    let Some(parsed_a) = parse_u8(7) else {
+                        return fallback;
+                    };
+                    a = if parsed_a == 0 && !allow_auto {
+                        255
+                    } else {
+                        parsed_a
+                    };
+                }
+                return Self::rgba(r, g, b, a);
+            }
+        }
+        fallback
+    }
+}
+
+/// 原位改字字体族分类。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextReplaceFontClass {
+    #[default]
+    UiSans = 0,
+    Monospace = 1,
+    Serif = 2,
+}
+
+/// 原位改字背景擦除模式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextReplaceBgMode {
+    #[default]
+    Auto = 0,
+    CleanPlane = 1,
+    AiInpaint = 2,
+}
+
+/// 单个矢量标注图元完整数据结构（SSOT，直接支持 JSON Sidecar 无损持久化）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MarkupElement {
+    pub id: u64,
+    pub tool: MarkupTool,
+    pub color: MarkupColor,
+    pub thickness: f32,
+    pub line_style: LineStyle,
+    pub fill: bool,
+    pub shape_border_enabled: bool,
+    pub shape_fill_color: MarkupColor,
+    pub shape_border_width: f32,
+    pub shape_border_color: MarkupColor,
+    pub corner_radius: f32,
+    pub arrow_style: ArrowStyle,
+    pub arrow_shadow: bool,
+    pub arrow_outline_width: f32,
+    pub arrow_outline_color: MarkupColor,
+    pub smooth_curve: bool,
+    pub start_cap: LineCapStyle,
+    pub end_cap: LineCapStyle,
+
+    /// 起点 / 终点（矩形、圆角矩形、椭圆、直线、箭头、聚光灯、放大镜等）。
+    pub start_pt: PointI,
+    pub end_pt: PointI,
+    /// 顺时针旋转角度（度，范围 `(-180, 180]`）。
+    pub rotation_deg: f32,
+
+    /// 自由画笔 / 曲线箭头 / 曲面文字贝塞尔控制点 `[P0, C1, C2, P3]` / 自由涂抹路径。
+    pub pen_points: Vec<PointI>,
+    /// 多行流式文字批注跨度（荧光笔 / 波浪线 / 直线下划线）。
+    pub text_spans: Vec<RectI>,
+    pub text_markup_mode: TextMarkupMode,
+
+    /// 文字四通道高定样式与曲线文字属性。
+    pub text: String,
+    pub font_size: f32,
+    pub font_family: String,
+    pub font_bold: bool,
+    pub font_italic: bool,
+    pub font_underline: bool,
+    pub text_align: TextAlign,
+    pub text_max_width: f32,
+    pub text_outline: bool,
+    pub text_outline_color: MarkupColor,
+    pub outline_thickness: f32,
+    pub text_box_border: bool,
+    pub text_box_border_color: MarkupColor,
+    pub text_box_border_width: f32,
+    pub text_box_border_style: LineStyle,
+    pub text_box_corner_radius: f32,
+    pub text_box_fill: bool,
+    pub text_box_fill_color: MarkupColor,
+    pub text_shadow: bool,
+    pub is_curved_text: bool,
+    pub curved_text_show_path: bool,
+    pub curved_text_show_end_dots: bool,
+    pub curved_text_path_style: LineStyle,
+
+    /// 序号标号参数。
+    pub number_value: i32,
+    pub dpi_scale: f32,
+    pub number_size_scale: f32,
+    pub number_shape: NumberBadgeShape,
+    pub number_format: NumberFormat,
+    pub hide_number_label: bool,
+    pub has_leader_arrow: bool,
+
+    /// 马赛克 / 高斯模糊 / 智能消除参数。
+    pub mosaic_block_size: i32,
+    pub blur_radius: f32,
+    pub effect_freehand_mode: bool,
+    pub effect_brush_width: i32,
+    pub inpaint_strength: i32,
+
+    /// 聚光灯参数。
+    pub spotlight_dim_alpha: f32,
+    pub spotlight_ellipse: bool,
+    pub spotlight_border: bool,
+
+    /// 局部放大镜参数。
+    pub magnifier_scale: f32,
+    pub magnifier_radius: i32,
+    pub magnifier_radius_y: i32,
+    pub magnifier_callout_mode: bool,
+    pub magnifier_callout_style: MagnifierCalloutStyle,
+    pub magnifier_show_badge: bool,
+
+    /// 原位无痕改字参数。
+    pub replace_original_text: String,
+    pub replace_char_boxes: Vec<RectI>,
+    pub replace_font_class: TextReplaceFontClass,
+    pub replace_bg_mode: TextReplaceBgMode,
+}
+
+impl Default for MarkupElement {
+    fn default() -> Self {
+        Self::new(0, MarkupTool::Rectangle)
+    }
+}
+
+impl MarkupElement {
+    /// 创建一个具备安全默认值的标注图元。
+    pub fn new(id: u64, tool: MarkupTool) -> Self {
+        let default_line_style = if tool == MarkupTool::DashedLine {
+            LineStyle::Dashed
+        } else {
+            LineStyle::Solid
+        };
+        let default_fill = tool == MarkupTool::Number;
+        let default_corner = if tool == MarkupTool::RoundedRectangle {
+            12.0
+        } else {
+            0.0
+        };
+        let default_curved = tool == MarkupTool::CurvedText;
+        let default_arrow_style = if tool == MarkupTool::CurvedArrow {
+            ArrowStyle::SweepFade
+        } else {
+            ArrowStyle::Tech
+        };
+        Self {
+            id,
+            tool,
+            color: if tool == MarkupTool::Highlight {
+                MarkupColor::DEFAULT_HIGHLIGHT
+            } else {
+                MarkupColor::RED
+            },
+            thickness: 4.0,
+            line_style: default_line_style,
+            fill: default_fill,
+            shape_border_enabled: true,
+            shape_fill_color: MarkupColor::DEFAULT_SHAPE_FILL,
+            shape_border_width: 4.0,
+            shape_border_color: MarkupColor::AUTO,
+            corner_radius: default_corner,
+            arrow_style: default_arrow_style,
+            arrow_shadow: false,
+            arrow_outline_width: 0.0,
+            arrow_outline_color: MarkupColor::WHITE,
+            smooth_curve: tool == MarkupTool::CurvedArrow,
+            start_cap: LineCapStyle::None,
+            end_cap: LineCapStyle::StealthArrow,
+            start_pt: PointI::default(),
+            end_pt: PointI::default(),
+            rotation_deg: 0.0,
+            pen_points: Vec::new(),
+            text_spans: Vec::new(),
+            text_markup_mode: TextMarkupMode::Highlight,
+            text: String::new(),
+            font_size: DEFAULT_TEXT_LOGICAL_FONT_SIZE,
+            font_family: String::new(),
+            font_bold: true,
+            font_italic: false,
+            font_underline: false,
+            text_align: TextAlign::Left,
+            text_max_width: 0.0,
+            text_outline: false,
+            text_outline_color: MarkupColor::AUTO,
+            outline_thickness: 2.0,
+            text_box_border: false,
+            text_box_border_color: MarkupColor::RED,
+            text_box_border_width: 2.0,
+            text_box_border_style: LineStyle::Solid,
+            text_box_corner_radius: 6.0,
+            text_box_fill: false,
+            text_box_fill_color: MarkupColor::WHITE,
+            text_shadow: false,
+            is_curved_text: default_curved,
+            curved_text_show_path: true,
+            curved_text_show_end_dots: true,
+            curved_text_path_style: LineStyle::DashDot,
+            number_value: 1,
+            dpi_scale: 1.0,
+            number_size_scale: 0.0,
+            number_shape: NumberBadgeShape::Circle,
+            number_format: NumberFormat::Arabic,
+            hide_number_label: false,
+            has_leader_arrow: false,
+            mosaic_block_size: 12,
+            blur_radius: 10.0,
+            effect_freehand_mode: false,
+            effect_brush_width: 24,
+            inpaint_strength: 12,
+            spotlight_dim_alpha: 0.55,
+            spotlight_ellipse: false,
+            spotlight_border: false,
+            magnifier_scale: 2.0,
+            magnifier_radius: 60,
+            magnifier_radius_y: 0,
+            magnifier_callout_mode: true,
+            magnifier_callout_style: MagnifierCalloutStyle::DashedDirect,
+            magnifier_show_badge: true,
+            replace_original_text: String::new(),
+            replace_char_boxes: Vec::new(),
+            replace_font_class: TextReplaceFontClass::UiSans,
+            replace_bg_mode: TextReplaceBgMode::Auto,
+        }
+    }
+
+    /// 计算图元在画布坐标系下的紧凑包围盒。
+    pub fn bounding_box(&self) -> RectI {
+        if !self.pen_points.is_empty() {
+            let mut min_x = i32::MAX;
+            let mut min_y = i32::MAX;
+            let mut max_x = i32::MIN;
+            let mut max_y = i32::MIN;
+            for pt in &self.pen_points {
+                min_x = min_x.min(pt.x);
+                min_y = min_y.min(pt.y);
+                max_x = max_x.max(pt.x);
+                max_y = max_y.max(pt.y);
+            }
+            let pad = (self.thickness.max(self.effect_brush_width as f32) * 0.5).ceil() as i32;
+            return RectI::new(
+                min_x.saturating_sub(pad),
+                min_y.saturating_sub(pad),
+                max_x.saturating_add(pad + 1),
+                max_y.saturating_add(pad + 1),
+            );
+        }
+        if !self.text_spans.is_empty() {
+            let mut min_x = i32::MAX;
+            let mut min_y = i32::MAX;
+            let mut max_x = i32::MIN;
+            let mut max_y = i32::MIN;
+            for r in &self.text_spans {
+                min_x = min_x.min(r.left);
+                min_y = min_y.min(r.top);
+                max_x = max_x.max(r.right);
+                max_y = max_y.max(r.bottom);
+            }
+            return RectI::new(min_x, min_y, max_x, max_y);
+        }
+        if self.tool == MarkupTool::Number {
+            let r = self.effective_number_radius_px();
+            return RectI::new(
+                self.start_pt.x - r,
+                self.start_pt.y - r,
+                self.start_pt.x + r,
+                self.start_pt.y + r,
+            );
+        }
+        let l = self.start_pt.x.min(self.end_pt.x);
+        let t = self.start_pt.y.min(self.end_pt.y);
+        let r = self.start_pt.x.max(self.end_pt.x);
+        let b = self.start_pt.y.max(self.end_pt.y);
+        RectI::new(l, t, r.max(l + 1), b.max(t + 1))
+    }
+
+    /// 计算序号徽章物理像素半径（支持 `0.20x..3.00x` 精细倍率与 DPI 缩放）。
+    #[inline]
+    pub fn effective_number_radius_px(&self) -> i32 {
+        let dpi = self.dpi_scale.clamp(1.0, 4.0);
+        let base_r = if self.number_size_scale > 0.0 {
+            16.0 * self.number_size_scale.clamp(0.20, 3.00)
+        } else {
+            (12.0 + self.thickness.clamp(1.0, 32.0) * 0.9).clamp(12.0, 36.0)
+        };
+        (base_r * dpi).round().max(6.0) as i32
+    }
+
+    /// 整体平移图元全部坐标点（用于外扩画布原点重映射）。
+    pub fn translate(&mut self, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        self.start_pt = self.start_pt.offset(dx, dy);
+        self.end_pt = self.end_pt.offset(dx, dy);
+        for pt in &mut self.pen_points {
+            *pt = pt.offset(dx, dy);
+        }
+        for span in &mut self.text_spans {
+            span.left = span.left.saturating_add(dx);
+            span.right = span.right.saturating_add(dx);
+            span.top = span.top.saturating_add(dy);
+            span.bottom = span.bottom.saturating_add(dy);
+        }
+        for cb in &mut self.replace_char_boxes {
+            cb.left = cb.left.saturating_add(dx);
+            cb.right = cb.right.saturating_add(dx);
+            cb.top = cb.top.saturating_add(dy);
+            cb.bottom = cb.bottom.saturating_add(dy);
+        }
+    }
+}
+
+/// 原子可逆标注编辑命令（命令模式 Undo/Redo 底座）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum MarkupCommand {
+    Add {
+        index: usize,
+        element: Box<MarkupElement>,
+    },
+    Remove {
+        index: usize,
+        element: Box<MarkupElement>,
+    },
+    Update {
+        index: usize,
+        before: Box<MarkupElement>,
+        after: Box<MarkupElement>,
+    },
+    ReplaceAll {
+        before: Vec<MarkupElement>,
+        after: Vec<MarkupElement>,
+    },
+    TranslateAll {
+        dx: i32,
+        dy: i32,
+    },
+}
+
+/// 截图标注图层文档与完整有界 Undo/Redo 命令栈。
+#[derive(Debug, Clone)]
+pub struct MarkupDocument {
+    elements: Vec<MarkupElement>,
+    undo_stack: Vec<MarkupCommand>,
+    redo_stack: Vec<MarkupCommand>,
+    next_element_id: u64,
+    next_number_value: i32,
+    max_history: usize,
+}
+
+impl Default for MarkupDocument {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MarkupDocument {
+    pub fn new() -> Self {
+        Self::with_max_history(MAX_UNDO_HISTORY_DEPTH)
+    }
+
+    pub fn with_max_history(max_history: usize) -> Self {
+        Self {
+            elements: Vec::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            next_element_id: 1,
+            next_number_value: 1,
+            max_history: max_history.max(1),
+        }
+    }
+
+    #[inline]
+    pub fn elements(&self) -> &[MarkupElement] {
+        &self.elements
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.elements.is_empty()
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.elements.len()
+    }
+
+    #[inline]
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    #[inline]
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// 分配新的单调递增图元 ID。
+    pub fn allocate_id(&mut self) -> u64 {
+        let id = self.next_element_id;
+        self.next_element_id = self.next_element_id.saturating_add(1);
+        id
+    }
+
+    /// 查看下一个自动序号值。
+    #[inline]
+    pub fn peek_next_number(&self) -> i32 {
+        self.next_number_value
+    }
+
+    /// 重置自动序号计数器至 1。
+    pub fn reset_number_counter(&mut self) {
+        self.next_number_value = 1;
+    }
+
+    /// 添加新标注图元并压入 Undo 栈（若 `id == 0` 自动分配 ID；若为 `Number` 自动推进序号）。
+    pub fn push_element(&mut self, mut element: MarkupElement) -> u64 {
+        if element.id == 0 {
+            element.id = self.allocate_id();
+        } else if element.id >= self.next_element_id {
+            self.next_element_id = element.id.saturating_add(1);
+        }
+        if element.tool == MarkupTool::Number {
+            if element.number_value <= 0 {
+                element.number_value = self.next_number_value;
+            }
+            self.next_number_value = self.next_number_value.max(element.number_value + 1);
+        }
+        let id = element.id;
+        let index = self.elements.len();
+        self.elements.push(element.clone());
+        self.record_command(MarkupCommand::Add {
+            index,
+            element: Box::new(element),
+        });
+        id
+    }
+
+    /// 按图元 ID 原位更新图元并记录可撤销快照。
+    pub fn update_element(&mut self, id: u64, updated: MarkupElement) -> bool {
+        let Some(index) = self.elements.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        let before = self.elements[index].clone();
+        if before == updated {
+            return false;
+        }
+        self.elements[index] = updated.clone();
+        self.record_command(MarkupCommand::Update {
+            index,
+            before: Box::new(before),
+            after: Box::new(updated),
+        });
+        true
+    }
+
+    /// 按图元 ID 移除图元并支持 Undo 恢复。
+    pub fn remove_element(&mut self, id: u64) -> Option<MarkupElement> {
+        let index = self.elements.iter().position(|e| e.id == id)?;
+        let removed = self.elements.remove(index);
+        self.record_command(MarkupCommand::Remove {
+            index,
+            element: Box::new(removed.clone()),
+        });
+        Some(removed)
+    }
+
+    /// 整体平移所有图元（支持 Undo 逆平移）。
+    pub fn translate_all(&mut self, dx: i32, dy: i32) {
+        if (dx == 0 && dy == 0) || self.elements.is_empty() {
+            return;
+        }
+        for e in &mut self.elements {
+            e.translate(dx, dy);
+        }
+        self.record_command(MarkupCommand::TranslateAll { dx, dy });
+    }
+
+    /// 清空全部图元（支持单步 Undo 整体恢复）。
+    pub fn clear(&mut self) -> bool {
+        if self.elements.is_empty() {
+            return false;
+        }
+        let before = std::mem::take(&mut self.elements);
+        self.record_command(MarkupCommand::ReplaceAll {
+            before,
+            after: Vec::new(),
+        });
+        self.recompute_next_number();
+        true
+    }
+
+    /// 导入外部图元列表（例如从 Sidecar 加载）并清空历史栈。
+    pub fn import_elements(&mut self, mut imported: Vec<MarkupElement>) {
+        let mut max_id = 0u64;
+        for elem in &mut imported {
+            if elem.id == 0 {
+                max_id += 1;
+                elem.id = max_id;
+            } else {
+                max_id = max_id.max(elem.id);
+            }
+        }
+        self.next_element_id = max_id.saturating_add(1);
+        self.elements = imported;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.recompute_next_number();
+    }
+
+    /// 撤销最近一步操作。
+    pub fn undo(&mut self) -> bool {
+        let Some(cmd) = self.undo_stack.pop() else {
+            return false;
+        };
+        match &cmd {
+            MarkupCommand::Add { index, .. } => {
+                if *index < self.elements.len() {
+                    self.elements.remove(*index);
+                }
+            }
+            MarkupCommand::Remove { index, element } => {
+                let pos = (*index).min(self.elements.len());
+                self.elements.insert(pos, (**element).clone());
+            }
+            MarkupCommand::Update { index, before, .. } => {
+                if *index < self.elements.len() {
+                    self.elements[*index] = (**before).clone();
+                }
+            }
+            MarkupCommand::ReplaceAll { before, .. } => {
+                self.elements = before.clone();
+            }
+            MarkupCommand::TranslateAll { dx, dy } => {
+                for e in &mut self.elements {
+                    e.translate(-*dx, -*dy);
+                }
+            }
+        }
+        self.redo_stack.push(cmd);
+        self.recompute_next_number();
+        true
+    }
+
+    /// 重做最近一步撤销的操作。
+    pub fn redo(&mut self) -> bool {
+        let Some(cmd) = self.redo_stack.pop() else {
+            return false;
+        };
+        match &cmd {
+            MarkupCommand::Add { index, element } => {
+                let pos = (*index).min(self.elements.len());
+                self.elements.insert(pos, (**element).clone());
+            }
+            MarkupCommand::Remove { index, .. } => {
+                if *index < self.elements.len() {
+                    self.elements.remove(*index);
+                }
+            }
+            MarkupCommand::Update { index, after, .. } => {
+                if *index < self.elements.len() {
+                    self.elements[*index] = (**after).clone();
+                }
+            }
+            MarkupCommand::ReplaceAll { after, .. } => {
+                self.elements = after.clone();
+            }
+            MarkupCommand::TranslateAll { dx, dy } => {
+                for e in &mut self.elements {
+                    e.translate(*dx, *dy);
+                }
+            }
+        }
+        self.undo_stack.push(cmd);
+        self.recompute_next_number();
+        true
+    }
+
+    fn record_command(&mut self, cmd: MarkupCommand) {
+        self.redo_stack.clear();
+        if self.undo_stack.len() >= self.max_history {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(cmd);
+    }
+
+    fn recompute_next_number(&mut self) {
+        let max_num = self
+            .elements
+            .iter()
+            .filter(|e| e.tool == MarkupTool::Number)
+            .map(|e| e.number_value)
+            .max()
+            .unwrap_or(0);
+        self.next_number_value = max_num.max(0) + 1;
+    }
+}
