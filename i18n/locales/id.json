@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "Sesuaikan Otomatis Pin Gambar Besar ke Layar",
-    "pinAutoFitOversizedDesc": "Menskalakan otomatis gambar dari papan klip atau file lokal yang melebihi area kerja monitor saat ini agar muat 85% (tangkapan area di tempat tetap 1:1, sumber resolusi penuh tetap tanpa kompresi)"
+    "pinAutoFitOversizedDesc": "Menskalakan otomatis gambar dari papan klip atau file lokal yang melebihi area kerja monitor saat ini agar muat 85% (tangkapan area di tempat tetap 1:1, sumber resolusi penuh tetap tanpa kompresi)",
+    "groupAnnotationReedit": "Anotasi & Pengeditan Ulang",
+    "keepEditableLayersTitle": "Simpan lapisan anotasi yang dapat diedit",
+    "keepEditableLayersDesc": "Matikan agar tidak menyimpan gambar asli sebelum sensor secara lokal (saat aktif: maks. 100 item / 120 MB, otomatis terhapus saat dihapus dari papan klip)",
+    "reannotateClipboardPolicyTitle": "Entri papan klip saat mengedit ulang gambar yang sama",
+    "reannotateClipboardPolicyDesc": "Pilih apakah mengedit ulang tangkapan layar yang sama menambahkan entri baru atau memperbarui entri yang ada di tempat",
+    "reannotateClipboardAppend": "Tambahkan sebagai entri baru (bawaan)",
+    "reannotateClipboardReplaceBase": "Timpa berdasarkan gambar dasar (hanya terbaru)",
+    "editableLayersCacheLabel": "Cache lapisan lokal",
+    "editableLayersCacheSummary": "{{count}} tersimpan · {{size}} terpakai (batas 100 item / 120 MB)",
+    "editableLayersCacheEmpty": "Belum ada cache lapisan lokal (batas 100 item / 120 MB)",
+    "clearEditableLayersBtn": "Bersihkan cache lapisan",
+    "clearEditableLayersDone": "Membersihkan {{count}} item cache lapisan, mengosongkan {{size}}",
+    "clearEditableLayersNone": "Tidak ada cache lapisan lokal untuk dibersihkan"
   },
   "history": {
     "title": "Riwayat Tangkapan Layar",

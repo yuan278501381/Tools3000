@@ -83,8 +83,15 @@ extern std::atomic<bool> s_ocrShuttingDown;
 extern std::atomic<uint32_t> s_globalActiveOcrWorkers;
 
 // 剪贴板与保存辅助（唯一定义位于 PinWindow.cpp）
-bool copyImageToClipboard(const cv::Mat& image, HWND ownerHwnd = nullptr);
-bool savePinnedImage(HWND owner, const cv::Mat& image, std::string_view noteUtf8 = {});
+bool copyImageToClipboard(const cv::Mat& image,
+                          HWND ownerHwnd = nullptr,
+                          const cv::Mat* cleanBaseImage = nullptr,
+                          const std::vector<MarkupElement>* markupElements = nullptr);
+bool savePinnedImage(HWND owner,
+                     const cv::Mat& image,
+                     std::string_view noteUtf8 = {},
+                     const cv::Mat* cleanBaseImage = nullptr,
+                     const std::vector<MarkupElement>* markupElements = nullptr);
 
 // OCR 块规整、字符定位与选区拼接辅助（唯一定义位于 PinWindowOcr.cpp）
 void cleanupOcrWorkingSet();

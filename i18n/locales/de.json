@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "Übergroße angeheftete Bilder automatisch an Bildschirm anpassen",
-    "pinAutoFitOversizedDesc": "Skaliert übergroße Bilder aus der Zwischenablage oder lokalen Dateien automatisch auf 85% des aktuellen Monitor-Arbeitsbereichs (Bereichs-Screenshots bleiben 1:1, das Original bleibt 100% verlustfrei)"
+    "pinAutoFitOversizedDesc": "Skaliert übergroße Bilder aus der Zwischenablage oder lokalen Dateien automatisch auf 85% des aktuellen Monitor-Arbeitsbereichs (Bereichs-Screenshots bleiben 1:1, das Original bleibt 100% verlustfrei)",
+    "groupAnnotationReedit": "Anmerkungen & Nachbearbeitung",
+    "keepEditableLayersTitle": "Bearbeitbare Anmerkungsebenen behalten",
+    "keepEditableLayersDesc": "Deaktivieren, um ungeschwärzte Originale nicht lokal zu speichern (aktiv: bis zu 100 Einträge / 120 MB, automatische Löschung beim Entfernen aus der Zwischenablage)",
+    "reannotateClipboardPolicyTitle": "Zwischenablage-Eintrag beim erneuten Bearbeiten",
+    "reannotateClipboardPolicyDesc": "Festlegen, ob beim erneuten Bearbeiten desselben Screenshots ein neuer Eintrag angehängt oder der bestehende direkt ersetzt wird",
+    "reannotateClipboardAppend": "Als neuen Eintrag anhängen (Standard)",
+    "reannotateClipboardReplaceBase": "Nach Basisbild ersetzen (nur aktuellste)",
+    "editableLayersCacheLabel": "Lokaler Ebenen-Cache",
+    "editableLayersCacheSummary": "{{count}} gespeichert · {{size}} belegt (Limit 100 / 120 MB)",
+    "editableLayersCacheEmpty": "Kein lokaler Ebenen-Cache vorhanden (Limit 100 / 120 MB)",
+    "clearEditableLayersBtn": "Ebenen-Cache leeren",
+    "clearEditableLayersDone": "{{count}} Ebenen-Cache-Einträge gelöscht, {{size}} freigegeben",
+    "clearEditableLayersNone": "Kein lokaler Ebenen-Cache zum Leeren vorhanden"
   },
   "history": {
     "title": "Screenshot-Verlauf",

@@ -14,6 +14,7 @@
 
 #include <d2d1.h>
 #include <wrl/client.h>
+#include <opencv2/core.hpp>
 #include "core/utils/WinUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/config/ConfigManager.h"
@@ -75,7 +76,43 @@ public:
         ID2D1Factory* factory = nullptr;
         ID2D1Bitmap* blurredBitmap = nullptr;
         D2D1_SIZE_F canvasSize{};
+        /// blurredBitmap 所覆盖区域在当前渲染坐标系下的左上角原点（默认 (0, 0)）
+        D2D1_POINT_2F canvasOrigin{0.0f, 0.0f};
     };
+
+    /// 独立浮窗局部模糊背板缓存（严格遵守 0 自拍、0 拖拽卡顿、0 句柄泄漏与冷路径显存归零）
+    struct BackdropCache {
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+        ID2D1RenderTarget* ownerTarget = nullptr;
+        RECT capturedScreenRect{};
+        bool valid = false;
+
+        void reset() noexcept;
+
+        /// 仅在窗口不可见（!windowVisible）或目标屏幕矩形与当前可见窗口矩形无交集时安全抓屏；
+        /// 同位重绘（hover/计时刷新）直接 O(1) 复用；拖拽期与可能自拍场景严禁抓屏。
+        bool ensureForScreenRect(
+            ID2D1RenderTarget* rt,
+            const RECT& targetScreenRect,
+            bool windowVisible,
+            const RECT* currentVisibleWindowRect = nullptr,
+            bool isDragging = false,
+            int maxLongEdge = 1280);
+
+        [[nodiscard]] GlassBackdropContext makeContext(
+            ID2D1Factory* factory,
+            D2D1_POINT_2F canvasOrigin,
+            D2D1_SIZE_F canvasSize) const noexcept;
+    };
+
+    /// 精准捕获指定物理屏幕矩形为 32bpp Top-Down BGRA（严格释放全部 GDI 句柄）
+    static cv::Mat captureScreenRectBgra(const RECT& screenRect);
+
+    /// 统一轻磨砂 Vibrancy 背板生成（单一事实源 SSOT：供全屏截图、非模态标注与所有 B 类浮窗共享）
+    static cv::Mat buildBlurredVibrancyBackdrop(const cv::Mat& bgra, int maxLongEdge = 1280);
+
+    /// 将模糊 BGRA 矩阵上传为 96-DPI Direct2D 位图（像素与 DIP 1:1，配合 canvasOrigin/canvasSize 实现 HiDPI 0 偏移）
+    static bool createBackdropBitmap(ID2D1RenderTarget* rt, const cv::Mat& blurredBgra, ID2D1Bitmap** outBitmap);
 
     /// RAII 作用域：在一次截屏渲染帧内复用已缓存的动态微晶调色板（0 每帧配置/注册表读取）
     class ScopedDisplayPalette {

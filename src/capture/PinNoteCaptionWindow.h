@@ -18,6 +18,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "capture/FloatingGlassBar.h"
 #include <windows.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -76,12 +77,14 @@ private:
         RECT panelScreenRect{};
         RECT windowScreenRect{};
         std::string noteUtf8;
+        std::string surfaceMaterial;
         float dpiScale = 1.0f;
         bool isDark = true;
         bool visible = false;
         bool hovered = false;
         bool trackingMouse = false;
         int shadowPadPx = 0;
+        FloatingGlassBar::BackdropCache backdropCache;
         std::function<void()> onClickEdit;
     };
 

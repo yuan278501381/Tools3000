@@ -569,6 +569,9 @@ impl StoreInner {
                     {
                         dropped_blob = true;
                     }
+                    if active.source_group_key.is_empty() && !cand.source_group_key.is_empty() {
+                        active.source_group_key = cand.source_group_key;
+                    }
                     active.updated_ms = next_ts;
                     active.rebuild_derived_fields();
 
@@ -869,6 +872,7 @@ mod tests {
             rtf_rel_path: String::new(),
             note: String::new(),
             deleted_at_ms: now - 8 * MS_PER_DAY,
+            source_group_key: String::new(),
             search_blob_lower: String::new(),
         };
         exp_entry.rebuild_derived_fields();

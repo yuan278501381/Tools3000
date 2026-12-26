@@ -144,10 +144,46 @@ impl ClipboardStore {
         raw_html_file: &str,
         raw_rtf_file: &str,
     ) -> u64 {
+        self.add_item_with_group(
+            raw_kind,
+            raw_text,
+            raw_image_file,
+            image_width,
+            image_height,
+            raw_hash,
+            source_app,
+            byte_size,
+            max_items,
+            max_days,
+            raw_html_file,
+            raw_rtf_file,
+            "",
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_item_with_group(
+        &mut self,
+        raw_kind: u8,
+        raw_text: &str,
+        raw_image_file: &str,
+        image_width: u32,
+        image_height: u32,
+        raw_hash: &str,
+        source_app: &str,
+        byte_size: u64,
+        max_items: u32,
+        max_days: u32,
+        raw_html_file: &str,
+        raw_rtf_file: &str,
+        source_group_key: &str,
+        replace_same_group: bool,
+    ) -> u64 {
         self.inner
             .lock()
             .map(|mut inner| {
-                inner.add_item(
+                inner.add_item_with_group(
                     raw_kind,
                     raw_text,
                     raw_image_file,
@@ -160,9 +196,30 @@ impl ClipboardStore {
                     max_days,
                     raw_html_file,
                     raw_rtf_file,
+                    source_group_key,
+                    replace_same_group,
                 )
             })
             .unwrap_or(0)
+    }
+
+    pub fn collect_image_files_for_delete_json(
+        &self,
+        ids: &[u64],
+        skip_pinned: bool,
+        from_trash: bool,
+    ) -> String {
+        self.inner
+            .lock()
+            .map(|inner| inner.collect_image_files_for_delete_json(ids, skip_pinned, from_trash))
+            .unwrap_or_else(|_| "[]".to_string())
+    }
+
+    pub fn collect_image_files_for_clear_json(&self, keep_pinned: bool) -> String {
+        self.inner
+            .lock()
+            .map(|inner| inner.collect_image_files_for_clear_json(keep_pinned))
+            .unwrap_or_else(|_| "[]".to_string())
     }
 
     pub fn query_json(
@@ -534,6 +591,9 @@ impl StoreInner {
                     {
                         dropped_blob = true;
                     }
+                    if master.source_group_key.is_empty() && !entry.source_group_key.is_empty() {
+                        master.source_group_key = entry.source_group_key;
+                    }
                     master.rebuild_derived_fields();
                     continue;
                 }
@@ -578,7 +638,7 @@ impl StoreInner {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn add_item(
+    fn add_item_with_group(
         &mut self,
         raw_kind: u8,
         raw_text: &str,
@@ -592,6 +652,8 @@ impl StoreInner {
         max_days: u32,
         raw_html_file: &str,
         raw_rtf_file: &str,
+        raw_source_group_key: &str,
+        replace_same_group: bool,
     ) -> u64 {
         let mut kind = ClipKind::from_u8(raw_kind);
         let mut text = if raw_text.len() > MAX_TEXT_BYTES {
@@ -602,6 +664,14 @@ impl StoreInner {
         let image_rel_path = sanitize_blob_filename(raw_image_file);
         let html_rel_path = sanitize_blob_filename(raw_html_file);
         let rtf_rel_path = sanitize_blob_filename(raw_rtf_file);
+        let source_group_key = {
+            let trimmed = raw_source_group_key.trim();
+            if kind == ClipKind::Image && !trimmed.is_empty() && trimmed.len() <= 128 {
+                trimmed.to_ascii_lowercase()
+            } else {
+                String::new()
+            }
+        };
 
         let mut color_hex = String::new();
         if kind == ClipKind::Text {
@@ -685,6 +755,8 @@ impl StoreInner {
                     if !color_hex.is_empty() {
                         existing.color_hex = color_hex;
                     }
+                } else if !source_group_key.is_empty() && existing.source_group_key.is_empty() {
+                    existing.source_group_key = source_group_key.clone();
                 }
                 if !source_app.is_empty() {
                     existing.source_app = source_app.to_string();
@@ -719,12 +791,91 @@ impl StoreInner {
                 }
                 existing.rebuild_derived_fields();
                 let id = existing.id;
+                if kind == ClipKind::Image && replace_same_group && !source_group_key.is_empty() {
+                    let before_len = self.entries.len();
+                    self.entries.retain(|e| {
+                        let drop_old = !e.is_trashed()
+                            && e.kind == ClipKind::Image
+                            && e.id != id
+                            && !e.pinned
+                            && e.source_group_key == source_group_key;
+                        if drop_old && entry_has_blob(e) {
+                            replaced_blob = true;
+                        }
+                        !drop_old
+                    });
+                    let _ = before_len;
+                }
                 sort_entries(&mut self.entries);
                 let _ = self.persist();
                 if replaced_blob {
                     gc_unreferenced_blobs(&self.data_dir, &self.entries);
                 }
                 return id;
+            }
+        }
+
+        // 同底图原位覆盖策略（replace_base）：查找活跃同 source_group_key 最新图片条目并原地更新，
+        // 完整保留备注/分组/置顶状态，并清除其他同组未置顶旧重复条目，GC 自动回收旧图与缩略图。
+        if kind == ClipKind::Image && replace_same_group && !source_group_key.is_empty() {
+            let master_idx = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    !e.is_trashed()
+                        && e.kind == ClipKind::Image
+                        && !e.source_group_key.is_empty()
+                        && e.source_group_key == source_group_key
+                })
+                .max_by_key(|(_, e)| (e.updated_ms, e.id))
+                .map(|(idx, _)| idx);
+
+            if let Some(idx) = master_idx {
+                let mut replaced_blob = false;
+                let master_id = {
+                    let master = &mut self.entries[idx];
+                    if !master.image_rel_path.is_empty() && master.image_rel_path != image_rel_path {
+                        replaced_blob = true;
+                    }
+                    master.image_rel_path = image_rel_path;
+                    master.image_width = image_width;
+                    master.image_height = image_height;
+                    master.byte_size = effective_bytes;
+                    master.content_hash = content_hash;
+                    master.updated_ms = now;
+                    master.copy_count = master.copy_count.saturating_add(1);
+                    master.text = if text.is_empty() {
+                        format!("Image {}x{}", image_width, image_height)
+                    } else {
+                        text
+                    };
+                    if !source_app.is_empty() {
+                        master.source_app = source_app.to_string();
+                    }
+                    master.source_group_key = source_group_key.clone();
+                    master.rebuild_derived_fields();
+                    master.id
+                };
+
+                self.entries.retain(|e| {
+                    let drop_old = !e.is_trashed()
+                        && e.kind == ClipKind::Image
+                        && e.id != master_id
+                        && !e.pinned
+                        && e.source_group_key == source_group_key;
+                    if drop_old && entry_has_blob(e) {
+                        replaced_blob = true;
+                    }
+                    !drop_old
+                });
+
+                sort_entries(&mut self.entries);
+                let _ = self.persist();
+                if replaced_blob {
+                    gc_unreferenced_blobs(&self.data_dir, &self.entries);
+                }
+                return master_id;
             }
         }
 
@@ -757,6 +908,7 @@ impl StoreInner {
             rtf_rel_path,
             note: String::new(),
             deleted_at_ms: 0,
+            source_group_key,
             search_blob_lower: String::new(),
         };
         entry.rebuild_derived_fields();
@@ -766,6 +918,98 @@ impl StoreInner {
         self.apply_retention(max_items, max_days, now);
         let _ = self.persist();
         id
+    }
+
+    fn collect_image_files_for_delete_json(
+        &self,
+        ids: &[u64],
+        skip_pinned: bool,
+        from_trash: bool,
+    ) -> String {
+        let target: HashSet<u64> = ids.iter().copied().collect();
+        let mut to_remove_ids: HashSet<u64> = HashSet::new();
+        let mut candidates: Vec<String> = Vec::new();
+        let mut seen_names: HashSet<String> = HashSet::new();
+
+        for e in &self.entries {
+            let matched = if from_trash {
+                e.is_trashed() && (target.is_empty() || target.contains(&e.id))
+            } else {
+                !e.is_trashed() && target.contains(&e.id) && !(skip_pinned && e.pinned)
+            };
+            if matched {
+                to_remove_ids.insert(e.id);
+                if e.kind == ClipKind::Image && !e.image_rel_path.is_empty() {
+                    let key = e.image_rel_path.to_ascii_lowercase();
+                    if seen_names.insert(key) {
+                        candidates.push(e.image_rel_path.clone());
+                    }
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            return "[]".to_string();
+        }
+
+        // 若同一图像文件仍被本次未被删除的其他活跃条目引用，绝不误删其关联 Sidecar
+        let mut still_active: HashSet<String> = HashSet::new();
+        for e in &self.entries {
+            if !e.is_trashed()
+                && !to_remove_ids.contains(&e.id)
+                && e.kind == ClipKind::Image
+                && !e.image_rel_path.is_empty()
+            {
+                still_active.insert(e.image_rel_path.to_ascii_lowercase());
+            }
+        }
+
+        let mut out = String::from("[");
+        let mut first = true;
+        for rel in candidates {
+            if still_active.contains(&rel.to_ascii_lowercase()) {
+                continue;
+            }
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            push_json_str(&rel, &mut out);
+        }
+        out.push(']');
+        out
+    }
+
+    fn collect_image_files_for_clear_json(&self, keep_pinned: bool) -> String {
+        let mut candidates: Vec<String> = Vec::new();
+        let mut seen_names: HashSet<String> = HashSet::new();
+        let mut kept_active: HashSet<String> = HashSet::new();
+
+        for e in &self.entries {
+            if e.is_trashed() || e.kind != ClipKind::Image || e.image_rel_path.is_empty() {
+                continue;
+            }
+            if keep_pinned && e.pinned {
+                kept_active.insert(e.image_rel_path.to_ascii_lowercase());
+            } else if seen_names.insert(e.image_rel_path.to_ascii_lowercase()) {
+                candidates.push(e.image_rel_path.clone());
+            }
+        }
+
+        let mut out = String::from("[");
+        let mut first = true;
+        for rel in candidates {
+            if kept_active.contains(&rel.to_ascii_lowercase()) {
+                continue;
+            }
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            push_json_str(&rel, &mut out);
+        }
+        out.push(']');
+        out
     }
 
     fn query_json_with_options(
@@ -1661,6 +1905,7 @@ impl StoreInner {
                         rtf_rel_path: String::new(),
                         note: crate::model::normalize_note(item.get("note").and_then(|v| v.as_str()).unwrap_or("")),
                         deleted_at_ms: 0,
+                        source_group_key: String::new(),
                         search_blob_lower: String::new(),
                     };
                     entry.rebuild_derived_fields();
@@ -1778,6 +2023,7 @@ impl StoreInner {
                         html_rel_path, rtf_rel_path,
                         note: crate::model::normalize_note(item.get("note").and_then(|v| v.as_str()).unwrap_or("")),
                         deleted_at_ms: 0,
+                        source_group_key: String::new(),
                         search_blob_lower: String::new(),
                     };
                     entry.rebuild_derived_fields();

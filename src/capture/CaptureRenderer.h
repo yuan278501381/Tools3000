@@ -80,6 +80,8 @@ public:
     bool needsRender() const { return m_needsRender; }
     void clearNeedsRender() { m_needsRender = false; }
     bool updateScreenBitmap(const cv::Mat& image);
+    /// 供非模态透明编辑浮层在窗口显现前抓取指定物理屏幕区域的轻磨砂毛玻璃背板（不触碰 m_screenBitmap）
+    void updateBlurredBackdropForScreenRect(const RECT& screenRect);
     
     void markMarkupDirty() {
         endElementDragSprite();

@@ -66,7 +66,9 @@ public:
                                      int padX = 0,
                                      int padY = 0,
                                      const std::vector<uint8_t>* preEncodedPng = nullptr,
-                                     std::optional<bool> includeDropFile = std::nullopt);
+                                     std::optional<bool> includeDropFile = std::nullopt,
+                                     const std::string& replaceBaseGroupKey = {},
+                                     bool replaceSameGroup = true);
 
     /**
      * @brief 判断本地文件路径扩展名是否属于受支持的可贴图片格式（不区分大小写）

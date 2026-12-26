@@ -574,7 +574,22 @@ private:
         std::vector<uint8_t> rawDibBytes;
         std::string sourceApp;
         std::wstring sourceExePath;
+        std::string sourceGroupKey;
+        bool replaceSameGroup = false;
     };
+
+    struct PendingDeletedImagesSnapshot {
+        std::vector<std::filesystem::path> imagePaths;
+        std::vector<std::vector<uint8_t>> preloadedPngBytes;
+        bool empty() const noexcept { return imagePaths.empty() && preloadedPngBytes.empty(); }
+    };
+
+    PendingDeletedImagesSnapshot capturePendingDeletedImagesForIds(
+        const std::vector<uint64_t>& ids,
+        bool skipPinned,
+        bool fromTrash) const;
+    PendingDeletedImagesSnapshot capturePendingDeletedImagesForClear(bool keepPinned) const;
+    void publishDeletedImagesEvent(PendingDeletedImagesSnapshot&& snap) const;
 
     static LRESULT CALLBACK listenerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     void ensureListenerRegistered(bool shouldListen);

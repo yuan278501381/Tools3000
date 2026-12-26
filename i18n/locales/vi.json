@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "Tự động thu gọn ảnh ghim quá khổ vừa màn hình",
-    "pinAutoFitOversizedDesc": "Tự động thu nhỏ ảnh từ bảng nhớ tạm hoặc tệp cục bộ vượt quá vùng làm việc màn hình hiện tại xuống 85% (ảnh chụp vùng ghim tại chỗ vẫn giữ 1:1, ảnh gốc 100% không mất chất lượng)"
+    "pinAutoFitOversizedDesc": "Tự động thu nhỏ ảnh từ bảng nhớ tạm hoặc tệp cục bộ vượt quá vùng làm việc màn hình hiện tại xuống 85% (ảnh chụp vùng ghim tại chỗ vẫn giữ 1:1, ảnh gốc 100% không mất chất lượng)",
+    "groupAnnotationReedit": "Chú thích & Chỉnh sửa lại",
+    "keepEditableLayersTitle": "Giữ các lớp chú thích có thể chỉnh sửa",
+    "keepEditableLayersDesc": "Tắt để không lưu ảnh gốc chưa che mờ cục bộ (khi bật lưu tối đa 100 mục / 120 MB và tự xóa khi xóa khỏi khay nhớ tạm)",
+    "reannotateClipboardPolicyTitle": "Mục khay nhớ tạm khi chỉnh sửa lại cùng một ảnh",
+    "reannotateClipboardPolicyDesc": "Chọn thêm bản ghi mới vào lịch sử hay ghi đè tại chỗ bản ghi cũ cùng ảnh gốc khi chỉnh sửa lại",
+    "reannotateClipboardAppend": "Thêm làm mục mới (mặc định)",
+    "reannotateClipboardReplaceBase": "Ghi đè theo ảnh gốc (chỉ giữ bản mới nhất)",
+    "editableLayersCacheLabel": "Bộ nhớ đệm lớp cục bộ",
+    "editableLayersCacheSummary": "Đã lưu {{count}} mục · đang dùng {{size}} (giới hạn 100 mục / 120 MB)",
+    "editableLayersCacheEmpty": "Chưa có bộ nhớ đệm lớp cục bộ (giới hạn 100 mục / 120 MB)",
+    "clearEditableLayersBtn": "Xóa bộ nhớ đệm lớp",
+    "clearEditableLayersDone": "Đã xóa {{count}} mục bộ nhớ đệm lớp, giải phóng {{size}}",
+    "clearEditableLayersNone": "Không có bộ nhớ đệm lớp cục bộ nào để xóa"
   },
   "history": {
     "title": "Lịch sử chụp màn hình",

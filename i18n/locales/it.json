@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "Adatta automaticamente allo schermo le immagini fissate troppo grandi",
-    "pinAutoFitOversizedDesc": "Ridimensiona automaticamente le immagini troppo grandi dagli appunti o da file locali all'85% dell'area di lavoro del monitor attivo (le catture di area sul posto restano 1:1 e l'originale resta senza perdite)"
+    "pinAutoFitOversizedDesc": "Ridimensiona automaticamente le immagini troppo grandi dagli appunti o da file locali all'85% dell'area di lavoro del monitor attivo (le catture di area sul posto restano 1:1 e l'originale resta senza perdite)",
+    "groupAnnotationReedit": "Annotazioni e modifica successiva",
+    "keepEditableLayersTitle": "Mantieni i livelli di annotazione modificabili",
+    "keepEditableLayersDesc": "Disattiva per non conservare localmente gli originali non oscurati (attivo: fino a 100 elementi / 120 MB, eliminati automaticamente alla rimozione dagli appunti)",
+    "reannotateClipboardPolicyTitle": "Voce negli appunti alla modifica della stessa immagine",
+    "reannotateClipboardPolicyDesc": "Scegli se modificare di nuovo la stessa schermata aggiunge una nuova voce o aggiorna quella esistente sul posto",
+    "reannotateClipboardAppend": "Aggiungi come nuova voce (predefinito)",
+    "reannotateClipboardReplaceBase": "Sostituisci per immagine base (solo la più recente)",
+    "editableLayersCacheLabel": "Cache locale dei livelli",
+    "editableLayersCacheSummary": "{{count}} in cache · {{size}} usati (limite 100 / 120 MB)",
+    "editableLayersCacheEmpty": "Nessuna cache locale dei livelli (limite 100 / 120 MB)",
+    "clearEditableLayersBtn": "Svuota cache livelli",
+    "clearEditableLayersDone": "Rimossi {{count}} elementi dalla cache dei livelli, liberati {{size}}",
+    "clearEditableLayersNone": "Nessuna cache locale dei livelli da svuotare"
   },
   "history": {
     "title": "Cronologia catture",

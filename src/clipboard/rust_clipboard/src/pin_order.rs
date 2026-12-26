@@ -510,6 +510,7 @@ mod tests {
             rtf_rel_path: String::new(),
             note: String::new(),
             deleted_at_ms: 0,
+            source_group_key: String::new(),
             search_blob_lower: String::new(),
         };
         e1.rebuild_derived_fields();

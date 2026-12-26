@@ -365,6 +365,7 @@ fn migrates_legacy_duplicate_entries_idempotently_on_open() {
         rtf_rel_path: String::new(),
         note: String::new(),
         deleted_at_ms: 0,
+        source_group_key: String::new(),
         search_blob_lower: String::new(),
     };
     e_old.rebuild_derived_fields();
@@ -391,6 +392,7 @@ fn migrates_legacy_duplicate_entries_idempotently_on_open() {
         rtf_rel_path: String::new(),
         note: String::new(),
         deleted_at_ms: 0,
+        source_group_key: String::new(),
         search_blob_lower: String::new(),
     };
     e_new.rebuild_derived_fields();
@@ -657,4 +659,158 @@ fn filtered_backup_enforces_total_image_budget_and_selective_import_scope() {
 
     let _ = fs::remove_dir_all(&dir_src);
     let _ = fs::remove_dir_all(&dir_dst);
+}
+
+#[test]
+fn source_group_key_append_vs_replace_base_preserves_metadata_and_gcs_old_blobs() {
+    let dir = make_temp_dir("reannotate_group_policy");
+    let blobs = blobs_dir(&dir);
+    fs::create_dir_all(&blobs).unwrap();
+
+    let v1_png = blobs.join("shot_v1.png");
+    let v1_thumb = blobs.join("shot_v1_thumb.jpg");
+    let v2_png = blobs.join("shot_v2.png");
+    let v2_thumb = blobs.join("shot_v2_thumb.jpg");
+    let v3_png = blobs.join("shot_v3.png");
+    let v3_thumb = blobs.join("shot_v3_thumb.jpg");
+    let other_png = blobs.join("other_img.png");
+    for p in [&v1_png, &v1_thumb, &v2_png, &v2_thumb, &v3_png, &v3_thumb, &other_png] {
+        fs::write(p, b"blob").unwrap();
+    }
+
+    let base_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    {
+        let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+        let _ = store.create_group("设计标注");
+
+        // 1. append 模式（replace_same_group=false）：同一底图两次修改追加 2 条记录，均保留 source_group_key
+        let id1 = store.add_item_with_group(
+            ClipKind::Image as u8, "", "shot_v1.png", 800, 600, "hash_v1", "Tools3000.exe",
+            1024, 50, 30, "", "", base_hash, false,
+        );
+        let id_other = store.add_item_with_group(
+            ClipKind::Image as u8, "", "other_img.png", 400, 300, "hash_other", "Tools3000.exe",
+            512, 50, 30, "", "", "", false,
+        );
+        let id2 = store.add_item_with_group(
+            ClipKind::Image as u8, "", "shot_v2.png", 820, 610, "hash_v2", "Tools3000.exe",
+            2048, 50, 30, "", "", base_hash, false,
+        );
+        assert_ne!(id1, id2);
+        assert!(store.set_item_note(id2, "终稿标注"));
+        assert_eq!(store.set_items_group(&[id2], "grp_1"), 1);
+        assert_eq!(store.toggle_pin(id2), Some(true));
+
+        let after_append = store.query_json("", "image", "", 20, 0);
+        assert!(after_append.contains("\"total\":3"), "append must keep all 3: {}", after_append);
+        assert!(v1_png.exists() && v2_png.exists() && other_png.exists());
+
+        // 2. replace_base 模式（replace_same_group=true）：
+        //    原位覆盖最新同底图条目 id2（保留备注、分组、置顶态），并清除同组未置顶旧条 id1 且 GC 旧图/缩略图
+        let id3 = store.add_item_with_group(
+            ClipKind::Image as u8, "", "shot_v3.png", 900, 640, "hash_v3", "Tools3000.exe",
+            3072, 50, 30, "", "", base_hash, true,
+        );
+        assert_eq!(id3, id2, "replace_base must update latest same-group item in place");
+
+        let detail = store.get_item_json(id2).unwrap();
+        assert!(detail.contains("\"imageFile\":\"shot_v3.png\""), "detail={}", detail);
+        assert!(detail.contains("\"imageWidth\":900"), "detail={}", detail);
+        assert!(detail.contains("\"imageHeight\":640"), "detail={}", detail);
+        assert!(detail.contains("\"byteSize\":3072"), "detail={}", detail);
+        assert!(detail.contains("\"note\":\"终稿标注\""), "must preserve note: {}", detail);
+        assert!(detail.contains("\"groupId\":\"grp_1\""), "must preserve group: {}", detail);
+        assert!(detail.contains("\"pinned\":true"), "must preserve pin: {}", detail);
+        assert!(detail.contains(base_hash), "must persist sourceGroupKey: {}", detail);
+
+        let after_replace = store.query_json("", "image", "", 20, 0);
+        assert!(after_replace.contains("\"total\":2"), "must drop old unpinned same-group item: {}", after_replace);
+        assert!(!v1_png.exists() && !v1_thumb.exists(), "v1 blobs must be GCed");
+        assert!(!v2_png.exists() && !v2_thumb.exists(), "v2 blobs must be GCed");
+        assert!(v3_png.exists() && v3_thumb.exists(), "v3 blobs must survive");
+        assert!(other_png.exists(), "unrelated image must survive");
+
+        // 3. 验证清空历史收集接口严格保护置顶条目
+        let clear_keep_pinned = store.collect_image_files_for_clear_json(true);
+        assert!(clear_keep_pinned.contains("other_img.png"), "clear={}", clear_keep_pinned);
+        assert!(!clear_keep_pinned.contains("shot_v3.png"), "pinned item must not be collected: {}", clear_keep_pinned);
+        let clear_all = store.collect_image_files_for_clear_json(false);
+        assert!(clear_all.contains("other_img.png") && clear_all.contains("shot_v3.png"), "clear_all={}", clear_all);
+
+        // 验证删除指定 ID 收集接口
+        let del_other = store.collect_image_files_for_delete_json(&[id_other], false, false);
+        assert_eq!(del_other, "[\"other_img.png\"]");
+
+        store.flush_durable();
+    }
+
+    // 4. 重启后 V5 快照完整恢复 source_group_key
+    {
+        let reopened = ClipboardStore::open_with_dedup(dir.clone(), true);
+        let items = reopened.query_json("", "image", "", 20, 0);
+        assert!(items.contains("\"total\":2"), "reopened={}", items);
+        assert!(items.contains(base_hash), "source_group_key must persist across restart: {}", items);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn legacy_v4_snapshot_deserializes_with_empty_source_group_key() {
+    let dir = make_temp_dir("legacy_v4_compat");
+    let blobs = blobs_dir(&dir);
+    fs::create_dir_all(&blobs).unwrap();
+    fs::write(blobs.join("legacy_v4.png"), b"png").unwrap();
+
+    // 手工构造一份严格符合 V4 二进制格式的 history.t3k（无 source_group_key 字段）
+    let mut payload: Vec<u8> = Vec::new();
+    payload.extend_from_slice(b"T3KCLIP1");
+    payload.extend_from_slice(&4u32.to_le_bytes()); // FORMAT_VERSION_V4
+    payload.extend_from_slice(&2u64.to_le_bytes()); // next_id
+    payload.extend_from_slice(&1u64.to_le_bytes()); // next_group_id
+    payload.extend_from_slice(&0u32.to_le_bytes()); // group_count
+    payload.extend_from_slice(&1u32.to_le_bytes()); // record_count
+
+    let push_s = |buf: &mut Vec<u8>, s: &str| {
+        buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    };
+    payload.extend_from_slice(&1u64.to_le_bytes()); // id
+    payload.push(ClipKind::Image as u8);
+    payload.push(1u8); // pinned
+    payload.extend_from_slice(&2u32.to_le_bytes()); // copy_count
+    payload.extend_from_slice(&640u32.to_le_bytes()); // w
+    payload.extend_from_slice(&480u32.to_le_bytes()); // h
+    payload.extend_from_slice(&3u64.to_le_bytes()); // byte_size
+    payload.extend_from_slice(&1000u64.to_le_bytes()); // created_ms
+    payload.extend_from_slice(&2000u64.to_le_bytes()); // updated_ms
+    push_s(&mut payload, "Image 640x480");
+    push_s(&mut payload, "legacy_v4.png");
+    push_s(&mut payload, "legacy_v4_hash");
+    push_s(&mut payload, "Snip.exe");
+    push_s(&mut payload, ""); // color_hex
+    push_s(&mut payload, ""); // group_id
+    push_s(&mut payload, ""); // html_rel_path
+    push_s(&mut payload, ""); // rtf_rel_path
+    push_s(&mut payload, "老版本图片"); // note (V2)
+    payload.extend_from_slice(&0i64.to_le_bytes()); // deleted_at_ms (V3)
+    payload.extend_from_slice(&5i64.to_le_bytes()); // pin_order (V4)
+
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in &payload {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    payload.extend_from_slice(&h.to_le_bytes());
+    fs::write(dir.join("history.t3k"), &payload).unwrap();
+
+    let store = ClipboardStore::open_with_dedup(dir.clone(), true);
+    let detail = store.get_item_json(1).expect("legacy V4 entry must load");
+    assert!(detail.contains("\"imageFile\":\"legacy_v4.png\""), "detail={}", detail);
+    assert!(detail.contains("\"note\":\"老版本图片\""), "detail={}", detail);
+    assert!(detail.contains("\"pinOrder\":5"), "detail={}", detail);
+    assert!(!detail.contains("sourceGroupKey"), "legacy V4 entry should default empty group key: {}", detail);
+
+    let _ = fs::remove_dir_all(&dir);
 }

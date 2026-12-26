@@ -1,8 +1,10 @@
 #include "capture/FloatingGlassBar.h"
 #include "capture/CaptureHudPalette.h"
 #include "core/utils/ThemeUtils.h"
+#include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <string>
 
 extern "C" uint32_t tools3000_ui_accent(const char* id, size_t length, uint8_t dark);
@@ -64,6 +66,258 @@ D2D1_COLOR_F FloatingGlassBar::effectiveAccentColor(float alpha) noexcept {
     }
     const auto rgb = effectiveAccentRGB();
     return D2D1::ColorF(rgb.r, rgb.g, rgb.b, alpha);
+}
+
+cv::Mat FloatingGlassBar::captureScreenRectBgra(const RECT& screenRect) {
+    const int width = static_cast<int>(screenRect.right - screenRect.left);
+    const int height = static_cast<int>(screenRect.bottom - screenRect.top);
+    constexpr int kMaxCaptureDim = 16384;
+    if (width <= 0 || height <= 0 || width > kMaxCaptureDim || height > kMaxCaptureDim) {
+        return {};
+    }
+
+    HDC screenDc = GetDC(nullptr);
+    if (!screenDc) {
+        return {};
+    }
+    HDC memDc = CreateCompatibleDC(screenDc);
+    if (!memDc) {
+        ReleaseDC(nullptr, screenDc);
+        return {};
+    }
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height; // Top-Down 32bpp BGRA
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib || !bits) {
+        if (dib) DeleteObject(dib);
+        DeleteDC(memDc);
+        ReleaseDC(nullptr, screenDc);
+        return {};
+    }
+
+    HGDIOBJ oldBmp = SelectObject(memDc, dib);
+    cv::Mat out;
+    if (BitBlt(memDc, 0, 0, width, height, screenDc, screenRect.left, screenRect.top, SRCCOPY)) {
+        GdiFlush();
+        out.create(height, width, CV_8UC4);
+        const size_t totalBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+        std::memcpy(out.data, bits, totalBytes);
+        for (int y = 0; y < out.rows; ++y) {
+            uint8_t* p = out.ptr<uint8_t>(y);
+            for (int x = 0; x < out.cols; ++x, p += 4) {
+                p[3] = 255;
+            }
+        }
+    }
+
+    SelectObject(memDc, oldBmp);
+    DeleteObject(dib);
+    DeleteDC(memDc);
+    ReleaseDC(nullptr, screenDc);
+    return out;
+}
+
+cv::Mat FloatingGlassBar::buildBlurredVibrancyBackdrop(const cv::Mat& bgra, int maxLongEdge) {
+    if (bgra.empty() || bgra.cols < 2 || bgra.rows < 2) {
+        return {};
+    }
+
+    cv::Mat srcBgra;
+    if (bgra.channels() == 4) {
+        srcBgra = bgra;
+    } else if (bgra.channels() == 3) {
+        cv::cvtColor(bgra, srcBgra, cv::COLOR_BGR2BGRA);
+    } else if (bgra.channels() == 1) {
+        cv::cvtColor(bgra, srcBgra, cv::COLOR_GRAY2BGRA);
+    } else {
+        return {};
+    }
+
+    const int safeMaxLongEdge = (std::max)(64, maxLongEdge);
+    const int longEdge = (std::max)(srcBgra.cols, srcBgra.rows);
+    const double ratio = (longEdge > safeMaxLongEdge)
+        ? (static_cast<double>(safeMaxLongEdge) / static_cast<double>(longEdge))
+        : 1.0;
+    const int dstW = (std::max)(2, static_cast<int>(std::lround(static_cast<double>(srcBgra.cols) * ratio)));
+    const int dstH = (std::max)(2, static_cast<int>(std::lround(static_cast<double>(srcBgra.rows) * ratio)));
+
+    cv::Mat working;
+    if (dstW != srcBgra.cols || dstH != srcBgra.rows) {
+        cv::resize(srcBgra, working, cv::Size(dstW, dstH), 0, 0, cv::INTER_AREA);
+    } else {
+        working = srcBgra;
+    }
+
+    // 统一轻磨砂光学配方：
+    //   - 全屏大图（3.5K/4K 降采样至 1280px）延续 sigma = clamp(dstLongEdge * 0.0017, 1.3, 2.2)（物理等效 ~5~6.5px）
+    //   - 局部小条/1080p/2K 以最小等效物理磨砂半径 ~5.0px（缩放空间 5.0 * ratio）托底，兼顾柔化文字轮廓与不发糊
+    const int dstLongEdge = (std::max)(dstW, dstH);
+    const double baseSigma = std::clamp(static_cast<double>(dstLongEdge) * 0.0017, 1.3, 2.2);
+    const double physicalEquivSigma = std::clamp(5.0 * ratio, 1.3, 5.2);
+    const double sigma = (std::max)(baseSigma, physicalEquivSigma);
+
+    cv::Mat blurred;
+    cv::GaussianBlur(working, blurred, cv::Size(0, 0), sigma, sigma, cv::BORDER_REPLICATE);
+    if (!blurred.isContinuous()) {
+        blurred = blurred.clone();
+    }
+
+    constexpr float kVibrancy = 1.22f;
+    for (int y = 0; y < blurred.rows; ++y) {
+        uint8_t* p = blurred.ptr<uint8_t>(y);
+        for (int x = 0; x < blurred.cols; ++x, p += 4) {
+            const float b = static_cast<float>(p[0]);
+            const float g = static_cast<float>(p[1]);
+            const float r = static_cast<float>(p[2]);
+            const float luma = 0.0722f * b + 0.7152f * g + 0.2126f * r;
+            p[0] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (b - luma) * kVibrancy + 0.5f), 0, 255));
+            p[1] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (g - luma) * kVibrancy + 0.5f), 0, 255));
+            p[2] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (r - luma) * kVibrancy + 0.5f), 0, 255));
+            p[3] = 255;
+        }
+    }
+
+    return blurred;
+}
+
+bool FloatingGlassBar::createBackdropBitmap(
+    ID2D1RenderTarget* rt,
+    const cv::Mat& blurredBgra,
+    ID2D1Bitmap** outBitmap) {
+    if (outBitmap) {
+        *outBitmap = nullptr;
+    }
+    if (!rt || !outBitmap || blurredBgra.empty() ||
+        blurredBgra.cols < 2 || blurredBgra.rows < 2 || blurredBgra.channels() != 4) {
+        return false;
+    }
+    cv::Mat contiguous = blurredBgra.isContinuous() ? blurredBgra : blurredBgra.clone();
+    const auto props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+        96.0f, 96.0f);
+    const HRESULT hr = rt->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(contiguous.cols), static_cast<UINT32>(contiguous.rows)),
+        contiguous.data,
+        static_cast<UINT32>(contiguous.step[0]),
+        props,
+        outBitmap);
+    return SUCCEEDED(hr) && (*outBitmap != nullptr);
+}
+
+void FloatingGlassBar::BackdropCache::reset() noexcept {
+    bitmap.Reset();
+    ownerTarget = nullptr;
+    capturedScreenRect = {};
+    valid = false;
+}
+
+bool FloatingGlassBar::BackdropCache::ensureForScreenRect(
+    ID2D1RenderTarget* rt,
+    const RECT& targetScreenRect,
+    bool windowVisible,
+    const RECT* currentVisibleWindowRect,
+    bool isDragging,
+    int maxLongEdge) {
+    if (!rt || targetScreenRect.right <= targetScreenRect.left ||
+        targetScreenRect.bottom <= targetScreenRect.top) {
+        reset();
+        return false;
+    }
+
+    const std::string material = tools3000::core::ConfigManager::instance()
+        .get<std::string>("/general/surfaceMaterial", "mica");
+    if (material == "solid") {
+        reset();
+        return false;
+    }
+
+    if (valid && ownerTarget != rt) {
+        reset();
+    }
+
+    const auto rectsEqual = [](const RECT& a, const RECT& b) noexcept {
+        return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+    };
+    const auto rectContains = [](const RECT& outer, const RECT& inner) noexcept {
+        return inner.left >= outer.left && inner.top >= outer.top &&
+               inner.right <= outer.right && inner.bottom <= outer.bottom;
+    };
+    const auto rectsOverlap = [](const RECT& a, const RECT& b) noexcept {
+        return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    };
+
+    if (valid && bitmap &&
+        (rectsEqual(capturedScreenRect, targetScreenRect) || rectContains(capturedScreenRect, targetScreenRect))) {
+        return true;
+    }
+
+    if (isDragging) {
+        return valid && bitmap != nullptr;
+    }
+
+    bool canCaptureSafely = !windowVisible;
+    if (!canCaptureSafely && currentVisibleWindowRect != nullptr &&
+        currentVisibleWindowRect->right > currentVisibleWindowRect->left &&
+        currentVisibleWindowRect->bottom > currentVisibleWindowRect->top) {
+        canCaptureSafely = !rectsOverlap(targetScreenRect, *currentVisibleWindowRect);
+    }
+
+    if (!canCaptureSafely) {
+        if (valid && bitmap) {
+            const int dx = std::abs(targetScreenRect.left - capturedScreenRect.left);
+            const int dy = std::abs(targetScreenRect.top - capturedScreenRect.top);
+            const int dw = std::abs((targetScreenRect.right - targetScreenRect.left) -
+                                    (capturedScreenRect.right - capturedScreenRect.left));
+            const int dh = std::abs((targetScreenRect.bottom - targetScreenRect.top) -
+                                    (capturedScreenRect.bottom - capturedScreenRect.top));
+            if (dx <= 16 && dy <= 16 && dw <= 32 && dh <= 16) {
+                return true;
+            }
+        }
+        reset();
+        return false;
+    }
+
+    const cv::Mat captured = captureScreenRectBgra(targetScreenRect);
+    if (captured.empty()) {
+        reset();
+        return false;
+    }
+    const cv::Mat blurred = buildBlurredVibrancyBackdrop(captured, maxLongEdge);
+    if (blurred.empty()) {
+        reset();
+        return false;
+    }
+    ComPtr<ID2D1Bitmap> nextBitmap;
+    if (!createBackdropBitmap(rt, blurred, nextBitmap.GetAddressOf()) || !nextBitmap) {
+        reset();
+        return false;
+    }
+    bitmap = std::move(nextBitmap);
+    ownerTarget = rt;
+    capturedScreenRect = targetScreenRect;
+    valid = true;
+    return true;
+}
+
+FloatingGlassBar::GlassBackdropContext FloatingGlassBar::BackdropCache::makeContext(
+    ID2D1Factory* factory,
+    D2D1_POINT_2F canvasOrigin,
+    D2D1_SIZE_F canvasSize) const noexcept {
+    return GlassBackdropContext{
+        factory,
+        valid ? bitmap.Get() : nullptr,
+        canvasSize,
+        canvasOrigin,
+    };
 }
 
 D2D1_COLOR_F FloatingGlassBar::surfaceTint(bool dark, std::string_view material) noexcept {
@@ -261,9 +515,9 @@ void FloatingGlassBar::drawGlassPanel(
     const std::string material = tools3000::core::ConfigManager::instance()
         .get<std::string>("/general/surfaceMaterial", "mica");
 
-    // 2. 真实背景毛玻璃折射层（对冻结全屏缓存高斯模糊纹理做圆角几何遮罩实时采样；solid 保持不透明实体材质）
+    // 2. 真实背景毛玻璃折射层（对冻结全屏或局部缓存高斯模糊纹理做圆角几何遮罩实时采样；
+    //    solid 保持不透明实体材质；当调用方显式提供有效 blurredBitmap 时，独立全表面浮窗同样激活真毛玻璃）
     const bool useLiveBackdrop =
-        !fullSurfaceWindowMode &&
         material != "solid" &&
         glassBackdrop != nullptr &&
         glassBackdrop->factory != nullptr &&
@@ -277,31 +531,39 @@ void FloatingGlassBar::drawGlassPanel(
     if (useLiveBackdrop) {
         const D2D1_SIZE_F bmpSize = glassBackdrop->blurredBitmap->GetSize();
         if (bmpSize.width > 1.0f && bmpSize.height > 1.0f) {
-            ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
-            ComPtr<ID2D1Layer> clipLayer;
-            if (SUCCEEDED(glassBackdrop->factory->CreateRoundedRectangleGeometry(rr, clipGeo.GetAddressOf())) &&
-                clipGeo &&
-                SUCCEEDED(rt->CreateLayer(nullptr, clipLayer.GetAddressOf())) &&
-                clipLayer) {
-                const float invW = 1.0f / glassBackdrop->canvasSize.width;
-                const float invH = 1.0f / glassBackdrop->canvasSize.height;
-                const D2D1_RECT_F srcRect = D2D1::RectF(
-                    clamp01(rect.left * invW) * bmpSize.width,
-                    clamp01(rect.top * invH) * bmpSize.height,
-                    clamp01(rect.right * invW) * bmpSize.width,
-                    clamp01(rect.bottom * invH) * bmpSize.height);
-                if (srcRect.right > srcRect.left + 0.05f && srcRect.bottom > srcRect.top + 0.05f) {
-                    rt->PushLayer(
-                        D2D1::LayerParameters(rect, clipGeo.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE),
-                        clipLayer.Get());
-                    rt->DrawBitmap(
-                        glassBackdrop->blurredBitmap,
-                        rect,
-                        1.0f,
-                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                        srcRect);
-                    rt->PopLayer();
-                    backdropDrawn = true;
+            const float invW = 1.0f / glassBackdrop->canvasSize.width;
+            const float invH = 1.0f / glassBackdrop->canvasSize.height;
+            const float relL = (rect.left - glassBackdrop->canvasOrigin.x) * invW;
+            const float relT = (rect.top - glassBackdrop->canvasOrigin.y) * invH;
+            const float relR = (rect.right - glassBackdrop->canvasOrigin.x) * invW;
+            const float relB = (rect.bottom - glassBackdrop->canvasOrigin.y) * invH;
+            const bool withinBackdrop =
+                relL >= -0.05f && relT >= -0.05f && relR <= 1.05f && relB <= 1.05f;
+            if (withinBackdrop) {
+                ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
+                ComPtr<ID2D1Layer> clipLayer;
+                if (SUCCEEDED(glassBackdrop->factory->CreateRoundedRectangleGeometry(rr, clipGeo.GetAddressOf())) &&
+                    clipGeo &&
+                    SUCCEEDED(rt->CreateLayer(nullptr, clipLayer.GetAddressOf())) &&
+                    clipLayer) {
+                    const D2D1_RECT_F srcRect = D2D1::RectF(
+                        clamp01(relL) * bmpSize.width,
+                        clamp01(relT) * bmpSize.height,
+                        clamp01(relR) * bmpSize.width,
+                        clamp01(relB) * bmpSize.height);
+                    if (srcRect.right > srcRect.left + 0.05f && srcRect.bottom > srcRect.top + 0.05f) {
+                        rt->PushLayer(
+                            D2D1::LayerParameters(rect, clipGeo.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE),
+                            clipLayer.Get());
+                        rt->DrawBitmap(
+                            glassBackdrop->blurredBitmap,
+                            rect,
+                            1.0f,
+                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                            srcRect);
+                        rt->PopLayer();
+                        backdropDrawn = true;
+                    }
                 }
             }
         }
@@ -321,13 +583,18 @@ void FloatingGlassBar::drawGlassPanel(
             topAlpha = isDark ? 0.65f : 0.68f;
             bottomAlpha = isDark ? 0.73f : 0.64f;
         } else if (material == "warm") {
-            topAlpha = isDark ? 0.73f : 0.78f;
-            bottomAlpha = isDark ? 0.79f : 0.74f;
+            // 护眼暖纸 / 浓缩咖啡暖调：保留温和暖色底韵的同时释放 22%~27% 真透光层次，告别死板实块
+            topAlpha = isDark ? 0.73f : 0.77f;
+            bottomAlpha = isDark ? 0.78f : 0.73f;
         } else {
             // 默认 Mica / Mica Alt：告别 0.86 厚白遮盖导致的塑料死白感，释放 ~31.5% 真透光层次并守住 WCAG 对比度
             topAlpha = isDark ? 0.67f : 0.71f;
             bottomAlpha = isDark ? 0.75f : 0.66f;
         }
+    } else if (material == "warm") {
+        // 无背板降级态（如独立浮窗连续拖拽期）：仅 solid 锁定 1.0f 实底，warm 保留协调微透不退化成死黑褐块
+        topAlpha = isDark ? 0.92f : 0.94f;
+        bottomAlpha = isDark ? 0.94f : 0.92f;
     }
 
     const D2D1_COLOR_F bodyTop = isDark
@@ -446,13 +713,70 @@ void FloatingGlassBar::drawOpaqueGlassSurface(
     const D2D1_COLOR_F opaqueBase = D2D1::ColorF(baseTint.r, baseTint.g, baseTint.b, 1.0f);
     rt->Clear(opaqueBase);
 
+    // 1b. 若显式挂载了局部模糊背板（且非 solid），先绘制全不透明模糊底图，再叠加同源半透微晶光学渐变
+    bool backdropDrawn = false;
+    if (material != "solid" &&
+        glassBackdrop != nullptr &&
+        glassBackdrop->blurredBitmap != nullptr &&
+        glassBackdrop->canvasSize.width > 1.0f &&
+        glassBackdrop->canvasSize.height > 1.0f &&
+        (rect.right - rect.left) > 1.0f &&
+        (rect.bottom - rect.top) > 1.0f) {
+        const D2D1_SIZE_F bmpSize = glassBackdrop->blurredBitmap->GetSize();
+        if (bmpSize.width > 1.0f && bmpSize.height > 1.0f) {
+            const float invW = 1.0f / glassBackdrop->canvasSize.width;
+            const float invH = 1.0f / glassBackdrop->canvasSize.height;
+            const float relL = (rect.left - glassBackdrop->canvasOrigin.x) * invW;
+            const float relT = (rect.top - glassBackdrop->canvasOrigin.y) * invH;
+            const float relR = (rect.right - glassBackdrop->canvasOrigin.x) * invW;
+            const float relB = (rect.bottom - glassBackdrop->canvasOrigin.y) * invH;
+            if (relL >= -0.05f && relT >= -0.05f && relR <= 1.05f && relB <= 1.05f) {
+                const D2D1_RECT_F srcRect = D2D1::RectF(
+                    clamp01(relL) * bmpSize.width,
+                    clamp01(relT) * bmpSize.height,
+                    clamp01(relR) * bmpSize.width,
+                    clamp01(relB) * bmpSize.height);
+                if (srcRect.right > srcRect.left + 0.05f && srcRect.bottom > srcRect.top + 0.05f) {
+                    rt->DrawBitmap(
+                        glassBackdrop->blurredBitmap,
+                        rect,
+                        1.0f,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        srcRect);
+                    backdropDrawn = true;
+                }
+            }
+        }
+    }
+
+    float topAlpha = 1.0f;
+    float bottomAlpha = 1.0f;
+    if (backdropDrawn) {
+        if (material == "acrylic") {
+            topAlpha = isDark ? 0.65f : 0.68f;
+            bottomAlpha = isDark ? 0.73f : 0.64f;
+        } else if (material == "warm") {
+            topAlpha = isDark ? 0.73f : 0.77f;
+            bottomAlpha = isDark ? 0.78f : 0.73f;
+        } else {
+            topAlpha = isDark ? 0.67f : 0.71f;
+            bottomAlpha = isDark ? 0.75f : 0.66f;
+        }
+    }
+
     // 2. 与 drawGlassPanel 同源的丝滑垂直微晶光感渐变
     const D2D1_COLOR_F bodyTop = isDark
-        ? shiftLuminance(opaqueBase, +0.026f, 1.0f)
-        : shiftLuminance(opaqueBase, +0.016f, 1.0f);
+        ? shiftLuminance(opaqueBase, +0.026f, topAlpha)
+        : (material == "warm"
+            ? shiftLuminance(opaqueBase, +0.012f, topAlpha)
+            : (backdropDrawn ? D2D1::ColorF(1.0f, 1.0f, 1.0f, topAlpha)
+                             : shiftLuminance(opaqueBase, +0.016f, topAlpha)));
     const D2D1_COLOR_F bodyBottom = isDark
-        ? shiftLuminance(opaqueBase, -0.014f, 1.0f)
-        : shiftLuminance(opaqueBase, -0.024f, 1.0f);
+        ? shiftLuminance(opaqueBase, -0.014f, bottomAlpha)
+        : (material == "warm"
+            ? shiftLuminance(opaqueBase, -0.008f, bottomAlpha)
+            : (backdropDrawn ? D2D1::ColorF(242.0f / 255.0f, 246.0f / 255.0f, 252.0f / 255.0f, bottomAlpha)
+                             : shiftLuminance(opaqueBase, -0.024f, bottomAlpha)));
 
     D2D1_GRADIENT_STOP bodyStops[2] = { { 0.0f, bodyTop }, { 1.0f, bodyBottom } };
     ComPtr<ID2D1GradientStopCollection> bodyStopCol;

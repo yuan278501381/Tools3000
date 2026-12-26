@@ -1050,6 +1050,7 @@ if(BUILD_TESTING)
         target_include_directories(Tools3000ShortcutHintPreview PRIVATE ${OpenCV_INCLUDE_DIRS})
     endif()
     target_link_libraries(Tools3000ShortcutHintPreview PRIVATE Tools3000Core
+        opencv_core opencv_imgproc
         d2d1 dwrite shcore user32 gdi32 dwmapi)
 
     add_executable(Tools3000NativeOverlayPreview EXCLUDE_FROM_ALL

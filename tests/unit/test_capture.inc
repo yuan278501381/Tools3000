@@ -34123,3 +34123,192 @@ TEST(CaptureGlassMaterialAndStandaloneShadowTest, VibrancyHaloTooltipBelowSelect
         ind.shutdown();
     }
 }
+
+TEST(FloatingGlassThemePaletteTest, BackdropEngineFullSurfaceAndMaterialMatrixContract) {
+    using namespace tools3000::capture;
+
+    // 1. 验证 buildBlurredVibrancyBackdrop 对小尺寸局部条 (400x48) 与大尺寸全屏 (2560x1440) 的输出尺寸、通道数、平滑度与非空断言
+    {
+        cv::Mat smallStrip(48, 400, CV_8UC4, cv::Scalar(22, 24, 28, 0));
+        smallStrip(cv::Rect(0, 0, 200, 48)).setTo(cv::Scalar(230, 150, 50, 0));
+        // 在边界处加入高反差细竖条验证 ~5px 轻磨砂平滑效果（既不过锐也不过糊）
+        smallStrip(cv::Rect(198, 0, 4, 48)).setTo(cv::Scalar(255, 255, 255, 0));
+
+        const cv::Mat smallBlurred = FloatingGlassBar::buildBlurredVibrancyBackdrop(smallStrip, 1280);
+        ASSERT_FALSE(smallBlurred.empty());
+        EXPECT_EQ(smallBlurred.cols, 400);
+        EXPECT_EQ(smallBlurred.rows, 48);
+        EXPECT_EQ(smallBlurred.type(), CV_8UC4);
+        EXPECT_TRUE(smallBlurred.isContinuous());
+        EXPECT_EQ(smallBlurred.at<cv::Vec4b>(24, 100)[3], 255);
+        // 细白竖条中心必须被柔化（低于原始 255 尖峰），且左右两侧仍保留显著冷暖色区分
+        EXPECT_LT(smallBlurred.at<cv::Vec4b>(24, 200)[2], 240);
+        EXPECT_GT(smallBlurred.at<cv::Vec4b>(24, 60)[0], smallBlurred.at<cv::Vec4b>(24, 340)[0] + 100);
+
+        cv::Mat largeScreen(1440, 2560, CV_8UC4, cv::Scalar(30, 34, 40, 255));
+        largeScreen(cv::Rect(0, 0, 1280, 1440)).setTo(cv::Scalar(210, 165, 95, 255));
+        const cv::Mat largeBlurred = FloatingGlassBar::buildBlurredVibrancyBackdrop(largeScreen, 1280);
+        ASSERT_FALSE(largeBlurred.empty());
+        EXPECT_EQ(largeBlurred.cols, 1280);
+        EXPECT_EQ(largeBlurred.rows, 720);
+        EXPECT_EQ(largeBlurred.type(), CV_8UC4);
+        EXPECT_TRUE(largeBlurred.isContinuous());
+        EXPECT_EQ(largeBlurred.at<cv::Vec4b>(360, 320)[3], 255);
+        EXPECT_GT(largeBlurred.at<cv::Vec4b>(360, 320)[0], largeBlurred.at<cv::Vec4b>(360, 960)[0] + 100);
+
+        // 非法空图安全返回空矩阵
+        EXPECT_TRUE(FloatingGlassBar::buildBlurredVibrancyBackdrop(cv::Mat{}).empty());
+    }
+
+    // 2. 验证 fullSurfaceWindowMode == true (rect=(0,0,W,H)) + 四大材质矩阵 (warm / mica / acrylic / solid) 与 canvasOrigin 偏移对齐
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_glass_matrix_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto prevCfgPath = cfg.configFilePath();
+    struct CfgRestoreGuard {
+        std::filesystem::path prev;
+        std::filesystem::path tmp;
+        ~CfgRestoreGuard() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            c.shutdown();
+            if (!prev.empty()) (void)c.initialize(prev.parent_path(), prev.filename().string());
+            std::error_code rmEc;
+            std::filesystem::remove_all(tmp, rmEc);
+        }
+    } guard{prevCfgPath, tempCfgDir};
+
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+
+    Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+    ASSERT_EQ(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf()), S_OK);
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> dcRt;
+    const auto rtProps = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+    ASSERT_EQ(factory->CreateDCRenderTarget(&rtProps, dcRt.GetAddressOf()), S_OK);
+
+    constexpr int kW = 400;
+    constexpr int kH = 48;
+    // 左半鲜明冷蓝底（模拟 IDE 彩色代码区），右半深炭灰底
+    cv::Mat rawBackdrop(kH, kW, CV_8UC4, cv::Scalar(20, 22, 26, 255));
+    rawBackdrop(cv::Rect(0, 0, kW / 2, kH)).setTo(cv::Scalar(235, 165, 55, 255));
+    const cv::Mat blurredBackdrop = FloatingGlassBar::buildBlurredVibrancyBackdrop(rawBackdrop, 1280);
+    ASSERT_FALSE(blurredBackdrop.empty());
+
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> blurBmp;
+    ASSERT_TRUE(FloatingGlassBar::createBackdropBitmap(dcRt.Get(), blurredBackdrop, blurBmp.ReleaseAndGetAddressOf()));
+    ASSERT_NE(blurBmp, nullptr);
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = kW;
+    bmi.bmiHeader.biHeight = -kH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC screenDc = GetDC(nullptr);
+    HDC memDc = CreateCompatibleDC(screenDc);
+    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, screenDc);
+    ASSERT_NE(memDc, nullptr);
+    ASSERT_NE(dib, nullptr);
+    ASSERT_NE(bits, nullptr);
+    HGDIOBJ oldBmp = SelectObject(memDc, dib);
+    RECT bindRc{0, 0, kW, kH};
+    ASSERT_EQ(dcRt->BindDC(memDc, &bindRc), S_OK);
+
+    auto renderFullSurfaceWithMaterial = [&](const char* themeMode, const char* materialName) -> cv::Mat {
+        cfg.set<std::string>("/general/theme", themeMode);
+        cfg.set<std::string>("/general/surfaceMaterial", materialName);
+        const bool isDark = (std::string_view(themeMode) == "dark");
+        const FloatingGlassBar::GlassBackdropContext ctx{
+            factory.Get(), blurBmp.Get(),
+            D2D1::SizeF(static_cast<float>(kW), static_cast<float>(kH)),
+            D2D1::Point2F(0.0f, 0.0f)};
+        const FloatingGlassBar::ScopedGlassBackdrop scope(&ctx);
+        dcRt->BeginDraw();
+        // 显式触发 fullSurfaceWindowMode == true (rect.left == 0, rect.top == 0)
+        FloatingGlassBar::drawGlassPanel(
+            dcRt.Get(), D2D1::RectF(0.0f, 0.0f, static_cast<float>(kW), static_cast<float>(kH)),
+            12.0f, isDark, 1.0f);
+        EXPECT_EQ(dcRt->EndDraw(), S_OK);
+        GdiFlush();
+        return cv::Mat(kH, kW, CV_8UC4, bits).clone();
+    };
+
+    for (const char* themeMode : {"dark", "light"}) {
+        // solid 始终 100% 实底，左右背景绝不可透出
+        const cv::Mat solidImg = renderFullSurfaceWithMaterial(themeMode, "solid");
+        const cv::Vec4b solidL = solidImg.at<cv::Vec4b>(24, 60);
+        const cv::Vec4b solidR = solidImg.at<cv::Vec4b>(24, 340);
+        EXPECT_EQ(solidL[0], solidR[0]) << "theme=" << themeMode << " solid must remain opaque";
+        EXPECT_EQ(solidL[1], solidR[1]) << "theme=" << themeMode << " solid must remain opaque";
+        EXPECT_EQ(solidL[2], solidR[2]) << "theme=" << themeMode << " solid must remain opaque";
+
+        // warm / mica / acrylic 在 fullSurfaceWindowMode 下显式提供背板时必须全部真透光
+        for (const char* mat : {"warm", "mica", "acrylic"}) {
+            const cv::Mat matImg = renderFullSurfaceWithMaterial(themeMode, mat);
+            const cv::Vec4b pxL = matImg.at<cv::Vec4b>(24, 60);
+            const cv::Vec4b pxR = matImg.at<cv::Vec4b>(24, 340);
+            const int blueDiff = std::abs(static_cast<int>(pxL[0]) - static_cast<int>(pxR[0]));
+            EXPECT_GE(blueDiff, 20)
+                << "theme=" << themeMode << " material=" << mat
+                << " expected live frosted refraction in fullSurfaceWindowMode";
+            // 圆角外极限像素 (0, 0) 必须保持透明，不漏出矩形模糊底图尖角
+            EXPECT_LT(matImg.at<cv::Vec4b>(0, 0)[3], 16)
+                << "theme=" << themeMode << " material=" << mat << " expected rounded clip";
+        }
+    }
+
+    // 3. 验证深色 warm 材质：在右侧暗底上保持暖纸/深浓缩咖啡暖调 (R > B)，在左侧冷蓝底上显著透出蓝光
+    {
+        const cv::Mat darkWarm = renderFullSurfaceWithMaterial("dark", "warm");
+        const cv::Vec4b warmDarkSide = darkWarm.at<cv::Vec4b>(24, 340);
+        const cv::Vec4b warmCoolSide = darkWarm.at<cv::Vec4b>(24, 60);
+        EXPECT_GT(warmDarkSide[2], warmDarkSide[0]);
+        EXPECT_GT(warmCoolSide[0], warmDarkSide[0] + 25);
+    }
+
+    // 4. 验证 canvasOrigin 偏移精确映射 + BackdropCache solid 零分配与防自拍契约
+    {
+        cfg.set<std::string>("/general/theme", "dark");
+        cfg.set<std::string>("/general/surfaceMaterial", "warm");
+        const D2D1_RECT_F offsetPanel = D2D1::RectF(40.0f, 8.0f, 360.0f, 40.0f);
+        const FloatingGlassBar::GlassBackdropContext offsetCtx{
+            factory.Get(), blurBmp.Get(),
+            D2D1::SizeF(offsetPanel.right - offsetPanel.left, offsetPanel.bottom - offsetPanel.top),
+            D2D1::Point2F(offsetPanel.left, offsetPanel.top)};
+        const FloatingGlassBar::ScopedGlassBackdrop scope(&offsetCtx);
+        dcRt->BeginDraw();
+        dcRt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        FloatingGlassBar::drawGlassPanel(dcRt.Get(), offsetPanel, 10.0f, true, 1.0f);
+        ASSERT_EQ(dcRt->EndDraw(), S_OK);
+        GdiFlush();
+        const cv::Mat offsetImg(kH, kW, CV_8UC4, bits);
+        // 偏移面板左半 (x=100) 与右半 (x=300) 精准命中各自半区的冷蓝/暗灰背板
+        EXPECT_GT(offsetImg.at<cv::Vec4b>(24, 100)[0], offsetImg.at<cv::Vec4b>(24, 300)[0] + 25);
+
+        // BackdropCache: solid 材质跳过分配；窗口可见且覆盖目标区域时不自拍
+        FloatingGlassBar::BackdropCache cache;
+        cfg.set<std::string>("/general/surfaceMaterial", "solid");
+        EXPECT_FALSE(cache.ensureForScreenRect(dcRt.Get(), RECT{0, 0, 120, 32}, /*windowVisible=*/false));
+        EXPECT_FALSE(cache.valid);
+        EXPECT_EQ(cache.bitmap, nullptr);
+
+        cfg.set<std::string>("/general/surfaceMaterial", "mica");
+        const RECT visibleSelfRc{10, 10, 130, 42};
+        EXPECT_FALSE(cache.ensureForScreenRect(dcRt.Get(), visibleSelfRc, /*windowVisible=*/true, &visibleSelfRc));
+        EXPECT_FALSE(cache.valid);
+    }
+
+    SelectObject(memDc, oldBmp);
+    DeleteObject(dib);
+    DeleteDC(memDc);
+}

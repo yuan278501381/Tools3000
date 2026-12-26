@@ -34,6 +34,7 @@
 #include <any>
 #include <atomic>
 #include <condition_variable>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -200,6 +201,17 @@ struct InternalClipboardImageCopiedEvent {
     uint32_t height = 0;
     std::vector<uint8_t> pngBytes;
     std::string sourceApp;
+    /// 可选同底图分组键（通常为纯净底图标准化像素 SHA-256），供剪贴板历史记录关联同源迭代版本
+    std::string replaceBaseGroupKey;
+    /// 当 replaceBaseGroupKey 非空时：true=按同底图原位覆盖旧条，false=仅记下 source_group_key 并按追加策略新增
+    bool replaceSameGroup = true;
+};
+
+/// 剪贴板图片历史条目被删除或清空事件（core 层零反向依赖；供截图矢量 Sidecar 联动物理销毁）
+struct ClipboardImagesDeletedEvent {
+    std::vector<std::filesystem::path> imagePaths;
+    /// 当源文件将在删除当下被立即物理 GC 时，可选附带删除前预读的原始 PNG 字节，确保异步消费端绝不因文件已被回收而漏删
+    std::vector<std::vector<uint8_t>> preloadedPngBytes;
 };
 
 /// 剪贴板及粘贴队列快捷键双向同步事件（快捷键总览 <-> 剪贴板设置与悬浮胶囊单一事实源）

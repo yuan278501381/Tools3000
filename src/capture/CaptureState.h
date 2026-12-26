@@ -363,6 +363,10 @@ struct CaptureCompletion {
     std::string windowTitle;
     /// 可选的幂等收尾回调：供交付管线在写入剪贴板之后、执行慢速磁盘落盘之前，即时隐藏覆盖层并归还前台焦点
     std::function<void()> onReadyToHideOverlay;
+    /// 可选的导出期 Sidecar 与底图分组键上下文（由 CaptureOverlay 填入，供 ScreenCapture 用同一份水印成品图原子落盘 Sidecar 并透传剪贴板策略）
+    cv::Mat sidecarCleanBase;
+    std::vector<MarkupElement> sidecarElements;
+    std::string baseGroupKey;
 };
 
 /// 截图完成交付决策单一事实源（供 ScreenCapture 与防回退单测复用）

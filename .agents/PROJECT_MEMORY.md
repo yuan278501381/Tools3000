@@ -16,6 +16,13 @@
   - `card_shadows_for_palette` 仅对半透材质注入 `1px` `inset: true` 顶部玻璃高光（Glass Specular Rim），实底瓷纸/暖纸零侵入；
   - 校准 `MATERIAL_PRESETS` 小样条色板消除高饱和渐变带来的预期落差，并在设置中心表面材质卡下方复用既有 16 语种词典实时展示当前选中材质的底层机制说明（一眼辨明「采桌面壁纸」vs「实时透背后窗口」）；
   - 新增 `acrylic_layered_surfaces_keep_wcag_readability_under_extreme_backdrops` 数学 sRGB 相对亮度对比度单测（锁死浅色压纯黑/深色压纯白全层级 WCAG AAA/AA 红线），实机 Build 26300 全屏 DPI 验证浅/深全档效果显著拉开。
+- **3. 全仓原生工具栏与独立浮窗毛玻璃视觉一致性统一 (`FloatingGlassBar.{h,cpp}`, `CaptureRenderer.{h,cpp}`, `CaptureOverlay.cpp`, `PinFloatingBarWindow.*`, `PinContextMenu.*`, `PinGroupBarOverlay.*`, `PinNoteCaptionWindow.*`, `RecordingIndicator.*`, `ScrollCaptureOverlay*`, `CollageEditorWindow.*`)**：
+  - 提炼 `FloatingGlassBar::captureScreenRectBgra` / `buildBlurredVibrancyBackdrop` / `createBackdropBitmap` / `BackdropCache` 单一事实源引擎，解除 `fullSurfaceWindowMode` 对 `useLiveBackdrop` 的硬拦截并修正 `warm` 暖纸在无背板/浮层上的 `alpha=1.0` 发死问题；
+  - 非模态二次标注 (`CaptureOverlay::startEditPinnedMarkup`) 显现前调用 `m_renderer.updateBlurredBackdropForScreenRect(overlayBounds)`，使透明非模态工具栏与 F1 截图工具栏 100% 像素级毛玻璃一致；全部 B 类独立分层浮窗（贴图工具栏/右键菜单/分组条/备注条、录屏悬浮条、长截图控制条及弹层、拼图工具栏）统一以 0 自拍守卫 + O(1) 缓存复用 + 隐藏释放显存方式接入真模糊背板。
+- **4. 历史剪贴板/贴图再标注隐私治理、删除联动、同底图策略与单一水印导出事实源 (`MarkupSidecarStore.*`, `CaptureOverlay.cpp`, `CaptureInputCommands.cpp`, `ScreenCapture.*`, `PinWindow*`, `PluginEntry.cpp`, `EventBus.h`, `ClipboardUtils.*`, `ClipboardManager.*`, `rust_clipboard/**`, `schema.rs`, `capture_sidecar.rs`, 16 语种词典)**：
+  - **隐私开关与清理**：新增 `/capture/keepEditableLayers`（默认 `true`，关闭后 0 落盘未打码原图）+ RPC `capture.getEditableLayersStats` / `capture.clearEditableLayers` 与设置页一键清理；剪贴板全量删除/清空入口（严格遵守 `keepPinned`）发 `ClipboardImagesDeletedEvent` 经单后台 `std::jthread` 队列精准物理抹除对应未打码 Sidecar；
+  - **同底图剪贴板策略**：新增 `/capture/reannotateClipboardPolicy`（默认 `append` 追加新记录，可选 `replace_base` 按纯净底图 `baseHash` 原位更新剪贴板记录并保留备注/分组/置顶 + 回收旧 blob 与冗余 Sidecar），`history.t3k` 升 V5 完整兼容 V1~V4；
+  - **单一水印导出与 F3 自动还原**：所有导出出口仅调用 1 次 `WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled` 同步写剪贴板/磁盘与算 Sidecar Key（根治跨分钟时间戳水印 Hash 失配、直点贴图漏存 Sidecar 与双水印）；桌面贴图二次编辑点「确定 ✓ / Enter」按 `/capture/copyToClipboard` 自动同步剪贴板；`PinWindow::createWithAutoFit` / `pasteNextHistoryOrClipboard` 自动查 Sidecar 离线合成纯净无水印画面并恢复可编辑矢量图层。
 
 ### [2026-12-26] v1.7.22 双通道 Beta/灰度熔断、To Do 汇总驾驶舱、#511/#534/#535/#536/#537/#538/#464 全领域闭环与节日微醺点缀 (`feat/beta-channel-and-staged-rollout`)
 - **1. `#537` 键盘映射全屏应用单条精准豁免与 4 条防回归铁律 (`rust_engine/src/lib.rs`, `KeyboardRemapper*.{h,cpp}`, `src/main.cpp`, `keyboard_remapper.rs`, `test_remapper_fullscreen_v1722.inc`)**：

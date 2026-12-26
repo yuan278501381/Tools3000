@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "特大ピン留め画像を画面に自動フィット",
-    "pinAutoFitOversizedDesc": "クリップボードやローカル画像が画面の作業領域を超える場合、85% サイズに自動縮小して表示します（範囲キャプチャのその場ピン留めは 1:1 を維持し、元画像は 100% ロスレス保持）"
+    "pinAutoFitOversizedDesc": "クリップボードやローカル画像が画面の作業領域を超える場合、85% サイズに自動縮小して表示します（範囲キャプチャのその場ピン留めは 1:1 を維持し、元画像は 100% ロスレス保持）",
+    "groupAnnotationReedit": "注釈と再編集",
+    "keepEditableLayersTitle": "注釈付きスクリーンショットの編集可能レイヤーを保持",
+    "keepEditableLayersDesc": "オフにするとモザイク前の元画像をローカルに保存しません（オン時は最大 100 件 / 120 MB を保持し、クリップボード削除時に自動連動削除）",
+    "reannotateClipboardPolicyTitle": "同一元画像を再編集した際のクリップボード履歴",
+    "reannotateClipboardPolicyDesc": "同じスクリーンショットを再編集してクリップボードにコピーする際、新しい履歴として追加するか既存の履歴を上書き更新するかを選択します",
+    "reannotateClipboardAppend": "新しい履歴として追加（既定）",
+    "reannotateClipboardReplaceBase": "元画像ごとに最新のみ上書き",
+    "editableLayersCacheLabel": "ローカルレイヤーキャッシュ",
+    "editableLayersCacheSummary": "{{count}} 件キャッシュ済み・{{size}} 使用中（上限 100 件 / 120 MB）",
+    "editableLayersCacheEmpty": "ローカルレイヤーキャッシュはありません（上限 100 件 / 120 MB）",
+    "clearEditableLayersBtn": "レイヤーキャッシュをクリア",
+    "clearEditableLayersDone": "{{count}} 件の編集可能レイヤーキャッシュを削除し、{{size}} を解放しました",
+    "clearEditableLayersNone": "クリア対象のローカルレイヤーキャッシュはありません"
   },
   "history": {
     "title": "キャプチャ履歴",

@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "Ajustar automaticamente imagens fixadas grandes à tela",
-    "pinAutoFitOversizedDesc": "Redimensiona automaticamente imagens grandes da área de transferência ou de arquivos locais para caber em 85% da área útil do monitor atual (capturas de região no local permanecem em 1:1 e o original continua sem perdas)"
+    "pinAutoFitOversizedDesc": "Redimensiona automaticamente imagens grandes da área de transferência ou de arquivos locais para caber em 85% da área útil do monitor atual (capturas de região no local permanecem em 1:1 e o original continua sem perdas)",
+    "groupAnnotationReedit": "Anotação e Reedicão",
+    "keepEditableLayersTitle": "Manter camadas editáveis das anotações",
+    "keepEditableLayersDesc": "Desative para não guardar originais sem censura localmente (ativado: até 100 itens / 120 MB, com limpeza automática ao excluir da área de transferência)",
+    "reannotateClipboardPolicyTitle": "Registro na área de transferência ao reeditar a mesma imagem",
+    "reannotateClipboardPolicyDesc": "Escolha se reeditar a mesma captura adiciona um novo registro ao histórico ou substitui o anterior no lugar",
+    "reannotateClipboardAppend": "Adicionar como novo registro (padrão)",
+    "reannotateClipboardReplaceBase": "Substituir pela imagem base (manter só a mais recente)",
+    "editableLayersCacheLabel": "Cache local de camadas",
+    "editableLayersCacheSummary": "{{count}} em cache · {{size}} usados (limite 100 itens / 120 MB)",
+    "editableLayersCacheEmpty": "Nenhum cache local de camadas (limite 100 itens / 120 MB)",
+    "clearEditableLayersBtn": "Limpar cache de camadas",
+    "clearEditableLayersDone": "{{count}} item(ns) de cache de camadas limpo(s), {{size}} liberados",
+    "clearEditableLayersNone": "Nenhum cache local de camadas para limpar"
   },
   "history": {
     "title": "Histórico de Capturas",

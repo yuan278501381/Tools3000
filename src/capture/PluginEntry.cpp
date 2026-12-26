@@ -1894,6 +1894,9 @@ public:
                 {"pinAutoFitOversized", config.get<bool>("/capture/pinAutoFitOversized", true)},
                 {"restorePinsOnStartup", config.get<bool>("/capture/restorePinsOnStartup", true)},
                 {"persistHistory", config.get<bool>("/capture/persistHistory", true)},
+                {"keepEditableLayers", config.get<bool>("/capture/keepEditableLayers", true)},
+                {"reannotateClipboardPolicy", tools3000::capture::MarkupSidecarStore::normalizeReannotateClipboardPolicy(
+                    config.get<std::string>("/capture/reannotateClipboardPolicy", "append"))},
                 {"pinBorderStyle", pinBorderStyleToString(parsePinBorderStyle(
                     config.get<std::string>("/capture/pinBorderStyle", "soft_glow")))},
                 {"pinGroupBarMode", PinGroupBarOverlay::displayModeToString(
@@ -2065,7 +2068,7 @@ public:
                     "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled", "beautyShellMinimalShadow", "beautyShellMinimalBorder", "copyColorAutoExit", "doubleClickCopyWhileMarking",
                     "watermarkEnabled", "showSizePosition", "showSizeUnit", "scrollAutoStart",
                     "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
-                    "pinShowBorder", "pinShowShadow", "pinAutoFitOversized", "restorePinsOnStartup", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage", "pinFoldHoverPeek"
+                    "pinShowBorder", "pinShowShadow", "pinAutoFitOversized", "restorePinsOnStartup", "persistHistory", "keepEditableLayers", "pinMiddleClickClose", "contextMenuPinImage", "pinFoldHoverPeek"
                 };
                 // 截图流程音效开关（贴图/复制/保存/快速保存），键名取自原生单一事实源
                 const std::string capturePrefix = "/capture/";
@@ -2174,6 +2177,7 @@ public:
                 if (key == "afterSelectionAction" && (!value.is_string() || !inSv({"toolbar", "copy", "pin", "ocr", "translate"}, value.get_ref<const std::string&>()))) return failJson("invalid afterSelectionAction");
                 if (key == "elementDetectGranularity" && (!value.is_string() || !inSv({"standard", "fine"}, value.get_ref<const std::string&>()))) return failJson("invalid elementDetectGranularity");
                 if (key == "overlayRenderer" && (!value.is_string() || !inSv({"auto", "dcomp", "software"}, value.get_ref<const std::string&>()))) return failJson("invalid overlayRenderer");
+                if (key == "reannotateClipboardPolicy" && (!value.is_string() || !inSv({"append", "replace_base"}, value.get_ref<const std::string&>()))) return failJson("invalid reannotateClipboardPolicy");
                 if (key == "toolbarOrder" || key == "toolbarHidden") {
                     if (!value.is_array() || value.size() > 64) {
                         return failJson("invalid " + key);
@@ -2195,7 +2199,7 @@ public:
                         "regionHistoryKey", "pinDoubleClickAction", "pinFoldThumbnailMode",
                         "pinZoomAnchorMode", "pinMiddleClickAction", "pinInteractionMode",
                         "pinToolbarTriggerMode", "pinBorderStyle", "pinGroupBarMode",
-                        "afterSelectionAction", "elementDetectGranularity", "overlayRenderer", "toolbarOrder", "toolbarHidden"
+                        "afterSelectionAction", "elementDetectGranularity", "overlayRenderer", "reannotateClipboardPolicy", "toolbarOrder", "toolbarHidden"
                     }, key) &&
                     !isCaptureShortcutKey(key) &&
                     !boolKeys.contains(key))
@@ -4706,26 +4710,19 @@ public:
             });
         });
 
+        tools3000::capture::MarkupSidecarStore::registerEditableLayersRpcHandlers();
+        m_clipboardImagesDeletedSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ClipboardImagesDeletedEvent>(
+            [](const tools3000::core::ClipboardImagesDeletedEvent& ev) {
+                tools3000::capture::MarkupSidecarStore::enqueueAsyncDeleteForImages(ev.imagePaths, ev.preloadedPngBytes);
+            });
+
         for (const char* asyncMethod : {
-                 "recording.getCapabilities",
-                 "recording.getEncoderCapabilities",
-                 "capture.hasImageSidecar",
-                 "ocr.recognizeImageFile",
-                 "ocr.importOfflinePack",
-                 "ocr.rescanModels",
-                 "capture.importAiInpaintModel",
-                 "capture.rescanAiInpaintModel",
-                 "capture.pinImageFile",
-                 "capture.copyHistoryItem",
-                 "capture.saveHistoryItemAs",
-                 "history.getAll",
-                 "translate.testConnection",
-                 "translate.multiTranslate",
-                 "translate.lookupWord",
-                 "translate.exportVocab",
-                 "ocr.recognizeVlm",
-                 "ocr.testCustomVlm",
-             }) {
+                 "recording.getCapabilities", "recording.getEncoderCapabilities", "capture.hasImageSidecar",
+                 "ocr.recognizeImageFile", "ocr.importOfflinePack", "ocr.rescanModels",
+                 "capture.importAiInpaintModel", "capture.rescanAiInpaintModel", "capture.pinImageFile",
+                 "capture.copyHistoryItem", "capture.saveHistoryItemAs", "history.getAll",
+                 "translate.testConnection", "translate.multiTranslate", "translate.lookupWord",
+                 "translate.exportVocab", "ocr.recognizeVlm", "ocr.testCustomVlm"}) {
             mb.markMethodAsync(asyncMethod);
         }
 
@@ -4770,13 +4767,10 @@ public:
         bus.unsubscribeAndWait(m_pinImageFileSubId);
         bus.unsubscribeAndWait(m_pinTextSubId);
         bus.unsubscribeAndWait(m_imageNoteSyncSubId);
-        m_screenshotSubscription = 0;
-        m_recordingSubscription = 0;
-        m_ocrSubscription = 0;
-        m_translateCaptureSubscription = 0;
-        m_pinImageFileSubId = 0;
-        m_pinTextSubId = 0;
-        m_imageNoteSyncSubId = 0;
+        bus.unsubscribeAndWait(m_clipboardImagesDeletedSubId);
+        m_screenshotSubscription = 0; m_recordingSubscription = 0; m_ocrSubscription = 0; m_translateCaptureSubscription = 0;
+        m_pinImageFileSubId = 0; m_pinTextSubId = 0; m_imageNoteSyncSubId = 0; m_clipboardImagesDeletedSubId = 0;
+        MarkupSidecarStore::shutdownAsyncDeleteWorker();
         if (m_configChangeId != 0) {
             tools3000::core::ConfigManager::instance().removeOnChange(m_configChangeId);
             m_configChangeId = 0;
@@ -4833,6 +4827,7 @@ private:
     tools3000::core::SubscriptionId m_pinImageFileSubId = 0;
     tools3000::core::SubscriptionId m_pinTextSubId = 0;
     tools3000::core::SubscriptionId m_imageNoteSyncSubId = 0;
+    tools3000::core::SubscriptionId m_clipboardImagesDeletedSubId = 0;
     size_t m_configChangeId = 0;
 };
 

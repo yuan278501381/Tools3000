@@ -705,12 +705,31 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
     const auto pal = FloatingGlassBar::resolveThemePalette();
     const bool isDark = pal.isDark;
 
+    const RECT panelScreen = m_controlScreenRect.load();
+    const bool ctrlVisible = (IsWindowVisible(m_controlHwnd) != FALSE);
+    RECT curCtrlWinRc{};
+    if (ctrlVisible) {
+        GetWindowRect(m_controlHwnd, &curCtrlWinRc);
+    }
+    (void)m_controlBackdropCache.ensureForScreenRect(
+        m_controlRenderTarget.Get(),
+        panelScreen,
+        ctrlVisible,
+        ctrlVisible ? &curCtrlWinRc : nullptr,
+        m_draggingControlBar);
+
     m_controlRenderTarget->BeginDraw();
     m_controlRenderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
     m_controlRenderTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     const D2D1_RECT_F panelRect = D2D1::RectF(padXF, padTopF, padXF + w, padTopF + h);
-    FloatingGlassBar::drawGlassPanel(
-        m_controlRenderTarget.Get(), panelRect, radius, isDark, s);
+    {
+        const auto backdropCtx = m_controlBackdropCache.makeContext(
+            m_d2dFactory.Get(), D2D1::Point2F(padXF, padTopF), D2D1::SizeF(w, h));
+        const FloatingGlassBar::ScopedGlassBackdrop backdropScope(
+            backdropCtx.blurredBitmap ? &backdropCtx : nullptr);
+        FloatingGlassBar::drawGlassPanel(
+            m_controlRenderTarget.Get(), panelRect, radius, isDark, s);
+    }
     m_controlRenderTarget->SetTransform(D2D1::Matrix3x2F::Translation(padXF, padTopF));
 
     if (m_ctrlTextPrimary) m_ctrlTextPrimary->SetColor(pal.textPrimary);
@@ -1151,11 +1170,12 @@ void ScrollCaptureOverlay::openPopover(PopoverKind kind, const D2D1_RECT_F& anch
     SetWindowPos(m_popoverHwnd, HWND_TOPMOST, px, py, popW, popH, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     tools3000::core::WinUtils::applyUniversalRoundedCorners(
         m_popoverHwnd, popW, popH, static_cast<int>(std::lround(10.0f * s)));
-    if (!m_popoverVisible) {
-        ShowWindow(m_popoverHwnd, SW_SHOWNA);
-        m_popoverVisible = true;
-    }
+    const bool needShow = !m_popoverVisible;
+    m_popoverVisible = true;
     renderPopover();
+    if (needShow) {
+        ShowWindow(m_popoverHwnd, SW_SHOWNA);
+    }
     renderControlBar(true);
 }
 
@@ -1163,6 +1183,7 @@ void ScrollCaptureOverlay::closePopover() noexcept {
     if (m_popoverHwnd && m_popoverVisible) {
         ShowWindow(m_popoverHwnd, SW_HIDE);
     }
+    m_popoverBackdropCache.reset();
     const bool wasOpen = m_popoverVisible || m_popoverKind != PopoverKind::None;
     m_popoverVisible = false;
     m_popoverKind = PopoverKind::None;
@@ -1220,6 +1241,15 @@ void ScrollCaptureOverlay::renderPopover() {
     D2D1_COLOR_F disCol = pal.textSecondary;
     disCol.a = 0.42f;
     m_popoverRenderTarget->CreateSolidColorBrush(disCol, &disBr);
+
+    const RECT popScreen = m_popoverScreenRect.load();
+    const bool popWinVisible = (IsWindowVisible(m_popoverHwnd) != FALSE);
+    (void)m_popoverBackdropCache.ensureForScreenRect(
+        m_popoverRenderTarget.Get(), popScreen, popWinVisible, nullptr);
+    const auto popBackdropCtx = m_popoverBackdropCache.makeContext(
+        m_d2dFactory.Get(), D2D1::Point2F(0.0f, 0.0f), D2D1::SizeF(static_cast<float>(w), static_cast<float>(h)));
+    const FloatingGlassBar::ScopedGlassBackdrop popBackdropScope(
+        popBackdropCtx.blurredBitmap ? &popBackdropCtx : nullptr);
 
     m_popoverRenderTarget->BeginDraw();
     FloatingGlassBar::drawOpaqueGlassSurface(
@@ -1452,6 +1482,7 @@ void ScrollCaptureOverlay::hideTooltip() noexcept {
     if (m_tooltipHwnd && m_tooltipVisible) {
         ShowWindow(m_tooltipHwnd, SW_HIDE);
     }
+    m_tooltipBackdropCache.reset();
     m_tooltipVisible = false;
     m_tooltipText.clear();
     m_lastTooltipText.clear();
@@ -1552,14 +1583,12 @@ void ScrollCaptureOverlay::renderTooltip() {
 
     const bool sizeChanged = (w != (m_lastTooltipPlaced.right - m_lastTooltipPlaced.left) ||
                               h != (m_lastTooltipPlaced.bottom - m_lastTooltipPlaced.top));
+    const bool needShow = !m_tooltipVisible;
+    const RECT prevTipRect = m_lastTooltipPlaced;
     SetWindowPos(m_tooltipHwnd, HWND_TOPMOST, placed.left, placed.top, w, h, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    if (!m_tooltipVisible || sizeChanged) {
+    if (needShow || sizeChanged) {
         tools3000::core::WinUtils::applyUniversalRoundedCorners(
             m_tooltipHwnd, w, h, static_cast<int>(std::lround(7.0f * s)));
-    }
-    if (!m_tooltipVisible) {
-        ShowWindow(m_tooltipHwnd, SW_SHOWNA);
-        m_tooltipVisible = true;
     }
     m_lastTooltipText = m_tooltipText;
     m_lastTooltipPlaced = placed;
@@ -1576,6 +1605,14 @@ void ScrollCaptureOverlay::renderTooltip() {
     } else if (sizeChanged) {
         m_tooltipRenderTarget->Resize(D2D1::SizeU(static_cast<UINT32>(w), static_cast<UINT32>(h)));
     }
+
+    const bool tipWinVisible = (IsWindowVisible(m_tooltipHwnd) != FALSE);
+    (void)m_tooltipBackdropCache.ensureForScreenRect(
+        m_tooltipRenderTarget.Get(), placed, tipWinVisible, tipWinVisible ? &prevTipRect : nullptr);
+    const auto tipBackdropCtx = m_tooltipBackdropCache.makeContext(
+        m_d2dFactory.Get(), D2D1::Point2F(0.0f, 0.0f), D2D1::SizeF(static_cast<float>(w), static_cast<float>(h)));
+    const FloatingGlassBar::ScopedGlassBackdrop tipBackdropScope(
+        tipBackdropCtx.blurredBitmap ? &tipBackdropCtx : nullptr);
 
     const auto pal = FloatingGlassBar::resolveThemePalette();
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> txtBr;
@@ -1594,6 +1631,9 @@ void ScrollCaptureOverlay::renderTooltip() {
     const HRESULT hr = m_tooltipRenderTarget->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         handleTooltipTargetDeviceLost();
+    } else if (needShow) {
+        ShowWindow(m_tooltipHwnd, SW_SHOWNA);
+        m_tooltipVisible = true;
     }
 }
 
@@ -1785,6 +1825,7 @@ LRESULT CALLBACK ScrollCaptureOverlay::controlWndProc(HWND hwnd, UINT msg, WPARA
             if (self.m_draggingControlBar) {
                 self.m_draggingControlBar = false;
                 if (GetCapture() == hwnd) ReleaseCapture();
+                self.m_controlBackdropCache.reset();
                 self.renderControlBar(true);
                 return 0;
             }

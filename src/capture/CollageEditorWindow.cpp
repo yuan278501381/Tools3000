@@ -128,6 +128,13 @@ void CollageEditorWindow::openWithImages(std::vector<cv::Mat> images, CollageLay
     if (!ensureWindowCreated()) return;
     refreshLayoutOnly();
 
+    if (IsWindowVisible(m_hwnd) == FALSE && ensureRenderResources()) {
+        RECT winRc{};
+        if (GetWindowRect(m_hwnd, &winRc)) {
+            (void)m_backdropCache.ensureForScreenRect(m_rt.Get(), winRc, /*windowVisible=*/false);
+        }
+    }
+
     ShowWindow(m_hwnd, SW_SHOWNORMAL);
     SetForegroundWindow(m_hwnd);
     invalidate();
@@ -156,6 +163,12 @@ void CollageEditorWindow::appendImages(std::vector<cv::Mat> images) {
     }
     if (m_hwnd && IsWindow(m_hwnd)) {
         m_waitingCaptureReturn = false;
+        if (IsWindowVisible(m_hwnd) == FALSE && ensureRenderResources()) {
+            RECT winRc{};
+            if (GetWindowRect(m_hwnd, &winRc)) {
+                (void)m_backdropCache.ensureForScreenRect(m_rt.Get(), winRc, /*windowVisible=*/false);
+            }
+        }
         ShowWindow(m_hwnd, SW_SHOWNORMAL);
         SetForegroundWindow(m_hwnd);
         invalidate();
@@ -296,6 +309,7 @@ bool CollageEditorWindow::ensureRenderResources() {
 }
 
 void CollageEditorWindow::discardDeviceResources() {
+    m_backdropCache.reset();
     for (auto& entry : m_tileGpuCache) {
         entry.bitmap.Reset();
     }
@@ -728,18 +742,22 @@ void CollageEditorWindow::render() {
 
     // ── 开始 Direct2D 绘制 ──────────────────────────────────────────────────
     m_rt->BeginDraw();
-    const D2D1_COLOR_F bgChrome = dark ? D2D1::ColorF(0.11f, 0.12f, 0.14f, 1.0f)
-                                       : D2D1::ColorF(0.97f, 0.98f, 0.99f, 1.0f);
     const D2D1_COLOR_F bgStage = dark ? D2D1::ColorF(0.08f, 0.09f, 0.11f, 1.0f)
                                       : D2D1::ColorF(0.92f, 0.94f, 0.96f, 1.0f);
-    const D2D1_COLOR_F borderCol = dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f)
-                                        : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.10f);
-    const D2D1_COLOR_F textMain = dark ? D2D1::ColorF(0.95f, 0.96f, 0.98f, 1.0f)
-                                       : D2D1::ColorF(0.08f, 0.11f, 0.16f, 1.0f);
-    const D2D1_COLOR_F textMuted = dark ? D2D1::ColorF(0.64f, 0.68f, 0.74f, 1.0f)
-                                        : D2D1::ColorF(0.42f, 0.47f, 0.54f, 1.0f);
+    const D2D1_COLOR_F borderCol = pal.divider;
+    const D2D1_COLOR_F textMain = pal.primaryText;
+    const D2D1_COLOR_F textMuted = pal.mutedText;
 
-    m_rt->Clear(bgChrome);
+    // 顶栏/样式条/底栏统一接入全局材质（mica/mica_alt/acrylic/warm/solid）+ 真毛玻璃背板折射，与全家族 100% 视觉一致
+    {
+        const auto backdropCtx = m_backdropCache.makeContext(
+            m_d2dFactory.Get(), D2D1::Point2F(0.0f, 0.0f), D2D1::SizeF(w, h));
+        const FloatingGlassBar::ScopedGlassBackdrop backdropScope(
+            backdropCtx.blurredBitmap ? &backdropCtx : nullptr);
+        FloatingGlassBar::drawOpaqueGlassSurface(
+            m_rt.Get(), D2D1::RectF(0.0f, 0.0f, w, h), IsZoomed(m_hwnd) ? 0.0f : 10.0f * s, dark);
+    }
+
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> br;
     m_rt->CreateSolidColorBrush(bgStage, br.GetAddressOf());
     if (!br) { m_rt->EndDraw(); return; }
@@ -954,27 +972,24 @@ void CollageEditorWindow::render() {
         }
         const float rad = 7.0f * s;
         if (btn.primary) {
-            br->SetColor(D2D1::ColorF(pal.accentText.r, pal.accentText.g, pal.accentText.b, hover ? 0.90f : 1.0f));
-            m_rt->FillRoundedRectangle(D2D1::RoundedRect(btn.rect, rad, rad), br.Get());
-            br->SetColor(D2D1::ColorF(1, 1, 1, 1));
+            FloatingGlassBar::drawButtonPill(m_rt.Get(), btn.rect, rad, hover, false, false, true, 1.0f, dark);
+            br->SetColor(pal.onAccent);
         } else if (btn.active || btn.accentOutline) {
-            br->SetColor(D2D1::ColorF(pal.accentText.r, pal.accentText.g, pal.accentText.b, hover ? 0.22f : 0.14f));
-            m_rt->FillRoundedRectangle(D2D1::RoundedRect(btn.rect, rad, rad), br.Get());
-            br->SetColor(D2D1::ColorF(pal.accentText.r, pal.accentText.g, pal.accentText.b, 0.72f));
-            m_rt->DrawRoundedRectangle(D2D1::RoundedRect(btn.rect, rad, rad), br.Get(), 1.0f);
+            FloatingGlassBar::drawButtonPill(m_rt.Get(), btn.rect, rad, hover, true, false, false, 1.0f, dark);
             br->SetColor(pal.accentText);
         } else {
             const bool isClose = (btn.id == kBtnWinClose);
-            br->SetColor(hover
-                ? (isClose ? D2D1::ColorF(0.88f, 0.22f, 0.25f, 0.92f)
-                           : (dark ? D2D1::ColorF(1, 1, 1, 0.12f) : D2D1::ColorF(0, 0, 0, 0.08f)))
-                : (dark ? D2D1::ColorF(1, 1, 1, 0.05f) : D2D1::ColorF(0, 0, 0, 0.03f)));
-            m_rt->FillRoundedRectangle(D2D1::RoundedRect(btn.rect, rad, rad), br.Get());
-            if (!isClose || !hover) {
-                br->SetColor(borderCol);
-                m_rt->DrawRoundedRectangle(D2D1::RoundedRect(btn.rect, rad, rad), br.Get(), 1.0f);
+            if (isClose && hover) {
+                FloatingGlassBar::drawButtonPill(m_rt.Get(), btn.rect, rad, true, false, true, false, 1.0f, dark);
+                br->SetColor(pal.dangerText);
+            } else {
+                FloatingGlassBar::drawButtonPill(m_rt.Get(), btn.rect, rad, hover, false, false, false, 1.0f, dark);
+                if (!hover) {
+                    br->SetColor(borderCol);
+                    m_rt->DrawRoundedRectangle(D2D1::RoundedRect(btn.rect, rad, rad), br.Get(), 0.85f);
+                }
+                br->SetColor(textMain);
             }
-            br->SetColor(hover && isClose ? D2D1::ColorF(1, 1, 1, 1) : textMain);
         }
         if (m_bodyFmt && !btn.label.empty()) {
             m_rt->DrawTextW(btn.label.c_str(), static_cast<UINT32>(btn.label.size()),
@@ -1065,10 +1080,31 @@ LRESULT CollageEditorWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
             const int nw = LOWORD(lParam);
             const int nh = HIWORD(lParam);
             if (nw > 0 && nh > 0) {
+                if (m_backdropCache.valid) {
+                    const int capW = static_cast<int>(m_backdropCache.capturedScreenRect.right - m_backdropCache.capturedScreenRect.left);
+                    const int capH = static_cast<int>(m_backdropCache.capturedScreenRect.bottom - m_backdropCache.capturedScreenRect.top);
+                    if (std::abs(capW - nw) > 2 || std::abs(capH - nh) > 2) {
+                        m_backdropCache.reset();
+                    }
+                }
                 core::WinUtils::applyUniversalRoundedCorners(
                     hwnd, nw, nh, IsZoomed(hwnd) ? 0 : static_cast<int>(std::lround(10.0f * m_scale)));
                 invalidate();
             }
+            return 0;
+        }
+        case WM_EXITSIZEMOVE: {
+            if (m_backdropCache.valid) {
+                RECT winRc{};
+                if (!GetWindowRect(hwnd, &winRc) ||
+                    winRc.left != m_backdropCache.capturedScreenRect.left ||
+                    winRc.top != m_backdropCache.capturedScreenRect.top ||
+                    winRc.right != m_backdropCache.capturedScreenRect.right ||
+                    winRc.bottom != m_backdropCache.capturedScreenRect.bottom) {
+                    m_backdropCache.reset();
+                }
+            }
+            invalidate();
             return 0;
         }
         case WM_DPICHANGED: {
