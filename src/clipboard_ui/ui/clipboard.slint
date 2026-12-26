@@ -502,8 +502,8 @@ export component ClipboardPopupWindow inherits Window {
                             background: top-drag-strip.pressed
                                 ? ThemeTokens.accent
                                 : (top-drag-strip.has-hover ? ThemeTokens.text-muted : ThemeTokens.border-strong);
-                            animate width { duration: 120ms; easing: ease-out; }
-                            animate background { duration: 120ms; easing: ease-out; }
+                            animate width { duration: ThemeTokens.motion-fast; easing: ease-out; }
+                            animate background { duration: ThemeTokens.motion-fast; easing: ease-out; }
                         }
                     }
 

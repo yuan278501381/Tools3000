@@ -38,6 +38,12 @@ struct VirtualDesktopTopologySnapshot {
     int currentIndex = -1;
 };
 
+/// 虚拟桌面跨桌面迁移策略裁决结果（纯函数计算，支持离线单元测试）
+struct VirtualDesktopMigrationDecision {
+    bool shouldMigrate = false;
+    GUID targetDesktopId{};
+};
+
 class TOOLS3000CORE_API VirtualDesktopController {
 public:
     static VirtualDesktopController& instance();
@@ -51,6 +57,24 @@ public:
 
     /// 从 Windows 注册表读取当前虚拟桌面顺序列表与当前激活索引（纯只读、零副作用）
     static VirtualDesktopTopologySnapshot queryRegistryTopology() noexcept;
+
+    /// 纯策略计算：根据窗口顶层属性、是否位于当前桌面及虚拟桌面拓扑，裁决是否需跨桌面迁移
+    static VirtualDesktopMigrationDecision decideWindowDesktopMigration(
+        bool isTopLevelWindow,
+        bool isOnCurrentDesktop,
+        const VirtualDesktopTopologySnapshot& topology) noexcept;
+
+    /// 查询窗口是否处于 DWM 隐藏遮蔽态（DWMWA_CLOAKED，如位于非当前虚拟桌面或 UWP 挂起）
+    static bool isWindowCloaked(HWND hwnd) noexcept;
+
+    /// 通过 Windows 公开 COM 接口 IVirtualDesktopManager 判断窗口是否位于当前激活虚拟桌面
+    /// （接口不可用或调用失败时安全兜底返回 true，绝不误判）
+    static bool isWindowOnCurrentVirtualDesktop(HWND hwnd) noexcept;
+
+    /// 跨虚拟桌面平滑呼出守卫：多桌面场景下若窗口位于其他虚拟桌面，则通过
+    /// IVirtualDesktopManager::MoveWindowToDesktop 无感迁入当前激活桌面；
+    /// 单桌面场景 0 COM 调用直接返回 false。返回值表示是否实际完成了跨桌面迁移。
+    static bool ensureWindowOnCurrentVirtualDesktop(HWND hwnd) noexcept;
 
     /// 读取 / 更新虚拟桌面首尾循环切换开关（默认开启，持久化于 /gesture/loopVirtualDesktop）
     void setLoopEnabled(bool enabled) noexcept;

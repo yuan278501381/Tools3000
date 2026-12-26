@@ -4,6 +4,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/config/ConfigManager.h"
+#include "core/utils/RuntimeCapabilities.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 
@@ -16,6 +17,7 @@ namespace tools3000::ocr::detail {
 
 struct OcrThemePalette {
     bool isDark = true;
+    bool isHighContrast = false;
     D2D1_COLOR_F bg{};
     D2D1_COLOR_F innerHighlight{};
     D2D1_COLOR_F border{};
@@ -28,29 +30,45 @@ struct OcrThemePalette {
     D2D1_COLOR_F selection{};
 };
 
-inline OcrThemePalette resolveOcrThemePalette() {
-    auto& cfg = tools3000::core::ConfigManager::instance();
-    const std::string themePref = cfg.get<std::string>("/general/theme", "system");
-    bool isDark = true;
-    if (themePref == "light") {
-        isDark = false;
-    } else if (themePref == "dark") {
-        isDark = true;
-    } else {
-        isDark = tools3000::core::WinUtils::isSystemDarkMode();
+/// 纯函数解析 OCR 结果窗主题色板（支持无环境依赖单测；高对比度强制 1.0 不透明实底与 WCAG AAA >= 7:1 对比度）
+inline OcrThemePalette resolveOcrThemePaletteFor(
+    bool isDark,
+    bool highContrast,
+    const tools3000::core::AccentColorRGB& rgb) noexcept {
+    OcrThemePalette pal{};
+    pal.isDark = isDark;
+    pal.isHighContrast = highContrast;
+
+    if (highContrast) {
+        if (isDark) {
+            pal.bg = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            pal.innerHighlight = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            pal.border = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            pal.text = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            pal.muted = D2D1::ColorF(0.90f, 0.90f, 0.90f, 1.0f);
+            pal.btn = D2D1::ColorF(0.12f, 0.12f, 0.12f, 1.0f);
+            pal.btnHover = D2D1::ColorF(0.22f, 0.22f, 0.22f, 1.0f);
+            pal.accent = D2D1::ColorF(1.0f, 0.90f, 0.0f, 1.0f);
+            pal.accentSubtle = D2D1::ColorF(0.22f, 0.20f, 0.0f, 1.0f);
+            pal.selection = D2D1::ColorF(0.0f, 0.44f, 0.92f, 0.58f);
+        } else {
+            pal.bg = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            pal.innerHighlight = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            pal.border = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            pal.text = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            pal.muted = D2D1::ColorF(0.12f, 0.12f, 0.12f, 1.0f);
+            pal.btn = D2D1::ColorF(0.90f, 0.90f, 0.90f, 1.0f);
+            pal.btnHover = D2D1::ColorF(0.80f, 0.80f, 0.80f, 1.0f);
+            pal.accent = D2D1::ColorF(0.0f, 0.20f, 0.60f, 1.0f);
+            pal.accentSubtle = D2D1::ColorF(0.86f, 0.91f, 1.0f, 1.0f);
+            pal.selection = D2D1::ColorF(0.0f, 0.45f, 0.95f, 0.36f);
+        }
+        return pal;
     }
 
-    const std::string accentStr = cfg.get<std::string>("/general/accentColor", "blue");
-    const tools3000::core::AccentColorRGB rgb =
-        (!accentStr.empty() && accentStr.front() == '#')
-            ? tools3000::core::parseHexColor(accentStr)
-            : tools3000::core::getAccentColorRGB(accentStr == "emerald" ? "mint" : accentStr);
     const float ar = rgb.r;
     const float ag = rgb.g;
     const float ab = rgb.b;
-
-    OcrThemePalette pal{};
-    pal.isDark = isDark;
     pal.accent = D2D1::ColorF(ar, ag, ab, 1.0f);
     if (isDark) {
         pal.bg = D2D1::ColorF(15.0f / 255.0f, 18.0f / 255.0f, 25.0f / 255.0f, 0.96f);
@@ -74,6 +92,27 @@ inline OcrThemePalette resolveOcrThemePalette() {
         pal.selection = D2D1::ColorF(ar, ag, ab, 0.24f);
     }
     return pal;
+}
+
+inline OcrThemePalette resolveOcrThemePalette() {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::string themePref = cfg.get<std::string>("/general/theme", "system");
+    bool isDark = true;
+    if (themePref == "light") {
+        isDark = false;
+    } else if (themePref == "dark") {
+        isDark = true;
+    } else {
+        isDark = tools3000::core::WinUtils::isSystemDarkMode();
+    }
+
+    const std::string accentStr = cfg.get<std::string>("/general/accentColor", "blue");
+    const tools3000::core::AccentColorRGB rgb =
+        (!accentStr.empty() && accentStr.front() == '#')
+            ? tools3000::core::parseHexColor(accentStr)
+            : tools3000::core::getAccentColorRGB(accentStr == "emerald" ? "mint" : accentStr);
+    const bool highContrast = tools3000::core::RuntimeCapabilities::current().highContrast;
+    return resolveOcrThemePaletteFor(isDark, highContrast, rgb);
 }
 
 inline int classifyWordChar(wchar_t ch) noexcept {

@@ -2,6 +2,7 @@
 
 #include "core/logger/Logger.h"
 #include "core/utils/DxgiMemoryTrim.h"
+#include "core/utils/RuntimeCapabilities.h"
 
 #include <d3d11.h>
 #include <dwmapi.h>
@@ -1475,6 +1476,7 @@ std::vector<HdrDisplayInfo> enumerateHdrDisplays() {
             result.push_back(std::move(info));
         }
     }
+    tools3000::core::RuntimeCapabilities::instance().updateDetectedHdrActive(!result.empty());
     return result;
 }
 

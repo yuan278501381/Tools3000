@@ -25,6 +25,7 @@
 #include "capture/CaptureHistory.h"
 #include "ocr/OcrResultStyle.h"
 #include "ocr/OcrResultWindow.h"
+#include "ocr/OcrResultWindowHelpers.h"
 #include "ocr/OcrWorkbenchDocument.h"
 #include "ocr/OcrEngine.h"
 #include "ocr/OcrModelGuidePolicy.h"
@@ -561,4 +562,120 @@ TEST(OcrResultWindowControlsTest, TopChromeMaximizeRestoreMinimizeKeyboardAndCan
     win.showResult("Wake from minimized state");
     EXPECT_FALSE(IsIconic(win.hwnd()));
     EXPECT_TRUE(IsWindowVisible(win.hwnd()));
+}
+
+TEST(OcrResultWindowPaletteTest, HighContrastEnforcesOpaqueSurfaceAndWcagAaaContrast) {
+    using tools3000::core::AccentColorRGB;
+    using tools3000::core::RuntimeCapabilities;
+    using tools3000::ocr::detail::OcrThemePalette;
+    using tools3000::ocr::detail::resolveOcrThemePalette;
+    using tools3000::ocr::detail::resolveOcrThemePaletteFor;
+
+    auto srgbToLinear = [](float c) noexcept -> double {
+        const double v = std::clamp(static_cast<double>(c), 0.0, 1.0);
+        return (v <= 0.04045) ? (v / 12.92) : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    auto luminance = [&](const D2D1_COLOR_F& col) noexcept -> double {
+        return 0.2126 * srgbToLinear(col.r) +
+               0.7152 * srgbToLinear(col.g) +
+               0.0722 * srgbToLinear(col.b);
+    };
+    auto contrastRatio = [&](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept -> double {
+        const double la = luminance(a);
+        const double lb = luminance(b);
+        return ((std::max)(la, lb) + 0.05) / ((std::min)(la, lb) + 0.05);
+    };
+    auto compositeOver = [](const D2D1_COLOR_F& fg, const D2D1_COLOR_F& bg) noexcept -> D2D1_COLOR_F {
+        const float a = std::clamp(fg.a, 0.0f, 1.0f);
+        return D2D1::ColorF(
+            fg.r * a + bg.r * (1.0f - a),
+            fg.g * a + bg.g * (1.0f - a),
+            fg.b * a + bg.b * (1.0f - a),
+            1.0f);
+    };
+
+    const AccentColorRGB customAccent{0.23f, 0.51f, 0.96f};
+
+    // 1. 深色高对比度：纯黑实底 alpha=1.0 + 全前景/边框/按钮态满足 WCAG AAA >= 7:1
+    const OcrThemePalette hcDark = resolveOcrThemePaletteFor(/*isDark=*/true, /*highContrast=*/true, customAccent);
+    EXPECT_TRUE(hcDark.isDark);
+    EXPECT_TRUE(hcDark.isHighContrast);
+    EXPECT_FLOAT_EQ(hcDark.bg.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcDark.bg.r, 0.0f);
+    EXPECT_FLOAT_EQ(hcDark.bg.g, 0.0f);
+    EXPECT_FLOAT_EQ(hcDark.bg.b, 0.0f);
+    EXPECT_FLOAT_EQ(hcDark.border.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcDark.innerHighlight.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcDark.text.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcDark.muted.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcDark.btn.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcDark.btnHover.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcDark.accent.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcDark.accentSubtle.a, 1.0f);
+    EXPECT_GE(contrastRatio(hcDark.text, hcDark.bg), 7.0);
+    EXPECT_GE(contrastRatio(hcDark.muted, hcDark.bg), 7.0);
+    EXPECT_GE(contrastRatio(hcDark.border, hcDark.bg), 7.0);
+    EXPECT_GE(contrastRatio(hcDark.accent, hcDark.bg), 7.0);
+    EXPECT_GE(contrastRatio(hcDark.text, hcDark.btn), 7.0);
+    EXPECT_GE(contrastRatio(hcDark.muted, hcDark.btn), 7.0);
+    EXPECT_GE(contrastRatio(hcDark.text, hcDark.btnHover), 7.0);
+    EXPECT_GE(contrastRatio(hcDark.text, hcDark.accentSubtle), 7.0);
+    EXPECT_GE(contrastRatio(hcDark.text, compositeOver(hcDark.selection, hcDark.bg)), 7.0);
+
+    // 2. 浅色高对比度：纯白实底 alpha=1.0 + 全前景/边框/按钮态满足 WCAG AAA >= 7:1
+    const OcrThemePalette hcLight = resolveOcrThemePaletteFor(/*isDark=*/false, /*highContrast=*/true, customAccent);
+    EXPECT_FALSE(hcLight.isDark);
+    EXPECT_TRUE(hcLight.isHighContrast);
+    EXPECT_FLOAT_EQ(hcLight.bg.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcLight.bg.r, 1.0f);
+    EXPECT_FLOAT_EQ(hcLight.bg.g, 1.0f);
+    EXPECT_FLOAT_EQ(hcLight.bg.b, 1.0f);
+    EXPECT_FLOAT_EQ(hcLight.border.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcLight.innerHighlight.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcLight.text.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcLight.muted.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcLight.btn.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcLight.btnHover.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcLight.accent.a, 1.0f);
+    EXPECT_FLOAT_EQ(hcLight.accentSubtle.a, 1.0f);
+    EXPECT_GE(contrastRatio(hcLight.text, hcLight.bg), 7.0);
+    EXPECT_GE(contrastRatio(hcLight.muted, hcLight.bg), 7.0);
+    EXPECT_GE(contrastRatio(hcLight.border, hcLight.bg), 7.0);
+    EXPECT_GE(contrastRatio(hcLight.accent, hcLight.bg), 7.0);
+    EXPECT_GE(contrastRatio(hcLight.text, hcLight.btn), 7.0);
+    EXPECT_GE(contrastRatio(hcLight.muted, hcLight.btn), 7.0);
+    EXPECT_GE(contrastRatio(hcLight.text, hcLight.btnHover), 7.0);
+    EXPECT_GE(contrastRatio(hcLight.accent, hcLight.accentSubtle), 7.0);
+    EXPECT_GE(contrastRatio(hcLight.text, compositeOver(hcLight.selection, hcLight.bg)), 7.0);
+
+    // 3. 常规模式保持原有半透毛玻璃色板不变
+    const OcrThemePalette stdDark = resolveOcrThemePaletteFor(/*isDark=*/true, /*highContrast=*/false, customAccent);
+    const OcrThemePalette stdLight = resolveOcrThemePaletteFor(/*isDark=*/false, /*highContrast=*/false, customAccent);
+    EXPECT_FALSE(stdDark.isHighContrast);
+    EXPECT_FALSE(stdLight.isHighContrast);
+    EXPECT_LT(stdDark.bg.a, 1.0f);
+    EXPECT_LT(stdLight.bg.a, 1.0f);
+
+    // 4. 运行期无参 resolveOcrThemePalette() 与 TOOLS3000_SIMULATE_HIGH_CONTRAST=1 动态联动
+    wchar_t prevHc[64]{};
+    const DWORD prevLen = GetEnvironmentVariableW(
+        L"TOOLS3000_SIMULATE_HIGH_CONTRAST", prevHc, static_cast<DWORD>(std::size(prevHc)));
+    const bool hadPrev = (prevLen > 0 && prevLen < std::size(prevHc));
+    const std::wstring savedVal = hadPrev ? std::wstring(prevHc, prevLen) : std::wstring();
+    struct ScopedHcGuard {
+        bool had;
+        std::wstring orig;
+        ~ScopedHcGuard() {
+            SetEnvironmentVariableW(
+                L"TOOLS3000_SIMULATE_HIGH_CONTRAST", had ? orig.c_str() : nullptr);
+            (void)RuntimeCapabilities::instance().refresh();
+        }
+    } hcGuard{hadPrev, savedVal};
+
+    ASSERT_TRUE(SetEnvironmentVariableW(L"TOOLS3000_SIMULATE_HIGH_CONTRAST", L"1") != FALSE);
+    (void)RuntimeCapabilities::instance().refresh();
+    const OcrThemePalette runtimeHc = resolveOcrThemePalette();
+    EXPECT_TRUE(runtimeHc.isHighContrast);
+    EXPECT_FLOAT_EQ(runtimeHc.bg.a, 1.0f);
+    EXPECT_GE(contrastRatio(runtimeHc.text, runtimeHc.bg), 7.0);
 }

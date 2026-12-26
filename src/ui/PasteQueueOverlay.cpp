@@ -14,6 +14,7 @@
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DragCursorUtils.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/RuntimeCapabilities.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
@@ -38,25 +39,6 @@ constexpr D2D1_COLOR_F scaleAlpha(const D2D1_COLOR_F& c, float factor) noexcept 
 
 D2D1_COLOR_F makeRgbColor(const tools3000::core::AccentColorRGB& rgb, float alpha) noexcept {
     return D2D1_COLOR_F{rgb.r, rgb.g, rgb.b, std::clamp(alpha, 0.0f, 1.0f)};
-}
-
-D2D1_COLOR_F sysColor(int sysIndex, float alpha = 1.0f) noexcept {
-    const DWORD rgb = GetSysColor(sysIndex);
-    return D2D1_COLOR_F{
-        static_cast<float>(GetRValue(rgb)) / 255.0f,
-        static_cast<float>(GetGValue(rgb)) / 255.0f,
-        static_cast<float>(GetBValue(rgb)) / 255.0f,
-        std::clamp(alpha, 0.0f, 1.0f)
-    };
-}
-
-bool isHighContrastActive() noexcept {
-    HIGHCONTRASTW hc{};
-    hc.cbSize = sizeof(hc);
-    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)) {
-        return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
-    }
-    return false;
 }
 
 bool isCaptureOverlayActiveNow() noexcept {
@@ -684,12 +666,13 @@ void PasteQueueOverlay::render() {
     const D2D1_RECT_F& bgRect = layout.capsuleRect;
     const D2D1_ROUNDED_RECT rounded = D2D1::RoundedRect(bgRect, layout.cornerRadius, layout.cornerRadius);
 
-    const bool highContrast = isHighContrastActive();
     const bool isDark = tools3000::core::NativeThemePalette::isEffectiveDarkMode();
     const auto accentRgb = tools3000::core::NativeThemePalette::getEffectiveAccentColorRGB();
     const D2D1_COLOR_F accentColor = makeRgbColor(accentRgb, 0.96f);
     const D2D1_COLOR_F recColor = D2D1_COLOR_F{0.94f, 0.27f, 0.34f, 0.96f};
-    const ToastGlassPalette glass = ToastGlassPalette::forTheme(isDark);
+    const ToastGlassPalette glass = ToastGlassPalette::resolveForRuntime(isDark);
+    const bool highContrast =
+        glass.isHighContrast || tools3000::core::RuntimeCapabilities::current().highContrast;
 
     D2D1_COLOR_F titleColor{};
     D2D1_COLOR_F subColor{};
@@ -699,16 +682,22 @@ void PasteQueueOverlay::render() {
     D2D1_COLOR_F btnBgIdle{};
 
     if (highContrast) {
-        m_fillBrush->SetColor(sysColor(COLOR_WINDOW, 0.98f));
+        m_fillBrush->SetColor(glass.bgTop);
         m_renderTarget->FillRoundedRectangle(rounded, m_fillBrush.Get());
-        m_strokeBrush->SetColor(sysColor(COLOR_HIGHLIGHT, 1.0f));
+        m_strokeBrush->SetColor(glass.outerContour);
         m_renderTarget->DrawRoundedRectangle(rounded, m_strokeBrush.Get(), 1.8f * s);
-        titleColor = sysColor(COLOR_WINDOWTEXT, 1.0f);
-        subColor = sysColor(COLOR_WINDOWTEXT, 0.85f);
-        iconColor = sysColor(COLOR_WINDOWTEXT, 1.0f);
-        iconMutedColor = sysColor(COLOR_GRAYTEXT, 0.7f);
-        btnBgHover = sysColor(COLOR_HIGHLIGHT, 0.35f);
-        btnBgIdle = sysColor(COLOR_WINDOW, 0.0f);
+        titleColor = glass.text;
+        subColor = isDark
+            ? D2D1_COLOR_F{0.90f, 0.90f, 0.90f, 1.0f}
+            : D2D1_COLOR_F{0.12f, 0.12f, 0.12f, 1.0f};
+        iconColor = glass.text;
+        iconMutedColor = isDark
+            ? D2D1_COLOR_F{0.78f, 0.78f, 0.78f, 1.0f}
+            : D2D1_COLOR_F{0.25f, 0.25f, 0.25f, 1.0f};
+        btnBgHover = isDark
+            ? D2D1_COLOR_F{0.18f, 0.18f, 0.18f, 1.0f}
+            : D2D1_COLOR_F{0.88f, 0.88f, 0.88f, 1.0f};
+        btnBgIdle = glass.bgTop;
     } else {
         // 1. 柔和双层滴影
         const D2D1_RECT_F shadowFar = D2D1::RectF(

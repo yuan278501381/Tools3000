@@ -12,6 +12,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -59,7 +60,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOW, SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WINDOWPOS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_DWMCOMPOSITIONCHANGED, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_STARTCOMPOSITION, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT,
-    WM_NULL, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGING, WS_CAPTION,
+    WM_NULL, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_THEMECHANGED, WM_WINDOWPOSCHANGING,
+    WS_CAPTION,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
@@ -72,6 +74,27 @@ const WM_APP_HEAL_MAXIMIZED_GEOM: u32 = WM_APP + 0x3052;
 
 /// 跨线程 `AttachThreadInput` 探活超时上限（毫秒）：超过此阈值视为目标线程繁忙或挂起，严禁挂载输入队列
 pub const ATTACH_THREAD_PROBE_TIMEOUT_MS: u32 = 50;
+
+/// 显示拓扑 / 系统主题 / 辅助功能设置变更的单调递增运行期代次（初始为 1）
+static DISPLAY_OR_THEME_CHANGE_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// 读取当前进程显示拓扑与系统主题/辅助功能变更代次（单调递增，O(1) 无锁），
+/// 供 GPUI / 渲染管线精准嗅探 `WM_DISPLAYCHANGE`、`WM_SETTINGCHANGE` 与 `WM_THEMECHANGED`。
+#[inline]
+pub fn display_or_theme_change_epoch() -> u64 {
+    DISPLAY_OR_THEME_CHANGE_EPOCH.load(Ordering::Acquire)
+}
+
+#[inline]
+fn notify_display_or_theme_changed() {
+    let _ = crate::capabilities::refresh_runtime_capabilities();
+    DISPLAY_OR_THEME_CHANGE_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+
+#[cfg(test)]
+pub fn bump_display_or_theme_change_epoch_for_test() -> u64 {
+    DISPLAY_OR_THEME_CHANGE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1
+}
 
 #[derive(Debug, Clone)]
 pub struct UniversalWindowChromeConfig {
@@ -666,11 +689,23 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
             }
             let _ = reassert_dwm_surface_backdrop(hwnd, true);
         }
+        WM_DISPLAYCHANGE => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            notify_display_or_theme_changed();
+            return res;
+        }
         WM_SETTINGCHANGE => {
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            notify_display_or_theme_changed();
             if is_immersive_color_set_lparam(lparam) {
                 let _ = reassert_dwm_surface_backdrop(hwnd, false);
             }
+            return res;
+        }
+        WM_THEMECHANGED => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            notify_display_or_theme_changed();
+            let _ = reassert_dwm_surface_backdrop(hwnd, false);
             return res;
         }
         WM_SIZE => {
@@ -1077,6 +1112,9 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
         }
         WM_DPICHANGED | WM_DISPLAYCHANGE => {
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if msg == WM_DISPLAYCHANGE {
+                notify_display_or_theme_changed();
+            }
             let is_iconic = IsIconic(hwnd).as_bool();
             let is_zoomed = IsZoomed(hwnd).as_bool();
             let mut cr = RECT::default();
@@ -1111,11 +1149,18 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
         }
         WM_SETTINGCHANGE => {
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            notify_display_or_theme_changed();
             // GPUI 在收到系统 ImmersiveColorSet 广播后会按系统明暗覆写 DWMWA_USE_IMMERSIVE_DARK_MODE；
             // 此处立即以 Tools3000 权威明暗态与材质重申 DWM 属性，杜绝锁浅/锁深模式被系统广播冲翻！
             if is_immersive_color_set_lparam(lparam) {
                 let _ = reassert_dwm_surface_backdrop(hwnd, false);
             }
+            return res;
+        }
+        WM_THEMECHANGED => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            notify_display_or_theme_changed();
+            let _ = reassert_dwm_surface_backdrop(hwnd, false);
             return res;
         }
         WM_IME_STARTCOMPOSITION => {
@@ -1222,6 +1267,11 @@ unsafe extern "system" fn gpui_ime_observer_proc(
 ) -> LRESULT {
     let raw = hwnd.0 as isize;
     match msg {
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            notify_display_or_theme_changed();
+            return res;
+        }
         WM_IME_STARTCOMPOSITION => set_ime_tracked_state(raw, true),
         WM_IME_COMPOSITION => update_ime_tracked_on_composition(raw, lparam.0 as u32),
         WM_IME_ENDCOMPOSITION => set_ime_tracked_state(raw, false),
@@ -1635,6 +1685,9 @@ pub fn force_foreground_window(hwnd: HWND, want_maximized: bool, keep_topmost: b
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return false;
     }
+    // 跨虚拟桌面平滑呼出守卫：多桌面场景下先将停留在旧虚拟桌面的常驻窗无感迁入当前桌面，
+    // 彻底杜绝 ShowWindowAsync / SetForegroundWindow 把用户强行拽回原桌面（单桌面 0 COM 零开销）。
+    let _ = crate::virtual_desktop::ensure_window_on_current_virtual_desktop(hwnd);
     unsafe {
         let is_iconic = IsIconic(hwnd).as_bool();
         let is_zoomed = IsZoomed(hwnd).as_bool();
@@ -2178,3 +2231,80 @@ pub fn apply_dwm_popup_surface_backdrop(
 #[cfg(test)]
 #[path = "chrome_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod epoch_tests {
+    use super::*;
+
+    #[test]
+    fn display_or_theme_change_epoch_is_monotonic() {
+        use windows::core::w;
+        use windows::Win32::Foundation::HINSTANCE;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SendMessageW,
+            WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        };
+
+        let e0 = display_or_theme_change_epoch();
+        assert!(e0 >= 1);
+
+        let e1 = bump_display_or_theme_change_epoch_for_test();
+        assert!(e1 > e0);
+        assert!(display_or_theme_change_epoch() >= e1);
+
+        let e2 = bump_display_or_theme_change_epoch_for_test();
+        assert!(e2 > e1);
+
+        unsafe extern "system" fn dummy_epoch_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        unsafe {
+            let cls = w!("Tools3000_DisplayThemeEpoch_TestWnd");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(dummy_epoch_proc),
+                hInstance: HINSTANCE::default(),
+                lpszClassName: cls,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                cls,
+                w!("EpochProbe"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("CreateWindowExW epoch probe");
+            assert!(install_gpui_maximize_backdrop_guard(hwnd));
+
+            let before_display = display_or_theme_change_epoch();
+            let _ = SendMessageW(hwnd, WM_DISPLAYCHANGE, WPARAM(32), LPARAM(0));
+            let after_display = display_or_theme_change_epoch();
+            assert!(after_display > before_display);
+
+            let _ = SendMessageW(hwnd, WM_SETTINGCHANGE, WPARAM(0), LPARAM(0));
+            let after_setting = display_or_theme_change_epoch();
+            assert!(after_setting > after_display);
+
+            let _ = SendMessageW(hwnd, WM_THEMECHANGED, WPARAM(0), LPARAM(0));
+            let after_theme = display_or_theme_change_epoch();
+            assert!(after_theme > after_setting);
+
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}

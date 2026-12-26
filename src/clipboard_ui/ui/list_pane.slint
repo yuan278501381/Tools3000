@@ -1795,7 +1795,7 @@ export component ClipListPane inherits Rectangle {
         height: list-view.height;
         border-radius: 7px;
         background: self.expanded ? ThemeTokens.scrollbar-track-hover : transparent;
-        animate background { duration: 130ms; }
+        animate background { duration: ThemeTokens.motion-scrollbar; }
 
         Rectangle {
             x: (parent.width - self.width) / 2;
@@ -1806,8 +1806,8 @@ export component ClipListPane inherits Rectangle {
             background: sb-ta.pressed
                 ? ThemeTokens.scrollbar-thumb-active
                 : (sb-ta.has-hover ? ThemeTokens.scrollbar-thumb-hover : ThemeTokens.scrollbar-thumb);
-            animate width { duration: 130ms; easing: ease-out; }
-            animate background { duration: 130ms; }
+            animate width { duration: ThemeTokens.motion-scrollbar; easing: ease-out; }
+            animate background { duration: ThemeTokens.motion-scrollbar; }
         }
 
         sb-ta := TouchArea {

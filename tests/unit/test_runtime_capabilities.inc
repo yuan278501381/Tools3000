@@ -50,6 +50,7 @@ TEST(RuntimeCapabilitiesTest, Win11HardwareProducesFullTierAndMicaBackdrop) {
     EXPECT_EQ(snap.osMinor, 0u);
     EXPECT_EQ(snap.osBuild, 26100u);
     EXPECT_TRUE(snap.isWin11);
+    EXPECT_TRUE(snap.isWin1122H2OrNewer);
     EXPECT_FALSE(snap.isWindowsServer);
     EXPECT_EQ(snap.renderTier, RenderTier::HardwareFull);
     EXPECT_EQ(snap.backdropTier, BackdropTier::Win11MicaAndAcrylic);
@@ -69,7 +70,16 @@ TEST(RuntimeCapabilitiesTest, Win11HardwareProducesFullTierAndMicaBackdrop) {
     win11Original.osBuild = 22000u;
     const auto win11OrigSnap = tools3000::core::resolveRuntimeCapabilities(win11Original, chaos);
     EXPECT_TRUE(win11OrigSnap.isWin11);
+    EXPECT_FALSE(win11OrigSnap.isWin1122H2OrNewer);
     EXPECT_EQ(win11OrigSnap.backdropTier, BackdropTier::LegacySolid);
+
+    // Win11 22H2 首个构建号 (Build 22621) -> isWin1122H2OrNewer == true 且开启 Mica/Acrylic
+    RawRuntimeEnvironment win1122H2 = raw;
+    win1122H2.osBuild = 22621u;
+    const auto win1122H2Snap = tools3000::core::resolveRuntimeCapabilities(win1122H2, chaos);
+    EXPECT_TRUE(win1122H2Snap.isWin11);
+    EXPECT_TRUE(win1122H2Snap.isWin1122H2OrNewer);
+    EXPECT_EQ(win1122H2Snap.backdropTier, BackdropTier::Win11MicaAndAcrylic);
 
     // 关闭系统透明或 DWM 合成 -> 回退 LegacySolid
     RawRuntimeEnvironment noTransparency = raw;
@@ -97,6 +107,7 @@ TEST(RuntimeCapabilitiesTest, Win10ServerWarpAndRdpProduceCorrectDegradationTier
     win10.osBuild = 19045u;
     const auto win10Snap = tools3000::core::resolveRuntimeCapabilities(win10, noChaos);
     EXPECT_FALSE(win10Snap.isWin11);
+    EXPECT_FALSE(win10Snap.isWin1122H2OrNewer);
     EXPECT_EQ(win10Snap.renderTier, RenderTier::HardwareFull);
     EXPECT_EQ(win10Snap.backdropTier, BackdropTier::LegacySolid);
 
@@ -116,13 +127,15 @@ TEST(RuntimeCapabilitiesTest, Win10ServerWarpAndRdpProduceCorrectDegradationTier
     EXPECT_EQ(warpSnap.renderTier, RenderTier::SoftwareWarp);
     EXPECT_TRUE(warpSnap.isSoftwareAdapter);
 
-    // 4. RDP 远程桌面会话（硬件代理降级为 HardwareReduced，材质降级为 LegacySolid）
+    // 4. RDP 远程桌面会话（硬件代理降级为 HardwareReduced，材质降级为 LegacySolid，且自动开启 reducedMotion）
     RawRuntimeEnvironment rdp = makeWin11HardwareEnv();
     rdp.isRemoteSession = true;
+    rdp.reducedMotion = false;
     const auto rdpSnap = tools3000::core::resolveRuntimeCapabilities(rdp, noChaos);
     EXPECT_EQ(rdpSnap.renderTier, RenderTier::HardwareReduced);
     EXPECT_EQ(rdpSnap.backdropTier, BackdropTier::LegacySolid);
     EXPECT_TRUE(rdpSnap.isRemoteSession);
+    EXPECT_TRUE(rdpSnap.reducedMotion);
 
     // 5. RDP + WARP 同时命中时，SoftwareWarp 优先级高于 HardwareReduced
     RawRuntimeEnvironment rdpWarp = rdp;
@@ -165,6 +178,7 @@ TEST(RuntimeCapabilitiesTest, ChaosOverridesSimulateWarpWin10HighContrastTextSca
 
     const auto snap = tools3000::core::resolveRuntimeCapabilities(raw, allChaos);
     EXPECT_FALSE(snap.isWin11);
+    EXPECT_FALSE(snap.isWin1122H2OrNewer);
     EXPECT_EQ(snap.renderTier, RenderTier::SoftwareWarp);
     EXPECT_TRUE(snap.isSoftwareAdapter);
     EXPECT_EQ(snap.backdropTier, BackdropTier::HighContrast);
@@ -174,11 +188,12 @@ TEST(RuntimeCapabilitiesTest, ChaosOverridesSimulateWarpWin10HighContrastTextSca
     EXPECT_TRUE(snap.debugDirtyRects);
     EXPECT_TRUE(snap.chaosActive);
 
-    // 单独模拟 Win10（不高对比度）应降级背景为 LegacySolid
+    // 单独模拟 Win10（不高对比度）应降级背景为 LegacySolid 且同步压低 isWin11 / isWin1122H2OrNewer
     RuntimeChaosOverrides win10Only{};
     win10Only.simulateWin10 = true;
     const auto win10OnlySnap = tools3000::core::resolveRuntimeCapabilities(raw, win10Only);
     EXPECT_FALSE(win10OnlySnap.isWin11);
+    EXPECT_FALSE(win10OnlySnap.isWin1122H2OrNewer);
     EXPECT_EQ(win10OnlySnap.backdropTier, BackdropTier::LegacySolid);
     EXPECT_EQ(win10OnlySnap.renderTier, RenderTier::HardwareFull);
     EXPECT_TRUE(win10OnlySnap.chaosActive);
@@ -317,6 +332,7 @@ TEST(RuntimeCapabilitiesTest, SingletonSnapshotAndRefreshExposeValidBuildAndJson
     EXPECT_TRUE(j.contains("osMinor"));
     EXPECT_TRUE(j.contains("osBuild"));
     EXPECT_TRUE(j.contains("isWin11"));
+    EXPECT_TRUE(j.contains("isWin1122H2OrNewer"));
     EXPECT_TRUE(j.contains("isWindowsServer"));
     EXPECT_TRUE(j.contains("renderTier"));
     EXPECT_TRUE(j.contains("backdropTier"));
@@ -336,4 +352,43 @@ TEST(RuntimeCapabilitiesTest, SingletonSnapshotAndRefreshExposeValidBuildAndJson
     EXPECT_EQ(j.at("renderTier").get<std::string>(), "software_warp");
     EXPECT_EQ(j.at("colorTier").get<std::string>(), "hdr_active");
     EXPECT_FALSE(j.dump().empty());
+}
+
+TEST(RuntimeCapabilitiesTest, WinUtilsVersionChecksFollowRuntimeCapabilitiesSimulateWin10) {
+    auto& caps = RuntimeCapabilities::instance();
+
+    wchar_t prevVal[64]{};
+    const DWORD prevLen = GetEnvironmentVariableW(
+        L"TOOLS3000_SIMULATE_WIN10", prevVal, static_cast<DWORD>(std::size(prevVal)));
+    const bool hadPrev = (prevLen > 0 && prevLen < std::size(prevVal));
+    const std::wstring savedVal = hadPrev ? std::wstring(prevVal, prevLen) : std::wstring();
+
+    struct ScopedWin10SimRestore {
+        RuntimeCapabilities& ref;
+        bool had;
+        std::wstring orig;
+        ~ScopedWin10SimRestore() {
+            SetEnvironmentVariableW(
+                L"TOOLS3000_SIMULATE_WIN10", had ? orig.c_str() : nullptr);
+            (void)ref.refresh();
+        }
+    } guard{caps, hadPrev, savedVal};
+
+    // 1. 开启 TOOLS3000_SIMULATE_WIN10=1 -> 快照与 WinUtils 双接口同步降级为 false
+    ASSERT_TRUE(SetEnvironmentVariableW(L"TOOLS3000_SIMULATE_WIN10", L"1") != FALSE);
+    const auto simWin10Snap = caps.refresh();
+    EXPECT_FALSE(simWin10Snap.isWin11);
+    EXPECT_FALSE(simWin10Snap.isWin1122H2OrNewer);
+    EXPECT_FALSE(RuntimeCapabilities::current().isWin11);
+    EXPECT_FALSE(RuntimeCapabilities::current().isWin1122H2OrNewer);
+    EXPECT_FALSE(tools3000::core::WinUtils::isWindows11OrNewer());
+    EXPECT_FALSE(tools3000::core::WinUtils::isWindows1122H2OrNewer());
+
+    // 2. 关闭仿真开关 -> WinUtils 双接口动态恢复并与 RuntimeCapabilities::current() 1:1 对齐
+    ASSERT_TRUE(SetEnvironmentVariableW(L"TOOLS3000_SIMULATE_WIN10", nullptr) != FALSE);
+    const auto restoredSnap = caps.refresh();
+    EXPECT_EQ(tools3000::core::WinUtils::isWindows11OrNewer(), restoredSnap.isWin11);
+    EXPECT_EQ(tools3000::core::WinUtils::isWindows1122H2OrNewer(), restoredSnap.isWin1122H2OrNewer);
+    EXPECT_EQ(RuntimeCapabilities::current().isWin11, restoredSnap.isWin11);
+    EXPECT_EQ(RuntimeCapabilities::current().isWin1122H2OrNewer, restoredSnap.isWin1122H2OrNewer);
 }

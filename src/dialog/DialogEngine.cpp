@@ -12,6 +12,7 @@
 #include "DialogRibbonOverlay.h"
 #include "ExplorerTracker.h"
 #include "PathMemoryManager.h"
+#include "common/SafePathProbe.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/logger/Logger.h"
@@ -39,6 +40,33 @@ constexpr auto kEnterLatchWindow = 600ms;
 constexpr auto kRejectedNonStandardTtl = 5000ms;
 constexpr unsigned kMaxPendingControlWaitAttempts = 5;
 constexpr unsigned kMaxNonStandardUiaVerifyAttempts = 2;
+constexpr uint32_t kDialogPathProbeTimeoutMs = 150u;
+
+/// 经 SafePathProbe 有界安全探测：若活跃文件管理器位于压缩包或单文件视图，降级至其可访问父目录；
+/// 遇到不可达映射网络盘/UNC、熔断共享或云按需占位符时直接跳过，杜绝同步阻塞或云盘强制水化。
+bool tryDowngradeArchiveOrFilePathToParent(std::string& inOutTargetDir) {
+    const std::wstring rawW = tools3000::core::WinUtils::utf8ToWstring(inOutTargetDir);
+    if (rawW.empty()) return false;
+
+    namespace sp = tools3000::common::safe_path;
+    sp::SafeProbeOptions opts{};
+    opts.timeoutMs = kDialogPathProbeTimeoutMs;
+    opts.blockCloudPlaceholder = true;
+    const sp::SafePathProbeResult probe = sp::probePathSafe(rawW, opts);
+    if (!probe.isOk() || probe.isCloudPlaceholder || probe.isDirectory) {
+        return false;
+    }
+
+    const std::wstring parentW = resolveQuickJumpDirectoryCandidate(rawW, false, true);
+    if (parentW.empty()) return false;
+    const sp::SafePathProbeResult parentProbe = sp::probePathSafe(parentW, opts);
+    if (!parentProbe.isAccessibleDirectory()) {
+        return false;
+    }
+
+    inOutTargetDir = tools3000::core::WinUtils::wstringToUtf8(parentW);
+    return true;
+}
 
 std::wstring getWindowTitleFastWithTimeout(HWND hwnd, size_t maxChars = 256) {
     if (!hwnd || !IsWindow(hwnd) || maxChars < 2) return {};
@@ -522,25 +550,8 @@ void DialogEngine::triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFile
             std::string targetDir = ExplorerTracker::instance().getActiveExplorerPathFresh(260);
             if (targetDir.empty() || !IsWindow(targetDialog)) return;
 
-            // 若活跃文件管理器位于压缩包视图（如 .zip），自动安全降级至其父目录再跳转
-            {
-                const std::wstring rawW = tools3000::core::WinUtils::utf8ToWstring(targetDir);
-                const bool isUnc = rawW.size() >= 2 &&
-                    ((rawW[0] == L'\\' && rawW[1] == L'\\') || (rawW[0] == L'/' && rawW[1] == L'/'));
-                if (!rawW.empty() && !isUnc) {
-                    const DWORD attrs = GetFileAttributesW(rawW.c_str());
-                    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-                        const std::wstring parentW = resolveQuickJumpDirectoryCandidate(rawW, false, true);
-                        if (!parentW.empty()) {
-                            const DWORD parentAttrs = GetFileAttributesW(parentW.c_str());
-                            if (parentAttrs != INVALID_FILE_ATTRIBUTES &&
-                                (parentAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-                                targetDir = tools3000::core::WinUtils::wstringToUtf8(parentW);
-                            }
-                        }
-                    }
-                }
-            }
+            // 若活跃文件管理器位于压缩包视图（如 .zip），经 SafePathProbe 安全降级至其父目录再跳转
+            (void)tryDowngradeArchiveOrFilePathToParent(targetDir);
 
             std::string effectiveCurrentFolder = currentFolder;
             if (targetNonStdKind == NonStandardDialogKind::None &&
@@ -742,26 +753,12 @@ void DialogEngine::triggerQuickJumpForActiveDialog() {
             return;
         }
 
-        // 若活跃文件管理器位于压缩包视图（如资源管理器打开 .zip），自动安全降级至其父目录再跳转
+        // 若活跃文件管理器位于压缩包视图（如资源管理器打开 .zip），经 SafePathProbe 安全降级至其父目录再跳转
         {
-            const std::wstring rawW = tools3000::core::WinUtils::utf8ToWstring(targetDir);
-            const bool isUnc = rawW.size() >= 2 &&
-                ((rawW[0] == L'\\' && rawW[1] == L'\\') || (rawW[0] == L'/' && rawW[1] == L'/'));
-            if (!rawW.empty() && !isUnc) {
-                const DWORD attrs = GetFileAttributesW(rawW.c_str());
-                if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-                    const std::wstring parentW = resolveQuickJumpDirectoryCandidate(rawW, false, true);
-                    if (!parentW.empty()) {
-                        const DWORD parentAttrs = GetFileAttributesW(parentW.c_str());
-                        if (parentAttrs != INVALID_FILE_ATTRIBUTES &&
-                            (parentAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-                            const std::string parentUtf8 = tools3000::core::WinUtils::wstringToUtf8(parentW);
-                            LOG_INFO("DialogEngine: quick jump downgraded archive/file path '{}' to parent '{}'",
-                                     targetDir, parentUtf8);
-                            targetDir = parentUtf8;
-                        }
-                    }
-                }
+            const std::string originalTargetDir = targetDir;
+            if (tryDowngradeArchiveOrFilePathToParent(targetDir)) {
+                LOG_INFO("DialogEngine: quick jump downgraded archive/file path '{}' to parent '{}'",
+                         originalTargetDir, targetDir);
             }
         }
 

@@ -262,37 +262,14 @@ fn emit_host_action_raw(json_str: &str) {
     }
 }
 
-pub fn resolve_accent_color(accent: &str, dark: bool) -> Color {
-    match accent.trim().to_ascii_lowercase().as_str() {
-        "violet" => {
-            if dark { Color::from_rgb_u8(0x8b, 0x5c, 0xf6) } else { Color::from_rgb_u8(0x7c, 0x3a, 0xed) }
-        }
-        "cyan" => {
-            if dark { Color::from_rgb_u8(0x06, 0xb6, 0xd4) } else { Color::from_rgb_u8(0x08, 0x91, 0xb2) }
-        }
-        "amber" => {
-            if dark { Color::from_rgb_u8(0xf5, 0x9e, 0x0b) } else { Color::from_rgb_u8(0xd9, 0x77, 0x06) }
-        }
-        "mint" => {
-            if dark { Color::from_rgb_u8(0x10, 0xb9, 0x81) } else { Color::from_rgb_u8(0x05, 0x96, 0x69) }
-        }
-        "coral" => {
-            if dark { Color::from_rgb_u8(0xf4, 0x3f, 0x5e) } else { Color::from_rgb_u8(0xe1, 0x1d, 0x48) }
-        }
-        "blue" | "" => {
-            if dark { Color::from_rgb_u8(0x3b, 0x82, 0xf6) } else { Color::from_rgb_u8(0x25, 0x63, 0xeb) }
-        }
-        other => {
-            if let Some(c) = parse_color_formats(other) {
-                Color::from_argb_u8(c.a, c.r, c.g, c.b)
-            } else if dark {
-                Color::from_rgb_u8(0x3b, 0x82, 0xf6)
-            } else {
-                Color::from_rgb_u8(0x25, 0x63, 0xeb)
-            }
-        }
-    }
-}
+pub use crate::a11y_theme::{
+    resolve_accent_color, resolve_clipboard_accent_color, resolve_clipboard_effective_ui_scale,
+    srgb_hex_contrast_ratio, srgb_hex_relative_luminance, verify_high_contrast_tokens_wcag_aaa,
+    ClipboardA11yTokens, CLIPBOARD_TEXT_SCALE_EFFECTIVE_MAX,
+    CLIPBOARD_TEXT_SCALE_PASSTHROUGH_EPSILON, CLIPBOARD_TEXT_SCALE_SYSTEM_MAX,
+    CLIPBOARD_TEXT_SCALE_SYSTEM_MIN,
+};
+pub(crate) use crate::a11y_theme::clamp_ui_scale;
 
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
@@ -307,15 +284,6 @@ fn is_ctrl_pressed() -> bool {
 
 fn is_shift_pressed() -> bool {
     unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 }
-}
-
-/// 钳制用户 UI 视觉缩放乘数（与 C++ DpiUtils::MinUserUiScale/MaxUserUiScale 严格对齐：0.85..=1.50）
-pub(crate) fn clamp_ui_scale(raw: f32) -> f32 {
-    if !raw.is_finite() || raw <= 0.0 {
-        1.0
-    } else {
-        raw.clamp(0.85, 1.50)
-    }
 }
 
 /// 分组条鼠标滚轮垂直滚动切组阈值（px）：普通机械滚轮单格（20~60px）一格即切，精密触控板平滑累加防连跳。
@@ -765,42 +733,60 @@ pub(crate) fn clone_window() -> Option<ClipboardPopupWindow> {
 }
 
 fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
-    let (dark, accent_col, font_family, is_rtl, ui_scale, locale, total_count, settings, queue, sel_cnt) =
-        match with_state(|st| {
-            let accent_col = resolve_accent_color(&st.accent_color, st.dark);
-            let bundled_noto = if font_loader::is_system_font_preferred(&st.font_family_pref) {
-                None
-            } else {
-                font_loader::cached_noto_sc_family()
-            };
-            let font_family = st
-                .locale
-                .lang
-                .primary_font_family(bundled_noto)
-                .to_string();
-            (
-                st.dark,
-                accent_col,
-                font_family,
-                st.locale.is_rtl,
-                st.ui_scale,
-                st.locale.clone(),
-                st.total_count,
-                st.settings.clone(),
-                st.queue_state.clone(),
-                st.list_model.inner.borrow().selection.selected_ids.len(),
-            )
-        }) {
-            Some(v) => v,
-            None => return,
+    let caps = tools3000_win32_shell::runtime_capabilities();
+    win32_host::sync_last_caps_revision(caps.revision);
+    let (
+        dark,
+        accent_col,
+        font_family,
+        is_rtl,
+        effective_ui_scale,
+        locale,
+        total_count,
+        settings,
+        queue,
+        sel_cnt,
+    ) = match with_state(|st| {
+        let accent_col =
+            resolve_clipboard_accent_color(&st.accent_color, st.dark, caps.high_contrast);
+        let effective_ui_scale =
+            resolve_clipboard_effective_ui_scale(st.ui_scale, caps.text_scale_factor);
+        st.list_model.inner.borrow_mut().ui_scale = effective_ui_scale;
+        let bundled_noto = if font_loader::is_system_font_preferred(&st.font_family_pref) {
+            None
+        } else {
+            font_loader::cached_noto_sc_family()
         };
+        let font_family = st
+            .locale
+            .lang
+            .primary_font_family(bundled_noto)
+            .to_string();
+        (
+            st.dark,
+            accent_col,
+            font_family,
+            st.locale.is_rtl,
+            effective_ui_scale,
+            st.locale.clone(),
+            st.total_count,
+            st.settings.clone(),
+            st.queue_state.clone(),
+            st.list_model.inner.borrow().selection.selected_ids.len(),
+        )
+    }) {
+        Some(v) => v,
+        None => return,
+    };
 
     let tokens = win.global::<ThemeTokens>();
     tokens.invoke_sync_palette(dark);
+    tokens.set_high_contrast(caps.high_contrast);
+    tokens.set_reduced_motion(caps.reduced_motion);
     tokens.set_accent(accent_col);
     tokens.set_font_family(SharedString::from(font_family));
     tokens.set_is_rtl(is_rtl);
-    tokens.set_ui_scale(ui_scale);
+    tokens.set_ui_scale(effective_ui_scale);
 
     let tr = win.global::<I18nStrings>();
     tr.set_popup_title(SharedString::from(locale.tr("popupTitle")));
@@ -3615,6 +3601,18 @@ fn ensure_slint_thread() -> bool {
                             handle_keyboard_command("Enter", false, false, shift);
                         }
                     }
+                    LocalWin32Event::SystemCapabilitiesChanged => {
+                        if let Some(w) = clone_window() {
+                            apply_i18n_and_theme_to_window(&w);
+                            with_state(|st| {
+                                st.list_model.notify_all_rows_changed();
+                            });
+                            sync_detail_pane_to_window(&w);
+                            if RUNTIME_VISIBLE.load(Ordering::Acquire) {
+                                request_full_window_redraw(&w);
+                            }
+                        }
+                    }
                 }
             })));
             win32_host::set_native_drag_trigger_sink(Some(Rc::new(|hwnd, item_id, lbutton_down| {
@@ -3840,15 +3838,17 @@ pub fn show_window(payload: ShowPayload) -> bool {
         let effective_preserve_focus = !want_auto_focus_search;
         let was_cold_create = clone_window().is_none();
         let initial_rect = initial_rect_from_payload(&payload.rect, payload.maximized);
+        let caps = tools3000_win32_shell::refresh_runtime_capabilities();
         let Some(win) = ensure_window_created_and_styled(effective_preserve_focus, initial_rect) else {
             return;
         };
         with_state(|st| {
             if let Some(scale) = payload.ui_scale {
-                let clamped = clamp_ui_scale(scale);
-                st.ui_scale = clamped;
-                st.list_model.inner.borrow_mut().ui_scale = clamped;
+                st.ui_scale = clamp_ui_scale(scale);
             }
+            let effective_scale =
+                resolve_clipboard_effective_ui_scale(st.ui_scale, caps.text_scale_factor);
+            st.list_model.inner.borrow_mut().ui_scale = effective_scale;
             st.window_state = WindowStatePayload {
                 pinned: payload.pinned,
                 maximized: payload.maximized,
@@ -4116,6 +4116,7 @@ pub fn set_appearance(payload: AppearancePayload) {
         return;
     }
     let _ = slint::invoke_from_event_loop(move || {
+        let caps = tools3000_win32_shell::refresh_runtime_capabilities();
         with_state(|st| {
             st.dark = payload.dark;
             if !payload.accent_color.is_empty() {
@@ -4125,10 +4126,11 @@ pub fn set_appearance(payload: AppearancePayload) {
                 st.font_family_pref = payload.font_family;
             }
             if let Some(scale) = payload.ui_scale {
-                let clamped = clamp_ui_scale(scale);
-                st.ui_scale = clamped;
-                st.list_model.inner.borrow_mut().ui_scale = clamped;
+                st.ui_scale = clamp_ui_scale(scale);
             }
+            let effective_scale =
+                resolve_clipboard_effective_ui_scale(st.ui_scale, caps.text_scale_factor);
+            st.list_model.inner.borrow_mut().ui_scale = effective_scale;
             let locale = LocaleBundle::new(
                 &payload.language_tag,
                 payload.is_rtl,

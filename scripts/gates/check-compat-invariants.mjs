@@ -71,7 +71,6 @@ export const GATE3_TARGET_DIRS = Object.freeze([
 ]);
 
 export const LEGACY_RAW_SYNC_FILE_PROBE_CEILINGS = Object.freeze({
-  'src/dialog/DialogEngine.cpp': 4,
   'src/dialog/DialogNonStandardUiaHelper.h': 1,
   'src/dialog/ExplorerTracker.cpp': 1,
   'src/dialog/SystemRecentFolders.cpp': 2,

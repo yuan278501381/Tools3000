@@ -772,7 +772,7 @@ private:
         const float s = m_dpiScale;
         const bool isDark = tools3000::core::NativeThemePalette::isEffectiveDarkMode();
         const auto accent = tools3000::core::NativeThemePalette::getEffectiveAccentColorRGB();
-        const ToastGlassPalette glass = ToastGlassPalette::forTheme(isDark);
+        const ToastGlassPalette glass = ToastGlassPalette::resolveForRuntime(isDark);
 
         m_renderTarget->BeginDraw();
         m_renderTarget->Clear(D2D1::ColorF(0, 0, 0, 0));
@@ -812,28 +812,37 @@ private:
             m_renderTarget->DrawLine(D2D1::Point2F(selRect.right, selRect.bottom - cornerLen), D2D1::Point2F(selRect.right, selRect.bottom), m_strokeBrush.Get(), cornerStroke);
         }
 
-        // 4. 选区角标微晶毛玻璃胶囊（0 Emoji，矢量圆点指示灯 + ClearType 文字）
+        // 4. 选区角标微晶毛玻璃胶囊（0 Emoji，矢量圆点指示灯 + ClearType 文字；高对比度自动切纯实底高反差描边）
         const float radius = (badgeRect.bottom - badgeRect.top) * 0.5f;
-        const D2D1_ROUNDED_RECT badgeShadow = D2D1::RoundedRect(
-            D2D1::RectF(badgeRect.left - 1.0f, badgeRect.top + 1.5f * s, badgeRect.right + 1.0f, badgeRect.bottom + 2.5f * s),
-            radius + 1.0f, radius + 1.0f);
-        m_fillBrush->SetColor(glass.shadowNear);
-        m_renderTarget->FillRoundedRectangle(badgeShadow, m_fillBrush.Get());
+        if (!glass.isHighContrast) {
+            const D2D1_ROUNDED_RECT badgeShadow = D2D1::RoundedRect(
+                D2D1::RectF(badgeRect.left - 1.0f, badgeRect.top + 1.5f * s, badgeRect.right + 1.0f, badgeRect.bottom + 2.5f * s),
+                radius + 1.0f, radius + 1.0f);
+            m_fillBrush->SetColor(glass.shadowNear);
+            m_renderTarget->FillRoundedRectangle(badgeShadow, m_fillBrush.Get());
+        }
 
         const D2D1_ROUNDED_RECT badgeRounded = D2D1::RoundedRect(badgeRect, radius, radius);
         D2D1_COLOR_F capsuleBg = glass.bgTop;
-        capsuleBg.a = isDark ? 0.86f : 0.90f;
+        capsuleBg.a = glass.isHighContrast ? 1.0f : (isDark ? 0.86f : 0.90f);
         m_fillBrush->SetColor(capsuleBg);
         m_renderTarget->FillRoundedRectangle(badgeRounded, m_fillBrush.Get());
 
-        m_strokeBrush->SetColor(D2D1::ColorF(accent.r, accent.g, accent.b, isDark ? 0.55f : 0.45f));
-        m_renderTarget->DrawRoundedRectangle(badgeRounded, m_strokeBrush.Get(), (std::max)(1.0f, 1.1f * s));
+        m_strokeBrush->SetColor(glass.isHighContrast
+            ? glass.outerContour
+            : D2D1::ColorF(accent.r, accent.g, accent.b, isDark ? 0.55f : 0.45f));
+        m_renderTarget->DrawRoundedRectangle(
+            badgeRounded,
+            m_strokeBrush.Get(),
+            glass.isHighContrast ? (std::max)(1.6f, 1.8f * s) : (std::max)(1.0f, 1.1f * s));
 
         // 胶囊左侧矢量指示圆点
         const float dotR = 3.5f * s;
         const float dotCx = badgeRect.left + 12.0f * s;
         const float dotCy = (badgeRect.top + badgeRect.bottom) * 0.5f;
-        m_fillBrush->SetColor(D2D1::ColorF(accent.r, accent.g, accent.b, 0.98f));
+        m_fillBrush->SetColor(glass.isHighContrast
+            ? glass.innerRimTop
+            : D2D1::ColorF(accent.r, accent.g, accent.b, 0.98f));
         m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), dotR, dotR), m_fillBrush.Get());
 
         // 胶囊正文

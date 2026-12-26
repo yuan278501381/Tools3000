@@ -21,8 +21,8 @@ export component FocusRingFrame inherits Rectangle {
     border-width: root.focused ? 2px : 0px;
     border-color: root.focused ? ThemeTokens.focus-ring-outer : transparent;
 
-    animate background { duration: 120ms; easing: ease-out; }
-    animate border-color { duration: 120ms; easing: ease-out; }
+    animate background { duration: ThemeTokens.motion-fast; easing: ease-out; }
+    animate border-color { duration: ThemeTokens.motion-fast; easing: ease-out; }
 
     inner-box := Rectangle {
         x: root.ring-pad;
@@ -35,8 +35,8 @@ export component FocusRingFrame inherits Rectangle {
         border-color: root.focused ? ThemeTokens.accent : root.idle-border-color;
         clip: true;
 
-        animate background { duration: 120ms; easing: ease-out; }
-        animate border-color { duration: 120ms; easing: ease-out; }
+        animate background { duration: ThemeTokens.motion-fast; easing: ease-out; }
+        animate border-color { duration: ThemeTokens.motion-fast; easing: ease-out; }
 
         @children
     }

@@ -1207,7 +1207,7 @@ pub(crate) async fn reveal_remembered_window_after_first_frame(
     sync_own_window_backdrop_by_title_force(title, eff_dark, eff_mat);
 }
 
-/// 同步已创建顶层窗口所在显示器的色彩配置与 DWM 材质背景（设置中心 / 独立翻译工作台复显共用）
+/// 同步已创建顶层窗口所在显示器的色彩配置与 DWM 材质背景（设置中心 / 独立翻译工作台 / 待办主窗复显共用）
 pub(crate) fn sync_existing_window_color_and_backdrop(
     title: &str,
     handle: AnyWindowHandle,
@@ -1226,6 +1226,49 @@ pub(crate) fn sync_existing_window_color_and_backdrop(
         sync_own_window_backdrop_by_title_force(title, current_effective_dark_mode(dark), mat);
     } else {
         sync_own_window_backdrop_by_title(title, dark, mat);
+    }
+}
+
+/// 同步已创建弹出浮窗所在显示器的色彩配置、运行期环境热变更与 DWM 浮窗材质（托盘 / 极速添加 / 提醒浮卡共用）
+pub(crate) fn sync_existing_popup_color_and_backdrop(
+    title: &str,
+    handle: AnyWindowHandle,
+    dark: bool,
+    accent: &str,
+    force_backdrop: bool,
+    cx: &mut App,
+) {
+    if sync_color_profile_for_window_title(title) {
+        let _ = handle.update(cx, |_, window, cx| {
+            apply_gpui_theme(dark, accent, Some(window), cx);
+        });
+    }
+    let mat = current_surface_material();
+    if force_backdrop {
+        let _ = crate::window_shell::sync_own_popup_backdrop_by_title_force(
+            title,
+            current_effective_dark_mode(dark),
+            mat,
+        );
+    } else {
+        let _ = crate::window_shell::sync_own_popup_backdrop_by_title(title, dark, mat);
+    }
+}
+
+/// 异步建窗完成后的色彩与运行期环境同步（Todo 主窗 / 托盘窗 / 极速添加 / 提醒卡冷启共用）
+pub(crate) fn sync_opened_window_color_profile_async(
+    title: &str,
+    handle: AnyWindowHandle,
+    dark: bool,
+    accent: &str,
+    cx: &mut AsyncApp,
+) {
+    if sync_color_profile_for_window_title(title) {
+        let _ = cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                apply_gpui_theme(dark, accent, Some(window), cx);
+            });
+        });
     }
 }
 

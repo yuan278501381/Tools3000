@@ -5,6 +5,7 @@
 #include "core/utils/WinUtils.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/GameRuntimePolicy.h"
+#include "core/utils/RuntimeCapabilities.h"
 #include "core/utils/WinUtilsInternal.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/HotkeyManager.h"
@@ -475,20 +476,7 @@ bool WinUtils::canSafelyExcludeWindowFromCapture() {
     if (isRemoteDesktopSession()) {
         return false;
     }
-    static const DWORD s_osBuildNumber = []() -> DWORD {
-        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        if (!ntdll) return 0;
-        using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
-        const auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
-        if (!fn) return 0;
-        RTL_OSVERSIONINFOW osvi{};
-        osvi.dwOSVersionInfoSize = sizeof(osvi);
-        if (fn(&osvi) == 0) {
-            return osvi.dwBuildNumber;
-        }
-        return 0;
-    }();
-    return s_osBuildNumber >= 19041;
+    return RuntimeCapabilities::current().osBuild >= 19041u;
 }
 
 bool WinUtils::applyCaptureExclusionIfSafe(HWND hwnd, bool wantExclude) {

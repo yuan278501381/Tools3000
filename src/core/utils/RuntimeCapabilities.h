@@ -138,6 +138,7 @@ struct RuntimeCapabilitiesSnapshot {
     uint32_t osMinor = 0u;
     uint32_t osBuild = 0u;
     bool isWin11 = false;
+    bool isWin1122H2OrNewer = false;
     bool isWindowsServer = false;
     RenderTier renderTier = RenderTier::HardwareFull;
     BackdropTier backdropTier = BackdropTier::LegacySolid;
@@ -160,6 +161,7 @@ struct RuntimeCapabilitiesSnapshot {
                osMinor == other.osMinor &&
                osBuild == other.osBuild &&
                isWin11 == other.isWin11 &&
+               isWin1122H2OrNewer == other.isWin1122H2OrNewer &&
                isWindowsServer == other.isWindowsServer &&
                renderTier == other.renderTier &&
                backdropTier == other.backdropTier &&
@@ -184,6 +186,7 @@ struct RuntimeCapabilitiesSnapshot {
             {"osMinor", osMinor},
             {"osBuild", osBuild},
             {"isWin11", isWin11},
+            {"isWin1122H2OrNewer", isWin1122H2OrNewer},
             {"isWindowsServer", isWindowsServer},
             {"renderTier", renderTierToString(renderTier)},
             {"backdropTier", backdropTierToString(backdropTier)},
@@ -225,6 +228,9 @@ public:
 
     /// 线程安全获取当前运行期能力快照
     [[nodiscard]] RuntimeCapabilitiesSnapshot snapshot() const;
+
+    /// 线程安全便捷读取当前运行期能力快照（等价于 instance().snapshot()）
+    [[nodiscard]] static RuntimeCapabilitiesSnapshot current();
 
     /// 重新探测非重型 OS/主题/透明/高对比度/文本缩放/RDP 与混沌变量；仅语义变化时递增 revision
     RuntimeCapabilitiesSnapshot refresh();

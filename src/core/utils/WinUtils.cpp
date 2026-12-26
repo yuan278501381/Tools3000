@@ -5,6 +5,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/utils/WinUtils.h"
+#include "core/utils/RuntimeCapabilities.h"
 #include "core/utils/WinUtilsInternal.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/logger/Logger.h"
@@ -1546,41 +1547,19 @@ std::string WinUtils::captureSelectedText() {
 }
 
 bool WinUtils::isWindows11OrNewer() noexcept {
-    static const bool cached = []() noexcept {
-        using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
-        if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
-            auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
-            if (fn) {
-                RTL_OSVERSIONINFOW info{};
-                info.dwOSVersionInfoSize = sizeof(info);
-                if (fn(&info) == 0) {
-                    return info.dwMajorVersion > 10 ||
-                           (info.dwMajorVersion == 10 && info.dwBuildNumber >= 22000);
-                }
-            }
-        }
+    try {
+        return RuntimeCapabilities::current().isWin11;
+    } catch (...) {
         return false;
-    }();
-    return cached;
+    }
 }
 
 bool WinUtils::isWindows1122H2OrNewer() noexcept {
-    static const bool cached = []() noexcept {
-        using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
-        if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
-            auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
-            if (fn) {
-                RTL_OSVERSIONINFOW info{};
-                info.dwOSVersionInfoSize = sizeof(info);
-                if (fn(&info) == 0) {
-                    return info.dwMajorVersion > 10 ||
-                           (info.dwMajorVersion == 10 && info.dwBuildNumber >= 22621);
-                }
-            }
-        }
+    try {
+        return RuntimeCapabilities::current().isWin1122H2OrNewer;
+    } catch (...) {
         return false;
-    }();
-    return cached;
+    }
 }
 
 void WinUtils::emergencyFlushInputState() noexcept {
