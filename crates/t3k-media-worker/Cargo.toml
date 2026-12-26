@@ -1,0 +1,40 @@
+[package]
+name = "t3k-media-worker"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 方案 A+ 域 4 独立高危隔离媒体/AI 工作进程（Tools3000_MediaWorker.exe，支持录屏硬编/演播室导出/媒体探测与 OCR/Inpaint 强类型扩展槽）"
+
+[lib]
+name = "t3k_media_worker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "Tools3000_MediaWorker"
+path = "src/main.rs"
+
+[features]
+default = []
+prod-namespace = ["t3k-isolation/prod-namespace"]
+
+[dependencies]
+t3k-isolation = { path = "../t3k-isolation" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-graphics = { path = "../t3k-graphics" }
+t3k-capture-record = { path = "../t3k-capture-record" }
+serde.workspace = true
+serde_json.workspace = true
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }

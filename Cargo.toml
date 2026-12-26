@@ -32,6 +32,8 @@ members = [
     "crates/t3k-capture-grab",
     "crates/t3k-capture-markup",
     "crates/t3k-capture-pin",
+    "crates/t3k-capture-record",
+    "crates/t3k-media-worker",
     "src/cli",
     "src/window_kit",
     "src/viewer",

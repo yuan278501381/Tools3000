@@ -1,0 +1,85 @@
+//! `t3k-capture-record` — Tools3000 纯 Rust 2024 GPU 硬编录屏、原生 Media Foundation D3D11、
+//! 安全 SWS 动态绑定、48kHz 音频 DSP、轻量 GIF 编码与演播室时间轴/崩溃恢复引擎。
+//!
+//! 核心红线：
+//! - 零 OpenCV、零静态链接 FFmpeg/ONNX、冷启动 0 预载 MF/D3D11/DXGI DLL；
+//! - 固化 `#536` 双轨选卡、诚实硬编标志、双显卡 `BindFlags = 0`、`Finalize()` 后禁止 `Flush()`、
+//!   前置 `MFT_ENUM_FLAG_HARDWARE` + 后置 `IMFSinkWriterEx::GetTransformForStream` 双重校验与持久化黑名单；
+//! - 固化 `#556` `394x64` 极扁分辨率 `AlignedSwsBuffer` 类型级防写穿、防反转 `safe_clamp`、
+//!   `StudioSessionStore` 毒丸崩溃 2 次隔离且 100% 保留原片 MP4 与 `StudioRenderRecoveryPolicy` 三级退避。
+
+pub mod audio_dsp;
+pub mod constants;
+pub mod cursor_gif;
+pub mod encoder_policy;
+pub mod ffmpeg_ffi;
+pub mod mf_d3d11;
+pub mod module;
+pub mod studio_recovery;
+pub mod studio_session;
+pub mod studio_timeline;
+pub mod worker_protocol;
+
+pub use audio_dsp::{AudioMixerMeterSnapshot, DualTrackAudioMixer, VoiceEnhancer, soft_limit_sample};
+pub use cursor_gif::{
+    CaptureRegionRect, ClickRippleEvent, CursorOverlay, CursorOverlayPatch, GifPaletteOptimizer,
+    LightweightGifEncoder, QuantizedGifFrame, calculate_click_zoom_scale, encode_frames_to_gif89a,
+    fast_distance,
+};
+pub use encoder_policy::{
+    BlockedCodecEntry, EncoderCapabilityItem, GpuProbeIdentity, GpuVendor, PreferredCodecEntry,
+    RecordEncoderMode, RecordEncoderProbeCache, RecordFormat, RecordingCapabilitiesReport,
+    RecordingEncoderCapabilityReport, RecordingGpuProbeReport, TargetArch,
+    assemble_honest_encoder_capability_report, build_dual_track_encoder_candidate_plan,
+    build_dual_track_encoder_candidate_plan_for_arch, current_unix_epoch_seconds,
+    detect_primary_gpu_identity, is_arch_incompatible_codec, is_codec_format_downgraded,
+    is_hardware_encoder_codec_name, is_native_d3d11_mf_codec, is_vendor_specific_mismatch,
+    join_csv_tokens, probe_full_recording_capabilities, probe_primary_gpu_identity_uncached,
+    probe_recording_encoder_capabilities, resolve_actual_hardware_encoder_flag, split_csv_tokens,
+};
+pub use ffmpeg_ffi::{
+    AV_HWDEVICE_TYPE_D3D11VA, AvPixelFormat, FfmpegAvailability, FfmpegCodecProbeResult,
+    FfmpegDynamicApi, SWS_BICUBIC, SWS_BILINEAR, SafeSwsBufferAudit, SafeSwsScaler,
+    audit_sws_prepared_view, probe_dynamic_ffmpeg_codecs, safe_fallback_scale_packed_bgra_or_bgr,
+    stage_packed_source_into_aligned,
+};
+pub use mf_d3d11::{
+    MfD3d11Encoder, MfD3d11EncoderConfig, MfD3d11InitInfo, MfFinalizeContractOps,
+    MfHardwareEncoderProbeResult, MfPixelFormat, MfTransformAuditInput, MfVideoCodec,
+    build_video_processor_bgra_texture_desc, convert_bgr_to_nv12_bt709,
+    execute_finalize_contract_no_flush_after_finalize, is_microsoft_software_video_mft_name,
+    probe_mf_d3d11_hardware_encoders, validate_video_processor_bgra_desc,
+    verify_sink_writer_transform_is_real_hardware,
+};
+pub use module::{CaptureRecordFeatureModule, RecordScopeMode, RecordState, RecordingSettings};
+pub use studio_recovery::{
+    StudioEndDrawDecision, StudioPreviewCanvasDimensions, StudioRenderRecoveryPolicy,
+    StudioRenderTargetBackend, StudioRenderTargetFallbackPlan, compute_safe_preview_canvas_size,
+    evaluate_end_draw_failure, evaluate_render_target_creation_failure, hresult_succeeded,
+    is_device_lost_render_error, is_recoverable_render_error,
+    should_abort_studio_on_render_failure, should_bypass_in_canvas_close_confirm,
+    should_prefer_software_after_end_draw_failure,
+};
+pub use studio_session::{
+    RecoveryStabilityTracker, StudioRecoveryGateDecision, StudioRecoveryGateResult,
+    StudioRecoverySession, StudioSessionStore,
+};
+pub use studio_timeline::{
+    CriticallyDampedSpring1D, OneEuroFilter1D, StudioAnnotationItem, StudioAnnotationKind,
+    StudioAspectRatio, StudioCameraFrameState, StudioCaptionSegment, StudioClickEffectStyle,
+    StudioClickEvent, StudioCursorKind, StudioCursorSample, StudioCutSegment, StudioEvaluatedFrame,
+    StudioExportFormat, StudioExportOptions, StudioExportQuality, StudioExportResolution,
+    StudioFocusEvent, StudioFrameShellLayout, StudioRenderConfig, StudioTimelineAnalyzer,
+    StudioTimelineData, StudioVideoClip, StudioWatermarkConfig, StudioWindowChangeEvent,
+    StudioZoomMode, StudioZoomPreset, StudioZoomSegment, compose_studio_frame_safe,
+    resolve_export_dimensions, resolve_output_canvas_size, resolve_safe_annotation_pixel_rect,
+    resolve_safe_frame_shell_layout, resolve_safe_studio_crop_rect, safe_clamp_f32,
+    safe_clamp_f64, safe_clamp_i32,
+};
+pub use worker_protocol::{
+    ExportProgressPacket, ExportProgressState, MediaProbeRequest, MediaProbeResult,
+    MediaProbeThumbnail, ProtocolError, RecAckWire, RecAudioChunkWire, RecCmdHeader, RecCommand,
+    RecInitReplyWire, RecInitWire, RecProbeStatusSlot, RecVideoFrameWire, RecWirePixelFormat,
+    StagedShmVideoFrame, StudioExportJobPayload, compute_shm_layout_with_probe_slot,
+    read_ipc_string, write_ipc_string,
+};
