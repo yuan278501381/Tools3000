@@ -15,6 +15,7 @@
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinInputController.h"
 #include "capture/ScrollCaptureOverlay.h"
+#include "core/utils/RuntimeCapabilities.h"
 #include "capture/ScrollCaptureEditorOverlay.h"
 #include "capture/ScrollPanCanvas.h"
 #include "capture/CaptureVectorIcons.h"
@@ -11588,9 +11589,15 @@ TEST(ScrollCaptureUiPolishRegressionTest, CompactDegradationKeepsFinishAndCancel
 }
 
 TEST(ScrollCaptureUiPolishRegressionTest, DimBandsCoverOnlyOutsideSelectionAndDisappearOnExit) {
-    auto& overlay = tools3000::capture::ScrollCaptureOverlay::instance();
-    const RECT desktop = tools3000::core::WinUtils::getVirtualScreenPhysicalBounds();
-    const RECT selection{100, 80, 420, 320};
+    using tools3000::capture::ScrollCaptureOverlay;
+    auto& overlay = ScrollCaptureOverlay::instance();
+    MONITORINFO monitorInfo{sizeof(monitorInfo)};
+    const HMONITOR monitor = MonitorFromPoint(POINT{}, MONITOR_DEFAULTTOPRIMARY);
+    ASSERT_TRUE(monitor && GetMonitorInfoW(monitor, &monitorInfo));
+    const RECT desktop = monitorInfo.rcMonitor;
+    const LONG insetX = (desktop.right - desktop.left) / 4;
+    const LONG insetY = (desktop.bottom - desktop.top) / 4;
+    const RECT selection{desktop.left + insetX, desktop.top + insetY, desktop.right - insetX, desktop.bottom - insetY};
     auto findBands = [] {
         std::vector<HWND> bands;
         HWND band = nullptr;
@@ -11599,11 +11606,28 @@ TEST(ScrollCaptureUiPolishRegressionTest, DimBandsCoverOnlyOutsideSelectionAndDi
         }
         return bands;
     };
-    bool readyBeforeDismiss = false;
-    overlay.show(selection, nullptr, [&] { readyBeforeDismiss = findBands().size() == 4; });
-    EXPECT_TRUE(readyBeforeDismiss);
+    const bool enabled = tools3000::core::WinUtils::canSafelyExcludeWindowFromCapture() &&
+                         !tools3000::core::RuntimeCapabilities::current().highContrast;
+    std::size_t countBeforeDismiss = 0;
+    bool dismissed = false;
+    overlay.show(selection, nullptr, [&] {
+        countBeforeDismiss = findBands().size();
+        dismissed = true;
+    });
+    EXPECT_TRUE(dismissed);
+    EXPECT_EQ(countBeforeDismiss, enabled ? 4u : 0u);
     const auto bands = findBands();
-    EXPECT_EQ(bands.size(), 4u);
+    EXPECT_EQ(bands.size(), enabled ? 4u : 0u);
+    const HWND control = FindWindowW(L"Tools3000_ScrollCaptureControlBar", nullptr);
+    EXPECT_TRUE(control && IsWindowVisible(control));
+    auto isAbove = [](HWND target, HWND band) {
+        HWND current = GetWindow(band, GW_HWNDPREV);
+        for (int hops = 0; current && hops < 64; ++hops) {
+            if (current == target) return true;
+            current = GetWindow(current, GW_HWNDPREV);
+        }
+        return false;
+    };
     auto area = [](RECT rect) { return 1LL * (rect.right - rect.left) * (rect.bottom - rect.top); };
     long long covered = 0;
     std::vector<RECT> regions;
@@ -11616,7 +11640,11 @@ TEST(ScrollCaptureUiPolishRegressionTest, DimBandsCoverOnlyOutsideSelectionAndDi
         DWORD flags = 0;
         EXPECT_TRUE(GetLayeredWindowAttributes(band, nullptr, &alpha, &flags));
         EXPECT_EQ(flags, LWA_ALPHA);
-        EXPECT_EQ(alpha, 128);
+        EXPECT_EQ(alpha, ScrollCaptureOverlay::kDimBandAlpha);
+        EXPECT_TRUE(isAbove(control, band));
+        DWORD affinity = WDA_NONE;
+        EXPECT_TRUE(GetWindowDisplayAffinity(band, &affinity));
+        EXPECT_EQ(affinity, static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE));
         RECT rect{}, overlap{};
         EXPECT_TRUE(GetWindowRect(band, &rect));
         EXPECT_TRUE(IntersectRect(&overlap, &rect, &desktop));
@@ -11626,12 +11654,68 @@ TEST(ScrollCaptureUiPolishRegressionTest, DimBandsCoverOnlyOutsideSelectionAndDi
         regions.push_back(rect);
         covered += area(rect);
     }
-    EXPECT_EQ(covered, area(desktop) - area(selection));
+    EXPECT_EQ(covered, enabled ? area(desktop) - area(selection) : 0LL);
     overlay.hide();
     EXPECT_TRUE(findBands().empty());
     overlay.show(desktop);
     EXPECT_TRUE(findBands().empty());
     overlay.hide();
+}
+
+TEST(ScrollCaptureUiPolishRegressionTest, DimBandsRespectHighContrastAndNarrowSelectionGuard) {
+    using tools3000::capture::ScrollCaptureOverlay;
+    const RECT desktop{0, 0, 1920, 1080};
+    auto hasBands = [&](const RECT& selection, bool highContrast) {
+        const auto bands = ScrollCaptureOverlay::dimBandRects(desktop, selection, highContrast);
+        return std::any_of(bands.begin(), bands.end(), [](const RECT& rect) { return !IsRectEmpty(&rect); });
+    };
+    EXPECT_FALSE(hasBands({200, 100, 1720, 900}, true));
+    EXPECT_FALSE(hasBands({900, 100, 980, 900}, false));
+    EXPECT_FALSE(hasBands({200, 100, 1720, 140}, false));
+    EXPECT_FALSE(hasBands(desktop, false));
+    EXPECT_TRUE(hasBands({200, 100, 1720, 900}, false));
+    EXPECT_GE(ScrollCaptureOverlay::kDimBandAlpha, 72);
+    EXPECT_LE(ScrollCaptureOverlay::kDimBandAlpha, 89);
+}
+
+TEST(ScrollCaptureUiPolishRegressionTest, DimBandsClipToIntersectingMonitorWithNegativeOrigin) {
+    using tools3000::capture::ScrollCaptureOverlay;
+    const RECT left{-1600, -200, 0, 700};
+    const RECT right{0, 0, 1920, 1080};
+    const RECT selection{-800, 100, -300, 600};
+    for (const RECT& band : ScrollCaptureOverlay::dimBandRects(right, selection, false)) {
+        EXPECT_TRUE(IsRectEmpty(&band));
+    }
+    const RECT crossing{-800, 100, 200, 600};
+    const auto clipped = ScrollCaptureOverlay::dimBandRects(left, crossing, false);
+    EXPECT_TRUE(IsRectEmpty(&clipped[3]));
+    long long covered = 0;
+    for (const RECT& band : clipped) {
+        RECT overlap{};
+        EXPECT_FALSE(IntersectRect(&overlap, &band, &crossing));
+        EXPECT_FALSE(IntersectRect(&overlap, &band, &right));
+        covered += 1LL * (band.right - band.left) * (band.bottom - band.top);
+    }
+    EXPECT_EQ(covered, 1600LL * 900 - 800LL * 500);
+
+    const auto rightBands = ScrollCaptureOverlay::dimBandRects(right, crossing, false);
+    EXPECT_TRUE(IsRectEmpty(&rightBands[2]));
+    long long rightCovered = 0;
+    for (const RECT& band : rightBands) {
+        RECT overlap{};
+        EXPECT_FALSE(IntersectRect(&overlap, &band, &crossing));
+        EXPECT_FALSE(IntersectRect(&overlap, &band, &left));
+        rightCovered += 1LL * (band.right - band.left) * (band.bottom - band.top);
+    }
+    EXPECT_EQ(rightCovered, 1920LL * 1080 - 200LL * 500);
+    const auto narrowCrossing = ScrollCaptureOverlay::dimBandRects(right, RECT{-800, 100, 16, 600}, false);
+    EXPECT_TRUE(std::any_of(narrowCrossing.begin(), narrowCrossing.end(), [](const RECT& rect) { return !IsRectEmpty(&rect); }));
+    EXPECT_EQ(narrowCrossing[3].left, 16);
+    const auto verticalCrossing = ScrollCaptureOverlay::dimBandRects(right, RECT{200, -400, 900, 8}, false);
+    EXPECT_EQ(verticalCrossing[1].top, 8);
+    EXPECT_EQ(verticalCrossing[1].bottom, right.bottom);
+    const auto thinSelection = ScrollCaptureOverlay::dimBandRects(right, RECT{-16, 100, 16, 600}, false);
+    EXPECT_TRUE(std::all_of(thinSelection.begin(), thinSelection.end(), [](const RECT& rect) { return IsRectEmpty(&rect); }));
 }
 
 TEST(CaptureToolbarLayoutTest, ScrollCaptureControlBarExcludedFromScreenCaptureOnFullscreenRegion) {

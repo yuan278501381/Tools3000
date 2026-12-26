@@ -79,6 +79,7 @@ public:
     OverlayState state() const { return m_state.state.load(); }
     OverlayMode mode() const { return m_state.mode; }
     bool isOverlayVisible() const { return m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd); }
+    HWND visibleViewportForMonitor(HMONITOR monitor) const noexcept;
     void setShortcutHintsEnabled(bool enabled);
     void confirmCurrentSelection(CaptureCompletion completion = {CaptureCompletionAction::Default}) {
         confirmSelection(std::move(completion));

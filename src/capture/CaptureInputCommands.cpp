@@ -2410,7 +2410,7 @@ void CaptureInput::launchScrollCaptureWithMode(ScrollMode mode, std::optional<bo
     opts.startAutoScroll = startAutoScrollOverride;
     opts.interactiveHoldAtBottom = true;
     opts.isUiHotZone = [](POINT pt) { return ScrollCaptureOverlay::instance().isPointInControlZone(pt); };
-    ScrollCaptureOverlay::instance().show(capRect, m_hwnd, m_cancelCb);
+    ScrollCaptureOverlay::instance().show(capRect, &CaptureOverlay::instance(), m_cancelCb);
     ScrollCapture::instance().start(opts);
     if (!ScrollCapture::instance().isRunning()) ScrollCaptureOverlay::instance().hide();
 }
