@@ -1,0 +1,83 @@
+//! `t3k-system` — Tools3000 核心系统基础设施层。
+//!
+//! 依赖边界：仅依赖 `t3k-isolation` 与 `t3k-logging` 以及微软最新 `windows 0.101.0` /
+//! `windows-version 0.101.0` / `windows-registry 0.101.0`，严禁静态预载重型图形/COM DLL，
+//! 严禁在热路径调用 `trimWorkingSet`。
+
+pub mod auto_theme;
+pub mod capabilities;
+pub mod constants;
+pub mod events;
+pub mod fs_atomic;
+pub mod game_policy;
+pub mod paths;
+pub mod power_policy;
+pub mod safe_path;
+pub mod shutdown;
+pub mod stats;
+
+pub use auto_theme::{
+    AutoThemeCityPreset, AutoThemeConfig, AutoThemeLocalDateTime, AutoThemeMode,
+    AutoThemePreEnableSnapshot, AutoThemeScheduleEvaluation, AutoThemeScope,
+    BUILTIN_AUTO_THEME_CITY_PRESETS, PolarState, SunTimesResult, SystemThemeProbe,
+    ThemeRestorePlan, compute_local_sun_times, compute_theme_restore_plan,
+    evaluate_auto_theme_schedule, evaluate_desired_dark_for_minutes, find_auto_theme_city_preset,
+    format_auto_theme_hh_mm, is_auto_theme_dry_run_enabled_with,
+    is_auto_theme_dry_run_env_enabled, parse_auto_theme_hh_mm, probe_windows_personalize_theme,
+    wrap_minute_of_day,
+};
+pub use capabilities::{
+    BackdropTier, ColorTier, GpuAdapterHint, RawRuntimeEnvironment, RenderTier,
+    RuntimeCapabilitiesHub, RuntimeCapabilitiesSnapshot, RuntimeChaosOverrides,
+    clamp_text_scale_factor, parse_env_bool, parse_env_text_scale, probe_raw_runtime_environment,
+    resolve_runtime_capabilities,
+};
+pub use events::{EventBus, ScopedSubscription, SubscriptionId};
+pub use fs_atomic::{
+    atomic_write_bytes, atomic_write_str, ensure_directory_safe_no_reparse,
+    is_path_on_rotational_disk, path_contains_reparse_point,
+};
+pub use game_policy::{
+    GameDetectionInput, GameMatchReason, RectPx, evaluate_game_runtime_policy,
+    is_classic_or_indie_game_process_name, is_cursor_clipped_inside_window,
+    is_dedicated_game_runtime_module_name, is_dedicated_windowed_game_class_name,
+    is_explicit_game_process_name, is_explicit_platform_launcher_or_utility_process_name,
+    is_game_library_executable_path, is_launcher_or_helper_suffix_process_name,
+    is_non_game_launcher_directory_path, is_non_game_launcher_or_utility_process_name,
+};
+pub use paths::{
+    DataDirResolveInput, DataDirSource, KNOWN_DATA_ENTRIES, ResolvedDataDir,
+    is_known_tools3000_data_entry, is_local_drive_subdirectory, is_unc_or_device_path,
+    read_configured_custom_data_dir_from_registry, resolve_app_data_directory,
+    resolve_data_dir_with_probe, trim_path_text, validate_and_probe_custom_data_dir,
+};
+pub use power_policy::{
+    InputIsolationOutcome, PBT_APM_POWER_STATUS_CHANGE, PBT_APM_RESUME_AUTOMATIC,
+    PBT_APM_RESUME_CRITICAL, PBT_APM_RESUME_SUSPEND, PBT_APM_SUSPEND, PBT_POWER_SETTING_CHANGE,
+    WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
+    WTS_SESSION_CREATE, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF, WTS_SESSION_LOGON,
+    WTS_SESSION_REMOTE_CONTROL, WTS_SESSION_TERMINATE, WTS_SESSION_UNLOCK,
+    handle_power_changed_isolation, handle_session_changed_isolation, is_power_resume_event,
+    is_power_state_transition_event, is_power_suspend_event, is_session_departure_event,
+    should_broadcast_power_interruption, should_broadcast_session_interruption,
+    should_cancel_transient_ui_on_session_change, should_emergency_flush_input_on_power_event,
+    should_flush_input_on_power_event, should_flush_input_on_session_change,
+};
+pub use safe_path::{
+    CircuitBreakerConfig, CircuitState, NetworkPathCircuitBreaker, PathMediaClass, ProbeStatus,
+    SafePathProbeResult, SafeProbeOptions, SimulatedSlowPathRule, classify_path_media,
+    default_monotonic_clock_ms, extract_drive_letter, extract_network_scope_key,
+    has_valid_unc_share_syntax, invalidate_drive_type_cache, invalidate_mapped_drive_cache,
+    is_cloud_placeholder_attributes, is_network_offline_win32_error, is_network_or_remote_media,
+    is_safe_to_read_file_content_attributes, is_unc_path, is_wsl_path,
+    parse_simulated_slow_path_spec, probe_path_safe, read_remembered_mapped_drive_remote_unc,
+    reload_simulated_slow_path_from_env, rewrite_mapped_drive_to_unc,
+    try_resolve_elevated_mapped_drive_unc,
+};
+pub use shutdown::{
+    FastShutdownCallbacks, FastShutdownReport, ProcessShutdownCoordinator, ShutdownState,
+};
+pub use stats::{
+    AtomicInputStats, KeyPressRepeatFilter, StatsDeltaSnapshot, WHITELISTED_FEATURE_USAGE_CODES,
+    decode_feature_usage_mask, find_whitelisted_feature_index, is_whitelisted_feature_usage_code,
+};

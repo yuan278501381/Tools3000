@@ -1,0 +1,33 @@
+[package]
+name = "t3k-system"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 核心系统基础设施（原子文件、安全路径探测与熔断、4 级数据目录、电源/游戏/能力/主题策略、事件总线、无锁统计与两阶段关机协调）"
+
+[lib]
+name = "t3k_system"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-isolation = { path = "../t3k-isolation" }
+t3k-logging = { path = "../t3k-logging" }
+serde.workspace = true
+serde_json.workspace = true
+windows-version.workspace = true
+windows-registry = "0.101.0"
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,18 @@
+[package]
+name = "t3k-i18n"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 16 语种单语种按需词典引擎、无 panic 位置占位符格式化与自定义语言包 (.t3klang.json) 体检校验（零 t3k-config 反向依赖）"
+
+[lib]
+name = "t3k_i18n"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+serde.workspace = true
+serde_json.workspace = true

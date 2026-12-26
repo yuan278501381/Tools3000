@@ -1,0 +1,18 @@
+[package]
+name = "t3k-config"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 JSON Pointer 配置中枢、RFC 7396 Merge Patch、双写热备自愈持久化、32->25 脏域映射与微引导状态"
+
+[lib]
+name = "t3k_config"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+serde.workspace = true
+serde_json.workspace = true

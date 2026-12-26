@@ -1,0 +1,23 @@
+[package]
+name = "t3k-logging"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 零业务依赖异步双轮滚动日志引擎、线程局部 TraceId 与无锁双语模板底座"
+
+[lib]
+name = "t3k_logging"
+crate-type = ["rlib"]
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+] }
