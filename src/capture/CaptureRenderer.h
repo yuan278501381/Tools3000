@@ -27,13 +27,18 @@ public:
     static constexpr UINT kLayeredPresentMsg = WM_APP + 0x35;
     static constexpr UINT_PTR kFramePacingTimerId = 0x5CE9;
 
-    bool initialize(HWND hwnd, CaptureState& state, bool useLayeredPerPixelAlpha = false);
+    bool initialize(
+        HWND hwnd,
+        CaptureState& state,
+        bool useLayeredPerPixelAlpha = false,
+        bool useTransparentComposition = false);
     bool initializeViewports(
         HWND primaryHwnd,
         const std::vector<std::pair<HWND, CaptureMonitorViewportSpec>>& viewports,
         const CaptureMultiMonitorPlan& plan,
         CaptureState& state,
-        bool useLayeredPerPixelAlpha = false);
+        bool useLayeredPerPixelAlpha = false,
+        bool useTransparentComposition = false);
     void shutdown();
     /// Release HWND/render-target resources while retaining thread-safe,
     /// device-independent factories for the next capture.
@@ -47,6 +52,8 @@ public:
         invalidate(true);
     }
     bool isLayeredPerPixelAlpha() const noexcept { return m_useLayeredDcTarget; }
+    bool isTransparentComposition() const noexcept { return m_transparentComposition; }
+    bool isTransparentOverlay() const noexcept { return m_useLayeredDcTarget || m_transparentComposition; }
     void clearLayeredPresentPosted() noexcept { m_layeredPresentPosted = false; }
     bool isMultiViewportActive() const noexcept { return m_viewports.size() > 1; }
     bool isUsingDirectComposition() const noexcept { return m_dcompDevice != nullptr && (!m_viewports.empty() || m_singleDcompTarget != nullptr); }
@@ -95,6 +102,7 @@ private:
     void releaseLayeredSurface() noexcept;
     bool beginLayeredFrame(CaptureState& state) noexcept;
     HRESULT commitLayeredFrame(const CaptureState& state) noexcept;
+    void syncTransparentHitRegion(const CaptureState& state) noexcept;
     HRESULT endAndPresentFrame(const CaptureState& state) noexcept;
     ID2D1BitmapBrush* ensureCheckerboardBrush(bool darkTheme);
     void drawModelessPinBackdrop(const D2D1_RECT_F& selRect, CaptureState& state);
@@ -247,6 +255,9 @@ private:
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_hwndRenderTarget;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_dcRenderTarget;
     bool m_useLayeredDcTarget = false;
+    bool m_transparentComposition = false;
+    bool m_transparentHitRegionApplied = false;
+    std::vector<RECT> m_lastTransparentHitRects;
     bool m_layeredPresentPosted = false;
     bool m_layeredHasPresentedOnce = false;
     HDC m_layeredDc = nullptr;

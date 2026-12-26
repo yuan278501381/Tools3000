@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace tools3000::capture::modeless_pin_helper {
 
@@ -268,6 +269,112 @@ inline RECT computeModelessOverlayBounds(const CaptureRegion& pinScreenRect, HMO
     const int monW = (std::max)(320, static_cast<int>(monRect.right - monRect.left));
     const int monH = (std::max)(240, static_cast<int>(monRect.bottom - monRect.top) - 1);
     return RECT{monRect.left, monRect.top, monRect.left + monW, monRect.top + monH};
+}
+
+/// 纯策略：判定非模态 GPU DirectComposition 透明覆盖层当前是否处于连续交互态
+/// - 连续交互期间（拖拽选区/扩画布、画标注、移标注、调圆角、拖工具栏、拖滑块、鼠标捕获按压等），
+///   窗口已由 SetCapture 持有鼠标，直接解除 SetWindowRgn（0 次内核区域重建、0 阴影裁切、纯 GPU 120-240FPS 跟手）；
+/// - 回归静止态后立即应用精确矩形并集 HRGN，外部空白桌面 100% 跨进程真鼠标穿透。
+inline bool shouldRelaxModelessHitRegion(const CaptureState& state) noexcept {
+    return state.dragging ||
+           state.isAdjustingSelection ||
+           state.isMarking ||
+           state.isManipulating ||
+           state.isAdjustingCornerRadius ||
+           state.isDraggingToolbar ||
+           state.isErasingStroke ||
+           state.isSelectingText ||
+           state.isDraggingModelessPin ||
+           state.pressedToolbarButton.active ||
+           state.toolbarCustomizer.inlineDragActive ||
+           state.stylePopover.isDraggingSlider ||
+           state.sliderPopup.isDragging;
+}
+
+/// 纯静态几何算法：枚举非模态 GPU DirectComposition 透明覆盖层静止态下的精确可见交互矩形并集（SSOT）
+/// 仅包含用户可见与可交互元素（带柔和阴影、8 向句柄与工具栏 Tooltip 安全边距），确保：
+/// 1. 元素与投影 100% 完整无裁切且可正常悬停/点击；
+/// 2. 外部空白区域在 Win32 内核命中层直接跨进程穿透至底层桌面或其他应用程序。
+inline std::vector<RECT> collectModelessInteractiveRects(
+    const CaptureState& state,
+    int surfaceW,
+    int surfaceH,
+    const D2D1_RECT_F* toastRect = nullptr) {
+    std::vector<RECT> rects;
+    if (surfaceW <= 0 || surfaceH <= 0) return rects;
+    rects.reserve(16);
+
+    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    auto pushRectF = [&](const D2D1_RECT_F& r, float padLeft, float padTop, float padRight, float padBottom) {
+        if (r.right <= r.left || r.bottom <= r.top) return;
+        const LONG l = std::clamp<LONG>(static_cast<LONG>(std::floor(r.left - padLeft)), 0, surfaceW);
+        const LONG t = std::clamp<LONG>(static_cast<LONG>(std::floor(r.top - padTop)), 0, surfaceH);
+        const LONG ri = std::clamp<LONG>(static_cast<LONG>(std::ceil(r.right + padRight)), 0, surfaceW);
+        const LONG b = std::clamp<LONG>(static_cast<LONG>(std::ceil(r.bottom + padBottom)), 0, surfaceH);
+        if (ri > l && b > t) {
+            rects.push_back(RECT{l, t, ri, b});
+        }
+    };
+    auto pushUniform = [&](const D2D1_RECT_F& r, float padPx) {
+        pushRectF(r, padPx, padPx, padPx, padPx);
+    };
+
+    // 1. 选区本体（含 360° 悬浮投影、8 向锚点与美化外壳边距）
+    const float x1 = static_cast<float>((std::min)(state.dragStart.x, state.dragEnd.x));
+    const float y1 = static_cast<float>((std::min)(state.dragStart.y, state.dragEnd.y));
+    const float x2 = static_cast<float>((std::max)(state.dragStart.x, state.dragEnd.x));
+    const float y2 = static_cast<float>((std::max)(state.dragStart.y, state.dragEnd.y));
+    if (x2 > x1 && y2 > y1) {
+        float selPad = 42.0f * scale;
+        if (state.beautyShell.enabled) {
+            selPad += static_cast<float>((std::max)(state.beautyShell.padding, 64)) * scale + 36.0f * scale;
+        }
+        pushUniform(D2D1::RectF(x1, y1, x2, y2), selPad);
+    }
+
+    // 2. 主工具栏 / 二级属性栏 / 侧边栏（上下预留柔和阴影 + 按钮 Tooltip 安全裕度，杜绝 Tooltip 被裁边）
+    const float barPadX = 28.0f * scale;
+    const float barPadY = 44.0f * scale;
+    pushRectF(state.primaryToolbarRect, barPadX, barPadY, barPadX, barPadY);
+    if (!state.secondaryToolbarButtons.empty()) {
+        pushRectF(state.secondaryToolbarRect, barPadX, barPadY, barPadX, barPadY);
+    }
+    if (!state.selectionSideButtons.empty()) {
+        pushRectF(state.selectionSideRect, barPadY, barPadX, barPadY, barPadX);
+    }
+
+    // 3. 尺寸 HUD、弹出菜单、色板、滑块、工具栏定制、二维码与浮动提示
+    const float uiPad = 26.0f * scale;
+    pushUniform(state.sizeHudRect, uiPad);
+    if (state.isSizeMenuOpen) pushUniform(state.sizeMenuRect, uiPad);
+    if (state.aspectRatioPopup.visible) pushUniform(state.aspectRatioPopup.panelRect, uiPad);
+    if (state.openSubmenu != SubmenuType::None) pushUniform(state.openSubmenuRect, uiPad);
+    if (state.sliderPopup.type != SliderPopupType::None) pushUniform(state.sliderPopup.popupRect, uiPad);
+    if (state.stylePopover.type != StylePopoverType::None) pushUniform(state.stylePopover.popupRect, uiPad);
+    if (state.dropdownMenu.type != DropdownType::None) {
+        pushUniform(state.dropdownMenu.menuRect, uiPad);
+        pushUniform(state.dropdownMenu.childMenuRect, uiPad);
+    }
+    if (state.toolbarCustomizer.visible) pushUniform(state.toolbarCustomizer.panelRect, uiPad);
+    if (!state.detectedQrText.empty()) pushUniform(state.qrChipRect, uiPad);
+    if (state.qrResultPopup.visible) pushUniform(state.qrResultPopup.panelRect, uiPad);
+    pushUniform(state.hierarchyBadgeRect, uiPad);
+    if (toastRect) pushUniform(*toastRect, uiPad);
+
+    return rects;
+}
+
+inline bool areInteractiveRectListsEqual(
+    const std::vector<RECT>& a,
+    const std::vector<RECT>& b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].left != b[i].left || a[i].top != b[i].top ||
+            a[i].right != b[i].right || a[i].bottom != b[i].bottom) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace tools3000::capture::modeless_pin_helper

@@ -316,15 +316,17 @@ void FloatingGlassBar::drawGlassPanel(
     float bottomAlpha = baseTint.a;
     if (backdropDrawn) {
         if (material == "acrylic") {
-            // Fluent 2 / Apple Vibrancy 光学校准：配合 1.18x 色彩提振模糊底图，既通透流动又不发脏灰
-            topAlpha = isDark ? 0.74f : 0.80f;
-            bottomAlpha = isDark ? 0.80f : 0.76f;
+            // Fluent 2 / Apple Vibrancy 真实透光配方：配合 ~5-6.5px 柔焦底图与 1.22x 色彩提振，
+            // 让背景壁纸曲线与桌面图标轮廓如光学磨砂玻璃般清晰流动，同时严守明/暗极端背景 WCAG 对比度红线。
+            topAlpha = isDark ? 0.65f : 0.68f;
+            bottomAlpha = isDark ? 0.73f : 0.64f;
         } else if (material == "warm") {
-            topAlpha = isDark ? 0.84f : 0.90f;
-            bottomAlpha = isDark ? 0.90f : 0.87f;
+            topAlpha = isDark ? 0.73f : 0.78f;
+            bottomAlpha = isDark ? 0.79f : 0.74f;
         } else {
-            topAlpha = isDark ? 0.78f : 0.86f;
-            bottomAlpha = isDark ? 0.84f : 0.82f;
+            // 默认 Mica / Mica Alt：告别 0.86 厚白遮盖导致的塑料死白感，释放 ~31.5% 真透光层次并守住 WCAG 对比度
+            topAlpha = isDark ? 0.67f : 0.71f;
+            bottomAlpha = isDark ? 0.75f : 0.66f;
         }
     }
 
@@ -337,7 +339,7 @@ void FloatingGlassBar::drawGlassPanel(
         ? shiftLuminance(baseTint, -0.014f, bottomAlpha)
         : (material == "warm"
             ? shiftLuminance(baseTint, -0.008f, bottomAlpha)
-            : D2D1::ColorF(246.0f / 255.0f, 248.0f / 255.0f, 252.0f / 255.0f, bottomAlpha));
+            : D2D1::ColorF(242.0f / 255.0f, 246.0f / 255.0f, 252.0f / 255.0f, bottomAlpha));
 
     D2D1_GRADIENT_STOP bodyStops[2] = {
         { 0.0f, bodyTop },

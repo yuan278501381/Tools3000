@@ -455,10 +455,15 @@ D2D1_SIZE_F CaptureRenderer::measureText(const std::wstring& text, IDWriteTextFo
     return D2D1::SizeF(static_cast<float>(text.size()) * 12.0f, 18.0f);
 }
 
-bool CaptureRenderer::initialize(HWND hwnd, CaptureState& state, bool useLayeredPerPixelAlpha) {
+bool CaptureRenderer::initialize(
+    HWND hwnd,
+    CaptureState& state,
+    bool useLayeredPerPixelAlpha,
+    bool useTransparentComposition) {
     releaseWindowResources();
     m_hwnd = hwnd;
     m_useLayeredDcTarget = useLayeredPerPixelAlpha;
+    m_transparentComposition = (!useLayeredPerPixelAlpha && useTransparentComposition);
     m_displayRefreshHz = renderer_detail::queryMonitorRefreshHz(hwnd);
     if (createRenderResources(state)) {
         createSharedHotBrushes();
@@ -603,16 +608,25 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
                     DXGI_SWAP_EFFECT swapEffect;
                     DXGI_ALPHA_MODE alphaMode;
                 };
-                constexpr Attempt kAttempts[] = {
+                constexpr Attempt kOpaqueAttempts[] = {
                     {DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_ALPHA_MODE_IGNORE},
                     {DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_ALPHA_MODE_PREMULTIPLIED},
                     {DXGI_SWAP_EFFECT_FLIP_DISCARD,    DXGI_ALPHA_MODE_PREMULTIPLIED},
                 };
+                constexpr Attempt kTransparentAttempts[] = {
+                    {DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_ALPHA_MODE_PREMULTIPLIED},
+                    {DXGI_SWAP_EFFECT_FLIP_DISCARD,    DXGI_ALPHA_MODE_PREMULTIPLIED},
+                };
+                const Attempt* attempts = m_transparentComposition ? kTransparentAttempts : kOpaqueAttempts;
+                const size_t attemptCount = m_transparentComposition
+                    ? (sizeof(kTransparentAttempts) / sizeof(kTransparentAttempts[0]))
+                    : (sizeof(kOpaqueAttempts) / sizeof(kOpaqueAttempts[0]));
 
                 ComPtr<IDXGISwapChain1> sc;
                 DXGI_SWAP_CHAIN_DESC1 chosenDesc{};
                 hr = E_FAIL;
-                for (const auto& attempt : kAttempts) {
+                for (size_t idx = 0; idx < attemptCount; ++idx) {
+                    const auto& attempt = attempts[idx];
                     DXGI_SWAP_CHAIN_DESC1 scd{};
                     scd.Width = static_cast<UINT>(clientW);
                     scd.Height = static_cast<UINT>(clientH);
@@ -669,9 +683,15 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
                         m_d2dDeviceContext = std::move(dc);
                         m_swapChainTarget = std::move(targetBmp);
                         m_renderTarget = m_d2dDeviceContext;
-                        m_activeBackendName = (chosenDesc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)
-                            ? "dcomp_flip_seq"
-                            : "dcomp_flip_discard";
+                        if (m_transparentComposition) {
+                            m_activeBackendName = (chosenDesc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)
+                                ? "dcomp_transparent_flip_seq"
+                                : "dcomp_transparent_flip_discard";
+                        } else {
+                            m_activeBackendName = (chosenDesc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)
+                                ? "dcomp_flip_seq"
+                                : "dcomp_flip_discard";
+                        }
                         swapChainReady = true;
                     } else {
                         if (visual) (void)visual->SetContent(nullptr);
@@ -819,7 +839,13 @@ void CaptureRenderer::releaseWindowResources() {
     m_activeBackendName.clear();
     m_firstPresentLogged = false;
     releaseLayeredSurface();
+    if (m_transparentHitRegionApplied && m_hwnd && IsWindow(m_hwnd)) {
+        SetWindowRgn(m_hwnd, nullptr, FALSE);
+    }
     m_useLayeredDcTarget = false;
+    m_transparentComposition = false;
+    m_transparentHitRegionApplied = false;
+    m_lastTransparentHitRects.clear();
     m_layeredPresentPosted = false;
     m_layeredHasPresentedOnce = false;
     m_lastFloatingToastRect = {};
@@ -998,6 +1024,58 @@ HRESULT CaptureRenderer::commitLayeredFrame(const CaptureState& state) noexcept 
     return hr;
 }
 
+void CaptureRenderer::syncTransparentHitRegion(const CaptureState& state) noexcept {
+    if (!m_transparentComposition || !m_hwnd || !IsWindow(m_hwnd)) return;
+
+    // 连续交互期（拖选区扩画布、画/移标注、调圆角、拖工具栏等）：解除区域裁剪，0 次 SetWindowRgn、0 阴影裁切
+    if (modeless_pin_helper::shouldRelaxModelessHitRegion(state)) {
+        if (m_transparentHitRegionApplied) {
+            SetWindowRgn(m_hwnd, nullptr, FALSE);
+            m_transparentHitRegionApplied = false;
+            m_lastTransparentHitRects.clear();
+        }
+        return;
+    }
+
+    RECT clientRc{};
+    if (!GetClientRect(m_hwnd, &clientRc)) return;
+    const int w = static_cast<int>(clientRc.right - clientRc.left);
+    const int h = static_cast<int>(clientRc.bottom - clientRc.top);
+    if (w <= 0 || h <= 0) return;
+
+    const auto rects = modeless_pin_helper::collectModelessInteractiveRects(
+        state, w, h, &m_lastFloatingToastRect);
+    if (rects.empty()) {
+        if (m_transparentHitRegionApplied) {
+            SetWindowRgn(m_hwnd, nullptr, FALSE);
+            m_transparentHitRegionApplied = false;
+            m_lastTransparentHitRects.clear();
+        }
+        return;
+    }
+    if (m_transparentHitRegionApplied &&
+        modeless_pin_helper::areInteractiveRectListsEqual(m_lastTransparentHitRects, rects)) {
+        return;
+    }
+
+    HRGN combined = CreateRectRgn(rects[0].left, rects[0].top, rects[0].right, rects[0].bottom);
+    if (!combined) return;
+    for (size_t i = 1; i < rects.size(); ++i) {
+        HRGN part = CreateRectRgn(rects[i].left, rects[i].top, rects[i].right, rects[i].bottom);
+        if (part) {
+            CombineRgn(combined, combined, part, RGN_OR);
+            DeleteObject(part);
+        }
+    }
+    if (SetWindowRgn(m_hwnd, combined, FALSE) != 0) {
+        // SetWindowRgn 成功后由系统接管 HRGN 所有权，严禁再 DeleteObject(combined)
+        m_transparentHitRegionApplied = true;
+        m_lastTransparentHitRects = rects;
+    } else {
+        DeleteObject(combined);
+    }
+}
+
 HRESULT CaptureRenderer::endAndPresentFrame(const CaptureState& state) noexcept {
     if (!m_renderTarget) return E_FAIL;
     if (m_useLayeredDcTarget) {
@@ -1012,6 +1090,13 @@ HRESULT CaptureRenderer::endAndPresentFrame(const CaptureState& state) noexcept 
         if (SUCCEEDED(hr) && m_dcompDevice) {
             (void)m_dcompDevice->Commit();
         }
+    }
+    if (SUCCEEDED(hr)) {
+        if (m_transparentComposition) {
+            syncTransparentHitRegion(state);
+        }
+        m_lastPresentQpc = renderer_detail::queryQpcNow();
+        m_needsRender = false;
     }
     if (!m_firstPresentLogged) {
         m_firstPresentLogged = true;
@@ -1580,10 +1665,10 @@ void CaptureRenderer::rebuildBlurredBackdropBitmap(const cv::Mat& bgra) {
         return;
     }
 
-    // 降采样至长边 <= 960px（4K 仅 ~2MB 显存）再做苹果/Fluent 2 级柔和通透分离高斯模糊
-    // （等效原图 ~18~22px 丝滑光学毛玻璃）并叠加 1.18x 线性亮度混合色彩饱和度提振 (Vibrancy)，
-    // 0 额外分配、耗时 <1ms，使浅色毛玻璃压在深色或彩色背景上既透光流动又不发脏灰。
-    constexpr int kMaxBackdropDim = 960;
+    // 降采样至长边 <= 1280px（4K 仅 ~3.5MB 显存）再做精准轻磨砂分离高斯模糊
+    // （等效原图 ~5~6.5px 细腻光学毛玻璃，彻底告别 120px 过度模糊把桌面图标抹成均匀灰雾）
+    // 并叠加 1.22x 线性亮度混合色彩饱和度提振 (Vibrancy)，耗时 ~1ms，使浅色毛玻璃透光灵动不死白。
+    constexpr int kMaxBackdropDim = 1280;
     const int longEdge = (std::max)(bgra.cols, bgra.rows);
     const double ratio = (longEdge > kMaxBackdropDim)
         ? (static_cast<double>(kMaxBackdropDim) / static_cast<double>(longEdge))
@@ -1599,13 +1684,13 @@ void CaptureRenderer::rebuildBlurredBackdropBitmap(const cv::Mat& bgra) {
     }
 
     cv::Mat blurred;
-    const double sigma = std::clamp(static_cast<double>((std::max)(dstW, dstH)) * 0.0052, 3.2, 5.4);
+    const double sigma = std::clamp(static_cast<double>((std::max)(dstW, dstH)) * 0.0017, 1.3, 2.2);
     cv::GaussianBlur(small, blurred, cv::Size(0, 0), sigma, sigma, cv::BORDER_REPLICATE);
     if (!blurred.isContinuous()) {
         blurred = blurred.clone();
     }
 
-    constexpr float kVibrancy = 1.18f;
+    constexpr float kVibrancy = 1.22f;
     for (int y = 0; y < blurred.rows; ++y) {
         uint8_t* p = blurred.ptr<uint8_t>(y);
         for (int x = 0; x < blurred.cols; ++x, p += 4) {
@@ -1649,7 +1734,7 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
     cv::Mat bgra;
     D2D1_ALPHA_MODE alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
     if (image.channels() == 4) {
-        if (m_useLayeredDcTarget) {
+        if (m_useLayeredDcTarget || m_transparentComposition) {
             // 非模态贴图编辑：保留真实预乘透明通道（支持带圆角/透明底 PNG 贴图无黑角）
             bgra = image.clone();
             for (int y = 0; y < bgra.rows; ++y) {
@@ -1703,7 +1788,7 @@ bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
     }
 
     auto rebuildBackdropForUploaded = [&]() {
-        if (m_useLayeredDcTarget) return;
+        if (m_useLayeredDcTarget || m_transparentComposition) return;
         if (!uploadFullDocument) {
             rebuildBlurredBackdropBitmap(bgra);
             return;

@@ -33,7 +33,7 @@ namespace tools3000::core {
 ///   `src/ui_gpui/gpui_host/src/views/search/seasonal_decorations.rs::EXPOSE_SEASONAL_DEBUG_CONTROLS`
 ///   同步修改为 false。
 /// ============================================================================
-inline constexpr bool EXPOSE_SEASONAL_DEBUG_CONTROLS = true;
+inline constexpr bool EXPOSE_SEASONAL_DEBUG_CONTROLS = false;
 
 /// 节日点缀主题枚举（首批 4 套精品阵容 + 文化中立冬日初雪变体）
 enum class SeasonalTheme : uint8_t {

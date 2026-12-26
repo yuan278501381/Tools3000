@@ -31,7 +31,7 @@
             "category": "improvement",
             "attribution": {
               "issueNumber": 511,
-              "label": "#511"
+              "label": "#511，感谢 @Baisbt"
             },
             "items": [
               "**分层不刷屏 + 搜索全量穿透**：**快捷键一览** 默认聚焦清晰的「全局热键」视图，顶部可一键切入按 7 大场景折叠的「功能内快捷键」全景目录（经源码逐条实证 70 条真实快捷键，覆盖截图、贴图、全局搜索、历史剪贴板、待办、Picasa 看图器与 QuickLook，明确区分可自定义改键与内置速查）；在顶部搜索框输入关键词或按键组合（如 `Ctrl++`）时自动穿透全局与全部 7 大场景并附作用域胶囊标注。",
@@ -43,7 +43,7 @@
             "category": "improvement",
             "attribution": {
               "issueNumber": 535,
-              "label": "#535"
+              "label": "#535，感谢 @ttbadr"
             },
             "items": [
               "**固定时段 & 纯离线 NOAA 天文日出日落**：在 `常规设置 -> 外观与材质` 下方新增默认关闭、可折叠的「定时与日出日落自动切换」设置卡，支持每日固定时间点或纯离线 NOAA 天文公式（内置 16 个国内外代表城市预设 + 手动经纬度 + `±60` 分钟偏移微调，高纬度极昼/极夜自动安全回退），全程 **零联网、零 IP 定位、零系统定位权限弹窗**。",
@@ -82,7 +82,7 @@
             "category": "improvement",
             "attribution": {
               "issueNumber": 537,
-              "label": "#537"
+              "label": "#537，感谢 @MohannedElfatih"
             },
             "items": [
               "**默认零回归 + 单条按需豁免 + 分应用自动生效**：全局键盘映射规则在全屏游戏中继续保持默认自动避让；现支持在规则列表右侧一键点击盾牌图标或在规则表单中为单条规则开启「全屏应用中仍生效」（例如游戏内按 `F6` 暂停/继续背景音乐），对「启动外部程序」类规则同步给出防切出提醒；已明确绑定特定进程的分应用专属规则在该应用全屏时自动生效，切入/切出全屏状态机自动重置杜绝粘滞卡键。"
@@ -93,7 +93,7 @@
             "category": "improvement",
             "attribution": {
               "issueNumber": 536,
-              "label": "#536"
+              "label": "#536，感谢 @MohannedElfatih"
             },
             "items": [
               "**原生 D3D11 + Media Foundation 硬件 MFT & FFmpeg 独立显卡硬编双轨**：新增纯 Windows 原生零外部依赖的 D3D11 + `IMFSinkWriter` 硬件 H.264/HEVC 编码后端（通过 GPU `ID3D11VideoProcessor` 零拷贝转换 BGRA32->NV12 并同步封装 48kHz 立体声 AAC 音轨，原生兼容 x64 与 ARM64），同时为 FFmpeg 补齐 `amf` 与 x64 `nvcodec`/`qsv` 硬件编码支持。",
@@ -117,7 +117,7 @@
             "category": "improvement",
             "attribution": {
               "issueNumber": 464,
-              "label": "#464"
+              "label": "#464，感谢 @sean12591"
             },
             "items": [
               "**剪贴板三入口直达 + 100% 复用透明非模态编辑器**：带标注的截图交付时自动按标准化像素 SHA-256 保存有界 LRU 矢量 Sidecar（纯净底图 + 完整可编辑矢量图元）；在 **历史剪贴板** 的右侧详情栏、条目右键菜单及舒适/标准卡片右上角悬停操作条均已补齐 **「重新标注」** 入口（与升级为纸张+铅笔样式的「编辑备注」清晰区分），一键拉起现有透明非模态编辑器继续拖改历史标注或向外扩展透明留白画布。",
@@ -125,17 +125,17 @@
             ]
           },
           {
-            "title": "文档内容搜索进程外防崩隔离（`#540`）、对话框默认调整与死代码清零",
+            "title": "文档内容搜索进程外防崩隔离（`#540`）、对话框默认调整（`#455`，感谢 @hbzyb）与代码清理",
             "category": "improvement",
             "items": [
-              "**彻底根治文档内容搜索服务崩溃（`#540`）**：将系统与第三方 COM `IFilter` 文档解析彻底迁出搜索主服务进程，改由 Job Object 管控的短命隔离 Worker（`Tools3000_Service.exe --ifilter-worker`）承载，配套毒丸文件自动熔断与 `.eml`/加密文档纯内存安全通道，彻底杜绝第三方解析器触发 `0xC0000409` 击毙后台搜索服务。",
-              "**降低新装打扰与零死代码构建**：`打开/保存窗口中直接打字搜索`（`/dialog/directTypeInDialog`）新装默认改为关闭并优化为通俗中文说明（老用户已有配置完全保留）；全面清扫全仓 13 个 Rust crate 与原生模块死代码告警。"
+              "**彻底根治文档内容搜索服务崩溃（`#540`）**：将系统与第三方文档解析器（COM `IFilter`）彻底迁出搜索主服务进程，改由受限隔离短命子进程承载，配套异常文件自动熔断与 `.eml`/加密文档纯内存安全通道，彻底杜绝第三方解析器异常击毙后台搜索服务。",
+              "**降低新装打扰（`#455`，感谢 @hbzyb）与代码精简**：`打开/保存窗口中直接打字搜索` 新装默认改为关闭并优化为通俗中文说明（老用户已有配置完全保留）；全面清扫各原生模块冗余代码。"
             ]
           }
         ]
       },
       "en": {
-        "summary": "Welcome to **Tools3000 v1.7.22** (compared against **v1.7.21**). This release introduces **opt-in Beta channel & zero-PII staged rollout protection**, a **world-class To Do Overview cockpit & smart grouping upgrade**, **7-domain contextual hotkey panorama with navigation return stack (`#511`)**, **offline sunrise/sunset automatic dark/light theme scheduling (`#535`)**, **automatic self-healing for custom Chinese language pack overrides (`#534`)**, and **subtle offline seasonal accents** for the capture toolbar and global search bar:",
+        "summary": "Welcome to **Tools3000 v1.7.22** (compared against **v1.7.21**). This release introduces **opt-in Beta channel & zero-PII staged rollout protection**, a **world-class To Do Overview cockpit & smart grouping upgrade**, **7-domain contextual hotkey panorama with navigation return stack (`#511`, @Baisbt)**, **offline sunrise/sunset automatic dark/light theme scheduling (`#535`, @ttbadr)**, **automatic self-healing for custom Chinese language pack overrides (`#534`)**, **real GPU hardware recording (`#536`, @MohannedElfatih)**, **per-rule fullscreen remapping exemption (`#537`, @MohannedElfatih)**, **non-destructive screenshot re-annotation (`#464`, @sean12591)**, and **subtle offline ambient glass seasonal accents**:",
         "counts": {
           "feature": 0,
           "improvement": 11,
@@ -157,7 +157,7 @@
             "category": "improvement",
             "attribution": {
               "issueNumber": 511,
-              "label": "#511"
+              "label": "#511 · @Baisbt"
             },
             "items": [
               "**Global vs. Contextual Hotkeys Panorama**: Upgraded **Hotkeys** into a clean layered view (`Global Hotkeys` by default + collapsible 7-scene `In-App Shortcuts` covering 70 verified shortcuts across Capture, Pin, Search, Clipboard, To Do, Picasa Viewer, and QuickLook, clearly distinguishing editable bindings from built-in references), while the top search box penetrates both layers simultaneously with scope badges.",
@@ -169,7 +169,7 @@
             "category": "improvement",
             "attribution": {
               "issueNumber": 535,
-              "label": "#535"
+              "label": "#535 · @ttbadr"
             },
             "items": [
               "**Schedule & Offline NOAA Sunrise/Sunset Switching**: Added an opt-in (off by default) collapsible scheduler card under **General -> Appearance** supporting fixed daily schedules or pure-offline NOAA astronomical sunrise/sunset calculation (16 built-in cities + custom coordinates + `±60 min` offset, with safe polar day/night fallback — zero network calls, zero IP lookup, zero OS location prompts).",
@@ -208,7 +208,7 @@
             "category": "improvement",
             "attribution": {
               "issueNumber": 537,
-              "label": "#537"
+              "label": "#537 · @MohannedElfatih"
             },
             "items": [
               "**Granular Fullscreen Whitelist with Zero Regression**: Global remapping rules continue to yield automatically inside fullscreen games by default; users can now toggle **Stay active in fullscreen apps** per individual rule (e.g., remapping `F6` to `MediaPlayPause` while gaming) via a one-click shield toggle or the rule editor (with an explicit focus-switch warning if paired with launching an external app). Per-app profile rules bound to a specific executable now stay active automatically when that target app runs fullscreen."
@@ -219,7 +219,7 @@
             "category": "improvement",
             "attribution": {
               "issueNumber": 536,
-              "label": "#536"
+              "label": "#536 · @MohannedElfatih"
             },
             "items": [
               "**Native D3D11 Media Foundation + FFmpeg Discrete GPU Hardware Encoders**: Added a zero-dependency native Windows D3D11 + Media Foundation `IMFSinkWriter` hardware H.264/HEVC encoding backend (with GPU `ID3D11VideoProcessor` BGRA32->NV12 conversion and synchronized 48 kHz stereo AAC audio) alongside FFmpeg `nvcodec` (NVENC) / `amf` / `qsv` hardware codecs (`x64` NVENC/QSV + cross-arch AMF).",
@@ -243,7 +243,7 @@
             "category": "improvement",
             "attribution": {
               "issueNumber": 464,
-              "label": "#464"
+              "label": "#464 · @sean12591"
             },
             "items": [
               "**Full Clipboard Entry Points & Zero-Rebuild Reuse**: Annotated screenshots automatically save a bounded LRU vector sidecar (clean base image + lossless editable vector elements keyed by normalized pixel SHA-256). Inside **Clipboard History**, image entries now offer **Re-Annotate** in the preview toolbar, item right-click menu, and hover quick-action bar (distinguished clearly from the updated note-edit icon), reopening the transparent modeless editor with all prior annotations editable and outward transparent canvas expansion.",
@@ -251,11 +251,11 @@
             ]
           },
           {
-            "title": "Out-of-Process Document Content Search Isolation (`#540`), Dialog Default & Codebase Hygiene",
+            "title": "Out-of-Process Document Content Search Isolation (`#540`), Dialog Default (`#455`, @hbzyb) & Codebase Hygiene",
             "category": "improvement",
             "items": [
-              "**Crash-Proof Document Content Search (`#540`)**: Isolated Windows/third-party COM `IFilter` extraction into a short-lived Job-Object-sandboxed worker (`Tools3000_Service.exe --ifilter-worker`) with automatic poison-file circuit breaking and pure-memory `.eml` / encrypted document handling, preventing third-party IFilter aborts (`0xC0000409`) from ever crashing the background search service.",
-              "**Less Intrusive Dialog Default & Zero Dead-Code Builds**: **Type to Search in File Dialogs** (`/dialog/directTypeInDialog`) now defaults to off for fresh installs with clearer wording (existing user preferences preserved), and unused legacy code was swept across all 13 Rust crates and native C++ modules."
+              "**Crash-Proof Document Content Search (`#540`)**: Isolated Windows and third-party COM `IFilter` extraction into a short-lived sandboxed worker process with automatic poison-file circuit breaking and pure-memory `.eml` / encrypted document handling, preventing faulty third-party document parsers from crashing the background search service.",
+              "**Less Intrusive Dialog Default (`#455`, @hbzyb) & Cleaner Builds**: **Type to Search in File Dialogs** now defaults to off for fresh installs with clearer wording (existing user preferences preserved), and unused legacy code was swept across all native and Rust modules."
             ]
           }
         ]

@@ -35,7 +35,7 @@ use crate::theme_bridge::{GpuiPalette, SurfaceMaterial};
 ///   `src/core/utils/SeasonalDecorations.h::EXPOSE_SEASONAL_DEBUG_CONTROLS`
 ///   同步修改为 false！
 /// ============================================================================
-pub const EXPOSE_SEASONAL_DEBUG_CONTROLS: bool = true;
+pub const EXPOSE_SEASONAL_DEBUG_CONTROLS: bool = false;
 
 /// 极低频微飘雪步进间隔（76ms ≈ 13.1 FPS，窗口隐藏立即停止 0 CPU）
 pub const GENTLE_SNOW_TICK_MS: u64 = 76;

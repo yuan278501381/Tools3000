@@ -2,6 +2,8 @@
 // test_capture_multi_monitor.inc — 多屏独立覆盖层分窗架构 (#484 方案 B) 防回退单测
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "capture/ModelessCanvasExpandHelper.h"
+
 TEST(CaptureMultiMonitorPolicyTest, Issue484TripleHeterogeneousPortraitMonitorsTopologyAndDeadVoidElimination) {
     using namespace tools3000::capture;
     using namespace tools3000::capture::multi_monitor_policy;
@@ -401,4 +403,175 @@ TEST(CaptureMultiMonitorPolicyTest, Issue501RealDirectCompositionAndSoftwareRend
         ASSERT_HRESULT_SUCCEEDED(swRt->EndDraw());
     }
     DestroyWindow(swHwnd);
+}
+
+TEST(CaptureMultiMonitorPolicyTest, TransparentDirectCompositionHitRegionAndExpandFramePerformance) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::multi_monitor_policy;
+
+    // 1. 校验透明非模态硬件/软件样式策略单一事实源
+    const DWORD hwTransparentEx = resolveTransparentOverlayExStyle(true);
+    EXPECT_NE(hwTransparentEx & WS_EX_NOREDIRECTIONBITMAP, 0u);
+    EXPECT_EQ(hwTransparentEx & WS_EX_LAYERED, 0u);
+    const DWORD swTransparentEx = resolveTransparentOverlayExStyle(false);
+    EXPECT_NE(swTransparentEx & WS_EX_LAYERED, 0u);
+    EXPECT_EQ(swTransparentEx & WS_EX_NOREDIRECTIONBITMAP, 0u);
+
+    // 2. 校验交互区矩形收集与连续拖拽解锁判定
+    CaptureState state{};
+    state.modelessPinEdit = true;
+    state.state = OverlayState::Selected;
+    state.dpiScale = 1.0f;
+    state.dragStart = {200, 160};
+    state.dragEnd = {560, 420};
+    state.pinEditOrigin = {200, 160};
+    state.primaryToolbarRect = D2D1::RectF(180.0f, 440.0f, 780.0f, 484.0f);
+    state.sizeHudRect = D2D1::RectF(200.0f, 118.0f, 340.0f, 148.0f);
+    EXPECT_FALSE(modeless_pin_helper::shouldRelaxModelessHitRegion(state));
+
+    const auto idleRects = modeless_pin_helper::collectModelessInteractiveRects(state, 1920, 1080);
+    ASSERT_GE(idleRects.size(), 3u);
+    state.isAdjustingSelection = true;
+    EXPECT_TRUE(modeless_pin_helper::shouldRelaxModelessHitRegion(state));
+    state.isAdjustingSelection = false;
+
+    // 3. 实机 GPU DirectComposition PREMULTIPLIED 透明合成窗验证：
+    //    静止态复合 HRGN 跨进程穿透 + 拖拽态解锁全窗 + 60 帧大选区外扩棋盘格 GPU 硬件微基准
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Tools3000_TestModelessTransparentDcomp";
+    RegisterClassW(&wc);
+
+    HWND hwnd = CreateWindowExW(
+        hwTransparentEx,
+        wc.lpszClassName, nullptr, WS_POPUP,
+        0, 0, 1600, 900, nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(hwnd, nullptr);
+
+    auto applyInteractiveRgn = [](HWND targetHwnd, const std::vector<RECT>& rects) -> bool {
+        if (rects.empty()) return false;
+        HRGN combined = CreateRectRgn(rects[0].left, rects[0].top, rects[0].right, rects[0].bottom);
+        if (!combined) return false;
+        for (size_t i = 1; i < rects.size(); ++i) {
+            HRGN part = CreateRectRgn(rects[i].left, rects[i].top, rects[i].right, rects[i].bottom);
+            if (part) {
+                CombineRgn(combined, combined, part, RGN_OR);
+                DeleteObject(part);
+            }
+        }
+        if (SetWindowRgn(targetHwnd, combined, FALSE) != 0) return true;
+        DeleteObject(combined);
+        return false;
+    };
+
+    {
+        Microsoft::WRL::ComPtr<ID3D11Device> d3dDev;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dCtx;
+        Microsoft::WRL::ComPtr<ID2D1Device> d2dDev;
+        Microsoft::WRL::ComPtr<IDXGIFactory2> dxgiFac;
+        Microsoft::WRL::ComPtr<IDCompositionDevice> dcompDev;
+        if (SUCCEEDED(tools3000::core::gpu::acquireSharedD2DDevice(
+                d3dDev.GetAddressOf(), d3dCtx.GetAddressOf(),
+                d2dDev.GetAddressOf(), dxgiFac.GetAddressOf())) &&
+            d3dDev && d2dDev && dxgiFac &&
+            SUCCEEDED(tools3000::core::gpu::acquireSharedDCompositionDevice(dcompDev.GetAddressOf())) &&
+            dcompDev) {
+            DXGI_SWAP_CHAIN_DESC1 scd{};
+            scd.Width = 1600;
+            scd.Height = 900;
+            scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            scd.SampleDesc.Count = 1;
+            scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            scd.BufferCount = 2;
+            scd.Scaling = DXGI_SCALING_STRETCH;
+            scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+            scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+
+            Microsoft::WRL::ComPtr<IDXGISwapChain1> sc;
+            HRESULT hr = dxgiFac->CreateSwapChainForComposition(d3dDev.Get(), &scd, nullptr, sc.GetAddressOf());
+            if (FAILED(hr)) {
+                scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                hr = dxgiFac->CreateSwapChainForComposition(d3dDev.Get(), &scd, nullptr, sc.ReleaseAndGetAddressOf());
+            }
+            ASSERT_HRESULT_SUCCEEDED(hr);
+            ASSERT_NE(sc.Get(), nullptr);
+
+            Microsoft::WRL::ComPtr<IDCompositionTarget> target;
+            Microsoft::WRL::ComPtr<IDCompositionVisual> visual;
+            Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
+            Microsoft::WRL::ComPtr<IDXGISurface> backBuffer;
+            Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBmp;
+            ASSERT_HRESULT_SUCCEEDED(dcompDev->CreateTargetForHwnd(hwnd, TRUE, target.GetAddressOf()));
+            ASSERT_HRESULT_SUCCEEDED(dcompDev->CreateVisual(visual.GetAddressOf()));
+            ASSERT_HRESULT_SUCCEEDED(visual->SetContent(sc.Get()));
+            ASSERT_HRESULT_SUCCEEDED(target->SetRoot(visual.Get()));
+            ASSERT_HRESULT_SUCCEEDED(dcompDev->Commit());
+            ASSERT_HRESULT_SUCCEEDED(d2dDev->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, dc.GetAddressOf()));
+            ASSERT_HRESULT_SUCCEEDED(sc->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf())));
+            ASSERT_HRESULT_SUCCEEDED(dc->CreateBitmapFromDxgiSurface(
+                backBuffer.Get(),
+                D2D1::BitmapProperties1(
+                    D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                    96.0f, 96.0f),
+                targetBmp.GetAddressOf()));
+            dc->SetTarget(targetBmp.Get());
+
+            Microsoft::WRL::ComPtr<ID2D1Bitmap> tileBmp;
+            Microsoft::WRL::ComPtr<ID2D1BitmapBrush> checkerBrush;
+            ASSERT_TRUE(modeless_canvas_expand::createCheckerboardBrush(dc.Get(), false, tileBmp, checkerBrush));
+
+            ASSERT_TRUE(applyInteractiveRgn(hwnd, idleRects));
+            HRGN applied = CreateRectRgn(0, 0, 0, 0);
+            EXPECT_NE(GetWindowRgn(hwnd, applied), ERROR);
+            EXPECT_TRUE(PtInRegion(applied, 300, 260) != 0);
+            EXPECT_TRUE(PtInRegion(applied, 1550, 50) == 0);
+            DeleteObject(applied);
+
+            state.isAdjustingSelection = true;
+            ASSERT_TRUE(modeless_pin_helper::shouldRelaxModelessHitRegion(state));
+            SetWindowRgn(hwnd, nullptr, FALSE);
+            HRGN dragRgn = CreateRectRgn(0, 0, 0, 0);
+            EXPECT_EQ(GetWindowRgn(hwnd, dragRgn), ERROR);
+            DeleteObject(dragRgn);
+
+            LARGE_INTEGER freq{}, t0{}, t1{};
+            QueryPerformanceFrequency(&freq);
+            QueryPerformanceCounter(&t0);
+            for (int f = 0; f < 60; ++f) {
+                const D2D1_RECT_F selRect = D2D1::RectF(
+                    200.0f, 160.0f, 560.0f + static_cast<float>(f * 13), 420.0f + static_cast<float>(f * 5));
+                dc->BeginDraw();
+                dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+                modeless_canvas_expand::drawD2DCheckerboardBackdropWithBrush(dc.Get(), checkerBrush.Get(), selRect, 8.0f);
+                ASSERT_HRESULT_SUCCEEDED(dc->EndDraw());
+                const HRESULT hrP = sc->Present(0, 0);
+                EXPECT_TRUE(SUCCEEDED(hrP) || hrP == DXGI_STATUS_OCCLUDED);
+                ASSERT_HRESULT_SUCCEEDED(dcompDev->Commit());
+            }
+            QueryPerformanceCounter(&t1);
+            const double avgMs = (freq.QuadPart > 0)
+                ? (static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / (60.0 * static_cast<double>(freq.QuadPart)))
+                : 0.0;
+            EXPECT_LT(avgMs, 20.0) << "GPU DirectComposition transparent expand avg frame ms=" << avgMs;
+
+            state.isAdjustingSelection = false;
+            state.dragEnd = {560 + 59 * 13, 420 + 59 * 5};
+            const auto afterRects = modeless_pin_helper::collectModelessInteractiveRects(state, 1600, 900);
+            ASSERT_TRUE(applyInteractiveRgn(hwnd, afterRects));
+            HRGN afterRgn = CreateRectRgn(0, 0, 0, 0);
+            EXPECT_NE(GetWindowRgn(hwnd, afterRgn), ERROR);
+            EXPECT_TRUE(PtInRegion(afterRgn, 1100, 620) != 0);
+            EXPECT_TRUE(PtInRegion(afterRgn, 10, 10) == 0);
+            DeleteObject(afterRgn);
+
+            dc->SetTarget(nullptr);
+            (void)visual->SetContent(nullptr);
+            (void)target->SetRoot(nullptr);
+            ASSERT_HRESULT_SUCCEEDED(dcompDev->Commit());
+            tools3000::core::gpu::trimSharedGpuDevice();
+        }
+    }
+    DestroyWindow(hwnd);
 }

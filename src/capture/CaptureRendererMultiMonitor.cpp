@@ -131,16 +131,18 @@ bool CaptureRenderer::initializeViewports(
     const std::vector<std::pair<HWND, CaptureMonitorViewportSpec>>& viewports,
     const CaptureMultiMonitorPlan& plan,
     CaptureState& state,
-    bool useLayeredPerPixelAlpha) {
+    bool useLayeredPerPixelAlpha,
+    bool useTransparentComposition) {
     releaseWindowResources();
     m_hwnd = primaryHwnd;
     m_useLayeredDcTarget = useLayeredPerPixelAlpha;
+    m_transparentComposition = (!useLayeredPerPixelAlpha && useTransparentComposition);
     m_logicalOrigin = plan.virtualOrigin;
     m_logicalCanvasW = static_cast<float>(plan.logicalCanvasSize.cx);
     m_logicalCanvasH = static_cast<float>(plan.logicalCanvasSize.cy);
     m_displayRefreshHz = queryMonitorRefreshHz(primaryHwnd);
 
-    if (useLayeredPerPixelAlpha || viewports.empty() ||
+    if (useLayeredPerPixelAlpha || useTransparentComposition || viewports.empty() ||
         m_rendererPreference == CaptureOverlayRendererPreference::Software) {
         if (createRenderResources(state)) {
             createSharedHotBrushes();
@@ -854,7 +856,7 @@ void CaptureRenderer::invalidate(bool urgent) {
         return;
     }
 
-    if (!urgent && !m_viewports.empty()) {
+    if (!urgent && (!m_viewports.empty() || m_swapChain != nullptr)) {
         // 纯 QPC 刷新率自适应步调（#506 / #513 / #514）：
         // 严禁在此轮询 WaitForSingleObject(vp.frameLatencyWaitableObject, 0)！
         // DXGI FrameLatencyWaitableObject 是信号量，在 invalidate() 中轮询会永久耗尽未呈现副屏信号量并提前耗尽当前屏令牌，
