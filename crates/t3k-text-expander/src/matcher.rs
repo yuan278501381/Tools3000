@@ -204,12 +204,12 @@ impl DynamicTemplateEvaluator for DefaultLuaTemplateEvaluator {
                 };
             }
             let parsed = extract_cursor_placeholders(&raw_out);
-            return ScriptExpansionResult {
+            ScriptExpansionResult {
                 success: true,
                 output: parsed.text,
                 move_left_steps: parsed.move_left_steps,
                 error: String::new(),
-            };
+            }
         }
 
         #[cfg(not(feature = "lua-scripting"))]

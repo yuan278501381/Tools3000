@@ -1,0 +1,352 @@
+//! 主宿主命令行标志解析与同机沙箱命名空间融合 (`cli.rs`)。
+//!
+//! 完整兼容原 `src/main.cpp` 启动参数，并原生融合 `t3k-isolation::RuntimeNamespace`
+//! 支持 `--namespace <ns>` / `--data-dir <path>` / `--portable` / `--probe-startup` /
+//! `--lifecycle-test-instance` 等物理隔离控制参数。
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use t3k_isolation::{RuntimeNamespace, sanitize_namespace_prefix};
+
+use crate::constants::{
+    ACTIVATE_ACTION_SHOW_CLIPBOARD, ACTIVATE_ACTION_SHOW_SEARCH, ACTIVATE_ACTION_SHOW_SETTINGS,
+    ACTIVATE_ACTION_SHOW_TODO, ACTIVATE_ACTION_SHOW_TRANSLATE, HOST_INSTANCE_ROLE,
+    LIFECYCLE_TEST_ROLE_PREFIX,
+};
+
+/// 启动时需向本实例或已运行实例转发的初始交互视图意图。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StartupLaunchIntent {
+    /// 后台常驻托盘启动（不主动弹出任何窗口）。
+    Background,
+    /// 打开设置中心（Domain 2 GPUI 宿主）。
+    Settings,
+    /// 打开快捷搜索框（Domain 2 GPUI 宿主，仅显式打开时才触发搜索域）。
+    Search,
+    /// 打开剪贴板面板（Domain 3 独立剪贴板 GPUI 宿主）。
+    Clipboard,
+    /// 打开待办清单视图（Domain 2 GPUI 宿主）。
+    Todo,
+    /// 打开划词/快捷翻译视图（Domain 2 GPUI 宿主）。
+    Translate,
+}
+
+impl StartupLaunchIntent {
+    /// 映射为跨实例 `WM_TOOLS3000_ACTIVATE` 消息的 `wParam` 动作码。
+    pub const fn to_activate_wparam(self) -> Option<usize> {
+        match self {
+            Self::Background => None,
+            Self::Settings => Some(ACTIVATE_ACTION_SHOW_SETTINGS),
+            Self::Search => Some(ACTIVATE_ACTION_SHOW_SEARCH),
+            Self::Clipboard => Some(ACTIVATE_ACTION_SHOW_CLIPBOARD),
+            Self::Todo => Some(ACTIVATE_ACTION_SHOW_TODO),
+            Self::Translate => Some(ACTIVATE_ACTION_SHOW_TRANSLATE),
+        }
+    }
+
+    /// 从跨实例消息 `wParam` 还原启动意图。
+    pub const fn from_activate_wparam(wparam: usize) -> Option<Self> {
+        match wparam {
+            ACTIVATE_ACTION_SHOW_SETTINGS => Some(Self::Settings),
+            ACTIVATE_ACTION_SHOW_SEARCH => Some(Self::Search),
+            ACTIVATE_ACTION_SHOW_CLIPBOARD => Some(Self::Clipboard),
+            ACTIVATE_ACTION_SHOW_TODO => Some(Self::Todo),
+            ACTIVATE_ACTION_SHOW_TRANSLATE => Some(Self::Translate),
+            _ => None,
+        }
+    }
+}
+
+/// 主宿主解析后的强类型命令行配置。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostCliOptions {
+    pub minimized: bool,
+    pub open_settings: bool,
+    pub open_search: bool,
+    pub open_clipboard: bool,
+    pub open_todo: bool,
+    pub open_translate: bool,
+    pub portable: bool,
+    pub data_dir: Option<PathBuf>,
+    pub namespace: Option<String>,
+    pub probe_startup: bool,
+    pub quit: bool,
+    pub version: bool,
+    pub lifecycle_test_instance: bool,
+    pub restart_pid: Option<u32>,
+    pub unknown_args: Vec<String>,
+}
+
+/// 命令行解析错误（例如带值参数缺少取值或命名空间含非法路径字符）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliParseError {
+    MissingValue(&'static str),
+    InvalidNamespace(String),
+    InvalidRestartPid(String),
+}
+
+impl std::fmt::Display for CliParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingValue(flag) => write!(f, "命令行参数缺少值: {flag}"),
+            Self::InvalidNamespace(raw) => {
+                write!(
+                    f,
+                    "非法隔离命名空间 '{raw}'（仅允许 1..=64 位 ASCII 字母、数字、下划线与连字符）"
+                )
+            }
+            Self::InvalidRestartPid(raw) => write!(f, "非法 --restart-pid 进程号: '{raw}'"),
+        }
+    }
+}
+
+impl std::error::Error for CliParseError {}
+
+impl HostCliOptions {
+    /// 从当前进程 `std::env::args()` 解析参数（自动跳过 argv[0]）。
+    pub fn parse_from_env() -> Result<Self, CliParseError> {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        Self::parse_args(&args)
+    }
+
+    /// 纯函数命令行解析（支持 `--flag value` 与 `--flag=value` 两种形态，大小写不敏感）。
+    pub fn parse_args<S: AsRef<str>>(args: &[S]) -> Result<Self, CliParseError> {
+        let mut opts = Self::default();
+        let mut i = 0usize;
+
+        while i < args.len() {
+            let raw = args[i].as_ref();
+            let (flag_part, inline_val) = match raw.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (raw, None),
+            };
+            let lower = flag_part.to_ascii_lowercase();
+
+            match lower.as_str() {
+                "--minimized" | "--silent" | "--autostart" | "-m" => {
+                    opts.minimized = true;
+                }
+                "--settings" => {
+                    opts.open_settings = true;
+                }
+                "--search" => {
+                    opts.open_search = true;
+                }
+                "--clipboard" => {
+                    opts.open_clipboard = true;
+                }
+                "--todo" => {
+                    opts.open_todo = true;
+                }
+                "--translate" => {
+                    opts.open_translate = true;
+                }
+                "--portable" => {
+                    opts.portable = true;
+                }
+                "--probe-startup" => {
+                    opts.probe_startup = true;
+                }
+                "--quit" | "--exit" => {
+                    opts.quit = true;
+                }
+                "--version" | "-v" => {
+                    opts.version = true;
+                }
+                "--lifecycle-test-instance" => {
+                    opts.lifecycle_test_instance = true;
+                }
+                "--data-dir" => {
+                    let val = take_option_value("--data-dir", inline_val, args, &mut i)?;
+                    if val.trim().is_empty() {
+                        return Err(CliParseError::MissingValue("--data-dir"));
+                    }
+                    opts.data_dir = Some(PathBuf::from(val.trim()));
+                }
+                "--namespace" => {
+                    let val = take_option_value("--namespace", inline_val, args, &mut i)?;
+                    let sanitized = sanitize_namespace_prefix(val)
+                        .ok_or_else(|| CliParseError::InvalidNamespace(val.to_string()))?;
+                    opts.namespace = Some(sanitized);
+                }
+                "--restart-pid" => {
+                    let val = take_option_value("--restart-pid", inline_val, args, &mut i)?;
+                    let pid = val
+                        .trim()
+                        .parse::<u32>()
+                        .map_err(|_| CliParseError::InvalidRestartPid(val.to_string()))?;
+                    opts.restart_pid = Some(pid);
+                }
+                _ => {
+                    opts.unknown_args.push(raw.to_string());
+                }
+            }
+
+            i += 1;
+        }
+
+        Ok(opts)
+    }
+
+    /// 解析最终交互启动意图（按优先级：`search` > `clipboard` > `todo` > `translate` > `settings` > `background`）。
+    pub const fn launch_intent(&self) -> StartupLaunchIntent {
+        if self.open_search {
+            StartupLaunchIntent::Search
+        } else if self.open_clipboard {
+            StartupLaunchIntent::Clipboard
+        } else if self.open_todo {
+            StartupLaunchIntent::Todo
+        } else if self.open_translate {
+            StartupLaunchIntent::Translate
+        } else if self.open_settings {
+            StartupLaunchIntent::Settings
+        } else {
+            StartupLaunchIntent::Background
+        }
+    }
+
+    /// 计算当前实例对应的单实例角色标识（测试实例按 PID 隔离，绝不与同机正式/开发宿主互锁）。
+    pub fn instance_role(&self, current_pid: u32) -> String {
+        if self.lifecycle_test_instance {
+            format!("{LIFECYCLE_TEST_ROLE_PREFIX}_{current_pid}")
+        } else {
+            HOST_INSTANCE_ROLE.to_string()
+        }
+    }
+
+    /// 将 CLI 参数与环境变量基线融合为最终生效的 `RuntimeNamespace`（CLI 显式参数优先于环境变量）。
+    pub fn build_runtime_namespace(
+        &self,
+        base_env: RuntimeNamespace,
+        exe_dir: &Path,
+    ) -> RuntimeNamespace {
+        let mut ns = base_env;
+        if let Some(ref custom_ns) = self.namespace {
+            ns.prefix = custom_ns.clone();
+            // 显式指定隔离命名空间时，禁止隐式拉起共享 SCM 服务以防串台
+            ns.allow_scm_service = false;
+        }
+        if let Some(ref custom_dir) = self.data_dir {
+            ns.data_dir_override = Some(custom_dir.clone());
+        } else if self.portable {
+            ns.data_dir_override = Some(exe_dir.join("data"));
+        }
+        ns
+    }
+}
+
+fn take_option_value<'a, S: AsRef<str>>(
+    flag: &'static str,
+    inline_val: Option<&'a str>,
+    args: &'a [S],
+    idx: &mut usize,
+) -> Result<&'a str, CliParseError> {
+    if let Some(v) = inline_val {
+        return Ok(v);
+    }
+    let next = *idx + 1;
+    if next >= args.len() {
+        return Err(CliParseError::MissingValue(flag));
+    }
+    let val = args[next].as_ref();
+    if val.starts_with("--") {
+        return Err(CliParseError::MissingValue(flag));
+    }
+    *idx = next;
+    Ok(val)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn parses_all_supported_flags_and_value_forms() {
+        let opts = HostCliOptions::parse_args(&[
+            "--minimized",
+            "--settings",
+            "--portable",
+            "--data-dir",
+            r"C:\sandbox\data",
+            "--namespace=Tools3000RustQA",
+            "--probe-startup",
+            "--lifecycle-test-instance",
+            "--restart-pid=4242",
+        ])
+        .expect("parse valid args");
+
+        assert!(opts.minimized);
+        assert!(opts.open_settings);
+        assert!(opts.portable);
+        assert_eq!(opts.data_dir, Some(PathBuf::from(r"C:\sandbox\data")));
+        assert_eq!(opts.namespace.as_deref(), Some("Tools3000RustQA"));
+        assert!(opts.probe_startup);
+        assert!(opts.lifecycle_test_instance);
+        assert_eq!(opts.restart_pid, Some(4242));
+        assert_eq!(opts.launch_intent(), StartupLaunchIntent::Settings);
+        assert_eq!(opts.instance_role(9981), "LifecycleTest_9981");
+    }
+
+    #[test]
+    fn parses_intent_precedence_and_control_flags() {
+        let search = HostCliOptions::parse_args(&["--search", "--settings"]).unwrap();
+        assert_eq!(search.launch_intent(), StartupLaunchIntent::Search);
+
+        let clip = HostCliOptions::parse_args(&["--clipboard"]).unwrap();
+        assert_eq!(clip.launch_intent(), StartupLaunchIntent::Clipboard);
+
+        let todo = HostCliOptions::parse_args(&["--todo"]).unwrap();
+        assert_eq!(todo.launch_intent(), StartupLaunchIntent::Todo);
+
+        let trans = HostCliOptions::parse_args(&["--translate"]).unwrap();
+        assert_eq!(trans.launch_intent(), StartupLaunchIntent::Translate);
+
+        let quit = HostCliOptions::parse_args(&["--quit", "--version"]).unwrap();
+        assert!(quit.quit);
+        assert!(quit.version);
+        assert_eq!(quit.launch_intent(), StartupLaunchIntent::Background);
+    }
+
+    #[test]
+    fn rejects_invalid_namespace_and_missing_values() {
+        assert!(matches!(
+            HostCliOptions::parse_args(&["--namespace", r"..\BadNs"]),
+            Err(CliParseError::InvalidNamespace(_))
+        ));
+        assert!(matches!(
+            HostCliOptions::parse_args(&["--data-dir"]),
+            Err(CliParseError::MissingValue("--data-dir"))
+        ));
+        assert!(matches!(
+            HostCliOptions::parse_args(&["--data-dir", "--minimized"]),
+            Err(CliParseError::MissingValue("--data-dir"))
+        ));
+        assert!(matches!(
+            HostCliOptions::parse_args(&["--restart-pid", "abc"]),
+            Err(CliParseError::InvalidRestartPid(_))
+        ));
+    }
+
+    #[test]
+    fn merges_cli_overrides_into_runtime_namespace() {
+        let base = RuntimeNamespace::from_lookup(|_| None);
+        let cli = HostCliOptions::parse_args(&[
+            "--namespace",
+            "Tools3000RustAppProbe",
+            "--portable",
+        ])
+        .unwrap();
+        let merged = cli.build_runtime_namespace(base, Path::new(r"D:\Tools3000Rust\bin"));
+        assert_eq!(merged.prefix, "Tools3000RustAppProbe");
+        assert!(!merged.allow_scm_service);
+        assert_eq!(
+            merged.data_dir_override,
+            Some(PathBuf::from(r"D:\Tools3000Rust\bin\data"))
+        );
+    }
+}

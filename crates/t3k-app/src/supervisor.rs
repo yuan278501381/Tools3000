@@ -1,0 +1,1131 @@
+//! 方案 A+ 5 物理隔离域进程监督、假死探活自愈 (`HungHostRecoveryPolicy`) 与前台移交策略 (`supervisor.rs`)。
+//!
+//! 隔离域架构红线：
+//! - 域 1 (`CoreHost`)：当前 `Tools3000.exe` 极稳常驻轻核（0 重型图形/FFmpeg/ONNX 依赖）；
+//! - 域 2 (`Domain2MainGpui`)：`Tools3000_GpuiHost.exe --role main`（Medium-IL，惰性启动，闲置可归 0 MB）；
+//! - 域 3a (`Domain3ClipboardGpui`)：`Tools3000_GpuiHost.exe --role clipboard`（Medium-IL，独立进程零阻塞）；
+//! - 域 3b (`Domain3WindowKit`)：`Tools3000_WindowKit.exe`（默认 0 进程，仅启用窗口管理子开关时拉起，30s 崩溃熔断）；
+//! - 域 4 (`Domain4MediaWorker`)：`Tools3000_MediaWorker.exe --worker=<mode>`（按需生灭，硬崩 0 连坐主内核）；
+//! - 域 5 (`Domain5SearchService`)：`Tools3000_Service.exe`（严守 `DEMAND_START` 红线，仅显式搜索触发）。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use t3k_config::ConfigStore;
+use t3k_ipc::{
+    CrashRecoveryDecision, WindowKitController, WindowKitDesiredAction, WindowKitFeatures,
+};
+use t3k_isolation::RuntimeNamespace;
+use t3k_logging::{t3k_info, t3k_warn};
+use t3k_search::{
+    DemandStartDecision, SearchLifecycleTrigger, ViewportFilterOptions,
+    evaluate_demand_start_guard,
+};
+use t3k_system::ProcessShutdownCoordinator;
+use windows::Win32::Foundation::{
+    ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, HWND, LPARAM, SetLastError, WPARAM,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, EnumWindows, GW_OWNER, GWL_STYLE, GetClassNameW, GetParent,
+    GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsHungAppWindow, IsWindow,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL, WS_CHILD,
+};
+use windows::core::BOOL;
+
+use crate::constants::{
+    EXE_GPUI_HOST, EXE_MEDIA_WORKER, EXE_SEARCH_SERVICE, EXE_WINDOW_KIT,
+    FOREGROUND_GRANT_HOST_COMMANDS, FOREGROUND_GRANT_HOST_EVENTS,
+    HUNG_HOST_PROBE_TIMEOUT_MS, HUNG_HOST_RECOVERY_COOLDOWN_MS, HUNG_HOST_STARTUP_GRACE_MS,
+    SYSTEM_AUXILIARY_WINDOW_CLASSES,
+};
+
+/// 仅对交互式窗口显隐指令执行假死探活（与 C++ `HungHostRecoveryPolicy.h` 100% 保持单一事实源）。
+#[inline]
+pub fn is_interactive_window_reveal_command(method: &str) -> bool {
+    matches!(method, "show" | "toggle" | "focusSearch")
+}
+
+/// 纯策略判定：向 GPUI 宿主发送该命令前是否需提前调用 `AllowSetForegroundWindow(hostPid)`。
+#[inline]
+pub fn should_grant_foreground_for_host_command(method: &str) -> bool {
+    FOREGROUND_GRANT_HOST_COMMANDS.contains(&method)
+}
+
+/// 纯策略判定（含载荷感知）：无焦点呼出（如剪贴板 `preserveFocus=true` 的 `show`）绝不授权抢焦。
+pub fn should_grant_foreground_for_host_command_payload(method: &str, payload: &Value) -> bool {
+    if !should_grant_foreground_for_host_command(method) {
+        return false;
+    }
+    let preserve_focus = payload
+        .get("preserveFocus")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    !preserve_focus
+}
+
+/// 纯策略判定：向 GPUI 宿主推送该事件前是否需提前调用 `AllowSetForegroundWindow(hostPid)`。
+#[inline]
+pub fn should_grant_foreground_for_host_event(method: &str) -> bool {
+    FOREGROUND_GRANT_HOST_EVENTS.contains(&method)
+}
+
+/// 跨进程前台激活权移交：按载荷策略判定后，仅在允许获焦且存在有效 PID 时调用 `AllowSetForegroundWindow`。
+pub fn grant_foreground_if_allowed(host_pid: u32, method: &str, payload: &Value) -> bool {
+    if host_pid == 0 || !should_grant_foreground_for_host_command_payload(method, payload) {
+        return false;
+    }
+    unsafe { AllowSetForegroundWindow(host_pid).is_ok() }
+}
+
+/// 假死自愈纯策略状态机（100% 移植 `HungHostRecoveryPolicy.h`，零 Win32 句柄依赖，确定性可测）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HungHostRecoveryPolicy {
+    startup_grace_ms: u64,
+    recovery_cooldown_ms: u64,
+    last_recovery_tick_ms: u64,
+    has_recovered_once: bool,
+}
+
+impl Default for HungHostRecoveryPolicy {
+    fn default() -> Self {
+        Self::new(HUNG_HOST_STARTUP_GRACE_MS, HUNG_HOST_RECOVERY_COOLDOWN_MS)
+    }
+}
+
+impl HungHostRecoveryPolicy {
+    pub const fn new(startup_grace_ms: u64, recovery_cooldown_ms: u64) -> Self {
+        Self {
+            startup_grace_ms,
+            recovery_cooldown_ms,
+            last_recovery_tick_ms: 0,
+            has_recovered_once: false,
+        }
+    }
+
+    /// 判定当前是否满足探活条件：已连接、记录有效建连时刻且已度过启动宽限期（默认 3000ms）。
+    pub const fn can_probe_now(
+        &self,
+        connected: bool,
+        connected_since_tick_ms: u64,
+        now_ms: u64,
+    ) -> bool {
+        if !connected || connected_since_tick_ms == 0 || now_ms < connected_since_tick_ms {
+            return false;
+        }
+        now_ms - connected_since_tick_ms >= self.startup_grace_ms
+    }
+
+    /// 判定当前是否通过冷却节流（默认 15000ms 内最多自愈 1 次，防重启风暴）。
+    pub const fn should_attempt_recovery(&self, now_ms: u64) -> bool {
+        if !self.has_recovered_once {
+            return true;
+        }
+        if now_ms < self.last_recovery_tick_ms {
+            return false;
+        }
+        now_ms - self.last_recovery_tick_ms >= self.recovery_cooldown_ms
+    }
+
+    /// 记录一次已触发的假死回收自愈时刻。
+    pub fn record_recovery_attempt(&mut self, now_ms: u64) {
+        self.last_recovery_tick_ms = now_ms;
+        self.has_recovered_once = true;
+    }
+
+    /// 复位冷却状态（仅在宿主客户端彻底停机时调用；自愈回收期间禁止复位）。
+    pub fn reset(&mut self) {
+        self.last_recovery_tick_ms = 0;
+        self.has_recovered_once = false;
+    }
+
+    pub const fn startup_grace_ms(&self) -> u64 {
+        self.startup_grace_ms
+    }
+
+    pub const fn recovery_cooldown_ms(&self) -> u64 {
+        self.recovery_cooldown_ms
+    }
+
+    pub const fn has_recovered_once(&self) -> bool {
+        self.has_recovered_once
+    }
+
+    pub const fn last_recovery_tick_ms(&self) -> u64 {
+        self.last_recovery_tick_ms
+    }
+}
+
+/// 依赖倒置假死探测后端（生产实现走 2 阶段 Win32 实锤探活，单测可注入模拟结果）。
+pub trait HungWindowProber: Send + Sync {
+    fn is_process_top_window_hung(&self, pid: u32, probe_timeout_ms: u32) -> bool;
+}
+
+/// 生产级 Win32 两阶段零阻塞假死实锤探测器：
+/// - 阶段 1：0ms 纯内核态 `IsHungAppWindow(hwnd)` 快检，健康窗口 0 跨进程消息；
+/// - 阶段 2：仅当阶段 1 返回 TRUE 时，追加 `SendMessageTimeoutW(WM_NULL, SMTO_ABORTIFHUNG | SMTO_BLOCK, 150ms)` 实锤。
+#[derive(Debug, Default)]
+pub struct Win32HungWindowProber;
+
+impl HungWindowProber for Win32HungWindowProber {
+    fn is_process_top_window_hung(&self, pid: u32, probe_timeout_ms: u32) -> bool {
+        probe_process_has_hung_top_window(pid, probe_timeout_ms)
+    }
+}
+
+struct HungProbeContext {
+    target_pid: u32,
+    probe_timeout_ms: u32,
+    found_hung: bool,
+}
+
+fn is_system_auxiliary_window_class(hwnd: HWND) -> bool {
+    let mut buf = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return false;
+    }
+    let name = String::from_utf16_lossy(&buf[..len as usize]);
+    SYSTEM_AUXILIARY_WINDOW_CLASSES.contains(&name.as_str())
+}
+
+unsafe extern "system" fn enum_hung_top_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = unsafe { &mut *(lparam.0 as *mut HungProbeContext) };
+    if ctx.found_hung {
+        return BOOL(0);
+    }
+
+    let mut wnd_pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut wnd_pid));
+    }
+    if wnd_pid != ctx.target_pid {
+        return BOOL(1);
+    }
+
+    // 跳过子窗、被拥有的辅助弹窗及系统自动挂载的 IME 隐形窗
+    if unsafe { GetParent(hwnd) }.is_ok_and(|p| !p.0.is_null()) {
+        return BOOL(1);
+    }
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+    if (style & WS_CHILD.0) != 0 {
+        return BOOL(1);
+    }
+    if unsafe { GetWindow(hwnd, GW_OWNER) }.is_ok_and(|o| !o.0.is_null()) {
+        return BOOL(1);
+    }
+    if is_system_auxiliary_window_class(hwnd) || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return BOOL(1);
+    }
+
+    // 阶段 1：0ms 纯内核态快检；健康窗口直接跳过
+    if !unsafe { IsHungAppWindow(hwnd) }.as_bool() {
+        return BOOL(1);
+    }
+
+    // 阶段 2：150ms 二次实锤，杜绝刚恢复响应或正在销毁的窗口被误杀
+    let mut probe_res: usize = 0;
+    unsafe { SetLastError(ERROR_SUCCESS) };
+    let responded = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            ctx.probe_timeout_ms,
+            Some(&mut probe_res),
+        )
+    };
+    if responded.0 == 0 {
+        let err = unsafe { GetLastError() };
+        if (err == ERROR_TIMEOUT || err == ERROR_SUCCESS) && unsafe { IsWindow(Some(hwnd)) }.as_bool()
+        {
+            ctx.found_hung = true;
+            return BOOL(0);
+        }
+    }
+    BOOL(1)
+}
+
+/// 探测指定 PID 的顶层主窗口是否实锤假死（常态健康窗口仅 0ms `IsHungAppWindow` 快检）。
+pub fn probe_process_has_hung_top_window(pid: u32, probe_timeout_ms: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let mut ctx = HungProbeContext {
+        target_pid: pid,
+        probe_timeout_ms: if probe_timeout_ms > 0 {
+            probe_timeout_ms
+        } else {
+            HUNG_HOST_PROBE_TIMEOUT_MS
+        },
+        found_hung: false,
+    };
+    let _ = unsafe {
+        EnumWindows(
+            Some(enum_hung_top_window_proc),
+            LPARAM((&mut ctx as *mut HungProbeContext) as isize),
+        )
+    };
+    ctx.found_hung
+}
+
+/// 方案 A+ 受主内核托管的 5 个独立隔离域子进程标识。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SupervisedDomain {
+    /// 域 2：`Tools3000_GpuiHost.exe --role main`（Medium-IL，闲置可归 0 MB）
+    Domain2MainGpui,
+    /// 域 3a：`Tools3000_GpuiHost.exe --role clipboard`（Medium-IL，独立进程零阻塞）
+    Domain3ClipboardGpui,
+    /// 域 3b：`Tools3000_WindowKit.exe`（仅配置启用窗口管理子开关时按需启动，30s 崩溃熔断）
+    Domain3WindowKit,
+    /// 域 4：`Tools3000_MediaWorker.exe --worker=<mode>`（按需生灭，硬崩 0 连坐主内核）
+    Domain4MediaWorker,
+    /// 域 5：`Tools3000_Service.exe`（严守 `DEMAND_START` 红线，仅显式搜索触发）
+    Domain5SearchService,
+}
+
+impl SupervisedDomain {
+    pub const ALL: [Self; 5] = [
+        Self::Domain2MainGpui,
+        Self::Domain3ClipboardGpui,
+        Self::Domain3WindowKit,
+        Self::Domain4MediaWorker,
+        Self::Domain5SearchService,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Domain2MainGpui => "domain2_main_gpui",
+            Self::Domain3ClipboardGpui => "domain3_clipboard_gpui",
+            Self::Domain3WindowKit => "domain3_window_kit",
+            Self::Domain4MediaWorker => "domain4_media_worker",
+            Self::Domain5SearchService => "domain5_search_service",
+        }
+    }
+
+    pub const fn executable_name(self) -> &'static str {
+        match self {
+            Self::Domain2MainGpui | Self::Domain3ClipboardGpui => EXE_GPUI_HOST,
+            Self::Domain3WindowKit => EXE_WINDOW_KIT,
+            Self::Domain4MediaWorker => EXE_MEDIA_WORKER,
+            Self::Domain5SearchService => EXE_SEARCH_SERVICE,
+        }
+    }
+
+    pub const fn requires_medium_il(self) -> bool {
+        matches!(self, Self::Domain2MainGpui | Self::Domain3ClipboardGpui)
+    }
+}
+
+/// 隔离域运行状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DomainRuntimeState {
+    /// 惰性未启动（冷启动默认态，0 进程 0 内存）。
+    Dormant,
+    /// 运行中。
+    Running,
+    /// 熔断降级（例如 WindowKit 30s 内意外退出 > 2 次）。
+    CircuitBreakerOpen,
+}
+
+/// 子进程启动规格（由监督器生成，交由依赖倒置 `ProcessSpawner` 执行）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildLaunchSpec {
+    pub domain: SupervisedDomain,
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    pub namespace_prefix: String,
+    pub medium_il: bool,
+}
+
+/// 依赖倒置子进程拉起/终结后端（默认走 `Win32ProcessSpawner`，单测可注入内存模拟实现）。
+pub trait ProcessSpawner: Send + Sync {
+    fn spawn(&self, spec: &ChildLaunchSpec) -> Result<u32, String>;
+    fn terminate(&self, domain: SupervisedDomain, pid: u32) -> bool;
+}
+
+/// 生产级进程拉起器（记录已拉起子进程句柄，支持精准回收与命名空间环境变量透传）。
+#[derive(Default)]
+pub struct Win32ProcessSpawner {
+    children: Mutex<HashMap<(SupervisedDomain, u32), Child>>,
+}
+
+impl Win32ProcessSpawner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl ProcessSpawner for Win32ProcessSpawner {
+    fn spawn(&self, spec: &ChildLaunchSpec) -> Result<u32, String> {
+        if !spec.executable.is_file() {
+            return Err(format!(
+                "隔离域 {:?} 可执行文件不存在: {}",
+                spec.domain,
+                spec.executable.display()
+            ));
+        }
+        let mut cmd = Command::new(&spec.executable);
+        cmd.args(&spec.args);
+        cmd.env("TOOLS3000_RUNTIME_NS", &spec.namespace_prefix);
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("拉起隔离域 {:?} 失败: {e}", spec.domain))?;
+        let pid = child.id();
+        self.children
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert((spec.domain, pid), child);
+        Ok(pid)
+    }
+
+    fn terminate(&self, domain: SupervisedDomain, pid: u32) -> bool {
+        let mut guard = self.children.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(mut child) = guard.remove(&(domain, pid)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return true;
+        }
+        false
+    }
+}
+
+/// 假死探活与自愈执行结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HungCheckOutcome {
+    /// 非交互显隐命令，直接 0 开销跳过。
+    SkippedNonRevealCommand,
+    /// 尚未连接或处于 3000ms 启动宽限期内，跳过探活。
+    WithinStartupGraceOrDormant,
+    /// 窗口健康，无需恢复。
+    Healthy,
+    /// 实锤假死但处于 15000ms 冷却期内，跳过重启防风暴。
+    HungCooldownSuppressed { pid: u32 },
+    /// 实锤假死且通过冷却门禁，已终结旧进程并拉起新实例。
+    Recovered { old_pid: u32, new_pid: u32 },
+    /// 实锤假死但拉起恢复失败。
+    RecoveryFailed { old_pid: u32, reason: String },
+}
+
+/// 单个托管隔离域的状态槽。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomainSlotSnapshot {
+    pub domain: SupervisedDomain,
+    pub state: DomainRuntimeState,
+    pub pid: Option<u32>,
+    pub connected_since_tick_ms: u64,
+    pub launch_count: u32,
+    pub recovery_count: u32,
+    pub last_worker_mode: Option<String>,
+    pub medium_il: bool,
+}
+
+#[derive(Debug)]
+struct DomainSlot {
+    domain: SupervisedDomain,
+    state: DomainRuntimeState,
+    pid: Option<u32>,
+    connected_since_tick_ms: u64,
+    launch_count: u32,
+    recovery_count: u32,
+    last_worker_mode: Option<String>,
+    hung_policy: HungHostRecoveryPolicy,
+}
+
+impl DomainSlot {
+    fn dormant(domain: SupervisedDomain) -> Self {
+        Self {
+            domain,
+            state: DomainRuntimeState::Dormant,
+            pid: None,
+            connected_since_tick_ms: 0,
+            launch_count: 0,
+            recovery_count: 0,
+            last_worker_mode: None,
+            hung_policy: HungHostRecoveryPolicy::default(),
+        }
+    }
+
+    fn snapshot(&self) -> DomainSlotSnapshot {
+        DomainSlotSnapshot {
+            domain: self.domain,
+            state: self.state,
+            pid: self.pid,
+            connected_since_tick_ms: self.connected_since_tick_ms,
+            launch_count: self.launch_count,
+            recovery_count: self.recovery_count,
+            last_worker_mode: self.last_worker_mode.clone(),
+            medium_il: self.domain.requires_medium_il(),
+        }
+    }
+}
+
+struct SupervisorInner {
+    slots: HashMap<SupervisedDomain, DomainSlot>,
+    window_kit: WindowKitController,
+}
+
+/// 方案 A+ 5 隔离域统一监督器（冷启全量 `Dormant`，绝不误拉搜索服务与 MediaWorker）。
+pub struct HostSupervisor {
+    namespace: RuntimeNamespace,
+    bin_dir: PathBuf,
+    spawner: Arc<dyn ProcessSpawner>,
+    hung_prober: Arc<dyn HungWindowProber>,
+    shutdown_coordinator: Arc<ProcessShutdownCoordinator>,
+    inner: Mutex<SupervisorInner>,
+}
+
+impl HostSupervisor {
+    pub fn new(
+        namespace: RuntimeNamespace,
+        bin_dir: PathBuf,
+        shutdown_coordinator: Arc<ProcessShutdownCoordinator>,
+    ) -> Self {
+        Self::with_backends(
+            namespace,
+            bin_dir,
+            Arc::new(Win32ProcessSpawner::new()),
+            Arc::new(Win32HungWindowProber),
+            shutdown_coordinator,
+        )
+    }
+
+    /// 依赖注入构造器（便于 100% 离线确定性集成测试）。
+    pub fn with_backends(
+        namespace: RuntimeNamespace,
+        bin_dir: PathBuf,
+        spawner: Arc<dyn ProcessSpawner>,
+        hung_prober: Arc<dyn HungWindowProber>,
+        shutdown_coordinator: Arc<ProcessShutdownCoordinator>,
+    ) -> Self {
+        let mut slots = HashMap::new();
+        for domain in SupervisedDomain::ALL {
+            slots.insert(domain, DomainSlot::dormant(domain));
+        }
+        Self {
+            namespace,
+            bin_dir,
+            spawner,
+            hung_prober,
+            shutdown_coordinator,
+            inner: Mutex::new(SupervisorInner {
+                slots,
+                window_kit: WindowKitController::new(),
+            }),
+        }
+    }
+
+    /// 构造某隔离域的标准启动规格（严格绑定同机隔离命名空间）。
+    pub fn build_launch_spec(
+        &self,
+        domain: SupervisedDomain,
+        worker_mode: Option<&str>,
+    ) -> ChildLaunchSpec {
+        let executable = self.bin_dir.join(domain.executable_name());
+        let mut args = match domain {
+            SupervisedDomain::Domain2MainGpui => vec!["--role".to_string(), "main".to_string()],
+            SupervisedDomain::Domain3ClipboardGpui => {
+                vec!["--role".to_string(), "clipboard".to_string()]
+            }
+            SupervisedDomain::Domain3WindowKit => vec!["--managed".to_string()],
+            SupervisedDomain::Domain4MediaWorker => {
+                let mode = worker_mode.unwrap_or("ocr").trim();
+                let safe_mode = if mode.is_empty() { "ocr" } else { mode };
+                vec![format!("--worker={safe_mode}")]
+            }
+            SupervisedDomain::Domain5SearchService => vec!["--demand-start".to_string()],
+        };
+        args.push("--namespace".to_string());
+        args.push(self.namespace.prefix.clone());
+
+        ChildLaunchSpec {
+            domain,
+            executable,
+            args,
+            namespace_prefix: self.namespace.prefix.clone(),
+            medium_il: domain.requires_medium_il(),
+        }
+    }
+
+    /// 按需确保 Domain 2 主 GPUI 或 Domain 3 独立剪贴板 GPUI 已拉起（返回 PID）。
+    pub fn ensure_gpui_domain(
+        &self,
+        domain: SupervisedDomain,
+        now_ms: u64,
+    ) -> Result<u32, String> {
+        if !matches!(
+            domain,
+            SupervisedDomain::Domain2MainGpui | SupervisedDomain::Domain3ClipboardGpui
+        ) {
+            return Err(format!("非法 GPUI 域标识: {domain:?}"));
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let slot = guard
+            .slots
+            .get_mut(&domain)
+            .ok_or_else(|| "GPUI 域槽缺失".to_string())?;
+        if slot.state == DomainRuntimeState::Running
+            && let Some(pid) = slot.pid
+        {
+            return Ok(pid);
+        }
+        let spec = self.build_launch_spec(domain, None);
+        let pid = self.spawner.spawn(&spec)?;
+        slot.state = DomainRuntimeState::Running;
+        slot.pid = Some(pid);
+        slot.connected_since_tick_ms = now_ms.max(1);
+        slot.launch_count = slot.launch_count.saturating_add(1);
+        t3k_info!("按需拉起隔离域 {:?} 成功，PID={}", domain, pid);
+        Ok(pid)
+    }
+
+    /// 交互显隐命令前置假死探活自愈 + 显式前台移交裁决。
+    ///
+    /// 返回 `(HungCheckOutcome, foreground_granted)`。
+    pub fn guard_gpui_command_and_handoff(
+        &self,
+        domain: SupervisedDomain,
+        method: &str,
+        payload: &Value,
+        now_ms: u64,
+    ) -> (HungCheckOutcome, bool) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(slot) = guard.slots.get_mut(&domain) else {
+            return (HungCheckOutcome::WithinStartupGraceOrDormant, false);
+        };
+
+        let outcome = if !is_interactive_window_reveal_command(method) {
+            HungCheckOutcome::SkippedNonRevealCommand
+        } else {
+            let connected = slot.state == DomainRuntimeState::Running && slot.pid.is_some();
+            if !slot
+                .hung_policy
+                .can_probe_now(connected, slot.connected_since_tick_ms, now_ms)
+            {
+                HungCheckOutcome::WithinStartupGraceOrDormant
+            } else {
+                let pid = slot.pid.unwrap_or(0);
+                if !self
+                    .hung_prober
+                    .is_process_top_window_hung(pid, HUNG_HOST_PROBE_TIMEOUT_MS)
+                {
+                    HungCheckOutcome::Healthy
+                } else if !slot.hung_policy.should_attempt_recovery(now_ms) {
+                    HungCheckOutcome::HungCooldownSuppressed { pid }
+                } else {
+                    slot.hung_policy.record_recovery_attempt(now_ms);
+                    let _ = self.spawner.terminate(domain, pid);
+                    slot.pid = None;
+                    slot.state = DomainRuntimeState::Dormant;
+                    let spec = self.build_launch_spec(domain, None);
+                    match self.spawner.spawn(&spec) {
+                        Ok(new_pid) => {
+                            slot.pid = Some(new_pid);
+                            slot.state = DomainRuntimeState::Running;
+                            slot.connected_since_tick_ms = now_ms.max(1);
+                            slot.launch_count = slot.launch_count.saturating_add(1);
+                            slot.recovery_count = slot.recovery_count.saturating_add(1);
+                            t3k_warn!(
+                                "检测到 {:?} (PID={}) 实锤假死，已自动回收并拉起新实例 PID={}",
+                                domain,
+                                pid,
+                                new_pid
+                            );
+                            HungCheckOutcome::Recovered {
+                                old_pid: pid,
+                                new_pid,
+                            }
+                        }
+                        Err(reason) => HungCheckOutcome::RecoveryFailed {
+                            old_pid: pid,
+                            reason,
+                        },
+                    }
+                }
+            }
+        };
+
+        let active_pid = slot.pid.unwrap_or(0);
+        let fg_granted = grant_foreground_if_allowed(active_pid, method, payload);
+        (outcome, fg_granted)
+    }
+
+    /// 同步配置到 Domain 3 WindowKit 控制器：出厂全关 0 进程，仅启用至少一个子开关时才拉起。
+    pub fn sync_window_kit_from_config(
+        &self,
+        store: &ConfigStore,
+        now_ms: u64,
+    ) -> Result<WindowKitDesiredAction, String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let action = guard.window_kit.sync_from_config(store);
+        self.apply_window_kit_action_locked(&mut guard, action, now_ms)?;
+        Ok(action)
+    }
+
+    /// 显式按开关结构体同步 Domain 3 WindowKit 状态（便捷供测试与热切换调用）。
+    pub fn sync_window_kit_policy(
+        &self,
+        master_enabled: bool,
+        features: WindowKitFeatures,
+        now_ms: u64,
+    ) -> Result<WindowKitDesiredAction, String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let action = guard
+            .window_kit
+            .update_policy(master_enabled, features, false);
+        self.apply_window_kit_action_locked(&mut guard, action, now_ms)?;
+        Ok(action)
+    }
+
+    fn apply_window_kit_action_locked(
+        &self,
+        guard: &mut SupervisorInner,
+        action: WindowKitDesiredAction,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        let domain = SupervisedDomain::Domain3WindowKit;
+        match action {
+            WindowKitDesiredAction::LaunchManaged => {
+                let spec = self.build_launch_spec(domain, None);
+                let pid = self.spawner.spawn(&spec)?;
+                guard.window_kit.set_process_alive(true);
+                if let Some(slot) = guard.slots.get_mut(&domain) {
+                    slot.state = DomainRuntimeState::Running;
+                    slot.pid = Some(pid);
+                    slot.connected_since_tick_ms = now_ms.max(1);
+                    slot.launch_count = slot.launch_count.saturating_add(1);
+                }
+            }
+            WindowKitDesiredAction::StopManaged => {
+                if let Some(slot) = guard.slots.get_mut(&domain) {
+                    if let Some(pid) = slot.pid.take() {
+                        let _ = self.spawner.terminate(domain, pid);
+                    }
+                    slot.state = DomainRuntimeState::Dormant;
+                    slot.connected_since_tick_ms = 0;
+                }
+                guard.window_kit.set_process_alive(false);
+            }
+            WindowKitDesiredAction::DegradedCircuitBreakerOpen => {
+                if let Some(slot) = guard.slots.get_mut(&domain) {
+                    slot.pid = None;
+                    slot.state = DomainRuntimeState::CircuitBreakerOpen;
+                }
+                guard.window_kit.set_process_alive(false);
+            }
+            WindowKitDesiredAction::StayStopped | WindowKitDesiredAction::ReloadConfig => {}
+        }
+        Ok(())
+    }
+
+    /// 汇报 Domain 3 WindowKit 意外退出：接入 30s 滚动窗 `> 2` 次崩溃熔断器（OS 关机态自动跳过重启）。
+    pub fn on_window_kit_unexpected_exit(&self, now_ms: u64) -> Option<CrashRecoveryDecision> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let domain = SupervisedDomain::Domain3WindowKit;
+        if let Some(slot) = guard.slots.get_mut(&domain) {
+            slot.pid = None;
+            slot.state = DomainRuntimeState::Dormant;
+        }
+        let decision = guard
+            .window_kit
+            .on_unexpected_exit_with_coordinator(now_ms, &self.shutdown_coordinator);
+        if matches!(
+            decision,
+            Some(CrashRecoveryDecision::CircuitBreakerTripped { .. })
+        ) && let Some(slot) = guard.slots.get_mut(&domain)
+        {
+            slot.state = DomainRuntimeState::CircuitBreakerOpen;
+        }
+        decision
+    }
+
+    /// 同步 WindowKit 全屏/远控正交静音位。
+    pub fn sync_window_kit_muted_flags(&self, fullscreen_muted: bool, remote_muted: bool) -> u32 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .window_kit
+            .sync_muted_flags(fullscreen_muted, remote_muted)
+    }
+
+    /// 按需拉起 Domain 4 媒体/AI 短命 Worker（`--worker=<mode>`），硬崩 0 连坐域 1 主内核。
+    pub fn launch_media_worker(&self, mode: &str, now_ms: u64) -> Result<u32, String> {
+        let trimmed = mode.trim();
+        if trimmed.is_empty()
+            || !trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(format!("非法 MediaWorker 模式参数: '{mode}'"));
+        }
+        let domain = SupervisedDomain::Domain4MediaWorker;
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let spec = self.build_launch_spec(domain, Some(trimmed));
+        let pid = self.spawner.spawn(&spec)?;
+        if let Some(slot) = guard.slots.get_mut(&domain) {
+            slot.state = DomainRuntimeState::Running;
+            slot.pid = Some(pid);
+            slot.connected_since_tick_ms = now_ms.max(1);
+            slot.launch_count = slot.launch_count.saturating_add(1);
+            slot.last_worker_mode = Some(trimmed.to_string());
+        }
+        Ok(pid)
+    }
+
+    /// 回收短命 MediaWorker（幂等，用于 OCR/录屏任务结束后的即时内存归零）。
+    pub fn stop_media_worker(&self) -> bool {
+        let domain = SupervisedDomain::Domain4MediaWorker;
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(slot) = guard.slots.get_mut(&domain)
+            && let Some(pid) = slot.pid.take()
+        {
+            slot.state = DomainRuntimeState::Dormant;
+            slot.connected_since_tick_ms = 0;
+            return self.spawner.terminate(domain, pid);
+        }
+        false
+    }
+
+    /// Domain 5 搜索服务 `DEMAND_START` 生命周期硬门控：
+    /// 主程序启动 / 隐藏预载 / 设置轮询 / 窗口获焦 / 主程序退出 **绝对禁止拉起搜索服务**！
+    pub fn request_search_service(
+        &self,
+        trigger: SearchLifecycleTrigger,
+        raw_query: &str,
+        feature_enabled: bool,
+        now_ms: u64,
+    ) -> Result<DemandStartDecision, String> {
+        let viewport_filter = ViewportFilterOptions::default();
+        let decision = evaluate_demand_start_guard(
+            trigger,
+            raw_query,
+            false,
+            &viewport_filter,
+            feature_enabled,
+        );
+        if !decision.allow_start_service {
+            return Ok(decision);
+        }
+        // 非正式命名空间未授权 SCM 服务时，严禁碰触本机共享 Tools3000_Service
+        if !self.namespace.allow_scm_service {
+            return Ok(DemandStartDecision {
+                allow_start_service: false,
+                bypass_to_local_only: true,
+                reason: "sandbox_namespace_scm_disabled",
+            });
+        }
+
+        let domain = SupervisedDomain::Domain5SearchService;
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(slot) = guard.slots.get_mut(&domain)
+            && slot.state != DomainRuntimeState::Running
+        {
+            let spec = self.build_launch_spec(domain, None);
+            let pid = self.spawner.spawn(&spec)?;
+            slot.state = DomainRuntimeState::Running;
+            slot.pid = Some(pid);
+            slot.connected_since_tick_ms = now_ms.max(1);
+            slot.launch_count = slot.launch_count.saturating_add(1);
+        }
+        Ok(decision)
+    }
+
+    /// 优雅停止全部主控子域（遵循搜索服务生命周期契约：主程序退出时绝不强制终止已按需拉起的搜索服务）。
+    pub fn shutdown_managed_domains(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        for domain in [
+            SupervisedDomain::Domain2MainGpui,
+            SupervisedDomain::Domain3ClipboardGpui,
+            SupervisedDomain::Domain3WindowKit,
+            SupervisedDomain::Domain4MediaWorker,
+        ] {
+            if let Some(slot) = guard.slots.get_mut(&domain) {
+                if let Some(pid) = slot.pid.take() {
+                    let _ = self.spawner.terminate(domain, pid);
+                }
+                slot.state = DomainRuntimeState::Dormant;
+                slot.connected_since_tick_ms = 0;
+                slot.hung_policy.reset();
+            }
+        }
+        guard.window_kit.set_process_alive(false);
+    }
+
+    /// 获取全部 5 个隔离域的只读运行快照（保序输出）。
+    pub fn snapshot_all_domains(&self) -> Vec<DomainSlotSnapshot> {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        SupervisedDomain::ALL
+            .iter()
+            .filter_map(|d| guard.slots.get(d).map(DomainSlot::snapshot))
+            .collect()
+    }
+
+    /// 查询当前处于 `Running` 状态的受管隔离域总数（冷启动必须严格为 0）。
+    pub fn active_domain_count(&self) -> usize {
+        self.snapshot_all_domains()
+            .into_iter()
+            .filter(|s| s.state == DomainRuntimeState::Running)
+            .count()
+    }
+
+    /// 序列化 5 隔离域运行状态为 JSON（供 `app.getSupervisorStatus` 与 `--probe-startup` 使用）。
+    pub fn status_json(&self) -> Value {
+        let domains = self.snapshot_all_domains();
+        let active_count = domains
+            .iter()
+            .filter(|s| s.state == DomainRuntimeState::Running)
+            .count();
+        json!({
+            "namespace": self.namespace.prefix,
+            "allowScmService": self.namespace.allow_scm_service,
+            "activeDomainCount": active_count,
+            "totalManagedDomains": domains.len(),
+            "domains": domains,
+        })
+    }
+}
+
+/// 便捷工具：返回当前二进制所在目录（用于定位同目录子域可执行文件）。
+pub fn resolve_host_bin_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    use super::*;
+
+    struct MockSpawner {
+        next_pid: AtomicU32,
+        spawned: Mutex<Vec<ChildLaunchSpec>>,
+        terminated: Mutex<Vec<(SupervisedDomain, u32)>>,
+    }
+
+    impl MockSpawner {
+        fn new() -> Self {
+            Self {
+                next_pid: AtomicU32::new(4000),
+                spawned: Mutex::new(Vec::new()),
+                terminated: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ProcessSpawner for MockSpawner {
+        fn spawn(&self, spec: &ChildLaunchSpec) -> Result<u32, String> {
+            self.spawned.lock().unwrap().push(spec.clone());
+            Ok(self.next_pid.fetch_add(1, Ordering::SeqCst))
+        }
+
+        fn terminate(&self, domain: SupervisedDomain, pid: u32) -> bool {
+            self.terminated.lock().unwrap().push((domain, pid));
+            true
+        }
+    }
+
+    struct MockProber {
+        hung: AtomicBool,
+    }
+
+    impl HungWindowProber for MockProber {
+        fn is_process_top_window_hung(&self, _pid: u32, _timeout: u32) -> bool {
+            self.hung.load(Ordering::Acquire)
+        }
+    }
+
+    #[test]
+    fn hung_host_recovery_policy_enforces_3000ms_grace_and_15000ms_cooldown() {
+        let mut policy = HungHostRecoveryPolicy::default();
+        assert_eq!(policy.startup_grace_ms(), 3000);
+        assert_eq!(policy.recovery_cooldown_ms(), 15000);
+
+        // 未连接或 3000ms 宽限期内绝不探活
+        assert!(!policy.can_probe_now(false, 1000, 10_000));
+        assert!(!policy.can_probe_now(true, 0, 10_000));
+        assert!(!policy.can_probe_now(true, 1000, 3999));
+        assert!(policy.can_probe_now(true, 1000, 4000));
+
+        // 首次允许自愈，自愈后 15000ms 内严格节流防风暴
+        assert!(policy.should_attempt_recovery(5000));
+        policy.record_recovery_attempt(5000);
+        assert!(policy.has_recovered_once());
+        assert!(!policy.should_attempt_recovery(19_999));
+        assert!(policy.should_attempt_recovery(20_000));
+
+        // 显式 reset 仅用于彻底停机复位
+        policy.reset();
+        assert!(!policy.has_recovered_once());
+        assert!(policy.should_attempt_recovery(5001));
+    }
+
+    #[test]
+    fn foreground_grant_policy_blocks_preserve_focus_clipboard_popup() {
+        assert!(is_interactive_window_reveal_command("show"));
+        assert!(is_interactive_window_reveal_command("toggle"));
+        assert!(is_interactive_window_reveal_command("focusSearch"));
+        assert!(!is_interactive_window_reveal_command("syncTheme"));
+
+        assert!(should_grant_foreground_for_host_command_payload(
+            "show",
+            &json!({ "page": "general" })
+        ));
+        // 剪贴板无焦点弹窗 preserveFocus=true 绝对禁止授权抢焦
+        assert!(!should_grant_foreground_for_host_command_payload(
+            "show",
+            &json!({ "preserveFocus": true })
+        ));
+        assert!(should_grant_foreground_for_host_event("settings.open"));
+        assert!(!should_grant_foreground_for_host_event("theme.changed"));
+    }
+
+    #[test]
+    fn five_domains_start_dormant_and_enforce_demand_start_and_hung_recovery() {
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = "Tools3000RustSupTest".to_string();
+        ns.allow_scm_service = true;
+
+        let spawner = Arc::new(MockSpawner::new());
+        let prober = Arc::new(MockProber {
+            hung: AtomicBool::new(false),
+        });
+        let shutdown = Arc::new(ProcessShutdownCoordinator::new());
+
+        let sup = HostSupervisor::with_backends(
+            ns,
+            PathBuf::from(r"C:\test\bin"),
+            Arc::clone(&spawner) as Arc<dyn ProcessSpawner>,
+            Arc::clone(&prober) as Arc<dyn HungWindowProber>,
+            shutdown,
+        );
+
+        // 冷启动全量 5 域严格为 0 进程
+        assert_eq!(sup.active_domain_count(), 0);
+
+        // DEMAND_START 红线：冷启动/预载/轮询/获焦/退出一律禁止拉起搜索服务
+        for forbidden in [
+            SearchLifecycleTrigger::AppStartup,
+            SearchLifecycleTrigger::HiddenGpuiPreload,
+            SearchLifecycleTrigger::SettingsPoll,
+            SearchLifecycleTrigger::WindowFocus,
+            SearchLifecycleTrigger::AppShutdown,
+        ] {
+            let dec = sup
+                .request_search_service(forbidden, "readme", true, 1000)
+                .unwrap();
+            assert!(!dec.allow_start_service, "触发源 {forbidden:?} 绝不能拉起搜索服务");
+        }
+        assert_eq!(sup.active_domain_count(), 0);
+
+        // 显式用户呼出搜索并输入非空查询词时才放行拉起 Domain 5
+        let allowed = sup
+            .request_search_service(SearchLifecycleTrigger::ExplicitUserQuery, "tools", true, 1500)
+            .unwrap();
+        assert!(allowed.allow_start_service);
+        assert_eq!(sup.active_domain_count(), 1);
+
+        // 按需拉起 Domain 2 Main GPUI 并验证假死探活自愈与冷却防风暴
+        let pid1 = sup
+            .ensure_gpui_domain(SupervisedDomain::Domain2MainGpui, 10_000)
+            .unwrap();
+        // 3000ms 启动宽限期内跳过探活
+        let (o_grace, _) = sup.guard_gpui_command_and_handoff(
+            SupervisedDomain::Domain2MainGpui,
+            "show",
+            &json!({}),
+            12_000,
+        );
+        assert_eq!(o_grace, HungCheckOutcome::WithinStartupGraceOrDormant);
+
+        // 度过宽限期且健康 -> Healthy
+        let (o_ok, _) = sup.guard_gpui_command_and_handoff(
+            SupervisedDomain::Domain2MainGpui,
+            "show",
+            &json!({}),
+            15_000,
+        );
+        assert_eq!(o_ok, HungCheckOutcome::Healthy);
+
+        // 模拟实锤假死 -> 自动回收并拉起新 PID
+        prober.hung.store(true, Ordering::Release);
+        let (o_rec, _) = sup.guard_gpui_command_and_handoff(
+            SupervisedDomain::Domain2MainGpui,
+            "toggle",
+            &json!({}),
+            16_000,
+        );
+        let pid2 = match o_rec {
+            HungCheckOutcome::Recovered { old_pid, new_pid } => {
+                assert_eq!(old_pid, pid1);
+                assert_ne!(new_pid, pid1);
+                new_pid
+            }
+            other => panic!("预期自动恢复，实际得到: {other:?}"),
+        };
+
+        // 冷却期 15000ms 内再次假死（且需过 3000ms 新建连宽限期）必须被节流拦截
+        let (o_cool, _) = sup.guard_gpui_command_and_handoff(
+            SupervisedDomain::Domain2MainGpui,
+            "show",
+            &json!({}),
+            20_000,
+        );
+        assert_eq!(o_cool, HungCheckOutcome::HungCooldownSuppressed { pid: pid2 });
+
+        // Domain 3 WindowKit 默认全关不拉起；开启后按需拉起；30s 内意外退出 3 次立即熔断
+        let act_off = sup
+            .sync_window_kit_policy(false, WindowKitFeatures::default(), 21_000)
+            .unwrap();
+        assert_eq!(act_off, WindowKitDesiredAction::StayStopped);
+
+        let act_on = sup
+            .sync_window_kit_policy(
+                true,
+                WindowKitFeatures {
+                    snap_zones: true,
+                    ..Default::default()
+                },
+                22_000,
+            )
+            .unwrap();
+        assert_eq!(act_on, WindowKitDesiredAction::LaunchManaged);
+        assert!(matches!(
+            sup.on_window_kit_unexpected_exit(23_000),
+            Some(CrashRecoveryDecision::RestartAfterBackoff { attempt: 1, .. })
+        ));
+        assert!(matches!(
+            sup.on_window_kit_unexpected_exit(24_000),
+            Some(CrashRecoveryDecision::RestartAfterBackoff { attempt: 2, .. })
+        ));
+        assert!(matches!(
+            sup.on_window_kit_unexpected_exit(25_000),
+            Some(CrashRecoveryDecision::CircuitBreakerTripped { .. })
+        ));
+
+        // Domain 4 MediaWorker 按需生灭
+        let mw_pid = sup.launch_media_worker("ocr", 26_000).unwrap();
+        assert!(mw_pid >= 4000);
+        assert!(sup.stop_media_worker());
+
+        // 宿主停机回收 Domain 2/3/4，绝不强杀 Domain 5 搜索服务
+        sup.shutdown_managed_domains();
+        let terminated = spawner.terminated.lock().unwrap();
+        assert!(!terminated
+            .iter()
+            .any(|(d, _)| *d == SupervisedDomain::Domain5SearchService));
+    }
+}

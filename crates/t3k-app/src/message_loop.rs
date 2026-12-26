@@ -1,0 +1,642 @@
+//! 主宿主隐藏消息窗与 Win32 消息泵 (`message_loop.rs`)。
+//!
+//! 核心职责：
+//! 1. 遵循 `KeyboardPipeline` 键盘管线防抢焦铁律，拦截 `WM_SYSCOMMAND(SC_KEYMENU)`、
+//!    `SC_CONTEXTHELP` 与 `WM_HELP`；
+//! 2. `WM_POWERBROADCAST` 严格走 `t3k-system::power_policy`（1Hz 电池电量广播 0 误清修饰键）；
+//! 3. `WM_WTSSESSION_CHANGE` 仅退场断开类刷清键鼠粘滞态；
+//! 4. `WM_QUERYENDSESSION` / `WM_ENDSESSION` 接入 `0x280` 两阶段关机协议与 `<300ms` 快车道；
+//! 5. `WM_TIMER(0x455C)` 驱动 `t3k-hooks::HotkeyManager` 3 轮有界退避自愈；
+//! 6. `WM_SETTINGCHANGE` / `WM_DISPLAYCHANGE` / `WM_DPICHANGED` 热刷新 `RuntimeCapabilitiesHub`
+//!    与触发 `ConfigDomainSyncBridge` 脏域同步；
+//! 7. 命名空间隔离隐藏消息窗安全接收同会话第二实例转发的激活与退出指令。
+
+use std::ptr::null_mut;
+use std::sync::{Arc, OnceLock};
+
+use t3k_config::ConfigDomainSyncBridge;
+use t3k_hooks::HotkeyManager;
+use t3k_isolation::RuntimeNamespace;
+use t3k_logging::{t3k_debug, t3k_info, t3k_warn};
+use t3k_system::{
+    FastShutdownCallbacks, InputIsolationOutcome, RuntimeCapabilitiesHub,
+    handle_power_changed_isolation, handle_session_changed_isolation,
+};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
+    GetMessageW, GetWindowLongPtrW, KillTimer, MSG, PostQuitMessage, RegisterClassExW,
+    SetTimer, SetWindowLongPtrW, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_HELP,
+    WM_HOTKEY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_OVERLAPPED,
+};
+use windows::core::PCWSTR;
+
+use crate::cli::StartupLaunchIntent;
+use crate::constants::{
+    SC_CONTEXTHELP_CODE, SC_KEYMENU_CODE, SYSCOMMAND_MASK, TIMER_ID_HOTKEY_RECONCILE,
+    WM_TOOLS3000_ACTIVATE, WM_TOOLS3000_QUIT,
+};
+use crate::shutdown::HostShutdownController;
+use crate::single_instance::encode_wide_nul;
+
+/// 键盘管线防抢焦纯过滤器（与原 C++ `KeyboardPipeline::filterWindowMessage` 100% 对齐）。
+pub struct KeyboardPipeline;
+
+impl KeyboardPipeline {
+    /// 拦截顶层宿主窗的 `SC_KEYMENU`、`SC_CONTEXTHELP` 与 `WM_HELP`，防止 Alt/F1 误触系统菜单抢焦。
+    #[inline]
+    pub const fn filter_window_message(msg: u32, wparam: usize) -> Option<isize> {
+        if msg == WM_HELP {
+            return Some(1);
+        }
+        if msg == WM_SYSCOMMAND {
+            let cmd = wparam & SYSCOMMAND_MASK;
+            if cmd == SC_KEYMENU_CODE || cmd == SC_CONTEXTHELP_CODE {
+                return Some(0);
+            }
+        }
+        None
+    }
+}
+
+/// 纯逻辑消息处理回执（用于离线确定性单元测试与消息泵协同决策）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostMessageDispatchResult {
+    /// 交由 `DefWindowProcW` 默认处理。
+    PassThrough,
+    /// 已拦截处理并返回指定 `LRESULT`。
+    Handled {
+        lresult: isize,
+        rearm_reconcile_timer_ms: Option<u32>,
+        power_isolation: Option<InputIsolationOutcome>,
+        capabilities_refreshed: bool,
+        activate_intent: Option<StartupLaunchIntent>,
+        should_quit_loop: bool,
+    },
+}
+
+/// 隐藏消息窗运行时上下文（由 `composition.rs` 注入全部协作组件，避免全局可变单例耦合）。
+pub struct HostMessageContext {
+    pub shutdown: Arc<HostShutdownController>,
+    pub capabilities: Arc<RuntimeCapabilitiesHub>,
+    pub domain_sync: Arc<ConfigDomainSyncBridge>,
+    pub hotkeys: Arc<HotkeyManager>,
+    pub on_emergency_input_flush: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_soft_input_flush: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_cancel_transient_ui: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_activate_intent: Option<Arc<dyn Fn(StartupLaunchIntent) + Send + Sync>>,
+    pub on_fast_shutdown_detach: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_fast_shutdown_flush: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// 单测注入拦截真实进程终结的钩子；生产为 `None`。
+    pub fast_shutdown_terminate_override: Option<Arc<dyn Fn(u32) + Send + Sync>>,
+}
+
+impl HostMessageContext {
+    /// 核心无状态消息分发器（100% 支持离线单元测试，同时被真实 `WndProc` 直接调用）。
+    pub fn handle_message(&self, msg: u32, wparam: usize, lparam: isize) -> HostMessageDispatchResult {
+        // 1. 键盘管线防抢焦最高优先过滤
+        if let Some(res) = KeyboardPipeline::filter_window_message(msg, wparam) {
+            return HostMessageDispatchResult::Handled {
+                lresult: res,
+                rearm_reconcile_timer_ms: None,
+                power_isolation: None,
+                capabilities_refreshed: false,
+                activate_intent: None,
+                should_quit_loop: false,
+            };
+        }
+
+        match msg {
+            WM_POWERBROADCAST => {
+                let outcome = handle_power_changed_isolation(
+                    wparam as u32,
+                    || {
+                        if let Some(ref f) = self.on_cancel_transient_ui {
+                            f();
+                        }
+                        if let Some(ref f) = self.on_soft_input_flush {
+                            f();
+                        }
+                        true
+                    },
+                    || {
+                        if let Some(ref f) = self.on_emergency_input_flush {
+                            f();
+                        }
+                    },
+                );
+                HostMessageDispatchResult::Handled {
+                    lresult: 1,
+                    rearm_reconcile_timer_ms: None,
+                    power_isolation: Some(outcome),
+                    capabilities_refreshed: false,
+                    activate_intent: None,
+                    should_quit_loop: false,
+                }
+            }
+            WM_WTSSESSION_CHANGE => {
+                let outcome = handle_session_changed_isolation(
+                    wparam as u32,
+                    || {
+                        if let Some(ref f) = self.on_cancel_transient_ui {
+                            f();
+                        }
+                        if let Some(ref f) = self.on_soft_input_flush {
+                            f();
+                        }
+                        true
+                    },
+                    || {
+                        if let Some(ref f) = self.on_emergency_input_flush {
+                            f();
+                        }
+                    },
+                );
+                HostMessageDispatchResult::Handled {
+                    lresult: 0,
+                    rearm_reconcile_timer_ms: None,
+                    power_isolation: Some(outcome),
+                    capabilities_refreshed: false,
+                    activate_intent: None,
+                    should_quit_loop: false,
+                }
+            }
+            WM_QUERYENDSESSION => {
+                let allow = self.shutdown.on_query_end_session();
+                HostMessageDispatchResult::Handled {
+                    lresult: isize::from(allow),
+                    rearm_reconcile_timer_ms: None,
+                    power_isolation: None,
+                    capabilities_refreshed: false,
+                    activate_intent: None,
+                    should_quit_loop: false,
+                }
+            }
+            WM_ENDSESSION => {
+                let ending = wparam != 0;
+                let flags = lparam as u32;
+                let detach_cb = self.on_fast_shutdown_detach.clone();
+                let flush_cb = self.on_fast_shutdown_flush.clone();
+                let cbs = FastShutdownCallbacks {
+                    detach_hooks_and_shell: detach_cb.map(|f| {
+                        Box::new(move || f()) as Box<dyn FnOnce() + Send>
+                    }),
+                    flush_local_state: flush_cb.map(|f| {
+                        Box::new(move || f()) as Box<dyn FnOnce() + Send>
+                    }),
+                    finalize_clean_marker_and_logs: None,
+                    terminate_fn: self.fast_shutdown_terminate_override.clone(),
+                };
+                let _ = self.shutdown.on_end_session(ending, flags, cbs);
+                HostMessageDispatchResult::Handled {
+                    lresult: 0,
+                    rearm_reconcile_timer_ms: None,
+                    power_isolation: None,
+                    capabilities_refreshed: false,
+                    activate_intent: None,
+                    should_quit_loop: ending,
+                }
+            }
+            WM_TIMER if wparam == TIMER_ID_HOTKEY_RECONCILE => {
+                let summary = self.hotkeys.on_reconcile_timer();
+                t3k_debug!(
+                    "热键退避自愈定时器触发: attempted={}, recovered={}, failed={}, next_delay={}ms",
+                    summary.attempted,
+                    summary.recovered,
+                    summary.failed,
+                    summary.next_retry_delay_ms
+                );
+                let next_ms = if summary.retry_scheduled && summary.next_retry_delay_ms > 0 {
+                    Some(summary.next_retry_delay_ms)
+                } else {
+                    None
+                };
+                HostMessageDispatchResult::Handled {
+                    lresult: 0,
+                    rearm_reconcile_timer_ms: next_ms,
+                    power_isolation: None,
+                    capabilities_refreshed: false,
+                    activate_intent: None,
+                    should_quit_loop: false,
+                }
+            }
+            WM_HOTKEY => {
+                let _ = self.hotkeys.handle_wm_hotkey(wparam as i32);
+                HostMessageDispatchResult::Handled {
+                    lresult: 0,
+                    rearm_reconcile_timer_ms: None,
+                    power_isolation: None,
+                    capabilities_refreshed: false,
+                    activate_intent: None,
+                    should_quit_loop: false,
+                }
+            }
+            WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                let _ = self.capabilities.refresh();
+                self.domain_sync.flush_pending();
+                HostMessageDispatchResult::Handled {
+                    lresult: 0,
+                    rearm_reconcile_timer_ms: None,
+                    power_isolation: None,
+                    capabilities_refreshed: true,
+                    activate_intent: None,
+                    should_quit_loop: false,
+                }
+            }
+            WM_TOOLS3000_ACTIVATE => {
+                let intent = StartupLaunchIntent::from_activate_wparam(wparam)
+                    .unwrap_or(StartupLaunchIntent::Settings);
+                if let Some(ref cb) = self.on_activate_intent {
+                    cb(intent);
+                }
+                HostMessageDispatchResult::Handled {
+                    lresult: 1,
+                    rearm_reconcile_timer_ms: None,
+                    power_isolation: None,
+                    capabilities_refreshed: false,
+                    activate_intent: Some(intent),
+                    should_quit_loop: false,
+                }
+            }
+            WM_TOOLS3000_QUIT => {
+                self.shutdown.request_manual_quit();
+                HostMessageDispatchResult::Handled {
+                    lresult: 1,
+                    rearm_reconcile_timer_ms: None,
+                    power_isolation: None,
+                    capabilities_refreshed: false,
+                    activate_intent: None,
+                    should_quit_loop: true,
+                }
+            }
+            _ => HostMessageDispatchResult::PassThrough,
+        }
+    }
+}
+
+/// 隐藏宿主消息窗句柄与生命周期封装（零可见顶层消息窗，可完整接收 `WM_POWERBROADCAST` /
+/// `WM_WTSSESSION_CHANGE` / `WM_SETTINGCHANGE` / `WM_DISPLAYCHANGE` / `WM_QUERYENDSESSION`）。
+pub struct HostMessageWindow {
+    hwnd: HWND,
+    class_name: Vec<u16>,
+    hinstance: HINSTANCE,
+    wts_registered: bool,
+    ctx_ptr: *const HostMessageContext,
+}
+
+impl HostMessageWindow {
+    /// 创建命名空间隔离的隐藏宿主消息窗，并自动配置 `0x280` 关机层级与会话变更监听。
+    pub fn create(
+        ns: &RuntimeNamespace,
+        role: &str,
+        context: Arc<HostMessageContext>,
+    ) -> Result<Self, String> {
+        let _ = context.shutdown.register_host_shutdown_priority();
+
+        let hmodule = unsafe { GetModuleHandleW(PCWSTR::null()) }
+            .map_err(|e| format!("GetModuleHandleW 失败: {e}"))?;
+        let hinstance = HINSTANCE(hmodule.0);
+
+        let class_text = ns.message_window_class(role);
+        let class_name = encode_wide_nul(&class_text);
+        let title_name = encode_wide_nul(&format!("{class_text}_Title"));
+
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(host_message_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+
+        // 同进程重复创建时 RegisterClassExW 可能返回 0（类已注册），继续尝试 CreateWindowExW。
+        let _ = unsafe { RegisterClassExW(&wc) };
+
+        let ctx_ptr = Arc::into_raw(context);
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR(title_name.as_ptr()),
+                WINDOW_STYLE(WS_OVERLAPPED.0),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(hinstance),
+                None,
+            )
+        };
+
+        let hwnd = match hwnd {
+            Ok(h) if !h.0.is_null() => h,
+            Ok(_) => {
+                unsafe { drop(Arc::from_raw(ctx_ptr)) };
+                return Err("CreateWindowExW 返回空句柄".to_string());
+            }
+            Err(e) => {
+                unsafe { drop(Arc::from_raw(ctx_ptr)) };
+                return Err(format!("CreateWindowExW 创建宿主消息窗失败: {e}"));
+            }
+        };
+
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
+        }
+
+        let wts_registered =
+            unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok() };
+        if !wts_registered {
+            t3k_warn!("WTSRegisterSessionNotification 注册失败，会话断开事件将跳过");
+        }
+
+        t3k_info!("域 1 隐藏宿主消息窗创建成功: class={class_text}");
+
+        Ok(Self {
+            hwnd,
+            class_name,
+            hinstance,
+            wts_registered,
+            ctx_ptr,
+        })
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    /// 安排热键自愈定时器 (`WM_TIMER(0x455C)`)。
+    pub fn arm_hotkey_reconcile_timer(&self, delay_ms: u32) {
+        if delay_ms > 0 && !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_ID_HOTKEY_RECONCILE, delay_ms, None);
+            }
+        }
+    }
+
+    /// 进入标准 Win32 消息循环，直至收到 `WM_QUIT` 退出。
+    pub fn run_message_loop(&self) -> i32 {
+        let mut msg = MSG::default();
+        loop {
+            let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+            if ret.0 <= 0 {
+                return msg.wParam.0 as i32;
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+impl Drop for HostMessageWindow {
+    fn drop(&mut self) {
+        if !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_ID_HOTKEY_RECONCILE);
+                if self.wts_registered {
+                    let _ = WTSUnRegisterSessionNotification(self.hwnd);
+                }
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(self.hwnd);
+            }
+            self.hwnd = HWND(null_mut());
+        }
+        if !self.ctx_ptr.is_null() {
+            unsafe {
+                drop(Arc::from_raw(self.ctx_ptr));
+            }
+            self.ctx_ptr = std::ptr::null();
+        }
+        let _ = unsafe { UnregisterClassW(PCWSTR(self.class_name.as_ptr()), Some(self.hinstance)) };
+    }
+}
+
+unsafe extern "system" fn host_message_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_DESTROY {
+        unsafe { PostQuitMessage(0) };
+        return LRESULT(0);
+    }
+
+    let raw_ctx = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const HostMessageContext;
+    if raw_ctx.is_null() {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+
+    // SAFETY: `HostMessageWindow` 在 DestroyWindow 前将 GWLP_USERDATA 清零，保证指针有效。
+    let ctx = unsafe { &*raw_ctx };
+    match ctx.handle_message(msg, wparam.0, lparam.0) {
+        HostMessageDispatchResult::PassThrough => {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        HostMessageDispatchResult::Handled {
+            lresult,
+            rearm_reconcile_timer_ms,
+            should_quit_loop,
+            ..
+        } => {
+            if msg == WM_TIMER && wparam.0 == TIMER_ID_HOTKEY_RECONCILE {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_ID_HOTKEY_RECONCILE);
+                }
+                if let Some(delay) = rearm_reconcile_timer_ms {
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_ID_HOTKEY_RECONCILE, delay, None);
+                    }
+                }
+            }
+            if should_quit_loop {
+                unsafe { PostQuitMessage(0) };
+            }
+            LRESULT(lresult)
+        }
+    }
+}
+
+/// 占位辅助，保留给未来需要惰性进程级全局原子消息编号扩展。
+#[allow(dead_code)]
+static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use t3k_hooks::{HookHotkeyCallback, HotkeyDef, OsHotkeyBackend};
+    use t3k_system::power_policy::{
+        PBT_APM_POWER_STATUS_CHANGE, PBT_APM_RESUME_SUSPEND, PBT_APM_SUSPEND,
+        WTS_CONSOLE_DISCONNECT, WTS_SESSION_LOGON,
+    };
+    use t3k_system::ShutdownState;
+
+    use super::*;
+
+    struct NoopHotkeyBackend;
+
+    impl OsHotkeyBackend for NoopHotkeyBackend {
+        fn register_os_hotkey(&self, _id: i32, _def: &HotkeyDef) -> bool {
+            true
+        }
+        fn unregister_os_hotkey(&self, _id: i32) {}
+        fn probe_external_occupied(&self, _def: &HotkeyDef) -> bool {
+            false
+        }
+        fn register_hook_hotkey(
+            &self,
+            _id: i32,
+            _def: HotkeyDef,
+            _name: &str,
+            _callback: HookHotkeyCallback,
+            _high_priority: bool,
+            _allow_during_fullscreen: bool,
+        ) {
+        }
+        fn set_hook_allow_during_fullscreen(&self, _id: i32, _allow: bool) {}
+        fn unregister_hook_hotkey(&self, _id: i32) {}
+        fn set_hook_paused(&self, _paused: bool) {}
+        fn set_hook_fullscreen_suspended(&self, _suspended: bool) {}
+        fn set_hook_remote_suspended(&self, _suspended: bool) {}
+    }
+
+    fn build_test_ctx(
+        emergency: Arc<AtomicUsize>,
+        soft: Arc<AtomicUsize>,
+        cancel_ui: Arc<AtomicUsize>,
+        terminated: Arc<AtomicUsize>,
+    ) -> HostMessageContext {
+        HostMessageContext {
+            shutdown: Arc::new(HostShutdownController::new()),
+            capabilities: Arc::new(RuntimeCapabilitiesHub::new_from_host()),
+            domain_sync: Arc::new(ConfigDomainSyncBridge::new()),
+            hotkeys: Arc::new(HotkeyManager::new(Arc::new(NoopHotkeyBackend))),
+            on_emergency_input_flush: Some(Arc::new(move || {
+                emergency.fetch_add(1, Ordering::SeqCst);
+            })),
+            on_soft_input_flush: Some(Arc::new(move || {
+                soft.fetch_add(1, Ordering::SeqCst);
+            })),
+            on_cancel_transient_ui: Some(Arc::new(move || {
+                cancel_ui.fetch_add(1, Ordering::SeqCst);
+            })),
+            on_activate_intent: None,
+            on_fast_shutdown_detach: Some(Arc::new(|| {})),
+            on_fast_shutdown_flush: Some(Arc::new(|| {})),
+            fast_shutdown_terminate_override: Some(Arc::new(move |_| {
+                terminated.fetch_add(1, Ordering::SeqCst);
+            })),
+        }
+    }
+
+    #[test]
+    fn keyboard_pipeline_blocks_sc_keymenu_sc_contexthelp_and_wm_help() {
+        assert_eq!(
+            KeyboardPipeline::filter_window_message(WM_SYSCOMMAND, SC_KEYMENU_CODE),
+            Some(0)
+        );
+        assert_eq!(
+            KeyboardPipeline::filter_window_message(WM_SYSCOMMAND, SC_CONTEXTHELP_CODE),
+            Some(0)
+        );
+        assert_eq!(KeyboardPipeline::filter_window_message(WM_HELP, 0), Some(1));
+        assert_eq!(KeyboardPipeline::filter_window_message(WM_SYSCOMMAND, 0xF060), None);
+    }
+
+    #[test]
+    fn power_and_wts_messages_respect_1hz_battery_zero_flush_and_departure_only() {
+        let em = Arc::new(AtomicUsize::new(0));
+        let soft = Arc::new(AtomicUsize::new(0));
+        let cancel = Arc::new(AtomicUsize::new(0));
+        let term = Arc::new(AtomicUsize::new(0));
+        let ctx = build_test_ctx(
+            Arc::clone(&em),
+            Arc::clone(&soft),
+            Arc::clone(&cancel),
+            Arc::clone(&term),
+        );
+
+        // 1Hz 电池状态变更绝不误清修饰键
+        let _ = ctx.handle_message(WM_POWERBROADCAST, PBT_APM_POWER_STATUS_CHANGE as usize, 0);
+        assert_eq!(em.load(Ordering::SeqCst), 0);
+        assert_eq!(soft.load(Ordering::SeqCst), 0);
+        assert_eq!(cancel.load(Ordering::SeqCst), 0);
+
+        // 休眠与唤醒均触发隔离复位（休眠时 had_active=true 会同步触发应急刷清）
+        let _ = ctx.handle_message(WM_POWERBROADCAST, PBT_APM_SUSPEND as usize, 0);
+        assert_eq!(em.load(Ordering::SeqCst), 1);
+        assert_eq!(soft.load(Ordering::SeqCst), 1);
+        assert_eq!(cancel.load(Ordering::SeqCst), 1);
+
+        let _ = ctx.handle_message(WM_POWERBROADCAST, PBT_APM_RESUME_SUSPEND as usize, 0);
+        assert_eq!(soft.load(Ordering::SeqCst), 2);
+        assert_eq!(em.load(Ordering::SeqCst), 2);
+
+        // WTS 仅退场断开类刷清，登录类不刷清
+        let _ = ctx.handle_message(WM_WTSSESSION_CHANGE, WTS_SESSION_LOGON as usize, 0);
+        assert_eq!(soft.load(Ordering::SeqCst), 2);
+
+        let _ = ctx.handle_message(WM_WTSSESSION_CHANGE, WTS_CONSOLE_DISCONNECT as usize, 0);
+        assert_eq!(soft.load(Ordering::SeqCst), 3);
+        assert_eq!(em.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn handles_reconcile_timer_setting_change_and_two_phase_shutdown() {
+        let em = Arc::new(AtomicUsize::new(0));
+        let soft = Arc::new(AtomicUsize::new(0));
+        let cancel = Arc::new(AtomicUsize::new(0));
+        let term = Arc::new(AtomicUsize::new(0));
+        let ctx = build_test_ctx(em, soft, cancel, Arc::clone(&term));
+
+        let timer_res = ctx.handle_message(WM_TIMER, TIMER_ID_HOTKEY_RECONCILE, 0);
+        assert!(matches!(timer_res, HostMessageDispatchResult::Handled { .. }));
+
+        let dpi_res = ctx.handle_message(WM_DPICHANGED, 0, 0);
+        assert!(matches!(
+            dpi_res,
+            HostMessageDispatchResult::Handled {
+                capabilities_refreshed: true,
+                ..
+            }
+        ));
+
+        let act_res = ctx.handle_message(WM_TOOLS3000_ACTIVATE, 2, 0);
+        assert!(matches!(
+            act_res,
+            HostMessageDispatchResult::Handled {
+                activate_intent: Some(StartupLaunchIntent::Search),
+                ..
+            }
+        ));
+
+        // 两阶段关机
+        let q = ctx.handle_message(WM_QUERYENDSESSION, 0, 0);
+        assert!(matches!(
+            q,
+            HostMessageDispatchResult::Handled { lresult: 1, .. }
+        ));
+        assert_eq!(ctx.shutdown.state(), ShutdownState::QueryPending);
+
+        let end = ctx.handle_message(WM_ENDSESSION, 1, 0);
+        assert!(matches!(
+            end,
+            HostMessageDispatchResult::Handled {
+                should_quit_loop: true,
+                ..
+            }
+        ));
+        assert_eq!(term.load(Ordering::SeqCst), 1);
+    }
+}

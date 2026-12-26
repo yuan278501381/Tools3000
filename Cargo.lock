@@ -6752,6 +6752,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3k-app"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-actions",
+ "t3k-backup",
+ "t3k-clipboard",
+ "t3k-config",
+ "t3k-diagnostics",
+ "t3k-dialog",
+ "t3k-extension-sdk",
+ "t3k-gesture",
+ "t3k-hooks",
+ "t3k-i18n",
+ "t3k-ipc",
+ "t3k-isolation",
+ "t3k-keycast",
+ "t3k-logging",
+ "t3k-lua",
+ "t3k-ocr",
+ "t3k-remapper",
+ "t3k-search",
+ "t3k-system",
+ "t3k-text-expander",
+ "t3k-translate",
+ "t3k-tray",
+ "t3k-update",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "t3k-backup"
 version = "1.7.25"
 dependencies = [
@@ -6770,6 +6802,70 @@ dependencies = [
  "t3k-system",
  "windows 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "t3k-capture-grab"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-config",
+ "t3k-extension-sdk",
+ "t3k-graphics",
+ "t3k-hooks",
+ "t3k-logging",
+ "t3k-system",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "t3k-capture-markup"
+version = "1.7.25"
+dependencies = [
+ "png 0.17.16",
+ "serde",
+ "serde_json",
+ "t3k-clipboard",
+ "t3k-config",
+ "t3k-extension-sdk",
+ "t3k-graphics",
+ "t3k-logging",
+ "t3k-system",
+ "tiny-skia",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "t3k-capture-pin"
+version = "1.7.25"
+dependencies = [
+ "gif 0.13.3",
+ "png 0.17.16",
+ "serde",
+ "serde_json",
+ "t3k-capture-markup",
+ "t3k-config",
+ "t3k-extension-sdk",
+ "t3k-graphics",
+ "t3k-logging",
+ "t3k-system",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "t3k-capture-record"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-config",
+ "t3k-extension-sdk",
+ "t3k-graphics",
+ "t3k-isolation",
+ "t3k-logging",
+ "t3k-system",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -6960,6 +7056,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3k-media-worker"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-capture-record",
+ "t3k-graphics",
+ "t3k-isolation",
+ "t3k-logging",
+ "t3k-system",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "t3k-ocr"
 version = "1.7.25"
 dependencies = [
@@ -6971,6 +7081,20 @@ dependencies = [
  "t3k-extension-sdk",
  "t3k-graphics",
  "t3k-isolation",
+ "t3k-logging",
+ "t3k-system",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "t3k-overlays"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-config",
+ "t3k-extension-sdk",
+ "t3k-graphics",
  "t3k-logging",
  "t3k-system",
  "windows 0.101.0",

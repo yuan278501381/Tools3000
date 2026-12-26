@@ -1,0 +1,62 @@
+[package]
+name = "t3k-app"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 方案 A+ 域 1 极稳常驻内核主宿主 (Tools3000.exe)：5 隔离域监督、0 连坐、0 阻塞、冷启 0 重型 DLL 预载、OCP 全量业务模块组合根"
+
+[lib]
+name = "t3k_app"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "Tools3000"
+path = "src/main.rs"
+
+[features]
+default = ["lua-runtime"]
+# 默认透传本地可信 Lua 5.4 运行时；关闭默认特性时可 0 C 依赖交叉编译 ARM64 (aarch64-pc-windows-msvc)
+lua-runtime = ["t3k-lua/lua-runtime", "t3k-text-expander/lua-scripting"]
+# 仅正式对外云端发版显式启用正式版命名空间前缀；开发默认强制隔离前缀
+prod-namespace = ["t3k-isolation/prod-namespace"]
+
+[dependencies]
+t3k-isolation = { path = "../t3k-isolation" }
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-config = { path = "../t3k-config" }
+t3k-i18n = { path = "../t3k-i18n" }
+t3k-hooks = { path = "../t3k-hooks" }
+t3k-ipc = { path = "../t3k-ipc" }
+t3k-lua = { path = "../t3k-lua", default-features = false }
+t3k-update = { path = "../t3k-update" }
+t3k-backup = { path = "../t3k-backup" }
+t3k-translate = { path = "../t3k-translate" }
+t3k-diagnostics = { path = "../t3k-diagnostics" }
+t3k-actions = { path = "../t3k-actions" }
+t3k-keycast = { path = "../t3k-keycast" }
+t3k-tray = { path = "../t3k-tray" }
+t3k-text-expander = { path = "../t3k-text-expander", default-features = false }
+t3k-remapper = { path = "../t3k-remapper" }
+t3k-clipboard = { path = "../t3k-clipboard" }
+t3k-dialog = { path = "../t3k-dialog" }
+t3k-gesture = { path = "../t3k-gesture" }
+t3k-search = { path = "../t3k-search" }
+# 严守冷启 0 重型 DLL 红线：仅启用 client，绝不启用 worker-ort (onnxruntime) 或 ui (t3k-graphics)
+t3k-ocr = { path = "../t3k-ocr", default-features = false, features = ["client"] }
+serde.workspace = true
+serde_json.workspace = true
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
