@@ -15,6 +15,7 @@
 #define TOOLS3000_CAPTURE_COLLAGEEDITORWINDOW_H
 
 #include "capture/CollageLayoutEngine.h"
+#include "capture/FloatingGlassBar.h"
 
 #include <windows.h>
 #include <d2d1.h>
@@ -164,6 +165,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwFactory;
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_rt;
+    FloatingGlassBar::BackdropCache m_backdropCache;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_titleFmt;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_bodyFmt;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_captionFmt;

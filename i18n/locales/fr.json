@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "Ajuster automatiquement les images épinglées trop grandes à l'écran",
-    "pinAutoFitOversizedDesc": "Redimensionne automatiquement les images volumineuses du presse-papiers ou locales à 85% de la zone de travail du moniteur actif (les captures de zone sur place restent à 1:1 et la source reste 100% sans perte)"
+    "pinAutoFitOversizedDesc": "Redimensionne automatiquement les images volumineuses du presse-papiers ou locales à 85% de la zone de travail du moniteur actif (les captures de zone sur place restent à 1:1 et la source reste 100% sans perte)",
+    "groupAnnotationReedit": "Annotations et réédition",
+    "keepEditableLayersTitle": "Conserver les calques d'annotation modifiables",
+    "keepEditableLayersDesc": "Désactivez pour ne plus conserver localement les originaux non masqués (activé : jusqu'à 100 éléments / 120 MB, supprimés automatiquement lors de la suppression du presse-papiers)",
+    "reannotateClipboardPolicyTitle": "Entrée du presse-papiers lors d'une réédition",
+    "reannotateClipboardPolicyDesc": "Choisissez si la réédition d'une même capture ajoute une nouvelle entrée ou met à jour l'entrée existante sur place",
+    "reannotateClipboardAppend": "Ajouter comme nouvelle entrée (par défaut)",
+    "reannotateClipboardReplaceBase": "Remplacer par image de base (garder la plus récente)",
+    "editableLayersCacheLabel": "Cache local des calques",
+    "editableLayersCacheSummary": "{{count}} en cache · {{size}} utilisés (limite 100 / 120 MB)",
+    "editableLayersCacheEmpty": "Aucun cache local de calques (limite 100 / 120 MB)",
+    "clearEditableLayersBtn": "Vider le cache des calques",
+    "clearEditableLayersDone": "{{count}} élément(s) de cache des calques supprimé(s), {{size}} libérés",
+    "clearEditableLayersNone": "Aucun cache local de calques à vider"
   },
   "history": {
     "title": "Historique des captures",

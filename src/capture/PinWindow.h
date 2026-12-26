@@ -993,6 +993,7 @@ private:
     bool m_busySpinnerTimerActive = false;
     std::vector<TranslationParagraph> m_translatedParagraphs;
     uint64_t m_contentFingerprint = 0; // 当前贴图内容 64-bit 指纹（供 F3 贴图防重复套娃去重）
+    uint64_t m_sidecarSourceFingerprint = 0; // 若由带水印导出版经 Sidecar 无损还原，记录原导出图指纹以维持 F3 去重
     std::vector<MarkupElement> m_markupElements;  // 1:1 原始像素空间下的独立可二次编辑矢量列表
     float m_cardCornerRadius = 0.0f;       // 微晶字签/色卡签基准像素圆角 (0 = 普通直角截图)
     std::wstring m_pinnedSourceText;       // 微晶字签/色卡签原始纯文本，支持零误差一键复制

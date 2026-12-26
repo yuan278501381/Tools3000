@@ -271,7 +271,9 @@ public:
                          const CaptureRegion* sourceRegion = nullptr,
                          int padX = 0,
                          int padY = 0,
-                         const std::vector<uint8_t>* preEncodedPng = nullptr);
+                         const std::vector<uint8_t>* preEncodedPng = nullptr,
+                         const std::string& replaceBaseGroupKey = {},
+                         bool replaceSameGroup = true);
 
     /// 剪贴板写入遭遇外部进程短暂死锁时，挂接有界非破坏性后台重试（仅在序列号未变时静默补写）
     void scheduleClipboardCopyRetry(const cv::Mat& image,
@@ -281,7 +283,9 @@ public:
                                     int padY,
                                     std::vector<uint8_t> preEncodedPng,
                                     bool recordedHistory,
-                                    bool emitSuccessToast);
+                                    bool emitSuccessToast,
+                                    const std::string& replaceBaseGroupKey = {},
+                                    bool replaceSameGroup = true);
 public:
     static ScreenCapture& instance();
 

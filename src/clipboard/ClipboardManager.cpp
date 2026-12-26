@@ -1192,6 +1192,8 @@ bool ClipboardManager::initialize(
                 task.kind = 1; // Image
                 task.rawPngBytes = ev.pngBytes;
                 task.sourceApp = ev.sourceApp.empty() ? "Tools3000.exe" : ev.sourceApp;
+                task.sourceGroupKey = ev.replaceBaseGroupKey;
+                task.replaceSameGroup = !ev.replaceBaseGroupKey.empty() && ev.replaceSameGroup;
                 enqueueTask(std::move(task));
             });
 
@@ -2281,7 +2283,7 @@ void ClipboardManager::processTask(PendingCaptureTask& task, std::stop_token st)
             }
         }
 
-        addedId = t3k_clip_add_item(
+        addedId = t3k_clip_add_item_with_group(
             1,
             "",
             fileName.c_str(),
@@ -2293,7 +2295,9 @@ void ClipboardManager::processTask(PendingCaptureTask& task, std::stop_token st)
             static_cast<uint32_t>(snap.maxItems),
             static_cast<uint32_t>(snap.maxDays),
             "",
-            "");
+            "",
+            task.sourceGroupKey.c_str(),
+            task.replaceSameGroup ? 1 : 0);
     } else {
         if (task.textUtf8.empty()) return;
         auto persistRichBlob = [&](const std::vector<uint8_t>& bytes, const char* prefix, const char* ext) -> std::string {
@@ -2867,8 +2871,10 @@ int ClipboardManager::togglePin(uint64_t id) {
 
 bool ClipboardManager::deleteItem(uint64_t id) {
     if (!m_initialized.load(std::memory_order_acquire) || !waitForStoreReady()) return false;
+    auto deletedImgs = capturePendingDeletedImagesForIds({id}, /*skipPinned=*/false, /*fromTrash=*/false);
     const bool ok = t3k_clip_delete_item(id) != 0;
     if (ok) {
+        publishDeletedImagesEvent(std::move(deletedImgs));
         notifyChanged({{"deletedId", id}});
     }
     return ok;
@@ -2876,9 +2882,11 @@ bool ClipboardManager::deleteItem(uint64_t id) {
 
 uint32_t ClipboardManager::deleteItems(const std::vector<uint64_t>& ids, bool skipPinned) {
     if (!m_initialized.load(std::memory_order_acquire) || ids.empty() || !waitForStoreReady()) return 0;
+    auto deletedImgs = capturePendingDeletedImagesForIds(ids, skipPinned, /*fromTrash=*/false);
     const uint32_t removed = t3k_clip_delete_items_batch(
         ids.data(), static_cast<uint32_t>(ids.size()), skipPinned ? 1 : 0);
     if (removed > 0) {
+        publishDeletedImagesEvent(std::move(deletedImgs));
         notifyChanged({{"batchDeleted", removed}});
     }
     return removed;
@@ -2957,7 +2965,11 @@ uint32_t ClipboardManager::setItemsGroup(const std::vector<uint64_t>& ids, const
 
 uint32_t ClipboardManager::clearHistory(bool keepPinned) {
     if (!m_initialized.load(std::memory_order_acquire) || !waitForStoreReady()) return 0;
+    auto deletedImgs = capturePendingDeletedImagesForClear(keepPinned);
     const uint32_t removed = t3k_clip_clear_history(keepPinned ? 1 : 0);
+    if (removed > 0) {
+        publishDeletedImagesEvent(std::move(deletedImgs));
+    }
     notifyChanged({{"cleared", true}, {"removed", removed}});
     return removed;
 }

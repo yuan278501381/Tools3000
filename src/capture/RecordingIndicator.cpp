@@ -512,10 +512,13 @@ void RecordingIndicator::show() {
         y = monitorInfo.rcWork.top + scaledIndicatorMetric(8, m_dpiScale);
     }
 
-    positionPanelWindow(x, y, m_logicalWidth, /*showWindow=*/true, /*updateTopmost=*/true);
+    positionPanelWindow(x, y, m_logicalWidth, /*showWindow=*/false, /*updateTopmost=*/true);
     const bool hideFromRec = tools3000::core::ConfigManager::instance().get<bool>(
         "/recording/hideIndicatorInCapture", true);
     tools3000::core::WinUtils::applyCaptureExclusionIfSafe(m_hwnd, hideFromRec);
+    m_blinkTick = GetTickCount();
+    render();
+    ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
 
     // 创建常驻镂空发光呼吸线框
     if (m_hasRecordingRegion && m_hInstance) {
@@ -538,10 +541,8 @@ void RecordingIndicator::show() {
     ShortcutHintOverlay::instance().updateAvoidance(buildRecordingHintObstacles(
         m_countdownHwnd, m_hwnd, currentPanelScreenRect(), m_countingDown, m_hasRecordingRegion, m_recordingRegion));
 
-    m_blinkTick = GetTickCount();
     m_highFreqCountdownTimer = m_countingDown;
     SetTimer(m_hwnd, RENDER_TIMER_ID, m_countingDown ? 16 : 100, nullptr);
-    render();
     LOG_INFO("录制指示器已显示");
 }
 
@@ -648,10 +649,12 @@ void RecordingIndicator::showSaving() {
         y = monitorInfo.rcWork.top + scaledIndicatorMetric(16, m_dpiScale);
     }
 
-    positionPanelWindow(x, y, m_logicalWidth, /*showWindow=*/true, /*updateTopmost=*/true);
+    const bool alreadyVis = (IsWindowVisible(m_hwnd) != FALSE);
+    positionPanelWindow(x, y, m_logicalWidth, /*showWindow=*/alreadyVis, /*updateTopmost=*/true);
     m_blinkTick = GetTickCount();
     SetTimer(m_hwnd, RENDER_TIMER_ID, 80, nullptr);
     render();
+    if (!alreadyVis) ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
 }
 
 void RecordingIndicator::reloadTheme() {
@@ -728,11 +731,13 @@ void RecordingIndicator::showCompleted(const std::string& filePath, double durat
         y = monitorInfo.rcWork.top + scaledIndicatorMetric(16, m_dpiScale);
     }
 
-    positionPanelWindow(x, y, completedW, /*showWindow=*/true, /*updateTopmost=*/true);
+    const bool alreadyVis = (IsWindowVisible(m_hwnd) != FALSE);
+    positionPanelWindow(x, y, completedW, /*showWindow=*/alreadyVis, /*updateTopmost=*/true);
     tools3000::core::WinUtils::allowWindowCapture(m_hwnd);
 
     SetTimer(m_hwnd, RENDER_TIMER_ID, 100, nullptr);
     render();
+    if (!alreadyVis) ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
     LOG_INFO("录制指示器已显示");
 }
 
@@ -871,6 +876,7 @@ bool RecordingIndicator::createRenderResources() {
 }
 
 void RecordingIndicator::releaseRenderResources() {
+    m_backdropCache.reset();
     releaseLayeredSurface();
     m_audioBrush.Reset();
     m_btnHoverBrush.Reset();
@@ -962,6 +968,10 @@ void RecordingIndicator::render() {
         return;
     }
 
+    const RECT panelScr = currentPanelScreenRect();
+    const bool winVis = (IsWindowVisible(m_hwnd) != FALSE);
+    (void)m_backdropCache.ensureForScreenRect(m_renderTarget.Get(), panelScr, winVis, nullptr, m_isDragging);
+
     m_renderTarget->BeginDraw();
     m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
     m_renderTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
@@ -985,10 +995,16 @@ void RecordingIndicator::render() {
                                   static_cast<float>(INDICATOR_HEIGHT));
     const D2D1_RECT_F panelRect = D2D1::RectF(padX, padTop, padX + size.width, padTop + size.height);
 
-    // 与 F1 截图工具栏同源的预乘透明双层光学扩散柔和投影 + 微晶光感玻璃底板（彻底告别 SetWindowRgn 硬裁锯齿）
-    FloatingGlassBar::drawGlassPanel(
-        m_renderTarget.Get(), panelRect,
-        static_cast<float>(INDICATOR_CORNER_RADIUS), isDark, 1.0f);
+    // 与 F1 截图工具栏同源的预乘透明双层光学扩散柔和投影 + 真毛玻璃折射底板
+    {
+        const auto backdropCtx = m_backdropCache.makeContext(
+            m_d2dFactory.Get(), D2D1::Point2F(padX, padTop), size);
+        const FloatingGlassBar::ScopedGlassBackdrop backdropScope(
+            backdropCtx.blurredBitmap ? &backdropCtx : nullptr);
+        FloatingGlassBar::drawGlassPanel(
+            m_renderTarget.Get(), panelRect,
+            static_cast<float>(INDICATOR_CORNER_RADIUS), isDark, 1.0f);
+    }
 
     // 将后续内部控件坐标原点平移至逻辑面板左上角，保持全部按钮与文字 1:1 零误差对齐
     m_renderTarget->SetTransform(
@@ -1692,6 +1708,7 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                     self->render();
                 }
             } else if (wasDragging) {
+                self->m_backdropCache.reset();
                 self->render();
             }
             return 0;

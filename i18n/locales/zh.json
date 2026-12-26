@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "超大贴图自动适配屏幕",
-    "pinAutoFitOversizedDesc": "剪贴板或本地图片原图超出当前屏幕工作区时，自动按 85% 比例缩放展示（区域截图原地贴图仍保持 1:1，底层原图 100% 无损）"
+    "pinAutoFitOversizedDesc": "剪贴板或本地图片原图超出当前屏幕工作区时，自动按 85% 比例缩放展示（区域截图原地贴图仍保持 1:1，底层原图 100% 无损）",
+    "groupAnnotationReedit": "标注与二次编辑",
+    "keepEditableLayersTitle": "保留已标注截图的可编辑图层",
+    "keepEditableLayersDesc": "关闭后不再本地留存未打码原图，隐私更稳妥（开启时最多保留 100 份 / 120 MB，剪贴板删除时自动联动清理）",
+    "reannotateClipboardPolicyTitle": "重复编辑同一底图时的剪贴板记录",
+    "reannotateClipboardPolicyDesc": "二次编辑同一张截图并写入剪贴板时，选择追加为新历史版本或原位覆盖同底图旧记录",
+    "reannotateClipboardAppend": "追加为新记录（默认）",
+    "reannotateClipboardReplaceBase": "按底图覆盖仅留最新",
+    "editableLayersCacheLabel": "本地图层缓存",
+    "editableLayersCacheSummary": "当前已缓存 {{count}} 份 · 占用 {{size}}（上限 100 份 / 120 MB）",
+    "editableLayersCacheEmpty": "当前暂无本地图层缓存（上限 100 份 / 120 MB）",
+    "clearEditableLayersBtn": "清理图层缓存",
+    "clearEditableLayersDone": "已清理 {{count}} 份可编辑图层缓存，释放 {{size}}",
+    "clearEditableLayersNone": "当前没有可清理的本地图层缓存"
   },
   "history": {
     "title": "截图历史",

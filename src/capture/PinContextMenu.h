@@ -16,6 +16,7 @@
 #define TOOLS3000_CAPTURE_PINCONTEXTMENU_H
 
 #include "capture/PinContextMenuModel.h"
+#include "capture/FloatingGlassBar.h"
 
 #include <windows.h>
 #include <d2d1.h>
@@ -114,6 +115,7 @@ private:
         HGDIOBJ oldBmp = nullptr;
         int dibW = 0;
         int dibH = 0;
+        FloatingGlassBar::BackdropCache backdropCache;
 
         void releaseSurface() noexcept;
     };

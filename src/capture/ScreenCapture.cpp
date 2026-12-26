@@ -10,6 +10,7 @@
 #include "capture/ScreenCapture.h"
 #include "capture/CaptureFilenameTemplate.h"
 #include "capture/MarkupEngine.h"
+#include "capture/MarkupSidecarStore.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/WatermarkRenderer.h"
@@ -563,6 +564,8 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
         }
 
         // 复制到剪贴板：仅在显式复制 (Copy) 或用户开启了 copyToClipboard 时写入，绝不在关闭开关或快捷键 OCR 时污染剪贴板
+        const bool replaceSameBase =
+            !completion.baseGroupKey.empty() && MarkupSidecarStore::isReplaceBaseClipboardPolicy();
         bool copiedOk = false;
         bool scheduledRetry = false;
         if (decision.shouldCopyToClipboard && !deliverableImage.empty()) {
@@ -570,7 +573,9 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
             int padX = (deliverableImage.cols > region.width && region.width > 0) ? (deliverableImage.cols - region.width) / 2 : 0;
             int padY = (deliverableImage.rows > region.height && region.height > 0) ? (deliverableImage.rows - region.height) / 2 : 0;
             const std::vector<uint8_t>* preEncoded = sharedPngBytes.empty() ? nullptr : &sharedPngBytes;
-            copiedOk = copyToClipboard(deliverableImage, widePath, &region, padX, padY, preEncoded);
+            copiedOk = copyToClipboard(
+                deliverableImage, widePath, &region, padX, padY, preEncoded,
+                completion.baseGroupKey, replaceSameBase);
             // 剪贴板写入完成（无论成功或准备重试）后立即隐藏遮罩并归还焦点，绝不让自动落盘拖慢用户 Ctrl+V！
             if (completion.onReadyToHideOverlay) {
                 completion.onReadyToHideOverlay();
@@ -590,13 +595,15 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                     scheduledRetry = true;
                     scheduleClipboardCopyRetry(
                         deliverableImage, widePath, &region, padX, padY, sharedPngBytes,
-                        decision.shouldRecordHistory, /*emitSuccessToast=*/true);
+                        decision.shouldRecordHistory, /*emitSuccessToast=*/true,
+                        completion.baseGroupKey, replaceSameBase);
                 }
             } else if (!copiedOk) {
                 scheduledRetry = true;
                 scheduleClipboardCopyRetry(
                     deliverableImage, widePath, &region, padX, padY, sharedPngBytes,
-                    decision.shouldRecordHistory, /*emitSuccessToast=*/false);
+                    decision.shouldRecordHistory, /*emitSuccessToast=*/false,
+                    completion.baseGroupKey, replaceSameBase);
             }
         }
         (void)scheduledRetry;
@@ -607,6 +614,18 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
 
         if (wantsSave && !saveBeforeClipboard) {
             performDiskSave();
+        }
+
+        // 单一水印导出事实源：使用与剪贴板/磁盘完全一致的同一份 deliverableImage 作为 Sidecar Hash Key
+        if (needsExportWatermark &&
+            !deliverableImage.empty() &&
+            !completion.sidecarCleanBase.empty() &&
+            (!completion.sidecarElements.empty() || replaceSameBase)) {
+            (void)MarkupSidecarStore::saveSidecarAndPruneIfReplaceBase(
+                deliverableImage,
+                completion.sidecarCleanBase,
+                completion.sidecarElements,
+                replaceSameBase);
         }
         if (isQuickSave) {
             if (result.filePath.empty()) {
@@ -1662,8 +1681,12 @@ bool ScreenCapture::copyToClipboard(const cv::Mat& image,
                                     const CaptureRegion* sourceRegion,
                                     int padX,
                                     int padY,
-                                    const std::vector<uint8_t>* preEncodedPng) {
-    return ClipboardUtils::copyImageToClipboard(image, filePath, nullptr, sourceRegion, padX, padY, preEncodedPng);
+                                    const std::vector<uint8_t>* preEncodedPng,
+                                    const std::string& replaceBaseGroupKey,
+                                    bool replaceSameGroup) {
+    return ClipboardUtils::copyImageToClipboard(
+        image, filePath, nullptr, sourceRegion, padX, padY, preEncodedPng,
+        std::nullopt, replaceBaseGroupKey, replaceSameGroup);
 }
 
 void ScreenCapture::scheduleClipboardCopyRetry(const cv::Mat& image,
@@ -1673,7 +1696,9 @@ void ScreenCapture::scheduleClipboardCopyRetry(const cv::Mat& image,
                                                int padY,
                                                std::vector<uint8_t> preEncodedPng,
                                                bool recordedHistory,
-                                               bool emitSuccessToast) {
+                                               bool emitSuccessToast,
+                                               const std::string& replaceBaseGroupKey,
+                                               bool replaceSameGroup) {
     if (image.empty()) return;
     const uint64_t retryGen = m_clipboardRetryGen.fetch_add(1, std::memory_order_acq_rel) + 1;
     const DWORD baselineSeq = GetClipboardSequenceNumber();
@@ -1686,7 +1711,8 @@ void ScreenCapture::scheduleClipboardCopyRetry(const cv::Mat& image,
     m_clipboardRetryWorker.startChained(
         [this, retryGen, baselineSeq,
          imgCopy = std::move(imgCopy), filePath, regionCopy, padX, padY,
-         preEncodedPng = std::move(preEncodedPng), recordedHistory, emitSuccessToast](std::stop_token st) mutable {
+         preEncodedPng = std::move(preEncodedPng), recordedHistory, emitSuccessToast,
+         replaceBaseGroupKey, replaceSameGroup](std::stop_token st) mutable {
             static constexpr int kRetryDelaysMs[3] = {120, 300, 600};
             bool copied = false;
             bool superseded = false;
@@ -1711,7 +1737,9 @@ void ScreenCapture::scheduleClipboardCopyRetry(const cv::Mat& image,
                 }
                 const CaptureRegion* pReg = regionCopy.has_value() ? &(*regionCopy) : nullptr;
                 const std::vector<uint8_t>* pPng = preEncodedPng.empty() ? nullptr : &preEncodedPng;
-                if (ClipboardUtils::copyImageToClipboard(imgCopy, filePath, nullptr, pReg, padX, padY, pPng)) {
+                if (ClipboardUtils::copyImageToClipboard(
+                        imgCopy, filePath, nullptr, pReg, padX, padY, pPng,
+                        std::nullopt, replaceBaseGroupKey, replaceSameGroup)) {
                     copied = true;
                     break;
                 }

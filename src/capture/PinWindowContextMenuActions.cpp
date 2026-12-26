@@ -177,7 +177,14 @@ void executePinContextMenuCommand(PinWindow* self, HWND hwnd, const PinMenuComma
             break;
         case PinMenuAction::SaveImage:
             if (hwnd && IsWindow(hwnd)) {
-                savePinnedImage(hwnd, self->activeDisplayImage(), self->noteUtf8());
+                const cv::Mat display = self->activeDisplayImage();
+                const auto& cleanBase = self->cleanBaseImage();
+                const auto& elems = self->markupElements();
+                const bool canSidecar = !self->isGrayscale() && !self->isInverted() && !cleanBase.empty() &&
+                    !elems.empty() && cleanBase.cols == display.cols && cleanBase.rows == display.rows;
+                savePinnedImage(hwnd, display, self->noteUtf8(),
+                                canSidecar ? &cleanBase : nullptr,
+                                canSidecar ? &elems : nullptr);
             }
             break;
         case PinMenuAction::ResetScale: self->resetScale(); break;

@@ -126,6 +126,7 @@ pub struct ClipboardEntry {
     pub rtf_rel_path: String,  // 相对 blobs/ 的富文本 RTF 文件（惰性按需读取）
     pub note: String,          // 用户自定义备注（仅用于展示、检索提权与图片保存命名，绝不混入粘贴原载荷）
     pub deleted_at_ms: i64,    // 0 表示活跃历史，> 0 表示进入回收站时的 Unix 毫秒时间戳
+    pub source_group_key: String, // 可选同底图分组键（纯净底图像素 SHA-256），供原位覆盖同源再标注图片
     // 预计算小写检索索引，避免每次按键搜索重复分配转换
     pub search_blob_lower: String,
 }
@@ -229,6 +230,10 @@ impl ClipboardEntry {
         out.push_str(&self.copy_count.to_string());
         out.push_str(",\"deletedAtMs\":");
         out.push_str(&self.deleted_at_ms.to_string());
+        if !self.source_group_key.is_empty() {
+            out.push_str(",\"sourceGroupKey\":");
+            push_json_str(&self.source_group_key, &mut out);
+        }
         out.push('}');
         out
     }

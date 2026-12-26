@@ -25,6 +25,7 @@
 #endif
 
 #include "capture/CaptureVectorIcons.h"
+#include "capture/FloatingGlassBar.h"
 
 #include <windows.h>
 #include <d2d1.h>
@@ -206,6 +207,7 @@ private:
     float m_lastAccentR = -1.0f;
     float m_lastAccentG = -1.0f;
     float m_lastAccentB = -1.0f;
+    std::string m_lastSurfaceMaterial;
     int m_hoveredIndex = -1;
     int m_pressedIndex = -1;
     POINT m_pressLocalPt{0, 0};
@@ -230,6 +232,7 @@ private:
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_dcTarget;
+    FloatingGlassBar::BackdropCache m_backdropCache;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_labelFmt;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_centerFmt;

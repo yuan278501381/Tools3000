@@ -565,6 +565,34 @@ impl SettingsAppView {
                                                     ),
                                             )
                                     })),
+                            )
+                            .child(
+                                // 实时展示当前选中材质的底层光学特性（复用 16 语种单一事实源词典，一眼明辨「采桌面壁纸」vs「透背后窗口」）
+                                h_dir()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .pt(px(1.0))
+                                    .child(
+                                        lucide_svg("sparkles", 12.0)
+                                            .flex_shrink_0()
+                                            .text_color(pal.accent_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_start_dir()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(
+                                                crate::theme_bridge::find_material_spec(
+                                                    self.surface_material,
+                                                )
+                                                .localized_desc(),
+                                            ),
+                                    ),
                             ),
                     )
                     .child(flat_divider(pal))

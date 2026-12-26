@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "Auto-Fit Oversized Pins to Screen",
-    "pinAutoFitOversizedDesc": "Automatically scale oversized clipboard or local file images to fit 85% of the current monitor work area (in-place region captures stay 1:1; full-resolution source remains lossless)"
+    "pinAutoFitOversizedDesc": "Automatically scale oversized clipboard or local file images to fit 85% of the current monitor work area (in-place region captures stay 1:1; full-resolution source remains lossless)",
+    "groupAnnotationReedit": "Annotation & Re-Editing",
+    "keepEditableLayersTitle": "Keep Editable Annotation Layers",
+    "keepEditableLayersDesc": "Turn off to stop keeping unredacted originals locally (when on, caches up to 100 items / 120 MB and auto-clears on clipboard delete)",
+    "reannotateClipboardPolicyTitle": "Clipboard Entry on Re-Annotating Same Image",
+    "reannotateClipboardPolicyDesc": "Choose whether re-annotating the same screenshot appends a new clipboard entry or updates the existing one in place",
+    "reannotateClipboardAppend": "Append as New Entry (Default)",
+    "reannotateClipboardReplaceBase": "Replace Latest by Base Image",
+    "editableLayersCacheLabel": "Local Layer Cache",
+    "editableLayersCacheSummary": "{{count}} cached · {{size}} used (limit 100 items / 120 MB)",
+    "editableLayersCacheEmpty": "No local layer cache stored (limit 100 items / 120 MB)",
+    "clearEditableLayersBtn": "Clear Layer Cache",
+    "clearEditableLayersDone": "Cleared {{count}} editable layer cache item(s), freed {{size}}",
+    "clearEditableLayersNone": "No local editable layer cache to clear"
   },
   "history": {
     "title": "Capture History",

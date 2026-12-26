@@ -430,9 +430,12 @@ pub fn card_shadows(dark: bool) -> Vec<BoxShadow> {
     }
 }
 
-/// 材质色板感知的正文卡片轻盈空气阴影（读取 `GpuiPalette::card_shadow_warm_tint`，护眼暖纸自动带微暖茶影）
+/// 材质色板感知的正文卡片轻盈空气阴影：
+/// - 护眼暖纸自动带微暖茶影；
+/// - Win11 半透玻璃材质（尤其是磨砂亚克力 / 深层云母）额外叠加 1px 顶部内高光描边（Glass Specular Rim），
+///   令半透卡片与透光底槽形成清晰立体的物理景深而不显脏糊。
 pub fn card_shadows_for_palette(pal: GpuiPalette) -> Vec<BoxShadow> {
-    if pal.dark {
+    let mut shadows = if pal.dark {
         vec![BoxShadow {
             color: pal.card_shadow_warm_tint,
             offset: point(px(0.0), px(1.0)),
@@ -462,7 +465,27 @@ pub fn card_shadows_for_palette(pal: GpuiPalette) -> Vec<BoxShadow> {
                 inset: false,
             },
         ]
+    };
+
+    if pal.translucent_active {
+        let rim_alpha = match (pal.dark, pal.material) {
+            (true, crate::theme_bridge::SurfaceMaterial::Acrylic) => 0.11,
+            (true, crate::theme_bridge::SurfaceMaterial::MicaAlt) => 0.08,
+            (true, _) => 0.055,
+            (false, crate::theme_bridge::SurfaceMaterial::Acrylic) => 0.68,
+            (false, crate::theme_bridge::SurfaceMaterial::MicaAlt) => 0.56,
+            (false, _) => 0.42,
+        };
+        shadows.push(BoxShadow {
+            color: hsla(0.0, 0.0, 1.0, rim_alpha),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
+        });
     }
+
+    shadows
 }
 
 /// 数据驱动材质缩略预览条（标准尺寸 26px，零材质枚举硬编码；新增材质仅需在 `theme_bridge::MATERIAL_PRESETS` 注册）

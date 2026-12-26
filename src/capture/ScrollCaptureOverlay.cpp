@@ -442,6 +442,7 @@ void ScrollCaptureOverlay::handleControlTargetDeviceLost() noexcept {
     m_ctrlIconDefault.Reset();
     m_ctrlIconHover.Reset();
     m_ctrlDisabledBrush.Reset();
+    m_controlBackdropCache.reset();
     tools3000::core::gpu::trimD2DRenderTargetResources(m_controlRenderTarget.Get());
     m_controlRenderTarget.Reset();
     m_controlBarDirty = true;
@@ -498,11 +499,13 @@ void ScrollCaptureOverlay::handleLoupeTargetDeviceLost() noexcept {
 }
 
 void ScrollCaptureOverlay::handlePopoverTargetDeviceLost() noexcept {
+    m_popoverBackdropCache.reset();
     tools3000::core::gpu::trimD2DRenderTargetResources(m_popoverRenderTarget.Get());
     m_popoverRenderTarget.Reset();
 }
 
 void ScrollCaptureOverlay::handleTooltipTargetDeviceLost() noexcept {
+    m_tooltipBackdropCache.reset();
     tools3000::core::gpu::trimD2DRenderTargetResources(m_tooltipRenderTarget.Get());
     m_tooltipRenderTarget.Reset();
 }
@@ -541,6 +544,9 @@ void ScrollCaptureOverlay::hide() {
         DestroyWindow(m_dockHwnd);
         m_dockHwnd = nullptr;
     }
+    m_controlBackdropCache.reset();
+    m_popoverBackdropCache.reset();
+    m_tooltipBackdropCache.reset();
     if (m_controlHwnd) {
         if (GetCapture() == m_controlHwnd) ReleaseCapture();
         DestroyWindow(m_controlHwnd);
@@ -994,6 +1000,9 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
         hide();
     }
     if (!initialize()) return;
+    m_controlBackdropCache.reset();
+    m_popoverBackdropCache.reset();
+    m_tooltipBackdropCache.reset();
     if (m_controlHwnd) {
         m_controlCaptureExcluded = tools3000::core::WinUtils::applyCaptureExclusionIfSafe(m_controlHwnd, true);
     }
@@ -1078,6 +1087,7 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
     }
 
     updateControlPlacement(nullptr);
+    renderControlBar(true);
 
     ShowWindow(m_hwnd, SW_SHOWNA);
     ShowWindow(m_controlHwnd, SW_SHOWNA);
@@ -1088,7 +1098,6 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
 
     SetTimer(m_hwnd, 1, 33, nullptr);
     render();
-    renderControlBar(true);
 }
 
 bool ScrollCaptureOverlay::isPointInDockWindow(POINT screenPt) const noexcept {

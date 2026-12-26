@@ -914,6 +914,7 @@ void CaptureOverlay::startEditPinnedMarkup(
         realCancel();
         return;
     }
+    m_renderer.updateBlurredBackdropForScreenRect(overlayBounds);
 
     const bool isZh = tools3000::core::isUiLanguageChinese();
     m_state.loupeToastMessage = tools3000::core::trWCstrFor(
@@ -2027,9 +2028,13 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         } else if (m_state.cornerRadius > 0.5f && !cropped.empty()) {
             cropped = applyRoundedCorners(cropped, m_state.cornerRadius);
         }
-        if (bakedDecorations && m_editPinnedMarkupCallback) {
-            cleanBaseDelivered = cropped.clone();
-            updatedElements.clear();
+        if (bakedDecorations) {
+            sidecarCleanBase.release();
+            sidecarElements.clear();
+            if (m_editPinnedMarkupCallback) {
+                cleanBaseDelivered = cropped.clone();
+                updatedElements.clear();
+            }
         }
     }
 
@@ -2186,18 +2191,24 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         }
         const bool standalonePinRequest = editSidecarStandalone && completion.action == CaptureCompletionAction::Pin;
         if (!editPinnedCb && !editPinnedMarkupCb && !editLongCb && !standalonePinRequest) {
+            if (!sidecarCleanBase.empty()) {
+                bool unusedReplace = false;
+                completion.baseGroupKey = MarkupSidecarStore::resolveBaseGroupKey(sidecarCleanBase, sidecarElements, unusedReplace);
+                completion.sidecarCleanBase = sidecarCleanBase;
+                completion.sidecarElements = sidecarElements;
+            }
             if (cb) cb(region, cropped, completion);
         }
         // 幂等兜底：无论交付回调走了哪条分支，确保覆盖层与焦点必已释放
         releaseVisualAndFocus();
-        if (!cropped.empty() && !sidecarElements.empty() && !sidecarCleanBase.empty()) {
-            const cv::Mat watermarkedKey = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(cropped);
-            MarkupSidecarStore::saveSidecar(watermarkedKey.empty() ? cropped : watermarkedKey, sidecarCleanBase, sidecarElements);
-        }
         if (standalonePinRequest && !cropped.empty()) {
             if (tools3000::core::ConfigManager::instance().get<bool>("/capture/copyToClipboard", true)) {
-                const cv::Mat clipImg = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(cropped);
-                (void)ScreenCapture::instance().copyToClipboard(clipImg.empty() ? cropped : clipImg);
+                const cv::Mat exported = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(cropped);
+                const cv::Mat& clipImg = exported.empty() ? cropped : exported;
+                bool replaceSameBase = false;
+                const std::string baseKey = MarkupSidecarStore::resolveBaseGroupKey(sidecarCleanBase, sidecarElements, replaceSameBase);
+                (void)ScreenCapture::instance().copyToClipboard(clipImg, L"", nullptr, 0, 0, nullptr, baseKey, replaceSameBase);
+                (void)MarkupSidecarStore::saveSidecarAndPruneIfReplaceBase(clipImg, sidecarCleanBase, sidecarElements, replaceSameBase);
             }
             const int padX = (cropped.cols > region.width && region.width > 0) ? (cropped.cols - region.width) / 2 : 0;
             const int padY = (cropped.rows > region.height && region.height > 0) ? (cropped.rows - region.height) / 2 : 0;
@@ -2211,35 +2222,44 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         if (editPinnedMarkupCb && !cropped.empty()) {
             editPinnedMarkupCb(true, cleanBaseDelivered, cropped, std::move(updatedElements));
         }
-        if ((editPinnedCb || editPinnedMarkupCb) && !cropped.empty() &&
-            completion.action == CaptureCompletionAction::Copy) {
-            const bool copied = ScreenCapture::instance().copyToClipboard(cropped);
-            const bool isZh = tools3000::core::isUiLanguageChinese();
-            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                copied
-                    ? (tools3000::core::trWCstrFor(isZh, L"已复制编辑后的贴图到剪贴板", L"Copied edited pin to clipboard"))
-                    : (tools3000::core::trWCstrFor(isZh, L"复制到剪贴板失败", L"Failed to copy to clipboard"))});
-        } else if ((editPinnedCb || editPinnedMarkupCb) && !cropped.empty() &&
-            (completion.action == CaptureCompletionAction::QuickSave ||
-             (completion.action == CaptureCompletionAction::SaveAs && !completion.filePath.empty()))) {
+        if ((editPinnedCb || editPinnedMarkupCb) && !cropped.empty()) {
             auto& cfg = tools3000::core::ConfigManager::instance();
-            const std::string fmtStr = cfg.get<std::string>("/capture/format", "png");
-            ImageFormat cfgFmt = ImageFormat::PNG;
-            if (fmtStr == "jpg" || fmtStr == "jpeg") cfgFmt = ImageFormat::JPEG;
-            else if (fmtStr == "webp") cfgFmt = ImageFormat::WebP;
-            else if (fmtStr == "bmp") cfgFmt = ImageFormat::BMP;
-            const int cfgQuality = std::clamp(cfg.get<int>("/capture/quality", 90), 1, 100);
-            const bool isExplicitSave =
+            const bool wantCopy = (completion.action == CaptureCompletionAction::Copy) ||
+                (completion.action == CaptureCompletionAction::Default && cfg.get<bool>("/capture/copyToClipboard", true));
+            const bool wantSave = (completion.action == CaptureCompletionAction::QuickSave) ||
                 (completion.action == CaptureCompletionAction::SaveAs && !completion.filePath.empty());
-            const ImageFormat targetFmt = isExplicitSave ? completion.format : cfgFmt;
-            const std::string targetPath = isExplicitSave ? completion.filePath : std::string{};
-            const std::string savedPath = ScreenCapture::instance().saveCapturedImage(
-                cropped, targetFmt, cfgQuality, targetPath, true);
-            const bool isZh = tools3000::core::isUiLanguageChinese();
-            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                savedPath.empty()
-                    ? (tools3000::core::trWCstrFor(isZh, L"截图保存失败", L"Failed to save screenshot"))
-                    : (tools3000::core::trWCstrFor(isZh, L"截图已保存", L"Screenshot saved"))});
+            if (wantCopy || wantSave) {
+                const cv::Mat wmOut = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(cropped);
+                const cv::Mat& exported = wmOut.empty() ? cropped : wmOut;
+                bool replaceSameBase = false;
+                const std::string baseKey = MarkupSidecarStore::resolveBaseGroupKey(sidecarCleanBase, sidecarElements, replaceSameBase);
+                if (wantCopy) {
+                    const bool copied = ScreenCapture::instance().copyToClipboard(exported, L"", nullptr, 0, 0, nullptr, baseKey, replaceSameBase);
+                    if (completion.action == CaptureCompletionAction::Copy) {
+                        const bool isZh = tools3000::core::isUiLanguageChinese();
+                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                            copied ? tools3000::core::trWCstrFor(isZh, L"已复制编辑后的贴图到剪贴板", L"Copied edited pin to clipboard")
+                                   : tools3000::core::trWCstrFor(isZh, L"复制到剪贴板失败", L"Failed to copy to clipboard")});
+                    }
+                }
+                if (wantSave) {
+                    const std::string fmtStr = cfg.get<std::string>("/capture/format", "png");
+                    ImageFormat cfgFmt = ImageFormat::PNG;
+                    if (fmtStr == "jpg" || fmtStr == "jpeg") cfgFmt = ImageFormat::JPEG;
+                    else if (fmtStr == "webp") cfgFmt = ImageFormat::WebP;
+                    else if (fmtStr == "bmp") cfgFmt = ImageFormat::BMP;
+                    const int cfgQuality = std::clamp(cfg.get<int>("/capture/quality", 90), 1, 100);
+                    const bool isExplicitSave = (completion.action == CaptureCompletionAction::SaveAs && !completion.filePath.empty());
+                    const std::string savedPath = ScreenCapture::instance().saveCapturedImage(
+                        exported, isExplicitSave ? completion.format : cfgFmt, cfgQuality,
+                        isExplicitSave ? completion.filePath : std::string{}, /*applyGlobalWatermark=*/false);
+                    const bool isZh = tools3000::core::isUiLanguageChinese();
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                        savedPath.empty() ? tools3000::core::trWCstrFor(isZh, L"截图保存失败", L"Failed to save screenshot")
+                                          : tools3000::core::trWCstrFor(isZh, L"截图已保存", L"Screenshot saved")});
+                }
+                (void)MarkupSidecarStore::saveSidecarAndPruneIfReplaceBase(exported, sidecarCleanBase, sidecarElements, replaceSameBase);
+            }
         }
         if (editLongCb) {
             ScrollFinishAction finishAct = ScrollFinishAction::Confirm;

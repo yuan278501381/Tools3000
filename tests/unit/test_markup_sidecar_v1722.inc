@@ -608,3 +608,188 @@ TEST(MarkupSidecarV1722Test, ModelessCanvasExpandCachedAlphaWorldAlignedBrushAnd
     EXPECT_EQ(elems[0].startPt, cv::Point(65, 50));
     EXPECT_EQ(elems[0].endPt, cv::Point(115, 85));
 }
+
+TEST(MarkupSidecarV1722Test, PrivacyToggleStatsClearDeleteAndBaseHashPrune) {
+    using namespace tools3000::capture;
+
+    ScopedSidecarTestDir scope(L"privacy_prune_delete");
+    const auto cfgDir = scope.dir / L"_cfg";
+    std::error_code cfgEc;
+    std::filesystem::create_directories(cfgDir, cfgEc);
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    cfg.initialize(cfgDir);
+    const bool prevKeep = cfg.get<bool>("/capture/keepEditableLayers", true);
+    const std::string prevPolicy = cfg.get<std::string>("/capture/reannotateClipboardPolicy", "append");
+    struct RestoreKeepGuard {
+        bool prev;
+        std::string policy;
+        ~RestoreKeepGuard() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            c.set<bool>("/capture/keepEditableLayers", prev);
+            c.set<std::string>("/capture/reannotateClipboardPolicy", policy);
+        }
+    } keepGuard{prevKeep, prevPolicy};
+
+    const cv::Mat baseA = makeTestGradientBgr(100, 72, 13);
+    const cv::Mat baseB = makeTestGradientBgr(100, 72, 77);
+
+    auto makeVersion = [](const cv::Mat& base, int rectRight, cv::Mat& outRendered, std::vector<MarkupElement>& outElems) {
+        MarkupEngine eng;
+        eng.setBaseImage(base);
+        eng.drawRectangle({6, 6}, {rectRight, 54}, MarkupColor::Red(), 3.0f);
+        outRendered = eng.getCompositeImage(false, false);
+        outElems = eng.exportElements();
+    };
+
+    cv::Mat renA1, renA2, renB1;
+    std::vector<MarkupElement> elemsA1, elemsA2, elemsB1;
+    makeVersion(baseA, 50, renA1, elemsA1);
+    makeVersion(baseA, 82, renA2, elemsA2);
+    makeVersion(baseB, 64, renB1, elemsB1);
+
+    // 1. 隐私开关关闭时拒绝落盘，目录内零文件写入
+    ASSERT_TRUE(cfg.set<bool>("/capture/keepEditableLayers", false));
+    EXPECT_FALSE(MarkupSidecarStore::isEnabled());
+    EXPECT_FALSE(MarkupSidecarStore::saveSidecar(renA1, baseA, elemsA1));
+    EXPECT_FALSE(MarkupSidecarStore::hasSidecarForMat(renA1));
+    const auto emptyStats = MarkupSidecarStore::getStorageStats();
+    EXPECT_EQ(emptyStats.entryCount, 0u);
+    EXPECT_EQ(emptyStats.totalBytes, 0u);
+
+    // 验证剪贴板版本策略读取与归一化
+    ASSERT_TRUE(cfg.set<std::string>("/capture/reannotateClipboardPolicy", "replace_base"));
+    EXPECT_TRUE(MarkupSidecarStore::isReplaceBaseClipboardPolicy());
+    ASSERT_TRUE(cfg.set<std::string>("/capture/reannotateClipboardPolicy", "append"));
+    EXPECT_FALSE(MarkupSidecarStore::isReplaceBaseClipboardPolicy());
+
+    // 2. 开启后正常落盘并持久化 baseHash，统计精确反映 3 份缓存
+    ASSERT_TRUE(cfg.set<bool>("/capture/keepEditableLayers", true));
+    EXPECT_TRUE(MarkupSidecarStore::isEnabled());
+    std::string hashA1, baseHashA1, hashA2, baseHashA2, hashB1, baseHashB1;
+    ASSERT_TRUE(MarkupSidecarStore::saveSidecar(renA1, baseA, elemsA1, &hashA1, &baseHashA1));
+    ASSERT_TRUE(MarkupSidecarStore::saveSidecar(renA2, baseA, elemsA2, &hashA2, &baseHashA2));
+    ASSERT_TRUE(MarkupSidecarStore::saveSidecar(renB1, baseB, elemsB1, &hashB1, &baseHashB1));
+    EXPECT_EQ(baseHashA1.size(), 64u);
+    EXPECT_EQ(baseHashA1, baseHashA2);
+    EXPECT_NE(baseHashA1, baseHashB1);
+    EXPECT_NE(hashA1, hashA2);
+
+    // 验证磁盘 JSON 内确实写入了 baseHash
+    {
+        const auto jsonPath = scope.dir / (std::wstring(hashA1.begin(), hashA1.end()) + L".t3kmark.json");
+        std::ifstream ifs(jsonPath, std::ios::binary);
+        ASSERT_TRUE(ifs.good());
+        const auto parsed = nlohmann::json::parse(ifs, nullptr, false);
+        ASSERT_FALSE(parsed.is_discarded());
+        EXPECT_EQ(parsed.value("baseHash", std::string{}), baseHashA1);
+    }
+
+    const auto stats3 = MarkupSidecarStore::getStorageStats();
+    EXPECT_EQ(stats3.entryCount, 3u);
+    EXPECT_GT(stats3.totalBytes, 0u);
+
+    // 3. pruneOtherSidecarsForBaseHash 只删同底图旧版 A1，保留新版 A2 与不同底图 B1
+    EXPECT_EQ(MarkupSidecarStore::pruneOtherSidecarsForBaseHash(baseHashA2, hashA2), 1u);
+    EXPECT_FALSE(MarkupSidecarStore::hasSidecarForMat(renA1));
+    EXPECT_TRUE(MarkupSidecarStore::hasSidecarForMat(renA2));
+    EXPECT_TRUE(MarkupSidecarStore::hasSidecarForMat(renB1));
+    EXPECT_EQ(MarkupSidecarStore::getStorageStats().entryCount, 2u);
+
+    // 4. deleteSidecarForImageFile 精准物理删除 A2，保留 B1
+    const auto imgA2Path = scope.dir / L"clip_delete_A2.png";
+    std::vector<uint8_t> pngA2;
+    ASSERT_TRUE(cv::imencode(".png", renA2, pngA2, {cv::IMWRITE_PNG_COMPRESSION, 6}));
+    {
+        std::ofstream ofs(imgA2Path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.good());
+        ofs.write(reinterpret_cast<const char*>(pngA2.data()), static_cast<std::streamsize>(pngA2.size()));
+    }
+    EXPECT_TRUE(MarkupSidecarStore::deleteSidecarForImageFile(imgA2Path));
+    EXPECT_FALSE(MarkupSidecarStore::hasSidecarForMat(renA2));
+    EXPECT_TRUE(MarkupSidecarStore::hasSidecarForMat(renB1));
+
+    // 5. deleteSidecarForPngBytes 精准物理删除 B1（模拟硬盘 blob 先被 GC 后的字节级联动删除）
+    std::vector<uint8_t> pngB1;
+    ASSERT_TRUE(cv::imencode(".png", renB1, pngB1, {cv::IMWRITE_PNG_COMPRESSION, 9}));
+    EXPECT_TRUE(MarkupSidecarStore::deleteSidecarForPngBytes(pngB1));
+    EXPECT_FALSE(MarkupSidecarStore::hasSidecarForMat(renB1));
+    EXPECT_EQ(MarkupSidecarStore::getStorageStats().entryCount, 0u);
+
+    // 6. clearAllSidecars 一键物理清空全部 Sidecar 并返回真实清理量
+    ASSERT_TRUE(MarkupSidecarStore::saveSidecar(renA1, baseA, elemsA1));
+    ASSERT_TRUE(MarkupSidecarStore::saveSidecar(renB1, baseB, elemsB1));
+    const auto beforeClear = MarkupSidecarStore::getStorageStats();
+    EXPECT_EQ(beforeClear.entryCount, 2u);
+    const auto cleared = MarkupSidecarStore::clearAllSidecars();
+    EXPECT_EQ(cleared.entryCount, 2u);
+    EXPECT_EQ(cleared.totalBytes, beforeClear.totalBytes);
+    EXPECT_EQ(MarkupSidecarStore::getStorageStats().entryCount, 0u);
+    EXPECT_EQ(MarkupSidecarStore::getStorageStats().totalBytes, 0u);
+
+    // 7. 异步删除队列联动清理验证（覆盖 preloadedPngBytes 路径与优雅停机 join）
+    ASSERT_TRUE(MarkupSidecarStore::saveSidecar(renB1, baseB, elemsB1));
+    ASSERT_TRUE(MarkupSidecarStore::hasSidecarForMat(renB1));
+    MarkupSidecarStore::enqueueAsyncDeleteForImages({}, {pngB1});
+    for (int i = 0; i < 60 && MarkupSidecarStore::hasSidecarForMat(renB1); ++i) {
+        Sleep(25);
+    }
+    EXPECT_FALSE(MarkupSidecarStore::hasSidecarForMat(renB1));
+    MarkupSidecarStore::shutdownAsyncDeleteWorker();
+}
+
+TEST(MarkupSidecarV1722Test, WatermarkedExportRestoresCleanWatermarkFreePinAndEditableLayers) {
+    using namespace tools3000::capture;
+
+    ScopedSidecarTestDir scope(L"watermarked_pin_restore");
+    const auto cfgDir = scope.dir / L"_cfg";
+    std::error_code cfgEc;
+    std::filesystem::create_directories(cfgDir, cfgEc);
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    cfg.initialize(cfgDir);
+    const bool prevKeep = cfg.get<bool>("/capture/keepEditableLayers", true);
+    ASSERT_TRUE(cfg.set<bool>("/capture/keepEditableLayers", true));
+    struct RestoreGuard {
+        bool prev;
+        ~RestoreGuard() {
+            tools3000::core::ConfigManager::instance().set<bool>("/capture/keepEditableLayers", prev);
+        }
+    } guard{prevKeep};
+
+    const cv::Mat cleanBase = makeTestGradientBgr(160, 120, 41);
+    MarkupEngine eng;
+    eng.setBaseImage(cleanBase);
+    eng.drawRectangle({12, 14}, {110, 86}, MarkupColor::Red(), 3.0f);
+    eng.drawArrow({24, 28}, {132, 92}, MarkupColor::Blue(), 4.0f);
+    const cv::Mat cleanAnnotated = eng.getCompositeImage(false, false);
+    const auto origElems = eng.exportElements();
+
+    // 模拟单一水印出口在右下角压印明显水印像素，生成与剪贴板/磁盘完全一致的 exportedImage
+    cv::Mat watermarkedExport = cleanAnnotated.clone();
+    cv::rectangle(watermarkedExport, cv::Rect(116, 94, 40, 22), cv::Scalar(255, 255, 255), cv::FILLED);
+    ASSERT_NE(
+        MarkupSidecarStore::computeImagePixelHashHex(watermarkedExport),
+        MarkupSidecarStore::computeImagePixelHashHex(cleanAnnotated));
+
+    // 以带水印导出图作为 Hash Key 存入 Sidecar
+    ASSERT_TRUE(MarkupSidecarStore::saveSidecar(watermarkedExport, cleanBase, origElems));
+
+    // F3 贴图从剪贴板拿到带水印导出图，调用 restoreCleanPinFromSidecar 还原无水印干净图与矢量图层
+    cv::Mat restoredCleanRendered;
+    cv::Mat restoredCleanBase;
+    std::vector<MarkupElement> restoredElems;
+    ASSERT_TRUE(MarkupSidecarStore::restoreCleanPinFromSidecar(
+        watermarkedExport, restoredCleanRendered, restoredCleanBase, restoredElems));
+
+    EXPECT_EQ(
+        MarkupSidecarStore::computeImagePixelHashHex(restoredCleanBase),
+        MarkupSidecarStore::computeImagePixelHashHex(cleanBase));
+    EXPECT_EQ(
+        MarkupSidecarStore::computeImagePixelHashHex(restoredCleanRendered),
+        MarkupSidecarStore::computeImagePixelHashHex(cleanAnnotated));
+    EXPECT_NE(
+        MarkupSidecarStore::computeImagePixelHashHex(restoredCleanRendered),
+        MarkupSidecarStore::computeImagePixelHashHex(watermarkedExport));
+    ASSERT_EQ(restoredElems.size(), origElems.size());
+    EXPECT_EQ(restoredElems[0].tool, MarkupTool::Rectangle);
+    EXPECT_EQ(restoredElems[1].tool, MarkupTool::Arrow);
+}

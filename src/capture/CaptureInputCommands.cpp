@@ -33,6 +33,7 @@
 #include "capture/CaptureHoverMenuPolicy.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/MarkupSidecarStore.h"
 #include "capture/MarkupArrowGeometry.h"
 #include "capture/MarkupCurvedText.h"
 #include "capture/CaptureMarkupPreferences.h"
@@ -2074,7 +2075,8 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
             const bool cfgSaveToFile =
                 tools3000::core::ConfigManager::instance().get<bool>("/capture/saveToFile", true);
 
-            // 若用户开启「自动复制到剪贴板」，优先写入剪贴板并复用单次极速 PNG 字节流给历史记录，避免二次编码卡顿
+            // 若用户开启「自动复制到剪贴板」，优先写入剪贴板并复用单次极速 PNG 字节流给历史记录，避免二次编码卡顿；
+            // 同时以这同一份水印导出图保存矢量 Sidecar 并按策略透传底图分组键。
             std::vector<uint8_t> pinSharedPng;
             if (cfgCopyToClipboard) {
                 const cv::Mat clipboardCopy = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(cropped);
@@ -2082,14 +2084,23 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     cv::imencode(".png", clipboardCopy, pinSharedPng, {cv::IMWRITE_PNG_COMPRESSION, 1});
                 }
                 const std::vector<uint8_t>* preEncoded = pinSharedPng.empty() ? nullptr : &pinSharedPng;
-                const bool pinCopiedOk =
-                    ClipboardUtils::copyImageToClipboard(clipboardCopy, L"", nullptr, &reg, padX, padY, preEncoded);
+                bool replaceSameBase = false;
+                const std::string baseKey =
+                    MarkupSidecarStore::resolveBaseGroupKey(cleanBase, initialElements, replaceSameBase);
+                const bool pinCopiedOk = ClipboardUtils::copyImageToClipboard(
+                    clipboardCopy, L"", nullptr, &reg, padX, padY, preEncoded,
+                    std::nullopt, baseKey, replaceSameBase);
                 if (!pinCopiedOk) {
                     LOG_WARN("CaptureInputCommands: pin auto-copy to clipboard failed; scheduling background retry");
                     ScreenCapture::instance().scheduleClipboardCopyRetry(
                         clipboardCopy, L"", &reg, padX, padY, pinSharedPng,
                         /*recordedHistory=*/(cfgCopyToClipboard || cfgSaveToFile),
-                        /*emitSuccessToast=*/false);
+                        /*emitSuccessToast=*/false,
+                        baseKey, replaceSameBase);
+                }
+                if (!clipboardCopy.empty() && !initialElements.empty() && !cleanBase.empty()) {
+                    (void)MarkupSidecarStore::saveSidecarAndPruneIfReplaceBase(
+                        clipboardCopy, cleanBase, initialElements, replaceSameBase);
                 }
                 if (clipboardCopy.data != cropped.data) {
                     pinSharedPng.clear();

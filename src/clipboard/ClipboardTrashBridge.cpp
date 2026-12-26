@@ -5,10 +5,12 @@
 #include "clipboard/ClipboardManager.h"
 #include "clipboard/ClipboardRustFfi.h"
 #include "core/config/ConfigManager.h"
+#include "core/events/EventBus.h"
 #include "core/logger/Logger.h"
 #include "core/stats/StatsManager.h"
 
 #include <algorithm>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -45,7 +47,110 @@ std::vector<uint64_t> parseTrashedIdsArray(const std::string& rawJson, uint32_t&
     return ids;
 }
 
+constexpr size_t kMaxPreloadDeletedImageBytes = 32u * 1024u * 1024u;
+constexpr size_t kMaxPreloadTotalDeletedImageBytes = 96u * 1024u * 1024u;
+
+std::vector<std::string> parseStringArrayJson(const std::string& rawJson) {
+    std::vector<std::string> out;
+    if (rawJson.empty()) return out;
+    try {
+        const auto parsed = nlohmann::json::parse(rawJson);
+        if (!parsed.is_array()) return out;
+        out.reserve(parsed.size());
+        for (const auto& v : parsed) {
+            if (v.is_string()) {
+                const auto s = v.get<std::string>();
+                if (!s.empty()) out.push_back(s);
+            }
+        }
+    } catch (...) {
+    }
+    return out;
+}
+
+bool readPngBytesBounded(const std::filesystem::path& path,
+                         std::vector<uint8_t>& outBytes,
+                         size_t remainingBudget) {
+    outBytes.clear();
+    if (path.empty() || remainingBudget == 0) return false;
+    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+    if (!ifs) return false;
+    const std::streamoff sz = ifs.tellg();
+    if (sz <= 0) return false;
+    const size_t uSize = static_cast<size_t>(sz);
+    if (uSize > kMaxPreloadDeletedImageBytes || uSize > remainingBudget) return false;
+    outBytes.resize(uSize);
+    ifs.seekg(0, std::ios::beg);
+    return static_cast<bool>(ifs.read(reinterpret_cast<char*>(outBytes.data()), sz));
+}
+
 }  // namespace
+
+ClipboardManager::PendingDeletedImagesSnapshot
+ClipboardManager::capturePendingDeletedImagesForIds(
+    const std::vector<uint64_t>& ids,
+    bool skipPinned,
+    bool fromTrash) const {
+    PendingDeletedImagesSnapshot snap{};
+    const std::string raw = consumeRustTrashJson(t3k_clip_collect_image_files_for_delete_json(
+        ids.empty() ? nullptr : ids.data(),
+        static_cast<uint32_t>(ids.size()),
+        skipPinned ? 1 : 0,
+        fromTrash ? 1 : 0));
+    const auto relNames = parseStringArrayJson(raw);
+    if (relNames.empty()) return snap;
+
+    const bool willGcImmediately = fromTrash || (getSettings().trashRetentionDays == 0);
+    size_t preloadBudget = kMaxPreloadTotalDeletedImageBytes;
+    snap.imagePaths.reserve(relNames.size());
+    for (const auto& rel : relNames) {
+        const auto absPath = resolveSafeBlobFile(rel);
+        if (absPath.empty()) continue;
+        snap.imagePaths.push_back(absPath);
+        if (willGcImmediately) {
+            std::vector<uint8_t> bytes;
+            if (readPngBytesBounded(absPath, bytes, preloadBudget) && !bytes.empty()) {
+                preloadBudget -= bytes.size();
+                snap.preloadedPngBytes.push_back(std::move(bytes));
+            }
+        }
+    }
+    return snap;
+}
+
+ClipboardManager::PendingDeletedImagesSnapshot
+ClipboardManager::capturePendingDeletedImagesForClear(bool keepPinned) const {
+    PendingDeletedImagesSnapshot snap{};
+    const std::string raw = consumeRustTrashJson(
+        t3k_clip_collect_image_files_for_clear_json(keepPinned ? 1 : 0));
+    const auto relNames = parseStringArrayJson(raw);
+    if (relNames.empty()) return snap;
+
+    const bool willGcImmediately = (getSettings().trashRetentionDays == 0);
+    size_t preloadBudget = kMaxPreloadTotalDeletedImageBytes;
+    snap.imagePaths.reserve(relNames.size());
+    for (const auto& rel : relNames) {
+        const auto absPath = resolveSafeBlobFile(rel);
+        if (absPath.empty()) continue;
+        snap.imagePaths.push_back(absPath);
+        if (willGcImmediately) {
+            std::vector<uint8_t> bytes;
+            if (readPngBytesBounded(absPath, bytes, preloadBudget) && !bytes.empty()) {
+                preloadBudget -= bytes.size();
+                snap.preloadedPngBytes.push_back(std::move(bytes));
+            }
+        }
+    }
+    return snap;
+}
+
+void ClipboardManager::publishDeletedImagesEvent(PendingDeletedImagesSnapshot&& snap) const {
+    if (snap.empty()) return;
+    tools3000::core::ClipboardImagesDeletedEvent ev{};
+    ev.imagePaths = std::move(snap.imagePaths);
+    ev.preloadedPngBytes = std::move(snap.preloadedPngBytes);
+    tools3000::core::EventBus::instance().publish(ev);
+}
 
 void ClipboardManager::syncTrashSettingsOnLoad(ClipboardSettings& loaded) const {
     auto& cfg = tools3000::core::ConfigManager::instance();
@@ -140,9 +245,11 @@ uint32_t ClipboardManager::purgeTrashItems(const std::vector<uint64_t>& ids) {
     if (!m_initialized.load(std::memory_order_acquire) || ids.empty() || !waitForStoreReady()) {
         return 0;
     }
+    auto deletedImgs = capturePendingDeletedImagesForIds(ids, /*skipPinned=*/false, /*fromTrash=*/true);
     const uint32_t purged = t3k_clip_purge_trash_items(
         ids.data(), static_cast<uint32_t>(ids.size()));
     if (purged > 0) {
+        publishDeletedImagesEvent(std::move(deletedImgs));
         LOG_INFO("ClipboardManager: permanently purged {} items from trash", purged);
         notifyChanged({{"trashPurged", purged}});
     }
@@ -153,8 +260,10 @@ uint32_t ClipboardManager::emptyTrash() {
     if (!m_initialized.load(std::memory_order_acquire) || !waitForStoreReady()) {
         return 0;
     }
+    auto deletedImgs = capturePendingDeletedImagesForIds({}, /*skipPinned=*/false, /*fromTrash=*/true);
     const uint32_t purged = t3k_clip_empty_trash();
     if (purged > 0) {
+        publishDeletedImagesEvent(std::move(deletedImgs));
         LOG_INFO("ClipboardManager: emptied trash ({} items purged)", purged);
         notifyChanged({{"trashEmptied", purged}});
     }
@@ -172,11 +281,13 @@ std::vector<uint64_t> ClipboardManager::deleteItemsReturningTrashedIds(
     if (!m_initialized.load(std::memory_order_acquire) || ids.empty() || !waitForStoreReady()) {
         return {};
     }
+    auto deletedImgs = capturePendingDeletedImagesForIds(ids, skipPinned, /*fromTrash=*/false);
     const std::string raw = consumeRustTrashJson(t3k_clip_delete_items_batch_with_ids_json(
         ids.data(), static_cast<uint32_t>(ids.size()), skipPinned ? 1 : 0));
     uint32_t removed = 0;
     auto trashedIds = parseTrashedIdsArray(raw, removed);
     if (removed > 0) {
+        publishDeletedImagesEvent(std::move(deletedImgs));
         notifyChanged({{"batchDeleted", removed}, {"trashedCount", trashedIds.size()}});
     }
     return trashedIds;
@@ -186,10 +297,14 @@ std::vector<uint64_t> ClipboardManager::clearHistoryReturningTrashedIds(bool kee
     if (!m_initialized.load(std::memory_order_acquire) || !waitForStoreReady()) {
         return {};
     }
+    auto deletedImgs = capturePendingDeletedImagesForClear(keepPinned);
     const std::string raw = consumeRustTrashJson(
         t3k_clip_clear_history_with_ids_json(keepPinned ? 1 : 0));
     uint32_t removed = 0;
     auto trashedIds = parseTrashedIdsArray(raw, removed);
+    if (removed > 0) {
+        publishDeletedImagesEvent(std::move(deletedImgs));
+    }
     notifyChanged({{"cleared", true}, {"removed", removed}, {"trashedCount", trashedIds.size()}});
     return trashedIds;
 }

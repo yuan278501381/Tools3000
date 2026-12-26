@@ -264,6 +264,8 @@ void PinNoteCaptionWindow::renderEntry(Entry& entry, const RECT* floatingBarAvoi
 
     entry.panelScreenRect = placed.panelScreenRect;
     entry.shadowPadPx = shadowPad;
+    const bool winWasVisible = (IsWindowVisible(entry.hwnd) != FALSE);
+    const RECT prevWinScreenRect = entry.windowScreenRect;
     const int winW = panelW + shadowPad * 2;
     const int winH = panelH + shadowPad * 2;
     const int winX = placed.panelScreenRect.left - shadowPad;
@@ -294,12 +296,26 @@ void PinNoteCaptionWindow::renderEntry(Entry& entry, const RECT* floatingBarAvoi
     const RECT bindRc{0, 0, winW, winH};
     if (SUCCEEDED(m_dcTarget->BindDC(memDc, &bindRc))) {
         const auto pal = FloatingGlassBar::resolveThemePalette(entry.isDark);
+        entry.surfaceMaterial = tools3000::core::ConfigManager::instance()
+            .get<std::string>("/general/surfaceMaterial", "mica");
         const D2D1_RECT_F panelRc = D2D1::RectF(
             static_cast<float>(shadowPad),
             static_cast<float>(shadowPad),
             static_cast<float>(shadowPad + panelW),
             static_cast<float>(shadowPad + panelH));
         const float radius = static_cast<float>(panelH) * 0.5f;
+
+        (void)entry.backdropCache.ensureForScreenRect(
+            m_dcTarget.Get(),
+            entry.panelScreenRect,
+            winWasVisible,
+            winWasVisible ? &prevWinScreenRect : nullptr);
+        const auto backdropCtx = entry.backdropCache.makeContext(
+            m_d2dFactory.Get(),
+            D2D1::Point2F(panelRc.left, panelRc.top),
+            D2D1::SizeF(static_cast<float>(panelW), static_cast<float>(panelH)));
+        const FloatingGlassBar::ScopedGlassBackdrop backdropScope(
+            backdropCtx.blurredBitmap ? &backdropCtx : nullptr);
 
         m_dcTarget->BeginDraw();
         m_dcTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
@@ -389,11 +405,14 @@ void PinNoteCaptionWindow::showOrUpdate(const PinNoteCaptionRequest& req) {
         entry.pinScreenRect.top == req.pinScreenRect.top &&
         entry.pinScreenRect.right == req.pinScreenRect.right &&
         entry.pinScreenRect.bottom == req.pinScreenRect.bottom;
+    const std::string curMaterial = tools3000::core::ConfigManager::instance()
+        .get<std::string>("/general/surfaceMaterial", "mica");
     const bool sameVisual =
         entry.visible &&
         sameRect &&
         entry.noteUtf8 == req.noteUtf8 &&
         entry.isDark == req.isDarkTheme &&
+        entry.surfaceMaterial == curMaterial &&
         std::abs(entry.dpiScale - clampedScale) <= 0.005f;
 
     entry.onClickEdit = req.onClickEdit;
@@ -450,6 +469,7 @@ void PinNoteCaptionWindow::hideIfOwnedBy(HWND ownerHwnd) noexcept {
     entry.visible = false;
     entry.hovered = false;
     entry.trackingMouse = false;
+    entry.backdropCache.reset();
     if (entry.hwnd && IsWindow(entry.hwnd)) {
         ShowWindow(entry.hwnd, SW_HIDE);
     }
@@ -458,6 +478,7 @@ void PinNoteCaptionWindow::hideIfOwnedBy(HWND ownerHwnd) noexcept {
 void PinNoteCaptionWindow::removeOwner(HWND ownerHwnd) noexcept {
     auto it = m_entries.find(ownerHwnd);
     if (it == m_entries.end()) return;
+    it->second.backdropCache.reset();
     if (it->second.hwnd) {
         m_hwndToOwner.erase(it->second.hwnd);
         if (IsWindow(it->second.hwnd)) {
@@ -472,6 +493,7 @@ void PinNoteCaptionWindow::hideAll() noexcept {
         entry.visible = false;
         entry.hovered = false;
         entry.trackingMouse = false;
+        entry.backdropCache.reset();
         if (entry.hwnd && IsWindow(entry.hwnd)) {
             ShowWindow(entry.hwnd, SW_HIDE);
         }
@@ -480,6 +502,7 @@ void PinNoteCaptionWindow::hideAll() noexcept {
 
 void PinNoteCaptionWindow::shutdown() noexcept {
     for (auto& [owner, entry] : m_entries) {
+        entry.backdropCache.reset();
         if (entry.hwnd && IsWindow(entry.hwnd)) {
             DestroyWindow(entry.hwnd);
         }

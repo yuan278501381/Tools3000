@@ -1661,62 +1661,35 @@ void CaptureRenderer::drawTiledRegion(const std::vector<BitmapTile>& tiles,
 
 void CaptureRenderer::rebuildBlurredBackdropBitmap(const cv::Mat& bgra) {
     m_blurredBackdropBitmap.Reset();
-    if (!m_renderTarget || bgra.empty() || bgra.cols < 4 || bgra.rows < 4 || bgra.channels() != 4) {
+    if (!m_renderTarget) {
         return;
     }
-
-    // 降采样至长边 <= 1280px（4K 仅 ~3.5MB 显存）再做精准轻磨砂分离高斯模糊
-    // （等效原图 ~5~6.5px 细腻光学毛玻璃，彻底告别 120px 过度模糊把桌面图标抹成均匀灰雾）
-    // 并叠加 1.22x 线性亮度混合色彩饱和度提振 (Vibrancy)，耗时 ~1ms，使浅色毛玻璃透光灵动不死白。
-    constexpr int kMaxBackdropDim = 1280;
-    const int longEdge = (std::max)(bgra.cols, bgra.rows);
-    const double ratio = (longEdge > kMaxBackdropDim)
-        ? (static_cast<double>(kMaxBackdropDim) / static_cast<double>(longEdge))
-        : 1.0;
-    const int dstW = (std::max)(32, static_cast<int>(std::lround(bgra.cols * ratio)));
-    const int dstH = (std::max)(32, static_cast<int>(std::lround(bgra.rows * ratio)));
-
-    cv::Mat small;
-    if (dstW != bgra.cols || dstH != bgra.rows) {
-        cv::resize(bgra, small, cv::Size(dstW, dstH), 0, 0, cv::INTER_AREA);
-    } else {
-        small = bgra;
+    const cv::Mat blurred = FloatingGlassBar::buildBlurredVibrancyBackdrop(bgra);
+    if (blurred.empty()) {
+        return;
     }
+    (void)FloatingGlassBar::createBackdropBitmap(
+        m_renderTarget.Get(), blurred, m_blurredBackdropBitmap.ReleaseAndGetAddressOf());
+}
 
-    cv::Mat blurred;
-    const double sigma = std::clamp(static_cast<double>((std::max)(dstW, dstH)) * 0.0017, 1.3, 2.2);
-    cv::GaussianBlur(small, blurred, cv::Size(0, 0), sigma, sigma, cv::BORDER_REPLICATE);
-    if (!blurred.isContinuous()) {
-        blurred = blurred.clone();
+void CaptureRenderer::updateBlurredBackdropForScreenRect(const RECT& screenRect) {
+    m_blurredBackdropBitmap.Reset();
+    if (!m_renderTarget) {
+        return;
     }
-
-    constexpr float kVibrancy = 1.22f;
-    for (int y = 0; y < blurred.rows; ++y) {
-        uint8_t* p = blurred.ptr<uint8_t>(y);
-        for (int x = 0; x < blurred.cols; ++x, p += 4) {
-            const float b = static_cast<float>(p[0]);
-            const float g = static_cast<float>(p[1]);
-            const float r = static_cast<float>(p[2]);
-            const float luma = 0.0722f * b + 0.7152f * g + 0.2126f * r;
-            p[0] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (b - luma) * kVibrancy + 0.5f), 0, 255));
-            p[1] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (g - luma) * kVibrancy + 0.5f), 0, 255));
-            p[2] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (r - luma) * kVibrancy + 0.5f), 0, 255));
-        }
+    const cv::Mat captured = FloatingGlassBar::captureScreenRectBgra(screenRect);
+    if (captured.empty()) {
+        return;
     }
-
-    const auto props = D2D1::BitmapProperties(
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
-    m_renderTarget->CreateBitmap(
-        D2D1::SizeU(static_cast<UINT32>(blurred.cols), static_cast<UINT32>(blurred.rows)),
-        blurred.data,
-        static_cast<UINT32>(blurred.step[0]),
-        props,
-        m_blurredBackdropBitmap.GetAddressOf());
+    rebuildBlurredBackdropBitmap(captured);
+    invalidate(false);
 }
 
 bool CaptureRenderer::updateScreenBitmap(const cv::Mat& image) {
     m_screenBitmap.Reset();
-    m_blurredBackdropBitmap.Reset();
+    if (!m_useLayeredDcTarget && !m_transparentComposition) {
+        m_blurredBackdropBitmap.Reset();
+    }
     m_checkerTileBrush.Reset();
     m_checkerTileBitmap.Reset();
     m_checkerTileValid = false;

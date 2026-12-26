@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "超大貼圖自動適配螢幕",
-    "pinAutoFitOversizedDesc": "剪貼簿或本機圖片原圖超出目前螢幕工作區時，自動按 85% 比例縮放顯示（區域截圖原地貼圖仍維持 1:1，底層原圖 100% 無損）"
+    "pinAutoFitOversizedDesc": "剪貼簿或本機圖片原圖超出目前螢幕工作區時，自動按 85% 比例縮放顯示（區域截圖原地貼圖仍維持 1:1，底層原圖 100% 無損）",
+    "groupAnnotationReedit": "標註與二次編輯",
+    "keepEditableLayersTitle": "保留已標註截圖的可編輯圖層",
+    "keepEditableLayersDesc": "關閉後不再於本機留存未打碼原圖，隱私更穩妥（開啟時最多保留 100 份 / 120 MB，剪貼簿刪除時自動聯動清理）",
+    "reannotateClipboardPolicyTitle": "重複編輯同一底圖時的剪貼簿記錄",
+    "reannotateClipboardPolicyDesc": "二次編輯同一張截圖並寫入剪貼簿時，選擇追加為新歷史版本或原地覆蓋同底圖舊記錄",
+    "reannotateClipboardAppend": "追加為新記錄（預設）",
+    "reannotateClipboardReplaceBase": "按底圖覆蓋僅留最新",
+    "editableLayersCacheLabel": "本機圖層快取",
+    "editableLayersCacheSummary": "目前已快取 {{count}} 份 · 佔用 {{size}}（上限 100 份 / 120 MB）",
+    "editableLayersCacheEmpty": "目前尚無本機圖層快取（上限 100 份 / 120 MB）",
+    "clearEditableLayersBtn": "清理圖層快取",
+    "clearEditableLayersDone": "已清理 {{count}} 份可編輯圖層快取，釋放 {{size}}",
+    "clearEditableLayersNone": "目前沒有可清理的本機圖層快取"
   },
   "history": {
     "title": "擷圖歷史",

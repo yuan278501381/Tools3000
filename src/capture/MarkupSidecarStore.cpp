@@ -9,6 +9,8 @@
 #include "capture/MarkupSidecarStore.h"
 
 #include "common/AtomicFile.h"
+#include "core/config/ConfigManager.h"
+#include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
 
@@ -22,9 +24,12 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -41,6 +46,51 @@ std::mutex g_sidecarMutex;
 std::filesystem::path g_testStorageDirOverride;
 size_t g_testMaxEntriesOverride = 0;
 uint64_t g_testMaxBytesOverride = 0;
+
+struct SidecarDeleteJob {
+    std::vector<std::filesystem::path> imagePaths;
+    std::vector<std::vector<uint8_t>> preloadedPngBytes;
+};
+
+std::mutex g_deleteWorkerMutex;
+std::condition_variable_any g_deleteWorkerCv;
+std::deque<SidecarDeleteJob> g_deleteQueue;
+std::jthread g_deleteWorker;
+bool g_deleteWorkerShuttingDown = false;
+
+void runSidecarDeleteWorkerLoop(std::stop_token st) {
+    for (;;) {
+        SidecarDeleteJob job;
+        {
+            std::unique_lock<std::mutex> lock(g_deleteWorkerMutex);
+            g_deleteWorkerCv.wait(lock, st, []() { return !g_deleteQueue.empty(); });
+            if (g_deleteQueue.empty()) {
+                if (st.stop_requested()) {
+                    return;
+                }
+                continue;
+            }
+            job = std::move(g_deleteQueue.front());
+            g_deleteQueue.pop_front();
+        }
+
+        for (const auto& bytes : job.preloadedPngBytes) {
+            if (!bytes.empty()) {
+                (void)MarkupSidecarStore::deleteSidecarForPngBytes(bytes);
+            }
+        }
+        for (const auto& p : job.imagePaths) {
+            if (!p.empty()) {
+                (void)MarkupSidecarStore::deleteSidecarForImageFile(p);
+            }
+        }
+    }
+}
+
+bool endsWithWide(std::wstring_view str, std::wstring_view suffix) noexcept {
+    return str.size() > suffix.size() &&
+           str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
 
 struct BcryptAlgHandle {
     BCRYPT_ALG_HANDLE handle = nullptr;
@@ -602,22 +652,56 @@ bool MarkupSidecarStore::loadImageFileAsMat(const std::filesystem::path& imagePa
     }
 }
 
+bool MarkupSidecarStore::isEnabled() {
+    return tools3000::core::ConfigManager::instance().get<bool>("/capture/keepEditableLayers", true);
+}
+
+std::string MarkupSidecarStore::normalizeReannotateClipboardPolicy(std::string_view raw) {
+    size_t start = 0;
+    while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start]))) ++start;
+    size_t end = raw.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+    std::string lower(raw.substr(start, end - start));
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    if (lower == kReannotatePolicyReplaceBase) {
+        return kReannotatePolicyReplaceBase;
+    }
+    return kReannotatePolicyAppend;
+}
+
+std::string MarkupSidecarStore::configuredReannotateClipboardPolicy() {
+    return normalizeReannotateClipboardPolicy(
+        tools3000::core::ConfigManager::instance().get<std::string>(
+            "/capture/reannotateClipboardPolicy", "append"));
+}
+
+bool MarkupSidecarStore::isReplaceBaseClipboardPolicy() {
+    return configuredReannotateClipboardPolicy() == kReannotatePolicyReplaceBase;
+}
+
 nlohmann::json MarkupSidecarStore::serializeElementsToJson(const std::vector<MarkupElement>& elements,
                                                            int baseWidth,
-                                                           int baseHeight) {
+                                                           int baseHeight,
+                                                           const std::string& baseHash) {
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& elem : elements) {
         arr.push_back(serializeElement(elem));
     }
     const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    return nlohmann::json{
+    nlohmann::json doc{
         {"version", kSidecarSchemaVersion},
         {"baseWidth", baseWidth},
         {"baseHeight", baseHeight},
         {"updatedAtMs", nowMs},
         {"elements", std::move(arr)}
     };
+    if (isValidSha256Hex(baseHash)) {
+        doc["baseHash"] = baseHash;
+    }
+    return doc;
 }
 
 bool MarkupSidecarStore::deserializeElementsFromJson(const nlohmann::json& j,
@@ -698,7 +782,14 @@ bool MarkupSidecarStore::hasSidecarForImageFile(const std::filesystem::path& png
 
 bool MarkupSidecarStore::saveSidecar(const cv::Mat& renderedImage,
                                      const cv::Mat& cleanBaseImage,
-                                     const std::vector<MarkupElement>& elements) {
+                                     const std::vector<MarkupElement>& elements,
+                                     std::string* outRenderedHash,
+                                     std::string* outBaseHash) {
+    if (outRenderedHash) outRenderedHash->clear();
+    if (outBaseHash) outBaseHash->clear();
+    if (!isEnabled()) {
+        return false;
+    }
     if (renderedImage.empty() || cleanBaseImage.empty() || elements.empty()) {
         return false;
     }
@@ -707,6 +798,7 @@ bool MarkupSidecarStore::saveSidecar(const cv::Mat& renderedImage,
     if (!isValidSha256Hex(hashHex)) {
         return false;
     }
+    const std::string baseHashHex = computeImagePixelHashHex(cleanBaseImage);
 
     std::vector<uint8_t> pngBytes;
     try {
@@ -720,7 +812,8 @@ bool MarkupSidecarStore::saveSidecar(const cv::Mat& renderedImage,
         return false;
     }
 
-    const nlohmann::json doc = serializeElementsToJson(elements, cleanBaseImage.cols, cleanBaseImage.rows);
+    const nlohmann::json doc =
+        serializeElementsToJson(elements, cleanBaseImage.cols, cleanBaseImage.rows, baseHashHex);
     const std::string jsonStr = doc.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     if (jsonStr.empty()) {
         return false;
@@ -754,9 +847,319 @@ bool MarkupSidecarStore::saveSidecar(const cv::Mat& renderedImage,
     }
 
     enforceRetentionLimitsLocked(dir);
-    LOG_DEBUG("MarkupSidecarStore: saved sidecar hash={} elements={} base={}x{}",
-              hashHex.substr(0, 12), elements.size(), cleanBaseImage.cols, cleanBaseImage.rows);
+    if (outRenderedHash) *outRenderedHash = hashHex;
+    if (outBaseHash) *outBaseHash = baseHashHex;
+    LOG_DEBUG("MarkupSidecarStore: saved sidecar hash={} baseHash={} elements={} base={}x{}",
+              hashHex.substr(0, 12),
+              baseHashHex.size() >= 12 ? baseHashHex.substr(0, 12) : baseHashHex,
+              elements.size(), cleanBaseImage.cols, cleanBaseImage.rows);
     return true;
+}
+
+SidecarStorageStats MarkupSidecarStore::getStorageStats() {
+    SidecarStorageStats stats{};
+    std::lock_guard<std::mutex> lock(g_sidecarMutex);
+    const auto dir = resolveStorageDirectoryLocked();
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
+        return stats;
+    }
+
+    const std::wstring_view jsonSuffix(kJsonSuffix);
+    const std::wstring_view pngSuffix(kBasePngSuffix);
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        const std::wstring name = entry.path().filename().wstring();
+        const bool isJson = endsWithWide(name, jsonSuffix);
+        const bool isPng = !isJson && endsWithWide(name, pngSuffix);
+        if (!isJson && !isPng) continue;
+
+        std::error_code szEc;
+        const uint64_t fsz = entry.file_size(szEc);
+        if (!szEc) {
+            stats.totalBytes += fsz;
+        }
+        if (isJson) {
+            ++stats.entryCount;
+        }
+    }
+    return stats;
+}
+
+SidecarStorageStats MarkupSidecarStore::clearAllSidecars() {
+    SidecarStorageStats cleared{};
+    std::lock_guard<std::mutex> lock(g_sidecarMutex);
+    const auto dir = resolveStorageDirectoryLocked();
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
+        return cleared;
+    }
+
+    const std::wstring_view jsonSuffix(kJsonSuffix);
+    const std::wstring_view pngSuffix(kBasePngSuffix);
+    std::vector<std::filesystem::path> toRemove;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        const std::wstring name = entry.path().filename().wstring();
+        const bool isJson = endsWithWide(name, jsonSuffix);
+        const bool isPng = !isJson && endsWithWide(name, pngSuffix);
+        if (!isJson && !isPng) continue;
+
+        std::error_code szEc;
+        const uint64_t fsz = entry.file_size(szEc);
+        if (!szEc) {
+            cleared.totalBytes += fsz;
+        }
+        if (isJson) {
+            ++cleared.entryCount;
+        }
+        toRemove.push_back(entry.path());
+    }
+
+    for (const auto& p : toRemove) {
+        std::error_code rmEc;
+        std::filesystem::remove(p, rmEc);
+    }
+    LOG_INFO("MarkupSidecarStore: cleared all sidecars (entries={}, bytes={})",
+             cleared.entryCount, cleared.totalBytes);
+    return cleared;
+}
+
+bool MarkupSidecarStore::deleteSidecarByHashHex(const std::string& renderedHashHex) {
+    if (!isValidSha256Hex(renderedHashHex)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(g_sidecarMutex);
+    const auto dir = resolveStorageDirectoryLocked();
+    const std::wstring wHash(renderedHashHex.begin(), renderedHashHex.end());
+    const auto jsonPath = dir / (wHash + kJsonSuffix);
+    const auto pngPath = dir / (wHash + kBasePngSuffix);
+
+    std::error_code ec1;
+    std::error_code ec2;
+    const bool removedJson = std::filesystem::remove(jsonPath, ec1);
+    const bool removedPng = std::filesystem::remove(pngPath, ec2);
+    if (removedJson || removedPng) {
+        LOG_DEBUG("MarkupSidecarStore: deleted sidecar hash={}", renderedHashHex.substr(0, 12));
+        return true;
+    }
+    return false;
+}
+
+bool MarkupSidecarStore::deleteSidecarForMat(const cv::Mat& renderedImage) {
+    if (renderedImage.empty()) return false;
+    const std::string hashHex = computeImagePixelHashHex(renderedImage);
+    return deleteSidecarByHashHex(hashHex);
+}
+
+bool MarkupSidecarStore::deleteSidecarForImageFile(const std::filesystem::path& imagePath) {
+    if (imagePath.empty()) return false;
+    cv::Mat decoded;
+    if (!loadImageFileAsMat(imagePath, decoded) || decoded.empty()) {
+        return false;
+    }
+    return deleteSidecarForMat(decoded);
+}
+
+bool MarkupSidecarStore::deleteSidecarForPngBytes(const std::vector<uint8_t>& pngBytes) {
+    if (pngBytes.empty()) return false;
+    try {
+        cv::Mat decoded = cv::imdecode(pngBytes, cv::IMREAD_UNCHANGED);
+        if (decoded.empty() || decoded.cols <= 0 || decoded.rows <= 0) {
+            return false;
+        }
+        return deleteSidecarForMat(decoded);
+    } catch (const std::exception& ex) {
+        LOG_WARN("MarkupSidecarStore: failed to decode PNG bytes for deletion: {}", ex.what());
+        return false;
+    }
+}
+
+size_t MarkupSidecarStore::pruneOtherSidecarsForBaseHash(const std::string& baseHash,
+                                                         const std::string& keepRenderedHash) {
+    if (!isValidSha256Hex(baseHash)) {
+        return 0;
+    }
+
+    std::lock_guard<std::mutex> lock(g_sidecarMutex);
+    const auto dir = resolveStorageDirectoryLocked();
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
+        return 0;
+    }
+
+    const std::wstring_view jsonSuffix(kJsonSuffix);
+    const std::wstring pngSuffix(kBasePngSuffix);
+    const std::wstring keepW(keepRenderedHash.begin(), keepRenderedHash.end());
+    std::vector<std::wstring> stemsToDelete;
+
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        const std::wstring name = entry.path().filename().wstring();
+        if (!endsWithWide(name, jsonSuffix)) continue;
+        const std::wstring stem = name.substr(0, name.size() - jsonSuffix.size());
+        if (!keepW.empty() && stem == keepW) continue;
+
+        std::vector<uint8_t> raw;
+        if (!readFileBytes(entry.path(), raw) || raw.empty()) continue;
+        nlohmann::json doc = nlohmann::json::parse(raw.begin(), raw.end(), nullptr, false);
+        if (doc.is_discarded() || !doc.is_object()) continue;
+        if (doc.value("baseHash", std::string{}) == baseHash) {
+            stemsToDelete.push_back(stem);
+        }
+    }
+
+    size_t pruned = 0;
+    for (const auto& stem : stemsToDelete) {
+        std::error_code rmEc1;
+        std::error_code rmEc2;
+        const bool rmJson = std::filesystem::remove(dir / (stem + std::wstring(kJsonSuffix)), rmEc1);
+        const bool rmPng = std::filesystem::remove(dir / (stem + pngSuffix), rmEc2);
+        if (rmJson || rmPng) {
+            ++pruned;
+        }
+    }
+    if (pruned > 0) {
+        LOG_DEBUG("MarkupSidecarStore: pruned {} older sidecar(s) for baseHash={}",
+                  pruned, baseHash.substr(0, 12));
+    }
+    return pruned;
+}
+
+bool MarkupSidecarStore::restoreCleanPinFromSidecar(const cv::Mat& renderedImage,
+                                                    cv::Mat& outCleanRendered,
+                                                    cv::Mat& outCleanBase,
+                                                    std::vector<MarkupElement>& outElements) {
+    outCleanRendered.release();
+    outCleanBase.release();
+    outElements.clear();
+    if (renderedImage.empty()) {
+        return false;
+    }
+    if (!loadSidecarForMat(renderedImage, outCleanBase, outElements) ||
+        outCleanBase.empty() || outElements.empty()) {
+        outCleanBase.release();
+        outElements.clear();
+        return false;
+    }
+
+    MarkupEngine engine;
+    engine.setBaseImage(outCleanBase);
+    engine.importElements(outElements);
+    outCleanRendered = engine.getCompositeImage(false, false);
+    if (outCleanRendered.empty()) {
+        outCleanBase.release();
+        outElements.clear();
+        return false;
+    }
+    return true;
+}
+
+std::string MarkupSidecarStore::resolveBaseGroupKey(const cv::Mat& cleanBaseImage,
+                                                    const std::vector<MarkupElement>& /*elements*/,
+                                                    bool& outReplaceSameGroup) {
+    outReplaceSameGroup = false;
+    if (cleanBaseImage.empty()) {
+        return {};
+    }
+    const std::string baseHash = computeImagePixelHashHex(cleanBaseImage);
+    if (!isValidSha256Hex(baseHash)) {
+        return {};
+    }
+    outReplaceSameGroup = isReplaceBaseClipboardPolicy();
+    return baseHash;
+}
+
+bool MarkupSidecarStore::saveSidecarAndPruneIfReplaceBase(const cv::Mat& exportedImage,
+                                                          const cv::Mat& cleanBaseImage,
+                                                          const std::vector<MarkupElement>& elements,
+                                                          bool replaceSameBase) {
+    if (exportedImage.empty() || cleanBaseImage.empty()) {
+        return false;
+    }
+    if (elements.empty()) {
+        if (replaceSameBase) {
+            const std::string baseHash = computeImagePixelHashHex(cleanBaseImage);
+            if (isValidSha256Hex(baseHash)) {
+                (void)pruneOtherSidecarsForBaseHash(baseHash, {});
+            }
+        }
+        return false;
+    }
+    std::string renderedHash;
+    std::string baseHash;
+    if (!saveSidecar(exportedImage, cleanBaseImage, elements, &renderedHash, &baseHash)) {
+        return false;
+    }
+    if (replaceSameBase && !baseHash.empty() && !renderedHash.empty()) {
+        (void)pruneOtherSidecarsForBaseHash(baseHash, renderedHash);
+    }
+    return true;
+}
+
+void MarkupSidecarStore::registerEditableLayersRpcHandlers() {
+    auto& mb = tools3000::core::MessageBridge::instance();
+    mb.registerHandler("capture.getEditableLayersStats", [](const nlohmann::json&) -> nlohmann::json {
+        const auto st = MarkupSidecarStore::getStorageStats();
+        return {
+            {"success", true},
+            {"entryCount", st.entryCount},
+            {"totalBytes", st.totalBytes}
+        };
+    });
+    mb.registerHandler("capture.clearEditableLayers", [](const nlohmann::json&) -> nlohmann::json {
+        const auto cleared = MarkupSidecarStore::clearAllSidecars();
+        return {
+            {"success", true},
+            {"clearedCount", cleared.entryCount},
+            {"clearedBytes", cleared.totalBytes}
+        };
+    });
+    mb.markMethodAsync("capture.getEditableLayersStats");
+    mb.markMethodAsync("capture.clearEditableLayers");
+}
+
+void MarkupSidecarStore::enqueueAsyncDeleteForImages(std::vector<std::filesystem::path> imagePaths,
+                                                     std::vector<std::vector<uint8_t>> preloadedPngBytes) {
+    if (imagePaths.empty() && preloadedPngBytes.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_deleteWorkerMutex);
+    if (g_deleteWorkerShuttingDown) {
+        return;
+    }
+    if (!g_deleteWorker.joinable()) {
+        g_deleteWorker = std::jthread([](std::stop_token st) { runSidecarDeleteWorkerLoop(st); });
+    }
+    SidecarDeleteJob job{};
+    job.imagePaths = std::move(imagePaths);
+    job.preloadedPngBytes = std::move(preloadedPngBytes);
+    g_deleteQueue.push_back(std::move(job));
+    g_deleteWorkerCv.notify_one();
+}
+
+void MarkupSidecarStore::shutdownAsyncDeleteWorker() {
+    std::jthread workerToJoin;
+    {
+        std::lock_guard<std::mutex> lock(g_deleteWorkerMutex);
+        g_deleteWorkerShuttingDown = true;
+        g_deleteQueue.clear();
+        if (g_deleteWorker.joinable()) {
+            g_deleteWorker.request_stop();
+            workerToJoin = std::move(g_deleteWorker);
+        }
+        g_deleteWorkerCv.notify_all();
+    }
+    if (workerToJoin.joinable()) {
+        workerToJoin.join();
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_deleteWorkerMutex);
+        g_deleteWorkerShuttingDown = false;
+    }
 }
 
 bool MarkupSidecarStore::loadSidecarForMat(const cv::Mat& renderedImage,

@@ -18,6 +18,7 @@
 #include "core/i18n/UiI18n.h"
 #include "capture/PinWindowInternal.h"
 #include "capture/CaptureFilenameTemplate.h"
+#include "capture/MarkupSidecarStore.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/ScreenCapture.h"
 #include "capture/ClipboardUtils.h"
@@ -2182,13 +2183,32 @@ void PinWindow::cancelAllClickThrough() {
 
 // 将 cv::Mat 以标准底向上 CF_DIB 与 PNG 写入剪贴板（贴图外发复制出口自动按配置压印企业/品牌水印，不影响内存原图 OCR）
 namespace pin_detail {
-bool copyImageToClipboard(const cv::Mat& image, HWND ownerHwnd) {
+bool copyImageToClipboard(const cv::Mat& image,
+                          HWND ownerHwnd,
+                          const cv::Mat* cleanBaseImage,
+                          const std::vector<MarkupElement>* markupElements) {
     if (image.empty()) return false;
-    const cv::Mat exported = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(image);
-    return ClipboardUtils::copyImageToClipboard(exported, L"", ownerHwnd);
+    const cv::Mat wm = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(image);
+    const cv::Mat& exported = wm.empty() ? image : wm;
+    bool replaceSameBase = false;
+    std::string baseKey;
+    if (cleanBaseImage && !cleanBaseImage->empty() && markupElements && !markupElements->empty()) {
+        baseKey = MarkupSidecarStore::resolveBaseGroupKey(*cleanBaseImage, *markupElements, replaceSameBase);
+    }
+    const bool ok = ClipboardUtils::copyImageToClipboard(
+        exported, L"", ownerHwnd, nullptr, 0, 0, nullptr, std::nullopt, baseKey, replaceSameBase);
+    if (ok && !baseKey.empty()) {
+        (void)MarkupSidecarStore::saveSidecarAndPruneIfReplaceBase(
+            exported, *cleanBaseImage, *markupElements, replaceSameBase);
+    }
+    return ok;
 }
 
-bool savePinnedImage(HWND owner, const cv::Mat& image, std::string_view noteUtf8) {
+bool savePinnedImage(HWND owner,
+                     const cv::Mat& image,
+                     std::string_view noteUtf8,
+                     const cv::Mat* cleanBaseImage,
+                     const std::vector<MarkupElement>* markupElements) {
     if (image.empty()) return false;
     const bool zh = tools3000::core::isUiLanguageChinese();
 
@@ -2254,6 +2274,12 @@ bool savePinnedImage(HWND owner, const cv::Mat& image, std::string_view noteUtf8
         file.write(reinterpret_cast<const char*>(encoded.data()),
                    static_cast<std::streamsize>(encoded.size()));
         if (!file) throw std::runtime_error("write failed");
+        if (cleanBaseImage && !cleanBaseImage->empty() && markupElements && !markupElements->empty()) {
+            const cv::Mat& keyImg = exported.empty() ? image : exported;
+            (void)MarkupSidecarStore::saveSidecarAndPruneIfReplaceBase(
+                keyImg, *cleanBaseImage, *markupElements,
+                MarkupSidecarStore::isReplaceBaseClipboardPolicy());
+        }
         LOG_INFO("贴图已保存: {}", tools3000::core::WinUtils::wstringToUtf8(path.wstring()));
         tools3000::core::EventBus::instance().publish(
             tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(zh, L"贴图已保存", L"Pinned image saved")});
@@ -2580,8 +2606,20 @@ std::shared_ptr<PinWindow> PinWindow::createWithAutoFit(
             preferredRegion->y + preferredRegion->height / 2
         };
     }
+    cv::Mat restoredDisplay;
+    cv::Mat restoredCleanBase;
+    std::vector<MarkupElement> restoredElements;
+    bool restoredFromSidecar = false;
+    if (origin == PinSpawnOrigin::ClipboardImage ||
+        origin == PinSpawnOrigin::CaptureHistory ||
+        origin == PinSpawnOrigin::ImageFile) {
+        restoredFromSidecar = MarkupSidecarStore::restoreCleanPinFromSidecar(
+            image, restoredDisplay, restoredCleanBase, restoredElements);
+    }
+    const cv::Mat& effectiveImage = restoredFromSidecar ? restoredDisplay : image;
+
     const PinAutoFitResult fit = resolveAutoFitForMonitor(
-        image.cols, image.rows, &monitorRefPt, origin);
+        effectiveImage.cols, effectiveImage.rows, &monitorRefPt, origin);
     const CaptureRegion* effectiveRegion = fit.fitted ? nullptr : preferredRegion;
     const int effectivePadX = fit.fitted ? 0 : padX;
     const int effectivePadY = fit.fitted ? 0 : padY;
@@ -2600,15 +2638,19 @@ std::shared_ptr<PinWindow> PinWindow::createWithAutoFit(
             fit.targetWidth, fit.targetHeight, &cursorPt, effectiveRegion, effectivePadX, effectivePadY);
     }
     auto pin = create(
-        image, spawnPos.x, spawnPos.y,
+        effectiveImage, spawnPos.x, spawnPos.y,
         /*cardCornerRadius=*/0.0f, /*sourceText=*/{},
-        /*cleanBaseImage=*/{}, /*markupElements=*/{},
+        /*cleanBaseImage=*/restoredFromSidecar ? restoredCleanBase : cv::Mat{},
+        /*markupElements=*/restoredFromSidecar ? std::move(restoredElements) : std::vector<MarkupElement>{},
         /*autoStartLiveOcr=*/true, /*precomputedTextBlocks=*/{},
         fit.scale, activateOnShow);
+    if (pin && restoredFromSidecar) {
+        pin->m_sidecarSourceFingerprint = PinPasteCoordinator::computeContentFingerprint(image, {});
+    }
     if (pin && fit.fitted) {
         pin->showAutoFitHudBadge();
         LOG_INFO("PinWindow: auto-fitted oversized pin ({}x{} -> {}x{}, scale={:.3f})",
-                 image.cols, image.rows, fit.targetWidth, fit.targetHeight, fit.scale);
+                 effectiveImage.cols, effectiveImage.rows, fit.targetWidth, fit.targetHeight, fit.scale);
     }
     return pin;
 }
@@ -2980,6 +3022,9 @@ std::shared_ptr<PinWindow> PinWindow::pasteNextHistoryOrClipboard() {
             if (inst->m_contentFingerprint != 0ULL) {
                 activeFps.insert(inst->m_contentFingerprint);
             }
+            if (inst->m_sidecarSourceFingerprint != 0ULL) {
+                activeFps.insert(inst->m_sidecarSourceFingerprint);
+            }
             if (!inst->m_cleanBaseImage.empty()) {
                 const uint64_t baseFp = PinPasteCoordinator::computeContentFingerprint(
                     inst->m_cleanBaseImage, inst->m_pinnedSourceText);
@@ -3006,6 +3051,8 @@ std::shared_ptr<PinWindow> PinWindow::pasteNextHistoryOrClipboard() {
                 ? 0ULL
                 : PinPasteCoordinator::computeContentFingerprint(inst->m_cleanBaseImage, inst->m_pinnedSourceText);
             if (inst->m_contentFingerprint == d.candidate.contentFingerprint ||
+                (inst->m_sidecarSourceFingerprint != 0ULL &&
+                 inst->m_sidecarSourceFingerprint == d.candidate.contentFingerprint) ||
                 (baseFp != 0ULL && baseFp == d.candidate.contentFingerprint)) {
                 existingPin = inst;
                 break;
@@ -3052,25 +3099,38 @@ std::shared_ptr<PinWindow> PinWindow::pasteNextHistoryOrClipboard() {
         }
     }
 
+    cv::Mat restoredDisplay;
+    cv::Mat restoredCleanBase;
+    std::vector<MarkupElement> restoredElements;
+    const bool restoredFromSidecar = !d.candidate.isGeneratedCard && !d.candidate.image.empty() &&
+        MarkupSidecarStore::restoreCleanPinFromSidecar(
+            d.candidate.image, restoredDisplay, restoredCleanBase, restoredElements);
+    const cv::Mat& effectiveImg = restoredFromSidecar ? restoredDisplay : d.candidate.image;
+
     const PinSpawnOrigin origin = d.candidate.isGeneratedCard
         ? PinSpawnOrigin::TextCard
         : (d.candidate.isFromClipboard ? PinSpawnOrigin::ClipboardImage : PinSpawnOrigin::CaptureHistory);
     POINT cursorPt{};
     GetCursorPos(&cursorPt);
     const PinAutoFitResult fit = resolveAutoFitForMonitor(
-        d.candidate.image.cols, d.candidate.image.rows, &cursorPt, origin);
+        effectiveImg.cols, effectiveImg.rows, &cursorPt, origin);
     POINT finalSpawnPos = d.spawnPos;
     if (fit.fitted) {
         finalSpawnPos = calculateSmartSpawnPosition(fit.targetWidth, fit.targetHeight, &cursorPt);
     }
 
-    auto pin = create(d.candidate.image, finalSpawnPos.x, finalSpawnPos.y,
+    auto pin = create(effectiveImg, finalSpawnPos.x, finalSpawnPos.y,
                       d.candidate.cardCornerRadius, d.candidate.sourceText,
-                      {}, {}, true, std::move(preBlocks), fit.scale);
+                      restoredFromSidecar ? restoredCleanBase : cv::Mat{},
+                      restoredFromSidecar ? std::move(restoredElements) : std::vector<MarkupElement>{},
+                      true, std::move(preBlocks), fit.scale);
+    if (pin && restoredFromSidecar) {
+        pin->m_sidecarSourceFingerprint = d.candidate.contentFingerprint;
+    }
     if (pin && fit.fitted) {
         pin->showAutoFitHudBadge();
         LOG_INFO("PinWindow: auto-fitted pasted pin ({}x{} -> {}x{}, scale={:.3f})",
-                 d.candidate.image.cols, d.candidate.image.rows,
+                 effectiveImg.cols, effectiveImg.rows,
                  fit.targetWidth, fit.targetHeight, fit.scale);
     }
 

@@ -193,7 +193,9 @@ bool ClipboardUtils::copyImageToClipboard(const cv::Mat& image,
                                          int padX,
                                          int padY,
                                          const std::vector<uint8_t>* preEncodedPng,
-                                         std::optional<bool> includeDropFile) {
+                                         std::optional<bool> includeDropFile,
+                                         const std::string& replaceBaseGroupKey,
+                                         bool replaceSameGroup) {
     if (image.empty() || image.cols <= 0 || image.rows <= 0) {
         LOG_WARN("ClipboardUtils: image buffer is empty, aborting clipboard write");
         return false;
@@ -684,6 +686,8 @@ bool ClipboardUtils::copyImageToClipboard(const cv::Mat& image,
         bypassEv.height = static_cast<uint32_t>(image.rows);
         bypassEv.pngBytes = *activePngPtr;
         bypassEv.sourceApp = "Tools3000.exe";
+        bypassEv.replaceBaseGroupKey = replaceBaseGroupKey;
+        bypassEv.replaceSameGroup = replaceSameGroup;
         tools3000::core::EventBus::instance().publish(bypassEv);
     }
 

@@ -57,6 +57,7 @@ PinFloatingBarWindow::~PinFloatingBarWindow() {
 }
 
 void PinFloatingBarWindow::releaseSurface() noexcept {
+    m_backdropCache.reset();
     if (m_memDc) {
         if (m_oldBmp) {
             SelectObject(m_memDc, m_oldBmp);
@@ -591,6 +592,11 @@ bool PinFloatingBarWindow::isRequestVisuallyEquivalent(const PinFloatingBarShowR
         std::abs(acc.b - m_lastAccentB) > 0.004f) {
         return false;
     }
+    const std::string curMaterial = tools3000::core::ConfigManager::instance()
+        .get<std::string>("/general/surfaceMaterial", "mica");
+    if (curMaterial != m_lastSurfaceMaterial) {
+        return false;
+    }
     if (m_items.size() != req.items.size()) return false;
     auto colorEq = [](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept {
         return std::abs(a.r - b.r) <= 0.004f && std::abs(a.g - b.g) <= 0.004f &&
@@ -800,6 +806,9 @@ void PinFloatingBarWindow::hide() noexcept {
 void PinFloatingBarWindow::rebuildLayoutAndRender() {
     if (!m_visible || !m_hwnd || !IsWindow(m_hwnd) || !m_dcTarget) return;
 
+    const bool winWasVisible = (IsWindowVisible(m_hwnd) != FALSE);
+    const RECT prevWinScreenRect = m_windowScreenRect;
+
     const float s = m_dpiScale;
     const float shadow = std::ceil(kShadowMarginDip * s);
     const float padX = 5.0f * s;
@@ -983,13 +992,30 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
     m_lastAccentR = accentRgb.r;
     m_lastAccentG = accentRgb.g;
     m_lastAccentB = accentRgb.b;
+    m_lastSurfaceMaterial = tools3000::core::ConfigManager::instance()
+        .get<std::string>("/general/surfaceMaterial", "mica");
     ++m_renderCount;
     const float cornerR = (m_kind == PinFloatingBarKind::HoverToolbar ? 10.5f : 11.5f) * s;
+
+    // 防自拍：仅在窗口隐藏显现前或新位置与旧可见窗口无重叠时抓拍局部模糊背板；悬停高亮/Tooltip 伸缩直接复用缓存
+    (void)m_backdropCache.ensureForScreenRect(
+        m_dcTarget.Get(),
+        m_panelScreenRect,
+        winWasVisible,
+        winWasVisible ? &prevWinScreenRect : nullptr);
 
     m_dcTarget->BeginDraw();
     m_dcTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
 
-    FloatingGlassBar::drawGlassPanel(m_dcTarget.Get(), m_panelRect, cornerR, pal.isDark, s);
+    {
+        const auto backdropCtx = m_backdropCache.makeContext(
+            m_d2dFactory.Get(),
+            D2D1::Point2F(m_panelRect.left, m_panelRect.top),
+            D2D1::SizeF(m_panelRect.right - m_panelRect.left, m_panelRect.bottom - m_panelRect.top));
+        const FloatingGlassBar::ScopedGlassBackdrop backdropScope(
+            backdropCtx.blurredBitmap ? &backdropCtx : nullptr);
+        FloatingGlassBar::drawGlassPanel(m_dcTarget.Get(), m_panelRect, cornerR, pal.isDark, s);
+    }
 
     ComPtr<ID2D1SolidColorBrush> txtBr, iconDefBr, iconHovBr, subBr, accentBr, accentTextBr, accentSoftBr, onAccentBr, ringWhiteBr, dotShadowBr;
     m_dcTarget->CreateSolidColorBrush(pal.textPrimary, txtBr.GetAddressOf());
@@ -1141,6 +1167,7 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
 
     const HRESULT hr = m_dcTarget->EndDraw();
     if (FAILED(hr)) {
+        m_backdropCache.reset();
         m_dcTarget.Reset();
         return;
     }

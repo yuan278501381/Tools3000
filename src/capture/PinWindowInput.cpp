@@ -353,7 +353,13 @@ bool PinWindow::copyPinImageWithFeedback() {
     if (m_editingTextReplaceIdx >= 0) {
         commitInPlaceTextReplace(true);
     }
-    const bool ok = copyImageToClipboard(activeDisplayImage(), m_hwnd);
+    const cv::Mat display = activeDisplayImage();
+    const bool canExportSidecar = !m_grayscale && !m_inverted && !m_cleanBaseImage.empty() &&
+        !m_markupElements.empty() && m_cleanBaseImage.cols == display.cols && m_cleanBaseImage.rows == display.rows;
+    const bool ok = copyImageToClipboard(
+        display, m_hwnd,
+        canExportSidecar ? &m_cleanBaseImage : nullptr,
+        canExportSidecar ? &m_markupElements : nullptr);
     const bool isZh = tools3000::core::isUiLanguageChinese();
     tools3000::core::EventBus::instance().publish(
         tools3000::core::ShowToastEvent{
@@ -500,7 +506,12 @@ void PinWindow::executeInteractiveButton(int btnId, int clientX, int clientY, bo
         case kPinBtnNote: openNoteEditor(); break;
         case kPinBtnSave:
             if (m_hwnd && IsWindow(m_hwnd)) {
-                savePinnedImage(m_hwnd, activeDisplayImage(), m_noteUtf8);
+                const cv::Mat display = activeDisplayImage();
+                const bool canSidecar = !m_grayscale && !m_inverted && !m_cleanBaseImage.empty() &&
+                    !m_markupElements.empty() && m_cleanBaseImage.cols == display.cols && m_cleanBaseImage.rows == display.rows;
+                savePinnedImage(m_hwnd, display, m_noteUtf8,
+                                canSidecar ? &m_cleanBaseImage : nullptr,
+                                canSidecar ? &m_markupElements : nullptr);
             }
             break;
         case kPinBtnCrop:
@@ -1258,9 +1269,15 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                         self->toggleTranslationOverlay();
                     }
                     return 0;
-                case PinShortcutAction::SaveImage:
-                    savePinnedImage(hwnd, self->activeDisplayImage(), self->noteUtf8());
+                case PinShortcutAction::SaveImage: {
+                    const cv::Mat display = self->activeDisplayImage();
+                    const bool canSidecar = !self->m_grayscale && !self->m_inverted && !self->m_cleanBaseImage.empty() &&
+                        !self->m_markupElements.empty() && self->m_cleanBaseImage.cols == display.cols && self->m_cleanBaseImage.rows == display.rows;
+                    savePinnedImage(hwnd, display, self->noteUtf8(),
+                                    canSidecar ? &self->m_cleanBaseImage : nullptr,
+                                    canSidecar ? &self->m_markupElements : nullptr);
                     return 0;
+                }
                 case PinShortcutAction::HistoryPrev: {
                     const int totalHist = CaptureHistory::instance().count();
                     if (totalHist > 1) {

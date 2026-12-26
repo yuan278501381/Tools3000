@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "Büyük Sabitlenmiş Görselleri Ekrana Otomatik Sığdır",
-    "pinAutoFitOversizedDesc": "Panodaki veya yerel dosyalardaki aşırı büyük görselleri geçerli monitör çalışma alanının %85'ine sığacak şekilde otomatik ölçekler (yerinde alan yakalamaları 1:1 kalır, orijinal çözünürlük %100 kayıpsız korunur)"
+    "pinAutoFitOversizedDesc": "Panodaki veya yerel dosyalardaki aşırı büyük görselleri geçerli monitör çalışma alanının %85'ine sığacak şekilde otomatik ölçekler (yerinde alan yakalamaları 1:1 kalır, orijinal çözünürlük %100 kayıpsız korunur)",
+    "groupAnnotationReedit": "Açıklama ve Yeniden Düzenleme",
+    "keepEditableLayersTitle": "Düzenlenebilir açıklama katmanlarını sakla",
+    "keepEditableLayersDesc": "Sansürsüz orijinalleri yerel olarak saklamamak için kapatın (açıkken en fazla 100 öğe / 120 MB saklanır ve panodan silindiğinde otomatik temizlenir)",
+    "reannotateClipboardPolicyTitle": "Aynı görsel yeniden düzenlendiğinde pano kaydı",
+    "reannotateClipboardPolicyDesc": "Aynı ekran görüntüsünü tekrar düzenleyip panoya kopyalarken yeni kayıt eklenmesini veya mevcut kaydın yerinde güncellenmesini seçin",
+    "reannotateClipboardAppend": "Yeni kayıt olarak ekle (varsayılan)",
+    "reannotateClipboardReplaceBase": "Temel görsele göre güncelle (yalnızca en son)",
+    "editableLayersCacheLabel": "Yerel katman önbelleği",
+    "editableLayersCacheSummary": "{{count}} önbellekte · {{size}} kullanılıyor (sınır 100 / 120 MB)",
+    "editableLayersCacheEmpty": "Yerel katman önbelleği yok (sınır 100 / 120 MB)",
+    "clearEditableLayersBtn": "Katman önbelleğini temizle",
+    "clearEditableLayersDone": "{{count}} düzenlenebilir katman önbelleği temizlendi, {{size}} boşaltıldı",
+    "clearEditableLayersNone": "Temizlenecek yerel katman önbelleği yok"
   },
   "history": {
     "title": "Yakalama Geçmişi",

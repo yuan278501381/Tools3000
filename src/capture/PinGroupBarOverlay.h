@@ -16,6 +16,7 @@
 #define TOOLS3000_CAPTURE_PINGROUPBAROVERLAY_H
 
 #include "capture/PinGroupManager.h"
+#include "capture/FloatingGlassBar.h"
 #include <windows.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -237,6 +238,7 @@ private:
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_dcTarget;
+    FloatingGlassBar::BackdropCache m_backdropCache;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_textFormat;
     float m_cachedFontScale = 0.0f;

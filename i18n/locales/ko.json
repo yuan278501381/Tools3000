@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "초대형 고정 이미지 화면 자동 맞춤",
-    "pinAutoFitOversizedDesc": "클립보드나 로컬 원본 이미지가 현재 모니터 작업 영역을 초과하면 자동으로 85% 비율로 축소해 표시합니다(영역 캡처 제자리 고정은 1:1 유지, 원본 해상도는 100% 무손실 보존)"
+    "pinAutoFitOversizedDesc": "클립보드나 로컬 원본 이미지가 현재 모니터 작업 영역을 초과하면 자동으로 85% 비율로 축소해 표시합니다(영역 캡처 제자리 고정은 1:1 유지, 원본 해상도는 100% 무손실 보존)",
+    "groupAnnotationReedit": "주석 및 재편집",
+    "keepEditableLayersTitle": "주석 스크린샷의 편집 가능한 레이어 보관",
+    "keepEditableLayersDesc": "끄면 모자이크 전 원본 이미지를 로컬에 저장하지 않습니다 (켜면 최대 100개 / 120 MB 보관, 클립보드 삭제 시 자동 연동 삭제)",
+    "reannotateClipboardPolicyTitle": "같은 원본 이미지 재편집 시 클립보드 기록 방식",
+    "reannotateClipboardPolicyDesc": "같은 스크린샷을 다시 편집해 클립보드에 복사할 때 새 기록으로 추가할지 기존 항목을 제자리 덮어쓸지 선택합니다",
+    "reannotateClipboardAppend": "새 기록으로 추가 (기본값)",
+    "reannotateClipboardReplaceBase": "원본 기준으로 최신만 덮어쓰기",
+    "editableLayersCacheLabel": "로컬 레이어 캐시",
+    "editableLayersCacheSummary": "{{count}}개 캐시됨 · {{size}} 사용 중 (최대 100개 / 120 MB)",
+    "editableLayersCacheEmpty": "저장된 로컬 레이어 캐시 없음 (최대 100개 / 120 MB)",
+    "clearEditableLayersBtn": "레이어 캐시 비우기",
+    "clearEditableLayersDone": "편집 가능한 레이어 캐시 {{count}}개를 정리하여 {{size}} 확보",
+    "clearEditableLayersNone": "정리할 로컬 레이어 캐시가 없습니다"
   },
   "history": {
     "title": "캡처 기록",

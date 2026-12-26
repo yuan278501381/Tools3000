@@ -12,6 +12,7 @@
 #ifndef TOOLS3000_CAPTURE_RECORDINGINDICATOR_H
 #define TOOLS3000_CAPTURE_RECORDINGINDICATOR_H
 
+#include "capture/FloatingGlassBar.h"
 #include <windows.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -236,6 +237,7 @@ private:
     // D2D (预乘透明柔和阴影分层窗管线：UpdateLayeredWindow + ID2D1DCRenderTarget + 复用 DIB)
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_renderTarget;
+    FloatingGlassBar::BackdropCache m_backdropCache;
     HDC m_layeredDc = nullptr;
     HBITMAP m_layeredDib = nullptr;
     HGDIOBJ m_layeredOldBmp = nullptr;

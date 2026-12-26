@@ -111,7 +111,13 @@ fn material_preview_swatch_renders_all_registered_presets_without_panic() {
             let pal = GpuiPalette::build_palette(dark, "blue", spec.material, true);
             let _std_swatch = material_preview_swatch(spec, dark, pal);
             let _mini_swatch = material_preview_swatch_sized(spec, dark, 18.0, 4.5, pal);
-            let _shadows = card_shadows_for_palette(pal);
+            let shadows = card_shadows_for_palette(pal);
+            let has_inset_rim = shadows.iter().any(|s| s.inset);
+            assert_eq!(
+                has_inset_rim, pal.translucent_active,
+                "glass specular inset rim must apply strictly to translucent materials: {} dark={}",
+                spec.id, dark
+            );
         }
     }
 }

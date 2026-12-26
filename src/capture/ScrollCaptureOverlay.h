@@ -1,5 +1,6 @@
 #pragma once
 #include "capture/CaptureBindings.h"
+#include "capture/FloatingGlassBar.h"
 #include "capture/ScrollCapture.h"
 #include "capture/ScrollFilmstripDockPolicy.h"
 #include "capture/CaptureActionShortcutsConfig.h"
@@ -618,6 +619,9 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_dockBitmap;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_loupeSliceBitmap;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_d2dBitmap;
+    FloatingGlassBar::BackdropCache m_controlBackdropCache;
+    FloatingGlassBar::BackdropCache m_popoverBackdropCache;
+    FloatingGlassBar::BackdropCache m_tooltipBackdropCache;
     LayeredDibCache m_overlayDibCache{};
     LayeredDibCache m_controlDibCache{};
 };

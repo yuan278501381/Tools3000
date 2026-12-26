@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "Automatycznie dopasuj zbyt duże przypięcia do ekranu",
-    "pinAutoFitOversizedDesc": "Automatycznie skaluje zbyt duże obrazy ze schowka lub plików lokalnych do 85% obszaru roboczego bieżącego monitora (zrzuty zaznaczonego obszaru pozostają 1:1, a oryginał pozostaje w 100% bezstratny)"
+    "pinAutoFitOversizedDesc": "Automatycznie skaluje zbyt duże obrazy ze schowka lub plików lokalnych do 85% obszaru roboczego bieżącego monitora (zrzuty zaznaczonego obszaru pozostają 1:1, a oryginał pozostaje w 100% bezstratny)",
+    "groupAnnotationReedit": "Adnotacje i ponowna edycja",
+    "keepEditableLayersTitle": "Zachowaj edytowalne warstwy adnotacji",
+    "keepEditableLayersDesc": "Wyłącz, aby nie przechowywać lokalnie oryginałów sprzed cenzury (włączone: maks. 100 elementów / 120 MB, automatyczne usuwanie przy usunięciu ze schowka)",
+    "reannotateClipboardPolicyTitle": "Wpis w schowku przy ponownej edycji tego samego obrazu",
+    "reannotateClipboardPolicyDesc": "Wybierz, czy ponowna edycja tego samego zrzutu dodaje nowy wpis do historii, czy nadpisuje istniejący w miejscu",
+    "reannotateClipboardAppend": "Dodaj jako nowy wpis (domyślnie)",
+    "reannotateClipboardReplaceBase": "Nadpisz wg obrazu bazowego (tylko najnowszy)",
+    "editableLayersCacheLabel": "Lokalna pamięć podręczna warstw",
+    "editableLayersCacheSummary": "Zapisano: {{count}} · zajęto {{size}} (limit 100 / 120 MB)",
+    "editableLayersCacheEmpty": "Brak lokalnej pamięci podręcznej warstw (limit 100 / 120 MB)",
+    "clearEditableLayersBtn": "Wyczyść pamięć warstw",
+    "clearEditableLayersDone": "Wyczyszczono {{count}} elementów pamięci warstw, zwolniono {{size}}",
+    "clearEditableLayersNone": "Brak lokalnej pamięci podręcznej warstw do wyczyszczenia"
   },
   "history": {
     "title": "Historia zrzutów",

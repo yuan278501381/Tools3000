@@ -27,6 +27,30 @@ uint64_t t3k_clip_add_item(
     const char* html_file_utf8,
     const char* rtf_file_utf8);
 
+uint64_t t3k_clip_add_item_with_group(
+    uint8_t kind,
+    const char* text_utf8,
+    const char* image_file_utf8,
+    uint32_t image_width,
+    uint32_t image_height,
+    const char* content_hash_utf8,
+    const char* source_app_utf8,
+    uint64_t byte_size,
+    uint32_t max_items,
+    uint32_t max_days,
+    const char* html_file_utf8,
+    const char* rtf_file_utf8,
+    const char* source_group_key_utf8,
+    int32_t replace_same_group);
+
+char* t3k_clip_collect_image_files_for_delete_json(
+    const uint64_t* ids,
+    uint32_t count,
+    int32_t skip_pinned,
+    int32_t from_trash);
+
+char* t3k_clip_collect_image_files_for_clear_json(int32_t keep_pinned);
+
 char* t3k_clip_query_json(
     const char* query_utf8,
     const char* filter_kind_utf8,

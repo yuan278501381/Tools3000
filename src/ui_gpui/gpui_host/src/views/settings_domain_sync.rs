@@ -85,6 +85,9 @@ impl SettingsAppView {
         match canon {
             "capture" => {
                 self.fetch_rpc_into("capture", "capture.getSettings", json!({}), cx);
+                if active_page == "capture" {
+                    self.fetch_rpc_into("_editable_layers_stats", "capture.getEditableLayersStats", json!({}), cx);
+                }
             }
             "recording" => {
                 self.fetch_rpc_into("recording", "recording.getSettings", json!({}), cx);

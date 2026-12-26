@@ -961,7 +961,20 @@
       }
     },
     "pinAutoFitOversizedTitle": "Ajustar automáticamente fijaciones grandes a la pantalla",
-    "pinAutoFitOversizedDesc": "Escala automáticamente imágenes grandes del portapapeles o archivos locales al 85% del área de trabajo del monitor actual (las capturas de región en su sitio se mantienen 1:1 y la imagen original permanece sin pérdida)"
+    "pinAutoFitOversizedDesc": "Escala automáticamente imágenes grandes del portapapeles o archivos locales al 85% del área de trabajo del monitor actual (las capturas de región en su sitio se mantienen 1:1 y la imagen original permanece sin pérdida)",
+    "groupAnnotationReedit": "Anotación y reedición",
+    "keepEditableLayersTitle": "Conservar capas editables de anotaciones",
+    "keepEditableLayersDesc": "Desactívalo para no guardar originales sin censura en local (activado: hasta 100 elementos / 120 MB, se elimina automáticamente al borrar del portapapeles)",
+    "reannotateClipboardPolicyTitle": "Registro del portapapeles al reeditar la misma imagen",
+    "reannotateClipboardPolicyDesc": "Elige si al volver a editar la misma captura se añade una nueva entrada al historial o se reemplaza la existente en su lugar",
+    "reannotateClipboardAppend": "Añadir como nueva entrada (predeterminado)",
+    "reannotateClipboardReplaceBase": "Reemplazar por imagen base (solo la última)",
+    "editableLayersCacheLabel": "Caché local de capas",
+    "editableLayersCacheSummary": "{{count}} en caché · {{size}} usados (límite 100 / 120 MB)",
+    "editableLayersCacheEmpty": "No hay caché local de capas (límite 100 / 120 MB)",
+    "clearEditableLayersBtn": "Limpiar caché de capas",
+    "clearEditableLayersDone": "Se limpiaron {{count}} elementos de caché de capas y se liberaron {{size}}",
+    "clearEditableLayersNone": "No hay caché local de capas para limpiar"
   },
   "history": {
     "title": "Historial de capturas",

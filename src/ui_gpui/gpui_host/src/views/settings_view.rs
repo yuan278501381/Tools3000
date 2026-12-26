@@ -951,6 +951,7 @@ pub struct SettingsAppView {
     pub(super) pin_group_state: Value,
     pub(super) saved_regions: Vec<Value>,
     pub(super) rec_capabilities: Value,
+    pub(super) editable_layers_stats: Value,
     pub(super) editing_pin_group_id: Option<i64>,
     pub(super) history_items: Vec<Value>,
     pub(super) history_filter: String,
@@ -1484,6 +1485,7 @@ impl SettingsAppView {
             pin_group_state: json!({}),
             saved_regions: Vec::new(),
             rec_capabilities: json!({}),
+            editable_layers_stats: json!({}),
             editing_pin_group_id: None,
             history_items: Vec::new(),
             history_filter: String::new(),
@@ -2836,6 +2838,7 @@ impl SettingsAppView {
             }
             "capture" => {
                 self.fetch_rpc_into("capture", "capture.getSettings", json!({}), cx);
+                self.fetch_rpc_into("_editable_layers_stats", "capture.getEditableLayersStats", json!({}), cx);
                 self.fetch_rpc_into("recording", "recording.getSettings", json!({}), cx);
                 self.fetch_rpc_into("ocr", "ocr.getSettings", json!({}), cx);
                 self.fetch_rpc_into("_rec_caps", "recording.getCapabilities", json!({}), cx);
@@ -3348,6 +3351,9 @@ impl SettingsAppView {
                 }
                 "_rec_caps" => {
                     self.rec_capabilities = v;
+                }
+                "_editable_layers_stats" => {
+                    self.editable_layers_stats = v;
                 }
                 "_history" => {
                     if let Some(arr) = v.as_array() {
@@ -6493,6 +6499,11 @@ impl SettingsAppView {
                     .child(wrapped_control),
             )
         };
+        if def.id == "cap-keep-editable-layers" {
+            shell = shell
+                .gap(px(10.0))
+                .child(self.render_capture_editable_layers_cache_strip(pal, cx));
+        }
         shell.into_any_element()
     }
 

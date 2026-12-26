@@ -48,6 +48,7 @@ bool PinContextMenu::s_rootClassRegistered = false;
 bool PinContextMenu::s_subClassRegistered = false;
 
 void PinContextMenu::PopupPlane::releaseSurface() noexcept {
+    backdropCache.reset();
     if (memDc) {
         if (oldBmp) {
             SelectObject(memDc, oldBmp);
@@ -434,6 +435,7 @@ void PinContextMenu::closePlanesFrom(int startLevel) noexcept {
             }
         }
         p.visible = false;
+        p.backdropCache.reset();
         p.items = nullptr;
         p.hoveredHeaderIndex = -1;
         p.pressedHeaderIndex = -1;
@@ -816,11 +818,34 @@ void PinContextMenu::renderPlane(int level) {
 
     RECT bindRc{0, 0, w, h};
     if (SUCCEEDED(m_dcTarget->BindDC(plane.memDc, &bindRc))) {
+        const bool planeVisible = (IsWindowVisible(plane.hwnd) != FALSE);
+        const RECT panelScreenRect{
+            plane.windowPos.x + static_cast<LONG>(std::lround(plane.layout.panelRect.left)),
+            plane.windowPos.y + static_cast<LONG>(std::lround(plane.layout.panelRect.top)),
+            plane.windowPos.x + static_cast<LONG>(std::lround(plane.layout.panelRect.right)),
+            plane.windowPos.y + static_cast<LONG>(std::lround(plane.layout.panelRect.bottom)),
+        };
+        // 弹出显现前抓取局部模糊背板（0 自拍），后续悬停/滑块/滚轮直接 O(1) 复用
+        (void)plane.backdropCache.ensureForScreenRect(
+            m_dcTarget.Get(), panelScreenRect, planeVisible, nullptr, m_draggingSlider);
+
+        const auto backdropCtx = plane.backdropCache.makeContext(
+            m_d2dFactory.Get(),
+            D2D1::Point2F(plane.layout.panelRect.left, plane.layout.panelRect.top),
+            D2D1::SizeF(
+                plane.layout.panelRect.right - plane.layout.panelRect.left,
+                plane.layout.panelRect.bottom - plane.layout.panelRect.top));
+        const FloatingGlassBar::ScopedGlassBackdrop backdropScope(
+            backdropCtx.blurredBitmap ? &backdropCtx : nullptr);
+
         m_dcTarget->BeginDraw();
         m_dcTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         drawPlaneContents(m_dcTarget.Get(), plane, FloatingGlassBar::isEffectiveDarkMode(), m_dpiScale);
         const HRESULT hrEnd = m_dcTarget->EndDraw();
         if (hrEnd == D2DERR_RECREATE_TARGET) {
+            for (auto& p : m_planes) {
+                p.backdropCache.reset();
+            }
             m_dcTarget.Reset();
         }
     }

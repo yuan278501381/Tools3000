@@ -115,6 +115,7 @@ void PinGroupBarOverlay::shutdown() {
         UnregisterClassW(PIN_GROUP_EDIT_POPUP_CLASS, hInst);
         s_editPopupClassRegistered = false;
     }
+    m_backdropCache.reset();
     m_dcTarget.Reset();
     m_textFormat.Reset();
     // 必须在插件卸载/进程退出前显式释放 D2D/DWrite 工厂，严禁拖到 DLL_PROCESS_DETACH (Loader Lock) 析构引发死锁
@@ -556,6 +557,7 @@ void PinGroupBarOverlay::hideBarPreservingState() noexcept {
     if (m_hwnd && IsWindow(m_hwnd)) {
         ShowWindow(m_hwnd, SW_HIDE);
     }
+    m_backdropCache.reset();
     m_chips.clear();
     m_hoveredChipIndex = -1;
 }
@@ -928,6 +930,27 @@ void PinGroupBarOverlay::rebuildAndRender(int retryDepth) {
     const HRESULT bindHr = m_dcTarget->BindDC(memDc, &bindRect);
     HRESULT endHr = E_FAIL;
     if (SUCCEEDED(bindHr)) {
+        const bool winVisible = (IsWindowVisible(m_hwnd) != FALSE);
+        RECT prevWinRc{};
+        if (winVisible) {
+            GetWindowRect(m_hwnd, &prevWinRc);
+        }
+        const RECT panelScreenRect{
+            winX + static_cast<LONG>(std::lround(panelLeft)),
+            winY + static_cast<LONG>(std::lround(panelTop)),
+            winX + static_cast<LONG>(std::lround(panelRight)),
+            winY + static_cast<LONG>(std::lround(panelBottom)),
+        };
+        (void)m_backdropCache.ensureForScreenRect(
+            m_dcTarget.Get(), panelScreenRect, winVisible, winVisible ? &prevWinRc : nullptr);
+
+        const auto backdropCtx = m_backdropCache.makeContext(
+            m_d2dFactory.Get(),
+            D2D1::Point2F(panelLeft, panelTop),
+            D2D1::SizeF(panelRight - panelLeft, panelBottom - panelTop));
+        const FloatingGlassBar::ScopedGlassBackdrop backdropScope(
+            backdropCtx.blurredBitmap ? &backdropCtx : nullptr);
+
         m_dcTarget->BeginDraw();
         m_dcTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
 
@@ -1051,6 +1074,7 @@ void PinGroupBarOverlay::rebuildAndRender(int retryDepth) {
     }
 
     if (endHr == D2DERR_RECREATE_TARGET) {
+        m_backdropCache.reset();
         m_dcTarget.Reset();
         SelectObject(memDc, oldBmp);
         DeleteObject(dib);

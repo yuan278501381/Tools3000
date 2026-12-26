@@ -99,6 +99,88 @@ pub unsafe extern "C" fn t3k_clip_add_item(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn t3k_clip_add_item_with_group(
+    kind: u8,
+    text_utf8: *const c_char,
+    image_file_utf8: *const c_char,
+    image_width: u32,
+    image_height: u32,
+    content_hash_utf8: *const c_char,
+    source_app_utf8: *const c_char,
+    byte_size: u64,
+    max_items: u32,
+    max_days: u32,
+    html_file_utf8: *const c_char,
+    rtf_file_utf8: *const c_char,
+    source_group_key_utf8: *const c_char,
+    replace_same_group: i32,
+) -> u64 {
+    let text = cstr_to_str(text_utf8);
+    let image_file = cstr_to_str(image_file_utf8);
+    let hash = cstr_to_str(content_hash_utf8);
+    let app = cstr_to_str(source_app_utf8);
+    let html_file = cstr_to_str(html_file_utf8);
+    let rtf_file = cstr_to_str(rtf_file_utf8);
+    let group_key = cstr_to_str(source_group_key_utf8);
+
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            return store.add_item_with_group(
+                kind,
+                text,
+                image_file,
+                image_width,
+                image_height,
+                hash,
+                app,
+                byte_size,
+                max_items,
+                max_days,
+                html_file,
+                rtf_file,
+                group_key,
+                replace_same_group != 0,
+            );
+        }
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_clip_collect_image_files_for_delete_json(
+    ids: *const u64,
+    count: u32,
+    skip_pinned: i32,
+    from_trash: i32,
+) -> *mut c_char {
+    let slice_ids: &[u64] = if ids.is_null() || count == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(ids, count as usize)
+    };
+    if let Ok(guard) = store_slot().lock() {
+        if let Some(store) = guard.as_ref() {
+            return string_to_c_ptr(store.collect_image_files_for_delete_json(
+                slice_ids,
+                skip_pinned != 0,
+                from_trash != 0,
+            ));
+        }
+    }
+    string_to_c_ptr("[]".to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn t3k_clip_collect_image_files_for_clear_json(keep_pinned: i32) -> *mut c_char {
+    if let Ok(guard) = store_slot().lock() {
+        if let Some(store) = guard.as_ref() {
+            return string_to_c_ptr(store.collect_image_files_for_clear_json(keep_pinned != 0));
+        }
+    }
+    string_to_c_ptr("[]".to_string())
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn t3k_clip_query_json(
     query_utf8: *const c_char,
     filter_kind_utf8: *const c_char,
