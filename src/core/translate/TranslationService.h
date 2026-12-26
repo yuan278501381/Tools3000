@@ -81,6 +81,18 @@ public:
         std::string_view secondaryTargetLang,
         std::string_view uiLanguageCode);
 
+    /// 多引擎独立翻译工作台目标语种解析（#552 单一事实源）：
+    /// - 源语为自动检测 ("auto") 且目标语为空、"auto" 或规范化后等于有效第一目标语种时，
+    ///   自动交由 resolveEffectiveTargetLanguage 触发反向互译第二语言；
+    /// - 指定非自动源语或手动切换为不同于第一目标语种的第三语种时，严格锁定用户选语。
+    static std::string resolveMultiEngineEffectiveTargetLanguage(
+        const std::vector<std::string>& texts,
+        std::string_view sourceLangOverride,
+        std::string_view targetLangOverride,
+        std::string_view configuredTargetLang,
+        std::string_view secondaryTargetLang,
+        std::string_view uiLanguageCode);
+
     /// 规范化 OpenAI 兼容接口地址（自动补全 /chat/completions，允许本地 localhost HTTP）
     static bool normalizeOpenAiChatUrl(std::string_view baseUrl, std::string& outFullUrl);
 

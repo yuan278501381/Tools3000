@@ -1101,6 +1101,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_state->saveCurrentToToolFamily(m_state->currentTool);
                         m_state->isMarkupToolActive = true;
                         m_state->currentTool = hit.element->tool;
+                        m_state->loadFillStyleForTool(hit.element->tool);
                         if (hit.element->tool == MarkupTool::Mosaic ||
                             hit.element->tool == MarkupTool::Blur ||
                             hit.element->tool == MarkupTool::Inpaint) {
@@ -2980,8 +2981,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             }
                             m_state->activeElement = hit.element;
                             m_state->activeElement->isActive = true;
+                            m_state->saveCurrentToToolFamily(m_state->currentTool);
                             m_state->isMarkupToolActive = true;
                             m_state->currentTool = hit.element->tool;
+                            m_state->loadFillStyleForTool(hit.element->tool);
                             m_state->currentStrokeWidth = static_cast<int>(std::round(hit.element->thickness));
                             m_state->currentLineStyle = hit.element->lineStyle;
                             m_state->currentArrowStyle = hit.element->arrowStyle;
@@ -3061,16 +3064,24 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                     if (hit.element->hasCustomOutline && !hit.element->textOutlineColor.isAuto()) {
                                         m_state->currentArrowOutlineColor = hit.element->textOutlineColor;
                                     }
-                                } else if ((hit.element->tool == MarkupTool::Rectangle || hit.element->tool == MarkupTool::Ellipse) &&
-                                           hit.element->hasCustomOutline) {
-                                    m_state->currentShapeBorderWidth = std::clamp(static_cast<int>(std::round(hit.element->outlineThickness)), 0, 12);
-                                    m_state->currentShapeBorderColor = hit.element->textOutlineColor;
+                                } else if (hit.element->tool == MarkupTool::Rectangle || hit.element->tool == MarkupTool::Ellipse) {
+                                    m_state->currentFillMode = hit.element->fill;
+                                    if (hit.element->fill) {
+                                        m_state->currentShapeFillColor = hit.element->color;
+                                        const bool hasBorder = !(hit.element->hasCustomOutline && hit.element->outlineThickness <= 0.05f);
+                                        m_state->currentShapeBorderEnabled = hasBorder;
+                                        if (hasBorder) m_state->currentColor = hit.element->textOutlineColor.isAuto() ? hit.element->color : hit.element->textOutlineColor;
+                                    } else {
+                                        m_state->currentShapeBorderEnabled = true;
+                                        m_state->currentColor = hit.element->color;
+                                    }
                                 } else if (hit.element->hasCustomOutline) {
                                     m_state->currentOutlineWidth = static_cast<int>(std::round(hit.element->outlineThickness));
                                     m_state->currentTextOutlineColor = hit.element->textOutlineColor;
                                 }
                                 m_state->activeElement->isEditing = false;
                             }
+                            m_state->saveCurrentToToolFamily(m_state->currentTool);
                             m_state->toolbarLayoutValid = false;
                             m_renderer->markMarkupDirty();
                             m_renderer->invalidate();

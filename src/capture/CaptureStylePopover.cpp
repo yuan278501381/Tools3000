@@ -817,6 +817,7 @@ StylePopoverCommitResult applyStylePopoverItem(CaptureState& state, int hitIndex
         case StylePopoverHitKind::EnableSwitch: {
             const bool curOn = isStylePopoverFeatureEnabled(state, type);
             const bool nextOn = !curOn;
+            const MarkupTool shapeTool = isActiveShapeElem(state) ? state.activeElement->tool : state.currentTool;
             if (type == StylePopoverType::ShapeBorder) {
                 state.currentShapeBorderEnabled = nextOn;
                 if (!nextOn && !state.currentFillMode) {
@@ -831,6 +832,7 @@ StylePopoverCommitResult applyStylePopoverItem(CaptureState& state, int hitIndex
                         ? tools3000::core::trWCstrFor(zh, L"图形边框已开启", L"Shape Border ON")
                         : tools3000::core::trWCstrFor(zh, L"图形边框已关闭", L"Shape Border OFF");
                 }
+                state.saveFillStyleForTool(shapeTool);
                 syncActiveShapeElement(state, outMarkupDirty);
             } else if (type == StylePopoverType::ShapeFill) {
                 state.currentFillMode = nextOn;
@@ -846,6 +848,7 @@ StylePopoverCommitResult applyStylePopoverItem(CaptureState& state, int hitIndex
                         ? tools3000::core::trWCstrFor(zh, L"图形填充已开启", L"Shape Fill ON")
                         : tools3000::core::trWCstrFor(zh, L"图形填充已关闭", L"Shape Fill OFF");
                 }
+                state.saveFillStyleForTool(shapeTool);
                 syncActiveShapeElement(state, outMarkupDirty);
             } else if (type == StylePopoverType::TextOutline) {
                 state.currentTextOutline = nextOn;
@@ -919,8 +922,10 @@ StylePopoverCommitResult applyStylePopoverItem(CaptureState& state, int hitIndex
                 state.saveCurrentToToolFamily(state.currentTool);
                 syncActiveShapeElement(state, outMarkupDirty);
             } else if (type == StylePopoverType::ShapeFill) {
+                const MarkupTool shapeTool = isActiveShapeElem(state) ? state.activeElement->tool : state.currentTool;
                 state.currentShapeFillColor = newCol;
                 state.currentFillMode = true;
+                state.saveFillStyleForTool(shapeTool);
                 syncActiveShapeElement(state, outMarkupDirty);
             } else if (type == StylePopoverType::TextColor) {
                 state.currentColor = newCol;
@@ -968,8 +973,10 @@ StylePopoverCommitResult applyStylePopoverItem(CaptureState& state, int hitIndex
         case StylePopoverHitKind::LineStyleOption: {
             const auto ls = static_cast<LineStyle>(std::clamp(item.intParam, 0, 4));
             if (type == StylePopoverType::ShapeBorder) {
+                const MarkupTool shapeTool = isActiveShapeElem(state) ? state.activeElement->tool : state.currentTool;
                 state.currentLineStyle = ls;
                 state.currentShapeBorderEnabled = true;
+                state.saveFillStyleForTool(shapeTool);
                 syncActiveShapeElement(state, outMarkupDirty);
             } else if (type == StylePopoverType::TextBoxBorder) {
                 const auto boxLs = static_cast<LineStyle>(std::clamp(item.intParam, 0, 3));
@@ -1080,8 +1087,10 @@ StylePopoverCommitResult applyStylePopoverItem(CaptureState& state, int hitIndex
             const int pct = std::clamp(item.intParam, 10, 100);
             const uint8_t alpha = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(pct * 255.0f / 100.0f)), 26, 255));
             if (type == StylePopoverType::ShapeFill) {
+                const MarkupTool shapeTool = isActiveShapeElem(state) ? state.activeElement->tool : state.currentTool;
                 state.currentShapeFillColor.a = alpha;
                 state.currentFillMode = true;
+                state.saveFillStyleForTool(shapeTool);
                 syncActiveShapeElement(state, outMarkupDirty);
             } else if (type == StylePopoverType::TextColor) {
                 state.currentColor.a = alpha;

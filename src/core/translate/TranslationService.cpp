@@ -2715,12 +2715,13 @@ MultiEngineTranslateResult TranslationService::translateMultiEngineWithSettings(
     }
 
     const std::string effectiveSource = canonicalizeLanguageCode(sourceLangOverride);
-    const std::string canonTargetOverride = canonicalizeLanguageCode(targetLangOverride);
-    const bool lockedTarget = (!canonTargetOverride.empty() && canonTargetOverride != "auto");
-    const std::string effectiveTarget = lockedTarget
-        ? canonTargetOverride
-        : resolveEffectiveTargetLanguage(
-              {cleaned}, effectiveSettings.targetLang, effectiveSettings.secondaryTargetLang, uiLanguageCode);
+    const std::string effectiveTarget = resolveMultiEngineEffectiveTargetLanguage(
+        {cleaned},
+        sourceLangOverride,
+        targetLangOverride,
+        effectiveSettings.targetLang,
+        effectiveSettings.secondaryTargetLang,
+        uiLanguageCode);
     out.effectiveTargetLang = effectiveTarget;
 
     std::vector<std::string> engines = sanitizeCompareEngines(engineIds, effectiveSettings.profiles);
@@ -3258,6 +3259,42 @@ std::string TranslationService::resolveEffectiveTargetLanguage(
             : primary;
     }
     return primary;
+}
+
+std::string TranslationService::resolveMultiEngineEffectiveTargetLanguage(
+    const std::vector<std::string>& texts,
+    std::string_view sourceLangOverride,
+    std::string_view targetLangOverride,
+    std::string_view configuredTargetLang,
+    std::string_view secondaryTargetLang,
+    std::string_view uiLanguageCode) {
+    const std::string effectiveSource = canonicalizeLanguageCode(sourceLangOverride);
+    const std::string canonTargetOverride = canonicalizeLanguageCode(targetLangOverride);
+    const std::string canonConfiguredTarget = canonicalizeLanguageCode(configuredTargetLang);
+
+    std::string effectivePrimary = (canonConfiguredTarget.empty() || canonConfiguredTarget == "auto")
+        ? canonicalizeLanguageCode(uiLanguageCode)
+        : canonConfiguredTarget;
+    if (effectivePrimary.empty() || effectivePrimary == "auto") {
+        effectivePrimary = "zh-CN";
+    }
+
+    const bool targetMissingOrAuto = (canonTargetOverride.empty() || canonTargetOverride == "auto");
+    const bool allowSmartReverse =
+        (effectiveSource == "auto") &&
+        (targetMissingOrAuto || canonTargetOverride == effectivePrimary);
+
+    if (allowSmartReverse) {
+        return resolveEffectiveTargetLanguage(
+            texts,
+            configuredTargetLang,
+            secondaryTargetLang,
+            uiLanguageCode);
+    }
+    if (!targetMissingOrAuto) {
+        return canonTargetOverride;
+    }
+    return effectivePrimary;
 }
 
 bool TranslationService::isLoopbackHttpUrl(std::string_view url) noexcept {

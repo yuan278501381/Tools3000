@@ -12,6 +12,7 @@ impl SettingsAppView {
         self.ui_strings.remove("fb_screenshot_uri");
         self.ui_strings.remove("fb_screenshot_name");
         self.ui_strings.remove("fb_screenshot_size");
+        self.ui_strings.remove(FB_LIGHTBOX_INDEX_KEY);
         self.ui_strings.remove("fb_error");
         self.ui_values.remove("fb_preview");
         self.ui_flags.remove("fb_preview_open");
@@ -180,6 +181,18 @@ impl SettingsAppView {
             self.render_feedback_result_view(pal, &mono_font, selected_channel, media_total_count, cx);
         let media_tray_el =
             self.render_feedback_media_tray(pal, &mono_font, &screenshots, clip.as_ref(), cx);
+        let lightbox_el = (!self.is_feedback_history_tab() && !has_result)
+            .then(|| {
+                self.render_feedback_lightbox_overlay(
+                    pal,
+                    &mono_font,
+                    &screenshots,
+                    clip.as_ref(),
+                    window,
+                    cx,
+                )
+            })
+            .flatten();
 
         let desc_for_preview = desc_area.clone();
         let steps_for_preview = steps_area.clone();
@@ -205,6 +218,7 @@ impl SettingsAppView {
         );
 
         v_flex()
+            .relative()
             .w_full()
             .flex_1()
             .min_h_0()
@@ -1234,5 +1248,7 @@ impl SettingsAppView {
                         ),
                 )
             })
+            // ── 窗内半透明暗幕图片放大预览浮层（绝对定位覆盖反馈窗，Esc/点遮罩仅关闭预览） ──
+            .when_some(lightbox_el, |col, lb| col.child(lb))
     }
 }

@@ -116,20 +116,80 @@ const TITLEBAR_PROMPT_PRESETS: &[PromptPresetSpec] = &[
     PromptPresetSpec { id: "polish", label_zh: "润色", label_en: "Polish" },
 ];
 
+fn canonical_lang_key(code: &str) -> String {
+    let low = code.trim().to_ascii_lowercase().replace('_', "-");
+    match low.as_str() {
+        "" | "auto" => "auto".to_string(),
+        "zh" | "zh-cn" | "zh-hans" | "zh-sg" => "zh-Hans".to_string(),
+        "zh-tw" | "zh-hant" | "zh-hk" | "zh-mo" => "zh-Hant".to_string(),
+        "en" | "en-us" | "en-gb" => "en".to_string(),
+        "ja" | "ja-jp" | "jp" => "ja".to_string(),
+        "ko" | "ko-kr" => "ko".to_string(),
+        "fr" | "fr-fr" | "fr-ca" => "fr".to_string(),
+        "de" | "de-de" | "de-at" | "de-ch" => "de".to_string(),
+        "es" | "es-es" | "es-419" | "es-mx" => "es".to_string(),
+        "ru" | "ru-ru" => "ru".to_string(),
+        "ar" | "ar-sa" | "ar-eg" | "ar-ae" => "ar".to_string(),
+        _ => code.trim().to_string(),
+    }
+}
+
+/// 判定本次翻译是否触发了「自动反向互译为第二语言」（仅在源语自动检测且实际生效目标语异于顶部所选目标语时返回生效语种码）
+pub fn resolve_reverse_target_badge_lang(
+    source_lang: &str,
+    target_lang: &str,
+    effective_target_lang: &str,
+) -> Option<String> {
+    if canonical_lang_key(source_lang) != "auto" {
+        return None;
+    }
+    let eff = canonical_lang_key(effective_target_lang);
+    if eff.is_empty() || eff == "auto" || eff == canonical_lang_key(target_lang) {
+        return None;
+    }
+    Some(eff)
+}
+
+/// 格式化目标语种选择器按钮标签：发生反向互译时清晰呈现「所选主目标语 -> 实际生效语种」，绝不篡改用户偏好
+pub fn format_target_button_label(
+    source_lang: &str,
+    target_lang: &str,
+    effective_target_lang: &str,
+) -> String {
+    if let Some(rev) = resolve_reverse_target_badge_lang(source_lang, target_lang, effective_target_lang) {
+        return format!("{} -> {}", lang_display_name(target_lang), lang_display_name(&rev));
+    }
+    lang_display_name(target_lang)
+}
+
+/// 判定宿主事件是否涉及翻译设置变更（含直推事件、全局配置变更与 translate 脏域失效通知）
+pub fn is_translate_settings_dirty_event(event: &str, payload: &Value) -> bool {
+    if matches!(
+        event,
+        "translate:settingsChanged" | "translate.settingsChanged" | "config:changed" | "config.changed"
+    ) {
+        return true;
+    }
+    if matches!(event, "settings:domainsInvalidated" | "settings.domainsInvalidated") {
+        let arr = payload.get("domains").and_then(Value::as_array).or_else(|| payload.as_array());
+        if let Some(list) = arr {
+            return list.iter().filter_map(Value::as_str).any(|d| {
+                let low = d.trim().to_ascii_lowercase();
+                low == "translate" || low == "*" || low == "all"
+            });
+        }
+    }
+    false
+}
+
 fn lang_display_name(code: &str) -> String {
-    let norm = code.trim();
+    let norm = canonical_lang_key(code);
     for opt in SOURCE_LANG_OPTIONS {
-        if opt.code.eq_ignore_ascii_case(norm) {
+        if opt.code.eq_ignore_ascii_case(&norm) {
             return i18n::t_or_str("", opt.label_zh, opt.label_en);
         }
     }
-    match norm.to_ascii_lowercase().as_str() {
-        "zh" | "zh-cn" | "zh_cn" => i18n::t_or_str("", "简体中文", "Chinese (Simplified)"),
-        "zh-tw" | "zh_tw" | "zh-hk" => i18n::t_or_str("", "繁體中文", "Chinese (Traditional)"),
-        "en-us" | "en-gb" => i18n::t_or_str("", "英语", "English"),
-        "" => i18n::t_or_str("", "自动检测", "Auto Detect"),
-        other => other.to_string(),
-    }
+    if norm == "auto" { i18n::t_or_str("", "自动检测", "Auto Detect") } else { norm }
 }
 
 fn tts_lang_for_code(code: &str) -> &'static str {
@@ -296,150 +356,60 @@ pub struct VocabEntry {
 }
 
 pub fn parse_lookup_word_response(val: &Value) -> Option<DictLookupData> {
-    let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
-    let is_word = val.get("isWord").and_then(Value::as_bool).unwrap_or(false);
-    if !ok || !is_word {
+    if !val.get("success").and_then(Value::as_bool).unwrap_or(false)
+        || !val.get("isWord").and_then(Value::as_bool).unwrap_or(false)
+    {
         return None;
     }
-    let word = val
-        .get("word")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let trim_str = |obj: &Value, k: &str| obj.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let trim_vec = |obj: &Value, k: &str| -> Vec<String> {
+        obj.get(k)
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+            .unwrap_or_default()
+    };
+    let word = trim_str(val, "word");
     if word.is_empty() {
         return None;
     }
-    let phonetic_us = val
-        .get("phoneticUs")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let phonetic_uk = val
-        .get("phoneticUk")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let phonetic_us = trim_str(val, "phoneticUs");
+    let phonetic_uk = trim_str(val, "phoneticUk");
     let meanings: Vec<DictMeaning> = val
         .get("meanings")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .filter_map(|m| {
-                    let pos = m
-                        .get("pos")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    let definitions: Vec<String> = m
-                        .get("definitions")
-                        .and_then(Value::as_array)
-                        .map(|defs| {
-                            defs.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(String::from)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let examples: Vec<String> = m
-                        .get("examples")
-                        .and_then(Value::as_array)
-                        .map(|exs| {
-                            exs.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(String::from)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if definitions.is_empty() && examples.is_empty() {
-                        None
-                    } else {
-                        Some(DictMeaning {
-                            pos,
-                            definitions,
-                            examples,
-                        })
-                    }
+                    let pos = trim_str(m, "pos");
+                    let definitions = trim_vec(m, "definitions");
+                    let examples = trim_vec(m, "examples");
+                    (!definitions.is_empty() || !examples.is_empty()).then_some(DictMeaning { pos, definitions, examples })
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let forms: Vec<String> = val
-        .get("forms")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
-    let source = val
-        .get("source")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let forms = trim_vec(val, "forms");
+    let source = trim_str(val, "source");
     if meanings.is_empty() && phonetic_us.is_empty() && phonetic_uk.is_empty() {
         return None;
     }
-    Some(DictLookupData {
-        is_word,
-        word,
-        phonetic_us,
-        phonetic_uk,
-        meanings,
-        forms,
-        source,
-    })
+    Some(DictLookupData { is_word: true, word, phonetic_us, phonetic_uk, meanings, forms, source })
 }
 
 pub fn parse_history_response(val: &Value) -> Vec<TranslateHistoryEntry> {
+    let field = |it: &Value, k: &str, dft: &str| it.get(k).and_then(Value::as_str).unwrap_or(dft).to_string();
     val.get("items")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .map(|it| TranslateHistoryEntry {
                     id: it.get("id").and_then(Value::as_u64).unwrap_or(0),
-                    source_text: it
-                        .get("sourceText")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    translated_text: it
-                        .get("translatedText")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    source_lang: it
-                        .get("sourceLang")
-                        .and_then(Value::as_str)
-                        .unwrap_or("auto")
-                        .to_string(),
-                    target_lang: it
-                        .get("targetLang")
-                        .and_then(Value::as_str)
-                        .unwrap_or("zh-Hans")
-                        .to_string(),
-                    provider_id: it
-                        .get("providerId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    timestamp: it
-                        .get("timestamp")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
+                    source_text: field(it, "sourceText", ""),
+                    translated_text: field(it, "translatedText", ""),
+                    source_lang: field(it, "sourceLang", "auto"),
+                    target_lang: field(it, "targetLang", "zh-Hans"),
+                    provider_id: field(it, "providerId", ""),
+                    timestamp: field(it, "timestamp", ""),
                 })
                 .filter(|e| !e.source_text.trim().is_empty())
                 .collect()
@@ -448,41 +418,18 @@ pub fn parse_history_response(val: &Value) -> Vec<TranslateHistoryEntry> {
 }
 
 pub fn parse_vocab_response(val: &Value) -> Vec<VocabEntry> {
+    let trimmed = |it: &Value, k: &str| it.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
     val.get("items")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .map(|it| VocabEntry {
                     id: it.get("id").and_then(Value::as_u64).unwrap_or(0),
-                    word: it
-                        .get("word")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string(),
-                    phonetic: it
-                        .get("phonetic")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string(),
-                    translation: it
-                        .get("translation")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string(),
-                    note: it
-                        .get("note")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string(),
-                    timestamp: it
-                        .get("timestamp")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
+                    word: trimmed(it, "word"),
+                    phonetic: trimmed(it, "phonetic"),
+                    translation: trimmed(it, "translation"),
+                    note: trimmed(it, "note"),
+                    timestamp: it.get("timestamp").and_then(Value::as_str).unwrap_or("").to_string(),
                 })
                 .filter(|e| !e.word.is_empty())
                 .collect()
@@ -672,6 +619,7 @@ pub struct TranslatorAppView {
     // 语言对、引擎与风格配置
     source_lang: String,
     target_lang: String,
+    configured_target_lang: String,
     secondary_target_lang: String,
     detected_source_lang: String,
     effective_target_lang: String,
@@ -869,6 +817,7 @@ impl TranslatorAppView {
             focus_handle,
             source_lang: "auto".to_string(),
             target_lang: "zh-Hans".to_string(),
+            configured_target_lang: "zh-Hans".to_string(),
             secondary_target_lang: "en".to_string(),
             detected_source_lang: String::new(),
             effective_target_lang: String::new(),
@@ -1033,12 +982,11 @@ impl TranslatorAppView {
         cx.notify();
     }
 
-    pub fn handle_host_event(&mut self, event: &str, _payload: &Value, cx: &mut Context<Self>) {
-        if matches!(
-            event,
-            "translate:settingsChanged" | "translate:historyChanged" | "translate:vocabChanged"
-        ) {
-            self.refresh_initial_state(cx);
+    pub fn handle_host_event(&mut self, event: &str, payload: &Value, cx: &mut Context<Self>) {
+        if is_translate_settings_dirty_event(event, payload) {
+            self.refresh_settings_only(cx);
+        } else if matches!(event, "translate:historyChanged" | "translate:vocabChanged") {
+            self.refresh_history_and_vocab();
         }
     }
 
@@ -1102,28 +1050,23 @@ impl TranslatorAppView {
         cx.notify();
     }
 
+    fn refresh_settings_only(&mut self, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            return;
+        }
+        let tx = self.async_tx.clone();
+        call_rpc("translator", "translate.getSettings", json!({}), move |val| {
+            let _ = tx.send(TranslatorAsyncMsg::SettingsLoaded(val));
+        });
+        cx.notify();
+    }
+
     fn refresh_initial_state(&mut self, cx: &mut Context<Self>) {
         if !is_ipc_connected() {
             return;
         }
-        let tx1 = self.async_tx.clone();
-        call_rpc("translator", "translate.getSettings", json!({}), move |val| {
-            let _ = tx1.send(TranslatorAsyncMsg::SettingsLoaded(val));
-        });
-        let tx2 = self.async_tx.clone();
-        call_rpc(
-            "translator",
-            "translate.getHistory",
-            json!({ "limit": 80 }),
-            move |val| {
-                let _ = tx2.send(TranslatorAsyncMsg::HistoryLoaded(parse_history_response(&val)));
-            },
-        );
-        let tx3 = self.async_tx.clone();
-        call_rpc("translator", "translate.getVocab", json!({}), move |val| {
-            let _ = tx3.send(TranslatorAsyncMsg::VocabLoaded(parse_vocab_response(&val)));
-        });
-        cx.notify();
+        self.refresh_settings_only(cx);
+        self.refresh_history_and_vocab();
     }
 
     fn refresh_history_and_vocab(&self) {
@@ -1173,6 +1116,7 @@ impl TranslatorAppView {
             self.engine_results.clear();
             self.dict_result = None;
             self.detected_source_lang.clear();
+            self.effective_target_lang.clear();
             return;
         }
         cx.spawn(async move |weak, cx| {
@@ -1259,6 +1203,8 @@ impl TranslatorAppView {
             self.engine_pending.clear();
             self.engine_results.clear();
             self.dict_result = None;
+            self.detected_source_lang.clear();
+            self.effective_target_lang.clear();
             self.pending_auto_translate_after_settings = false;
             cx.notify();
             return;
@@ -1296,6 +1242,7 @@ impl TranslatorAppView {
         self.translating = true;
         self.engine_pending = engines.clone();
         self.engine_results.clear();
+        self.effective_target_lang.clear();
 
         // 世界级逐引擎并发快显：每家引擎独立异步回流，谁先译完谁先上屏，慢/报错引擎绝不拖死快引擎
         for (slot_idx, eid) in engines.iter().enumerate() {
@@ -1326,46 +1273,44 @@ impl TranslatorAppView {
             changed = true;
             match msg {
                 TranslatorAsyncMsg::SettingsLoaded(val) => {
-                    if let Some(t) = val
-                        .get("targetLang")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        self.target_lang = t.to_string();
+                    let was_loaded = self.settings_loaded;
+                    let prev_cfg_target = canonical_lang_key(&self.configured_target_lang);
+                    let prev_secondary = canonical_lang_key(&self.secondary_target_lang);
+                    let mut lang_pref_changed = false;
+                    if let Some(t) = val.get("targetLang").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                        let norm = canonical_lang_key(t);
+                        if !was_loaded || norm != prev_cfg_target {
+                            self.target_lang = norm.clone();
+                            lang_pref_changed = was_loaded && norm != prev_cfg_target;
+                        }
+                        self.configured_target_lang = norm;
                     }
-                    if let Some(s) = val
-                        .get("secondaryTargetLang")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        self.secondary_target_lang = s.to_string();
+                    if let Some(s) = val.get("secondaryTargetLang").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                        let norm = canonical_lang_key(s);
+                        if was_loaded && norm != prev_secondary {
+                            lang_pref_changed = true;
+                        }
+                        self.secondary_target_lang = norm;
                     }
-                    if let Some(p) = val
-                        .get("promptPreset")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        self.prompt_preset = p.to_string();
+                    if let Some(p) = val.get("promptPreset").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                        if !was_loaded {
+                            self.prompt_preset = p.to_string();
+                        }
                     }
                     if val.get("profiles").and_then(Value::as_array).is_some() {
                         self.configured_profiles = parse_enabled_profiles(&val);
                     }
                     let allowed = self.effective_allowed_engine_ids();
                     if let Some(arr) = val.get("compareEngines").and_then(Value::as_array) {
-                        let list: Vec<String> = arr
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(String::from)
-                            .collect();
-                        self.selected_engines =
-                            normalize_compare_engines_with_allowed(&list, &allowed);
+                        let list: Vec<String> = arr.iter().filter_map(Value::as_str).map(String::from).collect();
+                        self.selected_engines = normalize_compare_engines_with_allowed(&list, &allowed);
                     } else if !allowed.is_empty() {
-                        self.selected_engines =
-                            normalize_compare_engines_with_allowed(&self.selected_engines, &allowed);
+                        self.selected_engines = normalize_compare_engines_with_allowed(&self.selected_engines, &allowed);
                     }
                     self.settings_loaded = true;
-                    if self.pending_auto_translate_after_settings
-                        && !self.source_text_cache.trim().is_empty()
+                    if !self.source_text_cache.trim().is_empty()
+                        && (self.pending_auto_translate_after_settings
+                            || (lang_pref_changed && canonical_lang_key(&self.source_lang) == "auto"))
                     {
                         self.trigger_translate_now(cx);
                     }
@@ -1490,25 +1435,25 @@ impl TranslatorAppView {
     }
 
     fn swap_languages(&mut self, cx: &mut Context<Self>) {
-        if self.source_lang == "auto" {
-            let detected = self.detected_source_lang.trim().to_string();
-            let next_target = if !detected.is_empty()
-                && !detected.eq_ignore_ascii_case(&self.target_lang)
-                && SOURCE_LANG_OPTIONS
-                    .iter()
-                    .any(|l| l.code.eq_ignore_ascii_case(&detected) && l.code != "auto")
+        if canonical_lang_key(&self.source_lang) == "auto" {
+            let detected = canonical_lang_key(&self.detected_source_lang);
+            let cur_tgt = canonical_lang_key(&self.target_lang);
+            let next_target = if detected != "auto"
+                && detected != cur_tgt
+                && SOURCE_LANG_OPTIONS.iter().any(|l| l.code == detected && l.code != "auto")
             {
                 detected
-            } else if self.target_lang.eq_ignore_ascii_case("zh-Hans") {
-                self.secondary_target_lang.clone()
+            } else if cur_tgt == "zh-Hans" {
+                canonical_lang_key(&self.secondary_target_lang)
             } else {
                 "zh-Hans".to_string()
             };
-            self.source_lang = self.target_lang.clone();
+            self.source_lang = cur_tgt;
             self.target_lang = next_target;
         } else {
             std::mem::swap(&mut self.source_lang, &mut self.target_lang);
         }
+        self.effective_target_lang.clear();
         self.lang_dropdown = None;
         if !self.source_text_cache.trim().is_empty() {
             self.trigger_translate_now(cx);
@@ -2110,7 +2055,7 @@ impl TranslatorAppView {
         } else {
             lang_display_name(&self.source_lang)
         };
-        let tgt_label = lang_display_name(&self.target_lang);
+        let tgt_label = format_target_button_label(&self.source_lang, &self.target_lang, &self.effective_target_lang);
         let swap_tip = i18n::t_or("", "互换源语种与目标语种", "Swap source and target languages");
         let src_open = self.lang_dropdown == Some(LangDropdownTarget::Source);
         let tgt_open = self.lang_dropdown == Some(LangDropdownTarget::Target);
@@ -2339,10 +2284,8 @@ impl TranslatorAppView {
             .iter()
             .filter(|opt| is_src || opt.code != "auto")
             .collect();
-        let selected_idx = options
-            .iter()
-            .position(|opt| current.eq_ignore_ascii_case(opt.code))
-            .unwrap_or(0);
+        let current_canon = canonical_lang_key(current);
+        let selected_idx = options.iter().position(|opt| current_canon == opt.code).unwrap_or(0);
         let (_, body_h, _, _) = compute_lang_dropdown_heights(options.len());
         let off_y = crate::floating_dropdown::compute_dropdown_scroll_offset(
             selected_idx,
@@ -2375,10 +2318,11 @@ impl TranslatorAppView {
         let rtl = is_rtl();
         let align_right = compute_lang_dropdown_align_right(target, rtl);
         let (panel_h, body_h, _, scrollable) = compute_lang_dropdown_heights(options.len());
+        let current_canon = canonical_lang_key(current);
         let items: Vec<AnyElement> = options
             .into_iter()
             .map(|opt| {
-                let selected = current.eq_ignore_ascii_case(opt.code);
+                let selected = current_canon == opt.code;
                 let code = opt.code;
                 h_dir()
                     .id(SharedString::from(format!("tr-lang-opt-{code}")))
@@ -2390,24 +2334,13 @@ impl TranslatorAppView {
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
-                    .bg(if selected {
-                        pal.accent_soft
-                    } else {
-                        gpui_kit::transparent_black()
-                    })
+                    .bg(if selected { pal.accent_soft } else { gpui_kit::transparent_black() })
                     .hover(|s| s.bg(pal.wash_strong))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if is_src {
-                            this.source_lang = code.to_string();
-                        } else {
-                            this.target_lang = code.to_string();
-                        }
+                        if is_src { this.source_lang = code.to_string(); } else { this.target_lang = code.to_string(); }
+                        this.effective_target_lang.clear();
                         this.lang_dropdown = None;
-                        if !this.source_text_cache.trim().is_empty() {
-                            this.trigger_translate_now(cx);
-                        } else {
-                            cx.notify();
-                        }
+                        if !this.source_text_cache.trim().is_empty() { this.trigger_translate_now(cx); } else { cx.notify(); }
                     }))
                     .child(
                         div()
@@ -2643,6 +2576,7 @@ impl TranslatorAppView {
                                             this.engine_results.clear();
                                             this.dict_result = None;
                                             this.detected_source_lang.clear();
+                                            this.effective_target_lang.clear();
                                             cx.notify();
                                         }))
                                         .child(
@@ -3025,6 +2959,10 @@ impl TranslatorAppView {
         } else {
             self.target_lang.clone()
         };
+        let reverse_badge = item.success.then(|| {
+            resolve_reverse_target_badge_lang(&self.source_lang, &self.target_lang, &self.effective_target_lang)
+        }).flatten();
+        let reverse_tip = i18n::t_or("", "已自动反向互译为第二语言", "Auto-reversed to secondary target language");
         let needs_key = engine_needs_key(&item.provider_id);
 
         let copy_tip = i18n::t_or("", "复制译文", "Copy translation");
@@ -3088,6 +3026,30 @@ impl TranslatorAppView {
                                     .text_color(pal.text_primary)
                                     .child(disp_name),
                             )
+                            .when_some(reverse_badge, |r, rev_code| {
+                                let tip = reverse_tip.clone();
+                                r.child(
+                                    h_dir()
+                                        .id(SharedString::from(format!("tr-res-rev-{idx}")))
+                                        .px(px(6.0))
+                                        .py(px(1.5))
+                                        .rounded(px(99.0))
+                                        .gap(px(3.5))
+                                        .items_center()
+                                        .bg(pal.accent_soft)
+                                        .border_1()
+                                        .border_color(pal.accent_border)
+                                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                        .child(lucide_svg("repeat", 10.5).text_color(pal.accent_text))
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(TYPE_CAPTION))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.accent_text)
+                                                .child(lang_display_name(&rev_code)),
+                                        ),
+                                )
+                            })
                             .when(item.elapsed_ms > 0, |r| {
                                 r.child(
                                     div()
@@ -4083,6 +4045,27 @@ mod tests {
                 pal.popover_bg.a
             );
         }
+    }
+
+    #[test]
+    fn reverse_translation_badge_formatting_and_dirty_event_sync_contract() {
+        // 1. zh-Hans 与后端规范码 zh-CN 语义等价，正向翻译绝不误判为反向互译
+        assert_eq!(canonical_lang_key("zh-CN"), "zh-Hans");
+        assert_eq!(canonical_lang_key("zh_Hans"), "zh-Hans");
+        assert_eq!(resolve_reverse_target_badge_lang("auto", "zh-Hans", "zh-CN"), None);
+        assert_eq!(resolve_reverse_target_badge_lang("auto", "zh-Hans", ""), None);
+        // 2. 自动检测源语 + 顶部选中简体中文 + 后端反向互译为英语 -> 清晰展示生效目标语且不篡改原偏好
+        assert_eq!(resolve_reverse_target_badge_lang("auto", "zh-Hans", "en"), Some("en".to_string()));
+        assert!(format_target_button_label("auto", "zh-Hans", "en").contains("->"));
+        // 3. 手动指定非自动源语时不显示自动反向标记
+        assert_eq!(resolve_reverse_target_badge_lang("en", "zh-Hans", "en"), None);
+        // 4. 脏域事件准确捕获 translate 设置变更并过滤无关域
+        assert!(is_translate_settings_dirty_event("translate:settingsChanged", &json!({})));
+        assert!(is_translate_settings_dirty_event("translate.settingsChanged", &json!({})));
+        assert!(is_translate_settings_dirty_event("config:changed", &json!({})));
+        assert!(is_translate_settings_dirty_event("settings:domainsInvalidated", &json!({ "domains": ["ocr", "translate"] })));
+        assert!(!is_translate_settings_dirty_event("settings:domainsInvalidated", &json!({ "domains": ["clipboard", "search"] })));
+        assert!(!is_translate_settings_dirty_event("translate:historyChanged", &json!({})));
     }
 }
 

@@ -733,11 +733,14 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                 const std::wstring fmtTag = dispHideLabel
                     ? std::wstring(tools3000::core::trWCstrFor(zh, L"圆点", L"Dot"))
                     : numberFormatToolbarTag(dispFmt);
+                const bool dispFill = (state.activeElement && state.activeElement->tool == MarkupTool::Number)
+                    ? state.activeElement->fill
+                    : ((state.currentTool == MarkupTool::Number) ? state.currentFillMode : state.fillModeForTool(MarkupTool::Number));
                 specs.push_back({ToolbarCommand::ResetNumberCounter, MarkupTool::Number, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
                 // 序号形状并排二选一分段槽：[圆标 | 方标]
                 specs.push_back({ToolbarCommand::ToggleNumberShape, MarkupTool::Number, {}, L"", 28.0f, static_cast<int>(NumberBadgeShape::Circle), LineStyle::Solid, ArrowStyle::Standard, dispShape == NumberBadgeShape::Circle, false, true, true});
                 specs.push_back({ToolbarCommand::ToggleNumberShape, MarkupTool::Number, {}, L"", 28.0f, static_cast<int>(NumberBadgeShape::RoundedSquare), LineStyle::Solid, ArrowStyle::Standard, dispShape == NumberBadgeShape::RoundedSquare, false, true, false});
-                specs.push_back({ToolbarCommand::ToggleFill, MarkupTool::Number, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.currentFillMode, false, true, true});
+                specs.push_back({ToolbarCommand::ToggleFill, MarkupTool::Number, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, dispFill, false, true, true});
                 specs.push_back({ToolbarCommand::ToggleNumberFormatDropdown, MarkupTool::Number, {}, fmtTag, 48.0f, dispHideLabel ? kNumberFormatHideLabelMenuId : static_cast<int>(dispFmt), LineStyle::Solid, ArrowStyle::Standard, false, true, true, false});
                 specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Number, {}, std::format(L"{}", state.currentStrokeWidth), 46.0f, state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
 
@@ -1901,11 +1904,6 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     state.toolbarLayoutValid = true;
 }
 
-const wchar_t* scrollDirectionHint(bool chinese) {
-    return tools3000::core::trWCstrFor(chinese, L"悬停可选 纵向 / 横向 / 全向",
-                                      L"Hover for vertical / horizontal / omni");
-}
-
 std::wstring tooltipForButton(
     const ToolbarButton& button,
     bool chinese,
@@ -1920,7 +1918,6 @@ std::wstring tooltipForButton(
         std::wstring title = cmd->title(chinese);
         if (id=="spotlight") title += chinese ? L" · 右键切换几何图形" : L" · Right-click for shapes";
         if (id=="rect" && button.hasDropdown) title += chinese ? L" · 右键切换聚光灯" : L" · Right-click for spotlight";
-        if (id=="scroll") title += std::wstring(L" · ") + scrollDirectionHint(chinese);
         if (id=="save") return bindings::saveDescription(chinese);
         if (id=="eraser") title = chinese ? L"标注橡皮擦 · 滚轮调大小" : L"Annotation Eraser · Wheel for size";
         if (button.command==ToolbarCommand::SelectTool && button.tool==MarkupTool::Blur)
@@ -2605,6 +2602,12 @@ void adjustPaletteColorByWheel(CaptureState& state, MarkupTool btnTool, int delt
             }
             applyAdjust(state.currentShapeFillColor);
             state.currentFillMode = true;
+            const MarkupTool shapeTool =
+                (state.activeElement &&
+                 (state.activeElement->tool == MarkupTool::Rectangle || state.activeElement->tool == MarkupTool::Ellipse))
+                    ? state.activeElement->tool
+                    : state.currentTool;
+            state.saveFillStyleForTool(shapeTool);
             if (state.activeElement && (state.activeElement->tool == MarkupTool::Rectangle || state.activeElement->tool == MarkupTool::Ellipse)) {
                 if (!state.activeElement->fill) {
                     state.activeElement->textOutlineColor = state.activeElement->color;

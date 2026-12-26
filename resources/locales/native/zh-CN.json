@@ -739,7 +739,6 @@
   "Horizontal": "横向",
   "Horizontal Scroll": "横向长截图",
   "Host": "设备名",
-  "Hover for vertical / horizontal / omni": "悬停可选 纵向 / 横向 / 全向",
   "Image Files (*.jpg;*.jpeg;*.png;*.webp;*.bmp)": "图片文件 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)",
   "Image Files (*.png;*.webp;*.jpg;*.jpeg;*.bmp)": "图片文件 (*.png;*.webp;*.jpg;*.jpeg;*.bmp)",
   "Image size limit reached": "已达到图像大小上限",
@@ -2013,5 +2012,6 @@
   "高刷||Smooth": "高刷",
   "高精度||Medium": "高精度",
   "默认||Default": "默认",
-  "鼠标自动运镜||Auto Zoom": "鼠标自动运镜"
+  "鼠标自动运镜||Auto Zoom": "鼠标自动运镜",
+  "Studio auto-recovery failed previously; skipped recovery and kept your raw recording": "上次演播室自动恢复异常，已自动跳过恢复并保留原始录屏文件"
 }

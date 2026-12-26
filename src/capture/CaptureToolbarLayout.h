@@ -16,7 +16,6 @@ float resolveCaptureToolbarUiScale(const CaptureState& state, const D2D1_RECT_F&
 
 /// Build the same command for a tool reached through the overflow menu.
 bool captureToolForId(const CaptureState& state, std::string_view id, ToolbarButton& button);
-const wchar_t* scrollDirectionHint(bool chinese);
 
 /// Rebuilds the capture/record toolbar from one shared layout algorithm used by
 /// both painting and hit testing. Rows wrap when high-DPI controls would exceed

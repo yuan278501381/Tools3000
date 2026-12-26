@@ -238,14 +238,25 @@ void drawStyledTextCalloutBgr(
     const bool isBubble = (kind == StudioAnnotationKind::TextBubble);
     const float tailH = isBubble ? std::clamp(fontSize * 0.42f, 7.0f, 13.0f) : 0.0f;
 
-    int boxW = std::clamp(static_cast<int>(std::ceil(m.widthIncludingTrailingWhitespace + 30.0f)), 28, innerBgr.cols - 4);
-    int bodyH = std::clamp(static_cast<int>(std::ceil(m.height + 16.0f)), 24, innerBgr.rows / 2);
+    // 极扁/极小画布防御：确保 std::clamp 上下界严格满足 lo <= hi 且留足内边距
+    if (innerBgr.cols < 20 || innerBgr.rows < 20) return;
+    const int maxBoxW = (std::max)(16, innerBgr.cols - 4);
+    const int minBoxW = (std::min)(28, maxBoxW);
+    int boxW = std::clamp(static_cast<int>(std::ceil(m.widthIncludingTrailingWhitespace + 30.0f)), minBoxW, maxBoxW);
+
+    const int maxBodyH = (std::max)(16, innerBgr.rows - 8);
+    const int prefMaxBodyH = std::clamp(innerBgr.rows / 2, (std::min)(16, maxBodyH), maxBodyH);
+    const int minBodyH = (std::min)(24, prefMaxBodyH);
+    int bodyH = std::clamp(static_cast<int>(std::ceil(m.height + 16.0f)), minBodyH, prefMaxBodyH);
     if (isBadge) {
-        const int d = (std::max)(boxW - 10, bodyH + 4);
+        const int maxBadge = (std::min)(maxBoxW, maxBodyH);
+        const int d = std::clamp((std::max)(boxW - 10, bodyH + 4), (std::min)(16, maxBadge), maxBadge);
         boxW = d;
         bodyH = d;
     }
-    const int totalH = (std::min)(innerBgr.rows - 4, bodyH + static_cast<int>(std::ceil(tailH)) + 4);
+    const int maxTotalH = (std::max)(bodyH, innerBgr.rows - 4);
+    const int totalH = std::clamp(bodyH + static_cast<int>(std::ceil(tailH)) + 4, bodyH, maxTotalH);
+    if (boxW <= 6 || bodyH <= 6 || totalH <= 6) return;
 
     layout.Reset();
     if (FAILED(dwFactory->CreateTextLayout(
@@ -787,12 +798,17 @@ void renderTimelineAnnotationsOnInner(
             dimmed.copyTo(innerBgr);
         } else if (ann.kind == StudioAnnotationKind::Magnifier) {
             // 圆形局部光学放大镜：倍率 1.0x -> 2.2x 丝滑推近聚焦入场 + 镜框呼吸光环
+            const int maxRad = (std::min)(innerBgr.cols, innerBgr.rows) / 2 - 4;
+            if (maxRad < 6 || fullSrcBgr.cols < 4 || fullSrcBgr.rows < 4) {
+                continue;
+            }
             const int cx = (px0 + px1) / 2;
             const int cy = (py0 + py1) / 2;
             const double radScale = useMotion ? (0.82 + 0.18 * enterEase) : 1.0;
+            const int minRad = (std::min)(static_cast<int>(24 * strokeScale), maxRad);
             const int rad = std::clamp(
                 static_cast<int>(std::round(((std::max)(rc.width, rc.height) * 0.5) * radScale)),
-                static_cast<int>(24 * strokeScale), (std::min)(innerBgr.cols, innerBgr.rows) / 2 - 4);
+                minRad, maxRad);
             const cv::Rect boxRc(
                 std::clamp(cx - rad, 0, innerBgr.cols - 1),
                 std::clamp(cy - rad, 0, innerBgr.rows - 1),
@@ -806,10 +822,12 @@ void renderTimelineAnnotationsOnInner(
                     : 2.2f;
                 const float sampleHalfW = (static_cast<float>(rad) / iwF) * safeCropW / zoomMag;
                 const float sampleHalfH = (static_cast<float>(rad) / ihF) * safeCropH / zoomMag;
-                const int s0x = std::clamp(static_cast<int>(std::round(centerSrcX - sampleHalfW)), 0, fullSrcBgr.cols - 2);
-                const int s0y = std::clamp(static_cast<int>(std::round(centerSrcY - sampleHalfH)), 0, fullSrcBgr.rows - 2);
-                const int sw = std::clamp(static_cast<int>(std::round(sampleHalfW * 2.0f)), 2, fullSrcBgr.cols - s0x);
-                const int sh = std::clamp(static_cast<int>(std::round(sampleHalfH * 2.0f)), 2, fullSrcBgr.rows - s0y);
+                const int s0x = std::clamp(static_cast<int>(std::round(centerSrcX - sampleHalfW)), 0, (std::max)(0, fullSrcBgr.cols - 2));
+                const int s0y = std::clamp(static_cast<int>(std::round(centerSrcY - sampleHalfH)), 0, (std::max)(0, fullSrcBgr.rows - 2));
+                const int maxSw = (std::max)(1, fullSrcBgr.cols - s0x);
+                const int maxSh = (std::max)(1, fullSrcBgr.rows - s0y);
+                const int sw = std::clamp(static_cast<int>(std::round(sampleHalfW * 2.0f)), (std::min)(2, maxSw), maxSw);
+                const int sh = std::clamp(static_cast<int>(std::round(sampleHalfH * 2.0f)), (std::min)(2, maxSh), maxSh);
                 cv::Mat magnified;
                 cv::resize(fullSrcBgr(cv::Rect(s0x, s0y, sw, sh)), magnified, cv::Size(rad * 2, rad * 2), 0.0, 0.0, cv::INTER_CUBIC);
 

@@ -417,6 +417,37 @@ struct CaptureKeyContext {
     bool isLongImageMode = false;
 };
 
+/// 原始线程态 + 实时物理态修饰键输入（用于防粘滞归一化与离线单元测试 #554）
+struct CaptureRawModifierState {
+    bool ctrlThreadDown = false;
+    bool ctrlAsyncDown = false;
+    bool shiftThreadDown = false;
+    bool shiftAsyncDown = false;
+    bool altThreadDown = false;
+    bool altAsyncDown = false;
+    bool winThreadDown = false;
+    bool winAsyncDown = false;
+    bool isSysKeyMessage = false;
+    bool sysKeyAltContextBit = false;
+    bool hasPendingKeyUpInQueue = false;
+};
+
+/// 归一化后的有效修饰键与陈旧粘滞检测结果
+struct CaptureNormalizedModifiers {
+    bool ctrl = false;
+    bool shift = false;
+    bool alt = false;
+    bool win = false;
+    bool staleCtrlDetected = false;
+    bool staleShiftDetected = false;
+    bool staleAltDetected = false;
+    bool staleWinDetected = false;
+
+    constexpr bool anyStaleDetected() const noexcept {
+        return staleCtrlDetected || staleShiftDetected || staleAltDetected || staleWinDetected;
+    }
+};
+
 /// 键盘路由输出决策
 struct CaptureShortcutDecision {
     CaptureShortcutAction action = CaptureShortcutAction::None;
@@ -432,6 +463,85 @@ struct CaptureShortcutDecision {
 
 class CaptureShortcutPolicy {
 public:
+    /// 纯策略：结合线程队列态 (GetKeyState) 与实时硬件态 (GetAsyncKeyState) 归一化修饰键 (#554)。
+    /// - 硬件实时按下 -> 必为按下；
+    /// - 硬件已松开但线程队列内仍有尚未出队的 WM_KEYUP/WM_SYSKEYUP -> 保留极速连按组合键语义；
+    /// - 硬件已松开且队列内无待处理 KEYUP -> 判定为跨失焦/钩子丢 KEYUP 导致的线程态粘滞，强制清零并标记自愈。
+    static constexpr CaptureNormalizedModifiers resolveLiveModifierKeys(
+        const CaptureRawModifierState& raw) noexcept {
+        auto resolveOne = [](bool threadDown, bool asyncDown, bool hasPendingUp, bool& outStale) noexcept -> bool {
+            if (asyncDown) {
+                outStale = false;
+                return true;
+            }
+            if (threadDown && hasPendingUp) {
+                outStale = false;
+                return true;
+            }
+            outStale = threadDown;
+            return false;
+        };
+
+        CaptureNormalizedModifiers out{};
+        out.ctrl = resolveOne(raw.ctrlThreadDown, raw.ctrlAsyncDown, raw.hasPendingKeyUpInQueue, out.staleCtrlDetected);
+        out.shift = resolveOne(raw.shiftThreadDown, raw.shiftAsyncDown, raw.hasPendingKeyUpInQueue, out.staleShiftDetected);
+        out.alt = resolveOne(raw.altThreadDown, raw.altAsyncDown, raw.hasPendingKeyUpInQueue, out.staleAltDetected);
+        if (raw.isSysKeyMessage && raw.sysKeyAltContextBit) {
+            out.alt = true;
+        }
+        out.win = resolveOne(raw.winThreadDown, raw.winAsyncDown, raw.hasPendingKeyUpInQueue, out.staleWinDetected);
+        return out;
+    }
+
+    /// Win32 实时修饰键归一化与线程键态自愈：同步修正因失焦/外部钩子丢 KEYUP 导致的 GetKeyState 永久卡死 (#554)
+    static CaptureNormalizedModifiers queryAndHealLiveModifiers(
+        UINT msg, LPARAM lParam, bool* collageCtrlHeld = nullptr) noexcept {
+        CaptureRawModifierState raw{};
+        raw.ctrlThreadDown = ((GetKeyState(VK_CONTROL) & 0x8000) != 0);
+        raw.ctrlAsyncDown = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) ||
+                            ((GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0) ||
+                            ((GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0);
+        raw.shiftThreadDown = ((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+        raw.shiftAsyncDown = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) ||
+                             ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0) ||
+                             ((GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0);
+        raw.altThreadDown = ((GetKeyState(VK_MENU) & 0x8000) != 0);
+        raw.altAsyncDown = ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) ||
+                           ((GetAsyncKeyState(VK_LMENU) & 0x8000) != 0) ||
+                           ((GetAsyncKeyState(VK_RMENU) & 0x8000) != 0);
+        raw.winThreadDown = ((GetKeyState(VK_LWIN) & 0x8000) != 0) || ((GetKeyState(VK_RWIN) & 0x8000) != 0);
+        raw.winAsyncDown = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) || ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
+        raw.isSysKeyMessage = (msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP);
+        raw.sysKeyAltContextBit = ((static_cast<uintptr_t>(lParam) & (static_cast<uintptr_t>(1) << 29)) != 0);
+
+        if ((raw.ctrlThreadDown && !raw.ctrlAsyncDown) ||
+            (raw.shiftThreadDown && !raw.shiftAsyncDown) ||
+            (raw.altThreadDown && !raw.altAsyncDown) ||
+            (raw.winThreadDown && !raw.winAsyncDown)) {
+            MSG pendingUp{};
+            raw.hasPendingKeyUpInQueue =
+                (PeekMessageW(&pendingUp, nullptr, WM_KEYUP, WM_KEYUP, PM_NOREMOVE) != 0) ||
+                (PeekMessageW(&pendingUp, nullptr, WM_SYSKEYUP, WM_SYSKEYUP, PM_NOREMOVE) != 0);
+        }
+
+        const CaptureNormalizedModifiers res = resolveLiveModifierKeys(raw);
+        if (res.anyStaleDetected()) {
+            BYTE ks[256]{};
+            if (GetKeyboardState(ks)) {
+                auto clearKey = [&](int vk) noexcept { ks[vk] &= static_cast<BYTE>(~0x80u); };
+                if (res.staleCtrlDetected) { clearKey(VK_CONTROL); clearKey(VK_LCONTROL); clearKey(VK_RCONTROL); }
+                if (res.staleShiftDetected) { clearKey(VK_SHIFT); clearKey(VK_LSHIFT); clearKey(VK_RSHIFT); }
+                if (res.staleAltDetected) { clearKey(VK_MENU); clearKey(VK_LMENU); clearKey(VK_RMENU); }
+                if (res.staleWinDetected) { clearKey(VK_LWIN); clearKey(VK_RWIN); }
+                SetKeyboardState(ks);
+            }
+            if (res.staleCtrlDetected && collageCtrlHeld) {
+                *collageCtrlHeld = false;
+            }
+        }
+        return res;
+    }
+
     static constexpr bool isShiftVirtualKey(WPARAM vk) noexcept {
         return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT;
     }

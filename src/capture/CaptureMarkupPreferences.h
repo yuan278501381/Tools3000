@@ -185,6 +185,40 @@ inline void saveUserMarkupPreferences(const CaptureState& state) {
         {"color", formatMarkupColorRgbaHex(state.currentMagnifierColor)},
     };
 
+    // 同步图形工具独立填充风格快照（确保活动工具的最新修改原子落盘，且不污染其他图形工具）
+    CaptureState::ToolFillStyleProfile rectFill = state.rectangleFillStyle;
+    CaptureState::ToolFillStyleProfile ellipseFill = state.ellipseFillStyle;
+    CaptureState::ToolFillStyleProfile numberFill = state.numberFillStyle;
+    if (state.currentTool == MarkupTool::Rectangle) {
+        rectFill.fillMode = state.currentFillMode;
+        rectFill.shapeBorderEnabled = state.currentShapeBorderEnabled;
+        rectFill.shapeFillColor = state.currentShapeFillColor;
+    } else if (state.currentTool == MarkupTool::Ellipse) {
+        ellipseFill.fillMode = state.currentFillMode;
+        ellipseFill.shapeBorderEnabled = state.currentShapeBorderEnabled;
+        ellipseFill.shapeFillColor = state.currentShapeFillColor;
+    } else if (state.currentTool == MarkupTool::Number) {
+        numberFill.fillMode = state.currentFillMode;
+    }
+    CaptureState::sanitizeFillStyleSlot(MarkupTool::Rectangle, rectFill);
+    CaptureState::sanitizeFillStyleSlot(MarkupTool::Ellipse, ellipseFill);
+
+    nlohmann::json toolStylesObj = {
+        {"rectangle", {
+            {"fillMode", rectFill.fillMode},
+            {"shapeBorderEnabled", rectFill.shapeBorderEnabled},
+            {"shapeFillColor", formatMarkupColorRgbaHex(rectFill.shapeFillColor)}
+        }},
+        {"ellipse", {
+            {"fillMode", ellipseFill.fillMode},
+            {"shapeBorderEnabled", ellipseFill.shapeBorderEnabled},
+            {"shapeFillColor", formatMarkupColorRgbaHex(ellipseFill.shapeFillColor)}
+        }},
+        {"number", {
+            {"fillMode", numberFill.fillMode}
+        }}
+    };
+
     nlohmann::json markupObj = {
         {"color", formatMarkupColorRgbaHex(state.currentColor)},
         {"strokeWidth", std::clamp(state.currentStrokeWidth, 1, 32)},
@@ -201,6 +235,7 @@ inline void saveUserMarkupPreferences(const CaptureState& state) {
         {"arrowOutlineWidth", std::clamp(state.currentArrowOutlineWidth, 0, 12)},
         {"arrowOutlineColor", formatMarkupColorRgbaHex(state.currentArrowOutlineColor)},
         {"families", std::move(familiesObj)},
+        {"toolStyles", std::move(toolStylesObj)},
         {"arrowStyle", std::clamp(static_cast<int>(state.currentArrowStyle), 0, 7)},
         {"startCap", std::clamp(static_cast<int>(state.currentStartCap), 0, 9)},
         {"endCap", std::clamp(static_cast<int>(state.currentEndCap), 0, 9)},
@@ -244,14 +279,37 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
     state.currentStrokeWidth = std::clamp(config.get<int>("/capture/markup/strokeWidth", 4), 1, 32);
     state.currentLineStyle = static_cast<LineStyle>(
         std::clamp(config.get<int>("/capture/markup/lineStyle", static_cast<int>(LineStyle::Solid)), 0, 4));
-    state.currentFillMode = config.get<bool>("/capture/markup/fillMode", false);
+    const bool legacyFillMode = config.get<bool>("/capture/markup/fillMode", false);
+    const bool legacyShapeBorderEnabled = config.get<bool>("/capture/markup/shapeBorderEnabled", true);
+    const MarkupColor legacyShapeFillColor = parseMarkupColorRgbaHex(
+        config.get<std::string>("/capture/markup/shapeFillColor", ""), MarkupColor{254, 243, 199, 255}, false);
+
+    // 图形工具独立填充风格槽：兼容旧版单一 /capture/markup/fillMode 回退，序号默认实心填充 (true) (#551)
+    state.rectangleFillStyle.fillMode = config.get<bool>("/capture/markup/toolStyles/rectangle/fillMode", legacyFillMode);
+    state.rectangleFillStyle.shapeBorderEnabled = config.get<bool>(
+        "/capture/markup/toolStyles/rectangle/shapeBorderEnabled", legacyShapeBorderEnabled);
+    state.rectangleFillStyle.shapeFillColor = parseMarkupColorRgbaHex(
+        config.get<std::string>("/capture/markup/toolStyles/rectangle/shapeFillColor", ""), legacyShapeFillColor, false);
+    CaptureState::sanitizeFillStyleSlot(MarkupTool::Rectangle, state.rectangleFillStyle);
+
+    state.ellipseFillStyle.fillMode = config.get<bool>("/capture/markup/toolStyles/ellipse/fillMode", legacyFillMode);
+    state.ellipseFillStyle.shapeBorderEnabled = config.get<bool>(
+        "/capture/markup/toolStyles/ellipse/shapeBorderEnabled", legacyShapeBorderEnabled);
+    state.ellipseFillStyle.shapeFillColor = parseMarkupColorRgbaHex(
+        config.get<std::string>("/capture/markup/toolStyles/ellipse/shapeFillColor", ""), legacyShapeFillColor, false);
+    CaptureState::sanitizeFillStyleSlot(MarkupTool::Ellipse, state.ellipseFillStyle);
+
+    state.numberFillStyle.fillMode = config.get<bool>("/capture/markup/toolStyles/number/fillMode", true);
+    state.numberFillStyle.shapeBorderEnabled = true;
+    state.numberFillStyle.shapeFillColor = legacyShapeFillColor;
+
+    state.currentFillMode = legacyFillMode;
     state.currentElementCornerRadius = std::clamp(
         static_cast<float>(config.get<double>("/capture/markup/cornerRadius", 0.0)), 0.0f, 60.0f);
     state.currentSmoothCurve = config.get<bool>("/capture/markup/smoothCurve", false);
     state.currentOutlineWidth = std::clamp(config.get<int>("/capture/markup/outlineWidth", 2), 0, 12);
-    state.currentShapeBorderEnabled = config.get<bool>("/capture/markup/shapeBorderEnabled", true);
-    state.currentShapeFillColor = parseMarkupColorRgbaHex(
-        config.get<std::string>("/capture/markup/shapeFillColor", ""), MarkupColor{254, 243, 199, 255}, false);
+    state.currentShapeBorderEnabled = legacyShapeBorderEnabled;
+    state.currentShapeFillColor = legacyShapeFillColor;
     if (!state.currentShapeBorderEnabled && !state.currentFillMode) {
         state.currentShapeBorderEnabled = true;
     }

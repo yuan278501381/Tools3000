@@ -728,11 +728,12 @@ impl SettingsAppView {
                 .gap(px(8.0))
                 .items_stretch();
 
-            // 1. 短录屏微晶卡片（高亮边框 + 格式标签 GIF/WEBP/MP4/WEBM + 体积 + 移除）
+            // 1. 短录屏微晶卡片（高亮边框 + 格式标签 GIF/WEBP/MP4/WEBM + 体积 + 移除；动图支持点击放大预览，视频保持原样）
             if let Some(c_item) = clip {
                 let fmt_badge = c_item.format_badge();
-                let thumb_img = c_item
-                    .is_previewable_image()
+                let is_previewable_clip = c_item.is_previewable_image();
+                let clip_lightbox_idx = screenshots.len();
+                let thumb_img = is_previewable_clip
                     .then(|| decode_feedback_data_uri_image_cached(&c_item.data_uri))
                     .flatten();
                 let size_label = if c_item.size > 0 {
@@ -742,6 +743,7 @@ impl SettingsAppView {
                 };
                 let name_tip = c_item.name.clone();
                 let rm_clip_tip = i18n::t_or("", "移除此短录屏", "Remove short clip");
+                let zoom_tip = i18n::t_or("", "点击放大预览", "Click to zoom preview");
 
                 let clip_card = v_flex()
                     .w(px(164.0))
@@ -752,6 +754,7 @@ impl SettingsAppView {
                     .overflow_hidden()
                     .child(
                         div()
+                            .id("fb-clip-thumb")
                             .relative()
                             .w_full()
                             .h(px(62.0))
@@ -764,6 +767,19 @@ impl SettingsAppView {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .when(is_previewable_clip, |el| {
+                                el.cursor_pointer()
+                                    .tooltip(move |w, cx| {
+                                        Tooltip::new(zoom_tip.clone()).build(w, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        set_feedback_lightbox_index(
+                                            &mut this.ui_strings,
+                                            Some(clip_lightbox_idx),
+                                        );
+                                        cx.notify();
+                                    }))
+                            })
                             .child(if let Some(t_img) = thumb_img {
                                 img(ImageSource::Image(t_img))
                                     .size_full()
@@ -803,6 +819,26 @@ impl SettingsAppView {
                                     .text_color(Hsla::from(rgb(0xFFFFFF)))
                                     .child(fmt_badge),
                             )
+                            .when(is_previewable_clip, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .bottom(px(4.0))
+                                        .right(px(4.0))
+                                        .size(px(20.0))
+                                        .rounded(px(6.0))
+                                        .bg(hex_alpha(0x090C14, 0xB8))
+                                        .border_1()
+                                        .border_color(hsla(0.0, 0.0, 1.0, 0.20))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            lucide_svg("maximize-2", 10.5)
+                                                .text_color(Hsla::from(rgb(0xFFFFFF))),
+                                        ),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("fb-rm-clip")
@@ -822,9 +858,26 @@ impl SettingsAppView {
                                     .tooltip(move |w, cx| {
                                         Tooltip::new(rm_clip_tip.clone()).build(w, cx)
                                     })
+                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
                                         if let Some(old) = load_feedback_clip(&this.ui_strings) {
                                             save_feedback_clip(&mut this.ui_strings, None);
+                                            let cur_shots =
+                                                load_feedback_screenshots(&this.ui_strings);
+                                            let remaining =
+                                                collect_feedback_lightbox_items(&cur_shots, None)
+                                                    .len();
+                                            let clamped = resolve_feedback_lightbox_active_index(
+                                                load_feedback_lightbox_index(&this.ui_strings),
+                                                remaining,
+                                            );
+                                            set_feedback_lightbox_index(
+                                                &mut this.ui_strings,
+                                                clamped,
+                                            );
                                             this.toast_text = Some((
                                                 fmt_bilingual(
                                                     "已移除短录屏：{{name}}",
@@ -879,10 +932,11 @@ impl SettingsAppView {
                 strip = strip.child(clip_card);
             }
 
-            // 2. 静态截图微晶缩略图卡片 (#1..#5)
+            // 2. 静态截图微晶缩略图卡片 (#1..#5，点击缩略图打开窗内高清 Lightbox 大图预览，点 × 严防冒泡误触发)
             for (abs_idx, item) in screenshots.iter().enumerate() {
                 let thumb_img = decode_feedback_data_uri_image_cached(&item.data_uri);
                 let rm_tip = i18n::t_or("", "移除此截图", "Remove screenshot");
+                let zoom_tip = i18n::t_or("", "点击放大预览", "Click to zoom preview");
                 let size_label = if item.size > 0 {
                     format_bytes_human(item.size)
                 } else {
@@ -896,8 +950,10 @@ impl SettingsAppView {
                     .border_1()
                     .border_color(pal.border_subtle)
                     .overflow_hidden()
+                    .hover(move |s| s.border_color(pal.accent_border))
                     .child(
                         div()
+                            .id(SharedString::from(format!("fb-ss-thumb-{abs_idx}")))
                             .relative()
                             .w_full()
                             .h(px(62.0))
@@ -906,6 +962,12 @@ impl SettingsAppView {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .cursor_pointer()
+                            .tooltip(move |w, cx| Tooltip::new(zoom_tip.clone()).build(w, cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                set_feedback_lightbox_index(&mut this.ui_strings, Some(abs_idx));
+                                cx.notify();
+                            }))
                             .child(if let Some(t_img) = thumb_img {
                                 img(ImageSource::Image(t_img))
                                     .size_full()
@@ -934,6 +996,24 @@ impl SettingsAppView {
                             )
                             .child(
                                 div()
+                                    .absolute()
+                                    .bottom(px(4.0))
+                                    .right(px(4.0))
+                                    .size(px(20.0))
+                                    .rounded(px(6.0))
+                                    .bg(hex_alpha(0x090C14, 0xB8))
+                                    .border_1()
+                                    .border_color(hsla(0.0, 0.0, 1.0, 0.20))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        lucide_svg("maximize-2", 10.5)
+                                            .text_color(Hsla::from(rgb(0xFFFFFF))),
+                                    ),
+                            )
+                            .child(
+                                div()
                                     .id(SharedString::from(format!("fb-rm-ss-{abs_idx}")))
                                     .absolute()
                                     .top(px(4.0))
@@ -951,12 +1031,30 @@ impl SettingsAppView {
                                     .tooltip(move |w, cx| {
                                         Tooltip::new(rm_tip.clone()).build(w, cx)
                                     })
+                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
                                         let mut next =
                                             load_feedback_screenshots(&this.ui_strings);
                                         if abs_idx < next.len() {
                                             let removed = next.remove(abs_idx);
                                             save_feedback_screenshots(&mut this.ui_strings, &next);
+                                            let cur_clip = load_feedback_clip(&this.ui_strings);
+                                            let remaining = collect_feedback_lightbox_items(
+                                                &next,
+                                                cur_clip.as_ref(),
+                                            )
+                                            .len();
+                                            let clamped = resolve_feedback_lightbox_active_index(
+                                                load_feedback_lightbox_index(&this.ui_strings),
+                                                remaining,
+                                            );
+                                            set_feedback_lightbox_index(
+                                                &mut this.ui_strings,
+                                                clamped,
+                                            );
                                             this.toast_text = Some((
                                                 fmt_bilingual(
                                                     "已移除截图：{{name}}",
@@ -1209,6 +1307,7 @@ impl SettingsAppView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         save_feedback_screenshots(&mut this.ui_strings, &[]);
                                         save_feedback_clip(&mut this.ui_strings, None);
+                                        set_feedback_lightbox_index(&mut this.ui_strings, None);
                                         clear_feedback_thumb_cache();
                                         this.toast_text = Some((
                                             i18n::t_or_str(
@@ -1260,5 +1359,642 @@ impl SettingsAppView {
             return;
         }
         self.fetch_rpc_into("__fb_clip_img", "feedback.readClipboardImage", json!({}), cx);
+    }
+
+    /// 判定反馈弹窗内图片 Lightbox 预览层是否处于激活态且需要优先消费该按键（Esc 优先关闭 Lightbox，多图支持左右键切图）
+    pub(in crate::views::settings_view) fn should_intercept_feedback_lightbox_key(
+        &self,
+        key: &str,
+    ) -> bool {
+        if !matches!(self.active_modal, Some(ActiveModal::Feedback))
+            || self.feedback_result.is_some()
+            || self.is_feedback_history_tab()
+            || self
+                .ui_flags
+                .get("fb_preview_open")
+                .copied()
+                .unwrap_or(false)
+        {
+            return false;
+        }
+        let shots = load_feedback_screenshots(&self.ui_strings);
+        let clip = load_feedback_clip(&self.ui_strings);
+        let items = collect_feedback_lightbox_items(&shots, clip.as_ref());
+        let open = resolve_feedback_lightbox_active_index(
+            load_feedback_lightbox_index(&self.ui_strings),
+            items.len(),
+        )
+        .is_some();
+        resolve_feedback_lightbox_key_action(key, open, items.len(), is_rtl())
+            != FeedbackLightboxKeyAction::None
+    }
+
+    /// 消费反馈弹窗图片 Lightbox 预览层的键盘事件（Esc 仅关闭 Lightbox 不关反馈弹窗；左右键循环切图）
+    pub(in crate::views::settings_view) fn handle_feedback_lightbox_key_down(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let shots = load_feedback_screenshots(&self.ui_strings);
+        let clip = load_feedback_clip(&self.ui_strings);
+        let items = collect_feedback_lightbox_items(&shots, clip.as_ref());
+        let Some(cur_idx) = resolve_feedback_lightbox_active_index(
+            load_feedback_lightbox_index(&self.ui_strings),
+            items.len(),
+        ) else {
+            set_feedback_lightbox_index(&mut self.ui_strings, None);
+            return false;
+        };
+        match resolve_feedback_lightbox_key_action(key, true, items.len(), is_rtl()) {
+            FeedbackLightboxKeyAction::Close => {
+                set_feedback_lightbox_index(&mut self.ui_strings, None);
+                cx.notify();
+                true
+            }
+            FeedbackLightboxKeyAction::Prev => {
+                if let Some(next_idx) = step_feedback_lightbox_index(cur_idx, items.len(), -1) {
+                    set_feedback_lightbox_index(&mut self.ui_strings, Some(next_idx));
+                    cx.notify();
+                }
+                true
+            }
+            FeedbackLightboxKeyAction::Next => {
+                if let Some(next_idx) = step_feedback_lightbox_index(cur_idx, items.len(), 1) {
+                    set_feedback_lightbox_index(&mut self.ui_strings, Some(next_idx));
+                    cx.notify();
+                }
+                true
+            }
+            FeedbackLightboxKeyAction::None => false,
+        }
+    }
+
+    /// 渲染反馈弹窗内半透明暗幕图片放大预览层（等比自适应无裁切、顶栏元数据、多图左右切换、点击遮罩或按 Esc 仅关预览）
+    pub(super) fn render_feedback_lightbox_overlay(
+        &self,
+        pal: GpuiPalette,
+        mono_font: &SharedString,
+        screenshots: &[FeedbackScreenshotItem],
+        clip: Option<&FeedbackClipItem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let items = collect_feedback_lightbox_items(screenshots, clip);
+        let active_idx = resolve_feedback_lightbox_active_index(
+            load_feedback_lightbox_index(&self.ui_strings),
+            items.len(),
+        )?;
+        let total = items.len();
+        let active_item = &items[active_idx];
+        let decoded = decode_feedback_data_uri_image_with_dims_cached(&active_item.data_uri);
+        let dims = decoded.as_ref().and_then(|(_, d)| *d);
+        let arc_img = decoded.map(|(img, _)| img);
+
+        let modal_expanded = *self.ui_flags.get("modal_expanded").unwrap_or(&false);
+        let vp = window.viewport_size();
+        let (modal_w, modal_h) = resolve_modal_bounds(
+            ModalSizeTier::Rich,
+            f32::from(vp.width),
+            f32::from(vp.height),
+            modal_expanded,
+        );
+        let side_reserve = if total > 1 { 128.0 } else { 44.0 };
+        let bottom_reserve = if total > 1 { 156.0 } else { 116.0 };
+        let stage_max_w = (modal_w - side_reserve).max(180.0);
+        let stage_max_h = (modal_h - bottom_reserve).max(160.0);
+        let (disp_w, disp_h) = match dims {
+            Some((nw, nh)) => compute_feedback_lightbox_display_size(nw, nh, stage_max_w, stage_max_h),
+            None => (stage_max_w, stage_max_h),
+        };
+
+        let ready_fallback = i18n::t_or_str("", "已就绪", "Ready");
+        let meta_text = format_feedback_lightbox_meta(dims, active_item.size, &ready_fallback);
+        let name_tip = active_item.name.clone();
+        let close_tip = i18n::t_or("", "关闭 (Esc)", "Close (Esc)");
+        let prev_tip = i18n::t_or("", "上一张", "Previous");
+        let next_tip = i18n::t_or("", "下一张", "Next");
+        let footer_hint = if total > 1 {
+            i18n::t_or(
+                "",
+                "支持左右方向键切换图片，点击空白处或按 Esc 关闭预览",
+                "Use Left/Right arrow keys to switch, click backdrop or press Esc to close",
+            )
+        } else {
+            i18n::t_or(
+                "",
+                "点击空白处或按 Esc 关闭预览",
+                "Click backdrop or press Esc to close preview",
+            )
+        };
+        let rtl = is_rtl();
+        let prev_icon = if rtl { "chevron-right" } else { "chevron-left" };
+        let next_icon = if rtl { "chevron-left" } else { "chevron-right" };
+
+        let nav_button = |id: &'static str,
+                          icon: &'static str,
+                          tip: SharedString,
+                          delta: isize,
+                          cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .size(px(36.0))
+                .flex_shrink_0()
+                .rounded(px(99.0))
+                .bg(hex_alpha(0x0F172A, 0xCC))
+                .border_1()
+                .border_color(hsla(0.0, 0.0, 1.0, 0.22))
+                .shadow(floating_shadows(true))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(pal.accent)
+                        .border_color(hsla(0.0, 0.0, 1.0, 0.36))
+                })
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let cur_shots = load_feedback_screenshots(&this.ui_strings);
+                    let cur_clip = load_feedback_clip(&this.ui_strings);
+                    let cur_total =
+                        collect_feedback_lightbox_items(&cur_shots, cur_clip.as_ref()).len();
+                    if let Some(cur) = resolve_feedback_lightbox_active_index(
+                        load_feedback_lightbox_index(&this.ui_strings),
+                        cur_total,
+                    ) {
+                        if let Some(next_idx) = step_feedback_lightbox_index(cur, cur_total, delta) {
+                            set_feedback_lightbox_index(&mut this.ui_strings, Some(next_idx));
+                            cx.notify();
+                        }
+                    }
+                }))
+                .child(lucide_svg(icon, 18.0).text_color(Hsla::from(rgb(0xFFFFFF))))
+        };
+
+        let mut filmstrip = h_dir()
+            .gap(px(6.0))
+            .items_center()
+            .justify_center()
+            .flex_wrap();
+        if total > 1 {
+            for (idx, it) in items.iter().enumerate() {
+                let is_cur = idx == active_idx;
+                let mini_img = decode_feedback_data_uri_image_cached(&it.data_uri);
+                let it_name = it.name.clone();
+                filmstrip = filmstrip.child(
+                    div()
+                        .id(SharedString::from(format!("fb-lightbox-dot-{idx}")))
+                        .w(px(46.0))
+                        .h(px(30.0))
+                        .rounded(px(6.0))
+                        .overflow_hidden()
+                        .bg(hex_alpha(0x0B0F19, 0xD8))
+                        .border_2()
+                        .border_color(if is_cur {
+                            pal.accent
+                        } else {
+                            hsla(0.0, 0.0, 1.0, 0.22)
+                        })
+                        .cursor_pointer()
+                        .hover(move |s| s.border_color(pal.accent))
+                        .tooltip(move |w, cx| Tooltip::new(it_name.clone()).build(w, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            set_feedback_lightbox_index(&mut this.ui_strings, Some(idx));
+                            cx.notify();
+                        }))
+                        .child(if let Some(m_img) = mini_img {
+                            img(ImageSource::Image(m_img))
+                                .size_full()
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    lucide_svg("image", 13.0)
+                                        .text_color(hsla(0.0, 0.0, 1.0, 0.72)),
+                                )
+                                .into_any_element()
+                        }),
+                );
+            }
+        }
+
+        Some(
+            div()
+                .id("fb-lightbox-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(hsla(0.0, 0.0, 0.0, if pal.dark { 0.84 } else { 0.78 }))
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .gap(px(12.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    set_feedback_lightbox_index(&mut this.ui_strings, None);
+                    cx.notify();
+                }))
+                // ── 顶部信息胶囊栏：序号 + 格式 + 文件名 | 分辨率/大小 + 关闭 ──
+                .child(
+                    h_dir()
+                        .id("fb-lightbox-topbar")
+                        .w_full()
+                        .flex_shrink_0()
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .rounded(px(R_CONTROL))
+                        .bg(hex_alpha(0x0F172A, 0xD8))
+                        .border_1()
+                        .border_color(hsla(0.0, 0.0, 1.0, 0.16))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            h_dir()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(7.0))
+                                .when(total > 1, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(7.0))
+                                            .py(px(1.5))
+                                            .rounded(px(99.0))
+                                            .bg(pal.accent)
+                                            .font_family(mono_font.clone())
+                                            .text_size(crate::typography::fpx(
+                                                crate::typography::TYPE_CAPTION,
+                                            ))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(Hsla::from(rgb(0xFFFFFF)))
+                                            .child(ltr_isolate(&format!(
+                                                "{} / {}",
+                                                active_idx + 1,
+                                                total
+                                            ))),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(5.0))
+                                        .bg(hsla(0.0, 0.0, 1.0, 0.12))
+                                        .border_1()
+                                        .border_color(hsla(0.0, 0.0, 1.0, 0.16))
+                                        .font_family(mono_font.clone())
+                                        .text_size(crate::typography::fpx(
+                                            crate::typography::TYPE_CAPTION,
+                                        ))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(Hsla::from(rgb(0xE2E8F0)))
+                                        .child(active_item.format_badge),
+                                )
+                                .child(
+                                    div()
+                                        .id("fb-lightbox-filename")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_start_dir()
+                                        .text_size(crate::typography::fpx(
+                                            crate::typography::TYPE_BODY,
+                                        ))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(Hsla::from(rgb(0xF8FAFC)))
+                                        .tooltip(move |w, cx| {
+                                            Tooltip::new(name_tip.clone()).build(w, cx)
+                                        })
+                                        .child(ltr_isolate(&active_item.name)),
+                                ),
+                        )
+                        .child(
+                            h_dir()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded(px(99.0))
+                                        .bg(hsla(0.0, 0.0, 1.0, 0.10))
+                                        .border_1()
+                                        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+                                        .font_family(mono_font.clone())
+                                        .text_size(crate::typography::fpx(
+                                            crate::typography::TYPE_CAPTION,
+                                        ))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(Hsla::from(rgb(0xCBD5E1)))
+                                        .child(ltr_isolate(&meta_text)),
+                                )
+                                .child(
+                                    div()
+                                        .id("fb-lightbox-close")
+                                        .size(px(28.0))
+                                        .rounded(px(8.0))
+                                        .bg(hsla(0.0, 0.0, 1.0, 0.10))
+                                        .border_1()
+                                        .border_color(hsla(0.0, 0.0, 1.0, 0.16))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(move |s| {
+                                            s.bg(pal.danger)
+                                                .border_color(hsla(0.0, 0.0, 1.0, 0.28))
+                                        })
+                                        .tooltip(move |w, cx| {
+                                            Tooltip::new(close_tip.clone()).build(w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            set_feedback_lightbox_index(&mut this.ui_strings, None);
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            lucide_svg("x", 15.0)
+                                                .text_color(Hsla::from(rgb(0xFFFFFF))),
+                                        ),
+                                ),
+                        ),
+                )
+                // ── 中央原图等比自适应画布舞台（多图自动显示左右切换箭，单图自动隐藏） ──
+                .child(
+                    h_dir()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(12.0))
+                        .when(total > 1, |row| {
+                            row.child(nav_button("fb-lightbox-prev", prev_icon, prev_tip, -1, cx))
+                        })
+                        .child(
+                            div()
+                                .id("fb-lightbox-image-frame")
+                                .w(px(disp_w))
+                                .h(px(disp_h))
+                                .max_w_full()
+                                .max_h_full()
+                                .rounded(px(R_CARD))
+                                .bg(hex_alpha(0x0B0F19, 0xCC))
+                                .border_1()
+                                .border_color(hsla(0.0, 0.0, 1.0, 0.18))
+                                .shadow(floating_shadows(true))
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(if let Some(img_arc) = arc_img {
+                                    img(ImageSource::Image(img_arc))
+                                        .size_full()
+                                        .object_fit(ObjectFit::Contain)
+                                        .into_any_element()
+                                } else {
+                                    lucide_svg("image", 36.0)
+                                        .text_color(hsla(0.0, 0.0, 1.0, 0.55))
+                                        .into_any_element()
+                                }),
+                        )
+                        .when(total > 1, |row| {
+                            row.child(nav_button("fb-lightbox-next", next_icon, next_tip, 1, cx))
+                        }),
+                )
+                // ── 底部导览与快捷提示 ──
+                .child(
+                    v_flex()
+                        .id("fb-lightbox-footer")
+                        .flex_shrink_0()
+                        .w_full()
+                        .items_center()
+                        .gap(px(6.0))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .when(total > 1, |col| col.child(filmstrip))
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(3.0))
+                                .rounded(px(99.0))
+                                .bg(hex_alpha(0x0F172A, 0xC4))
+                                .border_1()
+                                .border_color(hsla(0.0, 0.0, 1.0, 0.12))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(Hsla::from(rgb(0xCBD5E1)))
+                                .child(footer_hint),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod feedback_lightbox_tests {
+    use super::*;
+
+    fn make_minimal_png_bytes(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        out.extend_from_slice(&(13u32.to_be_bytes()));
+        out.extend_from_slice(b"IHDR");
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out.extend_from_slice(&(1u32.to_be_bytes()));
+        out.extend_from_slice(b"IDAT");
+        out.push(0x00);
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out.extend_from_slice(&(0u32.to_be_bytes()));
+        out.extend_from_slice(b"IEND");
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out
+    }
+
+    #[test]
+    fn lightbox_collects_images_and_gif_but_excludes_videos() {
+        let shots = vec![
+            FeedbackScreenshotItem {
+                name: "s1.png".into(),
+                size: 2048,
+                data_uri: "data:image/png;base64,AAAA".into(),
+            },
+            FeedbackScreenshotItem {
+                name: "s2.jpg".into(),
+                size: 4096,
+                data_uri: "data:image/jpeg;base64,BBBB".into(),
+            },
+        ];
+        let mp4_clip = FeedbackClipItem {
+            name: "demo.mp4".into(),
+            size: 102_400,
+            data_uri: "data:video/mp4;base64,CCCC".into(),
+            mime_type: "video/mp4".into(),
+            duration_sec: 5.0,
+        };
+        let with_video = collect_feedback_lightbox_items(&shots, Some(&mp4_clip));
+        assert_eq!(with_video.len(), 2);
+        assert_eq!(with_video[0].format_badge, "PNG");
+        assert_eq!(with_video[1].format_badge, "JPG");
+
+        let webm_clip = FeedbackClipItem {
+            name: "demo.webm".into(),
+            size: 80_000,
+            data_uri: "data:video/webm;base64,DDDD".into(),
+            mime_type: "video/webm".into(),
+            duration_sec: 4.0,
+        };
+        assert_eq!(
+            collect_feedback_lightbox_items(&shots, Some(&webm_clip)).len(),
+            2
+        );
+
+        let gif_clip = FeedbackClipItem {
+            name: "repro.gif".into(),
+            size: 50_000,
+            data_uri: "data:image/gif;base64,EEEE".into(),
+            mime_type: "image/gif".into(),
+            duration_sec: 3.0,
+        };
+        let with_gif = collect_feedback_lightbox_items(&shots, Some(&gif_clip));
+        assert_eq!(with_gif.len(), 3);
+        assert_eq!(with_gif[2].name, "repro.gif");
+        assert_eq!(with_gif[2].format_badge, "GIF");
+    }
+
+    #[test]
+    fn lightbox_index_clamping_and_stepping_handle_single_and_multi_items() {
+        assert_eq!(resolve_feedback_lightbox_active_index(Some(0), 0), None);
+        assert_eq!(resolve_feedback_lightbox_active_index(None, 3), None);
+        assert_eq!(resolve_feedback_lightbox_active_index(Some(4), 2), Some(1));
+        assert_eq!(resolve_feedback_lightbox_active_index(Some(1), 3), Some(1));
+
+        // 单图不切图
+        assert_eq!(step_feedback_lightbox_index(0, 1, 1), None);
+        assert_eq!(step_feedback_lightbox_index(0, 1, -1), None);
+
+        // 多图循环切换
+        assert_eq!(step_feedback_lightbox_index(0, 3, -1), Some(2));
+        assert_eq!(step_feedback_lightbox_index(2, 3, 1), Some(0));
+        assert_eq!(step_feedback_lightbox_index(1, 3, 1), Some(2));
+
+        let mut store = HashMap::new();
+        assert_eq!(load_feedback_lightbox_index(&store), None);
+        set_feedback_lightbox_index(&mut store, Some(2));
+        assert_eq!(load_feedback_lightbox_index(&store), Some(2));
+        set_feedback_lightbox_index(&mut store, None);
+        assert_eq!(load_feedback_lightbox_index(&store), None);
+    }
+
+    #[test]
+    fn lightbox_key_routing_prioritizes_esc_and_respects_rtl() {
+        // 未打开时不拦截任何键
+        assert_eq!(
+            resolve_feedback_lightbox_key_action("escape", false, 3, false),
+            FeedbackLightboxKeyAction::None
+        );
+        assert_eq!(
+            resolve_feedback_lightbox_key_action("left", false, 3, false),
+            FeedbackLightboxKeyAction::None
+        );
+
+        // 打开时按 Esc 优先仅关闭 Lightbox
+        assert_eq!(
+            resolve_feedback_lightbox_key_action("escape", true, 1, false),
+            FeedbackLightboxKeyAction::Close
+        );
+        assert_eq!(
+            resolve_feedback_lightbox_key_action("Escape", true, 4, true),
+            FeedbackLightboxKeyAction::Close
+        );
+
+        // 单图忽略左右键
+        assert_eq!(
+            resolve_feedback_lightbox_key_action("left", true, 1, false),
+            FeedbackLightboxKeyAction::None
+        );
+        assert_eq!(
+            resolve_feedback_lightbox_key_action("right", true, 1, false),
+            FeedbackLightboxKeyAction::None
+        );
+
+        // 多图 LTR / RTL 左右键映射
+        assert_eq!(
+            resolve_feedback_lightbox_key_action("left", true, 3, false),
+            FeedbackLightboxKeyAction::Prev
+        );
+        assert_eq!(
+            resolve_feedback_lightbox_key_action("right", true, 3, false),
+            FeedbackLightboxKeyAction::Next
+        );
+        assert_eq!(
+            resolve_feedback_lightbox_key_action("left", true, 3, true),
+            FeedbackLightboxKeyAction::Next
+        );
+        assert_eq!(
+            resolve_feedback_lightbox_key_action("right", true, 3, true),
+            FeedbackLightboxKeyAction::Prev
+        );
+    }
+
+    #[test]
+    fn lightbox_dimensions_aspect_fit_and_meta_formatting_are_exact() {
+        let png = make_minimal_png_bytes(1920, 1080);
+        assert_eq!(
+            parse_image_dimensions_from_bytes("image/png", &png),
+            Some((1920, 1080))
+        );
+
+        let uri = format!("data:image/png;base64,{}", encode_base64_standard(&png));
+        let decoded = decode_feedback_data_uri_image_with_dims(&uri);
+        assert!(decoded.is_some());
+        assert_eq!(decoded.unwrap().1, Some((1920, 1080)));
+
+        // 超宽大图等比缩放贴合视口，保持 16:9 纵横比不裁切不变形
+        let (dw, dh) = compute_feedback_lightbox_display_size(1920, 1080, 800.0, 600.0);
+        assert!((dw - 800.0).abs() < 0.01);
+        assert!((dh - 450.0).abs() < 0.01);
+
+        // 超高长图按高度约束等比缩小
+        let (tw, th) = compute_feedback_lightbox_display_size(600, 1800, 800.0, 600.0);
+        assert!((tw - 200.0).abs() < 0.01);
+        assert!((th - 600.0).abs() < 0.01);
+
+        // 小图最多放大 2x 不失真爆像素
+        let (sw, sh) = compute_feedback_lightbox_display_size(120, 80, 800.0, 600.0);
+        assert!((sw - 240.0).abs() < 0.01);
+        assert!((sh - 160.0).abs() < 0.01);
+
+        assert_eq!(
+            format_feedback_lightbox_meta(Some((1920, 1080)), 2048, "Ready"),
+            "1920 \u{00D7} 1080 \u{00B7} 2 KB"
+        );
+        assert_eq!(
+            format_feedback_lightbox_meta(Some((640, 480)), 0, "Ready"),
+            "640 \u{00D7} 480"
+        );
+        assert_eq!(
+            format_feedback_lightbox_meta(None, 0, "Ready"),
+            "Ready"
+        );
     }
 }

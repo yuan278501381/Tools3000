@@ -1502,6 +1502,8 @@ std::optional<StudioRecoverySession> StudioPreviewWindow::buildRecoverySessionSn
     session.recordedDurationSec = m_durationSec;
     session.playheadKeptSec = m_playheadSec;
     session.savedAtEpochSec = StudioSessionStore::currentEpochSeconds();
+    session.recoveryAttemptCount = m_pendingRecoveryStabilityConfirm ? m_activeRecoveryAttemptCount : 0;
+    session.lastRecoveryAttemptEpochSec = m_pendingRecoveryStabilityConfirm ? m_activeRecoveryAttemptEpochSec : 0;
     session.config = m_config;
     session.timeline = m_timeline;
     const int64_t rawTotalMs = (std::max<int64_t>)(
@@ -1533,6 +1535,23 @@ void StudioPreviewWindow::flushRecoverySessionNow() {
     }
 }
 
+void StudioPreviewWindow::confirmRecoveryStableIfReady() {
+    if (!m_pendingRecoveryStabilityConfirm || m_preparingSession || m_renderTargetUnavailable) {
+        return;
+    }
+    const ULONGLONG now64 = GetTickCount64();
+    if (now64 < m_recoveryOpenedTick ||
+        (now64 - m_recoveryOpenedTick) < StudioSessionStore::kRecoveryStabilityConfirmDelayMs) {
+        return;
+    }
+    m_pendingRecoveryStabilityConfirm = false;
+    m_activeRecoveryAttemptCount = 0;
+    m_activeRecoveryAttemptEpochSec = 0;
+    StudioSessionStore::instance().markRecoveryStable();
+    LOG_INFO("StudioPreviewWindow: recovered session confirmed stable after {}ms, reset recoveryAttemptCount=0",
+             StudioSessionStore::kRecoveryStabilityConfirmDelayMs);
+}
+
 void StudioPreviewWindow::notifyEditAndRefresh(bool forceNow) {
     scheduleAutoSaveRecovery();
     requestImmediatePreviewRefresh(forceNow);
@@ -1549,6 +1568,8 @@ bool StudioPreviewWindow::showRecoveredSession(
     restored.playheadKeptSec = session.playheadKeptSec;
     restored.exportOpts = session.exportOpts;
     restored.recordedDurationSec = session.recordedDurationSec;
+    restored.recoveryAttemptCount = session.recoveryAttemptCount;
+    restored.lastRecoveryAttemptEpochSec = session.lastRecoveryAttemptEpochSec;
     return showSessionInternal(
         session.rawVideoPathUtf8,
         std::move(session.timeline),
@@ -1570,21 +1591,36 @@ bool StudioPreviewWindow::tryRecoverPendingSessionOnStartup(CompletionHandler on
         return false;
     }
 
-    auto recoveredOpt = store.loadRecoverableSession(/*nowEpochSec=*/0, /*autoCleanInvalid=*/true);
-    if (!recoveredOpt.has_value()) {
-        return false;
-    }
-
-    LOG_INFO("StudioPreviewWindow: pending crash recovery session detected, scheduling restore for {}",
-             recoveredOpt->rawVideoPathUtf8);
-
-    auto sharedSession = std::make_shared<StudioRecoverySession>(std::move(*recoveredOpt));
-    auto openTask = [this, sharedSession = std::move(sharedSession), cb = std::move(onFinished)]() mutable {
+    auto openTask = [this, cb = std::move(onFinished)]() mutable {
         if (isVisible() || m_preparingSession || m_exporting.load(std::memory_order_acquire)) {
             return;
         }
-        if (showRecoveredSession(std::move(*sharedSession), std::move(cb))) {
-            const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
+        auto gate = StudioSessionStore::instance().beginRecoveryAttempt(/*nowEpochSec=*/0, /*autoCleanInvalid=*/true);
+        const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
+        if (gate.decision == StudioRecoveryGateDecision::Quarantined) {
+            LOG_WARN_L(
+                "StudioPreviewWindow: 演播室自动恢复连续失败 {} 次，已触发毒丸熔断隔离至 {}，原始录屏已保留: {}",
+                "StudioPreviewWindow: recovery circuit breaker tripped after {} failures; quarantined session to {} and preserved raw video: {}",
+                gate.previousAttemptCount,
+                tools3000::core::WinUtils::wstringToUtf8(gate.quarantinedSessionPath.wstring()),
+                gate.preservedRawVideoPathUtf8);
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                tools3000::core::trWCstrFor(
+                    isZh,
+                    L"上次演播室自动恢复异常，已自动跳过恢复并保留原始录屏文件",
+                    L"Studio auto-recovery failed previously; skipped recovery and kept your raw recording")});
+            return;
+        }
+        if (gate.decision != StudioRecoveryGateDecision::ProceedRecovery || !gate.session.has_value()) {
+            return;
+        }
+
+        LOG_INFO("StudioPreviewWindow: pending crash recovery session detected (attempt={}/{}), restoring {}",
+                 gate.session->recoveryAttemptCount,
+                 StudioSessionStore::kMaxRecoveryAttemptsBeforeQuarantine,
+                 gate.session->rawVideoPathUtf8);
+
+        if (showRecoveredSession(std::move(*gate.session), std::move(cb))) {
             tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                 tools3000::core::trWCstrFor(
                     isZh,

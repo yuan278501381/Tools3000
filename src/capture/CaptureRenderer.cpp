@@ -240,7 +240,10 @@ void drawNumberBadgePreviewD2D(
     const float lum = (0.299f * state.currentColor.r + 0.587f * state.currentColor.g + 0.114f * state.currentColor.b) / 255.0f;
     const bool isBright = lum > 0.72f;
     const bool hideLabel = state.currentNumberHideLabel;
-    const NumberBadgeRenderStyle style = resolveNumberBadgeRenderStyle(state.currentFillMode, hideLabel);
+    const bool numberFillOn = (state.currentTool == MarkupTool::Number)
+        ? state.currentFillMode
+        : state.fillModeForTool(MarkupTool::Number);
+    const NumberBadgeRenderStyle style = resolveNumberBadgeRenderStyle(numberFillOn, hideLabel);
 
     ComPtr<ID2D1SolidColorBrush> accentBrush, ringBrush, badgeTextBrush;
     rt->CreateSolidColorBrush(

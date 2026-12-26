@@ -262,6 +262,12 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                     isActiveTool = (state.activeElement && state.activeElement->tool == MarkupTool::Spotlight)
                         ? state.activeElement->spotlightShowBorder
                         : state.currentSpotlightBorder;
+                } else if (button.tool == MarkupTool::Number) {
+                    isActiveTool = (state.activeElement && state.activeElement->tool == MarkupTool::Number)
+                        ? state.activeElement->fill
+                        : ((state.currentTool == MarkupTool::Number)
+                               ? state.currentFillMode
+                               : state.fillModeForTool(MarkupTool::Number));
                 } else {
                     isActiveTool = state.currentFillMode;
                 }

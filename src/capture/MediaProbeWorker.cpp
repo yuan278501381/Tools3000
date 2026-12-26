@@ -1,5 +1,6 @@
 #include "capture/MediaProbeWorker.h"
 #include "capture/CaptureWorkerCommon.h"
+#include "capture/SafeSwsScale.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -170,13 +171,14 @@ bool decodeOneFrameAt(AVFormatContext* fmtCtx,
         return false;
     }
 
-    const int dstStride = dstW * 4;
-    std::vector<uint8_t> bgra(static_cast<size_t>(dstStride) * static_cast<size_t>(dstH));
-    uint8_t* dstData[4] = {bgra.data(), nullptr, nullptr, nullptr};
-    int dstLinesize[4] = {dstStride, 0, 0, 0};
-    sws_scale(sws, frame->data, frame->linesize, 0, frame->height, dstData, dstLinesize);
+    int dstStride = 0;
+    std::vector<uint8_t> bgra;
+    const bool scaledOk = safeSwsScaleAvFrameToBgraBuffer(sws, frame, dstW, dstH, bgra, dstStride);
     sws_freeContext(sws);
     av_frame_unref(frame);
+    if (!scaledOk) {
+        return false;
+    }
 
     return encodeBgraToJpegDataUri(bgra.data(), dstW, dstH, dstStride, outDataUri);
 }

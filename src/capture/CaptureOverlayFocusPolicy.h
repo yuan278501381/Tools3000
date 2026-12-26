@@ -119,6 +119,27 @@ struct CaptureOverlayFocusPolicy {
     static constexpr bool shouldScheduleFocusRetry(bool foregroundOwned, int attemptsSoFar) noexcept {
         return !foregroundOwned && attemptsSoFar < kMaxFocusRetryAttempts;
     }
+
+    /// 模态截图覆盖层意外失焦 (WM_ACTIVATE WA_INACTIVE) 时的焦点恢复裁决上下文 (#554)
+    struct ModalFocusRecoveryContext {
+        bool overlayActive = false;          // 截图覆盖层处于非 Idle 活跃态
+        bool modelessPinEdit = false;        // 非模态贴图二次编辑允许点击外部窗口
+        bool modalDialogActive = false;      // 颜色选择框 / 另存为等系统模态对话框活跃
+        bool bindingPopupEditing = false;    // 截图内快捷键编辑弹窗活跃
+        bool textEditingActive = false;      // 文字标注原地输入态（允许临时呼出剪贴板历史插字）
+        bool activatedWindowIsOwned = false; // 激活目标为本覆盖层自有子窗/副屏视口/从属弹窗
+    };
+
+    /// 判定模态截图收到意外 WA_INACTIVE 时是否应安全启动有界焦点自愈，绝不与合法弹窗或非模态场景抢焦
+    static constexpr bool shouldReclaimModalFocusOnDeactivate(
+        const ModalFocusRecoveryContext& ctx) noexcept {
+        return ctx.overlayActive &&
+               !ctx.modelessPinEdit &&
+               !ctx.modalDialogActive &&
+               !ctx.bindingPopupEditing &&
+               !ctx.textEditingActive &&
+               !ctx.activatedWindowIsOwned;
+    }
 };
 
 }  // namespace tools3000::capture

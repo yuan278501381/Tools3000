@@ -2,8 +2,11 @@
 // test_studio_recorder.inc — Screen Studio 级自动运镜、光标平滑、壁纸合成与转码回归测试
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "capture/SafeSwsScale.h"
 #include "capture/ScreenRecorder.h"
 #include "capture/StudioBackdropCatalog.h"
+#include "capture/StudioRenderRecoveryPolicy.h"
+#include "capture/StudioSessionStore.h"
 #include "capture/StudioTimeline.h"
 #include "capture/StudioVideoCompositor.h"
 #include "capture/StudioPreviewWindow.h"
@@ -88,9 +91,10 @@ bool writeSyntheticCleanMp4ForStudioTest(const std::string& outPathUtf8, int w, 
         cv::rectangle(img, cv::Rect(20 + i * 6, h - 50, 40, 24), cv::Scalar(220, 140, 40), cv::FILLED);
 
         av_frame_make_writable(frm);
-        const uint8_t* srcSlice[4] = {img.data, nullptr, nullptr, nullptr};
-        int srcStride[4] = {static_cast<int>(img.step[0]), 0, 0, 0};
-        sws_scale(sws, srcSlice, srcStride, 0, h, frm->data, frm->linesize);
+        tools3000::capture::SafeSwsScratchBuffer swsScratch;
+        if (!tools3000::capture::safeSwsScaleBgrMatToAvFrame(sws, img, frm, &swsScratch)) {
+            break;
+        }
         frm->pts = i;
         avcodec_send_frame(ctx, frm);
         drain();
@@ -3183,4 +3187,360 @@ TEST(StudioRecorderTest, PureCpuOffscreenRasterizerMtaCaptionsAnnotationsAndWate
     EXPECT_GT(tiledWmDiffPixels, 1500) << "Pure-CPU -28 deg tiled watermark must cover canvas cleanly";
     EXPECT_TRUE(cornerBoundsValid);
     EXPECT_GT(cornerWmDiffPixels, 400) << "Pure-CPU corner watermark pill must render cleanly";
+}
+
+TEST(StudioRecorderTest, Issue556UnalignedSwsScaleAndUltraFlat394x64EndToEndStress) {
+    using namespace tools3000::capture;
+
+    // 1. SafeSwsScale 非 16/32/64 对齐奇数/偶宽分辨率压测（防止 libswscale AVX2/SSE 写穿堆尾 0xc0000374）
+    struct DimCase {
+        int srcW;
+        int srcH;
+        int dstW;
+        int dstH;
+    };
+    const std::vector<DimCase> unalignedDims = {
+        {394,  64,  394,  64},
+        {393,  63,  393,  63},
+        {130,  32,  130,  32},
+        {1918, 1078, 1918, 1078},
+        {394,  64,  197,  33},
+        {64,   394, 64,   394},
+    };
+
+    SafeSwsScratchBuffer reusableScratch;
+    for (const auto& dc : unalignedDims) {
+        // 构造真实 AVFrame (YUV420P -> BGR24 / BGRA32) 并连续转换多轮压测堆完整性
+        const int yuvW = (dc.srcW + 1) & ~1;
+        const int yuvH = (dc.srcH + 1) & ~1;
+        AVFrame* yuvFrame = av_frame_alloc();
+        ASSERT_NE(yuvFrame, nullptr);
+        yuvFrame->format = AV_PIX_FMT_YUV420P;
+        yuvFrame->width = yuvW;
+        yuvFrame->height = yuvH;
+        ASSERT_GE(av_frame_get_buffer(yuvFrame, 32), 0);
+
+        // 先测 BGR24 cv::Mat -> YUV420P AVFrame（读端安全垫）
+        SwsContext* toYuv = sws_getContext(
+            yuvW, yuvH, AV_PIX_FMT_BGR24,
+            yuvW, yuvH, AV_PIX_FMT_YUV420P,
+            SWS_BILINEAR, nullptr, nullptr, nullptr);
+        ASSERT_NE(toYuv, nullptr);
+        cv::Mat srcBgr(yuvH, yuvW, CV_8UC3);
+        for (int y = 0; y < yuvH; ++y) {
+            uint8_t* row = srcBgr.ptr<uint8_t>(y);
+            for (int x = 0; x < yuvW; ++x) {
+                row[x * 3 + 0] = static_cast<uint8_t>((x * 5 + y * 3) & 0xFF);
+                row[x * 3 + 1] = static_cast<uint8_t>((x * 2 + y * 7 + 40) & 0xFF);
+                row[x * 3 + 2] = static_cast<uint8_t>((x * 11 + 90) & 0xFF);
+            }
+        }
+        ASSERT_TRUE(safeSwsScaleBgrMatToAvFrame(toYuv, srcBgr, yuvFrame, &reusableScratch));
+        sws_freeContext(toYuv);
+
+        // 再测 YUV420P AVFrame -> BGR24 cv::Mat（写端 64B 对齐 + 尾部安全垫，杜绝 0xc0000374）
+        SwsContext* toBgr = sws_getContext(
+            yuvW, yuvH, AV_PIX_FMT_YUV420P,
+            dc.dstW, dc.dstH, AV_PIX_FMT_BGR24,
+            SWS_BILINEAR, nullptr, nullptr, nullptr);
+        ASSERT_NE(toBgr, nullptr);
+        for (int iter = 0; iter < 12; ++iter) {
+            cv::Mat outBgr;
+            ASSERT_TRUE(safeSwsScaleAvFrameToBgrMat(toBgr, yuvFrame, dc.dstW, dc.dstH, outBgr, &reusableScratch));
+            ASSERT_EQ(outBgr.cols, dc.dstW);
+            ASSERT_EQ(outBgr.rows, dc.dstH);
+            ASSERT_EQ(outBgr.type(), CV_8UC3);
+            EXPECT_GT(cv::sum(outBgr)[0] + cv::sum(outBgr)[1] + cv::sum(outBgr)[2], 0.0);
+        }
+        sws_freeContext(toBgr);
+
+        // 再测 YUV420P AVFrame -> BGRA32 buffer（MediaProbeWorker 同源路径）
+        SwsContext* toBgra = sws_getContext(
+            yuvW, yuvH, AV_PIX_FMT_YUV420P,
+            dc.dstW, dc.dstH, AV_PIX_FMT_BGRA,
+            SWS_BILINEAR, nullptr, nullptr, nullptr);
+        ASSERT_NE(toBgra, nullptr);
+        std::vector<uint8_t> outBgra;
+        int outStride = 0;
+        ASSERT_TRUE(safeSwsScaleAvFrameToBgraBuffer(toBgra, yuvFrame, dc.dstW, dc.dstH, outBgra, outStride, &reusableScratch));
+        EXPECT_EQ(outStride, dc.dstW * 4);
+        EXPECT_EQ(outBgra.size(), static_cast<size_t>(outStride) * static_cast<size_t>(dc.dstH));
+        sws_freeContext(toBgra);
+
+        av_frame_free(&yuvFrame);
+    }
+
+    // 2. 精确复现 Issue #556 用户场景：394x64 @ 30fps (7.667s) 真实编码 -> 提取牌组 -> 高分帧读取器循环解码 -> 演播室合成 & 导出
+    const auto tmpDir = std::filesystem::temp_directory_path() / L"tools3000_issue556_394x64_stress";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+    const std::string rawUtf8 = tools3000::core::WinUtils::wstringToUtf8((tmpDir / L"flat_394x64.mp4").wstring());
+    const std::string outUtf8 = tools3000::core::WinUtils::wstringToUtf8((tmpDir / L"flat_394x64_exported.mp4").wstring());
+
+    // 真实编码 45 帧 (1.5s @ 30fps) 的 394x64 MP4，完整触发 YUV420P <-> BGR24 非 16/32 对齐步长 (1182 bytes)
+    ASSERT_TRUE(writeSyntheticCleanMp4ForStudioTest(rawUtf8, 394, 64, 30, 45));
+
+    std::vector<cv::Mat> deck;
+    int origW = 0, origH = 0;
+    double durSec = 0.0;
+    ASSERT_TRUE(StudioVideoCompositor::extractPreviewDeck(rawUtf8, kStudioProxyMaxLongSide, kStudioProxyMaxFrames, deck, origW, origH, durSec));
+    EXPECT_EQ(origW, 394);
+    EXPECT_EQ(origH, 64);
+    ASSERT_FALSE(deck.empty());
+
+    std::vector<std::vector<uint8_t>> jpegDeck;
+    std::vector<cv::Mat> diffGrayDeck;
+    int proxyW = 0, proxyH = 0;
+    EXPECT_GT(StudioVideoCompositor::compressPreviewDeck(deck, jpegDeck, diffGrayDeck, proxyW, proxyH), 0u);
+    EXPECT_EQ(proxyW, 394);
+    EXPECT_EQ(proxyH, 64);
+
+    // 复现演播室播放循环 1.2s 内高频调用 StudioHiResFrameReader::decodeFrameAt（原崩溃点）
+    StudioHiResFrameReader hiResReader;
+    ASSERT_TRUE(hiResReader.open(rawUtf8, 3200));
+    EXPECT_EQ(hiResReader.nativeWidth(), 394);
+    EXPECT_EQ(hiResReader.nativeHeight(), 64);
+    for (int i = 0; i < 40; ++i) {
+        cv::Mat hiResBgr;
+        const double t = (static_cast<double>(i) / 39.0) * (std::max)(0.2, durSec - 0.02);
+        ASSERT_TRUE(hiResReader.decodeFrameAt(t, hiResBgr, /*cacheInLru=*/(i % 5 == 0)));
+        ASSERT_EQ(hiResBgr.cols, 394);
+        ASSERT_EQ(hiResBgr.rows, 64);
+        ASSERT_EQ(hiResBgr.type(), CV_8UC3);
+    }
+    hiResReader.close();
+
+    // 精确复现用户恢复会话配置 + 全套极端边界（原尺寸 394x64 + 预览画布 + 最大 paddingRatio + 标注 + 3D 运镜）
+    StudioTimelineData tl;
+    tl.regionX = 582;
+    tl.regionY = 0;
+    tl.sourceWidth = 394;
+    tl.sourceHeight = 64;
+    tl.fps = 30;
+    tl.durationMs = 7667;
+    for (int f = 0; f <= 60; ++f) {
+        const int64_t pts = f * 120;
+        tl.cursorSamples.push_back({
+            pts,
+            std::clamp(20.0f + f * 5.8f, 0.0f, 394.0f),
+            std::clamp(8.0f + static_cast<float>((f * 7) % 48), 0.0f, 64.0f),
+            (f % 4 == 0) ? StudioCursorKind::Hand : StudioCursorKind::Arrow,
+            f == 10 || f == 25,
+            false
+        });
+    }
+    tl.clickEvents.push_back({1200, 140.0f, 28.0f, false});
+    tl.clickEvents.push_back({3000, 290.0f, 44.0f, true});
+    tl.zoomSegments = StudioTimelineAnalyzer::buildAutoZoomSegments(tl, 1.80f);
+    tl.captions.push_back({400, 3500, "394x64 极扁演播室压测"});
+
+    // 覆盖所有高危标注类型（文本气泡、步骤序号、放大镜、马赛克、聚光灯）在 394x64 极扁画布上的边界安全
+    std::vector<StudioAnnotationItem> flatAnns;
+    for (StudioAnnotationKind kind : {
+             StudioAnnotationKind::Text,
+             StudioAnnotationKind::TextBubble,
+             StudioAnnotationKind::StepBadge,
+             StudioAnnotationKind::Magnifier,
+             StudioAnnotationKind::BlurMask,
+             StudioAnnotationKind::Spotlight,
+             StudioAnnotationKind::RoundedBox}) {
+        StudioAnnotationItem item{};
+        item.kind = kind;
+        item.enabled = true;
+        item.startMs = 0;
+        item.endMs = 7667;
+        item.x0 = 0.15f;
+        item.y0 = 0.12f;
+        item.x1 = 0.65f;
+        item.y1 = 0.88f;
+        item.strokeWidth = 3.0f;
+        item.text = (kind == StudioAnnotationKind::StepBadge) ? "1" : "Test";
+        item.colorHex = "#EC4899";
+        flatAnns.push_back(std::move(item));
+    }
+
+    StudioRenderConfig cfg;
+    cfg.aspectRatio = StudioAspectRatio::Original;
+    cfg.autoFrameEnabled = true;
+    cfg.autoZoomEnabled = true;
+    cfg.zoomMode = StudioZoomMode::Zoom2D;
+    cfg.smoothCursorEnabled = true;
+    cfg.backgroundPresetKey = "mesh_champagne_gold";
+    cfg.paddingRatio = 0.22f; // 最大边距触发最小 innerH，全面压测 clamp 边界
+    cfg.insetBorderWidth = 10.0f;
+    cfg.cornerRadius = 32.0f;
+    cfg.shadowIntensity = 1.0f;
+    cfg.autoCaptionsEnabled = true;
+    cfg.exportSrtSidecar = false;
+
+    const auto baked = StudioTimelineAnalyzer::bakeEvaluatedFrames(tl, cfg, 30, 60);
+    ASSERT_EQ(baked.size(), 60u);
+
+    const auto previewDim = computeSafePreviewCanvasSize(394, 64, 860, 520, false);
+    ASSERT_GE(previewDim.width, 64);
+    ASSERT_GE(previewDim.height, 64);
+
+    StudioVideoCompositor comp;
+    for (size_t i = 0; i < baked.size(); ++i) {
+        const cv::Mat& src = deck[i % deck.size()];
+        // 1) 原尺寸 394x64 合成（含标注 + 字幕 + 最大边距 + 阴影 + 水晶框）
+        const cv::Mat composedOrig = comp.composeFrame(src, baked[i], cfg, cv::Size(394, 64), &flatAnns, true);
+        ASSERT_FALSE(composedOrig.empty());
+        ASSERT_EQ(composedOrig.cols, 394);
+        ASSERT_EQ(composedOrig.rows, 64);
+        ASSERT_EQ(composedOrig.type(), CV_8UC3);
+
+        // 2) 预览视口尺寸合成
+        const cv::Mat composedPreview = comp.composeFrame(
+            src, baked[i], cfg, cv::Size(previewDim.width, previewDim.height), &flatAnns, true);
+        ASSERT_FALSE(composedPreview.empty());
+        ASSERT_EQ(composedPreview.cols, previewDim.width);
+        ASSERT_EQ(composedPreview.rows, previewDim.height);
+        ASSERT_EQ(composedPreview.type(), CV_8UC3);
+    }
+
+    // 3) 394x64 端到端 MP4 导出全链路验证（toBgrSws + composeFrame + fromBgrSws）
+    StudioRenderConfig exportCfg = cfg;
+    exportCfg.autoCaptionsEnabled = false;
+    ASSERT_TRUE(StudioVideoCompositor::exportRenderedVideo(rawUtf8, outUtf8, tl, exportCfg, 4))
+        << "394x64 studio export failed: " << StudioVideoCompositor::lastExportErrorDetail();
+    EXPECT_TRUE(std::filesystem::exists(tools3000::core::WinUtils::utf8ToWstring(outUtf8), ec));
+    EXPECT_GT(std::filesystem::file_size(tools3000::core::WinUtils::utf8ToWstring(outUtf8), ec), 512u);
+
+    comp.clearCaches();
+    StudioVideoCompositor::clearGlobalCaches();
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST(StudioRecorderTest, Issue556PoisonPillRecoveryCircuitBreakerQuarantinesAndPreservesRawMp4) {
+    using namespace tools3000::capture;
+
+    const auto tmpRoot = std::filesystem::temp_directory_path() / L"tools3000_issue556_poison_pill_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpRoot, ec);
+    const auto recoveryDir = tmpRoot / L"studio_recovery";
+    const auto rawMp4Path = tmpRoot / L"precious_user_recording_394x64.mp4";
+    std::filesystem::create_directories(recoveryDir, ec);
+
+    // 写入具有可验证特征载荷的模拟原始 MP4 文件（验证整个熔断过程绝不删改用户原片）
+    const std::string rawMp4Content = "FTYP_MOCK_RAW_MP4_PAYLOAD_394x64_DO_NOT_DELETE_1234567890";
+    {
+        std::ofstream ofs(rawMp4Path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.good());
+        ofs.write(rawMp4Content.data(), static_cast<std::streamsize>(rawMp4Content.size()));
+    }
+    const std::string rawMp4Utf8 = tools3000::core::WinUtils::wstringToUtf8(rawMp4Path.wstring());
+    const int64_t baseEpoch = 1792000000LL;
+
+    StudioRecoverySession seed{};
+    seed.schemaVersion = StudioSessionStore::kSchemaVersion;
+    seed.rawVideoPathUtf8 = rawMp4Utf8;
+    seed.bitrateMbps = 12;
+    seed.recordedDurationSec = 7.667;
+    seed.playheadKeptSec = 1.2;
+    seed.savedAtEpochSec = baseEpoch;
+    seed.config.aspectRatio = StudioAspectRatio::Original;
+    seed.config.autoFrameEnabled = true;
+    seed.config.autoZoomEnabled = true;
+    seed.config.smoothCursorEnabled = true;
+    seed.config.backgroundPresetKey = "mesh_champagne_gold";
+    seed.timeline.sourceWidth = 394;
+    seed.timeline.sourceHeight = 64;
+    seed.timeline.fps = 30;
+    seed.timeline.durationMs = 7667;
+
+    // 1. 验证向后兼容：不含 recoveryAttemptCount 的旧版 JSON 默认解析为 0
+    {
+        const std::string legacyJson =
+            R"({"schemaVersion":1,"rawVideoPathUtf8":")" +
+            std::filesystem::path(rawMp4Path).generic_string() +
+            R"(","savedAtEpochSec":1792000000})";
+        StudioRecoverySession parsed{};
+        ASSERT_TRUE(StudioSessionStore::deserializeSessionJson(legacyJson, parsed));
+        EXPECT_EQ(parsed.recoveryAttemptCount, 0);
+        EXPECT_EQ(parsed.lastRecoveryAttemptEpochSec, 0);
+    }
+
+    // 2. 初始落盘（attempt = 0）
+    ASSERT_TRUE(StudioSessionStore::saveSessionToDirectory(recoveryDir, seed));
+    const auto sessionFile = StudioSessionStore::sessionFilePathForDirectory(recoveryDir);
+    ASSERT_TRUE(std::filesystem::exists(sessionFile, ec));
+
+    // 3. 第 1 次恢复尝试：attempt 0 -> 1，允许恢复且立即原子落盘
+    const auto gate1 = StudioSessionStore::beginRecoveryAttemptFromDirectory(recoveryDir, baseEpoch + 10, true);
+    EXPECT_EQ(gate1.decision, StudioRecoveryGateDecision::ProceedRecovery);
+    EXPECT_EQ(gate1.previousAttemptCount, 0);
+    ASSERT_TRUE(gate1.session.has_value());
+    EXPECT_EQ(gate1.session->recoveryAttemptCount, 1);
+    EXPECT_EQ(gate1.session->lastRecoveryAttemptEpochSec, baseEpoch + 10);
+
+    // 立即重读磁盘确认崩溃前已原子持久化 attempt=1
+    const auto diskAfter1 = StudioSessionStore::loadRecoverableSessionFromDirectory(recoveryDir, baseEpoch + 11, false);
+    ASSERT_TRUE(diskAfter1.has_value());
+    EXPECT_EQ(diskAfter1->recoveryAttemptCount, 1);
+
+    // 4. 模拟第 1 次在 1.2s 内崩溃（未确认稳态），第 2 次启动：attempt 1 -> 2，允许最后一次恢复
+    const auto gate2 = StudioSessionStore::beginRecoveryAttemptFromDirectory(recoveryDir, baseEpoch + 20, true);
+    EXPECT_EQ(gate2.decision, StudioRecoveryGateDecision::ProceedRecovery);
+    EXPECT_EQ(gate2.previousAttemptCount, 1);
+    ASSERT_TRUE(gate2.session.has_value());
+    EXPECT_EQ(gate2.session->recoveryAttemptCount, 2);
+    EXPECT_EQ(gate2.session->lastRecoveryAttemptEpochSec, baseEpoch + 20);
+
+    const auto diskAfter2 = StudioSessionStore::loadRecoverableSessionFromDirectory(recoveryDir, baseEpoch + 21, false);
+    ASSERT_TRUE(diskAfter2.has_value());
+    EXPECT_EQ(diskAfter2->recoveryAttemptCount, 2);
+
+    // 5. 模拟第 2 次再次在稳态前崩溃，第 3 次启动：attempt == 2 >= 2 立即触发毒丸熔断！
+    const auto gate3 = StudioSessionStore::beginRecoveryAttemptFromDirectory(recoveryDir, baseEpoch + 30, true);
+    EXPECT_EQ(gate3.decision, StudioRecoveryGateDecision::Quarantined);
+    EXPECT_EQ(gate3.previousAttemptCount, 2);
+    EXPECT_FALSE(gate3.session.has_value());
+    EXPECT_EQ(gate3.preservedRawVideoPathUtf8, rawMp4Utf8);
+    EXPECT_FALSE(gate3.quarantinedSessionPath.empty());
+    EXPECT_TRUE(std::filesystem::exists(gate3.quarantinedSessionPath, ec));
+    EXPECT_EQ(gate3.quarantinedSessionPath.parent_path(), StudioSessionStore::quarantineDirectoryFor(recoveryDir));
+
+    // 恢复根目录不再残留毒丸会话，后续启动彻底告别无限闪退死循环
+    EXPECT_FALSE(std::filesystem::exists(sessionFile, ec));
+    EXPECT_FALSE(StudioSessionStore::hasRecoverableSessionOnDisk(recoveryDir, baseEpoch + 35));
+    const auto gate4 = StudioSessionStore::beginRecoveryAttemptFromDirectory(recoveryDir, baseEpoch + 40, true);
+    EXPECT_EQ(gate4.decision, StudioRecoveryGateDecision::NoSession);
+
+    // 关键底线断言：原始 MP4 视频文件必须 100% 字节级完好留存！
+    ASSERT_TRUE(std::filesystem::exists(rawMp4Path, ec));
+    {
+        std::ifstream ifs(rawMp4Path, std::ios::binary);
+        std::string actual((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        EXPECT_EQ(actual, rawMp4Content);
+    }
+
+    // 6. 验证稳态复位：实例模式下 attempt 0 -> 1 后达到稳态，markRecoveryStable 必须将其复位为 0
+    {
+        StudioSessionStore store(recoveryDir, /*bypassTestModeGate=*/true);
+        seed.recoveryAttemptCount = 0;
+        seed.lastRecoveryAttemptEpochSec = 0;
+        store.saveImmediate(seed);
+
+        const auto gOk = store.beginRecoveryAttempt(baseEpoch + 50, true);
+        ASSERT_EQ(gOk.decision, StudioRecoveryGateDecision::ProceedRecovery);
+        ASSERT_TRUE(gOk.session.has_value());
+        EXPECT_EQ(gOk.session->recoveryAttemptCount, 1);
+
+        ASSERT_TRUE(store.markRecoveryStable(baseEpoch + 55));
+        const auto afterStable = store.loadRecoverableSession(baseEpoch + 60, false);
+        ASSERT_TRUE(afterStable.has_value());
+        EXPECT_EQ(afterStable->recoveryAttemptCount, 0);
+        EXPECT_EQ(afterStable->lastRecoveryAttemptEpochSec, 0);
+
+        // 复位后若后续某天再次崩溃，应重新从 0 -> 1 计数而非误触发熔断
+        const auto gFresh = store.beginRecoveryAttempt(baseEpoch + 70, true);
+        EXPECT_EQ(gFresh.decision, StudioRecoveryGateDecision::ProceedRecovery);
+        EXPECT_EQ(gFresh.previousAttemptCount, 0);
+        ASSERT_TRUE(gFresh.session.has_value());
+        EXPECT_EQ(gFresh.session->recoveryAttemptCount, 1);
+    }
+
+    std::filesystem::remove_all(tmpRoot, ec);
 }

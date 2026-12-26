@@ -34312,3 +34312,351 @@ TEST(FloatingGlassThemePaletteTest, BackdropEngineFullSurfaceAndMaterialMatrixCo
     DeleteObject(dib);
     DeleteDC(memDc);
 }
+
+TEST(CaptureIssue551RegressionTest, PerToolFillIsolationAndCrossSessionPersistence) {
+    using namespace tools3000::capture;
+
+    // 1. 默认初始值：序号默认实心填充 (true)，矩形 / 椭圆默认空心描边 (false)
+    CaptureState state{};
+    EXPECT_FALSE(state.fillModeForTool(MarkupTool::Rectangle));
+    EXPECT_FALSE(state.fillModeForTool(MarkupTool::Ellipse));
+    EXPECT_TRUE(state.fillModeForTool(MarkupTool::Number));
+    EXPECT_FALSE(state.currentFillMode);
+
+    // 2. 切到序号工具自动同步为实心填充；关闭或再开启序号填充绝不污染矩形与椭圆
+    state.switchToolFamily(state.currentTool, MarkupTool::Number);
+    state.currentTool = MarkupTool::Number;
+    EXPECT_TRUE(state.currentFillMode);
+
+    state.currentFillMode = false;
+    state.saveFillStyleForTool(MarkupTool::Number);
+    EXPECT_FALSE(state.fillModeForTool(MarkupTool::Number));
+    EXPECT_FALSE(state.fillModeForTool(MarkupTool::Rectangle));
+    EXPECT_FALSE(state.fillModeForTool(MarkupTool::Ellipse));
+
+    state.currentFillMode = true;
+    state.saveFillStyleForTool(MarkupTool::Number);
+    state.switchToolFamily(state.currentTool, MarkupTool::Rectangle);
+    state.currentTool = MarkupTool::Rectangle;
+    EXPECT_FALSE(state.currentFillMode);
+    EXPECT_TRUE(state.fillModeForTool(MarkupTool::Number));
+
+    state.switchToolFamily(state.currentTool, MarkupTool::Ellipse);
+    state.currentTool = MarkupTool::Ellipse;
+    EXPECT_FALSE(state.currentFillMode);
+
+    // 3. 在矩形开启填充、修改填充色并关闭边框（防双关隐形），完全不影响椭圆与序号
+    state.switchToolFamily(state.currentTool, MarkupTool::Rectangle);
+    state.currentTool = MarkupTool::Rectangle;
+    state.currentFillMode = true;
+    state.currentShapeBorderEnabled = false;
+    state.currentShapeFillColor = MarkupColor::Blue();
+    state.saveFillStyleForTool(MarkupTool::Rectangle);
+
+    EXPECT_TRUE(state.fillModeForTool(MarkupTool::Rectangle));
+    EXPECT_FALSE(state.shapeBorderEnabledForTool(MarkupTool::Rectangle));
+    EXPECT_EQ(state.shapeFillColorForTool(MarkupTool::Rectangle), MarkupColor::Blue());
+    EXPECT_FALSE(state.fillModeForTool(MarkupTool::Ellipse));
+    EXPECT_TRUE(state.shapeBorderEnabledForTool(MarkupTool::Ellipse));
+    EXPECT_TRUE(state.fillModeForTool(MarkupTool::Number));
+
+    // 通过 StylePopover 选中已有矩形图元关闭填充：仅改矩形槽位并自动保底开启边框防隐形，不污染椭圆与序号
+    cv::Mat baseImg(320, 480, CV_8UC3, cv::Scalar(240, 240, 240));
+    state.markup.setBaseImage(baseImg);
+    auto* rectElem = state.markup.drawRectangle(cv::Point(40, 40), cv::Point(180, 120), MarkupColor::Blue(), 4.0f);
+    ASSERT_NE(rectElem, nullptr);
+    rectElem->fill = true;
+    rectElem->hasCustomOutline = true;
+    rectElem->outlineThickness = 0.0f;
+    rectElem->isActive = true;
+    state.activeElement = rectElem;
+    openStylePopover(state, StylePopoverType::ShapeFill, D2D1::RectF(100, 100, 140, 128), false);
+    layoutStylePopover(state, D2D1::SizeF(1920, 1080), 1.0f);
+    int fillSwitchIdx = -1;
+    for (int i = 0; i < static_cast<int>(state.stylePopover.hitItems.size()); ++i) {
+        if (state.stylePopover.hitItems[static_cast<size_t>(i)].kind == StylePopoverHitKind::EnableSwitch) {
+            fillSwitchIdx = i;
+            break;
+        }
+    }
+    ASSERT_GE(fillSwitchIdx, 0);
+    bool dirty = false;
+    EXPECT_EQ(applyStylePopoverItem(state, fillSwitchIdx, dirty), StylePopoverCommitResult::Applied);
+    EXPECT_FALSE(state.fillModeForTool(MarkupTool::Rectangle));
+    EXPECT_TRUE(state.shapeBorderEnabledForTool(MarkupTool::Rectangle)); // 防双关隐形自动开启边框
+    EXPECT_FALSE(state.fillModeForTool(MarkupTool::Ellipse));
+    EXPECT_TRUE(state.fillModeForTool(MarkupTool::Number));
+
+    // 4. 跨会话持久化：Rectangle=true, Ellipse=false, Number=false 完整落盘与恢复 + 旧配置兼容回退
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000Issue551Prefs_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    struct TempDirCleanup {
+        std::filesystem::path dir;
+        ~TempDirCleanup() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempCfgDir};
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+
+    CaptureState saved{};
+    saved.rectangleFillStyle.fillMode = true;
+    saved.rectangleFillStyle.shapeBorderEnabled = false;
+    saved.rectangleFillStyle.shapeFillColor = MarkupColor::Green();
+    saved.ellipseFillStyle.fillMode = false;
+    saved.ellipseFillStyle.shapeBorderEnabled = true;
+    saved.numberFillStyle.fillMode = false;
+    saved.currentTool = MarkupTool::Ellipse;
+    saved.loadFillStyleForTool(saved.currentTool);
+    saveUserMarkupPreferences(saved);
+    ASSERT_TRUE(cfg.flush());
+
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+
+    CaptureState reloaded{};
+    loadUserMarkupPreferencesFromConfig(reloaded);
+    EXPECT_TRUE(reloaded.fillModeForTool(MarkupTool::Rectangle));
+    EXPECT_FALSE(reloaded.shapeBorderEnabledForTool(MarkupTool::Rectangle));
+    EXPECT_EQ(reloaded.shapeFillColorForTool(MarkupTool::Rectangle), MarkupColor::Green());
+    EXPECT_FALSE(reloaded.fillModeForTool(MarkupTool::Ellipse));
+    EXPECT_TRUE(reloaded.shapeBorderEnabledForTool(MarkupTool::Ellipse));
+    EXPECT_FALSE(reloaded.fillModeForTool(MarkupTool::Number));
+    // 默认工具为 Rectangle，加载后 currentFillMode 精确对齐 Rectangle 槽位
+    EXPECT_TRUE(reloaded.currentFillMode);
+
+    // 切到 Ellipse / Number 验证独立状态无串台
+    reloaded.switchToolFamily(reloaded.currentTool, MarkupTool::Ellipse);
+    reloaded.currentTool = MarkupTool::Ellipse;
+    EXPECT_FALSE(reloaded.currentFillMode);
+    reloaded.switchToolFamily(reloaded.currentTool, MarkupTool::Number);
+    reloaded.currentTool = MarkupTool::Number;
+    EXPECT_FALSE(reloaded.currentFillMode);
+
+    // 5. 老配置向后兼容（仅存在旧 /capture/markup/fillMode=false，无 toolStyles）：
+    //    Rectangle/Ellipse 回退读取旧 fillMode，Number 保持默认 true
+    const auto legacyCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000Issue551Legacy_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(legacyCfgDir, ec);
+    struct LegacyCleanup {
+        std::filesystem::path dir;
+        ~LegacyCleanup() {
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } legacyGuard{legacyCfgDir};
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(legacyCfgDir));
+    ASSERT_TRUE(cfg.set<bool>("/capture/markup/fillMode", false));
+    ASSERT_TRUE(cfg.flush());
+
+    CaptureState fromLegacy{};
+    loadUserMarkupPreferencesFromConfig(fromLegacy);
+    EXPECT_FALSE(fromLegacy.fillModeForTool(MarkupTool::Rectangle));
+    EXPECT_FALSE(fromLegacy.fillModeForTool(MarkupTool::Ellipse));
+    EXPECT_TRUE(fromLegacy.fillModeForTool(MarkupTool::Number));
+
+    // 6. 端到端 ToggleFill 槽位切换与工具栏按钮高亮验证（Number / Rectangle / Ellipse 彻底独立隔离）
+    {
+        CaptureState cmdState{};
+        cmdState.mode = OverlayMode::Screenshot;
+        cmdState.state = OverlayState::Selected;
+        cmdState.isMarkupToolActive = true;
+        cmdState.dragStart = {10, 10};
+        cmdState.dragEnd = {600, 400};
+        const D2D1_RECT_F sel = D2D1::RectF(10.0f, 10.0f, 600.0f, 400.0f);
+        const D2D1_SIZE_F surf = D2D1::SizeF(1920.0f, 1080.0f);
+
+        auto switchTool = [&](MarkupTool tool) {
+            cmdState.switchToolFamily(cmdState.currentTool, tool);
+            cmdState.currentTool = tool;
+        };
+
+        // 切至序号：默认实心填充 (true)，工具栏 ToggleFill 按钮高亮
+        switchTool(MarkupTool::Number);
+        EXPECT_TRUE(cmdState.currentFillMode);
+        cmdState.toolbarLayoutValid = false;
+        rebuildCaptureToolbar(cmdState, sel, surf);
+        bool sawNumberToggleFillSelected = false;
+        for (const auto& btn : cmdState.secondaryToolbarButtons) {
+            if (btn.command == ToolbarCommand::ToggleFill && btn.tool == MarkupTool::Number) {
+                sawNumberToggleFillSelected = isToolbarButtonSelected(btn, cmdState);
+            }
+        }
+        EXPECT_TRUE(sawNumberToggleFillSelected);
+
+        // 关闭再开启序号填充 -> 仅影响序号，完全不污染矩形与椭圆
+        MarkupTool targetTool = MarkupTool::Rectangle;
+        EXPECT_FALSE(cmdState.toggleFillModeForTool(MarkupTool::Number, &targetTool));
+        EXPECT_EQ(targetTool, MarkupTool::Number);
+        EXPECT_FALSE(cmdState.currentFillMode);
+        EXPECT_FALSE(cmdState.fillModeForTool(MarkupTool::Number));
+        EXPECT_FALSE(cmdState.fillModeForTool(MarkupTool::Rectangle));
+        EXPECT_FALSE(cmdState.fillModeForTool(MarkupTool::Ellipse));
+
+        EXPECT_TRUE(cmdState.toggleFillModeForTool(MarkupTool::Number, &targetTool));
+        EXPECT_TRUE(cmdState.currentFillMode);
+        EXPECT_TRUE(cmdState.fillModeForTool(MarkupTool::Number));
+
+        // 切到矩形并开启填充 -> 椭圆保持 false，序号保持 true
+        switchTool(MarkupTool::Rectangle);
+        EXPECT_FALSE(cmdState.currentFillMode);
+        EXPECT_TRUE(cmdState.toggleFillModeForTool(MarkupTool::Rectangle, &targetTool));
+        EXPECT_EQ(targetTool, MarkupTool::Rectangle);
+        EXPECT_TRUE(cmdState.currentFillMode);
+        EXPECT_TRUE(cmdState.fillModeForTool(MarkupTool::Rectangle));
+        EXPECT_FALSE(cmdState.fillModeForTool(MarkupTool::Ellipse));
+        EXPECT_TRUE(cmdState.fillModeForTool(MarkupTool::Number));
+
+        // 切到椭圆 -> 保持空心 false，且矩形/序号槽位原封不动
+        switchTool(MarkupTool::Ellipse);
+        EXPECT_FALSE(cmdState.currentFillMode);
+        EXPECT_TRUE(cmdState.fillModeForTool(MarkupTool::Rectangle));
+        EXPECT_FALSE(cmdState.fillModeForTool(MarkupTool::Ellipse));
+        EXPECT_TRUE(cmdState.fillModeForTool(MarkupTool::Number));
+    }
+}
+
+TEST(CaptureIssue554RegressionTest, ArrowCtrlArrowContinuousNudgeModifierHealAndModalFocusRecovery) {
+    using namespace tools3000::capture;
+
+    // 1. 无选区 (Selecting) 阶段：Arrow -> Ctrl+Arrow -> Arrow 连续微调全链路（1px -> 10px -> 1px）
+    CaptureKeyContext selectingCtx{};
+    selectingCtx.mode = OverlayMode::Screenshot;
+    selectingCtx.overlayState = OverlayState::Selecting;
+
+    const auto selStep1 = CaptureShortcutPolicy::resolveKeyDown(selectingCtx, VK_RIGHT, false, false, false);
+    EXPECT_EQ(selStep1.action, CaptureShortcutAction::MoveCursorPixels);
+    EXPECT_EQ(selStep1.dx, 1);
+    EXPECT_EQ(selStep1.dy, 0);
+
+    const auto selCtrlStep = CaptureShortcutPolicy::resolveKeyDown(selectingCtx, VK_RIGHT, true, false, false);
+    EXPECT_EQ(selCtrlStep.action, CaptureShortcutAction::MoveCursorPixels);
+    EXPECT_EQ(selCtrlStep.dx, 10);
+    EXPECT_EQ(selCtrlStep.dy, 0);
+
+    const auto selStep2 = CaptureShortcutPolicy::resolveKeyDown(selectingCtx, VK_DOWN, false, false, false);
+    EXPECT_EQ(selStep2.action, CaptureShortcutAction::MoveCursorPixels);
+    EXPECT_EQ(selStep2.dx, 0);
+    EXPECT_EQ(selStep2.dy, 1);
+
+    // 2. 已选区 (Selected) 阶段：Arrow -> Ctrl+Arrow -> Arrow 连续微调选区并校验真实矩形几何增量
+    CaptureKeyContext selectedCtx{};
+    selectedCtx.mode = OverlayMode::Screenshot;
+    selectedCtx.overlayState = OverlayState::Selected;
+
+    RECT rect{100, 100, 400, 300};
+    auto applyNudge = [&](WPARAM vk, bool ctrl) {
+        const auto d = CaptureShortcutPolicy::resolveKeyDown(selectedCtx, vk, ctrl, false, false);
+        ASSERT_EQ(d.action, CaptureShortcutAction::NudgeSelectionOrElement);
+        rect = resolveAdjustedSelectionRect(rect, HitArea::Body, d.dx, d.dy, AspectRatioPreset::Free, 1920.0f, 1080.0f, 8.0f);
+    };
+    applyNudge(VK_RIGHT, false); // +1
+    EXPECT_EQ(rect.left, 101);
+    applyNudge(VK_RIGHT, true);  // +10
+    EXPECT_EQ(rect.left, 111);
+    applyNudge(VK_LEFT, false);  // -1
+    EXPECT_EQ(rect.left, 110);
+    applyNudge(VK_DOWN, true);   // +10
+    EXPECT_EQ(rect.top, 110);
+    applyNudge(VK_UP, false);    // -1
+    EXPECT_EQ(rect.top, 109);
+
+    // 3. 修饰键防粘滞纯策略校验：
+    //    3a) 失焦/钩子丢 KEYUP 导致 GetKeyState(VK_CONTROL / VK_MENU / VK_LWIN) 卡死为 true，但实时物理键已松开且队列无 KEYUP -> 立即清零并上报自愈
+    {
+        CaptureRawModifierState staleCtrlAndAlt{};
+        staleCtrlAndAlt.ctrlThreadDown = true;
+        staleCtrlAndAlt.ctrlAsyncDown = false;
+        staleCtrlAndAlt.altThreadDown = true;
+        staleCtrlAndAlt.altAsyncDown = false;
+        staleCtrlAndAlt.hasPendingKeyUpInQueue = false;
+        const auto norm = CaptureShortcutPolicy::resolveLiveModifierKeys(staleCtrlAndAlt);
+        EXPECT_FALSE(norm.ctrl);
+        EXPECT_FALSE(norm.alt);
+        EXPECT_TRUE(norm.staleCtrlDetected);
+        EXPECT_TRUE(norm.staleAltDetected);
+        EXPECT_TRUE(norm.anyStaleDetected());
+
+        // 归一化后单按方向键与 WASD 100% 恢复为 1px 精细微调（不会被残留 Ctrl+Alt 静默吞掉）
+        const auto recoveredArrow = CaptureShortcutPolicy::resolveKeyDown(selectedCtx, VK_RIGHT, norm.ctrl, norm.shift, norm.alt, CaptureActionShortcuts::defaults(), norm.win);
+        EXPECT_EQ(recoveredArrow.action, CaptureShortcutAction::NudgeSelectionOrElement);
+        EXPECT_EQ(recoveredArrow.dx, 1);
+        const auto recoveredWasd = CaptureShortcutPolicy::resolveKeyDown(selectedCtx, 'D', norm.ctrl, norm.shift, norm.alt, CaptureActionShortcuts::defaults(), norm.win);
+        EXPECT_EQ(recoveredWasd.action, CaptureShortcutAction::NudgeSelectionOrElement);
+        EXPECT_EQ(recoveredWasd.dx, 1);
+    }
+
+    //    3b) 极速连按 Ctrl+Arrow（物理 Ctrl 提前 2ms 松开，但 WM_KEYUP 仍在线程队列排队）-> 保留本次组合键语义不丢键
+    {
+        CaptureRawModifierState fastCombo{};
+        fastCombo.ctrlThreadDown = true;
+        fastCombo.ctrlAsyncDown = false;
+        fastCombo.hasPendingKeyUpInQueue = true;
+        const auto norm = CaptureShortcutPolicy::resolveLiveModifierKeys(fastCombo);
+        EXPECT_TRUE(norm.ctrl);
+        EXPECT_FALSE(norm.staleCtrlDetected);
+    }
+
+    //    3c) WM_SYSKEYDOWN 但 Alt 上下文位为 0（如 F10）不误判为 Alt 按下
+    {
+        CaptureRawModifierState sysF10{};
+        sysF10.isSysKeyMessage = true;
+        sysF10.sysKeyAltContextBit = false;
+        const auto norm = CaptureShortcutPolicy::resolveLiveModifierKeys(sysF10);
+        EXPECT_FALSE(norm.alt);
+    }
+
+    // 4. 模态截图意外失焦恢复策略校验：仅在纯模态截屏态意外失焦时拉回焦点，绝不与合法弹窗/非模态贴图编辑/文字编辑抢焦
+    using Ctx = CaptureOverlayFocusPolicy::ModalFocusRecoveryContext;
+    EXPECT_TRUE(CaptureOverlayFocusPolicy::shouldReclaimModalFocusOnDeactivate(
+        Ctx{true, false, false, false, false, false}));
+    EXPECT_FALSE(CaptureOverlayFocusPolicy::shouldReclaimModalFocusOnDeactivate(
+        Ctx{false, false, false, false, false, false})); // Idle
+    EXPECT_FALSE(CaptureOverlayFocusPolicy::shouldReclaimModalFocusOnDeactivate(
+        Ctx{true, true, false, false, false, false}));  // 非模态贴图编辑
+    EXPECT_FALSE(CaptureOverlayFocusPolicy::shouldReclaimModalFocusOnDeactivate(
+        Ctx{true, false, true, false, false, false}));  // 系统颜色框/保存框活跃
+    EXPECT_FALSE(CaptureOverlayFocusPolicy::shouldReclaimModalFocusOnDeactivate(
+        Ctx{true, false, false, true, false, false}));  // 快捷键编辑浮窗活跃
+    EXPECT_FALSE(CaptureOverlayFocusPolicy::shouldReclaimModalFocusOnDeactivate(
+        Ctx{true, false, false, false, true, false}));  // 文字编辑（允许剪贴板插字）
+    EXPECT_FALSE(CaptureOverlayFocusPolicy::shouldReclaimModalFocusOnDeactivate(
+        Ctx{true, false, false, false, false, true}));  // 激活本覆盖层自有子窗
+}
+
+TEST(CaptureIssue552RegressionTest, ScrollCaptureToolbarTooltipRemovesObsoleteHoverHint) {
+    using namespace tools3000::capture;
+
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000Issue552Tip_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    struct TempDirCleanup {
+        std::filesystem::path dir;
+        ~TempDirCleanup() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempCfgDir};
+
+    ASSERT_TRUE(tools3000::core::ConfigManager::instance().initialize(tempCfgDir));
+
+    ToolbarButton scrollBtn{};
+    scrollBtn.command = ToolbarCommand::ScrollCapture;
+
+    const std::wstring zhTip = tooltipForButton(scrollBtn, true);
+    const std::wstring enTip = tooltipForButton(scrollBtn, false);
+
+    EXPECT_EQ(zhTip, L"长截图 (Ctrl+L)");
+    EXPECT_EQ(enTip, L"Scrolling Capture (Ctrl+L)");
+    EXPECT_EQ(zhTip.find(L"悬停可选"), std::wstring::npos);
+    EXPECT_EQ(zhTip.find(L"纵向"), std::wstring::npos);
+    EXPECT_EQ(enTip.find(L"Hover for vertical"), std::wstring::npos);
+}

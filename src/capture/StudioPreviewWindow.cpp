@@ -1095,6 +1095,17 @@ bool StudioPreviewWindow::showSessionInternal(
     m_rawVideoPath = rawVideoPathUtf8;
     m_masterVideoPath = rawVideoPathUtf8;
     m_masterIsIsolatedTemp = false;
+    if (isRecovered) {
+        m_activeRecoveryAttemptCount = (std::max)(0, restored->recoveryAttemptCount);
+        m_activeRecoveryAttemptEpochSec = (std::max<int64_t>)(0, restored->lastRecoveryAttemptEpochSec);
+        m_pendingRecoveryStabilityConfirm = (m_activeRecoveryAttemptCount > 0);
+        m_recoveryOpenedTick = GetTickCount64();
+    } else {
+        m_pendingRecoveryStabilityConfirm = false;
+        m_recoveryOpenedTick = 0;
+        m_activeRecoveryAttemptCount = 0;
+        m_activeRecoveryAttemptEpochSec = 0;
+    }
     m_timeline = std::move(timeline);
     if (m_timeline.sourceWidth <= 0) m_timeline.sourceWidth = origW;
     if (m_timeline.sourceHeight <= 0) m_timeline.sourceHeight = origH;
@@ -1508,18 +1519,20 @@ void StudioPreviewWindow::updateCurrentComposedBitmap() {
         const float safeRatio = m_config.autoFrameEnabled
             ? std::clamp(m_config.paddingRatio, 0.0f, 0.22f)
             : 0.0f;
-        const int basePad = (safeRatio > 0.002f)
-            ? (std::max)(8, static_cast<int>(std::round((std::min)(outW, outH) * safeRatio)))
+        const int maxBasePad = (std::max)(0, ((std::min)(outW, outH) - 16) / 2);
+        const int basePad = (safeRatio > 0.002f && maxBasePad > 0)
+            ? std::clamp(static_cast<int>(std::round((std::min)(outW, outH) * safeRatio)),
+                         (std::min)(8, maxBasePad), maxBasePad)
             : 0;
-        const int availW = (std::max)(32, outW - basePad * 2);
-        const int availH = (std::max)(32, outH - basePad * 2);
+        const int availW = std::clamp(outW - basePad * 2, (std::min)(32, outW), outW);
+        const int availH = std::clamp(outH - basePad * 2, (std::min)(32, outH), outH);
         const float scaleFit = (std::min)(
             static_cast<float>(availW) / static_cast<float>((std::max)(1, srcFrame.cols)),
             static_cast<float>(availH) / static_cast<float>((std::max)(1, srcFrame.rows)));
-        m_lastInnerW = (std::max)(16, static_cast<int>(std::round(srcFrame.cols * scaleFit)));
-        m_lastInnerH = (std::max)(16, static_cast<int>(std::round(srcFrame.rows * scaleFit)));
-        m_lastInnerPadX = (outW - m_lastInnerW) / 2;
-        m_lastInnerPadY = (outH - m_lastInnerH) / 2;
+        m_lastInnerW = std::clamp(static_cast<int>(std::round(srcFrame.cols * scaleFit)), (std::min)(16, outW), outW);
+        m_lastInnerH = std::clamp(static_cast<int>(std::round(srcFrame.rows * scaleFit)), (std::min)(16, outH), outH);
+        m_lastInnerPadX = std::clamp((outW - m_lastInnerW) / 2, 0, outW - m_lastInnerW);
+        m_lastInnerPadY = std::clamp((outH - m_lastInnerH) / 2, 0, outH - m_lastInnerH);
     } else {
         m_lastInnerPadX = 0;
         m_lastInnerPadY = 0;
@@ -1904,9 +1917,12 @@ bool StudioPreviewWindow::ensureRenderResources() {
         m_filmstripDirty = false;
     }
 
-    if (!m_currentComposedBgra.empty() && m_composedDirty) {
-        const UINT32 w = static_cast<UINT32>(m_currentComposedBgra.cols);
-        const UINT32 h = static_cast<UINT32>(m_currentComposedBgra.rows);
+    if (!m_currentComposedBgra.empty() && m_composedDirty && m_currentComposedBgra.type() == CV_8UC4) {
+        const cv::Mat uploadBgra = m_currentComposedBgra.isContinuous()
+            ? m_currentComposedBgra
+            : m_currentComposedBgra.clone();
+        const UINT32 w = static_cast<UINT32>(uploadBgra.cols);
+        const UINT32 h = static_cast<UINT32>(uploadBgra.rows);
         if (!m_frameBitmap || m_bitmapW != w || m_bitmapH != h) {
             m_frameBitmap.Reset();
             D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
@@ -1914,8 +1930,8 @@ bool StudioPreviewWindow::ensureRenderResources() {
                 96.0f, 96.0f);
             if (SUCCEEDED(m_renderTarget->CreateBitmap(
                     D2D1::SizeU(w, h),
-                    m_currentComposedBgra.data,
-                    static_cast<UINT32>(m_currentComposedBgra.step[0]),
+                    uploadBgra.data,
+                    static_cast<UINT32>(uploadBgra.step[0]),
                     &bp,
                     m_frameBitmap.GetAddressOf()))) {
                 m_bitmapW = w;
@@ -1925,7 +1941,7 @@ bool StudioPreviewWindow::ensureRenderResources() {
         } else {
             D2D1_RECT_U dstU = D2D1::RectU(0, 0, w, h);
             m_frameBitmap->CopyFromMemory(
-                &dstU, m_currentComposedBgra.data, static_cast<UINT32>(m_currentComposedBgra.step[0]));
+                &dstU, uploadBgra.data, static_cast<UINT32>(uploadBgra.step[0]));
             m_composedDirty = false;
         }
     }
@@ -2062,6 +2078,8 @@ void StudioPreviewWindow::onPlaybackTick() {
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
+
+    confirmRecoveryStableIfReady();
 
     const DWORD now = GetTickCount();
     const double dt = std::clamp(static_cast<double>(now - m_lastTickMs) / 1000.0, 0.0, 0.15);
@@ -2224,6 +2242,10 @@ void StudioPreviewWindow::closeSessionAndCleanup() {
     m_masterVideoPath.clear();
     m_rawVideoPath.clear();
     m_masterIsIsolatedTemp = false;
+    m_pendingRecoveryStabilityConfirm = false;
+    m_recoveryOpenedTick = 0;
+    m_activeRecoveryAttemptCount = 0;
+    m_activeRecoveryAttemptEpochSec = 0;
     m_scrubbingTimeline = false;
     m_draggingWindow = false;
     m_stageAnnDrag = StageAnnDragKind::None;

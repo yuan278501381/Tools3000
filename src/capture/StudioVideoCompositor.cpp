@@ -53,15 +53,19 @@ using namespace compositor_detail;
 namespace compositor_detail {
 
 void fillRoundedRectMask(cv::Mat& maskU8, cv::Rect rect, float radius) {
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const int r = static_cast<int>(std::round(
-        std::clamp(radius, 0.0f, static_cast<float>((std::min)(rect.width, rect.height)) * 0.5f)));
+    if (maskU8.empty() || rect.width <= 0 || rect.height <= 0) return;
+    const int maxR = (std::min)(rect.width, rect.height) / 2;
+    const int r = std::clamp(static_cast<int>(std::floor(radius + 0.5f)), 0, maxR);
     if (r <= 1) {
         cv::rectangle(maskU8, rect, cv::Scalar(255), cv::FILLED);
         return;
     }
-    cv::rectangle(maskU8, cv::Rect(rect.x + r, rect.y, rect.width - 2 * r, rect.height), cv::Scalar(255), cv::FILLED);
-    cv::rectangle(maskU8, cv::Rect(rect.x, rect.y + r, rect.width, rect.height - 2 * r), cv::Scalar(255), cv::FILLED);
+    if (rect.width > 2 * r) {
+        cv::rectangle(maskU8, cv::Rect(rect.x + r, rect.y, rect.width - 2 * r, rect.height), cv::Scalar(255), cv::FILLED);
+    }
+    if (rect.height > 2 * r) {
+        cv::rectangle(maskU8, cv::Rect(rect.x, rect.y + r, rect.width, rect.height - 2 * r), cv::Scalar(255), cv::FILLED);
+    }
     cv::circle(maskU8, cv::Point(rect.x + r, rect.y + r), r, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
     cv::circle(maskU8, cv::Point(rect.x + rect.width - r - 1, rect.y + r), r, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
     cv::circle(maskU8, cv::Point(rect.x + r, rect.y + rect.height - r - 1), r, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
@@ -850,7 +854,7 @@ void StudioVideoCompositor::ensureBackdropCache(
             const int rw = (std::max)(4, static_cast<int>(std::round(frameRc.width * sx)));
             const int rh = (std::max)(4, static_cast<int>(std::round(frameRc.height * sy)));
             fillRoundedRectMask(m, cv::Rect(rx, ry, rw, rh), outerRadius * sx);
-            int k = (std::max)(5, static_cast<int>(std::round(equivBlurPx * sx)) | 1);
+            int k = std::clamp(static_cast<int>(std::round(equivBlurPx * sx)) | 1, 5, 121);
             if ((k & 1) == 0) ++k;
             cv::GaussianBlur(m, m, cv::Size(k, k), 0.0);
             cv::Mat up;
@@ -864,10 +868,13 @@ void StudioVideoCompositor::ensureBackdropCache(
                                                     static_cast<int>(std::round(46.0f * dpiScale)));
 
         cv::Mat contactShadow(outH, outW, CV_8UC1, cv::Scalar(0));
+        const int maxContactY = (std::max)(0, outH - frameRc.height);
+        const int contactY = std::clamp(
+            frameRc.y + (std::max)(2, static_cast<int>(std::round(3.0f * dpiScale))),
+            0, maxContactY);
         fillRoundedRectMask(
             contactShadow,
-            cv::Rect(frameRc.x, (std::min)(outH - frameRc.height, frameRc.y + (std::max)(2, static_cast<int>(std::round(3.0f * dpiScale)))),
-                     frameRc.width, frameRc.height),
+            cv::Rect(frameRc.x, contactY, frameRc.width, frameRc.height),
             outerRadius);
         const int ck = (std::max)(7, static_cast<int>(std::round(13.0f * dpiScale)) | 1);
         cv::GaussianBlur(contactShadow, contactShadow, cv::Size(ck, ck), 0.0);
@@ -1466,18 +1473,20 @@ cv::Mat StudioVideoCompositor::composeFrame(
         const float safeRatio = config.autoFrameEnabled
             ? std::clamp(config.paddingRatio, 0.0f, 0.22f)
             : 0.0f;
-        const int basePad = (safeRatio > 0.002f)
-            ? (std::max)(8, static_cast<int>(std::round((std::min)(outW, outH) * safeRatio)))
+        const int maxBasePad = (std::max)(0, ((std::min)(outW, outH) - 16) / 2);
+        const int basePad = (safeRatio > 0.002f && maxBasePad > 0)
+            ? std::clamp(static_cast<int>(std::round((std::min)(outW, outH) * safeRatio)),
+                         (std::min)(8, maxBasePad), maxBasePad)
             : 0;
-        const int availW = (std::max)(32, outW - basePad * 2);
-        const int availH = (std::max)(32, outH - basePad * 2);
+        const int availW = std::clamp(outW - basePad * 2, (std::min)(32, outW), outW);
+        const int availH = std::clamp(outH - basePad * 2, (std::min)(32, outH), outH);
         const float scaleFit = (std::min)(
             static_cast<float>(availW) / static_cast<float>((std::max)(1, srcBgr.cols)),
             static_cast<float>(availH) / static_cast<float>((std::max)(1, srcBgr.rows)));
-        innerW = (std::max)(16, static_cast<int>(std::round(srcBgr.cols * scaleFit)));
-        innerH = (std::max)(16, static_cast<int>(std::round(srcBgr.rows * scaleFit)));
-        padX = (outW - innerW) / 2;
-        padY = (outH - innerH) / 2;
+        innerW = std::clamp(static_cast<int>(std::round(srcBgr.cols * scaleFit)), (std::min)(16, outW), outW);
+        innerH = std::clamp(static_cast<int>(std::round(srcBgr.rows * scaleFit)), (std::min)(16, outH), outH);
+        padX = std::clamp((outW - innerW) / 2, 0, outW - innerW);
+        padY = std::clamp((outH - innerH) / 2, 0, outH - innerH);
         cornerR = config.autoFrameEnabled
             ? std::clamp(config.cornerRadius * (static_cast<float>(outH) / 1080.0f), 0.0f, 48.0f)
             : 0.0f;
@@ -1623,9 +1632,9 @@ cv::Mat StudioVideoCompositor::composeFrame(
     }
 
     // 1.5 内边缘微晶过渡暗镶线（外侧同心磨砂水晶玻璃托框已在 ensureBackdropCache 中物理折射合成，不再向画面内画死白粗线遮挡内容）
-    if (config.autoFrameEnabled && config.insetBorderWidth > 0.35f && !has3DTilt) {
+    if (config.autoFrameEnabled && config.insetBorderWidth > 0.35f && !has3DTilt && innerW >= 5 && innerH >= 5) {
         cv::Mat innerRim = zoomedInner.clone();
-        const cv::Rect bdRc(0, 0, (std::max)(4, innerW - 1), (std::max)(4, innerH - 1));
+        const cv::Rect bdRc(0, 0, innerW - 1, innerH - 1);
         drawRoundedBoxStrokeBgr(innerRim, bdRc, static_cast<int>(std::round(cornerR)), cv::Scalar(255, 255, 255), 1);
         cv::addWeighted(innerRim, 0.22, zoomedInner, 0.78, 0.0, zoomedInner);
     }
@@ -1751,14 +1760,18 @@ cv::Mat StudioVideoCompositor::composeFrame(
         } else {
             zoomedInner.copyTo(dstInner);
             const float r = (std::min)({cornerR, innerW * 0.5f, innerH * 0.5f});
-            const int intR = static_cast<int>(std::ceil(r));
+            const int intR = std::clamp(static_cast<int>(std::ceil(r)), 0, (std::min)(innerW, innerH));
             auto blendCorner = [&](int sx, int ex, int sy, int ey, float cx, float cy) {
-                for (int y = sy; y < ey; ++y) {
+                const int cx0 = std::clamp(sx, 0, innerW);
+                const int cx1 = std::clamp(ex, cx0, innerW);
+                const int cy0 = std::clamp(sy, 0, innerH);
+                const int cy1 = std::clamp(ey, cy0, innerH);
+                for (int y = cy0; y < cy1; ++y) {
                     uint8_t* dstRow = dstInner.ptr<uint8_t>(y);
                     const uint8_t* bgRow = m_cachedBackdropBgr.ptr<uint8_t>(padY + y) + padX * 3;
                     const uint8_t* fgRow = zoomedInner.ptr<uint8_t>(y);
                     const float py = static_cast<float>(y) + 0.5f;
-                    for (int x = sx; x < ex; ++x) {
+                    for (int x = cx0; x < cx1; ++x) {
                         const float px = static_cast<float>(x) + 0.5f;
                         const float d = std::hypot(px - cx, py - cy);
                         if (d > r - 0.5f) {

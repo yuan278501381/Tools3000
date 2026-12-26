@@ -4,6 +4,7 @@
 
 #include "capture/StudioVideoCompositorInternal.h"
 #include "capture/CpuOffscreenRasterizer.h"
+#include "capture/SafeSwsScale.h"
 #include "capture/ScreenRecorder.h"
 #include "capture/StudioBackdropCatalog.h"
 #include "capture/WatermarkRenderer.h"
@@ -504,6 +505,10 @@ bool streamComposedFramesFromSource(
     };
 
     cv::Mat heldRawBgr;
+    SafeSwsScratchBuffer toBgrScratch;
+    int toBgrSrcW = 0;
+    int toBgrSrcH = 0;
+    int toBgrSrcFmt = -1;
     bool hasHeldRaw = false;
     int64_t firstRawPts = AV_NOPTS_VALUE;
     int64_t firstAudioPts = AV_NOPTS_VALUE;
@@ -516,11 +521,25 @@ bool streamComposedFramesFromSource(
                 ok = false;
                 break;
             }
-            if (!toBgrSws) {
+            if (decFrame->width <= 0 || decFrame->height <= 0) {
+                continue;
+            }
+            if (!toBgrSws || toBgrSrcW != decFrame->width || toBgrSrcH != decFrame->height || toBgrSrcFmt != decFrame->format) {
+                if (toBgrSws) {
+                    sws_freeContext(toBgrSws);
+                    toBgrSws = nullptr;
+                }
                 toBgrSws = sws_getContext(
                     decFrame->width, decFrame->height, static_cast<AVPixelFormat>(decFrame->format),
                     decFrame->width, decFrame->height, AV_PIX_FMT_BGR24,
                     SWS_BILINEAR, nullptr, nullptr, nullptr);
+                toBgrSrcW = decFrame->width;
+                toBgrSrcH = decFrame->height;
+                toBgrSrcFmt = decFrame->format;
+            }
+            if (!toBgrSws) {
+                ok = false;
+                break;
             }
 
             int64_t rawPts = (decFrame->best_effort_timestamp != AV_NOPTS_VALUE)
@@ -549,12 +568,11 @@ bool streamComposedFramesFromSource(
             }
             if (!ok) break;
 
-            if (heldRawBgr.rows != decFrame->height || heldRawBgr.cols != decFrame->width || heldRawBgr.type() != CV_8UC3) {
-                heldRawBgr.create(decFrame->height, decFrame->width, CV_8UC3);
+            if (!safeSwsScaleAvFrameToBgrMat(
+                    toBgrSws, decFrame, decFrame->width, decFrame->height, heldRawBgr, &toBgrScratch)) {
+                ok = false;
+                break;
             }
-            uint8_t* dstBgr[4] = {heldRawBgr.data, nullptr, nullptr, nullptr};
-            int dstBgrStride[4] = {static_cast<int>(heldRawBgr.step[0]), 0, 0, 0};
-            sws_scale(toBgrSws, decFrame->data, decFrame->linesize, 0, decFrame->height, dstBgr, dstBgrStride);
             heldRawSec = curSec;
             hasHeldRaw = true;
         }
@@ -1095,11 +1113,13 @@ bool exportContainerVideoOnMta(
     const bool chosenIsMf = chosenEnc && (std::strstr(chosenEnc->name, "_mf") != nullptr);
     const int maxStaticSkipFrames = chosenIsMf ? 1 : (std::max)(4, outFps * 2);
 
+    SafeSwsScratchBuffer fromBgrScratch;
     auto encodeComposedFrameAtPts = [&](const cv::Mat& bgr, int64_t pts) -> bool {
-        if (!writeOk || av_frame_make_writable(encFrame) < 0) return false;
-        const uint8_t* srcSlice[4] = {bgr.data, nullptr, nullptr, nullptr};
-        int srcStride[4] = {static_cast<int>(bgr.step[0]), 0, 0, 0};
-        sws_scale(fromBgrSws, srcSlice, srcStride, 0, outSize.height, encFrame->data, encFrame->linesize);
+        if (!writeOk || !fromBgrSws || av_frame_make_writable(encFrame) < 0) return false;
+        if (!safeSwsScaleBgrMatToAvFrame(fromBgrSws, bgr, encFrame, &fromBgrScratch)) {
+            setExportError("sws_scale_from_bgr_failed");
+            return false;
+        }
         encFrame->pts = pts;
         encFrame->pict_type = (pts == 0) ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
         const int sfRet = avcodec_send_frame(encCtx, encFrame);
@@ -1861,12 +1881,19 @@ bool StudioVideoCompositor::extractPreviewDeck(
 
     std::vector<std::pair<double, cv::Mat>> timedDeck;
     timedDeck.reserve(static_cast<size_t>(targetDeck) + 16);
+    SafeSwsScratchBuffer deckSwsScratch;
+    int swsSrcW = 0;
+    int swsSrcH = 0;
+    int swsSrcFmt = -1;
     int64_t firstPts = AV_NOPTS_VALUE;
     double maxObservedSec = 0.0;
     double nextCaptureSec = 0.0;
 
     auto harvestDecoded = [&]() {
         while (avcodec_receive_frame(decCtx, frame) >= 0) {
+            if (frame->width <= 0 || frame->height <= 0) {
+                continue;
+            }
             int64_t rawPts = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
                 ? frame->best_effort_timestamp
                 : frame->pts;
@@ -1880,22 +1907,28 @@ bool StudioVideoCompositor::extractPreviewDeck(
                 frameSec = maxObservedSec;
             }
 
-            if (!sws) {
+            if (!sws || swsSrcW != frame->width || swsSrcH != frame->height || swsSrcFmt != frame->format) {
+                if (sws) {
+                    sws_freeContext(sws);
+                    sws = nullptr;
+                }
                 const int swsFlags = (dstW < frame->width || dstH < frame->height) ? SWS_AREA : SWS_BILINEAR;
                 sws = sws_getContext(
                     frame->width, frame->height, static_cast<AVPixelFormat>(frame->format),
                     dstW, dstH, AV_PIX_FMT_BGR24,
                     swsFlags, nullptr, nullptr, nullptr);
+                swsSrcW = frame->width;
+                swsSrcH = frame->height;
+                swsSrcFmt = frame->format;
             }
             if (!sws) continue;
 
             if (timedDeck.empty() || frameSec >= nextCaptureSec) {
-                cv::Mat bgr(dstH, dstW, CV_8UC3);
-                uint8_t* dstData[4] = {bgr.data, nullptr, nullptr, nullptr};
-                int dstLinesize[4] = {static_cast<int>(bgr.step[0]), 0, 0, 0};
-                sws_scale(sws, frame->data, frame->linesize, 0, frame->height, dstData, dstLinesize);
-                timedDeck.emplace_back(frameSec, std::move(bgr));
-                nextCaptureSec = frameSec + targetIntervalSec * 0.92;
+                cv::Mat bgr;
+                if (safeSwsScaleAvFrameToBgrMat(sws, frame, dstW, dstH, bgr, &deckSwsScratch)) {
+                    timedDeck.emplace_back(frameSec, std::move(bgr));
+                    nextCaptureSec = frameSec + targetIntervalSec * 0.92;
+                }
             }
         }
     };
@@ -2311,6 +2344,7 @@ struct StudioHiResFrameReader::Impl {
     static constexpr size_t kMaxCacheBytes = StudioHiResFrameReader::kMaxLruCacheBytes;
     static constexpr size_t kMaxCacheEntries = StudioHiResFrameReader::kMaxLruCacheEntries;
     std::vector<CachedEntry> cache;
+    SafeSwsScratchBuffer swsScratch;
 
     ~Impl() {
         reset();
@@ -2319,6 +2353,7 @@ struct StudioHiResFrameReader::Impl {
     void reset() noexcept {
         cache.clear();
         cache.shrink_to_fit();
+        swsScratch.release();
         cachedBytes = 0;
         lastDecodedBgr.release();
         lastDecodedBgrSec = -1e9;
@@ -2375,11 +2410,7 @@ struct StudioHiResFrameReader::Impl {
             swsSrcFmt = srcFrame->format;
         }
         if (!sws) return false;
-
-        outMat.create(dstH, dstW, CV_8UC3);
-        uint8_t* dstData[4] = {outMat.data, nullptr, nullptr, nullptr};
-        int dstLinesize[4] = {static_cast<int>(outMat.step[0]), 0, 0, 0};
-        return sws_scale(sws, srcFrame->data, srcFrame->linesize, 0, srcFrame->height, dstData, dstLinesize) > 0;
+        return safeSwsScaleAvFrameToBgrMat(sws, srcFrame, dstW, dstH, outMat, &swsScratch);
     }
 
     void insertCache(double sec, const cv::Mat& bgr) {

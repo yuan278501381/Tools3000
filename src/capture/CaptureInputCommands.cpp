@@ -272,8 +272,15 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                                    m_state->currentTool == MarkupTool::Rectangle || m_state->currentTool == MarkupTool::Ellipse);
             if (forShape) {
                 if (m_state->currentShapeColorChannel == 1) {
+                    const MarkupTool shapeTool =
+                        (m_state->activeElement &&
+                         (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                          m_state->activeElement->tool == MarkupTool::Ellipse))
+                            ? m_state->activeElement->tool
+                            : m_state->currentTool;
                     m_state->currentShapeFillColor = button.color;
                     m_state->currentFillMode = true;
+                    m_state->saveFillStyleForTool(shapeTool);
                     if (m_state->activeElement &&
                         (m_state->activeElement->tool == MarkupTool::Rectangle ||
                          m_state->activeElement->tool == MarkupTool::Ellipse)) {
@@ -495,8 +502,15 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     }
                 } else if (forShape) {
                     if (m_state->currentShapeColorChannel == 1) {
+                        const MarkupTool shapeTool =
+                            (m_state->activeElement &&
+                             (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                              m_state->activeElement->tool == MarkupTool::Ellipse))
+                                ? m_state->activeElement->tool
+                                : m_state->currentTool;
                         m_state->currentShapeFillColor = m_state->customColor;
                         m_state->currentFillMode = true;
+                        m_state->saveFillStyleForTool(shapeTool);
                         if (m_state->activeElement &&
                             (m_state->activeElement->tool == MarkupTool::Rectangle ||
                              m_state->activeElement->tool == MarkupTool::Ellipse)) {
@@ -601,24 +615,35 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     m_renderer->markMarkupDirty();
                 }
             } else {
-                m_state->currentFillMode = !m_state->currentFillMode;
-                if (!m_state->currentFillMode) {
+                MarkupTool targetTool = m_state->currentTool;
+                const bool nextFill = m_state->toggleFillModeForTool(button.tool, &targetTool);
+                if (!nextFill) {
                     m_state->isEditingOutlineColor = false;
                     if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
                         m_state->sliderPopup.type = SliderPopupType::None;
                     }
                 }
-                if (m_state->activeElement) {
+                if (m_state->activeElement && m_state->activeElement->tool == targetTool) {
                     m_state->markup.pushUndoSnapshot();
                     resetCoalescedUndo(*m_state);
-                    m_state->activeElement->fill = m_state->currentFillMode;
-                    if (m_state->currentFillMode &&
+                    m_state->activeElement->fill = nextFill;
+                    if (nextFill &&
                         (m_state->activeElement->tool == MarkupTool::Rectangle ||
                          m_state->activeElement->tool == MarkupTool::Ellipse)) {
-                        m_state->activeElement->outlineThickness = static_cast<float>(m_state->currentShapeBorderWidth);
-                        m_state->activeElement->textOutlineColor = m_state->currentShapeBorderColor;
-                        m_state->activeElement->hasCustomOutline =
-                            (m_state->currentShapeBorderWidth != 2 || !m_state->currentShapeBorderColor.isAuto());
+                        const bool borderOn = m_state->shapeBorderEnabledForTool(targetTool);
+                        m_state->activeElement->color = m_state->shapeFillColorForTool(targetTool);
+                        m_state->activeElement->textOutlineColor = m_state->currentColor;
+                        m_state->activeElement->hasCustomOutline = true;
+                        m_state->activeElement->outlineThickness = borderOn
+                            ? static_cast<float>(std::clamp(m_state->currentStrokeWidth, 1, 30))
+                            : 0.0f;
+                    } else if (!nextFill &&
+                               (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                                m_state->activeElement->tool == MarkupTool::Ellipse)) {
+                        m_state->activeElement->color = m_state->currentColor;
+                        m_state->activeElement->hasCustomOutline = false;
+                        m_state->activeElement->textOutlineColor = MarkupColor::Auto();
+                        m_state->activeElement->thickness = static_cast<float>(std::clamp(m_state->currentStrokeWidth, 1, 30));
                     }
                     m_renderer->markMarkupDirty();
                 }
@@ -926,11 +951,18 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     m_renderer->markMarkupDirty();
                 };
 
+                const MarkupTool shapeTool =
+                    (m_state->activeElement &&
+                     (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                      m_state->activeElement->tool == MarkupTool::Ellipse))
+                        ? m_state->activeElement->tool
+                        : m_state->currentTool;
                 if (targetCh == 1) {
                     if (alreadyHere && m_state->currentFillMode) {
                         // 关闭填充 -> 自动保底开启边框并回到边框通道
                         m_state->currentFillMode = false;
                         m_state->currentShapeBorderEnabled = true;
+                        m_state->saveFillStyleForTool(shapeTool);
                         m_state->currentShapeColorChannel = 0;
                         syncActiveShape();
                         m_state->loupeToastUntil = GetTickCount() + 1400;
@@ -938,6 +970,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     } else {
                         m_state->currentShapeColorChannel = 1;
                         m_state->currentFillMode = true;
+                        m_state->saveFillStyleForTool(shapeTool);
                         syncActiveShape();
                         m_state->loupeToastUntil = GetTickCount() + 1400;
                         m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"填充已开启 · 右侧选色或点无色关闭", L"Fill ON · Pick color or None to turn off");
@@ -949,6 +982,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                         if (!m_state->currentFillMode) {
                             m_state->currentFillMode = true;
                         }
+                        m_state->saveFillStyleForTool(shapeTool);
                         m_state->currentShapeColorChannel = 1;
                         syncActiveShape();
                         m_state->loupeToastUntil = GetTickCount() + 1400;
@@ -956,6 +990,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     } else {
                         m_state->currentShapeColorChannel = 0;
                         m_state->currentShapeBorderEnabled = true;
+                        m_state->saveFillStyleForTool(shapeTool);
                         syncActiveShape();
                         m_state->loupeToastUntil = GetTickCount() + 1400;
                         m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"当前编辑: 图形边框色 · 右侧选色或点无色关闭", L"Editing: Shape Border Color · Pick color or None");
@@ -1042,9 +1077,16 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     }
                     m_renderer->markMarkupDirty();
                 };
+                const MarkupTool shapeTool =
+                    (m_state->activeElement &&
+                     (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                      m_state->activeElement->tool == MarkupTool::Ellipse))
+                        ? m_state->activeElement->tool
+                        : t;
                 if (m_state->currentShapeColorChannel == 1) {
                     m_state->currentFillMode = false;
                     m_state->currentShapeBorderEnabled = true;
+                    m_state->saveFillStyleForTool(shapeTool);
                     syncActiveShape();
                     m_state->loupeToastUntil = GetTickCount() + 1400;
                     m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"已关闭填充 (空心边框)", L"Fill OFF (Outline Only)");
@@ -1053,6 +1095,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
                     if (!m_state->currentFillMode) {
                         m_state->currentFillMode = true;
                     }
+                    m_state->saveFillStyleForTool(shapeTool);
                     m_state->currentShapeColorChannel = 1;
                     syncActiveShape();
                     m_state->loupeToastUntil = GetTickCount() + 1400;

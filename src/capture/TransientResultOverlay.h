@@ -19,6 +19,7 @@
 
 #include "capture/InPlaceTranslateEngine.h"
 #include "capture/PinOcrTypes.h"
+#include "core/utils/WindowImeGuard.h"
 #include "ocr/OcrEngine.h"
 #include "ocr/OcrResultWindow.h"
 
@@ -195,11 +196,13 @@ private:
         ActionId id;
         D2D1_RECT_F rect{};
         std::wstring label;
+        std::wstring tooltip;
         bool active = false;
     };
 
     HWND m_hwnd = nullptr;
     HINSTANCE m_instance = nullptr;
+    tools3000::core::WindowImeGuard m_imeGuard;
     Mode m_mode = Mode::Translate;
     Callbacks m_callbacks;
     RECT m_captureRect{};

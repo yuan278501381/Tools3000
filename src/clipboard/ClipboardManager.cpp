@@ -1426,6 +1426,17 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
 
     {
         std::lock_guard<std::mutex> lock(m_settingsMutex);
+        // #553：调用方修改 windowWidthDip 但未显式修改单/双栏宽度时，同步对齐当前有效栏位，避免旧栏位宽度吞掉新设置
+        const bool widthChanged = (clamped.windowWidthDip != m_settings.windowWidthDip);
+        const bool singleChanged = (clamped.singlePaneWidthDip != m_settings.singlePaneWidthDip);
+        const bool splitChanged = (clamped.splitPaneWidthDip != m_settings.splitPaneWidthDip);
+        if (widthChanged && !singleChanged && !splitChanged) {
+            if (!clamped.showPreviewPane || clamped.minimalMode) {
+                clamped.singlePaneWidthDip = std::clamp(clamped.windowWidthDip, 380, 1200);
+            } else {
+                clamped.splitPaneWidthDip = std::clamp(clamped.windowWidthDip, 560, 2400);
+            }
+        }
         m_settings = clamped;
     }
     m_enabled.store(clamped.enabled, std::memory_order_release);

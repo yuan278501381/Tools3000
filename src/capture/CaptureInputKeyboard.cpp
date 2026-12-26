@@ -994,8 +994,10 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             m_imeGuard.sync(hwnd, allowTextInput);
             wParam = tools3000::core::WindowImeGuard::resolveShortcutVirtualKey(
                 hwnd, wParam, lParam, allowTextInput);
-            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            const bool alt = (msg == WM_SYSKEYUP) || ((GetKeyState(VK_MENU) & 0x8000) != 0);
+            const auto mods = CaptureShortcutPolicy::queryAndHealLiveModifiers(
+                msg, lParam, &m_state->collage.ctrlHeld);
+            const bool ctrl = mods.ctrl;
+            const bool alt = mods.alt;
             const auto keyCtx = CaptureShortcutPolicy::snapshotFromState(*m_state);
             const auto decision = CaptureShortcutPolicy::resolveKeyUp(
                 m_state->shiftTapCandidate, keyCtx, wParam, ctrl, alt);
@@ -1025,10 +1027,12 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             wParam = tools3000::core::WindowImeGuard::resolveShortcutVirtualKey(
                 hwnd, wParam, lParam, allowTextInput);
 
-            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            const bool alt = (msg == WM_SYSKEYDOWN) || ((GetKeyState(VK_MENU) & 0x8000) != 0);
-            const bool win = ((GetKeyState(VK_LWIN) & 0x8000) != 0) || ((GetKeyState(VK_RWIN) & 0x8000) != 0);
+            const auto mods = CaptureShortcutPolicy::queryAndHealLiveModifiers(
+                msg, lParam, &m_state->collage.ctrlHeld);
+            const bool ctrl = mods.ctrl;
+            const bool shift = mods.shift;
+            const bool alt = mods.alt;
+            const bool win = mods.win;
             const bool isAutoRepeat = ((lParam & (static_cast<LPARAM>(1) << 30)) != 0);
 
             CaptureShortcutPolicy::updateShiftTapOnKeyDown(
@@ -1311,7 +1315,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     m_state->currentCursor = clientPt;
 
                     if (m_state->dragging) {
-                        if ((GetKeyState(VK_SPACE) & 0x8000) != 0) {
+                        if ((GetAsyncKeyState(VK_SPACE) & 0x8000) != 0) {
                             const int pdx = clientPt.x - prevCursor.x;
                             const int pdy = clientPt.y - prevCursor.y;
                             m_state->dragStart.x += pdx;

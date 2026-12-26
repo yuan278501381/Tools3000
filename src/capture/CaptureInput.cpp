@@ -1277,7 +1277,7 @@ void CaptureInput::beginMarkup(POINT point) {
         if (m_state->activeElement) {
             auto& el = *m_state->activeElement;
             el.dpiScale = currentDpiScale;
-            el.fill = m_state->currentFillMode;
+            el.fill = false;
             el.outlineThickness = static_cast<float>(m_state->currentOutlineWidth);
             el.hasCustomOutline = (m_state->currentOutlineWidth != 2 || !m_state->currentTextOutlineColor.isAuto());
             el.fontFamily = m_state->currentTextFontFamily;

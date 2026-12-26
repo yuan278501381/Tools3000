@@ -719,7 +719,6 @@
   "Horizontal": "Poziomo",
   "Horizontal Scroll": "Przewijanie poziome",
   "Host": "Host",
-  "Hover for vertical / horizontal / omni": "Najedź, aby wybrać: pionowo / poziomo / wszechkierunkowo",
   "Image Files (*.jpg;*.jpeg;*.png;*.webp;*.bmp)": "Pliki obrazów (*.jpg;*.jpeg;*.png;*.webp;*.bmp)",
   "Image Files (*.png;*.webp;*.jpg;*.jpeg;*.bmp)": "Pliki obrazów (*.png;*.webp;*.jpg;*.jpeg;*.bmp)",
   "Image size limit reached": "Osiągnięto limit rozmiaru obrazu",
@@ -2013,5 +2012,6 @@
   "Cloud-Only File (Not Downloaded Locally)": "Plik tylko w chmurze (niepobrany lokalnie)",
   "This file is currently stored online-only (OneDrive / iCloud). Content reading was skipped to avoid triggering an automatic download. Press Enter to download and open it with the default app.": "Ten plik jest przechowywany wyłącznie online (OneDrive / iCloud). Pominięto odczyt zawartości, aby uniknąć automatycznego pobierania. Naciśnij Enter, aby pobrać go i otworzyć w domyślnej aplikacji.",
   "Network Path Unreachable or Timed Out": "Ścieżka sieciowa nieosiągalna lub przekroczono limit czasu",
-  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "Docelowy udział sieciowy jest offline lub upłynął limit czasu odpowiedzi. Bezpiecznik przerwał odczyt, aby QuickLook pozostał responsywny. Sprawdź połączenie sieciowe i spróbuj ponownie."
+  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "Docelowy udział sieciowy jest offline lub upłynął limit czasu odpowiedzi. Bezpiecznik przerwał odczyt, aby QuickLook pozostał responsywny. Sprawdź połączenie sieciowe i spróbuj ponownie.",
+  "Studio auto-recovery failed previously; skipped recovery and kept your raw recording": "Poprzednie automatyczne odzyskiwanie studia nie powiodło się; pominięto odzyskiwanie i zachowano oryginalne nagranie"
 }

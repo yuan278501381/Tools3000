@@ -400,6 +400,13 @@ std::filesystem::path StudioSessionStore::sessionFilePathForDirectory(const std:
     return dir / kSessionFileName;
 }
 
+std::filesystem::path StudioSessionStore::quarantineDirectoryFor(const std::filesystem::path& dir) {
+    if (dir.empty()) {
+        return {};
+    }
+    return dir / kQuarantineDirName;
+}
+
 int64_t StudioSessionStore::currentEpochSeconds() noexcept {
     return static_cast<int64_t>(
         std::chrono::duration_cast<std::chrono::seconds>(
@@ -426,6 +433,8 @@ std::string StudioSessionStore::serializeSessionJson(const StudioRecoverySession
         {"playheadKeptSec", (std::isfinite(session.playheadKeptSec) && session.playheadKeptSec >= 0.0)
             ? session.playheadKeptSec : 0.0},
         {"savedAtEpochSec", savedAt},
+        {"recoveryAttemptCount", (std::max)(0, session.recoveryAttemptCount)},
+        {"lastRecoveryAttemptEpochSec", (std::max<int64_t>)(0, session.lastRecoveryAttemptEpochSec)},
         {"config", studioRenderConfigToJson(session.config)},
         {"timeline", studioTimelineToJson(session.timeline)},
         {"videoClips", studioClipsToJson(session.videoClips)},
@@ -460,6 +469,8 @@ bool StudioSessionStore::deserializeSessionJson(const std::string& jsonText, Stu
     outSession.recordedDurationSec = (std::max)(0.0, safeJsonField<double>(root, "recordedDurationSec", 0.0));
     outSession.playheadKeptSec = (std::max)(0.0, safeJsonField<double>(root, "playheadKeptSec", 0.0));
     outSession.savedAtEpochSec = safeJsonField<int64_t>(root, "savedAtEpochSec", 0);
+    outSession.recoveryAttemptCount = (std::max)(0, safeJsonField<int>(root, "recoveryAttemptCount", 0));
+    outSession.lastRecoveryAttemptEpochSec = (std::max<int64_t>)(0, safeJsonField<int64_t>(root, "lastRecoveryAttemptEpochSec", 0));
 
     if (const auto it = root.find("config"); it != root.end() && it->is_object()) {
         studioRenderConfigFromJson(*it, outSession.config);
@@ -552,6 +563,127 @@ std::optional<StudioRecoverySession> StudioSessionStore::loadRecoverableSessionF
     return session;
 }
 
+bool StudioSessionStore::quarantinePoisonSessionInDirectory(
+    const std::filesystem::path& dir,
+    int64_t nowEpochSec,
+    std::filesystem::path* outQuarantinedPath) {
+    if (outQuarantinedPath) {
+        outQuarantinedPath->clear();
+    }
+    if (dir.empty()) {
+        return false;
+    }
+    const std::filesystem::path srcPath = sessionFilePathForDirectory(dir);
+    if (!isRegularNonSymlinkSessionFile(srcPath)) {
+        cleanupStaleTempFiles(dir);
+        return false;
+    }
+
+    const std::filesystem::path quarantineDir = quarantineDirectoryFor(dir);
+    if (!tools3000::common::ensureDirectorySafeNoReparse(quarantineDir.wstring())) {
+        LOG_WARN("StudioSessionStore: failed to create safe quarantine directory");
+        return false;
+    }
+
+    const int64_t ts = (nowEpochSec > 0) ? nowEpochSec : currentEpochSeconds();
+    const DWORD pid = GetCurrentProcessId();
+    std::error_code ec;
+    std::filesystem::path dstPath;
+    for (int seq = 0; seq < 100; ++seq) {
+        const std::wstring name = (seq == 0)
+            ? (L"session_poison_" + std::to_wstring(ts) + L"_" + std::to_wstring(pid) + L".t3kstudio.json")
+            : (L"session_poison_" + std::to_wstring(ts) + L"_" + std::to_wstring(pid) + L"_" + std::to_wstring(seq) + L".t3kstudio.json");
+        const std::filesystem::path candidate = quarantineDir / name;
+        if (!std::filesystem::exists(candidate, ec) || ec) {
+            dstPath = candidate;
+            break;
+        }
+    }
+    if (dstPath.empty()) {
+        dstPath = quarantineDir / (L"session_poison_" + std::to_wstring(ts) + L".t3kstudio.json");
+    }
+
+    bool moved = (MoveFileExW(
+        srcPath.c_str(),
+        dstPath.c_str(),
+        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE);
+    if (!moved) {
+        // 兜底原子写副本再移除源会话文件（严禁触碰原始 MP4 视频文件）
+        std::string payload;
+        if (readSessionFileBounded(srcPath, kMaxSessionFileBytes, payload) &&
+            tools3000::common::atomicWriteBinaryFileWithFlush(dstPath.wstring(), payload, true)) {
+            std::filesystem::remove(srcPath, ec);
+            moved = !std::filesystem::exists(srcPath, ec);
+        }
+    }
+    cleanupStaleTempFiles(dir);
+    if (moved && outQuarantinedPath) {
+        *outQuarantinedPath = dstPath;
+    }
+    return moved;
+}
+
+StudioRecoveryGateResult StudioSessionStore::beginRecoveryAttemptFromDirectory(
+    const std::filesystem::path& dir,
+    int64_t nowEpochSec,
+    bool autoCleanInvalid) {
+    StudioRecoveryGateResult result{};
+    if (dir.empty()) {
+        return result;
+    }
+    auto sessionOpt = loadRecoverableSessionFromDirectory(dir, nowEpochSec, autoCleanInvalid);
+    if (!sessionOpt.has_value()) {
+        return result;
+    }
+
+    StudioRecoverySession session = std::move(*sessionOpt);
+    const int64_t effectiveNow = (nowEpochSec > 0) ? nowEpochSec : currentEpochSeconds();
+    result.previousAttemptCount = (std::max)(0, session.recoveryAttemptCount);
+    result.preservedRawVideoPathUtf8 = session.rawVideoPathUtf8;
+
+    // 毒丸熔断判定：连续达到上限仍未稳定运行，立即将毒丸会话 JSON 移至 quarantine/ 隔离，原片 MP4 100% 留存
+    if (result.previousAttemptCount >= kMaxRecoveryAttemptsBeforeQuarantine) {
+        (void)quarantinePoisonSessionInDirectory(dir, effectiveNow, &result.quarantinedSessionPath);
+        result.decision = StudioRecoveryGateDecision::Quarantined;
+        return result;
+    }
+
+    // 在加载/渲染恢复会话前同步将 attempt+1 原子落盘，确保即使 1 秒内硬崩溃下次重启也必然看到计数递增
+    session.recoveryAttemptCount = result.previousAttemptCount + 1;
+    session.lastRecoveryAttemptEpochSec = effectiveNow;
+    if (!saveSessionToDirectory(dir, session)) {
+        LOG_WARN("StudioSessionStore: failed to persist incremented recoveryAttemptCount, quarantining to prevent boot loop");
+        (void)quarantinePoisonSessionInDirectory(dir, effectiveNow, &result.quarantinedSessionPath);
+        result.decision = StudioRecoveryGateDecision::Quarantined;
+        return result;
+    }
+
+    result.decision = StudioRecoveryGateDecision::ProceedRecovery;
+    result.session = std::move(session);
+    return result;
+}
+
+bool StudioSessionStore::markRecoveryStableInDirectory(const std::filesystem::path& dir, int64_t nowEpochSec) {
+    if (dir.empty()) {
+        return false;
+    }
+    const std::filesystem::path sessionPath = sessionFilePathForDirectory(dir);
+    std::error_code ec;
+    if (!std::filesystem::exists(sessionPath, ec) || ec) {
+        return true;
+    }
+    auto sessionOpt = loadRecoverableSessionFromDirectory(dir, nowEpochSec, /*autoCleanInvalid=*/false);
+    if (!sessionOpt.has_value()) {
+        return false;
+    }
+    if (sessionOpt->recoveryAttemptCount == 0 && sessionOpt->lastRecoveryAttemptEpochSec == 0) {
+        return true;
+    }
+    sessionOpt->recoveryAttemptCount = 0;
+    sessionOpt->lastRecoveryAttemptEpochSec = 0;
+    return saveSessionToDirectory(dir, *sessionOpt);
+}
+
 bool StudioSessionStore::hasRecoverableSessionOnDisk(const std::filesystem::path& dir,
                                                      int64_t nowEpochSec) {
     if (dir.empty()) {
@@ -603,6 +735,24 @@ std::optional<StudioRecoverySession> StudioSessionStore::loadRecoverableSession(
     if (!m_coord) return std::nullopt;
     std::lock_guard<std::mutex> ioLock(m_coord->ioMutex);
     return loadRecoverableSessionFromDirectory(m_coord->resolveDir(), nowEpochSec, autoCleanInvalid);
+}
+
+StudioRecoveryGateResult StudioSessionStore::beginRecoveryAttempt(
+    int64_t nowEpochSec,
+    bool autoCleanInvalid) {
+    if (!m_coord) return {};
+    m_coord->epoch.fetch_add(1, std::memory_order_acq_rel);
+    cancelPendingTimerAndQueueLockedOutside();
+    std::lock_guard<std::mutex> ioLock(m_coord->ioMutex);
+    return beginRecoveryAttemptFromDirectory(m_coord->resolveDir(), nowEpochSec, autoCleanInvalid);
+}
+
+bool StudioSessionStore::markRecoveryStable(int64_t nowEpochSec) {
+    if (!m_coord) return false;
+    m_coord->epoch.fetch_add(1, std::memory_order_acq_rel);
+    cancelPendingTimerAndQueueLockedOutside();
+    std::lock_guard<std::mutex> ioLock(m_coord->ioMutex);
+    return markRecoveryStableInDirectory(m_coord->resolveDir(), nowEpochSec);
 }
 
 bool StudioSessionStore::hasRecoverableSession(int64_t nowEpochSec) const {

@@ -719,7 +719,6 @@
   "Horizontal": "Ngang",
   "Horizontal Scroll": "Cuộn ngang",
   "Host": "Tên thiết bị",
-  "Hover for vertical / horizontal / omni": "Di chuột để chọn dọc / ngang / đa hướng",
   "Image Files (*.jpg;*.jpeg;*.png;*.webp;*.bmp)": "Tệp hình ảnh (*.jpg;*.jpeg;*.png;*.webp;*.bmp)",
   "Image Files (*.png;*.webp;*.jpg;*.jpeg;*.bmp)": "Tệp hình ảnh (*.png;*.webp;*.jpg;*.jpeg;*.bmp)",
   "Image size limit reached": "Đã đạt giới hạn kích thước ảnh",
@@ -2013,5 +2012,6 @@
   "Cloud-Only File (Not Downloaded Locally)": "Tệp chỉ có trên đám mây (chưa tải về máy)",
   "This file is currently stored online-only (OneDrive / iCloud). Content reading was skipped to avoid triggering an automatic download. Press Enter to download and open it with the default app.": "Tệp này hiện chỉ được lưu trực tuyến (OneDrive / iCloud). Đã bỏ qua việc đọc nội dung để tránh tự động tải xuống. Nhấn Enter để tải về và mở bằng ứng dụng mặc định.",
   "Network Path Unreachable or Timed Out": "Đường dẫn mạng không truy cập được hoặc quá thời gian chờ",
-  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "Thư mục chia sẻ mạng đích đang ngoại tuyến hoặc hết thời gian chờ. Bộ ngắt mạch an toàn đã dừng thao tác đọc để QuickLook không bị treo. Vui lòng kiểm tra kết nối mạng và thử lại."
+  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "Thư mục chia sẻ mạng đích đang ngoại tuyến hoặc hết thời gian chờ. Bộ ngắt mạch an toàn đã dừng thao tác đọc để QuickLook không bị treo. Vui lòng kiểm tra kết nối mạng và thử lại.",
+  "Studio auto-recovery failed previously; skipped recovery and kept your raw recording": "Khôi phục tự động studio trước đó đã thất bại; đã bỏ qua khôi phục và giữ nguyên bản ghi gốc của bạn"
 }

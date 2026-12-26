@@ -455,18 +455,153 @@ TEST(ClipboardFixedSizePolicyTest, SettingsWidthHeightApplyImmediatelyInSingleAn
         EXPECT_EQ(locked.windowHeightDip, 480) << "mode=" << mode;
     }
 
-    // 5. 未锁定时，center 模式允许缩放记忆宽高且不写入位置锚点
+    // 5. #553 策略 1（零新开关）：center / follow_mouse / fixed 模式下未锁定时，日常拖拽缩放仅在当前可见会话临时调整视野，
+    //    严禁自动回写覆写设置页预设宽高，也不写入任何位置锚点
     ClipboardSettings centerUnlocked{};
     centerUnlocked.windowPositionMode = "center";
     centerUnlocked.lockWindowBounds = false;
     const auto centerResize = ClipboardPopupPolicy::applyBoundsChangedToSettings(
         centerUnlocked, 300, 220, 840, 620, true, 0.25, 0.25, R"(\\.\DISPLAY1)");
-    EXPECT_TRUE(centerResize.settingsChanged);
-    EXPECT_TRUE(centerResize.sizeUpdated);
+    EXPECT_FALSE(centerResize.settingsChanged);
+    EXPECT_FALSE(centerResize.sizeUpdated);
     EXPECT_FALSE(centerResize.lastAnchorUpdated);
-    EXPECT_EQ(centerUnlocked.windowWidthDip, 840);
-    EXPECT_EQ(centerUnlocked.splitPaneWidthDip, 840);
-    EXPECT_EQ(centerUnlocked.windowHeightDip, 620);
+    EXPECT_EQ(centerUnlocked.windowWidthDip, 760);
+    EXPECT_EQ(centerUnlocked.splitPaneWidthDip, 760);
+    EXPECT_EQ(centerUnlocked.windowHeightDip, 560);
     EXPECT_FALSE(centerUnlocked.hasLastAnchor);
     EXPECT_FALSE(centerUnlocked.hasFixedAnchor);
+}
+
+TEST(ClipboardFixedSizePolicyTest, Issue553SettingsWidthOverridesStaleSplitPaneAndStrategyOneProtectsPresetSize) {
+    using tools3000::clipboard::ClipboardManager;
+    using tools3000::clipboard::ClipboardSettings;
+    using tools3000::ui::ClipboardPopupPolicy;
+
+    const std::vector<ClipboardPopupPolicy::MonitorLayoutTarget> monitors = {
+        {R"(\\.\DISPLAY1)", {0, 0, 1920, 1040}, 96, true},
+    };
+
+    // 1. 纯策略矩阵：shouldPersistInteractiveResize 仅在 remember_last && !lockWindowBounds 返回 true
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldPersistInteractiveResize("remember_last", false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldPersistInteractiveResize("remember_last", true));
+    for (const char* mode : {"fixed", "follow_mouse", "center"}) {
+        EXPECT_FALSE(ClipboardPopupPolicy::shouldPersistInteractiveResize(mode, false)) << "mode=" << mode;
+        EXPECT_FALSE(ClipboardPopupPolicy::shouldPersistInteractiveResize(mode, true)) << "mode=" << mode;
+    }
+
+    // 2. 用户案例精确复现：旧配置曾将 splitPaneWidthDip 改为 920，随后在设置页改固定坐标 + 650 x 590，
+    //    无论通过 applyPlacementSettingsPatch、ClipboardManager::updateSettings 或未同步的旧结构体，
+    //    resolveEffectiveWidthDip 与定位求解器均必须精确输出 650 x 590（绝不被旧 920 吞掉）
+    ClipboardSettings stale{};
+    stale.showPreviewPane = true;
+    stale.minimalMode = false;
+    stale.windowPositionMode = "fixed";
+    stale.hasFixedAnchor = true;
+    stale.fixedX = 200;
+    stale.fixedY = 120;
+    stale.splitPaneWidthDip = 920;
+    stale.windowWidthDip = 650;
+    stale.windowHeightDip = 590;
+    EXPECT_EQ(ClipboardPopupPolicy::resolveEffectiveWidthDip(stale), 650);
+    const auto stalePlaced = ClipboardPopupPolicy::resolveTargetPlacement(
+        ClipboardPopupPolicy::buildScaledPlacementInput(stale, 1.0f), monitors, R"(\\.\DISPLAY1)");
+    EXPECT_EQ(stalePlaced.rect.left, 200);
+    EXPECT_EQ(stalePlaced.rect.top, 120);
+    EXPECT_EQ(stalePlaced.rect.right - stalePlaced.rect.left, 650);
+    EXPECT_EQ(stalePlaced.rect.bottom - stalePlaced.rect.top, 590);
+
+    // 3. 通过 applyPlacementSettingsPatch 在 4 种定位模式下均精确应用 650 x 590
+    for (const char* mode : {"fixed", "follow_mouse", "center", "remember_last"}) {
+        ClipboardSettings s{};
+        s.showPreviewPane = true;
+        s.splitPaneWidthDip = 920;
+        s.windowWidthDip = 920;
+        s.windowHeightDip = 700;
+        ASSERT_TRUE(ClipboardPopupPolicy::applyPlacementSettingsPatch(
+            s, nlohmann::json{{"windowPositionMode", mode}, {"windowWidthDip", 650}, {"windowHeightDip", 590}, {"fixedX", 180}, {"fixedY", 110}}));
+        EXPECT_EQ(s.windowWidthDip, 650) << "mode=" << mode;
+        EXPECT_EQ(s.splitPaneWidthDip, 650) << "mode=" << mode;
+        EXPECT_EQ(s.windowHeightDip, 590) << "mode=" << mode;
+        EXPECT_EQ(ClipboardPopupPolicy::resolveEffectiveWidthDip(s), 650) << "mode=" << mode;
+
+        auto pin = ClipboardPopupPolicy::buildScaledPlacementInput(s, 1.0f);
+        pin.hasCursorPos = true;
+        pin.cursorX = 400;
+        pin.cursorY = 260;
+        const auto placed = ClipboardPopupPolicy::resolveTargetPlacement(pin, monitors, R"(\\.\DISPLAY1)");
+        EXPECT_EQ(placed.rect.right - placed.rect.left, 650) << "mode=" << mode;
+        EXPECT_EQ(placed.rect.bottom - placed.rect.top, 590) << "mode=" << mode;
+    }
+
+    // 4. 策略 1 实证：fixed / follow_mouse / center 模式下用户日常拖拽缩放成 980x720，绝不覆写预设的 650x590
+    for (const char* mode : {"fixed", "follow_mouse", "center"}) {
+        ClipboardSettings s{};
+        s.windowPositionMode = mode;
+        s.lockWindowBounds = false;
+        s.windowWidthDip = 650;
+        s.splitPaneWidthDip = 650;
+        s.windowHeightDip = 590;
+        s.hasFixedAnchor = true;
+        s.fixedX = 180;
+        s.fixedY = 110;
+        const auto outcome = ClipboardPopupPolicy::applyBoundsChangedToSettings(
+            s, 360, 220, 980, 720, true, 0.3, 0.3, R"(\\.\DISPLAY1)");
+        EXPECT_FALSE(outcome.settingsChanged) << "mode=" << mode;
+        EXPECT_FALSE(outcome.sizeUpdated) << "mode=" << mode;
+        EXPECT_EQ(s.windowWidthDip, 650) << "mode=" << mode;
+        EXPECT_EQ(s.splitPaneWidthDip, 650) << "mode=" << mode;
+        EXPECT_EQ(s.windowHeightDip, 590) << "mode=" << mode;
+    }
+
+    // 5. ClipboardManager::updateSettings 直接修改 windowWidthDip 时，自动同步当前有效栏位宽度
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto prevCfgPath = cfg.configFilePath();
+    const auto tempDir = std::filesystem::temp_directory_path() /
+                         (L"tools3000_clip_issue553_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    ASSERT_TRUE(cfg.initialize(tempDir));
+
+    auto& mgr = ClipboardManager::instance();
+    const auto orig = mgr.getSettings();
+    struct Issue553CleanupGuard {
+        ClipboardSettings origSettings;
+        std::filesystem::path prevPath;
+        std::filesystem::path tmpDir;
+        ~Issue553CleanupGuard() {
+            (void)ClipboardManager::instance().updateSettings(origSettings);
+            if (!prevPath.empty()) {
+                (void)tools3000::core::ConfigManager::instance().initialize(prevPath.parent_path());
+            } else {
+                tools3000::core::ConfigManager::instance().shutdown();
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(tmpDir, rmEc);
+        }
+    } guard{orig, prevCfgPath, tempDir};
+
+    auto step1 = orig;
+    step1.showPreviewPane = true;
+    step1.minimalMode = false;
+    step1.windowPositionMode = "fixed";
+    step1.windowWidthDip = 920;
+    step1.splitPaneWidthDip = 920;
+    step1.windowHeightDip = 700;
+    ASSERT_TRUE(mgr.updateSettings(step1));
+
+    // 调用方仅改 windowWidthDip=650 & windowHeightDip=590（未显式改 splitPaneWidthDip）
+    auto step2 = mgr.getSettings();
+    step2.windowWidthDip = 650;
+    step2.windowHeightDip = 590;
+    ASSERT_TRUE(mgr.updateSettings(step2));
+    const auto afterUpdate = mgr.getSettings();
+    EXPECT_EQ(afterUpdate.windowWidthDip, 650);
+    EXPECT_EQ(afterUpdate.splitPaneWidthDip, 650);
+    EXPECT_EQ(afterUpdate.windowHeightDip, 590);
+    EXPECT_EQ(ClipboardPopupPolicy::resolveEffectiveWidthDip(afterUpdate), 650);
+    const auto reloaded = mgr.loadSettings();
+    EXPECT_EQ(reloaded.windowWidthDip, 650);
+    EXPECT_EQ(reloaded.splitPaneWidthDip, 650);
+    EXPECT_EQ(reloaded.windowHeightDip, 590);
 }
