@@ -2347,7 +2347,9 @@ void CaptureRenderer::renderLogicalScene(CaptureState& state, const MonitorViewp
             if (m_winOutlineShadowBrush) {
                 m_renderTarget->DrawRoundedRectangle(roundedWin, m_winOutlineShadowBrush.Get(), 3.0f * scale);
             }
-            m_renderTarget->DrawRoundedRectangle(roundedWin, m_borderBrush.Get(), 1.8f * scale);
+            if (auto* border = selectionBorderBrush(state, 0.96f)) {
+                m_renderTarget->DrawRoundedRectangle(roundedWin, border, 1.8f * scale);
+            }
             drawSizeInfo(winRect, state);
 
             if (GetTickCount() < state.hierarchyBadgeFadeOutUntil && !state.hierarchyBadgeText.empty() && m_dwriteFactory && m_infoTextFormat) {

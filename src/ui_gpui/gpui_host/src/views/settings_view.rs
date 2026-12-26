@@ -6148,6 +6148,9 @@ impl SettingsAppView {
                     })
                     .into_any_element()
             }
+            ControlKind::ColorPicker if def.id == "cap-selection-border-color" => self
+                .render_selection_border_colors(def, val.as_str().unwrap_or("#FFFFFF"), pal, cx)
+                .into_any_element(),
             ControlKind::ColorPicker => {
                 let cur_col = val.as_str().unwrap_or("auto").to_string();
                 let hex_inp = self.ensure_setting_input(def, &cur_col, window, cx);

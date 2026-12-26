@@ -1332,6 +1332,28 @@
     }
 
     #[test]
+    fn capture_selection_border_color_is_localized_and_independent_of_window_detection() {
+        let def = find_setting_by_id("cap-selection-border-color").unwrap();
+        assert_eq!((def.page_id, def.tab_id), ("capture", "screenshot"));
+        assert_eq!(def.kind, ControlKind::ColorPicker);
+        assert_eq!(def.section_zh, find_setting_by_id("cap-crosshair").unwrap().section_zh);
+        let mut domains = HashMap::new();
+        domains.insert("capture".into(), json!({ "autoDetectWindow": false }));
+        assert_eq!(evaluate_dependency(&domains, def), DependencyEval::Met);
+        assert_eq!(resolve_domain_value(&domains, def), json!("#FFFFFF"));
+        let (method, payload) = build_domain_update_rpc(def, json!("#1280E6")).unwrap();
+        assert_eq!(method, "capture.updateSettings");
+        assert_eq!(payload, json!({ "selectionBorderColor": "#1280E6" }));
+        domains.insert("capture".into(), payload);
+        assert_eq!(resolve_domain_value(&domains, def), json!("#1280E6"));
+        for &(locale, _, _) in crate::i18n::SUPPORTED_LANGUAGES {
+            for key in [def.label_key, def.desc_key, "capture.selectionCustom"] {
+                assert!(!crate::lookup_builtin(locale, key).is_empty(), "{locale}: {key}");
+            }
+        }
+    }
+
+    #[test]
     fn cap_element_detect_granularity_schema_contract() {
         let def = find_setting_by_id("cap-detect-granularity")
             .expect("cap-detect-granularity must exist");

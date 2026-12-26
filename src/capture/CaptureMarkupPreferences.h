@@ -17,6 +17,7 @@
 
 #include "capture/CaptureState.h"
 #include "core/config/ConfigManager.h"
+#include "core/utils/ThemeUtils.h"
 
 #include <algorithm>
 #include <cmath>
@@ -267,6 +268,22 @@ inline void saveUserMarkupPreferences(const CaptureState& state) {
         {"capture", std::move(captureObj)},
     };
     tools3000::core::ConfigManager::instance().mergePatch(patch, "/capture/markup");
+}
+
+inline void loadSelectionHudPreferencesFromConfig(CaptureState& state, bool startingSelection) {
+    auto& config = tools3000::core::ConfigManager::instance();
+    state.sizeUnit = config.get<std::string>("/capture/sizeUnit", "px") == "dp"
+        ? CaptureState::SizeUnit::DeviceIndependentPixel
+        : CaptureState::SizeUnit::Pixel;
+    state.showPositionInHud = config.get<bool>("/capture/showSizePosition", true);
+    state.showUnitInHud = config.get<bool>("/capture/showSizeUnit", true);
+    state.selectionBorderColor = MarkupColor::White();
+    if (startingSelection && state.mode == OverlayMode::Screenshot) {
+        const auto color = config.get<std::string>("/capture/selectionBorderColor", "#FFFFFF");
+        if (tools3000::core::isValidHexColor(color)) {
+            state.selectionBorderColor = parseMarkupColorRgbaHex(color, MarkupColor::White());
+        }
+    }
 }
 
 /// 从 ConfigManager 无损恢复全部截图标注用户偏好至 CaptureState

@@ -7,6 +7,7 @@
 #include "core/stats/StatsManager.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/utils/OutOfProcessFileDialog.h"
+#include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/ShellIntegrationManager.h"
 #include "core/config/ConfigManager.h"
@@ -1818,6 +1819,7 @@ public:
                 {"afterSelectionAction", config.get<std::string>("/capture/afterSelectionAction", "toolbar")},
                 {"doubleClickCopyWhileMarking", config.get<bool>("/capture/doubleClickCopyWhileMarking", true)},
                 {"elementDetectGranularity", config.get<std::string>("/capture/elementDetectGranularity", "standard")},
+                {"selectionBorderColor", config.get<std::string>("/capture/selectionBorderColor", "#FFFFFF")},
                 {"overlayRenderer", tools3000::capture::multi_monitor_policy::overlayRendererPreferenceToString(
                     tools3000::capture::multi_monitor_policy::parseOverlayRendererPreference(
                         config.get<std::string>("/capture/overlayRenderer", "auto")))},
@@ -2176,6 +2178,7 @@ public:
                     return failJson("invalid pinGroupBarMode");
                 if (key == "afterSelectionAction" && (!value.is_string() || !inSv({"toolbar", "copy", "pin", "ocr", "translate"}, value.get_ref<const std::string&>()))) return failJson("invalid afterSelectionAction");
                 if (key == "elementDetectGranularity" && (!value.is_string() || !inSv({"standard", "fine"}, value.get_ref<const std::string&>()))) return failJson("invalid elementDetectGranularity");
+                if (key == "selectionBorderColor" && (!value.is_string() || !tools3000::core::isValidHexColor(value.get_ref<const std::string&>()))) return failJson("invalid selectionBorderColor");
                 if (key == "overlayRenderer" && (!value.is_string() || !inSv({"auto", "dcomp", "software"}, value.get_ref<const std::string&>()))) return failJson("invalid overlayRenderer");
                 if (key == "reannotateClipboardPolicy" && (!value.is_string() || !inSv({"append", "replace_base"}, value.get_ref<const std::string&>()))) return failJson("invalid reannotateClipboardPolicy");
                 if (key == "toolbarOrder" || key == "toolbarHidden") {
@@ -2195,7 +2198,7 @@ public:
                         "captureDelaySeconds", "beautyShellTheme", "beautyShellStyle", "beautyShellMacTheme",
                         "beautyShellPadding", "beautyShellRadius", "beautyShellTornEdges",
                         "watermarkMode", "watermarkAnchor", "watermarkImagePath", "watermarkText",
-                        "watermarkScale", "watermarkOpacity", "sizeUnit", "regionHistoryLimit",
+                        "watermarkScale", "watermarkOpacity", "sizeUnit", "selectionBorderColor", "regionHistoryLimit",
                         "regionHistoryKey", "pinDoubleClickAction", "pinFoldThumbnailMode",
                         "pinZoomAnchorMode", "pinMiddleClickAction", "pinInteractionMode",
                         "pinToolbarTriggerMode", "pinBorderStyle", "pinGroupBarMode",

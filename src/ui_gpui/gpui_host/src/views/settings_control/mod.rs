@@ -337,7 +337,7 @@ pub(super) fn format_unix_timestamp(ts_raw: i64) -> String {
 }
 
 /// WCAG 相对亮度高对比反色（用于 Keycast modifierTextColor == "auto" 实时预览）
-fn contrast_text_hex_for_bg(bg_hex: u32) -> u32 {
+pub(super) fn contrast_text_hex_for_bg(bg_hex: u32) -> u32 {
     let r = ((bg_hex >> 16) & 0xFF) as f32 / 255.0;
     let g = ((bg_hex >> 8) & 0xFF) as f32 / 255.0;
     let b = (bg_hex & 0xFF) as f32 / 255.0;

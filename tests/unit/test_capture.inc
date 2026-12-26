@@ -31004,6 +31004,39 @@ TEST(PinWindowShadowAndPluginBridgeRegressionTest, GlobalShowShadowIdempotencyWa
 
         // 2. 水印默认值与 0.04 透明度下限前后端对齐校验
         const auto capDefaults = invokeRpc(9801, "capture.getSettings", nlohmann::json::object());
+        EXPECT_EQ(capDefaults.value("selectionBorderColor", ""), "#FFFFFF");
+        int colorRequestId = 98020;
+        for (const char* color : {"#FFFFFF", "#3B82F6", "#10B981", "#F97316", "#EF4444", "#8B5CF6", "#1280e6"}) {
+            const auto updated = invokeRpc(colorRequestId++, "capture.updateSettings", {{"selectionBorderColor", color}});
+            EXPECT_TRUE(updated.value("success", false)) << color;
+            const auto settings = invokeRpc(colorRequestId++, "capture.getSettings", nlohmann::json::object());
+            EXPECT_EQ(settings.value("selectionBorderColor", ""), color);
+        }
+        for (const auto& invalid : nlohmann::json::array({123, nullptr, "auto", "#123", "FF0000", "#ZZ0000", "#12345678"})) {
+            const auto rejected = invokeRpc(colorRequestId++, "capture.updateSettings", {{"selectionBorderColor", invalid}});
+            EXPECT_FALSE(rejected.value("success", true)) << invalid.dump();
+        }
+        CaptureState selection;
+        loadSelectionHudPreferencesFromConfig(selection, true);
+        EXPECT_EQ(selection.selectionBorderColor, (MarkupColor{0x12, 0x80, 0xE6, 255}));
+        const auto border = selection.selectionColorWithOpacity(CaptureHudPalette::kSelectionInnerFrame.a);
+        const auto handle = selection.selectionColorWithOpacity(CaptureHudPalette::kHandleFill.a);
+        EXPECT_FLOAT_EQ(border.r, 0x12 / 255.0f);
+        EXPECT_FLOAT_EQ(border.g, 0x80 / 255.0f);
+        EXPECT_FLOAT_EQ(border.b, 0xE6 / 255.0f);
+        EXPECT_FLOAT_EQ(handle.r, border.r);
+        EXPECT_FLOAT_EQ(handle.g, border.g);
+        EXPECT_FLOAT_EQ(handle.b, border.b);
+        EXPECT_FLOAT_EQ(border.a, 0.97f);
+        EXPECT_FLOAT_EQ(handle.a, 0.99f);
+        selection.mode = OverlayMode::RecordRegion;
+        loadSelectionHudPreferencesFromConfig(selection, true);
+        EXPECT_EQ(selection.selectionBorderColor, MarkupColor::White());
+        selection.mode = OverlayMode::Screenshot;
+        loadSelectionHudPreferencesFromConfig(selection, false);
+        EXPECT_EQ(selection.selectionBorderColor, MarkupColor::White());
+        EXPECT_TRUE(invokeRpc(colorRequestId, "capture.updateSettings", {{"selectionBorderColor", "#FFFFFF"}}).value("success", false));
+
         EXPECT_NEAR(capDefaults.value("watermarkOpacity", 0.0), 0.14, 1e-5);
         EXPECT_EQ(capDefaults.value("pinZoomAnchorMode", ""), "cursor");
         EXPECT_FALSE(invokeRpc(98011, "capture.updateSettings", {{"pinZoomAnchorMode", "bottom_right"}}).value("success", true));

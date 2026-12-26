@@ -498,7 +498,6 @@ void CaptureRenderer::applyThemeColors() {
     m_renderTarget->CreateSolidColorBrush(pal.panelBg, m_infoBgBrush.ReleaseAndGetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.primaryText, m_infoTextBrush.ReleaseAndGetAddressOf());
 
-    // 截图与录屏选区采用纯净零色偏白晶主线，杜绝彩色边框干扰被截画面原色判断
     m_renderTarget->CreateSolidColorBrush(
         D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f),
         m_borderBrush.ReleaseAndGetAddressOf()
@@ -1897,6 +1896,16 @@ void CaptureRenderer::drawDimOverlay(const D2D1_RECT_F& selRect, CaptureState& s
     m_renderTarget->FillRectangle(D2D1::RectF(holeRect.right, holeRect.top, size.width, holeRect.bottom), m_dimBrush.Get());
 }
 
+ID2D1SolidColorBrush* CaptureRenderer::selectionBorderBrush(const CaptureState& state, float opacity) {
+    const auto frame = state.selectionColorWithOpacity(opacity);
+    if (m_selInnerCrystalBrush) {
+        m_selInnerCrystalBrush->SetColor(frame);
+    } else {
+        m_renderTarget->CreateSolidColorBrush(frame, m_selInnerCrystalBrush.GetAddressOf());
+    }
+    return m_selInnerCrystalBrush ? m_selInnerCrystalBrush.Get() : m_borderBrush.Get();
+}
+
 void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state) {
     const float scale = std::clamp(
         state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
@@ -1908,9 +1917,6 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
     }
     if (!m_selOuterEdgeBrush) {
         m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSelectionOuterFrame, m_selOuterEdgeBrush.GetAddressOf());
-    }
-    if (!m_selInnerCrystalBrush) {
-        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kSelectionInnerFrame, m_selInnerCrystalBrush.GetAddressOf());
     }
     if (!m_selHandleShadowBrush) {
         m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kHandleShadow, m_selHandleShadowBrush.GetAddressOf());
@@ -1926,16 +1932,15 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
     }
     ID2D1SolidColorBrush* softHaloBrush = m_selSoftHaloBrush.Get();
     ID2D1SolidColorBrush* outerEdgeBrush = m_selOuterEdgeBrush.Get();
-    ID2D1SolidColorBrush* innerCrystalBrush = m_selInnerCrystalBrush.Get();
+    auto* crystalBrush = selectionBorderBrush(state, CaptureHudPalette::kSelectionInnerFrame.a);
     ID2D1SolidColorBrush* handleShadowBrush = m_selHandleShadowBrush.Get();
-    ID2D1SolidColorBrush* handleWhiteBrush = m_selHandleFillBrush.Get();
+    auto* handleFillBrush = m_selHandleFillBrush.Get();
+    if (handleFillBrush) {
+        handleFillBrush->SetColor(state.selectionColorWithOpacity(CaptureHudPalette::kHandleFill.a));
+    }
     ID2D1SolidColorBrush* handleRingBrush = m_selHandleRingBrush.Get();
     ID2D1SolidColorBrush* handleRingHoverBrush = m_selHandleRingHoverBrush.Get();
 
-    ID2D1Brush* crystalBrush = innerCrystalBrush ? static_cast<ID2D1Brush*>(innerCrystalBrush)
-                                                 : static_cast<ID2D1Brush*>(m_borderBrush.Get());
-
-    // 1. 选区边框：Apple / CleanShot X 极简微晶双线（2 层极细腻贴边柔暗影衬托 + 1.15px 晶润纯白微光主线，纯白网页清晰且零色偏）
     const bool beautyVisualActive = state.beautyShell.enabled &&
         state.mode != OverlayMode::RecordRegion &&
         (state.beautyShell.style == BeautyShellStyle::MacOsWindow ||
@@ -1968,7 +1973,6 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
         }
     }
 
-    // 2. 控制锚点：精致瘦身白心微点（常态 3.5px + 轻柔外影 + 0.95px 低反差石板柔环；悬停或拖拽具体锚点时微微放大提亮）
     float cx = (rect.left + rect.right) / 2.0f;
     float cy = (rect.top + rect.bottom) / 2.0f;
 
@@ -2010,8 +2014,8 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
                 handleShadowBrush);
         }
         const auto ellipse = D2D1::Ellipse(pt, dotRadius, dotRadius);
-        if (handleWhiteBrush) {
-            m_renderTarget->FillEllipse(ellipse, handleWhiteBrush);
+        if (handleFillBrush) {
+            m_renderTarget->FillEllipse(ellipse, handleFillBrush);
         }
         ID2D1Brush* ringBr = (isHoveredHandle && handleRingHoverBrush)
             ? static_cast<ID2D1Brush*>(handleRingHoverBrush)
