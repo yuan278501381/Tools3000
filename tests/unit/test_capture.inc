@@ -11580,6 +11580,53 @@ TEST(ScrollCaptureUiPolishRegressionTest, CompactDegradationKeepsFinishAndCancel
     }
 }
 
+TEST(ScrollCaptureUiPolishRegressionTest, DimBandsCoverOnlyOutsideSelectionAndDisappearOnExit) {
+    auto& overlay = tools3000::capture::ScrollCaptureOverlay::instance();
+    const RECT desktop = tools3000::core::WinUtils::getVirtualScreenPhysicalBounds();
+    const RECT selection{100, 80, 420, 320};
+    auto findBands = [] {
+        std::vector<HWND> bands;
+        HWND band = nullptr;
+        while ((band = FindWindowExW(nullptr, band, L"Tools3000_ScrollCaptureDimBand", nullptr)) != nullptr) {
+            if (GetWindowThreadProcessId(band, nullptr) == GetCurrentThreadId()) bands.push_back(band);
+        }
+        return bands;
+    };
+    bool readyBeforeDismiss = false;
+    overlay.show(selection, nullptr, [&] { readyBeforeDismiss = findBands().size() == 4; });
+    EXPECT_TRUE(readyBeforeDismiss);
+    const auto bands = findBands();
+    EXPECT_EQ(bands.size(), 4u);
+    auto area = [](RECT rect) { return 1LL * (rect.right - rect.left) * (rect.bottom - rect.top); };
+    long long covered = 0;
+    std::vector<RECT> regions;
+    for (HWND band : bands) {
+        EXPECT_TRUE(IsWindowVisible(band));
+        const LONG_PTR style = GetWindowLongPtrW(band, GWL_EXSTYLE);
+        EXPECT_NE(style & WS_EX_TRANSPARENT, 0);
+        EXPECT_NE(style & WS_EX_NOACTIVATE, 0);
+        BYTE alpha = 0;
+        DWORD flags = 0;
+        EXPECT_TRUE(GetLayeredWindowAttributes(band, nullptr, &alpha, &flags));
+        EXPECT_EQ(flags, LWA_ALPHA);
+        EXPECT_EQ(alpha, 128);
+        RECT rect{}, overlap{};
+        EXPECT_TRUE(GetWindowRect(band, &rect));
+        EXPECT_TRUE(IntersectRect(&overlap, &rect, &desktop));
+        EXPECT_TRUE(EqualRect(&overlap, &rect));
+        EXPECT_FALSE(IntersectRect(&overlap, &rect, &selection));
+        for (const RECT& other : regions) EXPECT_FALSE(IntersectRect(&overlap, &rect, &other));
+        regions.push_back(rect);
+        covered += area(rect);
+    }
+    EXPECT_EQ(covered, area(desktop) - area(selection));
+    overlay.hide();
+    EXPECT_TRUE(findBands().empty());
+    overlay.show(desktop);
+    EXPECT_TRUE(findBands().empty());
+    overlay.hide();
+}
+
 TEST(CaptureToolbarLayoutTest, ScrollCaptureControlBarExcludedFromScreenCaptureOnFullscreenRegion) {
     using namespace tools3000::capture;
 
