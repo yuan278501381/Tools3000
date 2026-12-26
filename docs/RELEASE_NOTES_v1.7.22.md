@@ -120,8 +120,8 @@ Welcome to **Tools3000 v1.7.22** (compared against **v1.7.21**). Leading this re
 
 | 发布文件 | SHA-256 | 安全检测 |
 | :--- | :--- | :--- |
-| `Tools3000-v1.7.22-Setup.exe` | `167810588613e57f39e72358451e7faaaebff912f67c29390d0cdd7edfe707b7` | [VirusTotal 查验](https://www.virustotal.com/gui/file/167810588613e57f39e72358451e7faaaebff912f67c29390d0cdd7edfe707b7) |
-| `Tools3000-v1.7.22-win-x64-portable.zip` | `e78381281256386dd9131de30a7975230edc8b3c430c6a4b8106d667a0ce4661` | [VirusTotal 查验](https://www.virustotal.com/gui/file/e78381281256386dd9131de30a7975230edc8b3c430c6a4b8106d667a0ce4661) |
+| `Tools3000-v1.7.22-Setup.exe` | `ea380e1530fe21f3dc90fe97c7fca8b7ba6afdd12ff86d4793ac458eea560487` | [VirusTotal 查验](https://www.virustotal.com/gui/file/ea380e1530fe21f3dc90fe97c7fca8b7ba6afdd12ff86d4793ac458eea560487) |
+| `Tools3000-v1.7.22-win-x64-portable.zip` | `3c57a818bf19f327b31432006679cb66095694aa62a0799e320f2325e2316866` | [VirusTotal 查验](https://www.virustotal.com/gui/file/3c57a818bf19f327b31432006679cb66095694aa62a0799e320f2325e2316866) |
 
 下载后可在 PowerShell 中快速核对本地文件哈希：
 

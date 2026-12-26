@@ -20,6 +20,6 @@ AppsAndFeaturesEntries:
 Installers:
 - Architecture: x64
   InstallerUrl: https://github.com/yuan278501381/Tools3000/releases/download/v1.7.22/Tools3000-v1.7.22-Setup.exe
-  InstallerSha256: 167810588613E57F39E72358451E7FAAAEBFF912F67C29390D0CDD7EDFE707B7
+  InstallerSha256: EA380E1530FE21F3DC90FE97C7FCA8B7BA6AFDD12FF86D4793AC458EEA560487
 ManifestType: installer
 ManifestVersion: 1.10.0
