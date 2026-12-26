@@ -1,35 +1,45 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// render/d2d.rs — 轻量 Direct2D 1.1 + DirectWrite + WIC 渲染核心
-//                 支持两条硬件/透明管线：
+// render/d2d.rs — 轻量 Direct2D 1.1 + DirectWrite 渲染核心
+//                 支持两条硬件/软件自适应管线：
 //                 1) ID2D1DCRenderTarget + UpdateLayeredWindow（零常驻显存，用于透明边框与分区叠加层）
-//                 2) ID2D1HwndRenderTarget（兼容 DwmRegisterThumbnail，用于 Alt+Tab 卡片）
+//                 2) HwndRenderSurface（不透明 ID2D1HwndRenderTarget，100% 兼容 DwmRegisterThumbnail
+//                    与 3x ClearType，支持 RenderTier::SoftwareWarp 与 D2DERR_RECREATE_TARGET 自动降级）
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::core::constants::{FONT_MONO_FAMILY, FONT_UI_FALLBACK, FONT_UI_FAMILY};
+use crate::core::geometry::clamp_finite_f32;
 use crate::core::i18n::WindowKitLanguage;
 use crate::core::win_utils::to_wide;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::OnceLock;
+use tools3000_win32_shell::{runtime_capabilities, RenderTier};
 use windows::core::{Interface, PCWSTR};
-use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+    D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget, D2D1_FACTORY_OPTIONS,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1HwndRenderTarget,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_BITMAP_PROPERTIES,
+    D2D1_CAP_STYLE_ROUND, D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_FAR, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -38,11 +48,59 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
+/// 水平文本对齐模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAlign {
+    Leading,
+    Center,
+    Trailing,
+}
+
+/// 垂直段落对齐模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum TextParaAlign {
+    Near,
+    Center,
+    Far,
+}
+
+/// 文本字重档位（严格守住 >= 500 清晰度底线）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextWeight {
+    Medium,
+    SemiBold,
+    Bold,
+}
+
+/// 96 DPI 清晰度底线判定：等效缩放 <= 1.05 时启用 ClearType（需不透明表面）
+pub const CLEARTYPE_MAX_EFFECTIVE_SCALE: f32 = 1.05;
+/// 全仓界面最小允许字号（DIP）
+pub const MIN_UI_FONT_SIZE_DIP: f32 = 12.0;
+
+#[inline]
+pub fn should_use_cleartype_for_scale(effective_scale: f32) -> bool {
+    effective_scale.is_finite() && effective_scale <= CLEARTYPE_MAX_EFFECTIVE_SCALE
+}
+
+#[inline]
+pub fn resolve_hwnd_target_type(
+    render_tier: RenderTier,
+    force_software: bool,
+) -> D2D1_RENDER_TARGET_TYPE {
+    if force_software || matches!(render_tier, RenderTier::SoftwareWarp) {
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE
+    } else {
+        D2D1_RENDER_TARGET_TYPE_DEFAULT
+    }
+}
+
 /// 全局共享无状态 D2D / DWrite 工厂（按需创建，冷路径可完整释放归还提交内存）
 pub struct SharedGraphics {
     pub d2d_factory: ID2D1Factory,
     pub dwrite_factory: IDWriteFactory,
     dc_target: RefCell<Option<ID2D1DCRenderTarget>>,
+    round_stroke: RefCell<Option<ID2D1StrokeStyle>>,
 }
 
 impl SharedGraphics {
@@ -66,6 +124,7 @@ impl SharedGraphics {
                 d2d_factory,
                 dwrite_factory,
                 dc_target: RefCell::new(None),
+                round_stroke: RefCell::new(None),
             })
         }
     }
@@ -104,6 +163,25 @@ impl SharedGraphics {
         *self.dc_target.borrow_mut() = None;
     }
 
+    /// 复用共享设备无关圆头圆拐角 ID2D1StrokeStyle（专供 Lucide 矢量图标与圆润描边）
+    pub fn get_or_create_round_stroke_style(&self) -> Option<ID2D1StrokeStyle> {
+        if let Some(existing) = self.round_stroke.borrow().as_ref() {
+            return Some(existing.clone());
+        }
+        let props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 10.0,
+            ..Default::default()
+        };
+        let created = unsafe { self.d2d_factory.CreateStrokeStyle(&props, None).ok()? };
+        *self.round_stroke.borrow_mut() = Some(created.clone());
+        Some(created)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn create_text_format_ex(
         &self,
         family: &str,
@@ -114,14 +192,58 @@ impl SharedGraphics {
         centered: bool,
         rtl: bool,
     ) -> Result<IDWriteTextFormat, String> {
+        let weight = if bold {
+            TextWeight::Bold
+        } else if semi_bold {
+            TextWeight::SemiBold
+        } else {
+            TextWeight::Medium
+        };
+        self.create_text_format_styled_raw(
+            family,
+            locale_tag,
+            size_dip,
+            weight,
+            if centered {
+                TextAlign::Center
+            } else {
+                TextAlign::Leading
+            },
+            if centered {
+                TextParaAlign::Center
+            } else {
+                TextParaAlign::Near
+            },
+            rtl,
+            false,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_text_format_styled_raw(
+        &self,
+        family: &str,
+        locale_tag: &str,
+        size_dip: f32,
+        weight: TextWeight,
+        align: TextAlign,
+        para_align: TextParaAlign,
+        rtl: bool,
+        wrap: bool,
+        ellipsis: bool,
+    ) -> Result<IDWriteTextFormat, String> {
         let fam = to_wide(family);
         let locale = to_wide(locale_tag);
-        let weight = if bold {
-            DWRITE_FONT_WEIGHT_BOLD
-        } else if semi_bold {
-            DWRITE_FONT_WEIGHT_SEMI_BOLD
+        let dw_weight = match weight {
+            TextWeight::Medium => DWRITE_FONT_WEIGHT_MEDIUM,
+            TextWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            TextWeight::Bold => DWRITE_FONT_WEIGHT_BOLD,
+        };
+        let safe_size = if size_dip.is_finite() {
+            size_dip.max(MIN_UI_FONT_SIZE_DIP)
         } else {
-            DWRITE_FONT_WEIGHT_MEDIUM
+            MIN_UI_FONT_SIZE_DIP
         };
         unsafe {
             let fmt = self
@@ -129,29 +251,70 @@ impl SharedGraphics {
                 .CreateTextFormat(
                     PCWSTR(fam.as_ptr()),
                     None,
-                    weight,
+                    dw_weight,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
-                    size_dip.max(12.0),
+                    safe_size,
                     PCWSTR(locale.as_ptr()),
                 )
                 .map_err(|e| format!("CreateTextFormat failed: {e}"))?;
-            let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = fmt.SetWordWrapping(if wrap {
+                DWRITE_WORD_WRAPPING_WRAP
+            } else {
+                DWRITE_WORD_WRAPPING_NO_WRAP
+            });
             if rtl {
                 let _ = fmt.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
             }
-            let _ = fmt.SetTextAlignment(if centered {
-                DWRITE_TEXT_ALIGNMENT_CENTER
-            } else {
-                DWRITE_TEXT_ALIGNMENT_LEADING
+            let _ = fmt.SetTextAlignment(match align {
+                TextAlign::Leading => DWRITE_TEXT_ALIGNMENT_LEADING,
+                TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                TextAlign::Trailing => DWRITE_TEXT_ALIGNMENT_TRAILING,
             });
-            let _ = fmt.SetParagraphAlignment(if centered {
-                DWRITE_PARAGRAPH_ALIGNMENT_CENTER
-            } else {
-                DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+            let _ = fmt.SetParagraphAlignment(match para_align {
+                TextParaAlign::Near => DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                TextParaAlign::Center => DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                TextParaAlign::Far => DWRITE_PARAGRAPH_ALIGNMENT_FAR,
             });
+            if ellipsis && !wrap {
+                if let Ok(sign) = self.dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
+                    let trimming = DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    };
+                    let _ = fmt.SetTrimming(&trimming, &sign);
+                }
+            }
             Ok(fmt)
         }
+    }
+
+    /// 面向纯原生 UI 的富样式文本格式构造器：
+    /// 强制 96 DPI 清晰度底线（字号 >= 12.0、字重 >= 500）、自动匹配 16 语种最佳系统字体、
+    /// 支持单行省略号裁剪与多行自动折行。
+    #[allow(clippy::too_many_arguments)]
+    pub fn ui_text_format_styled(
+        &self,
+        lang: WindowKitLanguage,
+        size_dip: f32,
+        weight: TextWeight,
+        align: TextAlign,
+        para_align: TextParaAlign,
+        wrap: bool,
+        ellipsis: bool,
+    ) -> Result<IDWriteTextFormat, String> {
+        let fam = self.resolve_ui_font_family_for_lang(lang);
+        let locale = lang.dwrite_locale();
+        let rtl = lang.is_rtl();
+        self.create_text_format_styled_raw(
+            fam, locale, size_dip, weight, align, para_align, rtl, wrap, ellipsis,
+        )
+        .or_else(|_| {
+            self.create_text_format_styled_raw(
+                "Segoe UI", locale, size_dip, weight, align, para_align, rtl, wrap, ellipsis,
+            )
+        })
     }
 
     /// 探测本机可用且匹配当前语言书写系统的最佳界面字体族（按语言独立缓存，不再全局写死中文）
@@ -250,6 +413,284 @@ impl SharedGraphics {
     }
 }
 
+/// 兼容 `DwmRegisterThumbnail` 与 3x ClearType 的不透明 `ID2D1HwndRenderTarget` 表面：
+/// - 像素格式固定为 `DXGI_FORMAT_B8G8R8A8_UNORM + D2D1_ALPHA_MODE_IGNORE`；
+/// - 启动读取 `runtime_capabilities().render_tier`：`SoftwareWarp` 直接走软件渲染；
+/// - 硬件目标创建失败或运行期遇 `D2DERR_RECREATE_TARGET` 硬件重建失败时自动无损降级至 `SOFTWARE`；
+/// - 持有单个复用 `ID2D1SolidColorBrush`，通过 `SetColor` 零 COM 分配完成整帧绘制。
+pub struct HwndRenderSurface {
+    hwnd: HWND,
+    target: Option<ID2D1HwndRenderTarget>,
+    brush: Option<ID2D1SolidColorBrush>,
+    pixel_w: u32,
+    pixel_h: u32,
+    dpi: u32,
+    force_software: bool,
+    bitmap_epoch: u64,
+}
+
+impl HwndRenderSurface {
+    pub fn new(hwnd: HWND, pixel_w: u32, pixel_h: u32, dpi: u32) -> Self {
+        let tier = runtime_capabilities().render_tier;
+        Self {
+            hwnd,
+            target: None,
+            brush: None,
+            pixel_w: pixel_w.max(1),
+            pixel_h: pixel_h.max(1),
+            dpi: dpi.max(96),
+            force_software: matches!(tier, RenderTier::SoftwareWarp),
+            bitmap_epoch: 0,
+        }
+    }
+
+    #[inline]
+    pub fn bitmap_epoch(&self) -> u64 {
+        self.bitmap_epoch
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn dpi(&self) -> u32 {
+        self.dpi
+    }
+
+    #[inline]
+    pub fn dpi_scale(&self) -> f32 {
+        (self.dpi.max(96) as f32) / 96.0
+    }
+
+    #[inline]
+    pub fn logical_size(&self) -> (f32, f32) {
+        let s = self.dpi_scale();
+        ((self.pixel_w as f32) / s, (self.pixel_h as f32) / s)
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn is_software_mode(&self) -> bool {
+        self.force_software
+    }
+
+    pub fn resize(&mut self, pixel_w: u32, pixel_h: u32, dpi: u32) {
+        let w = pixel_w.max(1);
+        let h = pixel_h.max(1);
+        let d = dpi.max(96);
+        let size_changed = w != self.pixel_w || h != self.pixel_h;
+        let dpi_changed = d != self.dpi;
+        self.pixel_w = w;
+        self.pixel_h = h;
+        self.dpi = d;
+        if let Some(ref rt) = self.target {
+            if dpi_changed {
+                unsafe {
+                    rt.SetDpi(d as f32, d as f32);
+                }
+            }
+            if size_changed {
+                let sz = D2D_SIZE_U {
+                    width: w,
+                    height: h,
+                };
+                if unsafe { rt.Resize(&sz) }.is_err() {
+                    self.release();
+                }
+            }
+        }
+    }
+
+    /// 彻底释放 COM RenderTarget 与复用画刷（冷态 25s purge 或窗口隐藏/销毁时归还显存）
+    pub fn release(&mut self) {
+        self.brush = None;
+        self.target = None;
+        self.bitmap_epoch = self.bitmap_epoch.wrapping_add(1);
+    }
+
+    fn create_target_internal(
+        &mut self,
+        gfx: &SharedGraphics,
+    ) -> Result<(ID2D1HwndRenderTarget, ID2D1SolidColorBrush), String> {
+        let tier = runtime_capabilities().render_tier;
+        let primary_type = resolve_hwnd_target_type(tier, self.force_software);
+
+        let make_with_type = |rt_type: D2D1_RENDER_TARGET_TYPE| -> Result<ID2D1HwndRenderTarget, String> {
+            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: rt_type,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                },
+                dpiX: self.dpi as f32,
+                dpiY: self.dpi as f32,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: Default::default(),
+            };
+            let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                hwnd: self.hwnd,
+                pixelSize: D2D_SIZE_U {
+                    width: self.pixel_w,
+                    height: self.pixel_h,
+                },
+                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+            };
+            unsafe {
+                gfx.d2d_factory
+                    .CreateHwndRenderTarget(&rt_props, &hwnd_props)
+                    .map_err(|e| format!("CreateHwndRenderTarget({:?}) failed: {e}", rt_type))
+            }
+        };
+
+        let target = match make_with_type(primary_type) {
+            Ok(rt) => rt,
+            Err(first_err) => {
+                if primary_type == D2D1_RENDER_TARGET_TYPE_SOFTWARE {
+                    return Err(first_err);
+                }
+                self.force_software = true;
+                make_with_type(D2D1_RENDER_TARGET_TYPE_SOFTWARE)?
+            }
+        };
+
+        let brush = unsafe {
+            let base: ID2D1RenderTarget = target
+                .cast()
+                .map_err(|e| format!("cast HwndRenderTarget failed: {e}"))?;
+            base.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None)
+                .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?
+        };
+        self.bitmap_epoch = self.bitmap_epoch.wrapping_add(1);
+        self.target = Some(target.clone());
+        self.brush = Some(brush.clone());
+        Ok((target, brush))
+    }
+
+    pub fn ensure_target(
+        &mut self,
+        gfx: &SharedGraphics,
+    ) -> Result<(ID2D1RenderTarget, ID2D1SolidColorBrush), String> {
+        let (target, brush) = if let (Some(t), Some(b)) = (&self.target, &self.brush) {
+            (t.clone(), b.clone())
+        } else {
+            self.create_target_internal(gfx)?
+        };
+        let rt: ID2D1RenderTarget = target
+            .cast()
+            .map_err(|e| format!("cast ID2D1RenderTarget failed: {e}"))?;
+        Ok((rt, brush))
+    }
+
+    /// 在单帧内安全执行 Direct2D 绘制：
+    /// - 自动设置 96 DPI ClearType / 高分屏 Grayscale 抗锯齿；
+    /// - 若遇 `D2DERR_RECREATE_TARGET`，释放并自动重建（硬件重建失败时降级 SOFTWARE）后重绘一次！
+    pub fn render<F>(
+        &mut self,
+        gfx: &SharedGraphics,
+        effective_scale: f32,
+        mut draw_fn: F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(&ID2D1RenderTarget, &ID2D1SolidColorBrush, u64),
+    {
+        for attempt in 0..2 {
+            let (rt, brush) = self.ensure_target(gfx)?;
+            let epoch = self.bitmap_epoch;
+            let aa_mode = if should_use_cleartype_for_scale(effective_scale) {
+                D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE
+            } else {
+                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+            };
+            unsafe {
+                rt.SetTextAntialiasMode(aa_mode);
+                rt.BeginDraw();
+                draw_fn(&rt, &brush, epoch);
+                match rt.EndDraw(None, None) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        let need_recreate = e.code() == D2DERR_RECREATE_TARGET;
+                        self.release();
+                        if need_recreate && attempt == 0 {
+                            // 第二次尝试若硬件仍失稳则自动转软件渲染
+                            if !self.force_software && self.create_target_internal(gfx).is_err() {
+                                self.force_software = true;
+                            }
+                            continue;
+                        }
+                        if attempt == 0 && !self.force_software {
+                            self.force_software = true;
+                            continue;
+                        }
+                        return Err(format!("HwndRenderSurface EndDraw failed: {e}"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 将非预乘 RGBA8 像素数据转换为预乘 Alpha BGRA8 并上传为设备相关 `ID2D1Bitmap`
+pub fn create_bitmap_from_rgba8(
+    rt: &ID2D1RenderTarget,
+    w: u32,
+    h: u32,
+    rgba_bytes: &[u8],
+) -> Option<ID2D1Bitmap> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    if rgba_bytes.len() != expected {
+        return None;
+    }
+    let bgra = rgba8_to_premultiplied_bgra8(rgba_bytes);
+    let props = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+    };
+    let size = D2D_SIZE_U {
+        width: w,
+        height: h,
+    };
+    unsafe {
+        rt.CreateBitmap(size, Some(bgra.as_ptr().cast()), w * 4, &props)
+            .ok()
+    }
+}
+
+/// 纯函数：将直通 RGBA8 转换为预乘 Alpha BGRA8（供 WIC/图标上传至 Direct2D 位图与离线单测复用）
+pub fn rgba8_to_premultiplied_bgra8(rgba_bytes: &[u8]) -> Vec<u8> {
+    let mut bgra = vec![0u8; rgba_bytes.len()];
+    let (src_chunks, _) = rgba_bytes.as_chunks::<4>();
+    let (dst_chunks, _) = bgra.as_chunks_mut::<4>();
+    for (src, dst) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+        let r = src[0] as u32;
+        let g = src[1] as u32;
+        let b = src[2] as u32;
+        let a = src[3] as u32;
+        if a == 255 {
+            dst[0] = b as u8;
+            dst[1] = g as u8;
+            dst[2] = r as u8;
+            dst[3] = 255;
+        } else if a == 0 {
+            dst[0] = 0;
+            dst[1] = 0;
+            dst[2] = 0;
+            dst[3] = 0;
+        } else {
+            dst[0] = ((b * a + 127) / 255) as u8;
+            dst[1] = ((g * a + 127) / 255) as u8;
+            dst[2] = ((r * a + 127) / 255) as u8;
+            dst[3] = a as u8;
+        }
+    }
+    bgra
+}
+
 pub fn measure_dwrite_text_width(
     factory: &IDWriteFactory,
     text: &str,
@@ -302,14 +743,14 @@ pub fn rounded_rect(r: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {
 /// 三次缓出曲线（桌面级自然减速手感）
 #[inline]
 pub fn ease_out_cubic(t: f32) -> f32 {
-    let x = t.clamp(0.0, 1.0);
+    let x = clamp_finite_f32(t, 0.0, 1.0);
     1.0 - (1.0 - x).powi(3)
 }
 
 /// 线性插值
 #[inline]
 pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t.clamp(0.0, 1.0)
+    a + (b - a) * clamp_finite_f32(t, 0.0, 1.0)
 }
 
 /// 帧率无关指数阻尼逼近（60Hz / 120Hz / 144Hz 屏幕体感完全一致）
@@ -362,6 +803,7 @@ where
     render_layered_window_d2d_alpha(gfx, hwnd, screen_x, screen_y, width, height, 255, draw_fn)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_layered_window_d2d_alpha<F>(
     gfx: &SharedGraphics,
     hwnd: HWND,
@@ -490,6 +932,13 @@ mod tests {
         let rt1 = g.get_or_create_dc_target().expect("first dc_target creation");
         let rt2 = g.get_or_create_dc_target().expect("cached dc_target reuse");
         assert_eq!(rt1.as_raw(), rt2.as_raw(), "cached DC render target pointer should match");
+        let stroke1 = g
+            .get_or_create_round_stroke_style()
+            .expect("round stroke style");
+        let stroke2 = g
+            .get_or_create_round_stroke_style()
+            .expect("cached round stroke style");
+        assert_eq!(stroke1.as_raw(), stroke2.as_raw());
         g.invalidate_dc_target();
         let rt3 = g.get_or_create_dc_target().expect("recreate after invalidate");
         assert!(!rt3.as_raw().is_null());
@@ -537,6 +986,38 @@ mod tests {
             );
         }
 
+        // Styled format enforces >= 12.0 DIP clarity floor and supports wrap + ellipsis
+        let min_fmt = g
+            .ui_text_format_styled(
+                WindowKitLanguage::ZhCN,
+                8.0,
+                TextWeight::Medium,
+                TextAlign::Leading,
+                TextParaAlign::Center,
+                false,
+                true,
+            )
+            .expect("styled text format");
+        unsafe {
+            assert!(min_fmt.GetFontSize() >= MIN_UI_FONT_SIZE_DIP);
+            assert_eq!(min_fmt.GetWordWrapping(), DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+
+        let wrap_fmt = g
+            .ui_text_format_styled(
+                WindowKitLanguage::EnUS,
+                14.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                TextParaAlign::Center,
+                true,
+                false,
+            )
+            .expect("wrapped text format");
+        unsafe {
+            assert_eq!(wrap_fmt.GetWordWrapping(), DWRITE_WORD_WRAPPING_WRAP);
+        }
+
         // Dynamic width measurement must reflect German/Russian +35% text expansion accurately
         let en_w = g
             .measure_text_width("Save", &de_fmt)
@@ -546,5 +1027,37 @@ mod tests {
             .expect("measure de width");
         assert!(en_w > 10.0);
         assert!(de_w > en_w * 4.0);
+    }
+
+    #[test]
+    fn render_tier_cleartype_and_premultiplied_bgra_conversion() {
+        assert_eq!(
+            resolve_hwnd_target_type(RenderTier::SoftwareWarp, false),
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE
+        );
+        assert_eq!(
+            resolve_hwnd_target_type(RenderTier::HardwareFull, false),
+            D2D1_RENDER_TARGET_TYPE_DEFAULT
+        );
+        assert_eq!(
+            resolve_hwnd_target_type(RenderTier::HardwareFull, true),
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE
+        );
+
+        assert!(should_use_cleartype_for_scale(1.0));
+        assert!(should_use_cleartype_for_scale(1.05));
+        assert!(!should_use_cleartype_for_scale(1.25));
+        assert!(!should_use_cleartype_for_scale(f32::NAN));
+
+        // RGBA8 -> Premultiplied BGRA8 像素验证
+        let rgba_in = [
+            255u8, 128, 0, 255, // 不透明橙
+            200, 100, 50, 128,  // 半透明
+            10, 20, 30, 0,      // 全透明
+        ];
+        let bgra_out = rgba8_to_premultiplied_bgra8(&rgba_in);
+        assert_eq!(&bgra_out[0..4], &[0, 128, 255, 255]);
+        assert_eq!(&bgra_out[4..8], &[25, 50, 100, 128]);
+        assert_eq!(&bgra_out[8..12], &[0, 0, 0, 0]);
     }
 }

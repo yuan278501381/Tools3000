@@ -9,7 +9,8 @@
 mod core;
 mod features;
 mod render;
-mod ui_slint;
+mod ui_native;
+use crate::ui_native as ui_slint;
 
 use crate::core::config::{
     import_powertoys_fancyzones_str, serialize_imported_layouts, SnapTriggerMode, WindowKitConfig,

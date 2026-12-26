@@ -8655,9 +8655,6 @@ dependencies = [
 name = "tools3000_window_kit"
 version = "1.7.25"
 dependencies = [
- "raw-window-handle",
- "slint",
- "slint-build",
  "tools3000_win32_shell",
  "windows 0.58.0",
 ]

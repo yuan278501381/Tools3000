@@ -10,20 +10,7 @@ name = "Tools3000_WindowKit"
 path = "src/main.rs"
 
 [dependencies]
-slint = { version = "1.19.1", default-features = false, features = [
-    "std",
-    "compat-1-2",
-    "backend-winit",
-    "renderer-software",
-    "software-renderer-path",
-    "raw-window-handle-06",
-    "unstable-winit-030",
-] }
-raw-window-handle = "0.6"
 tools3000_win32_shell = { path = "../ui_shared/win32_shell" }
-
-[build-dependencies]
-slint-build = "1.19.1"
 
 [dependencies.windows]
 version = "0.58"
@@ -60,6 +47,7 @@ features = [
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
