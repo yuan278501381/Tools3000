@@ -29,12 +29,15 @@ pub const COHERENCE_VERSION: u32 = 1;
 pub const COHERENCE_FLAG_QUICK_SWITCH_ACTIVE: u32 = 1 << 0;
 pub const COHERENCE_FLAG_QUICK_SWITCH_SEARCH_LOCKED: u32 = 1 << 1;
 
+/// 宿主 Tools3000.exe 单写标志位 (offset 12 `host_flags`，与 WindowKit 单写 `flags` 物理分离，0 RMW 竞争)
+pub const COHERENCE_FLAG_HOST_CAPTURE_ACTIVE: u32 = 1 << 0;
+
 #[repr(C, align(64))]
 pub struct SharedInputCoherenceBlock {
     pub magic: AtomicU32,         // offset 0
     pub version: AtomicU32,       // offset 4
-    pub flags: AtomicU32,         // offset 8
-    pub reserved0: AtomicU32,     // offset 12
+    pub flags: AtomicU32,         // offset 8  (WindowKit 单写)
+    pub host_flags: AtomicU32,    // offset 12 (宿主 Tools3000 单写)
     pub alt_combo_seq: AtomicU64, // offset 16
     pub reserved1: AtomicU64,     // offset 24
     pub padding: [u8; 32],        // offset 32..63
@@ -149,6 +152,18 @@ pub fn set_quick_switch_flags(active: bool, search_locked: bool) {
     }
 }
 
+/// 1000Hz 钩子热路径读取宿主截屏覆盖层活跃标志（含冻屏窗口期，~3ns 原子读取，防 Alt+Drag 抢鼠，#580）
+#[inline]
+pub fn is_capture_active() -> bool {
+    let ptr = COHERENCE_PTR.load(Ordering::Acquire);
+    if ptr.is_null() {
+        return false;
+    }
+    unsafe {
+        ((*ptr).host_flags.load(Ordering::Acquire) & COHERENCE_FLAG_HOST_CAPTURE_ACTIVE) != 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +176,7 @@ mod tests {
         assert_eq!(offset_of!(SharedInputCoherenceBlock, magic), 0);
         assert_eq!(offset_of!(SharedInputCoherenceBlock, version), 4);
         assert_eq!(offset_of!(SharedInputCoherenceBlock, flags), 8);
+        assert_eq!(offset_of!(SharedInputCoherenceBlock, host_flags), 12);
         assert_eq!(offset_of!(SharedInputCoherenceBlock, alt_combo_seq), 16);
         assert_eq!(
             mapping_name_for_host_pid(12345),
@@ -174,13 +190,14 @@ mod tests {
         notify_alt_combo_consumed();
         set_quick_switch_flags(true, false);
         set_quick_switch_flags(false, false);
+        assert!(!is_capture_active());
 
-        // 绑定本地 64B 块验证原子写入语义
+        // 绑定本地 64B 块验证原子写入语义与 host_flags / flags 双字段互不干扰
         let block = SharedInputCoherenceBlock {
             magic: AtomicU32::new(COHERENCE_MAGIC),
             version: AtomicU32::new(COHERENCE_VERSION),
             flags: AtomicU32::new(0),
-            reserved0: AtomicU32::new(0),
+            host_flags: AtomicU32::new(0),
             alt_combo_seq: AtomicU64::new(0),
             reserved1: AtomicU64::new(0),
             padding: [0u8; 32],
@@ -195,8 +212,18 @@ mod tests {
             block.flags.load(Ordering::Acquire),
             COHERENCE_FLAG_QUICK_SWITCH_ACTIVE | COHERENCE_FLAG_QUICK_SWITCH_SEARCH_LOCKED
         );
+        assert!(!is_capture_active());
+
+        block
+            .host_flags
+            .store(COHERENCE_FLAG_HOST_CAPTURE_ACTIVE, Ordering::Release);
+        assert!(is_capture_active());
         set_quick_switch_flags(false, true);
         assert_eq!(block.flags.load(Ordering::Acquire), 0);
+        assert!(is_capture_active());
+
+        block.host_flags.store(0, Ordering::Release);
+        assert!(!is_capture_active());
         COHERENCE_PTR.store(prev, Ordering::Release);
     }
 }

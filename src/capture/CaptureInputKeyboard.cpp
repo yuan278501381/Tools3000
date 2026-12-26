@@ -1270,10 +1270,13 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
 
             switch (decision.action) {
                 case CaptureShortcutAction::None:
-                    if (msg == WM_SYSKEYDOWN && (wParam == VK_MENU || wParam == VK_F10)) {
-                        return 0; // 抑制 Win32 系统菜单焦点抢占
+                    if (msg == WM_SYSKEYDOWN && wParam == VK_F4) {
+                        if (m_cancelCb) m_cancelCb();
+                        return 0;
                     }
-                    return (msg == WM_SYSKEYDOWN) ? DefWindowProcW(hwnd, msg, wParam, lParam) : 0;
+                    // 截屏覆盖层不将未消费的 WM_SYSKEYDOWN (如 Alt+Z 长按重复) 透传给 DefWindowProcW，
+                    // 防止触发系统菜单 / 蜂鸣 / WM_CANCELMODE 打断框选拖拽 (#580)
+                    return 0;
 
                 case CaptureShortcutAction::ConsumeInHistoryMode:
                 case CaptureShortcutAction::CycleColorFormat:
@@ -1315,14 +1318,18 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     m_state->currentCursor = clientPt;
 
                     if (m_state->dragging) {
-                        if ((GetAsyncKeyState(VK_SPACE) & 0x8000) != 0) {
+                        const bool liveSpace = !tools3000::core::WinUtils::isAutomatedTestEnvironment() &&
+                            ((GetAsyncKeyState(VK_SPACE) & 0x8000) != 0);
+                        if (shouldPanSelectionDuringDrag(liveSpace, m_state->dragStart, m_state->dragEnd, m_state->dragSpacePanActive)) {
                             const int pdx = clientPt.x - prevCursor.x;
                             const int pdy = clientPt.y - prevCursor.y;
                             m_state->dragStart.x += pdx;
                             m_state->dragStart.y += pdy;
                             m_state->dragEnd.x += pdx;
                             m_state->dragEnd.y += pdy;
+                            m_state->dragSpacePanActive = true;
                         } else {
+                            m_state->dragSpacePanActive = false;
                             m_state->dragEnd = clientPt;
                             const float targetRatio = getTargetAspectRatio(m_state->aspectRatio);
                             if (targetRatio > 0.0f) {

@@ -1,8 +1,130 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 114,
+  "totalKnownReleases": 115,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.25",
+      "tag": "v1.7.25",
+      "kind": "patch",
+      "publishedAt": "2026-12-26T17:37:45.097Z",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.25**（以已发布的 **v1.7.24** 为对比基线）。本次版本重点解决近期社区高频反馈的 **CAD 图纸预览失败**、**截图框选偶发停在 0×0**、**全局搜索偶发打不开文件或程序** 以及 **键位映射后按键统计漏记** 四大核心问题（**`#578`**、**`#579`**、**`#580`**、**`#581`**）：",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 2,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "CAD 图纸 QuickLook 预览深度增强与本机预览组件接入",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 581,
+              "label": "#581"
+            },
+            "items": [
+              "**全面修复 AutoCAD 2004–2026 `.dwg` 缩略图解析兼容性**：重构 `.dwg` 内嵌预览提取流程，完整支持高版本 AutoCAD 压缩预览页解压、AutoCAD / 天正 / 中望等不同目录偏移与顺序载荷布局、WMF/RLE 位图高清转换及段内 PNG 兜底扫描，大幅提升常见工程图直读预览成功率。",
+              "**扩展常见 CAD 关联格式支持**：在现有 `.dxf` 原生 GPU 矢量缩放与图层查看基础上，新增对 `.dwt`（样板）、`.dws`（标准）、`.dwf` / `.dwfx`（自动提取内置预览图）以及 `.slddrw`（SolidWorks 工程图）的快速预览支持。",
+              "**更稳健的系统缩略图与隔离原生 CAD 预览**：针对 CAD 系统缩略图加载较慢的场景将超时放宽至 5 秒并增加 256px 兼容重试；当本机安装了 AutoCAD / DWG TrueView 或第三方 CAD 预览组件（`IPreviewHandler`）时，自动通过隔离进程承载本机原生预览并支持一键切换；若图纸本身未内嵌缩略图（如 `THUMBSAVE=0`）且无可用预览组件，界面现会清晰说明原因而非误报图像解码失败。"
+            ]
+          },
+          {
+            "title": "截图框选稳定性加固，根治偶发框选不成功与显示 `0 × 0`",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 580,
+              "label": "#580"
+            },
+            "items": [
+              "**根治陈旧空格态导致拉框停在 `0 × 0`**：修复在 AutoCAD、空格预览等高频按空格场景后呼出截图时，偶发误判空格键按住并把 `0 × 0` 空点整体平移导致拉不出框的问题；拖框平移现严格校验实时物理空格态，且仅在已拉出有效选区后生效。",
+              "**失捕获自愈与 `Alt` 组合截图防抢键**：加固意外失焦、捕获中断或丢抬起消息时的拖拽状态自愈机制，拦截截图遮罩内的系统菜单误触，并实现截屏冻屏启动瞬间与窗口管理 `Alt + 拖动` 的无锁避让，确保 `Alt+Z` 等 `Alt` 组合截图快捷键手速再快也不打架。"
+            ]
+          },
+          {
+            "title": "修复全局搜索偶发无法打开文件或程序的问题",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 579,
+              "label": "#579，感谢 @yanyuku"
+            },
+            "items": [
+              "**解决短命启动工作进程提前退出导致静默打不开**：调整安全隔离的 Shell 启动流程，确保启动请求与系统 UAC 提权交接完整落位后再退出工作进程，修复从全局搜索打开部分程序或文档时偶发无反应的问题。"
+            ]
+          },
+          {
+            "title": "修复键位映射后在按键统计中看不到次数的问题",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 578,
+              "label": "#578"
+            },
+            "items": [
+              "**精准记录真实物理按键次数**：将按键统计前置到真实物理源键按压阶段，映射后的按键现可正常计入按键统计与热力图，同时继续严格过滤映射衍生事件，确保绝不重复计数。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.25** (compared against **v1.7.24**). This release focuses on real-world reliability across **CAD QuickLook Previews**, **Screenshot Drag Selection**, **Global Search File/App Launching**, and **Keyboard Statistics** (**`#578`**, **`#579`**, **`#580`**, **`#581`**):",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "CAD Drawing QuickLook Overhaul & Native CAD Previewer Support",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 581,
+              "label": "#581"
+            },
+            "items": [
+              "**Modern AutoCAD DWG Embedded Preview Compatibility**: Rebuilt `.dwg` snapshot extraction to support AutoCAD 2004–2026 compressed preview sections, sequential payload layouts across AutoCAD / TArch / ZWCAD variants, WMF and RLE-compressed BMP conversion, plus embedded PNG fallback scanning.",
+              "**Expanded CAD Format Coverage**: Added QuickLook preview support for `.dwt` (AutoCAD Template), `.dws` (AutoCAD Standards), `.dwf` / `.dwfx` (compressed archive thumbnail extraction), and `.slddrw` (SolidWorks Drawing), alongside existing GPU vector `.dxf` viewing.",
+              "**More Reliable System Thumbnail & Native Preview Hosting**: Extended the CAD system thumbnail timeout from 2.5s to 5s with automatic 256px retry for legacy CAD Shell extensions, wired Tools3000's isolated preview host to system-registered CAD previewers (`IPreviewHandler` from AutoCAD / DWG TrueView / third-party CAD viewers), and added a clear explanation when a drawing has no embedded thumbnail (such as `THUMBSAVE=0`)."
+            ]
+          },
+          {
+            "title": "Screenshot Drag Selection Reliability & Anti-`0 × 0` Protection",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 580,
+              "label": "#580"
+            },
+            "items": [
+              "**Eliminated Stuck `0 × 0` Selection Drags**: Fixed an issue where pressing Space frequently (such as in AutoCAD or QuickLook) could leave a stale Spacebar state in the screenshot overlay, causing drags to pan a `0 × 0` empty point instead of drawing a selection box. Space-to-pan now reads live physical key state and only activates once a real selection area has been drawn.",
+              "**Capture-Loss Self-Healing & `Alt` Shortcut Harmony**: Hardened drag state cleanup against unexpected focus/capture interruptions or missed mouse-up events, blocked stray `Alt` menu-loop triggers inside the capture overlay, and coordinated with WindowKit so `Alt + Drag` automatically yields during the screenshot freeze window (making `Alt`-based capture shortcuts like `Alt+Z` consistently responsive)."
+            ]
+          },
+          {
+            "title": "Global Search & Shell Launch Reliability",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 579,
+              "label": "#579 · @yanyuku"
+            },
+            "items": [
+              "**Fixed Silent Launch Failures from Global Search**: Fixed an issue where opening files, folders, or applications from Global Search could occasionally exit silently without launching the target (or drop UAC elevation prompts) due to the short-lived Shell launch worker exiting before asynchronous launch handoff completed."
+            ]
+          },
+          {
+            "title": "Accurate Keyboard Statistics for Remapped Keys",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 578,
+              "label": "#578"
+            },
+            "items": [
+              "**Count Remapped Physical Key Presses**: Keys remapped via Keyboard Remapper are now accurately recorded in Keyboard Statistics when physically pressed, while still preventing remapped output events from being double-counted."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.24",
       "tag": "v1.7.24",
@@ -6931,101 +7053,6 @@
             },
             "items": [
               "**System Audio On by Default, Microphone Off by Default**: Fresh screen recording configurations now enable system audio capture by default (while keeping the microphone muted by default for privacy), working together with the Studio Preview native audio playback engine introduced in v1.6.20 so recorded videos play back with sound out of the box."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.21",
-      "tag": "v1.6.21",
-      "kind": "patch",
-      "publishedAt": "2026-12-04T23:50:22+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.21**（以已正式发布的 **v1.6.20** 为对比基线）。本版本对全局搜索中的「应用检索」与「浏览器书签检索」进行全面重塑，实现与 Windows 开始菜单一致的直觉命中体验，并彻底解决多文件排序冲散顶栏推荐与大词短暂白屏等待问题：",
-        "counts": {
-          "feature": 0,
-          "improvement": 4,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "应用搜索全面对齐 Windows 体验：词边界智能匹配与全量应用发现",
-            "category": "improvement",
-            "items": [
-              "**所想即所得的缩写与词边界匹配**：直接输入 `vscode` 即可稳居首位命中 **Visual Studio Code**，全面支持英文词边界缩写（如 `wterm` / `devps`）、驼峰切分、快捷方式目标元数据解析以及中文拼音首字母检索（如 `wx`、`blbl`），同时兼容中文全角冒号前缀（`app：`、`b：`、`cmd：`）；",
-              "**完整覆盖 UWP / 商店应用与两阶段秒级预热**：新增接入 Windows 系统应用目录，完整覆盖 Microsoft Store / UWP / MSIX 应用、开始菜单快捷方式、系统注册应用与便携应用；冷启动采用两阶段后台渐进预热，首字输入立即可搜不卡顿；",
-              "**视觉与信息识别升级**：为「应用」「命令」「浏览器书签」提供差异化微晶语义徽章；对系统商店应用在所在目录列友好展示 `Windows 应用`（悬停仍可查看完整标识）。"
-            ]
-          },
-          {
-            "title": "浏览器书签全 Profile 自动发现与 Firefox 支持",
-            "category": "improvement",
-            "items": [
-              "**彻底告别多配置文件漏扫**：取消原有固定数量限制，自动发现 Chrome / Edge / Brave / Vivaldi / Arc / Opera / 360 / QQ 浏览器下的全部用户配置文件（如 `Profile 10` 等）；同步新增 **Firefox** 浏览器只读免锁书签检索；",
-              "**书签相关性全面升级**：支持书签标题词边界、汉字拼音首字母与站点域名加权排序。"
-            ]
-          },
-          {
-            "title": "「全部」视图 0ms 瞬搜秒显、分层排序保护与一键排序复位",
-            "category": "improvement",
-            "items": [
-              "**大词检索告别白屏等待**：在数百万文件全盘索引下搜索 `chrome`、`vscode` 等高频词时，进程内并发瞬搜通道将在 `<1ms` 内先把高置信应用与高相关书签直接呈现于列表顶部，彻底消除 0.5 秒空白等待感，待磁盘文件返回后在下方平滑补齐、顶部零跳动；",
-              "**表头列排序不再冲散应用与书签**：在「全部」混合视图下，高置信应用与高相关书签始终稳定锚定于顶栏推荐区（按相关性与使用频率排序），下方所有本地文件则严格遵循你选定的文件名、大小或修改时间列排序；切换至「应用」「书签」「文档」等单类视图时仍支持整表自由排序；",
-              "**显式列排序一键复位胶囊**：启用任意表头列排序后，分类栏右侧自动显示 `按<列名> ↑/↓ ×` 提示胶囊，点击即可一键恢复默认智能排序。"
-            ]
-          },
-          {
-            "title": "默认分类栏顺序优化与窄窗横向平滑滚动",
-            "category": "improvement",
-            "items": [
-              "**高频分类前置**：官方默认分类顺序调整为 **全部 -> 应用 -> 书签 -> 文档内容 -> 文档 -> 图片 -> 视频 -> 音频 -> 压缩包 -> 代码 -> 文件夹**（仍支持右键菜单随时自定义或恢复默认顺序）；",
-              "**杜绝分类被静默裁切**：分类栏宽度受限时自动显示 `< / >` 翻页微钮与边缘渐隐遮罩，并支持直接滚动鼠标滚轮横向浏览全部分类。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.21** (compared against **v1.6.20**). This release delivers a comprehensive Windows-grade overhaul of Instant Search for applications and browser bookmarks—bringing word-boundary matching, full UWP/Store app coverage, zero-wait instant local results, layered sort protection, and a streamlined category bar:",
-        "counts": {
-          "feature": 0,
-          "improvement": 4,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "Windows-Parity Application Search & Ordered Word-Boundary Matching",
-            "category": "improvement",
-            "items": [
-              "**Natural Abbreviation & Shorthand Matching**: Typing shorthand such as `vscode` now reliably brings **Visual Studio Code** straight to the top (along with camelCase, acronym, and Chinese Pinyin initial matching such as `wx` or `blbl`), matching Windows Start Menu search intuition.",
-              "**Complete Installed App Coverage (`AppsFolder` + Shortcut Metadata)**: Expanded app discovery to cover Windows Store / UWP / MSIX apps, Start Menu shortcuts (including target executables and app descriptions), App Paths, and portable apps, with two-phase progressive warmup so installed apps are immediately searchable on cold launch without blocking.",
-              "**Unified `app:` Mode & Friendly Labels**: Searching under the **Apps** tab (`app:`) now surfaces matching system commands alongside apps, adds distinct visual badges for apps, commands, and browser bookmarks, and displays friendly `Windows App` labels for Store/UWP entries."
-            ]
-          },
-          {
-            "title": "All-Profile Browser Bookmark Discovery & Multi-Browser Support",
-            "category": "improvement",
-            "items": [
-              "**Dynamic Multi-Profile & Firefox Support**: Removed the old fixed profile limit so bookmarks in arbitrary Chromium profiles (such as `Profile 10` and beyond) are automatically discovered across Chrome, Edge, Brave, Vivaldi, Arc, Opera, Chromium, 360, and QQ Browser, and added read-only support for Firefox bookmarks.",
-              "**Smarter Title, Domain & Pinyin Ranking**: Bookmarks now support word-boundary, domain-weighted, and Chinese Pinyin initial matching."
-            ]
-          },
-          {
-            "title": "Zero-Wait Instant Local Results & Layered Sort Protection in \"All\" View",
-            "category": "improvement",
-            "items": [
-              "**Instant `<1ms` Top Hits While Full Disk Scans**: Searching broad terms like `chrome` across millions of indexed files now shows top matching apps and high-relevance bookmarks immediately at the top in under 1 millisecond, eliminating blank loading screens while disk results stream in smoothly underneath without jarring jumps.",
-              "**Top-Hit Sort Protection & One-Click Sort Reset**: Under the **All** view, high-confidence apps and high-relevance bookmarks now stay anchored at the top even when a file column sort (such as Name, Size, or Modified Date) is active, while all files below strictly follow your column sort. Added a one-click **Sort Reset Pill** in the toolbar to restore smart relevance ordering at any time, while dedicated single-category tabs (**Apps**, **Bookmarks**, **Documents**, etc.) continue to sort freely across the entire table."
-            ]
-          },
-          {
-            "title": "Streamlined Default Category Order & Overflow Navigation",
-            "category": "improvement",
-            "items": [
-              "**Apps & Bookmarks Front and Center**: Updated the default search category order to **All -> Apps -> Bookmarks -> Content -> Documents -> Images -> Videos -> Audio -> Archives -> Code -> Folders**.",
-              "**Smooth Horizontal Scrolling & Overflow Controls**: Narrower search windows now support vertical-wheel-to-horizontal scrolling on the category bar, subtle edge fade masks, and `< / >` quick-scroll controls so no category is silently clipped out of view."
             ]
           }
         ]

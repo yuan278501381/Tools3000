@@ -589,7 +589,9 @@ void CaptureInput::updateHoverCursor(POINT point) {
         }
 
         // ========== Level 4.5: 长图工作台按住 Space 临时抓手浏览 ==========
-        if (!cur && m_state->isLongImageMode() && ((GetKeyState(VK_SPACE) & 0x8000) != 0)) {
+        if (!cur && m_state->isLongImageMode() &&
+            !tools3000::core::WinUtils::isAutomatedTestEnvironment() &&
+            ((GetAsyncKeyState(VK_SPACE) & 0x8000) != 0)) {
             const auto& stg = m_state->longCanvas.stageRect;
             if (point.x >= stg.left && point.x <= stg.right && point.y >= stg.top && point.y <= stg.bottom) {
                 cur = LoadCursor(nullptr, IDC_SIZEALL);
@@ -3012,10 +3014,14 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             handleAsyncElementRefined(hwnd);
             return 0;
         case WM_CAPTURECHANGED:
-        case WM_CANCELMODE:
+        case WM_CANCELMODE: {
+            if (msg == WM_CAPTURECHANGED && reinterpret_cast<HWND>(lParam) == hwnd) return 0;
             cancelToolbarButtonPress();
+            const bool resetAnyDrag = resetCaptureTransientDragStatesOnCaptureLoss(*m_state);
             if (msg == WM_CANCELMODE && GetCapture() == hwnd) ReleaseCapture();
+            if (resetAnyDrag && m_renderer) m_renderer->invalidate();
             return 0;
+        }
         case WM_SETCURSOR:
         case WM_MBUTTONDOWN:
         case WM_MBUTTONUP:
