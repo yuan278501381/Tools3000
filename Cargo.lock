@@ -3649,7 +3649,7 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
- "windows-registry 0.6.1",
+ "windows-registry 0.101.0",
 ]
 
 [[package]]
@@ -4775,6 +4775,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "lua-src"
+version = "551.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc850974ab58b3b4bb65ac2415a077861a1c16b087629ee01cd04ccb9c82be61"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "luajit-src"
+version = "210.7.5+63c8f1a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a98fb6f037124098f4c2283286a0431a4bb0b1d243b90ca1a4d34dd268ea5b96"
+dependencies = [
+ "cc",
+ "which",
+]
+
+[[package]]
 name = "lyon_algorithms"
 version = "1.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4900,6 +4919,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "maybe-dangling"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59dbb09ed53f8e4f314e353dc6c1853ae5b4c480a668a422657804a544ea9f65"
+
+[[package]]
 name = "maybe-rayon"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4995,6 +5020,36 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mlua"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9d9ed6deb2d17dbd89b71140f7fb8c6a3e5d897cd1bbc82ffaec1658bed6983"
+dependencies = [
+ "bstr",
+ "either",
+ "libc",
+ "maybe-dangling",
+ "mlua-sys",
+ "num-traits",
+ "parking_lot",
+ "rustc-hash 2.1.5",
+]
+
+[[package]]
+name = "mlua-sys"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8db86de232224cf3909104dd1a2b46eaf94f0f31e137dd15f1ff185a1e54a31f"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "lua-src",
+ "luajit-src",
+ "pkg-config",
 ]
 
 [[package]]
@@ -8107,6 +8162,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3k-hooks"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-config",
+ "t3k-logging",
+ "t3k-system",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "t3k-i18n"
 version = "1.7.25"
 dependencies = [
@@ -8114,6 +8181,20 @@ dependencies = [
  "serde_json",
  "t3k-logging",
  "t3k-system",
+]
+
+[[package]]
+name = "t3k-ipc"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-config",
+ "t3k-extension-sdk",
+ "t3k-isolation",
+ "t3k-logging",
+ "t3k-system",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -8131,6 +8212,17 @@ version = "1.7.25"
 dependencies = [
  "flate2",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "t3k-lua"
+version = "1.7.25"
+dependencies = [
+ "mlua",
+ "serde",
+ "serde_json",
+ "t3k-logging",
+ "t3k-system",
 ]
 
 [[package]]
