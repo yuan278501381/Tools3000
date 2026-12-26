@@ -24,8 +24,14 @@ namespace tools3000::capture {
 
 inline constexpr const char* kCaptureToolbarOrderConfigKey = "/capture/toolbarOrder";
 inline constexpr const char* kCaptureToolbarHiddenConfigKey = "/capture/toolbarHidden";
+inline constexpr const char* kCaptureToolbarAlignmentConfigKey = "/capture/toolbarAlignment";
 inline constexpr const char* kCaptureToolbarCustomizerHintSeenConfigKey = "/capture/toolbarCustomizerHintSeen";
 inline constexpr const char* kCaptureToolbarShortcutsHintSeenConfigKey = "/capture/toolbarShortcutsHintSeen";
+
+inline std::string loadCaptureToolbarAlignmentFromConfig() {
+    const auto alignment = core::ConfigManager::instance().get<std::string>(kCaptureToolbarAlignmentConfigKey, "left");
+    return alignment == "center" || alignment == "right" ? alignment : "left";
+}
 
 /// 截屏工具栏「... -> 自定义工具栏 & 快捷键 -> 编辑快捷键」三级级联首次发现小圆点策略 (SSOT)
 ///
