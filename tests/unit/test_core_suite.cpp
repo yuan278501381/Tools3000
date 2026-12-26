@@ -145,6 +145,7 @@ using tools3000::gesture::HotCornerEngine;
 #include "test_hotkey_conflict_v1722.inc"
 #include "test_safe_path_probe.inc"
 #include "test_runtime_capabilities.inc"
+#include "test_virtual_desktop_compat.inc"
 
 TEST(ScreenWindowPickerTest, FiltersAllTools3000SuiteProcessesCaseInsensitively) {
     EXPECT_TRUE(ScreenWindowPicker::isTools3000SuiteProcess(L"Tools3000.exe"));

@@ -13,6 +13,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <cstddef>
+#include <string>
+#include <string_view>
 #include <d2d1.h>
 #include <wrl/client.h>
 #include <opencv2/core.hpp>
@@ -26,6 +28,7 @@ class FloatingGlassBar {
 public:
     struct ThemePalette {
         bool isDark = false;
+        bool isHighContrast = false;
         D2D1_COLOR_F accent{};
         D2D1_COLOR_F onAccent{};
         D2D1_COLOR_F accentSoftBg{};
@@ -177,7 +180,7 @@ public:
         bool hasLiveBackdrop,
         bool fastInteractiveMode) noexcept;
 
-    /// 解析当前全套动态微晶调色板（雪瓷白 / 黑曜石玻璃 + 用户强调色）
+    /// 解析当前全套动态微晶调色板（雪瓷白 / 黑曜石玻璃 + 用户强调色，高对比度下自动切换不透明高对比实底）
     static ThemePalette resolveThemePalette() noexcept;
     // Only scoped UI draws may override the sRGB palette. Image pixels never use it.
     static const ThemePalette* exchangeDisplayPalette(const ThemePalette* palette) noexcept;
@@ -185,6 +188,12 @@ public:
     static bool exchangeFastInteractiveMode(bool enabled) noexcept;
     static bool isFastInteractiveModeActive() noexcept;
     static ThemePalette resolveThemePalette(bool isDark) noexcept;
+    /// 纯可单测调色板解析入口：显式指定明暗态、高对比度模式、表面材质与强调色（留空回退当前配置）
+    static ThemePalette resolveThemePaletteForState(
+        bool isDark,
+        bool highContrast,
+        const std::string& surfaceMaterial = "",
+        const std::string& accentColor = "") noexcept;
 
     // Direct2D overlays use a tinted surface; never blur the captured image itself.
     static D2D1_COLOR_F surfaceTint(bool dark, std::string_view material) noexcept;

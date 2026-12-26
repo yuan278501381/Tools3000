@@ -21,6 +21,7 @@
 #define NOMINMAX
 #endif
 
+#include "core/utils/RuntimeCapabilities.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -140,16 +141,15 @@ inline constexpr uint64_t kDiscreteVramThresholdBytes = 1536ULL * kMiB;  // 1.5 
 inline constexpr uint32_t kWin11FirstBuild = 22000u;
 
 inline uint32_t queryWindowsBuildNumber() noexcept {
-    using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
-    if (HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll")) {
-        auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(hNtdll, "RtlGetVersion"));
-        if (fn) {
-            RTL_OSVERSIONINFOW info{};
-            info.dwOSVersionInfoSize = sizeof(info);
-            if (fn(&info) == 0 && info.dwBuildNumber > 0) {
-                return static_cast<uint32_t>(info.dwBuildNumber);
+    try {
+        const auto snap = RuntimeCapabilities::current();
+        if (snap.osBuild > 0u) {
+            if (!snap.isWin11 && snap.osBuild >= kWin11FirstBuild) {
+                return 19045u;
             }
+            return snap.osBuild;
         }
+    } catch (...) {
     }
     return kWin11FirstBuild;
 }

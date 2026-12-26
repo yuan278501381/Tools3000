@@ -1727,3 +1727,4 @@ TEST(CaptureFirstRunGuideContrastTest, ActiveButtonNeverInvisibleOnLightOrDarkPa
 #include "test_pin_auto_fit.inc"
 #include "test_recorder_hw_v1722.inc"
 #include "test_markup_sidecar_v1722.inc"
+#include "test_color_a11y_compat.inc"

@@ -662,10 +662,10 @@ public:
     /// 将窗口样式标准化为绝对不污染任务栏与 Alt+Tab 的零泄漏 Overlay 窗口
     static void applyTaskbarSafeOverlayStyle(HWND hwnd, bool excludeFromCapture = true);
 
-    /// 精准判定当前系统是否为 Windows 11 及以上版本（基于 RtlGetVersion Build >= 22000，免疫清单伪装）
+    /// 精准判定当前运行态是否为 Windows 11 及以上版本（统一委托 RuntimeCapabilities，联动 TOOLS3000_SIMULATE_WIN10=1）
     static bool isWindows11OrNewer() noexcept;
 
-    /// 精准判定当前系统是否为 Windows 11 22H2 及以上版本（Build >= 22621，支持 DWMWA_SYSTEMBACKDROP_TYPE）
+    /// 精准判定当前运行态是否为 Windows 11 22H2 及以上版本（Build >= 22621，统一委托 RuntimeCapabilities，支持 DWMWA_SYSTEMBACKDROP_TYPE）
     static bool isWindows1122H2OrNewer() noexcept;
 
     /// 跨版本应用 DWM 深色标题栏/边框属性（优先属性 20 [Win10 2004+/Win11]，失败自动回退属性 19 [Win10 1809/1903/1909]）

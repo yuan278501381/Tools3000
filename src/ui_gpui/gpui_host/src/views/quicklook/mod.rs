@@ -783,6 +783,7 @@ impl QuickLookAppView {
         if !self.user_resized_in_session {
             let is_fb = self.payload.office_fallback
                 || self.payload.design_fallback
+                || self.payload.is_safe_notice_only()
                 || self.payload.file_type == "binary";
             self.fit_window_async(
                 &self.payload.file_type.clone(),
@@ -792,6 +793,15 @@ impl QuickLookAppView {
                 true,
                 cx,
             );
+        }
+
+        // 1.5 云端占位/离线网络路径：直接渲染只读提示正文，禁止触发解码、源码模式或 Office 回退
+        if self.payload.is_safe_notice_only() {
+            self.code_lines = self.payload.content.lines().map(String::from).collect();
+            self.md_blocks = parse_markdown_blocks(&self.payload.content);
+            self.embed_image_cache.clear();
+            self.recompute_find_matches();
+            return;
         }
 
         // 2. 分类型准备渲染资产
@@ -1113,6 +1123,7 @@ impl QuickLookAppView {
     }
 
     fn is_code_editor_active(&self) -> bool {
+        if self.payload.is_safe_notice_only() { return false; }
         match self.payload.file_type.as_str() {
             "code" => true,
             "html" => !self.html_text_mode,
@@ -1772,6 +1783,7 @@ impl QuickLookAppView {
                 }
             }
             k if k.eq_ignore_ascii_case("m") && !ctrl && !alt => {
+                if self.payload.is_safe_notice_only() { return; }
                 match ft {
                     "markdown" => self.markdown_source_mode = !self.markdown_source_mode,
                     "csv" => self.csv_source_mode = !self.csv_source_mode,
@@ -1797,7 +1809,7 @@ impl QuickLookAppView {
     }
 
     fn is_image_like(&self) -> bool {
-        matches!(
+        !self.payload.is_safe_notice_only() && matches!(
             self.payload.file_type.as_str(),
             "image" | "psd" | "cdr" | "vector_design" | "cad_snapshot"
         )
@@ -2344,7 +2356,7 @@ impl QuickLookAppView {
                 .into_any_element();
         }
 
-        match self.payload.file_type.as_str() {
+        match if self.payload.is_safe_notice_only() { "document" } else { self.payload.file_type.as_str() } {
             "image" | "psd" | "cdr" | "vector_design" | "cad_snapshot" => {
                 if let Some(ref frame) = self.loaded_image {
                     if self.tall_image_scroll_mode && is_tall_scroll_image(frame.width, frame.height)
@@ -2477,7 +2489,7 @@ impl QuickLookAppView {
                 }
             }
             "markdown" | "document" => {
-                if self.markdown_source_mode && self.payload.file_type == "markdown" {
+                if self.markdown_source_mode && self.payload.file_type == "markdown" && !self.payload.is_safe_notice_only() {
                     self.render_code_editor_view(stage_w, stage_h, pal, cx).into_any_element()
                 } else {
                     let view_entity = cx.entity().downgrade();
@@ -2868,16 +2880,18 @@ impl Render for QuickLookAppView {
         if has_code_tools {
             self.ensure_code_layout_ready(eff_vp_w);
         }
-        let ft = self.payload.file_type.as_str();
-        let can_search_bar = matches!(
+        let safe_notice_only = self.payload.is_safe_notice_only();
+        let ft = if safe_notice_only { "document" } else { self.payload.file_type.as_str() };
+        let can_search_bar = !safe_notice_only && matches!(
             ft,
             "code" | "markdown" | "document" | "html" | "csv" | "spreadsheet" | "folder" | "archive"
         );
-        let has_mode_pill = matches!(ft, "markdown" | "csv" | "html");
+        let has_mode_pill = !safe_notice_only && matches!(ft, "markdown" | "csv" | "html");
+        let has_native_office_toggle = self.payload.native_preview_available && !safe_notice_only;
         let tb = compute_quicklook_titlebar_layout(QuickLookTitlebarInput {
             viewport_w: eff_vp_w,
             is_image: is_img,
-            has_native_office_toggle: self.payload.native_preview_available,
+            has_native_office_toggle,
             has_mode_pill,
             has_code_tools,
             has_search_btn: can_search_bar,
@@ -3003,7 +3017,7 @@ impl Render for QuickLookAppView {
                                     r.child(pill)
                                 })
                                 // Office 原生 COM 视图切换
-                                .when(self.payload.native_preview_available, |r| {
+                                .when(has_native_office_toggle, |r| {
                                     r.child(titlebar_clickable(
                                         segmented_track(pal)
                                             .flex_row_dir()

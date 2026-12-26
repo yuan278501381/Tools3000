@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/utils/DpiUtils.h"
+#include "core/utils/RuntimeCapabilities.h"
 
 #include <d2d1.h>
 #include <algorithm>
@@ -24,9 +25,35 @@ struct ToastGlassPalette {
     D2D1_COLOR_F textHalo{};
     D2D1_COLOR_F shadowNear{};
     D2D1_COLOR_F shadowFar{};
+    bool isHighContrast = false;
 
-    static constexpr ToastGlassPalette forTheme(bool isDark) noexcept {
+    static constexpr ToastGlassPalette forTheme(bool isDark, bool highContrast = false) noexcept {
         ToastGlassPalette p{};
+        p.isHighContrast = highContrast;
+        if (highContrast) {
+            if (isDark) {
+                p.bgTop          = D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 1.0f };
+                p.bgBottom       = D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 1.0f };
+                p.outerContour   = D2D1_COLOR_F{ 1.0f, 1.0f, 1.0f, 1.0f };
+                p.innerRimTop    = D2D1_COLOR_F{ 1.0f, 0.90f, 0.0f, 1.0f };
+                p.innerRimBottom = D2D1_COLOR_F{ 1.0f, 0.90f, 0.0f, 1.0f };
+                p.text           = D2D1_COLOR_F{ 1.0f, 1.0f, 1.0f, 1.0f };
+                p.textHalo       = D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 0.0f };
+                p.shadowNear     = D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 0.0f };
+                p.shadowFar      = D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 0.0f };
+            } else {
+                p.bgTop          = D2D1_COLOR_F{ 1.0f, 1.0f, 1.0f, 1.0f };
+                p.bgBottom       = D2D1_COLOR_F{ 1.0f, 1.0f, 1.0f, 1.0f };
+                p.outerContour   = D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 1.0f };
+                p.innerRimTop    = D2D1_COLOR_F{ 0.0f, 0.20f, 0.60f, 1.0f };
+                p.innerRimBottom = D2D1_COLOR_F{ 0.0f, 0.20f, 0.60f, 1.0f };
+                p.text           = D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 1.0f };
+                p.textHalo       = D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 0.0f };
+                p.shadowNear     = D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 0.0f };
+                p.shadowFar      = D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 0.0f };
+            }
+            return p;
+        }
         if (isDark) {
             p.bgTop          = D2D1_COLOR_F{ 46.0f / 255.0f, 52.0f / 255.0f, 68.0f / 255.0f, 0.62f };
             p.bgBottom       = D2D1_COLOR_F{ 30.0f / 255.0f, 34.0f / 255.0f, 46.0f / 255.0f, 0.56f };
@@ -49,6 +76,13 @@ struct ToastGlassPalette {
             p.shadowFar      = D2D1_COLOR_F{ 15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.020f };
         }
         return p;
+    }
+
+    /// 运行期自动感知高对比度（真实系统高对比度或 `TOOLS3000_SIMULATE_HIGH_CONTRAST=1`）解析调色板
+    static ToastGlassPalette resolveForRuntime(bool isDark) noexcept {
+        const bool highContrast =
+            tools3000::core::RuntimeCapabilities::current().highContrast;
+        return forTheme(isDark, highContrast);
     }
 
     static constexpr bool resolveIsDark(std::string_view configuredTheme, bool systemDark) noexcept {

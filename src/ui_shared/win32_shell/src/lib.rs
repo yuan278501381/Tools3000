@@ -3,6 +3,7 @@ pub mod chrome;
 pub mod hardware_probe;
 pub mod maximize_guard;
 pub mod portable_paths;
+pub mod virtual_desktop;
 
 pub use capabilities::{
     clamp_text_scale_factor, parse_env_bool, parse_env_text_scale, probe_raw_runtime_env,
@@ -17,7 +18,8 @@ pub use chrome::{
     apply_dwm_surface_backdrop, apply_dwm_surface_backdrop_force, apply_universal_chrome,
     apply_window_rect_two_stage, backdrop_capability_report_from_runtime,
     center_window_with_dip_size, cleanup_dwm_backdrop_cache,
-    compute_dwm_backdrop_diff, force_foreground_window, force_hide_hwnd,
+    compute_dwm_backdrop_diff, display_or_theme_change_epoch, force_foreground_window,
+    force_hide_hwnd,
     has_active_translucent_backdrop, hit_test_8way_rect, install_gpui_ime_observer,
     install_gpui_maximize_backdrop_guard, install_universal_frameless_subclass,
     is_any_mouse_button_down, is_cursor_outside_hwnd, is_ime_composing, is_window_maximized,
@@ -49,3 +51,10 @@ pub use portable_paths::{
     is_portable_mode, migrate_legacy_dir_if_portable, migrate_legacy_file_if_portable,
     resolve_tools3000_data_dir,
 };
+pub use virtual_desktop::{
+    ensure_window_on_current_virtual_desktop, is_window_cloaked,
+    is_window_on_current_virtual_desktop, query_current_virtual_desktop_guid,
+    should_migrate_window_to_current_desktop,
+};
+#[cfg(test)]
+pub use chrome::bump_display_or_theme_change_epoch_for_test;

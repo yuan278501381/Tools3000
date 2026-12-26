@@ -290,7 +290,7 @@ bool ToastOverlay::createResources() {
         m_renderTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
         if (m_renderTarget) {
-            const ToastGlassPalette defaultPalette = ToastGlassPalette::forTheme(false);
+            const ToastGlassPalette defaultPalette = ToastGlassPalette::resolveForRuntime(false);
             m_renderTarget->CreateSolidColorBrush(defaultPalette.bgTop, &m_bgBrush);
             m_renderTarget->CreateSolidColorBrush(defaultPalette.outerContour, &m_strokeBrush);
             m_renderTarget->CreateSolidColorBrush(defaultPalette.text, &m_textBrush);
@@ -518,28 +518,35 @@ void ToastOverlay::render() {
         const float cornerRadius = (capH <= 64.0f * s) ? (capH * 0.5f) : (16.0f * s);
         D2D1_ROUNDED_RECT roundedRect = D2D1::RoundedRect(bgRect, cornerRadius, cornerRadius);
 
-        const bool highContrast = isSystemHighContrastEnabled();
+        const std::string configuredTheme =
+            tools3000::core::ConfigManager::instance().get<std::string>("/general/theme", "system");
+        const bool isDark = ToastGlassPalette::resolveIsDark(
+            configuredTheme, tools3000::core::WinUtils::isSystemDarkMode());
+        const ToastGlassPalette palette = ToastGlassPalette::resolveForRuntime(isDark);
+        const bool sysHighContrast = isSystemHighContrastEnabled();
+
         D2D1_COLOR_F activeTextColor{};
         D2D1_COLOR_F activeTextHaloColor{};
         bool drawTextHalo = false;
 
-        if (highContrast) {
-            m_bgBrush->SetColor(colorFromSysColor(COLOR_WINDOW, alpha));
+        if (palette.isHighContrast || sysHighContrast) {
+            m_bgBrush->SetColor(sysHighContrast
+                ? colorFromSysColor(COLOR_WINDOW, alpha)
+                : scaleColorAlpha(palette.bgTop, alpha));
             m_bgBrush->SetOpacity(1.0f);
             m_renderTarget->FillRoundedRectangle(roundedRect, m_bgBrush.Get());
 
-            m_strokeBrush->SetColor(colorFromSysColor(COLOR_HIGHLIGHT, alpha));
+            m_strokeBrush->SetColor(sysHighContrast
+                ? colorFromSysColor(COLOR_HIGHLIGHT, alpha)
+                : scaleColorAlpha(palette.outerContour, alpha));
             m_strokeBrush->SetOpacity(1.0f);
             m_renderTarget->DrawRoundedRectangle(
                 roundedRect, m_strokeBrush.Get(), ToastStyle::StrokeWidth * s);
 
-            activeTextColor = colorFromSysColor(COLOR_WINDOWTEXT, alpha);
+            activeTextColor = sysHighContrast
+                ? colorFromSysColor(COLOR_WINDOWTEXT, alpha)
+                : scaleColorAlpha(palette.text, alpha);
         } else {
-            const std::string configuredTheme =
-                tools3000::core::ConfigManager::instance().get<std::string>("/general/theme", "system");
-            const bool isDark = ToastGlassPalette::resolveIsDark(
-                configuredTheme, tools3000::core::WinUtils::isSystemDarkMode());
-            const ToastGlassPalette palette = ToastGlassPalette::forTheme(isDark);
 
             // 1. 仅向下轻柔偏移的双层水滴微阴影（严格收束在 OuterMargin 内，零矩形截断印子）
             const D2D1_RECT_F shadowFarRect = D2D1::RectF(

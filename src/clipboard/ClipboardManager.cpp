@@ -4,6 +4,7 @@
 
 #include "clipboard/ClipboardManager.h"
 #include "clipboard/ClipboardRustFfi.h"
+#include "common/SafePathProbe.h"
 
 extern "C" char* t3k_clip_query_json_v2(
     const char* query_utf8,
@@ -164,19 +165,24 @@ void extractExeVersionNames(
     outFileDesc.clear();
     outProdName.clear();
     if (exePath.empty()) return;
-    const DWORD attrs = GetFileAttributesW(exePath.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    namespace sp = tools3000::common::safe_path;
+    sp::SafeProbeOptions probeOpts{};
+    probeOpts.timeoutMs = 150u;
+    probeOpts.blockCloudPlaceholder = true;
+    const sp::SafePathProbeResult probe = sp::probePathSafe(exePath, probeOpts);
+    if (!probe.isAccessibleFile()) {
         return;
     }
+    const std::wstring& safeExePath = probe.resolvedPath.empty() ? exePath : probe.resolvedPath;
 
     DWORD dummyHandle = 0;
-    const DWORD infoSize = GetFileVersionInfoSizeW(exePath.c_str(), &dummyHandle);
+    const DWORD infoSize = GetFileVersionInfoSizeW(safeExePath.c_str(), &dummyHandle);
     if (infoSize == 0 || infoSize > 4u * 1024u * 1024u) {
         return;
     }
 
     std::vector<BYTE> buffer(infoSize);
-    if (!GetFileVersionInfoW(exePath.c_str(), 0, infoSize, buffer.data())) {
+    if (!GetFileVersionInfoW(safeExePath.c_str(), 0, infoSize, buffer.data())) {
         return;
     }
 
@@ -238,8 +244,11 @@ void extractExeVersionNames(
 
 bool isExistingRegularFile(const std::wstring& path) {
     if (path.empty()) return false;
-    const DWORD attrs = GetFileAttributesW(path.c_str());
-    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    namespace sp = tools3000::common::safe_path;
+    sp::SafeProbeOptions probeOpts{};
+    probeOpts.timeoutMs = 150u;
+    probeOpts.blockCloudPlaceholder = true;
+    return sp::probePathSafe(path, probeOpts).isAccessibleFile();
 }
 
 std::wstring queryAppPathsRegistry(const std::wstring& exeNameW) {

@@ -753,6 +753,32 @@ impl TodoAppView {
             }
         }));
 
+        // 跨屏拖动与重新激活时热同步广色域 ICC 色彩空间、高分屏 UI 缩放与系统高对比度/文本缩放运行期变更
+        subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            if crate::window_shell::sync_window_color_and_scale_on_event(
+                TODO_WINDOW_TITLE,
+                this.dark,
+                &this.accent,
+                window,
+                cx,
+            ) {
+                cx.notify();
+            }
+        }));
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active()
+                && crate::window_shell::sync_window_color_and_scale_on_event(
+                    TODO_WINDOW_TITLE,
+                    this.dark,
+                    &this.accent,
+                    window,
+                    cx,
+                )
+            {
+                cx.notify();
+            }
+        }));
+
         // 外部 CLI (`t3k todo`) / 跨进程热刷新监听：
         // - 窗口隐藏或最小化时直接跳过 fs::metadata 磁盘探测，实现后台零扫盘唤醒；
         // - 窗口重新显现/取消最小化时立即同步一次外部 CLI 变更，确保切回即见最新数据。

@@ -419,28 +419,10 @@ pub fn resolve_active_theme_for_config(
     })
 }
 
-/// 探测 Windows 系统是否关闭了客户端区域动画（「减少动画」辅助功能）
+/// 探测是否应启用减少动画（统一委托 `tools3000_win32_shell::runtime_capabilities()` 单一事实源，
+/// 贯通 Windows「减少动画」辅助功能、RDP 远程会话自动降动画与 `TOOLS3000_SIMULATE_REDUCED_MOTION=1` 仿真开关）
 pub fn system_prefers_reduced_motion() -> bool {
-    #[cfg(windows)]
-    {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-        };
-        let mut enabled: i32 = 1;
-        let ok = unsafe {
-            SystemParametersInfoW(
-                SPI_GETCLIENTAREAANIMATION,
-                0,
-                Some(&mut enabled as *mut i32 as *mut core::ffi::c_void),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            )
-            .is_ok()
-        };
-        if ok && enabled == 0 {
-            return true;
-        }
-    }
-    false
+    tools3000_win32_shell::runtime_capabilities().reduced_motion
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1968,6 +1950,35 @@ mod tests {
         assert!((rtl.shoulder_x - 800.0).abs() < 0.01);
         assert_eq!(ltr.primary_y, 0.0);
         assert_eq!(rtl.primary_y, 0.0);
+
+        // system_prefers_reduced_motion 与 RuntimeCapabilities 单一事实源 1:1 贯通
+        assert_eq!(
+            system_prefers_reduced_motion(),
+            tools3000_win32_shell::runtime_capabilities().reduced_motion
+        );
+        let sim_reduced = tools3000_win32_shell::resolve_runtime_capabilities(
+            &tools3000_win32_shell::RawRuntimeEnv::default(),
+            &tools3000_win32_shell::RuntimeChaosOverrides::from_lookup(|k| {
+                (k == "TOOLS3000_SIMULATE_REDUCED_MOTION").then(|| "1".to_string())
+            }),
+        );
+        assert!(sim_reduced.reduced_motion);
+        assert_eq!(
+            SeasonalMotionMode::GentleSnow.effective(sim_reduced.reduced_motion),
+            SeasonalMotionMode::Static
+        );
+        let rdp_reduced = tools3000_win32_shell::resolve_runtime_capabilities(
+            &tools3000_win32_shell::RawRuntimeEnv {
+                is_remote_session: true,
+                ..Default::default()
+            },
+            &tools3000_win32_shell::RuntimeChaosOverrides::default(),
+        );
+        assert!(rdp_reduced.reduced_motion);
+        assert_eq!(
+            SeasonalMotionMode::Entrance.effective(rdp_reduced.reduced_motion),
+            SeasonalMotionMode::Static
+        );
     }
 
     #[test]

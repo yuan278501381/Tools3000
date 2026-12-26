@@ -502,25 +502,6 @@ inline bool isNearlySameRect(const RECT& a, const RECT& b, int tolPx = 3) noexce
     return hierarchyMaxEdgeDelta(a, b) <= tolPx;
 }
 
-bool isWindows11OrNewer() noexcept {
-    static const bool cached = []() {
-        using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
-        if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
-            auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
-            if (fn) {
-                RTL_OSVERSIONINFOW info{};
-                info.dwOSVersionInfoSize = sizeof(info);
-                if (fn(&info) == 0) {
-                    return info.dwMajorVersion > 10 ||
-                           (info.dwMajorVersion == 10 && info.dwBuildNumber >= 22000);
-                }
-            }
-        }
-        return false;
-    }();
-    return cached;
-}
-
 std::wstring sanitizeLabelText(std::wstring text, std::size_t maxChars = 14) {
     std::wstring clean;
     clean.reserve(text.size());
@@ -2453,7 +2434,7 @@ float WindowElementDetector::detectWindowCornerRadius(HWND hwnd, const RECT& scr
         if (cornerPref == 2 /* DWMWCP_ROUND */) return 8.0f;
     }
 
-    if (!isWindows11OrNewer()) return 0.0f;
+    if (!tools3000::core::WinUtils::isWindows11OrNewer()) return 0.0f;
 
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     if ((style & WS_CAPTION) != 0 || (style & WS_THICKFRAME) != 0) {

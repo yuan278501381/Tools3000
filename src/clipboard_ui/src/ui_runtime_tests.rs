@@ -519,3 +519,193 @@ fn resolve_image_item_id_for_row_accepts_only_image_entries_issue_464() {
     assert_eq!(resolve_image_item_id_for_row(&items, 3), None);
     assert_eq!(resolve_image_item_id_for_row(&items, 4), None);
 }
+
+#[test]
+fn clipboard_a11y_effective_ui_scale_preserves_default_and_caps_system_text_scale() {
+    // 1. 常规系统文本缩放 (<= 1.01 或非有限值) 100% 透传用户缩放，零影响 99% 常规用户
+    for sys_ts in [0.5_f32, 1.0, 1.005, 1.01, f32::NAN, f32::INFINITY, -2.0] {
+        assert!((resolve_clipboard_effective_ui_scale(1.0, sys_ts) - 1.0).abs() < 1e-6);
+        assert!((resolve_clipboard_effective_ui_scale(0.85, sys_ts) - 0.85).abs() < 1e-6);
+        assert!((resolve_clipboard_effective_ui_scale(1.12, sys_ts) - 1.12).abs() < 1e-6);
+        assert!((resolve_clipboard_effective_ui_scale(1.25, sys_ts) - 1.25).abs() < 1e-6);
+        assert!((resolve_clipboard_effective_ui_scale(1.50, sys_ts) - 1.50).abs() < 1e-6);
+    }
+
+    // 2. 用户已手动偏离默认缩放档位时，严禁与系统 TextScaleFactor 二次叠加
+    for user_scale in [0.85_f32, 0.90, 1.08, 1.12, 1.25, 1.50] {
+        for sys_ts in [1.10_f32, 1.25, 1.50, 2.00, 2.25] {
+            assert!(
+                (resolve_clipboard_effective_ui_scale(user_scale, sys_ts) - user_scale).abs()
+                    < 1e-6,
+                "manual user_scale={user_scale} must not stack with system_text_scale={sys_ts}"
+            );
+        }
+    }
+
+    // 3. 默认标准缩放 + 系统开启辅助功能「文本大小」(1.05..=2.25)：严格单调递增且平滑封顶于 <= 1.35
+    let s105 = resolve_clipboard_effective_ui_scale(1.0, 1.05);
+    let s125 = resolve_clipboard_effective_ui_scale(1.0, 1.25);
+    let s150 = resolve_clipboard_effective_ui_scale(1.0, 1.50);
+    let s200 = resolve_clipboard_effective_ui_scale(1.0, 2.00);
+    let s225 = resolve_clipboard_effective_ui_scale(1.0, 2.25);
+    let s300 = resolve_clipboard_effective_ui_scale(1.0, 3.00);
+    assert!(1.0 < s105 && s105 < s125 && s125 < s150 && s150 < s200 && s200 < s225);
+    assert!((s225 - CLIPBOARD_TEXT_SCALE_EFFECTIVE_MAX).abs() < 1e-6);
+    assert!((s300 - CLIPBOARD_TEXT_SCALE_EFFECTIVE_MAX).abs() < 1e-6);
+    assert!(s225 <= 1.35 + 1e-6);
+
+    // 非法用户缩放值回退 1.0 后同样正确协同系统 TextScaleFactor
+    assert!((resolve_clipboard_effective_ui_scale(0.0, 1.50) - s150).abs() < 1e-6);
+    assert!((resolve_clipboard_effective_ui_scale(f32::NAN, 2.25) - 1.35).abs() < 1e-6);
+
+    // 4. 校验最大协同缩放 (1.35x) 下紧凑单行卡片行高受控在合理区间（round(34*1.35)=46px）
+    let max_compact_row = crate::pin_order::density_row_height_logical("compact", s225);
+    assert!(
+        (44.0..=48.0).contains(&max_compact_row),
+        "compact card height under max system text scale should stay bounded, got {max_compact_row}"
+    );
+}
+
+#[test]
+fn clipboard_high_contrast_tokens_satisfy_wcag_aaa_in_dark_and_light_modes() {
+    // 1. 画布与次级区域实底基准核验
+    assert_eq!(ClipboardA11yTokens::DARK_HIGH_CONTRAST.bg_base, 0x000000);
+    assert_eq!(ClipboardA11yTokens::DARK_HIGH_CONTRAST.card_bg, 0x000000);
+    assert_eq!(ClipboardA11yTokens::DARK_HIGH_CONTRAST.bg_surface, 0x0A0A0A);
+    assert_eq!(ClipboardA11yTokens::LIGHT_HIGH_CONTRAST.bg_base, 0xFFFFFF);
+    assert_eq!(ClipboardA11yTokens::LIGHT_HIGH_CONTRAST.card_bg, 0xFFFFFF);
+    assert_eq!(ClipboardA11yTokens::LIGHT_HIGH_CONTRAST.bg_surface, 0xF5F5F5);
+
+    // 2. 深/浅两套高对比度令牌全矩阵突破 WCAG AAA (>= 7.0)
+    assert!(verify_high_contrast_tokens_wcag_aaa(true));
+    assert!(verify_high_contrast_tokens_wcag_aaa(false));
+
+    for dark in [false, true] {
+        let t = ClipboardA11yTokens::for_high_contrast(dark);
+        for (bg_name, bg) in [
+            ("bg_base", t.bg_base),
+            ("bg_surface", t.bg_surface),
+            ("card_bg", t.card_bg),
+        ] {
+            for (fg_name, fg) in [
+                ("text_primary", t.text_primary),
+                ("text_secondary", t.text_secondary),
+                ("text_muted", t.text_muted),
+                ("border_outer", t.border_outer),
+                ("border_subtle", t.border_subtle),
+                ("border_strong", t.border_strong),
+                ("accent", t.accent),
+                ("danger", t.danger),
+                ("success", t.success),
+                ("warning", t.warning),
+            ] {
+                let cr = srgb_hex_contrast_ratio(fg, bg);
+                assert!(
+                    cr >= 7.0,
+                    "high contrast dark={dark} {fg_name} (#{fg:06X}) vs {bg_name} (#{bg:06X}) CR={cr:.2} < 7.0"
+                );
+            }
+        }
+        let cr_on_accent = srgb_hex_contrast_ratio(t.text_on_accent, t.accent);
+        assert!(
+            cr_on_accent >= 7.0,
+            "high contrast dark={dark} text_on_accent vs accent CR={cr_on_accent:.2} < 7.0"
+        );
+        let cr_on_danger = srgb_hex_contrast_ratio(t.text_on_accent, t.danger);
+        assert!(
+            cr_on_danger >= 7.0,
+            "high contrast dark={dark} text_on_accent vs danger CR={cr_on_danger:.2} < 7.0"
+        );
+    }
+
+    // 3. 强调色解析：常规模式像素级不变，高对比度模式切至 AAA 纯色
+    for accent_id in ["blue", "violet", "cyan", "amber", "mint", "coral"] {
+        for dark in [false, true] {
+            assert_eq!(
+                resolve_clipboard_accent_color(accent_id, dark, false),
+                resolve_accent_color(accent_id, dark)
+            );
+            assert_eq!(
+                resolve_clipboard_accent_color(accent_id, dark, true),
+                ClipboardA11yTokens::accent_color(dark)
+            );
+        }
+    }
+
+    // 4. Win32 背景画刷 COLORREF 与能力刷新修订号去重边界
+    assert_eq!(
+        win32_host::theme_background_colorref_for_contrast(true, false),
+        win32_host::theme_background_colorref(true)
+    );
+    assert_eq!(
+        win32_host::theme_background_colorref_for_contrast(false, false),
+        win32_host::theme_background_colorref(false)
+    );
+    assert_eq!(win32_host::theme_background_colorref_for_contrast(true, true), 0x0000_0000);
+    assert_eq!(win32_host::theme_background_colorref_for_contrast(false, true), 0x00FF_FFFF);
+    assert!(!win32_host::should_notify_capabilities_refresh(0, 0));
+    assert!(!win32_host::should_notify_capabilities_refresh(2, 2));
+    assert!(win32_host::should_notify_capabilities_refresh(0, 1));
+    assert!(win32_host::should_notify_capabilities_refresh(1, 2));
+}
+
+#[test]
+fn clipboard_a11y_slint_tokens_runtime_wiring_and_pin_order_543_contracts_hold() {
+    let tokens_src = include_str!("../ui/tokens.slint");
+    let comp_src = include_str!("../ui/components.slint");
+    let root_src = include_str!("../ui/clipboard.slint");
+    let list_src = include_str!("../ui/list_pane.slint");
+    let runtime_src = include_str!("ui_runtime.rs");
+    let host_src = include_str!("win32_host.rs");
+
+    // 1. ThemeTokens 必须声明 high-contrast / reduced-motion 及统一动效时长令牌
+    assert!(tokens_src.contains("in-out property <bool> high-contrast: false;"));
+    assert!(tokens_src.contains("in-out property <bool> reduced-motion: false;"));
+    assert!(tokens_src.contains("out property <duration> motion-fast: root.reduced-motion ? 0ms : 120ms;"));
+    assert!(tokens_src.contains("out property <duration> motion-scrollbar: root.reduced-motion ? 0ms : 130ms;"));
+
+    // 2. tokens.slint 高对比度关键色值与 ClipboardA11yTokens 单一事实源一致
+    for expected_hex in [
+        "#000000", "#0a0a0a", "#ffffff", "#f2f2f2", "#d4d4d4", "#ffe600", "#ff7a7a",
+        "#f5f5f5", "#141414", "#262626", "#003399", "#990000",
+    ] {
+        assert!(
+            tokens_src.contains(expected_hex),
+            "tokens.slint missing high-contrast color token {expected_hex}"
+        );
+    }
+
+    // 3. 全部关键动画均已受 ThemeTokens.motion-fast / motion-scrollbar 门控（reduced-motion=true 时归零 0ms）
+    assert!(comp_src.contains("duration: ThemeTokens.motion-fast;"));
+    assert!(!comp_src.contains("duration: 120ms;"));
+    assert!(root_src.contains("duration: ThemeTokens.motion-fast;"));
+    assert!(!root_src.contains("duration: 120ms;"));
+    assert!(list_src.contains("duration: ThemeTokens.motion-scrollbar;"));
+    assert!(!list_src.contains("duration: 130ms;"));
+
+    // 4. 运行期热同步贯通：win32_host WM_SETTINGCHANGE -> refresh_runtime_capabilities -> ui_runtime ThemeTokens
+    assert!(host_src.contains("WM_SETTINGCHANGE | WM_THEMECHANGED_MSG | WM_SYSCOLORCHANGE_MSG =>"));
+    assert!(host_src.contains("tools3000_win32_shell::refresh_runtime_capabilities()"));
+    assert!(host_src.contains("LocalWin32Event::SystemCapabilitiesChanged"));
+    assert!(runtime_src.contains("tokens.set_high_contrast(caps.high_contrast);"));
+    assert!(runtime_src.contains("tokens.set_reduced_motion(caps.reduced_motion);"));
+    assert!(runtime_src.contains("LocalWin32Event::SystemCapabilitiesChanged =>"));
+
+    // 5. 防回退交叉核验：严禁破坏 #543 剪贴板悬浮条安全顺序 [复制 · 贴图? · 重标注? · 置顶 | 删除(末端标红)]
+    let bar_start = list_src
+        .find("inline-actions-bar := Rectangle")
+        .expect("inline-actions-bar missing");
+    let bar_src = &list_src[bar_start..];
+    let copy_pos = bar_src.find("act-copy-ta := TouchArea").expect("act-copy-ta");
+    let pin_img_pos = bar_src.find("act-pin-img-ta := TouchArea").expect("act-pin-img-ta");
+    let reannotate_pos = bar_src.find("act-reannotate-ta := TouchArea").expect("act-reannotate-ta");
+    let pin_pos = bar_src.find("act-pin-ta := TouchArea").expect("act-pin-ta");
+    let del_pos = bar_src.find("act-del-ta := TouchArea").expect("act-del-ta");
+    assert!(
+        copy_pos < pin_img_pos
+            && pin_img_pos < reannotate_pos
+            && reannotate_pos < pin_pos
+            && pin_pos < del_pos,
+        "#543 inline actions bar safe order must remain strictly intact"
+    );
+}

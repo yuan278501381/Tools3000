@@ -201,7 +201,7 @@ impl QuickLookAppView {
 
     /// 文件详情就绪后自动拉起对应的增强渲染链路（Office 高清 PDF 缓存 / 原生视频 MFPlay）
     pub(super) fn on_payload_ready_native_media(&mut self, seq: u64, cx: &mut Context<Self>) {
-        if !is_ipc_connected() {
+        if !is_ipc_connected() || self.payload.is_safe_notice_only() {
             return;
         }
         let is_video = self.payload.file_type == "video";

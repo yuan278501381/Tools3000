@@ -1306,6 +1306,8 @@ fn open_or_focus_todo(
     if is_own_window_visible(QUICK_ADD_WINDOW_TITLE) {
         let _ = hide_own_window_by_title(QUICK_ADD_WINDOW_TITLE);
     }
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
     let has_target_task = task_id.as_deref().is_some_and(|s| !s.trim().is_empty());
     let existing = wins.borrow().todo.clone();
     if let Some((handle, view)) = existing {
@@ -1319,6 +1321,9 @@ fn open_or_focus_todo(
             .is_ok()
         {
             reveal_and_focus_own_window(TITLE_TODO);
+            window_placement::sync_existing_window_color_and_backdrop(
+                TITLE_TODO, handle, live_dark, &live_accent, false, cx,
+            );
             if !has_target_task {
                 let _ = handle.update(cx, |_, window, cx| {
                     view.update(cx, |v, cx| v.focus_quick_add(window, cx));
@@ -1342,18 +1347,18 @@ fn open_or_focus_todo(
     let preview_theme = parse_flag_value("--todo-preview-theme");
 
     // 最小宽设为 330px，确保「保持在顶部 (Alt+向上)」画中画专注微窗可无阻收缩至 368×596 DIP
-    let live_dark = current_effective_dark_mode(dark);
-    let live_accent = current_effective_accent_id(&accent);
     let opts = build_app_window_options(TITLE_TODO, 1120.0, 720.0, 330.0, 420.0, cx);
+    let accent_in_view = live_accent.clone();
+    let accent_after = live_accent;
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         theme_bridge::register_main_window_id(window.window_handle().window_id());
         window.on_window_should_close(cx, move |_window, _cx| {
             cleanup_own_window_backdrop_cache_by_title(TITLE_TODO);
             true
         });
-        apply_gpui_theme(live_dark, &live_accent, Some(window), cx);
+        apply_gpui_theme(live_dark, &accent_in_view, Some(window), cx);
         cx.new(|cx| {
-            let mut v = TodoAppView::new(view_name, task_id, live_dark, live_accent, window, cx);
+            let mut v = TodoAppView::new(view_name, task_id, live_dark, accent_in_view, window, cx);
             if preview_compact
                 || preview_drawer
                 || preview_more
@@ -1388,6 +1393,9 @@ fn open_or_focus_todo(
                 TITLE_TODO,
             );
             reveal_and_focus_own_window(TITLE_TODO);
+            window_placement::sync_opened_window_color_profile_async(
+                TITLE_TODO, handle, current_effective_dark_mode(dark), &accent_after, cx,
+            );
             sync_own_window_backdrop_by_title_force(
                 TITLE_TODO,
                 current_effective_dark_mode(dark),
@@ -1428,8 +1436,10 @@ fn open_or_focus_todo_quick_add(
             })
             .is_ok();
         if ok {
-            let _ = sync_own_popup_backdrop_by_title(QUICK_ADD_WINDOW_TITLE, live_dark, cur_mat);
             let _ = place_and_focus_quick_add_centered(QUICK_ADD_WIDTH_DIP, QUICK_ADD_HEIGHT_DIP);
+            window_placement::sync_existing_popup_color_and_backdrop(
+                QUICK_ADD_WINDOW_TITLE, handle, live_dark, &live_accent, false, cx,
+            );
             // PopUp 显窗与前台聚焦已由 place_and_focus_quick_add_centered 完成，禁止调 activate_window()
             // 避免 GPUI 异步消费 initial_placement 覆写尺寸/位置或注入假 Alt 键
             let _ = handle.update(cx, |_, window, cx| {
@@ -1455,6 +1465,7 @@ fn open_or_focus_todo_quick_add(
         cx,
     );
     let accent_in_view = live_accent.clone();
+    let accent_after = live_accent;
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         window.on_window_should_close(cx, move |_window, _cx| {
             cleanup_own_window_backdrop_cache_by_title(QUICK_ADD_WINDOW_TITLE);
@@ -1476,6 +1487,9 @@ fn open_or_focus_todo_quick_add(
                 current_surface_material(),
             );
             let _ = place_and_focus_quick_add_centered(QUICK_ADD_WIDTH_DIP, QUICK_ADD_HEIGHT_DIP);
+            window_placement::sync_opened_window_color_profile_async(
+                QUICK_ADD_WINDOW_TITLE, handle, current_effective_dark_mode(live_dark), &accent_after, cx,
+            );
             let _ = cx.update(|cx| {
                 let _ = handle.update(cx, |_, window, cx| {
                     view.update(cx, |v, cx| v.focus_input(window, cx));
@@ -1493,6 +1507,8 @@ fn show_todo_reminder_window(
     accent: String,
     cx: &mut App,
 ) {
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
     let card_data = ReminderCardPayload::from_json(&payload);
     let existing = wins.borrow().reminder.clone();
     if let Some((handle, view)) = existing {
@@ -1508,6 +1524,11 @@ fn show_todo_reminder_window(
                 REMINDER_WIDTH_DIP,
                 REMINDER_HEIGHT_DIP,
             );
+            if window_shell::sync_color_profile_for_window_title(REMINDER_WINDOW_TITLE) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    apply_gpui_theme(live_dark, &live_accent, Some(window), cx);
+                });
+            }
             return;
         }
         wins.borrow_mut().reminder = None;
@@ -1551,6 +1572,8 @@ fn toggle_tray_window(
     accent: String,
     cx: &mut App,
 ) {
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
     let existing = wins.borrow().tray.clone();
     if let Some((handle, view)) = existing {
         if is_own_window_visible(TRAY_WINDOW_TITLE) {
@@ -1559,25 +1582,19 @@ fn toggle_tray_window(
         }
         let invoker = anchor.invoker_dock_hwnd;
         let cur_mat = current_surface_material();
-        let accent_for_sync = accent.clone();
+        let accent_for_sync = live_accent.clone();
         let mut target_h = TRAY_HEIGHT_DIP;
         let ok = handle
             .update(cx, |_, _window, cx| {
                 view.update(cx, |v, cx| {
-                    v.sync_appearance_from_host(dark, accent_for_sync, cur_mat, cx);
+                    v.sync_appearance_from_host(live_dark, accent_for_sync, cur_mat, cx);
                     v.on_shown(invoker, cx);
                     target_h = v.desired_height_dip();
                 });
             })
             .is_ok();
         if ok {
-            let _ = sync_own_popup_backdrop_by_title(
-                TRAY_WINDOW_TITLE,
-                dark,
-                current_surface_material(),
-            );
-            // 先在隐藏态精确落位到新锚点坐标，再一次性显窗获焦，杜绝跨屏/任务栏换位复弹时在旧坐标闪现 1 帧
-            // 且不再调用 window.activate_window()，防止 GPUI 异步 SetWindowPlacement 覆写位置/尺寸
+            // 先在隐藏态精确落位到新锚点坐标，再一次性显窗获焦并同步目标显示器 ICC/高对比度与 DWM 材质
             let _ = place_and_focus_popup_window(
                 TRAY_WINDOW_TITLE,
                 anchor.anchor_x,
@@ -1590,6 +1607,9 @@ fn toggle_tray_window(
                 target_h,
                 anchor.scale,
                 true,
+            );
+            window_placement::sync_existing_popup_color_and_backdrop(
+                TRAY_WINDOW_TITLE, handle, live_dark, &live_accent, false, cx,
             );
             return;
         }
@@ -1622,15 +1642,15 @@ fn toggle_tray_window(
         initial_origin,
         cx,
     );
-    let live_dark = current_effective_dark_mode(dark);
-    let live_accent = current_effective_accent_id(&accent);
+    let accent_in_view = live_accent.clone();
+    let accent_after = live_accent;
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         window.on_window_should_close(cx, move |_window, _cx| {
             cleanup_own_window_backdrop_cache_by_title(TRAY_WINDOW_TITLE);
             true
         });
-        apply_gpui_theme(live_dark, &live_accent, Some(window), cx);
-        cx.new(|cx| TrayMenuView::new(live_dark, live_accent, invoker, window, cx))
+        apply_gpui_theme(live_dark, &accent_in_view, Some(window), cx);
+        cx.new(|cx| TrayMenuView::new(live_dark, accent_in_view, invoker, window, cx))
     });
     cx.spawn(async move |cx| {
         let res = task.await;
@@ -1663,6 +1683,9 @@ fn toggle_tray_window(
                 target_h,
                 anchor.scale,
                 true,
+            );
+            window_placement::sync_opened_window_color_profile_async(
+                TRAY_WINDOW_TITLE, handle, current_effective_dark_mode(live_dark), &accent_after, cx,
             );
         }
     })

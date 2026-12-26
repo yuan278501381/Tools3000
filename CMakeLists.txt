@@ -883,7 +883,7 @@ if(BUILD_TESTING)
             ole32 oleaut32 wbemuuid shcore advapi32 shlwapi d2d1 dwrite winmm winhttp
             windowsapp dbghelp version propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
         OWNED_DIRS src/core src/common src/clipboard src/keyboard_remapper src/text_expander
-        TEST_SOURCES tests/unit/test_core.inc tests/unit/test_backup_v2.inc tests/unit/test_config_domain_sync.inc tests/unit/test_industry_preview.inc tests/unit/test_shell_integration_manager.inc tests/unit/test_quicklook_file_dialog.inc tests/unit/test_data_dir_migration.inc tests/unit/test_process_shutdown.inc tests/unit/test_i18n_overlay_v1722.inc tests/unit/test_auto_theme_v1722.inc tests/unit/test_seasonal_decorations_v1722.inc tests/unit/test_remapper_fullscreen_v1722.inc tests/unit/test_hotkey_conflict_v1722.inc tests/unit/test_safe_path_probe.inc tests/unit/test_runtime_capabilities.inc
+        TEST_SOURCES tests/unit/test_core.inc tests/unit/test_backup_v2.inc tests/unit/test_config_domain_sync.inc tests/unit/test_industry_preview.inc tests/unit/test_shell_integration_manager.inc tests/unit/test_quicklook_file_dialog.inc tests/unit/test_data_dir_migration.inc tests/unit/test_process_shutdown.inc tests/unit/test_i18n_overlay_v1722.inc tests/unit/test_auto_theme_v1722.inc tests/unit/test_seasonal_decorations_v1722.inc tests/unit/test_remapper_fullscreen_v1722.inc tests/unit/test_hotkey_conflict_v1722.inc tests/unit/test_safe_path_probe.inc tests/unit/test_runtime_capabilities.inc tests/unit/test_virtual_desktop_compat.inc
         FALLBACK_DIRS src/core src/common src/ui src/clipboard src/keyboard_remapper src/gesture src/service
     )
 
@@ -993,7 +993,7 @@ if(BUILD_TESTING)
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
             ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS} ZXing::ZXing
         OWNED_DIRS src/capture
-        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc tests/unit/test_capture_feedback_sound.inc tests/unit/test_hud_avoidance_h1.inc tests/unit/test_scroll_capture_v2.inc tests/unit/test_beauty_shell_443.inc tests/unit/test_pin_fold_drag.inc tests/unit/test_capture_multi_monitor.inc tests/unit/test_capture_window_frame_snap.inc tests/unit/test_pin_auto_fit.inc tests/unit/test_recorder_hw_v1722.inc tests/unit/test_markup_sidecar_v1722.inc
+        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc tests/unit/test_capture_feedback_sound.inc tests/unit/test_hud_avoidance_h1.inc tests/unit/test_scroll_capture_v2.inc tests/unit/test_beauty_shell_443.inc tests/unit/test_pin_fold_drag.inc tests/unit/test_capture_multi_monitor.inc tests/unit/test_capture_window_frame_snap.inc tests/unit/test_pin_auto_fit.inc tests/unit/test_recorder_hw_v1722.inc tests/unit/test_markup_sidecar_v1722.inc tests/unit/test_color_a11y_compat.inc
         FALLBACK_DIRS src/capture src/ocr
     )
 

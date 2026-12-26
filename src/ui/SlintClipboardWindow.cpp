@@ -21,6 +21,7 @@
 #include "core/utils/ProcessShutdownCoordinator.h"
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/ThemeUtils.h"
+#include "core/utils/VirtualDesktopController.h"
 #include "core/utils/WinUtils.h"
 
 #include <nlohmann/json.hpp>
@@ -1400,6 +1401,10 @@ void SlintClipboardWindow::completeShowOnMainThread() {
     const bool excludePinned = (m_lastKind != "pinned") && cfg.hidePinnedInOtherCategories;
     pushQueryAsync(m_lastQuery, m_lastKind, m_lastGroupId, excludePinned, 0);
     m_dirtyWhileHidden.store(false, std::memory_order_release);
+
+    if (const HWND existingHwnd = m_hwnd.load(std::memory_order_acquire); existingHwnd && IsWindow(existingHwnd)) {
+        (void)tools3000::core::VirtualDesktopController::ensureWindowOnCurrentVirtualDesktop(existingHwnd);
+    }
 
     const std::string dumped = showPayload.dump();
     int32_t shown = m_api.show(dumped.c_str());

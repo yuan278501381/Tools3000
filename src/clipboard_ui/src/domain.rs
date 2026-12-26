@@ -144,6 +144,91 @@ pub fn parse_color_formats(raw: &str) -> Option<ColorFormats> {
     })
 }
 
+/// 判定路径字符串是否属于网络 UNC 路径（`\\server\share`、`//server/share`、`\\?\UNC\...`、`\\.\UNC\...`），
+/// 同时放行本地长路径 `\\?\C:\...` 与本地设备路径 `\\.\C:\...`
+pub fn is_unc_path_str(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.len() < 2 {
+        return false;
+    }
+    if let Some(rest) = s
+        .strip_prefix("\\\\?\\")
+        .or_else(|| s.strip_prefix("\\\\.\\"))
+    {
+        return rest.len() >= 4
+            && (rest[..4].eq_ignore_ascii_case("UNC\\")
+                || rest[..4].eq_ignore_ascii_case("UNC/"));
+    }
+    s.starts_with("\\\\") || s.starts_with("//")
+}
+
+/// 提取 Windows 盘符根路径（如 `C:\`、`Z:\`，兼容 `\\?\Z:\...` 长路径前缀），供 `GetDriveTypeW` 快速判定远端映射盘
+#[cfg(any(windows, test))]
+pub(crate) fn extract_windows_drive_root(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    let body = s
+        .strip_prefix("\\\\?\\")
+        .or_else(|| s.strip_prefix("\\\\.\\"))
+        .unwrap_or(s);
+    let bytes = body.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_uppercase();
+        return Some(format!("{drive}:\\"));
+    }
+    None
+}
+
+/// 剪贴板文件条目安全存在性与目录探测（零阻塞 + 零云端占位符下载触发）：
+/// - UNC 网络共享路径：直接返回 `(true, false)`，杜绝同步网络元数据请求卡死后台媒体 worker；
+/// - Windows 映射网络盘 (`DRIVE_REMOTE = 4`)：经 `GetDriveTypeW` 零 I/O 短路返回 `(true, false)`；
+/// - 本地盘：优先调用 `GetFileAttributesW`（零句柄打开，严防触发 OneDrive/iCloud
+///   `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` / `FILE_ATTRIBUTE_RECALL_ON_OPEN` / `FILE_ATTRIBUTE_OFFLINE` 按需召回下载）。
+pub fn safe_probe_clipboard_file_entry(p: &Path) -> (bool, bool) {
+    let raw = p.to_string_lossy();
+    if is_unc_path_str(&raw) {
+        return (true, false);
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{
+            GetDriveTypeW, GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, INVALID_FILE_ATTRIBUTES,
+        };
+
+        const WIN32_DRIVE_REMOTE: u32 = 4;
+
+        if let Some(root) = extract_windows_drive_root(&raw) {
+            let root_w: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+            let drive_type = unsafe { GetDriveTypeW(PCWSTR(root_w.as_ptr())) };
+            if drive_type == WIN32_DRIVE_REMOTE {
+                return (true, false);
+            }
+        }
+
+        let wide: Vec<u16> = p
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+        if attrs == INVALID_FILE_ATTRIBUTES {
+            (false, false)
+        } else {
+            (true, (attrs & FILE_ATTRIBUTE_DIRECTORY.0) != 0)
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        match std::fs::metadata(p) {
+            Ok(m) => (true, m.is_dir()),
+            Err(_) => (false, false),
+        }
+    }
+}
+
 /// 将 files 类型的换行路径文本解析为结构化文件条目（上限 200 条防超大列表卡顿）
 pub fn parse_file_entries(raw_text: &str, check_fs: bool) -> Vec<ParsedFileEntry> {
     let mut out = Vec::new();
@@ -165,10 +250,7 @@ pub fn parse_file_entries(raw_text: &str, check_fs: bool) -> Vec<ParsedFileEntry
             .unwrap_or("")
             .to_string();
         let (exists, is_dir) = if check_fs {
-            match std::fs::metadata(p) {
-                Ok(m) => (true, m.is_dir()),
-                Err(_) => (false, false),
-            }
+            safe_probe_clipboard_file_entry(p)
         } else {
             (true, false)
         };
@@ -304,6 +386,77 @@ mod tests {
         assert_eq!(files[0].parent_dir, "C:\\Users\\demo");
         assert_eq!(files[1].file_name, "logo.png");
         assert_eq!(count_split_lines(raw), 2);
+    }
+
+    #[test]
+    fn safe_probe_short_circuits_unc_paths_without_blocking_and_checks_local_entries() {
+        // 1. UNC 与扩展 UNC 路径精确识别，且本地长路径不被误判为 UNC
+        assert!(is_unc_path_str(r"\\192.0.2.1\offline\a.png"));
+        assert!(is_unc_path_str(r"\\?\UNC\server\share\b.zip"));
+        assert!(is_unc_path_str(r"\\?\unc\server\share\b.zip"));
+        assert!(is_unc_path_str("//nas/share/c.txt"));
+        assert!(!is_unc_path_str(r"\\?\C:\Users\demo\report.pdf"));
+        assert!(!is_unc_path_str(r"C:\Users\demo\report.pdf"));
+
+        assert_eq!(
+            extract_windows_drive_root(r"z:\share\doc.docx").as_deref(),
+            Some("Z:\\")
+        );
+        assert_eq!(
+            extract_windows_drive_root(r"\\?\D:\work\img.png").as_deref(),
+            Some("D:\\")
+        );
+        assert_eq!(extract_windows_drive_root(r"\\192.0.2.1\offline\a.png"), None);
+
+        // 2. 不可达 RFC 5737 TEST-NET UNC 路径在 check_fs=true 下毫秒级短路，绝不阻塞
+        let unc_raw = concat!(
+            r"\\192.0.2.1\offline\a.png",
+            "\n",
+            r"\\?\UNC\server\share\b.zip",
+            "\n",
+            "//nas/share/c.txt\n"
+        );
+        let started = std::time::Instant::now();
+        let unc_entries = parse_file_entries(unc_raw, true);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "UNC safe probe unexpectedly blocked"
+        );
+        assert_eq!(unc_entries.len(), 3);
+        for entry in &unc_entries {
+            assert!(entry.exists, "UNC entry should stay safely renderable: {}", entry.full_path);
+            assert!(!entry.is_dir);
+        }
+
+        // 3. 本地真实目录、真实文件与不存在路径经 GetFileAttributesW 精准判定
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tools3000_clip_probe_{}_{}",
+            std::process::id(),
+            stamp
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("create temp probe dir");
+        let temp_file = temp_dir.join("sample.txt");
+        std::fs::write(&temp_file, b"ok").expect("write temp probe file");
+        let missing_file = temp_dir.join("nonexistent_entry.bin");
+
+        let local_raw = format!(
+            "{}\n{}\n{}\n",
+            temp_dir.display(),
+            temp_file.display(),
+            missing_file.display()
+        );
+        let local_entries = parse_file_entries(&local_raw, true);
+        assert_eq!(local_entries.len(), 3);
+        assert!(local_entries[0].exists && local_entries[0].is_dir);
+        assert!(local_entries[1].exists && !local_entries[1].is_dir);
+        assert!(!local_entries[2].exists && !local_entries[2].is_dir);
+
+        let _ = std::fs::remove_file(&temp_file);
+        let _ = std::fs::remove_dir(&temp_dir);
     }
 
     #[test]

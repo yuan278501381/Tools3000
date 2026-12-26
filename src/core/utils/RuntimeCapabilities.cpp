@@ -248,11 +248,12 @@ RuntimeCapabilitiesSnapshot resolveRuntimeCapabilities(
     snap.osMinor = raw.osMinor;
     snap.osBuild = raw.osBuild;
     snap.isWin11 = !chaos.simulateWin10 && (raw.osBuild >= kWin11FirstBuild);
+    snap.isWin1122H2OrNewer = !chaos.simulateWin10 && (raw.osBuild >= kWin11BackdropFirstBuild);
     snap.isWindowsServer = raw.isWindowsServer;
     snap.dwmCompositionEnabled = raw.dwmCompositionEnabled;
     snap.transparencyEnabled = raw.transparencyEnabled;
     snap.highContrast = raw.highContrast || chaos.simulateHighContrast;
-    snap.reducedMotion = raw.reducedMotion || chaos.simulateReducedMotion;
+    snap.reducedMotion = raw.reducedMotion || raw.isRemoteSession || chaos.simulateReducedMotion;
     snap.isRemoteSession = raw.isRemoteSession;
     snap.isSoftwareAdapter = raw.isSoftwareAdapter || chaos.simulateWarp;
     snap.isElevated = raw.isElevated;
@@ -269,8 +270,7 @@ RuntimeCapabilitiesSnapshot resolveRuntimeCapabilities(
 
     if (snap.highContrast) {
         snap.backdropTier = BackdropTier::HighContrast;
-    } else if (snap.isWin11 &&
-               raw.osBuild >= kWin11BackdropFirstBuild &&
+    } else if (snap.isWin1122H2OrNewer &&
                raw.dwmCompositionEnabled &&
                raw.transparencyEnabled &&
                !raw.isRemoteSession &&
@@ -358,6 +358,10 @@ RuntimeCapabilities& RuntimeCapabilities::instance() {
 RuntimeCapabilitiesSnapshot RuntimeCapabilities::snapshot() const {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     return m_impl->currentSnapshot;
+}
+
+RuntimeCapabilitiesSnapshot RuntimeCapabilities::current() {
+    return instance().snapshot();
 }
 
 RuntimeCapabilitiesSnapshot RuntimeCapabilities::refresh() {

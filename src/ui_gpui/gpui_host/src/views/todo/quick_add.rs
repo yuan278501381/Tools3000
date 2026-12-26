@@ -334,6 +334,19 @@ impl TodoQuickAddView {
                 }
             },
         ));
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active()
+                && crate::window_shell::sync_window_color_and_scale_on_event(
+                    QUICK_ADD_WINDOW_TITLE,
+                    this.dark,
+                    &this.accent,
+                    window,
+                    cx,
+                )
+            {
+                cx.notify();
+            }
+        }));
 
         let mut view = Self {
             dark,

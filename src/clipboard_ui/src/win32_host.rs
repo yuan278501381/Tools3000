@@ -54,7 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVING,
     WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_QUERYENDSESSION, WM_SETCURSOR,
-    WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_BORDER,
+    WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_BORDER,
     WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_SYSMENU,
 };
@@ -71,6 +71,8 @@ const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
 const HID_USAGE_GENERIC_KEYBOARD: u16 = 0x06;
 const WM_IME_STARTCOMPOSITION_MSG: u32 = 0x010D;
 const WM_IME_ENDCOMPOSITION_MSG: u32 = 0x010E;
+const WM_SYSCOLORCHANGE_MSG: u32 = 0x0015;
+const WM_THEMECHANGED_MSG: u32 = 0x031A;
 const VK_PROCESSKEY_CODE: u16 = 0x00E5;
 const GCS_COMPSTR: u32 = 0x0008;
 const MK_LBUTTON_MASK: usize = 0x0001;
@@ -106,6 +108,19 @@ static GROUP_NAV_HANDLED_SEQ: AtomicU64 = AtomicU64::new(0);
 static CLIP_SUPPRESS_DEACTIVATE_NOTIFY: AtomicBool = AtomicBool::new(false);
 static UNDO_TOAST_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CLIP_OS_SHUTDOWN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static CLIP_LAST_CAPS_REVISION: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+pub(crate) const fn should_notify_capabilities_refresh(prev_rev: u64, next_rev: u64) -> bool {
+    next_rev != 0 && prev_rev != next_rev
+}
+
+#[inline]
+pub fn sync_last_caps_revision(rev: u64) {
+    if rev != 0 {
+        CLIP_LAST_CAPS_REVISION.store(rev, Ordering::Release);
+    }
+}
 
 pub fn is_os_shutdown_in_progress() -> bool {
     CLIP_OS_SHUTDOWN_IN_PROGRESS.load(Ordering::Acquire)
@@ -154,6 +169,9 @@ pub enum LocalWin32Event {
     EnterFallback {
         shift: bool,
     },
+    /// 系统辅助功能或外观设置变更（WM_SETTINGCHANGE / WM_THEMECHANGED / WM_SYSCOLORCHANGE / WM_DWMCOMPOSITIONCHANGED），
+    /// 通知 Slint 热同步高对比度、降动画与系统文本缩放。
+    SystemCapabilitiesChanged,
 }
 
 #[derive(Default)]
@@ -350,6 +368,7 @@ pub fn cleanup_thread_local_resources() {
     ENTER_FALLBACK_SHIFT.store(false, Ordering::Release);
     CLIP_SUPPRESS_DEACTIVATE_NOTIFY.store(false, Ordering::Release);
     UNDO_TOAST_ACTIVE.store(false, Ordering::Release);
+    CLIP_LAST_CAPS_REVISION.store(0, Ordering::Release);
     mark_group_nav_handled_by_slint();
 }
 
@@ -1144,6 +1163,22 @@ pub fn theme_background_colorref(dark: bool) -> u32 {
     }
 }
 
+/// 纯函数：支持高对比度模式的 Win32 COLORREF (BGR 顺序)，常规态严格复用 `theme_background_colorref`
+#[inline]
+pub fn theme_background_colorref_for_contrast(dark: bool, high_contrast: bool) -> u32 {
+    if high_contrast {
+        if dark {
+            // #000000 -> BGR 0x00000000
+            0x0000_0000
+        } else {
+            // #FFFFFF -> BGR 0x00FFFFFF
+            0x00FF_FFFF
+        }
+    } else {
+        theme_background_colorref(dark)
+    }
+}
+
 /// 为 Win10 / Server / 非 DWM 硬件圆角环境实时按当前窗口矩形刷新圆角 RGN（消除拖拽缩放裁切残影）
 unsafe fn apply_win10_round_region(hwnd: HWND, radius_dip: i32) {
     let mut rc = RECT::default();
@@ -1795,13 +1830,17 @@ unsafe fn clip_subclass_proc_inner(
             }
         }
         WM_ERASEBKGND => {
-            // Win10 / 慢机 / 深色模式首帧零白闪/零黑框铁律：用与 ThemeTokens.bg-base 严丝合缝的纯色画刷填充客户区
+            // Win10 / 慢机 / 深色 / 高对比度模式首帧零白闪/零黑框铁律：用与 ThemeTokens.bg-base 严丝合缝的纯色画刷填充客户区
             if wparam.0 != 0 {
                 let hdc = HDC(wparam.0 as *mut c_void);
                 let mut rc = RECT::default();
                 if GetClientRect(hwnd, &mut rc).is_ok() {
                     let dark = CLIP_LAST_DARK.load(Ordering::Acquire);
-                    let brush = CreateSolidBrush(COLORREF(theme_background_colorref(dark)));
+                    let high_contrast =
+                        tools3000_win32_shell::runtime_capabilities().high_contrast;
+                    let brush = CreateSolidBrush(COLORREF(
+                        theme_background_colorref_for_contrast(dark, high_contrast),
+                    ));
                     if !brush.0.is_null() {
                         let _ = FillRect(hdc, &rc, brush);
                         let _ = DeleteObject(brush);
@@ -1811,9 +1850,26 @@ unsafe fn clip_subclass_proc_inner(
             return LRESULT(1);
         }
         WM_DWMCOMPOSITIONCHANGED => {
+            let caps = tools3000_win32_shell::refresh_runtime_capabilities();
+            let prev_rev = CLIP_LAST_CAPS_REVISION.swap(caps.revision, Ordering::AcqRel);
             let dark = CLIP_LAST_DARK.load(Ordering::Acquire);
             let maxd = IsZoomed(hwnd).as_bool();
             apply_popup_chrome(hwnd, dark, 12, maxd);
+            if should_notify_capabilities_refresh(prev_rev, caps.revision) {
+                emit_local_state(LocalWin32Event::SystemCapabilitiesChanged);
+            }
+        }
+        WM_SETTINGCHANGE | WM_THEMECHANGED_MSG | WM_SYSCOLORCHANGE_MSG => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            let caps = tools3000_win32_shell::refresh_runtime_capabilities();
+            let prev_rev = CLIP_LAST_CAPS_REVISION.swap(caps.revision, Ordering::AcqRel);
+            if should_notify_capabilities_refresh(prev_rev, caps.revision) {
+                let dark = CLIP_LAST_DARK.load(Ordering::Acquire);
+                let maxd = IsZoomed(hwnd).as_bool();
+                apply_popup_chrome(hwnd, dark, 12, maxd);
+                emit_local_state(LocalWin32Event::SystemCapabilitiesChanged);
+            }
+            return res;
         }
         WM_SIZE => {
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);

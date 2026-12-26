@@ -221,6 +221,8 @@ pub struct QuickLookPayload {
     pub office_fallback: bool,
     pub design_fallback: bool,
     pub image_fallback_failed: bool,
+    pub cloud_placeholder: bool,
+    pub network_unavailable: bool,
     pub encrypted: bool,
     pub empty_document: bool,
     pub has_inline_image_markers: bool,
@@ -571,6 +573,8 @@ impl QuickLookPayload {
             office_fallback: b("officeFallback"),
             design_fallback: b("designFallback"),
             image_fallback_failed: b("imageFallbackFailed"),
+            cloud_placeholder: b("cloudPlaceholder"),
+            network_unavailable: b("networkUnavailable"),
             encrypted: b("encrypted"),
             empty_document: b("emptyDocument"),
             has_inline_image_markers: b("hasInlineImageMarkers"),
@@ -630,12 +634,32 @@ impl QuickLookPayload {
         }
     }
 
+    /// 是否为云端按需占位文件或离线网络路径（只读说明模式，严禁触发 Office/源码/媒体解码回退）
+    pub fn is_safe_notice_only(&self) -> bool {
+        self.cloud_placeholder || self.network_unavailable
+    }
+
     pub fn type_badge_label(&self) -> String {
+        let ext = self.extension.trim().trim_start_matches('.');
+        if self.cloud_placeholder {
+            return if !ext.is_empty() {
+                format!("CLOUD · {}", ext.to_ascii_uppercase())
+            } else {
+                "CLOUD".into()
+            };
+        }
+        if self.network_unavailable {
+            return if !ext.is_empty() {
+                format!("OFFLINE · {}", ext.to_ascii_uppercase())
+            } else {
+                "OFFLINE".into()
+            };
+        }
         if self.is_directory {
             return "DIR".into();
         }
-        if !self.extension.is_empty() {
-            return self.extension.to_ascii_uppercase();
+        if !ext.is_empty() {
+            return ext.to_ascii_uppercase();
         }
         match self.file_type.as_str() {
             "code" => "TEXT".into(),
@@ -656,6 +680,12 @@ impl QuickLookPayload {
     }
 
     pub fn icon_name(&self) -> &'static str {
+        if self.cloud_placeholder {
+            return "cloud";
+        }
+        if self.network_unavailable {
+            return "unlink";
+        }
         if self.is_directory {
             return "folder";
         }
@@ -917,7 +947,7 @@ pub fn compute_quicklook_titlebar_layout(input: QuickLookTitlebarInput) -> Quick
     };
 
     // 左侧固定非文件名占位：文件图标(26) + 2*gap(7) + 类型胶囊 + 可选返回按钮
-    let badge_chars = input.badge_char_len.clamp(2, 8) as f32;
+    let badge_chars = input.badge_char_len.clamp(2, 14) as f32;
     let badge_w = 14.0 + (badge_chars * 7.6 * ts).ceil();
     let back_w = if input.show_back_btn {
         (36.0 + 30.0 * ts).ceil() + 7.0
@@ -1185,5 +1215,86 @@ mod tests {
             assert!(layout.filename_max_w >= 24.0 && layout.filename_max_w <= layout.left_group_max_w);
             assert!(layout.filename_max_w < (long_name.len() as f32 * 7.0));
         }
+    }
+
+    #[test]
+    fn cloud_placeholder_and_network_unavailable_badges_never_show_docx_and_use_valid_icons() {
+        use gpui_kit::AssetSource as _;
+        use serde_json::json;
+
+        let cloud_png = QuickLookPayload::from_json(&json!({
+            "exists": true,
+            "cloudPlaceholder": true,
+            "type": "document",
+            "extension": "png",
+            "name": "photo.png",
+            "content": "## 云端按需文件"
+        }));
+        assert!(cloud_png.cloud_placeholder);
+        assert!(!cloud_png.network_unavailable);
+        assert!(cloud_png.is_safe_notice_only());
+        assert_eq!(cloud_png.type_badge_label(), "CLOUD · PNG");
+        assert_ne!(cloud_png.type_badge_label(), "DOCX");
+        assert_eq!(cloud_png.icon_name(), "cloud");
+
+        let cloud_zip = QuickLookPayload::from_json(&json!({
+            "exists": true,
+            "cloudPlaceholder": true,
+            "type": "document",
+            "extension": ".zip",
+            "name": "bundle.zip"
+        }));
+        assert_eq!(cloud_zip.type_badge_label(), "CLOUD · ZIP");
+        assert_ne!(cloud_zip.type_badge_label(), "DOCX");
+
+        let cloud_no_ext = QuickLookPayload::from_json(&json!({
+            "exists": true,
+            "cloudPlaceholder": true,
+            "type": "document",
+            "extension": "",
+            "name": "README"
+        }));
+        assert_eq!(cloud_no_ext.type_badge_label(), "CLOUD");
+
+        let offline_mp4 = QuickLookPayload::from_json(&json!({
+            "exists": true,
+            "networkUnavailable": true,
+            "type": "document",
+            "extension": "mp4",
+            "name": "demo.mp4",
+            "content": "## 网络路径当前不可达"
+        }));
+        assert!(!offline_mp4.cloud_placeholder);
+        assert!(offline_mp4.network_unavailable);
+        assert!(offline_mp4.is_safe_notice_only());
+        assert_eq!(offline_mp4.type_badge_label(), "OFFLINE · MP4");
+        assert_ne!(offline_mp4.type_badge_label(), "DOCX");
+        assert_eq!(offline_mp4.icon_name(), "unlink");
+
+        let offline_no_ext = QuickLookPayload::from_json(&json!({
+            "exists": true,
+            "networkUnavailable": true,
+            "type": "document",
+            "extension": ""
+        }));
+        assert_eq!(offline_no_ext.type_badge_label(), "OFFLINE");
+
+        // 校验云占位与离线网络盘返回的图标名 100% 存在于内置 Lucide 矢量资产表
+        for icon in [cloud_png.icon_name(), offline_mp4.icon_name()] {
+            let path = crate::assets_icons::t3k_icon_path(icon);
+            let loaded = crate::assets_icons::Tools3000Assets
+                .load(path.as_ref())
+                .expect("asset source load");
+            assert!(loaded.is_some(), "missing embedded icon svg for {icon}");
+        }
+
+        // 常规无扩展名 document 仍保留 DOCX 兜底语义
+        let plain_doc = QuickLookPayload::from_json(&json!({
+            "exists": true,
+            "type": "document",
+            "extension": ""
+        }));
+        assert!(!plain_doc.is_safe_notice_only());
+        assert_eq!(plain_doc.type_badge_label(), "DOCX");
     }
 }

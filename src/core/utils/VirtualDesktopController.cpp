@@ -8,9 +8,11 @@
 #include "core/utils/ReapableThreadSlot.h"
 #include "core/utils/WinUtils.h"
 
+#include <dwmapi.h>
 #include <objbase.h>
 #include <objectarray.h>
 #include <servprov.h>
+#include <shobjidl.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -106,17 +108,31 @@ constexpr std::array<VdmCandidate, 5> kVdmCandidates = {{
 }};
 
 struct ComApartmentGuard {
+    HRESULT hr = E_FAIL;
     bool owned = false;
     ComApartmentGuard() noexcept {
-        const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        owned = SUCCEEDED(hr);
+        hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        owned = (hr == S_OK || hr == S_FALSE);
     }
     ~ComApartmentGuard() {
         if (owned) {
             CoUninitialize();
         }
     }
+    bool usable() const noexcept {
+        return owned || hr == RPC_E_CHANGED_MODE;
+    }
 };
+
+bool isTopLevelWindowHandle(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return false;
+    }
+    if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) != 0) {
+        return false;
+    }
+    return GetAncestor(hwnd, GA_ROOT) == hwnd;
+}
 
 bool guidEqual(const GUID& a, const GUID& b) noexcept {
     return std::memcmp(&a, &b, sizeof(GUID)) == 0;
@@ -447,6 +463,109 @@ VirtualDesktopTopologySnapshot VirtualDesktopController::queryRegistryTopology()
         snap.currentIndex = 0;
     }
     return snap;
+}
+
+VirtualDesktopMigrationDecision VirtualDesktopController::decideWindowDesktopMigration(
+    bool isTopLevelWindow,
+    bool isOnCurrentDesktop,
+    const VirtualDesktopTopologySnapshot& topology) noexcept {
+    VirtualDesktopMigrationDecision decision{};
+    if (!isTopLevelWindow || isOnCurrentDesktop) {
+        return decision;
+    }
+    if (topology.desktopIds.size() < 2u ||
+        topology.currentIndex < 0 ||
+        static_cast<size_t>(topology.currentIndex) >= topology.desktopIds.size()) {
+        return decision;
+    }
+    decision.shouldMigrate = true;
+    decision.targetDesktopId = topology.desktopIds[static_cast<size_t>(topology.currentIndex)];
+    return decision;
+}
+
+bool VirtualDesktopController::isWindowCloaked(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return false;
+    }
+    DWORD cloaked = 0;
+    const HRESULT hr = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+    return SUCCEEDED(hr) && cloaked != 0;
+}
+
+bool VirtualDesktopController::isWindowOnCurrentVirtualDesktop(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return true;
+    }
+    try {
+        ComApartmentGuard comGuard;
+        if (!comGuard.usable()) {
+            return true;
+        }
+        ComPtr<IVirtualDesktopManager> vdm;
+        HRESULT hr = CoCreateInstance(
+            CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(vdm.GetAddressOf()));
+        if (FAILED(hr) || !vdm) {
+            return true;
+        }
+        BOOL onCurrent = TRUE;
+        hr = vdm->IsWindowOnCurrentVirtualDesktop(hwnd, &onCurrent);
+        if (FAILED(hr)) {
+            return true;
+        }
+        return onCurrent != FALSE;
+    } catch (...) {
+        return true;
+    }
+}
+
+bool VirtualDesktopController::ensureWindowOnCurrentVirtualDesktop(HWND hwnd) noexcept {
+    if (!isTopLevelWindowHandle(hwnd)) {
+        return false;
+    }
+    // 90% 单桌面场景零 COM 调用快路径：仅读取注册表拓扑，不足 2 个桌面直接返回 false
+    const auto topology = queryRegistryTopology();
+    if (topology.desktopIds.size() < 2u ||
+        topology.currentIndex < 0 ||
+        static_cast<size_t>(topology.currentIndex) >= topology.desktopIds.size()) {
+        return false;
+    }
+    try {
+        ComApartmentGuard comGuard;
+        if (!comGuard.usable()) {
+            return false;
+        }
+        ComPtr<IVirtualDesktopManager> vdm;
+        HRESULT hr = CoCreateInstance(
+            CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(vdm.GetAddressOf()));
+        if (FAILED(hr) || !vdm) {
+            return false;
+        }
+        BOOL onCurrent = TRUE;
+        hr = vdm->IsWindowOnCurrentVirtualDesktop(hwnd, &onCurrent);
+        if (FAILED(hr)) {
+            return false;
+        }
+        const auto decision = decideWindowDesktopMigration(true, onCurrent != FALSE, topology);
+        if (!decision.shouldMigrate) {
+            return false;
+        }
+        hr = vdm->MoveWindowToDesktop(hwnd, decision.targetDesktopId);
+        if (SUCCEEDED(hr)) {
+            LOG_DEBUG("VirtualDesktopController: migrated hwnd=0x{:X} to current desktop ({}/{})",
+                      reinterpret_cast<uintptr_t>(hwnd),
+                      topology.currentIndex,
+                      topology.desktopIds.size());
+            return true;
+        }
+        LOG_DEBUG("VirtualDesktopController: MoveWindowToDesktop failed for hwnd=0x{:X} (hr=0x{:08X})",
+                  reinterpret_cast<uintptr_t>(hwnd),
+                  static_cast<uint32_t>(hr));
+        return false;
+    } catch (...) {
+        return false;
+    }
 }
 
 void VirtualDesktopController::setLoopEnabled(bool enabled) noexcept {

@@ -88,6 +88,40 @@ fn apply_monitor_device(device_name: &str) -> bool {
     changed
 }
 
+fn clear_display_caches_and_bump_revision() {
+    match state_lock().write() {
+        Ok(mut st) => {
+            st.per_device_cache.clear();
+            st.active_device.clear();
+        }
+        Err(poisoned) => {
+            let mut st = poisoned.into_inner();
+            st.per_device_cache.clear();
+            st.active_device.clear();
+        }
+    }
+    COLOR_PROFILE_REVISION.fetch_add(1, Ordering::AcqRel);
+}
+
+/// 显示拓扑、ICC 配置文件或 HDR/ACM 状态发生热变更时清空全部显示器色彩缓存并立即重同步主显示器；
+/// 每次调用均严格递增 `COLOR_PROFILE_REVISION`，确保下游即使新旧 reason 巧合一致也能感知变更。
+pub fn invalidate_all_display_caches() -> bool {
+    clear_display_caches_and_bump_revision();
+    let _ = sync_to_primary_monitor();
+    true
+}
+
+/// 清空全部显示器色彩缓存并立刻针对指定窗口所在显示器重同步（空句柄安全回退至主显示器）
+pub fn invalidate_and_resync_hwnd(hwnd: HWND) -> bool {
+    clear_display_caches_and_bump_revision();
+    if hwnd.0.is_null() {
+        let _ = sync_to_primary_monitor();
+    } else {
+        let _ = sync_to_hwnd(hwnd);
+    }
+    true
+}
+
 /// 进程冷启动时同步至主显示器色彩配置（耗时 < 1ms，失败自动安全直通）
 pub fn sync_to_primary_monitor() -> bool {
     let hmon = unsafe {
@@ -155,5 +189,42 @@ pub fn calibrate_srgb_hsla(color: Hsla) -> Hsla {
         })
     } else {
         color
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalidate_caches_monotonically_bumps_revision_and_keeps_fast_path_safe() {
+        let rev0 = color_profile_revision();
+        assert!(invalidate_all_display_caches());
+        let rev1 = color_profile_revision();
+        assert!(
+            rev1 > rev0,
+            "color_profile_revision must strictly increase after invalidate_all_display_caches ({rev0} -> {rev1})"
+        );
+
+        assert!(invalidate_and_resync_hwnd(HWND(std::ptr::null_mut())));
+        let rev2 = color_profile_revision();
+        assert!(
+            rev2 > rev1,
+            "color_profile_revision must strictly increase after invalidate_and_resync_hwnd ({rev1} -> {rev2})"
+        );
+
+        // 验证校准快路径在缓存失效重同步后安全无崩溃、输出合法 24-bit RGB 并完整保留 alpha
+        let mapped = calibrate_srgb_rgb24(0xFF25_63EB);
+        assert!(mapped <= 0x00FF_FFFF);
+
+        let c_rgb = calibrated_rgb(0x25_63EB);
+        assert!(c_rgb.h.is_finite() && c_rgb.s.is_finite() && c_rgb.l.is_finite());
+
+        let c_rgba = calibrated_rgba(0x25_63EB, 0xCC);
+        assert!((c_rgba.a - (0xCC as f32 / 255.0)).abs() < 0.01);
+
+        let c_hsla = calibrate_srgb_hsla(c_rgba);
+        assert!((c_hsla.a - c_rgba.a).abs() < 0.001);
+        assert!(c_hsla.h.is_finite() && c_hsla.s.is_finite() && c_hsla.l.is_finite());
     }
 }

@@ -1,5 +1,6 @@
 #include "capture/FloatingGlassBar.h"
 #include "capture/CaptureHudPalette.h"
+#include "core/utils/RuntimeCapabilities.h"
 #include "core/utils/ThemeUtils.h"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
@@ -25,11 +26,17 @@ inline D2D1_COLOR_F shiftLuminance(D2D1_COLOR_F c, float delta, float alpha) noe
     return D2D1::ColorF(clamp01(c.r + delta), clamp01(c.g + delta), clamp01(c.b + delta), clamp01(alpha));
 }
 
-core::AccentColorRGB sourceAccent(bool dark) {
-    const auto id = core::ConfigManager::instance().get<std::string>("/general/accentColor", "blue");
+core::AccentColorRGB resolveAccentRgbForId(bool dark, std::string_view accentId) {
+    const std::string id = accentId.empty()
+        ? core::ConfigManager::instance().get<std::string>("/general/accentColor", "blue")
+        : std::string(accentId);
     if (core::isValidHexColor(id)) return core::parseHexColor(id);
     const auto color = D2D1::ColorF(tools3000_ui_accent(id.data(), id.size(), dark ? 1 : 0));
     return {color.r, color.g, color.b};
+}
+
+core::AccentColorRGB sourceAccent(bool dark) {
+    return resolveAccentRgbForId(dark, {});
 }
 }
 
@@ -370,9 +377,102 @@ FloatingGlassBar::ThemePalette FloatingGlassBar::resolveHudPalette() noexcept {
 }
 
 FloatingGlassBar::ThemePalette FloatingGlassBar::resolveThemePalette(bool isDark) noexcept {
-    const auto rgb = sourceAccent(isDark);
+    const bool highContrast =
+        tools3000::core::RuntimeCapabilities::instance().snapshot().highContrast;
+    return resolveThemePaletteForState(isDark, highContrast);
+}
+
+FloatingGlassBar::ThemePalette FloatingGlassBar::resolveThemePaletteForState(
+    bool isDark,
+    bool highContrast,
+    const std::string& surfaceMaterial,
+    const std::string& accentColor) noexcept {
     ThemePalette p{};
     p.isDark = isDark;
+    p.isHighContrast = highContrast;
+
+    if (highContrast) {
+        if (isDark) {
+            p.accent = D2D1::ColorF(1.0f, 0.90f, 0.0f, 1.0f);
+            p.onAccent = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            p.accentSoftBg = D2D1::ColorF(0.22f, 0.20f, 0.0f, 1.0f);
+            p.accentHoverBg = D2D1::ColorF(0.32f, 0.28f, 0.0f, 1.0f);
+            p.accentBorder = D2D1::ColorF(1.0f, 0.90f, 0.0f, 1.0f);
+            p.accentText = D2D1::ColorF(1.0f, 0.90f, 0.0f, 1.0f);
+
+            p.panelBg = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            p.panelHoverBg = D2D1::ColorF(0.14f, 0.14f, 0.14f, 1.0f);
+            p.panelBorder = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            p.panelHoverBorder = D2D1::ColorF(1.0f, 0.90f, 0.0f, 1.0f);
+            p.panelInnerHighlight = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+
+            p.primaryText = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            p.secondaryText = D2D1::ColorF(0.90f, 0.90f, 0.90f, 1.0f);
+            p.mutedText = D2D1::ColorF(0.80f, 0.80f, 0.80f, 1.0f);
+            p.iconDefault = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            p.iconHover = D2D1::ColorF(1.0f, 0.90f, 0.0f, 1.0f);
+            p.divider = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            p.hoverBg = D2D1::ColorF(0.18f, 0.18f, 0.18f, 1.0f);
+            p.pressBg = D2D1::ColorF(0.26f, 0.26f, 0.26f, 1.0f);
+            p.dangerSoftBg = D2D1::ColorF(0.30f, 0.0f, 0.0f, 1.0f);
+            p.dangerText = D2D1::ColorF(1.0f, 0.45f, 0.45f, 1.0f);
+
+            p.chipBg = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            p.chipHoverBg = D2D1::ColorF(0.18f, 0.18f, 0.18f, 1.0f);
+            p.chipBorder = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            p.chipHoverBorder = D2D1::ColorF(1.0f, 0.90f, 0.0f, 1.0f);
+            p.chipText = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+
+            p.gripDotIdle = D2D1::ColorF(0.85f, 0.85f, 0.85f, 1.0f);
+            p.gripDotHover = D2D1::ColorF(1.0f, 0.90f, 0.0f, 1.0f);
+            p.toggleOnBg = D2D1::ColorF(1.0f, 0.90f, 0.0f, 1.0f);
+            p.toggleOffBg = D2D1::ColorF(0.25f, 0.25f, 0.25f, 1.0f);
+        } else {
+            p.accent = D2D1::ColorF(0.0f, 0.20f, 0.60f, 1.0f);
+            p.onAccent = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            p.accentSoftBg = D2D1::ColorF(0.88f, 0.92f, 1.0f, 1.0f);
+            p.accentHoverBg = D2D1::ColorF(0.80f, 0.87f, 1.0f, 1.0f);
+            p.accentBorder = D2D1::ColorF(0.0f, 0.20f, 0.60f, 1.0f);
+            p.accentText = D2D1::ColorF(0.0f, 0.20f, 0.60f, 1.0f);
+
+            p.panelBg = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            p.panelHoverBg = D2D1::ColorF(0.90f, 0.90f, 0.90f, 1.0f);
+            p.panelBorder = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            p.panelHoverBorder = D2D1::ColorF(0.0f, 0.20f, 0.60f, 1.0f);
+            p.panelInnerHighlight = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+
+            p.primaryText = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            p.secondaryText = D2D1::ColorF(0.12f, 0.12f, 0.12f, 1.0f);
+            p.mutedText = D2D1::ColorF(0.20f, 0.20f, 0.20f, 1.0f);
+            p.iconDefault = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            p.iconHover = D2D1::ColorF(0.0f, 0.20f, 0.60f, 1.0f);
+            p.divider = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            p.hoverBg = D2D1::ColorF(0.88f, 0.88f, 0.88f, 1.0f);
+            p.pressBg = D2D1::ColorF(0.80f, 0.80f, 0.80f, 1.0f);
+            p.dangerSoftBg = D2D1::ColorF(1.0f, 0.88f, 0.88f, 1.0f);
+            p.dangerText = D2D1::ColorF(0.60f, 0.0f, 0.0f, 1.0f);
+
+            p.chipBg = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            p.chipHoverBg = D2D1::ColorF(0.88f, 0.88f, 0.88f, 1.0f);
+            p.chipBorder = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            p.chipHoverBorder = D2D1::ColorF(0.0f, 0.20f, 0.60f, 1.0f);
+            p.chipText = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+
+            p.gripDotIdle = D2D1::ColorF(0.20f, 0.20f, 0.20f, 1.0f);
+            p.gripDotHover = D2D1::ColorF(0.0f, 0.20f, 0.60f, 1.0f);
+            p.toggleOnBg = D2D1::ColorF(0.0f, 0.20f, 0.60f, 1.0f);
+            p.toggleOffBg = D2D1::ColorF(0.75f, 0.75f, 0.75f, 1.0f);
+        }
+
+        p.accentSubtle = p.accentSoftBg;
+        p.panelOuterBorder = p.panelBorder;
+        p.textPrimary = p.primaryText;
+        p.textSecondary = p.secondaryText;
+        p.textMuted = p.mutedText;
+        return p;
+    }
+
+    const auto rgb = resolveAccentRgbForId(isDark, accentColor);
     p.accent = D2D1::ColorF(rgb.r, rgb.g, rgb.b, 1.0f);
 
     if (isDark) {
@@ -452,8 +552,10 @@ FloatingGlassBar::ThemePalette FloatingGlassBar::resolveThemePalette(bool isDark
         p.toggleOnBg = D2D1::ColorF(rgb.r, rgb.g, rgb.b, 0.95f);
         p.toggleOffBg = CaptureHudPalette::kToggleOffBg;
     }
-    p.panelBg = surfaceTint(isDark, tools3000::core::ConfigManager::instance()
-        .get<std::string>("/general/surfaceMaterial", "mica"));
+    const std::string resolvedMaterial = surfaceMaterial.empty()
+        ? tools3000::core::ConfigManager::instance().get<std::string>("/general/surfaceMaterial", "mica")
+        : surfaceMaterial;
+    p.panelBg = surfaceTint(isDark, resolvedMaterial);
     p.onAccent = contrastingInk(p.accent);
     // Custom accents near the surface luminance need a readable icon.
     if (contrastingInk(p.accentText).r == contrastingInk(p.panelBg).r)
@@ -492,6 +594,38 @@ void FloatingGlassBar::drawGlassPanel(
     const bool effectiveFast = options.fastInteractiveMode || fastInteractiveGlassMode;
 
     const auto rr = D2D1::RoundedRect(rect, radius, radius);
+
+    // 高对比度实底保护：跳过模糊背板采样与柔光阴影，直接绘制不透明高对比圆角底板与 1.75px 醒目边框
+    const bool isHighContrast = (displayPalette && displayPalette->isDark == isDark)
+        ? displayPalette->isHighContrast
+        : tools3000::core::RuntimeCapabilities::instance().snapshot().highContrast;
+    if (isHighContrast) {
+        if (fullSurfaceWindowMode) {
+            rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        }
+        const ThemePalette pal = (displayPalette && displayPalette->isDark == isDark && displayPalette->isHighContrast)
+            ? *displayPalette
+            : resolveThemePaletteForState(isDark, true);
+        ComPtr<ID2D1SolidColorBrush> hcBrush;
+        if (SUCCEEDED(rt->CreateSolidColorBrush(pal.panelBg, hcBrush.GetAddressOf())) && hcBrush) {
+            rt->FillRoundedRectangle(rr, hcBrush.Get());
+            const float borderWidth = 1.75f * ss;
+            const float inset = borderWidth * 0.5f;
+            const D2D1_RECT_F borderRect = D2D1::RectF(
+                rect.left + inset, rect.top + inset,
+                rect.right - inset, rect.bottom - inset);
+            if (borderRect.right > borderRect.left && borderRect.bottom > borderRect.top) {
+                const float borderRadius = (std::max)(1.0f, radius - inset);
+                hcBrush->SetColor(pal.panelOuterBorder);
+                rt->DrawRoundedRectangle(
+                    D2D1::RoundedRect(borderRect, borderRadius, borderRadius),
+                    hcBrush.Get(),
+                    borderWidth);
+            }
+        }
+        return;
+    }
+
     const std::string material = tools3000::core::ConfigManager::instance()
         .get<std::string>("/general/surfaceMaterial", "mica");
 
@@ -802,6 +936,32 @@ void FloatingGlassBar::drawOpaqueGlassSurface(
     float radius,
     bool isDark) {
     if (!rt) return;
+
+    const bool isHighContrast = (displayPalette && displayPalette->isDark == isDark)
+        ? displayPalette->isHighContrast
+        : tools3000::core::RuntimeCapabilities::instance().snapshot().highContrast;
+    if (isHighContrast) {
+        const ThemePalette pal = (displayPalette && displayPalette->isDark == isDark && displayPalette->isHighContrast)
+            ? *displayPalette
+            : resolveThemePaletteForState(isDark, true);
+        rt->Clear(D2D1::ColorF(pal.panelBg.r, pal.panelBg.g, pal.panelBg.b, 1.0f));
+        ComPtr<ID2D1SolidColorBrush> borderBrush;
+        if (SUCCEEDED(rt->CreateSolidColorBrush(pal.panelOuterBorder, borderBrush.GetAddressOf())) && borderBrush) {
+            constexpr float borderWidth = 1.75f;
+            const float inset = borderWidth * 0.5f;
+            const D2D1_RECT_F borderRect = D2D1::RectF(
+                rect.left + inset, rect.top + inset,
+                rect.right - inset, rect.bottom - inset);
+            if (borderRect.right > borderRect.left && borderRect.bottom > borderRect.top) {
+                const float borderRadius = (std::max)(1.0f, radius - inset);
+                rt->DrawRoundedRectangle(
+                    D2D1::RoundedRect(borderRect, borderRadius, borderRadius),
+                    borderBrush.Get(),
+                    borderWidth);
+            }
+        }
+        return;
+    }
 
     const std::string material = tools3000::core::ConfigManager::instance()
         .get<std::string>("/general/surfaceMaterial", "mica");

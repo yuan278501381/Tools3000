@@ -8,11 +8,17 @@ import { Palette } from "std-widgets.slint";
 
 export global ThemeTokens {
     in-out property <bool> dark: false;
+    in-out property <bool> high-contrast: false;
+    in-out property <bool> reduced-motion: false;
     in-out property <color> accent: #3b82f6;
     in-out property <string> font-family: "Microsoft YaHei UI";
     in-out property <string> mono-font-family: "Cascadia Mono";
     in-out property <bool> is-rtl: false;
     in-out property <float> ui-scale: 1.0;
+
+    // 统一动效时长令牌（reduced-motion 开启时平滑归零 0ms，常规态严格保持原 120ms/130ms）
+    out property <duration> motion-fast: root.reduced-motion ? 0ms : 120ms;
+    out property <duration> motion-scrollbar: root.reduced-motion ? 0ms : 130ms;
 
     // 统一派生字号令牌（严格守住 >= 12px 清晰度底线，随 ui-scale 同比精准缩放）
     out property <length> font-caption: max(12px, 12px * root.ui-scale);
@@ -39,100 +45,176 @@ export global ThemeTokens {
         Palette.color-scheme = is-dark ? ColorScheme.dark : ColorScheme.light;
     }
 
-    // 动态强调色派生令牌（高对比度、深浅色自适应）
-    out property <color> accent-hover: root.dark ? root.accent.brighter(0.14) : root.accent.darker(0.10);
-    out property <color> accent-soft-bg: root.dark
-        ? root.accent.with-alpha(0.18)
-        : root.accent.with-alpha(0.09);
-    out property <color> accent-pill-bg: root.dark
-        ? root.accent.with-alpha(0.22)
-        : root.accent.with-alpha(0.10);
-    out property <color> accent-border: root.dark
-        ? root.accent.with-alpha(0.75)
-        : root.accent.with-alpha(0.72);
-    out property <color> accent-subtle-border: root.dark
-        ? root.accent.with-alpha(0.45)
-        : root.accent.with-alpha(0.42);
-    out property <color> accent-glow: root.dark
-        ? root.accent.with-alpha(0.28)
-        : root.accent.with-alpha(0.22);
-    out property <color> focus-ring-halo: root.dark
-        ? root.accent.with-alpha(0.30)
-        : root.accent.with-alpha(0.18);
-    out property <color> focus-ring-outer: root.dark
-        ? root.accent.brighter(0.10)
-        : root.accent-hover;
+    // 动态强调色派生令牌（高对比度、深浅色自适应；high-contrast=false 100% 保持原配方像素级不变）
+    out property <color> accent-hover: root.high-contrast
+        ? (root.dark ? #fff04d : #001f66)
+        : (root.dark ? root.accent.brighter(0.14) : root.accent.darker(0.10));
+    out property <color> accent-soft-bg: root.high-contrast
+        ? (root.dark ? #1f1b00 : #e5eeff)
+        : (root.dark ? root.accent.with-alpha(0.18) : root.accent.with-alpha(0.09));
+    out property <color> accent-pill-bg: root.high-contrast
+        ? (root.dark ? #2b2600 : #dce6ff)
+        : (root.dark ? root.accent.with-alpha(0.22) : root.accent.with-alpha(0.10));
+    out property <color> accent-border: root.high-contrast
+        ? (root.dark ? #ffe600 : #003399)
+        : (root.dark ? root.accent.with-alpha(0.75) : root.accent.with-alpha(0.72));
+    out property <color> accent-subtle-border: root.high-contrast
+        ? (root.dark ? #ffe600 : #003399)
+        : (root.dark ? root.accent.with-alpha(0.45) : root.accent.with-alpha(0.42));
+    out property <color> accent-glow: root.high-contrast
+        ? (root.dark ? #ffe600 : #003399)
+        : (root.dark ? root.accent.with-alpha(0.28) : root.accent.with-alpha(0.22));
+    out property <color> focus-ring-halo: root.high-contrast
+        ? (root.dark ? #2b2600 : #dce6ff)
+        : (root.dark ? root.accent.with-alpha(0.30) : root.accent.with-alpha(0.18));
+    out property <color> focus-ring-outer: root.high-contrast
+        ? (root.dark ? #ffe600 : #003399)
+        : (root.dark ? root.accent.brighter(0.10) : root.accent-hover);
 
-    // 建筑级中性三层表面（对齐 Studio Alabaster 浅色 / Obsidian Atelier 深色）
-    out property <color> bg-base: root.dark ? #111216 : #fafafa;
-    out property <color> bg-surface: root.dark ? #0b0c0f : #f2f3f5;
-    out property <color> bg-elevated: root.dark ? #1c1e26 : #ffffff;
-    out property <color> card-bg: root.dark ? #17191f : #ffffff;
-    out property <color> card-hover: root.dark ? #1e212a : #f8f9fb;
+    // 建筑级中性三层表面（对齐 Studio Alabaster 浅色 / Obsidian Atelier 深色；高对比度切为纯黑白实底）
+    out property <color> bg-base: root.high-contrast
+        ? (root.dark ? #000000 : #ffffff)
+        : (root.dark ? #111216 : #fafafa);
+    out property <color> bg-surface: root.high-contrast
+        ? (root.dark ? #0a0a0a : #f5f5f5)
+        : (root.dark ? #0b0c0f : #f2f3f5);
+    out property <color> bg-elevated: root.high-contrast
+        ? (root.dark ? #0a0a0a : #ffffff)
+        : (root.dark ? #1c1e26 : #ffffff);
+    out property <color> card-bg: root.high-contrast
+        ? (root.dark ? #000000 : #ffffff)
+        : (root.dark ? #17191f : #ffffff);
+    out property <color> card-hover: root.high-contrast
+        ? (root.dark ? #141414 : #ebebeb)
+        : (root.dark ? #1e212a : #f8f9fb);
     // 卡片五态洁净表面与双层同心圆角包边令牌（洁净白卡底 + 顺滑圆弧同心包边，100% 跟随 6 套动态主题色与深浅模式）
     // 注：Slint color.mix(other, factor) = self * factor + other * (1 - factor)
-    out property <color> card-active-bg: root.dark
-        ? #1c1e26.mix(root.accent, 0.92)
-        : #ffffff.mix(root.accent, 0.975);
-    out property <color> card-checked-bg: root.dark
-        ? #1c1e26.mix(root.accent, 0.89)
-        : #ffffff.mix(root.accent, 0.96);
-    out property <color> card-active-checked-bg: root.dark
-        ? #1c1e26.mix(root.accent, 0.86)
-        : #ffffff.mix(root.accent, 0.955);
-    out property <color> card-active-rim: root.dark
-        ? root.accent.brighter(0.06)
-        : root.accent;
-    out property <color> card-checked-rim: root.dark
-        ? #1c1e26.mix(root.accent, 0.34)
-        : #ffffff.mix(root.accent, 0.36);
-    out property <color> card-active-border: root.dark
-        ? root.accent.with-alpha(0.42)
-        : root.accent.with-alpha(0.34);
-    out property <color> checkbox-ring-border: root.dark ? #ffffff3d : #18181b33;
-    out property <color> checkbox-ring-hover-border: root.dark
-        ? root.accent.with-alpha(0.75)
-        : root.accent.with-alpha(0.68);
-    out property <color> checkbox-ring-hover-bg: root.dark
-        ? root.accent.with-alpha(0.14)
-        : root.accent.with-alpha(0.08);
-    out property <color> input-bg: root.dark ? #181a22 : #f0f1f4;
-    out property <color> input-bg-focused: root.dark ? #1f222c : #ffffff;
-    out property <color> pill-bg: root.dark ? #1c1f28 : #f4f5f7;
-    out property <color> pill-hover: root.dark ? #262936 : #e9ebef;
-    out property <color> keycap-bg: root.dark ? #222530 : #eceef2;
-    out property <color> keycap-border: root.dark ? #ffffff1e : #18181b1a;
-    out property <color> badge-bg: root.dark ? #ffffff12 : #18181b0c;
+    out property <color> card-active-bg: root.high-contrast
+        ? (root.dark ? #141414 : #f0f4ff)
+        : (root.dark
+            ? #1c1e26.mix(root.accent, 0.92)
+            : #ffffff.mix(root.accent, 0.975));
+    out property <color> card-checked-bg: root.high-contrast
+        ? (root.dark ? #141414 : #e8eeff)
+        : (root.dark
+            ? #1c1e26.mix(root.accent, 0.89)
+            : #ffffff.mix(root.accent, 0.96));
+    out property <color> card-active-checked-bg: root.high-contrast
+        ? (root.dark ? #1a1a1a : #dce6ff)
+        : (root.dark
+            ? #1c1e26.mix(root.accent, 0.86)
+            : #ffffff.mix(root.accent, 0.955));
+    out property <color> card-active-rim: root.high-contrast
+        ? (root.dark ? #ffe600 : #003399)
+        : (root.dark ? root.accent.brighter(0.06) : root.accent);
+    out property <color> card-checked-rim: root.high-contrast
+        ? (root.dark ? #ffffff : #000000)
+        : (root.dark
+            ? #1c1e26.mix(root.accent, 0.34)
+            : #ffffff.mix(root.accent, 0.36));
+    out property <color> card-active-border: root.high-contrast
+        ? (root.dark ? #ffe600 : #003399)
+        : (root.dark ? root.accent.with-alpha(0.42) : root.accent.with-alpha(0.34));
+    out property <color> checkbox-ring-border: root.high-contrast
+        ? (root.dark ? #ffffff : #000000)
+        : (root.dark ? #ffffff3d : #18181b33);
+    out property <color> checkbox-ring-hover-border: root.high-contrast
+        ? (root.dark ? #ffe600 : #003399)
+        : (root.dark ? root.accent.with-alpha(0.75) : root.accent.with-alpha(0.68));
+    out property <color> checkbox-ring-hover-bg: root.high-contrast
+        ? (root.dark ? #2b2600 : #dce6ff)
+        : (root.dark ? root.accent.with-alpha(0.14) : root.accent.with-alpha(0.08));
+    out property <color> input-bg: root.high-contrast
+        ? (root.dark ? #000000 : #ffffff)
+        : (root.dark ? #181a22 : #f0f1f4);
+    out property <color> input-bg-focused: root.high-contrast
+        ? (root.dark ? #0a0a0a : #ffffff)
+        : (root.dark ? #1f222c : #ffffff);
+    out property <color> pill-bg: root.high-contrast
+        ? (root.dark ? #0a0a0a : #ffffff)
+        : (root.dark ? #1c1f28 : #f4f5f7);
+    out property <color> pill-hover: root.high-contrast
+        ? (root.dark ? #1c1c1c : #ebebeb)
+        : (root.dark ? #262936 : #e9ebef);
+    out property <color> keycap-bg: root.high-contrast
+        ? (root.dark ? #0a0a0a : #f5f5f5)
+        : (root.dark ? #222530 : #eceef2);
+    out property <color> keycap-border: root.high-contrast
+        ? (root.dark ? #d4d4d4 : #000000)
+        : (root.dark ? #ffffff1e : #18181b1a);
+    out property <color> badge-bg: root.high-contrast
+        ? (root.dark ? #141414 : #f0f0f0)
+        : (root.dark ? #ffffff12 : #18181b0c);
 
     // 边框与分割线
-    out property <color> border-outer: root.dark ? #ffffff1f : #d4d4d8;
-    out property <color> border-subtle: root.dark ? #ffffff14 : #e4e4e7;
-    out property <color> border-strong: root.dark ? #ffffff24 : #d1d5db;
+    out property <color> border-outer: root.high-contrast
+        ? (root.dark ? #ffffff : #000000)
+        : (root.dark ? #ffffff1f : #d4d4d8);
+    out property <color> border-subtle: root.high-contrast
+        ? (root.dark ? #d4d4d4 : #262626)
+        : (root.dark ? #ffffff14 : #e4e4e7);
+    out property <color> border-strong: root.high-contrast
+        ? (root.dark ? #ffffff : #000000)
+        : (root.dark ? #ffffff24 : #d1d5db);
 
     // 现代三态独立滚动条令牌（常态清晰可视 5px -> 悬停加宽 8px 高亮 -> 拖拽扎实反馈，深浅主题自适应）
-    out property <color> scrollbar-track-hover: root.dark ? #ffffff0b : #18181b09;
-    out property <color> scrollbar-thumb: root.dark ? #ffffff3d : #18181b38;
-    out property <color> scrollbar-thumb-hover: root.dark ? #ffffff6b : #18181b5e;
-    out property <color> scrollbar-thumb-active: root.dark ? #ffffff94 : #18181b80;
+    out property <color> scrollbar-track-hover: root.high-contrast
+        ? (root.dark ? #1a1a1a : #ebebeb)
+        : (root.dark ? #ffffff0b : #18181b09);
+    out property <color> scrollbar-thumb: root.high-contrast
+        ? (root.dark ? #d4d4d4 : #262626)
+        : (root.dark ? #ffffff3d : #18181b38);
+    out property <color> scrollbar-thumb-hover: root.high-contrast
+        ? (root.dark ? #ffffff : #000000)
+        : (root.dark ? #ffffff6b : #18181b5e);
+    out property <color> scrollbar-thumb-active: root.high-contrast
+        ? (root.dark ? #ffe600 : #003399)
+        : (root.dark ? #ffffff94 : #18181b80);
 
-    // 文本阶梯（WCAG AA，严格遵守字号 >= 12px、字重 >= 500）
-    out property <color> text-primary: root.dark ? #f4f4f6 : #18181b;
-    out property <color> text-secondary: root.dark ? #a8acb8 : #52525b;
-    out property <color> text-muted: root.dark ? #7e8393 : #71717a;
-    out property <color> text-on-accent: #ffffff;
+    // 文本阶梯（常规 WCAG AA / 高对比度 WCAG AAA >= 7:1，严格遵守字号 >= 12px、字重 >= 500）
+    out property <color> text-primary: root.high-contrast
+        ? (root.dark ? #ffffff : #000000)
+        : (root.dark ? #f4f4f6 : #18181b);
+    out property <color> text-secondary: root.high-contrast
+        ? (root.dark ? #f2f2f2 : #141414)
+        : (root.dark ? #a8acb8 : #52525b);
+    out property <color> text-muted: root.high-contrast
+        ? (root.dark ? #e0e0e0 : #262626)
+        : (root.dark ? #7e8393 : #71717a);
+    out property <color> text-on-accent: root.high-contrast
+        ? (root.dark ? #000000 : #ffffff)
+        : #ffffff;
 
     // 语义色
-    out property <color> danger: root.dark ? #f87171 : #dc2626;
-    out property <color> danger-soft-bg: root.dark ? #f8717122 : #dc262614;
-    out property <color> danger-border: root.dark ? #f8717166 : #dc262655;
-    out property <color> success: root.dark ? #34d399 : #059669;
-    out property <color> warning: root.dark ? #fbbf24 : #d97706;
-    out property <color> warning-soft-bg: root.dark ? #fbbf2420 : #d9770614;
+    out property <color> danger: root.high-contrast
+        ? (root.dark ? #ff7a7a : #990000)
+        : (root.dark ? #f87171 : #dc2626);
+    out property <color> danger-soft-bg: root.high-contrast
+        ? (root.dark ? #260000 : #ffebeb)
+        : (root.dark ? #f8717122 : #dc262614);
+    out property <color> danger-border: root.high-contrast
+        ? (root.dark ? #ff7a7a : #990000)
+        : (root.dark ? #f8717166 : #dc262655);
+    out property <color> success: root.high-contrast
+        ? (root.dark ? #3ff23f : #005a2b)
+        : (root.dark ? #34d399 : #059669);
+    out property <color> warning: root.high-contrast
+        ? (root.dark ? #ffe600 : #7a3b00)
+        : (root.dark ? #fbbf24 : #d97706);
+    out property <color> warning-soft-bg: root.high-contrast
+        ? (root.dark ? #2b2600 : #fff4cc)
+        : (root.dark ? #fbbf2420 : #d9770614);
 
     // 悬浮菜单与阴影
-    out property <color> menu-bg: root.dark ? #1f222c : #ffffff;
-    out property <color> menu-shadow: root.dark ? #00000088 : #18181b24;
-    out property <color> scrim: root.dark ? #00000044 : #18181b14;
+    out property <color> menu-bg: root.high-contrast
+        ? (root.dark ? #000000 : #ffffff)
+        : (root.dark ? #1f222c : #ffffff);
+    out property <color> menu-shadow: root.high-contrast
+        ? (root.dark ? #000000cc : #00000044)
+        : (root.dark ? #00000088 : #18181b24);
+    out property <color> scrim: root.high-contrast
+        ? (root.dark ? #000000cc : #00000088)
+        : (root.dark ? #00000044 : #18181b14);
 }
 
 export global I18nStrings {

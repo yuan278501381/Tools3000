@@ -14,6 +14,7 @@
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DWriteLayoutUtils.h"
 #include "core/utils/ThemeUtils.h"
+#include "core/utils/VirtualDesktopController.h"
 #include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 
@@ -661,6 +662,9 @@ bool OcrResultWindow::ensureSurface(int width, int height) {
 
 void OcrResultWindow::updatePlacement(bool isModeSwitch) {
     if (!m_hwnd || m_updatingPlacement) return;
+    if (!isModeSwitch) {
+        tools3000::core::VirtualDesktopController::ensureWindowOnCurrentVirtualDesktop(m_hwnd);
+    }
     tools3000::core::ScopedFlagGuard placementGuard(m_updatingPlacement);
 
     const bool visibleNow = (IsWindowVisible(m_hwnd) != FALSE);
@@ -1333,6 +1337,7 @@ void OcrResultWindow::showResult(const std::string& text, const RECT* anchorRect
     if (!alreadyVisible || hasAnchor) {
         updatePlacement();
     } else {
+        tools3000::core::VirtualDesktopController::ensureWindowOnCurrentVirtualDesktop(m_hwnd);
         rebuildTextLayout();
     }
     syncImeState(true);
