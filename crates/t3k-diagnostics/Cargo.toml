@@ -1,0 +1,29 @@
+[package]
+name = "t3k-diagnostics"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 10 维本地隐私脱敏引擎（四段版本号精准豁免）、SHA-256 PoW、纯 Rust ZIP 诊断打包与反馈追踪仓"
+
+[lib]
+name = "t3k_diagnostics"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-config = { path = "../t3k-config" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+hex = "0.4.3"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+crc32fast = "1.5.6"
+regex = "1.13.2"
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+] }

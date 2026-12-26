@@ -1,0 +1,478 @@
+//! `TranslateService` 门面与 `t3k-extension-sdk::FeatureModule` 接入实现（注册 `translate.*` 与 `todo.ai*` RPC）。
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use t3k_config::ConfigStore;
+use t3k_extension_sdk::{
+    ActivationPolicy, CompatDimension, ConfigSectionSpec, FaultDomain, FeatureModule,
+    ModuleDescriptor, RpcError, RpcRegistrationError, RpcRouter,
+};
+use t3k_logging::t3k_info;
+
+use crate::constants::TRANSLATE_MODULE_ID;
+use crate::llm_client::{
+    LlmCompletionExecutor, OfflineLlmExecutor, parse_structured_regions_response,
+    parse_todo_ai_breakdown_response, parse_todo_ai_parse_response, select_best_llm_profile,
+};
+use crate::policy::{
+    SingleEngineExecutor, SingleEngineTranslateResult, execute_multi_engine_parallel,
+    resolve_multi_engine_effective_target_language,
+};
+use crate::profiles::{
+    TranslationSettings, load_settings_from_store, mask_api_key_for_ui,
+    merge_profiles_from_ui_json, save_settings_to_store, serialize_profiles_for_ui_json,
+};
+
+struct OfflineSingleEngineExecutor;
+
+impl SingleEngineExecutor for OfflineSingleEngineExecutor {
+    fn translate_single(
+        &self,
+        engine_id: &str,
+        _text: &str,
+        _source_lang: &str,
+        _target_lang: &str,
+        _settings: &TranslationSettings,
+    ) -> SingleEngineTranslateResult {
+        SingleEngineTranslateResult {
+            provider_id: engine_id.to_string(),
+            display_name: engine_id.to_string(),
+            success: false,
+            error_code: "transport_not_attached".to_string(),
+            error_detail: "On-demand network transport is not attached".to_string(),
+            ..Default::default()
+        }
+    }
+}
+
+/// 翻译与通用大模型领域门面服务（严格按需联网，零后台静默流量）。
+pub struct TranslateService {
+    config: Arc<ConfigStore>,
+    engine_executor: Mutex<Arc<dyn SingleEngineExecutor>>,
+    llm_executor: Mutex<Arc<dyn LlmCompletionExecutor>>,
+}
+
+impl TranslateService {
+    pub fn new(config: Arc<ConfigStore>) -> Self {
+        Self {
+            config,
+            engine_executor: Mutex::new(Arc::new(OfflineSingleEngineExecutor)),
+            llm_executor: Mutex::new(Arc::new(OfflineLlmExecutor)),
+        }
+    }
+
+    pub fn set_engine_executor(&self, exec: Arc<dyn SingleEngineExecutor>) {
+        let mut g = match self.engine_executor.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *g = exec;
+    }
+
+    pub fn set_llm_executor(&self, exec: Arc<dyn LlmCompletionExecutor>) {
+        let mut g = match self.llm_executor.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *g = exec;
+    }
+
+    pub fn load_settings(&self) -> TranslationSettings {
+        load_settings_from_store(&self.config)
+    }
+
+    pub fn save_settings(&self, settings: &TranslationSettings) -> Result<bool, String> {
+        save_settings_to_store(&self.config, settings)
+    }
+
+    /// 序列化脱敏设置供前端消费（严禁输出明文密钥或 DPAPI 密文）。
+    pub fn get_ui_settings_json(&self) -> Value {
+        let s = self.load_settings();
+        json!({
+            "provider": s.provider,
+            "freePrimary": s.free_primary,
+            "targetLang": s.target_lang,
+            "secondaryTargetLang": s.secondary_target_lang,
+            "openaiBaseUrl": s.openai_base_url,
+            "openaiModel": s.openai_model,
+            "hasOpenaiApiKey": !s.openai_api_key.is_empty(),
+            "openaiApiKeyMasked": mask_api_key_for_ui(&s.openai_api_key),
+            "deeplBaseUrl": s.deepl_base_url,
+            "hasDeeplApiKey": !s.deepl_api_key.is_empty(),
+            "deeplApiKeyMasked": mask_api_key_for_ui(&s.deepl_api_key),
+            "claudeBaseUrl": s.claude_base_url,
+            "claudeModel": s.claude_model,
+            "hasClaudeApiKey": !s.claude_api_key.is_empty(),
+            "claudeApiKeyMasked": mask_api_key_for_ui(&s.claude_api_key),
+            "promptPreset": s.prompt_preset,
+            "customSystemPrompt": s.custom_system_prompt,
+            "glossaryText": s.glossary_text,
+            "compareEngines": s.compare_engines,
+            "activeProfileId": s.active_profile_id,
+            "profiles": serialize_profiles_for_ui_json(&s.profiles),
+            "timeoutMs": s.timeout_ms,
+        })
+    }
+
+    pub fn update_settings_from_ui_json(&self, params: &Value) -> Result<Value, String> {
+        let mut next = self.load_settings();
+        if let Some(obj) = params.as_object() {
+            if let Some(v) = obj.get("provider").and_then(Value::as_str) {
+                next.provider = v.to_string();
+            }
+            if let Some(v) = obj.get("freePrimary").and_then(Value::as_str) {
+                next.free_primary = v.to_string();
+            }
+            if let Some(v) = obj.get("targetLang").and_then(Value::as_str) {
+                next.target_lang = v.to_string();
+            }
+            if let Some(v) = obj.get("secondaryTargetLang").and_then(Value::as_str) {
+                next.secondary_target_lang = v.to_string();
+            }
+            if let Some(v) = obj.get("promptPreset").and_then(Value::as_str) {
+                next.prompt_preset = v.to_string();
+            }
+            if let Some(v) = obj.get("customSystemPrompt").and_then(Value::as_str) {
+                next.custom_system_prompt = v.to_string();
+            }
+            if let Some(v) = obj.get("glossaryText").and_then(Value::as_str) {
+                next.glossary_text = v.to_string();
+            }
+            if let Some(v) = obj.get("activeProfileId").and_then(Value::as_str) {
+                next.active_profile_id = v.trim().to_string();
+            }
+            if let Some(arr) = obj.get("compareEngines").and_then(Value::as_array) {
+                next.compare_engines = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
+            }
+            if let Some(profiles_val) = obj.get("profiles") {
+                next.profiles = merge_profiles_from_ui_json(profiles_val, &next.profiles)?;
+            }
+            if let Some(v) = obj.get("timeoutMs").and_then(Value::as_i64) {
+                next.timeout_ms = v as i32;
+            }
+        }
+        self.save_settings(&next)?;
+        Ok(self.get_ui_settings_json())
+    }
+}
+
+/// OCP `FeatureModule` 实现（默认惰性激活 `LazyOnCommand`）。
+pub struct TranslateFeatureModule {
+    service: Arc<TranslateService>,
+}
+
+impl TranslateFeatureModule {
+    pub fn new(service: Arc<TranslateService>) -> Self {
+        Self { service }
+    }
+
+    pub fn service(&self) -> &Arc<TranslateService> {
+        &self.service
+    }
+}
+
+impl FeatureModule for TranslateFeatureModule {
+    fn descriptor(&self) -> ModuleDescriptor {
+        ModuleDescriptor {
+            id: TRANSLATE_MODULE_ID.to_string(),
+            i18n_namespace: "translate".to_string(),
+            fault_domain: FaultDomain::CoreHost,
+            activation_policy: ActivationPolicy::LazyOnCommand,
+            hotkeys: Vec::new(),
+            config_sections: vec![ConfigSectionSpec {
+                section_pointer: "/translate".to_string(),
+                schema_version: 2,
+                defaults: json!({
+                    "provider": "openai_compatible",
+                    "freePrimary": "edge",
+                    "targetLang": "auto",
+                    "secondaryTargetLang": "en",
+                    "promptPreset": "accurate",
+                }),
+            }],
+            compat_dimensions: vec![
+                CompatDimension::EnterpriseProxyAndWinHttpCerts,
+                CompatDimension::I18n16LocalesAndRtl,
+            ],
+        }
+    }
+
+    fn register_rpc(&self, router: &mut RpcRouter) -> Result<(), RpcRegistrationError> {
+        let owner = TRANSLATE_MODULE_ID;
+
+        let svc = Arc::clone(&self.service);
+        router.register_fn(owner, "translate.getSettings", move |_req| {
+            Ok(svc.get_ui_settings_json())
+        })?;
+
+        let svc = Arc::clone(&self.service);
+        router.register_fn(owner, "translate.updateSettings", move |req| {
+            svc.update_settings_from_ui_json(&req.payload)
+                .map_err(|e| RpcError::new("UPDATE_SETTINGS_FAILED", e))
+        })?;
+
+        let svc = Arc::clone(&self.service);
+        router.register_fn(owner, "translate.multiTranslate", move |req| {
+            let text = req
+                .payload
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if text.trim().is_empty() {
+                return Err(RpcError::new("EMPTY_INPUT", "text must not be empty"));
+            }
+            let engine_ids: Vec<String> = req
+                .payload
+                .get("engines")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let src = req
+                .payload
+                .get("sourceLang")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            let dst = req
+                .payload
+                .get("targetLang")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            let ui_lang = req
+                .payload
+                .get("uiLanguage")
+                .and_then(Value::as_str)
+                .unwrap_or("zh-CN");
+
+            let settings = svc.load_settings();
+            let exec = match svc.engine_executor.lock() {
+                Ok(g) => Arc::clone(&g),
+                Err(p) => Arc::clone(&p.into_inner()),
+            };
+            let res = execute_multi_engine_parallel(
+                text,
+                &engine_ids,
+                src,
+                dst,
+                ui_lang,
+                &settings,
+                exec.as_ref(),
+            );
+            serde_json::to_value(res).map_err(|e| RpcError::new("SERIALIZE_ERROR", e.to_string()))
+        })?;
+
+        let svc = Arc::clone(&self.service);
+        router.register_fn(owner, "translate.resolveTargetLang", move |req| {
+            let text = req
+                .payload
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let src = req
+                .payload
+                .get("sourceLang")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            let dst = req
+                .payload
+                .get("targetLang")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            let ui_lang = req
+                .payload
+                .get("uiLanguage")
+                .and_then(Value::as_str)
+                .unwrap_or("zh-CN");
+            let settings = svc.load_settings();
+            let resolved = resolve_multi_engine_effective_target_language(
+                &[text.to_string()],
+                src,
+                dst,
+                &settings.target_lang,
+                &settings.secondary_target_lang,
+                ui_lang,
+            );
+            Ok(json!({ "effectiveTargetLang": resolved }))
+        })?;
+
+        router.register_fn(owner, "translate.parseVlmOcr", |req| {
+            let raw = req
+                .payload
+                .get("rawResponse")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let width = req
+                .payload
+                .get("imageWidth")
+                .and_then(Value::as_i64)
+                .unwrap_or(1000) as i32;
+            let height = req
+                .payload
+                .get("imageHeight")
+                .and_then(Value::as_i64)
+                .unwrap_or(1000) as i32;
+            let parsed = parse_structured_regions_response(raw, width, height);
+            serde_json::to_value(parsed)
+                .map_err(|e| RpcError::new("SERIALIZE_ERROR", e.to_string()))
+        })?;
+
+        // ── todo.ai* RPC 路由 ────────────────────────────────────────────────
+        let svc = Arc::clone(&self.service);
+        router.register_fn(owner, "todo.aiStatus", move |_req| {
+            let settings = svc.load_settings();
+            let spec = select_best_llm_profile(&settings);
+            Ok(json!({
+                "success": true,
+                "available": spec.available,
+                "providerName": spec.display_name,
+                "model": spec.model,
+                "unavailableReason": spec.unavailable_reason,
+            }))
+        })?;
+
+        let svc = Arc::clone(&self.service);
+        router.register_fn(owner, "todo.aiParse", move |req| {
+            let text = req
+                .payload
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if text.is_empty() {
+                return Err(RpcError::new("EMPTY_INPUT", "Input text cannot be empty"));
+            }
+            let language = req
+                .payload
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or("zh");
+            let today = req
+                .payload
+                .get("today")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+
+            let settings = svc.load_settings();
+            let spec = select_best_llm_profile(&settings);
+            let exec = match svc.llm_executor.lock() {
+                Ok(g) => Arc::clone(&g),
+                Err(p) => Arc::clone(&p.into_inner()),
+            };
+            let system_prompt = format!(
+                "You are a precision task planner for a desktop To Do app. Respond with STRICT JSON ONLY using schema {{\"tasks\":[...]}}. Preserve language ({language})."
+            );
+            let user_prompt = format!("Current date: {today}\nUser input:\n{text}");
+            let llm = exec.complete(&spec, &system_prompt, &user_prompt);
+            if !llm.success {
+                return Ok(json!({
+                    "success": false,
+                    "errorCode": llm.error_code,
+                    "error": llm.error_message,
+                    "providerName": llm.provider_name,
+                    "model": llm.model_used,
+                    "elapsedMs": llm.elapsed_ms,
+                }));
+            }
+            match parse_todo_ai_parse_response(&llm.raw_text) {
+                Ok(drafts) => Ok(json!({
+                    "success": true,
+                    "tasks": drafts,
+                    "providerName": llm.provider_name,
+                    "model": llm.model_used,
+                    "elapsedMs": llm.elapsed_ms,
+                })),
+                Err(err) => Ok(json!({
+                    "success": false,
+                    "errorCode": "PARSE_FAILED",
+                    "error": err,
+                    "providerName": llm.provider_name,
+                    "model": llm.model_used,
+                    "elapsedMs": llm.elapsed_ms,
+                })),
+            }
+        })?;
+
+        let svc = Arc::clone(&self.service);
+        router.register_fn(owner, "todo.aiBreakdown", move |req| {
+            let title = req
+                .payload
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if title.is_empty() {
+                return Err(RpcError::new("EMPTY_INPUT", "Task title cannot be empty"));
+            }
+            let note = req
+                .payload
+                .get("note")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            let language = req
+                .payload
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or("zh");
+
+            let settings = svc.load_settings();
+            let spec = select_best_llm_profile(&settings);
+            let exec = match svc.llm_executor.lock() {
+                Ok(g) => Arc::clone(&g),
+                Err(p) => Arc::clone(&p.into_inner()),
+            };
+            let system_prompt = format!(
+                "You are a precision execution planner. Respond with STRICT JSON ONLY: {{\"steps\":[...]}}. Language: {language}."
+            );
+            let user_prompt = if note.is_empty() {
+                format!("Task: {title}")
+            } else {
+                format!("Task: {title}\nNote: {note}")
+            };
+            let llm = exec.complete(&spec, &system_prompt, &user_prompt);
+            if !llm.success {
+                return Ok(json!({
+                    "success": false,
+                    "errorCode": llm.error_code,
+                    "error": llm.error_message,
+                    "providerName": llm.provider_name,
+                    "model": llm.model_used,
+                    "elapsedMs": llm.elapsed_ms,
+                }));
+            }
+            match parse_todo_ai_breakdown_response(&llm.raw_text) {
+                Ok(steps) => Ok(json!({
+                    "success": true,
+                    "steps": steps,
+                    "providerName": llm.provider_name,
+                    "model": llm.model_used,
+                    "elapsedMs": llm.elapsed_ms,
+                })),
+                Err(err) => Ok(json!({
+                    "success": false,
+                    "errorCode": "PARSE_FAILED",
+                    "error": err,
+                    "providerName": llm.provider_name,
+                    "model": llm.model_used,
+                    "elapsedMs": llm.elapsed_ms,
+                })),
+            }
+        })?;
+
+        Ok(())
+    }
+
+    fn on_activate(&self) -> Result<(), String> {
+        t3k_info!("[INFO] t3k-translate 模块已按需惰性激活");
+        Ok(())
+    }
+}
