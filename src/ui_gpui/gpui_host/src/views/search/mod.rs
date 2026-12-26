@@ -118,12 +118,14 @@ pub(in self) use query_pipeline::{
     notify_search_window_shown_only, parse_hit_from_json, parse_pinned_searches_from_value,
     request_search_service_warmup, should_defer_initial_empty_search,
     should_warmup_service_on_window_show, is_service_standby_state,
-    resolve_default_launch_scope, resolved_pinned_search_category,
+    resolve_default_launch_scope,
     should_apply_default_launch_scope, should_show_prefs_first_run_hint,
     sort_hits, strip_leading_category_prefix, tokenize_quote_aware,
     LiveWatchRefreshGuard, ResolvedDefaultLaunchScope, SettingsFetchSingleflight,
     DEFAULT_LAUNCH_CATEGORY_IDS,
 };
+#[cfg(test)]
+use query_guards::resolved_pinned_search_category;
 
 pub(in self) use search_column_modals::{ColumnManagerModalState, PropertyPickerModalState};
 pub(in self) use search_overlays::{

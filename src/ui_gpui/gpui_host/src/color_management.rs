@@ -113,12 +113,11 @@ pub fn invalidate_all_display_caches() -> bool {
 
 /// 清空全部显示器色彩缓存并立刻针对指定窗口所在显示器重同步（空句柄安全回退至主显示器）
 pub fn invalidate_and_resync_hwnd(hwnd: HWND) -> bool {
-    clear_display_caches_and_bump_revision();
     if hwnd.0.is_null() {
-        let _ = sync_to_primary_monitor();
-    } else {
-        let _ = sync_to_hwnd(hwnd);
+        return invalidate_all_display_caches();
     }
+    clear_display_caches_and_bump_revision();
+    let _ = sync_to_hwnd(hwnd);
     true
 }
 
