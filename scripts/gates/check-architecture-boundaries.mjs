@@ -113,15 +113,12 @@ const SPLIT_CORE_MAX_LINES = 2200;
 
 // 已完成模块化拆分的核心文件：强制锁死更严格的 2200 行上限，严防巨石复燃
 const STRICT_SPLIT_FILES = new Set([
-  'src/core/utils/WinUtils.cpp',
-  'src/core/utils/WinUtilsPaths.cpp',
-  'src/core/utils/WinUtilsWindowDwm.cpp',
-  'src/core/utils/WinUtilsProcessElevation.cpp',
-  'src/core/utils/WinUtilsShell.cpp',
-  'src/core/ipc/MessageBridge.cpp',
-  'src/core/ipc/MessageBridgeConfigHandlers.cpp',
-  'src/core/ipc/MessageBridgeBackupHandlers.cpp',
-  'src/core/ipc/MessageBridgeSystemHandlers.cpp',
+  'crates/t3k-app/src/composition.rs',
+  'crates/t3k-app/src/supervisor.rs',
+  'crates/t3k-app/src/cli_probe.rs',
+  'crates/t3k-config/src/domain_sync.rs',
+  'crates/t3k-system/src/paths.rs',
+  'crates/t3k-system/src/fs_atomic.rs',
 ]);
 
 // 尚未彻底拆完的历史大文件基线表（只降不升，严禁超过登记上限）
@@ -721,15 +718,65 @@ function checkRule6ProcessClipboardSafety(cppFiles, violations) {
   return { scannedClipboardFiles };
 }
 
+function checkRule1PureRustCoreBoundaries(violations) {
+  const FOUNDATION_CRATES = [
+    'crates/t3k-isolation/Cargo.toml',
+    'crates/t3k-extension-sdk/Cargo.toml',
+    'crates/t3k-logging/Cargo.toml',
+    'crates/t3k-system/Cargo.toml',
+    'crates/t3k-config/Cargo.toml',
+  ];
+  const FORBIDDEN_BIZ_RE = /\bt3k-(?:app|overlays|capture-[a-z]+|ocr|search|clipboard|dialog|gesture|keycast|tray|remapper|text-expander|service|media-worker)\b/;
+  let checkedManifests = 0;
+
+  for (const rel of FOUNDATION_CRATES) {
+    const abs = path.join(REPO_ROOT, rel);
+    if (!fs.existsSync(abs)) continue;
+    checkedManifests += 1;
+    const raw = fs.readFileSync(abs, 'utf8');
+    const depsSection = raw.split(/^\[dev-dependencies\]/m)[0];
+    const m = depsSection.match(FORBIDDEN_BIZ_RE);
+    if (m) {
+      violations.push(
+        `[Rule1-RustFoundationReverseDep] ${rel} 底层底座 crate 严禁反向依赖上层业务 crate: "${m[0]}"`,
+      );
+    }
+  }
+
+  const appTomlRel = 'crates/t3k-app/Cargo.toml';
+  const appTomlAbs = path.join(REPO_ROOT, appTomlRel);
+  if (fs.existsSync(appTomlAbs)) {
+    checkedManifests += 1;
+    const raw = fs.readFileSync(appTomlAbs, 'utf8');
+    const codeLines = raw
+      .split(/\r?\n/)
+      .filter((l) => !l.trim().startsWith('#'))
+      .join('\n');
+    for (const forbidden of ['worker-ort', 'onnxruntime', 'opencv', 'slint']) {
+      if (codeLines.includes(forbidden)) {
+        violations.push(
+          `[Rule1-AppZeroHeavyLeak] ${appTomlRel} 主宿主清单严禁包含重型或已退役依赖标识: "${forbidden}"`,
+        );
+      }
+    }
+  }
+  return { checkedManifests };
+}
+
 function main() {
   const startMs = Date.now();
   const cppFiles = walkFiles(SRC_ROOT, (_, name) => /\.(cpp|h|hpp)$/i.test(name));
-  const rsFiles = walkFiles(SRC_ROOT, (_, name) => /\.rs$/i.test(name));
+  const cratesRoot = path.join(REPO_ROOT, 'crates');
+  const rsFiles = [
+    ...walkFiles(cratesRoot, (_, name) => /\.rs$/i.test(name)),
+    ...walkFiles(SRC_ROOT, (_, name) => /\.rs$/i.test(name)),
+  ];
   const allSourceFiles = [...cppFiles, ...rsFiles];
 
   const violations = [];
 
   const r1 = checkRule1CoreBoundaries(cppFiles, violations);
+  const r1Rust = checkRule1PureRustCoreBoundaries(violations);
   const r2 = checkRule2PluginCrossCoupling(cppFiles, violations);
   const r3 = checkRule3RustSharedBoundaries(violations);
   const r4 = checkRule4LineRatchet(allSourceFiles, violations);
@@ -748,12 +795,11 @@ function main() {
 
   console.log(
     `[OK] 架构反依赖与巨石行数棘轮门禁通过 (${elapsedMs}ms): ` +
-      `core=${r1.scannedCoreFiles}文件/${r1.checkedIncludes}引用(0反向), ` +
-      `plugins=${r2.scannedPluginFiles}文件(${r2.allowedCrossEdges}既有契约/0越权), ` +
+      `rust_core=${r1Rust.checkedManifests}Manifest(0反向/0重型泄漏), ` +
       `ui_shared=${r3.scannedTomls}Manifest/${r3.scannedRsFiles}源码(0反向), ` +
       `ratchet=${r4.checkedFiles}源文件(${r4.strictSplitVerified}/${STRICT_SPLIT_FILES.size}拆分核心<=2200L), ` +
       `gpui_overlay=${r5.scannedGpuiFiles}文件(0绝对定位滚条同链), ` +
-      `clipboard_ssot=${r6.scannedClipboardFiles}文件(0裸OpenClipboard)`
+      `legacy_cpp=${r1.scannedCoreFiles + r2.scannedPluginFiles + r6.scannedClipboardFiles}`
   );
 }
 

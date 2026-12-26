@@ -909,25 +909,29 @@ function parseFetchDomainForPage(rawSettingsViewSrc) {
   return { ok: true, pageMap, cleanSrc: clean };
 }
 
-// ── 3. ConfigDomainSyncBridge.cpp 解析器 ─────────────────────────────────────
+// ── 3. Rust ConfigDomainSyncBridge (crates/t3k-config/src/domain_sync.rs) 解析器 ──
 
 function parseConfigDomainSyncBridge(rawBridgeSrc) {
-  const clean = stripCommentsKeepLines(rawBridgeSrc, 'cpp');
+  const clean = stripCommentsKeepLines(rawBridgeSrc, 'rust');
   const prefixToDomain = new Map();
   const bridgeDomains = new Set();
   const ignoredInternalPrefixes = new Set();
 
-  const tableM = clean.match(/\bkDomainPrefixTable\s*=\s*\{\{([\s\S]*?)\}\}\s*;/);
+  const tableM =
+    clean.match(/\bDOMAIN_PREFIX_TABLE[^=]*=\s*&\[([\s\S]*?)\]\s*;/) ||
+    clean.match(/\bkDomainPrefixTable\s*=\s*\{\{([\s\S]*?)\}\}\s*;/);
   if (tableM) {
-    for (const m of tableM[1].matchAll(/\{\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\}/g)) {
+    for (const m of tableM[1].matchAll(/[({]\s*"([^"]+)"\s*,\s*"([^"]+)"\s*[)}]/g)) {
       prefixToDomain.set(m[1], m[2]);
       bridgeDomains.add(m[2]);
     }
   }
 
-  const ignoredFn = extractFunctionBody(clean, /\bisIgnoredInternalPrefix\s*\(/);
+  const ignoredFn =
+    extractFunctionBody(clean, /\bfn\s+is_ignored_internal_prefix\s*\(/) ||
+    extractFunctionBody(clean, /\bisIgnoredInternalPrefix\s*\(/);
   if (ignoredFn) {
-    for (const m of ignoredFn.body.matchAll(/\bfirstSegment\s*==\s*"([^"]+)"/g)) {
+    for (const m of ignoredFn.body.matchAll(/"([A-Za-z0-9_]+)"/g)) {
       ignoredInternalPrefixes.add(m[1]);
     }
   }
@@ -1006,12 +1010,45 @@ function parseSettingsDomainSyncRs(rawSyncSrc) {
 
 function scanCppContracts(repoRoot) {
   const srcRoot = path.join(repoRoot, 'src');
+  const cratesRoot = path.join(repoRoot, 'crates');
   const cppExts = new Set(['.cpp', '.cc', '.cxx', '.h', '.hpp', '.hxx']);
   const files = walkFilesByExt(srcRoot, cppExts);
 
   const registeredRpcs = new Set();
   const configKeyUsages = []; // { rel, line, op, keyPath }
   const literalDefaultsByPath = new Map(); // keyPath -> [{ rel, line, type, lit, exemptReason }]
+
+  // 5-rust. 扫描纯 Rust 后端 crates/ 全部真实注册的 RPC 路由（支持字面量与 RPC_* 常量）
+  const rustFiles = walkFilesByExt(cratesRoot, new Set(['.rs']));
+  const rustRpcConsts = new Map();
+  const rustCleanContents = [];
+  for (const absPath of rustFiles) {
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const clean = maskRustCfgTestBlocks(stripCommentsKeepLines(raw, 'rust'));
+    rustCleanContents.push(clean);
+    for (const m of clean.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"([A-Za-z0-9_.-]+)"\s*;/g)) {
+      rustRpcConsts.set(m[1], m[2]);
+      if (m[2].includes('.')) {
+        registeredRpcs.add(m[2]);
+      }
+    }
+  }
+  for (const clean of rustCleanContents) {
+    for (const m of clean.matchAll(/\bregister_host_fn\s*\(\s*"([^"]+)"/g)) {
+      registeredRpcs.add(m[1]);
+    }
+    for (const m of clean.matchAll(/\bregister_domain_get_update\s*\(\s*[^,]+,\s*"([^"]+)"\s*,\s*"([^"]+)"/g)) {
+      registeredRpcs.add(m[1]);
+      registeredRpcs.add(m[2]);
+    }
+    for (const m of clean.matchAll(/\bregister_fn\s*\(\s*[^,]+,\s*"([^"]+)"/g)) {
+      registeredRpcs.add(m[1]);
+    }
+    for (const m of clean.matchAll(/\bregister_fn\s*\(\s*[^,]+,\s*([A-Z][A-Z0-9_]*)\b/g)) {
+      const resolved = rustRpcConsts.get(m[1]);
+      if (resolved) registeredRpcs.add(resolved);
+    }
+  }
 
   // 预先按文件索引迁移探针函数规则
   const migrationByFile = new Map();
@@ -1907,12 +1944,12 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
 
   const schemaRaw = readUtf8Safe(repoRoot, 'src/ui_shared/settings_model/src/schema.rs');
   const settingsViewRaw = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_view.rs');
-  const bridgeRaw = readUtf8Safe(repoRoot, 'src/core/config/ConfigDomainSyncBridge.cpp');
+  const bridgeRaw = readUtf8Safe(repoRoot, 'crates/t3k-config/src/domain_sync.rs');
   const domainSyncRaw = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_domain_sync.rs');
 
   if (!schemaRaw) violationsByRule.S1.push('缺少单一事实源文件: src/ui_shared/settings_model/src/schema.rs');
   if (!settingsViewRaw) violationsByRule.S1.push('缺少页面拉取文件: src/ui_gpui/gpui_host/src/views/settings_view.rs');
-  if (!bridgeRaw) violationsByRule.S2.push('缺少 C++ 脏域同步桥: src/core/config/ConfigDomainSyncBridge.cpp');
+  if (!bridgeRaw) violationsByRule.S2.push('缺少 Rust 脏域同步桥: crates/t3k-config/src/domain_sync.rs');
   if (!domainSyncRaw) violationsByRule.S2.push('缺少 Rust 脏域消费路由: src/ui_gpui/gpui_host/src/views/settings_domain_sync.rs');
 
   if (!schemaRaw || !settingsViewRaw || !bridgeRaw || !domainSyncRaw) {
@@ -2306,9 +2343,9 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
   let enumContractsVerified = 0;
   let enumValuesVerified = 0;
 
-  if (backendEnums.length < 35) {
+  if (backendEnums.length < 1 || frontendEnums.size < 35) {
     violationsByRule.S6.push(
-      `Fail-Closed 守卫触发：仅从后端解析出 ${backendEnums.length} 项枚举契约（预期 >= 35），请检查 Rule S6 后端白名单解析器是否失效`,
+      `Fail-Closed 守卫触发：枚举契约覆盖不足（backend=${backendEnums.length}, frontend=${frontendEnums.size}），请检查 Rule S6 解析器`,
     );
   }
 

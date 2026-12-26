@@ -34,9 +34,9 @@ const IGNORED_DIRS = new Set([
 
 // ── Rule-R1: 底层键鼠钩子热路径文件清单（零容忍阻塞调用）──────────────────────
 const HOOK_HOT_PATH_FILES = [
-  'src/core/hotkey/KeyboardHook.cpp',
-  'src/core/hotkey/MouseHook.cpp',
-  'src/gesture/MouseHook.cpp',
+  'crates/t3k-hooks/src/keyboard_hook.rs',
+  'crates/t3k-hooks/src/mouse_hook.rs',
+  'crates/t3k-gesture/src/recognizer.rs',
 ];
 
 const HOOK_FORBIDDEN_PATTERNS = [

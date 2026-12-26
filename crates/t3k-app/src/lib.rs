@@ -15,6 +15,7 @@ pub mod cli_probe;
 pub mod composition;
 pub mod constants;
 pub mod message_loop;
+pub mod settings_compat_rpc;
 pub mod shutdown;
 pub mod single_instance;
 pub mod supervisor;

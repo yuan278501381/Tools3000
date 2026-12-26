@@ -245,6 +245,9 @@ impl HostCompositionRoot {
         // 2. 注册 10 组宿主核心 RPC 路由（严格校验与全部业务模块 0 冲突）
         root.register_host_core_rpc_routes()?;
 
+        // 3. 注册全部 39 条 GPUI 设置中心协议闭环兼容路由
+        crate::settings_compat_rpc::register_settings_compat_routes(&root)?;
+
         Ok(root)
     }
 
@@ -443,7 +446,7 @@ impl HostCompositionRoot {
         Ok(())
     }
 
-    fn register_host_fn<F>(&self, method: &str, func: F) -> Result<(), String>
+    pub(crate) fn register_host_fn<F>(&self, method: &str, func: F) -> Result<(), String>
     where
         F: Fn(&RpcRequest) -> Result<Value, RpcError> + Send + Sync + 'static,
     {
@@ -837,6 +840,10 @@ impl HostCompositionRoot {
 
     pub fn hotkeys(&self) -> Arc<HotkeyManager> {
         Arc::clone(&self.hotkeys)
+    }
+
+    pub fn stats(&self) -> Arc<AtomicInputStats> {
+        Arc::clone(&self.stats)
     }
 
     pub fn shutdown(&self) -> Arc<HostShutdownController> {

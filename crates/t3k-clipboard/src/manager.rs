@@ -807,6 +807,75 @@ impl ClipboardModule {
         if let Some(v) = payload.get("promoteOnPaste").and_then(Value::as_bool) {
             cur.promote_on_paste = v;
         }
+        if let Some(v) = payload
+            .get("hidePinnedInOtherCategories")
+            .and_then(Value::as_bool)
+        {
+            cur.hide_pinned_in_other_categories = v;
+        }
+        if let Some(v) = payload.get("hideOnBlur").and_then(Value::as_bool) {
+            cur.hide_on_blur = v;
+        }
+        if let Some(v) = payload.get("hideOnPaste").and_then(Value::as_bool) {
+            cur.hide_on_paste = v;
+        }
+        if let Some(v) = payload.get("hideOnPin").and_then(Value::as_bool) {
+            cur.hide_on_pin = v;
+        }
+        if let Some(v) = payload.get("keepOpenAfterDrag").and_then(Value::as_bool) {
+            cur.keep_open_after_drag = v;
+        }
+        if let Some(v) = payload.get("singleClickPaste").and_then(Value::as_bool) {
+            cur.single_click_paste = v;
+        }
+        if let Some(v) = payload
+            .get("autoFocusSearchOnShow")
+            .and_then(Value::as_bool)
+        {
+            cur.auto_focus_search_on_show = v;
+        }
+        if let Some(v) = payload.get("showPreviewPane").and_then(Value::as_bool) {
+            cur.show_preview_pane = v;
+        }
+        if let Some(v) = payload.get("minimalMode").and_then(Value::as_bool) {
+            cur.minimal_mode = v;
+        }
+        if let Some(v) = payload.get("lockWindowBounds").and_then(Value::as_bool) {
+            cur.lock_window_bounds = v;
+        }
+        if let Some(v) = payload
+            .get("densityScopeHintDismissed")
+            .and_then(Value::as_bool)
+        {
+            cur.density_scope_hint_dismissed = v;
+        }
+        if let Some(v) = payload.get("maxImageMB").and_then(Value::as_u64) {
+            cur.max_image_mb = v as u32;
+        }
+        if let Some(v) = payload.get("windowWidthDip").and_then(Value::as_i64) {
+            cur.window_width_dip = v as i32;
+        }
+        if let Some(v) = payload.get("windowHeightDip").and_then(Value::as_i64) {
+            cur.window_height_dip = v as i32;
+        }
+        if let Some(v) = payload.get("singlePaneWidthDip").and_then(Value::as_i64) {
+            cur.single_pane_width_dip = v as i32;
+        }
+        if let Some(v) = payload.get("splitPaneWidthDip").and_then(Value::as_i64) {
+            cur.split_pane_width_dip = v as i32;
+        }
+        if let Some(v) = payload.get("fixedX").and_then(Value::as_i64) {
+            cur.fixed_x = v as i32;
+        }
+        if let Some(v) = payload.get("fixedY").and_then(Value::as_i64) {
+            cur.fixed_y = v as i32;
+        }
+        if let Some(v) = payload.get("hasFixedAnchor").and_then(Value::as_bool) {
+            cur.has_fixed_anchor = v;
+        }
+        if let Some(v) = payload.get("fixedMonitorDevice").and_then(Value::as_str) {
+            cur.fixed_monitor_device = v.to_string();
+        }
         if let Some(v) = payload.get("listDensity").and_then(Value::as_str) {
             cur.list_density = normalize_list_density(v);
         }

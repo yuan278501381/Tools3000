@@ -956,27 +956,31 @@
             .ancestors()
             .nth(3)
             .expect("repo root");
-        let main_cpp = std::fs::read_to_string(repo_root.join("src/main.cpp")).expect("src/main.cpp");
-        let clip_get_pos = main_cpp.find("\"clipboard.getSettings\"").expect("clipboard.getSettings");
-        let clip_upd_pos = main_cpp.find("\"clipboard.updateSettings\"").expect("clipboard.updateSettings");
-        let clip_upd_end = main_cpp[clip_upd_pos + 32..]
-            .find("registerHostHandler(")
-            .map(|o| clip_upd_pos + 32 + o)
-            .unwrap_or(main_cpp.len());
-        let clip_get_blk = &main_cpp[clip_get_pos..clip_upd_pos];
-        let clip_upd_blk = &main_cpp[clip_upd_pos..clip_upd_end];
+        let clip_mgr_rs = std::fs::read_to_string(repo_root.join("crates/t3k-clipboard/src/manager.rs"))
+            .expect("crates/t3k-clipboard/src/manager.rs");
+        assert!(
+            clip_mgr_rs.contains("\"clipboard.getSettings\""),
+            "t3k-clipboard missing clipboard.getSettings RPC"
+        );
+        assert!(
+            clip_mgr_rs.contains("\"clipboard.updateSettings\""),
+            "t3k-clipboard missing clipboard.updateSettings RPC"
+        );
+        let patch_pos = clip_mgr_rs
+            .find("fn apply_settings_patch(")
+            .expect("apply_settings_patch");
+        let patch_end = clip_mgr_rs[patch_pos..]
+            .find("impl FeatureModule for ClipboardModule")
+            .map(|o| patch_pos + o)
+            .unwrap_or(clip_mgr_rs.len());
+        let patch_blk = &clip_mgr_rs[patch_pos..patch_end];
 
         for def in SETTINGS_SCHEMA {
             if def.rpc_method == "clipboard.updateSettings" && !def.field_path.is_empty() {
                 let needle = format!("\"{}\"", def.field_path);
                 assert!(
-                    clip_get_blk.contains(&needle),
-                    "clipboard.getSettings missing schema field {}",
-                    def.field_path
-                );
-                assert!(
-                    clip_upd_blk.contains(&needle),
-                    "clipboard.updateSettings missing schema field {}",
+                    patch_blk.contains(&needle),
+                    "t3k-clipboard apply_settings_patch missing schema field {}",
                     def.field_path
                 );
             }

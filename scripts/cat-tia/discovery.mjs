@@ -232,6 +232,9 @@ function expandDirList(projectRoot, relEntries, extensions = null) {
  * 1. 自发现原生 C++ 领域单元测试套件
  */
 export function discoverCppUnits(projectRoot, { arch = 'x64', config = 'Release' } = {}, caseMap) {
+  if (!fs.existsSync(path.join(projectRoot, 'CMakeLists.txt'))) {
+    return [];
+  }
   const buildDirName = arch === 'x64' ? 'build' : `build-${arch}`;
   const buildDir = path.join(projectRoot, buildDirName);
   ensureCmakeFileApiQuery(buildDir);
@@ -387,19 +390,24 @@ export function discoverCppUnits(projectRoot, { arch = 'x64', config = 'Release'
 }
 
 /**
- * 2. 自发现全部 Rust Crate（递归扫描 src/**\/Cargo.toml，0 硬编码）
+ * 2. 自发现全部 Rust Crate（递归扫描 crates/**\/Cargo.toml 与 src/**\/Cargo.toml，0 硬编码）
  */
 export function discoverRustUnits(projectRoot) {
-  const srcDir = path.join(projectRoot, 'src');
-  if (!fs.existsSync(srcDir)) return [];
+  const roots = [
+    path.join(projectRoot, 'crates'),
+    path.join(projectRoot, 'src'),
+  ].filter((d) => fs.existsSync(d));
+  if (roots.length === 0) return [];
 
   const workspaceRootInputs = [
     path.join(projectRoot, 'Cargo.toml'),
     path.join(projectRoot, 'Cargo.lock'),
+    path.join(projectRoot, 'rust-toolchain.toml'),
     path.join(projectRoot, '.cargo', 'config.toml'),
   ].filter((p) => fs.existsSync(p));
 
-  const cargoTomls = walkFiles(srcDir, { extensions: new Set(['.toml']) })
+  const cargoTomls = roots
+    .flatMap((dir) => walkFiles(dir, { extensions: new Set(['.toml']) }))
     .filter((f) => path.basename(f).toLowerCase() === 'cargo.toml')
     .sort();
 

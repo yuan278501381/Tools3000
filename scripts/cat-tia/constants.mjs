@@ -60,9 +60,8 @@ export const IGNORED_DIR_NAMES = new Set([
  * 任何改动都会触发全量 C++ / 全局保守失效的根配置文件（Fail-Closed 护栏）
  */
 export const GLOBAL_CPP_ROOT_FILES = [
-  'CMakeLists.txt',
-  'vcpkg.json',
-  'src/core/CorePch.h',
+  'Cargo.toml',
+  'rust-toolchain.toml',
   'scripts/cat-tia/constants.mjs',
   'scripts/cat-tia/fingerprint.mjs',
   'scripts/cat-tia/discovery.mjs',
@@ -82,7 +81,7 @@ export const VERSION_ONLY_IGNORED_PATTERNS = [
   /^packaging\/winget\//i,
   /^src\/viewer\/viewer\.(rc|manifest)$/i,
   /^src\/window_kit\/window_kit\.(rc|manifest)$/i,
-  /^src\/clipboard_ui\/clipboard_ui\.rc$/i,
+  /^src\/ui_gpui\/gpui_host\/gpui_host\.(rc|manifest)$/i,
   /^\.agents\//i,
 ];
 
