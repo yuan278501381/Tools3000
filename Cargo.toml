@@ -26,6 +26,7 @@ members = [
     "crates/t3k-text-expander",
     "crates/t3k-remapper",
     "crates/t3k-clipboard",
+    "crates/t3k-ocr",
     "src/cli",
     "src/window_kit",
     "src/viewer",
