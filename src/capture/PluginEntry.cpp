@@ -1816,6 +1816,7 @@ public:
                 {"filenameTemplate", config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}")},
                 {"saveAsFilenameTemplate", tools3000::capture::loadConfiguredSaveAsFilenameTemplate(config)},
                 {"afterSelectionAction", config.get<std::string>("/capture/afterSelectionAction", "toolbar")},
+                {"toolbarAlignment", loadCaptureToolbarAlignmentFromConfig()},
                 {"doubleClickCopyWhileMarking", config.get<bool>("/capture/doubleClickCopyWhileMarking", true)},
                 {"elementDetectGranularity", config.get<std::string>("/capture/elementDetectGranularity", "standard")},
                 {"overlayRenderer", tools3000::capture::multi_monitor_policy::overlayRendererPreferenceToString(
@@ -2175,6 +2176,7 @@ public:
                 if (key == "pinGroupBarMode" && (!value.is_string() || !inSv({"off", "auto_peek", "always"}, value.get_ref<const std::string&>())))
                     return failJson("invalid pinGroupBarMode");
                 if (key == "afterSelectionAction" && (!value.is_string() || !inSv({"toolbar", "copy", "pin", "ocr", "translate"}, value.get_ref<const std::string&>()))) return failJson("invalid afterSelectionAction");
+                if (key == "toolbarAlignment" && (!value.is_string() || !inSv({"left", "center", "right"}, value.get_ref<const std::string&>()))) return failJson("invalid toolbarAlignment");
                 if (key == "elementDetectGranularity" && (!value.is_string() || !inSv({"standard", "fine"}, value.get_ref<const std::string&>()))) return failJson("invalid elementDetectGranularity");
                 if (key == "overlayRenderer" && (!value.is_string() || !inSv({"auto", "dcomp", "software"}, value.get_ref<const std::string&>()))) return failJson("invalid overlayRenderer");
                 if (key == "reannotateClipboardPolicy" && (!value.is_string() || !inSv({"append", "replace_base"}, value.get_ref<const std::string&>()))) return failJson("invalid reannotateClipboardPolicy");
@@ -2199,7 +2201,7 @@ public:
                         "regionHistoryKey", "pinDoubleClickAction", "pinFoldThumbnailMode",
                         "pinZoomAnchorMode", "pinMiddleClickAction", "pinInteractionMode",
                         "pinToolbarTriggerMode", "pinBorderStyle", "pinGroupBarMode",
-                        "afterSelectionAction", "elementDetectGranularity", "overlayRenderer", "reannotateClipboardPolicy", "toolbarOrder", "toolbarHidden"
+                        "afterSelectionAction", "toolbarAlignment", "elementDetectGranularity", "overlayRenderer", "reannotateClipboardPolicy", "toolbarOrder", "toolbarHidden"
                     }, key) &&
                     !isCaptureShortcutKey(key) &&
                     !boolKeys.contains(key))

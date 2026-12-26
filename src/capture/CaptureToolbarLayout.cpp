@@ -1240,8 +1240,11 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
 
     // Same keys drive hit testing and rendering. A cache hit does not copy the registry.
     const bool toolbarConfigMatched = state.toolbarConfigVersion == core::ConfigManager::instance().version();
-    if (!toolbarConfigMatched) {
+    const auto alignment = state.mode == OverlayMode::Screenshot && !isLongImg
+        ? state.toolbarAlignment : CaptureState::ToolbarAlignment::Left;
+    if (!toolbarConfigMatched || state.toolbarLayoutAlignment != alignment) {
         state.hasLockedToolbarAnchor = false;
+        state.toolbarLayoutValid = false;
     }
 
     if (state.toolbarLayoutValid && toolbarConfigMatched && !state.toolbarButtons.empty() &&
@@ -1362,6 +1365,7 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     // 稳态锚定几何计算：严格约束在当前归属物理显示器视口 vp 内，绝不因多屏不等高跌入 L 型虚拟桌面黑洞；
     // 同时以恒定双层预留高度 (reservedTwoTierH) 一次性为选区确定主栏原点与副栏生长方向，
     // 严格遵守「主工具栏点击零位移」铁律！
+    const float selW = selectionRect.right - selectionRect.left;
     const float selH = selectionRect.bottom - selectionRect.top;
     const float gap = 8.0f * scale;
     const float insideMargin = 12.0f * scale;
@@ -1371,7 +1375,10 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     const float spaceAbove = (selectionRect.top - gap) - minViewportY;
 
     const float maxPriX = (std::max)(minViewportX, availRight - priPanelW);
-    float priPanelX = std::clamp(selectionRect.left, minViewportX, maxPriX);
+    const bool alignRight = alignment == CaptureState::ToolbarAlignment::Right;
+    const bool alignCenter = alignment == CaptureState::ToolbarAlignment::Center;
+    const float anchor = alignRight ? 1.0f : (alignCenter ? 0.5f : 0.0f);
+    float priPanelX = std::clamp(selectionRect.left + anchor * (selW - priPanelW), minViewportX, maxPriX);
     float priPanelY = minViewportY;
     bool secGrowUp = false;
 
@@ -1584,22 +1591,24 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         curX += w + gapX * priShrink;
     }
 
-    // 填充二级属性栏按钮：严格遵循锁定生长方向 (secGrowUp) 与主工具栏左边缘齐边，
-    // 当超宽复合二级栏（如 标注+美化外壳）按 priPanelX 右侧略微溢出时，优先轻度压缩内部间距保持左缘纹丝不动！
     if (!secSpecs.empty()) {
         const float secRightLimit = state.hasCustomToolbarPos ? (vpRight - screenMargin) : availRight;
-        const float availFromPriX = (std::max)(40.0f * scale, secRightLimit - priPanelX);
-        if (secPanelW > availFromPriX && availFromPriX >= 280.0f * scale && secContentW > 0.0f) {
-            const float targetContentW = (std::max)(40.0f * scale, availFromPriX - 2.0f * secPaddingX);
+        const float anchorX = priPanelX + anchor * priPanelW;
+        const float roomLeft = anchorX - minViewportX;
+        const float roomRight = secRightLimit - anchorX;
+        const float alignedWidth = alignCenter ? 2.0f * (std::min)(roomLeft, roomRight)
+                                               : (alignRight ? roomLeft : roomRight);
+        if (secPanelW > alignedWidth && alignedWidth >= 280.0f * scale && secContentW > 0.0f) {
+            const float targetContentW = (std::max)(40.0f * scale, alignedWidth - 2.0f * secPaddingX);
             const float alignShrink = targetContentW / secContentW;
             if (alignShrink >= 0.78f) {
                 secShrink *= alignShrink;
                 secContentW = targetContentW;
-                secPanelW = availFromPriX;
+                secPanelW = alignedWidth;
             }
         }
         const float maxSecX = (std::max)(minViewportX, secRightLimit - secPanelW);
-        float secPanelX = std::clamp(priPanelX, minViewportX, maxSecX);
+        const float secPanelX = std::clamp(anchorX - anchor * secPanelW, minViewportX, maxSecX);
         float secPanelY = secGrowUp
             ? (priPanelY - tierGap - secPanelH)
             : (priPanelY + priPanelH + tierGap);
@@ -1646,7 +1655,6 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     // 3. 选区侧边自适应悬浮圆钮布局 (四级确定性零重叠求解器，严格限定在当前物理显示器视口 vp 内)
     state.selectionSideButtons.clear();
     state.selectionSideIsHorizontal = false;
-    float selW = selectionRect.right - selectionRect.left;
     if (state.mode == OverlayMode::Screenshot && selW >= 20.0f * scale && selH >= 20.0f * scale) {
         const float sideBtnSz = 30.0f * scale;
         const float sideGap = 8.0f * scale;
@@ -1899,6 +1907,7 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     state.toolbarLayoutMode = state.mode;
     state.toolbarLayoutChinese = chinese;
     state.toolbarLayoutLongImage = isLongImg;
+    state.toolbarLayoutAlignment = alignment;
     state.toolbarLayoutCustomPos = state.hasCustomToolbarPos;
     state.toolbarLayoutCustomOrigin = state.customToolbarOrigin;
     state.toolbarLayoutValid = true;
