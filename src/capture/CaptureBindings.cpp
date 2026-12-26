@@ -30,7 +30,7 @@ constexpr Command items[] = {
     {Shot,"qrcode",L"二维码",L"QR code",CaptureActionShortcutDefaults::kQrCode,"/capture/shortcutQrCode"},
     {Shot,"pin",L"贴图置顶",L"Pin",CaptureActionShortcutDefaults::kPin,"/capture/shortcutPin"},
     {Shot,"collage",L"多区域拼图",L"Collage","","/capture/keys/collage"},
-    {Shot,"scroll",L"长截图",L"Scroll capture",CaptureActionShortcutDefaults::kScrollCapture,"/capture/shortcutScrollCapture"},
+    {Shot,"scroll",L"长截图",L"Scrolling Capture",CaptureActionShortcutDefaults::kScrollCapture,"/capture/shortcutScrollCapture"},
     {Shot,"record",L"区域录屏",L"Record region","","/capture/keys/record"},
     {Shot,"beauty",L"美化外壳",L"Frame","B","/capture/keys/beauty"},
     {Shot,"watermark",L"截图水印",L"Watermark","","/capture/keys/watermark"},

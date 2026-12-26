@@ -5,6 +5,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/TransientResultOverlay.h"
+#include "capture/TransientResultOverlayPolicy.h"
+#include "capture/CaptureBindings.h"
 #include "core/utils/SharedGpuContext.h"
 #include "capture/CaptureFilenameTemplate.h"
 #include "capture/ClipboardUtils.h"
@@ -63,6 +65,33 @@ std::atomic<uint32_t> g_activeWorkers{0};
 
 bool isZhUi() noexcept {
     return tools3000::core::isUiLanguageChinese();
+}
+
+/// 从贴图配置单一事实源读取当前关闭方式偏好（零 PinWindow 符号依赖）
+TransientCloseConfig loadTransientCloseConfig() {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    TransientCloseConfig out{};
+    out.doubleClickAction = TransientClosePolicy::parsePinDoubleClickAction(
+        cfg.get<std::string>(TransientCloseConfigKeys::kPinDoubleClickAction, "edit"));
+    const bool legacyMidClose =
+        cfg.get<bool>(TransientCloseConfigKeys::kPinMiddleClickClose, false);
+    out.middleClickAction = TransientClosePolicy::parsePinMiddleClickAction(
+        cfg.get<std::string>(TransientCloseConfigKeys::kPinMiddleClickAction, "reset_scale"),
+        legacyMidClose);
+    return out;
+}
+
+/// 从截图快捷键单一事实源读取当前生效的「转为贴图」快捷键 (/capture/shortcutPin)
+TransientShortcutBinding loadTransientPinShortcutBinding(bool zh) {
+    const CaptureActionShortcut& key = bindings::get("pin");
+    TransientShortcutBinding out{};
+    out.ctrl = key.ctrl;
+    out.alt = key.alt;
+    out.shift = key.shift;
+    out.win = key.win;
+    out.vk = key.vk;
+    out.displayLabel = key.toDisplayWString(zh);
+    return out;
 }
 
 std::wstring buildTimestampedTranslatedFileName(int width = 0, int height = 0) {
@@ -463,7 +492,7 @@ bool TransientResultOverlay::initWindow() {
         LOG_ERROR("TransientResultOverlay window creation failed, error={}", GetLastError());
         return false;
     }
-    ImmAssociateContextEx(m_hwnd, nullptr, 0);
+    m_imeGuard.sync(m_hwnd, /*allowTextInput=*/false, /*force=*/true);
     SetWindowDisplayAffinity(m_hwnd, WDA_NONE);
     if (!createResources()) {
         DestroyWindow(m_hwnd);
@@ -680,6 +709,7 @@ void TransientResultOverlay::close() {
         ShowWindow(m_hwnd, SW_HIDE);
         DestroyWindow(m_hwnd);
     }
+    m_imeGuard.reset();
     m_hwnd = nullptr;
     releaseOverlayResources();
     unregisterInstance(this);
@@ -1285,32 +1315,37 @@ void TransientResultOverlay::renderToBoundTarget(int width, int height) {
 
     // 构建极简微晶操作胶囊条按钮列表
     m_barButtons.clear();
-    struct Spec { ActionId id; std::wstring label; float baseW; bool active; };
+    struct Spec { ActionId id; std::wstring label; std::wstring tooltip; float baseW; bool active; };
     std::vector<Spec> specs;
     if (m_mode == Mode::Translate || hasTranslation()) {
         specs.push_back({ActionId::ToggleOrigTrans,
                          isShowingTranslation() ? (zh ? L"译文·Tab" : L"Trans·Tab") : (zh ? L"原文·Tab" : L"Orig·Tab"),
+                         {},
                          zh ? 64.0f : 68.0f, isShowingTranslation()});
         if (hasTranslation() && m_showingTranslation) {
             specs.push_back({ActionId::PeekOriginal,
                              tools3000::core::trWCstrFor(zh, L"按住看原图", L"Hold Orig"),
+                             {},
                              zh ? 72.0f : 66.0f, m_peekingOriginal});
         }
-        specs.push_back({ActionId::TargetLang, zh ? L"语种" : L"Lang", zh ? 40.0f : 44.0f, false});
-        specs.push_back({ActionId::Copy, zh ? L"复制译文" : L"Copy", zh ? 60.0f : 48.0f, false});
+        specs.push_back({ActionId::TargetLang, zh ? L"语种" : L"Lang", {}, zh ? 40.0f : 44.0f, false});
+        specs.push_back({ActionId::Copy, zh ? L"复制译文" : L"Copy", {}, zh ? 60.0f : 48.0f, false});
         if (hasTranslation()) {
             specs.push_back({ActionId::CopyTranslatedImg,
                              tools3000::core::trWCstrFor(zh, L"复制译图", L"Copy Image"),
+                             {},
                              zh ? 60.0f : 72.0f, false});
             specs.push_back({ActionId::SaveTranslatedImg,
                              tools3000::core::trWCstrFor(zh, L"保存译图", L"Save Image"),
+                             {},
                              zh ? 60.0f : 70.0f, false});
         }
     } else {
         specs.push_back({ActionId::Copy,
                          !m_selectedLines.empty() ? (zh ? L"复制选区" : L"Copy Sel") : (zh ? L"复制" : L"Copy"),
+                         {},
                          zh ? 58.0f : 56.0f, false});
-        specs.push_back({ActionId::TranslateNow, zh ? L"翻译" : L"Trans", zh ? 46.0f : 52.0f, false});
+        specs.push_back({ActionId::TranslateNow, zh ? L"翻译" : L"Trans", {}, zh ? 46.0f : 52.0f, false});
         if (m_ocrDone && !m_busy.load(std::memory_order_acquire)) {
             const auto st = tools3000::ocr::DeepOcrEngine::instance().getModelStatus();
             const bool dismissed = tools3000::core::ConfigManager::instance().get<bool>(
@@ -1327,17 +1362,31 @@ void TransientResultOverlay::renderToBoundTarget(int width, int height) {
                     upLabel = tools3000::core::trW(L"高精度 OCR (~30MB)", L"HD OCR (~30MB)");
                     upW = zh ? 116.0f : 108.0f;
                 }
-                specs.push_back({ActionId::UpgradeDeepOcr, std::move(upLabel), upW, st.downloading});
+                specs.push_back({ActionId::UpgradeDeepOcr, std::move(upLabel), {}, upW, st.downloading});
             }
         }
     }
     if (m_callbacks.onOpenInWorkbench) {
-        specs.push_back({ActionId::OpenWorkbench, zh ? L"工作台" : L"Panel", zh ? 54.0f : 52.0f, false});
+        specs.push_back({ActionId::OpenWorkbench, zh ? L"工作台" : L"Panel", {}, zh ? 54.0f : 52.0f, false});
     }
     if (m_callbacks.onPinToDesktop) {
-        specs.push_back({ActionId::PinToDesktop, zh ? L"转为贴图" : L"Pin", zh ? 64.0f : 44.0f, false});
+        const auto pinBinding = loadTransientPinShortcutBinding(zh);
+        const std::wstring pinBase = zh ? L"转为贴图" : L"Pin";
+        const std::wstring pinLabel =
+            TransientClosePolicy::formatPinButtonLabel(pinBase, pinBinding.displayLabel);
+        const std::wstring pinTip =
+            TransientClosePolicy::formatButtonTooltipWithShortcut(pinBase, pinBinding.displayLabel);
+        const float extraW = (pinLabel.size() > pinBase.size())
+            ? (static_cast<float>(pinLabel.size() - pinBase.size()) * 7.0f + 4.0f)
+            : 0.0f;
+        specs.push_back({ActionId::PinToDesktop, pinLabel, pinTip, (zh ? 64.0f : 44.0f) + extraW, false});
     }
-    specs.push_back({ActionId::Close, L"", 26.0f, false});
+    specs.push_back({ActionId::Close,
+                     L"",
+                     TransientClosePolicy::formatButtonTooltipWithShortcut(
+                         tools3000::core::trWCstrFor(zh, L"关闭", L"Close"), L"Esc"),
+                     26.0f,
+                     false});
 
     const float btnGap = 5.0f * s;
     const float barPadX = 6.0f * s;
@@ -1361,7 +1410,7 @@ void TransientResultOverlay::renderToBoundTarget(int width, int height) {
     const float btnBot = barY + barH - 4.0f * s;
     for (const auto& sp : specs) {
         const float bw = sp.baseW * s * fitRatio;
-        m_barButtons.push_back({sp.id, D2D1::RectF(cx, btnTop, cx + bw, btnBot), sp.label, sp.active});
+        m_barButtons.push_back({sp.id, D2D1::RectF(cx, btnTop, cx + bw, btnBot), sp.label, sp.tooltip, sp.active});
         cx += bw + btnGap;
     }
 
@@ -1541,6 +1590,49 @@ void TransientResultOverlay::renderToBoundTarget(int width, int height) {
             }
         }
     }
+
+    // 5. 操作条按钮悬停微晶 Tooltip 胶囊（实时展示「转为贴图 (快捷键)」/「关闭 (Esc)」）
+    if (m_hoverBarIndex >= 0 && m_hoverBarIndex < static_cast<int>(m_barButtons.size()) &&
+        m_dwriteFactory && m_hintFormat && brBg && brText) {
+        const auto& hovBtn = m_barButtons[m_hoverBarIndex];
+        if (!hovBtn.tooltip.empty()) {
+            const float maxTipW = (std::max)(80.0f * s, static_cast<float>(width) - pad);
+            float measuredW = static_cast<float>(hovBtn.tooltip.size()) * 9.0f * s;
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> tipLayout;
+            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                    hovBtn.tooltip.c_str(), static_cast<UINT32>(hovBtn.tooltip.size()),
+                    m_hintFormat.Get(), maxTipW, 24.0f * s, &tipLayout)) && tipLayout) {
+                DWRITE_TEXT_METRICS tm{};
+                if (SUCCEEDED(tipLayout->GetMetrics(&tm))) {
+                    measuredW = tm.widthIncludingTrailingWhitespace;
+                }
+            }
+            const float tipPadX = 9.0f * s;
+            const float tipH = 24.0f * s;
+            const float tipW = (std::min)(maxTipW, measuredW + tipPadX * 2.0f);
+            const float btnCenterX = (hovBtn.rect.left + hovBtn.rect.right) * 0.5f;
+            const float tipLeft = std::clamp(
+                btnCenterX - tipW * 0.5f,
+                pad * 0.5f,
+                (std::max)(pad * 0.5f, static_cast<float>(width) - tipW - pad * 0.5f));
+            const float tipTop = m_barOnTop
+                ? (m_barRect.bottom + 5.0f * s)
+                : (m_barRect.top - tipH - 5.0f * s);
+            const D2D1_RECT_F tipRc = D2D1::RectF(tipLeft, tipTop, tipLeft + tipW, tipTop + tipH);
+            const auto tipRr = D2D1::RoundedRect(tipRc, 6.0f * s, 6.0f * s);
+            if (brShadow) {
+                const D2D1_RECT_F tsh = D2D1::RectF(tipRc.left - 1.0f * s, tipRc.top + 1.0f * s,
+                                                    tipRc.right + 1.0f * s, tipRc.bottom + 3.0f * s);
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(tsh, 7.0f * s, 7.0f * s), brShadow.Get());
+            }
+            m_renderTarget->FillRoundedRectangle(&tipRr, brBg.Get());
+            if (brBorder) m_renderTarget->DrawRoundedRectangle(&tipRr, brBorder.Get(), 1.0f * s);
+            m_renderTarget->DrawTextW(
+                hovBtn.tooltip.c_str(), static_cast<UINT32>(hovBtn.tooltip.size()), m_hintFormat.Get(),
+                D2D1::RectF(tipRc.left + tipPadX, tipRc.top, tipRc.right - tipPadX, tipRc.bottom),
+                brText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
 }
 
 cv::Mat TransientResultOverlay::renderToBgraForTest(int width, int height) {
@@ -1566,30 +1658,96 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
     }
     if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
 
+    // 非文本输入画布三层 IME 护栏：屏蔽候选浮窗与残留组合消息，防中文输入法吃键
+    {
+        LRESULT imeResult = 0;
+        if (tools3000::core::WindowImeGuard::filterNonTextImeMessage(
+                hwnd, msg, wParam, lParam, /*allowTextInput=*/false, imeResult)) {
+            return imeResult;
+        }
+    }
+
     if (msg == WM_SYSCOMMAND) {
         const WPARAM cmd = wParam & 0xFFF0;
         if (cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP) return 0;
     }
 
     switch (msg) {
+        case WM_SETFOCUS:
+            self->m_imeGuard.sync(hwnd, /*allowTextInput=*/false, /*force=*/true);
+            return 0;
+        case WM_ACTIVATE:
+            if (LOWORD(wParam) != WA_INACTIVE) {
+                self->m_imeGuard.sync(hwnd, /*allowTextInput=*/false, /*force=*/true);
+            }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
         case WM_SETCURSOR:
             if (LOWORD(lParam) == HTCLIENT) return TRUE;
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         case WM_LBUTTONDBLCLK: {
+            auto keepAlive = self->weak_from_this().lock();
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            const int hit = self->hitTestOcrLine(pt);
-            if (hit >= 0 && hit < static_cast<int>(self->m_ocrLines.size())) {
-                self->m_selectedLines = {hit};
+            const bool hitBar = ptInRectF(self->m_barRect, pt);
+            const bool hitImg = ptInRectF(self->m_imageRect, pt);
+            const int hitLine = self->hitTestOcrLine(pt);
+            const auto outcome = TransientClosePolicy::resolveDoubleClickOutcome(
+                loadTransientCloseConfig(), hitBar, hitImg, self->isShowingTranslation(), hitLine >= 0);
+            if (outcome == TransientDoubleClickOutcome::CloseOverlay) {
+                self->close();
+                return 0;
+            }
+            if (outcome == TransientDoubleClickOutcome::CopyOcrLine &&
+                hitLine >= 0 && hitLine < static_cast<int>(self->m_ocrLines.size())) {
+                self->m_selectedLines = {hitLine};
                 self->copyActiveText();
                 return 0;
             }
             return 0;
         }
         case WM_MBUTTONDOWN:
-            self->m_zoom = 1.0f;
-            self->layoutWindowForScale();
-            self->render();
             return 0;
+        case WM_MBUTTONUP: {
+            auto keepAlive = self->weak_from_this().lock();
+            const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            const bool hitBar = ptInRectF(self->m_barRect, pt);
+            const auto mods = CaptureShortcutPolicy::queryAndHealLiveModifiers(msg, lParam);
+            const auto pinBinding = loadTransientPinShortcutBinding(isZhUi());
+            if (!hitBar && TransientClosePolicy::matchesPromoteToPinMouse(
+                    pinBinding, VK_MBUTTON, mods.ctrl, mods.shift, mods.alt, mods.win,
+                    static_cast<bool>(self->m_callbacks.onPinToDesktop))) {
+                self->promoteToPin();
+                return 0;
+            }
+            const auto outcome = TransientClosePolicy::resolveMiddleClickOutcome(
+                loadTransientCloseConfig(), hitBar);
+            if (outcome == TransientMiddleClickOutcome::CloseOverlay) {
+                self->close();
+                return 0;
+            }
+            if (outcome == TransientMiddleClickOutcome::ResetZoom) {
+                self->m_zoom = 1.0f;
+                self->layoutWindowForScale();
+                self->render();
+            }
+            return 0;
+        }
+        case WM_XBUTTONUP: {
+            auto keepAlive = self->weak_from_this().lock();
+            const WORD xBtn = GET_XBUTTON_WPARAM(wParam);
+            const WPARAM btnVk = (xBtn == XBUTTON1) ? VK_XBUTTON1
+                               : (xBtn == XBUTTON2) ? VK_XBUTTON2 : 0;
+            if (btnVk != 0) {
+                const auto mods = CaptureShortcutPolicy::queryAndHealLiveModifiers(msg, lParam);
+                const auto pinBinding = loadTransientPinShortcutBinding(isZhUi());
+                if (TransientClosePolicy::matchesPromoteToPinMouse(
+                        pinBinding, btnVk, mods.ctrl, mods.shift, mods.alt, mods.win,
+                        static_cast<bool>(self->m_callbacks.onPinToDesktop))) {
+                    self->promoteToPin();
+                    return TRUE;
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
         case WM_LBUTTONDOWN: {
             SetFocus(hwnd);
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
@@ -1741,7 +1899,12 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
             return 0;
         }
         case WM_RBUTTONUP: {
-            self->close();
+            auto keepAlive = self->weak_from_this().lock();
+            const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            const bool hitBar = ptInRectF(self->m_barRect, pt);
+            if (TransientClosePolicy::shouldCloseOnRightClick(loadTransientCloseConfig(), hitBar)) {
+                self->close();
+            }
             return 0;
         }
         case WM_MOUSEWHEEL: {
@@ -1752,25 +1915,48 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
             self->render();
             return 0;
         }
-        case WM_KEYDOWN: {
-            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            if (wParam == VK_ESCAPE) {
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN: {
+            auto keepAlive = self->weak_from_this().lock();
+            const WPARAM resolvedVk = tools3000::core::WindowImeGuard::resolveShortcutVirtualKey(
+                hwnd, wParam, lParam, /*allowTextInput=*/false);
+            const auto mods = CaptureShortcutPolicy::queryAndHealLiveModifiers(msg, lParam);
+            const bool isAutoRepeat = (lParam & 0x40000000) != 0;
+
+            if (resolvedVk == VK_ESCAPE) {
                 if (!self->m_selectedLines.empty()) {
                     self->m_selectedLines.clear();
                     self->render();
                 } else {
                     self->close();
                 }
-            } else if (wParam == VK_TAB) {
+                return 0;
+            }
+
+            // 统一继承截图「转为贴图」快捷键 (/capture/shortcutPin，默认 Ctrl+T，兼容任意自定义单键/组合键)
+            const auto pinBinding = loadTransientPinShortcutBinding(isZhUi());
+            if (TransientClosePolicy::matchesPromoteToPinKey(
+                    pinBinding, resolvedVk, mods.ctrl, mods.shift, mods.alt, mods.win,
+                    isAutoRepeat, static_cast<bool>(self->m_callbacks.onPinToDesktop))) {
+                self->promoteToPin();
+                return 0;
+            }
+
+            if (msg == WM_SYSKEYDOWN) {
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            }
+
+            if (resolvedVk == VK_TAB) {
                 self->toggleTranslationView();
-            } else if (wParam == VK_SPACE) {
-                if ((lParam & 0x40000000) == 0 && self->hasTranslation() && self->m_showingTranslation) {
+            } else if (resolvedVk == VK_SPACE) {
+                if (!isAutoRepeat && self->hasTranslation() && self->m_showingTranslation) {
                     self->m_holdingSpacePeek = true;
                     self->setPeekOriginal(true);
                 }
-            } else if (ctrl && wParam == 'C') {
+            } else if (mods.ctrl && !mods.alt && !mods.shift && !mods.win && resolvedVk == 'C') {
                 self->copyActiveText();
-            } else if (ctrl && wParam == 'A' && !self->isShowingTranslation()) {
+            } else if (mods.ctrl && !mods.alt && !mods.shift && !mods.win && resolvedVk == 'A' &&
+                       !self->isShowingTranslation()) {
                 self->m_selectedLines.clear();
                 for (int i = 0; i < static_cast<int>(self->m_ocrLines.size()); ++i) {
                     self->m_selectedLines.push_back(i);

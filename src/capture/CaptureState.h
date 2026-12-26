@@ -938,6 +938,15 @@ public:
     ToolFamilyProfile familyPrivacyBrush{MarkupColor::Red(), 16};
     ToolFamilyProfile familyText{MarkupColor::White(), static_cast<int>(kDefaultTextLogicalFontSize)};
     ToolFamilyProfile familyMagnifier{MarkupColor::White(), 3};
+    // 图形工具独立填充风格记忆槽（矩形 / 椭圆 / 序号各自独立，不跨工具继承串台 #551）
+    struct ToolFillStyleProfile {
+        bool fillMode = false;
+        bool shapeBorderEnabled = true;
+        MarkupColor shapeFillColor{254, 243, 199, 255};
+    };
+    ToolFillStyleProfile rectangleFillStyle{false, true, MarkupColor{254, 243, 199, 255}};
+    ToolFillStyleProfile ellipseFillStyle{false, true, MarkupColor{254, 243, 199, 255}};
+    ToolFillStyleProfile numberFillStyle{true, true, MarkupColor{254, 243, 199, 255}};
     // 文字四通道高定样式与曲线文字状态（完全独立，不与矩形/椭圆边框串味）
     std::string currentTextFontFamily;                             // UTF-8 字体名，空串为默认思源/微软雅黑回退栈
     bool currentTextBold = true;                                   // 粗体
@@ -1620,6 +1629,115 @@ public:
         }
     }
 
+    static constexpr bool hasIndependentFillStyle(MarkupTool tool) noexcept {
+        return tool == MarkupTool::Rectangle ||
+               tool == MarkupTool::Ellipse ||
+               tool == MarkupTool::Number;
+    }
+
+    ToolFillStyleProfile* findFillStyleSlot(MarkupTool tool) noexcept {
+        switch (tool) {
+            case MarkupTool::Rectangle: return &rectangleFillStyle;
+            case MarkupTool::Ellipse:   return &ellipseFillStyle;
+            case MarkupTool::Number:    return &numberFillStyle;
+            default:                    return nullptr;
+        }
+    }
+
+    const ToolFillStyleProfile* findFillStyleSlot(MarkupTool tool) const noexcept {
+        switch (tool) {
+            case MarkupTool::Rectangle: return &rectangleFillStyle;
+            case MarkupTool::Ellipse:   return &ellipseFillStyle;
+            case MarkupTool::Number:    return &numberFillStyle;
+            default:                    return nullptr;
+        }
+    }
+
+    static constexpr void sanitizeFillStyleSlot(MarkupTool tool, ToolFillStyleProfile& slot) noexcept {
+        if ((tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse) &&
+            !slot.shapeBorderEnabled && !slot.fillMode) {
+            slot.shapeBorderEnabled = true;
+        }
+    }
+
+    bool fillModeForTool(MarkupTool tool) const noexcept {
+        if (const auto* slot = findFillStyleSlot(tool)) {
+            return slot->fillMode;
+        }
+        return false;
+    }
+
+    bool shapeBorderEnabledForTool(MarkupTool tool) const noexcept {
+        if (const auto* slot = findFillStyleSlot(tool)) {
+            return slot->shapeBorderEnabled || !slot->fillMode;
+        }
+        return currentShapeBorderEnabled || !currentFillMode;
+    }
+
+    MarkupColor shapeFillColorForTool(MarkupTool tool) const noexcept {
+        if (const auto* slot = findFillStyleSlot(tool)) {
+            return slot->shapeFillColor;
+        }
+        return currentShapeFillColor;
+    }
+
+    void saveFillStyleForTool(MarkupTool tool) noexcept {
+        if (auto* slot = findFillStyleSlot(tool)) {
+            slot->fillMode = currentFillMode;
+            if (tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse) {
+                slot->shapeBorderEnabled = currentShapeBorderEnabled;
+                slot->shapeFillColor = currentShapeFillColor;
+                sanitizeFillStyleSlot(tool, *slot);
+                currentShapeBorderEnabled = slot->shapeBorderEnabled;
+            }
+        }
+    }
+
+    void loadFillStyleForTool(MarkupTool tool) noexcept {
+        if (const auto* slot = findFillStyleSlot(tool)) {
+            currentFillMode = slot->fillMode;
+            if (tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse) {
+                currentShapeBorderEnabled = slot->shapeBorderEnabled || !slot->fillMode;
+                currentShapeFillColor = slot->shapeFillColor;
+            }
+        } else {
+            currentFillMode = false;
+        }
+    }
+
+    /// 按工具独立槽位切换填充状态（SSOT：供 ToolbarCommand::ToggleFill 与离线单测共用，严禁跨工具污染 #551）
+    MarkupTool resolveToggleFillTargetTool(MarkupTool buttonTool) const noexcept {
+        if (activeElement && hasIndependentFillStyle(activeElement->tool)) {
+            return activeElement->tool;
+        }
+        return hasIndependentFillStyle(buttonTool) ? buttonTool : currentTool;
+    }
+
+    bool toggleFillModeForTool(MarkupTool buttonTool, MarkupTool* outTargetTool = nullptr) noexcept {
+        const MarkupTool targetTool = resolveToggleFillTargetTool(buttonTool);
+        if (outTargetTool) {
+            *outTargetTool = targetTool;
+        }
+        const bool curFill =
+            (activeElement && activeElement->tool == targetTool)
+                ? activeElement->fill
+                : ((targetTool == currentTool) ? currentFillMode : fillModeForTool(targetTool));
+        const bool nextFill = !curFill;
+        if (auto* slot = findFillStyleSlot(targetTool)) {
+            slot->fillMode = nextFill;
+            sanitizeFillStyleSlot(targetTool, *slot);
+            if (targetTool == currentTool) {
+                currentFillMode = slot->fillMode;
+                if (targetTool == MarkupTool::Rectangle || targetTool == MarkupTool::Ellipse) {
+                    currentShapeBorderEnabled = slot->shapeBorderEnabled;
+                }
+            }
+        } else {
+            currentFillMode = nextFill;
+        }
+        return nextFill;
+    }
+
     void saveCurrentToToolFamily(MarkupTool tool) noexcept {
         if (tool == MarkupTool::Eraser) {
             eraserRadius = std::clamp(eraserRadius, 8, 60);
@@ -1645,11 +1763,13 @@ public:
             prof.color = currentColor;
             prof.strokeWidth = std::clamp(currentStrokeWidth, 1, 32);
         }
+        saveFillStyleForTool(tool);
     }
 
     void loadFromToolFamily(MarkupTool tool) noexcept {
         if (tool == MarkupTool::Eraser) {
             eraserRadius = std::clamp(eraserRadius, 8, 60);
+            loadFillStyleForTool(tool);
             return;
         }
         const auto fam = resolveMarkupToolFamily(tool);
@@ -1670,15 +1790,21 @@ public:
             currentColor = prof.color;
             currentStrokeWidth = std::clamp(prof.strokeWidth, 1, 32);
         }
+        loadFillStyleForTool(tool);
     }
 
     void switchToolFamily(MarkupTool fromTool, MarkupTool toTool) noexcept {
+        if (fromTool == toTool) {
+            return;
+        }
         if (fromTool == MarkupTool::Eraser || toTool == MarkupTool::Eraser) {
             saveCurrentToToolFamily(fromTool);
             loadFromToolFamily(toTool);
             return;
         }
         if (resolveMarkupToolFamily(fromTool) == resolveMarkupToolFamily(toTool)) {
+            saveFillStyleForTool(fromTool);
+            loadFillStyleForTool(toTool);
             return;
         }
         saveCurrentToToolFamily(fromTool);
@@ -1690,7 +1816,10 @@ public:
             (tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse)) {
             return activeElement->fill;
         }
-        return currentFillMode;
+        if (tool == currentTool) {
+            return currentFillMode;
+        }
+        return fillModeForTool(tool);
     }
 
     bool effectiveShapeBorderEnabled(MarkupTool tool) const noexcept {
@@ -1702,7 +1831,10 @@ public:
             }
             return true;
         }
-        return currentShapeBorderEnabled || !currentFillMode;
+        if (tool == currentTool) {
+            return currentShapeBorderEnabled || !currentFillMode;
+        }
+        return shapeBorderEnabledForTool(tool);
     }
 
     MarkupColor effectiveShapeBorderColor(MarkupTool tool) const noexcept {
@@ -1725,7 +1857,10 @@ public:
             activeElement->fill && !activeElement->color.isAuto()) {
             return activeElement->color;
         }
-        return currentShapeFillColor;
+        if (tool == currentTool) {
+            return currentShapeFillColor;
+        }
+        return shapeFillColorForTool(tool);
     }
 
     int effectiveShapeBorderWidth(MarkupTool tool) const noexcept {

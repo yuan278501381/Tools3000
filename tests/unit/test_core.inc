@@ -7175,6 +7175,56 @@ TEST(TranslationServiceTest, ProtocolParsersLanguageRoutingAndDpapiRoundTrip) {
     EXPECT_EQ(TranslationService::resolveEffectiveTargetLanguage({"你好世界"}, "auto", "en", "zh-CN"), "en");
     EXPECT_EQ(TranslationService::resolveEffectiveTargetLanguage({"Hello world"}, "auto", "en", "zh-CN"), "zh-CN");
 
+    // 1a. #552 独立翻译工作台双向互译解析（resolveMultiEngineEffectiveTargetLanguage + 端到端 translateMultiEngineWithSettings）：
+    //     当源语为 auto 且目标语覆盖等于第一目标语言（含 zh-Hans vs zh-CN 等价写法）时，自动启用第二语言反向互译；
+    //     手动切至第三目标语或显式指定非自动源语时，严格按用户指定目标语执行，绝不干扰手动选语。
+    EXPECT_EQ(
+        TranslationService::resolveMultiEngineEffectiveTargetLanguage(
+            {"真的是这样吗"}, "auto", "zh-Hans", "zh-CN", "en", "zh-CN"),
+        "en");
+    EXPECT_EQ(
+        TranslationService::resolveMultiEngineEffectiveTargetLanguage(
+            {"Hello world"}, "auto", "zh-Hans", "zh-CN", "en", "zh-CN"),
+        "zh-CN");
+    EXPECT_EQ(
+        TranslationService::resolveMultiEngineEffectiveTargetLanguage(
+            {"真的是这样吗"}, "auto", "ja", "zh-CN", "en", "zh-CN"),
+        "ja");
+    EXPECT_EQ(
+        TranslationService::resolveMultiEngineEffectiveTargetLanguage(
+            {"真的是这样吗"}, "en", "zh-Hans", "zh-CN", "en", "zh-CN"),
+        "zh-CN");
+    EXPECT_EQ(
+        TranslationService::resolveMultiEngineEffectiveTargetLanguage(
+            {"真的是这样吗"}, "auto", "zh-Hans", "auto", "ja", "zh-CN"),
+        "ja");
+    EXPECT_EQ(
+        TranslationService::resolveMultiEngineEffectiveTargetLanguage(
+            {"Hello world"}, "auto", "en", "en", "zh-CN", "en"),
+        "zh-CN");
+    {
+        // 端到端验证 translateMultiEngineWithSettings（使用未配 Key 区域槽位离线零网络快速返回并核验 effectiveTargetLang）
+        TranslationSettings revSettings{};
+        revSettings.targetLang = "zh-CN";
+        revSettings.secondaryTargetLang = "en";
+        const auto zhToEn = TranslationService::instance().translateMultiEngineWithSettings(
+            "真的是这样吗", {"niutrans"}, "auto", "zh-Hans", "zh-CN", revSettings);
+        EXPECT_EQ(zhToEn.effectiveTargetLang, "en");
+        EXPECT_EQ(zhToEn.detectedSourceLang, "zh-CN");
+
+        const auto enToZh = TranslationService::instance().translateMultiEngineWithSettings(
+            "Hello world", {"niutrans"}, "auto", "zh-Hans", "zh-CN", revSettings);
+        EXPECT_EQ(enToZh.effectiveTargetLang, "zh-CN");
+
+        const auto manualJa = TranslationService::instance().translateMultiEngineWithSettings(
+            "真的是这样吗", {"niutrans"}, "auto", "ja", "zh-CN", revSettings);
+        EXPECT_EQ(manualJa.effectiveTargetLang, "ja");
+
+        const auto explicitSource = TranslationService::instance().translateMultiEngineWithSettings(
+            "Hello world", {"niutrans"}, "en", "zh-Hans", "zh-CN", revSettings);
+        EXPECT_EQ(explicitSource.effectiveTargetLang, "zh-CN");
+    }
+
     // 1b. 16 语种全量翻译目标语代码规范化与引擎映射校验（覆盖新增 8 语种）
     EXPECT_EQ(TranslationService::canonicalizeLanguageCode("de-AT"), "de");
     EXPECT_EQ(TranslationService::canonicalizeLanguageCode("fr-CA"), "fr");

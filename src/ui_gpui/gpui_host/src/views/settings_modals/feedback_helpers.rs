@@ -25,6 +25,7 @@ pub(super) const FB_CHANNEL_RELAY: &str = "relay";
 pub(super) const FB_AUTO_OPENED_URL_KEY: &str = "fb_auto_opened_url";
 pub(super) const FB_ISSUE_OPENED_KEY: &str = "fb_issue_opened";
 pub(super) const FB_EXTRAS_EXPANDED_KEY: &str = "fb_extras_expanded";
+pub(super) const FB_LIGHTBOX_INDEX_KEY: &str = "fb_lightbox_index";
 
 /// 校验并解析反馈标题：标题与详细说明至少填写一项；标题留空时自动取详细说明前 36 字作为标题
 pub(super) fn resolve_feedback_submission_title(raw_title: &str, desc: &str) -> Result<String, &'static str> {
@@ -338,9 +339,11 @@ pub(super) fn is_clip_mime(mime: &str) -> bool {
     matches!(mime, "image/gif" | "video/mp4" | "video/webm")
 }
 
-/// 反馈弹窗缩略图有界解码缓存（与全局软件图标缓存物理隔离，关窗即释放，每帧 0 重复 Base64 解码）
-pub(super) fn feedback_thumb_cache() -> &'static Mutex<HashMap<u64, Option<Arc<Image>>>> {
-    static CACHE: OnceLock<Mutex<HashMap<u64, Option<Arc<Image>>>>> = OnceLock::new();
+pub(super) type CachedFeedbackImageEntry = (Arc<Image>, Option<(u32, u32)>);
+
+/// 反馈弹窗缩略图与分辨率有界解码缓存（与全局软件图标缓存物理隔离，关窗即释放，每帧 0 重复 Base64 解码）
+pub(super) fn feedback_thumb_cache() -> &'static Mutex<HashMap<u64, Option<CachedFeedbackImageEntry>>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Option<CachedFeedbackImageEntry>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -350,7 +353,9 @@ pub(super) fn clear_feedback_thumb_cache() {
     }
 }
 
-pub(super) fn decode_feedback_data_uri_image_cached(uri: &str) -> Option<Arc<Image>> {
+pub(super) fn decode_feedback_data_uri_image_with_dims_cached(
+    uri: &str,
+) -> Option<CachedFeedbackImageEntry> {
     let trimmed = uri.trim();
     if trimmed.is_empty() {
         return None;
@@ -363,7 +368,7 @@ pub(super) fn decode_feedback_data_uri_image_cached(uri: &str) -> Option<Arc<Ima
             return hit.clone();
         }
     }
-    let decoded = decode_feedback_data_uri_image(trimmed);
+    let decoded = decode_feedback_data_uri_image_with_dims(trimmed);
     if let Ok(mut guard) = feedback_thumb_cache().lock() {
         if guard.len() >= FEEDBACK_THUMB_CACHE_MAX {
             guard.clear();
@@ -371,6 +376,10 @@ pub(super) fn decode_feedback_data_uri_image_cached(uri: &str) -> Option<Arc<Ima
         guard.insert(key, decoded.clone());
     }
     decoded
+}
+
+pub(super) fn decode_feedback_data_uri_image_cached(uri: &str) -> Option<Arc<Image>> {
+    decode_feedback_data_uri_image_with_dims_cached(uri).map(|(img, _)| img)
 }
 
 /// 读取多图反馈附件列表（优先读取 `fb_screenshots_json`，自动向下兼容旧单图 `fb_screenshot_uri`）
@@ -627,8 +636,10 @@ pub(super) fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// 将反馈图片/动图 Data URI 解析为 GPUI Image 缩略图对象（视频返回 None，走矢量胶片封面；解码前前置结构与像素炸弹拦截）
-pub(super) fn decode_feedback_data_uri_image(uri: &str) -> Option<Arc<Image>> {
+/// 将反馈图片/动图 Data URI 解析为 GPUI Image 对象及像素宽高（视频返回 None，走矢量胶片封面；解码前前置结构与像素炸弹拦截）
+pub(super) fn decode_feedback_data_uri_image_with_dims(
+    uri: &str,
+) -> Option<CachedFeedbackImageEntry> {
     let (header, b64) = uri.split_once(";base64,")?;
     let low = header.to_ascii_lowercase();
     if low.contains("video/") {
@@ -656,7 +667,14 @@ pub(super) fn decode_feedback_data_uri_image(uri: &str) -> Option<Arc<Image>> {
     } else {
         validate_feedback_media_structure(mime, &bytes).ok()?;
     }
-    Some(Arc::new(Image::from_bytes(fmt, bytes)))
+    let dims = parse_image_dimensions_from_bytes(mime, &bytes);
+    Some((Arc::new(Image::from_bytes(fmt, bytes)), dims))
+}
+
+/// 将反馈图片/动图 Data URI 解析为 GPUI Image 缩略图对象（保留原有签名兼容历史单测）
+#[cfg(test)]
+pub(super) fn decode_feedback_data_uri_image(uri: &str) -> Option<Arc<Image>> {
+    decode_feedback_data_uri_image_with_dims(uri).map(|(img, _)| img)
 }
 
 /// 检测 WebP 二进制是否为动图（VP8X Animation 位或 ANIM 块）
@@ -1676,5 +1694,314 @@ pub(super) fn validate_feedback_media_structure(mime: &str, bytes: &[u8]) -> Res
         "video/mp4" => validate_mp4_structure(bytes),
         "video/webm" => validate_webm_structure(bytes),
         _ => Err(err_media_corrupted()),
+    }
+}
+
+/// 零像素解码的轻量图片分辨率解析器（支持 PNG / JPEG / WebP / GIF / BMP，供 Lightbox 元数据与等比画框复用）
+pub(super) fn parse_image_dimensions_from_bytes(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+    match mime {
+        "image/png" => {
+            if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR"
+            {
+                return None;
+            }
+            let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+            let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+            (w > 0 && h > 0).then_some((w, h))
+        }
+        "image/gif" => {
+            if bytes.len() < 10 || (&bytes[0..6] != b"GIF87a" && &bytes[0..6] != b"GIF89a") {
+                return None;
+            }
+            let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+            let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+            (w > 0 && h > 0).then_some((w, h))
+        }
+        "image/bmp" => {
+            if bytes.len() < 26 || &bytes[0..2] != b"BM" {
+                return None;
+            }
+            let w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]).unsigned_abs();
+            let h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs();
+            (w > 0 && h > 0).then_some((w, h))
+        }
+        "image/jpeg" => {
+            if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+                return None;
+            }
+            let mut offset = 2usize;
+            while offset < bytes.len() {
+                if bytes[offset] != 0xFF {
+                    break;
+                }
+                while offset < bytes.len() && bytes[offset] == 0xFF {
+                    offset += 1;
+                }
+                if offset >= bytes.len() {
+                    break;
+                }
+                let marker = bytes[offset];
+                offset += 1;
+                if marker == 0xD9 || marker == 0xDA {
+                    break;
+                }
+                if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                    continue;
+                }
+                if offset + 2 > bytes.len() {
+                    break;
+                }
+                let seg_len = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]) as usize;
+                if seg_len < 2 || offset + seg_len > bytes.len() {
+                    break;
+                }
+                if is_jpeg_sof_marker(marker) && seg_len >= 8 {
+                    let h = u16::from_be_bytes([bytes[offset + 3], bytes[offset + 4]]) as u32;
+                    let w = u16::from_be_bytes([bytes[offset + 5], bytes[offset + 6]]) as u32;
+                    return (w > 0 && h > 0).then_some((w, h));
+                }
+                offset += seg_len;
+            }
+            None
+        }
+        "image/webp" => {
+            if bytes.len() < 20 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+                return None;
+            }
+            let mut offset = 12usize;
+            while offset + 8 <= bytes.len() {
+                let fourcc = &bytes[offset..offset + 4];
+                let chunk_sz = u32::from_le_bytes([
+                    bytes[offset + 4],
+                    bytes[offset + 5],
+                    bytes[offset + 6],
+                    bytes[offset + 7],
+                ]) as usize;
+                let data_off = offset + 8;
+                let data_end = data_off.checked_add(chunk_sz)?;
+                if data_end > bytes.len() {
+                    break;
+                }
+                if fourcc == b"VP8X" && chunk_sz >= 10 {
+                    let w = (bytes[data_off + 4] as u32
+                        | ((bytes[data_off + 5] as u32) << 8)
+                        | ((bytes[data_off + 6] as u32) << 16))
+                        + 1;
+                    let h = (bytes[data_off + 7] as u32
+                        | ((bytes[data_off + 8] as u32) << 8)
+                        | ((bytes[data_off + 9] as u32) << 16))
+                        + 1;
+                    return (w > 0 && h > 0).then_some((w, h));
+                }
+                if fourcc == b"VP8 " && chunk_sz >= 10 {
+                    let w = (u16::from_le_bytes([bytes[data_off + 6], bytes[data_off + 7]]) & 0x3FFF)
+                        as u32;
+                    let h = (u16::from_le_bytes([bytes[data_off + 8], bytes[data_off + 9]]) & 0x3FFF)
+                        as u32;
+                    return (w > 0 && h > 0).then_some((w, h));
+                }
+                if fourcc == b"VP8L" && chunk_sz >= 5 && bytes[data_off] == 0x2F {
+                    let bits = u32::from_le_bytes([
+                        bytes[data_off + 1],
+                        bytes[data_off + 2],
+                        bytes[data_off + 3],
+                        bytes[data_off + 4],
+                    ]);
+                    let w = (bits & 0x3FFF) + 1;
+                    let h = ((bits >> 14) & 0x3FFF) + 1;
+                    return (w > 0 && h > 0).then_some((w, h));
+                }
+                offset = data_end.saturating_add(chunk_sz & 1);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// 反馈弹窗内可放大预览的图片附件项（自动纳入全部静态截图与 GIF/WebP 动图，自动排除 MP4/WebM 视频）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FeedbackLightboxItem {
+    pub(super) name: String,
+    pub(super) size: u64,
+    pub(super) data_uri: String,
+    pub(super) format_badge: &'static str,
+}
+
+fn feedback_image_format_badge(uri: &str) -> &'static str {
+    let head = uri.split_once(";base64,").map(|(h, _)| h).unwrap_or(uri);
+    let low = head.to_ascii_lowercase();
+    if low.contains("jpeg") || low.contains("jpg") {
+        "JPG"
+    } else if low.contains("webp") {
+        "WEBP"
+    } else if low.contains("gif") {
+        "GIF"
+    } else if low.contains("bmp") {
+        "BMP"
+    } else {
+        "PNG"
+    }
+}
+
+/// 收集当前可进入 Lightbox 大图预览的图片附件有序列表（静态截图优先 0..N，可预览动图附于末尾；视频永不进入）
+pub(super) fn collect_feedback_lightbox_items(
+    screenshots: &[FeedbackScreenshotItem],
+    clip: Option<&FeedbackClipItem>,
+) -> Vec<FeedbackLightboxItem> {
+    let mut out = Vec::with_capacity(screenshots.len() + usize::from(clip.is_some()));
+    for item in screenshots {
+        if item.data_uri.trim().is_empty() {
+            continue;
+        }
+        out.push(FeedbackLightboxItem {
+            name: item.name.clone(),
+            size: item.size,
+            data_uri: item.data_uri.clone(),
+            format_badge: feedback_image_format_badge(&item.data_uri),
+        });
+    }
+    if let Some(c) = clip {
+        if c.is_previewable_image() && !c.data_uri.trim().is_empty() {
+            out.push(FeedbackLightboxItem {
+                name: c.name.clone(),
+                size: c.size,
+                data_uri: c.data_uri.clone(),
+                format_badge: c.format_badge(),
+            });
+        }
+    }
+    out
+}
+
+pub(super) fn load_feedback_lightbox_index(ui_strings: &HashMap<String, String>) -> Option<usize> {
+    ui_strings
+        .get(FB_LIGHTBOX_INDEX_KEY)
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+}
+
+pub(super) fn set_feedback_lightbox_index(
+    ui_strings: &mut HashMap<String, String>,
+    index: Option<usize>,
+) {
+    match index {
+        Some(idx) => {
+            ui_strings.insert(FB_LIGHTBOX_INDEX_KEY.into(), idx.to_string());
+        }
+        None => {
+            ui_strings.remove(FB_LIGHTBOX_INDEX_KEY);
+        }
+    }
+}
+
+/// 根据当前图片总数钳制有效的 Lightbox 索引（删图后自动安全收口，列表为空自动返回 None）
+pub(super) fn resolve_feedback_lightbox_active_index(
+    raw_index: Option<usize>,
+    total: usize,
+) -> Option<usize> {
+    if total == 0 {
+        return None;
+    }
+    raw_index.map(|idx| idx.min(total - 1))
+}
+
+/// 在多图 Lightbox 预览中循环步进切换上一张 / 下一张（单图返回 None）
+pub(super) fn step_feedback_lightbox_index(
+    current: usize,
+    total: usize,
+    delta: isize,
+) -> Option<usize> {
+    if total <= 1 {
+        return None;
+    }
+    let cur = current % total;
+    let total_i = total as isize;
+    let next = ((cur as isize + delta) % total_i + total_i) % total_i;
+    Some(next as usize)
+}
+
+/// 反馈图片 Lightbox 键盘拦截动作枚举
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FeedbackLightboxKeyAction {
+    None,
+    Close,
+    Prev,
+    Next,
+}
+
+/// 裁决 Lightbox 预览层打开时的键盘动作：
+///   - Esc 永远优先仅关闭 Lightbox（绝不连带关闭整个反馈弹窗）；
+///   - 多图时支持左右方向键切换（RTL 布局下自动镜像方向）；单图自动忽略左右键。
+pub(super) fn resolve_feedback_lightbox_key_action(
+    key: &str,
+    lightbox_open: bool,
+    total_items: usize,
+    rtl: bool,
+) -> FeedbackLightboxKeyAction {
+    if !lightbox_open {
+        return FeedbackLightboxKeyAction::None;
+    }
+    if key.eq_ignore_ascii_case("escape") {
+        return FeedbackLightboxKeyAction::Close;
+    }
+    if total_items <= 1 {
+        return FeedbackLightboxKeyAction::None;
+    }
+    if key.eq_ignore_ascii_case("left") || key.eq_ignore_ascii_case("arrowleft") {
+        return if rtl {
+            FeedbackLightboxKeyAction::Next
+        } else {
+            FeedbackLightboxKeyAction::Prev
+        };
+    }
+    if key.eq_ignore_ascii_case("right") || key.eq_ignore_ascii_case("arrowright") {
+        return if rtl {
+            FeedbackLightboxKeyAction::Prev
+        } else {
+            FeedbackLightboxKeyAction::Next
+        };
+    }
+    FeedbackLightboxKeyAction::None
+}
+
+/// 计算 Lightbox 中按原图纵横比等比自适应缩放后的精确显示宽高（绝不裁切不变形，最大不超过弹窗安全内框）
+pub(super) fn compute_feedback_lightbox_display_size(
+    nat_w: u32,
+    nat_h: u32,
+    max_w: f32,
+    max_h: f32,
+) -> (f32, f32) {
+    let safe_max_w = max_w.max(64.0);
+    let safe_max_h = max_h.max(64.0);
+    if nat_w == 0 || nat_h == 0 {
+        return (safe_max_w, safe_max_h);
+    }
+    let nw = nat_w as f32;
+    let nh = nat_h as f32;
+    let fit_scale = (safe_max_w / nw).min(safe_max_h / nh).min(2.0);
+    let scale = if fit_scale.is_finite() && fit_scale > 0.0 {
+        fit_scale
+    } else {
+        1.0
+    };
+    (
+        (nw * scale).clamp(1.0, safe_max_w),
+        (nh * scale).clamp(1.0, safe_max_h),
+    )
+}
+
+/// 组装 Lightbox 顶栏的分辨率与文件大小元数据字符串（供 LTR 隔离渲染）
+pub(super) fn format_feedback_lightbox_meta(
+    dims: Option<(u32, u32)>,
+    size_bytes: u64,
+    fallback_ready: &str,
+) -> String {
+    let dim_part = dims.map(|(w, h)| format!("{w} \u{00D7} {h}"));
+    let size_part = (size_bytes > 0).then(|| format_bytes_human(size_bytes));
+    match (dim_part, size_part) {
+        (Some(d), Some(s)) => format!("{d} \u{00B7} {s}"),
+        (Some(d), None) => d,
+        (None, Some(s)) => s,
+        (None, None) => fallback_ready.to_string(),
     }
 }

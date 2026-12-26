@@ -905,8 +905,8 @@ std::vector<StudioEvaluatedFrame> StudioTimelineAnalyzer::bakeEvaluatedFrames(
             ? centerDefaultY
             : static_cast<float>(std::clamp(springSpotY.step(desiredSpotY, dtSec), 0.0, static_cast<double>(srcH)));
 
-        const float cropW = std::clamp(srcW / curZoom, 16.0f, srcW);
-        const float cropH = std::clamp(srcH / curZoom, 16.0f, srcH);
+        const float cropW = std::clamp(srcW / curZoom, (std::min)(16.0f, srcW), srcW);
+        const float cropH = std::clamp(srcH / curZoom, (std::min)(16.0f, srcH), srcH);
         const float cropX = std::clamp(curCx - cropW * 0.5f, 0.0f, (std::max)(0.0f, srcW - cropW));
         const float cropY = std::clamp(curCy - cropH * 0.5f, 0.0f, (std::max)(0.0f, srcH - cropH));
         // 聚光亮窗随缩放平滑自适应：1.0x 纯聚光时框出宽幅舒适核心区 (约 60%×64%)，放大时框出视口核心工作区

@@ -59,11 +59,15 @@ struct ClipboardPopupPolicy {
         return std::clamp(splitPaneWidthDip, MIN_SPLIT_PANE_WIDTH_DIP, 2400);
     }
 
-    /// 解析剪贴板配置当前生效的逻辑弹窗宽度 (DIP)（#159 + #518）：
+    /// 解析剪贴板配置当前生效的逻辑弹窗宽度 (DIP)（#159 + #518 + #553）：
     /// - 开启 lockWindowBounds（锁定/固定弹窗尺寸）时，严格采用 windowWidthDip（380..2400），
     ///   单栏/双栏/极简模式切换绝不发生宽度漂移；
-    /// - 未锁定时以单/双栏记忆宽度为主；若用户显式设置了 windowWidthDip（含突破传统单/双栏软边界
-    ///   如双栏下显式设 480px 或单栏下设 1400px，或直接修改 windowWidthDip 字段），立即生效不吞值。
+    /// - 未锁定时：
+    ///   1. 若 windowWidthDip 已与当前栏位宽度一致，直接返回；
+    ///   2. 若属于仅切换单/双栏标志而未同步 windowWidthDip 的遗留结构（windowWidthDip 仍等于另一栏
+    ///      记忆宽度且未突破当前栏位软边界），则回落当前栏位宽度；
+    ///   3. 其余所有情形一律优先采用 windowWidthDip，彻底杜绝旧 splitPaneWidthDip / singlePaneWidthDip
+    ///      吞掉用户设置页或 updateSettings 写入的新弹出宽度。
     static inline int resolveEffectiveWidthDip(
         const tools3000::clipboard::ClipboardSettings& cfg) noexcept {
         const int clampedWindowW = std::clamp(cfg.windowWidthDip, MIN_WINDOW_WIDTH_DIP, 2400);
@@ -80,22 +84,31 @@ struct ClipboardPopupPolicy {
             if (cfg.singlePaneWidthDip == MAX_SINGLE_PANE_WIDTH_DIP && clampedWindowW > MAX_SINGLE_PANE_WIDTH_DIP) {
                 return clampedWindowW;
             }
-            if (cfg.singlePaneWidthDip == DEFAULT_SINGLE_PANE_WIDTH_DIP &&
-                clampedWindowW != DEFAULT_SINGLE_PANE_WIDTH_DIP &&
-                clampedWindowW != cfg.splitPaneWidthDip) {
-                return clampedWindowW;
+            const int otherSplitW = std::clamp(cfg.splitPaneWidthDip, MIN_SPLIT_PANE_WIDTH_DIP, 2400);
+            if (clampedWindowW == otherSplitW && otherSplitW != modeW) {
+                return modeW;
             }
-            return modeW;
+            return clampedWindowW;
         }
         if (cfg.splitPaneWidthDip == MIN_SPLIT_PANE_WIDTH_DIP && clampedWindowW < MIN_SPLIT_PANE_WIDTH_DIP) {
             return clampedWindowW;
         }
-        if (cfg.splitPaneWidthDip == DEFAULT_SPLIT_PANE_WIDTH_DIP &&
-            clampedWindowW != DEFAULT_SPLIT_PANE_WIDTH_DIP &&
-            clampedWindowW != cfg.singlePaneWidthDip) {
-            return clampedWindowW;
+        const int otherSingleW = std::clamp(cfg.singlePaneWidthDip, MIN_WINDOW_WIDTH_DIP, MAX_SINGLE_PANE_WIDTH_DIP);
+        if (clampedWindowW == otherSingleW && otherSingleW != modeW) {
+            return modeW;
         }
-        return modeW;
+        return clampedWindowW;
+    }
+
+    /// 判定用户在弹窗上手动拖拽缩放边缘后，是否应自动将新宽高持久化回写设置（#553 策略 1 · 零新开关）：
+    /// - 仅在 "remember_last"（记住上次位置与大小）且未开启 lockWindowBounds 时持久化回写；
+    /// - 在 "follow_mouse" / "center" / "fixed" 模式下，日常缩放仅在当前可见会话内临时展开视野，
+    ///   严禁覆写设置页预设的弹出宽高，下次隐藏重新呼出时恢复设置页预设尺寸；
+    /// - "fixed" 模式下如需更新固定坐标与尺寸，仅通过显式「固定当前位置与尺寸 (captureCurrentBoundsAsFixed)」捕获。
+    static constexpr bool shouldPersistInteractiveResize(
+        std::string_view windowPositionMode,
+        bool lockWindowBounds) noexcept {
+        return !lockWindowBounds && windowPositionMode == "remember_last";
     }
 
     /// 切换单栏/双栏时的窗口宽度平滑伸缩求解器（#159）：
@@ -610,39 +623,51 @@ struct ClipboardPopupPolicy {
             placementChanged = true;
         }
 
-        const bool widthProvided =
-            params.contains("windowWidthDip") && params["windowWidthDip"].is_number_integer();
+        auto tryReadIntParam = [&](const char* key, int& outVal) -> bool {
+            if (!params.contains(key)) return false;
+            const auto& v = params[key];
+            if (v.is_number_integer()) {
+                outVal = v.get<int>();
+                return true;
+            }
+            if (v.is_number() && !v.is_boolean()) {
+                outVal = static_cast<int>(std::lround(v.get<double>()));
+                return true;
+            }
+            return false;
+        };
+
+        int parsedInt = 0;
+        const bool widthProvided = tryReadIntParam("windowWidthDip", parsedInt);
         if (widthProvided) {
-            persistModeWidthDip(s, params["windowWidthDip"].get<int>());
+            persistModeWidthDip(s, parsedInt);
             placementChanged = true;
         }
-        if (params.contains("singlePaneWidthDip") && params["singlePaneWidthDip"].is_number_integer()) {
-            s.singlePaneWidthDip = std::clamp(
-                params["singlePaneWidthDip"].get<int>(), MIN_WINDOW_WIDTH_DIP, MAX_SINGLE_PANE_WIDTH_DIP);
+        const bool singleProvided = tryReadIntParam("singlePaneWidthDip", parsedInt);
+        if (singleProvided) {
+            s.singlePaneWidthDip = std::clamp(parsedInt, MIN_WINDOW_WIDTH_DIP, MAX_SINGLE_PANE_WIDTH_DIP);
             if (!widthProvided && isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode) && !s.lockWindowBounds) {
                 s.windowWidthDip = s.singlePaneWidthDip;
             }
             placementChanged = true;
         }
-        if (params.contains("splitPaneWidthDip") && params["splitPaneWidthDip"].is_number_integer()) {
-            s.splitPaneWidthDip = std::clamp(
-                params["splitPaneWidthDip"].get<int>(), MIN_SPLIT_PANE_WIDTH_DIP, 2400);
+        const bool splitProvided = tryReadIntParam("splitPaneWidthDip", parsedInt);
+        if (splitProvided) {
+            s.splitPaneWidthDip = std::clamp(parsedInt, MIN_SPLIT_PANE_WIDTH_DIP, 2400);
             if (!widthProvided && !isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode) && !s.lockWindowBounds) {
                 s.windowWidthDip = s.splitPaneWidthDip;
             }
             placementChanged = true;
         }
-        if (paneToggled && !widthProvided && !s.lockWindowBounds &&
-            !params.contains("singlePaneWidthDip") && !params.contains("splitPaneWidthDip")) {
+        if (paneToggled && !widthProvided && !s.lockWindowBounds && !singleProvided && !splitProvided) {
             const bool nowSingle = isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode);
             if (wasSingle != nowSingle) {
                 s.windowWidthDip = effectiveWidthDipForMode(
                     s.showPreviewPane, s.minimalMode, s.singlePaneWidthDip, s.splitPaneWidthDip);
             }
         }
-        if (params.contains("windowHeightDip") && params["windowHeightDip"].is_number_integer()) {
-            s.windowHeightDip = std::clamp(
-                params["windowHeightDip"].get<int>(), MIN_WINDOW_HEIGHT_DIP, 1600);
+        if (tryReadIntParam("windowHeightDip", parsedInt)) {
+            s.windowHeightDip = std::clamp(parsedInt, MIN_WINDOW_HEIGHT_DIP, 1600);
             placementChanged = true;
         }
 
@@ -653,14 +678,14 @@ struct ClipboardPopupPolicy {
             s.hasFixedAnchor = params["hasFixedAnchor"].get<bool>();
             placementChanged = true;
         }
-        if (params.contains("fixedX") && params["fixedX"].is_number_integer()) {
-            s.fixedX = params["fixedX"].get<int>();
+        if (tryReadIntParam("fixedX", parsedInt)) {
+            s.fixedX = parsedInt;
             s.hasFixedAnchor = true;
             fixedCoordEdited = true;
             placementChanged = true;
         }
-        if (params.contains("fixedY") && params["fixedY"].is_number_integer()) {
-            s.fixedY = params["fixedY"].get<int>();
+        if (tryReadIntParam("fixedY", parsedInt)) {
+            s.fixedY = parsedInt;
             s.hasFixedAnchor = true;
             fixedCoordEdited = true;
             placementChanged = true;
@@ -680,11 +705,11 @@ struct ClipboardPopupPolicy {
         bool sizeUpdated = false;
     };
 
-    /// 窗口边界变更正交持久化策略 (#453 + #518/#521)：
-    /// - lockWindowBounds 开启时：全 4 种模式均严禁覆写宽高 DIP（杜绝误拉缩放漂移）；remember_last 下仍允许更新拖移后的 last* 位置锚点；
-    /// - remember_last: 仅更新独立记忆锚点 last* 与（未锁尺寸时的）窗口 DIP 宽高，绝不触碰 fixed*；
-    /// - fixed: 无论 lockWindowBounds 开关与否，用户临时拖移绝不覆写 fixed*；仅在 !lockWindowBounds 且 DIP 宽高变化时更新尺寸；
-    /// - follow_mouse / center: 仅在 !lockWindowBounds 且 DIP 宽高变化时更新尺寸，纯拖移 0 改写、0 写盘。
+    /// 窗口边界变更正交持久化策略 (#453 + #518/#521 + #553 策略 1)：
+    /// - remember_last: 更新独立记忆锚点 last*（绝不触碰 fixed*），且仅在 !lockWindowBounds 时更新宽高 DIP；
+    /// - fixed / follow_mouse / center: 日常手动拖拽移动与缩放仅在当前可见会话内临时生效，
+    ///   严禁自动回写覆写设置页预设的 windowWidthDip / windowHeightDip / singlePaneWidthDip / splitPaneWidthDip 或 fixed* 锚点；
+    ///   下次隐藏重开严格恢复按设置页设定的弹出宽高显示（fixed 模式下仅通过显式 captureCurrentBoundsAsFixed 更新）。
     static inline BoundsChangedOutcome applyBoundsChangedToSettings(
         tools3000::clipboard::ClipboardSettings& s,
         int left,
@@ -696,46 +721,17 @@ struct ClipboardPopupPolicy {
         double relY,
         const std::string& monitorDevice) {
         BoundsChangedOutcome out{};
-        const bool isSingle = isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode);
-        const int curModeW = isSingle ? s.singlePaneWidthDip : s.splitPaneWidthDip;
-        const bool sizeChanged = !s.lockWindowBounds &&
-            (s.windowWidthDip != dipW || curModeW != dipW || s.windowHeightDip != dipH);
-
-        if (s.windowPositionMode == "remember_last") {
-            if (!hasMonitorAnchorInfo) {
-                if (sizeChanged) {
-                    persistModeWidthDip(s, dipW);
-                    s.windowHeightDip = dipH;
-                    out.settingsChanged = true;
-                    out.sizeUpdated = true;
-                }
-                return out;
-            }
-            const double clampedRelX = std::clamp(relX, 0.0, 1.0);
-            const double clampedRelY = std::clamp(relY, 0.0, 1.0);
-            const bool anchorChanged =
-                !s.hasLastAnchor || s.lastX != left || s.lastY != top || s.lastMonitorDevice != monitorDevice;
-            if (sizeChanged) {
-                persistModeWidthDip(s, dipW);
-                s.windowHeightDip = dipH;
-                out.sizeUpdated = true;
-            }
-            if (anchorChanged) {
-                s.hasLastAnchor = true;
-                s.lastX = left;
-                s.lastY = top;
-                s.lastRelX = clampedRelX;
-                s.lastRelY = clampedRelY;
-                s.lastMonitorDevice = monitorDevice;
-                out.lastAnchorUpdated = true;
-            }
-            out.settingsChanged = out.sizeUpdated || out.lastAnchorUpdated;
+        const std::string mode =
+            tools3000::clipboard::ClipboardManager::normalizeWindowPositionMode(s.windowPositionMode);
+        if (mode != "remember_last") {
             return out;
         }
+        const bool isSingle = isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode);
+        const int curModeW = isSingle ? s.singlePaneWidthDip : s.splitPaneWidthDip;
+        const bool sizeChanged = shouldPersistInteractiveResize(mode, s.lockWindowBounds) &&
+            (s.windowWidthDip != dipW || curModeW != dipW || s.windowHeightDip != dipH);
 
-        if (s.windowPositionMode == "fixed" ||
-            s.windowPositionMode == "follow_mouse" ||
-            s.windowPositionMode == "center") {
+        if (!hasMonitorAnchorInfo) {
             if (sizeChanged) {
                 persistModeWidthDip(s, dipW);
                 s.windowHeightDip = dipH;
@@ -744,6 +740,25 @@ struct ClipboardPopupPolicy {
             }
             return out;
         }
+        const double clampedRelX = std::clamp(relX, 0.0, 1.0);
+        const double clampedRelY = std::clamp(relY, 0.0, 1.0);
+        const bool anchorChanged =
+            !s.hasLastAnchor || s.lastX != left || s.lastY != top || s.lastMonitorDevice != monitorDevice;
+        if (sizeChanged) {
+            persistModeWidthDip(s, dipW);
+            s.windowHeightDip = dipH;
+            out.sizeUpdated = true;
+        }
+        if (anchorChanged) {
+            s.hasLastAnchor = true;
+            s.lastX = left;
+            s.lastY = top;
+            s.lastRelX = clampedRelX;
+            s.lastRelY = clampedRelY;
+            s.lastMonitorDevice = monitorDevice;
+            out.lastAnchorUpdated = true;
+        }
+        out.settingsChanged = out.sizeUpdated || out.lastAnchorUpdated;
         return out;
     }
 

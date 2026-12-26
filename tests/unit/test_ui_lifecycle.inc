@@ -4839,15 +4839,16 @@ TEST(ClipboardWindowPlacementTest, FixedModeDragDoesNotOverwriteAnchorAndRemembe
     EXPECT_EQ(fixedPlace1.rect.top, 180);
     EXPECT_EQ(fixedPlace1.targetMonitorDevice, R"(\\.\DISPLAY1)");
 
-    // 2. fixed 模式未锁定时用户缩放尺寸：仅更新宽高 DIP，fixedX/fixedY/fixedMonitorDevice 依然纹丝不动
+    // 2. #553 策略 1：fixed 模式未锁定时用户临时拖拽缩放尺寸，仅在本次可见会话生效，
+    //    绝不自动覆写预设宽高 DIP 与 fixedX/fixedY/fixedMonitorDevice（如需更新固定宽高须显式捕获）
     const auto resizeFixedUnlocked = ClipboardPopupPolicy::applyBoundsChangedToSettings(
         s, 960, 460, 860, 620, true, 0.60, 0.65, R"(\\.\DISPLAY2)");
-    EXPECT_TRUE(resizeFixedUnlocked.settingsChanged);
-    EXPECT_TRUE(resizeFixedUnlocked.sizeUpdated);
+    EXPECT_FALSE(resizeFixedUnlocked.settingsChanged);
+    EXPECT_FALSE(resizeFixedUnlocked.sizeUpdated);
     EXPECT_FALSE(resizeFixedUnlocked.lastAnchorUpdated);
-    EXPECT_EQ(s.windowWidthDip, 860);
-    EXPECT_EQ(s.splitPaneWidthDip, 860);
-    EXPECT_EQ(s.windowHeightDip, 620);
+    EXPECT_EQ(s.windowWidthDip, 760);
+    EXPECT_EQ(s.splitPaneWidthDip, 760);
+    EXPECT_EQ(s.windowHeightDip, 560);
     EXPECT_EQ(s.fixedX, 240);
     EXPECT_EQ(s.fixedY, 180);
     EXPECT_DOUBLE_EQ(s.fixedRelX, 0.20);
@@ -4859,8 +4860,8 @@ TEST(ClipboardWindowPlacementTest, FixedModeDragDoesNotOverwriteAnchorAndRemembe
     const auto lockedFixedChange = ClipboardPopupPolicy::applyBoundsChangedToSettings(
         s, 1100, 500, 920, 680, true, 0.70, 0.70, R"(\\.\DISPLAY2)");
     EXPECT_FALSE(lockedFixedChange.settingsChanged);
-    EXPECT_EQ(s.windowWidthDip, 860);
-    EXPECT_EQ(s.windowHeightDip, 620);
+    EXPECT_EQ(s.windowWidthDip, 760);
+    EXPECT_EQ(s.windowHeightDip, 560);
     EXPECT_EQ(s.fixedX, 240);
     EXPECT_EQ(s.fixedY, 180);
 

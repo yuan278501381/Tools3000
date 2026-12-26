@@ -40,10 +40,28 @@ struct StudioRecoverySession {
     double recordedDurationSec = 0.0;
     double playheadKeptSec = 0.0;
     int64_t savedAtEpochSec = 0;
+    int recoveryAttemptCount = 0;             // 连续自动恢复未达稳态计数（毒丸熔断器）
+    int64_t lastRecoveryAttemptEpochSec = 0;  // 最近一次自动恢复尝试时间戳
     StudioRenderConfig config{};
     StudioTimelineData timeline{};
     std::vector<StudioVideoClip> videoClips;
     StudioExportOptions exportOpts{};
+};
+
+/// 启动自动恢复毒丸熔断器判定结论
+enum class StudioRecoveryGateDecision {
+    NoSession = 0,        // 不存在有效可恢复会话
+    ProceedRecovery = 1,  // 允许本次恢复（已将 recoveryAttemptCount+1 原子落盘）
+    Quarantined = 2,      // 连续未稳态崩溃次数达到上限，已隔离至 quarantine/（原片 MP4 完好保留）
+};
+
+/// 启动自动恢复门禁执行结果
+struct StudioRecoveryGateResult {
+    StudioRecoveryGateDecision decision = StudioRecoveryGateDecision::NoSession;
+    std::optional<StudioRecoverySession> session;
+    std::filesystem::path quarantinedSessionPath;
+    std::string preservedRawVideoPathUtf8;
+    int previousAttemptCount = 0;
 };
 
 /// 录屏演播室工程自动保存与崩溃恢复存储引擎
@@ -53,7 +71,10 @@ public:
     static constexpr uint32_t kDebounceDelayMs = 500;
     static constexpr int64_t kMaxRecoveryAgeSeconds = 7LL * 24LL * 3600LL;
     static constexpr uint64_t kMaxSessionFileBytes = 16ULL * 1024ULL * 1024ULL;
+    static constexpr int kMaxRecoveryAttemptsBeforeQuarantine = 2;
+    static constexpr uint32_t kRecoveryStabilityConfirmDelayMs = 4000;
     static constexpr const wchar_t* kRecoveryDirName = L"studio_recovery";
+    static constexpr const wchar_t* kQuarantineDirName = L"quarantine";
     static constexpr const wchar_t* kSessionFileName = L"session.t3kstudio.json";
 
     static StudioSessionStore& instance();
@@ -70,6 +91,7 @@ public:
 
     static std::filesystem::path resolveDefaultRecoveryDir();
     static std::filesystem::path sessionFilePathForDirectory(const std::filesystem::path& dir);
+    static std::filesystem::path quarantineDirectoryFor(const std::filesystem::path& dir);
     static int64_t currentEpochSeconds() noexcept;
     static bool isAutomatedTestSession() noexcept;
 
@@ -87,6 +109,23 @@ public:
         int64_t nowEpochSec = 0,
         bool autoCleanInvalid = true);
 
+    /// 将毒丸 session.t3kstudio.json 原子隔离至 studio_recovery/quarantine/（严禁删除原始 MP4）
+    static bool quarantinePoisonSessionInDirectory(
+        const std::filesystem::path& dir,
+        int64_t nowEpochSec = 0,
+        std::filesystem::path* outQuarantinedPath = nullptr);
+
+    /// 启动恢复毒丸熔断器入口：
+    /// - 若 recoveryAttemptCount >= 2：立刻触发熔断将毒丸会话移入 quarantine/，完好保留原片 MP4
+    /// - 若 recoveryAttemptCount < 2：在加载渲染之前同步将 attempt+1 原子落盘后放行本次恢复
+    static StudioRecoveryGateResult beginRecoveryAttemptFromDirectory(
+        const std::filesystem::path& dir,
+        int64_t nowEpochSec = 0,
+        bool autoCleanInvalid = true);
+
+    /// 演播室恢复后稳定运行达成稳态确认：将 recoveryAttemptCount 复位清零并原子落盘
+    static bool markRecoveryStableInDirectory(const std::filesystem::path& dir, int64_t nowEpochSec = 0);
+
     /// 零媒体解码极速检测目录中是否存在有效可恢复工程
     static bool hasRecoverableSessionOnDisk(const std::filesystem::path& dir,
                                             int64_t nowEpochSec = 0);
@@ -101,6 +140,12 @@ public:
     std::optional<StudioRecoverySession> loadRecoverableSession(
         int64_t nowEpochSec = 0,
         bool autoCleanInvalid = true) const;
+
+    StudioRecoveryGateResult beginRecoveryAttempt(
+        int64_t nowEpochSec = 0,
+        bool autoCleanInvalid = true);
+
+    bool markRecoveryStable(int64_t nowEpochSec = 0);
 
     bool hasRecoverableSession(int64_t nowEpochSec = 0) const;
 

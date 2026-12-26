@@ -218,6 +218,11 @@ inline bool isToolbarButtonSelected(const ToolbarButton& button, const CaptureSt
     if (button.command == ToolbarCommand::ToggleFill) {
         if (button.tool == MarkupTool::Magnifier) return state.magnifierShowBadge;
         if (button.tool == MarkupTool::Spotlight) return state.currentSpotlightBorder;
+        if (button.tool == MarkupTool::Number) {
+            return (state.activeElement && state.activeElement->tool == MarkupTool::Number)
+                ? state.activeElement->fill
+                : ((state.currentTool == MarkupTool::Number) ? state.currentFillMode : state.fillModeForTool(MarkupTool::Number));
+        }
         return state.currentFillMode;
     }
     if (button.command == ToolbarCommand::ToggleSpotlightShape) {

@@ -719,7 +719,6 @@
   "Horizontal": "Horizontal",
   "Horizontal Scroll": "Rolagem horizontal",
   "Host": "Dispositivo",
-  "Hover for vertical / horizontal / omni": "Passe o mouse para vertical / horizontal / livre",
   "Image Files (*.jpg;*.jpeg;*.png;*.webp;*.bmp)": "Arquivos de imagem (*.jpg;*.jpeg;*.png;*.webp;*.bmp)",
   "Image Files (*.png;*.webp;*.jpg;*.jpeg;*.bmp)": "Arquivos de imagem (*.png;*.webp;*.jpg;*.jpeg;*.bmp)",
   "Image size limit reached": "Limite de tamanho da imagem atingido",
@@ -2013,5 +2012,6 @@
   "Cloud-Only File (Not Downloaded Locally)": "Arquivo somente na nuvem (não baixado localmente)",
   "This file is currently stored online-only (OneDrive / iCloud). Content reading was skipped to avoid triggering an automatic download. Press Enter to download and open it with the default app.": "Este arquivo está armazenado somente online (OneDrive / iCloud). A leitura do conteúdo foi ignorada para evitar o download automático. Pressione Enter para baixar e abrir com o aplicativo padrão.",
   "Network Path Unreachable or Timed Out": "Caminho de rede inacessível ou tempo esgotado",
-  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "O compartilhamento de rede de destino está offline ou atingiu o tempo limite. A proteção de disjuntor interrompeu a leitura para manter o QuickLook responsivo. Verifique sua conexão e tente novamente."
+  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "O compartilhamento de rede de destino está offline ou atingiu o tempo limite. A proteção de disjuntor interrompeu a leitura para manter o QuickLook responsivo. Verifique sua conexão e tente novamente.",
+  "Studio auto-recovery failed previously; skipped recovery and kept your raw recording": "A recuperação automática do estúdio falhou anteriormente; recuperação ignorada e gravação original mantida"
 }

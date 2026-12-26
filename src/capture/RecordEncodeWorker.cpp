@@ -6,6 +6,7 @@
 
 #include "capture/RecordEncodeWorker.h"
 #include "capture/MfD3d11Encoder.h"
+#include "capture/SafeSwsScale.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/SystemResourceProfile.h"
@@ -613,9 +614,9 @@ public:
         }
 
         if (av_frame_make_writable(m_videoFrame) < 0) return false;
-        const uint8_t* srcSlice[] = {srcData};
-        int srcStride[] = {wf.stride};
-        if (sws_scale(m_swsCtx, srcSlice, srcStride, 0, m_height, m_videoFrame->data, m_videoFrame->linesize) <= 0) {
+        const int bpp = (wf.pixelFormat == 0) ? 4 : 3;
+        if (!safeSwsScalePackedToAvFrame(
+                m_swsCtx, srcData, wf.stride, m_width, m_height, bpp, m_videoFrame, &m_swsScratch)) {
             return false;
         }
         m_videoFrame->pts = wf.pts;
@@ -773,6 +774,7 @@ private:
         if (m_audioCtx) { avcodec_free_context(&m_audioCtx); m_audioCtx = nullptr; }
         if (m_videoPkt) { av_packet_free(&m_videoPkt); m_videoPkt = nullptr; }
         if (m_swsCtx) { sws_freeContext(m_swsCtx); m_swsCtx = nullptr; }
+        m_swsScratch.release();
         if (m_videoFrame) { av_frame_free(&m_videoFrame); m_videoFrame = nullptr; }
         if (m_videoCtx) { avcodec_free_context(&m_videoCtx); m_videoCtx = nullptr; }
         if (m_fmtCtx) {
@@ -794,6 +796,7 @@ private:
     AVFrame* m_videoFrame = nullptr;
     AVPacket* m_videoPkt = nullptr;
     SwsContext* m_swsCtx = nullptr;
+    SafeSwsScratchBuffer m_swsScratch;
     AVPixelFormat m_swsSrcFmt = AV_PIX_FMT_NONE;
     AVCodecContext* m_audioCtx = nullptr;
     AVStream* m_audioStream = nullptr;

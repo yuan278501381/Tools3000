@@ -3724,6 +3724,11 @@ void initializeSubsystems(HWND hwnd) {
     // 5. 鼠标演示与特效 (Spotlight) Overlay 初始化与 IPC 注册
     tools3000::ui::SpotlightOverlay::instance().initialize(GetModuleHandleW(nullptr));
     tools3000::core::KeyboardHook::instance().setKeyboardActivityCallback([](DWORD vk, WPARAM wp) {
+        // 截图/长截图模态激活期间严禁聚光灯/双击 Ctrl 钩子响应或干扰焦点 (#554)
+        if (tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() ||
+            tools3000::core::HotkeyManager::instance().isCaptureModalSuspended()) {
+            return;
+        }
         tools3000::ui::SpotlightOverlay::instance().onKeyboardEvent(vk, wp);
     });
     // 将「光标聚光灯聚焦」正式纳入 HotkeyManager 单一事实源（支持任意快捷键与 Double+Ctrl/Alt/Shift，展示在快捷键总览）
@@ -3751,9 +3756,17 @@ void initializeSubsystems(HWND hwnd) {
         }
         hm.setHotkeyFeatureEnabled("Toggle Spotlight", s.enabled);
         hm.registerHotkey("Toggle Spotlight", initialDef, []() {
+            if (tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() ||
+                tools3000::core::HotkeyManager::instance().isCaptureModalSuspended()) {
+                return;
+            }
             const auto cur = tools3000::ui::SpotlightOverlay::instance().getSettings();
             if (!cur.enabled) return;
             auto toggleAction = []() {
+                if (tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() ||
+                    tools3000::core::HotkeyManager::instance().isCaptureModalSuspended()) {
+                    return;
+                }
                 auto& spot = tools3000::ui::SpotlightOverlay::instance();
                 if (!tools3000::ui::CinemaZoomEngine::instance().isActive() && spot.isSpotlightShowing()) {
                     spot.dismiss();

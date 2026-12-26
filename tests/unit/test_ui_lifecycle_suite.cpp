@@ -82,6 +82,7 @@
 #include "test_ui_clipboard.inc"
 #include "test_screen_annotator.inc"
 #include "test_zh_convert_ui.inc"
+#include "test_capture_transient_overlay.inc"
 
 TEST(UiThreadJoinTest, PumpsCrossThreadSentMessagesDuringShutdown) {
     HWND window = CreateWindowExW(

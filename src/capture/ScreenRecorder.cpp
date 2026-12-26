@@ -9,6 +9,7 @@
 #include "capture/ScreenRecorder.h"
 #include "capture/RecordEncoderPolicy.h"
 #include "capture/RecordEncodeWorker.h"
+#include "capture/SafeSwsScale.h"
 #include "capture/StudioVideoCompositor.h"
 #include "capture/WgcWindowCaptureBackend.h"
 #include "core/i18n/UiI18n.h"
@@ -1761,6 +1762,7 @@ bool burnProgressBarIntoDirectGifFile(const std::filesystem::path& gifPath, int 
     AVPacket* pkt = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
     SwsContext* toBgr = nullptr;
+    SafeSwsScratchBuffer gifSwsScratch;
     const AVRational inTb = inFmt->streams[vIdx]->time_base;
 
     auto collectFrames = [&]() {
@@ -1775,11 +1777,8 @@ bool burnProgressBarIntoDirectGifFile(const std::filesystem::path& gifPath, int 
                     frame->width, frame->height, AV_PIX_FMT_BGR24,
                     SWS_POINT, nullptr, nullptr, nullptr);
             }
-            if (toBgr) {
-                cv::Mat bgr(frame->height, frame->width, CV_8UC3);
-                uint8_t* dstData[4] = {bgr.data, nullptr, nullptr, nullptr};
-                int dstLinesize[4] = {static_cast<int>(bgr.step[0]), 0, 0, 0};
-                sws_scale(toBgr, frame->data, frame->linesize, 0, frame->height, dstData, dstLinesize);
+            cv::Mat bgr;
+            if (toBgr && safeSwsScaleAvFrameToBgrMat(toBgr, frame, frame->width, frame->height, bgr, &gifSwsScratch)) {
                 const int64_t pts = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
                     ? frame->best_effort_timestamp
                     : static_cast<int64_t>(frames.size());
@@ -2797,11 +2796,9 @@ bool ScreenRecorder::captureAndEncodeFrame() {
                 } else {
                     if (!ensureScaler(CapturePixelFormat::Bgr24)) return false;
                     auto* swsCtx = static_cast<SwsContext*>(m_swsCtx);
-                    const uint8_t* srcSlice[] = { blackBgr.data() };
-                    int srcStride[] = { static_cast<int>(rowBytes) };
                     if (av_frame_make_writable(frame) < 0 ||
-                        sws_scale(swsCtx, srcSlice, srcStride, 0, m_options.height,
-                                  frame->data, frame->linesize) <= 0) {
+                        !safeSwsScalePackedToAvFrame(swsCtx, blackBgr.data(), static_cast<int>(rowBytes),
+                                                     m_options.width, m_options.height, 3, frame)) {
                         return false;
                     }
                 }
@@ -2919,13 +2916,11 @@ bool ScreenRecorder::captureAndEncodeFrame() {
     } else {
         if (!ensureScaler(captured.format)) return false;
         auto* swsCtx = static_cast<SwsContext*>(m_swsCtx);
-
-        const uint8_t* srcSlice[] = { captured.data };
-        int srcStride[] = { captured.stride };
-
+        thread_local SafeSwsScratchBuffer t_recordSwsScratch;
+        const int srcBpp = (captured.format == CapturePixelFormat::Bgra32) ? 4 : 3;
         if (av_frame_make_writable(frame) < 0 ||
-            sws_scale(swsCtx, srcSlice, srcStride, 0, m_options.height,
-                      frame->data, frame->linesize) <= 0) {
+            !safeSwsScalePackedToAvFrame(swsCtx, captured.data, captured.stride,
+                                         m_options.width, m_options.height, srcBpp, frame, &t_recordSwsScratch)) {
             return false;
         }
     }

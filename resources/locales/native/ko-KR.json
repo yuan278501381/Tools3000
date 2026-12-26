@@ -719,7 +719,6 @@
   "Horizontal": "가로",
   "Horizontal Scroll": "가로 스크롤 캡처",
   "Host": "기기명",
-  "Hover for vertical / horizontal / omni": "마우스를 올려 세로 / 가로 / 전방향 선택",
   "Image Files (*.jpg;*.jpeg;*.png;*.webp;*.bmp)": "이미지 파일 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)",
   "Image Files (*.png;*.webp;*.jpg;*.jpeg;*.bmp)": "이미지 파일 (*.png;*.webp;*.jpg;*.jpeg;*.bmp)",
   "Image size limit reached": "이미지 크기 제한에 도달했습니다",
@@ -2013,5 +2012,6 @@
   "Cloud-Only File (Not Downloaded Locally)": "클라우드 전용 파일 (로컬에 다운로드되지 않음)",
   "This file is currently stored online-only (OneDrive / iCloud). Content reading was skipped to avoid triggering an automatic download. Press Enter to download and open it with the default app.": "이 파일은 현재 온라인 전용(OneDrive / iCloud)으로 저장되어 있습니다. 자동 다운로드를 방지하기 위해 내용 읽기를 건너뛰었습니다. Enter 키를 눌러 기본 앱으로 다운로드하고 열 수 있습니다.",
   "Network Path Unreachable or Timed Out": "네트워크 경로에 연결할 수 없거나 시간이 초과됨",
-  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "대상 네트워크 공유가 오프라인이거나 응답 시간이 초과되었습니다. QuickLook 응답성을 유지하기 위해 안전 회로 차단기가 읽기를 중단했습니다. 네트워크 연결을 확인한 후 다시 시도하세요."
+  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "대상 네트워크 공유가 오프라인이거나 응답 시간이 초과되었습니다. QuickLook 응답성을 유지하기 위해 안전 회로 차단기가 읽기를 중단했습니다. 네트워크 연결을 확인한 후 다시 시도하세요.",
+  "Studio auto-recovery failed previously; skipped recovery and kept your raw recording": "이전 스튜디오 자동 복구에 문제가 있어 복구를 건너뛰고 원본 녹화 파일을 보관했습니다"
 }

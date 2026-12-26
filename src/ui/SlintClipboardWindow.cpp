@@ -1671,8 +1671,8 @@ void SlintClipboardWindow::applyPlacementSettingsNow() {
     const auto cfg = tools3000::clipboard::ClipboardManager::instance().getSettings();
     float uiScale = 1.0f;
     const auto resolved = resolveLiveClipboardPlacement(cfg, uiScale);
-    m_api.applyBounds(
-        resolved.rect.left, resolved.rect.top, resolved.rect.right, resolved.rect.bottom, m_maximized ? 1 : 0);
+    m_maximized = false;
+    m_api.applyBounds(resolved.rect.left, resolved.rect.top, resolved.rect.right, resolved.rect.bottom, 0);
     pushWindowStateNow();
     LOG_INFO("SlintClipboardWindow: applied placement now (mode={}, targetRect=({},{},{}x{}), dpi={}, monitor={}, maximized={})",
              cfg.windowPositionMode, resolved.rect.left, resolved.rect.top,
@@ -1997,13 +1997,8 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
                     s, left, top, dipW, dipH, hasMonInfo, relX, relY, dev);
                 if (outcome.settingsChanged) {
                     (void)mgr.updateSettings(s);
-                    if (s.windowPositionMode == "remember_last") {
-                        LOG_INFO("SlintClipboardWindow: updated remember_last anchor x={}, y={}, {}x{} DIP on {}",
-                                 s.lastX, s.lastY, s.windowWidthDip, s.windowHeightDip, s.lastMonitorDevice);
-                    } else if (s.windowPositionMode == "fixed") {
-                        LOG_INFO("SlintClipboardWindow: updated fixed window size {}x{} DIP without altering fixed anchor ({}, {})",
-                                 s.windowWidthDip, s.windowHeightDip, s.fixedX, s.fixedY);
-                    }
+                    LOG_INFO("SlintClipboardWindow: updated remember_last anchor x={}, y={}, {}x{} DIP on {}",
+                             s.lastX, s.lastY, s.windowWidthDip, s.windowHeightDip, s.lastMonitorDevice);
                 }
             }
         }

@@ -112,6 +112,8 @@ private:
         double playheadKeptSec = 0.0;
         StudioExportOptions exportOpts{};
         double recordedDurationSec = 0.0;
+        int recoveryAttemptCount = 0;
+        int64_t lastRecoveryAttemptEpochSec = 0;
     };
 
     enum class LeftRailTab : int {
@@ -213,6 +215,7 @@ private:
     std::optional<StudioRecoverySession> buildRecoverySessionSnapshot() const;
     void scheduleAutoSaveRecovery();
     void flushRecoverySessionNow();
+    void confirmRecoveryStableIfReady();
     void notifyEditAndRefresh(bool forceNow = true);
 
     void resequenceAutoStepBadges();
@@ -294,6 +297,10 @@ private:
     std::string m_masterVideoPath; // 会话期只读无壁纸纯净母带路径（同名导出前自动原子隔离保护）
     bool m_masterIsIsolatedTemp = false;
     bool m_suppressAutoSave = false;
+    bool m_pendingRecoveryStabilityConfirm = false;
+    ULONGLONG m_recoveryOpenedTick = 0;
+    int m_activeRecoveryAttemptCount = 0;
+    int64_t m_activeRecoveryAttemptEpochSec = 0;
     StudioTimelineData m_timeline;
     StudioRenderConfig m_config;
     int m_bitrateMbps = 10;

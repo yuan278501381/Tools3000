@@ -1,4 +1,5 @@
 #include "capture/CaptureOverlay.h"
+#include "capture/CaptureBindings.h"
 #include "capture/CaptureOverlayFocusPolicy.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "core/i18n/UiI18n.h"
@@ -2300,25 +2301,17 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
 
     if (self) {
         try {
-            if (msg == WM_ERASEBKGND) {
-                return 1;
-            }
+            if (msg == WM_ERASEBKGND) return 1;
             if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) &&
                 wParam == VK_ESCAPE &&
                 CaptureOverlayFocusPolicy::shouldSuppressSyntheticEscape(
-                    GetTickCount64(), self->m_suppressSyntheticEscUntilTick)) {
-                return 0;
-            }
+                    GetTickCount64(), self->m_suppressSyntheticEscUntilTick)) return 0;
             if (msg == WM_MOUSEACTIVATE) {
-                if (self->m_state.hoverMenu.modalDialogActive) {
-                    return MA_NOACTIVATEANDEAT;
-                }
+                if (self->m_state.hoverMenu.modalDialogActive) return MA_NOACTIVATEANDEAT;
                 if (hwnd != self->m_hwnd && self->m_hwnd && IsWindow(self->m_hwnd)) {
                     // 副屏视口点击时保持主宿主窗口的键盘焦点与 IME 不丢，同时确保当前副屏视口稳居顶层 (#502)
                     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    if (GetForegroundWindow() != self->m_hwnd) {
-                        self->claimOverlayForeground(/*allowShellDismissBoost=*/false);
-                    }
+                    if (GetForegroundWindow() != self->m_hwnd) self->claimOverlayForeground(/*allowShellDismissBoost=*/false);
                     SetFocus(self->m_hwnd);
                     return MA_NOACTIVATE;
                 }
@@ -2326,35 +2319,46 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
                 SetFocus(hwnd);
                 return MA_ACTIVATE;
             }
-            if (msg == WM_ACTIVATE) {
-                if (hwnd == self->m_hwnd && self->m_state.state.load() != OverlayState::Idle) {
-                    if (LOWORD(wParam) != WA_INACTIVE) {
-                        self->stopFocusRetryTimer();
-                        if (self->m_state.modelessPinEdit) {
-                            self->setOverlayInputIsolation(true);
-                        }
-                        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                        self->syncSecondaryWindowsTopmost();
-                    } else if (self->m_state.modelessPinEdit) {
+            if (msg == WM_ACTIVATE && hwnd == self->m_hwnd && self->m_state.state.load() != OverlayState::Idle) {
+                if (LOWORD(wParam) != WA_INACTIVE) {
+                    self->stopFocusRetryTimer();
+                    if (self->m_state.modelessPinEdit) self->setOverlayInputIsolation(true);
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    self->syncSecondaryWindowsTopmost();
+                } else {
+                    self->m_state.shiftTapCandidate = false;
+                    if (self->m_state.modelessPinEdit) {
                         self->setOverlayInputIsolation(false);
+                    } else {
+                        const HWND other = reinterpret_cast<HWND>(lParam);
+                        const bool owned = other && (self->isOwnedOverlayHwnd(other) || GetWindow(other, GW_OWNER) == hwnd);
+                        const bool textEditing = self->m_state.activeElement &&
+                            self->m_state.activeElement->tool == MarkupTool::Text && self->m_state.activeElement->isEditing;
+                        if (CaptureOverlayFocusPolicy::shouldReclaimModalFocusOnDeactivate({
+                                true, false, self->m_state.hoverMenu.modalDialogActive, bindings::editing(), textEditing, owned})) {
+                            self->m_shellDismissEscapeSent = true;
+                            self->m_focusRetryCount = 0;
+                            SetTimer(hwnd, CaptureOverlayFocusPolicy::kFocusRetryTimerId, CaptureOverlayFocusPolicy::kFocusRetryIntervalMs, nullptr);
+                        }
                     }
                 }
             }
             if (msg == CaptureRenderer::kLayeredPresentMsg) {
                 self->m_renderer.clearLayeredPresentPosted();
-                if (self->m_state.state.load() != OverlayState::Idle && self->m_renderer.isLayeredPerPixelAlpha()) {
-                    self->m_renderer.render(self->m_state);
-                }
+                if (self->m_state.state.load() != OverlayState::Idle && self->m_renderer.isLayeredPerPixelAlpha()) self->m_renderer.render(self->m_state);
                 return 0;
             }
             if (msg == WM_TIMER && wParam == CaptureRenderer::kFramePacingTimerId) {
-                if (hwnd == self->m_hwnd) {
-                    self->m_renderer.flushPendingPacedRender(self->m_state);
-                }
+                if (hwnd == self->m_hwnd) self->m_renderer.flushPendingPacedRender(self->m_state);
                 return 0;
             }
             if (msg == WM_TIMER && wParam == CaptureOverlayFocusPolicy::kFocusRetryTimerId) {
-                if (self->m_state.state.load() == OverlayState::Idle) {
+                const HWND curFg = GetForegroundWindow();
+                const bool ownedOther = curFg && curFg != hwnd && (self->isOwnedOverlayHwnd(curFg) || GetWindow(curFg, GW_OWNER) == hwnd);
+                const bool textEditing = self->m_state.activeElement &&
+                    self->m_state.activeElement->tool == MarkupTool::Text && self->m_state.activeElement->isEditing;
+                if (self->m_state.state.load() == OverlayState::Idle || self->m_state.hoverMenu.modalDialogActive ||
+                    bindings::editing() || textEditing || ownedOther) {
                     self->stopFocusRetryTimer();
                     return 0;
                 }

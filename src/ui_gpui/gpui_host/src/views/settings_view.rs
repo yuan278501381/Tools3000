@@ -1097,7 +1097,7 @@ impl SettingsAppView {
                 && (key.eq_ignore_ascii_case("b") || key.eq_ignore_ascii_case("k")))
                 || is_ui_scale_shortcut
                 || key.eq_ignore_ascii_case("escape");
-            let (is_recording, should_handle, feedback_form_active, choice_dd_key) = weak_self
+            let (is_recording, should_handle, feedback_form_active, choice_dd_key, fb_lightbox_key) = weak_self
                 .upgrade()
                 .map(|ent| {
                     let s = ent.read(cx);
@@ -1109,12 +1109,18 @@ impl SettingsAppView {
                         && s.feedback_result.is_none()
                         && !s.ui_flags.get("fb_preview_open").copied().unwrap_or(false);
                     let dd_active = !rec && s.should_intercept_choice_dropdown_key(key);
-                    (rec, rec || modal_esc || is_global_shortcut, fb_form, dd_active)
+                    let lb_active = !rec && s.should_intercept_feedback_lightbox_key(key);
+                    (rec, rec || modal_esc || is_global_shortcut, fb_form, dd_active, lb_active)
                 })
-                .unwrap_or((false, false, false, false));
+                .unwrap_or((false, false, false, false, false));
 
             if choice_dd_key {
                 let _ = weak_self.update(cx, |this, cx| { this.handle_choice_dropdown_key_down(key, window, cx); });
+                cx.stop_propagation();
+                return;
+            }
+            if fb_lightbox_key {
+                let _ = weak_self.update(cx, |this, cx| { this.handle_feedback_lightbox_key_down(key, cx); });
                 cx.stop_propagation();
                 return;
             }

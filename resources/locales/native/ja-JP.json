@@ -719,7 +719,6 @@
   "Horizontal": "横並び",
   "Horizontal Scroll": "横方向スクロール",
   "Host": "端末名",
-  "Hover for vertical / horizontal / omni": "ホバーで縦・横・全方向を選択",
   "Image Files (*.jpg;*.jpeg;*.png;*.webp;*.bmp)": "画像ファイル (*.jpg;*.jpeg;*.png;*.webp;*.bmp)",
   "Image Files (*.png;*.webp;*.jpg;*.jpeg;*.bmp)": "画像ファイル (*.png;*.webp;*.jpg;*.jpeg;*.bmp)",
   "Image size limit reached": "画像サイズの上限に達しました",
@@ -2013,5 +2012,6 @@
   "Cloud-Only File (Not Downloaded Locally)": "クラウド専用ファイル（ローカル未ダウンロード）",
   "This file is currently stored online-only (OneDrive / iCloud). Content reading was skipped to avoid triggering an automatic download. Press Enter to download and open it with the default app.": "このファイルは現在クラウド上のみに保存されています（OneDrive / iCloud）。自動ダウンロードを防ぐため内容の読み込みをスキップしました。Enter キーで既定のアプリからダウンロードして開けます。",
   "Network Path Unreachable or Timed Out": "ネットワークパスに到達できないかタイムアウトしました",
-  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "対象のネットワーク共有がオフラインまたは応答タイムアウトのため、QuickLook の応答性を保つ安全サーキットブレーカーが読み込みを中断しました。接続を確認して再試行してください。"
+  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "対象のネットワーク共有がオフラインまたは応答タイムアウトのため、QuickLook の応答性を保つ安全サーキットブレーカーが読み込みを中断しました。接続を確認して再試行してください。",
+  "Studio auto-recovery failed previously; skipped recovery and kept your raw recording": "前回のスタジオ自動復元で問題が発生したため復元をスキップし、元の録画ファイルを保持しました"
 }
