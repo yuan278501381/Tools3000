@@ -18013,6 +18013,97 @@ TEST(CaptureSelectionGeometryTest, SpacePanAndAspectRatioHandleResizePreserveBou
     }
 }
 
+TEST(CaptureSelectionGeometryTest, ShouldPanSelectionDuringDragBlocksZeroAndTinySelections) {
+    using namespace tools3000::capture;
+
+    // 1. 头号根因防回退 (#580)：0x0 空选区或 <=3px 抖动选区下，即便空格键处于按下态，
+    //    也绝不允许切入 Space 平移模式（避免全程平移 0x0 空选区导致松手 w=0/h=0 框选失败）
+    EXPECT_FALSE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{400, 300}, false));
+    EXPECT_FALSE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{403, 303}, false));
+    EXPECT_FALSE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{397, 297}, false));
+
+    // 2. 任一维度跨度 > 3px 后允许切入 Space 平移（含单向 >3px、负方向拉框与正常选区）
+    EXPECT_TRUE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{404, 300}, false));
+    EXPECT_TRUE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{400, 304}, false));
+    EXPECT_TRUE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{396, 300}, false));
+    EXPECT_TRUE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{580, 440}, false));
+
+    // 3. 已处于平移态时只要物理空格仍按住即持续平移
+    EXPECT_TRUE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{400, 300}, true));
+
+    // 4. 物理空格松开后无论选区多大或此前是否平移，均立即退出平移
+    EXPECT_FALSE(shouldPanSelectionDuringDrag(false, POINT{400, 300}, POINT{800, 600}, false));
+    EXPECT_FALSE(shouldPanSelectionDuringDrag(false, POINT{400, 300}, POINT{800, 600}, true));
+
+    // 5. 端到端状态机验证：0x0 起点遇滞留空格态首帧拖拽必须拉出真实选区，绝不空平移
+    {
+        CaptureState st{};
+        st.state = OverlayState::Selecting;
+        st.dragging = true;
+        st.dragSpacePanActive = false;
+        st.dragStart = {200, 150};
+        st.dragEnd = {200, 150};
+        st.lastMousePos = {200, 150};
+
+        applySelectionDragCursorUpdate(st, POINT{360, 290}, /*liveSpaceDown=*/true, 1920.0f, 1080.0f, false);
+        EXPECT_FALSE(st.dragSpacePanActive);
+        EXPECT_EQ(st.dragStart.x, 200);
+        EXPECT_EQ(st.dragStart.y, 150);
+        EXPECT_EQ(st.dragEnd.x, 360);
+        EXPECT_EQ(st.dragEnd.y, 290);
+
+        // 形成有效选区后按住空格继续移动鼠标：此时才真正平移且保持 160x140 尺寸不变
+        st.lastMousePos = {360, 290};
+        applySelectionDragCursorUpdate(st, POINT{400, 320}, /*liveSpaceDown=*/true, 1920.0f, 1080.0f, false);
+        EXPECT_TRUE(st.dragSpacePanActive);
+        EXPECT_EQ(st.dragStart.x, 240);
+        EXPECT_EQ(st.dragStart.y, 180);
+        EXPECT_EQ(st.dragEnd.x, 400);
+        EXPECT_EQ(st.dragEnd.y, 320);
+    }
+
+    // 6. 意外失捕获复位验证：dragging=true 时复位选区与所有滞留拖拽态；dragging=false 时绝不误清刚提交选区
+    {
+        CaptureState st{};
+        st.state = OverlayState::Selecting;
+        st.dragging = true;
+        st.dragSpacePanActive = true;
+        st.dragStart = {100, 100};
+        st.dragEnd = {300, 260};
+        st.isDraggingToolbar = true;
+        st.isAdjustingSelection = true;
+        st.hasSelAdjustStart = true;
+        st.selAdjustHandle = HitArea::RB;
+        st.isAdjustingCornerRadius = true;
+        st.sliderPopup.isDragging = true;
+        st.stylePopover.isDraggingSlider = true;
+        st.dropdownMenu.isDraggingSlider = true;
+
+        EXPECT_TRUE(resetCaptureTransientDragStatesOnCaptureLoss(st));
+        EXPECT_FALSE(st.dragging);
+        EXPECT_FALSE(st.dragSpacePanActive);
+        EXPECT_EQ(st.dragStart.x, 0);
+        EXPECT_EQ(st.dragEnd.x, 0);
+        EXPECT_FALSE(st.isDraggingToolbar);
+        EXPECT_FALSE(st.isAdjustingSelection);
+        EXPECT_FALSE(st.hasSelAdjustStart);
+        EXPECT_EQ(st.selAdjustHandle, HitArea::None);
+        EXPECT_FALSE(st.isAdjustingCornerRadius);
+        EXPECT_FALSE(st.sliderPopup.isDragging);
+        EXPECT_FALSE(st.stylePopover.isDraggingSlider);
+        EXPECT_FALSE(st.dropdownMenu.isDraggingSlider);
+
+        // 模拟正常 WM_LBUTTONUP 先置 dragging=false 再 ReleaseCapture() 触发同步 WM_CAPTURECHANGED：选区完好无损
+        st.state = OverlayState::Selecting;
+        st.dragging = false;
+        st.dragStart = {120, 80};
+        st.dragEnd = {520, 380};
+        EXPECT_FALSE(resetCaptureTransientDragStatesOnCaptureLoss(st));
+        EXPECT_EQ(st.dragStart.x, 120);
+        EXPECT_EQ(st.dragEnd.x, 520);
+    }
+}
+
 TEST(WindowElementDetectorTest, AsymmetricExpansionDwellEliminatesDenseWebGapFlash) {
     using namespace tools3000::capture;
 

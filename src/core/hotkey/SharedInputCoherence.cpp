@@ -60,7 +60,7 @@ bool SharedInputCoherence::ensureHostCreated() {
     auto* block = reinterpret_cast<SharedInputCoherenceBlock*>(view);
     block->version.store(kSharedInputCoherenceVersion, std::memory_order_relaxed);
     block->flags.store(0u, std::memory_order_relaxed);
-    block->reserved0.store(0u, std::memory_order_relaxed);
+    block->hostFlags.store(0u, std::memory_order_relaxed);
     block->altComboSeq.store(0u, std::memory_order_relaxed);
     block->reserved1.store(0u, std::memory_order_relaxed);
     block->magic.store(kSharedInputCoherenceMagic, std::memory_order_release);
@@ -78,6 +78,7 @@ void SharedInputCoherence::shutdown() {
     m_activeBlock.store(nullptr, std::memory_order_release);
     if (m_mappedBlock) {
         m_mappedBlock->flags.store(0u, std::memory_order_release);
+        m_mappedBlock->hostFlags.store(0u, std::memory_order_release);
         UnmapViewOfFile(m_mappedBlock);
         m_mappedBlock = nullptr;
     }
@@ -117,6 +118,14 @@ bool SharedInputCoherence::isQuickSwitchSearchLocked() const noexcept {
     return (blk->flags.load(std::memory_order_acquire) & kCoherenceFlagQuickSwitchSearchLocked) != 0;
 }
 
+bool SharedInputCoherence::isCaptureActive() const noexcept {
+    const auto* blk = activeBlock();
+    if (!blk || blk->magic.load(std::memory_order_acquire) != kSharedInputCoherenceMagic) {
+        return false;
+    }
+    return (blk->hostFlags.load(std::memory_order_acquire) & kHostCoherenceFlagCaptureActive) != 0;
+}
+
 uint64_t SharedInputCoherence::altComboSeq() const noexcept {
     const auto* blk = activeBlock();
     if (!blk || blk->magic.load(std::memory_order_acquire) != kSharedInputCoherenceMagic) {
@@ -151,6 +160,18 @@ void SharedInputCoherence::setQuickSwitchFlags(bool active, bool searchLocked) n
 
 void SharedInputCoherence::clearQuickSwitchFlags() noexcept {
     setQuickSwitchFlags(false, false);
+}
+
+void SharedInputCoherence::setCaptureActive(bool active) noexcept {
+    auto* blk = activeBlockMut();
+    if (!blk || blk->magic.load(std::memory_order_acquire) != kSharedInputCoherenceMagic) {
+        return;
+    }
+    if (active) {
+        blk->hostFlags.fetch_or(kHostCoherenceFlagCaptureActive, std::memory_order_release);
+    } else {
+        blk->hostFlags.fetch_and(~kHostCoherenceFlagCaptureActive, std::memory_order_release);
+    }
 }
 
 void SharedInputCoherence::notifyAltComboConsumed() noexcept {

@@ -10592,6 +10592,64 @@ TEST(SharedInputCoherenceAndDoubleAltConflictTest, CrossProcessBlockAbortsDouble
     coherence.clearQuickSwitchFlags();
 }
 
+TEST(SharedInputCoherenceAndDoubleAltConflictTest, HostCaptureActiveFlagIsIsolatedFromSidecarQuickSwitchFlags) {
+    using namespace tools3000::core;
+
+    static_assert(sizeof(SharedInputCoherenceBlock) == 64);
+    static_assert(offsetof(SharedInputCoherenceBlock, flags) == 8);
+    static_assert(offsetof(SharedInputCoherenceBlock, hostFlags) == 12);
+
+    auto& coherence = SharedInputCoherence::instance();
+
+    // 1. 魔法数无效的未初始化共享块：读返回 false、写静默忽略不崩溃
+    SharedInputCoherenceBlock invalidBlk{};
+    invalidBlk.magic.store(0u, std::memory_order_relaxed);
+    invalidBlk.hostFlags.store(kHostCoherenceFlagCaptureActive, std::memory_order_relaxed);
+    coherence.bindExternalBlockForTesting(&invalidBlk);
+    EXPECT_FALSE(coherence.isCaptureActive());
+    coherence.setCaptureActive(false);
+    EXPECT_EQ(invalidBlk.hostFlags.load(std::memory_order_acquire), kHostCoherenceFlagCaptureActive);
+
+    // 2. 合法共享块：验证 hostFlags 与 WindowKit flags / altComboSeq 完全物理隔离、互不覆盖 (#580)
+    SharedInputCoherenceBlock blk{};
+    blk.version.store(kSharedInputCoherenceVersion, std::memory_order_relaxed);
+    blk.flags.store(0u, std::memory_order_relaxed);
+    blk.hostFlags.store(0u, std::memory_order_relaxed);
+    blk.altComboSeq.store(0u, std::memory_order_relaxed);
+    blk.magic.store(kSharedInputCoherenceMagic, std::memory_order_release);
+    coherence.bindExternalBlockForTesting(&blk);
+
+    EXPECT_FALSE(coherence.isCaptureActive());
+    EXPECT_FALSE(coherence.isQuickSwitchActive());
+
+    coherence.setCaptureActive(true);
+    EXPECT_TRUE(coherence.isCaptureActive());
+    EXPECT_EQ(blk.hostFlags.load(std::memory_order_acquire), kHostCoherenceFlagCaptureActive);
+    EXPECT_EQ(blk.flags.load(std::memory_order_acquire), 0u);
+    EXPECT_EQ(blk.altComboSeq.load(std::memory_order_acquire), 0u);
+
+    // 模拟 WindowKit 同步改写 flags 并递增 altComboSeq，宿主 captureActive 位绝不受扰
+    coherence.setQuickSwitchFlags(true, true);
+    coherence.notifyAltComboConsumed();
+    EXPECT_TRUE(coherence.isQuickSwitchActive());
+    EXPECT_TRUE(coherence.isQuickSwitchSearchLocked());
+    EXPECT_TRUE(coherence.isCaptureActive());
+    EXPECT_EQ(blk.altComboSeq.load(std::memory_order_acquire), 1u);
+
+    coherence.clearQuickSwitchFlags();
+    EXPECT_FALSE(coherence.isQuickSwitchActive());
+    EXPECT_TRUE(coherence.isCaptureActive());
+
+    // 宿主退场清零 captureActive 位，同时不干扰 WindowKit 重新写入的 flags
+    coherence.setQuickSwitchFlags(true, false);
+    coherence.setCaptureActive(false);
+    EXPECT_FALSE(coherence.isCaptureActive());
+    EXPECT_EQ(blk.hostFlags.load(std::memory_order_acquire), 0u);
+    EXPECT_TRUE(coherence.isQuickSwitchActive());
+
+    coherence.bindExternalBlockForTesting(nullptr);
+}
+
 TEST(FeedbackDiagnosticRegressionTest, FiltersMouseTraceNoiseAndBundlesScreenshotInsideZip) {
     using tools3000::core::FeedbackDiagnosticService;
     using tools3000::core::FeedbackSubmissionInput;

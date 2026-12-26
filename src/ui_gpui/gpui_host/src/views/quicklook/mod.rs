@@ -801,10 +801,10 @@ impl QuickLookAppView {
                 should_default_word_wrap(&self.payload.file_type, &self.payload.extension);
         }
 
-        // 1. 按媒体比例自动贴合窗口尺寸（不抢用户手动缩放态）
+        // 1. 按媒体比例自动贴合窗口尺寸（不抢用户手动缩放态；本机有可用原生预览宿主时不按小降级卡缩窄）
         if !self.user_resized_in_session {
-            let is_fb = self.payload.office_fallback
-                || self.payload.design_fallback
+            let is_fb = (self.payload.office_fallback && !self.payload.native_preview_available)
+                || (self.payload.design_fallback && !self.payload.native_preview_available)
                 || self.payload.is_safe_notice_only()
                 || self.payload.file_type == "binary";
             self.fit_window_async(
@@ -834,7 +834,9 @@ impl QuickLookAppView {
         // 2. 分类型准备渲染资产
         match self.payload.file_type.as_str() {
             "image" | "psd" | "cdr" | "vector_design" | "cad_snapshot" => {
-                self.spawn_image_decode_task(seq);
+                if !(self.payload.design_fallback && self.payload.data_uri.is_empty()) {
+                    self.spawn_image_decode_task(seq);
+                }
             }
             "code" | "html" => {
                 self.code_lines = self.payload.content.lines().map(String::from).collect();
@@ -1837,7 +1839,13 @@ impl QuickLookAppView {
     }
 
     fn is_image_like(&self) -> bool {
-        !self.payload.is_safe_notice_only() && matches!(
+        if self.payload.is_safe_notice_only() {
+            return false;
+        }
+        if self.payload.file_type == "cad_snapshot" && self.payload.design_fallback {
+            return false;
+        }
+        matches!(
             self.payload.file_type.as_str(),
             "image" | "psd" | "cdr" | "vector_design" | "cad_snapshot"
         )
@@ -2379,7 +2387,11 @@ impl QuickLookAppView {
                         .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
-                        .child(i18n::tr_zh("已切换至本机 Office/WPS 隔离原生预览宿主")),
+                        .child(if self.payload.is_cad_preview() {
+                            i18n::tr_zh("已切换至本机 CAD 隔离原生预览宿主")
+                        } else {
+                            i18n::tr_zh("已切换至本机 Office/WPS 隔离原生预览宿主")
+                        }),
                 )
                 .into_any_element();
         }
@@ -2460,6 +2472,8 @@ impl QuickLookAppView {
                         )
                         .into_any_element()
                     }
+                } else if self.payload.file_type == "cad_snapshot" && self.payload.design_fallback {
+                    self.render_cad_fallback_card(pal, cx)
                 } else {
                     v_flex()
                         .size_full()

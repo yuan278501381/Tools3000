@@ -1365,3 +1365,555 @@ TEST(IndustryPreviewTest, OfficePdfWorkerExtensionCacheKeyAndLruEviction) {
 
     std::filesystem::remove_all(cacheDir, ec);
 }
+
+#include "ui/QuickLookPreviewHost.h"
+
+namespace industry_preview_test {
+
+// ODA R2004/R18 LZ77 编码器（测试辅助：覆盖长字面量 0x00、短后向引用 0x40..0xFF、2 字节偏移 0x21..0x3F 与 0x11 结束符）
+std::vector<uint8_t> compressDwgR2004Lz77ForTest(const std::vector<uint8_t>& plain) {
+    std::vector<uint8_t> out;
+    if (plain.size() < 4u) return out;
+    auto emitLiteralRun = [&](const uint8_t* ptr, size_t len) {
+        if (len < 4u) return;
+        const size_t adj = len - 3u;
+        if (adj <= 0x0Fu) {
+            out.push_back(static_cast<uint8_t>(adj));
+        } else {
+            out.push_back(0x00u);
+            size_t rem = adj - 0x0Fu;
+            while (rem > 0xFFu) {
+                out.push_back(0x00u);
+                rem -= 0xFFu;
+            }
+            out.push_back(static_cast<uint8_t>(rem));
+        }
+        out.insert(out.end(), ptr, ptr + len);
+    };
+
+    size_t i = 0;
+    size_t litStart = 0;
+    while (i < plain.size()) {
+        size_t bestOff = 0;
+        size_t bestLen = 0;
+        if (i >= 4u && (i - litStart) >= 4u) {
+            const size_t maxLookback = (std::min<size_t>)(i, 1024u);
+            for (size_t dist = 1; dist <= maxLookback; ++dist) {
+                size_t mLen = 0;
+                while (mLen < 33u && i + mLen < plain.size() && plain[i - dist + mLen] == plain[i + mLen]) {
+                    ++mLen;
+                }
+                if (mLen >= 4u && mLen > bestLen) {
+                    bestLen = mLen;
+                    bestOff = dist;
+                    if (bestLen >= 33u) break;
+                }
+            }
+        }
+
+        if (bestLen >= 4u) {
+            emitLiteralRun(plain.data() + litStart, i - litStart);
+            const uint32_t encOff = static_cast<uint32_t>(bestOff - 1u);
+            if (bestLen <= 14u && encOff <= 1023u) {
+                const uint8_t op1 = static_cast<uint8_t>(((bestLen + 1u) << 4) | ((encOff & 0x03u) << 2));
+                const uint8_t op2 = static_cast<uint8_t>((encOff >> 2) & 0xFFu);
+                out.push_back(op1);
+                out.push_back(op2);
+            } else {
+                const size_t clampedLen = (std::min<size_t>)(bestLen, 33u);
+                out.push_back(static_cast<uint8_t>(0x20u | (clampedLen - 2u)));
+                out.push_back(static_cast<uint8_t>((encOff & 0x3Fu) << 2));
+                out.push_back(static_cast<uint8_t>((encOff >> 6) & 0xFFu));
+                bestLen = clampedLen;
+            }
+            i += bestLen;
+            litStart = i;
+        } else {
+            ++i;
+        }
+    }
+
+    if (litStart < plain.size()) {
+        const size_t rem = plain.size() - litStart;
+        if (rem >= 4u) {
+            emitLiteralRun(plain.data() + litStart, rem);
+        } else {
+            out.clear();
+            emitLiteralRun(plain.data(), plain.size());
+        }
+    }
+
+    out.push_back(0x11u); // R2004 LZ77 stream terminator
+    return out;
+}
+
+void appendMaskedR2004PageHeader(
+    std::vector<uint8_t>& fileBuf,
+    uint32_t sectionNumber,
+    uint32_t dataSize,
+    uint32_t pageSize,
+    uint64_t startOffset) {
+    const uint32_t pageOff = static_cast<uint32_t>(fileBuf.size());
+    const uint32_t mask = 0x4164536Bu ^ pageOff;
+    const uint32_t words[8] = {
+        0x4163043Bu,
+        sectionNumber,
+        dataSize,
+        pageSize,
+        static_cast<uint32_t>(startOffset & 0xFFFFFFFFULL),
+        static_cast<uint32_t>((startOffset >> 32) & 0xFFFFFFFFULL),
+        0u,
+        0u
+    };
+    for (uint32_t w : words) {
+        appendLe32(fileBuf, w ^ mask);
+    }
+}
+
+std::vector<uint8_t> makeMinimalJpegWithSof0(uint16_t w, uint16_t h) {
+    std::vector<uint8_t> jpg = {
+        0xFF, 0xD8,
+        0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+        0xFF, 0xC0, 0x00, 0x0B, 0x08
+    };
+    appendBe16(jpg, h);
+    appendBe16(jpg, w);
+    jpg.push_back(0x01);
+    jpg.push_back(0x01);
+    jpg.push_back(0x11);
+    jpg.push_back(0x00);
+    jpg.push_back(0xFF);
+    jpg.push_back(0xD9);
+    return jpg;
+}
+
+std::vector<uint8_t> makeAldusPlaceableWmfBytes(int16_t widthUnits, int16_t heightUnits) {
+    HDC hMetaDc = CreateMetaFileW(nullptr);
+    if (!hMetaDc) return {};
+    SetMapMode(hMetaDc, MM_ANISOTROPIC);
+    SetWindowOrgEx(hMetaDc, 0, 0, nullptr);
+    SetWindowExtEx(hMetaDc, widthUnits, heightUnits, nullptr);
+    Rectangle(hMetaDc, 20, 20, widthUnits - 20, heightUnits - 20);
+    MoveToEx(hMetaDc, 0, 0, nullptr);
+    LineTo(hMetaDc, widthUnits, heightUnits);
+    HMETAFILE hmf = CloseMetaFile(hMetaDc);
+    if (!hmf) return {};
+
+    const UINT rawSize = GetMetaFileBitsEx(hmf, 0, nullptr);
+    std::vector<uint8_t> rawWmf(rawSize);
+    if (rawSize > 0) {
+        GetMetaFileBitsEx(hmf, rawSize, rawWmf.data());
+    }
+    DeleteMetaFile(hmf);
+    if (rawWmf.size() < 18u) return {};
+
+    // 22-byte Aldus Placeable Header (0x9AC6CDD7 little-endian)
+    std::vector<uint8_t> apm;
+    apm.reserve(22u + rawWmf.size());
+    appendLe32(apm, 0x9AC6CDD7u);
+    appendLe16(apm, 0u);
+    appendLe16(apm, 0u);
+    appendLe16(apm, 0u);
+    appendLe16(apm, static_cast<uint16_t>(widthUnits));
+    appendLe16(apm, static_cast<uint16_t>(heightUnits));
+    appendLe16(apm, 1440u);
+    appendLe32(apm, 0u);
+    appendLe16(apm, 0u);
+    apm.insert(apm.end(), rawWmf.begin(), rawWmf.end());
+    return apm;
+}
+
+std::vector<uint8_t> makeBareRle8Dib(uint32_t w, uint32_t h) {
+    std::vector<uint8_t> rle;
+    for (uint32_t y = 0; y < h; ++y) {
+        rle.push_back(static_cast<uint8_t>(w));
+        rle.push_back(1u);
+        rle.push_back(0u);
+        rle.push_back(0u);
+    }
+    rle.push_back(0u);
+    rle.push_back(1u);
+
+    std::vector<uint8_t> dib;
+    appendLe32(dib, 40u);
+    appendLe32(dib, w);
+    appendLe32(dib, h);
+    appendLe16(dib, 1u);
+    appendLe16(dib, 8u);
+    appendLe32(dib, 1u); // BI_RLE8
+    appendLe32(dib, static_cast<uint32_t>(rle.size()));
+    appendLe32(dib, 2835u);
+    appendLe32(dib, 2835u);
+    appendLe32(dib, 2u);
+    appendLe32(dib, 0u);
+    dib.insert(dib.end(), {255, 255, 255, 0, 180, 140, 20, 0});
+    dib.insert(dib.end(), rle.begin(), rle.end());
+    return dib;
+}
+
+} // namespace industry_preview_test
+
+TEST(IndustryPreviewTest, ExtractsDwgSequentialPayloadR2004Lz77MultiPageAndFallbackScan) {
+    using tools3000::core::DesignAndCadPreview;
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_DwgAdv_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    const uint8_t sentinel[16] = {
+        0x1F, 0x25, 0x6D, 0x07, 0xD4, 0x36, 0x28, 0x28,
+        0x9D, 0x57, 0xCA, 0x3F, 0x9D, 0x44, 0x10, 0x2B
+    };
+
+    // 1. AC1032 sequential payload DWG (entryStart = 0, code 1 header + code 6 PNG)
+    {
+        const auto png = industry_preview_test::makeTinyValidPng(140, 100, 16, 130, 210);
+        std::vector<uint8_t> dwg(0x80, 0);
+        std::memcpy(dwg.data(), "AC1032", 6);
+        const uint32_t seeker = 0x80u;
+        std::memcpy(dwg.data() + 0x0D, &seeker, 4);
+
+        dwg.insert(dwg.end(), std::begin(sentinel), std::end(sentinel));
+        industry_preview_test::appendLe32(dwg, static_cast<uint32_t>(1u + 18u + 48u + png.size()));
+        dwg.push_back(2u);
+        dwg.push_back(1u);
+        industry_preview_test::appendLe32(dwg, 0u);
+        industry_preview_test::appendLe32(dwg, 48u);
+        dwg.push_back(6u);
+        industry_preview_test::appendLe32(dwg, 0u);
+        industry_preview_test::appendLe32(dwg, static_cast<uint32_t>(png.size()));
+        dwg.insert(dwg.end(), 48u, 0x2Au);
+        dwg.insert(dwg.end(), png.begin(), png.end());
+
+        const auto p = tempDir / L"seq_ac1032.dwg";
+        industry_preview_test::writeAllBytes(p, dwg.data(), dwg.size());
+
+        const auto res = DesignAndCadPreview::extractCadOr3dSnapshotPreview(p.wstring(), "dwg", false);
+        ASSERT_TRUE(res.ok);
+        EXPECT_EQ(res.formatLabel, "AutoCAD 2018+ / TArch");
+        EXPECT_EQ(res.width, 140u);
+        EXPECT_EQ(res.height, 100u);
+        EXPECT_EQ(res.dataUri.rfind("data:image/png;base64,", 0), 0u);
+    }
+
+    // 2. R2004 Data Section Page Header (XOR 0x4164536B ^ off -> 0x4163043B) + LZ77 compressed AcDb:Preview
+    {
+        const auto png = industry_preview_test::makeTinyValidPng(112, 84, 240, 120, 40);
+        std::vector<uint8_t> plainPreview;
+        plainPreview.insert(plainPreview.end(), std::begin(sentinel), std::end(sentinel));
+        industry_preview_test::appendLe32(plainPreview, static_cast<uint32_t>(1u + 18u + 64u + png.size()));
+        plainPreview.push_back(2u);
+        plainPreview.push_back(1u);
+        industry_preview_test::appendLe32(plainPreview, 0u);
+        industry_preview_test::appendLe32(plainPreview, 64u);
+        plainPreview.push_back(6u);
+        industry_preview_test::appendLe32(plainPreview, 0u);
+        industry_preview_test::appendLe32(plainPreview, static_cast<uint32_t>(png.size()));
+        plainPreview.insert(plainPreview.end(), 64u, 0x33u);
+        plainPreview.insert(plainPreview.end(), png.begin(), png.end());
+        plainPreview.insert(plainPreview.end(), 32u, 0x00u);
+
+        const auto comp = industry_preview_test::compressDwgR2004Lz77ForTest(plainPreview);
+        ASSERT_FALSE(comp.empty());
+
+        std::vector<uint8_t> dwg(0x100, 0);
+        std::memcpy(dwg.data(), "AC1027", 6);
+        const uint32_t seeker = 0x100u;
+        std::memcpy(dwg.data() + 0x0D, &seeker, 4);
+
+        const uint32_t paddedPageSize = static_cast<uint32_t>((32u + comp.size() + 31u) & ~size_t(31u));
+        industry_preview_test::appendMaskedR2004PageHeader(
+            dwg, 5u, static_cast<uint32_t>(comp.size()), paddedPageSize, 0u);
+        dwg.insert(dwg.end(), comp.begin(), comp.end());
+        dwg.resize(0x100u + paddedPageSize, 0u);
+
+        const auto p = tempDir / L"r2004_lz77_ac1027.dwg";
+        industry_preview_test::writeAllBytes(p, dwg.data(), dwg.size());
+
+        const auto res = DesignAndCadPreview::extractCadOr3dSnapshotPreview(p.wstring(), "dwg", false);
+        ASSERT_TRUE(res.ok);
+        EXPECT_EQ(res.formatLabel, "AutoCAD 2013");
+        EXPECT_EQ(res.width, 112u);
+        EXPECT_EQ(res.height, 84u);
+        EXPECT_EQ(res.dataUri.rfind("data:image/png;base64,", 0), 0u);
+    }
+
+    // 3. Multi-page R2004 compressed AcDb:Preview spanning 2 contiguous pages
+    {
+        const auto png = industry_preview_test::makeTinyValidPng(160, 120, 60, 180, 90);
+        std::vector<uint8_t> plainPreview;
+        plainPreview.insert(plainPreview.end(), std::begin(sentinel), std::end(sentinel));
+        industry_preview_test::appendLe32(plainPreview, static_cast<uint32_t>(1u + 9u + png.size()));
+        plainPreview.push_back(1u);
+        plainPreview.push_back(6u);
+        industry_preview_test::appendLe32(plainPreview, 0u);
+        industry_preview_test::appendLe32(plainPreview, static_cast<uint32_t>(png.size()));
+        plainPreview.insert(plainPreview.end(), png.begin(), png.end());
+
+        const size_t splitAt = plainPreview.size() / 2u;
+        std::vector<uint8_t> part1(plainPreview.begin(), plainPreview.begin() + static_cast<std::ptrdiff_t>(splitAt));
+        std::vector<uint8_t> part2(plainPreview.begin() + static_cast<std::ptrdiff_t>(splitAt), plainPreview.end());
+        const auto comp1 = industry_preview_test::compressDwgR2004Lz77ForTest(part1);
+        const auto comp2 = industry_preview_test::compressDwgR2004Lz77ForTest(part2);
+
+        std::vector<uint8_t> dwg(0x120, 0);
+        std::memcpy(dwg.data(), "AC1032", 6);
+        const uint32_t seeker = 0x120u;
+        std::memcpy(dwg.data() + 0x0D, &seeker, 4);
+
+        const uint32_t page1Size = static_cast<uint32_t>((32u + comp1.size() + 31u) & ~size_t(31u));
+        industry_preview_test::appendMaskedR2004PageHeader(
+            dwg, 5u, static_cast<uint32_t>(comp1.size()), page1Size, 0u);
+        dwg.insert(dwg.end(), comp1.begin(), comp1.end());
+        dwg.resize(0x120u + page1Size, 0u);
+
+        const size_t page2Start = dwg.size();
+        const uint32_t page2Size = static_cast<uint32_t>((32u + comp2.size() + 31u) & ~size_t(31u));
+        industry_preview_test::appendMaskedR2004PageHeader(
+            dwg, 5u, static_cast<uint32_t>(comp2.size()), page2Size, splitAt);
+        dwg.insert(dwg.end(), comp2.begin(), comp2.end());
+        dwg.resize(page2Start + page2Size, 0u);
+
+        const auto p = tempDir / L"r2004_multipage.dwg";
+        industry_preview_test::writeAllBytes(p, dwg.data(), dwg.size());
+
+        const auto res = DesignAndCadPreview::extractCadOr3dSnapshotPreview(p.wstring(), "dwg", false);
+        ASSERT_TRUE(res.ok);
+        EXPECT_EQ(res.width, 160u);
+        EXPECT_EQ(res.height, 120u);
+        EXPECT_EQ(res.dataUri.rfind("data:image/png;base64,", 0), 0u);
+    }
+
+    // 4. previewBuf fallback embedded PNG scan + tail 1 MiB fallback scan when imageSeeker == 0
+    {
+        const auto fallbackPng = industry_preview_test::makeTinyValidPng(88, 66, 90, 90, 210);
+        std::vector<uint8_t> dwg(0x80, 0);
+        std::memcpy(dwg.data(), "AC1018", 6);
+        const uint32_t seeker = 0x80u;
+        std::memcpy(dwg.data() + 0x0D, &seeker, 4);
+        dwg.insert(dwg.end(), std::begin(sentinel), std::end(sentinel));
+        industry_preview_test::appendLe32(dwg, 24u);
+        dwg.push_back(1u);
+        dwg.push_back(1u);
+        industry_preview_test::appendLe32(dwg, 0u);
+        industry_preview_test::appendLe32(dwg, 8u);
+        dwg.insert(dwg.end(), 64u, 0x77u);
+        dwg.insert(dwg.end(), fallbackPng.begin(), fallbackPng.end());
+
+        const auto p = tempDir / L"fallback_in_buf.dwg";
+        industry_preview_test::writeAllBytes(p, dwg.data(), dwg.size());
+        const auto res = DesignAndCadPreview::extractCadOr3dSnapshotPreview(p.wstring(), "dwg", false);
+        ASSERT_TRUE(res.ok);
+        EXPECT_EQ(res.width, 88u);
+        EXPECT_EQ(res.height, 66u);
+    }
+    {
+        const auto tailPng = industry_preview_test::makeTinyValidPng(104, 76, 30, 200, 150);
+        std::vector<uint8_t> bigDwg(1150u * 1024u, 0u);
+        std::memcpy(bigDwg.data(), "AC1032", 6);
+        bigDwg.insert(bigDwg.end(), tailPng.begin(), tailPng.end());
+        bigDwg.insert(bigDwg.end(), 64u, 0u);
+
+        const auto p = tempDir / L"tail_scan_zero_seeker.dwg";
+        industry_preview_test::writeAllBytes(p, bigDwg.data(), bigDwg.size());
+        const auto res = DesignAndCadPreview::extractCadOr3dSnapshotPreview(p.wstring(), "dwg", false);
+        ASSERT_TRUE(res.ok);
+        EXPECT_EQ(res.width, 104u);
+        EXPECT_EQ(res.height, 76u);
+    }
+
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(IndustryPreviewTest, ExtractsDwgWmfAldusAndRle8DibWithZeroGdiLeak) {
+    using tools3000::core::DesignAndCadPreview;
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_DwgWmfDib_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    const uint8_t sentinel[16] = {
+        0x1F, 0x25, 0x6D, 0x07, 0xD4, 0x36, 0x28, 0x28,
+        0x9D, 0x57, 0xCA, 0x3F, 0x9D, 0x44, 0x10, 0x2B
+    };
+
+    // 1. WMF (code == 3) with 22-byte Aldus Placeable Header (2:1 aspect ratio) + GDI leak check
+    const auto wmfBytes = industry_preview_test::makeAldusPlaceableWmfBytes(2000, 1000);
+    ASSERT_GT(wmfBytes.size(), 40u);
+    {
+        std::vector<uint8_t> dwg(0x80, 0);
+        std::memcpy(dwg.data(), "AC1018", 6);
+        const uint32_t seeker = 0x80u;
+        std::memcpy(dwg.data() + 0x0D, &seeker, 4);
+        dwg.insert(dwg.end(), std::begin(sentinel), std::end(sentinel));
+        industry_preview_test::appendLe32(dwg, static_cast<uint32_t>(10u + wmfBytes.size()));
+        dwg.push_back(1u);
+        dwg.push_back(3u);
+        industry_preview_test::appendLe32(dwg, 0u);
+        industry_preview_test::appendLe32(dwg, static_cast<uint32_t>(wmfBytes.size()));
+        dwg.insert(dwg.end(), wmfBytes.begin(), wmfBytes.end());
+
+        const auto p = tempDir / L"aldus_wmf.dwg";
+        industry_preview_test::writeAllBytes(p, dwg.data(), dwg.size());
+
+        const auto warmup = DesignAndCadPreview::extractCadOr3dSnapshotPreview(p.wstring(), "dwg", false);
+        ASSERT_TRUE(warmup.ok);
+        EXPECT_EQ(warmup.dataUri.rfind("data:image/png;base64,", 0), 0u);
+        EXPECT_EQ(warmup.width, 800u);
+        EXPECT_EQ(warmup.height, 400u);
+
+        const DWORD gdiBefore = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        for (int iter = 0; iter < 3; ++iter) {
+            const auto r = DesignAndCadPreview::extractCadOr3dSnapshotPreview(p.wstring(), "dwg", false);
+            EXPECT_TRUE(r.ok);
+        }
+        const DWORD gdiAfter = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        EXPECT_LE(gdiAfter, gdiBefore + 1u);
+    }
+
+    // 2. BI_RLE8 compressed DIB (code == 2) -> decoded via WIC to PNG DataURI
+    {
+        const auto rleDib = industry_preview_test::makeBareRle8Dib(16, 16);
+        std::vector<uint8_t> dwg(0x80, 0);
+        std::memcpy(dwg.data(), "AC1024", 6);
+        const uint32_t seeker = 0x80u;
+        std::memcpy(dwg.data() + 0x0D, &seeker, 4);
+        dwg.insert(dwg.end(), std::begin(sentinel), std::end(sentinel));
+        industry_preview_test::appendLe32(dwg, static_cast<uint32_t>(10u + rleDib.size()));
+        dwg.push_back(1u);
+        dwg.push_back(2u);
+        industry_preview_test::appendLe32(dwg, 0u);
+        industry_preview_test::appendLe32(dwg, static_cast<uint32_t>(rleDib.size()));
+        dwg.insert(dwg.end(), rleDib.begin(), rleDib.end());
+
+        const auto p = tempDir / L"rle8_dib.dwg";
+        industry_preview_test::writeAllBytes(p, dwg.data(), dwg.size());
+
+        const auto res = DesignAndCadPreview::extractCadOr3dSnapshotPreview(p.wstring(), "dwg", false);
+        ASSERT_TRUE(res.ok);
+        EXPECT_EQ(res.formatLabel, "AutoCAD 2010");
+        EXPECT_EQ(res.width, 16u);
+        EXPECT_EQ(res.height, 16u);
+        EXPECT_EQ(res.dataUri.rfind("data:image/png;base64,", 0), 0u);
+    }
+
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(IndustryPreviewTest, ExtractsDwfDwfxZipThumbnailsDwtDwsLabelsAndSlddrwSnapshot) {
+    using tools3000::core::DesignAndCadPreview;
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_CadExt_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    const uint8_t sentinel[16] = {
+        0x1F, 0x25, 0x6D, 0x07, 0xD4, 0x36, 0x28, 0x28,
+        0x9D, 0x57, 0xCA, 0x3F, 0x9D, 0x44, 0x10, 0x2B
+    };
+    const auto pngSnap = industry_preview_test::makeTinyValidPng(128, 96, 15, 110, 220);
+
+    // 1. .dwt (AutoCAD Template) & .dws (AutoCAD Standards)
+    {
+        std::vector<uint8_t> raw(0x80, 0);
+        std::memcpy(raw.data(), "AC1032", 6);
+        const uint32_t seeker = 0x80u;
+        std::memcpy(raw.data() + 0x0D, &seeker, 4);
+        raw.insert(raw.end(), std::begin(sentinel), std::end(sentinel));
+        industry_preview_test::appendLe32(raw, static_cast<uint32_t>(10u + pngSnap.size()));
+        raw.push_back(1u);
+        raw.push_back(6u);
+        industry_preview_test::appendLe32(raw, 0u);
+        industry_preview_test::appendLe32(raw, static_cast<uint32_t>(pngSnap.size()));
+        raw.insert(raw.end(), pngSnap.begin(), pngSnap.end());
+
+        const auto dwtPath = tempDir / L"sheet_a3.dwt";
+        industry_preview_test::writeAllBytes(dwtPath, raw.data(), raw.size());
+        const auto dwtRes = DesignAndCadPreview::extractCadOr3dSnapshotPreview(dwtPath.wstring(), "dwt", false);
+        ASSERT_TRUE(dwtRes.ok);
+        EXPECT_EQ(dwtRes.formatLabel, "AutoCAD Template");
+        EXPECT_EQ(dwtRes.width, 128u);
+        EXPECT_EQ(dwtRes.height, 96u);
+
+        const auto dwsPath = tempDir / L"layer_std.dws";
+        industry_preview_test::writeAllBytes(dwsPath, raw.data(), raw.size());
+        const auto dwsRes = DesignAndCadPreview::extractCadOr3dSnapshotPreview(dwsPath.wstring(), "dws", false);
+        ASSERT_TRUE(dwsRes.ok);
+        EXPECT_EQ(dwsRes.formatLabel, "AutoCAD Standards");
+        EXPECT_EQ(dwsRes.width, 128u);
+        EXPECT_EQ(dwsRes.height, 96u);
+    }
+
+    // 2. .dwf ZIP PNG thumbnail & .dwfx ZIP JPEG thumbnail
+    {
+        const auto tinyIcon = industry_preview_test::makeTinyValidPng(16, 16, 120, 120, 120);
+        const auto dwfPath = tempDir / L"assembly_sheet.dwf";
+        industry_preview_test::writeBinaryZipArchive(dwfPath, {
+            {"com.autodesk.dwf.ePlotGlobal/icon.png", tinyIcon},
+            {"com.autodesk.dwf.ePlotGlobal/thumbnail.png", pngSnap}
+        });
+        const auto dwfRes = DesignAndCadPreview::extractCadOr3dSnapshotPreview(dwfPath.wstring(), "dwf", false);
+        ASSERT_TRUE(dwfRes.ok);
+        EXPECT_EQ(dwfRes.formatLabel, "Autodesk DWF");
+        EXPECT_EQ(dwfRes.width, 128u);
+        EXPECT_EQ(dwfRes.height, 96u);
+        EXPECT_EQ(dwfRes.dataUri.rfind("data:image/png;base64,", 0), 0u);
+
+        const auto jpgThumb = industry_preview_test::makeMinimalJpegWithSof0(96, 64);
+        const auto dwfxPath = tempDir / L"model_publish.dwfx";
+        industry_preview_test::writeBinaryZipArchive(dwfxPath, {
+            {"docProps/thumbnail.jpeg", jpgThumb}
+        });
+        const auto dwfxRes = DesignAndCadPreview::extractCadOr3dSnapshotPreview(dwfxPath.wstring(), "dwfx", false);
+        ASSERT_TRUE(dwfxRes.ok);
+        EXPECT_EQ(dwfxRes.formatLabel, "Autodesk DWFx");
+        EXPECT_EQ(dwfxRes.width, 96u);
+        EXPECT_EQ(dwfxRes.height, 64u);
+        EXPECT_EQ(dwfxRes.dataUri.rfind("data:image/jpeg;base64,", 0), 0u);
+    }
+
+    // 3. .slddrw SolidWorks Drawing embedded PNG snapshot
+    {
+        std::vector<uint8_t> slddrw = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
+        slddrw.insert(slddrw.end(), 64u, 0x5Au);
+        slddrw.insert(slddrw.end(), pngSnap.begin(), pngSnap.end());
+        const auto slddrwPath = tempDir / L"housing_2d.slddrw";
+        industry_preview_test::writeAllBytes(slddrwPath, slddrw.data(), slddrw.size());
+
+        const auto slddrwRes = DesignAndCadPreview::extractCadOr3dSnapshotPreview(slddrwPath.wstring(), "slddrw", false);
+        ASSERT_TRUE(slddrwRes.ok);
+        EXPECT_EQ(slddrwRes.formatLabel, "SolidWorks Drawing");
+        EXPECT_EQ(slddrwRes.width, 128u);
+        EXPECT_EQ(slddrwRes.height, 96u);
+    }
+
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(IndustryPreviewTest, NativeShellPreviewExtensionMatrixCoversOfficeAndCad) {
+    using tools3000::ui::isNativeCadPreviewExtension;
+    using tools3000::ui::isNativeOfficePreviewExtension;
+    using tools3000::ui::isNativeShellPreviewExtension;
+
+    for (const char* cadExt : {"dwg", "dwt", "dws", "dxf", "dwf", "dwfx", "sldprt", "sldasm", "slddrw", "skp"}) {
+        EXPECT_TRUE(isNativeCadPreviewExtension(cadExt)) << "cadExt=" << cadExt;
+        EXPECT_TRUE(isNativeShellPreviewExtension(cadExt)) << "cadExt=" << cadExt;
+        EXPECT_FALSE(isNativeOfficePreviewExtension(cadExt)) << "cadExt=" << cadExt;
+    }
+
+    for (const char* officeExt : {"doc", "docx", "xlsx", "pptx", "wps", "et", "dps", "rtf"}) {
+        EXPECT_TRUE(isNativeOfficePreviewExtension(officeExt)) << "officeExt=" << officeExt;
+        EXPECT_TRUE(isNativeShellPreviewExtension(officeExt)) << "officeExt=" << officeExt;
+        EXPECT_FALSE(isNativeCadPreviewExtension(officeExt)) << "officeExt=" << officeExt;
+    }
+
+    for (const char* otherExt : {"", "png", "jpg", "pdf", "txt", "exe", "zip", ".dwg"}) {
+        EXPECT_FALSE(isNativeCadPreviewExtension(otherExt)) << "otherExt=" << otherExt;
+        EXPECT_FALSE(isNativeOfficePreviewExtension(otherExt)) << "otherExt=" << otherExt;
+        EXPECT_FALSE(isNativeShellPreviewExtension(otherExt)) << "otherExt=" << otherExt;
+    }
+}
