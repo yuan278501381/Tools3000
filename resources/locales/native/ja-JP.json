@@ -2009,5 +2009,9 @@
   "Zoom Out": "縮小",
   "Reset Zoom (100%)": "ズームをリセット (100%)",
   "Zoom In": "拡大",
-  "Fit to Window": "ウィンドウに合わせる"
+  "Fit to Window": "ウィンドウに合わせる",
+  "Cloud-Only File (Not Downloaded Locally)": "クラウド専用ファイル（ローカル未ダウンロード）",
+  "This file is currently stored online-only (OneDrive / iCloud). Content reading was skipped to avoid triggering an automatic download. Press Enter to download and open it with the default app.": "このファイルは現在クラウド上のみに保存されています（OneDrive / iCloud）。自動ダウンロードを防ぐため内容の読み込みをスキップしました。Enter キーで既定のアプリからダウンロードして開けます。",
+  "Network Path Unreachable or Timed Out": "ネットワークパスに到達できないかタイムアウトしました",
+  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "対象のネットワーク共有がオフラインまたは応答タイムアウトのため、QuickLook の応答性を保つ安全サーキットブレーカーが読み込みを中断しました。接続を確認して再試行してください。"
 }

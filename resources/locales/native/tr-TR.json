@@ -2009,5 +2009,9 @@
   "Zoom Out": "Uzaklaştır",
   "Reset Zoom (100%)": "Yakınlaştırmayı Sıfırla (100%)",
   "Zoom In": "Yakınlaştır",
-  "Fit to Window": "Pencereye Sığdır"
+  "Fit to Window": "Pencereye Sığdır",
+  "Cloud-Only File (Not Downloaded Locally)": "Yalnızca Bulut Dosyası (Yerel Olarak İndirilmedi)",
+  "This file is currently stored online-only (OneDrive / iCloud). Content reading was skipped to avoid triggering an automatic download. Press Enter to download and open it with the default app.": "Bu dosya şu anda yalnızca çevrimiçi depolanıyor (OneDrive / iCloud). Otomatik indirmeyi tetiklememek için içerik okuması atlandı. Varsayılan uygulama ile indirip açmak için Enter tuşuna basın.",
+  "Network Path Unreachable or Timed Out": "Ağ Yoluna Ulaşılamıyor veya Zaman Aşımına Uğradı",
+  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "Hedef ağ paylaşımı çevrimdışı veya zaman aşımına uğradı. QuickLook yanıt verebilirliğini korumak için güvenli devre kesici okumayı durdurdu. Lütfen ağ bağlantınızı kontrol edip yeniden deneyin."
 }

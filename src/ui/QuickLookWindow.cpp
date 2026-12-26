@@ -1,4 +1,5 @@
 #include "ui/QuickLookWindow.h"
+#include "common/SafePathProbe.h"
 #include "core/i18n/UiI18n.h"
 #include "core/stats/StatsManager.h"
 #include "core/utils/DpiUtils.h"
@@ -76,6 +77,24 @@ std::string formatFileSize(uintmax_t bytes) {
     std::ostringstream ss;
     ss << std::fixed << std::setprecision(2) << gb << " GB";
     return ss.str();
+}
+
+std::string formatWin32FileTime(FILETIME ft) {
+    if (ft.dwLowDateTime == 0 && ft.dwHighDateTime == 0) return "-";
+    FILETIME localFt{};
+    SYSTEMTIME st{};
+    if (!FileTimeToLocalFileTime(&ft, &localFt) || !FileTimeToSystemTime(&localFt, &st)) {
+        return "-";
+    }
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u:%02u",
+                  static_cast<unsigned>(st.wYear),
+                  static_cast<unsigned>(st.wMonth),
+                  static_cast<unsigned>(st.wDay),
+                  static_cast<unsigned>(st.wHour),
+                  static_cast<unsigned>(st.wMinute),
+                  static_cast<unsigned>(st.wSecond));
+    return buf;
 }
 
 std::string formatTimePoint(std::filesystem::file_time_type ftime) {
@@ -340,10 +359,60 @@ std::string detectFileTypeByExtension(const std::filesystem::path& p, bool isDir
     return "binary";
 }
 
-json generateFilePreviewPayload(const std::wstring& filePath) {
-    std::error_code ec;
-    std::filesystem::path p(filePath);
-    if (!std::filesystem::exists(p, ec)) {
+json generateFilePreviewPayload(const std::wstring& rawFilePath) {
+    const auto probe = tools3000::common::safe_path::probePathSafe(rawFilePath);
+    const std::wstring& filePath = probe.resolvedPath.empty() ? rawFilePath : probe.resolvedPath;
+    const std::filesystem::path p(filePath);
+    const bool isZh = !isQuickLookEnglishLocale();
+
+    // 1. 网络超时 / 熔断短路：绝不阻塞窗口，直接展示友好元数据说明
+    if (probe.isNetworkFailure()) {
+        const std::string titleUtf8 = tools3000::core::WinUtils::wstringToUtf8(
+            tools3000::core::trWCstrFor(isZh, L"网络路径当前不可达或响应超时", L"Network Path Unreachable or Timed Out"));
+        const std::string bodyUtf8 = tools3000::core::WinUtils::wstringToUtf8(
+            tools3000::core::trWCstrFor(isZh, L"目标网络共享当前离线或响应超时，已触发安全熔断以防止预览窗口卡死。请检查网络连接后重试。", L"The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry."));
+        return {
+            {"exists", true},
+            {"loading", false},
+            {"networkUnavailable", true},
+            {"safeProbeStatus", probe.fromCircuitBreaker ? "circuit_open" : "network_timeout"},
+            {"path", tools3000::core::WinUtils::wstringToUtf8(filePath)},
+            {"name", tools3000::core::WinUtils::wstringToUtf8(p.filename().wstring())},
+            {"extension", extractLowerExtUtf8(p, false)},
+            {"type", "document"},
+            {"isDirectory", false},
+            {"size", 0},
+            {"formattedSize", "-"},
+            {"modified", "-"},
+            {"content", "## " + titleUtf8 + "\n\n" + bodyUtf8}
+        };
+    }
+
+    // 2. 云端按需占位文件（OneDrive / iCloud）：严禁打开文件读取内容（0 触发下载）
+    if (probe.isCloudPlaceholder) {
+        const std::string titleUtf8 = tools3000::core::WinUtils::wstringToUtf8(
+            tools3000::core::trWCstrFor(isZh, L"云端按需文件（未下载到本地）", L"Cloud-Only File (Not Downloaded Locally)"));
+        const std::string bodyUtf8 = tools3000::core::WinUtils::wstringToUtf8(
+            tools3000::core::trWCstrFor(isZh, L"该文件当前仅保存在云端按需存储（OneDrive / iCloud）。为防止快速预览自动触发下载，已跳过内容读取。按 Enter 可使用默认程序下载并打开。", L"This file is currently stored online-only (OneDrive / iCloud). Content reading was skipped to avoid triggering an automatic download. Press Enter to download and open it with the default app."));
+        const uintmax_t sizeBytes = static_cast<uintmax_t>(probe.fileSize);
+        return {
+            {"exists", true},
+            {"loading", false},
+            {"cloudPlaceholder", true},
+            {"safeProbeStatus", "cloud_placeholder"},
+            {"path", tools3000::core::WinUtils::wstringToUtf8(filePath)},
+            {"name", tools3000::core::WinUtils::wstringToUtf8(p.filename().wstring())},
+            {"extension", extractLowerExtUtf8(p, false)},
+            {"type", "document"},
+            {"isDirectory", false},
+            {"size", sizeBytes},
+            {"formattedSize", formatFileSize(sizeBytes)},
+            {"modified", formatWin32FileTime(probe.lastWriteTime)},
+            {"content", "## " + titleUtf8 + "\n\n" + bodyUtf8}
+        };
+    }
+
+    if (!probe.isOk()) {
         return {
             {"exists", false},
             {"path", tools3000::core::WinUtils::wstringToUtf8(filePath)},
@@ -351,16 +420,12 @@ json generateFilePreviewPayload(const std::wstring& filePath) {
         };
     }
 
-    bool isDir = std::filesystem::is_directory(p, ec);
+    std::error_code ec;
+    const bool isDir = probe.isDirectory;
     std::string ext = extractLowerExtUtf8(p, isDir);
     std::string type = detectFileTypeByExtension(p, isDir);
-
-    uintmax_t sizeBytes = 0;
-    if (!isDir) {
-        sizeBytes = std::filesystem::file_size(p, ec);
-    }
-
-    std::string modifiedTime = formatTimePoint(std::filesystem::last_write_time(p, ec));
+    const uintmax_t sizeBytes = isDir ? 0 : static_cast<uintmax_t>(probe.fileSize);
+    const std::string modifiedTime = formatWin32FileTime(probe.lastWriteTime);
 
     json payload = {
         {"exists", true},
@@ -1240,10 +1305,19 @@ bool QuickLookWindow::isPinned() const noexcept {
 std::string QuickLookWindow::buildInspectPayloadJson(const std::wstring& filePath, size_t maxTextBytes) {
     const std::wstring normalized = normalizePreviewFilePath(filePath);
     json payload = generateFilePreviewPayload(normalized);
-    if (!payload.value("exists", false)) {
+    if (!payload.value("exists", false) ||
+        payload.value("cloudPlaceholder", false) ||
+        payload.value("networkUnavailable", false)) {
+        if (payload.contains("_nativePreviewClsid")) {
+            payload.erase("_nativePreviewClsid");
+        }
         return payload.dump(-1, ' ', false, json::error_handler_t::replace);
     }
 
+    const std::wstring effectivePath = [&]() -> std::wstring {
+        const std::wstring fromPayload = tools3000::core::WinUtils::utf8ToWstring(payload.value("path", ""));
+        return fromPayload.empty() ? normalized : fromPayload;
+    }();
     const bool isDir = payload.value("isDirectory", false);
     const std::string ext = payload.value("extension", "");
     const std::string type = payload.value("type", "");
@@ -1252,7 +1326,7 @@ std::string QuickLookWindow::buildInspectPayloadJson(const std::wstring& filePat
     // 1. 文件夹升级：从 50 项扩充至 2000 项 + 完整修改时间/扩展名/子目录与文件计数，支持钻取与排序
     if (isDir) {
         std::error_code ec;
-        std::filesystem::path p(normalized);
+        std::filesystem::path p(effectivePath);
         json children = json::array();
         size_t totalDirs = 0;
         size_t totalFiles = 0;
@@ -1293,7 +1367,7 @@ std::string QuickLookWindow::buildInspectPayloadJson(const std::wstring& filePat
     if (!isDir && maxTextBytes > kMaxTextPreviewBytes &&
         (type == "code" || type == "markdown" || type == "csv" || type == "html")) {
         auto decoded = tools3000::core::TextFilePreviewDecoder::readAndDecodeFile(
-            normalized, sizeBytes, maxTextBytes);
+            effectivePath, sizeBytes, maxTextBytes);
         if (decoded.fileOpened && decoded.isReadableText) {
             payload["encoding"] = decoded.encoding;
             payload["truncated"] = decoded.truncated;
@@ -1304,7 +1378,7 @@ std::string QuickLookWindow::buildInspectPayloadJson(const std::wstring& filePat
     // 3. 图片原始宽高快速 WIC 探测（用于 GPUI 初始窗口自适应比例与底栏尺寸展示）
     if (!isDir && type == "image" && ext != "svg") {
         uint32_t iw = 0, ih = 0;
-        if (probeWicImageDimensions(normalized, iw, ih)) {
+        if (probeWicImageDimensions(effectivePath, iw, ih)) {
             payload["imageWidth"] = iw;
             payload["imageHeight"] = ih;
         }
@@ -1312,13 +1386,13 @@ std::string QuickLookWindow::buildInspectPayloadJson(const std::wstring& filePat
 
     // 4. 音视频系统属性元信息（时长 / 码率 / 分辨率 / 艺术家 / 专辑 / 标题）
     if (!isDir && (type == "audio" || type == "video")) {
-        json mm = extractShellMediaMeta(normalized);
+        json mm = extractShellMediaMeta(effectivePath);
         if (!mm.empty()) {
             payload["mediaMeta"] = std::move(mm);
         }
         // 视频同时附加高清首帧缩略图兜底（若未触发 FFmpeg 5 帧探针）
         if (type == "video" && !payload.contains("dataUri")) {
-            auto snap = tools3000::core::DesignAndCadPreview::extractCadOr3dSnapshotPreview(normalized, ext, true);
+            auto snap = tools3000::core::DesignAndCadPreview::extractCadOr3dSnapshotPreview(effectivePath, ext, true);
             if (snap.ok && !snap.dataUri.empty()) {
                 payload["posterDataUri"] = std::move(snap.dataUri);
             }
@@ -1328,13 +1402,13 @@ std::string QuickLookWindow::buildInspectPayloadJson(const std::wstring& filePat
     // 5. 二进制 / 可执行文件 / 快捷方式增强（PE 版本与架构 + LNK 目标 + 4KB 带偏移/ASCII 专业 Hex）
     if (!isDir && type == "binary") {
         if (ext == "exe" || ext == "dll" || ext == "sys" || ext == "ocx" || ext == "scr") {
-            json pe = extractPeVersionInfo(normalized);
+            json pe = extractPeVersionInfo(effectivePath);
             if (!pe.empty()) payload["peInfo"] = std::move(pe);
         } else if (ext == "lnk") {
-            json lnk = extractShellLinkInfo(normalized);
+            json lnk = extractShellLinkInfo(effectivePath);
             if (!lnk.empty()) payload["lnkInfo"] = std::move(lnk);
         }
-        const std::string extHex = readExtendedHexDump(normalized, 4096);
+        const std::string extHex = readExtendedHexDump(effectivePath, 4096);
         if (!extHex.empty()) {
             payload["hexDumpFormatted"] = extHex;
         }
@@ -1349,8 +1423,12 @@ std::string QuickLookWindow::buildInspectPayloadJson(const std::wstring& filePat
 }
 
 std::string QuickLookWindow::probeVideoMediaJson(const std::wstring& filePath) {
+    const auto probePath = tools3000::common::safe_path::probePathSafe(normalizePreviewFilePath(filePath));
+    if (!probePath.isAccessibleFile()) {
+        return R"({"ok":false})";
+    }
     std::stop_source ss;
-    json probe = runIsolatedMediaProbeWorker(normalizePreviewFilePath(filePath), ss.get_token());
+    json probe = runIsolatedMediaProbeWorker(probePath.resolvedPath, ss.get_token());
     if (!probe.is_object() || probe.empty()) {
         return R"({"ok":false})";
     }
@@ -1403,6 +1481,10 @@ bool QuickLookWindow::copyImageToClipboard(const std::wstring& filePath, const s
     std::wstring tempFile;
     if (!dataUri.empty() && writeDataUriToTempImageFile(dataUri, tempFile)) {
         sourceFile = tempFile;
+    } else if (!sourceFile.empty()) {
+        const auto probe = tools3000::common::safe_path::probePathSafe(normalizePreviewFilePath(sourceFile));
+        if (!probe.isAccessibleFile()) return false;
+        sourceFile = probe.resolvedPath;
     }
     if (sourceFile.empty()) return false;
 
@@ -1486,11 +1568,18 @@ bool QuickLookWindow::openWithDialog(const std::wstring& filePath) {
 
 std::string QuickLookWindow::extractArchiveToTempOrFolder(
     const std::wstring& archivePath, const std::string& entryPathUtf8) {
-    const std::wstring normArchive = normalizePreviewFilePath(archivePath);
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(normArchive, ec)) {
+    const auto probe = tools3000::common::safe_path::probePathSafe(normalizePreviewFilePath(archivePath));
+    if (probe.isCloudPlaceholder) {
+        return R"({"ok":false,"error":"cloud_placeholder"})";
+    }
+    if (probe.isNetworkFailure()) {
+        return R"({"ok":false,"error":"network_unavailable"})";
+    }
+    if (!probe.isAccessibleFile()) {
         return R"({"ok":false,"error":"archive_not_found"})";
     }
+    const std::wstring normArchive = probe.resolvedPath;
+    std::error_code ec;
     wchar_t sysDir[MAX_PATH]{};
     if (GetSystemDirectoryW(sysDir, MAX_PATH) == 0) {
         return R"({"ok":false,"error":"tar_unavailable"})";
@@ -1721,7 +1810,13 @@ void QuickLookWindow::setOfficeNativeViewModeForHwnd(HWND hostHwnd, bool enabled
         return;
     }
     stopVideoPlayback();
-    const std::wstring norm = normalizePreviewFilePath(filePath);
+    const auto probe = tools3000::common::safe_path::probePathSafe(normalizePreviewFilePath(filePath));
+    if (!probe.isAccessibleFile()) {
+        m_gpuiNativeHostHwnd = nullptr;
+        stopNativePreviewHost();
+        return;
+    }
+    const std::wstring norm = probe.resolvedPath;
     const std::string ext = extractLowerExtUtf8(std::filesystem::path(norm), false);
     const std::wstring clsid = queryShellPreviewHandlerClsid(L"." + tools3000::core::WinUtils::utf8ToWstring(ext));
     if (clsid.empty()) {
@@ -1814,8 +1909,14 @@ void QuickLookWindow::startVideoPlaybackForHwnd(
     stopNativePreviewHost();
     stopVideoPlayback();
 
-    const std::wstring norm = normalizePreviewFilePath(filePath);
-    if (norm.empty()) return;
+    const auto probe = tools3000::common::safe_path::probePathSafe(normalizePreviewFilePath(filePath));
+    if (!probe.isAccessibleFile()) {
+        std::lock_guard<std::mutex> lock(m_videoStateMutex);
+        m_videoStateMirror = QuickLookVideoHostState{};
+        m_videoStateMirror.failed = true;
+        return;
+    }
+    const std::wstring norm = probe.resolvedPath;
     HWND relayHwnd = ensureHostRelayWindow();
     if (!relayHwnd) return;
 

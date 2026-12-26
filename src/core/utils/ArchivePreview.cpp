@@ -1,4 +1,5 @@
 #include "core/utils/ArchivePreview.h"
+#include "common/SafePathProbe.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -712,9 +713,26 @@ ArchivePreviewResult ArchivePreview::inspectArchive(const std::wstring& filePath
     ArchivePreviewResult result;
     if (filePath.empty()) return result;
 
+    // 统一安全探测守卫：绝不打开 OneDrive 云占位文件（0 水合），并阻断离线 SMB/WebDAV 卡死
+    const auto probe = tools3000::common::safe_path::probePathSafe(filePath);
+    if (probe.isCloudPlaceholder) {
+        result.format = "CLOUD";
+        result.detailNote = "cloud_placeholder";
+        result.archiveFileBytes = probe.fileSize;
+        return result;
+    }
+    if (probe.isNetworkFailure()) {
+        result.detailNote = "network_unavailable";
+        return result;
+    }
+    if (!probe.isAccessibleFile()) {
+        return result;
+    }
+    const std::wstring& effectivePath = probe.resolvedPath;
+
     ScopedWinHandle file;
     file.h = CreateFileW(
-        filePath.c_str(),
+        effectivePath.c_str(),
         GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
@@ -732,8 +750,8 @@ ArchivePreviewResult ArchivePreview::inspectArchive(const std::wstring& filePath
     const uint64_t fileSize = static_cast<uint64_t>(sz.QuadPart);
     result.archiveFileBytes = fileSize;
 
-    const std::wstring lowerPath = WinUtils::toLower(filePath);
-    const std::filesystem::path fsPath(filePath);
+    const std::wstring lowerPath = WinUtils::toLower(effectivePath);
+    const std::filesystem::path fsPath(effectivePath);
     const std::wstring extW = WinUtils::toLower(fsPath.extension().wstring());
 
     // 探测头部魔数以精准识别格式
@@ -780,7 +798,7 @@ ArchivePreviewResult ArchivePreview::inspectArchive(const std::wstring& filePath
             result.format = "TAR.GZ";
             return result;
         }
-        if (inspectStandaloneGzFile(file.h, fileSize, filePath, result)) {
+        if (inspectStandaloneGzFile(file.h, fileSize, effectivePath, result)) {
             return result;
         }
     }
@@ -809,7 +827,7 @@ ArchivePreviewResult ArchivePreview::inspectArchive(const std::wstring& filePath
     }
 
     // 释放本进程读句柄前不锁文件，调用系统内置 libarchive tar.exe 安全探测
-    if (tryInspectViaWindowsSystemTar(filePath, maxDisplayEntries, result)) {
+    if (tryInspectViaWindowsSystemTar(effectivePath, maxDisplayEntries, result)) {
         return result;
     }
 

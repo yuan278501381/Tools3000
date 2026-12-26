@@ -1,4 +1,5 @@
 #include "ui/QuickLookOfficePdfWorker.h"
+#include "common/SafePathProbe.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
 
@@ -1022,22 +1023,31 @@ OfficePdfConvertResult convertOfficeFileToCachedPdf(
         return res;
     }
 
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!GetFileAttributesExW(filePath.c_str(), GetFileExInfoStandard, &fad) ||
-        (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    const auto probe = tools3000::common::safe_path::probePathSafe(filePath);
+    if (probe.isCloudPlaceholder) {
+        res.error = "cloud_placeholder";
+        return res;
+    }
+    if (probe.isNetworkFailure()) {
+        res.timedOut = true;
+        res.error = "network_unavailable";
+        return res;
+    }
+    if (!probe.isAccessibleFile()) {
         res.error = "file_not_found";
         return res;
     }
+    const std::wstring& effectivePath = probe.resolvedPath;
 
-    const uint64_t fileSize = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+    const uint64_t fileSize = probe.fileSize;
     const uint64_t writeTicks =
-        (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) | fad.ftLastWriteTime.dwLowDateTime;
+        (static_cast<uint64_t>(probe.lastWriteTime.dwHighDateTime) << 32) | probe.lastWriteTime.dwLowDateTime;
     if (fileSize == 0 || fileSize > kMaxConvertibleOfficeBytes) {
         res.error = "file_size_out_of_range";
         return res;
     }
 
-    const std::wstring normLower = normalizeCanonicalLowerPath(filePath);
+    const std::wstring normLower = normalizeCanonicalLowerPath(effectivePath);
     const std::string cacheKey = computeOfficePdfCacheKey(normLower, fileSize, writeTicks);
     const std::filesystem::path cacheDir = getOfficePdfCacheDirectory();
     std::error_code ec;
@@ -1077,7 +1087,7 @@ OfficePdfConvertResult convertOfficeFileToCachedPdf(
 
     const uint32_t clampedTimeout = std::clamp(timeoutMs, 3000u, 60000u);
     const nlohmann::json job = {
-        {"sourcePath", tools3000::core::WinUtils::wstringToUtf8(filePath)},
+        {"sourcePath", tools3000::core::WinUtils::wstringToUtf8(effectivePath)},
         {"ext", lowerExt},
         {"targetPdfPath", tools3000::core::WinUtils::pathToUtf8(cachedPdfPath)},
         {"resultJsonPath", tools3000::core::WinUtils::pathToUtf8(outJsonPath)},
@@ -1222,6 +1232,21 @@ int runQuickLookOfficePdfWorker(const std::filesystem::path& jobJsonPath) {
         return 1;
     }
 
+    const auto probe = tools3000::common::safe_path::probePathSafe(sourcePath);
+    if (probe.isCloudPlaceholder) {
+        writeWorkerResultJson(resultJsonPath, false, false, false, false, "", "cloud_placeholder");
+        return 1;
+    }
+    if (probe.isNetworkFailure()) {
+        writeWorkerResultJson(resultJsonPath, false, false, false, true, "", "network_unavailable");
+        return 1;
+    }
+    if (!probe.isAccessibleFile()) {
+        writeWorkerResultJson(resultJsonPath, false, false, false, false, "", "file_not_found");
+        return 1;
+    }
+    const std::wstring& effectiveSourcePath = probe.resolvedPath;
+
     std::error_code ec;
     const std::filesystem::path workDir =
         std::filesystem::temp_directory_path(ec) /
@@ -1231,7 +1256,7 @@ int runQuickLookOfficePdfWorker(const std::filesystem::path& jobJsonPath) {
     const std::filesystem::path inputCopyPath =
         workDir / (L"input." + tools3000::core::WinUtils::utf8ToWstring(ext));
     std::vector<uint8_t> headerProbe;
-    if (!copyFileZeroLockReadOnly(sourcePath, inputCopyPath, kMaxConvertibleOfficeBytes, headerProbe)) {
+    if (!copyFileZeroLockReadOnly(effectiveSourcePath, inputCopyPath, kMaxConvertibleOfficeBytes, headerProbe)) {
         cleanupSandboxWorkDir(workDir);
         writeWorkerResultJson(resultJsonPath, false, false, false, false, "", "copy_source_failed");
         return 1;

@@ -17,6 +17,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DxgiMemoryTrim.h"
+#include "core/utils/RuntimeCapabilities.h"
 #include "core/utils/SharedGpuContext.h"
 #include "core/utils/WinUtils.h"
 #include "core/config/ConfigManager.h"
@@ -557,6 +558,8 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
     m_checkerTileBrush.Reset();
     m_checkerTileBitmap.Reset();
     m_checkerTileValid = false;
+    m_debugDirtyStrokeBrush.Reset();
+    m_debugDirtyFillBrush.Reset();
     m_activeBackendName.clear();
     m_firstPresentLogged = false;
     m_isSoftwareAdapter = false;
@@ -686,7 +689,11 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
                         m_d2dDeviceContext = std::move(dc);
                         m_swapChainTarget = std::move(targetBmp);
                         m_renderTarget = m_d2dDeviceContext;
-                        m_isSoftwareAdapter = renderer_detail::detectSoftwareAdapterFromD3D11Device(d3dDev.Get());
+                        const bool hwIsSoftware = renderer_detail::detectSoftwareAdapterFromD3D11Device(d3dDev.Get());
+                        tools3000::core::RuntimeCapabilities::instance().updateDetectedSoftwareAdapter(hwIsSoftware);
+                        m_isSoftwareAdapter = hwIsSoftware ||
+                            (tools3000::core::RuntimeCapabilities::instance().snapshot().renderTier ==
+                             tools3000::core::RenderTier::SoftwareWarp);
                         if (m_transparentComposition) {
                             m_activeBackendName = (chosenDesc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)
                                 ? "dcomp_transparent_flip_seq"
@@ -773,6 +780,8 @@ void CaptureRenderer::releaseWindowResources() {
     m_winOutlineShadowBrush.Reset();
     m_loupeTagBgBrush.Reset();
     m_loupeTagBorderBrush.Reset();
+    m_debugDirtyStrokeBrush.Reset();
+    m_debugDirtyFillBrush.Reset();
     m_loupeSwatchBorderBrush.Reset();
     m_windowHighlightBrush.Reset();
     m_crosshairBrush.Reset();

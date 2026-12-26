@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/utils/WinUtils.h"
+#include "common/SafePathProbe.h"
 
 #include <windows.h>
 #include <aclapi.h>
@@ -650,26 +651,10 @@ WNetGetConnectionWFn resolveWNetGetConnectionW() noexcept {
     return fn;
 }
 
-/// 从当前用户注册表读取持久化映射网络驱动器的远程路径（纯本地注册表读取，0 网络开销）
+/// 从当前用户注册表读取持久化映射网络驱动器的远程路径（复用 SafePathProbe SSOT，0 网络开销）
 std::wstring readRememberedNetworkDriveRemotePath(char letter) {
-    wchar_t subKey[64]{};
-    swprintf_s(subKey, L"Network\\%c", static_cast<wchar_t>(letter));
-    HKEY hKey = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, subKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return {};
-    }
-    wchar_t buf[1024]{};
-    DWORD bytes = sizeof(buf) - sizeof(wchar_t);
-    DWORD type = 0;
-    std::wstring result;
-    if (RegQueryValueExW(hKey, L"RemotePath", nullptr, &type,
-                         reinterpret_cast<LPBYTE>(buf), &bytes) == ERROR_SUCCESS &&
-        (type == REG_SZ || type == REG_EXPAND_SZ)) {
-        buf[(sizeof(buf) / sizeof(wchar_t)) - 1] = L'\0';
-        result.assign(buf);
-    }
-    RegCloseKey(hKey);
-    return result;
+    return tools3000::common::safe_path::readRememberedMappedDriveRemoteUnc(
+        static_cast<wchar_t>(static_cast<unsigned char>(letter)));
 }
 
 /// 从 UNC 路径提取共享末段名称作为离线/快速卷标兜底（如 \\192.168.1.10\Media -> Media）
@@ -971,8 +956,15 @@ bool WinUtils::prefetchFileToOsCache(const std::filesystem::path& path, size_t m
         return false;
     }
 
+    // 零水合与网络防阻塞守卫：绝不对 OneDrive 云占位文件或远程 SMB 共享执行页缓存预读
+    const auto probe = tools3000::common::safe_path::probePathSafe(widePath);
+    if (!probe.isAccessibleFile() ||
+        tools3000::common::safe_path::isNetworkOrRemoteMedia(probe.mediaClass)) {
+        return false;
+    }
+
     HANDLE hFile = CreateFileW(
-        widePath.c_str(),
+        probe.resolvedPath.c_str(),
         GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,

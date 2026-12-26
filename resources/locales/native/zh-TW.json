@@ -2009,5 +2009,9 @@
   "Zoom Out": "縮小",
   "Reset Zoom (100%)": "重設縮放 (100%)",
   "Zoom In": "放大",
-  "Fit to Window": "符合視窗"
+  "Fit to Window": "符合視窗",
+  "Cloud-Only File (Not Downloaded Locally)": "雲端隨選檔案（尚未下載至本機）",
+  "This file is currently stored online-only (OneDrive / iCloud). Content reading was skipped to avoid triggering an automatic download. Press Enter to download and open it with the default app.": "此檔案目前僅儲存於雲端隨選空間（OneDrive / iCloud）。為避免快速預覽自動觸發下載，已略過內容讀取。按下 Enter 可使用預設程式下載並開啟。",
+  "Network Path Unreachable or Timed Out": "網路路徑無法連線或逾時",
+  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "目標網路共用目前離線或回應逾時，已啟動安全熔斷以防止預覽視窗卡頓。請檢查網路連線後重試。"
 }

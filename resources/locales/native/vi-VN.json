@@ -2009,5 +2009,9 @@
   "Zoom Out": "Thu nhỏ",
   "Reset Zoom (100%)": "Đặt lại mức thu phóng (100%)",
   "Zoom In": "Phóng lớn",
-  "Fit to Window": "Vừa với cửa sổ"
+  "Fit to Window": "Vừa với cửa sổ",
+  "Cloud-Only File (Not Downloaded Locally)": "Tệp chỉ có trên đám mây (chưa tải về máy)",
+  "This file is currently stored online-only (OneDrive / iCloud). Content reading was skipped to avoid triggering an automatic download. Press Enter to download and open it with the default app.": "Tệp này hiện chỉ được lưu trực tuyến (OneDrive / iCloud). Đã bỏ qua việc đọc nội dung để tránh tự động tải xuống. Nhấn Enter để tải về và mở bằng ứng dụng mặc định.",
+  "Network Path Unreachable or Timed Out": "Đường dẫn mạng không truy cập được hoặc quá thời gian chờ",
+  "The target network share is offline or timed out. Safe circuit-breaker protection stopped the read to keep QuickLook responsive. Please check your network connection and retry.": "Thư mục chia sẻ mạng đích đang ngoại tuyến hoặc hết thời gian chờ. Bộ ngắt mạch an toàn đã dừng thao tác đọc để QuickLook không bị treo. Vui lòng kiểm tra kết nối mạng và thử lại."
 }

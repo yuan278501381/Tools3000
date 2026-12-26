@@ -7,6 +7,7 @@
  */
 
 #include "PathMemoryManager.h"
+#include "common/SafePathProbe.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/logger/Logger.h"
@@ -54,8 +55,11 @@ std::string normalizePathUtf8(const std::string& value) {
 
 bool isExistingDirectory(const std::filesystem::path& path) {
     if (path.empty()) return false;
-    DWORD attrs = GetFileAttributesW(path.c_str());
-    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    tools3000::common::safe_path::SafeProbeOptions opts;
+    opts.timeoutMs = 200u;
+    opts.blockCloudPlaceholder = false;
+    opts.allowElevatedMappedDriveFallback = true;
+    return tools3000::common::safe_path::probePathSafe(path.wstring(), opts).isAccessibleDirectory();
 }
 
 void pushRecentPath(std::vector<std::string>& recentPaths, const std::string& folderPath) {
@@ -593,10 +597,14 @@ std::string PathMemoryManager::directoryForSelection(const std::string& selected
     }
     selected = selected.lexically_normal();
 
-    DWORD attrs = GetFileAttributesW(selected.c_str());
+    tools3000::common::safe_path::SafeProbeOptions probeOpts;
+    probeOpts.timeoutMs = 200u;
+    probeOpts.blockCloudPlaceholder = false;
+    probeOpts.allowElevatedMappedDriveFallback = true;
+    const auto selectedProbe = tools3000::common::safe_path::probePathSafe(selected.wstring(), probeOpts);
     std::filesystem::path directory;
-    if (attrs != INVALID_FILE_ATTRIBUTES) {
-        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    if (selectedProbe.isOk()) {
+        if (selectedProbe.isDirectory) {
             const std::filesystem::path parent = selected.parent_path().lexically_normal();
             const bool selectedChildOfCurrent = !current.empty() &&
                 _wcsicmp(parent.c_str(), current.c_str()) == 0;

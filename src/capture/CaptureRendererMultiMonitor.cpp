@@ -17,6 +17,7 @@
 #include "capture/CaptureHudPalette.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DxgiMemoryTrim.h"
+#include "core/utils/RuntimeCapabilities.h"
 #include "core/utils/SharedGpuContext.h"
 #include <algorithm>
 #include <cmath>
@@ -98,6 +99,8 @@ void CaptureRenderer::releaseViewportSurfaces() noexcept {
     }
     m_viewports.clear();
     m_viewportSpecsCache.clear();
+    m_debugDirtyStrokeBrush.Reset();
+    m_debugDirtyFillBrush.Reset();
     m_logicalCanvasW = 0.0f;
     m_logicalCanvasH = 0.0f;
     m_logicalOrigin = {0, 0};
@@ -404,7 +407,13 @@ bool CaptureRenderer::createMultiViewportTargets(
     m_swapChain = created[primaryIdx].swapChain;
     m_swapChainTarget = created[primaryIdx].targetBitmap;
     m_renderTarget = m_d2dDeviceContext;
-    m_isSoftwareAdapter = renderer_detail::detectSoftwareAdapterFromD3D11Device(d3dDev.Get());
+    m_debugDirtyStrokeBrush.Reset();
+    m_debugDirtyFillBrush.Reset();
+    const bool hwIsSoftware = renderer_detail::detectSoftwareAdapterFromD3D11Device(d3dDev.Get());
+    tools3000::core::RuntimeCapabilities::instance().updateDetectedSoftwareAdapter(hwIsSoftware);
+    m_isSoftwareAdapter = hwIsSoftware ||
+        (tools3000::core::RuntimeCapabilities::instance().snapshot().renderTier ==
+         tools3000::core::RenderTier::SoftwareWarp);
     m_activeBackendName = (created[primaryIdx].swapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)
         ? "dcomp_flip_seq"
         : "dcomp_flip_discard";
@@ -697,6 +706,63 @@ CaptureFrameVisualBounds CaptureRenderer::collectFrameVisualBounds(const Capture
     return collectDynamicHudBounds(state, canvas, curMon, curWork, &m_lastFloatingToastRect);
 }
 
+void CaptureRenderer::drawDebugDirtyRectsOverlay(
+    const CaptureViewportDirtyPlan& dirtyPlan,
+    int viewportW,
+    int viewportH) noexcept {
+    if (!m_d2dDeviceContext || viewportW <= 0 || viewportH <= 0) {
+        return;
+    }
+
+    constexpr D2D1_COLOR_F kDirtyStrokeColor = {1.0f, 48.0f / 255.0f, 48.0f / 255.0f, 0.85f};
+    constexpr D2D1_COLOR_F kDirtyFillColor = {1.0f, 48.0f / 255.0f, 48.0f / 255.0f, 0.08f};
+    constexpr float kDirtyStrokeWidthPx = 2.0f;
+    constexpr float kDirtyStrokeInsetPx = 1.0f;
+
+    if (!m_debugDirtyStrokeBrush) {
+        (void)m_d2dDeviceContext->CreateSolidColorBrush(
+            kDirtyStrokeColor, m_debugDirtyStrokeBrush.ReleaseAndGetAddressOf());
+    }
+    if (!m_debugDirtyFillBrush) {
+        (void)m_d2dDeviceContext->CreateSolidColorBrush(
+            kDirtyFillColor, m_debugDirtyFillBrush.ReleaseAndGetAddressOf());
+    }
+    if (!m_debugDirtyStrokeBrush || !m_debugDirtyFillBrush) {
+        return;
+    }
+
+    auto drawOneRect = [&](const RECT& rawRect) noexcept {
+        const float maxW = static_cast<float>(viewportW);
+        const float maxH = static_cast<float>(viewportH);
+        const float l = std::clamp(static_cast<float>(rawRect.left), 0.0f, maxW);
+        const float t = std::clamp(static_cast<float>(rawRect.top), 0.0f, maxH);
+        const float r = std::clamp(static_cast<float>(rawRect.right), 0.0f, maxW);
+        const float b = std::clamp(static_cast<float>(rawRect.bottom), 0.0f, maxH);
+        if (r <= l || b <= t) {
+            return;
+        }
+        const D2D1_RECT_F fillRect = D2D1::RectF(l, t, r, b);
+        m_d2dDeviceContext->FillRectangle(fillRect, m_debugDirtyFillBrush.Get());
+
+        const float insetX = (r - l > kDirtyStrokeWidthPx) ? kDirtyStrokeInsetPx : 0.0f;
+        const float insetY = (b - t > kDirtyStrokeWidthPx) ? kDirtyStrokeInsetPx : 0.0f;
+        const D2D1_RECT_F strokeRect = D2D1::RectF(
+            l + insetX, t + insetY, r - insetX, b - insetY);
+        if (strokeRect.right > strokeRect.left && strokeRect.bottom > strokeRect.top) {
+            m_d2dDeviceContext->DrawRectangle(
+                strokeRect, m_debugDirtyStrokeBrush.Get(), kDirtyStrokeWidthPx);
+        }
+    };
+
+    if (!dirtyPlan.presentDirtyRects.empty()) {
+        for (const RECT& rc : dirtyPlan.presentDirtyRects) {
+            drawOneRect(rc);
+        }
+    } else if (dirtyPlan.fullViewport) {
+        drawOneRect(RECT{0, 0, viewportW, viewportH});
+    }
+}
+
 HRESULT CaptureRenderer::presentViewportSwapChain(
     MonitorViewportSurface& vp,
     const CaptureViewportDirtyPlan& dirtyPlan) noexcept {
@@ -879,6 +945,7 @@ void CaptureRenderer::renderAllDirtyViewports(CaptureState& state, HWND onlyView
     }
 
     // 记录是否需要以主渲染结果更新一次快捷键避让（只需每逻辑帧同步 1 次，避免 N 块屏重复执行 N 次）
+    const bool debugDirtyRects = tools3000::core::RuntimeCapabilities::instance().isDebugDirtyRectsEnabled();
     bool renderedAny = false;
     bool deviceLost = false;
     std::vector<bool> renderedVp(m_viewports.size(), false);
@@ -910,29 +977,34 @@ void CaptureRenderer::renderAllDirtyViewports(CaptureState& state, HWND onlyView
         // 1. 按当前模式一次性绘制本屏画面（Selecting 态贴预烘焙暗底；拖工具栏态直贴静态场景缓存）
         renderLogicalScene(state, &vp);
 
+        // 2. 渲染后二次采集最新弹层/Tooltip/Toast/工具栏新位置矩形并入 Present1 脏区，
+        //    彻底根治 FLIP_SEQUENTIAL 在展开「更多工具」/下拉菜单/Tooltip/拖动工具栏首帧被旧脏区截断！
+        //    在 EndDraw() 前完成纯 CPU 脏区精炼，使调试红框与最终提交给 Present1 的脏区 100% 对齐。
+        if (refineAfterRender && onlyViewportHwnd == nullptr && !plan.fullViewport) {
+            CaptureFrameVisualBounds mergedCurr = collectFrameVisualBounds(state);
+            mergedCurr.fullRedrawAllMonitors =
+                mergedCurr.fullRedrawAllMonitors || currBounds.fullRedrawAllMonitors;
+            mergedCurr.activeRects.insert(
+                mergedCurr.activeRects.end(),
+                currBounds.activeRects.begin(),
+                currBounds.activeRects.end());
+            const auto refinedPlans = multi_monitor_policy::computePerMonitorDirtyPlans(
+                m_viewportSpecsCache, m_prevFrameVisualBounds, mergedCurr, forceAll);
+            if (idx < refinedPlans.size()) {
+                plan = refinedPlans[idx];
+            }
+            if (vp.dirty || !vp.hasPresentedOnce) {
+                plan.dirty = true;
+                plan.fullViewport = true;
+            }
+        }
+
         m_d2dDeviceContext->SetTransform(D2D1::Matrix3x2F::Identity());
+        if (debugDirtyRects) {
+            drawDebugDirtyRectsOverlay(plan, vp.spec.width, vp.spec.height);
+        }
         HRESULT hr = m_d2dDeviceContext->EndDraw();
         if (SUCCEEDED(hr)) {
-            // 渲染后二次采集最新弹层/Tooltip/Toast/工具栏新位置矩形并入 Present1 脏区，
-            // 彻底根治 FLIP_SEQUENTIAL 在展开「更多工具」/下拉菜单/Tooltip/拖动工具栏首帧被旧脏区截断！
-            if (refineAfterRender && onlyViewportHwnd == nullptr && !plan.fullViewport) {
-                CaptureFrameVisualBounds mergedCurr = collectFrameVisualBounds(state);
-                mergedCurr.fullRedrawAllMonitors =
-                    mergedCurr.fullRedrawAllMonitors || currBounds.fullRedrawAllMonitors;
-                mergedCurr.activeRects.insert(
-                    mergedCurr.activeRects.end(),
-                    currBounds.activeRects.begin(),
-                    currBounds.activeRects.end());
-                const auto refinedPlans = multi_monitor_policy::computePerMonitorDirtyPlans(
-                    m_viewportSpecsCache, m_prevFrameVisualBounds, mergedCurr, forceAll);
-                if (idx < refinedPlans.size()) {
-                    plan = refinedPlans[idx];
-                }
-                if (vp.dirty || !vp.hasPresentedOnce) {
-                    plan.dirty = true;
-                    plan.fullViewport = true;
-                }
-            }
             hr = presentViewportSwapChain(vp, plan);
         }
         if (FAILED(hr)) {

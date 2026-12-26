@@ -207,6 +207,10 @@ private:
     HRESULT presentViewportSwapChain(
         MonitorViewportSurface& vp,
         const CaptureViewportDirtyPlan& dirtyPlan) noexcept;
+    void drawDebugDirtyRectsOverlay(
+        const CaptureViewportDirtyPlan& dirtyPlan,
+        int viewportW,
+        int viewportH) noexcept;
     void resolveMonitorBoundsInCanvas(float canvasX, float canvasY, D2D1_SIZE_F surfaceSize,
                                       D2D1_RECT_F& outMonitorRect, D2D1_RECT_F& outWorkRect) const;
     bool rebuildBitmapTiles(const cv::Mat& bgra, D2D1_ALPHA_MODE alphaMode,
@@ -360,6 +364,8 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_infoTextBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_crosshairBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_windowHighlightBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_debugDirtyStrokeBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_debugDirtyFillBrush;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_infoTextFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_hudPrimaryFormat;
