@@ -1,0 +1,504 @@
+//! `t3k-search` — Tools3000 纯 Rust 2024 搜索宿主领域引擎。
+//!
+//! 职责边界：
+//! - `query_utils`：`#541` `any_query_token`/`for_each_query_token` 单一事实源 + 单调索引进度守卫、
+//!   快捷前缀解析与 `#547` 呼出默认范围策略；
+//! - `matcher` & `pinyin_data`：中英文词边界前缀 DP、3755 一级汉字全拼/首字母/多音字与模糊子序列相关性评分；
+//! - `catalog`：多源融合检索（应用、书签、系统命令白名单、置顶项、排除规则、单位/数学计算与 Everything 桥接），
+//!   全部路径探测严格走 `t3k-system::safe_path`；
+//! - `folder_worker`：自定义文件夹/网络盘扫描分块（`<= 384 KiB` / `<= 2500` 条/块）、`T3KFIDX1` 离线缓存
+//!   （FNV-1a 64 + IEEE CRC32 双校验）与 `folderIndex*` 管道同步；
+//! - `startup_policy` & `module`：严守 `DEMAND_START` 生命周期红线与 `search.*` RPC 路由注册。
+
+pub mod catalog;
+pub mod catalog_extras;
+pub mod constants;
+pub mod folder_worker;
+pub mod matcher;
+pub mod module;
+pub mod pinyin_data;
+pub mod query_utils;
+pub mod startup_policy;
+
+pub use catalog::{
+    BUILTIN_SYSTEM_COMMANDS, BookmarkEntry, BookmarkFilterConfig, DefaultSearchSafePathProber,
+    EVERYTHING_FLAG_MATCH_CASE, EVERYTHING_FLAG_MATCH_PATH, EVERYTHING_FLAG_MATCH_WHOLE_WORD,
+    EVERYTHING_FLAG_REGEX, FrecencyRecord, FusionOptions, InstalledAppEntry, InstantCalcResult,
+    RankingProfile, SearchCatalog, SearchSafePathProber, SystemCommandSpec,
+    TranslatedEverythingQuery, annotate_pinned_items_missing_status_safe,
+    evaluate_instant_math_or_unit, extract_command_id_from_uri, extract_url_host_lower,
+    find_system_command_by_id, fuse_search_results, is_bookmark_excluded, is_safe_http_url,
+    match_pinned_items_for_exact_keyword, normalize_excluded_file_pattern_list_json,
+    normalize_excluded_path_list_json, normalize_format_list_json, normalize_home_section_order,
+    normalize_single_excluded_file_pattern, parse_chromium_bookmark_json,
+    prepend_pinned_keyword_matches, sanitize_pinned_categories_json, sanitize_pinned_items_json,
+    search_bookmarks, search_installed_apps, search_system_commands,
+    should_mix_launcher_in_general_query, should_yield_to_native_everything,
+    translate_external_everything_query,
+};
+pub use folder_worker::{
+    ExternalFolderRecord, ExternalFolderSnapshot, FolderIndexPipeSender, FolderSnapshotError,
+    IndexedFolderConfig, IndexedFolderStatus, UserFolderIndexWorker,
+    build_folder_index_begin_payload, build_folder_index_chunk_payloads,
+    build_folder_index_commit_payload, build_folder_index_delta_payload,
+    build_folder_index_remove_payload, decode_folder_snapshot, delete_folder_snapshot,
+    encode_compact_external_record_json, encode_folder_snapshot, fnv1a_64, ieee_crc32,
+    load_folder_snapshot, make_external_folder_volume_key, normalize_external_folder_root,
+    parse_and_sanitize_indexed_folders_json, save_folder_snapshot, snapshot_path_for_folder,
+};
+pub use matcher::{
+    PinyinBuildComponents, WordBoundaryMatch, build_full_pinyin, build_initials_acronym,
+    build_initials_acronym_from_words, build_pinyin_components, compact_alpha_num_lower,
+    extract_boundary_words_lower, fold_latin_char_to_ascii, fuzzy_subsequence_score,
+    hanzi_pinyin_initial, is_combining_diacritic, lookup_hanzi_alt_pinyin,
+    lookup_hanzi_primary_pinyin, match_word_boundary_prefix, score_text_relevance,
+    score_word_boundary_match,
+};
+pub use module::{SearchFeatureModule, SearchSettingsSnapshot};
+pub use query_utils::{
+    ParsedQuickPrefix, QueryPrefixKind, ResultTypeSyncPatch, ResultTypeSyncState,
+    ViewportFilterOptions, any_query_token, default_pinyin_enabled_for_ui_language,
+    for_each_query_token, has_explicit_content_query_syntax, is_pipe_transient_busy_error,
+    match_colon_prefix_len, merge_disabled_content_extensions, normalize_default_pinned_search_id,
+    normalize_default_search_category, normalize_disabled_result_types, normalize_extension_token,
+    normalize_result_type_order, parse_quick_prefix, query_has_explicit_file_service_syntax,
+    query_has_explicit_shortcut_prefix, query_requests_dollar_metadata,
+    reconcile_search_result_type_settings, resolve_effective_default_pinned_search_id,
+    resolve_viewport_filter_options, sanitize_pinned_searches_default,
+    sanitize_pinned_searches_json, search_db_scale_tier, should_bypass_file_service_for_viewport,
+    starts_with_ignore_case_ascii,
+};
+pub use startup_policy::{
+    DemandStartDecision, ScmServiceState, SearchLifecycleTrigger, StartupAction,
+    decide_startup_action, evaluate_demand_start_guard, is_scm_endpoint_identity_conflict,
+    scm_open_should_retry_query_only,
+};
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::json;
+    use t3k_extension_sdk::{ModuleRegistry, RpcRequest};
+    use t3k_ipc::{SearchPipeClient, SearchPipeTransport};
+    use t3k_system::safe_path::{PathMediaClass, ProbeStatus, SafePathProbeResult};
+
+    use super::*;
+    use crate::constants::{MAX_FOLDER_CHUNK_PAYLOAD_BYTES, MAX_FOLDER_RECORDS_PER_CHUNK};
+
+    #[test]
+    fn issue_541_query_tokens_never_infinite_loop_on_pipes_and_unclosed_quotes() {
+        let adversarial = [
+            "|",
+            "|||",
+            " | | | ",
+            "\"\"",
+            "\"unclosed",
+            "\"unclosed|pipe|tail",
+            "a|b||c|\"d | e\"|\"f",
+            "内容:测试|\"|\"",
+            "folder:$RmMetadata | !content:secret",
+        ];
+        for input in adversarial {
+            let mut tokens = Vec::new();
+            for_each_query_token(input, |tok| tokens.push(tok.to_string()));
+            // 断言能确定性终止且词元数有界
+            assert!(tokens.len() <= input.len());
+        }
+
+        let mut extracted = Vec::new();
+        for_each_query_token("a|\"hello | world\"||b", |t| extracted.push(t.to_string()));
+        assert_eq!(extracted, vec!["a", "\"hello | world\"", "b"]);
+        assert!(has_explicit_content_query_syntax("foo|content:hello"));
+        assert!(has_explicit_content_query_syntax("内容：核心架构"));
+        assert!(!has_explicit_content_query_syntax(r"C:\Windows\System32"));
+        assert!(query_requests_dollar_metadata(r"folder:$RmMetadata"));
+    }
+
+    #[test]
+    fn issue_547_default_scope_and_quick_prefix_parsing() {
+        assert_eq!(normalize_default_search_category("APP"), "app");
+        assert_eq!(normalize_default_search_category("content"), "all");
+        assert_eq!(normalize_default_search_category("bogus"), "all");
+
+        let pinned = json!([
+            { "id": "work_docs", "query": "ext:pdf", "folderScope": r"D:\Work" },
+            { "id": "empty_invalid", "query": "   ", "folderScope": "" }
+        ]);
+        let sanitized = sanitize_pinned_searches_default(&pinned);
+        assert_eq!(sanitized.as_array().unwrap().len(), 1);
+        assert_eq!(
+            resolve_effective_default_pinned_search_id("work_docs", &sanitized),
+            "work_docs"
+        );
+        assert_eq!(
+            resolve_effective_default_pinned_search_id("deleted_id", &sanitized),
+            ""
+        );
+
+        let p_bm = parse_quick_prefix("bm：rust");
+        assert_eq!(p_bm.kind, QueryPrefixKind::Bookmark);
+        assert_eq!(p_bm.clean_query, "rust");
+        // 保护盘符 b:\ 不被当成书签前缀
+        let p_drive = parse_quick_prefix(r"b:\projects\demo");
+        assert_eq!(p_drive.kind, QueryPrefixKind::All);
+    }
+
+    #[test]
+    fn pinyin_word_boundary_and_fuzzy_matcher_rank_accurately() {
+        let words = extract_boundary_words_lower("Visual Studio Code");
+        let m = match_word_boundary_prefix(&words, "vscode");
+        assert!(m.matched && m.covers_all_words && m.full_last_word);
+        assert_eq!(score_word_boundary_match(&m), 935);
+
+        // 汉字全拼与多音字
+        assert_eq!(build_full_pinyin("时钟"), "shizhong");
+        assert_eq!(build_initials_acronym("哔哩哔哩"), "blbl");
+        assert!(score_text_relevance("哔哩哔哩", "blbl", true) >= 900);
+        assert!(score_text_relevance("时钟", "shizhong", true) >= 950);
+        // 多音字“音乐”同时命中 yinyue 与 yinle
+        assert!(score_text_relevance("音乐", "yinle", true) >= 900);
+        // 模糊子序列
+        assert!(fuzzy_subsequence_score("visualstudiocode", "vscde") > 0);
+    }
+
+    #[test]
+    fn t3kfidx1_roundtrip_double_checksum_and_corruption_rejection() {
+        let snap = ExternalFolderSnapshot {
+            folder_id: "nas_work".to_string(),
+            root_path: r"\\NAS\Work\".to_string(),
+            display_label: "Work NAS".to_string(),
+            remote_unc: r"\\NAS\Work".to_string(),
+            is_network_drive: true,
+            last_sync_epoch_sec: 1_760_000_000,
+            records: vec![
+                ExternalFolderRecord {
+                    id: 1,
+                    parent_id: 0,
+                    file_name: "Docs".to_string(),
+                    is_directory: true,
+                    attributes: 0x10,
+                    file_size: 0,
+                    creation_time: 100,
+                    last_write_time: 200,
+                },
+                ExternalFolderRecord {
+                    id: 2,
+                    parent_id: 1,
+                    file_name: "设计文档.pdf".to_string(),
+                    is_directory: false,
+                    attributes: 0x20,
+                    file_size: 4096,
+                    creation_time: 101,
+                    last_write_time: 202,
+                },
+            ],
+        };
+
+        let encoded = encode_folder_snapshot(&snap).expect("encode T3KFIDX1 should succeed");
+        assert_eq!(&encoded[0..8], b"T3KFIDX1");
+        let decoded = decode_folder_snapshot(&encoded).expect("decode T3KFIDX1 should succeed");
+        assert_eq!(decoded, snap);
+
+        // 破坏 payload 任意 1 字节 -> FNV64 校验必拒载
+        let mut tampered_payload = encoded.clone();
+        let last_idx = tampered_payload.len() - 1;
+        tampered_payload[last_idx] ^= 0x01;
+        assert_eq!(
+            decode_folder_snapshot(&tampered_payload),
+            Err(FolderSnapshotError::Fnv64Mismatch)
+        );
+
+        // 单独篡改 CRC32 字段 -> CRC32 校验必拒载
+        let mut tampered_crc = encoded.clone();
+        tampered_crc[48] ^= 0xFF;
+        assert_eq!(
+            decode_folder_snapshot(&tampered_crc),
+            Err(FolderSnapshotError::Crc32Mismatch)
+        );
+
+        // 破坏魔数 -> InvalidMagic
+        let mut bad_magic = encoded.clone();
+        bad_magic[0] = b'X';
+        assert_eq!(
+            decode_folder_snapshot(&bad_magic),
+            Err(FolderSnapshotError::InvalidMagic)
+        );
+
+        // 磁盘原子读写验证
+        let dir = std::env::temp_dir().join(format!(
+            "t3k_search_fidx_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = snapshot_path_for_folder(&dir, "ext:\\\\nas\\work");
+        save_folder_snapshot(&path, &snap).expect("atomic save T3KFIDX1 must succeed");
+        let loaded = load_folder_snapshot(&path).expect("load T3KFIDX1 must succeed");
+        assert_eq!(loaded, snap);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folder_chunker_enforces_384kib_and_2500_record_limits() {
+        let mut records = Vec::with_capacity(5_200);
+        for i in 1..=5_200u64 {
+            records.push(ExternalFolderRecord {
+                id: i,
+                parent_id: 0,
+                file_name: format!("file_record_item_{i:05}_with_longer_name_segment.txt"),
+                is_directory: false,
+                attributes: 0x20,
+                file_size: 1024,
+                creation_time: 10,
+                last_write_time: 20,
+            });
+        }
+        let chunks = build_folder_index_chunk_payloads("ext:z:", 42, &records);
+        assert!(chunks.len() >= 3);
+        let mut total = 0usize;
+        for chunk in &chunks {
+            let bytes = serde_json::to_vec(chunk).unwrap().len();
+            let count = chunk["records"].as_array().unwrap().len();
+            assert!(
+                bytes <= MAX_FOLDER_CHUNK_PAYLOAD_BYTES,
+                "chunk bytes {bytes} exceeded 384 KiB"
+            );
+            assert!(
+                count <= MAX_FOLDER_RECORDS_PER_CHUNK,
+                "chunk record count {count} exceeded 2500"
+            );
+            total += count;
+        }
+        assert_eq!(total, 5_200);
+    }
+
+    struct MockNoStartTransport {
+        start_calls: AtomicUsize,
+    }
+
+    impl SearchPipeTransport for MockNoStartTransport {
+        fn is_pipe_available(&self, _pipe_name: &str, _wait_ms: u32) -> bool {
+            false
+        }
+
+        fn exchange_frame(&self, _pipe_name: &str, _request_json: &[u8]) -> Result<Vec<u8>, String> {
+            Err("offline".to_string())
+        }
+
+        fn trigger_on_demand_start(&self) -> bool {
+            self.start_calls.fetch_add(1, Ordering::AcqRel);
+            true
+        }
+    }
+
+    #[test]
+    fn demand_start_policy_strictly_forbids_background_or_passive_starts() {
+        let default_vp = ViewportFilterOptions::default();
+        for forbidden in [
+            SearchLifecycleTrigger::AppStartup,
+            SearchLifecycleTrigger::HiddenGpuiPreload,
+            SearchLifecycleTrigger::SettingsPoll,
+            SearchLifecycleTrigger::WindowFocus,
+            SearchLifecycleTrigger::AppShutdown,
+            SearchLifecycleTrigger::WindowShown,
+        ] {
+            let dec = evaluate_demand_start_guard(forbidden, "cargo", false, &default_vp, true);
+            assert!(
+                !dec.allow_start_service,
+                "trigger {forbidden:?} must NEVER start search service"
+            );
+        }
+
+        // 文件与文件夹同时关闭且无显式文件语法 -> 旁路本地融合，绝不拉起服务
+        let local_only_vp = ViewportFilterOptions {
+            exclude_folders: true,
+            exclude_files: true,
+            exclude_shortcuts: false,
+            max_results: 50,
+        };
+        let bypass = evaluate_demand_start_guard(
+            SearchLifecycleTrigger::ExplicitUserQuery,
+            "vscode",
+            false,
+            &local_only_vp,
+            true,
+        );
+        assert!(!bypass.allow_start_service && bypass.bypass_to_local_only);
+
+        // 仅用户显式输入非空查询且需要文件服务 -> 允许按需拉起
+        let allowed = evaluate_demand_start_guard(
+            SearchLifecycleTrigger::ExplicitUserQuery,
+            "Cargo.toml",
+            false,
+            &default_vp,
+            true,
+        );
+        assert!(allowed.allow_start_service);
+
+        // RPC 集成验证：getServiceStatus / windowShown / app: 查询 0 次偷启
+        let transport = Arc::new(MockNoStartTransport {
+            start_calls: AtomicUsize::new(0),
+        });
+        let client = Arc::new(SearchPipeClient::new(
+            "S-1-5-21-1-2-3-1001",
+            "0123456789abcdef0123456789abcdef",
+            false,
+            transport.clone(),
+        ));
+        let module = SearchFeatureModule::with_components(
+            Arc::new(Mutex::new(SearchCatalog::new())),
+            Arc::new(UserFolderIndexWorker::new()),
+            client,
+        );
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(module)).unwrap();
+
+        for (method, payload) in [
+            ("search.getServiceStatus", json!({})),
+            ("search.windowShown", json!({})),
+            ("search.getSettings", json!({})),
+            ("search.getIndexedFoldersStatus", json!({})),
+            ("search.query", json!({ "query": "app:code", "autoStart": true })),
+            ("search.query", json!({ "query": "   ", "autoStart": true })),
+        ] {
+            let resp = reg.dispatch_rpc(&RpcRequest {
+                method: method.to_string(),
+                trace_id: "t-demand".to_string(),
+                payload,
+            });
+            assert!(resp.ok, "method {method} failed: {:?}", resp.error);
+        }
+        assert_eq!(
+            transport.start_calls.load(Ordering::Acquire),
+            0,
+            "passive RPCs or local-prefix queries must trigger ZERO service starts"
+        );
+
+        // 显式非空文件查询触发按需启动
+        let resp_file = reg.dispatch_rpc(&RpcRequest {
+            method: "search.query".to_string(),
+            trace_id: "t-explicit".to_string(),
+            payload: json!({ "query": "report.pdf", "autoStart": true, "explicitUserTyped": true }),
+        });
+        assert!(resp_file.ok);
+        assert_eq!(transport.start_calls.load(Ordering::Acquire), 1);
+    }
+
+    struct CloudMockProber;
+    impl SearchSafePathProber for CloudMockProber {
+        fn probe(&self, path: &str, block_cloud_placeholder: bool) -> SafePathProbeResult {
+            if path.contains("OneDrive") {
+                return SafePathProbeResult {
+                    status: if block_cloud_placeholder {
+                        ProbeStatus::CloudPlaceholderBlocked
+                    } else {
+                        ProbeStatus::Ok
+                    },
+                    attributes: 0x0040_1000,
+                    media_class: PathMediaClass::LocalFixed,
+                    resolved_path: path.to_string(),
+                    is_directory: false,
+                    is_cloud_placeholder: true,
+                    from_circuit_breaker: false,
+                    used_elevated_unc_fallback: false,
+                    win32_error: 0,
+                    file_size: 0,
+                };
+            }
+            SafePathProbeResult {
+                status: ProbeStatus::NotFound,
+                attributes: u32::MAX,
+                media_class: PathMediaClass::LocalFixed,
+                resolved_path: path.to_string(),
+                is_directory: false,
+                is_cloud_placeholder: false,
+                from_circuit_breaker: false,
+                used_elevated_unc_fallback: false,
+                win32_error: 2,
+                file_size: 0,
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_pinned_items_cloud_probe_and_math_unit_calc() {
+        let raw = json!([
+            { "title": "CloudApp", "target": r"C:\Users\u\OneDrive\tool.exe", "keywords": ["cl"] },
+            { "title": "MissingApp", "target": r"C:\Missing\app.exe", "keywords": ["ms"] }
+        ]);
+        let clean = sanitize_pinned_items_json(&raw);
+        let annotated = annotate_pinned_items_missing_status_safe(clean, &CloudMockProber);
+        assert_eq!(annotated[0]["cloudPlaceholder"], json!(true));
+        assert_eq!(annotated[0]["missing"], json!(false));
+        assert_eq!(annotated[1]["missing"], json!(true));
+
+        let calc = evaluate_instant_math_or_unit("2*(3+4)").unwrap();
+        assert_eq!(calc.display_value, "14");
+        let complex = evaluate_instant_math_or_unit("(10 + 20) * 3 - 5 / 2").unwrap();
+        assert_eq!(complex.display_value, "87.5");
+        assert!(evaluate_instant_math_or_unit("1 / 0").is_none());
+        let unit = evaluate_instant_math_or_unit("2048 mb to gb").unwrap();
+        assert_eq!(unit.display_value, "2 gb");
+        let temp = evaluate_instant_math_or_unit("100 c to f").unwrap();
+        assert_eq!(temp.display_value, "212 f");
+    }
+
+    #[test]
+    fn everything_bridge_policy_and_module_rpc_respect_demand_start() {
+        let tr = translate_external_everything_query("<foo  bar>", EVERYTHING_FLAG_REGEX | EVERYTHING_FLAG_MATCH_PATH);
+        assert_eq!(tr.query, "regex:foo bar");
+        assert!(tr.match_path);
+        assert!(should_yield_to_native_everything(true, true));
+        assert!(!should_yield_to_native_everything(true, false));
+        assert!(should_yield_to_native_everything(false, false));
+
+        // 验证 SearchFeatureModule 注册后，被动查询状态、窗口展示与本地瞬时检索绝不唤醒文件服务
+        let transport = Arc::new(MockNoStartTransport {
+            start_calls: AtomicUsize::new(0),
+        });
+        let pipe = Arc::new(SearchPipeClient::new(
+            r"\\.\pipe\t3k_unit_test_noop",
+            "",
+            false,
+            transport.clone(),
+        ));
+        let module = SearchFeatureModule::with_components(
+            Arc::new(Mutex::new(SearchCatalog::new())),
+            Arc::new(UserFolderIndexWorker::new()),
+            pipe,
+        );
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(module)).unwrap();
+
+        let status = reg.dispatch_rpc(&RpcRequest {
+            method: "search.getServiceStatus".to_string(),
+            trace_id: "s-status".to_string(),
+            payload: json!({}),
+        });
+        assert!(status.ok);
+        assert_eq!(status.data.unwrap()["running"], json!(false));
+
+        let shown = reg.dispatch_rpc(&RpcRequest {
+            method: "search.windowShown".to_string(),
+            trace_id: "s-shown".to_string(),
+            payload: json!({}),
+        });
+        assert!(shown.ok);
+        assert_eq!(shown.data.unwrap()["serviceStarted"], json!(false));
+
+        let instant = reg.dispatch_rpc(&RpcRequest {
+            method: "search.queryLocalInstant".to_string(),
+            trace_id: "s-instant".to_string(),
+            payload: json!({ "query": "12 + 30", "limit": 10 }),
+        });
+        assert!(instant.ok);
+        let data = instant.data.unwrap();
+        assert_eq!(data["status"], json!("ready"));
+        assert_eq!(data["results"][0]["name"], json!("42"));
+        assert_eq!(transport.start_calls.load(Ordering::Acquire), 0);
+    }
+}

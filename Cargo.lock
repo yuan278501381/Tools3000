@@ -6541,11 +6541,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3k-dialog"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-extension-sdk",
+ "t3k-hooks",
+ "t3k-logging",
+ "t3k-system",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "t3k-extension-sdk"
 version = "1.7.25"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "t3k-gesture"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-extension-sdk",
+ "t3k-logging",
+ "t3k-system",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -6622,6 +6647,19 @@ dependencies = [
  "serde_json",
  "t3k-logging",
  "t3k-system",
+]
+
+[[package]]
+name = "t3k-search"
+version = "1.7.25"
+dependencies = [
+ "serde",
+ "serde_json",
+ "t3k-extension-sdk",
+ "t3k-ipc",
+ "t3k-logging",
+ "t3k-system",
+ "windows 0.101.0",
 ]
 
 [[package]]

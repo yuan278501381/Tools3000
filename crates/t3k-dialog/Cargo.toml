@@ -1,0 +1,23 @@
+[package]
+name = "t3k-dialog"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 文件对话框增强领域引擎（对话框架构/模式识别、负坐标混合 DPI 丝带定位、路径记忆与原子落盘、SafePath 资源管理器聚合与导航路由）"
+
+[lib]
+name = "t3k_dialog"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-hooks = { path = "../t3k-hooks" }
+serde.workspace = true
+serde_json.workspace = true
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_System_SystemInformation",
+] }
