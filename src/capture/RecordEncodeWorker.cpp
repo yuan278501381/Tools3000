@@ -5,6 +5,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/RecordEncodeWorker.h"
+#include "capture/MfD3d11Encoder.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/SystemResourceProfile.h"
@@ -184,31 +185,22 @@ bool isHwEncoderName(const char* name) {
     return name && isHardwareEncoderCodecName(name);
 }
 
-void addUniqueCodec(std::vector<const AVCodec*>& list, const AVCodec* c) {
-    if (!c) return;
-    for (const auto* ex : list) {
-        if (ex == c || std::strcmp(ex->name, c->name) == 0) return;
-    }
-    list.push_back(c);
+bool isNativeD3d11MfCodec(std::string_view name) noexcept {
+    return name == kMfD3d11H264EncoderId || name == kMfD3d11HevcEncoderId;
 }
 
-std::vector<const AVCodec*> buildVideoCandidates(
-    RecordFormat fmt,
-    int width,
-    int height,
-    RecordEncoderMode encoderMode,
-    const std::string& blockedCodecsCsv) {
-    std::vector<const AVCodec*> codecs;
-    const auto gpu = detectPrimaryGpuIdentity();
-    const auto blocked = splitCsvTokens(blockedCodecsCsv);
-    const auto names = buildOrderedEncoderCandidateNames(fmt, width, height, encoderMode, gpu.vendor, blocked);
-    for (const auto& name : names) {
-        addUniqueCodec(codecs, avcodec_find_encoder_by_name(name.c_str()));
+void applyDiscreteHwCodecOptions(AVCodecContext* ctx, const char* name) {
+    if (!ctx || !ctx->priv_data || !name) return;
+    if (std::strstr(name, "_nvenc") != nullptr) {
+        av_opt_set(ctx->priv_data, "preset", "p4", 0);
+        av_opt_set(ctx->priv_data, "tune", "ll", 0);
+        av_opt_set(ctx->priv_data, "rc", "vbr", 0);
+    } else if (std::strstr(name, "_amf") != nullptr) {
+        av_opt_set(ctx->priv_data, "usage", "lowlatency", 0);
+        av_opt_set(ctx->priv_data, "quality", "balanced", 0);
+    } else if (std::strstr(name, "_qsv") != nullptr) {
+        av_opt_set(ctx->priv_data, "preset", "veryfast", 0);
     }
-    if (fmt == RecordFormat::WebM_VP9 && codecs.empty()) {
-        addUniqueCodec(codecs, avcodec_find_encoder(AV_CODEC_ID_VP9));
-    }
-    return codecs;
 }
 
 AVPixelFormat pickVideoPixFmt(const AVCodec* codec) {
@@ -267,26 +259,98 @@ public:
         std::string& audioEncName) {
         const auto fmt = static_cast<RecordFormat>(cfg.format);
         const char* fmtName = (fmt == RecordFormat::WebM_VP9) ? "webm" : "mp4";
-        if (avformat_alloc_output_context2(&m_fmtCtx, nullptr, fmtName, outputPathUtf8.c_str()) < 0 || !m_fmtCtx) {
-            return false;
-        }
-
         const auto mode = static_cast<RecordEncoderMode>(cfg.encoderMode);
-        const auto candidates = buildVideoCandidates(fmt, cfg.width, cfg.height, mode, blockedCodecsCsv);
-        if (candidates.empty()) return false;
+        const auto gpu = detectPrimaryGpuIdentity();
+        const auto blocked = splitCsvTokens(blockedCodecsCsv);
+        const auto plan = buildDualTrackEncoderCandidatePlan(fmt, cfg.width, cfg.height, mode, gpu.vendor, blocked);
+        if (plan.empty()) return false;
+
+        m_audioChannels = cfg.audioChannels > 0 ? cfg.audioChannels : 2;
 
         const int64_t totalAreaPx = static_cast<int64_t>(cfg.width) * static_cast<int64_t>(cfg.height);
         const double areaScale = std::clamp(static_cast<double>(totalAreaPx) / (1920.0 * 1080.0), 0.5, 6.0);
         const int64_t minAreaBitrate = static_cast<int64_t>(std::llround(areaScale * 8'500'000.0));
         const int64_t targetBitrate = (std::max)(static_cast<int64_t>(cfg.bitrateMbps) * 1'000'000LL, minAreaBitrate);
 
+        // 仅在需要探测硬件/MF 通道时执行一次轻量硬件 MFT 枚举，避免无硬件 MFT 时误判或空转
+        const MfHardwareEncoderProbeResult mfHwProbe =
+            (mode != RecordEncoderMode::SoftwareOnly &&
+             (fmt == RecordFormat::MP4_H264 || fmt == RecordFormat::MP4_H265))
+                ? probeMfD3d11HardwareEncoders()
+                : MfHardwareEncoderProbeResult{};
+
         const AVCodec* chosen = nullptr;
         AVCodecContext* ctx = nullptr;
+        int chosenMfPass = 0;
+        bool chosenMfHwVerified = false;
         const auto initStart = std::chrono::steady_clock::now();
-        for (const auto* candidate : candidates) {
-            const bool hwCandidate = isHwEncoderName(candidate->name);
+
+        for (const auto& candName : plan) {
             const auto totalElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - initStart).count();
+
+            // 轨道 2：纯 Windows 原生 D3D11 + Media Foundation 真实硬件 MFT 通道（零软件回退伪报）
+            if (isNativeD3d11MfCodec(candName)) {
+                if (totalElapsedMs >= kTotalHwProbeBudgetMs) {
+                    LOG_WARN("RecordEncodeWorker: hardware probe budget exceeded ({}ms), skipping native D3D11 MF {}",
+                             totalElapsedMs, candName);
+                    continue;
+                }
+                const bool isHevc = (candName == kMfD3d11HevcEncoderId);
+                const bool hasHwMft = isHevc ? mfHwProbe.hevcHardwareMftAvailable : mfHwProbe.h264HardwareMftAvailable;
+                if (!hasHwMft) {
+                    LOG_INFO("RecordEncodeWorker: skipping {} because no hardware MFT was detected (gpu={}, err={})",
+                             candName,
+                             mfHwProbe.adapterName.empty() ? "none" : mfHwProbe.adapterName,
+                             mfHwProbe.detailError.empty() ? "none" : mfHwProbe.detailError);
+                    continue;
+                }
+
+                writeActiveProbeCodec(probeSlot, candName.c_str());
+                MfD3d11Encoder::Config mfCfg{};
+                mfCfg.codec = isHevc ? MfVideoCodec::Hevc : MfVideoCodec::H264;
+                mfCfg.width = cfg.width;
+                mfCfg.height = cfg.height;
+                mfCfg.fps = cfg.fps;
+                mfCfg.bitrateBps = targetBitrate;
+                mfCfg.enableAudio = (cfg.enableAudio != 0);
+                mfCfg.audioSampleRate = cfg.audioSampleRate > 0 ? cfg.audioSampleRate : 48000;
+                mfCfg.audioChannels = m_audioChannels;
+                mfCfg.outputPathUtf8 = outputPathUtf8;
+
+                auto mfEnc = std::make_unique<MfD3d11Encoder>();
+                MfD3d11Encoder::InitInfo mfInfo{};
+                if (mfEnc->initialize(mfCfg, mfInfo) && mfInfo.ok && mfInfo.hardwareVerified) {
+                    writeActiveProbeCodec(probeSlot, "");
+                    m_mfD3d11 = std::move(mfEnc);
+                    m_width = cfg.width;
+                    m_height = cfg.height;
+                    encName = mfInfo.encoderId;
+                    audioEncName = mfInfo.audioEncoderName;
+                    reply.ok = 1;
+                    reply.hardwareEncoder =
+                        resolveActualHardwareEncoderFlag(encName, 0, mfInfo.hardwareVerified) ? 1 : 0;
+                    reply.audioEnabled = mfInfo.audioEnabled ? 1 : 0;
+                    reply.audioFrameSamples = mfInfo.audioFrameSamples > 0 ? mfInfo.audioFrameSamples : 1024;
+                    LOG_INFO("RecordEncodeWorker: selected native track-2 hardware encoder={} (mft={}, gpu={}, gpuCsc={})",
+                             encName, mfInfo.mftFriendlyName, mfInfo.adapterName, mfInfo.videoProcessorGpuCsc);
+                    return true;
+                }
+                LOG_WARN("RecordEncodeWorker: native D3D11 MF candidate {} failed ({}), continuing fallback",
+                         candName, mfInfo.error.empty() ? "unknown" : mfInfo.error);
+                continue;
+            }
+
+            // 轨道 1（FFmpeg 独立硬编）与 FFmpeg 兼容/软编通道
+            const AVCodec* candidate = avcodec_find_encoder_by_name(candName.c_str());
+            if (!candidate && fmt == RecordFormat::WebM_VP9 && candName == "libvpx-vp9") {
+                candidate = avcodec_find_encoder(AV_CODEC_ID_VP9);
+            }
+            if (!candidate) {
+                continue;
+            }
+
+            const bool hwCandidate = isHwEncoderName(candidate->name);
             if (hwCandidate && totalElapsedMs >= kTotalHwProbeBudgetMs) {
                 LOG_WARN("RecordEncodeWorker: hardware probe budget exceeded ({}ms), skipping {} and falling back to software",
                          totalElapsedMs, candidate->name);
@@ -294,11 +358,35 @@ public:
             }
 
             const bool mediaFoundation = std::strstr(candidate->name, "_mf") != nullptr;
-            const int mfPasses = mediaFoundation ? 2 : 1;
+            const bool codecHasHwMft = mediaFoundation
+                ? ((std::strstr(candidate->name, "hevc") != nullptr)
+                       ? mfHwProbe.hevcHardwareMftAvailable
+                       : mfHwProbe.h264HardwareMftAvailable)
+                : false;
+            if (mediaFoundation && mode == RecordEncoderMode::HardwareOnly && !codecHasHwMft) {
+                LOG_INFO("RecordEncodeWorker: skipping {} in HardwareOnly mode (no verified hardware MFT)",
+                         candidate->name);
+                continue;
+            }
+
+            if (!m_fmtCtx) {
+                if (avformat_alloc_output_context2(&m_fmtCtx, nullptr, fmtName, outputPathUtf8.c_str()) < 0 || !m_fmtCtx) {
+                    writeActiveProbeCodec(probeSlot, "");
+                    return false;
+                }
+            }
+
+            // HardwareOnly 模式严禁尝试 mfPass==1 软件 MFT 回退；Auto 模式即便走 mfPass==1 也严禁伪报硬编
+            const int mfPasses = mediaFoundation
+                ? ((mode == RecordEncoderMode::HardwareOnly) ? 1 : 2)
+                : 1;
             const auto candidateStart = std::chrono::steady_clock::now();
             bool mfTimedOut = false;
             for (int mfPass = 0; mfPass < mfPasses; ++mfPass) {
                 if (mediaFoundation) {
+                    if (mfPass == 0 && !codecHasHwMft) {
+                        continue;
+                    }
                     const auto mfElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - candidateStart).count();
                     if (mfElapsedMs >= kMfProbeTimeoutMs) {
@@ -326,6 +414,7 @@ public:
                     }
                 } else {
                     attempt->thread_count = 0;
+                    applyDiscreteHwCodecOptions(attempt, candidate->name);
                 }
                 if (std::strcmp(candidate->name, "libx264") == 0 && attempt->priv_data) {
                     av_opt_set(attempt->priv_data, "preset", totalAreaPx >= (2560LL * 1440LL) ? "ultrafast" : "veryfast", 0);
@@ -433,6 +522,8 @@ public:
                 if (ret >= 0) {
                     chosen = candidate;
                     ctx = attempt;
+                    chosenMfPass = mfPass;
+                    chosenMfHwVerified = mediaFoundation && (mfPass == 0) && codecHasHwMft;
                     break;
                 }
                 avcodec_free_context(&attempt);
@@ -443,7 +534,7 @@ public:
             if (chosen && ctx) break;
         }
         writeActiveProbeCodec(probeSlot, "");
-        if (!chosen || !ctx) return false;
+        if (!chosen || !ctx || !m_fmtCtx) return false;
         m_videoCtx = ctx;
 
         m_videoStream = avformat_new_stream(m_fmtCtx, chosen);
@@ -489,14 +580,23 @@ public:
         m_width = cfg.width;
         m_height = cfg.height;
         encName = chosen->name;
+        const bool actualHardware = resolveActualHardwareEncoderFlag(chosen->name, chosenMfPass, chosenMfHwVerified);
         reply.ok = 1;
-        reply.hardwareEncoder = isHwEncoderName(chosen->name) ? 1 : 0;
+        reply.hardwareEncoder = actualHardware ? 1 : 0;
         reply.audioEnabled = audioReady ? 1 : 0;
         reply.audioFrameSamples = (m_audioFrame != nullptr) ? m_audioFrame->nb_samples : 1024;
+        LOG_INFO("RecordEncodeWorker: selected FFmpeg encoder={} (mfPass={}, actualHw={})",
+                 encName, chosenMfPass, actualHardware);
         return true;
     }
 
     bool encodeVideo(const uint8_t* srcData, const RecVideoFrameWire& wf) {
+        if (m_mfD3d11 && m_mfD3d11->isActive()) {
+            const CapturePixelFormat pixFmt =
+                (wf.pixelFormat == 0) ? CapturePixelFormat::Bgra32 : CapturePixelFormat::Bgr24;
+            return m_mfD3d11->writeVideoFrame(
+                srcData, wf.width, wf.height, wf.stride, pixFmt, wf.pts, wf.isKeyFrame != 0);
+        }
         if (!m_videoCtx || !m_videoFrame || !m_videoPkt || !srcData) return false;
         const AVPixelFormat srcFmt = (wf.pixelFormat == 0) ? AV_PIX_FMT_BGRA : AV_PIX_FMT_BGR24;
         if (!m_swsCtx || m_swsSrcFmt != srcFmt) {
@@ -525,6 +625,10 @@ public:
     }
 
     bool encodeAudio(const uint8_t* pcmBytes, int nbSamples, int64_t pts) {
+        if (m_mfD3d11 && m_mfD3d11->isActive()) {
+            return m_mfD3d11->writeAudioSamples(
+                reinterpret_cast<const float*>(pcmBytes), nbSamples, m_audioChannels, pts);
+        }
         if (!m_audioCtx || !m_audioFrame || !m_audioSwr || !m_audioPkt || !pcmBytes) return false;
         if (nbSamples != m_audioFrame->nb_samples) return false;
         if (av_frame_make_writable(m_audioFrame) < 0) return false;
@@ -539,6 +643,11 @@ public:
 
     bool finalize(bool& outCloseOk) {
         outCloseOk = true;
+        if (m_mfD3d11 && m_mfD3d11->isActive()) {
+            const bool mfOk = m_mfD3d11->finalize(outCloseOk);
+            m_mfD3d11.reset();
+            return mfOk && outCloseOk;
+        }
         bool ok = true;
         if (m_headerWritten && m_fmtCtx) {
             if (m_videoCtx) {
@@ -654,6 +763,10 @@ private:
     }
 
     void cleanup(bool& outCloseOk) {
+        if (m_mfD3d11) {
+            m_mfD3d11->abortAndClose();
+            m_mfD3d11.reset();
+        }
         if (m_audioPkt) { av_packet_free(&m_audioPkt); m_audioPkt = nullptr; }
         if (m_audioSwr) { swr_free(&m_audioSwr); m_audioSwr = nullptr; }
         if (m_audioFrame) { av_frame_free(&m_audioFrame); m_audioFrame = nullptr; }
@@ -674,6 +787,7 @@ private:
         m_headerWritten = false;
     }
 
+    std::unique_ptr<MfD3d11Encoder> m_mfD3d11;
     AVFormatContext* m_fmtCtx = nullptr;
     AVCodecContext* m_videoCtx = nullptr;
     AVStream* m_videoStream = nullptr;
@@ -688,10 +802,115 @@ private:
     SwrContext* m_audioSwr = nullptr;
     int m_width = 0;
     int m_height = 0;
+    int m_audioChannels = 2;
     bool m_headerWritten = false;
 };
 
 } // namespace
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 双轨硬件编码真实性判定与候选规划（公开给 ScreenRecorder 与单测复用）
+// ─────────────────────────────────────────────────────────────────────────────
+
+bool resolveActualHardwareEncoderFlag(
+    std::string_view codecName,
+    int mfPass,
+    bool mfHardwareVerified) noexcept {
+    if (codecName.empty()) return false;
+    if (codecName == kMfD3d11H264EncoderId || codecName == kMfD3d11HevcEncoderId) {
+        return mfHardwareVerified;
+    }
+    if (codecName.find("_nvenc") != std::string_view::npos ||
+        codecName.find("_amf") != std::string_view::npos ||
+        codecName.find("_qsv") != std::string_view::npos) {
+        return true;
+    }
+    if (codecName.find("_mf") != std::string_view::npos) {
+        // mfPass >= 1 为微软软件 MFT 回退通道，绝对禁止伪报为 GPU 硬编
+        return (mfPass == 0) && mfHardwareVerified;
+    }
+    return false;
+}
+
+std::vector<std::string> buildDualTrackEncoderCandidatePlan(
+    RecordFormat format,
+    int width,
+    int height,
+    RecordEncoderMode mode,
+    GpuVendor vendor,
+    const std::vector<std::string>& blockedCodecs) {
+    std::vector<std::string> out;
+    auto isBlocked = [&](std::string_view name) {
+        return std::find(blockedCodecs.begin(), blockedCodecs.end(), name) != blockedCodecs.end();
+    };
+    auto pushIfAllowed = [&](std::string_view name) {
+        if (name.empty()) return;
+        const bool isHw = isHardwareEncoderCodecName(name);
+        if (mode == RecordEncoderMode::SoftwareOnly && isHw) return;
+        if (mode == RecordEncoderMode::HardwareOnly && !isHw) return;
+        if (isHw && isVendorSpecificMismatch(name, vendor)) return;
+        if (isHw && isBlocked(name)) return;
+        if (std::find(out.begin(), out.end(), name) == out.end()) {
+            out.emplace_back(name);
+        }
+    };
+
+    const int64_t area = static_cast<int64_t>((std::max)(0, width)) * static_cast<int64_t>((std::max)(0, height));
+    if (format == RecordFormat::MP4_H264) {
+        // 轨道 1：FFmpeg 独立 GPU 硬编（按厂商精准剪枝）
+        for (const char* name : {"h264_nvenc", "h264_amf", "h264_qsv"}) {
+            pushIfAllowed(name);
+        }
+        // 轨道 2：纯 Windows 原生 D3D11 + Media Foundation 硬件 MFT（零外部依赖，x64/ARM64 通用）
+        pushIfAllowed(kMfD3d11H264EncoderId);
+        // 兼容层：FFmpeg Media Foundation wrapper（严禁伪报硬编）
+        pushIfAllowed("h264_mf");
+        if (area > (1920LL * 1200LL)) {
+            pushIfAllowed(kMfD3d11HevcEncoderId);
+            pushIfAllowed("hevc_mf");
+        }
+        // 兜底层：高稳软编
+        for (const char* name : {"libx264", "libopenh264", "mpeg4"}) {
+            pushIfAllowed(name);
+        }
+    } else if (format == RecordFormat::MP4_H265) {
+        for (const char* name : {"hevc_nvenc", "hevc_amf", "hevc_qsv"}) {
+            pushIfAllowed(name);
+        }
+        pushIfAllowed(kMfD3d11HevcEncoderId);
+        pushIfAllowed("hevc_mf");
+        for (const char* name : {"libx265", "libx264", "mpeg4"}) {
+            pushIfAllowed(name);
+        }
+    } else if (format == RecordFormat::WebM_VP9) {
+        pushIfAllowed("libvpx-vp9");
+    } else if (format == RecordFormat::GIF) {
+        pushIfAllowed("gif");
+    }
+    return out;
+}
+
+std::vector<std::string> selectAvailableDualTrackEncoderNames(
+    RecordFormat format,
+    bool softwareFallbackOnly) {
+    const auto mode = softwareFallbackOnly ? RecordEncoderMode::SoftwareOnly : RecordEncoderMode::Auto;
+    const auto plan = buildDualTrackEncoderCandidatePlan(
+        format, 0, 0, mode, detectPrimaryGpuIdentity().vendor, {});
+    std::vector<std::string> names;
+    for (const auto& name : plan) {
+        if (isNativeD3d11MfCodec(name) || avcodec_find_encoder_by_name(name.c_str()) != nullptr) {
+            names.push_back(name);
+        }
+    }
+    if (format == RecordFormat::GIF || (format == RecordFormat::WebM_VP9 && names.empty())) {
+        const AVCodecID cid = (format == RecordFormat::GIF) ? AV_CODEC_ID_GIF : AV_CODEC_ID_VP9;
+        if (const AVCodec* fb = avcodec_find_encoder(cid); fb && fb->name &&
+            std::find(names.begin(), names.end(), fb->name) == names.end()) {
+            names.emplace_back(fb->name);
+        }
+    }
+    return names;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 宿主侧 RecordEncodeWorkerClient 实现

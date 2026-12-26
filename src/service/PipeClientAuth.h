@@ -84,16 +84,25 @@ inline std::wstring queryTokenUserSidString(HANDLE hToken) {
 
 inline bool isTokenUserWellKnownSid(HANDLE hToken, WELL_KNOWN_SID_TYPE sidType) noexcept {
     if (!hToken || hToken == INVALID_HANDLE_VALUE) return false;
+    BYTE stackBuf[256]{};
     DWORD needed = 0;
-    GetTokenInformation(hToken, TokenUser, nullptr, 0, &needed);
-    if (needed == 0) return false;
-
-    std::vector<BYTE> buffer(needed);
-    if (!GetTokenInformation(hToken, TokenUser, buffer.data(), needed, &needed)) {
+    if (GetTokenInformation(hToken, TokenUser, stackBuf, sizeof(stackBuf), &needed)) {
+        const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(stackBuf);
+        return tokenUser->User.Sid && IsWellKnownSid(tokenUser->User.Sid, sidType) != FALSE;
+    }
+    if (needed == 0 || needed <= sizeof(stackBuf) || needed > 65536u) {
         return false;
     }
-    const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(buffer.data());
-    return tokenUser->User.Sid && IsWellKnownSid(tokenUser->User.Sid, sidType) != FALSE;
+    try {
+        std::vector<BYTE> buffer(needed);
+        if (!GetTokenInformation(hToken, TokenUser, buffer.data(), needed, &needed)) {
+            return false;
+        }
+        const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(buffer.data());
+        return tokenUser->User.Sid && IsWellKnownSid(tokenUser->User.Sid, sidType) != FALSE;
+    } catch (...) {
+        return false;
+    }
 }
 
 inline bool isCurrentProcessLocalSystem() noexcept {
@@ -127,20 +136,31 @@ inline bool queryTokenImpersonationLevelAtLeastImpersonation(HANDLE hThreadToken
 
 inline bool queryTokenIntegrityAtLeastMedium(HANDLE hToken) noexcept {
     if (!hToken || hToken == INVALID_HANDLE_VALUE) return false;
+    auto checkBuffer = [](const BYTE* raw) noexcept -> bool {
+        const auto* til = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(raw);
+        if (!til || !til->Label.Sid) return false;
+        const UCHAR subAuthCount = *GetSidSubAuthorityCount(til->Label.Sid);
+        if (subAuthCount == 0) return false;
+        const DWORD rid = *GetSidSubAuthority(til->Label.Sid, static_cast<DWORD>(subAuthCount - 1));
+        return rid >= SECURITY_MANDATORY_MEDIUM_RID;
+    };
+    BYTE stackBuf[256]{};
     DWORD needed = 0;
-    GetTokenInformation(hToken, TokenIntegrityLevel, nullptr, 0, &needed);
-    if (needed == 0) return false;
-
-    std::vector<BYTE> buffer(needed);
-    if (!GetTokenInformation(hToken, TokenIntegrityLevel, buffer.data(), needed, &needed)) {
+    if (GetTokenInformation(hToken, TokenIntegrityLevel, stackBuf, sizeof(stackBuf), &needed)) {
+        return checkBuffer(stackBuf);
+    }
+    if (needed == 0 || needed <= sizeof(stackBuf) || needed > 65536u) {
         return false;
     }
-    const auto* til = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(buffer.data());
-    if (!til || !til->Label.Sid) return false;
-    const UCHAR subAuthCount = *GetSidSubAuthorityCount(til->Label.Sid);
-    if (subAuthCount == 0) return false;
-    const DWORD rid = *GetSidSubAuthority(til->Label.Sid, static_cast<DWORD>(subAuthCount - 1));
-    return rid >= SECURITY_MANDATORY_MEDIUM_RID;
+    try {
+        std::vector<BYTE> buffer(needed);
+        if (!GetTokenInformation(hToken, TokenIntegrityLevel, buffer.data(), needed, &needed)) {
+            return false;
+        }
+        return checkBuffer(buffer.data());
+    } catch (...) {
+        return false;
+    }
 }
 
 inline bool checkTokenIsAdministrator(HANDLE hImpersonationToken) noexcept {

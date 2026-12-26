@@ -1,6 +1,6 @@
 # Privacy & Network Transparency Policy
 
-**Effective Date:** December 22, 2026
+**Effective Date:** December 25, 2026
 
 **Tools3000** is an open-source, local-first Windows productivity suite licensed under GPL-3.0. We follow a **radical transparency** standard: every local storage path and every outbound network request is documented verbatim below — and can also be inspected live inside **`Settings -> System -> General -> Privacy & Data Transparency`** — so you can verify our behavior with Wireshark, Fiddler, or directly from source code.
 
@@ -32,15 +32,15 @@ Sent when checking for updates (~70 bytes):
 
 ```http
 # Regular update check (first check of UTC day / week / month)
-GET https://api.tools3000.org/v1/latest?v=1.6.28&a=x64&o=w11&l=en&ol=en&p=setup&d=1&w=1&m=1
+GET https://api.tools3000.org/v1/latest?v=1.8.0&a=x64&o=w11&l=en&ol=en&p=setup&d=1&w=1&m=1&ch=stable&cap=rollout1
 
 # Optional same-UTC-day upgrade refresh (sent once if upgraded after today's d=1; DAU stays unchanged; ol omitted when m=0)
-GET https://api.tools3000.org/v1/latest?v=1.6.29&a=x64&o=w11&l=en&p=setup&d=0&w=0&m=0&vu=1&pv=1.6.28
+GET https://api.tools3000.org/v1/latest?v=1.8.0-beta.2&a=x64&o=w11&l=en&p=setup&d=0&w=0&m=0&vu=1&pv=1.8.0-beta.1&ch=beta&cap=rollout1
 ```
 
 | Parameter | Meaning | Strict Allowlist |
 | :--- | :--- | :--- |
-| `v` | Installed Tools3000 version | SemVer (`X.Y.Z`) |
+| `v` | Installed Tools3000 version | SemVer (`X.Y.Z` or prerelease `X.Y.Z-(alpha\|beta\|rc).N`) |
 | `a` | CPU architecture | `x64`, `arm64` |
 | `o` | Coarse Windows major family | `w10`..`w29` (Windows 10/11 and future releases), `ws` (Windows Server) |
 | `l` | UI display language code (16 supported languages) | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt-br`, `es`, `de`, `fr`, `pl`, `tr`, `vi`, `it`, `id`, `ar` |
@@ -48,7 +48,11 @@ GET https://api.tools3000.org/v1/latest?v=1.6.29&a=x64&o=w11&l=en&p=setup&d=0&w=
 | `p` | Distribution flavor | `setup`, `portable`, `scoop`, `winget` |
 | `d` / `w` / `m` | Local first-check-of-UTC-day / week / month boolean flag | `1` or `0` (computed strictly locally via `config.json`) |
 | `vu` | Optional same-UTC-day version upgrade refresh flag (sent only when `d=0&w=0&m=0` after upgrading on the same UTC day; **never increments DAU, WAU, or MAU**) | `1` or `0` (omitted when `0`) |
-| `pv` | Optional previous SemVer on a same-UTC-day upgrade (atomically decrements the old `ver_day` integer bucket with floor `0` and increments the new `ver_day` bucket; **never stores any `pv -> v` transition pair**) | SemVer (`X.Y.Z`, must differ from `v`; accepted only with `vu=1` and `d=w=m=0`) |
+| `pv` | Optional previous SemVer on a same-UTC-day upgrade (atomically decrements the old `ver_day` integer bucket with floor `0` and increments the new `ver_day` bucket; **never stores any `pv -> v` transition pair**) | SemVer (`X.Y.Z` or `X.Y.Z-(alpha\|beta\|rc).N`, must differ from `v`; accepted only with `vu=1` and `d=w=m=0`) |
+| `ch` | Optional update channel preference (`stable` or opt-in `beta` preview channel; controls only which public release metadata the edge cache returns and is **never** written into any cross-dimensional counter) | `stable`, `beta` |
+| `cap` | Optional protocol capability token indicating the client can parse the `t3k_policy` staged rollout object (omitted by older clients so they always receive the legacy stable payload) | `rollout1` |
+
+- **Client-Side Staged Rollout Seed Never Leaves Your Device**: To support safe staged rollouts (e.g., 10% -> 30% -> 100%) with zero server-side tracking, Tools3000 generates a local random bucket seed (`0`–`99`) once in your local `config.json`. **This local rollout seed is never transmitted to any server** — not in query strings, not in headers, and not in cookies. The edge gateway only broadcasts the public rollout percentage (`percent`) inside `t3k_policy`, and your PC evaluates eligibility 100% locally.
 
 ### Slot 2: Monthly Coarse Static Environment (`GET /v1/env`, at most once per UTC month)
 
@@ -110,9 +114,9 @@ GET https://api.tools3000.org/v1/pref?sh=files&cp=toolbar&cg=std&sw=0&tm=free&sm
 
 - **Immediate Single-Dimension Decomposition (100% auditable in [`infra/update-worker/`](../infra/update-worker/))**: The Cloudflare D1 table `stat_counters` stores **only single-dimension `(bucket_key, count)` integer totals** (e.g. `dau:2026-12-01 -> 42`, `ver_day:2026-12-01:1.6.14 -> 30`, `disk:2026-12:mix -> 18`, `mod:2026-12:wm -> 25`, `pref_sh:2026-12:files -> 20`, `pref_rg:2026-12:cn -> 15`). Same-UTC-day upgrades (`vu=1&pv=...`) only perform a saturating `-1` (floor `0`) on the old `ver_day` integer bucket and `+1` on the new `ver_day` bucket without ever storing a `pv -> v` pair; same-month catalog deltas (`cu=1`) only add to the new `mod_cat` denominator and newly introduced sub-module/sub-feature counters without touching `mod_sample`. Raw requests, combined dimensions, IP addresses, headers, per-user timestamps, and device identifiers are **never written to disk or logs**.
 - **Publicly Published Results**: Every aggregate counter collected by the gateway is published openly on **[tools3000.org/stats.html](https://tools3000.org/stats.html)** (backed by the public read-only JSON endpoint `GET https://api.tools3000.org/v1/public-stats`), so every user sees the exact same totals the maintainer sees.
-- **1-Click Opt-Out of All Aggregate Counters**: Turn off **`Settings -> System -> General -> Anonymous update count & coarse environment/module tiers`** (`/general/anonymousUpdatePing = false`). Slots 2 (`/v1/env`), 3 (`/v1/mod`), and 4 (`/v1/pref`) immediately stop sending any requests (0 traffic), and Slot 1 becomes a completely parameter-free request:
+- **1-Click Opt-Out of All Aggregate Counters**: Turn off **`Settings -> System -> General -> Anonymous update count & coarse environment/module tiers`** (`/general/anonymousUpdatePing = false`). Slots 2 (`/v1/env`), 3 (`/v1/mod`), and 4 (`/v1/pref`) immediately stop sending any requests (0 traffic), and Slot 1 drops all version/OS/language/package/dedup counters (`v`/`a`/`o`/`l`/`ol`/`p`/`d`/`w`/`m`/`vu`/`pv`), sending only the anonymous release check (at most the public channel/capability flags `ch` / `cap=rollout1`, zero database writes, zero rollout seed upload):
   ```http
-  GET https://api.tools3000.org/v1/latest
+  GET https://api.tools3000.org/v1/latest?ch=stable&cap=rollout1
   ```
 - **100% Zero Outbound Traffic**: Turn off automatic update checks in **`Settings -> System -> General`**, and Tools3000 makes **zero background network connections** unless you explicitly invoke an online feature below.
 - **Download Integrity Guard (Zero-Trust Dual Verification)**: Even when update metadata comes from the cache gateway, the client strictly allows downloads only from official GitHub Releases (`https://github.com/yuan278501381/Tools3000/...` / GitHub Release asset CDNs) or the official Cloudflare R2 acceleration mirror (`https://dl.tools3000.org/releases/<tag>/<asset>`, configurable via `/general/updateMirrorEnabled`). Regardless of which mirror delivers the bytes, `SHA256SUMS.txt` is always anchored to official GitHub Releases, every package is verified by SHA-256 hash, and every `.exe` installer is additionally verified by Windows Authenticode signature; any mirror error or verification mismatch immediately purges the partial file and falls back seamlessly to official GitHub Releases.

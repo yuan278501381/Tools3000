@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureRendererInternal.h"
+#include "capture/CaptureModelessPinHelper.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/MarkupCurveGeometry.h"
@@ -1920,9 +1921,11 @@ void CaptureRenderer::render(CaptureState& state, HWND onlyViewportHwnd) {
             LOG_WARN("CaptureRenderer: EndDraw device lost (hr=0x{:08X}), scheduling target recovery", static_cast<uint32_t>(hr));
             const HWND savedHwnd = m_hwnd;
             const bool savedLayered = m_useLayeredDcTarget;
+            const bool savedTransparent = m_transparentComposition;
             releaseWindowResources();
             m_hwnd = savedHwnd;
             m_useLayeredDcTarget = savedLayered;
+            m_transparentComposition = savedTransparent;
             m_markupCacheDirty = true;
             m_needsRender = true;
             invalidate(true);
@@ -1935,7 +1938,13 @@ void CaptureRenderer::render(CaptureState& state, HWND onlyViewportHwnd) {
         if (!beginLayeredFrame(state)) return;
     } else {
         m_lastFloatingToastRect = {};
+        if (m_transparentComposition && modeless_pin_helper::shouldRelaxModelessHitRegion(state)) {
+            syncTransparentHitRegion(state);
+        }
         m_renderTarget->BeginDraw();
+        if (m_transparentComposition) {
+            m_renderTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        }
     }
 
     const FloatingGlassBar::GlassBackdropContext glassBackdropCtx{
@@ -1944,9 +1953,7 @@ void CaptureRenderer::render(CaptureState& state, HWND onlyViewportHwnd) {
         logicalCanvasSize(),
     };
     const FloatingGlassBar::ScopedGlassBackdrop glassBackdropScope(
-        (m_blurredBackdropBitmap && !state.isLongImageMode())
-            ? &glassBackdropCtx
-            : nullptr);
+        m_blurredBackdropBitmap ? &glassBackdropCtx : nullptr);
 
     renderLogicalScene(state, nullptr);
     updateShortcutHintAvoidance(state);

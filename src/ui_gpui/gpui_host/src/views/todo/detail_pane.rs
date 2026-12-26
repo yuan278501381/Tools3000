@@ -108,10 +108,10 @@ pub(super) fn describe_due_date_i18n(
             i18n::tr_zh_str("昨天逾期")
         } else {
             let days = (-delta).to_string();
-            let date = due.format("%m/%d").to_string();
+            let date = ltr_isolate(&due.format("%m-%d").to_string());
             i18n::tr_zh_fmt_str(
                 "逾期 {{days}} 天 · {{date}}",
-                &[("days", &days), ("date", &date)],
+                &[("days", &days), ("date", date.as_ref())],
             )
         };
         (label, DueUrgency::Overdue)
@@ -119,25 +119,21 @@ pub(super) fn describe_due_date_i18n(
         (i18n::tr_zh_str("今天"), DueUrgency::Today)
     } else if delta == 1 {
         (i18n::tr_zh_str("明天"), DueUrgency::Tomorrow)
-    } else if delta <= 6 {
+    } else {
         let wd = localized_weekday_short(due.weekday());
-        let date = due.format("%m/%d").to_string();
+        let date_raw = if due.year() == today.year() {
+            due.format("%m-%d").to_string()
+        } else {
+            due.format("%Y-%m-%d").to_string()
+        };
+        let date = ltr_isolate(&date_raw);
         (
             i18n::tr_zh_fmt_str(
-                "{{weekday}} ({{date}})",
-                &[("weekday", wd.as_ref()), ("date", &date)],
+                "{{date}} {{weekday}}",
+                &[("date", date.as_ref()), ("weekday", wd.as_ref())],
             ),
             DueUrgency::Upcoming,
         )
-    } else if due.year() == today.year() {
-        let m = due.month().to_string();
-        let d = due.day().to_string();
-        (
-            i18n::tr_zh_fmt_str("{{month}}月{{day}}日", &[("month", &m), ("day", &d)]),
-            DueUrgency::Upcoming,
-        )
-    } else {
-        (ltr_isolate(trimmed).to_string(), DueUrgency::Upcoming)
     }
 }
 
@@ -2070,5 +2066,39 @@ mod tests {
             resolve_todo_escape_action(false, false, false, false, false, false, false),
             TodoEscapeAction::None
         );
+    }
+
+    #[test]
+    fn describe_due_date_i18n_includes_weekday_and_exact_overdue_days() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        let (lbl_over, urg_over) = describe_due_date_i18n("2026-12-22", today, false);
+        assert_eq!(urg_over, DueUrgency::Overdue);
+        assert!(lbl_over.contains("3") && lbl_over.contains("12-22"));
+
+        let (lbl_today, urg_today) = describe_due_date_i18n("2026-12-25", today, false);
+        assert_eq!(urg_today, DueUrgency::Today);
+        assert!(!lbl_today.is_empty());
+
+        let (lbl_tom, urg_tom) = describe_due_date_i18n("2026-12-26", today, false);
+        assert_eq!(urg_tom, DueUrgency::Tomorrow);
+        assert!(!lbl_tom.is_empty());
+
+        // 7 天内（2026-12-27 周日）与 7 天后跨年（2027-01-15 周五）均带星期几
+        let (lbl_week, urg_week) = describe_due_date_i18n("2026-12-27", today, false);
+        assert_eq!(urg_week, DueUrgency::Upcoming);
+        assert!(lbl_week.contains("12-27"));
+        if i18n::locale_code() == "zh" {
+            assert!(lbl_week.contains("周日"));
+        }
+
+        let (lbl_far, urg_far) = describe_due_date_i18n("2027-01-15", today, false);
+        assert_eq!(urg_far, DueUrgency::Upcoming);
+        assert!(lbl_far.contains("2027-01-15"));
+        if i18n::locale_code() == "zh" {
+            assert!(lbl_far.contains("周五"));
+        }
+
+        let (_, urg_done) = describe_due_date_i18n("2026-12-22", today, true);
+        assert_eq!(urg_done, DueUrgency::Archived);
     }
 }

@@ -648,6 +648,7 @@ pub struct SearchUserSettings {
     pub show_history_on_empty: bool, // 空态引导页是否展开「最近搜索历史」区（默认隐藏，顶栏时钟随时可用）
     pub explorer_type_to_search: bool, // 在资源管理器文件列表区直接打字自动搜索当前文件夹 (#278)
     pub prefs_hint_seen: bool, // 是否已首次打开过搜索设置抽屉（用于首次高亮胶囊与提示点一次性收敛）
+    pub seasonal: seasonal_decorations::SeasonalConfig, // 离线节日点缀配置（来自 /general/seasonal*）
 }
 
 impl Default for SearchUserSettings {
@@ -708,6 +709,7 @@ impl Default for SearchUserSettings {
             show_history_on_empty: false,
             explorer_type_to_search: false,
             prefs_hint_seen: false,
+            seasonal: seasonal_decorations::SeasonalConfig::default(),
         }
     }
 }
@@ -750,6 +752,7 @@ pub(super) struct RemoteSearchSyncSnapshot {
     explorer_type_to_search: bool,
     prefs_hint_seen: bool,
     web_search: WebSearchConfig,
+    pub(super) seasonal: seasonal_decorations::SeasonalConfig,
 }
 
 impl RemoteSearchSyncSnapshot {
@@ -795,6 +798,7 @@ impl RemoteSearchSyncSnapshot {
             explorer_type_to_search: s.explorer_type_to_search,
             prefs_hint_seen: s.prefs_hint_seen,
             web_search: s.web_search.clone(),
+            seasonal: s.seasonal.clone(),
         }
     }
 
@@ -837,6 +841,7 @@ impl RemoteSearchSyncSnapshot {
             || self.style_preset_chosen != next.style_preset_chosen
             || self.empty_query_mode != next.empty_query_mode
             || self.web_search != next.web_search
+            || self.seasonal != next.seasonal
     }
 }
 
@@ -844,6 +849,7 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
     if !val.is_object() {
         return;
     }
+    s.seasonal.apply_from_json(val);
     if let Some(m) = val.get("defaultSearchMode").and_then(Value::as_str) {
         if matches!(m, "name" | "both" | "content") {
             s.default_search_mode = m.to_string();
@@ -1541,7 +1547,7 @@ pub(super) const SYNTAX_GUIDE_ITEMS: &[SyntaxGuideItem] = &[
     SyntaxGuideItem { tab: "path", group: "仅文件", example: "file: *.pdf", desc: "仅匹配普通文件，自动排除同名文件夹", highlight: false },
     SyntaxGuideItem { tab: "path", group: "短语", example: "\"Program Files\"", desc: "双引号精确短语匹配（完美支持带空格路径）", highlight: false },
     SyntaxGuideItem { tab: "path", group: "全名精确", example: "exact:README.md", desc: "精确匹配完整文件名，排除部分子串干扰", highlight: false },
-    SyntaxGuideItem { tab: "path", group: "完整文件名", example: "wfn:Cargo.toml", desc: "Everything 原生 wfn: 精确完整文件名匹配", highlight: false },
+    SyntaxGuideItem { tab: "path", group: "完整文件名", example: "wfn:Cargo.toml", desc: "wfn: 精确匹配完整文件名（不含路径）", highlight: false },
     SyntaxGuideItem { tab: "path", group: "整词匹配", example: "ww:main", desc: "按单词边界精确匹配（不误中 remain/domain）", highlight: false },
     SyntaxGuideItem { tab: "path", group: "名称前缀", example: "startwith:2026", desc: "仅匹配文件名以指定字符开头的条目", highlight: false },
     SyntaxGuideItem { tab: "path", group: "名称后缀", example: "endwith:_v2", desc: "仅匹配文件名（不含扩展名）以指定字符结尾的条目", highlight: false },
@@ -1560,7 +1566,7 @@ pub(super) const SYNTAX_GUIDE_ITEMS: &[SyntaxGuideItem] = &[
     SyntaxGuideItem { tab: "meta_calc", group: "同大小重复", example: "sizedupe: size:>1mb", desc: "跨全盘查找体积相同的重复文件（支持同大小:、按体积降序成组对比）", highlight: true },
     SyntaxGuideItem { tab: "meta_calc", group: "同名重复", example: "dupe: *.pdf", desc: "跨全盘查找同名重复文件（支持重复:、同名紧挨排列方便对比）", highlight: false },
     SyntaxGuideItem { tab: "meta_calc", group: "文件体积", example: "size:>10mb", desc: "按体积筛选（支持 kb/mb/gb、区间 1mb..50mb 与 > < >= <=）", highlight: true },
-    SyntaxGuideItem { tab: "meta_calc", group: "体积档位", example: "size:gigantic", desc: "Everything 档位词（empty/tiny/small/medium/large/huge/gigantic）", highlight: false },
+    SyntaxGuideItem { tab: "meta_calc", group: "体积档位", example: "size:gigantic", desc: "按体积预设档位筛选（empty/tiny/small/medium/large/huge/gigantic）", highlight: false },
     SyntaxGuideItem { tab: "meta_calc", group: "修改时间", example: "dm:today", desc: "按修改日期筛选（today/yesterday/thisweek/2026-12）", highlight: true },
     SyntaxGuideItem { tab: "meta_calc", group: "相对日期", example: "dm:lastweek", desc: "支持 lastweek/lastmonth/lastyear/past7days/past30days/上周", highlight: false },
     SyntaxGuideItem { tab: "meta_calc", group: "创建时间", example: "dc:thisweek", desc: "按文件创建日期筛选（支持 dc:/datecreated:/创建日期:）", highlight: true },

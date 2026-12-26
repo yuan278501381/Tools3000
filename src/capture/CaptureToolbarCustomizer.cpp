@@ -584,9 +584,11 @@ void renderToolbarCustomizerPopover(
             mutedBrush.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
 
         // 三列现代微圆角分组卡片底槽（消除老式白纸平铺感）
-        const wchar_t* titles[] = {isZh ? L"绘图标注" : L"Annotate",
-                                   isZh ? L"强调与编辑" : L"Effects & edits",
-                                   isZh ? L"识别与输出" : L"Capture & share"};
+        const wchar_t* titles[] = {
+            core::trWCstrFor(isZh, L"绘图标注", L"Annotate"),
+            core::trWCstrFor(isZh, L"强调与编辑", L"Effects & edits"),
+            core::trWCstrFor(isZh, L"识别与输出", L"Capture & share")
+        };
         const float colGap = 6.f * scale;
         const float colW = ((header.right - header.left) - 2.f * colGap) / 3.f;
         const float cardTop = header.bottom + 4.f * scale;

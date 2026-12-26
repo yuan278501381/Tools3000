@@ -1992,5 +1992,16 @@
   "Toggle Desktop Icons": "Переключить значки рабочего стола",
   "Double-click empty desktop space to hide or show desktop icons": "Двойной клик левой кнопкой по пустому месту рабочего стола Windows для скрытия или показа значков",
   "Show Desktop (Double-Click)": "Показать рабочий стол (двойной клик)",
-  "Double-click empty taskbar space to show or restore desktop": "Двойной клик левой кнопкой по пустому месту панели задач Windows для сворачивания или восстановления окон"
+  "Double-click empty taskbar space to show or restore desktop": "Двойной клик левой кнопкой по пустому месту панели задач Windows для сворачивания или восстановления окон",
+  "绘图标注||Annotate": "Аннотации",
+  "Effects & edits": "Эффекты и правка",
+  "Capture & share": "Захват и экспорт",
+  " - Update ready to install": " — Обновление готово к установке",
+  " - Update available": " — Доступно обновление",
+  " - Update {0} ready to install": " — Обновление {0} готово к установке",
+  " - Update {0} available": " — Доступно обновление {0}",
+  " - Gesture Paused": " — Жесты приостановлены",
+  "Editable vector layers restored · Drag edges to expand canvas": "Редактируемые векторные слои восстановлены · Потяните края для расширения холста",
+  "Modeless Annotate · Drag edges to expand canvas": "Немодальная аннотация · Потяните края для расширения холста",
+  "Failed to load image; please check if the file exists": "Не удалось загрузить изображение; проверьте наличие файла"
 }

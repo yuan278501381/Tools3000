@@ -1992,5 +1992,16 @@
   "Toggle Desktop Icons": "Masaüstü simgelerini aç/kapat",
   "Double-click empty desktop space to hide or show desktop icons": "Masaüstü simgelerini gizlemek veya göstermek için Windows masaüstündeki boş alana sol çift tıklayın",
   "Show Desktop (Double-Click)": "Masaüstünü göster (çift tıklama)",
-  "Double-click empty taskbar space to show or restore desktop": "Masaüstünü göstermek veya pencereleri geri yüklemek için Windows görev çubuğundaki boş alana sol çift tıklayın"
+  "Double-click empty taskbar space to show or restore desktop": "Masaüstünü göstermek veya pencereleri geri yüklemek için Windows görev çubuğundaki boş alana sol çift tıklayın",
+  "绘图标注||Annotate": "Açıklama",
+  "Effects & edits": "Efektler ve düzenleme",
+  "Capture & share": "Yakalama ve paylaşım",
+  " - Update ready to install": " - Güncelleme yüklemeye hazır",
+  " - Update available": " - Güncelleme mevcut",
+  " - Update {0} ready to install": " - {0} güncellemesi yüklemeye hazır",
+  " - Update {0} available": " - {0} güncellemesi mevcut",
+  " - Gesture Paused": " - Hareketler Duraklatıldı",
+  "Editable vector layers restored · Drag edges to expand canvas": "Düzenlenebilir vektör katmanları geri yüklendi · Tuvali genişletmek için kenarları sürükleyin",
+  "Modeless Annotate · Drag edges to expand canvas": "Modsuz Açıklama · Tuvali genişletmek için kenarları sürükleyin",
+  "Failed to load image; please check if the file exists": "Görüntü yüklenemedi; lütfen dosyanın mevcut olduğunu kontrol edin"
 }

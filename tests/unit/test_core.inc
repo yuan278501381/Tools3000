@@ -1226,32 +1226,32 @@ TEST(UpdateCheckerTest, ZeroPiiGatewayPingAndDomainExpiryResilience) {
     EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("fi-FI"), "other");
     EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket(""), "other");
 
-    // 3. 零隐私请求构造：关闭开关零参数；首次全 1；同日复查全 0；跨日同周仅 d=1
+    // 3. 零隐私请求构造：关闭开关零统计参数（仅含 ch/cap 通道协商）；首次全 1；同日复查全 0；跨日同周仅 d=1
     const UtcCalendarBuckets today{"2026-11-29", "2026-W48", "2026-11"};
     const auto optOut = UpdateChecker::buildGatewayLatestRequest(
         "1.5.9", "x64", "w11", "zh-CN", "setup", false, today, "", "", "");
-    EXPECT_EQ(optOut.queryPath, "/v1/latest");
+    EXPECT_EQ(optOut.queryPath, "/v1/latest?ch=stable&cap=rollout1");
     EXPECT_FALSE(optOut.countDay);
     EXPECT_FALSE(optOut.countWeek);
     EXPECT_FALSE(optOut.countMonth);
 
     const auto firstEver = UpdateChecker::buildGatewayLatestRequest(
         "1.5.9", "arm64", "w11", "zh-TW", "scoop", true, today, "", "", "");
-    EXPECT_EQ(firstEver.queryPath, "/v1/latest?v=1.5.9&a=arm64&o=w11&l=zh-tw&p=scoop&d=1&w=1&m=1");
+    EXPECT_EQ(firstEver.queryPath, "/v1/latest?ch=stable&cap=rollout1&v=1.5.9&a=arm64&o=w11&l=zh-tw&p=scoop&d=1&w=1&m=1");
     EXPECT_TRUE(firstEver.countDay);
     EXPECT_TRUE(firstEver.countWeek);
     EXPECT_TRUE(firstEver.countMonth);
 
     const auto sameDay = UpdateChecker::buildGatewayLatestRequest(
         "1.5.9", "x64", "w10", "en-US", "portable", true, today, "2026-11-29", "2026-W48", "2026-11");
-    EXPECT_EQ(sameDay.queryPath, "/v1/latest?v=1.5.9&a=x64&o=w10&l=en&p=portable&d=0&w=0&m=0");
+    EXPECT_EQ(sameDay.queryPath, "/v1/latest?ch=stable&cap=rollout1&v=1.5.9&a=x64&o=w10&l=en&p=portable&d=0&w=0&m=0");
     EXPECT_FALSE(sameDay.countDay);
     EXPECT_FALSE(sameDay.countWeek);
     EXPECT_FALSE(sameDay.countMonth);
 
     const auto nextDaySameWeek = UpdateChecker::buildGatewayLatestRequest(
         "1.5.9", "x64", "ws", "ja-JP", "winget", true, today, "2026-11-28", "2026-W48", "2026-11");
-    EXPECT_EQ(nextDaySameWeek.queryPath, "/v1/latest?v=1.5.9&a=x64&o=ws&l=ja&p=winget&d=1&w=0&m=0");
+    EXPECT_EQ(nextDaySameWeek.queryPath, "/v1/latest?ch=stable&cap=rollout1&v=1.5.9&a=x64&o=ws&l=ja&p=winget&d=1&w=0&m=0");
     EXPECT_TRUE(nextDaySameWeek.countDay);
     EXPECT_FALSE(nextDaySameWeek.countWeek);
     EXPECT_FALSE(nextDaySameWeek.countMonth);
@@ -1261,16 +1261,16 @@ TEST(UpdateCheckerTest, ZeroPiiGatewayPingAndDomainExpiryResilience) {
     const auto sameDayUpgrade = UpdateChecker::buildGatewayLatestRequest(
         "1.6.14", "x64", "w11", "zh-CN", "setup", true, today,
         "2026-11-29", "2026-W48", "2026-11", "1.6.12");
-    EXPECT_EQ(sameDayUpgrade.queryPath, "/v1/latest?v=1.6.14&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1&pv=1.6.12");
+    EXPECT_EQ(sameDayUpgrade.queryPath, "/v1/latest?ch=stable&cap=rollout1&v=1.6.14&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1&pv=1.6.12");
 
     // 3c. 16 语种 & 零隐私 OS 主语种粗桶 ol 参数附加断言（仅 m=1 月度首次附带，同月 m=0 严格剥离）
     const auto withOsPrimaryLang = UpdateChecker::buildGatewayLatestRequest(
         "1.6.14", "x64", "w11", "ar-SA", "setup", true, today, "", "", "", "", "uk-UA");
-    EXPECT_EQ(withOsPrimaryLang.queryPath, "/v1/latest?v=1.6.14&a=x64&o=w11&l=ar&p=setup&d=1&w=1&m=1&ol=uk");
+    EXPECT_EQ(withOsPrimaryLang.queryPath, "/v1/latest?ch=stable&cap=rollout1&v=1.6.14&a=x64&o=w11&l=ar&p=setup&d=1&w=1&m=1&ol=uk");
     const auto sameMonthOmitsOsLang = UpdateChecker::buildGatewayLatestRequest(
         "1.6.14", "x64", "w11", "ar-SA", "setup", true, today,
         "2026-11-28", "2026-W48", "2026-11", "1.6.14", "uk-UA");
-    EXPECT_EQ(sameMonthOmitsOsLang.queryPath, "/v1/latest?v=1.6.14&a=x64&o=w11&l=ar&p=setup&d=1&w=0&m=0");
+    EXPECT_EQ(sameMonthOmitsOsLang.queryPath, "/v1/latest?ch=stable&cap=rollout1&v=1.6.14&a=x64&o=w11&l=ar&p=setup&d=1&w=0&m=0");
     EXPECT_FALSE(sameDayUpgrade.countDay);
     EXPECT_TRUE(sameDayUpgrade.countVersionUpgrade);
     EXPECT_EQ(sameDayUpgrade.previousDayVersion, "1.6.12");
@@ -1279,7 +1279,7 @@ TEST(UpdateCheckerTest, ZeroPiiGatewayPingAndDomainExpiryResilience) {
     const auto sameDaySameVer = UpdateChecker::buildGatewayLatestRequest(
         "1.6.14", "x64", "w11", "zh-CN", "setup", true, today,
         "2026-11-29", "2026-W48", "2026-11", "1.6.14");
-    EXPECT_EQ(sameDaySameVer.queryPath, "/v1/latest?v=1.6.14&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0");
+    EXPECT_EQ(sameDaySameVer.queryPath, "/v1/latest?ch=stable&cap=rollout1&v=1.6.14&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0");
     EXPECT_FALSE(sameDaySameVer.countVersionUpgrade);
 
     // 3c. Slot 3 同月目录修订升级增量补报（cu=1 仅 c>=2 生效）
@@ -1520,7 +1520,9 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
     const auto optOutPreview = nlohmann::json::parse(
         UpdateChecker::instance().getPrivacyPingPreviewJsonString());
     EXPECT_FALSE(optOutPreview.value("anonymousPingEnabled", true));
-    EXPECT_EQ(optOutPreview["slots"]["latest"].value("url", ""), "https://api.tools3000.org/v1/latest");
+    EXPECT_TRUE(optOutPreview.value("rolloutSeedLocalOnly", false));
+    EXPECT_EQ(optOutPreview["slots"]["latest"].value("url", ""),
+              "https://api.tools3000.org/v1/latest?ch=stable&cap=rollout1");
     EXPECT_TRUE(optOutPreview["slots"]["latest"].value("parameterFree", false));
     EXPECT_FALSE(optOutPreview["slots"]["env"].value("active", true));
     EXPECT_EQ(optOutPreview["slots"]["env"].value("url", ""), "");
@@ -23579,6 +23581,999 @@ TEST(TextExpanderPerAppScopeTest, ManagerUpsertConflictEmptyAppsCsvLegacyJsonAnd
     EXPECT_TRUE(mgr.deleteRule(wechatId).value("success", false));
     EXPECT_EQ(mgr.listRulesJson().size(), 2u);
 }
+
+#include "core/update/UpdateRolloutPolicy.h"
+
+TEST(UpdateRolloutPolicyTest, Sha256BucketDeterminismDistributionAndStrictSemVer) {
+    using namespace tools3000::core;
+
+    // 1. 内置零依赖 SHA-256 精确对齐 FIPS 180-4 标准向量
+    auto toHex = [](const std::array<uint8_t, 32>& d) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string s;
+        s.reserve(64);
+        for (uint8_t b : d) {
+            s.push_back(kHex[(b >> 4) & 0x0Fu]);
+            s.push_back(kHex[b & 0x0Fu]);
+        }
+        return s;
+    };
+    EXPECT_EQ(toHex(rollout_detail::computeSha256Bytes("")),
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    EXPECT_EQ(toHex(rollout_detail::computeSha256Bytes("abc")),
+              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    EXPECT_EQ(toHex(rollout_detail::computeSha256Bytes("hello")),
+              "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+
+    // 2. 严格 SemVer（含预发布）解析与防路径穿越
+    EXPECT_EQ(parseStrictReleaseSemVer("1.8.0"), "1.8.0");
+    EXPECT_EQ(parseStrictReleaseSemVer("v1.8.0-BETA.1"), "1.8.0-beta.1");
+    EXPECT_EQ(parseStrictReleaseSemVer("  V1.8.0-RC.2  "), "1.8.0-rc.2");
+    EXPECT_EQ(parseStrictReleaseSemVer("1.8.0-alpha.0"), "1.8.0-alpha.0");
+    EXPECT_TRUE(parseStrictReleaseSemVer("../1.8.0").empty());
+    EXPECT_TRUE(parseStrictReleaseSemVer("1.8.0-nightly.1").empty());
+    EXPECT_TRUE(parseStrictReleaseSemVer("1.8.0-beta").empty());
+    EXPECT_TRUE(parseStrictReleaseSemVer("1.8.0-Setup.exe").empty());
+    EXPECT_TRUE(parseStrictReleaseSemVer("1.8").empty());
+    EXPECT_TRUE(parseStrictReleaseSemVer("1.8.0+meta").empty());
+
+    // 3. 分桶确定性与 tag 前缀归一化一致
+    const std::string seedA = "0123456789abcdef0123456789abcdef";
+    const int b1 = computeRolloutBucket(seedA, "v1.8.0");
+    const int b2 = computeRolloutBucket(seedA, "1.8.0");
+    const int b3 = computeRolloutBucket(seedA, "V1.8.0");
+    EXPECT_GE(b1, 0);
+    EXPECT_LE(b1, 99);
+    EXPECT_EQ(b1, b2);
+    EXPECT_EQ(b1, b3);
+
+    // 4. 1000 样本均匀分布 + 单调放量不变性 + 不同 targetTag 独立重抽签
+    int hits10V180 = 0;
+    int hits50V180 = 0;
+    int hits10V181 = 0;
+    int overlap10 = 0;
+    for (int i = 0; i < 1000; ++i) {
+        char seedBuf[40]{};
+        std::snprintf(seedBuf, sizeof(seedBuf), "seed%028d", i);
+        const int bv180 = computeRolloutBucket(seedBuf, "v1.8.0");
+        const int bv181 = computeRolloutBucket(seedBuf, "v1.8.1");
+        ASSERT_GE(bv180, 0);
+        ASSERT_LE(bv180, 99);
+        ASSERT_GE(bv181, 0);
+        ASSERT_LE(bv181, 99);
+
+        const bool in5 = (bv180 < 5);
+        const bool in10 = (bv180 < 10);
+        const bool in25 = (bv180 < 25);
+        const bool in50 = (bv180 < 50);
+        const bool in100 = (bv180 < 100);
+        if (in5) EXPECT_TRUE(in10);
+        if (in10) EXPECT_TRUE(in25);
+        if (in25) EXPECT_TRUE(in50);
+        EXPECT_TRUE(in100);
+
+        if (in10) ++hits10V180;
+        if (in50) ++hits50V180;
+        if (bv181 < 10) ++hits10V181;
+        if (in10 && bv181 < 10) ++overlap10;
+    }
+    EXPECT_GE(hits10V180, 60);
+    EXPECT_LE(hits10V180, 150);
+    EXPECT_GE(hits50V180, 440);
+    EXPECT_LE(hits50V180, 560);
+    EXPECT_GE(hits10V181, 60);
+    EXPECT_LE(hits10V181, 150);
+    // 独立抽签重叠率应远小于 100%（理论期望约 10/1000）
+    EXPECT_LT(overlap10, 40);
+}
+
+TEST(UpdateRolloutPolicyTest, DualChannelStagedRolloutAndHaltSelectionMatrix) {
+    using namespace tools3000::core;
+
+    ReleaseCandidateMeta stable{};
+    stable.tagName = "v1.7.21";
+    stable.rawJson = R"({"tag_name":"v1.7.21"})";
+    stable.releaseUrl = "https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.21";
+
+    ReleaseCandidateMeta rollout{};
+    rollout.tagName = "v1.8.0";
+    rollout.rawJson = R"({"tag_name":"v1.8.0"})";
+    rollout.releaseUrl = "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0";
+    rollout.percent = 10;
+
+    ReleaseCandidateMeta beta{};
+    beta.tagName = "v1.8.0-beta.2";
+    beta.rawJson = R"({"tag_name":"v1.8.0-beta.2","prerelease":true})";
+    beta.releaseUrl = "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0-beta.2";
+    beta.isPreRelease = true;
+
+    // 确定性寻找命中 (<10) 与未命中 (>=10) 的两个种子
+    std::string hitSeed;
+    std::string missSeed;
+    for (int i = 0; i < 500 && (hitSeed.empty() || missSeed.empty()); ++i) {
+        char buf[40]{};
+        std::snprintf(buf, sizeof(buf), "deterministic%019d", i);
+        const int b = computeRolloutBucket(buf, "v1.8.0");
+        if (b < 10 && hitSeed.empty()) hitSeed = buf;
+        if (b >= 10 && missSeed.empty()) missSeed = buf;
+    }
+    ASSERT_FALSE(hitSeed.empty());
+    ASSERT_FALSE(missSeed.empty());
+
+    // 1. percent=0：自动与手动均不放行灰度，回落 stable
+    {
+        auto r0 = rollout;
+        r0.percent = 0;
+        const auto autoRes = evaluateReleaseSelectionPolicy("1.7.21", false, false, hitSeed, stable, r0, beta);
+        EXPECT_TRUE(autoRes.hasSelection);
+        EXPECT_EQ(autoRes.selectedSource, "stable");
+        EXPECT_EQ(autoRes.selectedTag, "v1.7.21");
+        EXPECT_TRUE(autoRes.rolloutDeferred);
+        EXPECT_EQ(autoRes.rolloutPercent, 0);
+        EXPECT_FALSE(autoRes.rolloutActive);
+
+        const auto manualRes = evaluateReleaseSelectionPolicy("1.7.21", false, true, hitSeed, stable, r0, beta);
+        EXPECT_EQ(manualRes.selectedSource, "stable");
+        EXPECT_TRUE(manualRes.rolloutDeferred);
+    }
+
+    // 2. percent=10：命中种子自动放行；未命中种子自动延迟；未命中种子手动检查绕过灰度
+    {
+        const auto hitAuto = evaluateReleaseSelectionPolicy("1.7.21", false, false, hitSeed, stable, rollout, beta);
+        EXPECT_EQ(hitAuto.selectedSource, "rollout");
+        EXPECT_EQ(hitAuto.selectedTag, "v1.8.0");
+        EXPECT_TRUE(hitAuto.rolloutActive);
+        EXPECT_EQ(hitAuto.rolloutPercent, 10);
+        EXPECT_FALSE(hitAuto.rolloutDeferred);
+        EXPECT_EQ(hitAuto.stableTag, "v1.7.21");
+
+        const auto missAuto = evaluateReleaseSelectionPolicy("1.7.21", false, false, missSeed, stable, rollout, beta);
+        EXPECT_EQ(missAuto.selectedSource, "stable");
+        EXPECT_EQ(missAuto.selectedTag, "v1.7.21");
+        EXPECT_TRUE(missAuto.rolloutActive);
+        EXPECT_TRUE(missAuto.rolloutDeferred);
+        EXPECT_EQ(missAuto.rolloutPercent, 10);
+
+        const auto missManual = evaluateReleaseSelectionPolicy("1.7.21", false, true, missSeed, stable, rollout, beta);
+        EXPECT_EQ(missManual.selectedSource, "rollout");
+        EXPECT_EQ(missManual.selectedTag, "v1.8.0");
+        EXPECT_FALSE(missManual.rolloutDeferred);
+    }
+
+    // 3. percent=100：全量放行
+    {
+        auto r100 = rollout;
+        r100.percent = 100;
+        const auto res = evaluateReleaseSelectionPolicy("1.7.21", false, false, missSeed, stable, r100, beta);
+        EXPECT_EQ(res.selectedSource, "rollout");
+        EXPECT_EQ(res.selectedTag, "v1.8.0");
+        EXPECT_EQ(res.rolloutPercent, 100);
+        EXPECT_FALSE(res.rolloutActive);
+    }
+
+    // 4. 紧急熔断 halted=true：即使 percent=100、手动检查或当前在 Beta，绝对禁止放行且登记 haltedTags
+    {
+        auto rHalt = rollout;
+        rHalt.percent = 100;
+        rHalt.halted = true;
+        rHalt.haltReason = "critical_regression";
+
+        const auto resManual = evaluateReleaseSelectionPolicy("1.7.21", false, true, hitSeed, stable, rHalt, beta);
+        EXPECT_TRUE(resManual.hasSelection);
+        EXPECT_EQ(resManual.selectedSource, "stable");
+        EXPECT_EQ(resManual.selectedTag, "v1.7.21");
+        EXPECT_TRUE(resManual.rolloutHalted);
+        EXPECT_FALSE(resManual.rolloutActive);
+        EXPECT_TRUE(isTagInNormalizedList("v1.8.0", resManual.haltedTags));
+
+        const auto resBetaUser = evaluateReleaseSelectionPolicy("1.8.0-beta.1", false, true, hitSeed, stable, rHalt, beta);
+        EXPECT_NE(resBetaUser.selectedTag, "v1.8.0");
+        EXPECT_TRUE(isTagInNormalizedList("v1.8.0", resBetaUser.haltedTags));
+
+        // 若 stable 与被熔断的 rollout 指向同一版本，也不得从 stable 绕过熔断
+        auto sameStable = stable;
+        sameStable.tagName = "v1.8.0";
+        sameStable.rawJson = R"({"tag_name":"v1.8.0"})";
+        const auto resBlockedAll = evaluateReleaseSelectionPolicy("1.7.21", false, true, hitSeed, sameStable, rHalt, ReleaseCandidateMeta{});
+        EXPECT_FALSE(resBlockedAll.hasSelection);
+        EXPECT_TRUE(resBlockedAll.rolloutHalted);
+    }
+
+    // 5. Beta 通道订阅、退订温和停留与正式版自然毕业
+    {
+        // 5a. 开启 Beta 且 rollout 未放行时，收到 1.8.0-beta.2
+        const auto betaOptIn = evaluateReleaseSelectionPolicy("1.7.21", true, false, missSeed, stable, rollout, beta);
+        EXPECT_EQ(betaOptIn.selectedSource, "beta");
+        EXPECT_EQ(betaOptIn.selectedTag, "v1.8.0-beta.2");
+
+        // 5b. 关闭 Beta 后，当前跑着 1.8.0-beta.1 且暂无正式版 1.8.0 时，绝不推 1.8.0-beta.2（温和停留）
+        const auto betaOptOutStay = evaluateReleaseSelectionPolicy(
+            "1.8.0-beta.1", false, true, missSeed, stable, ReleaseCandidateMeta{}, beta);
+        EXPECT_EQ(betaOptOutStay.selectedSource, "stable");
+        EXPECT_EQ(betaOptOutStay.selectedTag, "v1.7.21");
+        EXPECT_FALSE(isNewerStrictReleaseSemVer(betaOptOutStay.selectedTag, "1.8.0-beta.1"));
+
+        // 5c. 当前跑着 1.8.0-beta.1（即便已关闭 Beta 且灰度为 0%/未中签种子），一旦正式版 1.8.0 进入 rollout（非熔断）即优先自然毕业
+        auto r0Grad = rollout;
+        r0Grad.percent = 0;
+        const auto betaGrad = evaluateReleaseSelectionPolicy("1.8.0-beta.1", false, false, missSeed, stable, r0Grad, beta);
+        EXPECT_EQ(betaGrad.selectedSource, "rollout");
+        EXPECT_EQ(betaGrad.selectedTag, "v1.8.0");
+    }
+}
+
+TEST(UpdateCheckerTest, BetaGatewayTrustAssetNamingPingAndLoopbackContracts) {
+    using namespace tools3000::core;
+
+    // 1. 网关嵌套 t3k_policy 信任校验：允许合法 -beta.1 及嵌套 rollout/beta，严拒任何篡改
+    const std::string validPolicyPayload = R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.7.21",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.21",
+        "mirror_origin": "https://dl.tools3000.org",
+        "assets": [{
+            "name": "Tools3000-v1.7.21-Setup.exe",
+            "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.21/Tools3000-v1.7.21-Setup.exe",
+            "mirror_download_url": "https://dl.tools3000.org/releases/v1.7.21/Tools3000-v1.7.21-Setup.exe"
+        }],
+        "t3k_policy": {
+            "rollout": {
+                "target_tag": "v1.8.0",
+                "percent": 10,
+                "halted": false,
+                "release": {
+                    "gateway": "tools3000-api",
+                    "tag_name": "v1.8.0",
+                    "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0",
+                    "assets": [{
+                        "name": "Tools3000-v1.8.0-Setup.exe",
+                        "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe",
+                        "mirror_download_url": "https://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe"
+                    }]
+                }
+            },
+            "beta": {
+                "target_tag": "v1.8.0-beta.1",
+                "halted": false,
+                "release": {
+                    "gateway": "tools3000-api",
+                    "tag_name": "v1.8.0-beta.1",
+                    "prerelease": true,
+                    "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0-beta.1",
+                    "assets": [{
+                        "name": "Tools3000-v1.8.0-beta.1-Setup.exe",
+                        "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0-beta.1/Tools3000-v1.8.0-beta.1-Setup.exe",
+                        "mirror_download_url": "https://dl.tools3000.org/releases/v1.8.0-beta.1/Tools3000-v1.8.0-beta.1-Setup.exe"
+                    }]
+                }
+            }
+        }
+    })";
+    EXPECT_TRUE(UpdateChecker::isTrustedGatewayReleasePayload(validPolicyPayload));
+
+    // 顶层直接是 -beta.1 载荷亦可通过校验
+    EXPECT_TRUE(UpdateChecker::isTrustedGatewayReleasePayload(R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.8.0-beta.1",
+        "prerelease": true,
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0-beta.1",
+        "assets": [{
+            "name": "Tools3000-v1.8.0-beta.1-win-x64-portable.zip",
+            "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0-beta.1/Tools3000-v1.8.0-beta.1-win-x64-portable.zip"
+        }]
+    })"));
+
+    // 篡改嵌套 beta.release 的下载域名必须拒绝
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload(R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.7.21",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.21",
+        "t3k_policy": {
+            "beta": {
+                "target_tag": "v1.8.0-beta.1",
+                "release": {
+                    "gateway": "tools3000-api",
+                    "tag_name": "v1.8.0-beta.1",
+                    "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0-beta.1",
+                    "assets": [{"name": "Setup.exe", "browser_download_url": "https://evil.example/Setup.exe"}]
+                }
+            }
+        }
+    })"));
+
+    // 篡改嵌套 rollout.release 的 gateway 标识或 target_tag 不一致必须拒绝
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload(R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.7.21",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.21",
+        "t3k_policy": {
+            "rollout": {
+                "target_tag": "v1.8.0",
+                "release": {
+                    "gateway": "evil-proxy",
+                    "tag_name": "v1.8.0",
+                    "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0"
+                }
+            }
+        }
+    })"));
+
+    // 1b. Worker composeLatestPolicyResponse 精确驼峰字段格式 (targetTag / haltReason / stableTag) 全链路校验与提取
+    const std::string workerCamelPayload = R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.7.21",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.21",
+        "mirror_origin": "https://dl.tools3000.org",
+        "assets": [{
+            "name": "Tools3000-v1.7.21-Setup.exe",
+            "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.21/Tools3000-v1.7.21-Setup.exe",
+            "mirror_download_url": "https://dl.tools3000.org/releases/v1.7.21/Tools3000-v1.7.21-Setup.exe"
+        }],
+        "t3k_policy": {
+            "schema": 1,
+            "channel": "beta",
+            "stableTag": "v1.7.21",
+            "rollout": {
+                "targetTag": "v1.8.0",
+                "percent": 25,
+                "halted": true,
+                "haltReason": "regression_detected",
+                "updatedAtUnix": 1798000000,
+                "release": {
+                    "gateway": "tools3000-api",
+                    "tag_name": "v1.8.0",
+                    "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0",
+                    "mirror_origin": "https://dl.tools3000.org",
+                    "assets": [{
+                        "name": "Tools3000-v1.8.0-Setup.exe",
+                        "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe",
+                        "mirror_download_url": "https://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe"
+                    }]
+                }
+            },
+            "beta": {
+                "targetTag": "v1.8.0-beta.2",
+                "halted": false,
+                "haltReason": "",
+                "updatedAtUnix": 1798000001,
+                "release": {
+                    "gateway": "tools3000-api",
+                    "tag_name": "v1.8.0-beta.2",
+                    "prerelease": true,
+                    "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0-beta.2",
+                    "mirror_origin": "https://dl.tools3000.org",
+                    "assets": [{
+                        "name": "Tools3000-v1.8.0-beta.2-Setup.exe",
+                        "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0-beta.2/Tools3000-v1.8.0-beta.2-Setup.exe",
+                        "mirror_download_url": "https://dl.tools3000.org/releases/v1.8.0-beta.2/Tools3000-v1.8.0-beta.2-Setup.exe"
+                    }]
+                }
+            }
+        }
+    })";
+    EXPECT_TRUE(UpdateChecker::isTrustedGatewayReleasePayload(workerCamelPayload));
+    {
+        const auto doc = nlohmann::json::parse(workerCamelPayload);
+        ReleaseCandidateMeta st{}, ro{}, be{};
+        std::vector<std::string> extraHalt;
+        extractGatewayPolicyCandidates(doc, st, ro, be, extraHalt);
+        EXPECT_EQ(st.tagName, "v1.7.21");
+        EXPECT_EQ(ro.tagName, "v1.8.0");
+        EXPECT_EQ(ro.percent, 25);
+        EXPECT_TRUE(ro.halted);
+        EXPECT_EQ(ro.haltReason, "regression_detected");
+        EXPECT_EQ(be.tagName, "v1.8.0-beta.2");
+        EXPECT_FALSE(be.halted);
+    }
+
+    // 2. buildStandardReleaseAssetName 完整支持预发布版本号
+    EXPECT_EQ(UpdateChecker::buildStandardReleaseAssetName("1.8.0-beta.1", false, false),
+              "Tools3000-v1.8.0-beta.1-Setup.exe");
+    EXPECT_EQ(UpdateChecker::buildStandardReleaseAssetName("v1.8.0-beta.1", true, false),
+              "Tools3000-v1.8.0-beta.1-win-x64-portable.zip");
+    EXPECT_EQ(UpdateChecker::buildStandardReleaseAssetName("1.8.0-rc.1", false, true),
+              "Tools3000-v1.8.0-rc.1-Setup-arm64.exe");
+    EXPECT_EQ(UpdateChecker::buildStandardReleaseAssetName("v1.8.0-rc.1", true, true),
+              "Tools3000-v1.8.0-rc.1-win-arm64-portable.zip");
+    EXPECT_TRUE(UpdateChecker::buildStandardReleaseAssetName("1.8.0-nightly.1", false, false).empty());
+
+    // 3. buildGatewayLatestRequest 通道参数 ch= / cap=rollout1 与零统计参数边界
+    const UtcCalendarBuckets today{"2026-12-25", "2026-W52", "2026-12"};
+    const auto betaOptOut = UpdateChecker::buildGatewayLatestRequest(
+        "1.7.21", "x64", "w11", "zh-CN", "setup", false, today, "", "", "", "", "", true);
+    EXPECT_EQ(betaOptOut.queryPath, "/v1/latest?ch=beta&cap=rollout1");
+    EXPECT_EQ(betaOptOut.queryPath.find("v="), std::string::npos);
+
+    const auto preVerOptOut = UpdateChecker::buildGatewayLatestRequest(
+        "1.8.0-beta.1", "x64", "w11", "zh-CN", "setup", false, today, "", "", "", "", "", false);
+    EXPECT_EQ(preVerOptOut.queryPath, "/v1/latest?ch=beta&cap=rollout1");
+
+    const auto betaOptIn = UpdateChecker::buildGatewayLatestRequest(
+        "1.8.0-beta.1", "x64", "w11", "zh-CN", "setup", true, today, "", "", "", "", "", true);
+    EXPECT_EQ(betaOptIn.queryPath,
+              "/v1/latest?ch=beta&cap=rollout1&v=1.8.0-beta.1&a=x64&o=w11&l=zh&p=setup&d=1&w=1&m=1");
+
+    const auto betaGradSameDay = UpdateChecker::buildGatewayLatestRequest(
+        "1.8.0", "x64", "w11", "zh-CN", "setup", true, today,
+        "2026-12-25", "2026-W52", "2026-12", "1.8.0-beta.1", "", false);
+    EXPECT_EQ(betaGradSameDay.queryPath,
+              "/v1/latest?ch=stable&cap=rollout1&v=1.8.0&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1&pv=1.8.0-beta.1");
+
+    // 4. 严格回环 E2E 测试源白名单解析
+    std::string host, origin;
+    uint16_t port = 0;
+    EXPECT_TRUE(parseStrictLoopbackTestOrigin("http://127.0.0.1:18923/", host, port, origin));
+    EXPECT_EQ(host, "127.0.0.1");
+    EXPECT_EQ(port, 18923);
+    EXPECT_EQ(origin, "http://127.0.0.1:18923");
+    EXPECT_TRUE(parseStrictLoopbackTestOrigin("http://localhost:8080", host, port, origin));
+    EXPECT_FALSE(parseStrictLoopbackTestOrigin("https://127.0.0.1:8443", host, port, origin));
+    EXPECT_FALSE(parseStrictLoopbackTestOrigin("http://evil.example:8080", host, port, origin));
+    EXPECT_FALSE(parseStrictLoopbackTestOrigin("http://127.0.0.1:8080/path", host, port, origin));
+    EXPECT_FALSE(parseStrictLoopbackTestOrigin("http://user@127.0.0.1:8080", host, port, origin));
+    EXPECT_FALSE(parseStrictLoopbackTestOrigin("http://127.0.0.1:0", host, port, origin));
+}
+
+TEST(UpdateCheckerTest, ChannelIpcBackupDirTrayTooltipAndFeedbackBetaTag) {
+    using namespace tools3000::core;
+
+    struct ScopedBetaAndEnvRestore {
+        bool hadBetaKey = false;
+        bool prevBeta = false;
+        std::wstring prevTestVer;
+        bool hadTestVer = false;
+        std::wstring prevTestMode;
+        bool hadTestMode = false;
+
+        ScopedBetaAndEnvRestore() {
+            auto& c = ConfigManager::instance();
+            hadBetaKey = c.has("/general/receiveBetaUpdates");
+            prevBeta = c.get<bool>("/general/receiveBetaUpdates", false);
+            wchar_t buf[256]{};
+            DWORD len = GetEnvironmentVariableW(L"TOOLS3000_TEST_CURRENT_VERSION", buf, 256);
+            if (len > 0 && len < 256) {
+                hadTestVer = true;
+                prevTestVer.assign(buf, len);
+            }
+            len = GetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", buf, 256);
+            if (len > 0 && len < 256) {
+                hadTestMode = true;
+                prevTestMode.assign(buf, len);
+            }
+        }
+        ~ScopedBetaAndEnvRestore() {
+            auto& c = ConfigManager::instance();
+            c.set<bool>("/general/receiveBetaUpdates", prevBeta);
+            (void)c.flush();
+            SetEnvironmentVariableW(L"TOOLS3000_TEST_CURRENT_VERSION",
+                                    hadTestVer ? prevTestVer.c_str() : nullptr);
+            SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE",
+                                    hadTestMode ? prevTestMode.c_str() : nullptr);
+            tools3000::tray::TrayIcon::instance().refreshThemeIcon();
+        }
+    } guard;
+
+    auto& bridge = MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+
+    // 1. general.getSettings / general.updateSettings 对 receiveBetaUpdates 的双向契约与状态联动
+    const auto updOn = bridge.invokeHandler("general.updateSettings", {{"receiveBetaUpdates", true}});
+    ASSERT_TRUE(updOn.value("success", false));
+    const auto gsOn = bridge.invokeHandler("general.getSettings");
+    EXPECT_TRUE(gsOn.value("receiveBetaUpdates", false));
+    const auto stateOn = nlohmann::json::parse(UpdateChecker::instance().getStateJsonString());
+    EXPECT_EQ(stateOn.value("updateChannel", ""), "beta");
+    EXPECT_TRUE(stateOn.contains("rolloutActive"));
+    EXPECT_TRUE(stateOn.contains("rolloutPercent"));
+    EXPECT_TRUE(stateOn.contains("rolloutHalted"));
+    EXPECT_TRUE(stateOn.contains("stableLatestVersion"));
+    EXPECT_TRUE(stateOn.contains("stableReleaseUrl"));
+    EXPECT_FALSE(stateOn.value("preUpgradeBackupDir", "").empty());
+
+    const auto updOff = bridge.invokeHandler("general.updateSettings", {{"receiveBetaUpdates", false}});
+    ASSERT_TRUE(updOff.value("success", false));
+    const auto stateOff = nlohmann::json::parse(UpdateChecker::instance().getStateJsonString());
+    EXPECT_EQ(stateOff.value("updateChannel", ""), "stable");
+
+    // 2. app.openPreUpgradeBackupDir (dryRun) 契约
+    ASSERT_TRUE(bridge.hasHandler("app.openPreUpgradeBackupDir"));
+    const auto openRes = bridge.invokeHandler("app.openPreUpgradeBackupDir", {{"dryRun", true}});
+    EXPECT_TRUE(openRes.value("ok", false));
+    EXPECT_FALSE(openRes.value("path", "").empty());
+
+    // 3. 预发布版托盘 Tooltip ([BETA]) 与问题反馈环境快照 / GitHub Issue labels 自动附加 beta
+    SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", L"1");
+    SetEnvironmentVariableW(L"TOOLS3000_TEST_CURRENT_VERSION", L"1.8.0-beta.1");
+    EXPECT_STREQ(UpdateChecker::currentVersion(), "1.8.0-beta.1");
+
+    auto& tray = tools3000::tray::TrayIcon::instance();
+    tray.setGesturePaused(false);
+    tray.setUpdateBadge(false, false, "");
+    tray.refreshThemeIcon();
+    EXPECT_EQ(tray.tooltip(), L"Tools3000 v1.8.0-beta.1 [BETA]");
+
+    FeedbackSubmissionInput fbIn{};
+    fbIn.feedbackType = "bug";
+    fbIn.title = "Beta smoke";
+    fbIn.description = "Testing beta label";
+    fbIn.includeLogs = false;
+    const auto preview = FeedbackDiagnosticService::buildDiagnosticPreview(fbIn, 20);
+    EXPECT_EQ(preview.environment.value("appVersion", ""), "1.8.0-beta.1");
+    EXPECT_EQ(preview.environment.value("updateChannel", ""), "stable");
+    EXPECT_TRUE(preview.environment.value("isPreRelease", false));
+    EXPECT_NE(preview.githubIssueUrl.find("labels=bug%2Cbeta"), std::string::npos);
+}
+
+TEST(UpdateCheckerTest, LoopbackGatewayBetaDownloadEd25519AndHaltRevocationE2E) {
+    using namespace tools3000::core;
+
+    // 使用隔离临时配置目录 + 本地回环 HTTP 网关 + 测试专用 Ed25519 公钥，零外联真实验证：
+    //   1) /v1/latest?ch=beta&cap=rollout1 通道协商（零 rolloutSeed 泄露）；
+    //   2) 下载 -beta.1 资产 + SHA-256 + RFC 8032 Ed25519 真实签名验真 -> readyToInstall；
+    //   3) 远端切 halted=true 后二次检查立即撤销 readyToInstall 并清理暂存包。
+    const std::string kPayload = "tools3000-loopback-e2e-beta-package-v1.8.0-beta.1";
+    const std::string kSums =
+        "010d107043ca5f190d281f36d68868cf33b0ba242d3c6cb86a2a2ddf2a82ad62  Tools3000-v1.8.0-beta.1-win-x64-portable.zip\n"
+        "010d107043ca5f190d281f36d68868cf33b0ba242d3c6cb86a2a2ddf2a82ad62  Tools3000-v1.8.0-beta.1-win-arm64-portable.zip\n"
+        "010d107043ca5f190d281f36d68868cf33b0ba242d3c6cb86a2a2ddf2a82ad62  Tools3000-v1.8.0-beta.1-Setup.exe\n"
+        "010d107043ca5f190d281f36d68868cf33b0ba242d3c6cb86a2a2ddf2a82ad62  Tools3000-v1.8.0-beta.1-Setup-arm64.exe\n";
+    const std::string kTestPubKeyHex =
+        "dfade735848941e1eb4c6f23803c5dae6f5d98c66b8f4cd4753f0248085e40e1";
+    const std::string kSig =
+        "tools3000-ed25519-v1 test-e2e-key "
+        "5dtNKnjscByE8LI85uO8mbRGm8IzxhaAcKwHpEDsg7/ro/04GihX/v9fgWrFVmS25/8HH6/PtTBMboNIG8w2CA==\n";
+
+    struct MiniLoopbackGateway {
+        WSADATA wsa{};
+        bool wsaOk = false;
+        SOCKET listenSock = INVALID_SOCKET;
+        uint16_t port = 0;
+        std::atomic<bool> running{false};
+        std::atomic<bool> betaHalted{false};
+        std::mutex reqMu;
+        std::vector<std::string> seenPaths;
+        std::thread worker;
+        std::string payload;
+        std::string sums;
+        std::string sig;
+
+        bool start() {
+            if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
+            wsaOk = true;
+            listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (listenSock == INVALID_SOCKET) return false;
+            sockaddr_in addr{};
+            addr.sin_family = AF_INET;
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            addr.sin_port = 0;
+            if (bind(listenSock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) return false;
+            int len = sizeof(addr);
+            if (getsockname(listenSock, reinterpret_cast<sockaddr*>(&addr), &len) == SOCKET_ERROR) return false;
+            if (listen(listenSock, 16) == SOCKET_ERROR) return false;
+            port = ntohs(addr.sin_port);
+            running.store(true);
+            worker = std::thread([this]() { serve(); });
+            return true;
+        }
+        void stop() {
+            running.store(false);
+            if (listenSock != INVALID_SOCKET) {
+                closesocket(listenSock);
+                listenSock = INVALID_SOCKET;
+            }
+            if (worker.joinable()) worker.join();
+            if (wsaOk) {
+                WSACleanup();
+                wsaOk = false;
+            }
+        }
+        ~MiniLoopbackGateway() { stop(); }
+
+        void serve() {
+            const std::string origin = "http://127.0.0.1:" + std::to_string(port);
+            while (running.load()) {
+                SOCKET client = accept(listenSock, nullptr, nullptr);
+                if (client == INVALID_SOCKET) break;
+                char buf[4096]{};
+                const int n = recv(client, buf, sizeof(buf) - 1, 0);
+                if (n > 0) {
+                    const std::string req(buf, static_cast<size_t>(n));
+                    const size_t sp1 = req.find(' ');
+                    const size_t sp2 = (sp1 != std::string::npos) ? req.find(' ', sp1 + 1) : std::string::npos;
+                    const std::string target = (sp1 != std::string::npos && sp2 != std::string::npos)
+                        ? req.substr(sp1 + 1, sp2 - sp1 - 1)
+                        : std::string("/");
+                    {
+                        std::lock_guard lk(reqMu);
+                        seenPaths.push_back(target);
+                    }
+                    std::string status = "200 OK";
+                    std::string contentType = "application/octet-stream";
+                    std::string body;
+                    if (target.rfind("/v1/latest", 0) == 0) {
+                        contentType = "application/json; charset=utf-8";
+                        const bool halted = betaHalted.load();
+                        nlohmann::json resp = {
+                            {"gateway", "tools3000-api"},
+                            {"tag_name", "v1.7.21"},
+                            {"html_url", origin + "/releases/tag/v1.7.21"},
+                            {"assets", nlohmann::json::array()},
+                            {"t3k_policy", {
+                                {"schema", 1},
+                                {"stable", {
+                                    {"tag_name", "v1.7.21"},
+                                    {"halted", false}
+                                }},
+                                {"beta", {
+                                    {"target_tag", "v1.8.0-beta.1"},
+                                    {"halted", halted},
+                                    {"halt_reason", halted ? "e2e_emergency_halt" : ""},
+                                    {"release", {
+                                        {"gateway", "tools3000-api"},
+                                        {"tag_name", "v1.8.0-beta.1"},
+                                        {"prerelease", true},
+                                        {"html_url", origin + "/releases/tag/v1.8.0-beta.1"},
+                                        {"body", "Beta E2E build"},
+                                        {"assets", {
+                                            {
+                                                {"name", "Tools3000-v1.8.0-beta.1-win-x64-portable.zip"},
+                                                {"size", payload.size()},
+                                                {"browser_download_url", origin + "/dl/Tools3000-v1.8.0-beta.1-win-x64-portable.zip"}
+                                            },
+                                            {
+                                                {"name", "Tools3000-v1.8.0-beta.1-win-arm64-portable.zip"},
+                                                {"size", payload.size()},
+                                                {"browser_download_url", origin + "/dl/Tools3000-v1.8.0-beta.1-win-arm64-portable.zip"}
+                                            },
+                                            {
+                                                {"name", "SHA256SUMS.txt"},
+                                                {"size", sums.size()},
+                                                {"browser_download_url", origin + "/dl/SHA256SUMS.txt"}
+                                            }
+                                        }}
+                                    }}
+                                }}
+                            }}
+                        };
+                        body = resp.dump();
+                    } else if (target == "/dl/SHA256SUMS.txt") {
+                        contentType = "text/plain; charset=utf-8";
+                        body = sums;
+                    } else if (target == "/dl/SHA256SUMS.txt.sig") {
+                        contentType = "text/plain; charset=utf-8";
+                        body = sig;
+                    } else if (target.rfind("/dl/Tools3000-v1.8.0-beta.1-", 0) == 0) {
+                        body = payload;
+                    } else {
+                        status = "404 Not Found";
+                        body = "not_found";
+                    }
+                    std::string respText =
+                        "HTTP/1.1 " + status + "\r\n"
+                        "Content-Type: " + contentType + "\r\n"
+                        "Content-Length: " + std::to_string(body.size()) + "\r\n"
+                        "Connection: close\r\n\r\n" + body;
+                    send(client, respText.data(), static_cast<int>(respText.size()), 0);
+                }
+                closesocket(client);
+            }
+        }
+    };
+
+    MiniLoopbackGateway srv;
+    srv.payload = kPayload;
+    srv.sums = kSums;
+    srv.sig = kSig;
+    ASSERT_TRUE(srv.start());
+
+    struct ScopedE2eEnvRestore {
+        struct SavedEnv {
+            const wchar_t* name;
+            bool existed = false;
+            std::wstring value;
+        };
+        std::vector<SavedEnv> envs;
+        bool prevCheckUpdates = true;
+        bool prevAutoDl = true;
+        bool prevBeta = false;
+        std::string prevSeed;
+
+        ScopedE2eEnvRestore() {
+            for (const wchar_t* key : {
+                     L"TOOLS3000_TEST_MODE",
+                     L"TOOLS3000_UPDATE_GATEWAY_URL",
+                     L"TOOLS3000_TEST_CURRENT_VERSION",
+                     L"TOOLS3000_TEST_ED25519_PUBKEY_HEX"}) {
+                SavedEnv s{key};
+                wchar_t buf[512]{};
+                DWORD len = GetEnvironmentVariableW(key, buf, 512);
+                if (len > 0 && len < 512) {
+                    s.existed = true;
+                    s.value.assign(buf, len);
+                }
+                envs.push_back(std::move(s));
+            }
+            auto& cfg = ConfigManager::instance();
+            prevCheckUpdates = cfg.get<bool>("/general/checkUpdates", true);
+            prevAutoDl = cfg.get<bool>("/general/autoDownloadUpdates", true);
+            prevBeta = cfg.get<bool>("/general/receiveBetaUpdates", false);
+            prevSeed = cfg.get<std::string>("/update/rolloutSeed", "");
+        }
+        ~ScopedE2eEnvRestore() {
+            auto& cfg = ConfigManager::instance();
+            cfg.set<bool>("/general/checkUpdates", prevCheckUpdates);
+            cfg.set<bool>("/general/autoDownloadUpdates", prevAutoDl);
+            cfg.set<bool>("/general/receiveBetaUpdates", prevBeta);
+            if (!prevSeed.empty()) cfg.set<std::string>("/update/rolloutSeed", prevSeed);
+            (void)cfg.flush();
+            for (const auto& s : envs) {
+                SetEnvironmentVariableW(s.name, s.existed ? s.value.c_str() : nullptr);
+            }
+            std::error_code ec;
+            const auto updatesDir = WinUtils::getAppDataDirectory() / L"updates";
+            std::filesystem::remove(updatesDir / L"Tools3000-v1.8.0-beta.1-win-x64-portable.zip", ec);
+            std::filesystem::remove(updatesDir / L"Tools3000-v1.8.0-beta.1-win-arm64-portable.zip", ec);
+        }
+    } envGuard;
+
+    const std::wstring gwUrlW = L"http://127.0.0.1:" + std::to_wstring(srv.port);
+    SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", L"1");
+    SetEnvironmentVariableW(L"TOOLS3000_UPDATE_GATEWAY_URL", gwUrlW.c_str());
+    SetEnvironmentVariableW(L"TOOLS3000_TEST_CURRENT_VERSION", L"1.7.21");
+    SetEnvironmentVariableW(L"TOOLS3000_TEST_ED25519_PUBKEY_HEX",
+                            WinUtils::utf8ToWstring(kTestPubKeyHex).c_str());
+
+    auto& cfg = ConfigManager::instance();
+    cfg.set<bool>("/general/checkUpdates", true);
+    cfg.set<bool>("/general/autoDownloadUpdates", true);
+    cfg.set<bool>("/general/receiveBetaUpdates", true);
+    ASSERT_TRUE(cfg.flush());
+
+    auto waitUntil = [](auto pred, int timeoutMs = 8000) -> bool {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (pred()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        return pred();
+    };
+
+    // 阶段 1：检查更新 -> 下载 -beta.1 便携包 -> 真实 SHA-256 + Ed25519 验签 -> readyToInstall
+    ASSERT_TRUE(UpdateChecker::instance().checkAsync(/*force=*/true));
+    ASSERT_TRUE(waitUntil([&]() {
+        const auto st = nlohmann::json::parse(UpdateChecker::instance().getStateJsonString(), nullptr, false);
+        return st.is_object() && st.value("status", "") == "readyToInstall" &&
+               st.value("latestVersion", "") == "v1.8.0-beta.1";
+    })) << UpdateChecker::instance().getStateJsonString();
+
+    const std::string localSeed = cfg.get<std::string>("/update/rolloutSeed", "");
+    EXPECT_TRUE(isValidLocalRolloutSeed(localSeed));
+    {
+        std::lock_guard lk(srv.reqMu);
+        bool sawLatestBeta = false;
+        for (const auto& p : srv.seenPaths) {
+            EXPECT_EQ(p.find(localSeed), std::string::npos) << "rolloutSeed must never leave device";
+            if (p.find("/v1/latest?ch=beta&cap=rollout1") == 0) sawLatestBeta = true;
+        }
+        EXPECT_TRUE(sawLatestBeta);
+    }
+
+    const auto stagedZip = WinUtils::getAppDataDirectory() / L"updates" /
+#if defined(_M_ARM64) || defined(__aarch64__)
+        L"Tools3000-v1.8.0-beta.1-win-arm64-portable.zip";
+#else
+        L"Tools3000-v1.8.0-beta.1-win-x64-portable.zip";
+#endif
+    std::error_code ec;
+    EXPECT_TRUE(std::filesystem::exists(stagedZip, ec));
+
+    // 阶段 2：服务端紧急熔断 halted=true -> 再次检查必须立刻撤销 readyToInstall 并清理暂存文件
+    srv.betaHalted.store(true);
+    // 短等上一轮 worker 收尾退出 m_busy
+    ASSERT_TRUE(waitUntil([&]() { return UpdateChecker::instance().checkAsync(/*force=*/true); }, 3000));
+    ASSERT_TRUE(waitUntil([&]() {
+        const auto st = nlohmann::json::parse(UpdateChecker::instance().getStateJsonString(), nullptr, false);
+        return st.is_object() && st.value("status", "") == "upToDate" &&
+               !st.value("readyToInstall", true) && !st.value("hasUpdate", true);
+    })) << UpdateChecker::instance().getStateJsonString();
+    EXPECT_FALSE(std::filesystem::exists(stagedZip, ec));
+}
+
+#include "core/update/StarPromptPolicy.h"
+
+TEST(StarPromptPolicyTest, EnforcesValueMomentNegativeCooldownOfflineAndLifetimeCap) {
+    using namespace tools3000::core;
+    constexpr int64_t kDay = 86400LL;
+    constexpr int64_t kNow = 1798200000LL;
+
+    auto makeEligible = [&]() {
+        StarPromptPolicyInput in{};
+        in.nowUnix = kNow;
+        in.firstSeenUnix = kNow - 15 * kDay;
+        in.activeDays = 5;
+        in.coreActionCount = 35;
+        in.checkUpdatesEnabled = true;
+        return in;
+    };
+
+    // 1. 满足 14 天 + 活跃/操作门槛 -> 首次展示允许稍后再说
+    {
+        const auto d = evaluateStarPromptPolicy(makeEligible());
+        EXPECT_TRUE(d.shouldShowBanner);
+        EXPECT_TRUE(d.eligibleByUsage);
+        EXPECT_TRUE(d.canSnoozeAgain);
+        EXPECT_EQ(d.installedDays, 15);
+        EXPECT_TRUE(d.suppressionReason.empty());
+    }
+
+    // 2. 装机不满 14 天 -> 抑制
+    {
+        auto in = makeEligible();
+        in.firstSeenUnix = kNow - 13 * kDay;
+        const auto d = evaluateStarPromptPolicy(in);
+        EXPECT_FALSE(d.shouldShowBanner);
+        EXPECT_EQ(d.suppressionReason, "installed_days_below_threshold");
+    }
+
+    // 3. 装机满 14 天但活跃日数 < 5 且核心操作 < 30 -> 抑制；任一达标即放行
+    {
+        auto in = makeEligible();
+        in.activeDays = 4;
+        in.coreActionCount = 29;
+        EXPECT_FALSE(evaluateStarPromptPolicy(in).shouldShowBanner);
+
+        in.coreActionCount = 30;
+        EXPECT_TRUE(evaluateStarPromptPolicy(in).shouldShowBanner);
+
+        in.coreActionCount = 0;
+        in.activeDays = 5;
+        EXPECT_TRUE(evaluateStarPromptPolicy(in).shouldShowBanner);
+    }
+
+    // 4. 负面情绪避让：近 7 天更新失败 / Bug 反馈 / 灰度熔断均严格静默
+    {
+        auto in = makeEligible();
+        in.lastUpdateErrorUnix = kNow - 6 * kDay;
+        EXPECT_EQ(evaluateStarPromptPolicy(in).suppressionReason, "recent_update_error");
+        in.lastUpdateErrorUnix = kNow - 8 * kDay;
+        EXPECT_TRUE(evaluateStarPromptPolicy(in).shouldShowBanner);
+
+        in.lastBugFeedbackUnix = kNow - 2 * kDay;
+        EXPECT_EQ(evaluateStarPromptPolicy(in).suppressionReason, "recent_bug_feedback");
+        in.lastBugFeedbackUnix = kNow - 9 * kDay;
+        EXPECT_TRUE(evaluateStarPromptPolicy(in).shouldShowBanner);
+
+        in.rolloutHalted = true;
+        EXPECT_EQ(evaluateStarPromptPolicy(in).suppressionReason, "rollout_halted");
+    }
+
+    // 5. 离线模式洁癖尊重：关闭自动更新检查绝不弹出外网 GitHub 引导
+    {
+        auto in = makeEligible();
+        in.checkUpdatesEnabled = false;
+        const auto d = evaluateStarPromptPolicy(in);
+        EXPECT_FALSE(d.shouldShowBanner);
+        EXPECT_EQ(d.suppressionReason, "offline_updates_disabled");
+    }
+
+    // 6. 终身频次上限：snooze=1 后冷却 30 天，第 2 次展示禁止继续 snooze；snooze>=2 / completed / dismissed 永久静默
+    {
+        auto in = makeEligible();
+        in.state = "snoozed";
+        in.snoozeCount = 1;
+        in.lastSnoozedUnix = kNow - 29 * kDay;
+        EXPECT_EQ(evaluateStarPromptPolicy(in).suppressionReason, "snooze_cooldown_active");
+
+        in.lastSnoozedUnix = kNow - 31 * kDay;
+        const auto secondShow = evaluateStarPromptPolicy(in);
+        EXPECT_TRUE(secondShow.shouldShowBanner);
+        EXPECT_FALSE(secondShow.canSnoozeAgain);
+
+        in.snoozeCount = 2;
+        EXPECT_EQ(evaluateStarPromptPolicy(in).suppressionReason, "max_shows_reached");
+
+        in.state = "completed";
+        in.snoozeCount = 0;
+        EXPECT_EQ(evaluateStarPromptPolicy(in).suppressionReason, "already_completed");
+
+        in.state = "dismissed";
+        EXPECT_EQ(evaluateStarPromptPolicy(in).suppressionReason, "permanently_dismissed");
+    }
+}
+
+TEST(StarPromptPolicyTest, StarPromptIpcAndLocalEngagementPersistenceEndToEnd) {
+    using namespace tools3000::core;
+    const auto tmpDir =
+        std::filesystem::temp_directory_path() /
+        (L"t3k_star_prompt_ipc_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tmpDir, ec) || std::filesystem::is_directory(tmpDir, ec));
+
+    wchar_t oldDataRoot[1024]{};
+    const DWORD oldLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", oldDataRoot, 1024);
+    const bool hadDataRoot = (oldLen > 0 && oldLen < 1024);
+
+    auto& cfg = ConfigManager::instance();
+    struct StarGuard {
+        std::filesystem::path dir;
+        bool hadRoot = false;
+        std::wstring prevRoot;
+        ~StarGuard() {
+            StatsManager::instance().shutdown();
+            auto& c = ConfigManager::instance();
+            c.set<std::string>(kStarPromptStateConfigKey, "");
+            c.set<int>(kStarPromptSnoozeCountConfigKey, 0);
+            c.set<int64_t>(kStarPromptLastSnoozedUnixConfigKey, 0);
+            c.set<int>(kStarPromptActiveDaysConfigKey, 0);
+            c.set<uint64_t>(kStarPromptCoreActionsConfigKey, 0ULL);
+            c.set<int64_t>(kStarPromptLastUpdateErrorUnixConfigKey, 0);
+            c.set<int64_t>(kStarPromptLastBugFeedbackUnixConfigKey, 0);
+            c.set<bool>("/general/checkUpdates", true);
+            c.set<int64_t>("/app/firstSeenUnix", 0);
+            c.shutdown();
+            SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", hadRoot ? prevRoot.c_str() : nullptr);
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tmpDir, hadDataRoot, hadDataRoot ? std::wstring(oldDataRoot, oldLen) : std::wstring{}};
+
+    SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", tmpDir.wstring().c_str());
+    ASSERT_TRUE(cfg.initialize(tmpDir, "config.json"));
+    StatsManager::instance().shutdown();
+    StatsManager::instance().initialize();
+    for (int i = 0; i < 32; ++i) {
+        StatsManager::instance().recordFeatureUsage("use_cap");
+    }
+    const auto eng = StatsManager::instance().getLocalEngagementSnapshot();
+    EXPECT_GE(eng.activeDays, 1);
+    EXPECT_GE(eng.coreActionCount, 32ULL);
+
+    auto& bridge = MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+    ASSERT_TRUE(bridge.hasHandler("app.getStarPromptState"));
+    ASSERT_TRUE(bridge.hasHandler("app.respondStarPrompt"));
+
+    const int64_t nowUnix = static_cast<int64_t>(
+        std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+    cfg.set<int64_t>("/app/firstSeenUnix", nowUnix - 20LL * 86400LL);
+    cfg.set<bool>("/general/checkUpdates", true);
+    cfg.set<std::string>(kStarPromptStateConfigKey, "");
+    cfg.set<int>(kStarPromptSnoozeCountConfigKey, 0);
+    cfg.set<int64_t>(kStarPromptLastSnoozedUnixConfigKey, 0);
+    cfg.set<int64_t>(kStarPromptLastUpdateErrorUnixConfigKey, 0);
+    cfg.set<int64_t>(kStarPromptLastBugFeedbackUnixConfigKey, 0);
+
+    const auto s1 = bridge.invokeHandler("app.getStarPromptState", nlohmann::json::object());
+    EXPECT_TRUE(s1.value("success", false));
+    EXPECT_TRUE(s1.value("shouldShowBanner", false));
+    EXPECT_TRUE(s1.value("canSnoozeAgain", false));
+    EXPECT_GE(s1.value("coreActionCount", 0ULL), 32ULL);
+
+    // 1. 稍后再说 -> 进入 30 天冷却立即隐藏
+    const auto s2 = bridge.invokeHandler("app.respondStarPrompt", {{"action", "snooze"}});
+    EXPECT_TRUE(s2.value("success", false));
+    EXPECT_FALSE(s2.value("shouldShowBanner", true));
+    EXPECT_EQ(s2.value("state", ""), "snoozed");
+    EXPECT_EQ(s2.value("suppressionReason", ""), "snooze_cooldown_active");
+
+    // 2. 模拟 31 天后再次满足 -> 第 2 次（最后一次）展示，且 canSnoozeAgain=false
+    cfg.set<int64_t>(kStarPromptLastSnoozedUnixConfigKey, nowUnix - 31LL * 86400LL);
+    const auto s3 = bridge.invokeHandler("app.getStarPromptState", nlohmann::json::object());
+    EXPECT_TRUE(s3.value("shouldShowBanner", false));
+    EXPECT_FALSE(s3.value("canSnoozeAgain", true));
+
+    // 3. 点击前往 GitHub 点亮 Star -> 永久收敛，且 config.reset 保留状态不重复骚扰
+    const auto s4 = bridge.invokeHandler("app.respondStarPrompt", {{"action", "star"}});
+    EXPECT_TRUE(s4.value("success", false));
+    EXPECT_FALSE(s4.value("shouldShowBanner", true));
+    EXPECT_EQ(s4.value("state", ""), "completed");
+}
+
+#include "test_i18n_overlay_v1722.inc"
+#include "test_auto_theme_v1722.inc"
+#include "test_seasonal_decorations_v1722.inc"
+
 
 
 

@@ -1992,5 +1992,16 @@
   "Toggle Desktop Icons": "デスクトップアイコンの表示切替",
   "Double-click empty desktop space to hide or show desktop icons": "Windows デスクトップの空き領域を左ダブルクリックしてデスクトップアイコンを表示または非表示にします",
   "Show Desktop (Double-Click)": "空き領域ダブルクリックでデスクトップを表示",
-  "Double-click empty taskbar space to show or restore desktop": "Windows タスクバーの空き領域を左ダブルクリックしてすべてのウィンドウを最小化または復元します"
+  "Double-click empty taskbar space to show or restore desktop": "Windows タスクバーの空き領域を左ダブルクリックしてすべてのウィンドウを最小化または復元します",
+  "绘图标注||Annotate": "描画と注釈",
+  "Effects & edits": "強調と編集",
+  "Capture & share": "認識と出力",
+  " - Update ready to install": " - 更新のインストール準備完了",
+  " - Update available": " - 更新が利用可能です",
+  " - Update {0} ready to install": " - 更新 {0} のインストール準備完了",
+  " - Update {0} available": " - 更新 {0} が利用可能です",
+  " - Gesture Paused": " - ジェスチャー一時停止中",
+  "Editable vector layers restored · Drag edges to expand canvas": "編集可能なベクターレイヤーを復元しました · 端をドラッグしてキャンバスを拡張",
+  "Modeless Annotate · Drag edges to expand canvas": "モードレス注釈 · 端をドラッグしてキャンバスを拡張",
+  "Failed to load image; please check if the file exists": "画像を読み込めませんでした。ファイルが存在するか確認してください"
 }

@@ -199,8 +199,16 @@ public:
     /// 按需读取指定自定义包的非空 native 映射（供导出合并当前精校覆盖使用）
     static std::map<std::string, std::string> loadCustomPackNativeEntries(std::string_view id);
 
-    /// 读取任意官方语种的完整原生词条集合供单文件语言包导出（en-US / zh-CN 基于全量 1,346 标准键构建）
+    /// 读取任意官方语种的完整原生词条集合供单文件语言包导出（zh-CN 优先读取官方简体中文真值词典，回退亦绝不输出英文原键占位）
     static std::map<std::string, std::string> loadNativeEntriesForExport(UiLanguage baseLang);
+
+    /// 判定自定义语言包原生条目是否为“未翻译恒等英文原键毒化条目”（防老旧导出包把非英语界面反向覆写成英文）
+    static bool isUntranslatedIdentityNativeOverlayEntry(
+        UiLanguage targetLang,
+        std::string_view key,
+        std::string_view value,
+        std::string_view builtInZh,
+        std::string_view builtInEn) noexcept;
 
     /// 对 *.t3klang.json 原文执行严格结构、编码、插值、占位符对齐与 Emoji 体检
     static CustomLanguagePackValidationResult validateCustomLanguagePackJson(std::string_view rawJson);

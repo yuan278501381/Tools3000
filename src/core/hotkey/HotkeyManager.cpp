@@ -256,6 +256,7 @@ bool HotkeyManager::bindEntryOsHotkeyLocked(
     const std::string& name,
     const HotkeyCallback& callback,
     bool preferHook,
+    bool forceHook,
     bool& outUseHook) {
     outUseHook = false;
     if (def.isEmpty()) {
@@ -271,6 +272,21 @@ bool HotkeyManager::bindEntryOsHotkeyLocked(
     const bool forceHookForSide = def.hasSideConstraint();
     const bool forceHookForWin = (static_cast<UINT>(def.modifiers) & static_cast<UINT>(ModKey::Win)) != 0;
     const bool forceHookForShiftChord = isDangerousShiftChord(static_cast<UINT>(def.modifiers), def.virtualKey, def.isDoubleTap());
+    const bool allowDangerous =
+        forceHookForShiftChord || isConfirmedDangerousHotkeyLocked(name, def);
+    const bool effectiveForceHook = shouldPreferForceHookBinding(
+        forceHook,
+        static_cast<UINT>(def.modifiers),
+        def.virtualKey,
+        def.isDoubleTap(),
+        allowDangerous);
+    if (effectiveForceHook) {
+        KeyboardHook::instance().registerHookHotkey(
+            id, def, name, callback, /*highPriority=*/true, allowDuringFullscreen);
+        KeyboardHook::instance().install();
+        outUseHook = true;
+        return true;
+    }
     if ((preferHook || forceHookForSpace || forceHookForSide || forceHookForWin || forceHookForShiftChord) && !def.isDoubleTap()) {
         KeyboardHook::instance().registerHookHotkey(id, def, name, callback, false, allowDuringFullscreen);
         KeyboardHook::instance().install();
@@ -458,7 +474,7 @@ HotkeyReconcileSummary HotkeyManager::reconcileAllEntriesLocked(
         SetLastError(ERROR_SUCCESS);
         bool useHook = false;
         const bool ok = bindEntryOsHotkeyLocked(
-            entry.id, entry.def, name, entry.callback, entry.preferHook, useHook);
+            entry.id, entry.def, name, entry.callback, entry.preferHook, entry.forceHook, useHook);
         entry.registered = ok;
         entry.useHook = useHook;
         if (ok) {
@@ -965,6 +981,132 @@ void HotkeyManager::syncUserFullscreenExemptFromConfig() {
     setUserFullscreenExemptHotkeys(std::move(exemptHotkeys));
 }
 
+void HotkeyManager::setForceHookHotkeys(std::unordered_set<std::string> names) {
+    const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
+    if (isForeignHotkeyThread(ownerThreadId)) {
+        dispatchToHotkeyThread(ownerThreadId, "setForceHookHotkeys",
+                               [this, names = std::move(names)]() mutable {
+                                   setForceHookHotkeys(std::move(names));
+                               });
+        return;
+    }
+
+    std::lock_guard lock(m_mutex);
+    if (m_forceHookHotkeys == names) {
+        return;
+    }
+    const auto previousSet = std::move(m_forceHookHotkeys);
+    m_forceHookHotkeys = std::move(names);
+
+    bool anyEntryAffected = false;
+    for (auto& [name, entry] : m_hotkeys) {
+        const bool wasForced = previousSet.contains(name);
+        const bool nowForced = m_forceHookHotkeys.contains(name);
+        entry.forceHook = nowForced;
+        if (wasForced != nowForced) {
+            anyEntryAffected = true;
+            if (entry.registered) {
+                unbindEntryOsHotkeyLocked(entry);
+            }
+            entry.pendingAutoRebind = false;
+        }
+    }
+
+    if (anyEntryAffected) {
+        reconcileAllEntriesLocked(
+            "force_hook_batch_sync",
+            /*scheduleRetryOnFailure=*/false,
+            /*resetBackoff=*/false,
+            /*logAllFailures=*/false);
+    }
+    LOG_INFO("[ForceHook] Updated force-hook hotkey set: count={}", m_forceHookHotkeys.size());
+}
+
+bool HotkeyManager::setForceHookHotkey(const std::string& name, bool enabled) {
+    if (name.empty()) {
+        return false;
+    }
+    const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
+    if (isForeignHotkeyThread(ownerThreadId)) {
+        return dispatchToHotkeyThread<bool>(
+            ownerThreadId, "setForceHookHotkey", false,
+            [this, name, enabled]() { return setForceHookHotkey(name, enabled); });
+    }
+
+    std::lock_guard lock(m_mutex);
+    auto entryIt = m_hotkeys.find(name);
+    if (enabled && entryIt != m_hotkeys.end() && !entryIt->second.def.isEmpty()) {
+        const bool allowDangerous = isConfirmedDangerousHotkeyLocked(name, entryIt->second.def);
+        if (!canUseForceHookOverride(
+                static_cast<UINT>(entryIt->second.def.modifiers),
+                entryIt->second.def.virtualKey,
+                entryIt->second.def.isDoubleTap(),
+                allowDangerous)) {
+            LOG_WARN("[ForceHook] Rejected unsafe or hard-blocked hotkey for force-hook override: name={}, def={}",
+                     name, entryIt->second.def.toString());
+            return false;
+        }
+    }
+
+    bool changed = false;
+    if (enabled) {
+        changed = m_forceHookHotkeys.insert(name).second;
+    } else {
+        changed = (m_forceHookHotkeys.erase(name) > 0);
+    }
+
+    if (entryIt != m_hotkeys.end()) {
+        auto& entry = entryIt->second;
+        const bool entryFlagChanged = (entry.forceHook != enabled);
+        entry.forceHook = enabled;
+        if (changed || entryFlagChanged) {
+            // 先解除旧绑定（开启时从冲突或标准注册切换为高优钩子；关闭时立即卸载钩子回退标准 RegisterHotKey）
+            if (entry.registered) {
+                unbindEntryOsHotkeyLocked(entry);
+            }
+            entry.pendingAutoRebind = false;
+            reconcileAllEntriesLocked(
+                enabled ? "force_hook_enable" : "force_hook_disable",
+                /*scheduleRetryOnFailure=*/false,
+                /*resetBackoff=*/false,
+                /*logAllFailures=*/false);
+        }
+    }
+
+    if (changed) {
+        LOG_INFO("[ForceHook] Updated force-hook override: name={}, enabled={}", name, enabled);
+    }
+    return true;
+}
+
+bool HotkeyManager::isForceHookHotkey(const std::string& name) const {
+    std::lock_guard lock(m_mutex);
+    return m_forceHookHotkeys.contains(name);
+}
+
+std::unordered_set<std::string> HotkeyManager::getForceHookHotkeys() const {
+    std::lock_guard lock(m_mutex);
+    return m_forceHookHotkeys;
+}
+
+void HotkeyManager::syncForceHookHotkeysFromConfig() {
+    auto& cfg = ConfigManager::instance();
+    std::unordered_set<std::string> forcedHotkeys;
+    if (const auto rawForced = cfg.get<nlohmann::json>(
+            std::string(kForceHookHotkeysConfigKey), nlohmann::json::array());
+        rawForced.is_array()) {
+        for (const auto& item : rawForced) {
+            if (item.is_string()) {
+                const std::string val = item.get<std::string>();
+                if (!val.empty()) {
+                    forcedHotkeys.insert(val);
+                }
+            }
+        }
+    }
+    setForceHookHotkeys(std::move(forcedHotkeys));
+}
+
 void HotkeyManager::setRemoteSuspended(bool suspended) {
     const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
     if (isForeignHotkeyThread(ownerThreadId)) {
@@ -1325,6 +1467,9 @@ void HotkeyManager::initialize(HWND messageWindow) {
     if (messageWindow) ownerThreadId = GetWindowThreadProcessId(messageWindow, nullptr);
     if (ownerThreadId == 0) ownerThreadId = GetCurrentThreadId();
     m_ownerThreadId.store(ownerThreadId, std::memory_order_release);
+    KeyboardHook::instance().setPaused(false);
+    KeyboardHook::instance().setFullscreenSuspended(false);
+    KeyboardHook::instance().setRemoteSuspended(false);
     LOG_INFO("快捷键管理器已初始化");
 }
 
@@ -1366,6 +1511,7 @@ void HotkeyManager::shutdown() {
     m_disabledFeatureHotkeys.clear();
     m_fullscreenExemptHotkeys.clear();
     m_userFullscreenExemptHotkeys.clear();
+    m_forceHookHotkeys.clear();
     m_activeForegroundProcessLower.clear();
     m_hwnd = nullptr;
     m_ownerThreadId.store(0, std::memory_order_release);
@@ -1421,6 +1567,7 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
     }
 
     const bool featureEnabled = !m_disabledFeatureHotkeys.contains(name);
+    const bool forceHook = m_forceHookHotkeys.contains(name);
 
     int id = generateId();
     if (def.isEmpty()) {
@@ -1431,6 +1578,7 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
         emptyEntry.callback = std::move(callback);
         emptyEntry.featureEnabled = featureEnabled;
         emptyEntry.preferHook = preferHook;
+        emptyEntry.forceHook = forceHook;
         m_hotkeys.emplace(name, std::move(emptyEntry));
         LOG_INFO("快捷键已禁用: name={}", name);
         return true;
@@ -1446,6 +1594,7 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
         disabledEntry.armed = true;
         disabledEntry.featureEnabled = false;
         disabledEntry.preferHook = preferHook;
+        disabledEntry.forceHook = forceHook;
         m_hotkeys.emplace(name, std::move(disabledEntry));
         LOG_INFO("Hotkey registered in feature-disabled state (deferred OS bind): name={}, def={}",
                  name, def.toString());
@@ -1469,6 +1618,7 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
         suspendedEntry.registered = false;
         suspendedEntry.armed = true;
         suspendedEntry.preferHook = preferHook;
+        suspendedEntry.forceHook = forceHook;
         suspendedEntry.suspendedByFullscreen = fsSuspend;
         suspendedEntry.suspendedByRemote = m_remoteSuspended.load(std::memory_order_relaxed);
         suspendedEntry.suspendedByCaptureModal = captureModalSuspend;
@@ -1480,8 +1630,11 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
     if (m_paused.load(std::memory_order_relaxed)) {
         const bool forceHookForWin = (static_cast<UINT>(def.modifiers) & static_cast<UINT>(ModKey::Win)) != 0;
         const bool forceHookForShiftChord = isDangerousShiftChord(static_cast<UINT>(def.modifiers), def.virtualKey, def.isDoubleTap());
-        bool canReg = (preferHook || isSystemReservedSpaceHotkey(def) || def.hasSideConstraint() ||
-                       forceHookForWin || forceHookForShiftChord) && !def.isDoubleTap();
+        const bool effectiveForceHook = shouldPreferForceHookBinding(
+            forceHook, static_cast<UINT>(def.modifiers), def.virtualKey, def.isDoubleTap(), effectiveAllowDangerous);
+        bool canReg = effectiveForceHook ||
+                      ((preferHook || isSystemReservedSpaceHotkey(def) || def.hasSideConstraint() ||
+                        forceHookForWin || forceHookForShiftChord) && !def.isDoubleTap());
         if (!canReg && !def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
             UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
             if (RegisterHotKey(m_hwnd, id, mods, def.virtualKey) != FALSE) {
@@ -1498,13 +1651,14 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
         pausedEntry.name = name;
         pausedEntry.callback = std::move(callback);
         pausedEntry.preferHook = preferHook;
+        pausedEntry.forceHook = forceHook;
         pausedEntry.suspendedByPause = canReg;
         m_hotkeys.emplace(name, std::move(pausedEntry));
         return canReg;
     }
 
     bool useHook = false;
-    const bool registered = bindEntryOsHotkeyLocked(id, def, name, callback, preferHook, useHook);
+    const bool registered = bindEntryOsHotkeyLocked(id, def, name, callback, preferHook, forceHook, useHook);
     if (registered && useHook) {
         LOG_INFO("快捷键由底层键盘钩子引擎接管注册成功: name={}, def={}", name, def.toString());
     }
@@ -1523,6 +1677,7 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
         : UiI18n::trUtf8("已被第三方软件或系统快捷键占用", "Occupied by a third-party app or system shortcut");
     entry.useHook = useHook;
     entry.preferHook = preferHook;
+    entry.forceHook = forceHook;
     m_hotkeys[name] = std::move(entry);
 
     if (!registered) {
@@ -1671,8 +1826,11 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
     if (m_paused.load(std::memory_order_relaxed)) {
         const bool forceHookForWin = (static_cast<UINT>(newDef.modifiers) & static_cast<UINT>(ModKey::Win)) != 0;
         const bool forceHookForShiftChord = isDangerousShiftChord(static_cast<UINT>(newDef.modifiers), newDef.virtualKey, newDef.isDoubleTap());
-        bool canReg = (it->second.preferHook || isSystemReservedSpaceHotkey(newDef) ||
-                       newDef.hasSideConstraint() || forceHookForWin || forceHookForShiftChord) && !newDef.isDoubleTap();
+        const bool effectiveForceHook = shouldPreferForceHookBinding(
+            it->second.forceHook, static_cast<UINT>(newDef.modifiers), newDef.virtualKey, newDef.isDoubleTap(), effectiveAllowDangerous);
+        bool canReg = effectiveForceHook ||
+                      ((it->second.preferHook || isSystemReservedSpaceHotkey(newDef) ||
+                        newDef.hasSideConstraint() || forceHookForWin || forceHookForShiftChord) && !newDef.isDoubleTap());
         if (!canReg && !newDef.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
             UINT mods = static_cast<UINT>(newDef.modifiers) | MOD_NOREPEAT;
             if (RegisterHotKey(m_hwnd, it->second.id, mods, newDef.virtualKey) != FALSE) {
@@ -1701,7 +1859,7 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
     // 注册新的
     bool useHook = false;
     const bool registered = bindEntryOsHotkeyLocked(
-        it->second.id, newDef, name, it->second.callback, it->second.preferHook, useHook);
+        it->second.id, newDef, name, it->second.callback, it->second.preferHook, it->second.forceHook, useHook);
     if (registered && useHook) {
         LOG_INFO("快捷键由底层键盘钩子引擎接管重绑定成功: name={}, def={}", name, newDef.toString());
     }
@@ -1715,7 +1873,7 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
             if (oldUseHook) {
                 const bool oldAllowFs = !shouldSuspendForFullscreenLocked(name, oldDef);
                 KeyboardHook::instance().registerHookHotkey(
-                    it->second.id, oldDef, name, it->second.callback, /*highPriority=*/false, oldAllowFs);
+                    it->second.id, oldDef, name, it->second.callback, it->second.forceHook, oldAllowFs);
                 KeyboardHook::instance().install();
                 it->second.registered = true;
                 it->second.useHook = true;
@@ -1830,7 +1988,7 @@ bool HotkeyManager::setHotkeyArmed(const std::string& name, bool armed) {
 
     bool useHook = false;
     const bool ok = bindEntryOsHotkeyLocked(
-        it->second.id, it->second.def, name, it->second.callback, it->second.preferHook, useHook);
+        it->second.id, it->second.def, name, it->second.callback, it->second.preferHook, it->second.forceHook, useHook);
 
     it->second.registered = ok;
     it->second.useHook = useHook;
@@ -1916,7 +2074,7 @@ bool HotkeyManager::applyHotkeyFeatureEnabledLocked(const std::string& name, boo
 
     bool useHook = false;
     const bool ok = bindEntryOsHotkeyLocked(
-        entry.id, entry.def, name, entry.callback, entry.preferHook, useHook);
+        entry.id, entry.def, name, entry.callback, entry.preferHook, entry.forceHook, useHook);
     entry.registered = ok;
     entry.useHook = useHook;
     entry.suspendedByFullscreen = false;
@@ -2070,8 +2228,13 @@ HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std:
         return {false, "none", ""};
     }
 
-    // 2. 针对系统保留特殊键（单功能键 F1~F24、Alt+Space、Win+* 及已确认纯 Shift+单键），底层键盘钩子合法兜底，不误报外部冲突
-    if (canFallbackToHook(def, allowDangerousCommon)) {
+    // 2. 针对系统保留特殊键（单功能键 F1~F24、Alt+Space、Win+* 及已确认纯 Shift+单键），
+    //    或该热键已由用户显式开启单条强制钩子接管，底层键盘钩子合法接管，不误报外部冲突
+    const bool currentForceHook =
+        !currentName.empty() && m_forceHookHotkeys.contains(currentName) &&
+        canUseForceHookOverride(
+            static_cast<UINT>(def.modifiers), def.virtualKey, def.isDoubleTap(), allowDangerousCommon);
+    if (currentForceHook || canFallbackToHook(def, allowDangerousCommon)) {
         return {false, "none", ""};
     }
 
@@ -2090,6 +2253,30 @@ HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std:
     }
 
     return {false, "none", ""};
+}
+
+bool HotkeyManager::probeExternalHotkeyOccupied(const HotkeyDef& def) const {
+    const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
+    if (isForeignHotkeyThread(ownerThreadId)) {
+        return dispatchToHotkeyThread<bool>(
+            ownerThreadId, "probeExternalHotkeyOccupied", false,
+            [this, def]() { return probeExternalHotkeyOccupied(def); });
+    }
+    if (def.isEmpty() || def.isDoubleTap()) {
+        return false;
+    }
+    std::lock_guard lock(m_mutex);
+    if (!m_hwnd || !IsWindow(m_hwnd)) {
+        return false;
+    }
+    const UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
+    constexpr int PROBE_HOTKEY_ID = 0xBEEF;
+    SetLastError(ERROR_SUCCESS);
+    if (RegisterHotKey(m_hwnd, PROBE_HOTKEY_ID, mods, def.virtualKey) != FALSE) {
+        UnregisterHotKey(m_hwnd, PROBE_HOTKEY_ID);
+        return false;
+    }
+    return GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED;
 }
 
 void HotkeyManager::handleHotkeyMessage(WPARAM wParam) {
@@ -2159,6 +2346,7 @@ std::vector<HotkeyEntry> HotkeyManager::getAllHotkeys() const {
             continue;
         }
         HotkeyEntry item = entry;
+        item.forceHook = m_forceHookHotkeys.contains(name);
         item.userFullscreenExempt = m_userFullscreenExemptHotkeys.contains(name);
         item.fullscreenExempt = item.userFullscreenExempt || m_fullscreenExemptHotkeys.contains(name);
         if (const auto exIt = m_perHotkeyExcludedApps.find(name); exIt != m_perHotkeyExcludedApps.end()) {

@@ -17,6 +17,7 @@ namespace tools3000::core {
 namespace {
 
 constexpr const char* kFeatureUsageHistoryKey = "_featureUsage";
+constexpr const char* kLocalEngagementHistoryKey = "_localEngagement";
 constexpr size_t kMaxRetainedFeatureUsageMonths = 24;
 
 // 单一事实源：按 ASCII 字典序严格升序排列的 36 个白名单月活短码（c=4 8 项 + c=5 9 项 + c=6 19 项）
@@ -202,7 +203,13 @@ void StatsManager::initialize() {
             std::memory_order_release);
         m_currentDate = getCurrentDateStr();
         loadFromFile();
-        m_dirty = false;
+        if (!m_currentDate.empty() && m_localLastActiveDay != m_currentDate) {
+            m_localLastActiveDay = m_currentDate;
+            ++m_localActiveDays;
+            m_dirty = true;
+        } else {
+            m_dirty = false;
+        }
         m_lastSaveTick = GetTickCount64();
         m_initialized.store(true, std::memory_order_release);
     }
@@ -248,6 +255,10 @@ void StatsManager::loadFromFile() {
     m_pendingFeatureMask.store(0ULL, std::memory_order_release);
     m_recordedFeatureMask.store(0ULL, std::memory_order_release);
     m_recordedMonthCompact.store(0u, std::memory_order_release);
+    m_localActiveDays = 0;
+    m_localLastActiveDay.clear();
+    m_localCoreActionCount = 0;
+    m_pendingCoreActions.store(0ULL, std::memory_order_release);
 
     std::error_code ec;
     const auto dir = WinUtils::getAppDataDirectory() / L"stats";
@@ -306,6 +317,23 @@ void StatsManager::loadFromFile() {
             }
             pruneOldFeatureUsageMonthsLocked(m_featureUsageByMonth);
         }
+        if (m_historyData.contains(kLocalEngagementHistoryKey) &&
+            m_historyData[kLocalEngagementHistoryKey].is_object()) {
+            const auto& eng = m_historyData[kLocalEngagementHistoryKey];
+            m_localActiveDays = (std::max)(0, eng.value("activeDays", 0));
+            m_localLastActiveDay = eng.value("lastActiveDay", std::string{});
+            m_localCoreActionCount = eng.value("coreActionCount", 0ULL);
+        }
+        // 老用户平滑兼容：历史已落盘的自然日记录直接保底计入活跃日数
+        int historicalDateDays = 0;
+        for (const auto& [dateKey, dayVal] : m_historyData.items()) {
+            if (!dateKey.empty() && dateKey[0] != '_' && dayVal.is_object()) {
+                ++historicalDateDays;
+            }
+        }
+        if (historicalDateDays > m_localActiveDays) {
+            m_localActiveDays = historicalDateDays;
+        }
     } catch (const std::exception& e) {
         LOG_ERROR("加载统计数据失败: {}", e.what());
         m_historyData = nlohmann::json::object();
@@ -331,6 +359,17 @@ bool StatsManager::saveToFile() {
     }
 
     drainPendingFeatureUsageLocked();
+    const uint64_t pendingCore = m_pendingCoreActions.exchange(0ULL, std::memory_order_relaxed);
+    if (pendingCore > 0ULL) {
+        m_localCoreActionCount += pendingCore;
+    }
+    if (m_localActiveDays > 0 || m_localCoreActionCount > 0 || !m_localLastActiveDay.empty()) {
+        m_historyData[kLocalEngagementHistoryKey] = {
+            {"activeDays", m_localActiveDays},
+            {"lastActiveDay", m_localLastActiveDay},
+            {"coreActionCount", m_localCoreActionCount}
+        };
+    }
     pruneOldFeatureUsageMonthsLocked(m_featureUsageByMonth);
     if (!m_featureUsageByMonth.empty()) {
         nlohmann::json featureJson = nlohmann::json::object();
@@ -385,7 +424,13 @@ void StatsManager::checkDateRollover() {
         if (m_historyData.contains(m_currentDate)) {
             m_todayStats = DailyStats::fromJson(m_historyData[m_currentDate]);
         }
-        m_dirty = !prevSaved;
+        if (!m_currentDate.empty() && m_localLastActiveDay != m_currentDate) {
+            m_localLastActiveDay = m_currentDate;
+            ++m_localActiveDays;
+            m_dirty = true;
+        } else {
+            m_dirty = !prevSaved;
+        }
     }
 }
 
@@ -526,6 +571,8 @@ void StatsManager::recordFeatureUsage(std::string_view featureCode) {
     if (idx < 0) {
         return;
     }
+    // 纯本地效率里程碑无锁递增（零锁、零分配、不受键鼠统计开关限制且绝不上传）
+    m_pendingCoreActions.fetch_add(1ULL, std::memory_order_relaxed);
     const uint64_t bit = 1ULL << static_cast<unsigned>(idx);
     const uint32_t monthCompact = currentUtcMonthCompactCached();
     // 纳秒级无锁当月去重快路径：同一自然月已登记短码直接返回，零锁竞争、零堆分配、零反复置脏刷盘
@@ -555,6 +602,7 @@ void StatsManager::recordFeatureUsageLockFree(std::string_view featureCode) noex
     if (idx < 0) {
         return;
     }
+    m_pendingCoreActions.fetch_add(1ULL, std::memory_order_relaxed);
     const uint64_t bit = 1ULL << static_cast<unsigned>(idx);
     const uint32_t cachedMonth = m_cachedUtcMonthCompact.load(std::memory_order_acquire);
     if (cachedMonth != 0u &&
@@ -704,6 +752,20 @@ nlohmann::json StatsManager::getTotalStats() {
     };
 }
 
+LocalEngagementSnapshot StatsManager::getLocalEngagementSnapshot() {
+    std::lock_guard lock(m_mutex);
+    const uint64_t pendingCore = m_pendingCoreActions.exchange(0ULL, std::memory_order_relaxed);
+    if (pendingCore > 0ULL) {
+        m_localCoreActionCount += pendingCore;
+        m_dirty = true;
+    }
+    LocalEngagementSnapshot snap{};
+    snap.activeDays = m_localActiveDays;
+    snap.coreActionCount = m_localCoreActionCount;
+    snap.lastActiveDay = m_localLastActiveDay;
+    return snap;
+}
+
 void StatsManager::clearToday() {
     flushPending(false);
     std::lock_guard lock(m_mutex);
@@ -760,8 +822,12 @@ void StatsManager::flushPending(bool forceSave) {
         }
     }
 
+    const uint64_t deltaCore = m_pendingCoreActions.exchange(0ULL, std::memory_order_relaxed);
+    if (deltaCore > 0ULL) {
+        m_localCoreActionCount += deltaCore;
+    }
     if (deltaKeys > 0 || deltaLeft > 0 || deltaRight > 0 ||
-        deltaScrolls > 0 || deltaDist > 0.0 || anyKeyDelta) {
+        deltaScrolls > 0 || deltaDist > 0.0 || anyKeyDelta || deltaCore > 0ULL) {
         m_dirty = true;
     }
     drainPendingFeatureUsageLocked();

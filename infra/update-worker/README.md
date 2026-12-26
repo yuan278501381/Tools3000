@@ -19,18 +19,22 @@
 去重在客户端本地完成（`lastPingDay` / `lastPingWeek` / `lastPingMonth`），总长不足 70 字节：
 
 ```http
-GET https://api.tools3000.org/v1/latest?v=1.6.4&a=x64&o=w11&l=zh&p=setup&d=1&w=0&m=0
+GET https://api.tools3000.org/v1/latest?v=1.8.0&a=x64&o=w11&l=zh&p=setup&d=1&w=0&m=0&ch=stable&cap=rollout1
 ```
 
 | 参数 | 含义 | 允许白名单 |
 | :--- | :--- | :--- |
-| `v` | 当前软件版本号 | 严格 `X.Y.Z` |
+| `v` | 当前软件版本号 | 严格 `X.Y.Z` 或预发布 `X.Y.Z-(alpha\|beta\|rc).N` |
 | `a` | CPU 架构 | `x64`, `arm64` |
 | `o` | Windows 系统大类 | `w10`..`w29`（原生向前兼容未来 Windows 新代际）, `ws` |
 | `l` | 界面语言（16 语种） | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt-br`, `es`, `de`, `fr`, `pl`, `tr`, `vi`, `it`, `id`, `ar` |
 | `ol` | Windows 系统主语系（可选，零交叉关联） | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt`, `es`, `de`, `fr`, `pl`, `tr`, `vi`, `it`, `id`, `ar`, `uk`, `nl`, `cs`, `th`, `hi`, `sv`, `hu`, `he`, `fa`, `other` |
 | `p` | 分发形态 | `setup`, `portable`, `scoop`, `winget` |
 | `d` / `w` / `m` | 本地日 / 周 / 月首次去重标记 | `0` 或 `1`（关闭匿名统计时全省略，零写库） |
+| `ch` | 可选更新通道偏好（不写入任何跨维计数，仅控制公开版本元数据下发） | `stable`, `beta` |
+| `cap` | 可选协议能力声明（向后兼容开关：老客户端不传此参数仍仅收到稳定版 JSON，绝不暴露灰度或 Beta） | `rollout1` |
+
+> **零隐私灰度承诺**：客户端本地生成的 `0`–`99` 分阶段灰度随机种子永久仅存于本机 `config.json`，**永不通过任何查询参数、Header 或 Cookie 上传至服务端**。边缘网关只广播公开的灰度比例阈值（`t3k_policy.rollout.percent`），是否命中灰度 100% 在本机离线判定。
 
 ### 槽 2：每月 1 次静态环境粗桶（`GET /v1/env`）
 
@@ -88,10 +92,61 @@ GET https://api.tools3000.org/v1/pref?sh=files&cp=toolbar&cg=std&sw=0&tm=free&sm
 | `mat` | 窗口背景材质偏好 | `mica`, `acrylic`, `solid` |
 | `rg` | Windows 系统地区粗桶（仅读取系统区域设置并映射 Top-20 白名单 + `other`，绝不读 IP 定位） | `cn`, `us`, `tw`, `hk`, `jp`, `kr`, `de`, `fr`, `gb`, `ru`, `br`, `es`, `it`, `pl`, `tr`, `vn`, `id`, `in`, `ca`, `au`, `other` |
 
+## Beta 预发布通道与分阶段灰度发布（`t3k_policy` & `/v1/admin/rollout`）
+
+网关零新增 D1 迁移，直接复用现有 `release_cache(cache_key, payload, etag, updated_at)` 表维护三键单一事实源：
+
+- `latest_release_v1`：100% 全量稳定版 Release JSON（完全兼容存量老客户端）。
+- `rollout_policy_v1`：正式版分阶段灰度策略 JSON（`{ targetTag, percent, halted, haltReason, updatedAtUnix, release }`；无活跃灰度时移除记录）。
+- `beta_release_v1`：最新非 draft 预发布版策略 JSON（`{ targetTag, halted, haltReason, updatedAtUnix, release }`；缓存缺失时按需从 GitHub `/releases?per_page=15` 拉取并缓存至 D1 与 Edge Cache，刷新同 tag 时自动保留既有熔断状态）。
+
+### 协议向后兼容与 5 秒熔断生效
+
+- **老客户端**（未携带 `cap=rollout1` 且未携带 `ch=beta`）：严格走独立 `legacy` 缓存键，只返回纯稳定版 Release JSON，**绝不暴露灰度或 Beta**。
+- **新客户端**（携带 `cap=rollout1` 或 `ch=beta`）：顶层保留完整稳定版字段并额外附加 `t3k_policy`（`schema: 1`, `channel`, `stableTag`, `rollout`, `beta`，所有资产均自动挂载 `dl.tools3000.org` 镜像与 `gateway: "tools3000-api"`）。
+- **5 秒内全球熔断生效**：Edge Cache 严格按 `legacy` / `policy-stable` / `policy-beta`（及是否启用 `/r2` 镜像）6 键物理隔离；策略变体设置 5 秒短 TTL，且任意 `POST /v1/admin/rollout` 或 `POST /v1/admin/refresh-release` 变更均立即并发 `edgeCache.delete(...)` 清空全部键。
+- **免登录反馈自动打标**：`POST /v1/feedback` 检测到 `environment.isPreRelease === true`、`environment.updateChannel === "beta"` 或 `appVersion` 含 `-(alpha|beta|rc).N` 时，自动在创建的 GitHub Issue `labels` 中去重追加 `beta`。
+
+### 运维管理接口操作示例（`STATS_TOKEN` 鉴权）
+
+```powershell
+# 查看当前稳定基线、灰度比例/熔断状态与 Beta 预发布目标
+curl -H "Authorization: Bearer <STATS_TOKEN>" https://api.tools3000.org/v1/admin/rollout
+
+# 开启 10% 灰度（自动拉取 GitHub Tag 并强校验非 draft + 资产含 SHA256SUMS.txt 与 SHA256SUMS.txt.sig）
+curl -X POST https://api.tools3000.org/v1/admin/rollout `
+  -H "Authorization: Bearer <STATS_TOKEN>" -H "Content-Type: application/json" `
+  -d '{"action":"set","targetTag":"v1.8.0","percent":10}'
+
+# 放量至 30%
+curl -X POST https://api.tools3000.org/v1/admin/rollout `
+  -H "Authorization: Bearer <STATS_TOKEN>" -H "Content-Type: application/json" `
+  -d '{"action":"percent","percent":30}'
+
+# 紧急熔断灰度或 Beta（5 秒内全球生效）
+curl -X POST https://api.tools3000.org/v1/admin/rollout `
+  -H "Authorization: Bearer <STATS_TOKEN>" -H "Content-Type: application/json" `
+  -d '{"action":"halt","channel":"rollout","reason":"Investigating crash spike"}'
+
+# 恢复已熔断通道（channel 支持 "rollout" | "beta"）
+curl -X POST https://api.tools3000.org/v1/admin/rollout `
+  -H "Authorization: Bearer <STATS_TOKEN>" -H "Content-Type: application/json" `
+  -d '{"action":"resume","channel":"rollout"}'
+
+# 晋升灰度目标为 100% 稳定基线（原子写入 latest_release_v1、删除 rollout_policy_v1 并清空 public-stats 缓存）
+curl -X POST https://api.tools3000.org/v1/admin/rollout `
+  -H "Authorization: Bearer <STATS_TOKEN>" -H "Content-Type: application/json" `
+  -d '{"action":"promote"}'
+
+# 撤销灰度 / 刷新 Beta 预发布缓存
+curl -X POST https://api.tools3000.org/v1/admin/rollout -H "Authorization: Bearer <STATS_TOKEN>" -H "Content-Type: application/json" -d '{"action":"clear"}'
+curl -X POST https://api.tools3000.org/v1/admin/rollout -H "Authorization: Bearer <STATS_TOKEN>" -H "Content-Type: application/json" -d '{"action":"refresh-beta"}'
+```
+
 ## 本地测试
 
 ```powershell
-node --test infra/update-worker/test/worker.test.mjs
+node --test infra/update-worker/test/*.test.mjs
 ```
 
 ## 首次部署到 Cloudflare（约 3 分钟）
@@ -215,7 +270,9 @@ Cloudflare R2 对公开自定义域（`dl.tools3000.org`）出站流量永久 **
 ## 接口清单
 
 - `GET /v1/health`：公开健康检查（返回 `zero_pii: true`）。
-- `GET /v1/latest`：更新检查缓存接口与活跃聚合计数（与 GitHub Release JSON 兼容，仅透传官方信任下载链接）。
+- `GET /v1/latest`：更新检查缓存接口与活跃聚合计数（100% 向后兼容旧客户端纯稳定版 JSON；携带 `cap=rollout1` 或 `ch=beta` 时附加 `t3k_policy` 分阶段灰度与 Beta 通道策略，客户端本地灰度种子永不上传）。
+- `GET / POST /v1/admin/rollout`：需携带 `STATS_TOKEN` 鉴权，查看与管理分阶段灰度与 Beta 预发布策略（支持 `set` / `percent` / `halt` / `resume` / `promote` / `clear` / `refresh-beta`，写操作立即清空全量扩展 Edge Cache 实现 5 秒内熔断生效）。
+- `POST /v1/admin/refresh-release`：需携带 `STATS_TOKEN` 鉴权，强制刷新 `latest_release_v1` 并同步刷新既有 `beta_release_v1` 与清空全量扩展 Edge Cache / `public-stats` 缓存。
 - `GET /v1/env`：每月 1 次静态环境粗桶聚合接口（当场拆散为独立单维计数，0 原报文留存）。
 - `GET /v1/mod`：满 72h 稳态内置模块启用态、子功能月活（`c=6`，59 项全量目录）与引擎粗桶聚合接口（当场拆散为独立单维计数）。
 - `GET /v1/pref`：满 72h 稳态 8 项核心默认偏好与 Windows Top-20 粗粒度区域聚合接口（当场拆散为独立单维计数，0 IP、0 原报文留存，100% 向下兼容旧版 6 参数请求）。

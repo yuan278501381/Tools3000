@@ -19,8 +19,17 @@
         "openh264",
         "x264",
         "vpx",
-        "opus"
+        "opus",
+        "amf"
       ]
+    },
+    {
+      "name": "ffmpeg",
+      "features": [
+        "nvcodec",
+        "qsv"
+      ],
+      "platform": "windows & x64"
     },
     "gtest",
     "zlib"

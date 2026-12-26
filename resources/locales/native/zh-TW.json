@@ -1992,5 +1992,16 @@
   "Toggle Desktop Icons": "切換桌面圖示",
   "Double-click empty desktop space to hide or show desktop icons": "在 Windows 桌面空白處左鍵雙擊，一鍵隱藏或顯示桌面圖示",
   "Show Desktop (Double-Click)": "雙擊空白處顯示桌面",
-  "Double-click empty taskbar space to show or restore desktop": "在 Windows 工作列空白處左鍵雙擊，一鍵最小化或還原全部視窗"
+  "Double-click empty taskbar space to show or restore desktop": "在 Windows 工作列空白處左鍵雙擊，一鍵最小化或還原全部視窗",
+  "绘图标注||Annotate": "繪圖標註",
+  "Effects & edits": "強調與編輯",
+  "Capture & share": "辨識與輸出",
+  " - Update ready to install": " — 新版本已下載就緒，點擊安裝",
+  " - Update available": " — 發現新版本可更新",
+  " - Update {0} ready to install": " — 新版本 {0} 已就緒，點擊安裝",
+  " - Update {0} available": " — 發現新版本 {0}，右鍵檢視更新",
+  " - Gesture Paused": " — 手勢已暫停",
+  "Editable vector layers restored · Drag edges to expand canvas": "已恢復可編輯向量圖層 · 拖動選區邊緣可擴展畫布",
+  "Modeless Annotate · Drag edges to expand canvas": "非模態標註模式 · 拖動選區邊緣可擴展畫布",
+  "Failed to load image; please check if the file exists": "無法載入該圖片，請檢查檔案是否存在"
 }

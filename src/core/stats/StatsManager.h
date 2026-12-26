@@ -28,6 +28,13 @@ struct TOOLS3000CORE_API DailyStats {
     static DailyStats fromJson(const nlohmann::json& j);
 };
 
+/// 纯本地留存的陪伴天数与核心效率操作里程碑快照（零上传、不受键鼠统计开关影响）
+struct TOOLS3000CORE_API LocalEngagementSnapshot {
+    int activeDays = 0;
+    uint64_t coreActionCount = 0;
+    std::string lastActiveDay;
+};
+
 class TOOLS3000CORE_API StatsManager {
 public:
     /// 统计配置键与默认值单一事实源
@@ -76,6 +83,7 @@ public:
     DailyStats getTodayStats();
     nlohmann::json getHistory(int days);
     nlohmann::json getTotalStats();
+    LocalEngagementSnapshot getLocalEngagementSnapshot();
     void clearToday();
     void clearAll();
 
@@ -111,6 +119,10 @@ private:
     std::atomic<uint32_t> m_recordedMonthCompact{0};   // m_recordedFeatureMask 对应的 UTC 年月
     std::atomic<uint64_t> m_recordedFeatureMask{0};    // 当月已落内存的白名单短码位图
     std::atomic<uint64_t> m_pendingFeatureMask{0};     // 无锁热路径待合并白名单短码位图
+    int m_localActiveDays = 0;                         // 纯本地累计不重复活跃自然日数
+    std::string m_localLastActiveDay;                  // 最近已计入活跃日的本地日期 (YYYY-MM-DD)
+    uint64_t m_localCoreActionCount = 0;               // 纯本地累计核心效率操作触发次数
+    std::atomic<uint64_t> m_pendingCoreActions{0};     // 无锁热路径待合并核心效率操作次数
     
     std::atomic<bool> m_initialized{false};
     std::atomic<bool> m_collectionEnabled{kDefaultCollectionEnabled};

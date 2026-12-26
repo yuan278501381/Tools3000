@@ -21,8 +21,34 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace tools3000::capture {
+
+/// 诚实判定当前实际生效编码器是否为真实 GPU 硬件编码，严禁把 h264_mf/hevc_mf 软件回退 (mfPass >= 1) 伪报为硬编
+bool resolveActualHardwareEncoderFlag(
+    std::string_view codecName,
+    int mfPass,
+    bool mfHardwareVerified) noexcept;
+
+/// 生成双轨录屏视频编码候选有序清单：
+///   轨道 1：FFmpeg 独立 GPU 硬编 (h264_nvenc / h264_amf / h264_qsv，按 DXGI 显卡厂商精准剪枝)
+///   轨道 2：纯 Windows 原生 D3D11 + Media Foundation 硬件 MFT (h264_d3d11_mf / hevc_d3d11_mf，x64 & ARM64 通用)
+///   兼容层：FFmpeg Media Foundation wrapper (h264_mf / hevc_mf，严格核实硬编)
+///   兜底层：纯软编 (libx264 / libopenh264 / libx265 / mpeg4 / libvpx-vp9)
+std::vector<std::string> buildDualTrackEncoderCandidatePlan(
+    RecordFormat format,
+    int width,
+    int height,
+    RecordEncoderMode mode,
+    GpuVendor vendor,
+    const std::vector<std::string>& blockedCodecs);
+
+/// 按录制格式返回当前可执行环境中真实存在的双轨候选编码器名称列表（供 ScreenRecorder 与单测复用）
+std::vector<std::string> selectAvailableDualTrackEncoderNames(
+    RecordFormat format,
+    bool softwareFallbackOnly);
 
 struct RecordEncodeInitConfig {
     RecordFormat format = RecordFormat::MP4_H264;

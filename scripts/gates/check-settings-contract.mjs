@@ -77,16 +77,20 @@ const DOMAIN_TO_CPP_PREFIXES = Object.freeze({
 // Rule S3 窄审计非设置域瞬态/内部状态键白名单（按精确键或受限正则匹配，绝不整域盲放）
 const TRANSIENT_OR_INTERNAL_KEY_PATTERNS = [
   {
-    pattern: /^\/feedback\/relayEndpoint$/,
-    reason: '只读诊断反馈中继地址运维覆写（无写入态、非设置中心配置域）',
+    pattern: /^\/feedback\/(?:relayEndpoint|lastBugSubmitUnix)$/,
+    reason: '只读诊断反馈中继地址与最近 Bug 提交时间戳（非设置中心用户配置域）',
   },
   {
     pattern: /^\/todo\/enabled$/,
     reason: '历史插件启停镜像键（始终与 /plugins/todo/enabled 同步写入并经 plugins 域推送，To Do 数据独立落盘）',
   },
   {
-    pattern: /^\/update\/(?:last[A-Z][A-Za-z0-9_]*|dismissedVersion)$/,
-    reason: '更新检查器内部节流时间戳与版本忽略态（用户更新偏好统一归属 /general/*）',
+    pattern: /^\/update\/(?:last[A-Z][A-Za-z0-9_]*|dismissedVersion|rolloutSeed)$/,
+    reason: '更新检查器内部节流时间戳、版本忽略态与纯本地灰度随机种子（用户更新偏好统一归属 /general/*）',
+  },
+  {
+    pattern: /^\/engagement\/(?:starPrompt[A-Z][A-Za-z0-9_]*|activeDays|lastActiveDay|coreActionCount)$/,
+    reason: '纯本地 GitHub Star 克制引导状态机与离线陪伴里程碑计数（零上传、非设置中心配置域）',
   },
 ];
 

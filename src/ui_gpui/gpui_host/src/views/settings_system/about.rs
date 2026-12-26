@@ -179,6 +179,20 @@ impl SettingsAppView {
         let is_up_to_date = upd_status_raw.eq_ignore_ascii_case("upToDate") && !is_dismissed;
         let is_unavailable = upd_status_raw.eq_ignore_ascii_case("unavailable");
 
+        let current_is_prerelease =
+            update_channel::is_current_runtime_prerelease(&self.update_state, &self.system_info);
+        let latest_is_prerelease = update_channel::is_latest_update_prerelease(&self.update_state);
+        let beta_enabled = update_channel::is_beta_channel_enabled(&self.domains, &self.update_state);
+        let stable_ver_clean = update_channel::resolve_stable_latest_version_clean(&self.update_state);
+        let stable_release_url = update_channel::resolve_stable_release_url(&self.update_state);
+        let pre_upgrade_backup_dir = self
+            .update_state
+            .get("preUpgradeBackupDir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+
         let upd_error_zh = format_update_error_message_with_detail(upd_error_raw, upd_verify_detail);
 
         let show_upd_strip = is_ready
@@ -375,13 +389,28 @@ impl SettingsAppView {
                                                     .child("Tools3000"),
                                             )
                                             .child(
-                                                div()
-                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .tabular_nums()
-                                                    .text_color(pal.text_secondary)
-                                                    .text_start_dir()
-                                                    .child(meta_subtitle),
+                                                h_dir()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .items_center()
+                                                    .flex_wrap()
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .tabular_nums()
+                                                            .text_color(pal.text_secondary)
+                                                            .text_start_dir()
+                                                            .child(meta_subtitle),
+                                                    )
+                                                    .when(current_is_prerelease, |row| {
+                                                        row.child(beta_capsule_badge(
+                                                            "about-current-beta-badge",
+                                                            pal,
+                                                            Some(i18n::tr_zh("当前正在运行测试版构建")),
+                                                        ))
+                                                    }),
                                             )
                                             .child(
                                                 div()
@@ -434,6 +463,9 @@ impl SettingsAppView {
                                                     .gap(px(7.0))
                                                     .items_center()
                                                     .child(lucide_svg("download", 14.0).text_color(pal.accent_text))
+                                                    .when(latest_is_prerelease, |row| {
+                                                        row.child(beta_capsule_badge("about-dl-beta-badge", pal, None))
+                                                    })
                                                     .child(
                                                         div()
                                                             .flex_1()
@@ -503,7 +535,10 @@ impl SettingsAppView {
                                             "check-circle-2",
                                             pal.success,
                                             pal.text_secondary,
-                                            i18n::tr_zh_fmt_str("新版本 v{{latest_ver}} 已下载并通过签名与 SHA-256 验真，点击「立即重启安装」无缝就地升级。", &[("latest_ver", &latest_ver_clean)]),
+                                            update_channel::format_ready_update_strip_message(
+                                                &latest_ver_clean,
+                                                latest_is_prerelease,
+                                            ),
                                         )
                                     } else if is_dismissed {
                                         let txt = if dismissed_ver.is_empty() {
@@ -517,7 +552,10 @@ impl SettingsAppView {
                                             "sparkles",
                                             pal.accent_text,
                                             pal.text_secondary,
-                                            i18n::tr_zh_fmt_str("检测到官方新版本 v{{latest_ver}}，安装包支持自动校验与零数据丢失就地升级。", &[("latest_ver", &latest_ver_clean)]),
+                                            update_channel::format_available_update_strip_message(
+                                                &latest_ver_clean,
+                                                latest_is_prerelease,
+                                            ),
                                         )
                                     } else if is_checking {
                                         (
@@ -531,7 +569,11 @@ impl SettingsAppView {
                                             "check-circle-2",
                                             pal.success,
                                             pal.text_secondary,
-                                            i18n::tr_zh_fmt_str("当前运行的 v{{app_ver}} 已是最新正式版本。", &[("app_ver", &app_ver)]),
+                                            update_channel::format_up_to_date_strip_message(
+                                                &app_ver,
+                                                current_is_prerelease,
+                                                beta_enabled,
+                                            ),
                                         )
                                     } else {
                                         (
@@ -541,6 +583,8 @@ impl SettingsAppView {
                                             i18n::tr_zh_str("当前构建或离线环境未启用自动更新，可随时前往 GitHub Releases 获取最新版。"),
                                         )
                                     };
+                                    let show_update_beta_badge =
+                                        latest_is_prerelease && (is_available || is_ready);
 
                                     col.child(
                                         h_dir()
@@ -556,7 +600,21 @@ impl SettingsAppView {
                                                     .min_w(px(200.0))
                                                     .gap(px(7.5))
                                                     .items_center()
-                                                    .child(lucide_svg(ic_name, 14.0).text_color(ic_col))
+                                                    .child(if show_update_beta_badge {
+                                                        lucide_flask_conical_icon(14.0, pal.warning)
+                                                            .into_any_element()
+                                                    } else {
+                                                        lucide_svg(ic_name, 14.0)
+                                                            .text_color(ic_col)
+                                                            .into_any_element()
+                                                    })
+                                                    .when(show_update_beta_badge, |row| {
+                                                        row.child(beta_capsule_badge(
+                                                            "about-update-beta-badge",
+                                                            pal,
+                                                            None,
+                                                        ))
+                                                    })
                                                     .child(
                                                         div()
                                                             .flex_1()
@@ -699,6 +757,134 @@ impl SettingsAppView {
                                 }),
                         )
                     })
+                    // Beta 运行中安全退路条带（决策 4A：仅当前运行预发布/测试版时展示）
+                    .when(current_is_prerelease, |card| {
+                        let stable_url_btn = stable_release_url.clone();
+                        let dl_stable_lbl =
+                            update_channel::format_download_stable_button_label(&stable_ver_clean);
+                        let backup_tip = if pre_upgrade_backup_dir.is_empty() {
+                            None
+                        } else {
+                            Some(SharedString::from(pre_upgrade_backup_dir.clone()))
+                        };
+                        let open_backup_btn = std_button(
+                            "about-open-pre-upgrade-backup",
+                            i18n::tr_zh_str("打开自动备份目录"),
+                            BTN_H_COMPACT,
+                        )
+                        .outline()
+                        .icon(t3k_btn_icon("folder-open"))
+                        .when_some(backup_tip, |btn, tip| btn.tooltip(tip))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.invoke_host_action(
+                                "app.openPreUpgradeBackupDir",
+                                json!({}),
+                                i18n::tr_zh_str("已打开升级前自动备份目录"),
+                                cx,
+                            );
+                        }));
+                        card.child(
+                            h_dir()
+                                .w_full()
+                                .min_w_0()
+                                .px(px(18.0))
+                                .py(px(11.0))
+                                .bg(hex_alpha(0xF59E0B, if pal.dark { 0x14 } else { 0x0B }))
+                                .border_t_1()
+                                .border_color(pal.divider)
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(10.0))
+                                .child(
+                                    h_dir()
+                                        .flex_1()
+                                        .min_w(px(220.0))
+                                        .gap(px(8.5))
+                                        .items_center()
+                                        .child(lucide_flask_conical_icon(15.0, pal.warning))
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .items_start_dir()
+                                                .gap(px(1.5))
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .whitespace_normal()
+                                                        .text_size(crate::typography::fpx(
+                                                            crate::typography::TYPE_CAPTION,
+                                                        ))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.text_primary)
+                                                        .text_start_dir()
+                                                        .child(i18n::tr_zh_str(
+                                                            "当前正在运行测试版，遇到严重问题可随时退回稳定版",
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .whitespace_normal()
+                                                        .text_size(crate::typography::fpx(
+                                                            crate::typography::TYPE_CAPTION,
+                                                        ))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_muted)
+                                                        .text_start_dir()
+                                                        .child(i18n::tr_zh_str(
+                                                            "升级前的配置、剪贴板与待办数据已自动冷备，可随时定位备份目录或下载最新稳定版回退。",
+                                                        )),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    h_dir()
+                                        .flex_shrink_0()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(open_backup_btn)
+                                        .child(
+                                            std_button(
+                                                "about-download-stable",
+                                                dl_stable_lbl,
+                                                BTN_H_COMPACT,
+                                            )
+                                            .outline()
+                                            .icon(t3k_btn_icon("download"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "system.openUrl",
+                                                    json!({ "url": stable_url_btn }),
+                                                    i18n::tr_zh_str("已在浏览器打开最新稳定版下载页"),
+                                                    cx,
+                                                );
+                                            })),
+                                        ),
+                                ),
+                        )
+                    })
+                    // 更新通道选择器（稳定版 / 测试版分段切换 + 3 点二次确认卡）
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(18.0))
+                            .py(px(12.0))
+                            .border_t_1()
+                            .border_color(pal.divider)
+                            .child(self.render_update_channel_selector_block(
+                                "about-upd-ch",
+                                update_channel::FLAG_ABOUT_CONFIRM_BETA_OPT_IN,
+                                "about",
+                                pal,
+                                cx,
+                            )),
+                    )
                     // 底栏轻操作条：4 枚清爽幽灵按钮 + 右侧低调极简双架构胶囊
                     .child(
                         h_dir()
@@ -734,6 +920,18 @@ impl SettingsAppView {
                                                 this.active_modal = Some(ActiveModal::Feedback);
                                                 cx.notify();
                                             })),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "about-lnk-star",
+                                            i18n::tr_zh_str("在 GitHub 点亮 Star"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .ghost()
+                                        .icon(t3k_btn_icon("star"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.handle_star_prompt_action("star", true, cx);
+                                        })),
                                     )
                                     .child(
                                         std_button(

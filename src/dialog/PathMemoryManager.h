@@ -123,7 +123,7 @@ private:
     bool m_autoSwitch{true};
     bool m_ribbonEnabled{true};
     bool m_inlineSearchEnabled{true};
-    bool m_directTypeInDialog{true};
+    bool m_directTypeInDialog{false};
     bool m_directTypeInExplorer{false};
     bool m_includeSystemRecent{true};
     std::string m_ribbonPosition{"top-right"};

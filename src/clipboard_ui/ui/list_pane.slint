@@ -107,7 +107,7 @@ export component ClipListCard inherits Rectangle {
     callback checkbox-clicked(int);
     callback card-drag-start(int) -> bool;
     callback card-context-menu(int, length, length);
-    callback card-inline-action(int, string); // "copy" | "pinImage" | "pin" | "delete"
+    callback card-inline-action(int, string); // "copy" | "reannotate" | "pinItem" | "pin" | "delete"
     callback card-hover-changed(int, bool, length);
     callback hover-tooltip(string, length, length);
     callback pin-drag-start(int, length);
@@ -127,6 +127,7 @@ export component ClipListCard inherits Rectangle {
     card-box := Rectangle {
         property <bool> inline-btn-hovered: inline-bar-ta.has-hover
             || act-copy-ta.has-hover
+            || act-reannotate-ta.has-hover
             || act-pin-img-ta.has-hover
             || act-pin-ta.has-hover
             || act-del-ta.has-hover
@@ -456,7 +457,7 @@ export component ClipListCard inherits Rectangle {
                             alignment: center;
                             VectorIcon {
                                 y: (parent.height - self.height) / 2;
-                                icon-source: LucideIcons.pencil;
+                                icon-source: LucideIcons.file-pen-line;
                                 icon-size: round(10.0 * ThemeTokens.ui-scale) * 1px;
                                 icon-color: ThemeTokens.accent;
                             }
@@ -1246,9 +1247,10 @@ export component ClipListCard inherits Rectangle {
 
         // 行内快捷操作浮条（悬停或选中且非多选模式显示；置于 card-ta 上层严格吃掉点击事件绝不误触发粘贴/拖放）
         // 空间不变性锚定布局（全 3 档密度统一、LTR/RTL 完整镜像、0 隐形占位间隙）：
-        //   LTR 常规态向左展开：[删除] | 1px 分隔线 | [仅复制] [贴图?] [置顶/取消置顶 — 最右锚点与静态蓝图钉 0px 对齐]
-        //   RTL 常规态向右展开：[置顶/取消置顶 — 最左锚点与静态蓝图钉 0px 对齐] [贴图?] [仅复制] | 1px 分隔线 | [删除]
+        //   LTR 常规态向左展开：[删除] | 1px 分隔线 | [仅复制] [重新标注?] [贴图?] [置顶/取消置顶 — 最右锚点与静态蓝图钉 0px 对齐]
+        //   RTL 常规态向右展开：[置顶/取消置顶 — 最左锚点与静态蓝图钉 0px 对齐] [贴图?] [重新标注?] [仅复制] | 1px 分隔线 | [删除]
         inline-actions-bar := Rectangle {
+            property <bool> can-reannotate: !root.trash-mode && !root.is-compact && root.item.kind == "image";
             property <bool> can-pin-screen: !root.trash-mode && (root.item.kind == "image"
                 || root.item.kind == "text"
                 || root.item.kind == "color");
@@ -1259,6 +1261,7 @@ export component ClipListCard inherits Rectangle {
             property <length> gap: card-box.inline-btn-gap;
             property <length> sep-w: card-box.inline-sep-w;
             property <length> normal-content-w: self.btn-w + self.sep-w + self.btn-w
+                + (self.can-reannotate ? (self.gap + self.btn-w) : 0px)
                 + (self.can-pin-screen ? (self.gap + self.btn-w) : 0px)
                 + self.gap + self.btn-w;
             property <length> trash-content-w: self.trash-btn-w + self.gap + self.trash-btn-w;
@@ -1419,7 +1422,9 @@ export component ClipListCard inherits Rectangle {
             Rectangle {
                 visible: !root.trash-mode;
                 x: ThemeTokens.is-rtl
-                    ? (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.gap + (inline-actions-bar.can-pin-screen ? (inline-actions-bar.btn-w + inline-actions-bar.gap) : 0px))
+                    ? (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.gap
+                        + (inline-actions-bar.can-pin-screen ? (inline-actions-bar.btn-w + inline-actions-bar.gap) : 0px)
+                        + (inline-actions-bar.can-reannotate ? (inline-actions-bar.btn-w + inline-actions-bar.gap) : 0px))
                     : (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.sep-w);
                 y: (parent.height - self.height) / 2;
                 width: !root.trash-mode ? inline-actions-bar.btn-w : 0px;
@@ -1451,12 +1456,50 @@ export component ClipListCard inherits Rectangle {
                 }
             }
 
+            // 常规动作 2.5：重新标注（图片条目 + 舒适/标准密度显示；极窄紧凑单行优雅隐藏回退至右键菜单）
+            Rectangle {
+                visible: inline-actions-bar.can-reannotate;
+                x: ThemeTokens.is-rtl
+                    ? (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.gap
+                        + (inline-actions-bar.can-pin-screen ? (inline-actions-bar.btn-w + inline-actions-bar.gap) : 0px))
+                    : (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.sep-w + inline-actions-bar.btn-w + inline-actions-bar.gap);
+                y: (parent.height - self.height) / 2;
+                width: inline-actions-bar.can-reannotate ? inline-actions-bar.btn-w : 0px;
+                height: inline-actions-bar.btn-h;
+                clip: true;
+                border-radius: 5px;
+                background: act-reannotate-ta.has-hover ? ThemeTokens.accent-soft-bg : transparent;
+                VectorIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    icon-source: LucideIcons.pencil;
+                    icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
+                    icon-color: act-reannotate-ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-secondary;
+                }
+                act-reannotate-ta := TouchArea {
+                    enabled: card-box.show-inline-actions && inline-actions-bar.can-reannotate;
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        root.hover-tooltip(
+                            self.has-hover ? I18nStrings.action-reannotate : "",
+                            self.absolute-position.x + self.width / 2,
+                            self.absolute-position.y + self.height + 6px
+                        );
+                    }
+                    clicked => {
+                        root.hover-tooltip("", 0px, 0px);
+                        root.card-inline-action(root.item.index, "reannotate");
+                    }
+                }
+            }
+
             // 常规动作 3：贴图到桌面（图片 / 文本 / 色值全类型支持）
             Rectangle {
                 visible: inline-actions-bar.can-pin-screen;
                 x: ThemeTokens.is-rtl
                     ? (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.gap)
-                    : (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.sep-w + inline-actions-bar.btn-w + inline-actions-bar.gap);
+                    : (inline-actions-bar.pad-x + inline-actions-bar.btn-w + inline-actions-bar.sep-w + inline-actions-bar.btn-w + inline-actions-bar.gap
+                        + (inline-actions-bar.can-reannotate ? (inline-actions-bar.btn-w + inline-actions-bar.gap) : 0px));
                 y: (parent.height - self.height) / 2;
                 width: inline-actions-bar.can-pin-screen ? inline-actions-bar.btn-w : 0px;
                 height: inline-actions-bar.btn-h;

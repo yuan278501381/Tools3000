@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <cwctype>
 #include <functional>
@@ -23,9 +24,45 @@ inline bool isCloudPlaceholderAttributes(uint32_t attrs) noexcept {
     return (attrs & kCloudPlaceholderFileAttributes) != 0;
 }
 
-// 快慢双车道判定 SSOT：重型二进制/压缩/COM IFilter 文档走 Heavy-Lane 独立配额，
-// 防止少数大 PDF/DOCX/XLSX/DOC 堵死全部工作线程而拖垮纯文本/代码/SQL 的毫秒级扫描。
-inline bool isHeavyContentExtension(std::wstring_view rawExt) noexcept {
+// ── 扩展名分类单一事实源（SSOT）───────────────────────────────────────────────
+// 所有交由 WindowsIFilterExtractor 处理的扩展名均在此唯一登记；
+// `isHighRiskComIFilterExtension` 与 `isHeavyContentExtension` 由下方真值表组合推导，
+// 结构性保证任何 COM IFilter 扩展名绝不会漏出 HeavyFormatBulkhead 舱壁与慢车道保护。
+// 注：`.eml` 已解绑 COM IFilter，统一由纯内存安全的 `PlainTextExtractor` 处理。
+inline constexpr std::array<std::wstring_view, 15> kWindowsIFilterExtensions = {
+    L"doc", L"dot",
+    L"xls", L"xlt",
+    L"ppt", L"pot",
+    L"wps", L"wpt",
+    L"et",  L"ett",
+    L"dps", L"dpt",
+    L"msg", L"chm", L"one"
+};
+
+// 额外归入高危重型调度档位的二进制/富文本老文档扩展名（由纯内存或特殊解码器承接，但按重型调度保护快车道）
+inline constexpr std::array<std::wstring_view, 2> kExtraHighRiskHeavyExtensions = {
+    L"xlsb", L"rtf"
+};
+
+// 纯内存 ZipXml 流式可高频取消的现代文档扩展名真值表
+inline constexpr std::array<std::wstring_view, 14> kPureMemoryZipXmlExtensions = {
+    L"docx", L"docm", L"dotx",
+    L"xlsx", L"xlsm", L"xltx",
+    L"pptx", L"pptm", L"potx",
+    L"odt",  L"ods",  L"odp",
+    L"epub", L"xmind"
+};
+
+// 其余重型二进制/矢量/版式文档扩展名真值表
+inline constexpr std::array<std::wstring_view, 8> kOtherHeavyContentExtensions = {
+    L"pdf", L"ofd", L"xps",
+    L"psd", L"psb", L"ai", L"dxf", L"cdr"
+};
+
+template <size_t N>
+[[nodiscard]] inline bool matchesLowerAsciiExtensionTable(
+    std::wstring_view rawExt,
+    const std::array<std::wstring_view, N>& table) noexcept {
     while (!rawExt.empty() && rawExt.front() == L'.') {
         rawExt.remove_prefix(1);
     }
@@ -37,14 +74,34 @@ inline bool isHeavyContentExtension(std::wstring_view rawExt) noexcept {
         buf[i] = ch;
     }
     const std::wstring_view ext(buf, rawExt.size());
-    return ext == L"pdf" ||
-           ext == L"doc" || ext == L"dot" || ext == L"docx" || ext == L"docm" || ext == L"dotx" ||
-           ext == L"xls" || ext == L"xlt" || ext == L"xlsx" || ext == L"xlsm" || ext == L"xlsb" || ext == L"xltx" ||
-           ext == L"ppt" || ext == L"pot" || ext == L"pptx" || ext == L"pptm" || ext == L"potx" ||
-           ext == L"wps" || ext == L"wpt" || ext == L"et" || ext == L"ett" || ext == L"dps" || ext == L"dpt" ||
-           ext == L"odt" || ext == L"ods" || ext == L"odp" || ext == L"rtf" || ext == L"epub" ||
-           ext == L"msg" || ext == L"chm" || ext == L"one" || ext == L"ofd" || ext == L"xps" ||
-           ext == L"psd" || ext == L"psb" || ext == L"ai" || ext == L"dxf";
+    for (const std::wstring_view candidate : table) {
+        if (ext == candidate) return true;
+    }
+    return false;
+}
+
+/// 判定是否为 WindowsIFilterExtractor 直接承接的扩展名（唯一事实源）
+[[nodiscard]] inline bool isWindowsIFilterExtension(std::wstring_view rawExt) noexcept {
+    return matchesLowerAsciiExtensionTable(rawExt, kWindowsIFilterExtensions);
+}
+
+/// 判定是否为高风险 COM IFilter / 旧版二进制 OLE2 / 易长尾阻塞格式（严格超集于 kWindowsIFilterExtensions）
+[[nodiscard]] inline bool isHighRiskComIFilterExtension(std::wstring_view rawExt) noexcept {
+    return isWindowsIFilterExtension(rawExt) ||
+           matchesLowerAsciiExtensionTable(rawExt, kExtraHighRiskHeavyExtensions);
+}
+
+/// 判定是否为纯内存 ZipXml 可流式高频取消的现代文档扩展名
+[[nodiscard]] inline bool isPureMemoryZipXmlExtension(std::wstring_view rawExt) noexcept {
+    return matchesLowerAsciiExtensionTable(rawExt, kPureMemoryZipXmlExtensions);
+}
+
+// 快慢双车道判定 SSOT：重型二进制/压缩/COM IFilter 文档走 Heavy-Lane 独立配额，
+// 防止少数大 PDF/DOCX/XLSX/DOC 堵死全部工作线程而拖垮纯文本/代码/SQL 的毫秒级扫描。
+[[nodiscard]] inline bool isHeavyContentExtension(std::wstring_view rawExt) noexcept {
+    return isHighRiskComIFilterExtension(rawExt) ||
+           isPureMemoryZipXmlExtension(rawExt) ||
+           matchesLowerAsciiExtensionTable(rawExt, kOtherHeavyContentExtensions);
 }
 
 struct TransparentWStringHash {

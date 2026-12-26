@@ -1,15 +1,25 @@
 /**
- * check-native-i18n.js — C++ 原生界面全语种词典完整度、纯净度与占位符防线门禁
+ * check-native-i18n.mjs — C++ 原生界面全语种词典完整度、真值防毒害与裸三元拦截门禁
  *
  * 从 i18n/languages.manifest.json 动态读取全部原生词典清单与 forbidHanScript 规则，
- * 扫描全库 src/ 中所有 trW / trWCstr / trWCstrFor / trUtf8 / trUtf8Cstr / trUtf8CstrFor / trFmtW / trFmtUtf8
- * 调用与静态双语数组表，强制校验全部非中英原生词典 100% 键位覆盖、占位符对齐、零汉字污染与零 Emoji。
+ * 与 scripts/sync-native-zh-cn-catalog.mjs 共享同一套 C++ 词条提取器，强制执行三大门禁：
+ *   1. 14 套海外/繁体原生词典 100% 键位覆盖、占位符对齐、零汉字污染与零 Emoji；
+ *   2. [门禁 A] 官方简体中文真值词典 resources/locales/native/zh-CN.json 100% 完整度、
+ *      严格对齐源码简体中文真值与 0 英文原键毒害防线（根治 GitHub Issue #534）；
+ *   3. [门禁 B] 拦截 C++ UI 生产代码中绕过 trW* 的裸中英三元表达式 `? L"中文" : L"English"`
+ *      （历史存量采用精确文件级只降不升棘轮，CaptureToolbarCustomizer.cpp 与所有新文件严格 0 容忍）。
+ *
  * 支持传入 --existing-only 在新增语种翻译未生成前仅校验磁盘已有词典。
  */
 
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  buildCanonicalZhCnCatalog,
+  collectRequiredNativePairs,
+  walkCppFiles,
+} from '../sync-native-zh-cn-catalog.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,126 +52,134 @@ const TARGET_CATALOGS = manifestLanguages
   }));
 
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u;
-const HAN_RE = /[\u4e00-\u9fa5]/;
+const HAN_RE = /[\u4e00-\u9fff]/;
+const ASCII_ALPHA_RE = /[A-Za-z]/;
+const NON_ASCII_RE = /[^\x00-\x7F]/;
+const LOG_MACRO_RE = /\bLOG_(?:TRACE|DEBUG|INFO|WARN|ERROR|CRITICAL)\s*\(/;
 
-function walk(dir, out = []) {
-  for (const name of fs.readdirSync(dir)) {
-    const full = path.join(dir, name);
-    const st = fs.statSync(full);
-    if (st.isDirectory()) walk(full, out);
-    else if (full.endsWith('.cpp') || full.endsWith('.h')) out.push(full);
-  }
-  return out;
-}
+/**
+ * 门禁 B 精确文件级只降不升棘轮（历史存量上限；未列文件与已清零文件严格上限为 0）。
+ * 任何新代码严禁再使用裸 `isZh ? L"..." : L"..."` 绕过 `core::trW*` / `core::trWCstrFor`。
+ */
+const BARE_BILINGUAL_TERNARY_RATCHET = Object.freeze({
+  'src/capture/CaptureBindingPopup.cpp': 10,
+  'src/capture/CaptureBindings.cpp': 7,
+  'src/capture/CaptureRendererSizeHud.cpp': 4,
+  'src/capture/CaptureRendererToolbar.cpp': 19,
+  'src/capture/CaptureSelectionGeometry.h': 1,
+  'src/capture/CaptureShortcutPolicy.h': 3,
+  'src/capture/CaptureToolbarCustomizer.cpp': 0,
+  'src/capture/CaptureToolbarLayout.cpp': 70,
+  'src/capture/NumberBadgeFormatter.h': 4,
+  'src/capture/OcrPresentationCoordinator.h': 1,
+  'src/capture/PinWindowTranslate.cpp': 2,
+  'src/capture/PluginEntry.cpp': 4,
+  'src/capture/RecordingIndicator.cpp': 1,
+  'src/capture/ScreenCapture.cpp': 3,
+  'src/capture/StudioPreviewWindow.cpp': 2,
+  'src/capture/TransientResultOverlay.cpp': 23,
+  'src/core/utils/ScreenWindowPicker.cpp': 2,
+  'src/main.cpp': 2,
+  'src/ocr/OcrEngine.cpp': 3,
+  'src/ocr/OcrResultWindow.cpp': 21,
+  'src/ocr/OcrResultWindowWorkbench.cpp': 14,
+  'src/ocr/OcrWorkerClient.cpp': 15,
+  'src/ui/InPlaceTextReplacer.cpp': 13,
+  'src/ui/QuickTranslatePopupWindow.cpp': 9,
+  'src/ui/QuickTranslateZhConvertHelper.cpp': 5,
+});
 
-function unescapeCpp(s) {
+function stripCppCommentsPreserveLines(code) {
   let out = '';
-  for (let i = 0; i < s.length; i++) {
-    if (s[i] === '\\' && i + 1 < s.length) {
-      const nxt = s[i + 1];
-      if (nxt === 'n') { out += '\n'; i++; }
-      else if (nxt === 'r') { out += '\r'; i++; }
-      else if (nxt === 't') { out += '\t'; i++; }
-      else if (nxt === '"') { out += '"'; i++; }
-      else if (nxt === '\\') { out += '\\'; i++; }
-      else if (nxt === 'u' && i + 5 < s.length) {
-        out += String.fromCharCode(parseInt(s.slice(i + 2, i + 6), 16));
-        i += 5;
-      } else {
-        out += s.slice(i, i + 2);
-        i++;
+  let i = 0;
+  const n = code.length;
+  let inStr = false;
+  let inChar = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  while (i < n) {
+    const c = code[i];
+    const nxt = code[i + 1];
+    if (inLineComment) {
+      if (c === '\n') {
+        inLineComment = false;
+        out += '\n';
       }
-    } else {
-      out += s[i];
+      i++;
+      continue;
     }
+    if (inBlockComment) {
+      if (c === '*' && nxt === '/') {
+        inBlockComment = false;
+        i += 2;
+        continue;
+      }
+      if (c === '\n') out += '\n';
+      i++;
+      continue;
+    }
+    if (inStr) {
+      out += c;
+      if (c === '\\' && i + 1 < n) {
+        out += nxt;
+        i += 2;
+        continue;
+      }
+      if (c === '"') inStr = false;
+      i++;
+      continue;
+    }
+    if (inChar) {
+      out += c;
+      if (c === '\\' && i + 1 < n) {
+        out += nxt;
+        i += 2;
+        continue;
+      }
+      if (c === "'") inChar = false;
+      i++;
+      continue;
+    }
+    if (c === '/' && nxt === '/') {
+      inLineComment = true;
+      i += 2;
+      continue;
+    }
+    if (c === '/' && nxt === '*') {
+      inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    if (c === '"') {
+      inStr = true;
+      out += c;
+      i++;
+      continue;
+    }
+    if (c === "'") {
+      inChar = true;
+      out += c;
+      i++;
+      continue;
+    }
+    out += c;
+    i++;
   }
   return out;
 }
 
-function collectRequiredPairs() {
-  const pairs = new Map(); // `${zh}\0${en}` -> [zh, en]
-  const addPair = (zh, en) => {
-    if (!en) return;
-    pairs.set(`${zh}\0${en}`, [zh, en]);
-  };
-
-  const reW = /tr(?:W|WCstr|WCstrFor|FmtW)\s*\((?:[^,()]+,\s*)?L"((?:[^"\\]|\\.)*)"\s*,\s*L"((?:[^"\\]|\\.)*)"/g;
-  const reN = /tr(?:Utf8|Utf8Cstr|Utf8CstrFor|FmtUtf8)\s*\((?:[^,()]+,\s*)?"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"/g;
-
-  for (const file of walk(srcDir)) {
-    if (path.basename(file).startsWith('UiI18n.')) continue;
-    const txt = fs.readFileSync(file, 'utf8');
-    let m;
-    while ((m = reW.exec(txt)) !== null) addPair(unescapeCpp(m[1]), unescapeCpp(m[2]));
-    while ((m = reN.exec(txt)) !== null) addPair(unescapeCpp(m[1]), unescapeCpp(m[2]));
-  }
-
-  const arraySources = [
-    ['src/capture/CaptureDropdownMenu.cpp', 'bgNames', 'bgNamesEn'],
-    ['src/capture/CaptureDropdownMenu.cpp', 'qNames', 'qNamesEn'],
-    ['src/capture/CaptureDropdownMenu.cpp', 'zNamesZh', 'zNamesEn'],
-    ['src/capture/CaptureDropdownMenu.cpp', 'stNamesZh', 'stNamesEn'],
-    ['src/capture/CaptureInputCommands.cpp', 'ratioNamesZh', 'ratioNamesEn'],
-    ['src/capture/CaptureInputKeyboard.cpp', 'bgNamesZh', 'bgNamesEn'],
-    ['src/capture/StudioPreviewWindow.cpp', 'kZh', 'kEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'maskZh', 'maskEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'modeZh', 'modeEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'tokActZh', 'tokActEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'tokLblZh', 'tokLblEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'posZh', 'posEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'tabShortZh', 'tabShortEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'lblZh', 'lblEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'aspZh', 'aspEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'catZh', 'catEn'],
-  ];
-
-  for (const [rel, aZh, aEn] of arraySources) {
-    const txt = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
-    const zhBlocks = [...txt.matchAll(new RegExp(`\\b${aZh}\\s*\\[[^\\]]*\\]\\s*=\\s*\\{([^}]+)\\}`, 'gs'))];
-    const enBlocks = [...txt.matchAll(new RegExp(`\\b${aEn}\\s*\\[[^\\]]*\\]\\s*=\\s*\\{([^}]+)\\}`, 'gs'))];
-    const count = Math.min(zhBlocks.length, enBlocks.length);
-    for (let i = 0; i < count; i++) {
-      const zs = [...zhBlocks[i][1].matchAll(/L"((?:[^"\\]|\\.)*)"/g)].map(x => unescapeCpp(x[1]));
-      const es = [...enBlocks[i][1].matchAll(/L"((?:[^"\\]|\\.)*)"/g)].map(x => unescapeCpp(x[1]));
-      for (let j = 0; j < Math.min(zs.length, es.length); j++) {
-        addPair(zs[j], es[j]);
-      }
-    }
-  }
-
-  const sbc = fs.readFileSync(path.join(repoRoot, 'src/capture/StudioBackdropCatalog.cpp'), 'utf8');
-  for (const m of sbc.matchAll(/L"((?:[^"\\]|\\.)*)"\s*,\s*L"((?:[^"\\]|\\.)*)"/g)) {
-    const z = unescapeCpp(m[1]);
-    const e = unescapeCpp(m[2]);
-    if (/[\u4e00-\u9fff]/.test(z) && !/[\u4e00-\u9fff]/.test(e)) {
-      addPair(z, e);
-    }
-  }
-
-  const enToZhs = new Map();
-  for (const [z, e] of pairs.values()) {
-    if (!enToZhs.has(e)) enToZhs.set(e, new Set());
-    enToZhs.get(e).add(z);
-  }
-  const conflicts = new Set([...enToZhs.entries()].filter(([, s]) => s.size > 1).map(([e]) => e));
-
-  const required = new Map();
-  for (const [z, e] of pairs.values()) {
-    const key = conflicts.has(e) ? `${z}||${e}` : e;
-    required.set(key, { zh: z, en: e });
-  }
-  return required;
-}
-
-const required = collectRequiredPairs();
+const { required } = collectRequiredNativePairs(repoRoot);
 console.log(
-  `[INFO] [Native i18n Gate] 扫描到 ${required.size} 个 C++ 原生 UI 词条，正在校验 ${TARGET_CATALOGS.length} 套海外/繁体原生词典 (总计 ${manifestLanguages.length} 语种)${existingOnly ? ' [--existing-only]' : ''}...`,
+  `[INFO] [Native i18n Gate] 扫描到 ${required.size} 个 C++ 原生 UI 词条，正在校验 ${TARGET_CATALOGS.length} 套海外/繁体原生词典 + zh-CN 真值词典 + 裸三元拦截门禁 (总计 ${manifestLanguages.length} 语种)${existingOnly ? ' [--existing-only]' : ''}...`,
 );
 
 let hasError = false;
 let checkedCount = 0;
 const skippedCatalogs = [];
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. 既有门禁：14 套海外/繁体原生词典完整度、占位符对齐、零 Emoji 与零非法汉字
+// ─────────────────────────────────────────────────────────────────────────────
 for (const { file, forbidHanScript } of TARGET_CATALOGS) {
   const fullPath = path.join(nativeDir, file);
   if (!fs.existsSync(fullPath)) {
@@ -224,6 +242,225 @@ for (const { file, forbidHanScript } of TARGET_CATALOGS) {
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 2. 新门禁 A：官方简体中文真值词典 zh-CN.json 完整度 + 源码真值一致 + 0 英文原键毒害
+// ─────────────────────────────────────────────────────────────────────────────
+const zhCnPath = path.join(nativeDir, 'zh-CN.json');
+const zhTwPath = path.join(nativeDir, 'zh-TW.json');
+if (!fs.existsSync(zhCnPath)) {
+  console.error(`[ERROR] [Gate A] 缺失官方简体中文原生真值词典: ${zhCnPath}`);
+  console.error('[INFO] 请运行: node scripts/sync-native-zh-cn-catalog.mjs');
+  hasError = true;
+} else {
+  let zhCnData = null;
+  let zhTwData = null;
+  let expectedZhCn = null;
+  try {
+    zhCnData = JSON.parse(fs.readFileSync(zhCnPath, 'utf8'));
+  } catch (err) {
+    console.error(`[ERROR] [Gate A] zh-CN.json JSON 解析失败:`, err);
+    hasError = true;
+  }
+  try {
+    if (fs.existsSync(zhTwPath)) {
+      zhTwData = JSON.parse(fs.readFileSync(zhTwPath, 'utf8'));
+    }
+  } catch (err) {
+    console.error(`[ERROR] [Gate A] zh-TW.json 参考解析失败:`, err);
+    hasError = true;
+  }
+  try {
+    expectedZhCn = buildCanonicalZhCnCatalog(repoRoot).catalog;
+  } catch (err) {
+    console.error(`[ERROR] [Gate A] 源码 SSOT 推导 zh-CN 失败: ${err.message}`);
+    hasError = true;
+  }
+
+  if (zhCnData && expectedZhCn) {
+    let missingRequired = 0;
+    let mismatchRequired = 0;
+    let poisonedIdentity = 0;
+    let syncDrift = 0;
+    let zhCnEmoji = 0;
+    let zhCnPlaceholderMismatch = 0;
+
+    // A1. 全部源码活跃词条 100% 存在且严格等于源码简体中文真值 zh
+    for (const [key, { zh, en }] of required.entries()) {
+      const val = zhCnData[key];
+      if (typeof val !== 'string' || !val.trim()) {
+        if (missingRequired < 10) {
+          console.error(`[ERROR] [Gate A] zh-CN.json 缺失源码词条: ${JSON.stringify(key)}`);
+        }
+        missingRequired++;
+        hasError = true;
+        continue;
+      }
+      if (val !== zh) {
+        if (mismatchRequired < 10) {
+          console.error(
+            `[ERROR] [Gate A] zh-CN.json 偏离源码简体中文真值: [${key}] 实际=${JSON.stringify(val)}, 源码=${JSON.stringify(zh)}`,
+          );
+        }
+        mismatchRequired++;
+        hasError = true;
+      }
+      const enPh = (en.match(/\{\d+\}/g) || []).sort().join(',');
+      const valPh = (val.match(/\{\d+\}/g) || []).sort().join(',');
+      if (enPh !== valPh) {
+        if (zhCnPlaceholderMismatch < 10) {
+          console.error(`[ERROR] [Gate A] zh-CN.json 占位符不匹配: [${key}] en="${en}" val="${val}"`);
+        }
+        zhCnPlaceholderMismatch++;
+        hasError = true;
+      }
+    }
+
+    // A2. 校验与 SSOT 推导真值表及 zh-TW.json 键集 100% 同步、0 英文原键毒害与 0 Emoji
+    const expectedKeys = new Set(Object.keys(expectedZhCn));
+    const actualKeys = new Set(Object.keys(zhCnData));
+    for (const key of expectedKeys) {
+      if (!actualKeys.has(key)) {
+        if (syncDrift < 10) {
+          console.error(`[ERROR] [Gate A] zh-CN.json 缺少同步键: ${JSON.stringify(key)}`);
+        }
+        syncDrift++;
+        hasError = true;
+      } else if (zhCnData[key] !== expectedZhCn[key]) {
+        if (syncDrift < 10) {
+          console.error(
+            `[ERROR] [Gate A] zh-CN.json 词条未与 sync 脚本同步: [${key}] 实际=${JSON.stringify(zhCnData[key])}, 期望=${JSON.stringify(expectedZhCn[key])}`,
+          );
+        }
+        syncDrift++;
+        hasError = true;
+      }
+    }
+    for (const key of actualKeys) {
+      if (!expectedKeys.has(key)) {
+        if (syncDrift < 10) {
+          console.error(`[ERROR] [Gate A] zh-CN.json 存在孤儿冗余键: ${JSON.stringify(key)}`);
+        }
+        syncDrift++;
+        hasError = true;
+      }
+      const val = zhCnData[key];
+      if (typeof val !== 'string') continue;
+      if (EMOJI_RE.test(val)) {
+        console.error(`[ERROR] [Gate A] zh-CN.json 含违规 Emoji: [${key}] -> ${val}`);
+        zhCnEmoji++;
+        hasError = true;
+      }
+      const sep = key.indexOf('||');
+      const keyEn = sep >= 0 ? key.slice(sep + 2) : key;
+      const isPureAsciiIdentity =
+        (val === key || val === keyEn) && ASCII_ALPHA_RE.test(val) && !NON_ASCII_RE.test(val);
+      if (isPureAsciiIdentity) {
+        const twVal = zhTwData ? zhTwData[key] : undefined;
+        const reqEntry = required.get(key);
+        const shouldBeChinese =
+          (reqEntry && reqEntry.zh !== reqEntry.en) ||
+          (typeof twVal === 'string' && HAN_RE.test(twVal));
+        if (shouldBeChinese) {
+          if (poisonedIdentity < 10) {
+            console.error(
+              `[ERROR] [Gate A] zh-CN.json 检测到英文原键毒化条目: [${key}] -> ${JSON.stringify(val)}`,
+            );
+          }
+          poisonedIdentity++;
+          hasError = true;
+        }
+      }
+    }
+
+    if (
+      missingRequired === 0 &&
+      mismatchRequired === 0 &&
+      poisonedIdentity === 0 &&
+      syncDrift === 0 &&
+      zhCnEmoji === 0 &&
+      zhCnPlaceholderMismatch === 0
+    ) {
+      console.log(
+        `[OK] [Gate A] zh-CN.json: ${actualKeys.size} 条全量通过真值校验（源码活跃 ${required.size} 条 100% 一致，0 英文原键毒害）`,
+      );
+    } else {
+      console.error(
+        `[ERROR] [Gate A] zh-CN.json 校验失败: missing=${missingRequired}, mismatch=${mismatchRequired}, poisonedIdentity=${poisonedIdentity}, syncDrift=${syncDrift}, emoji=${zhCnEmoji}, placeholderMismatch=${zhCnPlaceholderMismatch}`,
+      );
+      console.error('[INFO] 请运行: node scripts/sync-native-zh-cn-catalog.mjs');
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. 新门禁 B：拦截 C++ UI 生产代码中绕过 trW* 的裸中英三元表达式 `? L"..." : L"..."`
+// ─────────────────────────────────────────────────────────────────────────────
+const reBareTernaryW = /\?\s*L"((?:[^"\\]|\\.)*)"\s*:\s*L"((?:[^"\\]|\\.)*)"/g;
+const bareTernaryHits = new Map(); // relPath -> Array<{ line, zh, en }>
+let totalBareTernaries = 0;
+
+for (const file of walkCppFiles(srcDir)) {
+  if (path.basename(file).startsWith('UiI18n.')) continue;
+  const raw = fs.readFileSync(file, 'utf8');
+  const stripped = stripCppCommentsPreserveLines(raw);
+  const lines = stripped.split('\n');
+  let m;
+  reBareTernaryW.lastIndex = 0;
+  while ((m = reBareTernaryW.exec(stripped)) !== null) {
+    const lhs = m[1];
+    const rhs = m[2];
+    const isBilingual =
+      (HAN_RE.test(lhs) && !HAN_RE.test(rhs) && ASCII_ALPHA_RE.test(rhs)) ||
+      (HAN_RE.test(rhs) && !HAN_RE.test(lhs) && ASCII_ALPHA_RE.test(lhs));
+    if (!isBilingual) continue;
+
+    const lineNo = stripped.slice(0, m.index).split('\n').length;
+    const ctxStart = Math.max(0, lineNo - 3);
+    const ctxText = lines.slice(ctxStart, lineNo).join(' ');
+    if (LOG_MACRO_RE.test(ctxText)) continue;
+
+    const rel = path.relative(repoRoot, file).replace(/\\/g, '/');
+    if (!bareTernaryHits.has(rel)) bareTernaryHits.set(rel, []);
+    bareTernaryHits.get(rel).push({ line: lineNo, lhs, rhs });
+    totalBareTernaries++;
+  }
+}
+
+let bareTernaryViolations = 0;
+const tightenableFiles = [];
+
+for (const [rel, hits] of [...bareTernaryHits.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  const maxAllowed = Object.prototype.hasOwnProperty.call(BARE_BILINGUAL_TERNARY_RATCHET, rel)
+    ? BARE_BILINGUAL_TERNARY_RATCHET[rel]
+    : 0;
+  if (hits.length > maxAllowed) {
+    bareTernaryViolations++;
+    hasError = true;
+    console.error(
+      `[ERROR] [Gate B] ${rel} 检测到 ${hits.length} 处绕过 trW* 的裸中英三元表达式（棘轮上限 ${maxAllowed}），请改用 core::trW / core::trWCstrFor:`,
+    );
+    for (const h of hits.slice(0, 10)) {
+      console.error(`        L${h.line}: ? L"${h.lhs}" : L"${h.rhs}"`);
+    }
+  }
+}
+
+for (const [rel, maxAllowed] of Object.entries(BARE_BILINGUAL_TERNARY_RATCHET)) {
+  const actual = bareTernaryHits.has(rel) ? bareTernaryHits.get(rel).length : 0;
+  if (maxAllowed > 0 && actual < maxAllowed) {
+    tightenableFiles.push(`${rel} (${actual}/${maxAllowed})`);
+  }
+}
+
+if (bareTernaryViolations === 0) {
+  console.log(
+    `[OK] [Gate B] 裸中英三元拦截门禁通过（当前存量 ${totalBareTernaries} 处均 <= 精确文件级只降不升棘轮，CaptureToolbarCustomizer.cpp = 0，新代码严格 0 容忍）`,
+  );
+  if (tightenableFiles.length > 0) {
+    console.log(`[INFO] [Gate B] 可进一步收紧棘轮的文件: ${tightenableFiles.join(', ')}`);
+  }
+}
+
 if (skippedCatalogs.length > 0) {
   console.warn(
     `[WARN] [Existing-Only Mode] 跳过尚未生成的原生词典 (${skippedCatalogs.length} 个): [${skippedCatalogs.join(', ')}]`,
@@ -239,5 +476,5 @@ if (hasError) {
   process.exit(1);
 }
 console.log(
-  `[OK] C++ 原生界面 ${manifestLanguages.length} 语种词典门禁全部通过（已校验 ${checkedCount}/${TARGET_CATALOGS.length} 套海外/繁体词典${existingOnly ? '，--existing-only 模式' : ''}）！`,
+  `[OK] C++ 原生界面 ${manifestLanguages.length} 语种词典与双新防线门禁全部通过（已校验 ${checkedCount}/${TARGET_CATALOGS.length} 套海外/繁体词典 + zh-CN 真值词典 + 裸三元拦截${existingOnly ? '，--existing-only 模式' : ''}）！`,
 );

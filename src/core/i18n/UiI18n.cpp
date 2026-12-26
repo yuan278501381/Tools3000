@@ -164,6 +164,7 @@ std::filesystem::path resolveCatalogFilePath(const char* canonicalTag, const std
         const auto p = testDir / filename;
         std::error_code ec;
         if (std::filesystem::is_regular_file(p, ec)) return p;
+        return {};
     }
 
     const auto exeDir = WinUtils::getExeDirectory();
@@ -949,6 +950,19 @@ std::shared_ptr<const NativeCatalog> getOrLoadActiveCustomNativeOverlay(const Ac
     return loaded;
 }
 
+bool isPureAsciiWithLetter(std::string_view sv) noexcept {
+    bool hasAsciiLetter = false;
+    for (unsigned char ch : sv) {
+        if (ch >= 0x80u) {
+            return false;
+        }
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+            hasAsciiLetter = true;
+        }
+    }
+    return hasAsciiLetter;
+}
+
 const TranslatedEntry* lookupEntryInCatalog(const std::shared_ptr<const NativeCatalog>& cat,
                                             std::string_view zhUtf8,
                                             std::string_view enUtf8) {
@@ -961,6 +975,31 @@ const TranslatedEntry* lookupEntryInCatalog(const std::shared_ptr<const NativeCa
     }
     if (const auto it = cat->entries.find(std::string(enUtf8)); it != cat->entries.end()) {
         return &it->second;
+    }
+    return nullptr;
+}
+
+const TranslatedEntry* lookupCustomOverlayEntry(const std::shared_ptr<const NativeCatalog>& overlay,
+                                                UiLanguage targetLang,
+                                                std::string_view zhUtf8,
+                                                std::string_view enUtf8) {
+    if (!overlay || !overlay->loaded) return nullptr;
+    if (!zhUtf8.empty()) {
+        const std::string composite = buildCompositeKey(zhUtf8, enUtf8);
+        if (const auto it = overlay->entries.find(composite); it != overlay->entries.end()) {
+            if (!UiI18n::isUntranslatedIdentityNativeOverlayEntry(
+                    targetLang, composite, it->second.utf8, zhUtf8, enUtf8)) {
+                return &it->second;
+            }
+            return nullptr;
+        }
+    }
+    const std::string enKey(enUtf8);
+    if (const auto it = overlay->entries.find(enKey); it != overlay->entries.end()) {
+        if (!UiI18n::isUntranslatedIdentityNativeOverlayEntry(
+                targetLang, enKey, it->second.utf8, zhUtf8, enUtf8)) {
+            return &it->second;
+        }
     }
     return nullptr;
 }
@@ -1680,6 +1719,32 @@ std::map<std::string, std::string> UiI18n::loadCustomPackNativeEntries(std::stri
     return out;
 }
 
+bool UiI18n::isUntranslatedIdentityNativeOverlayEntry(
+    UiLanguage targetLang,
+    std::string_view key,
+    std::string_view value,
+    std::string_view builtInZh,
+    std::string_view builtInEn) noexcept {
+    if (targetLang == UiLanguage::EnUS || value.empty()) {
+        return false;
+    }
+    if (!isPureAsciiWithLetter(value)) {
+        return false;
+    }
+    const std::size_t sep = key.find("||");
+    const std::string_view keyEn = (sep != std::string_view::npos) ? key.substr(sep + 2) : key;
+    const bool matchesEnglishKey = (value == key) || (value == keyEn) ||
+                                   (!builtInEn.empty() && value == builtInEn);
+    if (!matchesEnglishKey) {
+        return false;
+    }
+    // 中英文原本完全同形的专有名词（如 "MP4 (HEVC)" / "OCR" / "PDF" / "DPI"）不视为英文原键毒化
+    if (!builtInZh.empty() && !builtInEn.empty() && builtInZh == builtInEn) {
+        return false;
+    }
+    return true;
+}
+
 std::map<std::string, std::string> UiI18n::loadNativeEntriesForExport(UiLanguage baseLang) {
     std::map<std::string, std::string> out;
     std::filesystem::path testDir;
@@ -1689,40 +1754,91 @@ std::map<std::string, std::string> UiI18n::loadNativeEntriesForExport(UiLanguage
         testDir = st.testCatalogDir;
     }
 
-    const bool isInlineSource = (baseLang == UiLanguage::EnUS || baseLang == UiLanguage::ZhCN);
-    const char* fileTag = isInlineSource ? "zh-TW" : toCanonicalTag(baseLang);
-    const auto filePath = resolveCatalogFilePath(fileTag, testDir);
-    if (filePath.empty()) {
+    auto loadDirectCatalogJson = [&](const std::filesystem::path& path) -> bool {
+        if (path.empty()) return false;
+        try {
+            std::ifstream ifs(path, std::ios::binary);
+            if (!ifs.is_open()) return false;
+            const auto parsed = nlohmann::json::parse(ifs, nullptr, false, true);
+            if (parsed.is_discarded() || !parsed.is_object()) return false;
+            for (auto it = parsed.begin(); it != parsed.end(); ++it) {
+                if (!it.value().is_string()) continue;
+                const std::string& key = it.key();
+                const std::string& val = it.value().get_ref<const std::string&>();
+                if (!key.empty() && !val.empty()) {
+                    out.emplace(key, val);
+                }
+            }
+            return !out.empty();
+        } catch (...) {
+            out.clear();
+            return false;
+        }
+    };
+
+    // 1. zh-CN 优先直接读取官方简体中文真值原生词典 resources/locales/native/zh-CN.json
+    if (baseLang == UiLanguage::ZhCN) {
+        if (loadDirectCatalogJson(resolveCatalogFilePath("zh-CN", testDir))) {
+            return out;
+        }
+        // 极端缺失 zh-CN.json 时的安全回退：借用 zh-TW.json 键集，但绝不把纯英文原键作为中文覆盖值写出
+        const auto fallbackPath = resolveCatalogFilePath("zh-TW", testDir);
+        if (fallbackPath.empty()) {
+            return out;
+        }
+        try {
+            std::ifstream ifs(fallbackPath, std::ios::binary);
+            if (!ifs.is_open()) return out;
+            const auto parsed = nlohmann::json::parse(ifs, nullptr, false, true);
+            if (parsed.is_discarded() || !parsed.is_object()) return out;
+            for (auto it = parsed.begin(); it != parsed.end(); ++it) {
+                if (!it.value().is_string()) continue;
+                const std::string& key = it.key();
+                if (key.empty()) continue;
+                const std::size_t sep = key.find("||");
+                if (sep != std::string::npos) {
+                    const std::string zhLeft = key.substr(0, sep);
+                    if (!zhLeft.empty()) {
+                        out.emplace(key, zhLeft);
+                    }
+                } else if (!isPureAsciiWithLetter(key)) {
+                    // 仅保留非英文占位键（如纯数字比例 "1:1" 或含汉字原键），彻底杜绝 "Inpaint": "Inpaint" 毒化导出
+                    out.emplace(key, key);
+                }
+            }
+        } catch (...) {
+        }
         return out;
     }
 
-    try {
-        std::ifstream ifs(filePath, std::ios::binary);
-        if (!ifs.is_open()) {
+    // 2. en-US 借用完整标准键集（优先 zh-TW.json，缺失回退 zh-CN.json）还原每条英文真值
+    if (baseLang == UiLanguage::EnUS) {
+        auto keySetPath = resolveCatalogFilePath("zh-TW", testDir);
+        if (keySetPath.empty()) {
+            keySetPath = resolveCatalogFilePath("zh-CN", testDir);
+        }
+        if (keySetPath.empty()) {
             return out;
         }
-        const auto parsed = nlohmann::json::parse(ifs, nullptr, false, true);
-        if (parsed.is_discarded() || !parsed.is_object()) {
-            return out;
-        }
-        for (auto it = parsed.begin(); it != parsed.end(); ++it) {
-            if (!it.value().is_string()) continue;
-            const std::string& key = it.key();
-            if (key.empty()) continue;
-            if (!isInlineSource) {
-                out.emplace(key, it.value().get<std::string>());
-            } else {
+        try {
+            std::ifstream ifs(keySetPath, std::ios::binary);
+            if (!ifs.is_open()) return out;
+            const auto parsed = nlohmann::json::parse(ifs, nullptr, false, true);
+            if (parsed.is_discarded() || !parsed.is_object()) return out;
+            for (auto it = parsed.begin(); it != parsed.end(); ++it) {
+                if (!it.value().is_string()) continue;
+                const std::string& key = it.key();
+                if (key.empty()) continue;
                 const std::size_t sep = key.find("||");
-                if (baseLang == UiLanguage::EnUS) {
-                    out.emplace(key, (sep != std::string::npos) ? key.substr(sep + 2) : key);
-                } else {
-                    // zh-CN：复合键取 || 左侧简体中文；纯英文键保留标准键原文便于翻译者直接编辑并保持占位符 100% 对齐
-                    out.emplace(key, (sep != std::string::npos) ? key.substr(0, sep) : key);
-                }
+                out.emplace(key, (sep != std::string::npos) ? key.substr(sep + 2) : key);
             }
+        } catch (...) {
         }
-    } catch (...) {
+        return out;
     }
+
+    // 3. 其余 14 个官方语种直接读取对应 <tag>.json 原生词典
+    (void)loadDirectCatalogJson(resolveCatalogFilePath(toCanonicalTag(baseLang), testDir));
     return out;
 }
 
@@ -1854,7 +1970,7 @@ std::wstring UiI18n::trW(std::wstring_view zh, std::wstring_view en) {
         const auto overlay = getOrLoadActiveCustomNativeOverlay(snap);
         if (overlay && overlay->loaded) {
             ensureUtf8();
-            if (const auto* hit = lookupEntryInCatalog(overlay, zhUtf8, enUtf8)) {
+            if (const auto* hit = lookupCustomOverlayEntry(overlay, snap.effectiveLang, zhUtf8, enUtf8)) {
                 return hit->wide;
             }
         }
@@ -1913,7 +2029,7 @@ const wchar_t* UiI18n::trWCstr(const wchar_t* zh, const wchar_t* en) noexcept {
             const auto overlay = getOrLoadActiveCustomNativeOverlay(snap);
             if (overlay && overlay->loaded) {
                 ensureUtf8();
-                if (const auto* hit = lookupEntryInCatalog(overlay, zhUtf8, enUtf8)) {
+                if (const auto* hit = lookupCustomOverlayEntry(overlay, snap.effectiveLang, zhUtf8, enUtf8)) {
                     return internWideCstr(hit->wide);
                 }
             }
@@ -1956,7 +2072,7 @@ std::string UiI18n::trUtf8(std::string_view zh, std::string_view en) {
     const auto snap = resolveActiveLanguageSnapshot();
     if (snap.hasCustomPack) {
         const auto overlay = getOrLoadActiveCustomNativeOverlay(snap);
-        if (const auto* hit = lookupEntryInCatalog(overlay, zh, en)) {
+        if (const auto* hit = lookupCustomOverlayEntry(overlay, snap.effectiveLang, zh, en)) {
             return hit->utf8;
         }
     }
@@ -1996,7 +2112,7 @@ const char* UiI18n::trUtf8Cstr(const char* zh, const char* en) noexcept {
         const auto snap = resolveActiveLanguageSnapshot();
         if (snap.hasCustomPack) {
             const auto overlay = getOrLoadActiveCustomNativeOverlay(snap);
-            if (const auto* hit = lookupEntryInCatalog(overlay, safeZh, safeEn)) {
+            if (const auto* hit = lookupCustomOverlayEntry(overlay, snap.effectiveLang, safeZh, safeEn)) {
                 return internUtf8Cstr(hit->utf8);
             }
         }
@@ -2027,7 +2143,7 @@ const wchar_t* UiI18n::trWCstrFor(bool preferZhWhenDefault, const wchar_t* zh, c
             if (overlay && overlay->loaded) {
                 const std::string enUtf8 = WinUtils::wstringToUtf8(safeEn);
                 const std::string zhUtf8 = (*safeZh != L'\0') ? WinUtils::wstringToUtf8(safeZh) : std::string{};
-                if (const auto* hit = lookupEntryInCatalog(overlay, zhUtf8, enUtf8)) {
+                if (const auto* hit = lookupCustomOverlayEntry(overlay, snap.effectiveLang, zhUtf8, enUtf8)) {
                     return internWideCstr(hit->wide);
                 }
             }
@@ -2048,7 +2164,7 @@ const char* UiI18n::trUtf8CstrFor(bool preferZhWhenDefault, const char* zh, cons
         const auto snap = resolveActiveLanguageSnapshot();
         if (snap.hasCustomPack) {
             const auto overlay = getOrLoadActiveCustomNativeOverlay(snap);
-            if (const auto* hit = lookupEntryInCatalog(overlay, safeZh, safeEn)) {
+            if (const auto* hit = lookupCustomOverlayEntry(overlay, snap.effectiveLang, safeZh, safeEn)) {
                 return internUtf8Cstr(hit->utf8);
             }
         }

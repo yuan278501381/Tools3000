@@ -1036,6 +1036,62 @@ bool hasOle2CompoundHeader(const uint8_t* data, size_t size) noexcept {
     return std::memcmp(header, kOle2, sizeof(kOle2)) == 0;
 }
 
+bool isModernOoxmlContainerExtension(std::wstring_view lowerExt) noexcept {
+    return lowerExt == L"docx" || lowerExt == L"dotx" || lowerExt == L"docm" ||
+           lowerExt == L"xlsx" || lowerExt == L"xltx" || lowerExt == L"xlsm" ||
+           lowerExt == L"pptx" || lowerExt == L"potx" || lowerExt == L"pptm";
+}
+
+bool containsUtf16LeAsciiLiteral(const uint8_t* buf, size_t len, std::string_view asciiNeedle) noexcept {
+    if (!buf || asciiNeedle.empty()) return false;
+    const size_t needleBytes = asciiNeedle.size() * 2u;
+    if (len < needleBytes) return false;
+    const size_t maxStart = len - needleBytes;
+    for (size_t i = 0; i <= maxStart; ++i) {
+        if (buf[i] != static_cast<uint8_t>(asciiNeedle[0]) || buf[i + 1] != 0x00u) {
+            continue;
+        }
+        bool matched = true;
+        for (size_t j = 1; j < asciiNeedle.size(); ++j) {
+            if (buf[i + j * 2u] != static_cast<uint8_t>(asciiNeedle[j]) ||
+                buf[i + j * 2u + 1u] != 0x00u) {
+                matched = false;
+                break;
+            }
+        }
+        if (matched) return true;
+    }
+    return false;
+}
+
+// 加密 OOXML（如设密码的 .docx/.xlsx/.pptx）在磁盘上表现为伪装 OLE2 Compound Binary 头，
+// 目录扇区含 UTF-16LE 的 `EncryptedPackage` / `EncryptionInfo` 流名。
+// 此类加密容器无明文可检索，必须在纯内存层直接识别并跳过，严禁送入 COM IFilter。
+bool isEncryptedOle2OoxmlContainer(
+    const uint8_t* data,
+    size_t size,
+    std::wstring_view lowerExt,
+    bool& outInPageError
+) {
+    outInPageError = false;
+    if (!data || size < 64) return false;
+    constexpr size_t kMaxProbeBytes = 1024ULL * 1024ULL;
+    const size_t probeLen = (std::min)(size, kMaxProbeBytes);
+    std::vector<uint8_t> sample(probeLen);
+    if (!safeMappedMemcpyEx(sample.data(), data, probeLen, &outInPageError)) {
+        return false;
+    }
+    const bool hasEncryptedPackage = containsUtf16LeAsciiLiteral(sample.data(), sample.size(), "EncryptedPackage");
+    const bool hasEncryptionInfo = containsUtf16LeAsciiLiteral(sample.data(), sample.size(), "EncryptionInfo");
+    if (hasEncryptedPackage && hasEncryptionInfo) {
+        return true;
+    }
+    if (isModernOoxmlContainerExtension(lowerExt) && (hasEncryptedPackage || hasEncryptionInfo)) {
+        return true;
+    }
+    return false;
+}
+
 struct ZipTargetEntry {
     std::string lowerName;
     uint32_t localHeaderOffset = 0;
@@ -1578,12 +1634,24 @@ bool ZipXmlExtractor::searchContentTerms(
             ext = ContentFormatFilter::normalizeExt(std::wstring_view(filePath).substr(dotPos + 1));
         }
 
-        // Legacy WPS/ET/DPS documents often use OLE2 Compound Binary format instead of ZIP
+        // 伪装 OLE2 头的加密 OOXML 容器无明文可检，直接安全跳过（绝不加载 COM IFilter）；
+        // 真正的旧版 OLE2 格式 WPS/ET/DPS 则走进程外隔离 Worker，失败后降级纯内存二进制扫描。
         if (hasOle2CompoundHeader(pData, mapSize)) {
-            bool hasText = WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
-                hFile, filePath, pData, mapSize, extractedAllText, isCancelled);
-            if (!hasText && !(isCancelled && isCancelled())) {
-                WindowsIFilterExtractor::extractViaBinaryTextScan(pData, mapSize, extractedAllText, isCancelled);
+            bool probeInPageError = false;
+            const bool isEncryptedOoxml = isEncryptedOle2OoxmlContainer(pData, mapSize, ext, probeInPageError);
+            if (probeInPageError) {
+                return false;
+            }
+            if (isEncryptedOoxml || isModernOoxmlContainerExtension(ext)) {
+                // 现代 OOXML (.docx/.xlsx/.pptx 等) 正常文件均为 ZIP (PK 魔数)；
+                // 若磁盘头为 OLE2（典型即加密容器或损坏壳），严禁调 COM IFilter，直接返回空。
+                extractedAllText.clear();
+            } else {
+                bool hasText = WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
+                    hFile, filePath, pData, mapSize, extractedAllText, isCancelled);
+                if (!hasText && !(isCancelled && isCancelled())) {
+                    WindowsIFilterExtractor::extractViaBinaryTextScan(pData, mapSize, extractedAllText, isCancelled);
+                }
             }
         } else {
             // Stream directly from mapped Central Directory + target XML slices without copying 100MB archives

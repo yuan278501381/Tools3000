@@ -4,6 +4,7 @@
 
 #include "tray/TrayIcon.h"
 #include "tray/TrayPlacement.h"
+#include "core/Tools3000Version.h"
 #include "core/logger/Logger.h"
 #include "core/config/ConfigManager.h"
 #include "core/config/TrayClickPolicy.h"
@@ -12,6 +13,7 @@
 #include "core/hotkey/HotkeyManager.h"
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
+#include "core/update/UpdateChecker.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/ThemeUtils.h"
@@ -313,19 +315,34 @@ void TrayIcon::releaseBadgedIconLocked() {
 }
 
 std::wstring TrayIcon::computeResolvedTooltipLocked() const {
+    const char* verPtr = tools3000::core::UpdateChecker::currentVersion();
+    const std::string curVer = (verPtr && verPtr[0] != '\0')
+        ? std::string(verPtr)
+        : std::string(tools3000::version::string());
+    const bool isBetaBuild = tools3000::core::UpdateChecker::isPreReleaseVersion(curVer);
+    const std::wstring betaTitle = isBetaBuild
+        ? (L"Tools3000 v" + tools3000::core::WinUtils::utf8ToWstring(curVer) + L" [BETA]")
+        : std::wstring{};
+
     if (m_updateAvailable) {
         const std::wstring verW = tools3000::core::WinUtils::utf8ToWstring(m_updateLatestVersion);
         if (verW.empty()) {
-            return m_updateReadyToInstall
-                ? tools3000::core::trW(L"Tools3000 — 新版本已下载就绪，点击安装", L"Tools3000 - Update ready to install")
-                : tools3000::core::trW(L"Tools3000 — 发现新版本可更新", L"Tools3000 - Update available");
+            const std::wstring suffix = m_updateReadyToInstall
+                ? tools3000::core::trW(L" — 新版本已下载就绪，点击安装", L" - Update ready to install")
+                : tools3000::core::trW(L" — 发现新版本可更新", L" - Update available");
+            return (isBetaBuild ? betaTitle : L"Tools3000") + suffix;
         }
-        return m_updateReadyToInstall
-            ? tools3000::core::trFmtW(L"Tools3000 — 新版本 {0} 已就绪，点击安装", L"Tools3000 - Update {0} ready to install", {verW})
-            : tools3000::core::trFmtW(L"Tools3000 — 发现新版本 {0}，右键查看更新", L"Tools3000 - Update {0} available", {verW});
+        const std::wstring suffix = m_updateReadyToInstall
+            ? tools3000::core::trFmtW(L" — 新版本 {0} 已就绪，点击安装", L" - Update {0} ready to install", {verW})
+            : tools3000::core::trFmtW(L" — 发现新版本 {0}，右键查看更新", L" - Update {0} available", {verW});
+        return (isBetaBuild ? betaTitle : L"Tools3000") + suffix;
     }
     if (m_gesturePaused.load(std::memory_order_acquire)) {
-        return tools3000::core::trW(L"Tools3000 — 手势已暂停", L"Tools3000 - Gesture Paused");
+        return (isBetaBuild ? betaTitle : L"Tools3000") +
+               tools3000::core::trW(L" — 手势已暂停", L" - Gesture Paused");
+    }
+    if (isBetaBuild) {
+        return betaTitle;
     }
     return tools3000::core::trW(L"Tools3000 — 桌面效率工具", L"Tools3000 - Desktop Utility");
 }

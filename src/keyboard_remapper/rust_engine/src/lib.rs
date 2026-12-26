@@ -57,6 +57,8 @@ pub const REMAP_MOD_WIN: u8 = 0x08;
 
 /// 单键规则附加标志位（通过 t3k_remap_add_rule 的 trigger_mods 字段在 rule_kind==0 时透传，零 ABI 破坏）
 pub const SINGLE_KEY_FLAG_ONLY_WITHOUT_MODIFIERS: u8 = 0x01;
+/// 全屏游戏/应用自动避让精准豁免标志（通过 t3k_remap_add_rule 的 trigger_mods 最高位 0x80 透传，零 ABI 破坏）
+pub const REMAP_RULE_FLAG_ALLOW_IN_FULLSCREEN: u8 = 0x80;
 
 /// 输出动作标志位（复用 RemapOutputAction.flags 字段，零 FFI ABI 破坏）
 /// 0x01: 触发规则消耗了源修饰键（如快捷键映射 Ctrl+H -> Left），注入目标单键前需软释放源修饰键并在抬起后按物理真态复原
@@ -166,17 +168,25 @@ enum CapsLayerState {
 pub struct SingleKeyRule {
     pub target: RemapTarget,
     pub only_without_modifiers: bool,
+    pub allow_in_fullscreen: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemapRuleEntry {
+    pub target: RemapTarget,
+    pub allow_in_fullscreen: bool,
 }
 
 #[derive(Debug, Default, Clone)]
 struct RuleScope {
     key_rules: HashMap<u32, SingleKeyRule>,
-    shortcut_rules: HashMap<(u8, u32), RemapTarget>,
-    caps_rules: HashMap<u32, RemapTarget>,
+    shortcut_rules: HashMap<(u8, u32), RemapRuleEntry>,
+    caps_rules: HashMap<u32, RemapRuleEntry>,
 }
 
 pub struct RemapperEngine {
     enabled: bool,
+    fullscreen_suspended: bool,
     caps_layer_enabled: bool,
     caps_tap_action: CapsTapAction,
     shift_caps_toggles_native: bool,
@@ -204,6 +214,7 @@ impl RemapperEngine {
     pub fn new() -> Self {
         Self {
             enabled: false,
+            fullscreen_suspended: false,
             caps_layer_enabled: false,
             caps_tap_action: CapsTapAction::ToggleCaps,
             shift_caps_toggles_native: true,
@@ -227,6 +238,64 @@ impl RemapperEngine {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// 同步全屏游戏自动避让挂起状态；切入或切出全屏时重置运行期状态机防粘滞卡键
+    pub fn set_fullscreen_suspended(&mut self, suspended: bool) {
+        if self.fullscreen_suspended != suspended {
+            self.fullscreen_suspended = suspended;
+            self.reset_state();
+        }
+    }
+
+    pub fn is_fullscreen_suspended(&self) -> bool {
+        self.fullscreen_suspended
+    }
+
+    /// 判断当前规则表中是否存在允许在全屏应用中生效的规则（显式勾选豁免的全局规则或分应用专属规则）
+    pub fn has_fullscreen_allowed_rules(&self) -> bool {
+        let global_has = self
+            .global_scope
+            .key_rules
+            .values()
+            .any(|r| r.allow_in_fullscreen)
+            || self
+                .global_scope
+                .shortcut_rules
+                .values()
+                .any(|r| r.allow_in_fullscreen)
+            || (self.caps_layer_enabled
+                && self
+                    .global_scope
+                    .caps_rules
+                    .values()
+                    .any(|r| r.allow_in_fullscreen));
+        if global_has {
+            return true;
+        }
+        self.app_scopes.values().any(|scope| {
+            scope.key_rules.values().any(|r| r.allow_in_fullscreen)
+                || scope.shortcut_rules.values().any(|r| r.allow_in_fullscreen)
+                || (self.caps_layer_enabled
+                    && scope.caps_rules.values().any(|r| r.allow_in_fullscreen))
+        })
+    }
+
+    fn has_fullscreen_caps_rules_for(&self, fg_exe_lower: &str) -> bool {
+        if !self.caps_layer_enabled {
+            return false;
+        }
+        if !fg_exe_lower.is_empty() {
+            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
+                if scope.caps_rules.values().any(|r| r.allow_in_fullscreen) {
+                    return true;
+                }
+            }
+        }
+        self.global_scope
+            .caps_rules
+            .values()
+            .any(|r| r.allow_in_fullscreen)
     }
 
     pub fn has_active_state(&self) -> bool {
@@ -304,7 +373,7 @@ impl RemapperEngine {
     }
 
     pub fn add_key_rule(&mut self, app_exe: &str, trigger_vk: u32, target: RemapTarget) {
-        self.add_key_rule_with_options(app_exe, trigger_vk, target, false);
+        self.add_key_rule_with_full_options(app_exe, trigger_vk, target, false, false);
     }
 
     pub fn add_key_rule_with_options(
@@ -314,15 +383,35 @@ impl RemapperEngine {
         target: RemapTarget,
         only_without_modifiers: bool,
     ) {
+        self.add_key_rule_with_full_options(
+            app_exe,
+            trigger_vk,
+            target,
+            only_without_modifiers,
+            false,
+        );
+    }
+
+    pub fn add_key_rule_with_full_options(
+        &mut self,
+        app_exe: &str,
+        trigger_vk: u32,
+        target: RemapTarget,
+        only_without_modifiers: bool,
+        allow_in_fullscreen: bool,
+    ) {
         if trigger_vk == 0 {
             return;
         }
         self.mark_trigger_vk(trigger_vk);
+        let norm = normalize_exe(app_exe);
+        // 分应用专属规则天然豁免全屏避让（用户已明确限定目标应用，该应用全屏时自动生效）
+        let effective_allow_fs = allow_in_fullscreen || !norm.is_empty();
         let rule = SingleKeyRule {
             target,
             only_without_modifiers,
+            allow_in_fullscreen: effective_allow_fs,
         };
-        let norm = normalize_exe(app_exe);
         if norm.is_empty() {
             self.global_scope.key_rules.insert(trigger_vk, rule);
         } else {
@@ -341,40 +430,72 @@ impl RemapperEngine {
         trigger_vk: u32,
         target: RemapTarget,
     ) {
-        if trigger_vk == 0 || trigger_mods == 0 {
+        self.add_shortcut_rule_with_options(app_exe, trigger_mods, trigger_vk, target, false);
+    }
+
+    pub fn add_shortcut_rule_with_options(
+        &mut self,
+        app_exe: &str,
+        trigger_mods: u8,
+        trigger_vk: u32,
+        target: RemapTarget,
+        allow_in_fullscreen: bool,
+    ) {
+        let clean_mods = trigger_mods & 0x0F;
+        if trigger_vk == 0 || clean_mods == 0 {
             return;
         }
         // OS 级硬安全放行保护：拒绝将 Ctrl+Alt+Delete 或 Win+L 注册为可拦截触发器
-        if is_os_protected_shortcut(trigger_mods, trigger_vk) {
+        if is_os_protected_shortcut(clean_mods, trigger_vk) {
             return;
         }
         self.mark_trigger_vk(trigger_vk);
         let norm = normalize_exe(app_exe);
-        let key = (trigger_mods & 0x0F, trigger_vk);
+        let effective_allow_fs = allow_in_fullscreen || !norm.is_empty();
+        let entry = RemapRuleEntry {
+            target,
+            allow_in_fullscreen: effective_allow_fs,
+        };
+        let key = (clean_mods, trigger_vk);
         if norm.is_empty() {
-            self.global_scope.shortcut_rules.insert(key, target);
+            self.global_scope.shortcut_rules.insert(key, entry);
         } else {
             self.app_scopes
                 .entry(norm)
                 .or_default()
                 .shortcut_rules
-                .insert(key, target);
+                .insert(key, entry);
         }
     }
 
     pub fn add_caps_rule(&mut self, app_exe: &str, trigger_vk: u32, target: RemapTarget) {
+        self.add_caps_rule_with_options(app_exe, trigger_vk, target, false);
+    }
+
+    pub fn add_caps_rule_with_options(
+        &mut self,
+        app_exe: &str,
+        trigger_vk: u32,
+        target: RemapTarget,
+        allow_in_fullscreen: bool,
+    ) {
         if trigger_vk == 0 {
             return;
         }
         let norm = normalize_exe(app_exe);
+        let effective_allow_fs = allow_in_fullscreen || !norm.is_empty();
+        let entry = RemapRuleEntry {
+            target,
+            allow_in_fullscreen: effective_allow_fs,
+        };
         if norm.is_empty() {
-            self.global_scope.caps_rules.insert(trigger_vk, target);
+            self.global_scope.caps_rules.insert(trigger_vk, entry);
         } else {
             self.app_scopes
                 .entry(norm)
                 .or_default()
                 .caps_rules
-                .insert(trigger_vk, target);
+                .insert(trigger_vk, entry);
         }
     }
 
@@ -389,11 +510,14 @@ impl RemapperEngine {
         if !fg_exe_lower.is_empty() {
             if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
                 if let Some(r) = scope.key_rules.get(&vk) {
-                    return Some(r);
+                    return (!self.fullscreen_suspended || r.allow_in_fullscreen).then_some(r);
                 }
             }
         }
-        self.global_scope.key_rules.get(&vk)
+        self.global_scope
+            .key_rules
+            .get(&vk)
+            .filter(|r| !self.fullscreen_suspended || r.allow_in_fullscreen)
     }
 
     fn lookup_shortcut_rule(
@@ -405,23 +529,33 @@ impl RemapperEngine {
         let key = (mods & 0x0F, vk);
         if !fg_exe_lower.is_empty() {
             if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
-                if let Some(t) = scope.shortcut_rules.get(&key) {
-                    return Some(t);
+                if let Some(entry) = scope.shortcut_rules.get(&key) {
+                    return (!self.fullscreen_suspended || entry.allow_in_fullscreen)
+                        .then_some(&entry.target);
                 }
             }
         }
-        self.global_scope.shortcut_rules.get(&key)
+        self.global_scope
+            .shortcut_rules
+            .get(&key)
+            .filter(|entry| !self.fullscreen_suspended || entry.allow_in_fullscreen)
+            .map(|entry| &entry.target)
     }
 
     fn lookup_caps_rule(&self, fg_exe_lower: &str, vk: u32) -> Option<&RemapTarget> {
         if !fg_exe_lower.is_empty() {
             if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
-                if let Some(t) = scope.caps_rules.get(&vk) {
-                    return Some(t);
+                if let Some(entry) = scope.caps_rules.get(&vk) {
+                    return (!self.fullscreen_suspended || entry.allow_in_fullscreen)
+                        .then_some(&entry.target);
                 }
             }
         }
-        self.global_scope.caps_rules.get(&vk)
+        self.global_scope
+            .caps_rules
+            .get(&vk)
+            .filter(|entry| !self.fullscreen_suspended || entry.allow_in_fullscreen)
+            .map(|entry| &entry.target)
     }
 
     fn dispatch_target(
@@ -691,6 +825,13 @@ impl RemapperEngine {
 
         // 2. CapsLock 引导层逻辑（仅在 caps_layer_enabled 开启时接管 CapsLock）
         if self.caps_layer_enabled && vk == VK_CAPITAL {
+            // 全屏避让挂起态下，若当前前台进程不存在允许在全屏生效的 CapsLock 规则，则完全放行原生 CapsLock 给全屏游戏
+            if self.fullscreen_suspended
+                && self.caps_state == CapsLayerState::Idle
+                && !self.has_fullscreen_caps_rules_for(&fg_lower)
+            {
+                return false;
+            }
             if is_down {
                 if self.caps_state == CapsLayerState::Idle
                     && self.shift_caps_toggles_native
@@ -871,6 +1012,26 @@ pub unsafe extern "C" fn t3k_remap_set_enabled(ptr: *mut RemapperEngine, enabled
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn t3k_remap_set_fullscreen_suspended(
+    ptr: *mut RemapperEngine,
+    suspended: u8,
+) {
+    if let Some(engine) = ptr.as_mut() {
+        engine.set_fullscreen_suspended(suspended != 0);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_has_fullscreen_allowed_rules(
+    ptr: *const RemapperEngine,
+) -> u8 {
+    match ptr.as_ref() {
+        Some(engine) if engine.has_fullscreen_allowed_rules() => 1,
+        _ => 0,
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn t3k_remap_reset_state(ptr: *mut RemapperEngine) {
     if let Some(engine) = ptr.as_mut() {
         engine.reset_state();
@@ -1015,15 +1176,25 @@ pub unsafe extern "C" fn t3k_remap_add_rule(
         ""
     };
 
+    let allow_in_fullscreen = (trigger_mods & REMAP_RULE_FLAG_ALLOW_IN_FULLSCREEN) != 0;
+    let clean_mods = trigger_mods & 0x0F;
+
     match rule_kind {
-        0 => engine.add_key_rule_with_options(
+        0 => engine.add_key_rule_with_full_options(
             app_str,
             trigger_vk,
             target,
-            (trigger_mods & SINGLE_KEY_FLAG_ONLY_WITHOUT_MODIFIERS) != 0,
+            (clean_mods & SINGLE_KEY_FLAG_ONLY_WITHOUT_MODIFIERS) != 0,
+            allow_in_fullscreen,
         ),
-        1 => engine.add_shortcut_rule(app_str, trigger_mods, trigger_vk, target),
-        2 => engine.add_caps_rule(app_str, trigger_vk, target),
+        1 => engine.add_shortcut_rule_with_options(
+            app_str,
+            clean_mods,
+            trigger_vk,
+            target,
+            allow_in_fullscreen,
+        ),
+        2 => engine.add_caps_rule_with_options(app_str, trigger_vk, target, allow_in_fullscreen),
         _ => {}
     }
 }
@@ -2114,6 +2285,211 @@ mod tests {
             assert_eq!(count, 1);
             assert_eq!(out[0].kind, RemapActionKind::KeyUp as u8);
             assert_eq!(out[0].vk, VK_F13);
+
+            t3k_remap_destroy(eng_ptr);
+        }
+    }
+
+    #[test]
+    fn fullscreen_default_yields_global_rules_zero_regression() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        eng.set_caps_options(true, CapsTapAction::Escape, true);
+        eng.add_key_rule("", 0x75 /* F6 */, RemapTarget::Key(0xB3 /* MediaPlayPause */));
+        eng.add_shortcut_rule("", REMAP_MOD_CTRL, 'Q' as u32, RemapTarget::Key(VK_ESCAPE));
+        eng.add_caps_rule("", 'I' as u32, RemapTarget::Key(VK_UP));
+
+        assert!(!eng.has_fullscreen_allowed_rules());
+        eng.set_fullscreen_suspended(true);
+
+        let mut acts = Vec::new();
+        // 普通全局规则全屏时默认 100% 避让（零回归）
+        assert!(!eng.process_key(0x75, true, 0, "game.exe", &mut acts));
+        assert!(acts.is_empty());
+        assert!(!eng.process_key('Q' as u32, true, REMAP_MOD_CTRL, "game.exe", &mut acts));
+        assert!(acts.is_empty());
+        // 无全屏 Caps 规则时 CapsLock 本体原样放行给游戏，不劫持
+        assert!(!eng.process_key(VK_CAPITAL, true, 0, "game.exe", &mut acts));
+        assert!(acts.is_empty());
+
+        // 切出全屏后全部自动恢复生效
+        eng.set_fullscreen_suspended(false);
+        assert!(eng.process_key(0x75, true, 0, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].vk, 0xB3);
+    }
+
+    #[test]
+    fn fullscreen_explicit_exempt_global_single_key_and_shortcut_work() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        // F6 -> MediaPlayPause 显式开启全屏生效；F5 -> Delete 保持默认避让
+        eng.add_key_rule_with_full_options("", 0x75 /* F6 */, RemapTarget::Key(0xB3), false, true);
+        eng.add_key_rule("", 0x74 /* F5 */, RemapTarget::Key(VK_DELETE));
+        // Alt+P 显式开启全屏生效；Alt+O 保持默认避让
+        eng.add_shortcut_rule_with_options(
+            "",
+            REMAP_MOD_ALT,
+            'P' as u32,
+            RemapTarget::Key(0xB3),
+            true,
+        );
+        eng.add_shortcut_rule("", REMAP_MOD_ALT, 'O' as u32, RemapTarget::Key(0xB0));
+
+        assert!(eng.has_fullscreen_allowed_rules());
+        eng.set_fullscreen_suspended(true);
+
+        let mut acts = Vec::new();
+        // 豁免单键 F6 在全屏下精准生效，且抬起准确配对 KeyUp
+        assert!(eng.process_key(0x75, true, 0, "valorant.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, 0xB3);
+        assert!(eng.process_key(0x75, false, 0, "valorant.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, 0xB3);
+
+        // 未豁免的 F5 保持全屏避让
+        assert!(!eng.process_key(0x74, true, 0, "valorant.exe", &mut acts));
+
+        // 豁免组合键 Alt+P 全屏生效，未豁免 Alt+O 避让
+        assert!(eng.process_key('P' as u32, true, REMAP_MOD_ALT, "valorant.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].vk, 0xB3);
+        assert!(eng.process_key('P' as u32, false, REMAP_MOD_ALT, "valorant.exe", &mut acts));
+        assert!(!eng.process_key('O' as u32, true, REMAP_MOD_ALT, "valorant.exe", &mut acts));
+    }
+
+    #[test]
+    fn fullscreen_per_app_profile_rules_auto_exempt_without_flag() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        // 分应用专属规则（未显式传 allow_in_fullscreen）天然在目标应用全屏时生效
+        eng.add_key_rule("eldenring.exe", 0x76 /* F7 */, RemapTarget::Key(0xB3));
+        // 全局未豁免规则在任何全屏下仍避让
+        eng.add_key_rule("", 0x75 /* F6 */, RemapTarget::Key(0xAE));
+
+        assert!(eng.has_fullscreen_allowed_rules());
+        eng.set_fullscreen_suspended(true);
+
+        let mut acts = Vec::new();
+        assert!(eng.process_key(0x76, true, 0, "eldenring.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].vk, 0xB3);
+        assert!(eng.process_key(0x76, false, 0, "eldenring.exe", &mut acts));
+
+        // 其它全屏游戏不命中 eldenring.exe 专属规则，且全局 F6 保持避让
+        assert!(!eng.process_key(0x76, true, 0, "cs2.exe", &mut acts));
+        assert!(!eng.process_key(0x75, true, 0, "eldenring.exe", &mut acts));
+    }
+
+    #[test]
+    fn fullscreen_transition_resets_held_state_no_stuck_key() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        eng.add_key_rule("", VK_INSERT, RemapTarget::Key(VK_DELETE));
+
+        let mut acts = Vec::new();
+        assert!(eng.process_key(VK_INSERT, true, 0, "notepad.exe", &mut acts));
+        assert!(eng.has_active_state());
+
+        // 切入全屏挂起时立即清理按住状态机，防粘滞卡键
+        eng.set_fullscreen_suspended(true);
+        assert!(!eng.has_active_state());
+        assert!(!eng.process_key(VK_INSERT, false, 0, "game.exe", &mut acts));
+    }
+
+    #[test]
+    fn fullscreen_ffi_flag_and_excluded_app_precedence() {
+        unsafe {
+            let eng_ptr = t3k_remap_create();
+            assert!(!eng_ptr.is_null());
+            t3k_remap_set_enabled(eng_ptr, 1);
+
+            let blocked = b"anticheat_game.exe";
+            t3k_remap_add_excluded_app(eng_ptr, blocked.as_ptr(), blocked.len());
+
+            // 规则 1：全局 F6 -> MediaPlayPause，带 0x80 全屏豁免标志 + 0x01 仅单按标志
+            t3k_remap_add_rule(
+                eng_ptr,
+                0,
+                std::ptr::null(),
+                0,
+                REMAP_RULE_FLAG_ALLOW_IN_FULLSCREEN | SINGLE_KEY_FLAG_ONLY_WITHOUT_MODIFIERS,
+                0x75,
+                RuleTargetType::Key as u8,
+                0,
+                0xB3,
+                0,
+            );
+            assert_eq!(t3k_remap_has_fullscreen_allowed_rules(eng_ptr), 1);
+
+            t3k_remap_set_fullscreen_suspended(eng_ptr, 1);
+            let mut out = [RemapOutputAction::default(); 4];
+            let mut count = 0usize;
+
+            let game = b"steam_game.exe";
+            // 单按 F6 命中豁免
+            assert_eq!(
+                t3k_remap_process_key(
+                    eng_ptr,
+                    0x75,
+                    1,
+                    0,
+                    game.as_ptr(),
+                    game.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &mut count,
+                ),
+                1
+            );
+            assert_eq!(count, 1);
+            assert_eq!(out[0].vk, 0xB3);
+            let _ = t3k_remap_process_key(
+                eng_ptr,
+                0x75,
+                0,
+                0,
+                game.as_ptr(),
+                game.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            );
+
+            // 带 Ctrl+F6 时遵循 only_without_modifiers 放行原键
+            assert_eq!(
+                t3k_remap_process_key(
+                    eng_ptr,
+                    0x75,
+                    1,
+                    REMAP_MOD_CTRL,
+                    game.as_ptr(),
+                    game.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &mut count,
+                ),
+                0
+            );
+
+            // 排除名单优先级高于全屏豁免
+            assert_eq!(
+                t3k_remap_process_key(
+                    eng_ptr,
+                    0x75,
+                    1,
+                    0,
+                    blocked.as_ptr(),
+                    blocked.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &mut count,
+                ),
+                0
+            );
 
             t3k_remap_destroy(eng_ptr);
         }

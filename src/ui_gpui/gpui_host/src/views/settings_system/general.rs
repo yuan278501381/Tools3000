@@ -153,6 +153,20 @@ impl SettingsAppView {
             self.render_engine_and_data_dir_card(pal, &data_dir_info, cx)
                 .into_any_element()
         });
+        // 更新通道卡片仅在标准/高级设置模式展示，简洁模式保持极简不打扰（决策 1A）
+        let update_channel_card_el =
+            update_channel::should_show_update_channel_in_general(self.view_mode).then(|| {
+                elevated_card(pal)
+                    .p(px(16.0))
+                    .child(self.render_update_channel_selector_block(
+                        "gen-upd-ch",
+                        update_channel::FLAG_GENERAL_CONFIRM_BETA_OPT_IN,
+                        "general",
+                        pal,
+                        cx,
+                    ))
+                    .into_any_element()
+            });
         let privacy_body_el = open_privacy.then(|| {
             self.render_privacy_transparency_body(pal, is_narrow, cx)
                 .into_any_element()
@@ -237,8 +251,13 @@ impl SettingsAppView {
             privacy_body_el,
         );
 
+        let custom_lang_notice_el = self.render_active_custom_lang_override_notice(pal, cx);
+        let auto_theme_card_el = self.render_auto_theme_section(pal, is_narrow, window, cx).into_any_element();
+        let seasonal_card_el = self.render_seasonal_decorations_section(pal, cx).into_any_element();
+
         let mut page = v_flex()
             .gap(px(16.0))
+            .when_some(custom_lang_notice_el, |p, el| p.child(el))
             // 1. 外观与材质（中性主题预览卡 + 5 档表面材质 + 6 宝石强调色）
             .child(
                 elevated_card(pal)
@@ -608,7 +627,9 @@ impl SettingsAppView {
                                     ),
                             ),
                     ),
-            );
+            )
+            .child(auto_theme_card_el)
+            .child(seasonal_card_el);
 
         if is_simple {
             // Simple 模式：首屏聚焦外观与常用快捷入口，低频工作台折叠为可按需展开的摘要行
@@ -748,6 +769,7 @@ impl SettingsAppView {
                 .when_some(fm_card_el, |c, el| c.child(el))
                 .when_some(i18n_card_el, |c, el| c.child(el))
                 .when_some(engine_card_el, |c, el| c.child(el))
+                .when_some(update_channel_card_el, |c, el| c.child(el))
                 .child(privacy_collapsible_card)
                 .when_some(excl_card_el, |c, el| c.child(el));
         }
@@ -2070,8 +2092,10 @@ impl SettingsAppView {
         } else if s1_param_free {
             s1_chips.push(i18n::tr_zh_str("无参数纯拉取"));
             s1_chips.push(i18n::tr_zh_str("零个人字段"));
+            s1_chips.push(i18n::tr_zh_str("灰度种子仅留存本机"));
         } else {
             s1_chips.push(i18n::tr_zh_str("只读版本核对"));
+            s1_chips.push(i18n::tr_zh_str("灰度种子仅留存本机"));
             if s1.and_then(|o| o.get("sentDay").and_then(Value::as_bool)).unwrap_or(false) {
                 s1_chips.push(i18n::tr_zh_str("今日已计"));
             }
@@ -2333,6 +2357,7 @@ impl SettingsAppView {
             i18n::tr_zh_str("零剪贴板与屏幕截图内容"),
             i18n::tr_zh_str("零搜索关键词与本地文件名"),
             i18n::tr_zh_str("零第三方追踪 SDK 与 Cookie"),
+            i18n::tr_zh_str("本地灰度随机种子仅留存本机，绝不随任何请求上传"),
             i18n::t_or_str("", "独立无状态请求，不可交叉关联", "Isolated stateless requests, never cross-linked"),
             i18n::tr_zh_str("100% 开源可审计且可随时关闭"),
         ];

@@ -3515,3 +3515,212 @@ test('POST /v1/feedback supports 5 static images + 1 GIF/MP4 clip, inline GIF Ma
 
   await Promise.all(pending);
 });
+
+test('/v1/stats and /stats dashboard render releasePolicy (stable, rollout, beta) and prerelease versions without emojis, while /v1/public-stats stays zero-PII', async () => {
+  const curDay = getUtcCalendarBuckets(new Date()).day;
+  const curMonth = getUtcCalendarBuckets(new Date()).month;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const releaseStore = new Map([
+    [
+      'latest_release_v1',
+      {
+        payload: JSON.stringify({ tag_name: 'v1.7.21', name: 'Tools3000 v1.7.21', assets: [] }),
+        etag: '"e-stable"',
+        updated_at: nowSec,
+      },
+    ],
+    [
+      'rollout_policy_v1',
+      {
+        payload: JSON.stringify({
+          _kind: 'rollout_policy_v1',
+          targetTag: 'v1.8.0',
+          percent: 15,
+          halted: true,
+          haltReason: 'Paused for DPI check',
+          updatedAtUnix: nowSec,
+          release: {
+            tag_name: 'v1.8.0',
+            name: 'Tools3000 v1.8.0',
+            assets: [
+              {
+                name: 'Tools3000-v1.8.0-Setup.exe',
+                size: 18000000,
+                browser_download_url: 'https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe',
+              },
+            ],
+          },
+        }),
+        etag: '',
+        updated_at: nowSec,
+      },
+    ],
+    [
+      'beta_release_v1',
+      {
+        payload: JSON.stringify({
+          _kind: 'beta_release_v1',
+          targetTag: 'v1.8.0-beta.1',
+          halted: false,
+          haltReason: '',
+          updatedAtUnix: nowSec,
+          release: {
+            tag_name: 'v1.8.0-beta.1',
+            name: 'Tools3000 v1.8.0-beta.1',
+            prerelease: true,
+            assets: [
+              {
+                name: 'Tools3000-v1.8.0-beta.1-Setup.exe',
+                size: 18000000,
+                browser_download_url: 'https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0-beta.1/Tools3000-v1.8.0-beta.1-Setup.exe',
+              },
+            ],
+          },
+        }),
+        etag: '',
+        updated_at: nowSec,
+      },
+    ],
+  ]);
+
+  const mockDb = {
+    prepare(sql) {
+      return {
+        async all() {
+          return {
+            results: [
+              { bucket_key: `dau:${curDay}`, count: 80 },
+              { bucket_key: `ver_day:${curDay}:1.7.21`, count: 65 },
+              { bucket_key: `ver_day:${curDay}:1.8.0-beta.1`, count: 15 },
+              { bucket_key: `mau:${curMonth}`, count: 200 },
+              { bucket_key: `ver:${curMonth}:1.7.21`, count: 180 },
+              { bucket_key: `ver:${curMonth}:1.8.0-beta.1`, count: 20 },
+            ],
+          };
+        },
+        bind(...args) {
+          return {
+            async first() {
+              if (sql.includes('FROM release_cache')) {
+                return releaseStore.get(String(args[0])) || null;
+              }
+              return null;
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const env = { STATS_DB: mockDb, STATS_TOKEN: 'stats-secret' };
+  const ctx = { waitUntil() {} };
+
+  const statsJsonResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/stats', { headers: { Authorization: 'Bearer stats-secret' } }),
+    env,
+    ctx
+  );
+  assert.equal(statsJsonResp.status, 200);
+  const statsJson = await statsJsonResp.json();
+  assert.equal(statsJson.releasePolicy.stableTag, 'v1.7.21');
+  assert.equal(statsJson.releasePolicy.rollout.targetTag, 'v1.8.0');
+  assert.equal(statsJson.releasePolicy.rollout.percent, 15);
+  assert.equal(statsJson.releasePolicy.rollout.halted, true);
+  assert.equal(statsJson.releasePolicy.rollout.haltReason, 'Paused for DPI check');
+  assert.equal(statsJson.releasePolicy.beta.targetTag, 'v1.8.0-beta.1');
+  assert.equal(statsJson.releasePolicy.beta.halted, false);
+  assert.ok(statsJson.breakdowns.versionToday.some((v) => v.label === '1.8.0-beta.1' && v.count === 15));
+
+  const dashResp = await worker.fetch(
+    new Request('https://api.tools3000.org/stats?token=stats-secret'),
+    env,
+    ctx
+  );
+  assert.equal(dashResp.status, 200);
+  const dashHtml = await dashResp.text();
+  assert.ok(dashHtml.includes('发布策略与灰度通道状态'));
+  assert.ok(dashHtml.includes('v1.7.21'));
+  assert.ok(dashHtml.includes('v1.8.0'));
+  assert.ok(dashHtml.includes('15%'));
+  assert.ok(dashHtml.includes('[WARN] HALTED'));
+  assert.ok(dashHtml.includes('Paused for DPI check'));
+  assert.ok(dashHtml.includes('v1.8.0-beta.1'));
+  assert.ok(dashHtml.includes('1.8.0-beta.1'));
+  assert.equal(/\p{Extended_Pictographic}/u.test(dashHtml), false);
+
+  // /v1/public-stats remains clean zero-PII without exposing internal admin policy state
+  const pubResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/public-stats'),
+    env,
+    ctx
+  );
+  assert.equal(pubResp.status, 200);
+  const pubJson = await pubResp.json();
+  assert.equal(pubJson.zeroPiiGuaranteed, true);
+  assert.equal(pubJson.releasePolicy, undefined);
+});
+
+test('POST /v1/feedback auto-appends deduplicated "beta" label for prerelease environments and omits it for stable releases', async () => {
+  const db = createFeedbackMockD1();
+  const pending = [];
+  const ctx = { waitUntil(p) { pending.push(p); } };
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const capturedLabels = [];
+  const origFetch = globalThis.fetch;
+  try {
+    let seq = 700;
+    globalThis.fetch = async (_url, init) => {
+      const payload = JSON.parse(String(init?.body || '{}'));
+      capturedLabels.push(payload.labels);
+      seq += 1;
+      return new Response(JSON.stringify({
+        number: seq,
+        html_url: `https://github.com/yuan278501381/Tools3000/issues/${seq}`,
+      }), { status: 201, headers: { 'content-type': 'application/json' } });
+    };
+
+    const cases = [
+      { title: 'Beta flag case', environment: { isPreRelease: true, appVersion: '1.8.0' }, expectBeta: true },
+      { title: 'Beta channel case', environment: { updateChannel: 'beta', appVersion: '1.8.0' }, expectBeta: true },
+      { title: 'Beta semver case', environment: { appVersion: '1.8.0-beta.1' }, expectBeta: true },
+      { title: 'Stable release case', environment: { isPreRelease: false, updateChannel: 'stable', appVersion: '1.7.21' }, expectBeta: false },
+    ];
+
+    for (let i = 0; i < cases.length; i++) {
+      const c = cases[i];
+      const ch = `t3k-${nowSec - i}`;
+      const nc = await solvePow(ch, 4);
+      const resp = await worker.fetch(
+        new Request('https://api.tools3000.org/v1/feedback', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-tools3000-pow-challenge': ch,
+            'x-tools3000-pow-nonce': nc,
+          },
+          body: JSON.stringify({
+            type: 'bug',
+            title: c.title,
+            description: 'Repro details',
+            environment: c.environment,
+          }),
+        }),
+        { STATS_DB: db, FEEDBACK_GITHUB_TOKEN: 'ghp_real_test_token' },
+        ctx
+      );
+      assert.equal(resp.status, 201);
+      const labels = capturedLabels[i];
+      assert.equal(new Set(labels).size, labels.length, 'Labels must be deduplicated');
+      if (c.expectBeta) {
+        assert.deepEqual(labels, ['via-in-app', 'bug', 'beta']);
+      } else {
+        assert.deepEqual(labels, ['via-in-app', 'bug']);
+      }
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  await Promise.all(pending);
+});

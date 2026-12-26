@@ -23,6 +23,55 @@ import {
   validateAndSanitizeFeedbackMedia,
 } from './media_security.js';
 
+import {
+  DEFAULT_OWNER,
+  DEFAULT_REPO,
+  DEFAULT_CACHE_TTL_SEC,
+  POLICY_EDGE_CACHE_TTL_SEC,
+  ROLLOUT_POLICY_SCHEMA_VERSION,
+  MAX_PLAUSIBLE_MAJOR_VERSION,
+  MAX_RELEASE_BODY_CHARS,
+  MAX_HALT_REASON_CHARS,
+  RELEASE_CACHE_KEY,
+  BETA_RELEASE_CACHE_KEY,
+  ROLLOUT_POLICY_CACHE_KEY,
+  PUBLIC_STATS_CACHE_URL,
+  ALLOWED_R2_PUBLIC_ORIGINS,
+  SEMVER_RE,
+  PRERELEASE_SUFFIX_RE,
+  ALLOWED_UPDATE_CHANNELS,
+  ALLOWED_UPDATE_CAPS,
+  ALLOWED_POLICY_CHANNELS,
+  ALLOWED_ROLLOUT_ADMIN_ACTIONS,
+  resolveTrustedR2PublicOrigin,
+  isSafeReleasePathSegment,
+  parsePlausibleSemVer,
+  isPreReleaseSemVer,
+  normalizeReleaseTag,
+  isTrustedReleaseUrl,
+  sanitizeReleasePayload,
+  enrichReleaseAssetsWithMirror,
+  validateReleaseAssetsComplete,
+  parseTagFromReleaseRedirect,
+  buildReleasePayloadFromChecksums,
+  parseLatestRequestMode,
+  getReleaseEdgeCacheUrl,
+  getAllReleaseEdgeCacheUrls,
+  purgeAllReleaseEdgeCaches,
+  sanitizeHaltReason,
+  parseRolloutPolicyRow,
+  parseBetaPolicyRow,
+  summarizeRolloutPolicy,
+  summarizeBetaPolicy,
+  composeLatestPolicyResponse,
+  shouldTagFeedbackAsBeta,
+  readCacheRowFromD1,
+  readPolicyStateFromD1,
+  resolveBetaPolicyWithCache,
+  refreshBetaReleaseInD1,
+  handleAdminRollout,
+} from './rollout_policy.js';
+
 export {
   MAX_IMAGE_DIM,
   MAX_IMAGE_PIXELS,
@@ -33,6 +82,43 @@ export {
   WEBM_TAIL_SCAN_BYTES,
   containsArchiveMagic,
   validateAndSanitizeFeedbackMedia,
+  RELEASE_CACHE_KEY,
+  BETA_RELEASE_CACHE_KEY,
+  ROLLOUT_POLICY_CACHE_KEY,
+  POLICY_EDGE_CACHE_TTL_SEC,
+  ROLLOUT_POLICY_SCHEMA_VERSION,
+  ALLOWED_R2_PUBLIC_ORIGINS,
+  SEMVER_RE,
+  PRERELEASE_SUFFIX_RE,
+  ALLOWED_UPDATE_CHANNELS,
+  ALLOWED_UPDATE_CAPS,
+  ALLOWED_POLICY_CHANNELS,
+  ALLOWED_ROLLOUT_ADMIN_ACTIONS,
+  resolveTrustedR2PublicOrigin,
+  parsePlausibleSemVer,
+  isPreReleaseSemVer,
+  normalizeReleaseTag,
+  isTrustedReleaseUrl,
+  sanitizeReleasePayload,
+  enrichReleaseAssetsWithMirror,
+  validateReleaseAssetsComplete,
+  parseTagFromReleaseRedirect,
+  buildReleasePayloadFromChecksums,
+  parseLatestRequestMode,
+  getReleaseEdgeCacheUrl,
+  getAllReleaseEdgeCacheUrls,
+  purgeAllReleaseEdgeCaches,
+  sanitizeHaltReason,
+  parseRolloutPolicyRow,
+  parseBetaPolicyRow,
+  summarizeRolloutPolicy,
+  summarizeBetaPolicy,
+  composeLatestPolicyResponse,
+  shouldTagFeedbackAsBeta,
+  readPolicyStateFromD1,
+  resolveBetaPolicyWithCache,
+  refreshBetaReleaseInD1,
+  handleAdminRollout,
 };
 
 export const ALLOWED_ARCH = new Set(['x64', 'arm64']);
@@ -149,8 +235,6 @@ export const ALLOWED_PREF_REGION = new Set([
   'br', 'es', 'it', 'pl', 'tr', 'vn', 'id', 'in', 'ca', 'au', 'other',
 ]);
 
-// Cloudflare 官方加速下载域名白名单（严禁透传任意未授权第三方镜像源）
-export const ALLOWED_R2_PUBLIC_ORIGINS = new Set(['https://dl.tools3000.org']);
 export const DOWNLOAD_MIRROR_HOST = 'dl.tools3000.org';
 const MIRROR_TAG_RE = /^v\d{1,2}\.\d{1,3}\.\d{1,3}(?:-[A-Za-z0-9._-]{1,32})?$/;
 const MIRROR_ASSET_NAME_RE = /^(?:Tools3000-[A-Za-z0-9._-]{1,96}\.(?:exe|zip)|SHA256SUMS\.txt(?:\.sig)?)$/;
@@ -269,40 +353,13 @@ export async function handleReleaseAssetMirror(request, pathname, env, ctx, fetc
   });
 }
 
-/**
- * 校验并标准化可信的 R2 公开加速镜像源（仅放行白名单官方域 https://dl.tools3000.org）。
- */
-export function resolveTrustedR2PublicOrigin(rawOrEnv) {
-  const raw = typeof rawOrEnv === 'string'
-    ? rawOrEnv
-    : (rawOrEnv && typeof rawOrEnv === 'object' ? rawOrEnv.R2_PUBLIC_ORIGIN : '');
-  const normalized = String(raw || '').trim().replace(/\/+$/, '').toLowerCase();
-  if (!normalized || !ALLOWED_R2_PUBLIC_ORIGINS.has(normalized)) {
-    return '';
-  }
-  return normalized;
-}
-
-const SEMVER_RE = /^\d{1,2}\.\d{1,3}\.\d{1,3}$/;
-const MAX_PLAUSIBLE_MAJOR_VERSION = 20;
-const DEFAULT_OWNER = 'yuan278501381';
-const DEFAULT_REPO = 'Tools3000';
-const DEFAULT_CACHE_TTL_SEC = 300;
 const PUBLIC_STATS_CACHE_TTL_SEC = 300;
-const RELEASE_CACHE_KEY = 'latest_release_v1';
-const PUBLIC_STATS_CACHE_URL = 'https://api.tools3000.org/__internal/public-stats-v3';
-const MAX_RELEASE_BODY_CHARS = 8192;
 
 function getReleaseCacheTtlSec(env) {
   return Math.max(
     60,
     Number.parseInt((env && env.CACHE_TTL_SECONDS) || String(DEFAULT_CACHE_TTL_SEC), 10) || DEFAULT_CACHE_TTL_SEC
   );
-}
-
-function getReleaseEdgeCacheUrls(owner, repo) {
-  const base = `https://api.tools3000.org/__internal/release-cache/${owner}/${repo}`;
-  return [base, `${base}/r2`];
 }
 
 function pad2(n) {
@@ -330,21 +387,6 @@ export function getUtcCalendarBuckets(now = new Date()) {
   const weekStr = `${isoYear}-W${pad2(weekNo)}`;
 
   return { day: dayStr, week: weekStr, month: monthStr };
-}
-
-/**
- * 校验并标准化可信 SemVer 版本号（拦截爬虫脏包与离谱大版本号）。
- */
-function parsePlausibleSemVer(raw) {
-  const cleaned = String(raw || '').trim().replace(/^v/i, '');
-  if (!SEMVER_RE.test(cleaned)) {
-    return '';
-  }
-  const majorNum = Number.parseInt(cleaned.split('.')[0], 10);
-  if (!Number.isFinite(majorNum) || majorNum < 0 || majorNum > MAX_PLAUSIBLE_MAJOR_VERSION) {
-    return '';
-  }
-  return cleaned;
 }
 
 /**
@@ -602,161 +644,6 @@ export function extractPrefIncrements(searchParams, now = new Date()) {
     return [];
   }
   return [`pref_sample:${month}`, ...dimKeys];
-}
-
-/**
- * 校验 Release tag 路径段是否安全（杜绝路径穿越与异常控制字符）。
- */
-function isSafeReleasePathSegment(seg) {
-  if (typeof seg !== 'string') return false;
-  const trimmed = seg.trim();
-  if (!trimmed || trimmed.length > 160) return false;
-  if (trimmed.includes('..') || trimmed.includes('/') || trimmed.includes('\\')) return false;
-  for (let i = 0; i < trimmed.length; i++) {
-    const code = trimmed.charCodeAt(i);
-    if (code <= 0x20 || code === 0x7f || trimmed[i] === '?' || trimmed[i] === '#') {
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
- * Strictly sanitize GitHub Release JSON: keep only trusted fields & official download URLs.
- * When a whitelisted r2PublicOrigin (https://dl.tools3000.org) is provided, also attach
- * mirror_download_url per trusted asset and top-level mirror_origin while keeping
- * browser_download_url permanently pinned to official GitHub Releases.
- */
-export function sanitizeReleasePayload(raw, owner = DEFAULT_OWNER, repo = DEFAULT_REPO, r2PublicOrigin = '') {
-  if (!raw || typeof raw !== 'object') return null;
-  const tagName = typeof raw.tag_name === 'string' ? raw.tag_name.trim() : '';
-  if (!tagName) return null;
-
-  const expectedDownloadPrefix = `https://github.com/${owner}/${repo}/releases/download/`.toLowerCase();
-  const expectedHtmlPrefix = `https://github.com/${owner}/${repo}/releases`.toLowerCase();
-  const trustedMirrorOrigin = resolveTrustedR2PublicOrigin(r2PublicOrigin);
-  const canBuildMirrorUrls = Boolean(trustedMirrorOrigin) && isSafeReleasePathSegment(tagName);
-
-  let htmlUrl = typeof raw.html_url === 'string' ? raw.html_url.trim() : '';
-  if (!htmlUrl.toLowerCase().startsWith(expectedHtmlPrefix)) {
-    htmlUrl = `https://github.com/${owner}/${repo}/releases/tag/${encodeURIComponent(tagName)}`;
-  }
-
-  const bodyRaw = typeof raw.body === 'string' ? raw.body : '';
-  const body = bodyRaw.length > MAX_RELEASE_BODY_CHARS
-    ? bodyRaw.slice(0, MAX_RELEASE_BODY_CHARS)
-    : bodyRaw;
-
-  const assets = [];
-  if (Array.isArray(raw.assets)) {
-    for (const a of raw.assets) {
-      if (!a || typeof a !== 'object') continue;
-      const name = typeof a.name === 'string' ? a.name.trim() : '';
-      const dlUrl = typeof a.browser_download_url === 'string' ? a.browser_download_url.trim() : '';
-      const size = Number.isFinite(a.size) && a.size >= 0 ? Math.floor(a.size) : 0;
-      if (!isSafeReleasePathSegment(name)) {
-        continue;
-      }
-      if (!dlUrl.toLowerCase().startsWith(expectedDownloadPrefix)) {
-        continue;
-      }
-      const assetObj = { name, size, browser_download_url: dlUrl };
-      if (canBuildMirrorUrls) {
-        assetObj.mirror_download_url = `${trustedMirrorOrigin}/releases/${tagName}/${name}`;
-      }
-      assets.push(assetObj);
-    }
-  }
-
-  const sanitized = {
-    tag_name: tagName,
-    name: typeof raw.name === 'string' ? raw.name.trim() : tagName,
-    html_url: htmlUrl,
-    body,
-    published_at: typeof raw.published_at === 'string' ? raw.published_at : '',
-    assets,
-    gateway: 'tools3000-api',
-  };
-  if (canBuildMirrorUrls) {
-    sanitized.mirror_origin = trustedMirrorOrigin;
-  }
-  return sanitized;
-}
-
-/**
- * Parse release tag from GitHub /releases/latest 302 Location header (immune to API 403 rate limits).
- */
-export function parseTagFromReleaseRedirect(location) {
-  if (typeof location !== 'string' || !location) return '';
-  const m = location.match(/\/releases\/tag\/([^/?#]+)/i);
-  if (!m) return '';
-  const tag = decodeURIComponent(m[1]).trim();
-  const ver = tag.replace(/^v/i, '');
-  return SEMVER_RE.test(ver) ? `v${ver}` : '';
-}
-
-/**
- * Build trusted official release payload from a release tag + SHA256SUMS.txt manifest (zero GitHub API quota cost).
- */
-export function buildReleasePayloadFromChecksums(
-  tagName,
-  sha256SumsText,
-  owner = DEFAULT_OWNER,
-  repo = DEFAULT_REPO,
-  r2PublicOrigin = ''
-) {
-  const ver = String(tagName || '').trim().replace(/^v/i, '');
-  if (!SEMVER_RE.test(ver)) return null;
-  const tag = `v${ver}`;
-  const baseDownload = `https://github.com/${owner}/${repo}/releases/download/${tag}`;
-  const seen = new Set();
-  const assets = [];
-
-  if (typeof sha256SumsText === 'string' && sha256SumsText.trim()) {
-    for (const rawLine of sha256SumsText.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      // 格式: <64-hex>  <filename> 或 <64-hex> *<filename>
-      const m = line.match(/^[0-9a-fA-F]{64}\s+\*?(.+)$/);
-      if (!m) continue;
-      const name = m[1].trim();
-      if (!isSafeReleasePathSegment(name)) continue;
-      if (seen.has(name)) continue;
-      seen.add(name);
-      assets.push({
-        name,
-        size: 0,
-        browser_download_url: `${baseDownload}/${name}`,
-      });
-    }
-  }
-
-  // 兜底补齐标准安装包、便携包与官方 SHA256SUMS.txt / SHA256SUMS.txt.sig 校验清单
-  const standardFallbackNames = [
-    `Tools3000-${tag}-Setup.exe`,
-    `Tools3000-${tag}-win-x64-portable.zip`,
-    'SHA256SUMS.txt',
-    'SHA256SUMS.txt.sig',
-  ];
-  for (const name of standardFallbackNames) {
-    if (!seen.has(name)) {
-      seen.add(name);
-      assets.push({
-        name,
-        size: 0,
-        browser_download_url: `${baseDownload}/${name}`,
-      });
-    }
-  }
-
-  return sanitizeReleasePayload({
-    tag_name: tag,
-    name: `Tools3000 ${tag}`,
-    html_url: `https://github.com/${owner}/${repo}/releases/tag/${tag}`,
-    body: '',
-    published_at: '',
-    assets,
-  }, owner, repo, r2PublicOrigin);
 }
 
 /**
@@ -1320,6 +1207,58 @@ function renderModuleAdoptionCard(title, items, sampleDenominator, moduleMeta = 
   return `<section class="card"><h3>${escapeHtml(title)}</h3>${subHtml}${topHtml}${wmSubHtml}${usageSubHtml}</section>`;
 }
 
+function renderReleasePolicyCard(releasePolicy) {
+  if (!releasePolicy || typeof releasePolicy !== 'object') {
+    return '';
+  }
+  const stableTag = releasePolicy.stableTag ? escapeHtml(releasePolicy.stableTag) : '(未缓存)';
+  const rollout = releasePolicy.rollout || null;
+  const beta = releasePolicy.beta || null;
+
+  let rolloutHtml = '<span class="policy-muted">[INFO] 无活跃灰度策略（全量走稳定基线）</span>';
+  if (rollout && rollout.targetTag) {
+    const tagEsc = escapeHtml(rollout.targetTag);
+    const pct = Number.isFinite(Number(rollout.percent)) ? Math.max(0, Math.min(100, Number(rollout.percent))) : 0;
+    const statusBadge = rollout.halted
+      ? '<span class="badge badge-warn">[WARN] HALTED</span>'
+      : '<span class="badge badge-ok">[OK] ACTIVE</span>';
+    const reasonHtml = rollout.halted && rollout.haltReason
+      ? ` · 原因: ${escapeHtml(rollout.haltReason)}`
+      : '';
+    rolloutHtml = `<span class="bd-lbl">${tagEsc}</span> · 灰度比例 <span class="bd-lbl">${pct}%</span> ${statusBadge}${reasonHtml}`;
+  }
+
+  let betaHtml = '<span class="policy-muted">[INFO] 暂无活跃预发布版本</span>';
+  if (beta && beta.targetTag) {
+    const betaTagEsc = escapeHtml(beta.targetTag);
+    const betaBadge = beta.halted
+      ? '<span class="badge badge-warn">[WARN] HALTED</span>'
+      : '<span class="badge badge-ok">[OK] READY</span>';
+    const betaReason = beta.halted && beta.haltReason
+      ? ` · 原因: ${escapeHtml(beta.haltReason)}`
+      : '';
+    betaHtml = `<span class="bd-lbl">${betaTagEsc}</span> ${betaBadge}${betaReason}`;
+  }
+
+  return `<section class="card">
+      <h2>发布策略与灰度通道状态</h2>
+      <div class="policy-grid">
+        <div class="policy-item">
+          <div class="kpi-label">稳定版基线 (latest_release_v1)</div>
+          <div class="policy-val"><span class="bd-lbl">${stableTag}</span></div>
+        </div>
+        <div class="policy-item">
+          <div class="kpi-label">正式版分阶段灰度 (rollout_policy_v1)</div>
+          <div class="policy-val">${rolloutHtml}</div>
+        </div>
+        <div class="policy-item">
+          <div class="kpi-label">Beta 预发布通道 (beta_release_v1)</div>
+          <div class="policy-val">${betaHtml}</div>
+        </div>
+      </div>
+    </section>`;
+}
+
 /**
  * Render self-contained, zero-CDN, zero-Emoji private HTML dashboard for /stats.
  */
@@ -1472,6 +1411,13 @@ export function renderDashboardHtml(stats) {
     .bd-subgroup--sep { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
     .bd-subhead { font-size: 0.78rem; font-weight: 650; color: var(--muted); margin-bottom: 8px; letter-spacing: 0.02em; }
     .empty { margin: 0; font-size: 0.84rem; color: var(--muted); }
+    .policy-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 700px) { .policy-grid { grid-template-columns: 1fr; } }
+    .policy-item { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+    .policy-val { margin-top: 6px; font-size: 0.86rem; line-height: 1.45; }
+    .policy-muted { color: var(--muted); font-size: 0.82rem; }
+    .badge-ok { background: rgba(16, 185, 129, 0.16); color: #10b981; }
+    .badge-warn { background: rgba(245, 158, 11, 0.18); color: #f59e0b; }
   </style>
 </head>
 <body>
@@ -1500,6 +1446,8 @@ export function renderDashboardHtml(stats) {
         <div class="kpi-sub">上月: ${s.mauLastMonth}</div>
       </article>
     </section>
+
+    ${renderReleasePolicyCard(stats.releasePolicy)}
 
     <section class="card">
       <h2>近 30 天 DAU 趋势</h2>
@@ -1799,13 +1747,7 @@ export async function resolveLatestReleasePayload(env, ctx, options = {}) {
   }
   if (edgeCache) {
     if (forceRefresh) {
-      const purgeTargets = [
-        ...getReleaseEdgeCacheUrls(owner, repo),
-        PUBLIC_STATS_CACHE_URL,
-      ];
-      await Promise.all(
-        purgeTargets.map((targetUrl) => edgeCache.delete(new Request(targetUrl)).catch(() => false))
-      );
+      await purgeAllReleaseEdgeCaches(edgeCache, owner, repo, { includePublicStats: true });
     } else {
       waitUntil(
         edgeCache.put(
@@ -1820,8 +1762,91 @@ export async function resolveLatestReleasePayload(env, ctx, options = {}) {
   return payloadText;
 }
 
-async function fetchLatestReleaseWithCache(env, ctx) {
-  return await resolveLatestReleasePayload(env, ctx, { forceRefresh: false });
+/**
+ * 解析 GET /v1/latest 完整响应（100% 兼容存量老客户端 + 按通道独立 Edge Cache 的双轨策略分发）：
+ * - 老客户端（无 cap=rollout1 且无 ch=beta）：严格返回纯稳定版 JSON，绝不暴露灰度或 Beta；
+ * - 新客户端（携带 cap=rollout1 或 ch=beta）：顶层保留稳定版字段并附加 t3k_policy（独立短 TTL Edge Cache，5 秒内全球熔断生效）。
+ */
+export async function resolveLatestResponseWithPolicy(searchParams, env, ctx, options = {}) {
+  const { fetchImpl = fetch } = options || {};
+  const mode = parseLatestRequestMode(searchParams);
+  if (!mode.wantsPolicy) {
+    return await resolveLatestReleasePayload(env, ctx, { forceRefresh: false, fetchImpl });
+  }
+
+  const owner = (env && env.GITHUB_OWNER) || DEFAULT_OWNER;
+  const repo = (env && env.GITHUB_REPO) || DEFAULT_REPO;
+  const r2PublicOrigin = resolveTrustedR2PublicOrigin(env);
+  const ttlSec = getReleaseCacheTtlSec(env);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const waitUntil = (promise) => {
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(promise);
+    }
+  };
+
+  const edgeCache = typeof caches !== 'undefined' ? caches.default : null;
+  const policyCacheReq = new Request(
+    getReleaseEdgeCacheUrl(owner, repo, mode.variant, Boolean(r2PublicOrigin))
+  );
+  if (edgeCache) {
+    const hit = await edgeCache.match(policyCacheReq);
+    if (hit) {
+      return await hit.text();
+    }
+  }
+
+  const stableText = await resolveLatestReleasePayload(env, ctx, { forceRefresh: false, fetchImpl });
+  if (!stableText) {
+    return null;
+  }
+
+  let stableObj;
+  try {
+    stableObj = JSON.parse(stableText);
+  } catch {
+    return stableText;
+  }
+
+  const policyState = await readPolicyStateFromD1(env && env.STATS_DB, owner, repo, r2PublicOrigin);
+  const betaRecord = await resolveBetaPolicyWithCache(env, ctx, {
+    ttlSec,
+    fetchImpl,
+    nowSec,
+    existingBetaState: policyState.betaState,
+  });
+
+  const composed = composeLatestPolicyResponse(
+    stableObj,
+    {
+      channel: mode.channel,
+      rollout: policyState.rollout,
+      beta: betaRecord,
+    },
+    owner,
+    repo,
+    r2PublicOrigin
+  );
+  if (!composed) {
+    return stableText;
+  }
+
+  const composedText = JSON.stringify(composed);
+  if (edgeCache) {
+    const policyEdgeTtl = Math.max(1, Math.min(ttlSec, POLICY_EDGE_CACHE_TTL_SEC));
+    waitUntil(
+      edgeCache.put(
+        policyCacheReq,
+        new Response(composedText, {
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': `public, max-age=${policyEdgeTtl}`,
+          },
+        })
+      ).catch(() => undefined)
+    );
+  }
+  return composedText;
 }
 
 export async function handleAdminRefreshRelease(request, url, env, ctx, fetchImpl = fetch) {
@@ -1841,6 +1866,34 @@ export async function handleAdminRefreshRelease(request, url, env, ctx, fetchImp
   if (!payloadText) {
     return jsonResponse({ ok: false, error: 'upstream_unavailable' }, 502);
   }
+
+  const owner = (env && env.GITHUB_OWNER) || DEFAULT_OWNER;
+  const repo = (env && env.GITHUB_REPO) || DEFAULT_REPO;
+  const r2PublicOrigin = resolveTrustedR2PublicOrigin(env);
+  const edgeCache = typeof caches !== 'undefined' ? caches.default : null;
+
+  // 若 D1 中已存在 beta_release_v1，同步刷新并清理全部扩展 Edge Cache Key
+  let betaTag = '';
+  if (env && env.STATS_DB) {
+    try {
+      const existingBetaRow = await readCacheRowFromD1(env.STATS_DB, BETA_RELEASE_CACHE_KEY);
+      const parsedBeta = parseBetaPolicyRow(existingBetaRow, owner, repo, r2PublicOrigin);
+      if (parsedBeta.valid) {
+        const betaRefresh = await refreshBetaReleaseInD1(env, {
+          fetchImpl,
+          existingBetaState: parsedBeta,
+          requireCompleteAssets: false,
+        });
+        if (betaRefresh.ok && betaRefresh.record) {
+          betaTag = betaRefresh.record.targetTag;
+        }
+        await purgeAllReleaseEdgeCaches(edgeCache, owner, repo, { includePublicStats: true });
+      }
+    } catch {
+      // Beta 刷新失败不阻断正式版主刷新返回
+    }
+  }
+
   let latestVersion = '';
   try {
     const parsed = JSON.parse(payloadText);
@@ -1851,6 +1904,7 @@ export async function handleAdminRefreshRelease(request, url, env, ctx, fetchImp
   return jsonResponse({
     ok: true,
     latestVersion,
+    ...(betaTag ? { betaTag } : {}),
     refreshedAtUtc: new Date().toISOString(),
   }, 200);
 }
@@ -2442,6 +2496,7 @@ function validateAndNormalizeFeedbackPayload(rawBodyObj) {
       stepsToReproduce: redactFeedbackTextServerFallback(rawSteps).trim(),
       contact: redactFeedbackTextServerFallback(rawContact).replace(/[\r\n]+/g, ' ').trim(),
       environmentJson: envObj ? redactFeedbackTextServerFallback(JSON.stringify(envObj, null, 2)).slice(0, 4000) : '',
+      isBetaFeedback: shouldTagFeedbackAsBeta(rawBodyObj),
       redactedMainLog: typeof rawBodyObj.redactedMainLog === 'string'
         ? redactFeedbackTextServerFallback(rawBodyObj.redactedMainLog)
         : '',
@@ -3137,7 +3192,11 @@ async function handleFeedbackSubmit(request, env, ctx) {
     : `[${typeMeta.tag}] ${normalized.title}`
   ).slice(0, 240);
   const issueBody = buildFeedbackIssueMarkdown(normalized, hostedAssets, hostedLogAsset);
-  const labels = ['via-in-app', typeMeta.label];
+  const labelSet = new Set(['via-in-app', typeMeta.label]);
+  if (normalized.isBetaFeedback) {
+    labelSet.add('beta');
+  }
+  const labels = [...labelSet];
 
   const owner = env.GITHUB_OWNER || DEFAULT_OWNER;
   const repo = env.GITHUB_REPO || DEFAULT_REPO;
@@ -4205,6 +4264,10 @@ export default {
       return await handleAdminRefreshRelease(request, url, env, ctx);
     }
 
+    if (pathname === '/v1/admin/rollout') {
+      return await handleAdminRollout(request, url, env, ctx, isAuthorizedStatsRequest);
+    }
+
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return jsonResponse({ error: 'Method Not Allowed' }, 405);
     }
@@ -4229,7 +4292,7 @@ export default {
         ctx.waitUntil(applyStatMutationsInD1(env.STATS_DB, mutations).catch(() => undefined));
       }
 
-      const payloadText = await fetchLatestReleaseWithCache(env, ctx);
+      const payloadText = await resolveLatestResponseWithPolicy(url.searchParams, env, ctx);
       if (!payloadText) {
         return jsonResponse({ error: 'upstream_unavailable' }, 502);
       }
@@ -4345,16 +4408,26 @@ export default {
       }
       const releaseTtlSec = getReleaseCacheTtlSec(env);
       const nowSec = Math.floor(Date.now() / 1000);
-      const [{ results }, releaseState] = await Promise.all([
+      const owner = env.GITHUB_OWNER || DEFAULT_OWNER;
+      const repo = env.GITHUB_REPO || DEFAULT_REPO;
+      const r2PublicOrigin = resolveTrustedR2PublicOrigin(env);
+      const [{ results }, releaseState, policyState] = await Promise.all([
         env.STATS_DB.prepare('SELECT bucket_key, count FROM stat_counters').all(),
         readOfficialLatestReleaseFromD1(env.STATS_DB, releaseTtlSec, nowSec),
+        readPolicyStateFromD1(env.STATS_DB, owner, repo, r2PublicOrigin),
       ]);
       const officialLatestVersion = releaseState.version;
       if (releaseState.stale && ctx && typeof ctx.waitUntil === 'function') {
         ctx.waitUntil(resolveLatestReleasePayload(env, ctx).catch(() => undefined));
       }
+      const releasePolicy = {
+        stableTag: policyState.stableTag || (officialLatestVersion ? `v${officialLatestVersion}` : ''),
+        rollout: summarizeRolloutPolicy(policyState.rollout),
+        beta: summarizeBetaPolicy(policyState.beta),
+      };
       const summary = {
         ...(officialLatestVersion ? { officialLatestVersion } : {}),
+        releasePolicy,
         ...aggregateStatsRows(results, new Date()),
       };
       if (pathname === '/v1/stats') {

@@ -518,8 +518,8 @@ PlainTextExtractor::PlainTextExtractor() {
         L"ps1", L"psm1", L"psd1", L"bat", L"cmd", L"vbs", L"ahk", L"au3",
         // SQL & Enterprise
         L"sql", L"prc", L"fnc", L"trg", L"pks", L"pkb", L"pls", L"ch", L"pld",
-        // Plain text & Docs & Markup
-        L"txt", L"md", L"markdown", L"log", L"csv", L"tsv", L"tex", L"bib", L"rst", L"adoc", L"rtf", L"diff", L"patch", L"org",
+        // Plain text & Docs & Markup & RFC 5322 Email (.eml 安全脱离 COM IFilter)
+        L"txt", L"md", L"markdown", L"log", L"csv", L"tsv", L"tex", L"bib", L"rst", L"adoc", L"rtf", L"diff", L"patch", L"org", L"eml",
         // Assembly & Shaders
         L"asm", L"s", L"glsl", L"hlsl", L"vert", L"frag", L"geom", L"comp", L"shader", L"wgsl"
     };

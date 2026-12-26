@@ -131,6 +131,14 @@ public:
     /// 重置运行期按键状态机（锁屏/休眠/进入全屏游戏/进入远控时调用，防粘滞卡键）
     void resetRuntimeState();
 
+    /// 同步全屏游戏自动避让挂起态（全屏下仅放行显式勾选 allowInFullscreen 的全局规则或分应用专属规则）
+    void setFullscreenSuspended(bool suspended);
+
+    /// 无锁查询当前是否存在允许在全屏应用中生效的映射规则（无此类规则时钩子热路径 1ns 短路跳过）
+    bool hasFullscreenAllowedRules() const noexcept {
+        return m_hasFullscreenAllowedRules.load(std::memory_order_acquire);
+    }
+
     /// 底层键盘钩子入口：返回 true 表示吞掉原按键并已接管映射；外层自带异常熔断零连坐保护
     bool handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wParam) noexcept;
 
@@ -302,6 +310,8 @@ private:
     std::string m_cachedFgExeLower;
 
     std::atomic<bool> m_enabled{false};
+    std::atomic<bool> m_fullscreenSuspended{false};
+    std::atomic<bool> m_hasFullscreenAllowedRules{false};
     std::atomic<bool> m_hasActiveState{false};
     std::atomic<bool> m_hasPlainEscWindowCmd{false};
     std::atomic<bool> m_excludesSelfProcess{false};

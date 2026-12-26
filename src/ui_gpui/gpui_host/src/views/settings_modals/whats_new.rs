@@ -1162,6 +1162,10 @@ impl SettingsAppView {
                             .child(detail_canvas),
                     ),
             )
+            // ── 价值兑现后的顺手位 GitHub Star 轻条带（满足门槛时显示，点击即全局收敛） ──
+            .when_some(self.render_whats_new_star_prompt_strip(pal, cx), |root, strip| {
+                root.child(strip)
+            })
             // ── 极简收口底栏：自动显示轻开关 + GitHub 全部版本 + 我知道了 ──
             .child(
                 h_dir()

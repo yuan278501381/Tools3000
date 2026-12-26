@@ -494,8 +494,14 @@ ScrollControlBarLayoutSnapshot ScrollCaptureOverlay::rebuildLayout(
         ControlButtonId::Confirm,
         ControlButtonId::Shortcuts
     };
+    const float offX = static_cast<float>(controlShadowPadX());
+    const float offY = static_cast<float>(controlShadowPadTop());
     for (std::size_t i = 0; i < kButtonIds.size(); ++i) {
-        m_buttonRects[i] = {kButtonIds[i], snap.buttonRects[i]};
+        const auto& br = snap.buttonRects[i];
+        m_buttonRects[i] = {
+            kButtonIds[i],
+            D2D1::RectF(br.left + offX, br.top + offY, br.right + offX, br.bottom + offY)
+        };
     }
     m_cachedLayoutSnap = snap;
     m_cachedLayoutWorkWidth = workWidth;
@@ -583,20 +589,15 @@ void ScrollCaptureOverlay::updateControlPlacement(const RECT* thumbScreenRect) {
 
     if (current.left != chosen.left || current.top != chosen.top ||
         current.right != chosen.right || current.bottom != chosen.bottom) {
-        const int w = chosen.right - chosen.left;
-        const int h = chosen.bottom - chosen.top;
-        const bool sizeChanged = (w != (current.right - current.left)) || (h != (current.bottom - current.top));
-        SetWindowPos(m_controlHwnd, HWND_TOPMOST, chosen.left, chosen.top, w, h,
+        const int padX = controlShadowPadX();
+        const int padTop = controlShadowPadTop();
+        const int padBot = controlShadowPadBottom();
+        const int winX = chosen.left - padX;
+        const int winY = chosen.top - padTop;
+        const int winW = (chosen.right - chosen.left) + padX * 2;
+        const int winH = (chosen.bottom - chosen.top) + padTop + padBot;
+        SetWindowPos(m_controlHwnd, HWND_TOPMOST, winX, winY, winW, winH,
                      SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        if (sizeChanged) {
-            tools3000::core::WinUtils::applyUniversalRoundedCorners(
-                m_controlHwnd, w, h, static_cast<int>(std::lround(12.0f * m_dpiScale)));
-            if (m_controlRenderTarget) {
-                m_controlRenderTarget->Resize(D2D1::SizeU(
-                    static_cast<UINT32>((std::max)(1, w)),
-                    static_cast<UINT32>((std::max)(1, h))));
-            }
-        }
         m_controlBarDirty = true;
     }
 }
@@ -672,26 +673,45 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
         return;
     }
 
-    RECT rc{};
-    GetClientRect(m_controlHwnd, &rc);
-    const int width = rc.right - rc.left;
-    const int height = rc.bottom - rc.top;
+    const int width = snap.barWidth;
+    const int height = snap.barHeight;
     if (width <= 0 || height <= 0) return;
 
-    const auto curTargetSize = m_controlRenderTarget->GetPixelSize();
-    if (curTargetSize.width != static_cast<UINT32>(width) || curTargetSize.height != static_cast<UINT32>(height)) {
-        m_controlRenderTarget->Resize(D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height)));
+    const int padX = controlShadowPadX();
+    const int padTop = controlShadowPadTop();
+    const int padBot = controlShadowPadBottom();
+    const int winW = width + padX * 2;
+    const int winH = height + padTop + padBot;
+
+    HDC hdcScreen = GetDC(nullptr);
+    if (!hdcScreen) return;
+    if (!ensureLayeredDib(hdcScreen, winW, winH, m_controlDibCache)) {
+        ReleaseDC(nullptr, hdcScreen);
+        return;
+    }
+
+    const RECT bindRc{0, 0, winW, winH};
+    if (FAILED(m_controlRenderTarget->BindDC(m_controlDibCache.memDc, &bindRc))) {
+        handleControlTargetDeviceLost();
+        ReleaseDC(nullptr, hdcScreen);
+        return;
     }
 
     const float w = static_cast<float>(width);
     const float h = static_cast<float>(height);
+    const float padXF = static_cast<float>(padX);
+    const float padTopF = static_cast<float>(padTop);
     const float radius = 12.0f * s;
     const auto pal = FloatingGlassBar::resolveThemePalette();
     const bool isDark = pal.isDark;
 
     m_controlRenderTarget->BeginDraw();
+    m_controlRenderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
+    m_controlRenderTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    const D2D1_RECT_F panelRect = D2D1::RectF(padXF, padTopF, padXF + w, padTopF + h);
     FloatingGlassBar::drawGlassPanel(
-        m_controlRenderTarget.Get(), D2D1::RectF(0.0f, 0.0f, w, h), radius, isDark, s);
+        m_controlRenderTarget.Get(), panelRect, radius, isDark, s);
+    m_controlRenderTarget->SetTransform(D2D1::Matrix3x2F::Translation(padXF, padTopF));
 
     if (m_ctrlTextPrimary) m_ctrlTextPrimary->SetColor(pal.textPrimary);
     if (m_ctrlTextSecondary) m_ctrlTextSecondary->SetColor(pal.textSecondary);
@@ -852,10 +872,18 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
         }
     }
 
+    m_controlRenderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
     const HRESULT endHr = m_controlRenderTarget->EndDraw();
     if (endHr == D2DERR_RECREATE_TARGET || endHr == DXGI_ERROR_DEVICE_REMOVED || endHr == DXGI_ERROR_DEVICE_RESET) {
         handleControlTargetDeviceLost();
     } else if (SUCCEEDED(endHr)) {
+        const RECT panelScreen = m_controlScreenRect.load();
+        POINT ptDst{panelScreen.left - padX, panelScreen.top - padTop};
+        SIZE sizeWnd{winW, winH};
+        POINT ptSrc{0, 0};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(m_controlHwnd, hdcScreen, &ptDst, &sizeWnd, m_controlDibCache.memDc, &ptSrc, 0, &blend, ULW_ALPHA);
+
         m_controlBarDirty = false;
         m_lastRenderedState = state;
         m_lastRenderedMode = mode;
@@ -868,6 +896,7 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
         m_lastRenderedPopoverKind = m_popoverKind;
         m_lastRenderedMetrics = metricsStr;
     }
+    ReleaseDC(nullptr, hdcScreen);
 }
 
 ScrollCaptureOverlay::ControlButtonId ScrollCaptureOverlay::hitTestControlButton(POINT clientPt, float padPx) const {
@@ -885,10 +914,15 @@ ScrollCaptureOverlay::ControlButtonId ScrollCaptureOverlay::hitTestControlButton
 
 bool ScrollCaptureOverlay::isPointInGripOrDragBg(POINT clientPt) const noexcept {
     if (!m_layoutCacheValid) return false;
-    const float x = static_cast<float>(clientPt.x);
-    const float y = static_cast<float>(clientPt.y);
+    const float x = static_cast<float>(clientPt.x - controlShadowPadX());
+    const float y = static_cast<float>(clientPt.y - controlShadowPadTop());
+    const float barW = static_cast<float>(m_cachedLayoutSnap.barWidth);
+    const float barH = static_cast<float>(m_cachedLayoutSnap.barHeight);
+    if (x < -2.0f || x > barW + 2.0f || y < -2.0f || y > barH + 2.0f) {
+        return false;
+    }
     const auto& gr = m_cachedLayoutSnap.gripRect;
-    if (x >= gr.left - 4.0f && x <= gr.right + 4.0f && y >= 0.0f && y <= static_cast<float>(m_cachedLayoutSnap.barHeight)) {
+    if (x >= gr.left - 4.0f && x <= gr.right + 4.0f && y >= 0.0f && y <= barH) {
         return true;
     }
     return hitTestControlButton(clientPt, 0.0f) == ControlButtonId::None;
@@ -896,8 +930,8 @@ bool ScrollCaptureOverlay::isPointInGripOrDragBg(POINT clientPt) const noexcept 
 
 bool ScrollCaptureOverlay::isPointInStatusIndicator(POINT clientPt) const noexcept {
     if (!m_layoutCacheValid) return false;
-    const float x = static_cast<float>(clientPt.x);
-    const float y = static_cast<float>(clientPt.y);
+    const float x = static_cast<float>(clientPt.x - controlShadowPadX());
+    const float y = static_cast<float>(clientPt.y - controlShadowPadTop());
     const auto& sr = m_cachedLayoutSnap.statusRect;
     return x >= sr.left && x <= sr.right && y >= sr.top && y <= sr.bottom;
 }
@@ -1093,8 +1127,7 @@ void ScrollCaptureOverlay::openPopover(PopoverKind kind, const D2D1_RECT_F& anch
         }
     }
 
-    RECT ctrlScreen{};
-    GetWindowRect(m_controlHwnd, &ctrlScreen);
+    const RECT ctrlScreen = m_controlScreenRect.load();
     const int anchorScreenL = ctrlScreen.left + static_cast<int>(std::lround(anchorClientRect.left));
     const int anchorScreenR = ctrlScreen.left + static_cast<int>(std::lround(anchorClientRect.right));
     const POINT anchorMid{(anchorScreenL + anchorScreenR) / 2, (ctrlScreen.top + ctrlScreen.bottom) / 2};
@@ -1303,8 +1336,7 @@ void ScrollCaptureOverlay::executePopoverItem(int itemId) {
         return;
     }
     if (itemId == 31) {
-        RECT anchor{};
-        GetWindowRect(m_controlHwnd, &anchor);
+        const RECT anchor = m_controlScreenRect.load();
         if (ScrollCapture::instance().isAutoScrolling()) ScrollCapture::instance().pause();
         unregisterTransientHotkeys();
         auto restore = [this] {
@@ -1476,8 +1508,7 @@ void ScrollCaptureOverlay::updateControlTooltip() {
         return;
     }
 
-    RECT ctrlScreen{};
-    GetWindowRect(m_controlHwnd, &ctrlScreen);
+    const RECT ctrlScreen = m_controlScreenRect.load();
     m_tooltipText = text;
     m_tooltipAnchorScreen = RECT{
         ctrlScreen.left + static_cast<int>(std::lround(anchorLocal.left)),
@@ -1506,8 +1537,7 @@ void ScrollCaptureOverlay::renderTooltip() {
     const int px = std::clamp(static_cast<int>(mid.x) - w / 2,
                               static_cast<int>(work.left) + margin,
                               (std::max)(static_cast<int>(work.left) + margin, static_cast<int>(work.right) - w - margin));
-    RECT ctrlScreen{};
-    GetWindowRect(m_controlHwnd, &ctrlScreen);
+    const RECT ctrlScreen = m_controlScreenRect.load();
     int py = static_cast<int>(ctrlScreen.top) - gap - h;
     if (py < static_cast<int>(work.top) + margin) {
         py = static_cast<int>(ctrlScreen.bottom) + gap;
@@ -1596,6 +1626,20 @@ LRESULT CALLBACK ScrollCaptureOverlay::controlWndProc(HWND hwnd, UINT msg, WPARA
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
 
+        case WM_NCHITTEST: {
+            if (!self.m_layoutCacheValid) return HTTRANSPARENT;
+            POINT screenPt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            POINT clientPt = screenPt;
+            if (!ScreenToClient(hwnd, &clientPt)) break;
+            const int px = clientPt.x - self.controlShadowPadX();
+            const int py = clientPt.y - self.controlShadowPadTop();
+            if (px >= -2 && px <= self.m_cachedLayoutSnap.barWidth + 2 &&
+                py >= -2 && py <= self.m_cachedLayoutSnap.barHeight + 2) {
+                return HTCLIENT;
+            }
+            return HTTRANSPARENT;
+        }
+
         case kMsgDismissPopover:
             self.closePopover();
             return 0;
@@ -1605,7 +1649,7 @@ LRESULT CALLBACK ScrollCaptureOverlay::controlWndProc(HWND hwnd, UINT msg, WPARA
             if (!self.m_layoutCacheValid || idx >= ScrollControlBarLayoutSnapshot::kButtonCount) {
                 return 0;
             }
-            const auto& r = self.m_cachedLayoutSnap.buttonRects[idx];
+            const auto& r = self.m_buttonRects[idx].rect;
             const int cx = static_cast<int>(std::lround((r.left + r.right) * 0.5f));
             const int cy = static_cast<int>(std::lround((r.top + r.bottom) * 0.5f));
             return static_cast<LRESULT>(MAKELPARAM(cx, cy));
@@ -1642,21 +1686,25 @@ LRESULT CALLBACK ScrollCaptureOverlay::controlWndProc(HWND hwnd, UINT msg, WPARA
                     const int ny = self.m_controlBarDragOriginPos.y + (curScreen.y - self.m_controlBarDragStartScreen.y);
                     self.m_customControlBarPos = {nx, ny};
                     self.m_userDraggedControlBar = true;
-                    RECT curRc{};
-                    GetWindowRect(hwnd, &curRc);
-                    const int w = curRc.right - curRc.left;
-                    const int h = curRc.bottom - curRc.top;
-                    SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                    self.m_controlScreenRect.store(RECT{nx, ny, nx + w, ny + h});
+                    const RECT prevPanel = self.m_controlScreenRect.load();
+                    const int barW = (std::max)(1, static_cast<int>(prevPanel.right - prevPanel.left));
+                    const int barH = (std::max)(1, static_cast<int>(prevPanel.bottom - prevPanel.top));
+                    const int padX = self.controlShadowPadX();
+                    const int padTop = self.controlShadowPadTop();
+                    SetWindowPos(hwnd, HWND_TOPMOST, nx - padX, ny - padTop, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                    self.m_controlScreenRect.store(RECT{nx, ny, nx + barW, ny + barH});
                 }
                 return 0;
             }
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             const float tol = (self.m_pressedBtn != ControlButtonId::None) ? (4.0f * self.m_dpiScale) : 0.0f;
             const auto hit = self.hitTestControlButton(pt, tol);
+            const float localX = static_cast<float>(pt.x - self.controlShadowPadX());
+            const float localY = static_cast<float>(pt.y - self.controlShadowPadTop());
             const bool hovGrip = (hit == ControlButtonId::None) && self.m_layoutCacheValid &&
-                                 pt.x >= self.m_cachedLayoutSnap.gripRect.left - 4 &&
-                                 pt.x <= self.m_cachedLayoutSnap.gripRect.right + 4;
+                                 localY >= 0.0f && localY <= static_cast<float>(self.m_cachedLayoutSnap.barHeight) &&
+                                 localX >= self.m_cachedLayoutSnap.gripRect.left - 4.0f &&
+                                 localX <= self.m_cachedLayoutSnap.gripRect.right + 4.0f;
             const bool hovStatus = (hit == ControlButtonId::None) && self.isPointInStatusIndicator(pt);
             const bool changed = (hit != self.m_hoveredBtn) || (hovGrip != self.m_hoveredGrip) || (hovStatus != self.m_hoveredStatus);
             self.m_hoveredBtn = hit;
@@ -1713,11 +1761,11 @@ LRESULT CALLBACK ScrollCaptureOverlay::controlWndProc(HWND hwnd, UINT msg, WPARA
             if (hit == ControlButtonId::None && self.isPointInGripOrDragBg(pt)) {
                 self.closePopover();
                 POINT curScreen{};
-                RECT winRc{};
-                if (GetCursorPos(&curScreen) && GetWindowRect(hwnd, &winRc)) {
+                const RECT panelRc = self.m_controlScreenRect.load();
+                if (GetCursorPos(&curScreen) && panelRc.right > panelRc.left) {
                     self.m_draggingControlBar = true;
                     self.m_controlBarDragStartScreen = curScreen;
-                    self.m_controlBarDragOriginPos = {winRc.left, winRc.top};
+                    self.m_controlBarDragOriginPos = {panelRc.left, panelRc.top};
                     SetCapture(hwnd);
                     self.renderControlBar(true);
                 }

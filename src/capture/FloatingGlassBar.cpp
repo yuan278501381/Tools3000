@@ -225,7 +225,7 @@ void FloatingGlassBar::drawGlassPanel(
             { 0.0f, 15.0f, 20.0f, 0.006f },
         };
 
-        const float shadowMul = isDark ? 1.28f : 0.72f;
+        const float shadowMul = isDark ? 1.28f : 0.96f;
         const float sr = isDark ? 0.0f : (10.0f / 255.0f);
         const float sg = isDark ? 0.0f : (18.0f / 255.0f);
         const float sb = isDark ? 0.0f : (34.0f / 255.0f);
@@ -261,11 +261,10 @@ void FloatingGlassBar::drawGlassPanel(
     const std::string material = tools3000::core::ConfigManager::instance()
         .get<std::string>("/general/surfaceMaterial", "mica");
 
-    // 2. 真实背景毛玻璃折射层（对冻结全屏缓存高斯模糊纹理做圆角几何遮罩实时采样；solid/warm 保持不透明实体材质）
+    // 2. 真实背景毛玻璃折射层（对冻结全屏缓存高斯模糊纹理做圆角几何遮罩实时采样；solid 保持不透明实体材质）
     const bool useLiveBackdrop =
         !fullSurfaceWindowMode &&
         material != "solid" &&
-        material != "warm" &&
         glassBackdrop != nullptr &&
         glassBackdrop->factory != nullptr &&
         glassBackdrop->blurredBitmap != nullptr &&
@@ -317,16 +316,17 @@ void FloatingGlassBar::drawGlassPanel(
     float bottomAlpha = baseTint.a;
     if (backdropDrawn) {
         if (material == "acrylic") {
-            // Fluent 2 发光瓷白 (Porcelain White) 光学校准：
-            // 浅色玻璃压在深色 IDE 暗幕上必须保持 >=0.91 高亮瓷白基底防变“脏水泥灰”，同时在彩底保留微妙色彩折射
-            topAlpha = isDark ? 0.78f : 0.930f;
-            bottomAlpha = isDark ? 0.84f : 0.905f;
+            // Fluent 2 / Apple Vibrancy 真实透光配方：配合 ~5-6.5px 柔焦底图与 1.22x 色彩提振，
+            // 让背景壁纸曲线与桌面图标轮廓如光学磨砂玻璃般清晰流动，同时严守明/暗极端背景 WCAG 对比度红线。
+            topAlpha = isDark ? 0.65f : 0.68f;
+            bottomAlpha = isDark ? 0.73f : 0.64f;
         } else if (material == "warm") {
-            topAlpha = isDark ? 0.84f : 0.945f;
-            bottomAlpha = isDark ? 0.90f : 0.925f;
+            topAlpha = isDark ? 0.73f : 0.78f;
+            bottomAlpha = isDark ? 0.79f : 0.74f;
         } else {
-            topAlpha = isDark ? 0.82f : 0.945f;
-            bottomAlpha = isDark ? 0.88f : 0.925f;
+            // 默认 Mica / Mica Alt：告别 0.86 厚白遮盖导致的塑料死白感，释放 ~31.5% 真透光层次并守住 WCAG 对比度
+            topAlpha = isDark ? 0.67f : 0.71f;
+            bottomAlpha = isDark ? 0.75f : 0.66f;
         }
     }
 
@@ -339,7 +339,7 @@ void FloatingGlassBar::drawGlassPanel(
         ? shiftLuminance(baseTint, -0.014f, bottomAlpha)
         : (material == "warm"
             ? shiftLuminance(baseTint, -0.008f, bottomAlpha)
-            : D2D1::ColorF(246.0f / 255.0f, 248.0f / 255.0f, 252.0f / 255.0f, bottomAlpha));
+            : D2D1::ColorF(242.0f / 255.0f, 246.0f / 255.0f, 252.0f / 255.0f, bottomAlpha));
 
     D2D1_GRADIENT_STOP bodyStops[2] = {
         { 0.0f, bodyTop },
@@ -412,6 +412,19 @@ void FloatingGlassBar::drawGlassPanel(
         if (outerContourBrush) {
             rt->DrawRoundedRectangle(D2D1::RoundedRect(outerContourRect, radius + 0.45f, radius + 0.45f),
                                      outerContourBrush.Get(), 0.9f);
+        }
+        if (!isDark) {
+            // 浅色画布内浮岛外轮廓之外补一圈极细腻半透明柔白外微光环，压在暗幕+深色背景上立体悬浮不剪纸贴死
+            const auto outerHaloRect = D2D1::RectF(
+                rect.left - 1.35f, rect.top - 1.35f,
+                rect.right + 1.35f, rect.bottom + 1.35f);
+            ComPtr<ID2D1SolidColorBrush> outerHaloBrush;
+            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f), outerHaloBrush.GetAddressOf());
+            if (outerHaloBrush) {
+                rt->DrawRoundedRectangle(
+                    D2D1::RoundedRect(outerHaloRect, radius + 1.35f, radius + 1.35f),
+                    outerHaloBrush.Get(), 0.9f);
+            }
         }
     }
 }

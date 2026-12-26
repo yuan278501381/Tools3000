@@ -3362,7 +3362,6 @@ pub fn decode_or_get_cached_app_icon(cache_key: &str, data_uri: &str) -> Option<
 }
 
 /// 清空全局软件图标 LRU 缓存（供关窗或冷路径内存修剪调用，立即归还位图堆内存）
-#[allow(dead_code)]
 pub fn clear_app_icon_cache() {
     if let Ok(mut guard) = app_icon_cache().lock() {
         guard.entries.clear();

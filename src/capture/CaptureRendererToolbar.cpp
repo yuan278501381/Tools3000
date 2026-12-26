@@ -31,6 +31,7 @@
 #include "capture/ScrollCaptureEditorOverlay.h"
 #include "capture/MarkupBaseHelper.h"
 #include "capture/NumberBadgeFormatter.h"
+#include "capture/SeasonalToolbarDecorator.h"
 #include "capture/WatermarkRenderer.h"
 #include "ui/ToastStyle.h"
 #include <d2d1_1.h>
@@ -96,6 +97,16 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
 
     // 现代微晶毛玻璃主工具栏（12.5px 柔润圆角 + 真实背景折射 + 顶部微光内棱，与长截图控制栏统一家族美学）
     FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.primaryToolbarRect, 12.5f * scale, isDark, scale);
+    // 节日期间纯静态高精矢量微醺点缀（0 持续 GPU / 0 命中测试干扰 / 选区与屏边自动避让收敛）
+    SeasonalToolbarDecorator::drawPrimaryToolbarAccent(
+        m_renderTarget.Get(),
+        m_d2dFactory.Get(),
+        state.primaryToolbarRect,
+        selectionRect,
+        logicalCanvasSize(),
+        isDark,
+        scale,
+        12.5f * scale);
 
     // 1b. 绘制主工具栏左侧 2x3 六点拖拽手柄 (PixPin 风格自由拖拽握把)
     if (state.toolbarGripRect.right > state.toolbarGripRect.left &&

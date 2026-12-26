@@ -170,7 +170,7 @@ public:
 
     uint64_t computeDirectorySegmentMask(std::wstring_view dirSegmentName,
                                          std::wstring_view pinyinInitials = {},
-                                         std::wstring_view pinyinFull = {}) const noexcept;
+                                         std::wstring_view pinyinFull = {}) const;
 
     bool matchesWithDirMask(const FileRecord& record, wchar_t driveLetter,
                             uint64_t dirClauseMask,
@@ -188,7 +188,7 @@ public:
         const PathGetter& getFullPath) const;
 
     bool matchesSeparable(const FileRecord& record, wchar_t driveLetter,
-                          uint64_t dirClauseMask) const noexcept;
+                          uint64_t dirClauseMask) const;
 
     bool hasSeparablePathGroups() const noexcept {
         return (m_dirFileSatisfiedMask | m_dirFolderSatisfiedMask |

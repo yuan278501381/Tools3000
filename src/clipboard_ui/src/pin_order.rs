@@ -558,14 +558,29 @@ mod tests {
         );
     }
 
-    /// 与 list_pane.slint 同构的静态蓝图钉与行内操作条几何求解模型（防回退验证 <= 1px 空间不变性）
+    /// 与 list_pane.slint 同构的静态蓝图钉与行内操作条几何求解模型（防回退验证 <= 1px 空间不变性 + 全按钮 0px 零重叠）
+    #[derive(Debug)]
+    struct InlineBarGeometry {
+        static_pin_center: (f32, f32),
+        act_pin_center: (f32, f32),
+        del_to_pin_dist: f32,
+        /// 从左到右按物理坐标排序后的可见按钮区间 (id, left, right)
+        ordered_slots: Vec<(&'static str, f32, f32)>,
+        bar_left: f32,
+        bar_right: f32,
+        pad_x: f32,
+        gap: f32,
+        sep_w: f32,
+    }
+
     fn eval_inline_pin_anchor_geometry(
         card_w: f32,
         density: &str,
         ui_scale: f32,
         is_rtl: bool,
+        can_reannotate: bool,
         can_pin_screen: bool,
-    ) -> ((f32, f32), (f32, f32), f32) {
+    ) -> InlineBarGeometry {
         let btn_w = (22.0 * ui_scale).round();
         let pad_x = 2.0_f32;
         let gap = 2.0_f32;
@@ -589,9 +604,15 @@ mod tests {
                 ((11.0 * ui_scale).round(), bh, r1_top + r1_h * 0.5, r1_top + (r1_h - bh) * 0.5)
             }
         };
+        let eff_reannotate = can_reannotate && density != "compact";
         let bar_inset = trail_pad - pad_x;
-        let normal_content_w =
-            btn_w + sep_w + btn_w + if can_pin_screen { gap + btn_w } else { 0.0 } + gap + btn_w;
+        let normal_content_w = btn_w
+            + sep_w
+            + btn_w
+            + if eff_reannotate { gap + btn_w } else { 0.0 }
+            + if can_pin_screen { gap + btn_w } else { 0.0 }
+            + gap
+            + btn_w;
         let bar_w = normal_content_w + pad_x * 2.0;
         let bar_x = if is_rtl { bar_inset } else { card_w - bar_w - bar_inset };
 
@@ -601,48 +622,138 @@ mod tests {
             card_w - trail_pad - btn_w * 0.5
         };
 
-        let act_pin_x = if is_rtl {
-            bar_x + pad_x
-        } else {
-            bar_x + bar_w - pad_x - btn_w
-        };
-        let act_del_x = if is_rtl {
-            bar_x + bar_w - pad_x - btn_w
-        } else {
-            bar_x + pad_x
-        };
+        let del_x = bar_x + if is_rtl { bar_w - pad_x - btn_w } else { pad_x };
+        let copy_x = bar_x
+            + if is_rtl {
+                pad_x
+                    + btn_w
+                    + gap
+                    + if can_pin_screen { btn_w + gap } else { 0.0 }
+                    + if eff_reannotate { btn_w + gap } else { 0.0 }
+            } else {
+                pad_x + btn_w + sep_w
+            };
+        let reannotate_x = bar_x
+            + if is_rtl {
+                pad_x + btn_w + gap + if can_pin_screen { btn_w + gap } else { 0.0 }
+            } else {
+                pad_x + btn_w + sep_w + btn_w + gap
+            };
+        let pin_item_x = bar_x
+            + if is_rtl {
+                pad_x + btn_w + gap
+            } else {
+                pad_x + btn_w + sep_w + btn_w + gap + if eff_reannotate { btn_w + gap } else { 0.0 }
+            };
+        let act_pin_x = bar_x + if is_rtl { pad_x } else { bar_w - pad_x - btn_w };
+
+        let mut slots = vec![("delete", del_x, del_x + btn_w), ("copy", copy_x, copy_x + btn_w)];
+        if eff_reannotate {
+            slots.push(("reannotate", reannotate_x, reannotate_x + btn_w));
+        }
+        if can_pin_screen {
+            slots.push(("pinItem", pin_item_x, pin_item_x + btn_w));
+        }
+        slots.push(("pin", act_pin_x, act_pin_x + btn_w));
+        slots.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+
         let act_pin_cx = act_pin_x + btn_w * 0.5;
         let act_pin_cy = bar_y + bar_h * 0.5;
-        let act_del_cx = act_del_x + btn_w * 0.5;
+        let act_del_cx = del_x + btn_w * 0.5;
 
-        ((static_cx, static_cy), (act_pin_cx, act_pin_cy), (act_pin_cx - act_del_cx).abs())
+        InlineBarGeometry {
+            static_pin_center: (static_cx, static_cy),
+            act_pin_center: (act_pin_cx, act_pin_cy),
+            del_to_pin_dist: (act_pin_cx - act_del_cx).abs(),
+            ordered_slots: slots,
+            bar_left: bar_x,
+            bar_right: bar_x + bar_w,
+            pad_x,
+            gap,
+            sep_w,
+        }
     }
 
     #[test]
     fn inline_pin_anchor_aligns_within_1px_and_separates_delete_across_scales_and_rtl() {
         for ui_scale in [0.85_f32, 1.0, 1.12, 1.25, 1.5] {
             for is_rtl in [false, true] {
-                for can_pin_screen in [true, false] {
-                    for density in ["comfortable", "compact"] {
-                        let ((sx, sy), (ax, ay), del_dist) = eval_inline_pin_anchor_geometry(
+                for (can_reannotate, can_pin_screen) in
+                    [(true, true), (false, true), (false, false)]
+                {
+                    for density in ["comfortable", "standard", "compact"] {
+                        let g = eval_inline_pin_anchor_geometry(
                             412.0,
                             density,
                             ui_scale,
                             is_rtl,
+                            can_reannotate,
                             can_pin_screen,
                         );
+                        let (sx, sy) = g.static_pin_center;
+                        let (ax, ay) = g.act_pin_center;
                         assert!(
                             (sx - ax).abs() <= 0.001 && (sy - ay).abs() <= 0.001,
-                            "pin anchor drift detected: density={density}, scale={ui_scale}, rtl={is_rtl}, static=({sx},{sy}), act_pin=({ax},{ay})"
+                            "pin anchor drift detected: density={density}, scale={ui_scale}, rtl={is_rtl}, reannotate={can_reannotate}, static=({sx},{sy}), act_pin=({ax},{ay})"
                         );
-                        let min_expected_dist = if can_pin_screen {
+
+                        // 校验首尾紧贴内边距、LTR/RTL 顺序精确镜像且所有相邻按钮 0px 重叠
+                        let eff_reannotate = can_reannotate && density != "compact";
+                        let expected: Vec<&'static str> = if is_rtl {
+                            let mut v = vec!["pin"];
+                            if can_pin_screen {
+                                v.push("pinItem");
+                            }
+                            if eff_reannotate {
+                                v.push("reannotate");
+                            }
+                            v.push("copy");
+                            v.push("delete");
+                            v
+                        } else {
+                            let mut v = vec!["delete", "copy"];
+                            if eff_reannotate {
+                                v.push("reannotate");
+                            }
+                            if can_pin_screen {
+                                v.push("pinItem");
+                            }
+                            v.push("pin");
+                            v
+                        };
+                        let actual_ids: Vec<&'static str> =
+                            g.ordered_slots.iter().map(|s| s.0).collect();
+                        assert_eq!(
+                            actual_ids, expected,
+                            "slot order mismatch: density={density}, rtl={is_rtl}, reannotate={can_reannotate}, pin_screen={can_pin_screen}"
+                        );
+                        assert!((g.ordered_slots.first().unwrap().1 - (g.bar_left + g.pad_x)).abs() <= 0.001);
+                        assert!((g.ordered_slots.last().unwrap().2 - (g.bar_right - g.pad_x)).abs() <= 0.001);
+                        for pair in g.ordered_slots.windows(2) {
+                            let spacing = pair[1].1 - pair[0].2;
+                            let is_del_sep = (pair[0].0 == "delete" && pair[1].0 == "copy")
+                                || (pair[0].0 == "copy" && pair[1].0 == "delete");
+                            let expected_spacing = if is_del_sep { g.sep_w } else { g.gap };
+                            assert!(
+                                (spacing - expected_spacing).abs() <= 0.001,
+                                "spacing/overlap violation between {} and {}: actual={spacing}, expected={expected_spacing}",
+                                pair[0].0,
+                                pair[1].0
+                            );
+                        }
+
+                        let min_expected_dist = if eff_reannotate && can_pin_screen {
+                            88.0 * ui_scale
+                        } else if can_pin_screen {
                             65.0 * ui_scale
                         } else {
                             45.0 * ui_scale
                         };
                         assert!(
-                            del_dist >= min_expected_dist,
-                            "delete button too close to pin anchor: dist={del_dist} < {min_expected_dist}"
+                            g.del_to_pin_dist >= min_expected_dist,
+                            "delete button too close to pin anchor: dist={} < {}",
+                            g.del_to_pin_dist,
+                            min_expected_dist
                         );
                     }
                 }
@@ -666,18 +777,19 @@ mod tests {
         assert!(list_src.contains("property <length> handle-gap-w:"));
         assert!(list_src.contains("property <length> handle-slot-w: self.handle-visual-w + self.handle-gap-w;"));
 
-        // 3. 行内快捷操作条严格按 [删除] | 1px分隔线 | [仅复制] [贴图] [置顶/取消置顶] 顺序声明且对置顶项保留删除能力
+        // 3. 行内快捷操作条严格按 [删除] | 1px分隔线 | [仅复制] [重新标注?] [贴图?] [置顶/取消置顶] 顺序声明且对置顶项保留删除能力
         let bar_start = list_src
             .find("inline-actions-bar := Rectangle")
             .expect("inline-actions-bar");
         let bar_src = &list_src[bar_start..];
         let del_pos = bar_src.find("act-del-ta := TouchArea").expect("act-del-ta");
         let copy_pos = bar_src.find("act-copy-ta := TouchArea").expect("act-copy-ta");
+        let reannotate_pos = bar_src.find("act-reannotate-ta := TouchArea").expect("act-reannotate-ta");
         let pin_img_pos = bar_src.find("act-pin-img-ta := TouchArea").expect("act-pin-img-ta");
         let pin_pos = bar_src.find("act-pin-ta := TouchArea").expect("act-pin-ta");
         assert!(
-            del_pos < copy_pos && copy_pos < pin_img_pos && pin_img_pos < pin_pos,
-            "inline actions bar must declare Delete | Copy | PinToScreen | Pin(anchor) order"
+            del_pos < copy_pos && copy_pos < reannotate_pos && reannotate_pos < pin_img_pos && pin_img_pos < pin_pos,
+            "inline actions bar must declare Delete | Copy | Reannotate | PinToScreen | Pin(anchor) order"
         );
         assert!(
             bar_src.contains("width: 1px;") && bar_src.contains("inline-actions-bar.sep-w"),

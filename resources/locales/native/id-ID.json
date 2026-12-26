@@ -1992,5 +1992,16 @@
   "Toggle Desktop Icons": "Alihkan ikon desktop",
   "Double-click empty desktop space to hide or show desktop icons": "Klik ganda kiri pada area kosong desktop Windows untuk menyembunyikan atau menampilkan ikon desktop",
   "Show Desktop (Double-Click)": "Tampilkan desktop (klik ganda)",
-  "Double-click empty taskbar space to show or restore desktop": "Klik ganda kiri pada area kosong taskbar Windows untuk menampilkan atau memulihkan desktop"
+  "Double-click empty taskbar space to show or restore desktop": "Klik ganda kiri pada area kosong taskbar Windows untuk menampilkan atau memulihkan desktop",
+  "绘图标注||Annotate": "Anotasi",
+  "Effects & edits": "Efek & edit",
+  "Capture & share": "Tangkap & bagikan",
+  " - Update ready to install": " - Pembaruan siap dipasang",
+  " - Update available": " - Pembaruan tersedia",
+  " - Update {0} ready to install": " - Pembaruan {0} siap dipasang",
+  " - Update {0} available": " - Pembaruan {0} tersedia",
+  " - Gesture Paused": " - Gestur Dijeda",
+  "Editable vector layers restored · Drag edges to expand canvas": "Lapisan vektor yang dapat diedit dipulihkan · Tarik tepi untuk memperluas kanvas",
+  "Modeless Annotate · Drag edges to expand canvas": "Anotasi Non-Modal · Tarik tepi untuk memperluas kanvas",
+  "Failed to load image; please check if the file exists": "Gagal memuat gambar; periksa apakah file masih ada"
 }

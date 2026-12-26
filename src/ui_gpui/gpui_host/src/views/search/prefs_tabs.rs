@@ -202,8 +202,8 @@ impl SearchAppView {
                 "first-run-style-launcher",
                 i18n::t_or(
                     "",
-                    "启动器优先（类似 uTools / Raycast）",
-                    "Launcher First (like uTools / Raycast)",
+                    "快捷启动优先（先搜软件）",
+                    "Quick Launch First (Apps & Tools)",
                 ),
                 launcher_selected,
                 pal,
@@ -216,8 +216,8 @@ impl SearchAppView {
                 "first-run-style-files",
                 i18n::t_or(
                     "",
-                    "全盘文件优先（类似 Everything）",
-                    "All Files First (like Everything)",
+                    "文件搜索优先（打开即列全盘文件）",
+                    "File Search First (List All Files)",
                 ),
                 files_selected,
                 pal,

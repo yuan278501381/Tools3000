@@ -178,7 +178,7 @@ bool parseExplicitDateSpan(std::wstring_view text, uint64_t& outStartFt, uint64_
     return outStartFt > 0 && outEndFt >= outStartFt;
 }
 
-void parseDateFilterClause(std::wstring s, SearchClause& clause, SearchFilterType targetType) noexcept {
+void parseDateFilterClause(std::wstring s, SearchClause& clause, SearchFilterType targetType) {
     clause.filterType = targetType;
     clause.hasValidDateRange = false;
     clause.dateMinFileTime = 0;
@@ -384,7 +384,7 @@ void parseDateFilterClause(std::wstring s, SearchClause& clause, SearchFilterTyp
     }
 }
 
-void parseNumericComparisonClause(std::wstring s, SearchClause& clause, SearchFilterType targetType) noexcept {
+void parseNumericComparisonClause(std::wstring s, SearchClause& clause, SearchFilterType targetType) {
     clause.filterType = targetType;
     clause.sizeOp = SearchClause::SizeOp::Equal;
     clause.sizeBytes = 0;
@@ -502,29 +502,33 @@ bool matchEndsWithName(std::wstring_view name, std::wstring_view suffix, bool ca
     return false;
 }
 
-bool isDirectoryEmptyOnDisk(const std::wstring& dirPath) noexcept {
+bool isDirectoryEmptyOnDisk(const std::wstring& dirPath) {
     if (dirPath.empty()) return false;
-    std::wstring query = dirPath;
-    if (query.back() != L'\\' && query.back() != L'/') {
-        query.push_back(L'\\');
-    }
-    query.push_back(L'*');
-    WIN32_FIND_DATAW fd{};
-    HANDLE hFind = FindFirstFileExW(
-        query.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-    if (hFind == INVALID_HANDLE_VALUE) {
+    try {
+        std::wstring query = dirPath;
+        if (query.back() != L'\\' && query.back() != L'/') {
+            query.push_back(L'\\');
+        }
+        query.push_back(L'*');
+        WIN32_FIND_DATAW fd{};
+        HANDLE hFind = FindFirstFileExW(
+            query.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+        if (hFind == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        bool empty = true;
+        do {
+            if (!(fd.cFileName[0] == L'.' &&
+                  (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))) {
+                empty = false;
+                break;
+            }
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+        return empty;
+    } catch (...) {
         return false;
     }
-    bool empty = true;
-    do {
-        if (!(fd.cFileName[0] == L'.' &&
-              (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))) {
-            empty = false;
-            break;
-        }
-    } while (FindNextFileW(hFind, &fd));
-    FindClose(hFind);
-    return empty;
 }
 
 uint64_t computePathDepth(std::wstring_view fullPath) noexcept {
@@ -3020,7 +3024,7 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
 
 uint64_t SearchExpression::computeDirectorySegmentMask(std::wstring_view dirSegmentName,
                                                        std::wstring_view pinyinInitials,
-                                                       std::wstring_view pinyinFull) const noexcept {
+                                                       std::wstring_view pinyinFull) const {
     if (((m_separableGroupMask | m_slashPredicateMask) == 0) || dirSegmentName.empty()) {
         return 0;
     }
@@ -3120,7 +3124,7 @@ uint64_t SearchExpression::computeDirectorySegmentMask(std::wstring_view dirSegm
 }
 
 bool SearchExpression::matchesSeparable(const FileRecord& record, wchar_t driveLetter,
-                                        uint64_t dirClauseMask) const noexcept {
+                                        uint64_t dirClauseMask) const {
     if (m_orGroups.empty()) return true;
     if ((dirClauseMask & m_negatedSeparableGroupMask) != 0) {
         return false;

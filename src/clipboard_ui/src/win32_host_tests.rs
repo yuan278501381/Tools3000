@@ -157,6 +157,8 @@ fn icons_use_official_lucide_svg_without_unscaled_path_stroke_inflation() {
         "panel-right.svg",
         "panel-right-close.svg",
         "layout-list.svg",
+        "pencil.svg",
+        "file-pen-line.svg",
     ] {
         let p = icons_dir.join(required);
         let svg = std::fs::read_to_string(&p)
@@ -558,5 +560,98 @@ fn os_shutdown_messages_bypass_keep_window_shown_and_quit_event_loop() {
     assert!(
         runtime_src.contains("win32_host::set_end_session_sink("),
         "Slint runtime must register end_session_sink to call slint::quit_event_loop on WM_ENDSESSION(TRUE)"
+    );
+}
+
+#[test]
+fn reannotate_entries_and_note_icons_enforce_issue_464_contracts() {
+    let icons_src = include_str!("../ui/icons.slint");
+    let tokens_src = include_str!("../ui/tokens.slint");
+    let detail_src = include_str!("../ui/detail_pane.slint");
+    let clipboard_src = include_str!("../ui/clipboard.slint");
+    let list_src = include_str!("../ui/list_pane.slint");
+    let runtime_src = include_str!("ui_runtime.rs");
+
+    // 1. 图标分化契约：file-pen-line 专用于「编辑备注」全入口，pencil 专用于「重新标注」全入口，零 pen-tool 死代码
+    assert!(
+        icons_src.contains("out property <image> file-pen-line: @image-url(\"icons/file-pen-line.svg\");"),
+        "icons.slint must register Lucide file-pen-line SVG"
+    );
+    assert!(
+        !icons_src.contains("pen-tool"),
+        "icons.slint must not keep unused pen-tool icon dead code"
+    );
+    assert!(
+        !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("ui")
+            .join("icons")
+            .join("pen-tool.svg")
+            .exists(),
+        "unused ui/icons/pen-tool.svg must not exist"
+    );
+
+    // 2. 编辑备注全入口使用 LucideIcons.file-pen-line
+    assert!(
+        clipboard_src.contains(
+            "{ id: \"editNote\", label: I18nStrings.action-edit-note, icon: LucideIcons.file-pen-line, danger: false, show: !root.trash-mode, enabled: true }"
+        ),
+        "context menu editNote must use LucideIcons.file-pen-line"
+    );
+    assert!(
+        detail_src.contains("icon-source: LucideIcons.file-pen-line;"),
+        "detail pane note capsule must use LucideIcons.file-pen-line"
+    );
+    assert!(
+        list_src.contains("icon-source: LucideIcons.file-pen-line;"),
+        "list card note badge must use LucideIcons.file-pen-line"
+    );
+
+    // 3. 重新标注三入口（详情预览栏 / 条目右键菜单 / 卡片悬停操作条）统一使用 LucideIcons.pencil 并复用单一事实源文案与动作
+    assert!(
+        tokens_src.contains("in-out property <string> action-reannotate: \"Re-annotate\";"),
+        "I18nStrings must expose action-reannotate for inline tooltip"
+    );
+    assert!(
+        clipboard_src.contains("in-out property <bool> ctx-menu-is-image: false;"),
+        "ClipboardPopupWindow must expose ctx-menu-is-image for context menu gating"
+    );
+    let pin_screen_ctx = clipboard_src
+        .find("{ id: \"pinScreen\"")
+        .expect("pinScreen context entry missing");
+    let reannotate_ctx = clipboard_src
+        .find("{ id: \"reannotate\", label: root.detail-reannotate-image-label, icon: LucideIcons.pencil, danger: false, show: !root.trash-mode && root.ctx-menu-is-image, enabled: true }")
+        .expect("reannotate context entry missing or mismatched");
+    let queue_ctx = clipboard_src
+        .find("{ id: \"queue\"")
+        .expect("queue context entry missing");
+    assert!(
+        pin_screen_ctx < reannotate_ctx && reannotate_ctx < queue_ctx,
+        "reannotate context menu entry must sit immediately below pinScreen"
+    );
+
+    let detail_reannotate_pos = detail_src
+        .find("label: root.reannotate-image-btn-label;")
+        .expect("detail pane reannotate button missing");
+    let detail_reannotate_snippet =
+        &detail_src[detail_reannotate_pos..detail_reannotate_pos + 160.min(detail_src.len() - detail_reannotate_pos)];
+    assert!(
+        detail_reannotate_snippet.contains("icon-source: LucideIcons.pencil;"),
+        "detail pane reannotate button must retain LucideIcons.pencil"
+    );
+
+    assert!(
+        list_src.contains("property <bool> can-reannotate: !root.trash-mode && !root.is-compact && root.item.kind == \"image\";")
+            && list_src.contains("root.card-inline-action(root.item.index, \"reannotate\");")
+            && list_src.contains("self.has-hover ? I18nStrings.action-reannotate : \"\"")
+            && list_src.contains("|| act-reannotate-ta.has-hover"),
+        "list card inline actions bar must wire can-reannotate (non-compact image only), hover guard, tooltip, and reannotate action"
+    );
+
+    assert!(
+        runtime_src.contains("w.set_ctx_menu_is_image(is_image);")
+            && runtime_src.contains("tr.set_action_reannotate(reannotate_label.clone());")
+            && runtime_src.contains("\"reannotate\" => reannotate_image_for_row(idx),")
+            && runtime_src.matches("emit_edit_image_action(id)").count() >= 2,
+        "ui_runtime.rs must wire ctx_menu_is_image, action_reannotate i18n, and shared emit_edit_image_action across all 3 entries"
     );
 }

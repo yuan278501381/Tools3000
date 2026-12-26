@@ -1992,5 +1992,16 @@
   "Toggle Desktop Icons": "Alternar iconos del escritorio",
   "Double-click empty desktop space to hide or show desktop icons": "Haz doble clic izquierdo en un espacio vacío del escritorio de Windows para ocultar o mostrar los iconos",
   "Show Desktop (Double-Click)": "Mostrar escritorio (doble clic)",
-  "Double-click empty taskbar space to show or restore desktop": "Haz doble clic izquierdo en un espacio vacío de la barra de tareas de Windows para mostrar o restaurar el escritorio"
+  "Double-click empty taskbar space to show or restore desktop": "Haz doble clic izquierdo en un espacio vacío de la barra de tareas de Windows para mostrar o restaurar el escritorio",
+  "绘图标注||Annotate": "Anotar",
+  "Effects & edits": "Efectos y edición",
+  "Capture & share": "Captura y salida",
+  " - Update ready to install": " - Actualización lista para instalar",
+  " - Update available": " - Actualización disponible",
+  " - Update {0} ready to install": " - Actualización {0} lista para instalar",
+  " - Update {0} available": " - Actualización {0} disponible",
+  " - Gesture Paused": " - Gestos en pausa",
+  "Editable vector layers restored · Drag edges to expand canvas": "Capas vectoriales editables restauradas · Arrastra los bordes para ampliar el lienzo",
+  "Modeless Annotate · Drag edges to expand canvas": "Anotación no modal · Arrastra los bordes para ampliar el lienzo",
+  "Failed to load image; please check if the file exists": "No se pudo cargar la imagen; comprueba si el archivo existe"
 }

@@ -52,6 +52,37 @@ using TextFormatScope = tools3000::core::DWriteTextFormatScope;
 
 void getBeautyColors(BeautyBackgroundType type, D2D1_COLOR_F& c1, D2D1_COLOR_F& c2, D2D1_COLOR_F& c3);
 
+inline int64_t queryQpcNow() noexcept {
+    LARGE_INTEGER li{};
+    QueryPerformanceCounter(&li);
+    return li.QuadPart;
+}
+
+inline double qpcElapsedMs(int64_t startQpc, int64_t endQpc) noexcept {
+    if (startQpc <= 0 || endQpc <= startQpc) return 0.0;
+    static const double kInvFreqMs = []() noexcept {
+        LARGE_INTEGER freq{};
+        QueryPerformanceFrequency(&freq);
+        return (freq.QuadPart > 0) ? (1000.0 / static_cast<double>(freq.QuadPart)) : 0.0;
+    }();
+    return static_cast<double>(endQpc - startQpc) * kInvFreqMs;
+}
+
+inline uint32_t queryMonitorRefreshHz(HWND hwnd) noexcept {
+    HMONITOR hMon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
+    if (!hMon) return 60u;
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hMon, &mi)) return 60u;
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+        dm.dmDisplayFrequency >= 30u && dm.dmDisplayFrequency <= 480u) {
+        return dm.dmDisplayFrequency;
+    }
+    return 60u;
+}
+
 } // namespace tools3000::capture::renderer_detail
 
 #endif // TOOLS3000_CAPTURE_CAPTURERENDERERINTERNAL_H

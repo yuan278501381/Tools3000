@@ -912,16 +912,6 @@ impl SearchAppView {
         .detach();
     }
 
-    /// 外部从资源管理器拖入 .exe / .lnk / 文件夹到启动页常用固定区
-    #[allow(dead_code)]
-    pub(super) fn ingest_dropped_pinned_paths(
-        &mut self,
-        paths: &[std::path::PathBuf],
-        cx: &mut Context<Self>,
-    ) {
-        self.ingest_dropped_pinned_paths_into_category(paths, None, false, cx);
-    }
-
     pub(super) fn ingest_dropped_pinned_paths_into_category(
         &mut self,
         paths: &[std::path::PathBuf],

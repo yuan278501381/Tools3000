@@ -818,6 +818,10 @@ impl SearchAppView {
                         self.search_mode,
                         self.category,
                     );
+                    if prev_snap.seasonal != next_snap.seasonal {
+                        self.seasonal_entrance_epoch = self.seasonal_entrance_epoch.wrapping_add(1);
+                        self.sync_seasonal_motion_loop(cx);
+                    }
                     if !self.settings.web_search.enabled {
                         self.active_web_engine_id = None;
                     }
@@ -1554,6 +1558,9 @@ impl SearchAppView {
                         }
                     }
                 }
+                AsyncUiUpdate::GeneralSeasonalLoaded(val) => {
+                    self.apply_general_seasonal_payload(&val, cx);
+                }
             }
         }
 
@@ -1622,6 +1629,14 @@ impl SearchAppView {
             return;
         }
         if val.get("resolvedRegion").is_some() {
+            if let Some(reg) = val
+                .get("resolvedRegion")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                self.seasonal_region_code = reg.to_string();
+            }
             self.region = tools3000_settings_model::region::RegionProfile::from_general(Some(val));
         }
         let prev_default_mode = self.settings.default_search_mode.clone();

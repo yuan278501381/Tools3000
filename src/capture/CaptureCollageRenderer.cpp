@@ -83,14 +83,12 @@ void CaptureRenderer::drawCollage(CaptureState& state) {
         palette.isDark,
         unit);
 
-    ComPtr<ID2D1SolidColorBrush> textBrush, accentBrush, onAccentBrush, hoverBrush, pressBrush, mutedBrush, divBrush;
+    ComPtr<ID2D1SolidColorBrush> textBrush, accentTextBrush, onAccentBrush, mutedBrush, dangerTextBrush;
     m_renderTarget->CreateSolidColorBrush(palette.primaryText, textBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(palette.accent, accentBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(palette.accentText, accentTextBrush.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(palette.onAccent, onAccentBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(palette.hoverBg, hoverBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(palette.pressBg, pressBrush.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(palette.mutedText, mutedBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(palette.divider, divBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(palette.dangerText, dangerTextBrush.GetAddressOf());
 
     const auto size = c.outputSize(frame, c.horizontal);
     const auto status = c.rejected ? std::wstring(L"! 24 / 32 MP")
@@ -98,12 +96,13 @@ void CaptureRenderer::drawCollage(CaptureState& state) {
         : std::to_wstring(size.width) + L" × " + std::to_wstring(size.height);
     label(status, D2D1::RectF(x + 6.0f * unit, y, x + 118.0f * unit, y + height),
           textBrush ? textBrush.Get() : m_infoTextBrush.Get());
-    if (divBrush) {
-        m_renderTarget->DrawLine(
-            D2D1::Point2F(x + 120.0f * unit, y + 10.0f * unit),
-            D2D1::Point2F(x + 120.0f * unit, y + height - 10.0f * unit),
-            divBrush.Get(), (std::max)(1.0f, unit));
-    }
+    FloatingGlassBar::drawSeparator(
+        m_renderTarget.Get(),
+        x + 120.0f * unit,
+        y + 10.0f * unit,
+        y + height - 10.0f * unit,
+        1.0f,
+        palette.isDark);
 
     for (int slot = 0; slot < 8; ++slot) {
         const int i = kOrder[slot];
@@ -115,24 +114,28 @@ void CaptureRenderer::drawCollage(CaptureState& state) {
         c.buttons[i] = cv::Rect(cv::Point(static_cast<int>(b.left), static_cast<int>(b.top)),
                                 cv::Point(static_cast<int>(b.right), static_cast<int>(b.bottom)));
         const bool disabled = (c.regions.size() < 2) && (i == 2 || i == 4 || i == 7);
-        if (i == 4 && accentBrush && !disabled) {
-            accentBrush->SetOpacity(c.pressed == i ? 0.96f : (c.hover == i ? 0.90f : 0.84f));
-            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(b, 8.0f * unit, 8.0f * unit), accentBrush.Get());
-            accentBrush->SetOpacity(1.0f);
-        } else if (i == 6 && accentBrush) {
-            accentBrush->SetOpacity(c.pressed == i ? 0.24f : (c.hover == i ? 0.18f : 0.11f));
-            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(b, 8.0f * unit, 8.0f * unit), accentBrush.Get());
-            accentBrush->SetOpacity(1.0f);
-        } else if (!disabled && (c.pressed == i || c.hover == i)) {
-            auto* bg = (c.pressed == i && pressBrush) ? pressBrush.Get() : hoverBrush.Get();
-            if (bg) {
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(b, 8.0f * unit, 8.0f * unit), bg);
-            }
+        const bool isHovered = !disabled && (c.hover == i);
+        const bool isPressed = !disabled && (c.pressed == i);
+        const bool isConfirm = (i == 4) && !disabled;
+        const bool isDanger = (i == 3) && !disabled;
+        const bool isStudio = (i == 6);
+        if (!disabled) {
+            FloatingGlassBar::drawButtonPill(
+                m_renderTarget.Get(),
+                b,
+                8.0f * unit,
+                isHovered || isPressed,
+                isStudio || (isPressed && !isConfirm && !isDanger),
+                isDanger,
+                isConfirm,
+                1.0f,
+                palette.isDark);
         }
         ID2D1Brush* ink = textBrush ? textBrush.Get() : m_infoTextBrush.Get();
         if (disabled && mutedBrush) ink = mutedBrush.Get();
-        else if (i == 4 && !disabled && onAccentBrush) ink = onAccentBrush.Get();
-        else if (i == 6 && accentBrush) ink = accentBrush.Get();
+        else if (isConfirm && onAccentBrush) ink = onAccentBrush.Get();
+        else if (isDanger && (isHovered || isPressed) && dangerTextBrush) ink = dangerTextBrush.Get();
+        else if (isStudio && accentTextBrush) ink = accentTextBrush.Get();
         label(labels[i], b, ink);
     }
 }

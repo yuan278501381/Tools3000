@@ -504,3 +504,18 @@ fn detail_pane_bottom_action_bar_prevents_four_button_truncation_and_wires_icon_
         "clipboard.slint must wire detail-pane hover-tooltip into global tooltip state"
     );
 }
+
+#[test]
+fn resolve_image_item_id_for_row_accepts_only_image_entries_issue_464() {
+    let items = vec![
+        ClipboardItemDto { id: 11, kind: "text".to_string(), ..Default::default() },
+        ClipboardItemDto { id: 22, kind: "image".to_string(), ..Default::default() },
+        ClipboardItemDto { id: 33, kind: "files".to_string(), ..Default::default() },
+        ClipboardItemDto { id: 44, kind: "color".to_string(), ..Default::default() },
+    ];
+    assert_eq!(resolve_image_item_id_for_row(&items, 0), None);
+    assert_eq!(resolve_image_item_id_for_row(&items, 1), Some(22));
+    assert_eq!(resolve_image_item_id_for_row(&items, 2), None);
+    assert_eq!(resolve_image_item_id_for_row(&items, 3), None);
+    assert_eq!(resolve_image_item_id_for_row(&items, 4), None);
+}

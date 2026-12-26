@@ -801,8 +801,58 @@ public:
     bool modelessPinEdit = false;
     POINT pinEditOrigin{0, 0};
     cv::Mat pinEditBaseImage;
+    bool pinEditBaseHasAlpha = false;
+    bool pinEditBaseAlphaValid = false;
+    const uint8_t* pinEditBaseAlphaDataPtr = nullptr;
+    int pinEditBaseAlphaRows = 0;
+    int pinEditBaseAlphaCols = 0;
+    int pinEditBaseAlphaChannels = 0;
     bool isDraggingModelessPin = false;
     POINT modelessPinDragLast{0, 0};
+
+    void invalidatePinEditBaseAlphaCache() noexcept {
+        pinEditBaseHasAlpha = false;
+        pinEditBaseAlphaValid = false;
+        pinEditBaseAlphaDataPtr = nullptr;
+        pinEditBaseAlphaRows = 0;
+        pinEditBaseAlphaCols = 0;
+        pinEditBaseAlphaChannels = 0;
+    }
+
+    void refreshPinEditBaseAlphaCache() noexcept {
+        if (pinEditBaseImage.empty()) {
+            invalidatePinEditBaseAlphaCache();
+            return;
+        }
+        bool hasAlpha = false;
+        if (pinEditBaseImage.channels() == 4) {
+            for (int y = 0; y < pinEditBaseImage.rows && !hasAlpha; ++y) {
+                const auto* row = pinEditBaseImage.ptr<cv::Vec4b>(y);
+                for (int x = 0; x < pinEditBaseImage.cols; ++x) {
+                    if (row[x][3] < 255) {
+                        hasAlpha = true;
+                        break;
+                    }
+                }
+            }
+        }
+        pinEditBaseHasAlpha = hasAlpha;
+        pinEditBaseAlphaValid = true;
+        pinEditBaseAlphaDataPtr = pinEditBaseImage.data;
+        pinEditBaseAlphaRows = pinEditBaseImage.rows;
+        pinEditBaseAlphaCols = pinEditBaseImage.cols;
+        pinEditBaseAlphaChannels = pinEditBaseImage.channels();
+    }
+
+    void setPinEditBaseImage(const cv::Mat& img) {
+        pinEditBaseImage = img.empty() ? cv::Mat{} : img.clone();
+        refreshPinEditBaseAlphaCache();
+    }
+
+    void clearPinEditBaseImage() noexcept {
+        pinEditBaseImage.release();
+        invalidatePinEditBaseAlphaCache();
+    }
 
     bool isModelessPinEditMode() const noexcept { return modelessPinEdit; }
     const cv::Mat& activeBaseImage() const noexcept {

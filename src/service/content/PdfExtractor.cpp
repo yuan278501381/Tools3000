@@ -1755,27 +1755,32 @@ bool PdfExtractor::searchContentTerms(
                     extractedText.clear();
                 }
 
-                bool shouldRunSystemFilterFallback = false;
+                bool shouldRunIsolatedFilterFallback = false;
                 const bool fallbackCheckOk = runWithMappedViewGuard([&]() noexcept -> bool {
                     if (extracted && !extractedText.empty()) return false;
                     const std::string_view rawView(
                         reinterpret_cast<const char*>(residentPdfBytes.data()), residentPdfBytes.size());
+                    // 无 %PDF- 头的损坏/伪装文件直接跳过，严禁送入 COM PDF IFilter
                     if (rawView.substr(0, (std::min<size_t>)(1024, rawView.size())).find("%PDF-") ==
                         std::string_view::npos) {
-                        return true;
+                        return false;
                     }
-                    return rawView.find("/Encrypt") != std::string_view::npos ||
-                           rawView.find("/LZWDecode") != std::string_view::npos ||
+                    // 明确带 /Encrypt 的加密 PDF 无明文可检且极易触发 Windows.Data.Pdf.dll / 第三方 IFilter abort，直接跳过
+                    if (rawView.find("/Encrypt") != std::string_view::npos) {
+                        return false;
+                    }
+                    // 仅对合法非加密 PDF 且含旧编码流时委托进程外隔离 Worker
+                    return rawView.find("/LZWDecode") != std::string_view::npos ||
                            rawView.find("/ASCII85Decode") != std::string_view::npos ||
                            rawView.find("/ASCIIHexDecode") != std::string_view::npos;
                 }, &inPageError);
                 if (inPageError) {
                     return false;
                 }
-                shouldRunSystemFilterFallback = fallbackCheckOk;
+                shouldRunIsolatedFilterFallback = fallbackCheckOk;
 
-                if (!(isCancelled && isCancelled()) && shouldRunSystemFilterFallback) {
-                    // Secondary fallback: delegate to Windows system PDF IFilter over our already-copied buffer
+                if (!(isCancelled && isCancelled()) && shouldRunIsolatedFilterFallback) {
+                    // 通过进程外隔离 Worker (Tools3000_Service.exe --ifilter-worker) 提取，主进程 0 加载 query.dll
                     extracted = WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
                         hFile,
                         filePath,
@@ -1786,12 +1791,10 @@ bool PdfExtractor::searchContentTerms(
                     );
                 }
             } else {
-                extracted = WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
-                    hFile, filePath, nullptr, 0, extractedText, isCancelled);
+                return false;
             }
         } else {
-            extracted = WindowsIFilterExtractor::extractViaSystemIFilterFromHandle(
-                hFile, filePath, nullptr, 0, extractedText, isCancelled);
+            return false;
         }
 
         if (isCancelled && isCancelled()) {

@@ -33,6 +33,8 @@
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
 #include "capture/CaptureModelessPinHelper.h"
+#include "capture/ModelessCanvasExpandHelper.h"
+#include "core/utils/ThemeUtils.h"
 #include "capture/MarkupTransform2D.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/TextAnnotationHelper.h"
@@ -1804,7 +1806,24 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 const auto curDoc = m_state->screenToDoc(
                     static_cast<float>(m_state->currentCursor.x),
                     static_cast<float>(m_state->currentCursor.y));
-                if (m_state->hasSelAdjustStart) {
+                if (m_state->modelessPinEdit && !m_state->pinEditBaseImage.empty()) {
+                    const auto surfSz = m_renderer ? m_renderer->logicalCanvasSize() : D2D1::SizeF(1.0e6f, 1.0e6f);
+                    const RECT clampRc = modeless_canvas_expand::computeWorkAreaClampInCanvas(hwnd, surfSz.width, surfSz.height);
+                    const RECT startRc = m_state->hasSelAdjustStart ? m_state->selAdjustStartRect : RECT{
+                        (std::min)(m_state->dragStart.x, m_state->dragEnd.x), (std::min)(m_state->dragStart.y, m_state->dragEnd.y),
+                        (std::max)(m_state->dragStart.x, m_state->dragEnd.x), (std::max)(m_state->dragStart.y, m_state->dragEnd.y)};
+                    const int ddx = m_state->hasSelAdjustStart ? static_cast<int>(std::lround(curDoc.x - m_state->selAdjustStartDocPt.x)) : (m_state->currentCursor.x - m_state->selAdjustLast.x);
+                    const int ddy = m_state->hasSelAdjustStart ? static_cast<int>(std::lround(curDoc.y - m_state->selAdjustStartDocPt.y)) : (m_state->currentCursor.y - m_state->selAdjustLast.y);
+                    if (modeless_canvas_expand::adjustModelessSelectionExpandable(*m_state, startRc, m_state->selAdjustHandle, ddx, ddy, clampRc)) {
+                        // 拖拽调整选区热路径绝不执行 CPU 棋盘格底图重建（syncModelessPreviewMarkupBase / buildCheckerboardPreviewBase）：
+                        // - 已有标注由渲染层按原 markupBaseRect 世界坐标零开销裁剪叠加已有 GPU 缓存瓦片；
+                        // - 松手 WM_LBUTTONUP 时执行唯一 1 次 syncModelessPreviewMarkupBase + markMarkupDirty()！
+                        if (!m_state->markup.hasAnyMarkup()) {
+                            m_state->markupBaseReady = false;
+                            m_state->markupBaseRect = {0, 0, 0, 0};
+                        }
+                    }
+                } else if (m_state->hasSelAdjustStart) {
                     const int totalDx = static_cast<int>(std::lround(curDoc.x - m_state->selAdjustStartDocPt.x));
                     const int totalDy = static_cast<int>(std::lround(curDoc.y - m_state->selAdjustStartDocPt.y));
                     adjustSelectionFromSnapshot(m_state->selAdjustStartRect, m_state->selAdjustHandle, totalDx, totalDy);
@@ -2301,7 +2320,16 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_state->hasSelAdjustStart = false;
                 m_state->selAdjustHandle = HitArea::None;
                 syncDpiToCurrentSelectionMonitor(hwnd, false);
-                prepareMarkupBase();
+                if (m_state->modelessPinEdit && !m_state->pinEditBaseImage.empty()) {
+                    const cv::Rect selCv(
+                        (std::min)(m_state->dragStart.x, m_state->dragEnd.x), (std::min)(m_state->dragStart.y, m_state->dragEnd.y),
+                        std::abs(m_state->dragEnd.x - m_state->dragStart.x), std::abs(m_state->dragEnd.y - m_state->dragStart.y));
+                    if (modeless_canvas_expand::syncModelessPreviewMarkupBase(*m_state, selCv, tools3000::core::NativeThemePalette::isEffectiveDarkMode())) {
+                        m_renderer->markMarkupDirty();
+                    }
+                } else {
+                    prepareMarkupBase();
+                }
                 m_state->hasLockedToolbarAnchor = false;
                 m_state->toolbarLayoutValid = false;
                 m_renderer->invalidate();

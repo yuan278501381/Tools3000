@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace tools3000::capture {
 
@@ -209,6 +210,79 @@ inline int scaledIndicatorMetric(int value, float scale) {
         return false;
     }
     return elapsedMs > autoDismissMs;
+}
+
+/// 录制指示器 32bpp 预乘透明 DIB 表面生命周期管理（供 UpdateLayeredWindow 与 ID2D1DCRenderTarget 复用）
+inline void releaseLayeredDibHandles(
+    HDC& dc,
+    HBITMAP& dib,
+    HGDIOBJ& oldBmp,
+    void*& bits,
+    int& w,
+    int& h) noexcept {
+    if (dc && oldBmp) {
+        SelectObject(dc, oldBmp);
+        oldBmp = nullptr;
+    }
+    if (dib) {
+        DeleteObject(dib);
+        dib = nullptr;
+    }
+    if (dc) {
+        DeleteDC(dc);
+        dc = nullptr;
+    }
+    bits = nullptr;
+    w = 0;
+    h = 0;
+}
+
+inline bool ensureLayeredDibHandles(
+    int physW,
+    int physH,
+    HDC& dc,
+    HBITMAP& dib,
+    HGDIOBJ& oldBmp,
+    void*& bits,
+    int& w,
+    int& h) noexcept {
+    if (physW <= 0 || physH <= 0 || physW > 16384 || physH > 16384) return false;
+    const size_t totalBytes = static_cast<size_t>(physW) * static_cast<size_t>(physH) * 4u;
+    if (dc && dib && bits && w == physW && h == physH) {
+        std::memset(bits, 0, totalBytes);
+        return true;
+    }
+    releaseLayeredDibHandles(dc, dib, oldBmp, bits, w, h);
+    HDC screenDc = GetDC(nullptr);
+    if (!screenDc) return false;
+    HDC memDc = CreateCompatibleDC(screenDc);
+    if (!memDc) {
+        ReleaseDC(nullptr, screenDc);
+        return false;
+    }
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = physW;
+    bmi.bmiHeader.biHeight = -physH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* newBits = nullptr;
+    HBITMAP newDib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &newBits, nullptr, 0);
+    ReleaseDC(nullptr, screenDc);
+    if (!newDib || !newBits) {
+        if (newDib) DeleteObject(newDib);
+        DeleteDC(memDc);
+        return false;
+    }
+    oldBmp = SelectObject(memDc, newDib);
+    std::memset(newBits, 0, totalBytes);
+    dc = memDc;
+    dib = newDib;
+    bits = newBits;
+    w = physW;
+    h = physH;
+    return true;
 }
 
 } // namespace tools3000::capture

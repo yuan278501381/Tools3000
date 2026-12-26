@@ -54,6 +54,7 @@
 #include "content/ContentPlanCache.h"
 #include "content/ContentMatchUtils.h"
 #include "content/ContentTextCache.h"
+#include "content/OutOfProcessIFilterRunner.h"
 #include "db/RunHistoryManager.h"
 #include "db/SearchHistoryManager.h"
 #include "db/DatabaseManager.h"
@@ -509,16 +510,19 @@ std::vector<std::shared_ptr<MftParser>> snapshotParsers() {
     return g_MftParsers;
 }
 
-void registerVolumeDeviceNotify(const std::shared_ptr<MftParser>& parser) noexcept {
+void registerVolumeDeviceNotify(const std::shared_ptr<MftParser>& parser) {
     if (!parser) return;
-    HANDLE hVol = parser->getVolumeHandle();
-    if (hVol == INVALID_HANDLE_VALUE || hVol == nullptr) return;
-    if (g_RunningAsWindowsService.load(std::memory_order_acquire) && g_StatusHandle != nullptr) {
-        (void)g_VolumeNotifyRegistry.registerVolumeHandleKey(
-            g_StatusHandle, DEVICE_NOTIFY_SERVICE_HANDLE, parser->getVolumeKey(), hVol, parser->getDriveLetter());
-    } else if (HWND hwnd = g_HotplugWindow.load(std::memory_order_acquire); hwnd != nullptr) {
-        (void)g_VolumeNotifyRegistry.registerVolumeHandleKey(
-            hwnd, DEVICE_NOTIFY_WINDOW_HANDLE, parser->getVolumeKey(), hVol, parser->getDriveLetter());
+    try {
+        HANDLE hVol = parser->getVolumeHandle();
+        if (hVol == INVALID_HANDLE_VALUE || hVol == nullptr) return;
+        if (g_RunningAsWindowsService.load(std::memory_order_acquire) && g_StatusHandle != nullptr) {
+            (void)g_VolumeNotifyRegistry.registerVolumeHandleKey(
+                g_StatusHandle, DEVICE_NOTIFY_SERVICE_HANDLE, parser->getVolumeKey(), hVol, parser->getDriveLetter());
+        } else if (HWND hwnd = g_HotplugWindow.load(std::memory_order_acquire); hwnd != nullptr) {
+            (void)g_VolumeNotifyRegistry.registerVolumeHandleKey(
+                hwnd, DEVICE_NOTIFY_WINDOW_HANDLE, parser->getVolumeKey(), hVol, parser->getDriveLetter());
+        }
+    } catch (...) {
     }
 }
 
@@ -929,29 +933,33 @@ struct ScopedBackgroundIoMode {
     ScopedBackgroundIoMode& operator=(const ScopedBackgroundIoMode&) = delete;
 };
 
-bool isSystemOrDbOnRotationalHdd() noexcept {
+bool isSystemOrDbOnRotationalHdd() {
     static std::once_flag s_once;
     static bool s_onHdd = false;
-    std::call_once(s_once, []() {
-        wchar_t winDir[MAX_PATH]{};
-        char sysDrive = 'C';
-        if (GetSystemWindowsDirectoryW(winDir, MAX_PATH) >= 2 && winDir[1] == L':' && winDir[0] <= 0x7F) {
-            sysDrive = static_cast<char>(std::toupper(static_cast<unsigned char>(winDir[0])));
-        }
-        char dbDrive = sysDrive;
-        const std::wstring dbPath = tools3000::service::db::DatabaseManager::instance().getDbPath();
-        if (dbPath.size() >= 2 && dbPath[1] == L':' && dbPath[0] <= 0x7F) {
-            dbDrive = static_cast<char>(std::toupper(static_cast<unsigned char>(dbPath[0])));
-        }
-        const bool sysHdd = MftParser::isDriveRotationalDisk(sysDrive);
-        const bool dbHdd = (dbDrive == sysDrive) ? sysHdd : MftParser::isDriveRotationalDisk(dbDrive);
-        s_onHdd = sysHdd || dbHdd;
-        spdlog::info(
-            "Service paging/db storage media detected (systemDrive={}:, dbDrive={}:, rotationalHdd={})",
-            sysDrive,
-            dbDrive,
-            s_onHdd ? "true" : "false");
-    });
+    try {
+        std::call_once(s_once, []() {
+            wchar_t winDir[MAX_PATH]{};
+            char sysDrive = 'C';
+            if (GetSystemWindowsDirectoryW(winDir, MAX_PATH) >= 2 && winDir[1] == L':' && winDir[0] <= 0x7F) {
+                sysDrive = static_cast<char>(std::toupper(static_cast<unsigned char>(winDir[0])));
+            }
+            char dbDrive = sysDrive;
+            const std::wstring dbPath = tools3000::service::db::DatabaseManager::instance().getDbPath();
+            if (dbPath.size() >= 2 && dbPath[1] == L':' && dbPath[0] <= 0x7F) {
+                dbDrive = static_cast<char>(std::toupper(static_cast<unsigned char>(dbPath[0])));
+            }
+            const bool sysHdd = MftParser::isDriveRotationalDisk(sysDrive);
+            const bool dbHdd = (dbDrive == sysDrive) ? sysHdd : MftParser::isDriveRotationalDisk(dbDrive);
+            s_onHdd = sysHdd || dbHdd;
+            spdlog::info(
+                "Service paging/db storage media detected (systemDrive={}:, dbDrive={}:, rotationalHdd={})",
+                sysDrive,
+                dbDrive,
+                s_onHdd ? "true" : "false");
+        });
+    } catch (...) {
+        return false;
+    }
     return s_onHdd;
 }
 
@@ -3076,12 +3084,18 @@ nlohmann::json ProcessSearchQuery(
                 }
 
                 const auto fileStart = std::chrono::steady_clock::now();
+                constexpr int64_t kHeavyPerFileExtractBudgetMs = 1200;
+                const int64_t perFileBudgetMs = item.isHeavyFormat
+                    ? (std::max<int64_t>)(
+                          tools3000::service::search_limits::PerFileContentExtractBudgetMs,
+                          kHeavyPerFileExtractBudgetMs)
+                    : tools3000::service::search_limits::PerFileContentExtractBudgetMs;
                 bool perFileTimedOut = false;
-                const auto perFileCancel = [&isCancelled, fileStart, &perFileTimedOut]() -> bool {
+                const auto perFileCancel = [&isCancelled, fileStart, perFileBudgetMs, &perFileTimedOut]() -> bool {
                     if (isCancelled()) return true;
                     const auto fileElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - fileStart).count();
-                    if (fileElapsedMs >= tools3000::service::search_limits::PerFileContentExtractBudgetMs) {
+                    if (fileElapsedMs >= perFileBudgetMs) {
                         perFileTimedOut = true;
                         return true;
                     }
@@ -4129,36 +4143,44 @@ void IPCServerThread() {
 // --------------------------------------------------------------------------------------
 // Service Control
 // --------------------------------------------------------------------------------------
-uint32_t countRemainingInteractiveUserSessions(uint32_t excludedSessionId) noexcept {
-    PWTS_SESSION_INFOW rawSessions = nullptr;
-    DWORD sessionCount = 0;
-    if (!WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &rawSessions, &sessionCount) || !rawSessions) {
-        spdlog::warn("WTSEnumerateSessionsW failed (err={}); keeping search service running conservatively.", GetLastError());
+uint32_t countRemainingInteractiveUserSessions(uint32_t excludedSessionId) {
+    try {
+        PWTS_SESSION_INFOW rawSessions = nullptr;
+        DWORD sessionCount = 0;
+        if (!WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &rawSessions, &sessionCount) || !rawSessions) {
+            spdlog::warn("WTSEnumerateSessionsW failed (err={}); keeping search service running conservatively.", GetLastError());
+            return 1;
+        }
+        std::vector<tools3000::service::lifecycle::SessionDescriptor> descriptors;
+        descriptors.reserve(sessionCount);
+        for (DWORD i = 0; i < sessionCount; ++i) {
+            descriptors.push_back({rawSessions[i].SessionId, rawSessions[i].State});
+        }
+        WTSFreeMemory(rawSessions);
+        return tools3000::service::lifecycle::countRemainingInteractiveSessions(descriptors, excludedSessionId);
+    } catch (...) {
         return 1;
     }
-    std::vector<tools3000::service::lifecycle::SessionDescriptor> descriptors;
-    descriptors.reserve(sessionCount);
-    for (DWORD i = 0; i < sessionCount; ++i) {
-        descriptors.push_back({rawSessions[i].SessionId, rawSessions[i].State});
-    }
-    WTSFreeMemory(rawSessions);
-    return tools3000::service::lifecycle::countRemainingInteractiveSessions(descriptors, excludedSessionId);
 }
 
-bool beginServiceStopPending(DWORD checkPoint) noexcept {
-    std::lock_guard<std::mutex> lock(g_ServiceStatusMutex);
-    if (g_ServiceStatus.dwCurrentState != SERVICE_RUNNING) {
+bool beginServiceStopPending(DWORD checkPoint) {
+    try {
+        std::lock_guard<std::mutex> lock(g_ServiceStatusMutex);
+        if (g_ServiceStatus.dwCurrentState != SERVICE_RUNNING) {
+            return false;
+        }
+        g_ServiceStatus.dwControlsAccepted = 0;
+        g_ServiceStatus.dwCurrentState = SERVICE_STOP_PENDING;
+        g_ServiceStatus.dwWin32ExitCode = 0;
+        g_ServiceStatus.dwCheckPoint = checkPoint;
+        g_ServiceStatus.dwWaitHint = tools3000::service::lifecycle::kGracefulStopWaitHintMs;
+        if (g_StatusHandle) {
+            SetServiceStatus(g_StatusHandle, &g_ServiceStatus);
+        }
+        return true;
+    } catch (...) {
         return false;
     }
-    g_ServiceStatus.dwControlsAccepted = 0;
-    g_ServiceStatus.dwCurrentState = SERVICE_STOP_PENDING;
-    g_ServiceStatus.dwWin32ExitCode = 0;
-    g_ServiceStatus.dwCheckPoint = checkPoint;
-    g_ServiceStatus.dwWaitHint = tools3000::service::lifecycle::kGracefulStopWaitHintMs;
-    if (g_StatusHandle) {
-        SetServiceStatus(g_StatusHandle, &g_ServiceStatus);
-    }
-    return true;
 }
 
 DWORD WINAPI ServiceCtrlHandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEventData, LPVOID lpContext) {
@@ -4297,6 +4319,14 @@ static SingleInstanceLockResult AcquireSingleInstanceLock() {
 }
 
 int main(int argc, char** argv) {
+    // 进程外短命 COM IFilter 隔离 Worker 极速入口：
+    // 绝不初始化主服务日志/单实例锁/SCM/MFT/DB/管道，单次 STA 提取完毕直接 ExitProcess。
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] && std::string_view(argv[i]) == "--ifilter-worker") {
+            return tools3000::service::content::runOutOfProcessIFilterWorkerEntry();
+        }
+    }
+
     InitLogger();
     const auto lockResult = AcquireSingleInstanceLock();
     if (lockResult == SingleInstanceLockResult::AlreadyRunning) {

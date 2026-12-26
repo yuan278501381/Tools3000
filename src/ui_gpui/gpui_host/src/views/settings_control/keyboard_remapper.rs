@@ -7,6 +7,8 @@ use super::keyboard_remapper_groups::{
     build_remap_rules_patch, UI_FLAG_IMPORT_OPEN, UI_STR_COPY_RULE_KEY, UI_STR_IMPORT_SEL,
 };
 
+const UI_FLAG_ALLOW_IN_FULLSCREEN: &str = "rm_new_allow_in_fullscreen";
+
 /// 规范化键盘映射「启动程序」的窗口激活策略（缺失或非法值默认 `activate_or_run`）
 pub(super) fn normalize_prog_run_mode(raw: Option<&str>) -> &'static str {
     match raw.map(str::trim) {
@@ -105,6 +107,8 @@ impl SettingsAppView {
         self.ui_strings.remove("rm_editing_idx");
         self.rm_new_action_type = "key";
         self.rm_new_only_no_mod = false;
+        self.ui_flags
+            .insert(UI_FLAG_ALLOW_IN_FULLSCREEN.into(), false);
         self.rm_new_prog_hide = true;
         self.rm_new_prog_admin = false;
         self.ui_strings
@@ -1289,6 +1293,11 @@ impl SettingsAppView {
                     .when(self.rm_new_rule_open, |col| {
                         let is_edit = self.rm_editing_rule_id.is_some();
                         let cur_ttype = self.rm_new_action_type;
+                        let allow_fs_now = self
+                            .ui_flags
+                            .get(UI_FLAG_ALLOW_IN_FULLSCREEN)
+                            .copied()
+                            .unwrap_or(false);
                         let rm_builtin_label = i18n::tr_zh_fmt_str(
                             "内置命令 ({{count}})",
                             &[("count", &Self::active_builtin_command_count().to_string())],
@@ -1443,6 +1452,57 @@ impl SettingsAppView {
                                                     .child(i18n::tr_zh_str("仅单独按下时触发（同时按住 Ctrl/Alt/Shift/Win 时放行原键）")),
                                             ),
                                     )
+                                })
+                                // 全屏游戏精准豁免：全局规则显式按条勾选（默认避让），分应用规则天然全屏生效
+                                .child(if s_idx_now == 0 {
+                                    v_flex()
+                                        .gap(px(6.0))
+                                        .child(
+                                            h_dir()
+                                                .gap(px(8.0))
+                                                .items_center()
+                                                .child(
+                                                    Switch::new("rm-allow-fs")
+                                                        .checked(allow_fs_now)
+                                                        .on_change(cx.listener(|this, v, _, cx| {
+                                                            this.ui_flags.insert(
+                                                                UI_FLAG_ALLOW_IN_FULLSCREEN.into(),
+                                                                *v,
+                                                            );
+                                                            cx.notify();
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_secondary)
+                                                        .child(i18n::tr_zh_str("全屏应用中仍生效（放行游戏或全屏视频内触发）")),
+                                                ),
+                                        )
+                                        .when(allow_fs_now && cur_ttype == "program", |c| {
+                                            c.child(notice_banner(
+                                                "info",
+                                                pal.warning,
+                                                i18n::tr_zh_str("全屏游戏防切出提醒"),
+                                                i18n::tr_zh_str("在全屏游戏中触发启动外部程序可能导致游戏失焦切回桌面；建议改用无窗口后台命令、媒体控制键或关闭全屏生效。"),
+                                                pal,
+                                            ))
+                                        })
+                                        .into_any_element()
+                                } else {
+                                    h_dir()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .child(lucide_svg("shield", 13.0).text_color(pal.success))
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(i18n::tr_zh_str("分应用专属规则在该应用全屏时自动生效，无需额外开启豁免")),
+                                        )
+                                        .into_any_element()
                                 })
                                 // 6 种目标动作类型切换
                                 .child(
@@ -1961,6 +2021,17 @@ impl SettingsAppView {
                                                         m.insert("onlyWithoutModifiers".into(), json!(true));
                                                     }
                                                 }
+                                                if s_idx_now == 0
+                                                    && this
+                                                        .ui_flags
+                                                        .get(UI_FLAG_ALLOW_IN_FULLSCREEN)
+                                                        .copied()
+                                                        .unwrap_or(false)
+                                                {
+                                                    if let Some(m) = rule_obj.as_object_mut() {
+                                                        m.insert("allowInFullscreen".into(), json!(true));
+                                                    }
+                                                }
 
                                                 let mut next_rules = rules_save.clone();
                                                 let unix_ms = std::time::SystemTime::now()
@@ -2181,6 +2252,7 @@ impl SettingsAppView {
                                     rule.pointer("/program/runMode").and_then(Value::as_str),
                                 );
                                 let only_no_mod = rule.get("onlyWithoutModifiers").and_then(Value::as_bool).unwrap_or(false);
+                                let allow_in_fs = rule.get("allowInFullscreen").and_then(Value::as_bool).unwrap_or(false);
                                 let label = rule.get("label").and_then(Value::as_str).unwrap_or("").trim().to_string();
                                 let enabled = rule.get("enabled").and_then(Value::as_bool).unwrap_or(true);
                                 let target_summary = format_remap_target_summary(rule, &domains_for_list);
@@ -2190,6 +2262,9 @@ impl SettingsAppView {
 
                                 let rules_sw = active_rules.clone();
                                 let profs_sw = app_profiles.clone();
+                                let rules_fs = active_rules.clone();
+                                let profs_fs = app_profiles.clone();
+                                let ttype_fs = ttype.clone();
                                 let rules_del = active_rules.clone();
                                 let profs_del = app_profiles.clone();
 
@@ -2247,6 +2322,9 @@ impl SettingsAppView {
                                                         kbd_cap(trig, pal)
                                                     })
                                                     .when(active_tab == "key" && only_no_mod, |r| r.child(micro_tag(i18n::tr_zh_str("仅单按"), false, pal)))
+                                                    .when(s_idx_now == 0 && allow_in_fs, |r| {
+                                                        r.child(status_pill(pal.success, i18n::tr_zh_str("全屏生效"), pal))
+                                                    })
                                                     .child(lucide_svg(icon_chevron_forward(), 13.0).text_color(pal.text_muted))
                                                     .child(micro_tag(remap_target_type_label(&ttype), true, pal))
                                                     .child(if ttype == "key" || ttype == "combo" {
@@ -2310,6 +2388,62 @@ impl SettingsAppView {
                                                                 );
                                                             })),
                                                     )
+                                                    .when(s_idx_now == 0, |row| {
+                                                        let fs_tip = if allow_in_fs {
+                                                            i18n::tr_zh_str("已开启全屏应用中仍生效（点击恢复默认避让）")
+                                                        } else {
+                                                            i18n::tr_zh_str("全屏应用中默认自动避让（点击开启全屏内仍生效）")
+                                                        };
+                                                        row.child(
+                                                            div()
+                                                                .id(SharedString::from(format!("rm-fs-{s_idx_now}-{tab_now}-{i}")))
+                                                                .size(crate::typography::spx(BTN_H_COMPACT))
+                                                                .flex_shrink_0()
+                                                                .rounded(crate::typography::spx(R_CONTROL))
+                                                                .bg(if allow_in_fs { pal.accent_soft } else { pal.surface_elevated })
+                                                                .border_1()
+                                                                .border_color(if allow_in_fs { pal.accent_border } else { pal.border_hairline })
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .cursor_pointer()
+                                                                .hover(move |s| {
+                                                                    s.bg(if allow_in_fs { pal.accent_soft } else { pal.wash })
+                                                                        .border_color(pal.border_strong)
+                                                                })
+                                                                .tooltip(move |w, cx| Tooltip::new(fs_tip.clone()).build(w, cx))
+                                                                .child(
+                                                                    lucide_svg("shield", crate::typography::scale_dim(13.5))
+                                                                        .text_color(if allow_in_fs { pal.accent_text } else { pal.text_muted }),
+                                                                )
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    let next_fs = !allow_in_fs;
+                                                                    let mut next = rules_fs.clone();
+                                                                    if let Some(obj) = next.get_mut(i).and_then(Value::as_object_mut) {
+                                                                        if next_fs {
+                                                                            obj.insert("allowInFullscreen".into(), json!(true));
+                                                                        } else {
+                                                                            obj.remove("allowInFullscreen");
+                                                                        }
+                                                                    }
+                                                                    let toast_msg = if next_fs && ttype_fs == "program" {
+                                                                        i18n::tr_zh_str("已开启全屏生效（提示：启动外部程序可能切出全屏游戏）")
+                                                                    } else if next_fs {
+                                                                        i18n::tr_zh_str("已开启该规则在全屏应用中生效")
+                                                                    } else {
+                                                                        i18n::tr_zh_str("已恢复该规则在全屏应用中默认避让")
+                                                                    };
+                                                                    let patch = build_remap_rules_patch(s_idx_now, tab_now, next, &profs_fs);
+                                                                    this.invoke_host_action_and_refresh(
+                                                                        "keyboardRemapper.updateSettings",
+                                                                        patch,
+                                                                        toast_msg,
+                                                                        "keyboard_remapper",
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                        )
+                                                    })
                                                     .when(!app_profiles.is_empty(), |row| {
                                                         row.child(
                                                             icon_button(
@@ -2352,6 +2486,7 @@ impl SettingsAppView {
                                                             this.rm_new_rule_open = true;
                                                             this.rm_new_action_type = ttype_static;
                                                             this.rm_new_only_no_mod = only_no_mod;
+                                                            this.ui_flags.insert(UI_FLAG_ALLOW_IN_FULLSCREEN.into(), allow_in_fs);
                                                             this.rm_new_prog_hide = prog_hide;
                                                             this.rm_new_prog_admin = prog_admin;
                                                             this.ui_strings.insert("rm_new_prog_run_mode".into(), prog_run_mode.into());

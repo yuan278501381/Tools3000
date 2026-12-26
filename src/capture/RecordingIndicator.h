@@ -137,6 +137,10 @@ private:
         Microphone
     };
 
+    static constexpr int kShadowPadXLogical = 18;
+    static constexpr int kShadowPadTopLogical = 10;
+    static constexpr int kShadowPadBottomLogical = 24;
+
     RecordingIndicator() = default;
 
     IndicatorButton hitTestButton(POINT logicalPt) const noexcept;
@@ -146,6 +150,11 @@ private:
 
     bool createWindow(HINSTANCE hInstance);
     bool createRenderResources();
+    bool ensureLayeredSurface(int physW, int physH) noexcept;
+    void releaseLayeredSurface() noexcept;
+    RECT currentPanelScreenRect() const noexcept;
+    POINT clientPhysicalToLogicalPanel(POINT physPt) const noexcept;
+    void positionPanelWindow(int panelScreenX, int panelScreenY, int logicalW, bool showWindow, bool updateTopmost = false);
     bool ensureDWriteReady() const;
     float measureLogicalTextWidth(const std::wstring& text) const;
     void ensureWindowLogicalWidth(int desiredLogicalWidth);
@@ -224,9 +233,16 @@ private:
     IndicatorAction m_onSystemAudioMute;
     IndicatorAction m_onMicrophoneMute;
 
-    // D2D
+    // D2D (预乘透明柔和阴影分层窗管线：UpdateLayeredWindow + ID2D1DCRenderTarget + 复用 DIB)
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
-    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_renderTarget;
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_renderTarget;
+    HDC m_layeredDc = nullptr;
+    HBITMAP m_layeredDib = nullptr;
+    HGDIOBJ m_layeredOldBmp = nullptr;
+    void* m_layeredBits = nullptr;
+    int m_layeredW = 0;
+    int m_layeredH = 0;
+    RECT m_panelScreenRect{};
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_bgBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_textBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_subTextBrush;
