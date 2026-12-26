@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/t3k-isolation",
     "crates/t3k-extension-sdk",
+    "crates/t3k-clipboard-ui-core",
     "src/cli",
     "src/clipboard_ui",
     "src/window_kit",
