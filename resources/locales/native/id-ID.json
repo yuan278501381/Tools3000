@@ -2003,5 +2003,11 @@
   " - Gesture Paused": " - Gestur Dijeda",
   "Editable vector layers restored · Drag edges to expand canvas": "Lapisan vektor yang dapat diedit dipulihkan · Tarik tepi untuk memperluas kanvas",
   "Modeless Annotate · Drag edges to expand canvas": "Anotasi Non-Modal · Tarik tepi untuk memperluas kanvas",
-  "Failed to load image; please check if the file exists": "Gagal memuat gambar; periksa apakah file masih ada"
+  "Failed to load image; please check if the file exists": "Gagal memuat gambar; periksa apakah file masih ada",
+  "Maximize": "Maksimalkan",
+  "Restore": "Pulihkan",
+  "Zoom Out": "Perkecil",
+  "Reset Zoom (100%)": "Reset Zoom (100%)",
+  "Zoom In": "Perbesar",
+  "Fit to Window": "Sesuaikan ke Jendela"
 }

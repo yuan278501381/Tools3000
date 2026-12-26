@@ -2003,5 +2003,11 @@
   " - Gesture Paused": " - Hareketler Duraklatıldı",
   "Editable vector layers restored · Drag edges to expand canvas": "Düzenlenebilir vektör katmanları geri yüklendi · Tuvali genişletmek için kenarları sürükleyin",
   "Modeless Annotate · Drag edges to expand canvas": "Modsuz Açıklama · Tuvali genişletmek için kenarları sürükleyin",
-  "Failed to load image; please check if the file exists": "Görüntü yüklenemedi; lütfen dosyanın mevcut olduğunu kontrol edin"
+  "Failed to load image; please check if the file exists": "Görüntü yüklenemedi; lütfen dosyanın mevcut olduğunu kontrol edin",
+  "Maximize": "Ekranı Kapla",
+  "Restore": "Önceki Boyut",
+  "Zoom Out": "Uzaklaştır",
+  "Reset Zoom (100%)": "Yakınlaştırmayı Sıfırla (100%)",
+  "Zoom In": "Yakınlaştır",
+  "Fit to Window": "Pencereye Sığdır"
 }

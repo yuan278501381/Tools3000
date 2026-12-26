@@ -2118,3 +2118,60 @@
             }
         }
     }
+
+    #[test]
+    fn issue_546_srch_def_cat_is_workbench_owned_without_breaking_global_search_or_choices() {
+        let def = find_setting_by_id("srch-def-cat").expect("srch-def-cat must remain in schema");
+        assert!(is_workbench_owned_setting(def.id));
+        assert!(def.choices.len() >= 12);
+
+        let zh_i18n = SettingsI18n::from_tag("zh-CN");
+        let empty_domains = HashMap::new();
+
+        // 1. 常规 search/general 视图下不重复输出静态 srch-def-cat（由工作台统一「呼出搜索默认范围」卡片接管）
+        let gen_out = query_settings(
+            &empty_domains,
+            &zh_i18n,
+            &QueryFilter {
+                page_id: "search",
+                sub_tab: "general",
+                view_mode: SettingsViewMode::Standard,
+                ..Default::default()
+            },
+        );
+        assert!(
+            !gen_out.ordered_visible_items.iter().any(|d| d.id == "srch-def-cat"),
+            "srch-def-cat must be omitted in normal search/general view to prevent duplicate controls"
+        );
+
+        // 2. Ctrl+K 全局搜索仍能精准检索到 srch-def-cat（含新增「常用搜索」「默认范围」关键词）
+        for q in ["默认范围", "常用搜索", "defaultCategory", "defaultPinnedSearchId"] {
+            let hit = query_settings(
+                &empty_domains,
+                &zh_i18n,
+                &QueryFilter {
+                    search_query: q,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                hit.ordered_visible_items.iter().any(|d| d.id == "srch-def-cat"),
+                "global search '{q}' must still find srch-def-cat"
+            );
+        }
+
+        // 3. 「仅看已修改」筛选下若用户改过 defaultCategory 仍可见
+        let mut modified_domains = HashMap::new();
+        modified_domains.insert("search".into(), json!({ "defaultCategory": "doc" }));
+        let mod_out = query_settings(
+            &modified_domains,
+            &zh_i18n,
+            &QueryFilter {
+                page_id: "search",
+                sub_tab: "general",
+                modified_only: true,
+                ..Default::default()
+            },
+        );
+        assert!(mod_out.ordered_visible_items.iter().any(|d| d.id == "srch-def-cat"));
+    }

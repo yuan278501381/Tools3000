@@ -2,6 +2,7 @@
 mod suite {
     use super::super::*;
     use super::super::query_pipeline::{
+        has_explicit_file_service_syntax, query_has_content_syntax,
         resolve_empty_query_show_all_with_override,
         should_reject_viewport_open_for_empty_start_page,
     };
@@ -713,6 +714,178 @@ mod suite {
         // 设置抽屉已展开或已点击过一次 -> 永久退去首次醒目态，回归低调常驻「设置」胶囊
         assert!(!should_show_prefs_first_run_hint(true, true, false, true));
         assert!(!should_show_prefs_first_run_hint(true, true, true, false));
+    }
+
+    #[test]
+    fn issue_541_pipe_or_syntax_detection_handles_adjacent_and_isolated_pipes() {
+        // 1. 孤立/尾随/连续 `|` 与无空格 `a|b` 绝不误判为文件服务语法或正文语法
+        for plain in ["wms |", "wms | erp", "|", "| |", "|||", "a|b"] {
+            assert!(
+                !has_explicit_file_service_syntax(plain),
+                "unexpected file-service match for '{plain}'"
+            );
+            assert!(
+                !query_has_content_syntax(plain),
+                "unexpected content-syntax match for '{plain}'"
+            );
+        }
+
+        // 2. 带 `|` 的显式文件/快捷方式/正文语法必须精准命中（含无空格紧贴 `|` 与引号内 `|`）
+        for file_q in [
+            "doc:foo | bar",
+            "wms | ext:pdf",
+            "wms|ext:pdf",
+            "|ext:pdf",
+            "wms | lnk:app",
+            "\"a|b\" shortcut:foo",
+            "content:foo | bar",
+            "wms|content:bar",
+        ] {
+            assert!(
+                has_explicit_file_service_syntax(file_q),
+                "expected file-service syntax match for '{file_q}'"
+            );
+        }
+        assert!(query_has_content_syntax("content:foo | bar"));
+        assert!(query_has_content_syntax("wms|content:bar"));
+        assert_eq!(
+            tokenize_quote_aware("\"a|b\" shortcut:foo"),
+            vec!["\"a|b\"".to_string(), "shortcut:foo".to_string()]
+        );
+    }
+
+    #[test]
+    fn issue_546_default_launch_scope_resolves_category_pinned_and_graceful_fallback() {
+        // 1. 初始默认 -> 全部 ("all")
+        let mut s = SearchUserSettings::default();
+        assert_eq!(
+            resolve_default_launch_scope(&s),
+            ResolvedDefaultLaunchScope::Category("all")
+        );
+
+        // 2. 指定默认内置分类 -> 命中对应分类
+        s.default_category = "doc".into();
+        assert_eq!(
+            resolve_default_launch_scope(&s),
+            ResolvedDefaultLaunchScope::Category("doc")
+        );
+
+        // 3. 指定默认常用搜索且存在于 pinned_searches -> 常用搜索优先于 default_category
+        let pinned_design = PinnedSearchItem {
+            id: "pin-design".into(),
+            name: "项目设计稿".into(),
+            query: "*.psd".into(),
+            folder_scope: Some("D:\\Work\\Design".into()),
+            category: Some("image".into()),
+            search_mode: Some("name".into()),
+        };
+        s.pinned_searches = vec![pinned_design.clone()];
+        s.default_pinned_search_id = "pin-design".into();
+        assert_eq!(
+            resolve_default_launch_scope(&s),
+            ResolvedDefaultLaunchScope::PinnedSearch(pinned_design.clone())
+        );
+
+        // 4. 常用搜索被删除后 -> 优雅回退至 default_category ("doc")
+        s.pinned_searches.clear();
+        assert_eq!(
+            resolve_default_launch_scope(&s),
+            ResolvedDefaultLaunchScope::Category("doc")
+        );
+
+        // 5. 若 default_category 已被用户隐藏或设为非法值 -> 最终兜底 "all"
+        s.hidden_categories = vec!["doc".into()];
+        assert_eq!(
+            resolve_default_launch_scope(&s),
+            ResolvedDefaultLaunchScope::Category("all")
+        );
+        s.hidden_categories.clear();
+        s.default_category = "nonexistent".into();
+        assert_eq!(
+            resolve_default_launch_scope(&s),
+            ResolvedDefaultLaunchScope::Category("all")
+        );
+
+        // 6. apply_remote_settings_to_struct 完整解析顶层与 uiPreferences 镜像字段
+        let mut loaded = SearchUserSettings::default();
+        apply_remote_settings_to_struct(
+            &mut loaded,
+            &json!({
+                "defaultCategory": "code",
+                "defaultPinnedSearchId": "pin-rs",
+                "pinnedSearches": [{
+                    "id": "pin-rs",
+                    "name": "Rust 源码",
+                    "query": "ext:rs",
+                    "folderScope": "C:\\repo\\Tools3000",
+                    "category": "code",
+                    "searchMode": "name"
+                }]
+            }),
+        );
+        assert_eq!(loaded.default_category, "code");
+        assert_eq!(loaded.default_pinned_search_id, "pin-rs");
+        assert_eq!(loaded.pinned_searches.len(), 1);
+        match resolve_default_launch_scope(&loaded) {
+            ResolvedDefaultLaunchScope::PinnedSearch(item) => {
+                assert_eq!(item.id, "pin-rs");
+                assert_eq!(item.query, "ext:rs");
+                assert_eq!(item.folder_scope.as_deref(), Some("C:\\repo\\Tools3000"));
+                assert_eq!(resolved_pinned_search_category(&item), "code");
+            }
+            other => panic!("expected PinnedSearch, got {other:?}"),
+        }
+
+        // 7. RemoteSearchSyncSnapshot：后台修改 default_category / default_pinned_search_id 仅触发重绘，绝不触发后台重搜
+        let snap_before = RemoteSearchSyncSnapshot::capture(&loaded, "name", "all");
+        loaded.default_category = "app".into();
+        loaded.default_pinned_search_id.clear();
+        let snap_after = RemoteSearchSyncSnapshot::capture(&loaded, "name", "all");
+        assert!(!snap_before.needs_requery(&snap_after));
+        assert!(snap_before.needs_redraw(&snap_after));
+    }
+
+    #[test]
+    fn issue_546_default_launch_scope_respects_explicit_args_nonempty_input_web_engine_and_demand_start() {
+        // 1. 仅无参热键呼出 + 空输入 + 无目录作用域 + 非网页引擎态才允许套用默认范围
+        assert!(should_apply_default_launch_scope(false, false, "", None, false));
+        assert!(should_apply_default_launch_scope(false, false, "   ", None, false));
+
+        // 2. 显式目录作用域（资源管理器右键）或既有目录作用域胶囊优先，绝不覆盖
+        assert!(!should_apply_default_launch_scope(false, true, "", None, false));
+        assert!(!should_apply_default_launch_scope(
+            false,
+            false,
+            "",
+            Some("D:\\Work"),
+            false
+        ));
+
+        // 3. 显式 initial_query 优先，绝不覆盖
+        assert!(!should_apply_default_launch_scope(true, false, "", None, false));
+
+        // 4. 窗口隐藏前输入框非空（用户留有正在查的内容），再次呼出绝不洗掉用户输入
+        assert!(!should_apply_default_launch_scope(
+            false,
+            false,
+            "report 2026",
+            None,
+            false
+        ));
+
+        // 5. 当前处于网页引擎胶囊态，绝不覆盖
+        assert!(!should_apply_default_launch_scope(false, false, "", None, true));
+
+        // 6. DEMAND_START 红线：默认分类为离线类（应用/书签/系统）或快捷启动页全部时绝不唤醒文件索引服务；
+        //    默认分类为文件类（如文档）或带磁盘作用域的常用搜索，仅在用户显式呼出窗口时才按需唤醒
+        let mut s = SearchUserSettings::default();
+        s.empty_query_show_all = false;
+        assert!(!should_warmup_service_on_window_show(&s, "", false, "all", "name"));
+        assert!(!should_warmup_service_on_window_show(&s, "", false, "app", "name"));
+        assert!(!should_warmup_service_on_window_show(&s, "", false, "bookmark", "name"));
+        assert!(!should_warmup_service_on_window_show(&s, "", false, "system", "name"));
+        assert!(should_warmup_service_on_window_show(&s, "", false, "doc", "name"));
+        assert!(should_warmup_service_on_window_show(&s, "*.psd", true, "image", "name"));
     }
 
 }

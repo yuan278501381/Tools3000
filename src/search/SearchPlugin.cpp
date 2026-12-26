@@ -1078,45 +1078,6 @@ static bool readExcludeSystemMetadataFromConfig() {
     return true;
 }
 
-static bool queryRequestsDollarMetadata(std::string_view query) noexcept {
-    size_t i = 0;
-    const size_t n = query.size();
-    while (i < n) {
-        while (i < n && (std::isspace(static_cast<unsigned char>(query[i])) || query[i] == '|')) ++i;
-        if (i >= n) break;
-        const size_t start = i;
-        bool inQuotes = false;
-        while (i < n) {
-            if (query[i] == '"') { inQuotes = !inQuotes; ++i; continue; }
-            if (!inQuotes && (std::isspace(static_cast<unsigned char>(query[i])) || query[i] == '|')) break;
-            ++i;
-        }
-        std::string_view tok = query.substr(start, i - start);
-        if (tok.empty() || tok.front() == '!') continue;
-        while (tok.size() >= 2 && tok.front() == '"' && tok.back() == '"') {
-            tok.remove_prefix(1);
-            tok.remove_suffix(1);
-        }
-        while (!tok.empty()) {
-            const size_t colon = tok.find(':');
-            if (colon == std::string_view::npos || colon == 0) break;
-            // 保留盘符前缀（如 C:\$Extend），仅剥离修饰符前缀（如 folder:$RmMetadata / file:$Txf）
-            if (colon == 1 && std::isalpha(static_cast<unsigned char>(tok[0])) &&
-                (tok.size() == 2 || tok[2] == '\\' || tok[2] == '/')) {
-                break;
-            }
-            tok.remove_prefix(colon + 1);
-            while (!tok.empty() && tok.front() == '"') tok.remove_prefix(1);
-        }
-        if (tok.empty()) continue;
-        if (tok.front() == '$' || tok.find("\\$") != std::string_view::npos ||
-            tok.find("/$") != std::string_view::npos) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static std::vector<std::string> buildEffectiveSearchExcludes(
     const nlohmann::json& req, const std::string& query) {
     std::vector<std::string> merged;
@@ -1148,7 +1109,7 @@ static std::vector<std::string> buildEffectiveSearchExcludes(
         (req.contains("excludeSystemMetadata") && req["excludeSystemMetadata"].is_boolean())
             ? req["excludeSystemMetadata"].get<bool>()
             : readExcludeSystemMetadataFromConfig();
-    if (excludeSysMeta && !queryRequestsDollarMetadata(query)) {
+    if (excludeSysMeta && !tools3000::search::queryRequestsDollarMetadata(query)) {
         // 默认屏蔽 $* NTFS 系统元数据文件与元数据目录（显式搜 $Txf / $RmMetadata 时自动放行）
         static constexpr std::array<const char*, 24> kNtfsSystemMetadataExcludes = {
             "$*", "$RmMetadata", "$TxfLog", "$Txf", "$Tops", "$Extend",
@@ -2648,7 +2609,8 @@ public:
             std::string previewShortcut = tools3000::core::resolveEffectiveSearchPreviewShortcut(
                 rawPreviewShortcut, hotkey, previewShortcutCustomized);
             int maxResults = cfg.get<int>("/search/maxResults", 0);
-            std::string defaultCategory = cfg.get<std::string>("/search/defaultCategory", "all");
+            std::string defaultCategory = tools3000::search::normalizeDefaultSearchCategory(
+                cfg.get<std::string>("/search/defaultCategory", "all"));
             bool caseSensitive = cfg.get<bool>("/search/caseSensitive", false);
             bool matchPath = cfg.get<bool>("/search/matchPath", false);
             bool pinyinEnabled = tools3000::search::resolveEffectivePinyinEnabled(cfg);
@@ -2791,12 +2753,21 @@ public:
                 emptyQueryShowAll = false;
             }
 
+            std::string defaultPinnedSearchId;
+            if (cfg.has("/search/defaultPinnedSearchId")) {
+                defaultPinnedSearchId = cfg.get<std::string>("/search/defaultPinnedSearchId", "");
+            } else if (uiPreferences.contains("defaultPinnedSearchId") &&
+                       uiPreferences["defaultPinnedSearchId"].is_string()) {
+                defaultPinnedSearchId = uiPreferences["defaultPinnedSearchId"].get<std::string>();
+            }
+            defaultPinnedSearchId = tools3000::search::resolveEffectiveDefaultPinnedSearchId(
+                defaultPinnedSearchId, pinnedSearches);
+
             if (!uiPreferences.contains("searchMode")) {
                 uiPreferences["searchMode"] = defaultSearchMode;
             }
-            if (!uiPreferences.contains("defaultCategory")) {
-                uiPreferences["defaultCategory"] = defaultCategory;
-            }
+            uiPreferences["defaultCategory"] = defaultCategory;
+            uiPreferences["defaultPinnedSearchId"] = defaultPinnedSearchId;
             uiPreferences["maxResultLimit"] = maxResults;
             uiPreferences["excludeHidden"] = excludeHidden;
             uiPreferences["excludeSystemMetadata"] = excludeSystemMetadata;
@@ -2845,6 +2816,7 @@ public:
                 {"previewShortcutCustomized", previewShortcutCustomized},
                 {"maxResults", maxResults},
                 {"defaultCategory", defaultCategory},
+                {"defaultPinnedSearchId", defaultPinnedSearchId},
                 {"defaultSearchMode", defaultSearchMode},
                 {"caseSensitive", caseSensitive},
                 {"matchPath", matchPath},
@@ -2905,6 +2877,11 @@ public:
             bool hasMemoryPolicyUpdate = false;
             bool hasPortableDirsUpdate = false;
             bool hasCustomShortcutDirsUpdate = false;
+            bool hasDefaultCategoryUpdate = false;
+            bool hasDefaultPinnedSearchIdUpdate = false;
+            std::string updatedDefaultPinnedSearchId;
+            bool hasPinnedSearchesUpdate = false;
+            nlohmann::json updatedPinnedSearches = nlohmann::json::array();
             std::string updatedEnabledDrives;
             std::vector<std::string> updatedPortableDirs;
             std::vector<std::string> updatedCustomShortcutDirs;
@@ -2921,9 +2898,18 @@ public:
                 uiPrefPatch["maxResultLimit"] = mr;
             }
             if (params.contains("defaultCategory") && params["defaultCategory"].is_string()) {
-                const std::string cat = params["defaultCategory"].get<std::string>();
+                const std::string cat = tools3000::search::normalizeDefaultSearchCategory(
+                    params["defaultCategory"].get<std::string>());
                 searchPatch["defaultCategory"] = cat;
                 uiPrefPatch["defaultCategory"] = cat;
+                hasDefaultCategoryUpdate = true;
+            }
+            if (params.contains("defaultPinnedSearchId") && params["defaultPinnedSearchId"].is_string()) {
+                updatedDefaultPinnedSearchId = tools3000::search::normalizeDefaultPinnedSearchId(
+                    params["defaultPinnedSearchId"].get<std::string>());
+                searchPatch["defaultPinnedSearchId"] = updatedDefaultPinnedSearchId;
+                uiPrefPatch["defaultPinnedSearchId"] = updatedDefaultPinnedSearchId;
+                hasDefaultPinnedSearchIdUpdate = true;
             }
             if (params.contains("defaultSearchMode") && params["defaultSearchMode"].is_string()) {
                 const std::string mode = params["defaultSearchMode"].get<std::string>();
@@ -2988,8 +2974,10 @@ public:
                 uiPrefPatch["excludeGitAndModules"] = exGit;
             }
             if (params.contains("pinnedSearches") && params["pinnedSearches"].is_array()) {
-                uiPrefPatch["pinnedSearches"] =
+                updatedPinnedSearches =
                     tools3000::search::sanitizePinnedSearchesJson(params["pinnedSearches"], 48u);
+                uiPrefPatch["pinnedSearches"] = updatedPinnedSearches;
+                hasPinnedSearchesUpdate = true;
             }
             if (params.contains("pinnedItems") && params["pinnedItems"].is_array()) {
                 const auto cleanItems = tools3000::search::sanitizePinnedItemsJson(params["pinnedItems"]);
@@ -3243,9 +3231,20 @@ public:
                 }
                 if (!params.contains("defaultCategory") &&
                     incomingUi.contains("defaultCategory") && incomingUi["defaultCategory"].is_string()) {
-                    const std::string cat = incomingUi["defaultCategory"].get<std::string>();
+                    const std::string cat = tools3000::search::normalizeDefaultSearchCategory(
+                        incomingUi["defaultCategory"].get<std::string>());
                     searchPatch["defaultCategory"] = cat;
                     uiPrefPatch["defaultCategory"] = cat;
+                    hasDefaultCategoryUpdate = true;
+                }
+                if (!params.contains("defaultPinnedSearchId") &&
+                    incomingUi.contains("defaultPinnedSearchId") &&
+                    incomingUi["defaultPinnedSearchId"].is_string()) {
+                    updatedDefaultPinnedSearchId = tools3000::search::normalizeDefaultPinnedSearchId(
+                        incomingUi["defaultPinnedSearchId"].get<std::string>());
+                    searchPatch["defaultPinnedSearchId"] = updatedDefaultPinnedSearchId;
+                    uiPrefPatch["defaultPinnedSearchId"] = updatedDefaultPinnedSearchId;
+                    hasDefaultPinnedSearchIdUpdate = true;
                 }
                 if (!params.contains("maxResults") &&
                     incomingUi.contains("maxResultLimit") && incomingUi["maxResultLimit"].is_number()) {
@@ -3292,8 +3291,10 @@ public:
                 }
                 if (!params.contains("pinnedSearches") &&
                     incomingUi.contains("pinnedSearches") && incomingUi["pinnedSearches"].is_array()) {
-                    uiPrefPatch["pinnedSearches"] =
+                    updatedPinnedSearches =
                         tools3000::search::sanitizePinnedSearchesJson(incomingUi["pinnedSearches"], 48u);
+                    uiPrefPatch["pinnedSearches"] = updatedPinnedSearches;
+                    hasPinnedSearchesUpdate = true;
                 }
                 if (!params.contains("pinnedItems") &&
                     incomingUi.contains("pinnedItems") && incomingUi["pinnedItems"].is_array()) {
@@ -3340,6 +3341,35 @@ public:
                     const auto clean = normalizeFormatListJson(incomingUi["disabledContentFormats"]);
                     searchPatch["disabledContentFormats"] = clean;
                     uiPrefPatch["disabledContentFormats"] = clean;
+                }
+            }
+            // 单传 defaultCategory（未显式传 defaultPinnedSearchId）时自动清空 defaultPinnedSearchId，
+            // 确保设置页下拉/旧 API 与默认范围卡片双向同步零冲突。
+            if (hasDefaultCategoryUpdate && !hasDefaultPinnedSearchIdUpdate) {
+                updatedDefaultPinnedSearchId.clear();
+                searchPatch["defaultPinnedSearchId"] = "";
+                uiPrefPatch["defaultPinnedSearchId"] = "";
+                hasDefaultPinnedSearchIdUpdate = true;
+            }
+            // 更新 pinnedSearches 列表时，若当前默认常用搜索已被删除，自动清空悬空 ID 以便优雅回退 defaultCategory。
+            if (hasPinnedSearchesUpdate) {
+                std::string effectivePinnedId = updatedDefaultPinnedSearchId;
+                if (!hasDefaultPinnedSearchIdUpdate) {
+                    if (cfg.has("/search/defaultPinnedSearchId")) {
+                        effectivePinnedId = cfg.get<std::string>("/search/defaultPinnedSearchId", "");
+                    } else {
+                        const auto curUi = cfg.get<nlohmann::json>("/search/uiPreferences", nlohmann::json::object());
+                        if (curUi.is_object() && curUi.contains("defaultPinnedSearchId") &&
+                            curUi["defaultPinnedSearchId"].is_string()) {
+                            effectivePinnedId = curUi["defaultPinnedSearchId"].get<std::string>();
+                        }
+                    }
+                }
+                const std::string resolvedPinnedId =
+                    tools3000::search::resolveEffectiveDefaultPinnedSearchId(effectivePinnedId, updatedPinnedSearches);
+                if (resolvedPinnedId != effectivePinnedId) {
+                    searchPatch["defaultPinnedSearchId"] = resolvedPinnedId;
+                    uiPrefPatch["defaultPinnedSearchId"] = resolvedPinnedId;
                 }
             }
             if (!uiPrefPatch.empty()) {

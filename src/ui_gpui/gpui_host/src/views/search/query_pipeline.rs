@@ -812,7 +812,8 @@ impl SearchAppView {
                         self.search_mode,
                         self.category,
                     );
-                    self.apply_remote_settings_payload(&payload, is_initial);
+                    let applied_launch_scope =
+                        self.apply_remote_settings_payload(&payload, is_initial);
                     let next_snap = RemoteSearchSyncSnapshot::capture(
                         &self.settings,
                         self.search_mode,
@@ -835,7 +836,12 @@ impl SearchAppView {
                     {
                         need_icon_prefetch = true;
                     }
-                    if is_initial || was_initial_pending {
+                    // 严格遵守 DEMAND_START：窗口隐藏期间收到后台配置同步绝不唤醒搜索服务或发起全盘检索
+                    if !self.window_visible {
+                        cx.notify();
+                        continue;
+                    }
+                    if is_initial || was_initial_pending || applied_launch_scope {
                         if should_warmup_service_on_window_show(
                             &self.settings,
                             &self.query,
@@ -865,13 +871,14 @@ impl SearchAppView {
                             self.var_vscroll_px = 0.0;
                         }
                         cx.notify();
-                    } else if is_initial || was_initial_pending {
-                        let should_boot_search = !self.has_any_rows()
-                            && !self.searching
-                            && (!self.query.trim().is_empty()
-                                || self.folder_scope.is_some()
-                                || self.category != "all"
-                                || self.settings.empty_query_show_all);
+                    } else if is_initial || was_initial_pending || applied_launch_scope {
+                        let should_boot_search = applied_launch_scope
+                            || (!self.has_any_rows()
+                                && !self.searching
+                                && (!self.query.trim().is_empty()
+                                    || self.folder_scope.is_some()
+                                    || self.category != "all"
+                                    || self.settings.empty_query_show_all));
                         if should_boot_search
                             || (prev_snap.needs_requery(&next_snap)
                                 && (!self.query.trim().is_empty()
@@ -1624,9 +1631,50 @@ impl SearchAppView {
         });
     }
 
-    pub(super) fn apply_remote_settings_payload(&mut self, val: &Value, is_initial: bool) {
+    /// 将已解析的呼出默认范围（内置分类或常用搜索）套用到当前内存状态，并标记待同步输入框与占位符。
+    /// 返回值：是否发生了需要触发或刷新检索的状态变更。
+    pub(super) fn apply_resolved_default_launch_scope_state(
+        &mut self,
+        scope: &ResolvedDefaultLaunchScope,
+    ) -> bool {
+        match scope {
+            ResolvedDefaultLaunchScope::Category(cat) => {
+                let prev_cat = self.category;
+                let had_scope = self.folder_scope.is_some();
+                let had_query = !self.query.is_empty();
+                self.folder_scope = None;
+                self.query.clear();
+                self.highlight_keywords.clear();
+                self.calc_result = None;
+                self.category = *cat;
+                self.content_sub_scope = None;
+                self.selected_idx = None;
+                self.search_mode = canonical_backend_search_mode(&self.settings.default_search_mode);
+                self.pending_sync_query_input_and_placeholder = true;
+                prev_cat != *cat || had_scope || had_query || *cat != "all"
+            }
+            ResolvedDefaultLaunchScope::PinnedSearch(item) => {
+                self.folder_scope = item.folder_scope.clone();
+                self.search_mode = canonical_backend_search_mode(
+                    item.search_mode
+                        .as_deref()
+                        .unwrap_or(self.settings.default_search_mode.as_str()),
+                );
+                self.category = resolved_pinned_search_category(item);
+                self.content_sub_scope = None;
+                self.query = item.query.clone();
+                self.highlight_keywords = extract_highlight_keywords(&self.query);
+                self.calc_result = eval_quick_calculator(&self.query);
+                self.selected_idx = None;
+                self.pending_sync_query_input_and_placeholder = true;
+                true
+            }
+        }
+    }
+
+    pub(super) fn apply_remote_settings_payload(&mut self, val: &Value, is_initial: bool) -> bool {
         if !val.is_object() {
-            return;
+            return false;
         }
         if val.get("resolvedRegion").is_some() {
             if let Some(reg) = val
@@ -1640,7 +1688,6 @@ impl SearchAppView {
             self.region = tools3000_settings_model::region::RegionProfile::from_general(Some(val));
         }
         let prev_default_mode = self.settings.default_search_mode.clone();
-        let prev_default_category = self.settings.default_category.clone();
         apply_remote_settings_to_struct(&mut self.settings, val);
         self.settings.empty_query_show_all = resolve_empty_query_show_all_with_override(
             self.settings.empty_query_show_all,
@@ -1650,29 +1697,46 @@ impl SearchAppView {
 
         if is_initial {
             self.search_mode = canonical_backend_search_mode(&self.settings.default_search_mode);
-            if let Some(spec) = SEARCH_CATEGORIES
-                .iter()
-                .find(|c| c.id == self.settings.default_category.as_str())
-            {
-                self.category = spec.id;
-            }
-        } else {
-            if self.settings.default_search_mode != prev_default_mode {
-                self.search_mode =
-                    canonical_backend_search_mode(&self.settings.default_search_mode);
-            } else if self.search_mode == "both" && self.settings.default_search_mode == "name" {
-                // 同步一次性迁移后的极速默认模式
-                self.search_mode = "name";
-            }
-            if self.settings.default_category != prev_default_category {
-                if let Some(spec) = SEARCH_CATEGORIES
-                    .iter()
-                    .find(|c| c.id == self.settings.default_category.as_str())
-                {
-                    self.category = spec.id;
+        } else if self.settings.default_search_mode != prev_default_mode {
+            self.search_mode =
+                canonical_backend_search_mode(&self.settings.default_search_mode);
+        } else if self.search_mode == "both" && self.settings.default_search_mode == "name" {
+            // 同步一次性迁移后的极速默认模式
+            self.search_mode = "name";
+        }
+
+        let mut applied_launch_scope = false;
+        if self.window_visible && self.pending_apply_default_scope_on_settings_sync {
+            self.pending_apply_default_scope_on_settings_sync = false;
+            let resolved = resolve_default_launch_scope(&self.settings);
+            let eligible_to_apply = match &self.last_applied_launch_scope {
+                None => should_apply_default_launch_scope(
+                    false,
+                    false,
+                    &self.query,
+                    self.folder_scope.as_deref(),
+                    self.active_web_engine_id.is_some(),
+                ),
+                Some(prev_scope) if prev_scope == &resolved => false,
+                Some(ResolvedDefaultLaunchScope::Category(prev_cat)) => {
+                    self.active_web_engine_id.is_none()
+                        && self.query.trim().is_empty()
+                        && self.folder_scope.is_none()
+                        && self.category == *prev_cat
                 }
+                Some(ResolvedDefaultLaunchScope::PinnedSearch(prev_item)) => {
+                    self.active_web_engine_id.is_none()
+                        && self.query == prev_item.query
+                        && self.folder_scope == prev_item.folder_scope
+                        && self.category == resolved_pinned_search_category(prev_item)
+                }
+            };
+            if eligible_to_apply {
+                applied_launch_scope = self.apply_resolved_default_launch_scope_state(&resolved);
+                self.last_applied_launch_scope = Some(resolved);
             }
         }
+
         // 若当前选中分类已被用户隐藏，自动安全回退到「全部」
         if self.category != "all"
             && self
@@ -1684,6 +1748,7 @@ impl SearchAppView {
             self.category = "all";
             self.content_sub_scope = None;
         }
+        applied_launch_scope
     }
 
     pub(super) fn fetch_pinned_state(&mut self, cx: &mut Context<Self>) {
@@ -2933,6 +2998,13 @@ impl SearchAppView {
                 && p.search_mode.as_deref().unwrap_or("name") == self.search_mode
         }) {
             let removed = self.settings.pinned_searches.remove(pos);
+            if self.settings.default_pinned_search_id == removed.id {
+                self.settings.default_pinned_search_id.clear();
+                self.save_settings_patch(json!({
+                    "defaultPinnedSearchId": "",
+                    "uiPreferences": { "defaultPinnedSearchId": "" }
+                }));
+            }
             self.persist_pinned_searches(cx);
             self.action_notice = Some(i18n::tr_zh_fmt_str(
                 "已取消固定搜索：{{name}}",
@@ -2989,15 +3061,13 @@ impl SearchAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_apply_default_scope_on_settings_sync = false;
+        self.last_applied_launch_scope = None;
         self.folder_scope = item.folder_scope.clone();
         self.search_mode = canonical_backend_search_mode(
             item.search_mode.as_deref().unwrap_or("name"),
         );
-        self.category = item
-            .category
-            .as_deref()
-            .and_then(|cid| SEARCH_CATEGORIES.iter().find(|c| c.id == cid).map(|c| c.id))
-            .unwrap_or("all");
+        self.category = resolved_pinned_search_category(item);
         self.content_sub_scope = None;
         self.query = item.query.clone();
         let q_val = item.query.clone();

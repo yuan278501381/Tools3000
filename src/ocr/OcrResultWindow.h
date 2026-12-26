@@ -1,5 +1,7 @@
 #pragma once
 #include "ocr/OcrEngine.h"
+#include "ocr/OcrResultStyle.h"
+#include "ocr/OcrResultViewMath.h"
 #include "ocr/OcrTableReconstructor.h"
 #include "ocr/OcrWorkbenchDocument.h"
 #include "core/utils/WindowImeGuard.h"
@@ -397,10 +399,29 @@ public:
     const std::string& currentTextUtf8() const noexcept { return m_document.textUtf8(); }
     const OcrWorkbenchDocument& document() const noexcept { return m_document; }
 
+    // 窗口控制（最小化 / 最大化-还原 / 恢复自适应居中）与左侧原图缩放平移接口
+    bool isMaximized() const noexcept { return m_isMaximized; }
+    void setMaximized(bool maximized);
+    void toggleMaximizeRestore() { setMaximized(!m_isMaximized); }
+    void minimizeWindow();
+    void resetSavedWindowSizeToAdaptive();
+
+    float canvasZoom() const noexcept { return m_canvasZoom; }
+    float canvasPanX() const noexcept { return m_canvasPanX; }
+    float canvasPanY() const noexcept { return m_canvasPanY; }
+    void setCanvasZoomAndPan(float newZoom, const POINT* anchorClientPt = nullptr);
+    void zoomCanvasByFactor(float factor, const POINT* anchorClientPt = nullptr) {
+        setCanvasZoomAndPan(OcrResultViewMath::stepZoom(m_canvasZoom, factor), anchorClientPt);
+    }
+    void resetCanvasView();
+    OcrCanvasZoomBarLayout canvasZoomBarLayout() const noexcept { return m_canvasZoomBar; }
+
     // 文本选区与测试内省接口
     HWND hwnd() const noexcept { return m_hwnd; }
     float currentScale() const noexcept { return m_scale; }
     float currentAlpha() const noexcept { return m_currentAlpha; }
+    D2D1_RECT_F topMinimizeButtonRect() const noexcept { return m_btnTopMinRect; }
+    D2D1_RECT_F topMaximizeButtonRect() const noexcept { return m_btnTopMaxRect; }
     D2D1_RECT_F topCloseButtonRect() const noexcept { return m_btnTopCloseRect; }
     D2D1_RECT_F bottomCloseButtonRect() const noexcept { return m_btnCloseRect; }
     D2D1_RECT_F pinButtonRect() const noexcept { return m_btnPinRect; }
@@ -440,9 +461,32 @@ private:
     void resetColorBrushes();
     void uploadWorkbenchBitmaps();
     void releaseWorkbenchBitmaps();
+    static constexpr float kBaseShadowInset = 6.0f;
     void updatePlacement(bool isModeSwitch = false);
     void persistWindowGeometryDelta(int startX, int startY, int startW, int startH);
-    void resetSavedWindowSizeToAdaptive();
+    float effectiveShadowInset() const noexcept {
+        return OcrResultViewMath::effectiveShadowInset(kBaseShadowInset, m_scale, m_isMaximized);
+    }
+    float effectiveCornerRadius() const noexcept {
+        return OcrResultViewMath::effectiveCornerRadius(OcrResultStyle::BaseCornerRadius, m_scale, m_isMaximized);
+    }
+    float effectivePadding() const noexcept {
+        return OcrResultViewMath::effectiveWindowPadding(OcrResultStyle::BasePadding, kBaseShadowInset, m_scale, m_isMaximized);
+    }
+    float effectiveHeaderHeight() const noexcept {
+        return OcrResultViewMath::effectiveHeaderHeight(OcrResultStyle::BaseHeaderHeight, kBaseShadowInset, m_scale, m_isMaximized);
+    }
+    float effectiveFooterHeight() const noexcept {
+        return OcrResultViewMath::effectiveFooterHeight(OcrResultStyle::BaseFooterHeight, kBaseShadowInset, m_scale, m_isMaximized);
+    }
+    bool shouldShowCanvasZoomBar() const noexcept {
+        return hasWorkbenchImage() && effectiveViewMode() != OcrViewMode::Text && !m_isLoadingState;
+    }
+    float canvasBottomPanClearance() const noexcept {
+        return shouldShowCanvasZoomBar() ? (OcrResultViewMath::kZoomBarBottomPanClearanceBase * m_scale) : 0.0f;
+    }
+    void clampCurrentCanvasPan() noexcept;
+    void executeCanvasZoomBarButton(OcrZoomBarButton btn);
     enum class WorkbenchActionId : uint8_t {
         HistoryMenu = 0,
         RoiReOcr = 1,
@@ -659,6 +703,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_titleFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_buttonFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_hintFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_monoFormat;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> m_textLayout;
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_brushBg;
@@ -689,7 +734,10 @@ private:
     float m_scale = 1.0f;
 
     // UI Layout
+    D2D1_RECT_F m_btnTopMinRect{};
+    D2D1_RECT_F m_btnTopMaxRect{};
     D2D1_RECT_F m_btnTopCloseRect{};
+    OcrCanvasZoomBarLayout m_canvasZoomBar{};
     D2D1_RECT_F m_btnMergeRect{};
     D2D1_RECT_F m_btnPinRect{};
     D2D1_RECT_F m_btnTranslateRect{};
@@ -711,12 +759,28 @@ private:
     float m_scrollbarDragOffset = 0.0f;
     bool m_hoverScrollbar = false;
     bool m_draggingWindow = false;
+    bool m_dragPendingUnmaximize = false;
+    RECT m_dragMaximizedRect{};
     POINT m_dragStartScreenPt{};
     POINT m_windowStartPos{};
+    bool m_isMaximized = false;
+    bool m_hasRestoreRect = false;
+    RECT m_restoreRect{};
+
+    bool m_isPanningCanvas = false;
+    bool m_panningWithMiddleBtn = false;
+    bool m_panDragMoved = false;
+    bool m_spacePanKeyHeld = false;
+    POINT m_panStartPt{};
+    float m_panStartX = 0.0f;
+    float m_panStartY = 0.0f;
 
     int m_hoverLineCopyBtn = -1;
     int m_pressedLineCopyBtn = -1;
+    bool m_pressedTopMinBtn = false;
+    bool m_pressedTopMaxBtn = false;
     bool m_pressedTopCloseBtn = false;
+    OcrZoomBarButton m_pressedZoomBarBtn = OcrZoomBarButton::None;
     bool m_pressedMergeBtn = false;
     bool m_pressedPinBtn = false;
     bool m_pressedTranslateBtn = false;
@@ -726,7 +790,10 @@ private:
     bool m_pressedCopyBtn = false;
     bool m_pressedCloseBtn = false;
 
+    bool m_hoverTopMin = false;
+    bool m_hoverTopMax = false;
     bool m_hoverTopClose = false;
+    OcrZoomBarButton m_hoverZoomBarBtn = OcrZoomBarButton::None;
     bool m_hoverMerge = false;
     bool m_hoverPin = false;
     bool m_hoverTranslate = false;

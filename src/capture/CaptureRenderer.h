@@ -48,12 +48,15 @@ public:
     void invalidateDisplayPalette() {
         m_displayPalette.invalidate();
         m_themeColorsInitialized = false;
+        invalidateToolbarDragSceneCache();
         markAllViewportsDirty();
         invalidate(true);
     }
     bool isLayeredPerPixelAlpha() const noexcept { return m_useLayeredDcTarget; }
     bool isTransparentComposition() const noexcept { return m_transparentComposition; }
     bool isTransparentOverlay() const noexcept { return m_useLayeredDcTarget || m_transparentComposition; }
+    bool isSoftwareAdapter() const noexcept { return m_isSoftwareAdapter; }
+    void invalidateToolbarDragSceneCache() noexcept;
     void clearLayeredPresentPosted() noexcept { m_layeredPresentPosted = false; }
     bool isMultiViewportActive() const noexcept { return m_viewports.size() > 1; }
     bool isUsingDirectComposition() const noexcept { return m_dcompDevice != nullptr && (!m_viewports.empty() || m_singleDcompTarget != nullptr); }
@@ -85,6 +88,8 @@ public:
     
     void markMarkupDirty() {
         endElementDragSprite();
+        ++m_markupRevision;
+        invalidateToolbarDragSceneCache();
         m_markupCacheDirty = true;
         m_needsRender = true;
     }
@@ -159,6 +164,8 @@ private:
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap;
         Microsoft::WRL::ComPtr<ID2D1Bitmap> screenBitmap;
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> dimmedScreenBitmap;
+        Microsoft::WRL::ComPtr<ID2D1Bitmap1> toolbarDragSceneCache;
+        multi_monitor_policy::ToolbarDragSceneCacheKey toolbarDragSceneCacheKey{};
         std::vector<BitmapTile> screenTiles;
         int screenTilesW = 0;
         int screenTilesH = 0;
@@ -182,6 +189,12 @@ private:
     bool uploadMultiViewportBitmaps(const cv::Mat& bgra, D2D1_ALPHA_MODE alphaMode);
     bool bakeViewportDimmedBitmap(MonitorViewportSurface& vp);
     void ensureLoupeGridBitmap(float scale);
+    void renderSelectedStaticSceneLayer(
+        const D2D1_RECT_F& selRect,
+        CaptureState& state,
+        const MonitorViewportSurface* activeVp);
+    bool ensureViewportToolbarDragSceneCache(CaptureState& state, MonitorViewportSurface& vp);
+    bool ensureSingleTargetToolbarDragSceneCache(CaptureState& state);
     void renderLogicalScene(CaptureState& state, const MonitorViewportSurface* activeVp);
     void renderAllDirtyViewports(CaptureState& state, HWND onlyViewportHwnd);
     void drawViewportScreenBase(const MonitorViewportSurface* vp, bool dimmed);
@@ -359,6 +372,10 @@ private:
     float m_textScale = 0.0f;
     bool m_themeColorsInitialized = false;
     bool m_cachedHudDark = false;
+    bool m_isSoftwareAdapter = false;
+    uint64_t m_markupRevision = 0;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> m_singleToolbarDragSceneCache;
+    multi_monitor_policy::ToolbarDragSceneCacheKey m_singleToolbarDragSceneCacheKey{};
 };
 
 } // namespace tools3000::capture

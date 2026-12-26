@@ -1953,7 +1953,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("srch-ranking", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Standard, "search", "rankingProfile", "search.saveSettings", "\"balanced_frecency\"", SEARCH_RANKING_CHOICES, "智能排序权重档案", "Result Ranking Profile", "选择启动器优先、文件优先或书签与开发排序预设", "Choose Launcher First, Files First, or Bookmarks & Dev preset", "rankingProfile frecency"),
     def_toggle!("srch-path", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Advanced, "search", "matchPath", "search.saveSettings", "false", "默认同时匹配完整父目录路径", "Match Full Path", "关闭则优先精准匹配文件名，结果更干净", "Match directory path in addition to filename", "matchPath"),
     def_toggle!("srch-case", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Advanced, "search", "caseSensitive", "search.saveSettings", "false", "默认区分大小写", "Case Sensitive", "开启后严格区分英文大小写", "Case-sensitive filename matching", "caseSensitive"),
-    def_choice!("srch-def-cat", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Standard, "search", "defaultCategory", "search.saveSettings", "\"all\"", SEARCH_CAT_CHOICES, "呼出默认搜索分类", "Default Category", "打开搜索窗时默认选中的标签页", "Default tab on open", "defaultCategory")
+    def_choice!("srch-def-cat", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Standard, "search", "defaultCategory", "search.saveSettings", "\"all\"", SEARCH_CAT_CHOICES, "呼出默认搜索分类", "Default Category", "打开搜索窗时默认选中的标签页", "Default tab on open", "defaultCategory defaultPinnedSearchId 呼出默认范围 常用搜索 pinned default scope")
         .with_dep("srch-def-mode", DepCondition::NotEquals("content"), DepUnmetBehavior::Hide, "仅搜正文内容模式不区分默认分类", "Content-only search mode ignores default category"),
     def_choice!("srch-icon", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Advanced, "search", "iconStyle", "search.saveSettings", "\"native\"", SEARCH_ICON_CHOICES, "结果列表图标风格", "Result Icon Style", "使用原生 Shell 缩略图标或极致轻量矢量图标", "Native Shell or vector icons", "iconStyle"),
     def_int!("srch-max", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Standard, "search", "maxResults", "search.saveSettings", "0", 0, 10000, 50, "", "单次展示结果上限（0 为不限）", "Max Results (0=All)", "设为 0 展示全部结果（最高支持 10,000 条）", "Max results per query (0 = unlimited, up to 10,000)", "maxResults"),
@@ -2671,6 +2671,13 @@ pub fn is_setting_locked(domains: &HashMap<String, Value>, def: &SettingDef) -> 
         .unwrap_or(false)
 }
 
+/// 判定该设置项是否已由对应页面的专属动态工作台统一接管渲染：
+/// - 常规页签视图下自动跳过重复静态 Schema 行（避免同一设置页出现两份同类控件）；
+/// - 保留完整 `SETTINGS_SCHEMA` 元数据以支持 `Ctrl+K` 全局检索直达与「仅看已修改」追踪。
+pub fn is_workbench_owned_setting(id: &str) -> bool {
+    matches!(id, "srch-def-cat")
+}
+
 pub fn query_settings(
     domains: &HashMap<String, Value>,
     i18n: &SettingsI18n,
@@ -2690,6 +2697,9 @@ pub fn query_settings(
                 continue;
             }
             if !def.tab_id.is_empty() && !filter.sub_tab.is_empty() && def.tab_id != filter.sub_tab {
+                continue;
+            }
+            if !filter.modified_only && is_workbench_owned_setting(def.id) {
                 continue;
             }
         }

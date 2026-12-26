@@ -10628,7 +10628,7 @@
     "todoSplitterDragTip": "Genişliği ayarlamak için sürükleyin · Sıfırlamak için çift tıklayın",
     "todoSplitterResetToast": "Varsayılan bölme genişlikleri geri yüklendi",
     "ocrRememberWindowSizeTitle": "OCR ve Çeviri Pencere Boyutunu Hatırla",
-    "ocrRememberWindowSizeDesc": "Yeniden boyutlandırılan pencere ölçüsünü DPI genelinde hatırlar; sıfırlamak için başlık çubuğunun boş alanına çift tıklayın",
+    "ocrRememberWindowSizeDesc": "OCR/çeviri pencere boyutunu DPI değerleri arasında hatırla; başlık çubuğuna çift tıklayarak büyüt/geri yükle, sıfırlamak için Ctrl+çift tıkla veya orta tuşla çift tıkla",
     "v1712_fb_autoTrackProgressHint": "İlerlemeyi otomatik takip eder — yazar yanıtlarını ve düzeltme durumunu Geri Bildirimlerim bölümünde görün",
     "v1712_fb_trackInMyFeedback": "Geri Bildirimlerim’de Takip Et",
     "v1712_fb_sidebarTipUnread": "Geri Bildirim ve Tanılama Günlükleri ({{count}} okunmamış güncelleme)",
@@ -12278,6 +12278,22 @@
     "k331": "«Yalnızca Windows uygulamaları» ile Etkinleştir",
     "k332": "«Yalnızca Windows uygulamaları» ile Uygula",
     "k333": "Sistem Teması Değişikliğini Onayla",
-    "k334": "Windows tema kayıt defterini değiştirmeden önce açık onayınız gerekir"
+    "k334": "Windows tema kayıt defterini değiştirmeden önce açık onayınız gerekir",
+    "k335": "Varsayılan arama kapsamı \"{{name}}\" olarak ayarlandı",
+    "k336": "Varsayılan arama kapsamı sabitlenmiş \"{{name}}\" araması olarak ayarlandı",
+    "k337": "Sabitlenmiş Arama · {{name}}",
+    "k338": "Windows 11 yerel donanım DWM bileşimi etkin (Build {{v1}}). 5 yüzey malzemesinin tamamı destekleniyor.",
+    "k339": "Bu ortam Windows 11 donanım DWM Mica ve Acrylic malzemelerini desteklemediğinden Saf Seramik olarak gösterilir. Saf Seramik ve Sıcak Kâğıt arasında serbestçe geçebilirsiniz.",
+    "k340": "Şu anda Saf Seramik olarak gösteriliyor · {{desc}}",
+    "k341": "{{desc}} (Windows 11 22H2+ donanım DWM desteği gerekir; bu ortamda kullanılamaz)",
+    "k342": "Yalnız Win11",
+    "k343": "Tümü (Varsayılan)",
+    "k344": "Açılışta varsayılan kapsam",
+    "k345": "Açılışta Varsayılan Arama Kapsamı",
+    "k346": "Yerleşik Kategoriler",
+    "k347": "Varsayılan arama kapsamı Tümü (Varsayılan) olarak sıfırlandı",
+    "k348": "Üstteki yıldız simgesiyle sabitlenmiş bir arama kaydedin ve burada varsayılan kapsam olarak seçin",
+    "k349": "Boş giriş alanında kısayolla açıldığında uygulanır; seçili klasör bağlamı veya mevcut sorgu korunur",
+    "k350": "Henüz sabitlenmiş arama yok: Arama penceresindeki yıldız simgesiyle kaydederek burada varsayılan olarak seçin"
   }
 }

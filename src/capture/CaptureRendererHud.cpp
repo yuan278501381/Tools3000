@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureRendererInternal.h"
+#include "capture/CaptureFrameDirtyBounds.h"
 #include "capture/CaptureModelessPinHelper.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/TextAnnotationHelper.h"
@@ -1197,6 +1198,7 @@ bool CaptureRenderer::sampleScreenColor(int x, int y, int& r, int& g, int& b, Ca
 }
 
 void CaptureRenderer::updateHistoryBitmap(CaptureState& state) {
+    invalidateToolbarDragSceneCache();
     m_historyBitmap.Reset();
     m_historyTiles.clear();
     m_historyTilesW = 0;
@@ -1933,7 +1935,21 @@ void CaptureRenderer::render(CaptureState& state, HWND onlyViewportHwnd) {
     };
 
     applyThemeColors();
+    const bool useDragSceneCache =
+        !m_useLayeredDcTarget && !m_transparentComposition && canUseToolbarDragSceneCache(state);
+    if (!useDragSceneCache) {
+        invalidateToolbarDragSceneCache();
+    }
+
     const FloatingGlassBar::ScopedDisplayPalette scopedPalette(&m_cachedThemePalette);
+    const bool fastGlassMode = multi_monitor_policy::shouldUseFastGlassMode(
+        state.isDraggingToolbar, m_isSoftwareAdapter);
+    const FloatingGlassBar::ScopedFastInteractiveMode fastGlassScope(fastGlassMode);
+
+    if (useDragSceneCache) {
+        (void)ensureSingleTargetToolbarDragSceneCache(state);
+    }
+
     if (m_useLayeredDcTarget) {
         if (!beginLayeredFrame(state)) return;
     } else {
@@ -1953,11 +1969,188 @@ void CaptureRenderer::render(CaptureState& state, HWND onlyViewportHwnd) {
         logicalCanvasSize(),
     };
     const FloatingGlassBar::ScopedGlassBackdrop glassBackdropScope(
-        m_blurredBackdropBitmap ? &glassBackdropCtx : nullptr);
+        (!fastGlassMode && m_blurredBackdropBitmap) ? &glassBackdropCtx : nullptr);
 
     renderLogicalScene(state, nullptr);
     updateShortcutHintAvoidance(state);
     recoverFromDeviceLoss(endAndPresentFrame(state));
+}
+
+void CaptureRenderer::renderSelectedStaticSceneLayer(
+    const D2D1_RECT_F& selRect,
+    CaptureState& state,
+    const MonitorViewportSurface* activeVp) {
+    if (!m_renderTarget) return;
+
+    m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
+    drawViewportScreenBase(activeVp, /*dimmed=*/false);
+
+    if (activeVp && (activeVp->spec.logicalOffsetX != 0 || activeVp->spec.logicalOffsetY != 0)) {
+        m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(
+            -static_cast<float>(activeVp->spec.logicalOffsetX),
+            -static_cast<float>(activeVp->spec.logicalOffsetY)));
+    } else {
+        m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+
+    drawDimOverlay(selRect, state);
+    if (state.beautyShell.enabled && state.mode != OverlayMode::RecordRegion) {
+        drawBeautyShellPreview(selRect, state);
+    }
+    drawMarkupPreview(selRect, state);
+    drawActiveMarkupPreview(selRect, state);
+    drawSmartAlignmentGuides(selRect, state);
+    drawSelection(selRect, state);
+}
+
+bool CaptureRenderer::ensureViewportToolbarDragSceneCache(
+    CaptureState& state,
+    MonitorViewportSurface& vp) {
+    if (!m_d2dDeviceContext || !canUseToolbarDragSceneCache(state) ||
+        vp.spec.width <= 0 || vp.spec.height <= 0) {
+        vp.toolbarDragSceneCache.Reset();
+        vp.toolbarDragSceneCacheKey = {};
+        return false;
+    }
+
+    const auto key = buildToolbarDragSceneCacheKey(
+        state, vp.spec.width, vp.spec.height,
+        vp.spec.logicalOffsetX, vp.spec.logicalOffsetY,
+        m_markupRevision);
+    if (multi_monitor_policy::isToolbarDragSceneCacheValid(
+            vp.toolbarDragSceneCache != nullptr, vp.toolbarDragSceneCacheKey, key, m_markupCacheDirty)) {
+        return true;
+    }
+
+    vp.toolbarDragSceneCache.Reset();
+    vp.toolbarDragSceneCacheKey = {};
+
+    ComPtr<ID2D1Bitmap1> cacheBmp;
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f);
+    if (FAILED(m_d2dDeviceContext->CreateBitmap(
+            D2D1::SizeU(static_cast<UINT32>(vp.spec.width), static_cast<UINT32>(vp.spec.height)),
+            nullptr, 0, props, cacheBmp.GetAddressOf())) || !cacheBmp) {
+        return false;
+    }
+
+    const D2D1_RECT_F selRect = D2D1::RectF(
+        static_cast<float>((std::min)(state.dragStart.x, state.dragEnd.x)),
+        static_cast<float>((std::min)(state.dragStart.y, state.dragEnd.y)),
+        static_cast<float>((std::max)(state.dragStart.x, state.dragEnd.x)),
+        static_cast<float>((std::max)(state.dragStart.y, state.dragEnd.y)));
+
+    ComPtr<ID2D1Image> prevTarget;
+    m_d2dDeviceContext->GetTarget(prevTarget.GetAddressOf());
+    m_d2dDeviceContext->SetTarget(cacheBmp.Get());
+    m_d2dDeviceContext->BeginDraw();
+    m_d2dDeviceContext->SetTransform(D2D1::Matrix3x2F::Identity());
+    renderSelectedStaticSceneLayer(selRect, state, &vp);
+    m_d2dDeviceContext->SetTransform(D2D1::Matrix3x2F::Identity());
+    const HRESULT hr = m_d2dDeviceContext->EndDraw();
+    m_d2dDeviceContext->SetTarget(prevTarget.Get());
+    if (FAILED(hr)) {
+        return false;
+    }
+
+    vp.toolbarDragSceneCache = std::move(cacheBmp);
+    vp.toolbarDragSceneCacheKey = key;
+    return true;
+}
+
+bool CaptureRenderer::ensureSingleTargetToolbarDragSceneCache(CaptureState& state) {
+    if (!m_renderTarget || m_useLayeredDcTarget || m_transparentComposition ||
+        !canUseToolbarDragSceneCache(state)) {
+        m_singleToolbarDragSceneCache.Reset();
+        m_singleToolbarDragSceneCacheKey = {};
+        return false;
+    }
+
+    const auto sz = m_renderTarget->GetSize();
+    const int surfW = static_cast<int>(std::lround(sz.width));
+    const int surfH = static_cast<int>(std::lround(sz.height));
+    if (surfW <= 0 || surfH <= 0) {
+        m_singleToolbarDragSceneCache.Reset();
+        m_singleToolbarDragSceneCacheKey = {};
+        return false;
+    }
+
+    const auto key = buildToolbarDragSceneCacheKey(state, surfW, surfH, 0, 0, m_markupRevision);
+    if (multi_monitor_policy::isToolbarDragSceneCacheValid(
+            m_singleToolbarDragSceneCache != nullptr, m_singleToolbarDragSceneCacheKey, key, m_markupCacheDirty)) {
+        return true;
+    }
+
+    m_singleToolbarDragSceneCache.Reset();
+    m_singleToolbarDragSceneCacheKey = {};
+
+    const D2D1_RECT_F selRect = D2D1::RectF(
+        static_cast<float>((std::min)(state.dragStart.x, state.dragEnd.x)),
+        static_cast<float>((std::min)(state.dragStart.y, state.dragEnd.y)),
+        static_cast<float>((std::max)(state.dragStart.x, state.dragEnd.x)),
+        static_cast<float>((std::max)(state.dragStart.y, state.dragEnd.y)));
+
+    if (m_d2dDeviceContext) {
+        ComPtr<ID2D1Bitmap1> cacheBmp;
+        const auto props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f);
+        if (FAILED(m_d2dDeviceContext->CreateBitmap(
+                D2D1::SizeU(static_cast<UINT32>(surfW), static_cast<UINT32>(surfH)),
+                nullptr, 0, props, cacheBmp.GetAddressOf())) || !cacheBmp) {
+            return false;
+        }
+        ComPtr<ID2D1Image> prevTarget;
+        m_d2dDeviceContext->GetTarget(prevTarget.GetAddressOf());
+        m_d2dDeviceContext->SetTarget(cacheBmp.Get());
+        m_d2dDeviceContext->BeginDraw();
+        m_d2dDeviceContext->SetTransform(D2D1::Matrix3x2F::Identity());
+        renderSelectedStaticSceneLayer(selRect, state, nullptr);
+        m_d2dDeviceContext->SetTransform(D2D1::Matrix3x2F::Identity());
+        const HRESULT hr = m_d2dDeviceContext->EndDraw();
+        m_d2dDeviceContext->SetTarget(prevTarget.Get());
+        if (FAILED(hr)) {
+            return false;
+        }
+        m_singleToolbarDragSceneCache = cacheBmp;
+        m_singleToolbarDragSceneCacheKey = key;
+        return true;
+    }
+
+    // Software D2D (ID2D1HwndRenderTarget) 兼容离屏烘焙路径
+    ComPtr<ID2D1BitmapRenderTarget> compatRt;
+    if (FAILED(m_renderTarget->CreateCompatibleRenderTarget(
+            D2D1::SizeF(static_cast<float>(surfW), static_cast<float>(surfH)),
+            D2D1::SizeU(static_cast<UINT32>(surfW), static_cast<UINT32>(surfH)),
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+            compatRt.GetAddressOf())) || !compatRt) {
+        return false;
+    }
+
+    ComPtr<ID2D1RenderTarget> savedRt = m_renderTarget;
+    compatRt->SetDpi(96.0f, 96.0f);
+    m_renderTarget = compatRt;
+    compatRt->BeginDraw();
+    compatRt->SetTransform(D2D1::Matrix3x2F::Identity());
+    renderSelectedStaticSceneLayer(selRect, state, nullptr);
+    compatRt->SetTransform(D2D1::Matrix3x2F::Identity());
+    const HRESULT hr = compatRt->EndDraw();
+    m_renderTarget = std::move(savedRt);
+    if (FAILED(hr)) {
+        return false;
+    }
+
+    ComPtr<ID2D1Bitmap> cacheBmp;
+    if (FAILED(compatRt->GetBitmap(cacheBmp.GetAddressOf())) || !cacheBmp) {
+        return false;
+    }
+    m_singleToolbarDragSceneCache = std::move(cacheBmp);
+    m_singleToolbarDragSceneCacheKey = key;
+    return true;
 }
 
 void CaptureRenderer::renderLogicalScene(CaptureState& state, const MonitorViewportSurface* activeVp) {
@@ -1981,6 +2174,7 @@ void CaptureRenderer::renderLogicalScene(CaptureState& state, const MonitorViewp
 
     state.loupeHudRect = D2D1::RectF(0, 0, 0, 0);
     state.hierarchyBadgeRect = D2D1::RectF(0, 0, 0, 0);
+    state.lastTooltipRect = D2D1::RectF(0, 0, 0, 0);
 
     const auto ovState = static_cast<int>(state.state.load());
     const bool isPreselectIdle =
@@ -1988,7 +2182,14 @@ void CaptureRenderer::renderLogicalScene(CaptureState& state, const MonitorViewp
         !(ovState == static_cast<int>(OverlayState::Selecting) && state.dragging) &&
         !(ovState == static_cast<int>(OverlayState::Selected) || ovState == static_cast<int>(OverlayState::Marking));
 
-    if (!state.modelessPinEdit) {
+    ID2D1Bitmap* dragStaticCache = nullptr;
+    if (canUseToolbarDragSceneCache(state)) {
+        dragStaticCache = activeVp
+            ? static_cast<ID2D1Bitmap*>(activeVp->toolbarDragSceneCache.Get())
+            : m_singleToolbarDragSceneCache.Get();
+    }
+
+    if (!state.modelessPinEdit && dragStaticCache == nullptr) {
         m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
         // 预选悬停态直接贴一次性 GPU 烘焙好的单屏静态暗底，彻底跳过每帧全屏 50% 半透混合！
         drawViewportScreenBase(activeVp, /*dimmed=*/isPreselectIdle);
@@ -2026,27 +2227,39 @@ void CaptureRenderer::renderLogicalScene(CaptureState& state, const MonitorViewp
         float y2 = static_cast<float>(std::max(state.dragStart.y, state.dragEnd.y));
 
         D2D1_RECT_F selRect = D2D1::RectF(x1, y1, x2, y2);
-        if (state.modelessPinEdit) {
-            drawModelessPinBackdrop(selRect, state);
+        if (dragStaticCache != nullptr) {
+            // 拖拽工具栏静态场景缓存快路径：单次 1:1 极速拷贝复原“底图+暗幕+美化外壳+全部标注+选区”，
+            // 彻底跳过 WARP CPU 路径几何暗幕与图元重绘，随后仅绘制工具栏与浮动 HUD！
+            m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
+            const D2D1_RECT_F cacheFull = activeVp
+                ? D2D1::RectF(0.0f, 0.0f, static_cast<float>(activeVp->spec.width), static_cast<float>(activeVp->spec.height))
+                : D2D1::RectF(0.0f, 0.0f, m_renderTarget->GetSize().width, m_renderTarget->GetSize().height);
+            m_renderTarget->DrawBitmap(
+                dragStaticCache, cacheFull, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+            applyLogicalTransform();
         } else {
-            drawDimOverlay(selRect, state);
+            if (state.modelessPinEdit) {
+                drawModelessPinBackdrop(selRect, state);
+            } else {
+                drawDimOverlay(selRect, state);
+            }
+
+            if (state.beautyShell.enabled && state.mode != OverlayMode::RecordRegion) {
+                drawBeautyShellPreview(selRect, state);
+            }
+
+            drawMarkupPreview(selRect, state);
+            drawActiveMarkupPreview(selRect, state);
+
+            if (state.isMarkupToolActive && state.currentTool == MarkupTool::Magnifier && !state.isMarking && !state.isManipulating) {
+                drawDynamicMagnifier(state);
+            }
+
+            drawSmartAlignmentGuides(selRect, state);
+            drawSelection(selRect, state);
+
+            renderEraserAndBrushCursorOverlay(m_renderTarget.Get(), state, selRect, 1.0f);
         }
-
-        if (state.beautyShell.enabled && state.mode != OverlayMode::RecordRegion) {
-            drawBeautyShellPreview(selRect, state);
-        }
-
-        drawMarkupPreview(selRect, state);
-        drawActiveMarkupPreview(selRect, state);
-
-        if (state.isMarkupToolActive && state.currentTool == MarkupTool::Magnifier && !state.isMarking && !state.isManipulating) {
-            drawDynamicMagnifier(state);
-        }
-
-        drawSmartAlignmentGuides(selRect, state);
-        drawSelection(selRect, state);
-
-        renderEraserAndBrushCursorOverlay(m_renderTarget.Get(), state, selRect, 1.0f);
 
         drawSizeInfo(selRect, state);
         drawQrChip(selRect, state);

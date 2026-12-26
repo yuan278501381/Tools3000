@@ -10628,7 +10628,7 @@
     "todoSplitterDragTip": "Arrastra para ajustar el ancho · Doble clic para restablecer",
     "todoSplitterResetToast": "Ancho de paneles predeterminado restaurado",
     "ocrRememberWindowSizeTitle": "Recordar tamaño de la ventana de OCR y traducción",
-    "ocrRememberWindowSizeDesc": "Recuerda el tamaño ajustado entre pantallas y DPI; haz doble clic en el espacio vacío de la barra de título para restablecerlo",
+    "ocrRememberWindowSizeDesc": "Recordar el tamaño de la ventana de OCR/traducción entre DPI; doble clic en la barra de título para maximizar/restaurar, o Ctrl+doble clic / doble clic central para restablecer",
     "v1712_fb_autoTrackProgressHint": "Sigue el progreso automáticamente: consulta las respuestas del autor y correcciones en Mis comentarios",
     "v1712_fb_trackInMyFeedback": "Seguir en Mis comentarios",
     "v1712_fb_sidebarTipUnread": "Comentarios y diagnóstico ({{count}} novedades sin leer)",
@@ -12278,6 +12278,22 @@
     "k331": "Usar «Solo aplicaciones de Windows» y activar",
     "k332": "Usar «Solo aplicaciones de Windows» y aplicar",
     "k333": "Confirmar cambio de tema del sistema",
-    "k334": "Se requiere su confirmación explícita antes de modificar el registro de temas de Windows"
+    "k334": "Se requiere su confirmación explícita antes de modificar el registro de temas de Windows",
+    "k335": "Ámbito de búsqueda predeterminado establecido en \"{{name}}\"",
+    "k336": "Ámbito predeterminado establecido en la búsqueda fijada \"{{name}}\"",
+    "k337": "Búsqueda fijada · {{name}}",
+    "k338": "La composición DWM por hardware de Windows 11 está activa (Build {{v1}}). Los 5 materiales de superficie son totalmente compatibles.",
+    "k339": "Este entorno no admite los materiales Mica ni Acrylic por hardware de Windows 11 y se muestra como Cerámica Sólida. Puede alternar libremente entre Cerámica Sólida y Papel Cálido.",
+    "k340": "Se muestra actualmente como Cerámica Sólida · {{desc}}",
+    "k341": "{{desc}} (requiere soporte de hardware DWM en Windows 11 22H2+; no disponible en este entorno)",
+    "k342": "Solo Win11",
+    "k343": "Todo (Predeterminado)",
+    "k344": "Ámbito al abrir",
+    "k345": "Ámbito de Búsqueda al Abrir",
+    "k346": "Categorías Integradas",
+    "k347": "Ámbito predeterminado restablecido a Todo (Predeterminado)",
+    "k348": "Guarde una búsqueda fijada con el icono de estrella superior para establecerla aquí como predeterminada",
+    "k349": "Se aplica al abrir con atajo cuando el campo está vacío; nunca sobrescribe una carpeta explícita ni el texto actual",
+    "k350": "Aún no hay búsquedas fijadas: marque una búsqueda con estrella en la ventana de Búsqueda para seleccionarla aquí"
   }
 }

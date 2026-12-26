@@ -4176,6 +4176,68 @@ TEST(SearchPluginInteractionAndSettingsSyncTest, ReturnsFileNotFoundCodeAndPersi
             EXPECT_TRUE(instant["results"][0].value("topHitPinned", false)) << langTag << ":" << q;
         }
     }
+
+    // 6. 验证 #546 defaultPinnedSearchId 持久化、单传 defaultCategory 双向清零与删项后自动悬空清理
+    const nlohmann::json samplePinned = nlohmann::json::array({
+        {
+            {"id", "pin-design"},
+            {"name", "设计稿"},
+            {"query", "*.psd"},
+            {"folderScope", "D:\\Design"},
+            {"category", "image"},
+            {"searchMode", "name"}
+        },
+        {
+            {"id", "pin-logs"},
+            {"name", "日志全文"},
+            {"query", "error"},
+            {"folderScope", nullptr},
+            {"category", "code"},
+            {"searchMode", "content"}
+        }
+    });
+    ASSERT_TRUE(callSync("search.saveSettings", {
+        {"defaultCategory", "doc"},
+        {"defaultPinnedSearchId", "pin-design"},
+        {"pinnedSearches", samplePinned}
+    }).value("success", false));
+    {
+        const auto afterPin = callSync("search.getSettings", nlohmann::json::object());
+        EXPECT_EQ(afterPin.value("defaultCategory", ""), "doc");
+        EXPECT_EQ(afterPin.value("defaultPinnedSearchId", ""), "pin-design");
+        ASSERT_TRUE(afterPin.contains("uiPreferences") && afterPin["uiPreferences"].is_object());
+        EXPECT_EQ(afterPin["uiPreferences"].value("defaultCategory", ""), "doc");
+        EXPECT_EQ(afterPin["uiPreferences"].value("defaultPinnedSearchId", ""), "pin-design");
+    }
+
+    // 单传 defaultCategory 时必须自动清空 defaultPinnedSearchId，杜绝双控件状态冲突
+    ASSERT_TRUE(callSync("search.saveSettings", {
+        {"defaultCategory", "app"}
+    }).value("success", false));
+    {
+        const auto afterCatOnly = callSync("search.getSettings", nlohmann::json::object());
+        EXPECT_EQ(afterCatOnly.value("defaultCategory", ""), "app");
+        EXPECT_EQ(afterCatOnly.value("defaultPinnedSearchId", ""), "");
+        EXPECT_EQ(afterCatOnly["uiPreferences"].value("defaultPinnedSearchId", ""), "");
+    }
+
+    // 重新指向 pin-logs，随后从 pinnedSearches 中删除 pin-logs -> 自动清理悬空 ID 并保留 defaultCategory
+    ASSERT_TRUE(callSync("search.saveSettings", {
+        {"defaultPinnedSearchId", "pin-logs"}
+    }).value("success", false));
+    EXPECT_EQ(callSync("search.getSettings", nlohmann::json::object()).value("defaultPinnedSearchId", ""), "pin-logs");
+
+    ASSERT_TRUE(callSync("search.saveSettings", {
+        {"uiPreferences", {
+            {"pinnedSearches", nlohmann::json::array({samplePinned[0]})}
+        }}
+    }).value("success", false));
+    {
+        const auto afterRemovePinned = callSync("search.getSettings", nlohmann::json::object());
+        EXPECT_EQ(afterRemovePinned.value("defaultCategory", ""), "app");
+        EXPECT_EQ(afterRemovePinned.value("defaultPinnedSearchId", ""), "");
+        EXPECT_EQ(afterRemovePinned["uiPreferences"].value("defaultPinnedSearchId", ""), "");
+    }
 }
 
 TEST(SearchServiceWakeupNonBlockingTest, MarkMetadataDirtyAndFastConcurrentDbStats) {
@@ -10006,6 +10068,103 @@ TEST(SearchQueryConfigUtilsTest, TwoStageLazyFileServiceBypassWhenFoldersAndFile
     EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "src\\main.cpp", false));
     EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "lnk: code", false));
     EXPECT_FALSE(shouldBypassFileServiceForViewport(bothDisabled, "chrome", true));
+}
+
+TEST(SearchQueryConfigUtilsTest, PipeOrOperatorTokenScanningNeverLoopsAndPreservesSemantics) {
+    using namespace tools3000::search;
+
+    const auto started = std::chrono::steady_clock::now();
+
+    // 1. 复现 Issue #541 全部危险 `|` 组合：必须毫秒级返回且语义 100% 精确
+    EXPECT_FALSE(queryHasExplicitShortcutPrefix("wms |"));
+    EXPECT_FALSE(queryHasExplicitShortcutPrefix("wms | erp"));
+    EXPECT_FALSE(queryHasExplicitShortcutPrefix("|"));
+    EXPECT_FALSE(queryHasExplicitShortcutPrefix("| |"));
+    EXPECT_FALSE(queryHasExplicitShortcutPrefix("|||"));
+    EXPECT_FALSE(queryHasExplicitShortcutPrefix("a|b"));
+    EXPECT_FALSE(queryHasExplicitShortcutPrefix("\"unclosed | pipe"));
+    EXPECT_FALSE(queryHasExplicitShortcutPrefix("\"shortcut:foo\" | bar"));
+    EXPECT_TRUE(queryHasExplicitShortcutPrefix("wms | lnk:app"));
+    EXPECT_TRUE(queryHasExplicitShortcutPrefix("wms|lnk:app"));
+    EXPECT_TRUE(queryHasExplicitShortcutPrefix("|lnk:app"));
+    EXPECT_TRUE(queryHasExplicitShortcutPrefix("\"a|b\" shortcut:foo"));
+    EXPECT_TRUE(queryHasExplicitShortcutPrefix("\"a|b\" | SHORTCUT:foo"));
+    EXPECT_TRUE(queryHasExplicitShortcutPrefix("wms | !shortcuts:demo"));
+    EXPECT_TRUE(queryHasExplicitShortcutPrefix("wms | \xE5\xBF\xAB\xE6\x8D\xB7\xE6\x96\xB9\xE5\xBC\x8F:chrome"));
+
+    // 2. hasExplicitContentQuerySyntax 对 `|` 与引号的兼容性
+    EXPECT_TRUE(hasExplicitContentQuerySyntax("content:foo | bar"));
+    EXPECT_TRUE(hasExplicitContentQuerySyntax("wms | content:bar"));
+    EXPECT_TRUE(hasExplicitContentQuerySyntax("wms|content:bar"));
+    EXPECT_TRUE(hasExplicitContentQuerySyntax("\"a|b\" | c:contract"));
+    EXPECT_FALSE(hasExplicitContentQuerySyntax("wms |"));
+    EXPECT_FALSE(hasExplicitContentQuerySyntax("|"));
+    EXPECT_FALSE(hasExplicitContentQuerySyntax("| |"));
+    EXPECT_FALSE(hasExplicitContentQuerySyntax("a|b"));
+    EXPECT_FALSE(hasExplicitContentQuerySyntax("\"content:foo\" | bar"));
+
+    // 3. queryRequestsDollarMetadata 对 `|` 与引号的兼容性
+    EXPECT_TRUE(queryRequestsDollarMetadata("wms | $Txf"));
+    EXPECT_TRUE(queryRequestsDollarMetadata("wms|folder:$RmMetadata"));
+    EXPECT_FALSE(queryRequestsDollarMetadata("wms | !$MFT"));
+    EXPECT_FALSE(queryRequestsDollarMetadata("| |"));
+
+    // 4. queryHasExplicitFileServiceSyntax 对 `|` 的兼容性（含无空格紧贴 `|` 与超长前缀）
+    EXPECT_TRUE(queryHasExplicitFileServiceSyntax("doc:foo | bar"));
+    EXPECT_TRUE(queryHasExplicitFileServiceSyntax("wms | ext:pdf"));
+    EXPECT_TRUE(queryHasExplicitFileServiceSyntax("wms|ext:pdf"));
+    EXPECT_TRUE(queryHasExplicitFileServiceSyntax("|ext:pdf"));
+    EXPECT_TRUE(queryHasExplicitFileServiceSyntax("wms | lnk:app"));
+    EXPECT_TRUE(queryHasExplicitFileServiceSyntax("content:foo | bar"));
+    EXPECT_FALSE(queryHasExplicitFileServiceSyntax("|"));
+    EXPECT_FALSE(queryHasExplicitFileServiceSyntax("| |"));
+    EXPECT_FALSE(queryHasExplicitFileServiceSyntax("wms |"));
+    EXPECT_FALSE(queryHasExplicitFileServiceSyntax("wms | erp"));
+    EXPECT_FALSE(queryHasExplicitFileServiceSyntax("a|b"));
+    EXPECT_FALSE(queryHasExplicitFileServiceSyntax("\"doc:foo\" | bar"));
+
+    // 5. SSOT forEachQueryToken 词元切分精确性
+    std::vector<std::string> tokens;
+    forEachQueryToken("  \"a|b\" | wms|erp | \"hello world\" | ", [&](std::string_view tok) {
+        tokens.emplace_back(tok);
+    });
+    ASSERT_EQ(tokens.size(), 4u);
+    EXPECT_EQ(tokens[0], "\"a|b\"");
+    EXPECT_EQ(tokens[1], "wms");
+    EXPECT_EQ(tokens[2], "erp");
+    EXPECT_EQ(tokens[3], "\"hello world\"");
+
+    // 6. 防回归耗时断言：全组探测必须在极短时间内完成，杜绝任何隐性死循环
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    EXPECT_LT(elapsedMs, 500);
+}
+
+TEST(SearchQueryConfigUtilsTest, DefaultLaunchScopeNormalizationAndPinnedFallback) {
+    using namespace tools3000::search;
+
+    // 1. defaultCategory 规范化与非法值/"content" 优雅兜底
+    EXPECT_EQ(normalizeDefaultSearchCategory("all"), "all");
+    EXPECT_EQ(normalizeDefaultSearchCategory(" DOC "), "doc");
+    EXPECT_EQ(normalizeDefaultSearchCategory("app"), "app");
+    EXPECT_EQ(normalizeDefaultSearchCategory("file"), "file");
+    EXPECT_EQ(normalizeDefaultSearchCategory("folder"), "folder");
+    EXPECT_EQ(normalizeDefaultSearchCategory("shortcut"), "shortcut");
+    EXPECT_EQ(normalizeDefaultSearchCategory("content"), "all");
+    EXPECT_EQ(normalizeDefaultSearchCategory(""), "all");
+    EXPECT_EQ(normalizeDefaultSearchCategory("unknown_cat"), "all");
+
+    // 2. defaultPinnedSearchId 存在校验与删项优雅回退
+    const nlohmann::json pinned = nlohmann::json::array({
+        {{"id", "pin-1"}, {"name", "项目源码"}, {"query", "ext:rs"}},
+        {{"id", "pin-2"}, {"name", "桌面目录"}, {"folderScope", "C:\\Users\\Demo\\Desktop"}}
+    });
+    EXPECT_EQ(resolveEffectiveDefaultPinnedSearchId("pin-1", pinned), "pin-1");
+    EXPECT_EQ(resolveEffectiveDefaultPinnedSearchId("  pin-2  ", pinned), "pin-2");
+    EXPECT_EQ(resolveEffectiveDefaultPinnedSearchId("pin-deleted", pinned), "");
+    EXPECT_EQ(resolveEffectiveDefaultPinnedSearchId("", pinned), "");
+    EXPECT_EQ(resolveEffectiveDefaultPinnedSearchId("pin-1", nlohmann::json::array()), "");
+    EXPECT_EQ(resolveEffectiveDefaultPinnedSearchId(std::string(200, 'x'), pinned), "");
 }
 
 TEST(SearchPluginTakeoverWinSTest, ToggleWinSIdempotentCoexistenceConflictGuardAndScopedMergePatch) {

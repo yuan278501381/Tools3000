@@ -88,7 +88,124 @@ namespace multi_monitor_policy {
 
 inline constexpr double kMaxDirtyRectMergeCount = 8.0;
 inline constexpr float kDirtyRectInflatePx = 6.0f;
+inline constexpr float kGlassShadowPadSideDip = 24.0f;
+inline constexpr float kGlassShadowPadTopDip = 24.0f;
+inline constexpr float kGlassShadowPadBottomDip = 38.0f; // 完整覆盖 FloatingGlassBar 最外层底影 (expand=20 + dy=15 + AA)
 inline constexpr uint32_t kMinPresentIntervalMsFallback = 4u; // 无 WaitableObject 时最高 250Hz 上限，防 1000Hz 鼠标灌爆队列
+inline constexpr uint32_t kWarpAdapterVendorId = 0x1414u;
+inline constexpr uint32_t kWarpAdapterDeviceId = 0x008Cu;
+
+/// 按 FloatingGlassBar 真实光学投影扩散范围外扩矩形，确保 FLIP_SEQUENTIAL Present1 与分层窗脏区绝不截断底部投影或残留残影
+inline D2D1_RECT_F expandRectForGlassShadow(const D2D1_RECT_F& r, float scale) noexcept {
+    if (r.right <= r.left || r.bottom <= r.top) return D2D1::RectF(0, 0, 0, 0);
+    const float s = (std::max)(1.0f, scale);
+    return D2D1::RectF(
+        r.left - kGlassShadowPadSideDip * s,
+        r.top - kGlassShadowPadTopDip * s,
+        r.right + kGlassShadowPadSideDip * s,
+        r.bottom + kGlassShadowPadBottomDip * s);
+}
+
+/// 纯策略：判定 DXGI 适配器是否为软件光栅化适配器（Microsoft Basic Render Driver / WARP）
+inline constexpr bool isSoftwareDxgiAdapter(
+    uint32_t vendorId,
+    uint32_t deviceId,
+    uint32_t dxgiAdapterFlags) noexcept {
+    if ((dxgiAdapterFlags & static_cast<uint32_t>(DXGI_ADAPTER_FLAG_SOFTWARE)) != 0u) {
+        return true;
+    }
+    return vendorId == kWarpAdapterVendorId && deviceId == kWarpAdapterDeviceId;
+}
+
+/// 纯策略：基于适配器可读描述字符串判定是否为 WARP/软件渲染后端（辅助诊断与离线单测）
+inline bool isSoftwareAdapterDescription(std::string_view description) noexcept {
+    auto containsAsciiInsensitive = [](std::string_view hay, std::string_view needle) noexcept {
+        if (needle.empty() || hay.size() < needle.size()) return false;
+        auto toLower = [](char ch) noexcept -> char {
+            return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+        };
+        for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+            bool match = true;
+            for (size_t j = 0; j < needle.size(); ++j) {
+                if (toLower(hay[i + j]) != toLower(needle[j])) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return true;
+        }
+        return false;
+    };
+    return containsAsciiInsensitive(description, "[warp]") ||
+           containsAsciiInsensitive(description, "0x1414:0x008c") ||
+           containsAsciiInsensitive(description, "microsoft basic render driver") ||
+           containsAsciiInsensitive(description, "software");
+}
+
+/// 纯策略：是否启用 FloatingGlassBar 轻量交互光学路径（拖拽工具栏热路径或纯 CPU WARP/软件光栅化后端）
+inline constexpr bool shouldUseFastGlassMode(
+    bool isDraggingToolbar,
+    bool isSoftwareAdapter) noexcept {
+    return isDraggingToolbar || isSoftwareAdapter;
+}
+
+/// 拖拽工具栏静态场景缓存指纹键（SSOT）：任意一项变动即自动失效重烘焙，杜绝画面过期
+struct ToolbarDragSceneCacheKey {
+    int viewportW = 0;
+    int viewportH = 0;
+    int logicalOffsetX = 0;
+    int logicalOffsetY = 0;
+    LONG selLeft = 0;
+    LONG selTop = 0;
+    LONG selRight = 0;
+    LONG selBottom = 0;
+    int cornerRadiusDeciPx = 0;
+    int dpiScaleMilli = 1000;
+    bool beautyEnabled = false;
+    int beautyStyle = 0;
+    int beautyMacTheme = 0;
+    int beautyBg = 0;
+    int beautyPadding = 0;
+    int beautyRadiusDeciPx = 0;
+    uint8_t beautyTornMask = 0;
+    bool beautyMinBorder = false;
+    bool beautyMinShadow = false;
+    size_t markupElementCount = 0;
+    uint64_t markupRevision = 0;
+    uint32_t activeElementId = 0;
+    bool historyMode = false;
+    int historyIndex = 0;
+    int overlayMode = 0;
+
+    bool operator==(const ToolbarDragSceneCacheKey&) const noexcept = default;
+};
+
+/// 纯策略：当前截图会话状态是否允许启用拖拽工具栏静态场景缓存快路径
+inline constexpr bool canUseToolbarDragSceneCache(
+    bool isDraggingToolbar,
+    bool isSelectedOrMarkingState,
+    bool isLongImageMode,
+    bool collageActive,
+    bool modelessPinEdit,
+    bool hasInteractiveCanvasMutation,
+    bool isEditingText) noexcept {
+    return isDraggingToolbar &&
+           isSelectedOrMarkingState &&
+           !isLongImageMode &&
+           !collageActive &&
+           !modelessPinEdit &&
+           !hasInteractiveCanvasMutation &&
+           !isEditingText;
+}
+
+/// 纯策略：判定当前已烘焙静态场景缓存位图是否可直接复用
+inline bool isToolbarDragSceneCacheValid(
+    bool hasCachedBitmap,
+    const ToolbarDragSceneCacheKey& cachedKey,
+    const ToolbarDragSceneCacheKey& currentKey,
+    bool markupCacheDirty) noexcept {
+    return hasCachedBitmap && !markupCacheDirty && (cachedKey == currentKey);
+}
 
 inline bool rectContainsPoint(const RECT& r, POINT pt) noexcept {
     return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;

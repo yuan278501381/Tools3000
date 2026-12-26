@@ -13,6 +13,7 @@
 
 #include <windows.h>
 #include <d2d1.h>
+#include <algorithm>
 #include <array>
 #include <string>
 #include <string_view>
@@ -1180,6 +1181,7 @@ public:
     AspectRatioPopupState aspectRatioPopup{};
     D2D1_RECT_F loupeHudRect{};
     D2D1_RECT_F hierarchyBadgeRect{};
+    D2D1_RECT_F lastTooltipRect{};
     int lastSizeHudEdge = -1; ///< 用于 HUD 自动躲避防抖动迟滞跟踪的上一次布局边缘
 
     /// 顶部尺寸胶囊原地行内精确尺寸输入状态 (支持 1200x800 / 1200*800 / 1200 800 或 Tab 切换宽/高)
@@ -1218,19 +1220,104 @@ public:
     /// 截图工具栏「现场就地自定义」浮卡与栏内 Alt+拖拽排序状态
     ToolbarCustomizerState toolbarCustomizer{};
 
+    /// 统一遍历当前所有已展开且矩形有效的交互阻挡型悬浮弹出层（Single Source of Truth）：
+    /// 供 isPointBlockedByCapturePopup、DXGI Present1 局部脏区与分层透明窗脏区共同消费，
+    /// 从架构上彻底杜绝以后新增弹层遗漏进脏区或点击穿透拦截。
+    template <typename Fn>
+    void forEachActivePopupRect(Fn&& fn) const {
+        auto emit = [&](const D2D1_RECT_F& rc) {
+            if (rc.right > rc.left + 0.1f && rc.bottom > rc.top + 0.1f) {
+                fn(rc);
+            }
+        };
+        if (toolbarCustomizer.visible) {
+            emit(toolbarCustomizer.panelRect);
+        }
+        if (stylePopover.type != StylePopoverType::None) {
+            emit(stylePopover.popupRect);
+        }
+        if (dropdownMenu.type != DropdownType::None) {
+            emit(dropdownMenu.menuRect);
+            emit(dropdownMenu.childMenuRect);
+        }
+        if (sliderPopup.type != SliderPopupType::None) {
+            emit(sliderPopup.popupRect);
+        }
+        if (openSubmenu != SubmenuType::None) {
+            emit(openSubmenuRect);
+        }
+        if (isSizeMenuOpen) {
+            emit(sizeMenuRect);
+        }
+        if (aspectRatioPopup.visible) {
+            emit(aspectRatioPopup.panelRect);
+        }
+        if (qrResultPopup.visible) {
+            emit(qrResultPopup.panelRect);
+        }
+    }
+
+    /// 统一遍历当前所有已展开或可见的悬浮弹出层与辅助浮动浮层（含拖拽浮影卡、引导胶囊、
+    /// 历史回溯控制条、录屏底座、二维码胶囊、层级提示与悬停 Tooltip 气泡）
+    template <typename Fn>
+    void forEachActiveOverlayRect(Fn&& fn) const {
+        forEachActivePopupRect(fn);
+        auto emit = [&](const D2D1_RECT_F& rc) {
+            if (rc.right > rc.left + 0.1f && rc.bottom > rc.top + 0.1f) {
+                fn(rc);
+            }
+        };
+        const float czScale = (toolbarCustomizer.scale > 0.1f)
+            ? toolbarCustomizer.scale
+            : ((dpiScale > 0.0f) ? dpiScale : 1.0f);
+        if (toolbarCustomizer.visible &&
+            toolbarCustomizer.dragging &&
+            !toolbarCustomizer.dragToolId.empty()) {
+            const float halfW = 68.0f * czScale;
+            const float halfH = 13.0f * czScale;
+            emit(D2D1::RectF(
+                toolbarCustomizer.dragCurrentPt.x - halfW,
+                toolbarCustomizer.dragCurrentPt.y - halfH,
+                toolbarCustomizer.dragCurrentPt.x + halfW,
+                toolbarCustomizer.dragCurrentPt.y + halfH));
+        }
+        if (toolbarCustomizer.inlineDragActive &&
+            toolbarCustomizer.inlineDragMoved &&
+            toolbarCustomizer.inlineDragWillHide) {
+            const float s = (toolbarLayoutScale > 0.1f)
+                ? toolbarLayoutScale
+                : ((dpiScale > 0.0f) ? dpiScale : 1.0f);
+            const float halfW = 46.0f * s;
+            const float badgeH = 26.0f * s;
+            emit(D2D1::RectF(
+                toolbarCustomizer.inlineDragCurrentPt.x - halfW,
+                toolbarCustomizer.inlineDragCurrentPt.y - badgeH - 10.0f * s,
+                toolbarCustomizer.inlineDragCurrentPt.x + halfW,
+                toolbarCustomizer.inlineDragCurrentPt.y - 10.0f * s));
+        }
+        emit(firstRunGuide.panelRect);
+        if (historyMode) {
+            emit(historyRecall.panelRect);
+        }
+        emit(recordModeDock.dockRect);
+        if (!detectedQrText.empty() && !qrResultPopup.visible) {
+            emit(qrChipRect);
+        }
+        emit(hierarchyBadgeRect);
+        emit(lastTooltipRect);
+    }
+
     /// 判断点是否被任意展开的悬浮弹出层遮挡（避免底层工具栏误收穿透点击）
     [[nodiscard]] bool isPointBlockedByCapturePopup(POINT pt) const noexcept {
-        const auto inRect = [&](const D2D1_RECT_F& rc) noexcept {
-            return rc.right > rc.left && rc.bottom > rc.top &&
-                   static_cast<float>(pt.x) >= rc.left && static_cast<float>(pt.x) <= rc.right &&
-                   static_cast<float>(pt.y) >= rc.top && static_cast<float>(pt.y) <= rc.bottom;
-        };
-        return (toolbarCustomizer.visible && inRect(toolbarCustomizer.panelRect)) ||
-               (stylePopover.type != StylePopoverType::None && inRect(stylePopover.popupRect)) ||
-               (dropdownMenu.type != DropdownType::None &&
-                (inRect(dropdownMenu.menuRect) || inRect(dropdownMenu.childMenuRect))) ||
-               (sliderPopup.type != SliderPopupType::None && inRect(sliderPopup.popupRect)) ||
-               (openSubmenu != SubmenuType::None && inRect(openSubmenuRect));
+        bool blocked = false;
+        const float px = static_cast<float>(pt.x);
+        const float py = static_cast<float>(pt.y);
+        forEachActivePopupRect([&](const D2D1_RECT_F& rc) noexcept {
+            if (!blocked && px >= rc.left && px <= rc.right && py >= rc.top && py <= rc.bottom) {
+                blocked = true;
+            }
+        });
+        return blocked;
     }
 
     /// 获取当前生效的有效圆角半径（美化外壳模式下返回外壳圆角，否则返回选区圆角）

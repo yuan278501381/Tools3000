@@ -13,14 +13,34 @@ impl Render for SearchAppView {
             self.sync_all_input_placeholders(window, cx);
         }
         let rtl = is_rtl();
+        if std::mem::take(&mut self.pending_sync_query_input_and_placeholder) {
+            let synced_q = self.query.clone();
+            self.query_input.update(cx, |st, cx| {
+                if st.value().to_string() != synced_q {
+                    st.set_value(synced_q, window, cx);
+                }
+            });
+            self.sync_input_placeholder(window, cx);
+        }
         let live_input = self.query_input.read(cx).value().to_string();
         if live_input != self.query {
+            self.pending_apply_default_scope_on_settings_sync = false;
+            self.last_applied_launch_scope = None;
             self.query = live_input;
             self.selected_idx = None;
             self.trigger_search(cx);
             self.schedule_auto_record_history(cx);
         }
         let _ = self.drain_async_updates(cx);
+        if std::mem::take(&mut self.pending_sync_query_input_and_placeholder) {
+            let synced_q = self.query.clone();
+            self.query_input.update(cx, |st, cx| {
+                if st.value().to_string() != synced_q {
+                    st.set_value(synced_q, window, cx);
+                }
+            });
+            self.sync_input_placeholder(window, cx);
+        }
         if self.pending_external_drop.is_some() && !cx.has_active_drag() {
             self.pending_external_drop = None;
         }

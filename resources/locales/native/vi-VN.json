@@ -2003,5 +2003,11 @@
   " - Gesture Paused": " - Đã tạm dừng cử chỉ",
   "Editable vector layers restored · Drag edges to expand canvas": "Đã khôi phục lớp vector có thể sửa · Kéo cạnh để mở rộng khung vẽ",
   "Modeless Annotate · Drag edges to expand canvas": "Chú thích không khóa màn hình · Kéo cạnh để mở rộng khung vẽ",
-  "Failed to load image; please check if the file exists": "Không thể tải hình ảnh; vui lòng kiểm tra xem tệp có tồn tại không"
+  "Failed to load image; please check if the file exists": "Không thể tải hình ảnh; vui lòng kiểm tra xem tệp có tồn tại không",
+  "Maximize": "Phóng to",
+  "Restore": "Khôi phục",
+  "Zoom Out": "Thu nhỏ",
+  "Reset Zoom (100%)": "Đặt lại mức thu phóng (100%)",
+  "Zoom In": "Phóng lớn",
+  "Fit to Window": "Vừa với cửa sổ"
 }

@@ -15,6 +15,7 @@ using namespace Microsoft::WRL;
 namespace {
 thread_local const FloatingGlassBar::ThemePalette* displayPalette = nullptr;
 thread_local const FloatingGlassBar::GlassBackdropContext* glassBackdrop = nullptr;
+thread_local bool fastInteractiveGlassMode = false;
 
 inline float clamp01(float v) noexcept {
     return std::clamp(v, 0.0f, 1.0f);
@@ -44,6 +45,28 @@ const FloatingGlassBar::GlassBackdropContext* FloatingGlassBar::exchangeGlassBac
     const auto* previous = glassBackdrop;
     glassBackdrop = context;
     return previous;
+}
+
+bool FloatingGlassBar::exchangeFastInteractiveMode(bool enabled) noexcept {
+    const bool previous = fastInteractiveGlassMode;
+    fastInteractiveGlassMode = enabled;
+    return previous;
+}
+
+bool FloatingGlassBar::isFastInteractiveModeActive() noexcept {
+    return fastInteractiveGlassMode;
+}
+
+FloatingGlassBar::GlassPanelRenderPlan FloatingGlassBar::resolveGlassPanelRenderPlan(
+        bool fullSurfaceWindowMode,
+        bool hasLiveBackdrop,
+        bool fastInteractiveMode) noexcept {
+    GlassPanelRenderPlan plan{};
+    plan.shadowLayerCount = fullSurfaceWindowMode ? 0u : (fastInteractiveMode ? 2u : 7u);
+    plan.useLiveBackdropLayer = !fastInteractiveMode && hasLiveBackdrop;
+    plan.useBodyGradient = !fastInteractiveMode;
+    plan.useRimGradient = !fastInteractiveMode;
+    return plan;
 }
 
 bool FloatingGlassBar::isEffectiveDarkMode() noexcept {
@@ -449,75 +472,30 @@ void FloatingGlassBar::drawGlassPanel(
     float radius,
     bool isDark,
     float shadowScale) {
+    StyleOptions opts{};
+    opts.isDark = isDark;
+    opts.shadowScale = shadowScale;
+    opts.fastInteractiveMode = false;
+    drawGlassPanel(rt, rect, radius, opts);
+}
+
+void FloatingGlassBar::drawGlassPanel(
+    ID2D1RenderTarget* rt,
+    const D2D1_RECT_F& rect,
+    float radius,
+    const StyleOptions& options) {
     if (!rt) return;
 
-    const float ss = std::clamp(shadowScale > 0.0f ? shadowScale : 1.0f, 1.0f, 4.0f);
+    const bool isDark = options.isDark;
+    const float ss = std::clamp(options.shadowScale > 0.0f ? options.shadowScale : 1.0f, 1.0f, 4.0f);
     const bool fullSurfaceWindowMode = (rect.left <= 0.5f && rect.top <= 0.5f);
+    const bool effectiveFast = options.fastInteractiveMode || fastInteractiveGlassMode;
 
-    if (fullSurfaceWindowMode) {
-        // 独立无边框浮窗模式（如录制状态悬浮条）：先清空四角透明像素，外阴影与圆角交由系统 DWM/Rgn 双保险承接
-        rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-    } else {
-        // 1. 画布内浮岛模式：双层光学扩散微阴影（贴地 Key Shadow + 宽柔 Ambient Shadow）
-        struct ShadowStep {
-            float dx;
-            float dy;
-            float expand;
-            float alpha;
-        };
-
-        static const ShadowStep keySteps[] = {
-            { 0.0f, 1.0f, 0.4f, 0.050f },
-            { 0.0f, 2.2f, 1.4f, 0.036f },
-            { 0.0f, 3.6f, 2.8f, 0.022f },
-        };
-
-        static const ShadowStep ambientSteps[] = {
-            { 0.0f, 4.5f, 4.2f,  0.026f },
-            { 0.0f, 7.5f, 8.2f,  0.018f },
-            { 0.0f, 11.0f, 13.5f, 0.012f },
-            { 0.0f, 15.0f, 20.0f, 0.006f },
-        };
-
-        const float shadowMul = isDark ? 1.28f : 0.96f;
-        const float sr = isDark ? 0.0f : (10.0f / 255.0f);
-        const float sg = isDark ? 0.0f : (18.0f / 255.0f);
-        const float sb = isDark ? 0.0f : (34.0f / 255.0f);
-
-        auto renderShadow = [&](const ShadowStep* steps, size_t count) {
-            for (size_t i = 0; i < count; ++i) {
-                ComPtr<ID2D1SolidColorBrush> b;
-                rt->CreateSolidColorBrush(
-                    D2D1::ColorF(sr, sg, sb, std::min(0.65f, steps[i].alpha * shadowMul)),
-                    b.GetAddressOf());
-                if (b) {
-                    const float exp = steps[i].expand * ss;
-                    const float dx  = steps[i].dx * ss;
-                    const float dy  = steps[i].dy * ss;
-                    const auto sRect = D2D1::RectF(
-                        rect.left - exp + dx,
-                        rect.top - exp + dy,
-                        rect.right + exp + dx,
-                        rect.bottom + exp + dy
-                    );
-                    rt->FillRoundedRectangle(
-                        D2D1::RoundedRect(sRect, radius + exp, radius + exp),
-                        b.Get());
-                }
-            }
-        };
-
-        renderShadow(ambientSteps, sizeof(ambientSteps) / sizeof(ambientSteps[0]));
-        renderShadow(keySteps, sizeof(keySteps) / sizeof(keySteps[0]));
-    }
-
-    auto rr = D2D1::RoundedRect(rect, radius, radius);
+    const auto rr = D2D1::RoundedRect(rect, radius, radius);
     const std::string material = tools3000::core::ConfigManager::instance()
         .get<std::string>("/general/surfaceMaterial", "mica");
 
-    // 2. 真实背景毛玻璃折射层（对冻结全屏或局部缓存高斯模糊纹理做圆角几何遮罩实时采样；
-    //    solid 保持不透明实体材质；当调用方显式提供有效 blurredBitmap 时，独立全表面浮窗同样激活真毛玻璃）
-    const bool useLiveBackdrop =
+    const bool hasLiveBackdrop =
         material != "solid" &&
         glassBackdrop != nullptr &&
         glassBackdrop->factory != nullptr &&
@@ -527,8 +505,79 @@ void FloatingGlassBar::drawGlassPanel(
         (rect.right - rect.left) > 1.0f &&
         (rect.bottom - rect.top) > 1.0f;
 
+    const GlassPanelRenderPlan renderPlan =
+        resolveGlassPanelRenderPlan(fullSurfaceWindowMode, hasLiveBackdrop, effectiveFast);
+
+    if (fullSurfaceWindowMode) {
+        // 独立无边框浮窗模式（如录制状态悬浮条）：先清空四角透明像素，外阴影与圆角交由系统 DWM/Rgn 双保险承接
+        rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    } else {
+        // 1. 画布内浮岛模式：单画刷 SetColor 复用渲染光学扩散微阴影（彻底消除每层新建 SolidColorBrush 开销）
+        struct ShadowStep {
+            float dx;
+            float dy;
+            float expand;
+            float alpha;
+        };
+
+        static constexpr ShadowStep keySteps[] = {
+            { 0.0f, 1.0f, 0.4f, 0.050f },
+            { 0.0f, 2.2f, 1.4f, 0.036f },
+            { 0.0f, 3.6f, 2.8f, 0.022f },
+        };
+
+        static constexpr ShadowStep ambientSteps[] = {
+            { 0.0f, 4.5f, 4.2f,  0.026f },
+            { 0.0f, 7.5f, 8.2f,  0.018f },
+            { 0.0f, 11.0f, 13.5f, 0.012f },
+            { 0.0f, 15.0f, 20.0f, 0.006f },
+        };
+
+        // 拖拽热路径 / WARP 软光栅化轻量 2 层平滑外投影（保留立体悬浮层次，削减 70%+ 阴影圆角光栅开销）
+        static constexpr ShadowStep fastSteps[] = {
+            { 0.0f, 8.0f, 10.0f, 0.036f },
+            { 0.0f, 2.2f,  1.8f, 0.072f },
+        };
+
+        const float shadowMul = isDark ? 1.28f : 0.96f;
+        const float sr = isDark ? 0.0f : (10.0f / 255.0f);
+        const float sg = isDark ? 0.0f : (18.0f / 255.0f);
+        const float sb = isDark ? 0.0f : (34.0f / 255.0f);
+
+        ComPtr<ID2D1SolidColorBrush> shadowBrush;
+        if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(sr, sg, sb, 0.0f), shadowBrush.GetAddressOf())) &&
+            shadowBrush) {
+            auto renderShadow = [&](const ShadowStep* steps, size_t count) {
+                for (size_t i = 0; i < count; ++i) {
+                    shadowBrush->SetColor(
+                        D2D1::ColorF(sr, sg, sb, (std::min)(0.65f, steps[i].alpha * shadowMul)));
+                    const float exp = steps[i].expand * ss;
+                    const float dx  = steps[i].dx * ss;
+                    const float dy  = steps[i].dy * ss;
+                    const auto sRect = D2D1::RectF(
+                        rect.left - exp + dx,
+                        rect.top - exp + dy,
+                        rect.right + exp + dx,
+                        rect.bottom + exp + dy);
+                    rt->FillRoundedRectangle(
+                        D2D1::RoundedRect(sRect, radius + exp, radius + exp),
+                        shadowBrush.Get());
+                }
+            };
+
+            if (renderPlan.shadowLayerCount <= 2u) {
+                renderShadow(fastSteps, sizeof(fastSteps) / sizeof(fastSteps[0]));
+            } else {
+                renderShadow(ambientSteps, sizeof(ambientSteps) / sizeof(ambientSteps[0]));
+                renderShadow(keySteps, sizeof(keySteps) / sizeof(keySteps[0]));
+            }
+        }
+    }
+
+    // 2. 真实背景毛玻璃折射层（硬件 GPU 静止态保留完整离屏圆角几何遮罩模糊折射；
+    //    拖拽热路径 / WARP 软渲染态自动跳过 CreateLayer + PushLayer 离屏合成，消除数十毫秒 CPU 卡顿）
     bool backdropDrawn = false;
-    if (useLiveBackdrop) {
+    if (renderPlan.useLiveBackdropLayer) {
         const D2D1_SIZE_F bmpSize = glassBackdrop->blurredBitmap->GetSize();
         if (bmpSize.width > 1.0f && bmpSize.height > 1.0f) {
             const float invW = 1.0f / glassBackdrop->canvasSize.width;
@@ -569,10 +618,64 @@ void FloatingGlassBar::drawGlassPanel(
         }
     }
 
-    // 3. 通透瓷雾磨砂 / 深邃黑曜石磨砂垂直光学渐变主体 (Porcelain Frost & Obsidian Frost)
+    // 3. 主体填充 + 内描边高光 + 外分离轮廓丝
     const auto baseTint = (displayPalette && displayPalette->isDark == isDark)
         ? displayPalette->panelBg
         : surfaceTint(isDark, material);
+
+    if (!renderPlan.useBodyGradient) {
+        // 拖拽热路径 / WARP 软渲染轻量快速路径：单画刷 SetColor 复用完成半透明微晶实底 + 内高光 + 外收边，
+        // 0 个渐变停止点集合、0 个线性渐变画刷、0 个离屏 Layer，拖拽松手后自动无感恢复完整光学毛玻璃。
+        float fastAlpha = baseTint.a;
+        if (material == "warm") {
+            fastAlpha = isDark ? 0.92f : 0.94f;
+        } else if (material != "solid") {
+            fastAlpha = isDark ? 0.93f : 0.945f;
+        }
+        const D2D1_COLOR_F fastBody = isDark
+            ? shiftLuminance(baseTint, +0.012f, fastAlpha)
+            : (material == "warm"
+                ? shiftLuminance(baseTint, +0.004f, fastAlpha)
+                : D2D1::ColorF(249.0f / 255.0f, 251.0f / 255.0f, 255.0f / 255.0f, fastAlpha));
+
+        ComPtr<ID2D1SolidColorBrush> surfaceBrush;
+        if (SUCCEEDED(rt->CreateSolidColorBrush(fastBody, surfaceBrush.GetAddressOf())) && surfaceBrush) {
+            rt->FillRoundedRectangle(rr, surfaceBrush.Get());
+
+            const float rimInset = 0.55f;
+            const D2D1_RECT_F innerRimRect = D2D1::RectF(
+                rect.left + rimInset, rect.top + rimInset,
+                rect.right - rimInset, rect.bottom - rimInset);
+            if (innerRimRect.right > innerRimRect.left && innerRimRect.bottom > innerRimRect.top) {
+                const float innerRimR = (std::max)(1.0f, radius - rimInset);
+                surfaceBrush->SetColor(
+                    isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f)
+                           : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.80f));
+                rt->DrawRoundedRectangle(
+                    D2D1::RoundedRect(innerRimRect, innerRimR, innerRimR), surfaceBrush.Get(), 1.0f);
+            }
+
+            if (fullSurfaceWindowMode) {
+                const auto safeOuterRect = D2D1::RectF(
+                    rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f);
+                const float safeR = (std::max)(1.0f, radius - 0.5f);
+                surfaceBrush->SetColor(
+                    isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f)
+                           : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.13f));
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(safeOuterRect, safeR, safeR), surfaceBrush.Get(), 1.0f);
+            } else {
+                const auto outerContourRect = D2D1::RectF(
+                    rect.left - 0.45f, rect.top - 0.45f, rect.right + 0.45f, rect.bottom + 0.45f);
+                surfaceBrush->SetColor(
+                    isDark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.50f)
+                           : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.12f));
+                rt->DrawRoundedRectangle(
+                    D2D1::RoundedRect(outerContourRect, radius + 0.45f, radius + 0.45f),
+                    surfaceBrush.Get(), 0.9f);
+            }
+        }
+        return;
+    }
 
     float topAlpha = baseTint.a;
     float bottomAlpha = baseTint.a;
@@ -657,7 +760,7 @@ void FloatingGlassBar::drawGlassPanel(
         }
     }
 
-    // 5. 极细防融边外分离轮廓丝（亮屏/暗幕全天候利落收边）
+    // 5. 极细防融边外分离轮廓丝（亮屏/暗幕全天候利落收边，单画刷复用）
     if (fullSurfaceWindowMode) {
         const auto safeOuterRect = D2D1::RectF(rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f);
         ComPtr<ID2D1SolidColorBrush> safeOuterBrush;
@@ -666,31 +769,28 @@ void FloatingGlassBar::drawGlassPanel(
                    : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.13f),
             safeOuterBrush.GetAddressOf());
         if (safeOuterBrush) {
-            const float safeR = std::max(1.0f, radius - 0.5f);
+            const float safeR = (std::max)(1.0f, radius - 0.5f);
             rt->DrawRoundedRectangle(D2D1::RoundedRect(safeOuterRect, safeR, safeR), safeOuterBrush.Get(), 1.0f);
         }
     } else {
         const auto outerContourRect = D2D1::RectF(rect.left - 0.45f, rect.top - 0.45f, rect.right + 0.45f, rect.bottom + 0.45f);
-        ComPtr<ID2D1SolidColorBrush> outerContourBrush;
+        ComPtr<ID2D1SolidColorBrush> outerBrush;
         rt->CreateSolidColorBrush(
             isDark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.50f)
                    : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.115f),
-            outerContourBrush.GetAddressOf());
-        if (outerContourBrush) {
+            outerBrush.GetAddressOf());
+        if (outerBrush) {
             rt->DrawRoundedRectangle(D2D1::RoundedRect(outerContourRect, radius + 0.45f, radius + 0.45f),
-                                     outerContourBrush.Get(), 0.9f);
-        }
-        if (!isDark) {
-            // 浅色画布内浮岛外轮廓之外补一圈极细腻半透明柔白外微光环，压在暗幕+深色背景上立体悬浮不剪纸贴死
-            const auto outerHaloRect = D2D1::RectF(
-                rect.left - 1.35f, rect.top - 1.35f,
-                rect.right + 1.35f, rect.bottom + 1.35f);
-            ComPtr<ID2D1SolidColorBrush> outerHaloBrush;
-            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f), outerHaloBrush.GetAddressOf());
-            if (outerHaloBrush) {
+                                     outerBrush.Get(), 0.9f);
+            if (!isDark) {
+                // 浅色画布内浮岛外轮廓之外补一圈极细腻半透明柔白外微光环，压在暗幕+深色背景上立体悬浮不剪纸贴死
+                const auto outerHaloRect = D2D1::RectF(
+                    rect.left - 1.35f, rect.top - 1.35f,
+                    rect.right + 1.35f, rect.bottom + 1.35f);
+                outerBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f));
                 rt->DrawRoundedRectangle(
                     D2D1::RoundedRect(outerHaloRect, radius + 1.35f, radius + 1.35f),
-                    outerHaloBrush.Get(), 0.9f);
+                    outerBrush.Get(), 0.9f);
             }
         }
     }

@@ -11,7 +11,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rgb, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Styled as _,
+    div, px, rgb, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Styled as _, Window,
 };
 use serde_json::json;
 use tools3000_ipc_client::call_rpc_fire_and_forget;
@@ -28,13 +28,35 @@ fn srgb_hex(hex: u32) -> Hsla {
     calibrate_srgb_hsla(Hsla::from(rgb(hex)))
 }
 
+/// 判断按键统计页交互控件激活后是否应主动释放焦点：
+/// - 鼠标/触控点击激活（`last_input_was_keyboard == false`）时归还焦点至根容器，
+///   彻底杜绝点击开关后敲空格测试键盘热力图时误切开关 (#542)；
+/// - 键盘 Tab 导航激活（`last_input_was_keyboard == true`）时保留焦点，保障无障碍键盘操作。
+#[inline]
+const fn should_release_stats_control_focus(last_input_was_keyboard: bool) -> bool {
+    !last_input_was_keyboard
+}
+
 impl SettingsAppView {
+    /// 若当前交互源自指针点击而非键盘 Tab 导航，将焦点安全归还至根容器，防止空格/回车误触发开关或按钮
+    #[inline]
+    fn release_stats_control_focus_if_pointer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if should_release_stats_control_focus(window.last_input_was_keyboard()) {
+            window.focus(&self.root_focus_handle, cx);
+        }
+    }
+
     /// 渲染统计页顶部「清空全部」按钮（二次确认后调用 `stats.clearAll`）
     pub(super) fn render_stats_clear_all_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         std_button("stats-clear-all", i18n::tr_zh("清空全部"), BTN_H_COMPACT)
             .outline()
             .icon(t3k_btn_icon("trash-2"))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.release_stats_control_focus_if_pointer(window, cx);
                 this.open_confirm_modal(
                     i18n::tr_zh_str("清空全部按键与鼠标统计"),
                     i18n::tr_zh_str(
@@ -134,7 +156,8 @@ impl SettingsAppView {
                                 Switch::new("stats-enabled-switch")
                                     .small()
                                     .checked(self.stats_enabled)
-                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                    .on_change(cx.listener(|this, checked, window, cx| {
+                                        this.release_stats_control_focus_if_pointer(window, cx);
                                         let next = *checked;
                                         this.stats_enabled = next;
                                         if is_ipc_connected() {
@@ -231,7 +254,8 @@ impl SettingsAppView {
                                     .small()
                                     .checked(self.stats_count_key_repeat)
                                     .disabled(!self.stats_enabled)
-                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                    .on_change(cx.listener(|this, checked, window, cx| {
+                                        this.release_stats_control_focus_if_pointer(window, cx);
                                         if !this.stats_enabled {
                                             return;
                                         }
@@ -290,5 +314,39 @@ impl SettingsAppView {
                         ),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stats_control_focus_release_blurs_pointer_and_preserves_keyboard_navigation() {
+        assert!(
+            should_release_stats_control_focus(false),
+            "mouse/pointer clicks must release switch focus so pressing Space on the stats page never toggles it"
+        );
+        assert!(
+            !should_release_stats_control_focus(true),
+            "keyboard Tab + Space/Enter navigation must keep focus on the switch for accessibility"
+        );
+    }
+
+    #[test]
+    fn stats_policy_bar_switches_wire_pointer_focus_release() {
+        let src = include_str!("stats_policy_bar.rs");
+        for switch_id in ["stats-enabled-switch", "stats-count-repeat-switch"] {
+            let start = src
+                .find(switch_id)
+                .unwrap_or_else(|| panic!("missing switch {switch_id}"));
+            let rest = &src[start..];
+            let end = rest.find("cx.notify()").unwrap_or(rest.len());
+            let snippet = &rest[..end];
+            assert!(
+                snippet.contains("release_stats_control_focus_if_pointer(window, cx)"),
+                "{switch_id} must release pointer focus after toggling (#542)"
+            );
+        }
     }
 }

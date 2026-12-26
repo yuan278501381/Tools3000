@@ -49,6 +49,7 @@ namespace tools3000::capture {
 using namespace renderer_detail;
 
 void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState& state) {
+    state.lastTooltipRect = {};
     // 拖拽缩放或平移选区框期间（非长图模式），优雅暂隐主/副工具栏与侧边栏，
     // 避免选区在临界边沿滑动时工具栏高频翻跳晃眼；松手瞬间即在最终选区稳态呈现。
     if (state.isAdjustingSelection && !state.isLongImageMode()) {
@@ -960,6 +961,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
         }
 
         // 悬停提示气泡（Tooltip HUD）跟随系统明暗（浅色雪瓷磨砂 / 深色黑曜石），与工具栏浑然一体
+        state.lastTooltipRect = tipRect;
         const auto tipPal = FloatingGlassBar::resolveThemePalette();
         const bool tipDark = tipPal.isDark;
         FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), tipRect, 8.5f * scale, tipDark, scale);

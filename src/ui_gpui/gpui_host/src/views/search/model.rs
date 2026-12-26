@@ -536,7 +536,7 @@ pub struct SearchHit {
     pub icon_request_path: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinnedSearchItem {
     pub id: String,
     pub name: String,
@@ -602,6 +602,7 @@ pub struct SearchUserSettings {
     pub disabled_result_types: Vec<String>,
     pub web_search: WebSearchConfig,
     pub default_category: String,
+    pub default_pinned_search_id: String,
     pub pinyin_enabled: bool,
     pub match_path: bool,
     pub case_sensitive: bool,
@@ -660,6 +661,7 @@ impl Default for SearchUserSettings {
             disabled_result_types: Vec::new(),
             web_search: WebSearchConfig::default(),
             default_category: "all".into(),
+            default_pinned_search_id: String::new(),
             pinyin_enabled: true,
             match_path: false,
             case_sensitive: false,
@@ -735,6 +737,8 @@ pub(super) struct RemoteSearchSyncSnapshot {
     max_results: u64,
     default_search_mode: String,
     default_category: String,
+    default_pinned_search_id: String,
+    pinned_searches: Vec<PinnedSearchItem>,
     active_mode: &'static str,
     active_category: &'static str,
     pub(super) icon_style: String,
@@ -781,6 +785,8 @@ impl RemoteSearchSyncSnapshot {
             max_results: s.max_results,
             default_search_mode: s.default_search_mode.clone(),
             default_category: s.default_category.clone(),
+            default_pinned_search_id: s.default_pinned_search_id.clone(),
+            pinned_searches: s.pinned_searches.clone(),
             active_mode,
             active_category,
             icon_style: s.icon_style.clone(),
@@ -818,7 +824,6 @@ impl RemoteSearchSyncSnapshot {
             || self.custom_excluded_file_patterns != next.custom_excluded_file_patterns
             || self.max_results != next.max_results
             || self.default_search_mode != next.default_search_mode
-            || self.default_category != next.default_category
             || self.active_mode != next.active_mode
             || self.active_category != next.active_category
             || self.ranking_profile != next.ranking_profile
@@ -841,6 +846,9 @@ impl RemoteSearchSyncSnapshot {
             || self.style_preset_chosen != next.style_preset_chosen
             || self.empty_query_mode != next.empty_query_mode
             || self.web_search != next.web_search
+            || self.default_category != next.default_category
+            || self.default_pinned_search_id != next.default_pinned_search_id
+            || self.pinned_searches != next.pinned_searches
             || self.seasonal != next.seasonal
     }
 }
@@ -881,7 +889,7 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
             s.web_search = WebSearchConfig::from_json(ws_val);
         }
     }
-    if let Some(cat) = val.get("defaultCategory").and_then(Value::as_str) {
+    let has_top_level_default_category = if let Some(cat) = val.get("defaultCategory").and_then(Value::as_str) {
         if !cat.is_empty() {
             s.default_category = if cat == "content" {
                 "all".into()
@@ -889,7 +897,16 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
                 cat.to_string()
             };
         }
-    }
+        true
+    } else {
+        false
+    };
+    let has_top_level_default_pinned = if let Some(pid) = val.get("defaultPinnedSearchId").and_then(Value::as_str) {
+        s.default_pinned_search_id = pid.trim().to_string();
+        true
+    } else {
+        false
+    };
     if let Some(v) = val.get("pinyinEnabled").and_then(Value::as_bool) {
         s.pinyin_enabled = v;
     }
@@ -1039,6 +1056,22 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
                 s.default_search_mode = m.to_string();
             }
         }
+        if !has_top_level_default_category {
+            if let Some(cat) = prefs.get("defaultCategory").and_then(Value::as_str) {
+                if !cat.is_empty() {
+                    s.default_category = if cat == "content" {
+                        "all".into()
+                    } else {
+                        cat.to_string()
+                    };
+                }
+            }
+        }
+        if !has_top_level_default_pinned {
+            if let Some(pid) = prefs.get("defaultPinnedSearchId").and_then(Value::as_str) {
+                s.default_pinned_search_id = pid.trim().to_string();
+            }
+        }
         // 以顶层权威 maxResults 为单一事实源；仅当顶层缺席时兼容回退 uiPreferences.maxResultLimit，不再受旧枚举白名单覆写
         if !has_top_level_max_results {
             if let Some(lim) = prefs.get("maxResultLimit").and_then(Value::as_u64) {
@@ -1173,6 +1206,9 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
 
     if let Some(v) = val.get("explorerTypeToSearch").and_then(Value::as_bool) {
         s.explorer_type_to_search = v;
+    }
+    if let Some(ps_val) = val.get("pinnedSearches") {
+        s.pinned_searches = parse_pinned_searches_from_value(ps_val);
     }
     if let Some(pi_val) = val.get("pinnedItems") {
         s.pinned_items = super::pinned_items::parse_pinned_items_from_value(pi_val);

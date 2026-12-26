@@ -10628,7 +10628,7 @@
     "todoSplitterDragTip": "Trascina per ridimensionare · Doppio clic per ripristinare",
     "todoSplitterResetToast": "Larghezza predefinita dei pannelli ripristinata",
     "ocrRememberWindowSizeTitle": "Ricorda dimensioni finestra OCR e traduzione",
-    "ocrRememberWindowSizeDesc": "Ricorda le dimensioni ridimensionate tra schermi/DPI; doppio clic sull’area vuota della barra del titolo per ripristinare",
+    "ocrRememberWindowSizeDesc": "Ricorda le dimensioni della finestra OCR/traduzione tra i DPI; doppio clic sulla barra del titolo per ingrandire/ripristinare, oppure Ctrl+doppio clic o doppio clic centrale per ripristinare le dimensioni",
     "v1712_fb_autoTrackProgressHint": "Traccia automaticamente i progressi: visualizza le risposte dell’autore e lo stato delle correzioni in I miei feedback",
     "v1712_fb_trackInMyFeedback": "Segui in I miei feedback",
     "v1712_fb_sidebarTipUnread": "Feedback e log diagnostici ({{count}} aggiornamenti non letti)",
@@ -12278,6 +12278,22 @@
     "k331": "Usa «Solo app di Windows» e attiva",
     "k332": "Usa «Solo app di Windows» e applica",
     "k333": "Conferma modifica del tema di sistema",
-    "k334": "È richiesta una conferma esplicita prima di modificare il registro del tema di Windows"
+    "k334": "È richiesta una conferma esplicita prima di modificare il registro del tema di Windows",
+    "k335": "Ambito di ricerca predefinito impostato su \"{{name}}\"",
+    "k336": "Ambito predefinito impostato sulla ricerca fissata \"{{name}}\"",
+    "k337": "Ricerca fissata · {{name}}",
+    "k338": "La composizione DWM hardware nativa di Windows 11 è attiva (Build {{v1}}). Tutti e 5 i materiali di superficie sono supportati.",
+    "k339": "Questo ambiente non supporta i materiali hardware Mica e Acrylic di Windows 11 e utilizza Ceramica Solida. Puoi passare liberamente tra Ceramica Solida e Carta Calda.",
+    "k340": "Attualmente reso come Ceramica Solida · {{desc}}",
+    "k341": "{{desc}} (richiede supporto hardware DWM Windows 11 22H2+; non disponibile in questo ambiente)",
+    "k342": "Solo Win11",
+    "k343": "Tutto (Predefinito)",
+    "k344": "Ambito predefinito all’apertura",
+    "k345": "Ambito di Ricerca Predefinito all’Apertura",
+    "k346": "Categorie Integrate",
+    "k347": "Ambito predefinito ripristinato su Tutto (Predefinito)",
+    "k348": "Salva una ricerca fissata con la stella in alto per impostarla come predefinita qui",
+    "k349": "Applicato all’apertura con scorciatoia a campo vuoto; cartella esplicita e testo esistente restano invariati",
+    "k350": "Nessuna ricerca fissata: aggiungi una stella nella finestra Ricerca per selezionarla come predefinita qui"
   }
 }

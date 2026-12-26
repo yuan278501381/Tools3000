@@ -2003,5 +2003,11 @@
   " - Gesture Paused": " - Gesti in pausa",
   "Editable vector layers restored · Drag edges to expand canvas": "Livelli vettoriali modificabili ripristinati · Trascina i bordi per espandere la tela",
   "Modeless Annotate · Drag edges to expand canvas": "Annotazione non modale · Trascina i bordi per espandere la tela",
-  "Failed to load image; please check if the file exists": "Impossibile caricare l’immagine; verifica che il file esista"
+  "Failed to load image; please check if the file exists": "Impossibile caricare l’immagine; verifica che il file esista",
+  "Maximize": "Ingrandisci",
+  "Restore": "Ripristina",
+  "Zoom Out": "Riduci",
+  "Reset Zoom (100%)": "Ripristina zoom (100%)",
+  "Zoom In": "Ingrandisci zoom",
+  "Fit to Window": "Adatta alla finestra"
 }

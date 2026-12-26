@@ -127,6 +127,103 @@ fn group_sections_by_category<'a>(
     out
 }
 
+/// 节标题与社区致谢的排版模式（标题绝对优先，杜绝超长多人致谢将主标题挤成 1 字宽竖排 #547）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttributionLayout {
+    /// 简短单人/单号致谢：与主标题同排尾置，容器启用 flex_wrap 且主标题保底最小宽度
+    InlineTrailing,
+    /// 多人致谢（>= 2 位贡献者）或较长致谢文案：优雅排列在节标题正下方作为自动换行浅灰副行
+    SubtitleBelow,
+}
+
+/// 统计致谢文案中提及的社区贡献者人数（统计合法 `@handle` 出现次数）
+fn count_attribution_contributors(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            let prev_is_ident = i > 0
+                && (bytes[i - 1].is_ascii_alphanumeric()
+                    || bytes[i - 1] == b'_'
+                    || bytes[i - 1] == b'.');
+            let next_is_ident = i + 1 < bytes.len()
+                && (bytes[i + 1].is_ascii_alphanumeric() || bytes[i + 1] == b'_');
+            if !prev_is_ident && next_is_ident {
+                count += 1;
+                i += 2;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric()
+                        || bytes[i] == b'_'
+                        || bytes[i] == b'-')
+                {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    count
+}
+
+/// 统计致谢文案中 `#123` 形式 Issue / PR 编号的数量
+fn count_attribution_issue_refs(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'#' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+            count += 1;
+            i += 2;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    count
+}
+
+/// 估算文案视觉列宽单位（ASCII 计 1、CJK 等全角字符计 2，供同行/副行自适应决策）
+fn visual_width_units(text: &str) -> usize {
+    text.chars().map(|ch| if ch.is_ascii() { 1 } else { 2 }).sum()
+}
+
+/// 裁决社区致谢与节标题的排版方式（标题优先 + 自适应副行 #547）
+fn choose_attribution_layout(formatted_attr: &str, section_title: &str) -> AttributionLayout {
+    const INLINE_ATTR_MAX_UNITS: usize = 30;
+    const LONG_TITLE_UNITS: usize = 48;
+    const LONG_TITLE_INLINE_ATTR_MAX_UNITS: usize = 16;
+
+    let attr_trimmed = formatted_attr.trim();
+    if attr_trimmed.is_empty() {
+        return AttributionLayout::InlineTrailing;
+    }
+
+    // 1. 多人致谢（>= 2 位贡献者）一律排至标题正下方副行，彻底避免压缩主标题宽度
+    if count_attribution_contributors(attr_trimmed) >= 2 {
+        return AttributionLayout::SubtitleBelow;
+    }
+
+    let attr_units = visual_width_units(attr_trimmed);
+    // 2. 较长致谢文案（或含多个 Issue 编号且超过紧凑宽度）一律排至标题正下方副行
+    if attr_units > INLINE_ATTR_MAX_UNITS
+        || (count_attribution_issue_refs(attr_trimmed) >= 2 && attr_units > 18)
+    {
+        return AttributionLayout::SubtitleBelow;
+    }
+
+    // 3. 当主标题本身较长且致谢非极短（如纯 `#484`）时，优先让主标题独占整行清爽阅读
+    let title_units = visual_width_units(strip_markdown_inline(section_title).trim());
+    if title_units > LONG_TITLE_UNITS && attr_units > LONG_TITLE_INLINE_ATTR_MAX_UNITS {
+        return AttributionLayout::SubtitleBelow;
+    }
+
+    AttributionLayout::InlineTrailing
+}
+
 /// 将社区致谢标签格式化为克制的杂志内联形式（如 `#477 感谢 @user` -> `#477 · 感谢 @user`）
 fn format_attribution_inline(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -649,50 +746,87 @@ impl SettingsAppView {
                         cx,
                     );
 
-                    // 同行末尾极克制淡灰内联致谢微标（绝不另起一整行占高）
-                    let inline_attr_el = sec.attribution.as_ref().and_then(|attr| {
-                        let text = format_attribution_inline(&attr.label);
-                        if text.is_empty() {
-                            return None;
-                        }
-                        let issue_num = attr.issue_number;
-                        let attr_id = SharedString::from(format!("wn-attr-{g_idx}-{s_idx}"));
-                        let el = div()
-                            .id(attr_id)
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .tabular_nums()
-                            .text_size(fpx(TYPE_CAPTION))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text_muted)
-                            .when_some(issue_num, |el, num| {
-                                let url = format!("{GITHUB_ISSUES_URL}/{num}");
-                                let num_s = num.to_string();
-                                let tip_s = fmt_bilingual(
-                                    "打开 GitHub Issue #{{num}}",
-                                    "Open GitHub Issue #{{num}}",
-                                    &[("num", &num_s)],
-                                );
-                                let opened_s = fmt_bilingual(
-                                    "已在浏览器打开 GitHub Issue #{{num}}",
-                                    "Opened GitHub Issue #{{num}} in browser",
-                                    &[("num", &num_s)],
-                                );
-                                el.cursor_pointer()
-                                    .hover(move |s| s.text_color(pal.accent_text))
-                                    .tooltip(move |w, cx| Tooltip::new(tip_s.clone()).build(w, cx))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.invoke_host_action(
-                                            "system.openUrl",
-                                            json!({ "url": url }),
-                                            opened_s.clone(),
-                                            cx,
-                                        );
-                                    }))
-                            })
-                            .child(ltr_isolate(&text));
-                        Some(el.into_any_element())
-                    });
+                    // 社区致谢（标题优先 + 自适应副行 #547）：
+                    // - 简短单人/单号致谢：与主标题同排尾置（容器启用 flex_wrap + 主标题最小保底宽）；
+                    // - 多人致谢（>= 2 位贡献者）或较长致谢：优雅置于节标题正下方浅灰自动换行副行，
+                    //   主标题 100% 独占整行宽度，彻底杜绝 v1.7.0 等多贡献者条目将标题挤成 1 字宽竖排。
+                    let attr_block: Option<(AttributionLayout, AnyElement)> =
+                        sec.attribution.as_ref().and_then(|attr| {
+                            let text = format_attribution_inline(&attr.label);
+                            if text.is_empty() {
+                                return None;
+                            }
+                            let layout = choose_attribution_layout(&text, &sec.title);
+                            let issue_num = attr.issue_number;
+                            let attr_id = SharedString::from(format!("wn-attr-{g_idx}-{s_idx}"));
+                            let el = div()
+                                .id(attr_id)
+                                .tabular_nums()
+                                .text_size(fpx(TYPE_CAPTION))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_muted)
+                                .when(layout == AttributionLayout::InlineTrailing, |el| {
+                                    el.flex_shrink_0().max_w_full().whitespace_normal()
+                                })
+                                .when(layout == AttributionLayout::SubtitleBelow, |el| {
+                                    el.w_full()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_start_dir()
+                                        .line_height(spx(18.0))
+                                })
+                                .when_some(issue_num, |el, num| {
+                                    let url = format!("{GITHUB_ISSUES_URL}/{num}");
+                                    let num_s = num.to_string();
+                                    let tip_s = fmt_bilingual(
+                                        "打开 GitHub Issue #{{num}}",
+                                        "Open GitHub Issue #{{num}}",
+                                        &[("num", &num_s)],
+                                    );
+                                    let opened_s = fmt_bilingual(
+                                        "已在浏览器打开 GitHub Issue #{{num}}",
+                                        "Opened GitHub Issue #{{num}} in browser",
+                                        &[("num", &num_s)],
+                                    );
+                                    el.cursor_pointer()
+                                        .hover(move |s| s.text_color(pal.accent_text))
+                                        .tooltip(move |w, cx| {
+                                            Tooltip::new(tip_s.clone()).build(w, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.invoke_host_action(
+                                                "system.openUrl",
+                                                json!({ "url": url }),
+                                                opened_s.clone(),
+                                                cx,
+                                            );
+                                        }))
+                                })
+                                .child(ltr_isolate(&text));
+                            Some((layout, el.into_any_element()))
+                        });
+
+                    let header_el: AnyElement = match attr_block {
+                        Some((AttributionLayout::SubtitleBelow, meta)) => v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(4.0))
+                            .child(div().w_full().min_w_0().child(title_el))
+                            .child(meta)
+                            .into_any_element(),
+                        Some((AttributionLayout::InlineTrailing, meta)) => h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_baseline()
+                            .justify_between()
+                            .gap_x(px(12.0))
+                            .gap_y(px(4.0))
+                            .child(div().flex_1().min_w(px(220.0)).max_w_full().child(title_el))
+                            .child(meta)
+                            .into_any_element(),
+                        None => div().w_full().min_w_0().child(title_el).into_any_element(),
+                    };
 
                     let mut bullet_els: Vec<AnyElement> = Vec::with_capacity(sec.items.len());
                     for (b_idx, item) in sec.items.iter().enumerate() {
@@ -738,16 +872,7 @@ impl SettingsAppView {
                                     .border_t_1()
                                     .border_color(pal.divider)
                             })
-                            .child(
-                                h_dir()
-                                    .w_full()
-                                    .min_w_0()
-                                    .items_baseline()
-                                    .justify_between()
-                                    .gap(px(12.0))
-                                    .child(div().flex_1().min_w_0().child(title_el))
-                                    .when_some(inline_attr_el, |row, meta| row.child(meta)),
-                            )
+                            .child(header_el)
                             .when(!bullet_els.is_empty(), |col| {
                                 col.child(
                                     v_flex()
@@ -1320,6 +1445,59 @@ mod tests {
         assert_eq!(only_fix.len(), 1);
         assert_eq!(only_fix[0].0, "fix");
         assert_eq!(only_fix[0].3[0].title, "Fix A");
+    }
+
+    #[test]
+    fn attribution_layout_moves_multi_contributor_or_long_credits_to_subtitle_below() {
+        // 1. 简短单人或单号致谢：保持同行尾置（且容器启用 flex_wrap + 标题最小保底宽）
+        assert_eq!(count_attribution_contributors("#484"), 0);
+        assert_eq!(count_attribution_contributors("#477 · 感谢 @holt22003"), 1);
+        assert_eq!(
+            choose_attribution_layout("#484", "多显示器截屏流畅度底层重构"),
+            AttributionLayout::InlineTrailing
+        );
+        assert_eq!(
+            choose_attribution_layout("#535 · 感谢 @ttbadr", "纯离线自动深浅色切换"),
+            AttributionLayout::InlineTrailing
+        );
+        assert_eq!(
+            choose_attribution_layout("#537 · @MohannedElfatih", "Per-Rule Fullscreen Exemption"),
+            AttributionLayout::InlineTrailing
+        );
+
+        // 2. 多人致谢（>= 2 位贡献者，包括 v1.7.0 的 5+ / 14 位贡献者）：一律下沉至标题正下方副行
+        let two_contributors = "#363，感谢 @Heathcliff-third-space、@xchongwong";
+        assert_eq!(count_attribution_contributors(two_contributors), 2);
+        assert_eq!(
+            choose_attribution_layout(two_contributors, "SMB/NAS 网络驱动器"),
+            AttributionLayout::SubtitleBelow
+        );
+
+        let v170_many = "感谢 @zsedcbm #272、@iverjun #216、@fenraoA PR #238、@holt22003 #153、@sean12591 Discussion #226";
+        assert_eq!(count_attribution_contributors(v170_many), 5);
+        assert_eq!(
+            choose_attribution_layout(
+                v170_many,
+                "窗口管理、超级面板与动作流、鼠标手势、剪贴板、QuickLook、对话框助手与 16 国语言全球化"
+            ),
+            AttributionLayout::SubtitleBelow
+        );
+
+        // 3. 单人但文案过长，或多 Issue 编号偏长：同样下沉至副行防止压缩标题
+        assert_eq!(
+            choose_attribution_layout(
+                "#425、#429、#424、#421",
+                "翻译凭据防连坐、桌面图标去重与发版加固"
+            ),
+            AttributionLayout::SubtitleBelow
+        );
+        assert_eq!(
+            choose_attribution_layout(
+                "#477 · 感谢 @very-long-github-username-contributor",
+                "离线 OCR 兜底修复"
+            ),
+            AttributionLayout::SubtitleBelow
+        );
     }
 
     #[test]

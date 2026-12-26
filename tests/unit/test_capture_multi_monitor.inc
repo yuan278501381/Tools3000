@@ -2,6 +2,8 @@
 // test_capture_multi_monitor.inc — 多屏独立覆盖层分窗架构 (#484 方案 B) 防回退单测
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "capture/CaptureFrameDirtyBounds.h"
+#include "capture/CaptureModelessPinHelper.h"
 #include "capture/ModelessCanvasExpandHelper.h"
 
 TEST(CaptureMultiMonitorPolicyTest, Issue484TripleHeterogeneousPortraitMonitorsTopologyAndDeadVoidElimination) {
@@ -574,4 +576,313 @@ TEST(CaptureMultiMonitorPolicyTest, TransparentDirectCompositionHitRegionAndExpa
         }
     }
     DestroyWindow(hwnd);
+}
+
+TEST(CaptureMultiMonitorPolicyTest, Issue541PopupDirtyBoundsCoverToolbarCustomizerOpenAndCloseTransition) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::multi_monitor_policy;
+
+    const RECT singleBounds{0, 0, 1920, 1080};
+    const auto plan = buildCaptureMonitorViewports(
+        singleBounds, {singleBounds}, POINT{600, 400}, {1.0f}, true);
+    ASSERT_EQ(plan.viewports.size(), 1u);
+
+    const D2D1_SIZE_F canvas = D2D1::SizeF(1920.0f, 1080.0f);
+    const D2D1_RECT_F monRect = D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f);
+
+    CaptureState state{};
+    state.state = OverlayState::Selected;
+    state.dpiScale = 1.0f;
+    state.dragStart = {220, 140};
+    state.dragEnd = {720, 420};
+    state.primaryToolbarRect = D2D1::RectF(220.0f, 430.0f, 760.0f, 474.0f);
+    state.sizeHudRect = D2D1::RectF(220.0f, 96.0f, 360.0f, 130.0f);
+
+    // 帧 0：未展开任何弹层
+    const auto boundsIdle = collectDynamicHudBounds(state, canvas, monRect, monRect, nullptr);
+
+    // 帧 1：展开「更多工具」/「自定义工具栏」弹层，右下角远远超出主工具栏与选区右/下边界
+    state.toolbarCustomizer.visible = true;
+    state.toolbarCustomizer.more = true;
+    state.toolbarCustomizer.scale = 1.0f;
+    state.toolbarCustomizer.panelRect = D2D1::RectF(740.0f, 482.0f, 1240.0f, 840.0f);
+    state.lastTooltipRect = D2D1::RectF(1260.0f, 440.0f, 1410.0f, 466.0f);
+
+    // 1. 校验 isPointBlockedByCapturePopup 通过同一 SSOT 精准拦截自定义浮卡
+    EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{1200, 820}));
+    EXPECT_FALSE(state.isPointBlockedByCapturePopup(POINT{100, 100}));
+
+    // 2. 校验展开过渡帧（Idle -> Open）在 FLIP_SEQUENTIAL 下走局部脏区且完整包覆 panelRect + 阴影外扩 + Tooltip
+    const auto boundsOpen = collectDynamicHudBounds(state, canvas, monRect, monRect, nullptr);
+    const auto plansOpen = computePerMonitorDirtyPlans(plan.viewports, boundsIdle, boundsOpen, false);
+    ASSERT_EQ(plansOpen.size(), 1u);
+    EXPECT_TRUE(plansOpen[0].dirty);
+    EXPECT_TRUE(canUsePartialPresent1(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, true, plansOpen[0]));
+
+    auto isPointCoveredByPlan = [](const CaptureViewportDirtyPlan& vpPlan, LONG x, LONG y) noexcept {
+        if (vpPlan.fullViewport) return true;
+        for (const auto& rc : vpPlan.presentDirtyRects) {
+            if (x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // 弹层右下角（1239, 839）、底部阴影最外缘（1240 + 20, 840 + 35）及 Tooltip 右下角必须 100% 落入脏区
+    EXPECT_TRUE(isPointCoveredByPlan(plansOpen[0], 1239, 839));
+    EXPECT_TRUE(isPointCoveredByPlan(plansOpen[0], 1260, 875));
+    EXPECT_TRUE(isPointCoveredByPlan(plansOpen[0], 1409, 465));
+
+    // 3. 校验关闭过渡帧（Open -> Closed）：上一帧的 panelRect（含阴影）仍在脏区并集中被刷回暗幕，零残影！
+    state.toolbarCustomizer.resetPopover();
+    state.lastTooltipRect = {};
+    EXPECT_FALSE(state.isPointBlockedByCapturePopup(POINT{1200, 820}));
+
+    const auto boundsClosed = collectDynamicHudBounds(state, canvas, monRect, monRect, nullptr);
+    const auto plansClosed = computePerMonitorDirtyPlans(plan.viewports, boundsOpen, boundsClosed, false);
+    ASSERT_EQ(plansClosed.size(), 1u);
+    EXPECT_TRUE(plansClosed[0].dirty);
+    EXPECT_TRUE(isPointCoveredByPlan(plansClosed[0], 1239, 839));
+    EXPECT_TRUE(isPointCoveredByPlan(plansClosed[0], 1260, 875));
+
+    // 4. 校验其他悬浮弹层（sizeMenu / stylePopover / dropdownMenu+childMenu / firstRunGuide）均经 SSOT 进入脏区
+    state.isSizeMenuOpen = true;
+    state.sizeMenuRect = D2D1::RectF(1400.0f, 120.0f, 1620.0f, 340.0f);
+    state.firstRunGuide.activeInSession = true;
+    state.firstRunGuide.panelRect = D2D1::RectF(500.0f, 16.0f, 1380.0f, 56.0f);
+    EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{1500, 200}));
+
+    const auto boundsExtras = collectDynamicHudBounds(state, canvas, monRect, monRect, nullptr);
+    const auto plansExtras = computePerMonitorDirtyPlans(plan.viewports, boundsClosed, boundsExtras, false);
+    ASSERT_EQ(plansExtras.size(), 1u);
+    EXPECT_TRUE(isPointCoveredByPlan(plansExtras[0], 1619, 339));
+    EXPECT_TRUE(isPointCoveredByPlan(plansExtras[0], 1379, 55));
+
+    // 5. 校验非模态分层透明窗 computeLayeredDirtyRect 同步覆盖 toolbarCustomizer.panelRect + 底影与关闭过渡帧
+    CaptureState modelessState{};
+    modelessState.modelessPinEdit = true;
+    modelessState.state = OverlayState::Selected;
+    modelessState.dpiScale = 1.0f;
+    modelessState.dragStart = {200, 160};
+    modelessState.dragEnd = {520, 380};
+    modelessState.primaryToolbarRect = D2D1::RectF(200.0f, 390.0f, 700.0f, 434.0f);
+    modelessState.toolbarCustomizer.visible = true;
+    modelessState.toolbarCustomizer.panelRect = D2D1::RectF(680.0f, 442.0f, 1180.0f, 760.0f);
+    modelessState.lastTooltipRect = D2D1::RectF(1200.0f, 400.0f, 1320.0f, 426.0f);
+
+    RECT openBoundsLayered{};
+    const RECT openDirtyLayered = modeless_pin_helper::computeLayeredDirtyRect(
+        modelessState, 1920, 1080, RECT{}, false, nullptr, &openBoundsLayered);
+    EXPECT_GE(openDirtyLayered.right, 1180 + static_cast<LONG>(kGlassShadowPadSideDip));
+    EXPECT_GE(openDirtyLayered.bottom, 760 + static_cast<LONG>(kGlassShadowPadBottomDip));
+    EXPECT_GE(openDirtyLayered.right, 1320);
+
+    modelessState.toolbarCustomizer.resetPopover();
+    modelessState.lastTooltipRect = {};
+    RECT closedBoundsLayered{};
+    const RECT closedDirtyLayered = modeless_pin_helper::computeLayeredDirtyRect(
+        modelessState, 1920, 1080, openBoundsLayered, true, nullptr, &closedBoundsLayered);
+    // 关闭帧脏矩形必须包含上一帧自定义浮卡的完整右下角区域以彻底清零残影
+    EXPECT_GE(closedDirtyLayered.right, 1180 + static_cast<LONG>(kGlassShadowPadSideDip));
+    EXPECT_GE(closedDirtyLayered.bottom, 760 + static_cast<LONG>(kGlassShadowPadBottomDip));
+    // 而本帧当前包围盒本身已收缩回主工具栏/选区，不再长期携带已关闭弹层面积
+    EXPECT_LT(closedBoundsLayered.right, 1100);
+}
+
+TEST(CaptureMultiMonitorPolicyTest, Issue547WarpAdapterDetectionAndFastGlassModePolicy) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::multi_monitor_policy;
+
+    // 1. DXGI WARP / Microsoft Basic Render Driver (0x1414:0x008C) 与软件标志精确识别
+    EXPECT_TRUE(isSoftwareDxgiAdapter(0x1414u, 0x008Cu, 0u));
+    EXPECT_TRUE(isSoftwareDxgiAdapter(0x1414u, 0x008Cu, DXGI_ADAPTER_FLAG_SOFTWARE));
+    EXPECT_TRUE(isSoftwareDxgiAdapter(0x8086u, 0x1234u, DXGI_ADAPTER_FLAG_SOFTWARE));
+    EXPECT_FALSE(isSoftwareDxgiAdapter(0x10DEu, 0x2704u, 0u)); // NVIDIA 独显
+    EXPECT_FALSE(isSoftwareDxgiAdapter(0x1002u, 0x744Cu, 0u)); // AMD 显卡
+    EXPECT_FALSE(isSoftwareDxgiAdapter(0x8086u, 0x9A49u, 0u)); // Intel 核显
+
+    // 2. 适配器描述字符串识别（兼容诊断日志与离线判定）
+    EXPECT_TRUE(isSoftwareAdapterDescription("Microsoft Basic Render Driver (0x1414:0x008C)"));
+    EXPECT_TRUE(isSoftwareAdapterDescription("Microsoft Basic Render Driver (0x1414:0x008C) [WARP]"));
+    EXPECT_TRUE(isSoftwareAdapterDescription("software"));
+    EXPECT_FALSE(isSoftwareAdapterDescription("NVIDIA GeForce RTX 4070 (0x10DE:0x2704)"));
+    EXPECT_FALSE(isSoftwareAdapterDescription("Intel(R) Iris(R) Xe Graphics (0x8086:0x9A49)"));
+
+    // 3. 拖拽工具栏 / WARP 轻量光学策略真值表（确保硬件 GPU 静止态 100% 保持原完整光学毛玻璃）
+    EXPECT_FALSE(shouldUseFastGlassMode(false, false));
+    EXPECT_TRUE(shouldUseFastGlassMode(true, false));
+    EXPECT_TRUE(shouldUseFastGlassMode(false, true));
+    EXPECT_TRUE(shouldUseFastGlassMode(true, true));
+
+    // 4. FloatingGlassBar 渲染管线策略：常规 7 层阴影 + PushLayer 折射 vs 快速 2 层阴影 + 0 PushLayer
+    const auto fullPlan = FloatingGlassBar::resolveGlassPanelRenderPlan(
+        /*fullSurfaceWindowMode=*/false, /*hasLiveBackdrop=*/true, /*fastInteractiveMode=*/false);
+    EXPECT_EQ(fullPlan.shadowLayerCount, 7u);
+    EXPECT_TRUE(fullPlan.useLiveBackdropLayer);
+    EXPECT_TRUE(fullPlan.useBodyGradient);
+    EXPECT_TRUE(fullPlan.useRimGradient);
+
+    const auto fastPlan = FloatingGlassBar::resolveGlassPanelRenderPlan(
+        /*fullSurfaceWindowMode=*/false, /*hasLiveBackdrop=*/true, /*fastInteractiveMode=*/true);
+    EXPECT_EQ(fastPlan.shadowLayerCount, 2u);
+    EXPECT_FALSE(fastPlan.useLiveBackdropLayer);
+    EXPECT_FALSE(fastPlan.useBodyGradient);
+    EXPECT_FALSE(fastPlan.useRimGradient);
+
+    const auto fullWindowPlan = FloatingGlassBar::resolveGlassPanelRenderPlan(
+        /*fullSurfaceWindowMode=*/true, /*hasLiveBackdrop=*/false, /*fastInteractiveMode=*/true);
+    EXPECT_EQ(fullWindowPlan.shadowLayerCount, 0u);
+    EXPECT_FALSE(fullWindowPlan.useLiveBackdropLayer);
+
+    // 5. ScopedFastInteractiveMode RAII 嵌套作用域自动隔离与还原
+    EXPECT_FALSE(FloatingGlassBar::isFastInteractiveModeActive());
+    {
+        FloatingGlassBar::ScopedFastInteractiveMode outer(true);
+        EXPECT_TRUE(FloatingGlassBar::isFastInteractiveModeActive());
+        {
+            FloatingGlassBar::ScopedFastInteractiveMode inner(false);
+            EXPECT_FALSE(FloatingGlassBar::isFastInteractiveModeActive());
+        }
+        EXPECT_TRUE(FloatingGlassBar::isFastInteractiveModeActive());
+    }
+    EXPECT_FALSE(FloatingGlassBar::isFastInteractiveModeActive());
+
+    // 6. 实机软件 D2D 渲染验证 FloatingGlassBar::drawGlassPanel 常规路径与 fastInteractiveMode 快速路径均无异常
+    Microsoft::WRL::ComPtr<ID2D1Factory1> d2dFac;
+    if (SUCCEEDED(tools3000::core::gpu::acquireSharedD2DFactory(d2dFac.GetAddressOf())) && d2dFac) {
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"Tools3000_TestFastGlassPanel";
+        RegisterClassExW(&wc);
+        HWND swHwnd = CreateWindowExW(
+            resolveCaptureOverlayExStyle(false, false),
+            wc.lpszClassName, nullptr, WS_POPUP,
+            0, 0, 320, 120, nullptr, nullptr, wc.hInstance, nullptr);
+        if (swHwnd) {
+            Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> swRt;
+            const auto swProps = D2D1::RenderTargetProperties(
+                D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            const auto hwndProps = D2D1::HwndRenderTargetProperties(
+                swHwnd, D2D1::SizeU(320u, 120u), D2D1_PRESENT_OPTIONS_IMMEDIATELY);
+            if (SUCCEEDED(d2dFac->CreateHwndRenderTarget(swProps, hwndProps, swRt.GetAddressOf())) && swRt) {
+                const D2D1_RECT_F barRect = D2D1::RectF(32.0f, 24.0f, 288.0f, 68.0f);
+                swRt->BeginDraw();
+                swRt->Clear(D2D1::ColorF(0.10f, 0.14f, 0.22f, 1.0f));
+                FloatingGlassBar::drawGlassPanel(
+                    swRt.Get(), barRect, 12.0f, FloatingGlassBar::StyleOptions{false, 1.0f, false});
+                FloatingGlassBar::drawGlassPanel(
+                    swRt.Get(), barRect, 12.0f, FloatingGlassBar::StyleOptions{true, 1.0f, true});
+                EXPECT_HRESULT_SUCCEEDED(swRt->EndDraw());
+            }
+            DestroyWindow(swHwnd);
+        }
+    }
+}
+
+TEST(CaptureMultiMonitorPolicyTest, Issue547ToolbarDragSceneCachePolicyInvalidationAndDirtyUnion) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::multi_monitor_policy;
+
+    CaptureState state{};
+    state.state = OverlayState::Selected;
+    state.dpiScale = 1.25f;
+    state.dragStart = {180, 120};
+    state.dragEnd = {980, 640};
+    state.cornerRadius = 12.0f;
+    state.isDraggingToolbar = false;
+
+    // 1. 仅在选中/标注态拖动工具栏且底图/选区/标注静止时启用静态场景缓存
+    EXPECT_FALSE(canUseToolbarDragSceneCache(state));
+
+    state.isDraggingToolbar = true;
+    EXPECT_TRUE(canUseToolbarDragSceneCache(state));
+
+    // 松手 / 选区调整 / 标注绘制 / 非模态贴图 / 长图 / 编辑文字期间一律禁用（驱动缓存即时释放）
+    state.isAdjustingSelection = true;
+    EXPECT_FALSE(canUseToolbarDragSceneCache(state));
+    state.isAdjustingSelection = false;
+
+    state.modelessPinEdit = true;
+    EXPECT_FALSE(canUseToolbarDragSceneCache(state));
+    state.modelessPinEdit = false;
+
+    state.longCanvas.active = true;
+    state.longCanvas.docWidth = 800;
+    state.longCanvas.docHeight = 3200;
+    EXPECT_FALSE(canUseToolbarDragSceneCache(state));
+    state.longCanvas.reset();
+
+    state.state = OverlayState::Selecting;
+    EXPECT_FALSE(canUseToolbarDragSceneCache(state));
+    state.state = OverlayState::Selected;
+    ASSERT_TRUE(canUseToolbarDragSceneCache(state));
+
+    // 2. 缓存指纹稳定性与精准失效：仅拖动工具栏位置时 100% 命中缓存；选区/圆角/美化/标注/DPI 变更立即失效
+    const auto baseKey = buildToolbarDragSceneCacheKey(state, 3115, 1920, 0, 0, /*markupRevision=*/3u);
+    state.hasCustomToolbarPos = true;
+    state.customToolbarOrigin = D2D1::Point2F(620.0f, 700.0f);
+    state.primaryToolbarRect = D2D1::RectF(620.0f, 700.0f, 1180.0f, 744.0f);
+    const auto movedToolbarKey = buildToolbarDragSceneCacheKey(state, 3115, 1920, 0, 0, /*markupRevision=*/3u);
+    EXPECT_EQ(baseKey, movedToolbarKey);
+    EXPECT_TRUE(isToolbarDragSceneCacheValid(true, baseKey, movedToolbarKey, /*markupCacheDirty=*/false));
+    EXPECT_FALSE(isToolbarDragSceneCacheValid(false, baseKey, movedToolbarKey, false));
+    EXPECT_FALSE(isToolbarDragSceneCacheValid(true, baseKey, movedToolbarKey, /*markupCacheDirty=*/true));
+
+    // 选区变更 -> 失效
+    state.dragEnd.x = 1020;
+    EXPECT_FALSE(isToolbarDragSceneCacheValid(
+        true, baseKey, buildToolbarDragSceneCacheKey(state, 3115, 1920, 0, 0, 3u), false));
+    state.dragEnd.x = 980;
+
+    // 圆角变更 -> 失效
+    state.cornerRadius = 24.0f;
+    EXPECT_FALSE(isToolbarDragSceneCacheValid(
+        true, baseKey, buildToolbarDragSceneCacheKey(state, 3115, 1920, 0, 0, 3u), false));
+    state.cornerRadius = 12.0f;
+
+    // 美化外壳开关变更 -> 失效
+    state.beautyShell.enabled = true;
+    EXPECT_FALSE(isToolbarDragSceneCacheValid(
+        true, baseKey, buildToolbarDragSceneCacheKey(state, 3115, 1920, 0, 0, 3u), false));
+    state.beautyShell.enabled = false;
+
+    // 标注修订号递增（markMarkupDirty）-> 失效
+    EXPECT_FALSE(isToolbarDragSceneCacheValid(
+        true, baseKey, buildToolbarDragSceneCacheKey(state, 3115, 1920, 0, 0, 4u), false));
+
+    // 跨异构 DPI 屏拖动导致 dpiScale 变化 -> 失效
+    state.dpiScale = 1.5f;
+    EXPECT_FALSE(isToolbarDragSceneCacheValid(
+        true, baseKey, buildToolbarDragSceneCacheKey(state, 3115, 1920, 0, 0, 3u), false));
+    state.dpiScale = 1.25f;
+
+    // 3. 拖动工具栏跨帧脏区并集：旧工具栏位置与预测新工具栏位置均被覆盖，无拖影残留
+    const RECT virtualBounds{0, 0, 3840, 1080};
+    const std::vector<RECT> dualMonitors{RECT{0, 0, 1920, 1080}, RECT{1920, 0, 3840, 1080}};
+    const auto dualPlan = buildCaptureMonitorViewports(
+        virtualBounds, dualMonitors, POINT{600, 400}, {1.0f, 1.0f}, true);
+    ASSERT_EQ(dualPlan.viewports.size(), 2u);
+
+    CaptureState dragState{};
+    dragState.state = OverlayState::Selected;
+    dragState.dpiScale = 1.0f;
+    dragState.dragStart = {200, 140};
+    dragState.dragEnd = {700, 420};
+    dragState.isDraggingToolbar = true;
+    dragState.primaryToolbarRect = D2D1::RectF(200.0f, 440.0f, 760.0f, 484.0f);
+    const D2D1_SIZE_F dualCanvas = D2D1::SizeF(3840.0f, 1080.0f);
+    const D2D1_RECT_F leftMon = D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f);
+    const auto prevDragBounds = collectDynamicHudBounds(dragState, dualCanvas, leftMon, leftMon, nullptr);
+
+    // 下一帧拖动工具栏向右跨入副屏（主工具栏布局尚未重建时即通过 customToolbarOrigin 预标脏副屏）
+    dragState.hasCustomToolbarPos = true;
+    dragState.customToolbarOrigin = D2D1::Point2F(2100.0f, 520.0f);
+    const auto nextDragBounds = collectDynamicHudBounds(dragState, dualCanvas, leftMon, leftMon, nullptr);
+    const auto dragPlans = computePerMonitorDirtyPlans(dualPlan.viewports, prevDragBounds, nextDragBounds, false);
+    ASSERT_EQ(dragPlans.size(), 2u);
+    EXPECT_TRUE(dragPlans[0].dirty); // 左屏清理旧工具栏
+    EXPECT_TRUE(dragPlans[1].dirty); // 右屏立即绘制新工具栏
 }
