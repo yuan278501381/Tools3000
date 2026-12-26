@@ -6651,6 +6651,39 @@ TEST(CaptureToolbarAvoidanceTest, AlignmentClampsToSelectionMonitorAndLeavesLong
     EXPECT_NEAR((state.primaryToolbarRect.left + state.primaryToolbarRect.right) / 2, 950.0f, 0.5f);
 }
 
+TEST(CaptureToolbarConfigTest, SecondaryMarkupPreservesConfiguredToolbarAlignment) {
+    using namespace tools3000::capture;
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        ("Tools3000_ToolbarAlignment_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(GetTickCount64()));
+    ASSERT_TRUE(std::filesystem::create_directory(tempDir));
+    struct ConfigRestoreGuard {
+        std::filesystem::path previous;
+        std::filesystem::path dir;
+        ~ConfigRestoreGuard() {
+            auto& config = tools3000::core::ConfigManager::instance();
+            config.shutdown();
+            if (!previous.empty()) config.initialize(previous.parent_path(), previous.filename().string());
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } guard{cfg.configFilePath(), tempDir};
+    ASSERT_TRUE(cfg.initialize(tempDir));
+
+    for (const auto alignment : {CaptureState::ToolbarAlignment::Center, CaptureState::ToolbarAlignment::Right}) {
+        const auto value = alignment == CaptureState::ToolbarAlignment::Center ? "center" : "right";
+        ASSERT_TRUE(cfg.set<std::string>(kCaptureToolbarAlignmentConfigKey, value));
+        for (const bool editing : {true, false}) {
+            CaptureState state;
+            state.mode = OverlayMode::Screenshot;
+            state.state = editing ? OverlayState::Selected : OverlayState::Selecting;
+            state.modelessPinEdit = editing;
+            loadUserMarkupPreferencesFromConfig(state);
+            EXPECT_EQ(state.toolbarAlignment, alignment);
+        }
+    }
+}
+
 TEST(CaptureToolbarAvoidanceTest, PrimaryToolbarAndSideStripNeverJumpWhenTogglingSecondaryAndTools) {
     using namespace tools3000::capture;
 

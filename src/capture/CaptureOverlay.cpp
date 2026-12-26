@@ -383,7 +383,7 @@ void CaptureOverlay::refreshMonitorCanvasRects() {
 
 void CaptureOverlay::loadUserMarkupPreferences(bool preserveSavedOutputFrame) {
     auto& config = tools3000::core::ConfigManager::instance();
-    loadUserMarkupPreferencesFromConfig(m_state, preserveSavedOutputFrame);
+    loadUserMarkupPreferencesFromConfig(m_state);
     loadBeautyShellPreferencesFromConfig(m_state.beautyShell, preserveSavedOutputFrame);
 
     if (preserveSavedOutputFrame) {

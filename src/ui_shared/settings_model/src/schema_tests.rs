@@ -648,6 +648,7 @@
         let def = &SETTINGS_SCHEMA[index + 1];
         assert_eq!(def.id, "cap-toolbar-alignment");
         assert_eq!(def.kind, ControlKind::Choice);
+        assert_eq!(def.level, SettingLevel::Standard);
         assert_eq!(default_value(def), json!("left"));
         let values: Vec<_> = def.choices.iter().map(|option| option.value).collect();
         assert_eq!(values, ["left", "center", "right"]);

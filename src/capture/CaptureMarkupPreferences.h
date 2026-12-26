@@ -287,12 +287,13 @@ inline void saveUserMarkupPreferences(const CaptureState& state) {
 }
 
 /// 从 ConfigManager 无损恢复全部截图标注用户偏好至 CaptureState
-inline void loadUserMarkupPreferencesFromConfig(CaptureState& state, bool startingSelection = false) {
+inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
     auto& config = tools3000::core::ConfigManager::instance();
-    const auto alignment = startingSelection && state.mode == OverlayMode::Screenshot
-        ? loadCaptureToolbarAlignmentFromConfig() : "left";
-    state.toolbarAlignment = alignment == "right" ? CaptureState::ToolbarAlignment::Right
-        : alignment == "center" ? CaptureState::ToolbarAlignment::Center : CaptureState::ToolbarAlignment::Left;
+    if (state.mode == OverlayMode::Screenshot) {
+        const auto alignment = loadCaptureToolbarAlignmentFromConfig();
+        state.toolbarAlignment = alignment == "right" ? CaptureState::ToolbarAlignment::Right
+            : alignment == "center" ? CaptureState::ToolbarAlignment::Center : CaptureState::ToolbarAlignment::Left;
+    }
 
     // 1. 通用标注颜色 / 线宽 / 线型 / 填充 / 圆角 / 曲线 / 描边粗细
     state.currentColor = parseMarkupColorRgbaHex(
