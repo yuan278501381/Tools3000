@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -78,7 +79,7 @@ public:
     }
 
     bool initialize();
-    void show(RECT captureRect);
+    void show(RECT captureRect, HWND previousOverlay = nullptr, const std::function<void()>& dismissPrevious = {});
     void hide();
     void reloadTheme();
 
@@ -239,6 +240,7 @@ private:
     ScrollCaptureOverlay() = default;
     ~ScrollCaptureOverlay() { hide(); }
 
+    void showDimBands(HWND previousOverlay);
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK controlWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK dockWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -326,6 +328,7 @@ private:
     void destroyCutLoupe() noexcept;
 
     HWND m_hwnd = nullptr;
+    std::array<HWND, 4> m_dimBands{};
     HWND m_controlHwnd = nullptr;
     HWND m_dockHwnd = nullptr;
     HWND m_loupeHwnd = nullptr;

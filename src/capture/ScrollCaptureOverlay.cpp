@@ -28,6 +28,7 @@ namespace tools3000::capture {
 namespace {
 
 constexpr const wchar_t* kOverlayClassName = L"Tools3000_ScrollCaptureOverlay";
+constexpr const wchar_t* kDimBandClassName = L"Tools3000_ScrollCaptureDimBand";
 constexpr const wchar_t* kControlClassName = L"Tools3000_ScrollCaptureControlBar";
 constexpr const wchar_t* kDockClassName    = L"Tools3000_ScrollCaptureDock";
 constexpr const wchar_t* kBannerClassName  = L"Tools3000_ScrollStatusBanner";
@@ -557,6 +558,10 @@ void ScrollCaptureOverlay::hide() {
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
+    for (HWND& band : m_dimBands) {
+        if (band) DestroyWindow(band);
+        band = nullptr;
+    }
     m_controlScreenRect.store(RECT{});
     m_dockScreenRect.store(RECT{});
     m_popoverScreenRect.store(RECT{});
@@ -991,7 +996,45 @@ float ScrollCaptureOverlay::measureTextWidth(const std::wstring& text, IDWriteTe
     return std::ceil(metrics.widthIncludingTrailingWhitespace);
 }
 
-void ScrollCaptureOverlay::show(RECT captureRect) {
+void ScrollCaptureOverlay::showDimBands(HWND previousOverlay) {
+    const RECT desktop = tools3000::core::WinUtils::getVirtualScreenPhysicalBounds();
+    RECT hole{};
+    if (!IntersectRect(&hole, &desktop, &m_captureRect) || EqualRect(&hole, &desktop)) return;
+
+    const RECT bands[] = {
+        {desktop.left, desktop.top, desktop.right, hole.top},
+        {desktop.left, hole.bottom, desktop.right, desktop.bottom},
+        {desktop.left, hole.top, hole.left, hole.bottom},
+        {hole.right, hole.top, desktop.right, hole.bottom},
+    };
+    WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    wc.lpszClassName = kDimBandClassName;
+    if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+
+    for (std::size_t index = 0; index < m_dimBands.size(); ++index) {
+        const RECT& rect = bands[index];
+        if (IsRectEmpty(&rect)) continue;
+        HWND band = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            kDimBandClassName, nullptr, WS_POPUP, rect.left, rect.top,
+            rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, wc.hInstance, nullptr);
+        if (!band) continue;
+        SetPropW(band, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
+        if (!SetLayeredWindowAttributes(band, 0, 128, LWA_ALPHA) ||
+            !SetWindowPos(band, previousOverlay ? previousOverlay : HWND_TOPMOST, 0, 0, 0, 0,
+                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
+            DestroyWindow(band);
+            continue;
+        }
+        m_dimBands[index] = band;
+        UpdateWindow(band);
+    }
+}
+
+void ScrollCaptureOverlay::show(RECT captureRect, HWND previousOverlay, const std::function<void()>& dismissPrevious) {
     m_captureRect = captureRect;
     m_dpiScale = scrollOverlayDpiScale(captureRect);
     m_isChinese = tools3000::core::isUiLanguageChinese();
@@ -999,7 +1042,12 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
     if (m_hwnd || m_controlHwnd || m_dockHwnd) {
         hide();
     }
-    if (!initialize()) return;
+    showDimBands(previousOverlay);
+    if (dismissPrevious) dismissPrevious();
+    if (!initialize()) {
+        hide();
+        return;
+    }
     m_controlBackdropCache.reset();
     m_popoverBackdropCache.reset();
     m_tooltipBackdropCache.reset();
