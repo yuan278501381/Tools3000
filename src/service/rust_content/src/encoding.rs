@@ -146,7 +146,7 @@ fn check_strict_gbk(data: &[u8]) -> Option<(usize, usize)> {
 
 fn is_utf16_buffer(data: &[u8], is_be: bool) -> bool {
     let len = data.len();
-    if len < 2 || (len % 2 != 0) {
+    if len < 2 || !len.is_multiple_of(2) {
         return false;
     }
     let count = len / 2;
@@ -220,7 +220,7 @@ pub fn detect_encoding_slice(data: &[u8]) -> (T3kDetectedEncoding, usize) {
     }
 
     if null_count > 0 {
-        let utf16_sample_len = if len % 2 == 0 {
+        let utf16_sample_len = if len.is_multiple_of(2) {
             sample_len & !1usize
         } else {
             sample_len

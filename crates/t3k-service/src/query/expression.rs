@@ -1,0 +1,711 @@
+//! 搜索表达式解析与匹配引擎（22 过滤器 + 7 大分类宏 + dupe/sizedupe + 零 FFI Thompson NFA 正则核）。
+//!
+//! 100% 语义对齐 `SearchExpression.h/cpp` 与 `SearchCategoryMacros.h`，直接链接
+//! `tools3000_content_rs::matcher::LinearUtf16Regex` 确保所有正则线性时间 O(N) 免疫 ReDoS。
+
+use std::sync::Arc;
+
+use tools3000_content_rs::matcher::LinearUtf16Regex;
+
+use crate::index::exclude_store::wildcard_match_lower;
+use crate::index::store::SearchResultItem;
+pub use crate::query::expression_parsers::{
+    compute_path_depth, compute_pinyin_initials_ascii, normalize_fullwidth_colon,
+};
+use crate::query::expression_parsers::{
+    eval_numeric_comparison, expand_angle_groups, is_directory_empty_on_disk, match_ends_with,
+    match_text_pattern, match_whole_word, normalize_path_slashes_lower, normalize_query_text,
+    parse_single_token, split_content_terms, strip_duplicate_directive, tokenize_raw_query,
+    wildcard_match_case_sensitive,
+};
+
+/// 重复文件模式（`dupe:` / `sizedupe:`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchDuplicateMode {
+    #[default]
+    None,
+    FileName,
+    FileSize,
+}
+
+/// 全部 22 种搜索过滤器类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchFilterType {
+    #[default]
+    None,
+    FileOnly,
+    FolderOnly,
+    Extension,
+    Path,
+    Parent,
+    Drive,
+    Exact,
+    WholeWord,
+    StartsWith,
+    EndsWith,
+    Regex,
+    CaseSensitive,
+    PinyinOnly,
+    NoPinyin,
+    Content,
+    Size,
+    DateModified,
+    DateCreated,
+    Empty,
+    NameLength,
+    PathDepth,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SizeOp {
+    #[default]
+    Equal,
+    Greater,
+    GreaterEqual,
+    Less,
+    LessEqual,
+    Range,
+}
+
+/// 7 大分类语义宏真值表（100% 对齐 `SearchCategoryMacros.h`）。
+pub struct CategoryMacroSpec {
+    pub canonical_id: &'static str,
+    pub aliases: &'static [&'static str],
+    pub extensions: &'static [&'static str],
+}
+
+pub const CATEGORY_MACROS: &[CategoryMacroSpec] = &[
+    CategoryMacroSpec {
+        canonical_id: "doc",
+        aliases: &["doc:", "docs:", "document:", "文档:"],
+        extensions: &[
+            "doc", "docx", "docm", "dot", "dotx", "dotm", "xls", "xlsx", "xlsm", "xlsb", "xlt",
+            "xltx", "xltm", "xlam", "ppt", "pptx", "pptm", "pot", "potx", "potm", "pps", "ppsx",
+            "ppsm", "sldx", "sldm", "pdf", "txt", "md", "markdown", "rtf", "csv", "tsv", "wri",
+            "wps", "wpt", "et", "ett", "dps", "dpt", "ofd", "xps", "odt", "ods", "odp", "ott",
+            "ots", "otp", "fodt", "fods", "fodp", "wpd", "vsd", "vsdx", "pub", "pages", "numbers",
+            "key", "epub", "mobi", "azw", "azw3", "djvu", "fb2", "chm", "mht", "mhtml", "eml",
+            "msg", "one", "xmind", "mmap", "opml", "tex", "bib", "rst", "adoc", "org",
+        ],
+    },
+    CategoryMacroSpec {
+        canonical_id: "image",
+        aliases: &["pic:", "img:", "image:", "图片:"],
+        extensions: &[
+            "jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "ico", "tif", "tiff", "avif",
+            "heic", "heif", "jxl", "raw", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf",
+            "psd", "psb", "ai", "eps", "cdr", "xcf", "sketch", "fig", "tga", "dds", "exr", "hdr",
+            "cur",
+        ],
+    },
+    CategoryMacroSpec {
+        canonical_id: "video",
+        aliases: &["video:", "vid:", "视频:"],
+        extensions: &[
+            "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "m2ts", "rm",
+            "rmvb", "3gp", "vob", "asf", "f4v", "ogv", "mp2", "divx",
+        ],
+    },
+    CategoryMacroSpec {
+        canonical_id: "audio",
+        aliases: &["audio:", "音频:"],
+        extensions: &[
+            "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "ape", "alac", "aiff", "aif",
+            "amr", "mid", "midi", "wv", "dsf", "dff", "mka", "ac3", "m4b",
+        ],
+    },
+    CategoryMacroSpec {
+        canonical_id: "archive",
+        aliases: &["archive:", "zip:", "压缩包:"],
+        extensions: &[
+            "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "lz4", "cab", "iso", "img",
+            "dmg", "wim", "esd", "jar", "war", "ear", "apk", "ipa", "crx", "xpi", "deb",
+        ],
+    },
+    CategoryMacroSpec {
+        canonical_id: "code",
+        aliases: &["code:", "代码:"],
+        extensions: &[
+            "cpp", "c", "h", "hpp", "hxx", "cc", "cxx", "inl", "cs", "rs", "go", "zig", "v", "nim",
+            "odin", "d", "java", "kt", "kts", "scala", "groovy", "dart", "swift", "m", "mm", "ts",
+            "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "vue", "svelte", "astro", "html",
+            "htm", "css", "scss", "sass", "less", "py", "pyw", "pyi", "rb", "php", "pl", "pm",
+            "lua", "sh", "bash", "zsh", "ps1", "psm1", "psd1", "bat", "cmd", "vbs", "ahk", "au3",
+            "sql", "prc", "fnc", "trg", "pks", "pkb", "pls", "ch", "pld", "abap", "asm", "s",
+            "glsl", "hlsl", "wgsl", "json", "jsonc", "json5", "yaml", "yml", "toml", "xml", "xaml",
+            "ini", "cfg", "conf", "proto", "graphql", "gql", "cmake", "gradle", "diff", "patch",
+        ],
+    },
+    CategoryMacroSpec {
+        canonical_id: "shortcut",
+        aliases: &["lnk:", "shortcut:", "shortcuts:", "快捷方式:"],
+        extensions: &["lnk", "url", "appref-ms", "desklink"],
+    },
+];
+
+/// 解析配置选项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchParseOptions {
+    pub pinyin_enabled: bool,
+    pub match_path: bool,
+    pub case_sensitive: bool,
+}
+
+impl Default for SearchParseOptions {
+    fn default() -> Self {
+        Self {
+            pinyin_enabled: true,
+            match_path: false,
+            case_sensitive: false,
+        }
+    }
+}
+
+/// 单个搜索子句。
+#[derive(Clone)]
+pub struct SearchClause {
+    pub is_negated: bool,
+    pub filter_type: SearchFilterType,
+    pub pattern: String,
+    pub raw_pattern: String,
+    pub ext_list: Vec<String>,
+    pub linear_regex: Option<Arc<LinearUtf16Regex>>,
+    pub regex_invalid: bool,
+    pub has_wildcard: bool,
+    pub match_full_path: bool,
+    pub drive_letter: Option<char>,
+    pub size_op: SizeOp,
+    pub size_bytes: u64,
+    pub size_max_bytes: u64,
+    pub has_valid_date_range: bool,
+    pub date_min_filetime: u64,
+    pub date_max_filetime: u64,
+    pub parent_drive_root_only: bool,
+}
+
+impl Default for SearchClause {
+    fn default() -> Self {
+        Self {
+            is_negated: false,
+            filter_type: SearchFilterType::None,
+            pattern: String::new(),
+            raw_pattern: String::new(),
+            ext_list: Vec::new(),
+            linear_regex: None,
+            regex_invalid: false,
+            has_wildcard: false,
+            match_full_path: false,
+            drive_letter: None,
+            size_op: SizeOp::Equal,
+            size_bytes: 0,
+            size_max_bytes: u64::MAX,
+            has_valid_date_range: false,
+            date_min_filetime: 0,
+            date_max_filetime: u64::MAX,
+            parent_drive_root_only: false,
+        }
+    }
+}
+
+impl std::fmt::Debug for SearchClause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchClause")
+            .field("is_negated", &self.is_negated)
+            .field("filter_type", &self.filter_type)
+            .field("pattern", &self.pattern)
+            .field("ext_list", &self.ext_list)
+            .field("has_regex", &self.linear_regex.is_some())
+            .field("regex_invalid", &self.regex_invalid)
+            .finish()
+    }
+}
+
+/// 逻辑 OR 组（组内子句按 AND 连接，组间按 OR 连接）。
+#[derive(Debug, Clone, Default)]
+pub struct SearchOrGroup {
+    pub clauses: Vec<SearchClause>,
+}
+
+/// 编译后的搜索表达式 AST。
+#[derive(Debug, Clone, Default)]
+pub struct SearchExpression {
+    raw_query: String,
+    normalized_query: String,
+    or_groups: Vec<SearchOrGroup>,
+    requires_full_path: bool,
+    needs_metadata: bool,
+    has_content_filter: bool,
+    has_regex_clause: bool,
+    duplicate_mode: SearchDuplicateMode,
+    pinyin_enabled: bool,
+    case_sensitive: bool,
+    content_terms: Vec<String>,
+}
+
+/// 全文内容搜索计划（分离文件筛选表达式与正文关键词）。
+#[derive(Debug, Clone)]
+pub struct ContentSearchPlan {
+    pub file_filter_expr: SearchExpression,
+    pub content_terms: Vec<String>,
+    pub has_explicit_content_syntax: bool,
+    pub case_sensitive: bool,
+}
+
+impl SearchExpression {
+    /// 解析查询表达式（支持全角冒号、引号、`<...>` 分组、`|`/`OR`、`!`、22 过滤器、7 宏与 `dupe:`/`sizedupe:`）。
+    pub fn parse(query: &str, options: SearchParseOptions) -> Self {
+        let mut expr = Self {
+            raw_query: query.to_string(),
+            normalized_query: normalize_query_text(query),
+            pinyin_enabled: options.pinyin_enabled,
+            case_sensitive: options.case_sensitive,
+            ..Self::default()
+        };
+
+        let expanded = expand_angle_groups(query);
+        let tokens = tokenize_raw_query(&expanded);
+        if tokens.is_empty() {
+            return expr;
+        }
+
+        let mut current_group = SearchOrGroup::default();
+
+        for raw_tok in tokens {
+            if !raw_tok.quoted_literal
+                && (raw_tok.text == "|" || raw_tok.text.eq_ignore_ascii_case("OR"))
+            {
+                if !current_group.clauses.is_empty() {
+                    expr.or_groups.push(current_group);
+                    current_group = SearchOrGroup::default();
+                }
+                continue;
+            }
+
+            // 检查重复文件指令前缀（`dupe:` / `sizedupe:` / `重复:` / `同大小:`）
+            let mut working = raw_tok.clone();
+            if !working.quoted_literal {
+                let norm_tok = normalize_fullwidth_colon(&working.text);
+                if let Some((mode, rest)) = strip_duplicate_directive(&norm_tok) {
+                    expr.duplicate_mode = mode;
+                    if rest.is_empty() {
+                        continue;
+                    }
+                    working.text = rest.to_string();
+                }
+            }
+
+            let mut clause = parse_single_token(&working, options);
+            if clause.filter_type == SearchFilterType::Content {
+                expr.has_content_filter = true;
+                if !clause.raw_pattern.is_empty() {
+                    for t in split_content_terms(&clause.raw_pattern) {
+                        if !t.is_empty() {
+                            expr.content_terms.push(t);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if clause.filter_type == SearchFilterType::Regex {
+                expr.has_regex_clause = true;
+            }
+            if matches!(
+                clause.filter_type,
+                SearchFilterType::Size
+                    | SearchFilterType::DateModified
+                    | SearchFilterType::DateCreated
+                    | SearchFilterType::Empty
+            ) {
+                expr.needs_metadata = true;
+            }
+            if matches!(
+                clause.filter_type,
+                SearchFilterType::Path | SearchFilterType::Parent | SearchFilterType::PathDepth
+            ) || clause.match_full_path
+                || (options.match_path && clause.filter_type == SearchFilterType::None)
+            {
+                clause.match_full_path = true;
+                expr.requires_full_path = true;
+            }
+
+            // 过滤掉无效空子句
+            let is_meaningful = match clause.filter_type {
+                SearchFilterType::FileOnly
+                | SearchFilterType::FolderOnly
+                | SearchFilterType::Empty => true,
+                SearchFilterType::Drive => clause.drive_letter.is_some(),
+                SearchFilterType::Extension => !clause.ext_list.is_empty(),
+                SearchFilterType::Size
+                | SearchFilterType::NameLength
+                | SearchFilterType::PathDepth => true,
+                SearchFilterType::DateModified | SearchFilterType::DateCreated => true,
+                SearchFilterType::Regex => !clause.raw_pattern.is_empty() || clause.regex_invalid,
+                _ => !clause.pattern.is_empty() || !clause.raw_pattern.is_empty(),
+            };
+            if is_meaningful {
+                current_group.clauses.push(clause);
+            }
+        }
+
+        if !current_group.clauses.is_empty() {
+            expr.or_groups.push(current_group);
+        }
+
+        expr
+    }
+
+    /// 构造全文内容搜索计划（分离文件名/扩展名/路径/大小过滤与正文检索词）。
+    pub fn build_content_plan(
+        query: &str,
+        implicit_content_mode: bool,
+        options: SearchParseOptions,
+    ) -> ContentSearchPlan {
+        let parsed = Self::parse(query, options);
+        if parsed.has_content_filter {
+            let mut filter_expr = parsed.clone();
+            filter_expr.has_content_filter = false;
+            filter_expr.content_terms.clear();
+            return ContentSearchPlan {
+                file_filter_expr: filter_expr,
+                content_terms: parsed.content_terms,
+                has_explicit_content_syntax: true,
+                case_sensitive: options.case_sensitive,
+            };
+        }
+
+        if !implicit_content_mode {
+            return ContentSearchPlan {
+                file_filter_expr: parsed,
+                content_terms: Vec::new(),
+                has_explicit_content_syntax: false,
+                case_sensitive: options.case_sensitive,
+            };
+        }
+
+        // 隐式内容模式（searchMode = "content" / "both"）：
+        // 非过滤器普通词转入 content_terms，其余过滤器（ext:/path:/size:/dm:/doc: 等）保留到 file_filter_expr。
+        let mut content_terms = Vec::new();
+        let mut filter_groups = Vec::new();
+        for g in &parsed.or_groups {
+            let mut kept = Vec::new();
+            for c in &g.clauses {
+                if !c.is_negated
+                    && matches!(
+                        c.filter_type,
+                        SearchFilterType::None | SearchFilterType::CaseSensitive | SearchFilterType::NoPinyin
+                    )
+                    && !c.raw_pattern.is_empty()
+                    && !c.has_wildcard
+                {
+                    content_terms.push(c.raw_pattern.clone());
+                } else {
+                    kept.push(c.clone());
+                }
+            }
+            if !kept.is_empty() {
+                filter_groups.push(SearchOrGroup { clauses: kept });
+            }
+        }
+
+        let mut file_filter_expr = parsed.clone();
+        file_filter_expr.or_groups = filter_groups;
+        file_filter_expr.content_terms.clear();
+
+        ContentSearchPlan {
+            file_filter_expr,
+            content_terms,
+            has_explicit_content_syntax: false,
+            case_sensitive: options.case_sensitive,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.or_groups.is_empty() && self.duplicate_mode == SearchDuplicateMode::None
+    }
+
+    pub fn requires_full_path(&self) -> bool {
+        self.requires_full_path
+    }
+
+    pub fn needs_metadata(&self) -> bool {
+        self.needs_metadata
+    }
+
+    pub fn has_content_filter(&self) -> bool {
+        self.has_content_filter
+    }
+
+    pub fn has_regex_clause(&self) -> bool {
+        self.has_regex_clause
+    }
+
+    pub fn duplicate_mode(&self) -> SearchDuplicateMode {
+        self.duplicate_mode
+    }
+
+    pub fn has_duplicate_filter(&self) -> bool {
+        self.duplicate_mode != SearchDuplicateMode::None
+    }
+
+    pub fn content_terms(&self) -> &[String] {
+        &self.content_terms
+    }
+
+    pub fn or_groups(&self) -> &[SearchOrGroup] {
+        &self.or_groups
+    }
+
+    pub fn raw_query(&self) -> &str {
+        &self.raw_query
+    }
+
+    pub fn normalized_query(&self) -> &str {
+        &self.normalized_query
+    }
+
+    /// 评估单条文件记录是否匹配当前表达式。
+    pub fn matches_item(&self, item: &SearchResultItem, drive_letter: Option<char>) -> bool {
+        if self.or_groups.is_empty() {
+            return true;
+        }
+        let lower_name = item.file_name.to_lowercase();
+        let lower_path = normalize_path_slashes_lower(&item.full_path);
+
+        for group in &self.or_groups {
+            let mut group_ok = true;
+            for clause in &group.clauses {
+                let raw_hit = self.eval_clause(clause, item, drive_letter, &lower_name, &lower_path);
+                let final_hit = if clause.is_negated { !raw_hit } else { raw_hit };
+                if !final_hit {
+                    group_ok = false;
+                    break;
+                }
+            }
+            if group_ok {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn eval_clause(
+        &self,
+        clause: &SearchClause,
+        item: &SearchResultItem,
+        drive_letter: Option<char>,
+        lower_name: &str,
+        lower_path: &str,
+    ) -> bool {
+        match clause.filter_type {
+            SearchFilterType::FileOnly => {
+                if item.is_directory {
+                    return false;
+                }
+                if clause.pattern.is_empty() {
+                    true
+                } else {
+                    match_text_pattern(clause, &item.file_name, lower_name, self.case_sensitive)
+                }
+            }
+            SearchFilterType::FolderOnly => {
+                if !item.is_directory {
+                    return false;
+                }
+                if clause.pattern.is_empty() {
+                    true
+                } else {
+                    match_text_pattern(clause, &item.file_name, lower_name, self.case_sensitive)
+                }
+            }
+            SearchFilterType::Extension => {
+                if item.is_directory {
+                    return false;
+                }
+                let Some(dot) = lower_name.rfind('.') else {
+                    return false;
+                };
+                if dot + 1 >= lower_name.len() {
+                    return false;
+                }
+                let ext = &lower_name[dot + 1..];
+                clause.ext_list.iter().any(|allowed| allowed == ext)
+            }
+            SearchFilterType::Drive => match (drive_letter, clause.drive_letter) {
+                (Some(actual), Some(want)) => actual.eq_ignore_ascii_case(&want),
+                _ => {
+                    if let Some(want) = clause.drive_letter {
+                        lower_path.starts_with(&format!("{}:", want.to_ascii_lowercase()))
+                    } else {
+                        false
+                    }
+                }
+            },
+            SearchFilterType::Path => {
+                if clause.pattern.is_empty() {
+                    return true;
+                }
+                if clause.has_wildcard {
+                    wildcard_match_lower(lower_path, &clause.pattern)
+                } else {
+                    lower_path.contains(&clause.pattern)
+                }
+            }
+            SearchFilterType::Parent => {
+                let parent_dir = match lower_path.rfind('\\') {
+                    Some(pos) => &lower_path[..pos],
+                    None => "",
+                };
+                if clause.parent_drive_root_only {
+                    parent_dir.eq_ignore_ascii_case(&clause.pattern)
+                } else if clause.pattern.contains('\\') || clause.pattern.contains(':') {
+                    parent_dir == clause.pattern
+                } else {
+                    let parent_leaf = match parent_dir.rfind('\\') {
+                        Some(pos) => &parent_dir[pos + 1..],
+                        None => parent_dir,
+                    };
+                    parent_leaf == clause.pattern
+                }
+            }
+            SearchFilterType::Exact => {
+                if clause.has_wildcard {
+                    wildcard_match_lower(lower_name, &clause.pattern)
+                } else if self.case_sensitive {
+                    item.file_name == clause.raw_pattern
+                } else {
+                    lower_name == clause.pattern
+                }
+            }
+            SearchFilterType::WholeWord => {
+                match_whole_word(&item.file_name, &clause.raw_pattern, self.case_sensitive)
+            }
+            SearchFilterType::StartsWith => {
+                if self.case_sensitive {
+                    item.file_name.starts_with(&clause.raw_pattern)
+                } else {
+                    lower_name.starts_with(&clause.pattern)
+                }
+            }
+            SearchFilterType::EndsWith => {
+                match_ends_with(&item.file_name, lower_name, clause, self.case_sensitive)
+            }
+            SearchFilterType::Regex => {
+                if clause.regex_invalid {
+                    return false;
+                }
+                let Some(ref re) = clause.linear_regex else {
+                    return false;
+                };
+                let target = if clause.match_full_path {
+                    item.full_path.as_str()
+                } else {
+                    item.file_name.as_str()
+                };
+                let units: Vec<u16> = target.encode_utf16().collect();
+                re.is_match(&units)
+            }
+            SearchFilterType::CaseSensitive => {
+                if clause.has_wildcard {
+                    wildcard_match_case_sensitive(&item.file_name, &clause.raw_pattern)
+                } else {
+                    item.file_name.contains(&clause.raw_pattern)
+                }
+            }
+            SearchFilterType::PinyinOnly => {
+                if clause.pattern.is_empty() {
+                    return true;
+                }
+                let initials = compute_pinyin_initials_ascii(&item.file_name);
+                initials.contains(&clause.pattern) || lower_name.contains(&clause.pattern)
+            }
+            SearchFilterType::NoPinyin => {
+                match_text_pattern(clause, &item.file_name, lower_name, self.case_sensitive)
+            }
+            SearchFilterType::Size => {
+                if item.is_directory {
+                    return false;
+                }
+                eval_numeric_comparison(item.file_size, clause.size_op, clause.size_bytes, clause.size_max_bytes)
+            }
+            SearchFilterType::DateModified => {
+                if !clause.has_valid_date_range || item.last_write_time == 0 {
+                    return false;
+                }
+                item.last_write_time >= clause.date_min_filetime
+                    && item.last_write_time <= clause.date_max_filetime
+            }
+            SearchFilterType::DateCreated => {
+                if !clause.has_valid_date_range || item.creation_time == 0 {
+                    return false;
+                }
+                item.creation_time >= clause.date_min_filetime
+                    && item.creation_time <= clause.date_max_filetime
+            }
+            SearchFilterType::Empty => {
+                if item.is_directory {
+                    is_directory_empty_on_disk(&item.full_path)
+                } else {
+                    item.file_size == 0
+                }
+            }
+            SearchFilterType::NameLength => {
+                let len = item.file_name.chars().count() as u64;
+                eval_numeric_comparison(len, clause.size_op, clause.size_bytes, clause.size_max_bytes)
+            }
+            SearchFilterType::PathDepth => {
+                let depth = compute_path_depth(&item.full_path);
+                eval_numeric_comparison(depth, clause.size_op, clause.size_bytes, clause.size_max_bytes)
+            }
+            SearchFilterType::Content => true,
+            SearchFilterType::None => {
+                let target_raw = if clause.match_full_path {
+                    item.full_path.as_str()
+                } else {
+                    item.file_name.as_str()
+                };
+                let target_lower = if clause.match_full_path {
+                    lower_path
+                } else {
+                    lower_name
+                };
+                if match_text_pattern(clause, target_raw, target_lower, self.case_sensitive) {
+                    return true;
+                }
+                if self.pinyin_enabled && !clause.match_full_path && clause.pattern.is_ascii() {
+                    let initials = compute_pinyin_initials_ascii(&item.file_name);
+                    if !initials.is_empty() && initials.contains(&clause.pattern) {
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// 计算名称匹配相关度等级（越小越靠前，0 = 精确文件名命中）。
+    pub fn calculate_rank(&self, file_name: &str) -> i32 {
+        if self.normalized_query.is_empty() {
+            return 100;
+        }
+        let lower = file_name.to_lowercase();
+        let q = self.normalized_query.trim();
+        if lower == q {
+            return 0;
+        }
+        let stem = match lower.rfind('.') {
+            Some(dot) if dot > 0 => &lower[..dot],
+            _ => lower.as_str(),
+        };
+        if stem == q {
+            return 1;
+        }
+        if lower.starts_with(q) {
+            return 2;
+        }
+        if lower.contains(q) {
+            return 3;
+        }
+        4
+    }
+}

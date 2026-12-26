@@ -1,0 +1,923 @@
+//! NTFS MFT (`FSCTL_ENUM_USN_DATA`) + USN 实时变更监听 (`FSCTL_READ_USN_JOURNAL`) +
+//! 非 NTFS/无权自动降级目录树遍历 (`FindFirstFileExW`) + 安全弹出 `<50ms` 句柄释放 + 外部文件夹卷。
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Mutex, RwLock};
+use std::time::Duration;
+
+use windows::Win32::Foundation::{ERROR_HANDLE_EOF, GetLastError, HANDLE};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FIND_FIRST_EX_LARGE_FETCH,
+    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, OPEN_EXISTING,
+    WIN32_FIND_DATAW,
+};
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Ioctl::{
+    FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, MFT_ENUM_DATA_V0,
+    READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0, USN_REASON_BASIC_INFO_CHANGE, USN_REASON_CLOSE,
+    USN_REASON_DATA_EXTEND, USN_REASON_DATA_OVERWRITE, USN_REASON_DATA_TRUNCATION,
+    USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE, USN_REASON_RENAME_NEW_NAME,
+    USN_REASON_RENAME_OLD_NAME, USN_RECORD_V2,
+};
+use windows::core::PCWSTR;
+
+use crate::index::sensitive_guard::should_skip_metadata_handle_touch;
+use crate::index::store::{FileIndexStore, FileRecordInit, ReadOnlyVolumeBaseline};
+use crate::index::volume_mount::{
+    VolumeDescriptor, is_drive_letter_root, make_external_folder_volume_key, normalize_folder_root,
+    to_upper_ascii_drive,
+};
+use crate::win_utils::{OwnedHandle, filetime_to_u64, monotonic_tick_ms, to_wide_null, utf16_to_string};
+
+/// 句柄自愈最大连续重试次数。
+pub const MAX_HANDLE_SELF_HEAL_ATTEMPTS: usize = 3;
+/// 冷态 USN 攒批队列上限（防内存无限增长）。
+pub const MAX_COLD_USN_BATCH_QUEUE: usize = 65_536;
+/// `FSCTL_ENUM_USN_DATA` / `FSCTL_READ_USN_JOURNAL` 每次系统调用缓冲大小（64 KiB）。
+pub const USN_IO_BUFFER_BYTES: usize = 64 * 1024;
+
+/// 卷扫描阶段枚举（与 C++ `MftParser::ScanPhase` 兼容）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VolumeScanPhase {
+    Idle = 0,
+    LoadingSnapshot = 1,
+    EnumeratingMft = 2,
+    FallbackWalking = 3,
+    CatchingUpUsn = 4,
+    Ready = 5,
+    Error = 6,
+}
+
+impl VolumeScanPhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::LoadingSnapshot => "loading_snapshot",
+            Self::EnumeratingMft => "enumerating_mft",
+            Self::FallbackWalking => "fallback_walking",
+            Self::CatchingUpUsn => "catching_up_usn",
+            Self::Ready => "ready",
+            Self::Error => "error",
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::LoadingSnapshot,
+            2 => Self::EnumeratingMft,
+            3 => Self::FallbackWalking,
+            4 => Self::CatchingUpUsn,
+            5 => Self::Ready,
+            6 => Self::Error,
+            _ => Self::Idle,
+        }
+    }
+}
+
+/// 外部文件夹 / 映射网络盘 / UNC 卷描述符。
+#[derive(Debug, Clone, Default)]
+pub struct ExternalFolderDescriptor {
+    pub folder_id: String,
+    pub root_path: String,
+    pub display_label: String,
+    pub remote_unc: String,
+    pub is_network_drive: bool,
+    pub online: bool,
+    pub last_sync_epoch_sec: u64,
+}
+
+/// 暂存的冷态 USN 增量变更事件。
+#[derive(Debug, Clone)]
+pub enum PendingUsnEvent {
+    Upsert(FileRecordInit),
+    Delete(u64),
+}
+
+/// 单卷索引运行时实例（支持本地 NTFS MFT/USN、降级目录树、无盘符挂载卷、外部文件夹卷）。
+pub struct VolumeIndex {
+    pub desc: VolumeDescriptor,
+    pub is_external_folder: bool,
+    external_meta: RwLock<ExternalFolderRuntime>,
+    store: RwLock<FileIndexStore>,
+    volume_handle: Mutex<Option<OwnedHandle>>,
+    cold_usn_queue: Mutex<VecDeque<PendingUsnEvent>>,
+
+    usn_journal_id: AtomicU64,
+    current_usn: AtomicU64,
+    index_generation: AtomicU64,
+    scanned_records: AtomicU64,
+    estimated_records: AtomicU64,
+    scan_start_tick_ms: AtomicU64,
+    scan_phase: AtomicU8,
+    ready_for_query: AtomicBool,
+    fallback_directory_walk: AtomicBool,
+    cold_usn_batching: AtomicBool,
+    volume_removed: AtomicBool,
+    stop_listening: AtomicBool,
+    is_rotational_disk: AtomicBool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ExternalFolderRuntime {
+    folder_id: String,
+    remote_unc: String,
+    is_network_drive: bool,
+    online: bool,
+    phase: String,
+    last_sync_epoch_sec: u64,
+    last_error: String,
+}
+
+impl VolumeIndex {
+    /// 创建本地物理/目录挂载卷实例。
+    pub fn new_local(desc: VolumeDescriptor) -> Self {
+        let store = FileIndexStore::new(desc.drive_letter, desc.mount_root.clone());
+        Self {
+            desc,
+            is_external_folder: false,
+            external_meta: RwLock::new(ExternalFolderRuntime::default()),
+            store: RwLock::new(store),
+            volume_handle: Mutex::new(None),
+            cold_usn_queue: Mutex::new(VecDeque::new()),
+            usn_journal_id: AtomicU64::new(0),
+            current_usn: AtomicU64::new(0),
+            index_generation: AtomicU64::new(1),
+            scanned_records: AtomicU64::new(0),
+            estimated_records: AtomicU64::new(0),
+            scan_start_tick_ms: AtomicU64::new(0),
+            scan_phase: AtomicU8::new(VolumeScanPhase::Idle as u8),
+            ready_for_query: AtomicBool::new(false),
+            fallback_directory_walk: AtomicBool::new(false),
+            cold_usn_batching: AtomicBool::new(false),
+            volume_removed: AtomicBool::new(false),
+            stop_listening: AtomicBool::new(false),
+            is_rotational_disk: AtomicBool::new(false),
+        }
+    }
+
+    /// 创建外部文件夹 / 网络盘 / UNC 索引卷实例。
+    pub fn new_external(ext: ExternalFolderDescriptor) -> Option<Self> {
+        let norm_root = normalize_folder_root(&ext.root_path)?;
+        let volume_key = make_external_folder_volume_key(&norm_root)?;
+        let drive_letter = if is_drive_letter_root(&norm_root) {
+            norm_root.chars().next().and_then(to_upper_ascii_drive)
+        } else {
+            None
+        };
+        let desc = VolumeDescriptor {
+            volume_guid: String::new(),
+            device_path: String::new(),
+            mount_root: norm_root.clone(),
+            drive_letter,
+            host_drive_letter: drive_letter,
+            volume_key,
+            guid_bytes: [0u8; 16],
+            has_guid_bytes: false,
+            drive_type: if ext.is_network_drive { 4 } else { 3 },
+            file_system: "ExternalFolder".to_string(),
+            volume_label: ext.display_label.clone(),
+            volume_serial: 0,
+            total_bytes: 0,
+            free_bytes: 0,
+        };
+        let store = FileIndexStore::new(drive_letter, norm_root);
+        Some(Self {
+            desc,
+            is_external_folder: true,
+            external_meta: RwLock::new(ExternalFolderRuntime {
+                folder_id: ext.folder_id,
+                remote_unc: ext.remote_unc,
+                is_network_drive: ext.is_network_drive,
+                online: ext.online,
+                phase: "ready".to_string(),
+                last_sync_epoch_sec: ext.last_sync_epoch_sec,
+                last_error: String::new(),
+            }),
+            store: RwLock::new(store),
+            volume_handle: Mutex::new(None),
+            cold_usn_queue: Mutex::new(VecDeque::new()),
+            usn_journal_id: AtomicU64::new(0),
+            current_usn: AtomicU64::new(0),
+            index_generation: AtomicU64::new(1),
+            scanned_records: AtomicU64::new(0),
+            estimated_records: AtomicU64::new(0),
+            scan_start_tick_ms: AtomicU64::new(0),
+            scan_phase: AtomicU8::new(VolumeScanPhase::Ready as u8),
+            ready_for_query: AtomicBool::new(true),
+            fallback_directory_walk: AtomicBool::new(true),
+            cold_usn_batching: AtomicBool::new(false),
+            volume_removed: AtomicBool::new(false),
+            stop_listening: AtomicBool::new(false),
+            is_rotational_disk: AtomicBool::new(false),
+        })
+    }
+
+    pub fn with_store_read<R>(&self, f: impl FnOnce(&FileIndexStore) -> R) -> R {
+        let guard = self.store.read().unwrap_or_else(|e| e.into_inner());
+        f(&guard)
+    }
+
+    pub fn with_store_write<R>(&self, f: impl FnOnce(&mut FileIndexStore) -> R) -> R {
+        let mut guard = self.store.write().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard)
+    }
+
+    pub fn file_count(&self) -> usize {
+        self.with_store_read(FileIndexStore::live_count)
+    }
+
+    pub fn slot_count(&self) -> usize {
+        self.with_store_read(FileIndexStore::slot_count)
+    }
+
+    pub fn is_ready_for_query(&self) -> bool {
+        self.ready_for_query.load(Ordering::Acquire)
+    }
+
+    pub fn set_ready_for_query(&self, ready: bool) {
+        self.ready_for_query.store(ready, Ordering::Release);
+        if ready {
+            self.scan_phase.store(VolumeScanPhase::Ready as u8, Ordering::Release);
+        }
+    }
+
+    pub fn scan_phase(&self) -> VolumeScanPhase {
+        VolumeScanPhase::from_u8(self.scan_phase.load(Ordering::Acquire))
+    }
+
+    pub fn is_fallback_directory_walk(&self) -> bool {
+        self.fallback_directory_walk.load(Ordering::Acquire)
+    }
+
+    pub fn is_rotational_disk(&self) -> bool {
+        self.is_rotational_disk.load(Ordering::Acquire)
+    }
+
+    pub fn set_rotational_disk(&self, rotational: bool) {
+        self.is_rotational_disk.store(rotational, Ordering::Release);
+    }
+
+    pub fn index_generation(&self) -> u64 {
+        self.index_generation.load(Ordering::Acquire)
+    }
+
+    pub fn bump_generation(&self) {
+        self.index_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn current_usn(&self) -> u64 {
+        self.current_usn.load(Ordering::Acquire)
+    }
+
+    pub fn usn_journal_id(&self) -> u64 {
+        self.usn_journal_id.load(Ordering::Acquire)
+    }
+
+    pub fn scanned_records(&self) -> u64 {
+        self.scanned_records.load(Ordering::Acquire)
+    }
+
+    pub fn estimated_records(&self) -> u64 {
+        self.estimated_records.load(Ordering::Acquire)
+    }
+
+    pub fn scan_start_tick_ms(&self) -> u64 {
+        self.scan_start_tick_ms.load(Ordering::Acquire)
+    }
+
+    pub fn is_volume_removed(&self) -> bool {
+        self.volume_removed.load(Ordering::Acquire)
+    }
+
+    pub fn set_cold_usn_batching(&self, enabled: bool) {
+        self.cold_usn_batching.store(enabled, Ordering::Release);
+    }
+
+    pub fn pending_usn_change_count(&self) -> usize {
+        self.cold_usn_queue.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// 挂载只读 EASYDB03 基线并继承其 USN 游标。
+    pub fn attach_snapshot_baseline(&self, baseline: std::sync::Arc<ReadOnlyVolumeBaseline>) {
+        self.current_usn.store(baseline.last_usn, Ordering::Release);
+        self.usn_journal_id.store(baseline.usn_journal_id, Ordering::Release);
+        let live = baseline.records.iter().filter(|r| !r.is_deleted()).count() as u64;
+        self.with_store_write(|s| s.attach_baseline(baseline));
+        self.scanned_records.store(live, Ordering::Release);
+        self.bump_generation();
+        self.set_ready_for_query(true);
+    }
+
+    /// 尝试打开底层 NTFS 卷设备句柄（支持 3 次退避自愈）。
+    pub fn open_volume_handle_with_heal(&self) -> bool {
+        if self.is_external_folder || self.desc.device_path.is_empty() {
+            return false;
+        }
+        let wide = to_wide_null(&self.desc.device_path);
+        for attempt in 0..MAX_HANDLE_SELF_HEAL_ATTEMPTS {
+            // SAFETY: wide 为合法设备路径（\\?\Volume{...} 或 \\.\X:）。
+            let res = unsafe {
+                CreateFileW(
+                    PCWSTR(wide.as_ptr()),
+                    FILE_GENERIC_READ.0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS,
+                    None,
+                )
+            };
+            if let Ok(h) = res
+                && let Some(owned) = OwnedHandle::new(h)
+            {
+                *self.volume_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(owned);
+                self.volume_removed.store(false, Ordering::Release);
+                return true;
+            }
+            if attempt + 1 < MAX_HANDLE_SELF_HEAL_ATTEMPTS {
+                std::thread::sleep(Duration::from_millis(15 * (attempt as u64 + 1)));
+            }
+        }
+        false
+    }
+
+    /// 收到 `DBT_DEVICEQUERYREMOVE` 时 `<50ms` 内立即释放卷设备句柄，零死锁放行安全弹出。
+    pub fn release_volume_handle_for_removal(&self) -> bool {
+        self.volume_removed.store(true, Ordering::Release);
+        self.stop_listening.store(true, Ordering::Release);
+        let mut guard = self.volume_handle.lock().unwrap_or_else(|e| e.into_inner());
+        guard.take().is_some()
+    }
+
+    /// 收到 `DBT_DEVICEQUERYREMOVEFAILED` 时重新打开卷句柄恢复监听。
+    pub fn reopen_volume_handle_and_resume(&self) -> bool {
+        self.stop_listening.store(false, Ordering::Release);
+        self.open_volume_handle_with_heal()
+    }
+
+    pub fn stop_listening(&self) {
+        self.stop_listening.store(true, Ordering::Release);
+    }
+
+    /// 执行全卷枚举：优先 NTFS MFT `FSCTL_ENUM_USN_DATA`，无权限或非 NTFS 自动无缝降级至 `FindFirstFileExW`。
+    pub fn enumerate_files(&self) -> usize {
+        self.scan_start_tick_ms.store(monotonic_tick_ms(), Ordering::Release);
+        if self.is_external_folder {
+            self.set_ready_for_query(true);
+            return self.file_count();
+        }
+
+        if self.open_volume_handle_with_heal() && self.enumerate_ntfs_mft() {
+            self.fallback_directory_walk.store(false, Ordering::Release);
+            self.set_ready_for_query(true);
+            return self.file_count();
+        }
+
+        // 自动降级目录遍历（兼容非管理员便携模式、FAT32/exFAT/ReFS 或隔离测试目录）
+        self.fallback_directory_walk.store(true, Ordering::Release);
+        self.scan_phase.store(VolumeScanPhase::FallbackWalking as u8, Ordering::Release);
+        let root_path = Path::new(&self.desc.mount_root).to_path_buf();
+        let count = self.enumerate_directory_walk(&root_path);
+        self.set_ready_for_query(true);
+        count
+    }
+
+    fn enumerate_ntfs_mft(&self) -> bool {
+        self.scan_phase.store(VolumeScanPhase::EnumeratingMft as u8, Ordering::Release);
+        let handle_raw: HANDLE = {
+            let guard = self.volume_handle.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(h) => h.raw(),
+                None => return false,
+            }
+        };
+
+        let mut journal = USN_JOURNAL_DATA_V0::default();
+        let mut returned: u32 = 0;
+        // SAFETY: journal 为有效可写缓冲，FSCTL_QUERY_USN_JOURNAL 为只读查询。
+        let q_ok = unsafe {
+            DeviceIoControl(
+                handle_raw,
+                FSCTL_QUERY_USN_JOURNAL,
+                None,
+                0,
+                Some((&mut journal as *mut USN_JOURNAL_DATA_V0).cast()),
+                std::mem::size_of::<USN_JOURNAL_DATA_V0>() as u32,
+                Some(&mut returned),
+                None,
+            )
+        };
+        if q_ok.is_err() {
+            return false;
+        }
+
+        self.usn_journal_id.store(journal.UsnJournalID, Ordering::Release);
+        let mut enum_data = MFT_ENUM_DATA_V0 {
+            StartFileReferenceNumber: 0,
+            LowUsn: 0,
+            HighUsn: journal.NextUsn,
+        };
+        let mut buf = vec![0u8; USN_IO_BUFFER_BYTES];
+        let mut batch_records: Vec<FileRecordInit> = Vec::with_capacity(4096);
+
+        loop {
+            if self.stop_listening.load(Ordering::Acquire) || self.volume_removed.load(Ordering::Acquire) {
+                break;
+            }
+            let mut bytes_ret: u32 = 0;
+            // SAFETY: enum_data 与 buf 均满足 Win32 内存布局与长度约束。
+            let ok = unsafe {
+                DeviceIoControl(
+                    handle_raw,
+                    FSCTL_ENUM_USN_DATA,
+                    Some((&enum_data as *const MFT_ENUM_DATA_V0).cast()),
+                    std::mem::size_of::<MFT_ENUM_DATA_V0>() as u32,
+                    Some(buf.as_mut_ptr().cast()),
+                    buf.len() as u32,
+                    Some(&mut bytes_ret),
+                    None,
+                )
+            };
+            if ok.is_err() {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_HANDLE_EOF {
+                    break;
+                }
+                return false;
+            }
+            if (bytes_ret as usize) <= 8 {
+                break;
+            }
+
+            let next_frn = u64::from_le_bytes(buf[0..8].try_into().unwrap());
+            let mut offset = 8usize;
+            while offset + std::mem::size_of::<USN_RECORD_V2>() <= bytes_ret as usize {
+                // SAFETY: 逐字段读取未对齐安全（或通过 read_unaligned），兼容 x64 与 ARM64。
+                let rec = unsafe {
+                    core::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<USN_RECORD_V2>())
+                };
+                if rec.RecordLength == 0 || offset + (rec.RecordLength as usize) > bytes_ret as usize {
+                    break;
+                }
+                if rec.MajorVersion == 2 {
+                    let name_start = offset + (rec.FileNameOffset as usize);
+                    let name_bytes = rec.FileNameLength as usize;
+                    if name_start + name_bytes <= offset + (rec.RecordLength as usize)
+                        && name_bytes.is_multiple_of(2)
+                    {
+                        let mut units = Vec::with_capacity(name_bytes / 2);
+                        for k in 0..(name_bytes / 2) {
+                            let p = name_start + k * 2;
+                            units.push(u16::from_le_bytes([buf[p], buf[p + 1]]));
+                        }
+                        let file_name = String::from_utf16_lossy(&units);
+                        if !file_name.is_empty() && !file_name.starts_with('$') {
+                            let is_dir = (rec.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+                            batch_records.push(FileRecordInit {
+                                frn: rec.FileReferenceNumber,
+                                parent_frn: rec.ParentFileReferenceNumber,
+                                file_name,
+                                is_directory: is_dir,
+                                file_attributes: rec.FileAttributes,
+                                file_size: 0,
+                                creation_time: 0,
+                                last_write_time: 0,
+                            });
+                        }
+                    }
+                }
+                offset += rec.RecordLength as usize;
+            }
+
+            if batch_records.len() >= 8192 {
+                let n = batch_records.len() as u64;
+                self.with_store_write(|store| {
+                    for rec in batch_records.drain(..) {
+                        store.upsert(&rec, false, true);
+                    }
+                });
+                self.scanned_records.fetch_add(n, Ordering::Relaxed);
+            }
+            enum_data.StartFileReferenceNumber = next_frn;
+        }
+
+        if !batch_records.is_empty() {
+            let n = batch_records.len() as u64;
+            self.with_store_write(|store| {
+                for rec in batch_records.drain(..) {
+                    store.upsert(&rec, false, true);
+                }
+            });
+            self.scanned_records.fetch_add(n, Ordering::Relaxed);
+        }
+
+        self.with_store_write(FileIndexStore::recompute_hierarchy_metadata);
+        self.current_usn.store(journal.NextUsn.max(0) as u64, Ordering::Release);
+        self.bump_generation();
+        true
+    }
+
+    /// 降级目录树遍历（跳过全部重解析点防环 + 跳过 `SensitivePathGuard` 敏感目录）。
+    pub fn enumerate_directory_walk(&self, root_dir: &Path) -> usize {
+        if !root_dir.exists() {
+            return 0;
+        }
+        let mut stack: Vec<(String, u64)> = vec![(root_dir.to_string_lossy().into_owned(), 5)];
+        let mut next_synthetic_frn: u64 = 100;
+        let mut collected = Vec::with_capacity(1024);
+
+        while let Some((dir_path, parent_frn)) = stack.pop() {
+            if self.stop_listening.load(Ordering::Acquire) {
+                break;
+            }
+            if should_skip_metadata_handle_touch("", &dir_path) {
+                continue;
+            }
+            let pattern = if dir_path.ends_with('\\') {
+                format!("{dir_path}*")
+            } else {
+                format!("{dir_path}\\*")
+            };
+            let wide_pat = to_wide_null(&pattern);
+            let mut fd = WIN32_FIND_DATAW::default();
+            // SAFETY: wide_pat 以 NUL 结尾，FindFirstFileExW 句柄在循环结束由 FindClose 释放。
+            let Ok(h_find) = (unsafe {
+                FindFirstFileExW(
+                    PCWSTR(wide_pat.as_ptr()),
+                    FindExInfoBasic,
+                    (&mut fd as *mut WIN32_FIND_DATAW).cast(),
+                    FindExSearchNameMatch,
+                    None,
+                    FIND_FIRST_EX_LARGE_FETCH,
+                )
+            }) else {
+                continue;
+            };
+
+            loop {
+                let name = utf16_to_string(&fd.cFileName);
+                if name != "." && name != ".." && !name.is_empty() {
+                    let full_child = if dir_path.ends_with('\\') {
+                        format!("{dir_path}{name}")
+                    } else {
+                        format!("{dir_path}\\{name}")
+                    };
+                    let attrs = fd.dwFileAttributes;
+                    let is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+                    let is_reparse = (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0;
+                    if !should_skip_metadata_handle_touch(&name, &full_child) {
+                        let frn = next_synthetic_frn;
+                        next_synthetic_frn += 1;
+                        let size = if is_dir {
+                            0
+                        } else {
+                            ((fd.nFileSizeHigh as u64) << 32) | (fd.nFileSizeLow as u64)
+                        };
+                        collected.push(FileRecordInit {
+                            frn,
+                            parent_frn,
+                            file_name: name,
+                            is_directory: is_dir,
+                            file_attributes: attrs,
+                            file_size: size,
+                            creation_time: filetime_to_u64(fd.ftCreationTime),
+                            last_write_time: filetime_to_u64(fd.ftLastWriteTime),
+                        });
+                        // 严格跳过重解析点（目录联接/符号链接），防止无限循环
+                        if is_dir && !is_reparse {
+                            stack.push((full_child, frn));
+                        }
+                    }
+                }
+                let next_ok = unsafe { FindNextFileW(h_find, &mut fd) };
+                if next_ok.is_err() {
+                    break;
+                }
+            }
+            unsafe {
+                let _ = FindClose(h_find);
+            }
+        }
+
+        let total = collected.len();
+        self.with_store_write(|store| {
+            store.clear();
+            for item in &collected {
+                store.upsert(item, true, true);
+            }
+            store.recompute_hierarchy_metadata();
+        });
+        self.scanned_records.store(total as u64, Ordering::Release);
+        self.bump_generation();
+        total
+    }
+
+    /// 执行一次非阻塞增量 USN Journal 追平 (`FSCTL_READ_USN_JOURNAL`)。
+    pub fn catch_up_usn_journal(&self) -> bool {
+        if self.is_external_folder || self.is_fallback_directory_walk() || self.is_volume_removed() {
+            return false;
+        }
+        let handle_raw = {
+            let guard = self.volume_handle.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(h) => h.raw(),
+                None => return false,
+            }
+        };
+        let journal_id = self.usn_journal_id.load(Ordering::Acquire);
+        if journal_id == 0 {
+            return false;
+        }
+
+        let mut start_usn = self.current_usn.load(Ordering::Acquire) as i64;
+        let reason_mask = USN_REASON_FILE_CREATE
+            | USN_REASON_FILE_DELETE
+            | USN_REASON_RENAME_OLD_NAME
+            | USN_REASON_RENAME_NEW_NAME
+            | USN_REASON_DATA_EXTEND
+            | USN_REASON_DATA_OVERWRITE
+            | USN_REASON_DATA_TRUNCATION
+            | USN_REASON_BASIC_INFO_CHANGE
+            | USN_REASON_CLOSE;
+
+        let mut buf = vec![0u8; USN_IO_BUFFER_BYTES];
+        let mut any_changed = false;
+
+        for _ in 0..64 {
+            let read_data = READ_USN_JOURNAL_DATA_V0 {
+                StartUsn: start_usn,
+                ReasonMask: reason_mask,
+                ReturnOnlyOnClose: 0,
+                Timeout: 0,
+                BytesToWaitFor: 0,
+                UsnJournalID: journal_id,
+            };
+            let mut bytes_ret: u32 = 0;
+            let ok = unsafe {
+                DeviceIoControl(
+                    handle_raw,
+                    FSCTL_READ_USN_JOURNAL,
+                    Some((&read_data as *const READ_USN_JOURNAL_DATA_V0).cast()),
+                    std::mem::size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
+                    Some(buf.as_mut_ptr().cast()),
+                    buf.len() as u32,
+                    Some(&mut bytes_ret),
+                    None,
+                )
+            };
+            if ok.is_err() || (bytes_ret as usize) <= 8 {
+                break;
+            }
+            let next_usn = i64::from_le_bytes(buf[0..8].try_into().unwrap());
+            let mut offset = 8usize;
+            while offset + std::mem::size_of::<USN_RECORD_V2>() <= bytes_ret as usize {
+                let rec = unsafe {
+                    core::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<USN_RECORD_V2>())
+                };
+                if rec.RecordLength == 0 || offset + (rec.RecordLength as usize) > bytes_ret as usize {
+                    break;
+                }
+                if rec.MajorVersion == 2 {
+                    let name_start = offset + (rec.FileNameOffset as usize);
+                    let name_bytes = rec.FileNameLength as usize;
+                    if name_start + name_bytes <= offset + (rec.RecordLength as usize)
+                        && name_bytes.is_multiple_of(2)
+                    {
+                        let mut units = Vec::with_capacity(name_bytes / 2);
+                        for k in 0..(name_bytes / 2) {
+                            let p = name_start + k * 2;
+                            units.push(u16::from_le_bytes([buf[p], buf[p + 1]]));
+                        }
+                        let file_name = String::from_utf16_lossy(&units);
+                        if !file_name.is_empty() {
+                            if (rec.Reason & USN_REASON_FILE_DELETE) != 0 {
+                                self.enqueue_or_apply_usn_event(PendingUsnEvent::Delete(
+                                    rec.FileReferenceNumber,
+                                ));
+                            } else {
+                                self.enqueue_or_apply_usn_event(PendingUsnEvent::Upsert(
+                                    FileRecordInit {
+                                        frn: rec.FileReferenceNumber,
+                                        parent_frn: rec.ParentFileReferenceNumber,
+                                        file_name,
+                                        is_directory: (rec.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0,
+                                        file_attributes: rec.FileAttributes,
+                                        file_size: 0,
+                                        creation_time: 0,
+                                        last_write_time: 0,
+                                    },
+                                ));
+                            }
+                            any_changed = true;
+                        }
+                    }
+                }
+                offset += rec.RecordLength as usize;
+            }
+            if next_usn <= start_usn {
+                break;
+            }
+            start_usn = next_usn;
+        }
+
+        if any_changed {
+            self.current_usn.store(start_usn.max(0) as u64, Ordering::Release);
+        }
+        any_changed
+    }
+
+    /// 冷态 USN 攒批入队或热态直写索引。
+    pub fn enqueue_or_apply_usn_event(&self, event: PendingUsnEvent) {
+        if self.cold_usn_batching.load(Ordering::Acquire) {
+            let mut q = self.cold_usn_queue.lock().unwrap_or_else(|e| e.into_inner());
+            if q.len() < MAX_COLD_USN_BATCH_QUEUE {
+                q.push_back(event);
+                return;
+            }
+        }
+        self.apply_usn_event_now(event);
+    }
+
+    fn apply_usn_event_now(&self, event: PendingUsnEvent) {
+        self.with_store_write(|store| match event {
+            PendingUsnEvent::Upsert(init) => store.upsert(&init, false, false),
+            PendingUsnEvent::Delete(frn) => {
+                store.erase(frn);
+            }
+        });
+        self.bump_generation();
+    }
+
+    /// 批量合并冷态暂存的 USN 事件。
+    pub fn flush_pending_usn_changes(&self) -> usize {
+        let drained: Vec<PendingUsnEvent> = {
+            let mut q = self.cold_usn_queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.drain(..).collect()
+        };
+        if drained.is_empty() {
+            return 0;
+        }
+        let count = drained.len();
+        self.with_store_write(|store| {
+            for ev in drained {
+                match ev {
+                    PendingUsnEvent::Upsert(init) => store.upsert(&init, false, true),
+                    PendingUsnEvent::Delete(frn) => {
+                        store.erase(frn);
+                    }
+                }
+            }
+            store.recompute_hierarchy_metadata();
+        });
+        self.bump_generation();
+        count
+    }
+
+    // ── 外部文件夹索引操作 ──────────────────────────────────────────────────────
+
+    pub fn replace_external_records(
+        &self,
+        records: Vec<FileRecordInit>,
+        online: bool,
+        last_sync_epoch_sec: u64,
+    ) -> bool {
+        if !self.is_external_folder {
+            return false;
+        }
+        let count = records.len();
+        self.with_store_write(|store| {
+            store.clear();
+            for rec in &records {
+                store.upsert(rec, true, true);
+            }
+            store.recompute_hierarchy_metadata();
+        });
+        {
+            let mut meta = self.external_meta.write().unwrap_or_else(|e| e.into_inner());
+            meta.online = online;
+            meta.last_sync_epoch_sec = last_sync_epoch_sec;
+            meta.phase = "ready".to_string();
+        }
+        self.scanned_records.store(count as u64, Ordering::Release);
+        self.set_ready_for_query(true);
+        self.bump_generation();
+        true
+    }
+
+    pub fn apply_external_delta(
+        &self,
+        deletes: &[u64],
+        upserts: &[FileRecordInit],
+        online: bool,
+        last_sync_epoch_sec: u64,
+    ) -> usize {
+        if !self.is_external_folder {
+            return 0;
+        }
+        let mut mutations = 0usize;
+        self.with_store_write(|store| {
+            for &frn in deletes {
+                if store.erase(frn) {
+                    mutations += 1;
+                }
+            }
+            for rec in upserts {
+                store.upsert(rec, true, false);
+                mutations += 1;
+            }
+        });
+        {
+            let mut meta = self.external_meta.write().unwrap_or_else(|e| e.into_inner());
+            meta.online = online;
+            if last_sync_epoch_sec > 0 {
+                meta.last_sync_epoch_sec = last_sync_epoch_sec;
+            }
+        }
+        if mutations > 0 {
+            self.bump_generation();
+        }
+        mutations
+    }
+
+    pub fn set_external_online_state(
+        &self,
+        online: bool,
+        last_sync_epoch_sec: u64,
+        phase: String,
+        scanned_count: u64,
+        last_error: String,
+    ) {
+        if !self.is_external_folder {
+            return;
+        }
+        let mut meta = self.external_meta.write().unwrap_or_else(|e| e.into_inner());
+        meta.online = online;
+        if last_sync_epoch_sec > 0 {
+            meta.last_sync_epoch_sec = last_sync_epoch_sec;
+        }
+        if !phase.is_empty() {
+            meta.phase = phase;
+        }
+        meta.last_error = last_error;
+        if scanned_count > 0 {
+            self.scanned_records.store(scanned_count, Ordering::Release);
+        }
+    }
+
+    pub fn external_folder_id(&self) -> String {
+        self.external_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .folder_id
+            .clone()
+    }
+
+    pub fn external_remote_unc(&self) -> String {
+        self.external_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .remote_unc
+            .clone()
+    }
+
+    pub fn is_external_network_drive(&self) -> bool {
+        self.external_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_network_drive
+    }
+
+    pub fn is_external_online(&self) -> bool {
+        self.external_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .online
+    }
+
+    pub fn external_phase(&self) -> String {
+        self.external_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .phase
+            .clone()
+    }
+
+    pub fn external_last_sync_epoch_sec(&self) -> u64 {
+        self.external_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_sync_epoch_sec
+    }
+
+    pub fn external_last_error(&self) -> String {
+        self.external_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_error
+            .clone()
+    }
+}

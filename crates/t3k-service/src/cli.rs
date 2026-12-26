@@ -1,0 +1,230 @@
+//! 命令行参数、环境变量与运行端点解析（纯函数可测 + 严格安全边界）。
+
+use std::path::PathBuf;
+
+use t3k_isolation::{RuntimeNamespace, is_valid_windows_sid};
+
+use crate::ipc::protocol::{
+    KERNEL_AUTH_PIPE_NAME, is_valid_pipe_token, make_token_pipe_name, make_user_sid_pipe_name,
+};
+
+/// 环境变量：覆盖用户/测试数据目录（非 LocalSystem 生效）。
+pub const ENV_TOOLS3000_DATA_ROOT: &str = "TOOLS3000_DATA_ROOT";
+/// 环境变量：仅限自动化测试隔离扫描单个指定盘符。
+pub const ENV_TOOLS3000_TEST_ONLY_DRIVE: &str = "TOOLS3000_TEST_ONLY_DRIVE";
+/// 进程外短命 COM IFilter Worker 标志（最高优先级拦截）。
+pub const CLI_FLAG_IFILTER_WORKER: &str = "--ifilter-worker";
+/// 交互调试控制台模式标志。
+pub const CLI_FLAG_DEBUG: &str = "--debug";
+/// 独立便携隔离模式标志（强校验 --pipe-token 与 --client-sid 且不抢占全局生产服务）。
+pub const CLI_FLAG_PORTABLE_ISOLATED: &str = "--portable-isolated";
+
+/// 原始解析后的命令行选项。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedCliArgs {
+    pub ifilter_worker: bool,
+    pub debug_console: bool,
+    pub portable_isolated: bool,
+    pub pipe_token: Option<String>,
+    pub has_pipe_token_arg: bool,
+    pub client_sid: Option<String>,
+    pub has_client_sid_arg: bool,
+    pub custom_db_dir: Option<PathBuf>,
+    pub test_only_drive: Option<char>,
+}
+
+/// 校验与端点裁决后的运行配置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceEndpointConfig {
+    pub primary_pipe_name: String,
+    pub primary_client_sid: Option<String>,
+    pub compat_pipe_name: Option<String>,
+    pub compat_client_sid: Option<String>,
+    pub use_kernel_service_sddl: bool,
+    pub isolated_portable_token: Option<String>,
+    pub custom_db_dir: Option<PathBuf>,
+    pub test_only_drive: Option<char>,
+    pub namespace: RuntimeNamespace,
+}
+
+/// 快速检查命令行中是否包含 `--ifilter-worker`（用于在初始化任何日志/锁前第一时间拦截）。
+pub fn is_ifilter_worker_invocation<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .skip(1)
+        .any(|a| a.as_ref() == CLI_FLAG_IFILTER_WORKER)
+}
+
+/// 解析命令行参数与环境变量（纯函数，支持单元测试无副作用注入）。
+pub fn parse_cli_args<I, S, F>(args: I, mut env_lookup: F) -> ParsedCliArgs
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+    F: FnMut(&str) -> Option<String>,
+{
+    let mut parsed = ParsedCliArgs::default();
+    for raw in args.into_iter().skip(1) {
+        let arg = raw.as_ref();
+        if arg == CLI_FLAG_IFILTER_WORKER {
+            parsed.ifilter_worker = true;
+        } else if arg == CLI_FLAG_DEBUG {
+            parsed.debug_console = true;
+        } else if arg == CLI_FLAG_PORTABLE_ISOLATED {
+            parsed.portable_isolated = true;
+        } else if let Some(val) = arg.strip_prefix("--pipe-token=") {
+            parsed.has_pipe_token_arg = true;
+            parsed.pipe_token = Some(val.to_string());
+        } else if let Some(val) = arg.strip_prefix("--client-sid=") {
+            parsed.has_client_sid_arg = true;
+            parsed.client_sid = Some(val.to_string());
+        } else if let Some(val) = arg.strip_prefix("--db-dir=") {
+            let unquoted = strip_matching_quotes(val);
+            if !unquoted.is_empty() {
+                parsed.custom_db_dir = Some(PathBuf::from(unquoted));
+            }
+        }
+    }
+
+    if let Some(drive_env) = env_lookup(ENV_TOOLS3000_TEST_ONLY_DRIVE) {
+        let trimmed = drive_env.trim();
+        if let Some(ch) = trimmed.chars().next()
+            && ch.is_ascii_alphabetic()
+        {
+            parsed.test_only_drive = Some(ch.to_ascii_uppercase());
+        }
+    }
+    parsed
+}
+
+fn strip_matching_quotes(mut s: &str) -> &str {
+    while s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        s = &s[1..s.len() - 1];
+    }
+    s
+}
+
+/// 根据命令行、进程身份与隔离命名空间裁决最终命名管道端点与单实例配置。
+///
+/// 关键保护铁律：
+/// 1. `--pipe-token` 或 `--client-sid` 传参畸形时立即 Fail-Closed 拒绝启动；
+/// 2. `--portable-isolated` 强制同时要求合法 `--pipe-token` 与 `--client-sid`，绝不绑定全局端点；
+/// 3. `LocalSystem` 忽略 `--db-dir`，默认发布内核鉴权管道 `Tools3000SearchPipe_KernelAuth`；
+/// 4. 非 `prod-namespace` 沙箱且显式配置 `TOOLS3000_RUNTIME_NS` 时，自动给非隔离端点加命名空间前缀隔离。
+pub fn resolve_endpoint_config(
+    parsed: &ParsedCliArgs,
+    is_local_system: bool,
+    process_user_sid: Option<&str>,
+    namespace: RuntimeNamespace,
+    custom_runtime_ns_active: bool,
+) -> Result<ServiceEndpointConfig, String> {
+    let token_pipe = parsed
+        .pipe_token
+        .as_deref()
+        .filter(|t| is_valid_pipe_token(t))
+        .and_then(make_token_pipe_name);
+
+    let sid_valid = parsed
+        .client_sid
+        .as_deref()
+        .is_some_and(is_valid_windows_sid);
+
+    if (parsed.has_client_sid_arg && !sid_valid) || (parsed.has_pipe_token_arg && token_pipe.is_none()) {
+        return Err("malformed per-user IPC endpoint arguments (--pipe-token / --client-sid)".to_string());
+    }
+
+    // LocalSystem 强制忽略 --db-dir，防止提权路径劫持
+    let effective_db_dir = if is_local_system {
+        None
+    } else {
+        parsed.custom_db_dir.clone()
+    };
+
+    if parsed.portable_isolated {
+        let (Some(pipe_name), Some(sid), Some(tok)) = (
+            token_pipe,
+            parsed.client_sid.as_ref().filter(|s| is_valid_windows_sid(s)),
+            parsed.pipe_token.as_ref().filter(|t| is_valid_pipe_token(t)),
+        ) else {
+            return Err("isolated portable service requires valid --pipe-token and --client-sid".to_string());
+        };
+        return Ok(ServiceEndpointConfig {
+            primary_pipe_name: pipe_name,
+            primary_client_sid: Some(sid.clone()),
+            compat_pipe_name: None,
+            compat_client_sid: None,
+            use_kernel_service_sddl: false,
+            isolated_portable_token: Some(tok.clone()),
+            custom_db_dir: effective_db_dir,
+            test_only_drive: parsed.test_only_drive,
+            namespace,
+        });
+    }
+
+    let apply_ns_prefix = |pipe: String| -> String {
+        if custom_runtime_ns_active
+            && namespace.prefix != t3k_isolation::constants::PROD_NAMESPACE_PREFIX
+            && let Some(rest) = pipe.strip_prefix(r"\\.\pipe\")
+        {
+            return format!(r"\\.\pipe\{}_{rest}", namespace.prefix);
+        }
+        pipe
+    };
+
+    if is_local_system {
+        let compat_pipe = if sid_valid { token_pipe.map(apply_ns_prefix) } else { None };
+        let compat_sid = if compat_pipe.is_some() {
+            parsed.client_sid.clone()
+        } else {
+            None
+        };
+        return Ok(ServiceEndpointConfig {
+            primary_pipe_name: apply_ns_prefix(KERNEL_AUTH_PIPE_NAME.to_string()),
+            primary_client_sid: None,
+            compat_pipe_name: compat_pipe,
+            compat_client_sid: compat_sid,
+            use_kernel_service_sddl: true,
+            isolated_portable_token: None,
+            custom_db_dir: None,
+            test_only_drive: parsed.test_only_drive,
+            namespace,
+        });
+    }
+
+    let effective_sid = if sid_valid {
+        parsed.client_sid.clone()
+    } else {
+        process_user_sid
+            .filter(|s| is_valid_windows_sid(s))
+            .map(ToOwned::to_owned)
+    };
+    let Some(sid) = effective_sid else {
+        return Err("unable to resolve valid user SID for standalone endpoint".to_string());
+    };
+    let Some(sid_pipe) = make_user_sid_pipe_name(&sid) else {
+        return Err("failed to derive per-user SID pipe name".to_string());
+    };
+    let primary_pipe = apply_ns_prefix(sid_pipe);
+    let compat_pipe = token_pipe
+        .map(apply_ns_prefix)
+        .filter(|p| p != &primary_pipe);
+    let compat_sid = if compat_pipe.is_some() {
+        Some(sid.clone())
+    } else {
+        None
+    };
+
+    Ok(ServiceEndpointConfig {
+        primary_pipe_name: primary_pipe,
+        primary_client_sid: Some(sid),
+        compat_pipe_name: compat_pipe,
+        compat_client_sid: compat_sid,
+        use_kernel_service_sddl: false,
+        isolated_portable_token: None,
+        custom_db_dir: effective_db_dir,
+        test_only_drive: parsed.test_only_drive,
+        namespace,
+    })
+}

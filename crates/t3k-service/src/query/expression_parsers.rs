@@ -1,0 +1,1088 @@
+//! 搜索表达式底层分词、子句解析（大小/数值/日期/22 过滤器/7 宏/正则）、通配符与拼音首字母原语。
+
+use std::sync::Arc;
+
+use tools3000_content_rs::matcher::{LinearUtf16Regex, RegexCompileStatus};
+use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows::Win32::Storage::FileSystem::LocalFileTimeToFileTime;
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
+
+use crate::index::exclude_store::wildcard_match_lower;
+use crate::ipc::protocol::MAX_REGEX_CHARACTERS;
+use crate::query::expression::{
+    CATEGORY_MACROS, CategoryMacroSpec, SearchClause, SearchDuplicateMode, SearchFilterType,
+    SearchParseOptions, SizeOp,
+};
+use crate::win_utils::{ONE_DAY_FILETIME, filetime_to_u64, fold_path_char_lower};
+
+#[derive(Debug, Clone)]
+pub(crate) struct RawToken {
+    pub text: String,
+    pub quoted_literal: bool,
+}
+
+pub(crate) fn match_text_pattern(
+    clause: &SearchClause,
+    raw_target: &str,
+    lower_target: &str,
+    case_sensitive: bool,
+) -> bool {
+    if clause.has_wildcard {
+        if case_sensitive {
+            wildcard_match_case_sensitive(raw_target, &clause.raw_pattern)
+        } else {
+            wildcard_match_lower(lower_target, &clause.pattern)
+        }
+    } else if case_sensitive {
+        raw_target.contains(&clause.raw_pattern)
+    } else {
+        lower_target.contains(&clause.pattern)
+    }
+}
+
+pub(crate) fn wildcard_match_case_sensitive(text: &str, pat: &str) -> bool {
+    let t: Vec<char> = text.chars().collect();
+    let p: Vec<char> = pat.chars().collect();
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut match_ti = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            match_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            match_ti += 1;
+            ti = match_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+pub(crate) fn match_whole_word(name: &str, needle: &str, case_sensitive: bool) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let hay: Vec<char> = if case_sensitive {
+        name.chars().collect()
+    } else {
+        name.to_lowercase().chars().collect()
+    };
+    let ndl: Vec<char> = if case_sensitive {
+        needle.chars().collect()
+    } else {
+        needle.to_lowercase().chars().collect()
+    };
+    if ndl.len() > hay.len() {
+        return false;
+    }
+    let is_word = |c: char| c.is_ascii_alphanumeric();
+    for start in 0..=(hay.len() - ndl.len()) {
+        let left_ok = start == 0 || !is_word(hay[start - 1]);
+        let end = start + ndl.len();
+        let right_ok = end == hay.len() || !is_word(hay[end]);
+        if left_ok && right_ok && hay[start..end] == ndl[..] {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn match_ends_with(
+    raw_name: &str,
+    lower_name: &str,
+    clause: &SearchClause,
+    case_sensitive: bool,
+) -> bool {
+    if clause.pattern.is_empty() {
+        return false;
+    }
+    if case_sensitive {
+        if raw_name.ends_with(&clause.raw_pattern) {
+            return true;
+        }
+        if let Some(dot) = raw_name.rfind('.')
+            && dot > 0
+            && raw_name[..dot].ends_with(&clause.raw_pattern)
+        {
+            return true;
+        }
+        false
+    } else {
+        if lower_name.ends_with(&clause.pattern) {
+            return true;
+        }
+        if let Some(dot) = lower_name.rfind('.')
+            && dot > 0
+            && lower_name[..dot].ends_with(&clause.pattern)
+        {
+            return true;
+        }
+        false
+    }
+}
+
+pub(crate) fn is_directory_empty_on_disk(dir_path: &str) -> bool {
+    std::fs::read_dir(dir_path)
+        .map(|mut rd| rd.next().is_none())
+        .unwrap_or(false)
+}
+
+pub fn compute_path_depth(full_path: &str) -> u64 {
+    let bytes = full_path.as_bytes();
+    let mut depth = 0u64;
+    for (i, &b) in bytes.iter().enumerate() {
+        if (b == b'\\' || b == b'/') && i + 1 < bytes.len() {
+            depth += 1;
+        }
+    }
+    depth
+}
+
+pub(crate) fn normalize_query_text(raw: &str) -> String {
+    raw.trim().to_lowercase()
+}
+
+pub(crate) fn normalize_path_slashes_lower(raw: &str) -> String {
+    raw.chars().map(fold_path_char_lower).collect()
+}
+
+/// 将全角操作符冒号 `：`（U+FF1A）归一化为 ASCII `:`。
+pub fn normalize_fullwidth_colon(token: &str) -> String {
+    if !token.contains('\u{FF1A}') {
+        return token.to_string();
+    }
+    token.replace('\u{FF1A}', ":")
+}
+
+pub(crate) fn strip_duplicate_directive(token: &str) -> Option<(SearchDuplicateMode, &str)> {
+    const SIZE_ALIASES: &[&str] = &["sizedupe:", "size-dupe:", "同大小:"];
+    for alias in SIZE_ALIASES {
+        if let Some(rest) = strip_prefix_ignore_ascii_case(token, alias) {
+            return Some((SearchDuplicateMode::FileSize, rest));
+        }
+    }
+    const NAME_ALIASES: &[&str] = &["dupe:", "namedupe:", "name-dupe:", "重复:"];
+    for alias in NAME_ALIASES {
+        if let Some(rest) = strip_prefix_ignore_ascii_case(token, alias) {
+            return Some((SearchDuplicateMode::FileName, rest));
+        }
+    }
+    None
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() < prefix.len() || !s.is_char_boundary(prefix.len()) {
+        return None;
+    }
+    let head = &s[..prefix.len()];
+    if head.eq_ignore_ascii_case(prefix) {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn match_category_macro(token: &str) -> Option<&'static CategoryMacroSpec> {
+    for spec in CATEGORY_MACROS {
+        for alias in spec.aliases {
+            if strip_prefix_ignore_ascii_case(token, alias).is_some() {
+                return Some(spec);
+            }
+        }
+    }
+    None
+}
+
+/// 展开 Everything 风格 `<...>` 括号分组与前缀分配（保留 `size:<10mb` / `dm:<2026` 等比较运算符）。
+pub(crate) fn expand_angle_groups(input: &str) -> String {
+    if !input.contains('<') {
+        return input.to_string();
+    }
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '<' {
+            let prev_is_colon = i > 0 && matches!(chars[i - 1], ':' | '\u{FF1A}');
+            if !prev_is_colon
+                && let Some(close) = find_matching_angle(&chars, i)
+            {
+                let inner: String = chars[i + 1..close].iter().collect();
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+                out.push_str(&inner);
+                out.push(' ');
+                i = close + 1;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+fn find_matching_angle(chars: &[char], open: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut in_quotes = false;
+    for (idx, &ch) in chars.iter().enumerate().skip(open + 1) {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if in_quotes {
+            continue;
+        }
+        if ch == '<' {
+            depth += 1;
+        } else if ch == '>' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn tokenize_raw_query(input: &str) -> Vec<RawToken> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        if chars[i] == '|' {
+            out.push(RawToken {
+                text: "|".to_string(),
+                quoted_literal: false,
+            });
+            i += 1;
+            continue;
+        }
+        if chars[i] == '"' {
+            i += 1;
+            let start = i;
+            while i < chars.len() && chars[i] != '"' {
+                i += 1;
+            }
+            let text: String = chars[start..i].iter().collect();
+            if i < chars.len() {
+                i += 1;
+            }
+            if !text.is_empty() {
+                out.push(RawToken {
+                    text,
+                    quoted_literal: true,
+                });
+            }
+            continue;
+        }
+        let mut buf = String::new();
+        let mut in_quotes = false;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '"' {
+                in_quotes = !in_quotes;
+                buf.push(c);
+                i += 1;
+                continue;
+            }
+            if !in_quotes && (c.is_whitespace() || c == '|') {
+                break;
+            }
+            buf.push(c);
+            i += 1;
+        }
+        if !buf.is_empty() {
+            out.push(RawToken {
+                text: buf,
+                quoted_literal: false,
+            });
+        }
+    }
+    out
+}
+
+fn strip_outer_quotes(s: &str) -> &str {
+    let trimmed = s.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+}
+
+pub(crate) fn split_content_terms(raw: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        if chars[i] == '"' {
+            i += 1;
+            let start = i;
+            while i < chars.len() && chars[i] != '"' {
+                i += 1;
+            }
+            let phrase: String = chars[start..i].iter().collect();
+            if !phrase.is_empty() {
+                terms.push(phrase);
+            }
+            if i < chars.len() {
+                i += 1;
+            }
+        } else {
+            let start = i;
+            while i < chars.len() && !chars[i].is_whitespace() {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if !word.is_empty() {
+                terms.push(word);
+            }
+        }
+    }
+    terms
+}
+
+pub(crate) fn parse_single_token(raw_tok: &RawToken, options: SearchParseOptions) -> SearchClause {
+    let mut clause = SearchClause::default();
+    if raw_tok.text.is_empty() {
+        return clause;
+    }
+
+    if raw_tok.quoted_literal {
+        let norm_sep = raw_tok.text.replace('/', "\\");
+        if is_drive_path_prefix(&norm_sep) || norm_sep.starts_with(r"\\") {
+            clause.filter_type = SearchFilterType::Path;
+            clause.match_full_path = true;
+        }
+        finalize_literal(&mut clause, &norm_sep, false);
+        return clause;
+    }
+
+    let mut token = normalize_fullwidth_colon(&raw_tok.text);
+    if token.starts_with('!') && token.len() > 1 {
+        clause.is_negated = true;
+        token.remove(0);
+        if token.len() >= 2 && token.starts_with('"') && token.ends_with('"') {
+            let inner = strip_outer_quotes(&token).replace('/', "\\");
+            finalize_literal(&mut clause, &inner, false);
+            return clause;
+        }
+    }
+
+    let bytes = token.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        if bytes.len() == 2 {
+            clause.filter_type = SearchFilterType::Drive;
+            clause.drive_letter = Some((bytes[0] as char).to_ascii_uppercase());
+            return clause;
+        } else if matches!(bytes[2], b'\\' | b'/') {
+            clause.filter_type = SearchFilterType::Path;
+            clause.match_full_path = true;
+            let cleaned = strip_outer_quotes(&token).replace('/', "\\");
+            finalize_literal(&mut clause, &cleaned, false);
+            return clause;
+        }
+    }
+
+    if token.starts_with(r"\\") || token.starts_with("//") {
+        clause.filter_type = SearchFilterType::Path;
+        clause.match_full_path = true;
+        let cleaned = strip_outer_quotes(&token).replace('/', "\\");
+        finalize_literal(&mut clause, &cleaned, false);
+        return clause;
+    }
+
+    if let Some(spec) = match_category_macro(&token) {
+        clause.filter_type = SearchFilterType::Extension;
+        clause.ext_list = spec.extensions.iter().map(|s| (*s).to_string()).collect();
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "ext:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "后缀:"))
+    {
+        clause.filter_type = SearchFilterType::Extension;
+        for part in strip_outer_quotes(rest).split([';', ',', '|']) {
+            let ext = part.trim().trim_start_matches('.').to_lowercase();
+            if !ext.is_empty() {
+                clause.ext_list.push(ext);
+            }
+        }
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "regex:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "r:"))
+    {
+        let pat = strip_outer_quotes(rest).to_string();
+        clause.filter_type = SearchFilterType::Regex;
+        clause.raw_pattern = pat.clone();
+        clause.pattern = pat.to_lowercase();
+        if pat.chars().count() > MAX_REGEX_CHARACTERS || pat.is_empty() {
+            clause.regex_invalid = true;
+            return clause;
+        }
+        let pat_u16: Vec<u16> = pat.encode_utf16().collect();
+        match LinearUtf16Regex::compile(&pat_u16, options.case_sensitive) {
+            Ok(compiled) => {
+                clause.linear_regex = Some(Arc::new(compiled));
+                clause.regex_invalid = false;
+            }
+            Err(RegexCompileStatus::InvalidSyntax | RegexCompileStatus::UnsupportedFeature) => {
+                clause.regex_invalid = true;
+            }
+            Err(RegexCompileStatus::Compiled) => {}
+        }
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "content:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "文档内容:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "内容:"))
+        .or_else(|| {
+            if token.len() > 2
+                && strip_prefix_ignore_ascii_case(&token, "c:").is_some()
+                && !matches!(token.as_bytes()[2], b'\\' | b'/')
+            {
+                Some(&token[2..])
+            } else {
+                None
+            }
+        })
+    {
+        let trimmed = rest.trim();
+        clause.filter_type = SearchFilterType::Content;
+        finalize_literal(&mut clause, trimmed, false);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "file:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "files:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "文件:"))
+    {
+        clause.filter_type = SearchFilterType::FileOnly;
+        let cleaned = strip_outer_quotes(rest).replace('/', "\\");
+        finalize_literal(&mut clause, &cleaned, false);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "folder:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "folders:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "dir:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "文件夹:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "目录:"))
+    {
+        clause.filter_type = SearchFilterType::FolderOnly;
+        let cleaned = strip_outer_quotes(rest).replace('/', "\\");
+        finalize_literal(&mut clause, &cleaned, false);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "path:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "路径:"))
+    {
+        clause.filter_type = SearchFilterType::Path;
+        clause.match_full_path = true;
+        let cleaned = strip_outer_quotes(rest).replace('/', "\\");
+        finalize_literal(&mut clause, &cleaned, false);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "parent:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "p:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "infolder:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "nosubfolders:"))
+    {
+        clause.filter_type = SearchFilterType::Parent;
+        clause.match_full_path = true;
+        let cleaned = strip_outer_quotes(rest)
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_string();
+        if cleaned.len() == 2
+            && cleaned.as_bytes()[0].is_ascii_alphabetic()
+            && cleaned.as_bytes()[1] == b':'
+        {
+            clause.parent_drive_root_only = true;
+        }
+        finalize_literal(&mut clause, &cleaned, true);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "exact:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "wfn:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "wholefilename:"))
+    {
+        clause.filter_type = SearchFilterType::Exact;
+        finalize_literal(&mut clause, strip_outer_quotes(rest), false);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "ww:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "wholeword:"))
+    {
+        clause.filter_type = SearchFilterType::WholeWord;
+        finalize_literal(&mut clause, strip_outer_quotes(rest), true);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "startwith:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "startswith:"))
+    {
+        clause.filter_type = SearchFilterType::StartsWith;
+        finalize_literal(&mut clause, strip_outer_quotes(rest), true);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "endwith:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "endswith:"))
+    {
+        clause.filter_type = SearchFilterType::EndsWith;
+        finalize_literal(&mut clause, strip_outer_quotes(rest), true);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "case:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "cs:"))
+    {
+        clause.filter_type = SearchFilterType::CaseSensitive;
+        finalize_literal(&mut clause, strip_outer_quotes(rest), false);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "pinyin:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "py:"))
+    {
+        clause.filter_type = SearchFilterType::PinyinOnly;
+        finalize_literal(&mut clause, strip_outer_quotes(rest), true);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "nopy:") {
+        clause.filter_type = SearchFilterType::NoPinyin;
+        finalize_literal(&mut clause, strip_outer_quotes(rest), false);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "size:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "大小:"))
+    {
+        parse_size_clause(strip_outer_quotes(rest), &mut clause);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "dm:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "datemodified:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "date:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "modified:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "日期:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "修改日期:"))
+    {
+        parse_date_clause(strip_outer_quotes(rest), &mut clause, SearchFilterType::DateModified);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "dc:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "datecreated:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "创建日期:"))
+    {
+        parse_date_clause(strip_outer_quotes(rest), &mut clause, SearchFilterType::DateCreated);
+        return clause;
+    }
+
+    if strip_prefix_ignore_ascii_case(&token, "empty:").is_some() {
+        clause.filter_type = SearchFilterType::Empty;
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "len:") {
+        parse_numeric_clause(strip_outer_quotes(rest), &mut clause, SearchFilterType::NameLength);
+        return clause;
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "depth:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "parents:"))
+    {
+        parse_numeric_clause(strip_outer_quotes(rest), &mut clause, SearchFilterType::PathDepth);
+        return clause;
+    }
+
+    let cleaned = strip_outer_quotes(&token).replace('/', "\\");
+    if cleaned.contains('\\') {
+        clause.match_full_path = true;
+    }
+    finalize_literal(&mut clause, &cleaned, false);
+    clause
+}
+
+fn finalize_literal(clause: &mut SearchClause, text: &str, no_wildcard: bool) {
+    clause.raw_pattern = text.to_string();
+    clause.pattern = text.to_lowercase();
+    clause.has_wildcard = !no_wildcard && (clause.pattern.contains('*') || clause.pattern.contains('?'));
+}
+
+fn is_drive_path_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+}
+
+fn parse_size_value(expr: &str) -> u64 {
+    let clean = expr.trim().to_lowercase();
+    match clean.as_str() {
+        "empty" | "0" => return 0,
+        "tiny" => return 10 * 1024,
+        "small" => return 100 * 1024,
+        "medium" => return 1024 * 1024,
+        "large" => return 16 * 1024 * 1024,
+        "huge" | "gigantic" => return 128 * 1024 * 1024,
+        _ => {}
+    }
+    let split_idx = clean
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(clean.len());
+    let num: f64 = clean[..split_idx].parse().unwrap_or(0.0);
+    let unit = clean[split_idx..].trim();
+    let mult: u64 = match unit {
+        "kb" | "k" => 1024,
+        "mb" | "m" => 1024 * 1024,
+        "gb" | "g" => 1024 * 1024 * 1024,
+        "tb" | "t" => 1024 * 1024 * 1024 * 1024,
+        _ => 1,
+    };
+    (num * (mult as f64)).max(0.0) as u64
+}
+
+fn parse_size_clause(raw: &str, clause: &mut SearchClause) {
+    clause.filter_type = SearchFilterType::Size;
+    let s = raw.trim();
+    if let Some((l, r)) = s.split_once("..").or_else(|| {
+        if s.len() > 2 && !s.starts_with('-') {
+            s.split_once('-')
+        } else {
+            None
+        }
+    }) {
+        clause.size_op = SizeOp::Range;
+        let a = parse_size_value(l);
+        let b = parse_size_value(r);
+        clause.size_bytes = a.min(b);
+        clause.size_max_bytes = a.max(b);
+        return;
+    }
+
+    if let Some(rest) = s.strip_prefix(">=") {
+        clause.size_op = SizeOp::GreaterEqual;
+        clause.size_bytes = parse_size_value(rest);
+    } else if let Some(rest) = s.strip_prefix("<=") {
+        clause.size_op = SizeOp::LessEqual;
+        clause.size_bytes = parse_size_value(rest);
+    } else if let Some(rest) = s.strip_prefix('>') {
+        clause.size_op = SizeOp::Greater;
+        clause.size_bytes = parse_size_value(rest);
+    } else if let Some(rest) = s.strip_prefix('<') {
+        clause.size_op = SizeOp::Less;
+        clause.size_bytes = parse_size_value(rest);
+    } else if let Some(rest) = s.strip_prefix('=') {
+        clause.size_op = SizeOp::Equal;
+        clause.size_bytes = parse_size_value(rest);
+    } else {
+        match s.to_lowercase().as_str() {
+            "empty" => {
+                clause.size_op = SizeOp::Equal;
+                clause.size_bytes = 0;
+            }
+            "tiny" => {
+                clause.size_op = SizeOp::Range;
+                clause.size_bytes = 1;
+                clause.size_max_bytes = 10 * 1024;
+            }
+            "small" => {
+                clause.size_op = SizeOp::Range;
+                clause.size_bytes = 10 * 1024;
+                clause.size_max_bytes = 100 * 1024;
+            }
+            "medium" => {
+                clause.size_op = SizeOp::Range;
+                clause.size_bytes = 100 * 1024;
+                clause.size_max_bytes = 16 * 1024 * 1024;
+            }
+            "large" => {
+                clause.size_op = SizeOp::Range;
+                clause.size_bytes = 16 * 1024 * 1024;
+                clause.size_max_bytes = 128 * 1024 * 1024;
+            }
+            "huge" | "gigantic" => {
+                clause.size_op = SizeOp::GreaterEqual;
+                clause.size_bytes = 128 * 1024 * 1024;
+            }
+            _ => {
+                clause.size_op = SizeOp::Equal;
+                clause.size_bytes = parse_size_value(s);
+            }
+        }
+    }
+}
+
+fn parse_numeric_clause(raw: &str, clause: &mut SearchClause, target: SearchFilterType) {
+    clause.filter_type = target;
+    let s = raw.trim();
+    if let Some((l, r)) = s.split_once("..").or_else(|| {
+        if s.len() > 1 && !s.starts_with('-') {
+            s.split_once('-')
+        } else {
+            None
+        }
+    }) {
+        let a: u64 = l.trim().parse().unwrap_or(0);
+        let b: u64 = r.trim().parse().unwrap_or(0);
+        clause.size_op = SizeOp::Range;
+        clause.size_bytes = a.min(b);
+        clause.size_max_bytes = a.max(b);
+        return;
+    }
+    let (op, rest) = if let Some(r) = s.strip_prefix(">=") {
+        (SizeOp::GreaterEqual, r)
+    } else if let Some(r) = s.strip_prefix("<=") {
+        (SizeOp::LessEqual, r)
+    } else if let Some(r) = s.strip_prefix('>') {
+        (SizeOp::Greater, r)
+    } else if let Some(r) = s.strip_prefix('<') {
+        (SizeOp::Less, r)
+    } else if let Some(r) = s.strip_prefix('=') {
+        (SizeOp::Equal, r)
+    } else {
+        (SizeOp::Equal, s)
+    };
+    clause.size_op = op;
+    clause.size_bytes = rest.trim().parse().unwrap_or(0);
+}
+
+pub(crate) const fn eval_numeric_comparison(actual: u64, op: SizeOp, lo: u64, hi: u64) -> bool {
+    match op {
+        SizeOp::Equal => actual == lo,
+        SizeOp::Greater => actual > lo,
+        SizeOp::GreaterEqual => actual >= lo,
+        SizeOp::Less => actual < lo,
+        SizeOp::LessEqual => actual <= lo,
+        SizeOp::Range => actual >= lo && actual <= hi,
+    }
+}
+
+fn days_in_month(year: u16, month: u16) -> u16 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 31,
+    }
+}
+
+fn local_system_time_to_filetime(local_st: &SYSTEMTIME) -> u64 {
+    let mut utc_st = SYSTEMTIME::default();
+    let mut ft = FILETIME::default();
+    // SAFETY: local_st / utc_st / ft 均为有效栈变量。
+    unsafe {
+        if TzSpecificLocalTimeToSystemTime(None, local_st, &mut utc_st).is_ok()
+            && SystemTimeToFileTime(&utc_st, &mut ft).is_ok()
+        {
+            return filetime_to_u64(ft);
+        }
+        let mut local_ft = FILETIME::default();
+        if SystemTimeToFileTime(local_st, &mut local_ft).is_ok()
+            && LocalFileTimeToFileTime(&local_ft, &mut ft).is_ok()
+        {
+            return filetime_to_u64(ft);
+        }
+    }
+    0
+}
+
+fn parse_explicit_date_span(text: &str) -> Option<(u64, u64)> {
+    let parts: Vec<u16> = text
+        .split(['-', '/', '.'])
+        .map(|s| s.parse::<u16>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let year = parts[0];
+    if !(1970..=2100).contains(&year) {
+        return None;
+    }
+    let (m1, d1, m2, d2) = match parts.len() {
+        1 => (1, 1, 12, 31),
+        2 => {
+            let m = parts[1];
+            if !(1..=12).contains(&m) {
+                return None;
+            }
+            (m, 1, m, days_in_month(year, m))
+        }
+        3 => {
+            let (m, d) = (parts[1], parts[2]);
+            if !(1..=12).contains(&m) || d < 1 || d > days_in_month(year, m) {
+                return None;
+            }
+            (m, d, m, d)
+        }
+        _ => return None,
+    };
+    let start_st = SYSTEMTIME {
+        wYear: year,
+        wMonth: m1,
+        wDay: d1,
+        ..Default::default()
+    };
+    let end_st = SYSTEMTIME {
+        wYear: year,
+        wMonth: m2,
+        wDay: d2,
+        wHour: 23,
+        wMinute: 59,
+        wSecond: 59,
+        wMilliseconds: 999,
+        ..Default::default()
+    };
+    let s = local_system_time_to_filetime(&start_st);
+    let e = local_system_time_to_filetime(&end_st);
+    if s > 0 && e >= s { Some((s, e)) } else { None }
+}
+
+fn parse_date_clause(raw: &str, clause: &mut SearchClause, target: SearchFilterType) {
+    clause.filter_type = target;
+    let lower = raw.trim().to_lowercase();
+    if lower.is_empty() {
+        return;
+    }
+
+    let now_local = unsafe { GetLocalTime() };
+    let today_start_st = SYSTEMTIME {
+        wYear: now_local.wYear,
+        wMonth: now_local.wMonth,
+        wDay: now_local.wDay,
+        ..Default::default()
+    };
+    let today_start = local_system_time_to_filetime(&today_start_st);
+    let now_ft = local_system_time_to_filetime(&now_local);
+
+    match lower.as_str() {
+        "today" | "今天" => {
+            clause.date_min_filetime = today_start;
+            clause.date_max_filetime = today_start + ONE_DAY_FILETIME - 1;
+            clause.has_valid_date_range = true;
+            return;
+        }
+        "yesterday" | "昨天" => {
+            clause.date_min_filetime = today_start.saturating_sub(ONE_DAY_FILETIME).max(1);
+            clause.date_max_filetime = today_start.saturating_sub(1);
+            clause.has_valid_date_range = true;
+            return;
+        }
+        "thisweek" | "week" | "本周" => {
+            let days_since_mon = if now_local.wDayOfWeek == 0 {
+                6u64
+            } else {
+                (now_local.wDayOfWeek - 1) as u64
+            };
+            let week_start = today_start
+                .saturating_sub(days_since_mon * ONE_DAY_FILETIME)
+                .max(1);
+            clause.date_min_filetime = week_start;
+            clause.date_max_filetime = week_start + 7 * ONE_DAY_FILETIME - 1;
+            clause.has_valid_date_range = true;
+            return;
+        }
+        "lastweek" | "上周" => {
+            let days_since_mon = if now_local.wDayOfWeek == 0 {
+                6u64
+            } else {
+                (now_local.wDayOfWeek - 1) as u64
+            };
+            let this_week = today_start
+                .saturating_sub(days_since_mon * ONE_DAY_FILETIME)
+                .max(1);
+            clause.date_min_filetime = this_week.saturating_sub(7 * ONE_DAY_FILETIME).max(1);
+            clause.date_max_filetime = this_week.saturating_sub(1);
+            clause.has_valid_date_range = true;
+            return;
+        }
+        "thismonth" | "month" | "本月" => {
+            if let Some((s, e)) =
+                parse_explicit_date_span(&format!("{:04}-{:02}", now_local.wYear, now_local.wMonth))
+            {
+                clause.date_min_filetime = s;
+                clause.date_max_filetime = e;
+                clause.has_valid_date_range = true;
+            }
+            return;
+        }
+        "lastmonth" | "上月" => {
+            let (py, pm) = if now_local.wMonth <= 1 {
+                (now_local.wYear.saturating_sub(1).max(1970), 12)
+            } else {
+                (now_local.wYear, now_local.wMonth - 1)
+            };
+            if let Some((s, e)) = parse_explicit_date_span(&format!("{py:04}-{pm:02}")) {
+                clause.date_min_filetime = s;
+                clause.date_max_filetime = e;
+                clause.has_valid_date_range = true;
+            }
+            return;
+        }
+        "thisyear" | "year" | "今年" => {
+            if let Some((s, e)) = parse_explicit_date_span(&format!("{:04}", now_local.wYear)) {
+                clause.date_min_filetime = s;
+                clause.date_max_filetime = e;
+                clause.has_valid_date_range = true;
+            }
+            return;
+        }
+        "lastyear" | "去年" => {
+            let py = now_local.wYear.saturating_sub(1).max(1970);
+            if let Some((s, e)) = parse_explicit_date_span(&format!("{py:04}")) {
+                clause.date_min_filetime = s;
+                clause.date_max_filetime = e;
+                clause.has_valid_date_range = true;
+            }
+            return;
+        }
+        "last7days" | "past7days" | "pastweek" | "7d" | "近7天" => {
+            clause.date_min_filetime = now_ft.saturating_sub(7 * ONE_DAY_FILETIME).max(1);
+            clause.date_max_filetime = u64::MAX;
+            clause.has_valid_date_range = true;
+            return;
+        }
+        "last30days" | "past30days" | "pastmonth" | "30d" | "近30天" => {
+            clause.date_min_filetime = now_ft.saturating_sub(30 * ONE_DAY_FILETIME).max(1);
+            clause.date_max_filetime = u64::MAX;
+            clause.has_valid_date_range = true;
+            return;
+        }
+        _ => {}
+    }
+
+    if let Some((l, r)) = lower.split_once("..").or_else(|| lower.split_once('~')) {
+        if let (Some((s1, _)), Some((_, e2))) =
+            (parse_explicit_date_span(l.trim()), parse_explicit_date_span(r.trim()))
+            && e2 >= s1
+        {
+            clause.date_min_filetime = s1;
+            clause.date_max_filetime = e2;
+            clause.has_valid_date_range = true;
+        }
+        return;
+    }
+
+    let (op, rest) = if let Some(r) = lower.strip_prefix(">=") {
+        (SizeOp::GreaterEqual, r)
+    } else if let Some(r) = lower.strip_prefix("<=") {
+        (SizeOp::LessEqual, r)
+    } else if let Some(r) = lower.strip_prefix('>') {
+        (SizeOp::Greater, r)
+    } else if let Some(r) = lower.strip_prefix('<') {
+        (SizeOp::Less, r)
+    } else if let Some(r) = lower.strip_prefix('=') {
+        (SizeOp::Equal, r)
+    } else {
+        (SizeOp::Equal, lower.as_str())
+    };
+
+    if let Some((span_start, span_end)) = parse_explicit_date_span(rest.trim()) {
+        clause.has_valid_date_range = true;
+        match op {
+            SizeOp::Equal => {
+                clause.date_min_filetime = span_start;
+                clause.date_max_filetime = span_end;
+            }
+            SizeOp::Greater => {
+                clause.date_min_filetime = span_end.saturating_add(1);
+                clause.date_max_filetime = u64::MAX;
+            }
+            SizeOp::GreaterEqual => {
+                clause.date_min_filetime = span_start;
+                clause.date_max_filetime = u64::MAX;
+            }
+            SizeOp::Less => {
+                clause.date_min_filetime = 1;
+                clause.date_max_filetime = span_start.saturating_sub(1);
+            }
+            SizeOp::LessEqual => {
+                clause.date_min_filetime = 1;
+                clause.date_max_filetime = span_end;
+            }
+            SizeOp::Range => {}
+        }
+    }
+}
+
+/// 轻量常用汉字/ASCII 首字母提取（用于 `pinyin:` 过滤与零外部字典快速拼音检索）。
+pub fn compute_pinyin_initials_ascii(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if let Some(init) = common_cjk_pinyin_initial(ch) {
+            out.push(init);
+        }
+    }
+    out
+}
+
+fn common_cjk_pinyin_initial(ch: char) -> Option<char> {
+    match ch {
+        '文' | '我' | '网' | '微' | '无' => Some('w'),
+        '件' | '计' | '记' | '技' | '建' | '截' | '剪' | '脚' => Some('j'),
+        '报' | '备' | '表' | '编' | '笔' => Some('b'),
+        '告' | '工' | '公' | '管' | '规' | '固' => Some('g'),
+        '合' | '核' | '回' | '汇' | '会' => Some('h'),
+        '同' | '图' | '统' | '通' | '贴' => Some('t'),
+        '项' | '系' | '信' | '新' | '小' | '协' | '下' => Some('x'),
+        '目' | '密' | '模' | '明' | '媒' => Some('m'),
+        '测' | '财' | '草' | '产' | '常' | '采' => Some('c'),
+        '试' | '设' | '生' | '数' | '书' | '手' | '视' | '搜' | '索' => Some('s'),
+        '档' | '单' | '导' | '代' | '大' | '电' | '订' | '对' => Some('d'),
+        '资' | '总' | '账' | '证' | '正' | '周' | '中' | '桌' => Some('z'),
+        '料' | '录' | '联' | '历' | '列' | '流' => Some('l'),
+        '发' | '方' | '分' | '复' | '附' | '服' => Some('f'),
+        '配' | '凭' | '平' | '批' | '片' | '排' => Some('p'),
+        '清' | '企' | '签' | '请' | '全' | '启' => Some('q'),
+        '日' | '软' | '人' | '认' => Some('r'),
+        '用' | '预' | '原' | '运' | '音' | '邮' => Some('y'),
+        '客' | '开' | '快' | '考' | '库' => Some('k'),
+        '内' | '年' => Some('n'),
+        '安' => Some('a'),
+        _ => None,
+    }
+}
