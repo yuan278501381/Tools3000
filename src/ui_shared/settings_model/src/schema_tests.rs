@@ -643,6 +643,28 @@
     }
 
     #[test]
+    fn capture_toolbar_alignment_follows_selection_action_and_saves_a_choice() {
+        let index = SETTINGS_SCHEMA.iter().position(|def| def.id == "cap-after-select").unwrap();
+        let def = &SETTINGS_SCHEMA[index + 1];
+        assert_eq!(def.id, "cap-toolbar-alignment");
+        assert_eq!(def.kind, ControlKind::Choice);
+        assert_eq!(def.level, SettingLevel::Standard);
+        assert_eq!(default_value(def), json!("left"));
+        let values: Vec<_> = def.choices.iter().map(|option| option.value).collect();
+        assert_eq!(values, ["left", "center", "right"]);
+        for &(locale, _, _) in crate::i18n::SUPPORTED_LANGUAGES {
+            for key in [def.label_key, def.desc_key].into_iter().chain(def.choices.iter().map(|choice| choice.label_key)) {
+                assert!(!crate::lookup_builtin(locale, key).is_empty(), "{locale}: {key}");
+            }
+        }
+        for value in values {
+            let (method, params) = build_domain_update_rpc(def, json!(value)).unwrap();
+            assert_eq!(method, "capture.updateSettings");
+            assert_eq!(params, json!({ "toolbarAlignment": value }));
+        }
+    }
+
+    #[test]
     fn region_history_cycle_key_choices_match_cpp_capture_whitelist() {
         let def = find_setting_by_id("cap-reg-key").expect("cap-reg-key must exist");
         let vals: Vec<&str> = def.choices.iter().map(|c| c.value).collect();

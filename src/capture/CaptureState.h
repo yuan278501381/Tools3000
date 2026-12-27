@@ -1184,6 +1184,9 @@ public:
     OverlayMode toolbarLayoutMode = OverlayMode::Screenshot;
     bool toolbarLayoutChinese = true;
     bool toolbarLayoutLongImage = false;
+    enum class ToolbarAlignment : uint8_t { Left, Center, Right };
+    ToolbarAlignment toolbarAlignment = ToolbarAlignment::Left;
+    ToolbarAlignment toolbarLayoutAlignment = ToolbarAlignment::Left;
     bool toolbarLayoutValid = false;
     // 多屏物理显示器在当前覆盖层画布坐标系 ([0..vw, 0..vh]) 下的可见矩形拓扑快照（空表示单屏/全画布）
     std::vector<D2D1_RECT_F> monitorCanvasRects;

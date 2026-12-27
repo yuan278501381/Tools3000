@@ -6591,6 +6591,99 @@ TEST(CaptureToolbarAvoidanceTest, SecondaryToolbarSuppressionWhenNotMarking) {
     EXPECT_GT(state.secondaryToolbarRect.right - state.secondaryToolbarRect.left, 0.0f);
 }
 
+TEST(CaptureToolbarAvoidanceTest, AlignmentTracksSelectionAndSecondaryToolbarAcrossCachedLayouts) {
+    using namespace tools3000::capture;
+    using Alignment = CaptureState::ToolbarAlignment;
+    CaptureState state;
+    state.options.showShortcutHints = false;
+    state.isMarkupToolActive = true;
+    state.currentTool = MarkupTool::Rectangle;
+    const auto surface = D2D1::SizeF(3200, 1440);
+    const auto selection = D2D1::RectF(300, 200, 2300, 800);
+    ASSERT_EQ(state.toolbarAlignment, Alignment::Left);
+    for (const auto alignment : {Alignment::Left, Alignment::Center, Alignment::Right}) {
+        state.toolbarAlignment = alignment;
+        rebuildCaptureToolbar(state, selection, surface);
+        ASSERT_FALSE(state.secondaryToolbarButtons.empty());
+        for (const auto& bar : {state.primaryToolbarRect, state.secondaryToolbarRect}) {
+            if (alignment == Alignment::Left) EXPECT_NEAR(bar.left, selection.left, 0.5f);
+            if (alignment == Alignment::Center) EXPECT_NEAR((bar.left + bar.right) / 2, 1300.0f, 0.5f);
+            if (alignment == Alignment::Right) EXPECT_NEAR(bar.right, selection.right, 0.5f);
+        }
+    }
+    state.hasCustomToolbarPos = true;
+    state.customToolbarOrigin = D2D1::Point2F(110, 120);
+    rebuildCaptureToolbar(state, selection, surface);
+    EXPECT_NEAR(state.primaryToolbarRect.left, 110.0f, 0.5f);
+    state.hasCustomToolbarPos = false;
+    rebuildCaptureToolbar(state, selection, surface);
+    EXPECT_NEAR(state.primaryToolbarRect.right, selection.right, 0.5f);
+}
+
+TEST(CaptureToolbarAvoidanceTest, AlignmentClampsToSelectionMonitorAndLeavesLongImagesAndRecordingAlone) {
+    using namespace tools3000::capture;
+    CaptureState state;
+    state.options.showShortcutHints = false;
+    state.monitorCanvasRects = {{0, 0, 1920, 1080}, {1920, 0, 3840, 1080}};
+    state.monitorUiScales = {1.0f, 1.5f};
+    state.isMarkupToolActive = true;
+    state.currentTool = MarkupTool::Rectangle;
+    const auto surface = D2D1::SizeF(3840, 1080);
+    for (const auto alignment : {CaptureState::ToolbarAlignment::Center, CaptureState::ToolbarAlignment::Right}) {
+        state.toolbarAlignment = alignment;
+        rebuildCaptureToolbar(state, D2D1::RectF(1921, 100, 1960, 300), surface);
+        ASSERT_FALSE(state.secondaryToolbarButtons.empty());
+        for (const auto& bar : {state.primaryToolbarRect, state.secondaryToolbarRect}) {
+            EXPECT_GE(bar.left, 1920.0f);
+            EXPECT_LE(bar.right, 3840.0f);
+        }
+    }
+    const auto selection = D2D1::RectF(120, 100, 1700, 600);
+    state.mode = OverlayMode::RecordRegion;
+    rebuildCaptureToolbar(state, selection, surface);
+    EXPECT_NEAR(state.primaryToolbarRect.left, selection.left, 0.5f);
+    state.mode = OverlayMode::Screenshot;
+    state.longCanvas.active = true;
+    state.longCanvas.docWidth = 800;
+    state.longCanvas.docHeight = 3000;
+    state.longCanvas.stageRect = D2D1::RectF(400, 100, 1500, 800);
+    rebuildCaptureToolbar(state, selection, surface);
+    EXPECT_NEAR((state.primaryToolbarRect.left + state.primaryToolbarRect.right) / 2, 950.0f, 0.5f);
+}
+
+TEST(CaptureToolbarConfigTest, SecondaryMarkupPreservesConfiguredToolbarAlignment) {
+    using namespace tools3000::capture;
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        ("Tools3000_ToolbarAlignment_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(GetTickCount64()));
+    ASSERT_TRUE(std::filesystem::create_directory(tempDir));
+    struct ConfigRestoreGuard {
+        std::filesystem::path previous;
+        std::filesystem::path dir;
+        ~ConfigRestoreGuard() {
+            auto& config = tools3000::core::ConfigManager::instance();
+            config.shutdown();
+            if (!previous.empty()) config.initialize(previous.parent_path(), previous.filename().string());
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } guard{cfg.configFilePath(), tempDir};
+    ASSERT_TRUE(cfg.initialize(tempDir));
+
+    for (const auto alignment : {CaptureState::ToolbarAlignment::Center, CaptureState::ToolbarAlignment::Right}) {
+        const auto value = alignment == CaptureState::ToolbarAlignment::Center ? "center" : "right";
+        ASSERT_TRUE(cfg.set<std::string>(kCaptureToolbarAlignmentConfigKey, value));
+        for (const bool editing : {true, false}) {
+            CaptureState state;
+            state.mode = OverlayMode::Screenshot;
+            state.state = editing ? OverlayState::Selected : OverlayState::Selecting;
+            state.modelessPinEdit = editing;
+            loadUserMarkupPreferencesFromConfig(state);
+            EXPECT_EQ(state.toolbarAlignment, alignment);
+        }
+    }
+}
+
 TEST(CaptureToolbarAvoidanceTest, PrimaryToolbarAndSideStripNeverJumpWhenTogglingSecondaryAndTools) {
     using namespace tools3000::capture;
 

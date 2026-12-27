@@ -16,6 +16,7 @@
 #define TOOLS3000_CAPTURE_CAPTURE_MARKUP_PREFERENCES_H
 
 #include "capture/CaptureState.h"
+#include "capture/CaptureToolbarConfig.h"
 #include "core/config/ConfigManager.h"
 
 #include <algorithm>
@@ -288,6 +289,11 @@ inline void saveUserMarkupPreferences(const CaptureState& state) {
 /// 从 ConfigManager 无损恢复全部截图标注用户偏好至 CaptureState
 inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
     auto& config = tools3000::core::ConfigManager::instance();
+    if (state.mode == OverlayMode::Screenshot) {
+        const auto alignment = loadCaptureToolbarAlignmentFromConfig();
+        state.toolbarAlignment = alignment == "right" ? CaptureState::ToolbarAlignment::Right
+            : alignment == "center" ? CaptureState::ToolbarAlignment::Center : CaptureState::ToolbarAlignment::Left;
+    }
 
     // 1. 通用标注颜色 / 线宽 / 线型 / 填充 / 圆角 / 曲线 / 描边粗细
     state.currentColor = parseMarkupColorRgbaHex(
