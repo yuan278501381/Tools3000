@@ -1970,6 +1970,8 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
     auto* handleFillBrush = m_selHandleFillBrush.Get();
     ID2D1SolidColorBrush* handleRingBrush = m_selHandleRingBrush.Get();
     ID2D1SolidColorBrush* handleRingHoverBrush = m_selHandleRingHoverBrush.Get();
+    if (handleRingBrush) handleRingBrush->SetColor(state.selectionHandleRingColor(CaptureHudPalette::kHandleBorder));
+    if (handleRingHoverBrush) handleRingHoverBrush->SetColor(state.selectionHandleRingColor(CaptureHudPalette::kHandleBorderHover));
 
     const bool beautyVisualActive = state.beautyShell.enabled &&
         state.mode != OverlayMode::RecordRegion &&

@@ -934,6 +934,9 @@ public:
         const auto& color = selectionBorderColor;
         return {color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, opacity};
     }
+    D2D1_COLOR_F selectionHandleRingColor(D2D1_COLOR_F fallback) const noexcept {
+        return selectionBorderColor == MarkupColor::White() ? fallback : selectionColorWithOpacity(fallback.a);
+    }
     CaptureCollage collage;
 
     POINT dragStart{};

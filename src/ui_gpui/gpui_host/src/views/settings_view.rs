@@ -5461,7 +5461,14 @@ impl SettingsAppView {
             st
         });
         self.text_input_placeholders.insert(def.id.to_string(), ph);
-        let sub = cx.subscribe_in(&input, window, move |this, state, ev: &InputEvent, _, cx| {
+        let sub = cx.subscribe_in(&input, window, move |this, state, ev: &InputEvent, window, cx| {
+            if def.id == "cap-selection-border-color" {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let next = state.read(cx).value().to_string();
+                    this.apply_selection_border_color(def, &next, window, cx);
+                }
+                return;
+            }
             if Self::is_capture_filename_template_setting(def.id) && matches!(ev, InputEvent::Change) {
                 let commit_val = state.read(cx).value().to_string();
                 let seq = this.bump_capture_template_debounce_seq(def.id);

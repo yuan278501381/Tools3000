@@ -9,7 +9,34 @@ const SELECTION_BORDER_COLORS: &[(u32, &str)] = &[
     (0x8B5CF6, "capture.selectionPurple"),
 ];
 
+fn selection_hex(value: &str) -> Option<String> {
+    let value = value.trim();
+    let digits = value.strip_prefix('#').unwrap_or(value);
+    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", digits.to_ascii_uppercase()))
+}
+
 impl SettingsAppView {
+    pub(in crate::views::settings_view) fn apply_selection_border_color(
+        &mut self,
+        def: &'static SettingDef,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(color) = selection_hex(value) else {
+            self.toast_text = Some((format!("{}: #RRGGBB", i18n::t("capture.selectionCustom")), true));
+            cx.notify();
+            return;
+        };
+        if let Some(input) = self.text_inputs.get(def.id) {
+            input.update(cx, |state, cx| state.set_value(color.clone(), window, cx));
+        }
+        self.commit_setting(def, json!(color), cx);
+    }
+
     pub(in crate::views::settings_view) fn render_selection_border_colors(
         &mut self,
         def: &'static SettingDef,
@@ -33,6 +60,7 @@ impl SettingsAppView {
             .flex_wrap()
             .gap(px(8.0))
             .children(choices.map(|(preset, key)| {
+                let input = custom_input.clone();
                 let label = i18n::t(key);
                 let selected = preset.map_or(custom, |color| color == current);
                 let color = preset.unwrap_or(current);
@@ -68,9 +96,11 @@ impl SettingsAppView {
                             .hover(move |style| style.border_color(pal.border_strong))
                     })
                     .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .on_click(cx.listener(move |view, _, window, cx| {
                         if let Some(color) = preset {
-                            view.commit_setting(def, json!(format!("#{color:06X}")), cx);
+                            view.apply_selection_border_color(def, &format!("#{color:06X}"), window, cx);
+                        } else {
+                            input.update(cx, |state, cx| state.focus(window, cx));
                         }
                     }))
                     .child(dot)
@@ -87,19 +117,28 @@ impl SettingsAppView {
                             BTN_H_COMPACT,
                         )
                         .outline()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let next = custom_input_apply.read(cx).value().trim().to_string();
-                            if let Some(color) = parse_hex_color(&next) {
-                                this.commit_setting(def, json!(format!("#{color:06X}")), cx);
-                            }
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let next = custom_input_apply.read(cx).value().to_string();
+                            this.apply_selection_border_color(def, &next, window, cx);
                         })),
-                    )
+                    ),
+            )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_selection_hex_normalizes_only_six_digits() {
+        for value in ["#1280e6", "1280E6", "  #1280e6  "] {
+            assert_eq!(selection_hex(value).as_deref(), Some("#1280E6"));
+        }
+        for value in ["", "#123", "##1280E6", "#ZZ0000", "#12345678", "+12345"] {
+            assert_eq!(selection_hex(value), None);
+        }
+    }
 
     #[test]
     fn selection_border_colors_round_trip_through_hex() {

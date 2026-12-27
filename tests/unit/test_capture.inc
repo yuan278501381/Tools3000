@@ -31038,6 +31038,27 @@ TEST(WatermarkRendererTest, DefaultAlignmentAndMinOpacityFloorConsistency) {
     EXPECT_GT(cv::norm(canvas, before, cv::NORM_L1), 500.0);
 }
 
+TEST(CaptureHudPaletteTest, SelectionHandleKeepsWhiteCenterAndContrastingRing) {
+    using namespace tools3000::capture;
+    CaptureState selection;
+    for (const auto fallback : {CaptureHudPalette::kHandleBorder, CaptureHudPalette::kHandleBorderHover}) {
+        selection.selectionBorderColor = MarkupColor::White();
+        const auto original = selection.selectionHandleRingColor(fallback);
+        EXPECT_FLOAT_EQ(original.r, fallback.r);
+        EXPECT_FLOAT_EQ(original.g, fallback.g);
+        EXPECT_FLOAT_EQ(original.b, fallback.b);
+        selection.selectionBorderColor = {0, 0, 0, 255};
+        const auto dark = selection.selectionHandleRingColor(fallback);
+        EXPECT_FLOAT_EQ(dark.r, 0.0f);
+        EXPECT_FLOAT_EQ(dark.g, 0.0f);
+        EXPECT_FLOAT_EQ(dark.b, 0.0f);
+        EXPECT_FLOAT_EQ(dark.a, fallback.a);
+    }
+    EXPECT_FLOAT_EQ(CaptureHudPalette::kHandleFill.r, 1.0f);
+    EXPECT_FLOAT_EQ(CaptureHudPalette::kHandleFill.g, 1.0f);
+    EXPECT_FLOAT_EQ(CaptureHudPalette::kHandleFill.b, 1.0f);
+}
+
 TEST(PinWindowShadowAndPluginBridgeRegressionTest, GlobalShowShadowIdempotencyWatermarkFloorAndEvents) {
     using namespace tools3000::capture;
 
@@ -31151,15 +31172,15 @@ TEST(PinWindowShadowAndPluginBridgeRegressionTest, GlobalShowShadowIdempotencyWa
         loadSelectionHudPreferencesFromConfig(selection, true);
         EXPECT_EQ(selection.selectionBorderColor, (MarkupColor{0x12, 0x80, 0xE6, 255}));
         const auto border = selection.selectionColorWithOpacity(CaptureHudPalette::kSelectionInnerFrame.a);
-        const auto handle = CaptureHudPalette::kHandleFill;
+        const auto ring = selection.selectionHandleRingColor(CaptureHudPalette::kHandleBorder);
         EXPECT_FLOAT_EQ(border.r, 0x12 / 255.0f);
         EXPECT_FLOAT_EQ(border.g, 0x80 / 255.0f);
         EXPECT_FLOAT_EQ(border.b, 0xE6 / 255.0f);
-        EXPECT_FLOAT_EQ(handle.r, 1.0f);
-        EXPECT_FLOAT_EQ(handle.g, 1.0f);
-        EXPECT_FLOAT_EQ(handle.b, 1.0f);
+        EXPECT_FLOAT_EQ(ring.r, border.r);
+        EXPECT_FLOAT_EQ(ring.g, border.g);
+        EXPECT_FLOAT_EQ(ring.b, border.b);
         EXPECT_FLOAT_EQ(border.a, 0.97f);
-        EXPECT_FLOAT_EQ(handle.a, 0.99f);
+        EXPECT_FLOAT_EQ(ring.a, CaptureHudPalette::kHandleBorder.a);
         selection.mode = OverlayMode::RecordRegion;
         loadSelectionHudPreferencesFromConfig(selection, true);
         EXPECT_EQ(selection.selectionBorderColor, MarkupColor::White());
