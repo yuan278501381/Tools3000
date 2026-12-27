@@ -12,20 +12,20 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_SIZE_F, D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
-    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
+    D2D_RECT_F, D2D_SIZE_F, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND,
-    D2D1_DASH_STYLE_SOLID, D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_DASH_STYLE_SOLID, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
     D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1Brush, ID2D1Factory, ID2D1PathGeometry,
     ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::core::Interface;
-use windows_numerics::Matrix3x2;
+use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::types::{GraphicsError, PointF, RectF};
+use crate::types::{ColorF, GraphicsError, PointF, RectF};
 
 /// 标准矢量图标视口基准边长（24×24 设备无关单位）。
 pub const ICON_VIEWBOX_SIZE: f32 = 24.0;
@@ -477,7 +477,14 @@ pub enum VectorIconId {
     ToolEllipse,
     ToolLine,
     ToolArrow,
+    ToolArrowStandard,
+    ToolArrowThin,
+    ToolArrowWing,
     ToolArrowDouble,
+    ToolArrowSweepFade,
+    ToolArrowCubicRibbon,
+    ToolArrowHollowTapered,
+    ToolArrowSolidTapered,
     ToolPen,
     ToolHighlight,
     ToolText,
@@ -485,6 +492,7 @@ pub enum VectorIconId {
     ToolMagnifier,
     ToolMosaic,
     ToolBlur,
+    ToolInpaint,
     ToolEraser,
     ToolSpotlight,
     ToolBeautyShell,
@@ -495,8 +503,10 @@ pub enum VectorIconId {
     ActionExtractText,
     ActionTranslate,
     ActionPin,
+    ActionPinGroup,
     ActionScrollCapture,
     ActionRecordVideo,
+    ActionRecordStart,
     ActionRecordPause,
     ActionRecordStop,
     ActionMic,
@@ -505,16 +515,74 @@ pub enum VectorIconId {
     ActionSpeakerMuted,
     ActionCopy,
     ActionSave,
+    ActionQuickSave,
     ActionCheck,
     ActionClose,
     ActionSettings,
+    ActionCustomizeToolbar,
+    ActionInvert,
+    ActionGrayscale,
+    ActionResetScale,
+    ActionFold,
     ActionRotateCw,
     ActionRotateCcw,
     ActionFlipHorizontal,
     ActionFlipVertical,
+    ActionResetNumber,
+    ActionResetSelection,
+    ActionSnapshot,
+    ActionOpenFolder,
+    ActionInvertSelection,
+    ActionClickThrough,
+    ActionArrangeGrid,
+    ActionOpenLink,
+    ActionLock,
+    ActionNote,
+    ActionAnnotator,
+    ActionKeycast,
+    ActionShortcutHint,
+    ActionGripDots,
+    ActionCollapse,
+    ActionExpand,
+    ActionSendToBack,
+    PropSolidLine,
+    PropDashedLine,
+    PropDottedLine,
+    PropDashDotLine,
+    PropWavyLine,
+    TextMarkupHighlight,
+    TextMarkupWavy,
+    TextMarkupUnderline,
+    TextReplaceEdit,
+    PropStrokeWidth,
+    PropEffectBrush,
+    PropCornerRadius,
+    PropPadding,
+    PropFillOutline,
+    PropFillSolid,
+    PropSpotlightBorder,
     PropPipette,
     PropPalette,
+    PropRainbowWheel,
     PropQrCode,
+    PropAspectRatio,
+    PropNumberSquare,
+    PropMagnifierSquare,
+    PropMagnifierBadge,
+    PropMagnifierCallout,
+    PropTextOutline,
+    PropTextColorA,
+    PropBorderFrame,
+    PropNoColor,
+    PropFontSize,
+    PropTextBackground,
+    PropTextBoxBorder,
+    PropTextStyleMenu,
+    PropCurvedText,
+    PropCurvePathLine,
+    PropDropShadow,
+    PropPolyline,
+    PropSmoothCurve,
     UiChevronRight,
 }
 
@@ -525,7 +593,14 @@ impl VectorIconId {
         Self::ToolEllipse,
         Self::ToolLine,
         Self::ToolArrow,
+        Self::ToolArrowStandard,
+        Self::ToolArrowThin,
+        Self::ToolArrowWing,
         Self::ToolArrowDouble,
+        Self::ToolArrowSweepFade,
+        Self::ToolArrowCubicRibbon,
+        Self::ToolArrowHollowTapered,
+        Self::ToolArrowSolidTapered,
         Self::ToolPen,
         Self::ToolHighlight,
         Self::ToolText,
@@ -533,6 +608,7 @@ impl VectorIconId {
         Self::ToolMagnifier,
         Self::ToolMosaic,
         Self::ToolBlur,
+        Self::ToolInpaint,
         Self::ToolEraser,
         Self::ToolSpotlight,
         Self::ToolBeautyShell,
@@ -543,8 +619,10 @@ impl VectorIconId {
         Self::ActionExtractText,
         Self::ActionTranslate,
         Self::ActionPin,
+        Self::ActionPinGroup,
         Self::ActionScrollCapture,
         Self::ActionRecordVideo,
+        Self::ActionRecordStart,
         Self::ActionRecordPause,
         Self::ActionRecordStop,
         Self::ActionMic,
@@ -553,16 +631,74 @@ impl VectorIconId {
         Self::ActionSpeakerMuted,
         Self::ActionCopy,
         Self::ActionSave,
+        Self::ActionQuickSave,
         Self::ActionCheck,
         Self::ActionClose,
         Self::ActionSettings,
+        Self::ActionCustomizeToolbar,
+        Self::ActionInvert,
+        Self::ActionGrayscale,
+        Self::ActionResetScale,
+        Self::ActionFold,
         Self::ActionRotateCw,
         Self::ActionRotateCcw,
         Self::ActionFlipHorizontal,
         Self::ActionFlipVertical,
+        Self::ActionResetNumber,
+        Self::ActionResetSelection,
+        Self::ActionSnapshot,
+        Self::ActionOpenFolder,
+        Self::ActionInvertSelection,
+        Self::ActionClickThrough,
+        Self::ActionArrangeGrid,
+        Self::ActionOpenLink,
+        Self::ActionLock,
+        Self::ActionNote,
+        Self::ActionAnnotator,
+        Self::ActionKeycast,
+        Self::ActionShortcutHint,
+        Self::ActionGripDots,
+        Self::ActionCollapse,
+        Self::ActionExpand,
+        Self::ActionSendToBack,
+        Self::PropSolidLine,
+        Self::PropDashedLine,
+        Self::PropDottedLine,
+        Self::PropDashDotLine,
+        Self::PropWavyLine,
+        Self::TextMarkupHighlight,
+        Self::TextMarkupWavy,
+        Self::TextMarkupUnderline,
+        Self::TextReplaceEdit,
+        Self::PropStrokeWidth,
+        Self::PropEffectBrush,
+        Self::PropCornerRadius,
+        Self::PropPadding,
+        Self::PropFillOutline,
+        Self::PropFillSolid,
+        Self::PropSpotlightBorder,
         Self::PropPipette,
         Self::PropPalette,
+        Self::PropRainbowWheel,
         Self::PropQrCode,
+        Self::PropAspectRatio,
+        Self::PropNumberSquare,
+        Self::PropMagnifierSquare,
+        Self::PropMagnifierBadge,
+        Self::PropMagnifierCallout,
+        Self::PropTextOutline,
+        Self::PropTextColorA,
+        Self::PropBorderFrame,
+        Self::PropNoColor,
+        Self::PropFontSize,
+        Self::PropTextBackground,
+        Self::PropTextBoxBorder,
+        Self::PropTextStyleMenu,
+        Self::PropCurvedText,
+        Self::PropCurvePathLine,
+        Self::PropDropShadow,
+        Self::PropPolyline,
+        Self::PropSmoothCurve,
         Self::UiChevronRight,
     ];
 
@@ -573,7 +709,14 @@ impl VectorIconId {
             Self::ToolEllipse => ("M12 4a8 8 0 100 16 8 8 0 100-16z", IconPaintMode::Stroke),
             Self::ToolLine => ("M5 19L19 5", IconPaintMode::Stroke),
             Self::ToolArrow => ("M5 19L18 6M9 6h9v9", IconPaintMode::Stroke),
+            Self::ToolArrowStandard => ("M3.2 12H13.2M21 12L12.6 6.4V17.6Z", IconPaintMode::Stroke),
+            Self::ToolArrowThin => ("M3.2 12H19.8M13.2 6L20.2 12L13.2 18", IconPaintMode::Stroke),
+            Self::ToolArrowWing => ("M3.2 12H15.2M21 12L12.2 6L15.4 12L12.2 18Z", IconPaintMode::Stroke),
             Self::ToolArrowDouble => ("M4 12h16M9 7l-5 5 5 5M15 7l5 5-5 5", IconPaintMode::Stroke),
+            Self::ToolArrowSweepFade => ("M4 19.6L8.4 19.8L10.6 12.6L14.8 8.2L15.6 10.6L20.6 5.2L13.6 5L14.6 7L10 9.6L7.6 12.2Z", IconPaintMode::Fill),
+            Self::ToolArrowCubicRibbon => ("M5.2 19.4L7.6 15.2L12.2 12.2L13.2 8.6L10.8 7.6L16.6 3.6L18 10.2L15.6 9L15.2 13.6L10.8 17.2L9.6 20.6L7.8 18.4Z", IconPaintMode::Fill),
+            Self::ToolArrowHollowTapered => ("M2.6 12L14.2 9.6L12.2 5.4L21.4 12L12.2 18.6L14.2 14.4Z", IconPaintMode::Stroke),
+            Self::ToolArrowSolidTapered => ("M2.6 12L14.2 9.6L12.2 5.4L21.4 12L12.2 18.6L14.2 14.4Z", IconPaintMode::Fill),
             Self::ToolPen => ("M17 3a2.83 2.83 0 114 4L7.5 20.5 2 22l1.5-5.5L17 3z", IconPaintMode::Stroke),
             Self::ToolHighlight => ("M9 11l-6 6v3h9l3-3M22 12l-4.6 4.6a2 2 0 01-2.8 0l-5.2-5.2a2 2 0 010-2.8L14 4", IconPaintMode::Stroke),
             Self::ToolText => ("M4 7V4h16v3M9 20h6M12 4v16", IconPaintMode::Stroke),
@@ -581,6 +724,7 @@ impl VectorIconId {
             Self::ToolMagnifier => ("M11 4a7 7 0 100 14 7 7 0 100-14zM20 20l-4.2-4.2", IconPaintMode::Stroke),
             Self::ToolMosaic => ("M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", IconPaintMode::Stroke),
             Self::ToolBlur => ("M12 2.7l5.6 5.6a8 8 0 11-11.2 0L12 2.7z", IconPaintMode::Stroke),
+            Self::ToolInpaint => ("M3.2 18.6L14.2 7.6L16.2 9.6L5.2 20.6ZM11.2 10.6L13.2 12.6M7.4 2.6Q8.1 5.7 11.2 6.4Q8.1 7.1 7.4 10.2Q6.7 7.1 3.6 6.4Q6.7 5.7 7.4 2.6ZM18.8 2.8Q19.3 4.9 21.4 5.4Q19.3 5.9 18.8 8Q18.3 5.9 16.2 5.4Q18.3 4.9 18.8 2.8Z", IconPaintMode::Stroke),
             Self::ToolEraser => ("M7 21h10M5.5 14.5l7.5-7.5a2.1 2.1 0 013 0l3.5 3.5a2.1 2.1 0 010 3L13 20H8l-2.5-2.5a2.1 2.1 0 010-3z", IconPaintMode::Stroke),
             Self::ToolSpotlight => ("M12 5a7 7 0 100 14 7 7 0 100-14zM12 2v1M12 21v1M2 12h1M21 12h1", IconPaintMode::Stroke),
             Self::ToolBeautyShell => ("M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2zM7 8h10v8H7z", IconPaintMode::Stroke),
@@ -591,8 +735,10 @@ impl VectorIconId {
             Self::ActionExtractText => ("M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M8 9h8M8 12h8M8 15h5", IconPaintMode::Stroke),
             Self::ActionTranslate => ("M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6", IconPaintMode::Stroke),
             Self::ActionPin => ("M12 17v5M9 10.8a2 2 0 01-1.1 1.8l-1.9.9V16h12v-2.5l-1.9-.9A2 2 0 0115 10.8V6h1V4H8v2h1v4.8z", IconPaintMode::Stroke),
+            Self::ActionPinGroup => ("M8.5 4.5H19.8V15.2M6.2 7.8H14.6A2.2 2.2 0 0116.8 10V17.6A2.2 2.2 0 0114.6 19.8H6.2A2.2 2.2 0 014 17.6V10A2.2 2.2 0 016.2 7.8ZM11.4 12H14.4M6.8 16H14", IconPaintMode::Stroke),
             Self::ActionScrollCapture => ("M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4", IconPaintMode::Stroke),
             Self::ActionRecordVideo => ("M15 8l5-3v14l-5-3M4 6h9a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2z", IconPaintMode::Stroke),
+            Self::ActionRecordStart => ("M8.2 6.2L18.2 12L8.2 17.8Z", IconPaintMode::Fill),
             Self::ActionRecordPause => ("M7 5h3v14H7zM14 5h3v14h-3z", IconPaintMode::Fill),
             Self::ActionRecordStop => ("M6 6h12v12H6z", IconPaintMode::Fill),
             Self::ActionMic => ("M12 2a3 3 0 00-3 3v7a3 3 0 006 0V5a3 3 0 00-3-3zM19 10v2a7 7 0 01-14 0v-2M12 19v3M8 22h8", IconPaintMode::Stroke),
@@ -601,16 +747,74 @@ impl VectorIconId {
             Self::ActionSpeakerMuted => ("M11 5L6 9H2v6h4l5 4V5zM22 9l-6 6M16 9l6 6", IconPaintMode::Stroke),
             Self::ActionCopy => ("M9 9h11a2 2 0 012 2v9a2 2 0 01-2 2H9a2 2 0 01-2-2v-9a2 2 0 012-2zM5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1", IconPaintMode::Stroke),
             Self::ActionSave => ("M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2zM17 21v-8H7v8M7 3v5h8", IconPaintMode::Stroke),
+            Self::ActionQuickSave => ("M6.2 4.2H15.8L19.8 8.2V17.8A2 2 0 0117.8 19.8H6.2A2 2 0 014.2 17.8V6.2A2 2 0 016.2 4.2ZM8 4.2V8.8H14.8V4.2M7.6 19.8V13.6H16.4V19.8", IconPaintMode::Stroke),
             Self::ActionCheck => ("M4 12.5l5.5 5.5L20 6.5", IconPaintMode::Stroke),
             Self::ActionClose => ("M18 6L6 18M6 6l12 12", IconPaintMode::Stroke),
             Self::ActionSettings => ("M12 9a3 3 0 100 6 3 3 0 100-6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 01-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 01-4 0v-.1a1.7 1.7 0 00-1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 01-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 010-4h.1a1.7 1.7 0 001.5-1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 012.8-2.8l.1.1a1.7 1.7 0 001.8.3h.1a1.7 1.7 0 001-1.5V3a2 2 0 014 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 012.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8v.1a1.7 1.7 0 001.5 1H21a2 2 0 010 4h-.1a1.7 1.7 0 00-1.5 1z", IconPaintMode::Stroke),
+            Self::ActionCustomizeToolbar => ("M3 6H9M13 6H21M3 12H13M17 12H21M3 18H7M11 18H21M11 4A2 2 0 1011 8A2 2 0 1011 4ZM15 10A2 2 0 1015 14A2 2 0 1015 10ZM9 16A2 2 0 109 20A2 2 0 109 16Z", IconPaintMode::Stroke),
+            Self::ActionInvert => ("M12 3.4A8.6 8.6 0 1012 20.6A8.6 8.6 0 1012 3.4ZM12 3.6V20.4", IconPaintMode::Stroke),
+            Self::ActionGrayscale => ("M6.2 3.8H17.8A2.4 2.4 0 0120.2 6.2V17.8A2.4 2.4 0 0117.8 20.2H6.2A2.4 2.4 0 013.8 17.8V6.2A2.4 2.4 0 016.2 3.8ZM12 3.8V20.2", IconPaintMode::Stroke),
+            Self::ActionResetScale => ("M4 8V4H8M16 4H20V8M4 16V20H8M16 20H20V16M10.5 10L12 8.5V15.5M10 15.5H14", IconPaintMode::Stroke),
+            Self::ActionFold => ("M4 14H10V20M10 14L3.5 20.5M20 10H14V4M14 10L20.5 3.5", IconPaintMode::Stroke),
             Self::ActionRotateCw => ("M21 12a9 9 0 11-2.64-6.36L21 8M21 3v5h-5", IconPaintMode::Stroke),
             Self::ActionRotateCcw => ("M3 12a9 9 0 102.64-6.36L3 8M3 3v5h5", IconPaintMode::Stroke),
             Self::ActionFlipHorizontal => ("M12 3v18M8 7l-5 5 5 5V7zM16 7l5 5-5 5V7z", IconPaintMode::Stroke),
             Self::ActionFlipVertical => ("M3 12h18M7 8l5-5 5 5H7zM7 16l5 5 5-5H7z", IconPaintMode::Stroke),
+            Self::ActionResetNumber => ("M19.5 4V8.6H14.9M18.9 7.8A8.4 8.4 0 1020 13.5M10.4 9.8L12.2 8.2V15.8M10 15.8H14.4", IconPaintMode::Stroke),
+            Self::ActionResetSelection => ("M6 9.2A6.8 6.8 0 0118 9.2M15.2 6.6L18 9.2L15.4 11.8M18 14.8A6.8 6.8 0 016 14.8M8.8 12.2L6 14.8L8.6 17.4", IconPaintMode::Stroke),
+            Self::ActionSnapshot => ("M5.7 7.5H18.3A2.2 2.2 0 0120.5 9.7V17.3A2.2 2.2 0 0118.3 19.5H5.7A2.2 2.2 0 013.5 17.3V9.7A2.2 2.2 0 015.7 7.5ZM8.5 7.5L10 4.8H14L15.5 7.5M12 9.9A3.6 3.6 0 1012 17.1A3.6 3.6 0 1012 9.9Z", IconPaintMode::Stroke),
+            Self::ActionOpenFolder => ("M3.5 6.5H9L11 9H20.5V18.5H3.5Z", IconPaintMode::Stroke),
+            Self::ActionInvertSelection => ("M3.8 8V3.8H8M16 3.8H20.2V8M3.8 16V20.2H8M16 20.2H20.2V16M9.5 8.2H14.5A1.3 1.3 0 0115.8 9.5V14.5A1.3 1.3 0 0114.5 15.8H9.5A1.3 1.3 0 018.2 14.5V9.5A1.3 1.3 0 019.5 8.2Z", IconPaintMode::Stroke),
+            Self::ActionClickThrough => ("M4 8.2V4.2H8.2M13.8 4.2H18.2V8.2M4 13.8V18.2H8.2M10.6 9.8V19.6L13.4 16.9L15.6 20.6L17.5 19.6L15.3 15.9L19.2 15.6Z", IconPaintMode::Stroke),
+            Self::ActionArrangeGrid => ("M5.6 4H9A1.6 1.6 0 0110.6 5.6V9A1.6 1.6 0 019 10.6H5.6A1.6 1.6 0 014 9V5.6A1.6 1.6 0 015.6 4ZM15 4H18.4A1.6 1.6 0 0120 5.6V9A1.6 1.6 0 0118.4 10.6H15A1.6 1.6 0 0113.4 9V5.6A1.6 1.6 0 0115 4ZM5.6 13.4H9A1.6 1.6 0 0110.6 15V18.4A1.6 1.6 0 019 20H5.6A1.6 1.6 0 014 18.4V15A1.6 1.6 0 015.6 13.4ZM15 13.4H18.4A1.6 1.6 0 0120 15V18.4A1.6 1.6 0 0118.4 20H15A1.6 1.6 0 0113.4 18.4V15A1.6 1.6 0 0115 13.4Z", IconPaintMode::Stroke),
+            Self::ActionOpenLink => ("M14.5 5.5H6V18H18.5V9.5M11.2 12.8L19 5M14.2 5H19V9.8", IconPaintMode::Stroke),
+            Self::ActionLock => ("M7 11V7A5 5 0 0117 7V11M5 11H19A2 2 0 0121 13V19A2 2 0 0119 21H5A2 2 0 013 19V13A2 2 0 015 11Z", IconPaintMode::Stroke),
+            Self::ActionNote => ("M5.5 5H20A1.5 1.5 0 0121.5 6.5V16.5A1.5 1.5 0 0120 18H9L4 21V6.5A1.5 1.5 0 015.5 5ZM8 10H16M8 13.5H13", IconPaintMode::Stroke),
+            Self::ActionAnnotator => ("M17 3A2.8 2.8 0 1121 7L8 20L3 21L4 16ZM14 6L18 10M3 21H21", IconPaintMode::Stroke),
+            Self::ActionKeycast => ("M4 6H20A2 2 0 0122 8V16A2 2 0 0120 18H4A2 2 0 012 16V8A2 2 0 014 6ZM6 10H7M10 10H11M14 10H15M17.5 10H18M7 14H17", IconPaintMode::Stroke),
+            Self::ActionShortcutHint => ("M12 3A9 9 0 1012 21A9 9 0 1012 3ZM9.5 9.2A2.5 2.5 0 0114.5 9.5C14.5 11.2 12 11.8 12 13.5M12 17H12.01", IconPaintMode::Stroke),
+            Self::ActionGripDots => ("M9 5A1 1 0 109 7A1 1 0 109 5ZM15 5A1 1 0 1015 7A1 1 0 1015 5ZM9 11A1 1 0 109 13A1 1 0 109 11ZM15 11A1 1 0 1015 13A1 1 0 1015 11ZM9 17A1 1 0 109 19A1 1 0 109 17ZM15 17A1 1 0 1015 19A1 1 0 1015 17Z", IconPaintMode::Fill),
+            Self::ActionCollapse => ("M15 6L9 12L15 18", IconPaintMode::Stroke),
+            Self::ActionExpand => ("M9 6L15 12L9 18", IconPaintMode::Stroke),
+            Self::ActionSendToBack => ("M8 8H20V20H8ZM4 16V4H16", IconPaintMode::Stroke),
+            Self::PropSolidLine => ("M3 12H21", IconPaintMode::Stroke),
+            Self::PropDashedLine => ("M3 12H7.6M9.7 12H14.3M16.4 12H21", IconPaintMode::Stroke),
+            Self::PropDottedLine => ("M4 11A1 1 0 104 13A1 1 0 104 11ZM8 11A1 1 0 108 13A1 1 0 108 11ZM12 11A1 1 0 1012 13A1 1 0 1012 11ZM16 11A1 1 0 1016 13A1 1 0 1016 11ZM20 11A1 1 0 1020 13A1 1 0 1020 11Z", IconPaintMode::Fill),
+            Self::PropDashDotLine => ("M3 12H8.5M12 11A1 1 0 1012 13A1 1 0 1012 11ZM15.5 12H21", IconPaintMode::Stroke),
+            Self::PropWavyLine => ("M2.5 12Q5 8 7.5 12T12.5 12T17.5 12T21.5 12", IconPaintMode::Stroke),
+            Self::TextMarkupHighlight => ("M7.6 12.2L15.6 4.2L19.8 8.4L11.8 16.4ZM2.6 20H20.2", IconPaintMode::Stroke),
+            Self::TextMarkupWavy => ("M2.4 12Q5.5 7 8.6 12T14.8 12T21.6 12", IconPaintMode::Stroke),
+            Self::TextMarkupUnderline => ("M2.4 12.6Q12 10 21.6 12.2", IconPaintMode::Stroke),
+            Self::TextReplaceEdit => ("M4.8 16.8L6 12.6L14.6 4L18.8 8.2L10.2 16.8ZM12.6 6L16.8 10.2M4 20.2H20", IconPaintMode::Stroke),
+            Self::PropStrokeWidth => ("M4 6H20M4 12H20M4 18H20", IconPaintMode::Stroke),
+            Self::PropEffectBrush => ("M18.6 4.4L20.6 6.4L11.6 15.4L8.2 16.4L9.2 13ZM15.6 7.4L17.6 9.4M4.4 18.6H13.6", IconPaintMode::Stroke),
+            Self::PropCornerRadius => ("M4.2 5V19.8H19M4.2 4.2H11.2A8.6 8.6 0 0119.8 12.8V19.8", IconPaintMode::Stroke),
+            Self::PropPadding => ("M6.2 4.2H17.8A2.8 2.8 0 0120.6 7V17A2.8 2.8 0 0117.8 19.8H6.2A2.8 2.8 0 013.4 17V7A2.8 2.8 0 016.2 4.2ZM9.4 8.2H14.6A1.6 1.6 0 0116.2 9.8V14.2A1.6 1.6 0 0114.6 15.8H9.4A1.6 1.6 0 017.8 14.2V9.8A1.6 1.6 0 019.4 8.2ZM12 4.6V6.6M12 17.4V19.4M3.8 12H5.8M18.2 12H20.2", IconPaintMode::Stroke),
+            Self::PropFillOutline => ("M6.7 4.5H17.3A2.2 2.2 0 0119.5 6.7V17.3A2.2 2.2 0 0117.3 19.5H6.7A2.2 2.2 0 014.5 17.3V6.7A2.2 2.2 0 016.7 4.5Z", IconPaintMode::Stroke),
+            Self::PropFillSolid => ("M6.9 4.5H17.1A2.4 2.4 0 0119.5 6.9V17.1A2.4 2.4 0 0117.1 19.5H6.9A2.4 2.4 0 014.5 17.1V6.9A2.4 2.4 0 016.9 4.5Z", IconPaintMode::Fill),
+            Self::PropSpotlightBorder => ("M4 7.6V4H7.6M16.4 4H20V7.6M4 16.4V20H7.6M16.4 20H20V16.4M12 6.8A5.2 5.2 0 1012 17.2A5.2 5.2 0 1012 6.8Z", IconPaintMode::Stroke),
             Self::PropPipette => ("M2 22l1-1h3l9-9M3 21v-3l9-9M15 6l3.4-3.4a2.1 2.1 0 113 3L18 9l.4.4a2.1 2.1 0 11-3 3l-3.8-3.8a2.1 2.1 0 113-3L15 6z", IconPaintMode::Stroke),
             Self::PropPalette => ("M12 2a10 10 0 000 20c1.4 0 2.5-1 2.5-2.3 0-.6-.2-1.1-.6-1.6-.4-.4-.6-.9-.6-1.5 0-1.3 1-2.3 2.3-2.3H18a4 4 0 004-4c0-4.6-4.5-8.3-10-8.3z", IconPaintMode::Stroke),
+            Self::PropRainbowWheel => ("M12 5.2A6.8 6.8 0 1012 18.8A6.8 6.8 0 1012 5.2ZM9.8 12H14.2M12 9.8V14.2", IconPaintMode::Stroke),
             Self::PropQrCode => ("M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM18 18h3v3h-3z", IconPaintMode::Stroke),
+            Self::PropAspectRatio => ("M5.2 5.5H18.8A2.2 2.2 0 0121 7.7V16.3A2.2 2.2 0 0118.8 18.5H5.2A2.2 2.2 0 013 16.3V7.7A2.2 2.2 0 015.2 5.5ZM6.5 11.5V8.5H9.5M17.5 12.5V15.5H14.5", IconPaintMode::Stroke),
+            Self::PropNumberSquare => ("M7.8 3.8H16.2A4 4 0 0120.2 7.8V16.2A4 4 0 0116.2 20.2H7.8A4 4 0 013.8 16.2V7.8A4 4 0 017.8 3.8ZM9.8 9.2L12.2 7.4V16.4M9.6 16.4H14.8", IconPaintMode::Stroke),
+            Self::PropMagnifierSquare => ("M7.2 3.8H13.4A3.4 3.4 0 0116.8 7.2V13.4A3.4 3.4 0 0113.4 16.8H7.2A3.4 3.4 0 013.8 13.4V7.2A3.4 3.4 0 017.2 3.8ZM16.2 16.2L20.4 20.4M7.8 10.3H12.8M10.3 7.8V12.8", IconPaintMode::Stroke),
+            Self::PropMagnifierBadge => ("M12 3.6A7.6 7.6 0 1012 18.8A7.6 7.6 0 1012 3.6ZM6.8 14.8H17.2V19.2H6.8Z", IconPaintMode::Stroke),
+            Self::PropMagnifierCallout => ("M5.4 15.7A2.9 2.9 0 105.4 21.5A2.9 2.9 0 105.4 15.7ZM7.5 16.5L10.8 13.2M15 2.7A6.1 6.1 0 1015 14.9A6.1 6.1 0 1015 2.7ZM13.1 8.8H16.9M15 6.9V10.7", IconPaintMode::Stroke),
+            Self::PropTextOutline => ("M4 19.8L10.2 4.2H13.8L20 19.8H16.6L15.2 16H8.8L7.4 19.8ZM12 8.2L14.1 13.4H9.9Z", IconPaintMode::Stroke),
+            Self::PropTextColorA => ("M5.2 19.4L12 4.2L18.8 19.4M7.6 14.4H16.4", IconPaintMode::Stroke),
+            Self::PropBorderFrame => ("M6.4 3.2H17.6A3.2 3.2 0 0120.8 6.4V17.6A3.2 3.2 0 0117.6 20.8H6.4A3.2 3.2 0 013.2 17.6V6.4A3.2 3.2 0 016.4 3.2ZM9 7.6H15A1.4 1.4 0 0116.4 9V15A1.4 1.4 0 0115 16.4H9A1.4 1.4 0 017.6 15V9A1.4 1.4 0 019 7.6Z", IconPaintMode::Stroke),
+            Self::PropNoColor => ("M7 3.6H17A3.4 3.4 0 0120.4 7V17A3.4 3.4 0 0117 20.4H7A3.4 3.4 0 013.6 17V7A3.4 3.4 0 017 3.6ZM5.6 18.4L18.4 5.6", IconPaintMode::Stroke),
+            Self::PropFontSize => ("M3 18.4L7.2 5.6L11.4 18.4M4.5 14.2H9.9M17.6 6.2V17.8M15.2 8.8L17.6 6L20 8.8M15.2 15.2L17.6 18L20 15.2", IconPaintMode::Stroke),
+            Self::PropTextBackground => ("M6.4 7.6C5.2 2.8 9.6 1.4 12.2 4M2.2 12L10.2 4L17.8 11.6L9.8 19.6ZM3.2 12.2H17.2M19.6 12.8C22.4 16 22.6 20.6 19.6 20.8C16.6 20.6 16.8 16 19.6 12.8Z", IconPaintMode::Stroke),
+            Self::PropTextBoxBorder => ("M6.6 4.2H17.4A3.4 3.4 0 0120.8 7.6V16.4A3.4 3.4 0 0117.4 19.8H6.6A3.4 3.4 0 013.2 16.4V7.6A3.4 3.4 0 016.6 4.2ZM7.2 10.2H16.8M7.2 14H14", IconPaintMode::Stroke),
+            Self::PropTextStyleMenu => ("M3 5.4H12.4M18 5.4H21M15.2 2.8A2.6 2.6 0 1015.2 8A2.6 2.6 0 1015.2 2.8ZM3 12H6M11.6 12H21M8.8 9.4A2.6 2.6 0 108.8 14.6A2.6 2.6 0 108.8 9.4ZM3 18.6H13.2M18.8 18.6H21M16 16A2.6 2.6 0 1016 21.2A2.6 2.6 0 1016 16Z", IconPaintMode::Stroke),
+            Self::PropCurvedText => ("M8.5 11.8L12 3.6L15.5 11.8M9.7 9.3H14.3M3.4 19.4C8 12.6 16 12.6 20.6 19.4", IconPaintMode::Stroke),
+            Self::PropCurvePathLine => ("M3.6 16C8.2 7.2 15.8 7.2 20.4 16", IconPaintMode::Stroke),
+            Self::PropDropShadow => ("M6.4 3.6H13A2.8 2.8 0 0115.8 6.4V13A2.8 2.8 0 0113 15.8H6.4A2.8 2.8 0 013.6 13V6.4A2.8 2.8 0 016.4 3.6ZM16 8.4H17.8A2.8 2.8 0 0120.6 11.2V17.8A2.8 2.8 0 0117.8 20.6H11.2A2.8 2.8 0 018.4 17.8V16", IconPaintMode::Stroke),
+            Self::PropPolyline => ("M4.2 17.6L9.6 8.2L14.8 15L19.8 6.2", IconPaintMode::Stroke),
+            Self::PropSmoothCurve => ("M4.4 18C4.4 8 19.6 16 19.6 6", IconPaintMode::Stroke),
             Self::UiChevronRight => ("M9 6l6 6-6 6", IconPaintMode::Stroke),
         }
     }
@@ -830,6 +1034,29 @@ impl VectorIconGeometryCache {
         brush: &ID2D1Brush,
         stroke_width_24_override: Option<f32>,
     ) -> Result<(), GraphicsError> {
+        self.render_icon_with_accent(
+            rt,
+            factory,
+            icon,
+            target_rect,
+            brush,
+            brush,
+            stroke_width_24_override,
+        )
+    }
+
+    /// 渲染支持双色装饰的矢量图标（如文字荧光笔/波浪线/直线/画家调色盘）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_icon_with_accent(
+        &mut self,
+        rt: &ID2D1RenderTarget,
+        factory: &ID2D1Factory,
+        icon: VectorIconId,
+        target_rect: RectF,
+        primary_brush: &ID2D1Brush,
+        accent_brush: &ID2D1Brush,
+        stroke_width_24_override: Option<f32>,
+    ) -> Result<(), GraphicsError> {
         if !target_rect.is_valid() {
             return Ok(());
         }
@@ -855,18 +1082,346 @@ impl VectorIconGeometryCache {
             rt.GetTransform(&mut prev_xf);
             let combined = mul_matrix3x2(icon_xf, prev_xf);
             rt.SetTransform(&combined);
+            let draw_brush = match icon {
+                VectorIconId::PropWavyLine
+                | VectorIconId::TextMarkupWavy
+                | VectorIconId::TextMarkupUnderline => accent_brush,
+                _ => primary_brush,
+            };
             match mode {
                 IconPaintMode::Fill => {
-                    rt.FillGeometry(&geo, brush, None);
+                    rt.FillGeometry(&geo, draw_brush, None);
                 }
                 IconPaintMode::Stroke => {
                     let sw = stroke_width_24_override.unwrap_or(2.0).max(0.5);
-                    rt.DrawGeometry(&geo, brush, sw, round_stroke.as_ref());
+                    rt.DrawGeometry(&geo, draw_brush, sw, round_stroke.as_ref());
                 }
+            }
+            if icon == VectorIconId::PropPalette {
+                const PIGMENTS: [ColorF; 4] = [
+                    ColorF::rgb_u8(239, 68, 68, 1.0),
+                    ColorF::rgb_u8(245, 158, 11, 1.0),
+                    ColorF::rgb_u8(16, 185, 129, 1.0),
+                    ColorF::rgb_u8(59, 130, 246, 1.0),
+                ];
+                const PTS: [(f32, f32); 4] = [(6.7, 12.6), (8.6, 7.8), (13.4, 6.8), (17.3, 10.6)];
+                for (c, (px, py)) in PIGMENTS.into_iter().zip(PTS) {
+                    if let Ok(b) = rt.CreateSolidColorBrush(&c.to_d2d(), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: Vector2 { x: px, y: py },
+                                radiusX: 1.55,
+                                radiusY: 1.55,
+                            },
+                            &b,
+                        );
+                    }
+                }
+            } else if icon == VectorIconId::TextMarkupHighlight || icon == VectorIconId::TextReplaceEdit {
+                rt.DrawLine(
+                    Vector2 { x: 3.0, y: 20.2 },
+                    Vector2 { x: 20.5, y: 20.2 },
+                    accent_brush,
+                    2.2,
+                    round_stroke.as_ref(),
+                );
             }
             rt.SetTransform(&prev_xf);
         }
         Ok(())
+    }
+}
+
+/// 绘制极简贝塞尔画家调色盘（Palette）自定义取色入口（平滑轮廓 + 4 颗颜料微点 + 可选右下角当前色微珠）。
+pub fn draw_custom_color_indicator(
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    active_color: ColorF,
+    scale: f32,
+    is_dark: bool,
+    show_dot: bool,
+) {
+    if !rect.is_valid() {
+        return;
+    }
+    let center = rect.center();
+    let max_dim = rect.width().min(rect.height());
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let icon_size = if max_dim > 6.0 {
+        (19.5 * safe_scale).min(max_dim * 0.86)
+    } else {
+        19.5 * safe_scale
+    };
+    let unit = icon_size / 24.0;
+    if unit <= 0.08 {
+        return;
+    }
+
+    let pt = |x: f32, y: f32| -> Vector2 {
+        Vector2 {
+            x: center.x + (x - 12.0) * unit,
+            y: center.y + (y - 12.0) * unit,
+        }
+    };
+
+    unsafe {
+        let Ok(factory) = rt.GetFactory() else {
+            return;
+        };
+        let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 10.0,
+            dashStyle: D2D1_DASH_STYLE_SOLID,
+            dashOffset: 0.0,
+        };
+        let round_stroke = factory.CreateStrokeStyle(&stroke_props, None).ok();
+
+        if let Ok(pal_geo) = factory.CreatePathGeometry()
+            && let Ok(sink) = pal_geo.Open()
+        {
+            sink.BeginFigure(pt(12.0, 2.5), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: pt(6.75, 2.5),
+                point2: pt(2.5, 6.75),
+                point3: pt(2.5, 12.0),
+            });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: pt(2.5, 17.25),
+                point2: pt(6.75, 21.5),
+                point3: pt(12.0, 21.5),
+            });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: pt(12.88, 21.5),
+                point2: pt(13.57, 20.79),
+                point3: pt(13.57, 19.91),
+            });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: pt(13.57, 19.51),
+                point2: pt(13.42, 19.15),
+                point3: pt(13.18, 18.88),
+            });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: pt(12.94, 18.62),
+                point2: pt(12.80, 18.27),
+                point3: pt(12.80, 17.89),
+            });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: pt(12.80, 17.07),
+                point2: pt(13.46, 16.41),
+                point3: pt(14.28, 16.41),
+            });
+            sink.AddLine(pt(16.28, 16.41));
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: pt(19.16, 16.41),
+                point2: pt(21.50, 14.07),
+                point3: pt(21.50, 11.19),
+            });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: pt(21.50, 6.39),
+                point2: pt(17.25, 2.5),
+                point3: pt(12.0, 2.5),
+            });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+
+            if sink.Close().is_ok() {
+                let body_col = if is_dark {
+                    ColorF::rgba(1.0, 1.0, 1.0, 0.09)
+                } else {
+                    ColorF::rgb_u8(15, 23, 42, 0.055)
+                };
+                if let Ok(body_br) = rt.CreateSolidColorBrush(&body_col.to_d2d(), None) {
+                    rt.FillGeometry(&pal_geo, &body_br, None);
+                }
+                let outline_col = if is_dark {
+                    ColorF::rgb_u8(241, 245, 249, 0.94)
+                } else {
+                    ColorF::rgb_u8(30, 41, 59, 0.90)
+                };
+                if let Ok(outline_br) = rt.CreateSolidColorBrush(&outline_col.to_d2d(), None) {
+                    let sw = (1.35 * safe_scale).max(1.78 * unit);
+                    rt.DrawGeometry(&pal_geo, &outline_br, sw, round_stroke.as_ref());
+                }
+            }
+        }
+
+        const PIGMENTS: [ColorF; 4] = [
+            ColorF::rgb_u8(239, 68, 68, 1.0),
+            ColorF::rgb_u8(245, 158, 11, 1.0),
+            ColorF::rgb_u8(16, 185, 129, 1.0),
+            ColorF::rgb_u8(59, 130, 246, 1.0),
+        ];
+        const PIGMENT_PTS: [(f32, f32); 4] = [(6.7, 12.6), (8.6, 7.8), (13.4, 6.8), (17.3, 10.6)];
+        let dot_r = 1.62 * unit;
+        for (c, (px, py)) in PIGMENTS.into_iter().zip(PIGMENT_PTS) {
+            if let Ok(dot_br) = rt.CreateSolidColorBrush(&c.to_d2d(), None) {
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: pt(px, py),
+                        radiusX: dot_r,
+                        radiusY: dot_r,
+                    },
+                    &dot_br,
+                );
+            }
+        }
+
+        if show_dot && active_color.a > 0.004 {
+            let badge_center = pt(18.6, 18.8);
+            let badge_r = 2.65 * unit;
+            let halo_col = if is_dark {
+                ColorF::rgb_u8(30, 41, 59, 0.96)
+            } else {
+                ColorF::rgba(1.0, 1.0, 1.0, 0.98)
+            };
+            if let Ok(halo_br) = rt.CreateSolidColorBrush(&halo_col.to_d2d(), None) {
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: badge_center,
+                        radiusX: badge_r + 0.95 * unit,
+                        radiusY: badge_r + 0.95 * unit,
+                    },
+                    &halo_br,
+                );
+            }
+            let active_col = active_color.clamped();
+            if let Ok(active_br) = rt.CreateSolidColorBrush(&active_col.to_d2d(), None) {
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: badge_center,
+                        radiusX: badge_r,
+                        radiusY: badge_r,
+                    },
+                    &active_br,
+                );
+            }
+            let lum = 0.299 * active_col.r + 0.587 * active_col.g + 0.114 * active_col.b;
+            if lum > 0.80 || lum < 0.18 {
+                let rim_col = if lum > 0.80 {
+                    ColorF::rgb_u8(15, 23, 42, 0.30)
+                } else {
+                    ColorF::rgba(1.0, 1.0, 1.0, 0.30)
+                };
+                if let Ok(rim_br) = rt.CreateSolidColorBrush(&rim_col.to_d2d(), None) {
+                    rt.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: badge_center,
+                            radiusX: badge_r,
+                            radiusY: badge_r,
+                        },
+                        &rim_br,
+                        0.75 * unit,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// 绘制预设颜色 Squircle 圆角方块色块（17.5x 边长、r=5.2x、顶部微折射高光与悬停呼吸外环）。
+pub fn draw_preset_color_swatch(
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    color: ColorF,
+    scale: f32,
+    is_hovered: bool,
+    hover_brush: Option<&ID2D1Brush>,
+) {
+    if !rect.is_valid() {
+        return;
+    }
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let center = rect.center();
+    let half_side = (if is_hovered { 17.5 * 0.5 + 0.9 } else { 17.5 * 0.5 }) * safe_scale;
+    let corner_r = 5.2 * safe_scale;
+    let box_rc = D2D_RECT_F {
+        left: center.x - half_side,
+        top: center.y - half_side,
+        right: center.x + half_side,
+        bottom: center.y + half_side,
+    };
+    let swatch = D2D1_ROUNDED_RECT {
+        rect: box_rc,
+        radiusX: corner_r,
+        radiusY: corner_r,
+    };
+    let fill_col = ColorF::rgba(
+        color.r.clamp(0.0, 1.0),
+        color.g.clamp(0.0, 1.0),
+        color.b.clamp(0.0, 1.0),
+        1.0,
+    );
+    let luma = 0.2126 * fill_col.r + 0.7152 * fill_col.g + 0.0722 * fill_col.b;
+
+    unsafe {
+        if let Ok(br) = rt.CreateSolidColorBrush(&fill_col.to_d2d(), None) {
+            rt.FillRoundedRectangle(&swatch, &br);
+        }
+        let rim_col = if luma < 0.22 {
+            ColorF::rgba(1.0, 1.0, 1.0, 0.28)
+        } else if luma > 0.85 {
+            ColorF::rgba(0.0, 0.0, 0.0, 0.20)
+        } else {
+            ColorF::rgba(1.0, 1.0, 1.0, 0.16)
+        };
+        if let Ok(rim_br) = rt.CreateSolidColorBrush(&rim_col.to_d2d(), None) {
+            rt.DrawRoundedRectangle(&swatch, &rim_br, 1.0 * safe_scale, None);
+        }
+        let sheen_col = ColorF::rgba(1.0, 1.0, 1.0, if luma > 0.85 { 0.40 } else { 0.26 });
+        if let Ok(sheen_br) = rt.CreateSolidColorBrush(&sheen_col.to_d2d(), None) {
+            let inset = 1.6 * safe_scale;
+            rt.DrawLine(
+                Vector2 {
+                    x: box_rc.left + corner_r * 0.7,
+                    y: box_rc.top + inset,
+                },
+                Vector2 {
+                    x: box_rc.right - corner_r * 0.7,
+                    y: box_rc.top + inset,
+                },
+                &sheen_br,
+                0.9 * safe_scale,
+                None,
+            );
+        }
+        if is_hovered {
+            let hover_half = half_side + 1.8 * safe_scale;
+            let hover_r = corner_r + 1.5 * safe_scale;
+            let hover_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: center.x - hover_half,
+                    top: center.y - hover_half,
+                    right: center.x + hover_half,
+                    bottom: center.y + hover_half,
+                },
+                radiusX: hover_r,
+                radiusY: hover_r,
+            };
+            if let Ok(ring_br) = rt.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.72,
+                },
+                None,
+            ) {
+                rt.DrawRoundedRectangle(&hover_rr, &ring_br, 1.25 * safe_scale, None);
+            } else if let Some(hb) = hover_brush {
+                rt.DrawRoundedRectangle(&hover_rr, hb, 1.25 * safe_scale, None);
+            }
+        }
     }
 }
 
@@ -920,8 +1475,10 @@ mod tests {
         let fac1 = ctx.acquire_d2d_factory().expect("acquire d2d factory");
         let fac: ID2D1Factory = fac1.cast().expect("ID2D1Factory1 -> ID2D1Factory");
         let mut cache = VectorIconGeometryCache::new();
+        let mut seen = std::collections::HashSet::with_capacity(VectorIconId::ALL.len());
 
         for &icon in VectorIconId::ALL {
+            assert!(seen.insert(icon), "duplicate icon in VectorIconId::ALL: {icon:?}");
             let (d, _) = icon.svg_spec();
             let parsed = parse_svg_path(d).unwrap_or_else(|e| panic!("icon {icon:?} invalid: {e}"));
             let bbox = parsed.bounding_box().expect("non-empty icon bbox");
@@ -936,6 +1493,92 @@ mod tests {
             assert_eq!(g1.as_raw(), g2.as_raw(), "cache must return identical COM ptr");
         }
         assert_eq!(cache.cached_builtin_count(), VectorIconId::ALL.len());
+        ctx.release_for_shutdown();
+    }
+
+    #[test]
+    fn custom_color_indicator_and_preset_swatch_render_cleanly() {
+        use windows::Win32::Graphics::Direct2D::Common::{
+            D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+        };
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+            D2D1_DEVICE_CONTEXT_OPTIONS_NONE, ID2D1DeviceContext,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+        let ctx = SharedGpuContext::new_isolated(Some(true));
+        let bundle = ctx.acquire_d2d_device().expect("acquire d2d device");
+        let dc: ID2D1DeviceContext = unsafe {
+            bundle
+                .d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .expect("create D2D1DeviceContext")
+        };
+        let bmp_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        let target = unsafe {
+            dc.CreateBitmap(D2D_SIZE_U { width: 64, height: 64 }, None, 0, &bmp_props)
+                .expect("create target bitmap")
+        };
+        unsafe {
+            dc.SetTarget(&target);
+            dc.BeginDraw();
+        }
+        let fac1 = ctx.acquire_d2d_factory().expect("acquire d2d factory");
+        let fac: ID2D1Factory = fac1.cast().expect("ID2D1Factory1 -> ID2D1Factory");
+        let mut cache = VectorIconGeometryCache::new();
+        let rt: ID2D1RenderTarget = dc.cast().expect("ID2D1DeviceContext -> ID2D1RenderTarget");
+        let primary_brush: ID2D1Brush = unsafe {
+            rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.95, g: 0.95, b: 0.95, a: 1.0 }, None)
+                .expect("primary brush")
+                .cast()
+                .expect("ID2D1SolidColorBrush -> ID2D1Brush")
+        };
+        let accent_brush: ID2D1Brush = unsafe {
+            rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.2, g: 0.55, b: 0.98, a: 1.0 }, None)
+                .expect("accent brush")
+                .cast()
+                .expect("ID2D1SolidColorBrush -> ID2D1Brush")
+        };
+        cache
+            .render_icon_with_accent(
+                &rt,
+                &fac,
+                VectorIconId::TextMarkupHighlight,
+                RectF::from_xywh(4.0, 4.0, 20.0, 20.0),
+                &primary_brush,
+                &accent_brush,
+                None,
+            )
+            .expect("render_icon_with_accent");
+        draw_custom_color_indicator(
+            &rt,
+            RectF::from_xywh(4.0, 32.0, 24.0, 24.0),
+            ColorF::rgba(0.9, 0.2, 0.3, 1.0),
+            1.0,
+            false,
+            true,
+        );
+        draw_preset_color_swatch(
+            &rt,
+            RectF::from_xywh(32.0, 32.0, 24.0, 24.0),
+            ColorF::rgba(0.15, 0.65, 0.95, 1.0),
+            1.0,
+            true,
+            None,
+        );
+        unsafe {
+            dc.EndDraw(None, None).expect("EndDraw");
+        }
         ctx.release_for_shutdown();
     }
 }

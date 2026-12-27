@@ -99,7 +99,11 @@ impl PinFoldThumbnailPolicy {
         img_h: i32,
         mode: PinFoldThumbnailMode,
     ) -> (i32, i32) {
-        let safe_dpi = if dpi_scale > 0.0 { dpi_scale } else { 1.0 };
+        let safe_dpi = if dpi_scale.is_finite() && dpi_scale > 0.0 {
+            dpi_scale.clamp(0.5, 6.0)
+        } else {
+            1.0
+        };
         if mode == PinFoldThumbnailMode::Corner || img_w <= 0 || img_h <= 0 {
             let side = ((FOLD_CORNER_THUMB_SIDE_DIP * safe_dpi).round() as i32).max(36);
             return (side, side);
@@ -244,8 +248,8 @@ impl PinFoldThumbnailPolicy {
         let max_y = (img_h - crop_h).max(0);
 
         let (mut src_x, mut src_y) = if let Some(pt) = trigger_client_pt {
-            let safe_scale = if display_scale > 0.05 {
-                display_scale
+            let safe_scale = if display_scale.is_finite() && display_scale > 0.05 {
+                display_scale.clamp(0.05, 8.0)
             } else {
                 1.0
             };

@@ -26,7 +26,8 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HDC, SelectObject,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC,
+    HGDIOBJ, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -54,6 +55,71 @@ fn resolve_update_layered_window_indirect() -> Option<FnUpdateLayeredWindowIndir
     });
     let addr = addr_opt?;
     Some(unsafe { std::mem::transmute::<usize, FnUpdateLayeredWindowIndirect>(addr) })
+}
+
+/// 严格 RAII 生命周期守卫：无论绘制、cast 或早退均 100% 还原旧位图并销毁 DIB 与内存 DC。
+struct LayeredDibGuard {
+    mem_dc: HDC,
+    dib: HBITMAP,
+    old_obj: HGDIOBJ,
+}
+
+impl LayeredDibGuard {
+    unsafe fn create(width: i32, height: i32) -> Result<(Self, *mut c_void), String> {
+        let mem_dc = unsafe { CreateCompatibleDC(None) };
+        if mem_dc.is_invalid() {
+            return Err("CreateCompatibleDC failed".to_string());
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let dib = match unsafe {
+            CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+        } {
+            Ok(bmp) => bmp,
+            Err(e) => {
+                unsafe {
+                    let _ = DeleteDC(mem_dc);
+                }
+                return Err(format!("CreateDIBSection failed: {e}"));
+            }
+        };
+        let old_obj = unsafe { SelectObject(mem_dc, dib.into()) };
+        Ok((
+            Self {
+                mem_dc,
+                dib,
+                old_obj,
+            },
+            bits,
+        ))
+    }
+}
+
+impl Drop for LayeredDibGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.old_obj.is_invalid() {
+                let _ = SelectObject(self.mem_dc, self.old_obj);
+            }
+            if !self.dib.is_invalid() {
+                let _ = DeleteObject(self.dib.into());
+            }
+            if !self.mem_dc.is_invalid() {
+                let _ = DeleteDC(self.mem_dc);
+            }
+        }
+    }
 }
 
 /// 分层表面呈现器（支持 `UpdateLayeredWindowIndirect` 局部脏区提交 + `GlassBackdropCache`）。
@@ -134,35 +200,8 @@ impl LayeredPresenter {
         let dc_rt = self.ensure_dc_target(gfx)?;
 
         unsafe {
-            let mem_dc = CreateCompatibleDC(None);
-            if mem_dc.is_invalid() {
-                return Err("CreateCompatibleDC failed".to_string());
-            }
-
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width,
-                    biHeight: -height,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-
-            let mut bits: *mut c_void = std::ptr::null_mut();
-            let dib = match CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-            {
-                Ok(bmp) => bmp,
-                Err(e) => {
-                    let _ = DeleteDC(mem_dc);
-                    return Err(format!("CreateDIBSection failed: {e}"));
-                }
-            };
-
-            let old_obj = SelectObject(mem_dc, dib.into());
+            let (gdi_guard, _bits) = LayeredDibGuard::create(width, height)?;
+            let mem_dc = gdi_guard.mem_dc;
             let bind_rect = RECT {
                 left: 0,
                 top: 0,
@@ -170,67 +209,55 @@ impl LayeredPresenter {
                 bottom: height,
             };
 
-            let mut draw_err: Option<String> = None;
             if let Err(e) = dc_rt.BindDC(mem_dc, &bind_rect) {
                 self.dc_target = None;
-                draw_err = Some(format!("BindDC failed: {e}"));
-            } else {
-                let rt: ID2D1RenderTarget =
-                    dc_rt.cast().map_err(|e| format!("cast rt failed: {e}"))?;
+                return Err(format!("BindDC failed: {e}"));
+            }
 
-                let backdrop_ctx = if let Some(q) = backdrop_query {
-                    if self.backdrop_cache.ensure_for_screen_rect(
-                        &rt,
-                        q,
-                        BackdropPreset::LightFrosted,
-                        BACKDROP_MAX_LONG_EDGE,
-                    ) {
-                        self.backdrop_cache.make_context(
-                            PointF::new(0.0, 0.0),
-                            SizeF::new(width as f32, height as f32),
-                        )
-                    } else {
-                        None
-                    }
+            let rt: ID2D1RenderTarget =
+                dc_rt.cast().map_err(|e| format!("cast rt failed: {e}"))?;
+
+            let backdrop_ctx = if let Some(q) = backdrop_query {
+                if self.backdrop_cache.ensure_for_screen_rect(
+                    &rt,
+                    q,
+                    BackdropPreset::LightFrosted,
+                    BACKDROP_MAX_LONG_EDGE,
+                ) {
+                    self.backdrop_cache.make_context(
+                        PointF::new(0.0, 0.0),
+                        SizeF::new(width as f32, height as f32),
+                    )
                 } else {
-                    self.backdrop_cache.release_gpu_memory();
                     None
-                };
-
-                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                rt.BeginDraw();
-                rt.Clear(Some(&D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.0,
-                }));
-                draw_fn(&rt, backdrop_ctx);
-                if let Err(e) = rt.EndDraw(None, None) {
-                    self.dc_target = None;
-                    draw_err = Some(format!("EndDraw failed: {e}"));
                 }
-            }
-
-            if draw_err.is_none() {
-                submit_layered_surface(
-                    self.hwnd,
-                    screen_rect,
-                    mem_dc,
-                    source_alpha,
-                    dirty_rect_local,
-                );
-            }
-
-            let _ = SelectObject(mem_dc, old_obj);
-            let _ = DeleteObject(dib.into());
-            let _ = DeleteDC(mem_dc);
-
-            if let Some(err) = draw_err {
-                Err(err)
             } else {
-                Ok(())
+                self.backdrop_cache.release_gpu_memory();
+                None
+            };
+
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            rt.BeginDraw();
+            rt.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+            draw_fn(&rt, backdrop_ctx);
+            if let Err(e) = rt.EndDraw(None, None) {
+                self.dc_target = None;
+                return Err(format!("EndDraw failed: {e}"));
             }
+
+            submit_layered_surface(
+                self.hwnd,
+                screen_rect,
+                mem_dc,
+                source_alpha,
+                dirty_rect_local,
+            );
+            Ok(())
         }
     }
 }
@@ -297,5 +324,36 @@ fn submit_layered_surface(
             Some(&blend),
             ULW_ALPHA,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layered_dib_guard_releases_all_gdi_handles_on_drop() {
+        unsafe {
+            let (guard, bits) = LayeredDibGuard::create(32, 24).expect("create layered dib");
+            assert!(!guard.mem_dc.is_invalid());
+            assert!(!guard.dib.is_invalid());
+            assert!(!bits.is_null());
+            drop(guard);
+        }
+    }
+
+    #[test]
+    fn present_rect_skips_invalid_dimensions_without_error() {
+        let mut presenter = LayeredPresenter::new(HWND::default());
+        let gfx = SharedGraphics::new().expect("create SharedGraphics");
+        let res = presenter.present_rect(
+            &gfx,
+            RectI::from_xywh(0, 0, 0, 10),
+            255,
+            None,
+            None,
+            |_, _| {},
+        );
+        assert!(res.is_ok());
     }
 }

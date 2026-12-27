@@ -40,7 +40,7 @@ use windows::core::PCWSTR;
 use crate::cli::StartupLaunchIntent;
 use crate::constants::{
     SC_CONTEXTHELP_CODE, SC_KEYMENU_CODE, SYSCOMMAND_MASK, TIMER_ID_HOTKEY_RECONCILE,
-    WM_TOOLS3000_ACTIVATE, WM_TOOLS3000_QUIT,
+    WM_TOOLS3000_ACTIVATE, WM_TOOLS3000_QUIT, WM_TOOLS3000_SYNC_CAPTURE_MODAL,
 };
 use crate::shutdown::HostShutdownController;
 use crate::single_instance::encode_wide_nul;
@@ -310,6 +310,7 @@ pub struct HostMessageExtensions {
     pub on_fast_shutdown_extras: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     pub on_wm_hotkey: Option<Arc<dyn Fn(i32) -> bool + Send + Sync>>,
     pub on_reconcile_timer: Option<Arc<dyn Fn() -> Option<u32> + Send + Sync>>,
+    pub on_sync_capture_modal: Option<Arc<dyn Fn(bool) -> Option<u32> + Send + Sync>>,
 }
 
 struct HostWindowInner {
@@ -534,6 +535,16 @@ unsafe extern "system" fn host_message_wnd_proc(
             && let Some(ref hk_cb) = ext.on_wm_hotkey
         {
             let _ = hk_cb(wparam.0 as i32);
+            return LRESULT(0);
+        }
+        if msg == WM_TOOLS3000_SYNC_CAPTURE_MODAL {
+            if let Some(ref sync_cb) = ext.on_sync_capture_modal
+                && let Some(delay) = sync_cb(wparam.0 != 0)
+            {
+                unsafe {
+                    let _ = SetTimer(Some(hwnd), TIMER_ID_HOTKEY_RECONCILE, delay, None);
+                }
+            }
             return LRESULT(0);
         }
         if msg == WM_TIMER
@@ -765,5 +776,85 @@ mod tests {
             }
         ));
         assert_eq!(term.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn sync_capture_modal_message_executes_on_host_window_thread() {
+        use std::sync::Mutex;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            PM_REMOVE, PeekMessageW, PostMessageW,
+        };
+
+        let ns = RuntimeNamespace::from_lookup(|_| None);
+        let dir = std::env::temp_dir().join(format!("t3k_msg_modal_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let hk = Arc::new(HotkeyManager::new(Arc::new(NoopHotkeyBackend)));
+        let cap = Arc::new(RuntimeCapabilitiesHub::new_from_host());
+        let ctx = Arc::new(HostMessageContext {
+            shutdown: Arc::new(HostShutdownController::new()),
+            capabilities: cap,
+            domain_sync: Arc::new(ConfigDomainSyncBridge::new()),
+            hotkeys: hk,
+            on_emergency_input_flush: None,
+            on_soft_input_flush: None,
+            on_cancel_transient_ui: None,
+            on_activate_intent: None,
+            on_fast_shutdown_detach: None,
+            on_fast_shutdown_flush: None,
+            fast_shutdown_terminate_override: None,
+        });
+
+        let observed: Arc<Mutex<Vec<(bool, std::thread::ThreadId)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let obs_cb = Arc::clone(&observed);
+        let win = HostMessageWindow::create_with_extensions(
+            &ns,
+            "ModalTest",
+            ctx,
+            HostMessageExtensions {
+                on_sync_capture_modal: Some(Arc::new(move |suspended| {
+                    obs_cb
+                        .lock()
+                        .unwrap()
+                        .push((suspended, std::thread::current().id()));
+                    None
+                })),
+                ..Default::default()
+            },
+        )
+        .expect("create HostMessageWindow");
+
+        let host_tid = std::thread::current().id();
+        let raw_hwnd = win.hwnd().0 as isize;
+        std::thread::spawn(move || unsafe {
+            let _ = PostMessageW(
+                Some(HWND(raw_hwnd as *mut _)),
+                WM_TOOLS3000_SYNC_CAPTURE_MODAL,
+                WPARAM(1),
+                LPARAM(0),
+            );
+            let _ = PostMessageW(
+                Some(HWND(raw_hwnd as *mut _)),
+                WM_TOOLS3000_SYNC_CAPTURE_MODAL,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        })
+        .join()
+        .unwrap();
+
+        let mut msg = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut msg, Some(win.hwnd()), 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        let got = observed.lock().unwrap().clone();
+        assert_eq!(got, vec![(true, host_tid), (false, host_tid)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

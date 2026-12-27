@@ -94,6 +94,19 @@ impl MarkupTool {
             Self::Rectangle | Self::RoundedRectangle | Self::Ellipse | Self::Number
         )
     }
+
+    /// 是否支持绕图元中心自由旋转（矩形/圆角矩形/椭圆/文字/序号）。
+    #[inline]
+    pub const fn supports_rotation(self) -> bool {
+        matches!(
+            self,
+            Self::Rectangle
+                | Self::RoundedRectangle
+                | Self::Ellipse
+                | Self::Text
+                | Self::Number
+        )
+    }
 }
 
 /// 线条样式。
@@ -709,8 +722,51 @@ impl MarkupElement {
         }
     }
 
+    /// 是否支持旋转控制。
+    #[inline]
+    pub const fn supports_rotation(&self) -> bool {
+        self.tool.supports_rotation()
+    }
+
+    /// 计算放大镜镜面中心坐标（引出模式下取 `end_pt`，同心模式取 `start_pt`）。
+    #[inline]
+    pub const fn magnifier_lens_center(&self) -> PointI {
+        if self.magnifier_callout_mode
+            && (self.end_pt.x != self.start_pt.x || self.end_pt.y != self.start_pt.y)
+        {
+            self.end_pt
+        } else {
+            self.start_pt
+        }
+    }
+
+    /// 计算放大镜镜面外接矩形（像素坐标）。
+    #[inline]
+    pub fn magnifier_lens_rect(&self) -> RectI {
+        let lc = self.magnifier_lens_center();
+        let rx = self.magnifier_radius.clamp(20, 240);
+        let ry = if self.magnifier_radius_y > 0 {
+            self.magnifier_radius_y.clamp(20, 240)
+        } else {
+            rx
+        };
+        RectI::new(lc.x - rx, lc.y - ry, lc.x + rx, lc.y + ry)
+    }
+
     /// 计算图元在画布坐标系下的紧凑包围盒。
     pub fn bounding_box(&self) -> RectI {
+        if self.tool == MarkupTool::Magnifier {
+            let lens = self.magnifier_lens_rect();
+            if self.magnifier_callout_mode && self.end_pt != self.start_pt {
+                return RectI::new(
+                    lens.left.min(self.start_pt.x - 6),
+                    lens.top.min(self.start_pt.y - 6),
+                    lens.right.max(self.start_pt.x + 6),
+                    lens.bottom.max(self.start_pt.y + 6),
+                );
+            }
+            return lens;
+        }
         if !self.pen_points.is_empty() {
             let mut min_x = i32::MAX;
             let mut min_y = i32::MAX;

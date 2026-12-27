@@ -26,6 +26,8 @@ pub mod http_client;
 pub mod input_exec;
 pub mod managed_registry;
 pub mod message_loop;
+pub mod overlay_translate_bridge;
+pub mod pin_ledger_bridge;
 pub mod pin_session_ssot;
 pub mod rpc_domains;
 pub mod runtime_inbound;

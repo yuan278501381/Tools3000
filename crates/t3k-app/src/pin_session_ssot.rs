@@ -57,6 +57,50 @@ pub struct PinSessionRecord {
     pub height: u32,
     pub stride: u32,
     pub color_profile_crc: u32,
+    #[serde(default)]
+    pub rotation_deg: i32,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
+    #[serde(default)]
+    pub grayscale: bool,
+    #[serde(default)]
+    pub inverted: bool,
+    #[serde(default)]
+    pub translate_mode: String,
+    #[serde(default)]
+    pub translate_target_lang: String,
+}
+
+impl Default for PinSessionRecord {
+    fn default() -> Self {
+        Self {
+            pin_id: 0,
+            rect: LedgerRect::default(),
+            dpi: 96,
+            opacity: 1.0,
+            zoom_scale: 1.0,
+            collapsed: false,
+            locked: false,
+            click_through: false,
+            group_id: String::new(),
+            note_text: String::new(),
+            shm_mapping_name: String::new(),
+            sidecar_key: String::new(),
+            width: 0,
+            height: 0,
+            stride: 0,
+            color_profile_crc: 0,
+            rotation_deg: 0,
+            flip_h: false,
+            flip_v: false,
+            grayscale: false,
+            inverted: false,
+            translate_mode: String::new(),
+            translate_target_lang: String::new(),
+        }
+    }
 }
 
 /// 置顶外部窗口记录。
@@ -507,6 +551,7 @@ mod tests {
                     height: 2,
                     stride: 16,
                     color_profile_crc: 0xDEAD_BEEF,
+                    ..Default::default()
                 },
                 &pixels,
                 1000,

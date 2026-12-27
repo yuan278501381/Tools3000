@@ -915,11 +915,17 @@ pub fn apply_inpaint_element_to_canvas(
     let (w, h) = (canvas.width() as i32, canvas.height() as i32);
     if w <= 0 || h <= 0 { return None; }
     let bbox = element.bounding_box();
+    let ix0 = bbox.left.max(0);
+    let iy0 = bbox.top.max(0);
+    let ix1 = bbox.right.min(w);
+    let iy1 = bbox.bottom.min(h);
+    if ix0 >= ix1 || iy0 >= iy1 { return None; }
     let pad = compute_inpaint_context_padding(
-        bbox.width().max(1) as u32, bbox.height().max(1) as u32, element.inpaint_strength, false,
+        (ix1 - ix0) as u32, (iy1 - iy0) as u32, element.inpaint_strength, false,
     );
-    let (rx0, ry0) = ((bbox.left - pad).clamp(0, w - 1), (bbox.top - pad).clamp(0, h - 1));
-    let (rx1, ry1) = ((bbox.right + pad).clamp(rx0 + 1, w), (bbox.bottom + pad).clamp(ry0 + 1, h));
+    let (rx0, ry0) = ((ix0 - pad).max(0), (iy0 - pad).max(0));
+    let (rx1, ry1) = ((ix1 + pad).min(w), (iy1 + pad).min(h));
+    if rx0 >= rx1 || ry0 >= ry1 { return None; }
     let (rw, rh) = ((rx1 - rx0) as u32, (ry1 - ry0) as u32);
 
     let mut sub = ImageBuf::new_zeroed(rw, rh, PixelFormat::Bgra8Straight)?;
@@ -931,30 +937,39 @@ pub fn apply_inpaint_element_to_canvas(
     }
 
     let mut mask = ImageBuf::new_zeroed(rw, rh, PixelFormat::Gray8)?;
+    let mut has_mask = false;
     if element.effect_freehand_mode && !element.pen_points.is_empty() {
         let brush_r = (element.effect_brush_width.max(4) / 2).max(2);
         let r2 = brush_r * brush_r;
         for pt in &element.pen_points {
             let (cx, cy) = (pt.x - rx0, pt.y - ry0);
-            let (y0, y1) = ((cy - brush_r).clamp(0, rh as i32 - 1), (cy + brush_r).clamp(0, rh as i32 - 1));
-            let (x0, x1) = ((cx - brush_r).clamp(0, rw as i32 - 1), (cx + brush_r).clamp(0, rw as i32 - 1));
+            let (y0, y1) = ((cy - brush_r).max(0), (cy + brush_r).min(rh as i32 - 1));
+            let (x0, x1) = ((cx - brush_r).max(0), (cx + brush_r).min(rw as i32 - 1));
+            if x0 > x1 || y0 > y1 { continue; }
             for my in y0..=y1 {
                 let mrow = mask.row_mut(my as u32);
                 let dy = my - cy;
                 for mx in x0..=x1 {
                     let dx = mx - cx;
-                    if dx * dx + dy * dy <= r2 { mrow[mx as usize] = 255; }
+                    if dx * dx + dy * dy <= r2 {
+                        mrow[mx as usize] = 255;
+                        has_mask = true;
+                    }
                 }
             }
         }
     } else {
-        let (lx0, ly0) = ((bbox.left - rx0).clamp(0, rw as i32 - 1), (bbox.top - ry0).clamp(0, rh as i32 - 1));
-        let (lx1, ly1) = ((bbox.right - rx0).clamp(lx0 + 1, rw as i32), (bbox.bottom - ry0).clamp(ly0 + 1, rh as i32));
+        let (lx0, ly0) = ((ix0 - rx0).max(0), (iy0 - ry0).max(0));
+        let (lx1, ly1) = ((ix1 - rx0).min(rw as i32), (iy1 - ry0).min(rh as i32));
         for my in ly0..ly1 {
             let mrow = mask.row_mut(my as u32);
-            for mx in lx0..lx1 { mrow[mx as usize] = 255; }
+            for mx in lx0..lx1 {
+                mrow[mx as usize] = 255;
+                has_mask = true;
+            }
         }
     }
+    if !has_mask { return None; }
 
     let (repaired, tier, _) = inpaint_region_auto(&sub, &mask, element.inpaint_strength, interactive_preview)?;
     let mut dst = bgra_canvas;

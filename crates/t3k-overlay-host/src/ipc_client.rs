@@ -290,6 +290,7 @@ pub struct OverlayStartupArgs {
     pub probe_window: Option<String>,
     pub headless_smoke: bool,
     pub namespace: Option<String>,
+    pub snapshot_phase2: Option<String>,
 }
 
 pub fn parse_overlay_startup_args<I, S>(args: I) -> OverlayStartupArgs
@@ -310,6 +311,7 @@ where
         probe_window: None,
         headless_smoke: false,
         namespace: None,
+        snapshot_phase2: None,
     };
 
     let mut i = 0;
@@ -342,6 +344,17 @@ where
             "--namespace" if i + 1 < list.len() => {
                 out.namespace = Some(list[i + 1].clone());
                 i += 2;
+            }
+            "--snapshot-phase2" if i + 1 < list.len() => {
+                out.snapshot_phase2 = Some(list[i + 1].clone());
+                i += 2;
+            }
+            s if s.starts_with("--snapshot-phase2=") => {
+                let val = s.trim_start_matches("--snapshot-phase2=");
+                if !val.is_empty() {
+                    out.snapshot_phase2 = Some(val.to_string());
+                }
+                i += 1;
             }
             _ => i += 1,
         }
@@ -479,6 +492,9 @@ impl OverlayIpcClient {
             "workspaceHub",
             "theme",
             "capabilities",
+            "i18n",
+            "general",
+            "ui",
             "host",
         ] {
             register_target_handler(target, Arc::clone(&handler));
@@ -537,6 +553,38 @@ impl OverlayIpcClient {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .is_some()
+    }
+
+    /// 阻塞式请求 P1 主宿主 RPC 并等待 `rpc_resp` 回包（支持自定义 `timeout_ms`）。
+    ///
+    /// 防死锁铁律：严禁在 `t3k-ipc-reader` 读线程或持有任何 UI/注册表锁期间调用本方法。
+    #[allow(dead_code)]
+    pub fn call_host_rpc_sync(
+        &self,
+        target: &str,
+        method: &str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> Result<Value, String> {
+        if std::thread::current().name() == Some("t3k-ipc-reader") {
+            return Err(format!(
+                "call_host_rpc_sync({target}.{method}) forbidden on t3k-ipc-reader thread"
+            ));
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Value>(1);
+        let rpc_id = call_rpc(target, method, payload, move |val| {
+            let _ = tx.send(val);
+        });
+        if rpc_id == 0 {
+            let detail = rx
+                .try_recv()
+                .ok()
+                .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| "no active outbound pipe".to_string());
+            return Err(format!("host RPC send failed ({target}.{method}): {detail}"));
+        }
+        rx.recv_timeout(std::time::Duration::from_millis(timeout_ms.max(10)))
+            .map_err(|e| format!("host RPC timeout ({target}.{method}, {timeout_ms}ms): {e}"))
     }
 
     /// 向 P1 推送事件通知（如贴图变更、窗口关闭归零状态等）。
@@ -637,6 +685,26 @@ mod tests {
         assert_eq!(args.parent_pid, 4321);
         assert_eq!(args.probe_window.as_deref(), Some("toast"));
         assert!(args.headless_smoke);
+        assert_eq!(args.snapshot_phase2, None);
+
+        let snap_args = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            "--snapshot-phase2",
+            r"C:\tmp\phase2_check",
+        ]);
+        assert_eq!(
+            snap_args.snapshot_phase2.as_deref(),
+            Some(r"C:\tmp\phase2_check")
+        );
+
+        let snap_eq_args = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            "--snapshot-phase2=C:\\tmp\\eq_check",
+        ]);
+        assert_eq!(
+            snap_eq_args.snapshot_phase2.as_deref(),
+            Some(r"C:\tmp\eq_check")
+        );
 
         // 校验下行事件分发可触发命令回调与主题快照同步
         let hits = Arc::new(AtomicUsize::new(0));
@@ -721,5 +789,51 @@ mod tests {
         assert_eq!(mapped.dpi_x, 144);
         assert_eq!(mapped.color_profile_crc, 0xCAFE_BABE);
         assert_eq!(&mapped.image.row(0)[0..4], &[9, 88, 177, 255]);
+    }
+
+    #[test]
+    fn call_host_rpc_sync_roundtrips_and_blocks_ipc_reader_thread() {
+        use tools3000_ipc_client::{dispatch_inbound_envelope, set_outbound_sender};
+
+        // 1. 禁止在 t3k-ipc-reader 线程调用以防死锁
+        let h = std::thread::Builder::new()
+            .name("t3k-ipc-reader".to_string())
+            .spawn(|| {
+                OverlayIpcClient::global().call_host_rpc_sync("host", "overlay.translateBatch", json!({}), 100)
+            })
+            .unwrap();
+        let reader_err = h.join().unwrap().unwrap_err();
+        assert!(reader_err.contains("t3k-ipc-reader"));
+
+        // 2. 注入模拟发送器：收到 rpc 后异步回发匹配 id 的 rpc_resp
+        set_outbound_sender(Some(Arc::new(|raw| {
+            if let Ok(env) = serde_json::from_str::<HostEnvelope>(raw)
+                && env.kind == "rpc"
+                && env.method == "overlay.translateBatch"
+            {
+                std::thread::spawn(move || {
+                    dispatch_inbound_envelope(HostEnvelope {
+                        kind: "rpc_resp".to_string(),
+                        id: env.id,
+                        target: env.target,
+                        method: env.method,
+                        payload: json!({ "ok": true, "translations": ["你好"] }),
+                        trace_id: env.trace_id,
+                    });
+                });
+            }
+        })));
+
+        let resp = OverlayIpcClient::global()
+            .call_host_rpc_sync(
+                "host",
+                "overlay.translateBatch",
+                json!({ "texts": ["hello"], "targetLang": "zh-CN" }),
+                1000,
+            )
+            .unwrap();
+        set_outbound_sender(None);
+        assert_eq!(resp["ok"], json!(true));
+        assert_eq!(resp["translations"], json!(["你好"]));
     }
 }

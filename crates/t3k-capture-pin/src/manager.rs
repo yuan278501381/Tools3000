@@ -732,6 +732,16 @@ pub struct PinSessionRecord {
     pub grayscale: bool,
     pub note: String,
     pub source_text: String,
+    #[serde(default)]
+    pub rotation_deg: i32,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
+    #[serde(default)]
+    pub translate_mode: String,
+    #[serde(default)]
+    pub translate_target_lang: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -873,6 +883,11 @@ impl PinSessionStore {
                 grayscale: pin.grayscale,
                 note: pin.note.clone(),
                 source_text: pin.source_text.clone(),
+                rotation_deg: 0,
+                flip_h: false,
+                flip_v: false,
+                translate_mode: String::new(),
+                translate_target_lang: String::new(),
             });
         }
 

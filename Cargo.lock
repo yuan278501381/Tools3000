@@ -7121,6 +7121,7 @@ dependencies = [
  "t3k-extension-sdk",
  "t3k-gesture",
  "t3k-graphics",
+ "t3k-i18n",
  "t3k-ipc",
  "t3k-isolation",
  "t3k-keycast",

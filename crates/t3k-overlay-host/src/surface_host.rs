@@ -210,6 +210,7 @@ pub fn should_purge_idle_and_exit(now_ms: u64, idle_grace_ms: u64, has_live_pins
 /// 冷路径内存回收与优雅退场前物理工作集修剪（严禁在任何渲染/钩子/定时器热路径直接调用 `trim_working_set`）。
 pub fn on_all_windows_closed_cold_path() {
     crate::ui_native::purge_idle_windows();
+    crate::capture::markup_d2d::clear_roi_bitmap_cache();
     crate::native_win::release_native_shared_gfx_cold_path();
     crate::window_manager::graphics_renderer::release_wm_shared_graphics_cold_path();
     SharedGpuContext::global().trim_cold_path();

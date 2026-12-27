@@ -40,6 +40,9 @@ pub fn looks_like_url_or_file_path(raw: &str) -> bool {
     {
         return true;
     }
+    if t.starts_with(r"\\") && t.len() >= 5 && t[2..].contains('\\') {
+        return true;
+    }
     let bytes = t.as_bytes();
     bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/')
 }
@@ -122,18 +125,24 @@ pub fn looks_like_sql_statement_or_clause(raw: &str) -> bool {
     if t.len() < 10 || !t.is_ascii() {
         return false;
     }
-    let has_cmp = t.contains('=') || t.contains("<>");
+    let has_cmp = t.contains('=')
+        || t.contains("<>")
+        || t.contains("!=")
+        || t.contains(">=")
+        || t.contains("<=")
+        || t.contains(" > ")
+        || t.contains(" < ");
     let has_semi = t.ends_with(';');
     let has_star = t.contains(".*") || t.contains(" * ");
     let has_dotted = t.as_bytes().windows(3).any(|w| {
         w[1] == b'.' && (w[0].is_ascii_alphanumeric() || w[0] == b'_') && (w[2].is_ascii_alphabetic() || w[2] == b'_' || w[2] == b'*')
     });
 
-    let words: Vec<String> = t
+    let raw_words: Vec<&str> = t
         .split(|c: char| !c.is_ascii_alphabetic() && c != '_')
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_uppercase())
         .collect();
+    let words: Vec<String> = raw_words.iter().map(|s| s.to_ascii_uppercase()).collect();
     if words.len() < 2 {
         return false;
     }
@@ -146,7 +155,36 @@ pub fn looks_like_sql_statement_or_clause(raw: &str) -> bool {
     };
 
     match words[0].as_str() {
-        "SELECT" => has_word("FROM") && (has_star || has_dotted || has_cmp || has_semi),
+        "SELECT" => {
+            if !has_word("FROM") {
+                return false;
+            }
+            if has_star
+                || has_dotted
+                || has_cmp
+                || has_semi
+                || has_word("WHERE")
+                || has_word("JOIN")
+                || has_word("GROUP")
+                || has_word("ORDER")
+                || has_word("LIMIT")
+                || has_word("HAVING")
+                || has_word("UNION")
+                || has_word("DISTINCT")
+            {
+                return true;
+            }
+            let from_idx = words.iter().position(|w| w == "FROM").unwrap_or(0);
+            let after_select_article = words.get(1).is_some_and(|w| is_article(w));
+            let after_from_article = words.get(from_idx + 1).is_some_and(|w| is_article(w));
+            let has_comma_proj = t.contains(',');
+            let raw_keywords_upper = raw_words[0] == "SELECT"
+                && raw_words.get(from_idx).copied() == Some("FROM");
+            (has_comma_proj && !after_from_article)
+                || (raw_keywords_upper && !after_select_article && !after_from_article)
+                || (!after_select_article && !after_from_article && !t.ends_with('.'))
+        }
+        "WITH" => has_word("AS") && has_word("SELECT") && has_word("FROM"),
         "UPDATE" => has_word("SET") && has_cmp,
         "DELETE" => {
             words.len() >= 3
@@ -182,7 +220,9 @@ pub fn looks_like_code_or_tech_token(raw: &str) -> bool {
     if t.is_empty() {
         return false;
     }
-    if (t.starts_with('"') || t.starts_with('\'')) && (t.contains("\":") || t.contains("\" :")) {
+    if (t.starts_with('"') && (t.contains("\":") || t.contains("\" :")))
+        || (t.starts_with('\'') && (t.contains("':") || t.contains("' :")))
+    {
         return true;
     }
     if let Some(open) = t.find("{{")
@@ -454,8 +494,10 @@ pub fn solve_in_place_translate_layout(
     translated_text: &str,
     constraints: &InPlaceTranslateLayoutConstraints,
 ) -> InPlaceTranslateLayoutResult {
-    let box_w = constraints.target_box.width().max(16) as f32;
-    let box_h = constraints.target_box.height().max(14) as f32;
+    let safe_box_w = constraints.target_box.width().max(16);
+    let safe_box_h = constraints.target_box.height().max(14);
+    let box_w = safe_box_w as f32;
+    let box_h = safe_box_h as f32;
     let avail_w = (box_w - constraints.padding_px * 2.0).max(12.0);
     let max_h = if constraints.allow_box_expand_height {
         box_h * constraints.max_expand_height_ratio.clamp(1.0, 2.5)
@@ -487,8 +529,9 @@ pub fn solve_in_place_translate_layout(
     let required_h = ((chosen_lines.len() as f32) * line_height_px + constraints.padding_px * 2.0)
         .ceil() as i32;
     let final_h = required_h
-        .max(constraints.target_box.height())
-        .min(max_h.ceil() as i32);
+        .max(safe_box_h)
+        .min(max_h.ceil() as i32)
+        .max(1);
 
     InPlaceTranslateLayoutResult {
         font_size_px: final_px,
@@ -497,7 +540,7 @@ pub fn solve_in_place_translate_layout(
         effective_box: RectI::from_xywh(
             constraints.target_box.left,
             constraints.target_box.top,
-            constraints.target_box.width(),
+            safe_box_w,
             final_h,
         ),
         overflowed: !fits,

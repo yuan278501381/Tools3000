@@ -16,6 +16,7 @@ t3k-isolation = { path = "../t3k-isolation" }
 t3k-logging = { path = "../t3k-logging" }
 t3k-system = { path = "../t3k-system" }
 t3k-config = { path = "../t3k-config" }
+t3k-i18n = { path = "../t3k-i18n" }
 t3k-ipc = { path = "../t3k-ipc" }
 t3k-extension-sdk = { path = "../t3k-extension-sdk" }
 t3k-graphics = { path = "../t3k-graphics" }

@@ -1735,6 +1735,9 @@ pub fn is_matching_gesture_up(down: MouseEventType, up: MouseEventType) -> bool 
 }
 
 pub fn read_staging_bgra_shm(shm_name: &str, stride: u32, height: u32) -> Option<Vec<u8>> {
+    if !shm_name.starts_with(r"Local\") {
+        return None;
+    }
     let expected = (stride as usize).checked_mul(height as usize)?;
     if expected == 0 || expected > 128 * 1024 * 1024 {
         return None;
@@ -1743,7 +1746,13 @@ pub fn read_staging_bgra_shm(shm_name: &str, stride: u32, height: u32) -> Option
     let mapping = SharedMemoryMapping::open_named(shm_name, total, false).ok()?;
     let ptr = mapping.as_ptr();
     let hdr = unsafe { &*(ptr as *const FrameShmHeader) };
-    if u64::from(hdr.payload_bytes) < expected as u64 {
+    if !hdr.is_valid() {
+        return None;
+    }
+    if hdr.stride != stride
+        || hdr.height != height
+        || u64::from(hdr.payload_bytes) < expected as u64
+    {
         return None;
     }
     let src = unsafe { ptr.add(std::mem::size_of::<FrameShmHeader>()) };
@@ -1829,5 +1838,34 @@ mod tests {
         .unwrap();
         assert!(!res.applied_to_os);
         assert_eq!(res.mode, "sandbox_skipped");
+    }
+
+    #[test]
+    fn read_staging_bgra_shm_validates_local_prefix_and_frame_shm_header() {
+        // 1. 非 Local\ 前缀直接拒绝
+        assert!(read_staging_bgra_shm(r"Global\T3kInvalidPrefix", 8, 2).is_none());
+        assert!(read_staging_bgra_shm("PlainNameWithoutLocal", 8, 2).is_none());
+
+        // 2. 构造命名共享内存但未初始化有效 FrameShmHeader -> 必须拒绝
+        let name = format!(r"Local\T3kStagingShmTest_{}", std::process::id());
+        let payload_len = 16usize;
+        let total = std::mem::size_of::<FrameShmHeader>() + payload_len;
+        let mut mapping = SharedMemoryMapping::create_named_rw(&name, total).expect("create shm");
+        let base_ptr = mapping.as_mut_ptr().expect("writable shm ptr");
+        unsafe {
+            std::ptr::write_bytes(base_ptr, 0, total);
+        }
+        assert!(read_staging_bgra_shm(&name, 8, 2).is_none());
+
+        // 3. 写入合法 FrameShmHeader::init_bgra 与像素载荷 -> 成功读出精确字节
+        unsafe {
+            let hdr = &mut *(base_ptr as *mut FrameShmHeader);
+            hdr.init_bgra(2, 2, 8, 96, 96, 0);
+            let dst = base_ptr.add(std::mem::size_of::<FrameShmHeader>());
+            let expected: Vec<u8> = (1u8..=16u8).collect();
+            std::ptr::copy_nonoverlapping(expected.as_ptr(), dst, payload_len);
+        }
+        let read_back = read_staging_bgra_shm(&name, 8, 2).expect("valid staging shm should read");
+        assert_eq!(read_back, (1u8..=16u8).collect::<Vec<u8>>());
     }
 }

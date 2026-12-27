@@ -118,11 +118,30 @@ impl TextReplaceEngine {
     ) -> ExtractedTextStyle {
         let w = canvas.width() as i32;
         let h = canvas.height() as i32;
+        let ix0 = source_rect.left.max(0);
+        let iy0 = source_rect.top.max(0);
+        let ix1 = source_rect.right.min(w);
+        let iy1 = source_rect.bottom.min(h);
+        if w <= 0 || h <= 0 || !source_rect.is_valid() || ix0 >= ix1 || iy0 >= iy1 {
+            let box_h = source_rect.height().max(8) as f32;
+            let char_count = original_text.chars().count().max(1) as f32;
+            return ExtractedTextStyle {
+                bg_plane: LinearBgPlane::default(),
+                text_color: MarkupColor::BLACK,
+                font_size_px: (box_h * 0.82).clamp(10.0, 96.0),
+                font_weight: 400,
+                font_class: TextReplaceFontClass::UiSans,
+                baseline_y: source_rect.top as f32 + box_h * 0.82,
+                avg_char_advance_px: (source_rect.width().max(1) as f32 / char_count).max(4.0),
+                dark_background: false,
+                complex_background: false,
+            };
+        }
         let pad = 12;
-        let rx0 = (source_rect.left - pad).clamp(0, (w - 1).max(0));
-        let ry0 = (source_rect.top - pad).clamp(0, (h - 1).max(0));
-        let rx1 = (source_rect.right + pad).clamp(rx0 + 1, w.max(1));
-        let ry1 = (source_rect.bottom + pad).clamp(ry0 + 1, h.max(1));
+        let rx0 = (ix0 - pad).max(0);
+        let ry0 = (iy0 - pad).max(0);
+        let rx1 = (ix1 + pad).min(w);
+        let ry1 = (iy1 + pad).min(h);
         let rw = (rx1 - rx0) as u32;
         let rh = (ry1 - ry0) as u32;
 
@@ -131,7 +150,7 @@ impl TextReplaceEngine {
             .expect("valid text replace ROI");
         let mut mask = ImageBuf::new_zeroed(rw, rh, PixelFormat::Gray8).expect("valid mask");
         for y in 0..rh {
-            let gy = (ry0 + y as i32).clamp(0, h - 1) as u32;
+            let gy = (ry0 + y as i32) as u32;
             let srow = bgra.row(gy);
             let drow = sub.row_mut(y);
             let off = (rx0 as usize) * 4;
@@ -140,10 +159,10 @@ impl TextReplaceEngine {
                 drow.copy_from_slice(&srow[off..off + len]);
             }
         }
-        let lx0 = (source_rect.left - rx0).clamp(0, rw as i32 - 1);
-        let ly0 = (source_rect.top - ry0).clamp(0, rh as i32 - 1);
-        let lx1 = (source_rect.right - rx0).clamp(lx0 + 1, rw as i32);
-        let ly1 = (source_rect.bottom - ry0).clamp(ly0 + 1, rh as i32);
+        let lx0 = (ix0 - rx0).max(0);
+        let ly0 = (iy0 - ry0).max(0);
+        let lx1 = (ix1 - rx0).min(rw as i32);
+        let ly1 = (iy1 - ry0).min(rh as i32);
         for y in ly0..ly1 {
             let mrow = mask.row_mut(y as u32);
             for x in lx0..lx1 {
@@ -247,6 +266,13 @@ impl TextReplaceEngine {
         }
         let w = canvas.width() as i32;
         let h = canvas.height() as i32;
+        let ix0 = spec.source_rect.left.max(0);
+        let iy0 = spec.source_rect.top.max(0);
+        let ix1 = spec.source_rect.right.min(w);
+        let iy1 = spec.source_rect.bottom.min(h);
+        if w <= 0 || h <= 0 || ix0 >= ix1 || iy0 >= iy1 {
+            return None;
+        }
         let style = if spec.style_initialized {
             None
         } else {
@@ -266,10 +292,10 @@ impl TextReplaceEngine {
 
         // 1. 提取原位擦除上下文 ROI
         let pad = 16;
-        let rx0 = (spec.source_rect.left - pad).clamp(0, w - 1);
-        let ry0 = (spec.source_rect.top - pad).clamp(0, h - 1);
-        let rx1 = (spec.source_rect.right + pad).clamp(rx0 + 1, w);
-        let ry1 = (spec.source_rect.bottom + pad).clamp(ry0 + 1, h);
+        let rx0 = (ix0 - pad).max(0);
+        let ry0 = (iy0 - pad).max(0);
+        let rx1 = (ix1 + pad).min(w);
+        let ry1 = (iy1 + pad).min(h);
         let rw = (rx1 - rx0) as u32;
         let rh = (ry1 - ry0) as u32;
 
@@ -282,10 +308,10 @@ impl TextReplaceEngine {
             let off = (rx0 as usize) * 4;
             drow.copy_from_slice(&srow[off..off + (rw as usize) * 4]);
         }
-        let lx0 = (spec.source_rect.left - rx0).clamp(0, rw as i32 - 1);
-        let ly0 = (spec.source_rect.top - ry0).clamp(0, rh as i32 - 1);
-        let lx1 = (spec.source_rect.right - rx0).clamp(lx0 + 1, rw as i32);
-        let ly1 = (spec.source_rect.bottom - ry0).clamp(ly0 + 1, rh as i32);
+        let lx0 = (ix0 - rx0).max(0);
+        let ly0 = (iy0 - ry0).max(0);
+        let lx1 = (ix1 - rx0).min(rw as i32);
+        let ly1 = (iy1 - ry0).min(rh as i32);
         for y in ly0..ly1 {
             let mrow = mask.row_mut(y as u32);
             for x in lx0..lx1 {

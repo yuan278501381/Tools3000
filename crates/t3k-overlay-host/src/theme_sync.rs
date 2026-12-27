@@ -241,8 +241,16 @@ impl OverlayThemeHub {
             .unwrap_or_else(|p| p.into_inner().clone())
     }
 
-    /// 响应 P1 `theme:snapshotChanged` 广播并原子更新快照（兼容完整快照与部分字段补丁）。
+    /// 响应 P1 `theme:snapshotChanged` 广播并原子更新快照（兼容完整快照与部分字段补丁，并同步语言配置）。
     pub fn apply_theme_snapshot_json(&self, payload: &serde_json::Value) -> bool {
+        if let Some(lang) = payload.get("language").and_then(|x| x.as_str()) {
+            crate::overlay_i18n::OverlayI18n::global().set_language(lang);
+        } else {
+            let cfg = crate::native_win::load_sandbox_config();
+            if cfg.get("general").and_then(|g| g.get("language")).is_some() {
+                crate::overlay_i18n::OverlayI18n::global().sync_from_config(&cfg);
+            }
+        }
         if let Ok(parsed) = serde_json::from_value::<VisualThemeSnapshot>(payload.clone()) {
             let mut g = self.snapshot.write().unwrap_or_else(|p| p.into_inner());
             let changed = !g.same_semantics_as(&parsed);
@@ -277,6 +285,14 @@ impl OverlayThemeHub {
         !prev.same_semantics_as(&g)
     }
 
+    /// 显式热切换 P3 活动语言设置（支持 `"auto"` / 16 语种 / `"custom:<id>"`）。
+    #[allow(dead_code)]
+    pub fn apply_language_setting(&self, raw_lang: &str) -> t3k_i18n::UiLanguage {
+        let i18n = crate::overlay_i18n::OverlayI18n::global();
+        i18n.set_language(raw_lang);
+        i18n.current_language()
+    }
+
     /// 响应 P1 `capabilities:changed` 广播并同步内部能力字段。
     pub fn apply_capabilities_json(&self, payload: &serde_json::Value) -> bool {
         let Ok(caps) = serde_json::from_value::<RuntimeCapabilitiesSnapshot>(payload.clone()) else {
@@ -291,9 +307,13 @@ impl OverlayThemeHub {
         changed
     }
 
-    /// 刷新本机动态环境能力（响应 `WM_SETTINGCHANGE` / `WM_DISPLAYCHANGE`）。
+    /// 刷新本机动态环境能力与语言配置（响应启动与 `WM_SETTINGCHANGE` / `WM_DISPLAYCHANGE`）。
     pub fn refresh_local_environment(&self) -> VisualThemeSnapshot {
         let next = RuntimeCapabilitiesHub::global().refresh();
+        let cfg = crate::native_win::load_sandbox_config();
+        if cfg.get("general").and_then(|g| g.get("language")).is_some() {
+            crate::overlay_i18n::OverlayI18n::global().sync_from_config(&cfg);
+        }
         let mut g = self.snapshot.write().unwrap_or_else(|p| p.into_inner());
         g.capabilities = next;
         if next.high_contrast {

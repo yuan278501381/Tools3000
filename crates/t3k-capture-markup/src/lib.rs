@@ -17,6 +17,8 @@ pub mod constants;
 #[cfg(feature = "windows-pal")]
 pub mod expand_canvas;
 #[cfg(feature = "windows-pal")]
+pub mod hit_test;
+#[cfg(feature = "windows-pal")]
 pub mod in_place_translate;
 #[cfg(feature = "windows-pal")]
 pub mod inpaint;
@@ -52,6 +54,11 @@ pub use expand_canvas::{
     resolve_checker_palette, should_relax_modeless_hit_region,
 };
 #[cfg(feature = "windows-pal")]
+pub use hit_test::{
+    MarkupHitResult, apply_element_drag_handle, element_selection_box, hit_test_element,
+    hit_test_elements, is_endpoint_handle_tool,
+};
+#[cfg(feature = "windows-pal")]
 pub use in_place_translate::{
     InPlaceTranslateLayoutConstraints, InPlaceTranslateLayoutResult, StructuredLineHeadKind,
     StructuredLineTailKind, classify_structured_line_head, classify_structured_line_tail,
@@ -72,9 +79,12 @@ pub use inpaint::{
 pub use preferences::{MarkupPreferences, ToolFamilyProfile, ToolFillStyleProfile};
 #[cfg(feature = "windows-pal")]
 pub use rasterizer::{
-    MarkupRasterizer, apply_blur_effect, apply_mosaic_effect, build_ellipse_path,
-    build_rounded_rect_path, compute_adaptive_text_outline_color, image_buf_to_pixmap,
-    pixmap_to_image_buf, sample_region_luminance,
+    CubicRibbonArrowMesh, MarkupRasterizer, SweepFadeArrowMesh, TaperedArrowMesh,
+    apply_blur_effect, apply_mosaic_effect, build_cubic_ribbon_arrow_mesh, build_ellipse_path,
+    build_rounded_rect_path, build_sweep_fade_arrow_mesh, build_tapered_arrow_mesh,
+    compute_adaptive_text_outline_color, eval_cubic_bezier_frame, eval_curved_text_points,
+    eval_wavy_points, image_buf_to_pixmap, pixmap_to_image_buf, resolve_cubic_ribbon_points,
+    resolve_sweep_fade_points, sample_region_luminance,
 };
 #[cfg(feature = "windows-pal")]
 pub use sidecar::{
@@ -913,5 +923,61 @@ mod tests {
         tb.select_tool(MarkupTool::Number);
         assert!(!tb.has_any_popup_open());
         assert!(tb.preferences.current_fill_mode);
+    }
+
+    #[test]
+    fn all_8_arrow_styles_10_line_caps_magnifier_callouts_and_number_formats_render() {
+        let base =
+            ImageBuf::filled_bgra(320, 240, PixelFormat::Bgra8Straight, [242, 244, 248, 255])
+                .unwrap();
+
+        let mut elems = Vec::new();
+        for i in 0..8u8 {
+            let mut a = MarkupElement::new(i as u64 + 1, MarkupTool::Arrow);
+            a.arrow_style = ArrowStyle::from_u8(i);
+            a.arrow_shadow = i % 2 == 0;
+            a.start_pt = PointI::new(20, 20 + i as i32 * 24);
+            a.end_pt = PointI::new(150, 20 + i as i32 * 24);
+            a.color = MarkupColor::BLUE;
+            elems.push(a);
+        }
+
+        for i in 0..10u8 {
+            let mut l = MarkupElement::new(20 + i as u64, MarkupTool::Line);
+            l.start_cap = LineCapStyle::from_u8(i);
+            l.end_cap = LineCapStyle::from_u8((i + 1) % 10);
+            l.start_pt = PointI::new(170, 16 + i as i32 * 18);
+            l.end_pt = PointI::new(290, 16 + i as i32 * 18);
+            l.color = MarkupColor::RED;
+            elems.push(l);
+        }
+
+        for (idx, fmt) in [
+            NumberFormat::Arabic,
+            NumberFormat::UpperAlpha,
+            NumberFormat::LowerAlpha,
+            NumberFormat::Roman,
+            NumberFormat::Chinese,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut n = MarkupElement::new(40 + idx as u64, MarkupTool::Number);
+            n.number_format = fmt;
+            n.number_value = 4;
+            n.number_shape = if idx % 2 == 0 {
+                NumberBadgeShape::Circle
+            } else {
+                NumberBadgeShape::RoundedSquare
+            };
+            n.start_pt = PointI::new(30 + idx as i32 * 45, 220);
+            elems.push(n);
+        }
+
+        let out = MarkupRasterizer::composite(&base, &elems).unwrap();
+        assert_ne!(out.as_bytes(), base.as_bytes());
+        // 验证第 7 种实心锥形尖尾箭头终点近邻存在蓝色绘制像素
+        let tip_px = &out.row(20 + 7 * 24)[146 * 4..146 * 4 + 4];
+        assert!(tip_px[0] > tip_px[2], "solid tapered arrow tip should be blue");
     }
 }

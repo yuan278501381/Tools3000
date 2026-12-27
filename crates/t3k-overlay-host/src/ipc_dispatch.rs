@@ -87,6 +87,8 @@ pub enum OverlayUiCommand {
     PinToggleClickThrough { pin_id: u64 },
     PinToggleLock { pin_id: u64 },
     PinGroupBar { group_id: String, color: String, rect: RectI, count: usize },
+    PinUpdateMetadata { payload: Value },
+    SetLanguage { language: String },
     ScrollStart { rect: RectI, mode: ScrollOverlayMode },
     ScrollStop,
     ScrollPushFrame,
@@ -106,6 +108,7 @@ pub enum OverlayUiCommand {
     RecordingUpdateTimer { elapsed_ms: u64, mic: f32, sys: f32 },
     RecordingToggleMic,
     RecordingToggleSys,
+    RecordingKeycastToggle { enabled: Option<bool> },
     OcrShowResult { text: String, width: u32, height: u32 },
     OcrSetViewMode { mode: OcrViewMode, inplace_style: Option<OcrInPlaceStyle> },
     OcrReplaceText { query: String, replacement: String },
@@ -335,6 +338,39 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             let count = payload.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
             push_ui_command(OverlayUiCommand::PinGroupBar { group_id: gid, color, rect, count });
         }
+        ("pin", "updateMetadata") | (_, "pin.updateMetadata") => {
+            push_ui_command(OverlayUiCommand::PinUpdateMetadata {
+                payload: payload.clone(),
+            });
+        }
+        ("pin", "shmSynced") | (_, "pin.shmSynced") => {
+            if let Some(name) = payload
+                .get("stagingShmName")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                crate::capture::pin_windows::release_pin_staging_shm(name);
+            }
+        }
+        ("i18n", "setLanguage" | "languageChanged")
+        | ("general", "languageChanged")
+        | ("ui", "languageChanged")
+        | (
+            _,
+            "i18n.setLanguage"
+                | "i18n.languageChanged"
+                | "general.languageChanged"
+                | "language:changed",
+        ) => {
+            let lang = payload
+                .get("language")
+                .or_else(|| payload.get("value"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("auto")
+                .to_string();
+            crate::overlay_i18n::OverlayI18n::global().set_language(&lang);
+            push_ui_command(OverlayUiCommand::SetLanguage { language: lang });
+        }
 
         ("scroll", "start") | (_, "scroll.start") => {
             let rect = parse_rect(payload.get("rect"), RectI::new(200, 140, 820, 740));
@@ -411,6 +447,10 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             let mic = payload.get("micLevel").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
             let sys = payload.get("sysLevel").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
             push_ui_command(OverlayUiCommand::RecordingUpdateTimer { elapsed_ms, mic, sys });
+        }
+        ("recording", "keycastToggle") | (_, "recording.keycastToggle") => {
+            let enabled = payload.get("enabled").and_then(|v| v.as_bool());
+            push_ui_command(OverlayUiCommand::RecordingKeycastToggle { enabled });
         }
 
         ("ocr", "showResult") | (_, "ocr.showResult") => {
@@ -803,6 +843,22 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         OverlayUiCommand::PinGroupBar { group_id, color, rect, count } => {
             show_group_bar(&group_id, &color, rect, count);
         }
+        OverlayUiCommand::PinUpdateMetadata { payload } => {
+            if let Some(pin_id) = payload.get("pinId").and_then(|v| v.as_u64()) {
+                if let Some(opacity) = payload.get("opacity").and_then(|v| v.as_f64()) {
+                    set_pin_opacity(pin_id, opacity as f32);
+                }
+                if let Some(zoom) = payload.get("zoomScale").and_then(|v| v.as_f64()) {
+                    set_pin_zoom(pin_id, zoom as f32);
+                }
+                if let Some(note) = payload.get("noteText").and_then(|v| v.as_str()) {
+                    set_pin_note(pin_id, note.to_string());
+                }
+            }
+        }
+        OverlayUiCommand::SetLanguage { language } => {
+            crate::overlay_i18n::OverlayI18n::global().set_language(&language);
+        }
         OverlayUiCommand::ScrollStart { rect, mode } => {
             let _ = start_scroll_capture_live(rect, mode);
         }
@@ -893,6 +949,18 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         }
         OverlayUiCommand::RecordingToggleSys => {
             let _ = toggle_sys_muted();
+        }
+        OverlayUiCommand::RecordingKeycastToggle { enabled } => {
+            if let Ok(mut g) = global_keycast_overlay().lock() {
+                let target_on = enabled.unwrap_or(!g.visible);
+                if target_on {
+                    let fg = KeycastForegroundContext::default();
+                    let ev = KeycastKeyEvent::from_combo_str("Keycast Ready");
+                    let _ = g.push_key_event(&ev, now_epoch_ms(), &fg, work);
+                } else {
+                    g.clear_all();
+                }
+            }
         }
         OverlayUiCommand::OcrShowResult { text, width, height } => {
             if let Ok(mut g) = global_ocr_result_window().lock() {

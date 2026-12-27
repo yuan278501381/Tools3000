@@ -37,6 +37,50 @@ pub struct LedgerPinRecord {
     pub height: u32,
     pub stride: u32,
     pub color_profile_crc: u32,
+    #[serde(default)]
+    pub rotation_deg: i32,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
+    #[serde(default)]
+    pub grayscale: bool,
+    #[serde(default)]
+    pub inverted: bool,
+    #[serde(default)]
+    pub translate_mode: String,
+    #[serde(default)]
+    pub translate_target_lang: String,
+}
+
+impl Default for LedgerPinRecord {
+    fn default() -> Self {
+        Self {
+            pin_id: 0,
+            rect: LedgerRectDto::default(),
+            dpi: 96,
+            opacity: 1.0,
+            zoom_scale: 1.0,
+            collapsed: false,
+            locked: false,
+            click_through: false,
+            group_id: String::new(),
+            note_text: String::new(),
+            shm_mapping_name: String::new(),
+            sidecar_key: String::new(),
+            width: 0,
+            height: 0,
+            stride: 0,
+            color_profile_crc: 0,
+            rotation_deg: 0,
+            flip_h: false,
+            flip_v: false,
+            grayscale: false,
+            inverted: false,
+            translate_mode: String::new(),
+            translate_target_lang: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +307,7 @@ mod tests {
                 height: h,
                 stride,
                 color_profile_crc: 0x1122_3344,
+                ..Default::default()
             });
             shm_holders.push(m);
         }
@@ -292,5 +337,30 @@ mod tests {
             "ledger restore exceeded 50ms budget: {}us",
             report.elapsed_us
         );
+
+        // 验证向后兼容：不含新增变换/翻译字段的旧版 JSON 仍可反序列化并补齐默认值
+        let legacy_json = serde_json::json!({
+            "pinId": 77,
+            "rect": { "x": 10, "y": 20, "width": 100, "height": 80 },
+            "dpi": 96,
+            "opacity": 1.0,
+            "zoomScale": 1.0,
+            "collapsed": false,
+            "locked": false,
+            "clickThrough": false,
+            "groupId": "",
+            "noteText": "",
+            "shmMappingName": "Local\\legacy",
+            "sidecarKey": "",
+            "width": 100,
+            "height": 80,
+            "stride": 400,
+            "colorProfileCrc": 0
+        });
+        let decoded: LedgerPinRecord = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(decoded.rotation_deg, 0);
+        assert!(!decoded.flip_h);
+        assert!(!decoded.grayscale);
+        assert_eq!(decoded.translate_mode, "");
     }
 }

@@ -342,12 +342,31 @@ pub(crate) fn handle_resident_inbound(
     let method = env.method.as_str();
     let now = monotonic_ms();
 
+    if super::overlay_translate_bridge::try_handle_inbound(coord, env) {
+        return;
+    }
+    if super::pin_ledger_bridge::try_handle_inbound(coord, env) {
+        return;
+    }
+
+    if method == "pin.neutralizeAltMenu" || (target == "pin" && method == "neutralizeAltMenu") {
+        #[cfg(not(test))]
+        t3k_hooks::suppress_alt_menu_activation();
+        return;
+    }
+    if method == "pin.zoomTelemetry" || (target == "pin" && method == "zoomTelemetry") {
+        if let Some(line) = env.payload.get("line").and_then(Value::as_str).filter(|s| s.starts_with("[PinZoom] ")) {
+            t3k_info!("{line}");
+        }
+        return;
+    }
+
     if method == "capture.closed" || (target == "capture" && method == "closed") {
         let bits = input_context_bits::CAPTURE_OVERLAY
             | input_context_bits::CAPTURE_FREEZE
             | input_context_bits::TEXT_EDIT;
         coord.arbitrator().set_context_bit(bits, false);
-        let _ = coord.hotkeys().set_capture_modal_suspended(false);
+        super::pin_ledger_bridge::sync_capture_modal_suspended_on_host_thread(coord, false);
         t3k_info!("Global hotkeys restored after closing capture overlay");
         return;
     }
@@ -356,7 +375,7 @@ pub(crate) fn handle_resident_inbound(
         coord
             .arbitrator()
             .set_context_bit(input_context_bits::CAPTURE_OVERLAY, true);
-        let _ = coord.hotkeys().set_capture_modal_suspended(true);
+        super::pin_ledger_bridge::sync_capture_modal_suspended_on_host_thread(coord, true);
         return;
     }
 
@@ -404,7 +423,7 @@ pub(crate) fn handle_resident_inbound(
         coord
             .arbitrator()
             .set_context_bit(input_context_bits::RECORDING, true);
-        let _ = coord.hotkeys().set_capture_modal_suspended(false);
+        super::pin_ledger_bridge::sync_capture_modal_suspended_on_host_thread(coord, false);
         let _ = coord.bridge().dispatch_sync(RpcRequest {
             method: "captureRecord.startSession".to_string(),
             trace_id: env.trace_id.clone().unwrap_or_default(),
@@ -690,16 +709,16 @@ pub(crate) fn handle_resident_inbound(
             color_profile_crc: p
                 .get("colorProfileCrc")
                 .and_then(Value::as_u64)
-                .unwrap_or(0) as u32,
-        };
+                .unwrap_or(0) as u32, ..Default::default() };
         match coord.ledger().upsert_pin_with_bgra(record, &pixels, now) {
             Ok(mapping_name) => {
+                let staging_shm_name = p.get("stagingShmName").and_then(Value::as_str).unwrap_or("");
                 let _ = coord.registry().send_resident_envelope(
                     ResidentRole::OverlayHost,
                     &HostEnvelope::event(
                         "pin",
                         "shmSynced",
-                        json!({ "pinId": pin_id, "shmMappingName": mapping_name }),
+                        json!({ "pinId": pin_id, "shmMappingName": mapping_name, "stagingShmName": staging_shm_name }),
                     ),
                     OutboundPriority::Normal,
                 );
@@ -2097,30 +2116,13 @@ mod tests {
             true,
         );
         let _ = root.hotkeys().set_capture_modal_suspended(true);
-        coord.handle_resident_inbound(
-            ResidentRole::OverlayHost,
-            &HostEnvelope::event("capture", "capture.closed", json!({})),
-        );
-        assert_eq!(
-            coord.arbitrator().context_bits()
-                & (input_context_bits::CAPTURE_OVERLAY | input_context_bits::CAPTURE_FREEZE),
-            0
-        );
-        coord.handle_resident_inbound(
-            ResidentRole::OverlayHost,
-            &HostEnvelope::event(
-                "pin",
-                "pin.upsertBgraFrame",
-                json!({
-                    "pinId": 42,
-                    "width": 2,
-                    "height": 2,
-                    "stride": 8,
-                    "bgraBase64": "AAAAAAAAAAAAAAAAAAAAAA==",
-                    "noteText": "from-p3",
-                }),
-            ),
-        );
+        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("capture", "capture.closed", json!({})));
+        assert_eq!(coord.arbitrator().context_bits() & (input_context_bits::CAPTURE_OVERLAY | input_context_bits::CAPTURE_FREEZE), 0);
+        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("pin", "pin.neutralizeAltMenu", json!({})));
+        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("pin", "neutralizeAltMenu", json!({})));
+        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("pin", "pin.zoomTelemetry", json!({ "line": "[PinZoom] wheel delta=120 scale=1.05" })));
+        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("pin", "zoomTelemetry", json!({ "line": "ignored" })));
+        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("pin", "pin.upsertBgraFrame", json!({ "pinId": 42, "width": 2, "height": 2, "stride": 8, "bgraBase64": "AAAAAAAAAAAAAAAAAAAAAA==", "noteText": "from-p3" })));
         assert!(coord.ledger().is_pin_shm_alive(42));
         assert_eq!(coord.ledger().active_sticky_count(), 1);
 

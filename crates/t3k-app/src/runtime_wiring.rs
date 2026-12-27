@@ -486,6 +486,9 @@ impl P1RuntimeCoordinator {
         Ok(coord)
     }
 
+    /// 返回当前已绑定的 `HostMessageWindow` 原始句柄（未绑定或探针态返回 0）。
+    pub(crate) fn bound_hwnd_raw(&self) -> isize { self.bound_hwnd.load(Ordering::Acquire) }
+
     /// 绑定 `HostMessageWindow` 句柄，激活托盘图标、剪贴板监听、33 全局热键、1000Hz 钩子与 CLI 管道。
     pub fn start_with_host_window(self: &Arc<Self>, hwnd: HWND) -> Result<(), String> {
         if self.probe_mode || hwnd.0.is_null() {
@@ -2040,8 +2043,7 @@ mod tests {
                     width: 4,
                     height: 2,
                     stride: 16,
-                    color_profile_crc: 1,
-                },
+                    color_profile_crc: 1, ..Default::default() },
                 &pixels,
                 1100,
             )
@@ -2119,8 +2121,7 @@ mod tests {
         let _ = ledger.upsert_pin_with_bgra(PinSessionRecord {
             pin_id: 7, rect: LedgerRect { x: 0, y: 0, width: 2, height: 2 }, dpi: 96, opacity: 1.0, zoom_scale: 1.0,
             collapsed: false, locked: false, click_through: false, group_id: String::new(), note_text: String::new(),
-            shm_mapping_name: String::new(), sidecar_key: String::new(), width: 2, height: 2, stride: 8, color_profile_crc: 1,
-        }, &[0u8; 16], 100);
+            shm_mapping_name: String::new(), sidecar_key: String::new(), width: 2, height: 2, stride: 8, color_profile_crc: 1, ..Default::default() }, &[0u8; 16], 100);
         let coh = Arc::new(SharedInputCoherence::new());
         let arb = Arc::new(InputArbitrator::new(Some(Arc::clone(&coh))));
         let ms = Arc::new(MouseStreamCore::new());

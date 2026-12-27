@@ -112,6 +112,14 @@ pub const fn aspect_ratio_short_label(preset: AspectRatioPreset, chinese: bool) 
     }
 }
 
+/// 16 语种本地化选区比例标签：固定比例走数学比值，`Free` 使用外部 i18n 传入译文。
+pub fn aspect_ratio_short_label_localized(preset: AspectRatioPreset, free_label: &str) -> String {
+    match preset {
+        AspectRatioPreset::Free => free_label.to_string(),
+        other => aspect_ratio_short_label(other, false).to_string(),
+    }
+}
+
 /// 将任意屏幕/画布点安全钳制到给定虚拟桌面边界（全支持负坐标副屏）。
 #[inline]
 pub const fn clamp_point_to_bounds(pt: (i32, i32), bounds: RectI) -> (i32, i32) {
@@ -497,6 +505,73 @@ pub fn resolve_adjusted_selection_rect(
         ox + r.round() as i32,
         oy + b.round() as i32,
     )
+}
+
+/// 命中测试选区 8 向调节把手与主体区域（含负坐标多屏兼容，优先命中四角 -> 四边 -> 主体）。
+pub fn hit_test_selection_area(sel: RectI, pt: (i32, i32), handle_radius_px: i32) -> HitArea {
+    let l = sel.left.min(sel.right);
+    let r = sel.left.max(sel.right);
+    let t = sel.top.min(sel.bottom);
+    let b = sel.top.max(sel.bottom);
+    if r <= l || b <= t {
+        return HitArea::None;
+    }
+    let rad = handle_radius_px.clamp(4, 24);
+    let mx = (l + r) / 2;
+    let my = (t + b) / 2;
+    let near = |hx: i32, hy: i32| -> bool {
+        (pt.0 - hx).abs() <= rad && (pt.1 - hy).abs() <= rad
+    };
+
+    if near(l, t) {
+        return HitArea::LT;
+    }
+    if near(r, t) {
+        return HitArea::RT;
+    }
+    if near(r, b) {
+        return HitArea::RB;
+    }
+    if near(l, b) {
+        return HitArea::LB;
+    }
+    if near(mx, t) {
+        return HitArea::T;
+    }
+    if near(r, my) {
+        return HitArea::R;
+    }
+    if near(mx, b) {
+        return HitArea::B;
+    }
+    if near(l, my) {
+        return HitArea::L;
+    }
+
+    // 边缘线带命中
+    let edge_tol = (rad / 2).max(4);
+    if pt.1 >= t - edge_tol && pt.1 <= b + edge_tol {
+        if (pt.0 - l).abs() <= edge_tol {
+            return HitArea::L;
+        }
+        if (pt.0 - r).abs() <= edge_tol {
+            return HitArea::R;
+        }
+    }
+    if pt.0 >= l - edge_tol && pt.0 <= r + edge_tol {
+        if (pt.1 - t).abs() <= edge_tol {
+            return HitArea::T;
+        }
+        if (pt.1 - b).abs() <= edge_tol {
+            return HitArea::B;
+        }
+    }
+
+    if pt.0 >= l && pt.0 <= r && pt.1 >= t && pt.1 <= b {
+        HitArea::Body
+    } else {
+        HitArea::None
+    }
 }
 
 // ── CaptureFilenameTemplate（自定义文件名模板与 Windows 非法字符净化） ─────────
@@ -922,5 +997,28 @@ mod tests {
         };
         let reserved = CaptureFilenameTemplate::format_filename("{app}", &reserved_ctx, "png");
         assert_eq!(reserved, "CON_.png");
+    }
+
+    #[test]
+    fn selection_8_handle_and_body_hit_test_works_in_negative_coords() {
+        let sel = RectI::new(-1600, -200, -1000, 200);
+        assert_eq!(hit_test_selection_area(sel, (-1600, -200), 8), HitArea::LT);
+        assert_eq!(hit_test_selection_area(sel, (-1300, -200), 8), HitArea::T);
+        assert_eq!(hit_test_selection_area(sel, (-1000, -200), 8), HitArea::RT);
+        assert_eq!(hit_test_selection_area(sel, (-1000, 0), 8), HitArea::R);
+        assert_eq!(hit_test_selection_area(sel, (-1000, 200), 8), HitArea::RB);
+        assert_eq!(hit_test_selection_area(sel, (-1300, 200), 8), HitArea::B);
+        assert_eq!(hit_test_selection_area(sel, (-1600, 200), 8), HitArea::LB);
+        assert_eq!(hit_test_selection_area(sel, (-1600, 0), 8), HitArea::L);
+        assert_eq!(hit_test_selection_area(sel, (-1300, 0), 8), HitArea::Body);
+        assert_eq!(hit_test_selection_area(sel, (-900, 0), 8), HitArea::None);
+        assert_eq!(
+            aspect_ratio_short_label_localized(AspectRatioPreset::Free, "حرة"),
+            "حرة"
+        );
+        assert_eq!(
+            aspect_ratio_short_label_localized(AspectRatioPreset::Ratio16x9, "حرة"),
+            "16:9"
+        );
     }
 }

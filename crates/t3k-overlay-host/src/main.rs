@@ -15,6 +15,7 @@ mod ipc_dispatch;
 mod layered_presenter;
 mod ledger_restore;
 mod native_win;
+mod overlay_i18n;
 mod overlays;
 mod probe;
 mod render;
@@ -22,6 +23,7 @@ mod studio_ocr;
 mod surface_host;
 mod theme_sync;
 mod ui_native;
+mod visual_snapshot;
 mod window_manager;
 
 use std::sync::Arc;
@@ -192,6 +194,14 @@ fn main() {
         on_all_windows_closed_cold_path();
         flush_global_logger();
         std::process::exit(if rep.ok { 0 } else { 1 });
+    }
+
+    if let Some(ref out_dir) = parsed.snapshot_phase2 {
+        let code = visual_snapshot::run_snapshot_phase2(std::path::Path::new(out_dir));
+        crate::capture::markup_d2d::clear_roi_bitmap_cache();
+        on_all_windows_closed_cold_path();
+        flush_global_logger();
+        std::process::exit(code);
     }
 
     // 兼容 WindowKit 一次性探测指令 (--dump-monitors / --capture-workspace / --managed)

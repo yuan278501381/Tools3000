@@ -592,7 +592,17 @@ pub fn execute_multi_engine_parallel<E: SingleEngineExecutor + ?Sized>(
     }
 }
 
-/// 判断 URL 是否指向本机环回地址（本地 Ollama 免 Key 放行）。
+/// 判断端口字符串是否为合法 TCP 端口 (`1..=65535`)。
+fn is_valid_loopback_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
+/// 判断 URL 是否指向本机环回地址（本地 Ollama / 测试桩免 Key 放行）。
+///
+/// 严格校验 scheme 后的 authority（按 `/`、`?`、`#`、`\` 截断），拒绝 `@` userinfo 混淆、
+/// 后缀域名拼接（如 `[::1].evil.example.com`）与非法端口。
 pub fn is_loopback_http_url(url: &str) -> bool {
     let trimmed = url.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -603,11 +613,23 @@ pub fn is_loopback_http_url(url: &str) -> bool {
     } else {
         return false;
     };
-    if rest.starts_with("[::1]") {
-        return true;
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return false;
     }
-    let host = rest.split(['/', '?', ':']).next().unwrap_or_default();
-    matches!(host, "localhost" | "127.0.0.1")
+    if authority.starts_with('[') {
+        return authority == "[::1]"
+            || authority
+                .strip_prefix("[::1]:")
+                .is_some_and(is_valid_loopback_port);
+    }
+    match authority.split_once(':') {
+        Some((host, port)) => matches!(host, "localhost" | "127.0.0.1") && is_valid_loopback_port(port),
+        None => matches!(authority, "localhost" | "127.0.0.1"),
+    }
 }
 
 /// 判断 URL 是否指向官方内置免 Key 公网端点（`index-translate.bilibili.com`）。
@@ -731,5 +753,29 @@ pub fn resolve_openai_batch_policy(
         max_items_per_batch: 20,
         effective_timeout_ms: clamped,
         max_concurrency: 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_http_url;
+
+    #[test]
+    fn loopback_http_url_allows_valid_hosts_and_blocks_userinfo_or_suffix_bypass() {
+        assert!(is_loopback_http_url("http://127.0.0.1"));
+        assert!(is_loopback_http_url("http://127.0.0.1:11434/v1/chat/completions"));
+        assert!(is_loopback_http_url("https://LOCALHOST:8080/batch?a=1#frag"));
+        assert!(is_loopback_http_url("http://[::1]"));
+        assert!(is_loopback_http_url("http://[::1]:8080/api"));
+
+        assert!(!is_loopback_http_url("http://[::1].evil.example.com/steal"));
+        assert!(!is_loopback_http_url("http://127.0.0.1:80@evil.example.com/steal"));
+        assert!(!is_loopback_http_url("http://localhost:pass@evil.example.com/steal"));
+        assert!(!is_loopback_http_url("http://localhost.evil.example.com/steal"));
+        assert!(!is_loopback_http_url("http://127.0.0.1.evil.example.com/steal"));
+        assert!(!is_loopback_http_url("http://127.0.0.1:99999/steal"));
+        assert!(!is_loopback_http_url("http://127.0.0.1:/steal"));
+        assert!(!is_loopback_http_url("http://[::1]evil/steal"));
+        assert!(!is_loopback_http_url("ftp://127.0.0.1/steal"));
     }
 }

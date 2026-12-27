@@ -92,6 +92,7 @@ fn promote_snapshot_to_pin(snap: &PromotionSnapshot) -> bool {
             height: h,
             stride: w * 4,
             color_profile_crc: 0,
+            ..Default::default()
         },
         image: buf,
         no_activate: true,

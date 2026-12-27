@@ -246,6 +246,7 @@ fn run_host() -> Result<i32, String> {
     let c_exit = Arc::clone(&coordinator);
     let c_hk = Arc::clone(&coordinator);
     let c_rec = Arc::clone(&coordinator);
+    let c_modal = Arc::clone(&coordinator);
     msg_window.set_extensions(HostMessageExtensions {
         on_clipboard_update: Some(Arc::new(move || {
             c_clip.handle_clipboard_update();
@@ -271,6 +272,16 @@ fn run_host() -> Result<i32, String> {
         on_reconcile_timer: Some(Arc::new(move || {
             c_rec.hotkey_manager().and_then(|mgr| {
                 let sum = mgr.on_reconcile_timer();
+                if sum.retry_scheduled && sum.next_retry_delay_ms > 0 {
+                    Some(sum.next_retry_delay_ms)
+                } else {
+                    None
+                }
+            })
+        })),
+        on_sync_capture_modal: Some(Arc::new(move |suspended| {
+            c_modal.hotkey_manager().and_then(|mgr| {
+                let sum = mgr.set_capture_modal_suspended(suspended);
                 if sum.retry_scheduled && sum.next_retry_delay_ms > 0 {
                     Some(sum.next_retry_delay_ms)
                 } else {

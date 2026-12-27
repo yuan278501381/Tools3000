@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
-    color_to_d2d, draw_themed_card_d2d, draw_themed_card_with_backdrop_d2d, draw_themed_text_d2d,
+    color_to_d2d, draw_themed_card_with_backdrop_d2d, draw_themed_text_d2d,
     ensure_layered_popup_window, hide_native_window, make_backdrop_query, now_epoch_ms,
     present_layered_d2d_window, present_layered_glass_d2d_window,
 };
@@ -247,67 +247,23 @@ impl ShortcutHintOverlay {
         let scale = ShortcutHintMetrics::scale_for_dpi(96);
         let font_px =
             (ShortcutHintMetrics::BASE_LABEL_FONT * scale * caps.text_scale_factor).max(11.8);
-        let w = (300.0 * scale).round() as i32;
-        let h = ((ShortcutHintMetrics::BASE_KEY_HEIGHT + ShortcutHintMetrics::BASE_VERTICAL_PADDING)
-            * scale)
-            .round() as i32;
-        let x = work_area.left + (work_area.width() - w) / 2;
-        let y = work_area.bottom - h - 48;
-        self.rect = RectI::new(x, y, x + w, y + h);
+        let (rect, hwnd_raw) = crate::capture::live_window::shortcut_hint::show_custom_shortcut_hint(
+            combo,
+            description,
+            work_area,
+        );
+        self.rect = rect;
+        self.hwnd_raw = hwnd_raw;
         self.combo_label = combo.to_string();
         self.description = description.to_string();
         self.font_px = font_px;
         self.visible = true;
-        let _ = self.render_hint();
-    }
-
-    fn render_hint(&mut self) -> Result<(), String> {
-        let rect = self.rect;
-        let hwnd = ensure_layered_popup_window(
-            &mut self.hwnd_raw,
-            crate::capture::live_window::CLASS_SHORTCUT_HINT_OVERLAY,
-            "Tools3000 Shortcut Hint",
-            Some(passive_toast_wnd_proc),
-            IDC_ARROW,
-            rect,
-            true,
-            true,
-            true,
-            0,
-        )?;
-        let label = format!("{}  {}", self.combo_label, self.description);
-        let fpx = self.font_px.max(11.8);
-        present_layered_d2d_window(
-            "shortcut_hint_overlay",
-            hwnd,
-            rect,
-            10,
-            242,
-            true,
-            None,
-            |gfx, rt, palette, style| {
-                let w = rect.width().max(1) as f32;
-                let h = rect.height().max(1) as f32;
-                draw_themed_card_d2d(rt, w, h, 10.0, palette, style);
-                draw_themed_text_d2d(
-                    gfx,
-                    rt,
-                    &label,
-                    RectF::new(12.0, 2.0, w - 12.0, h - 2.0),
-                    palette.primary_text,
-                    fpx,
-                    TextWeight::SemiBold,
-                    TextAlign::Center,
-                    TextParaAlign::Center,
-                );
-            },
-        )
     }
 
     pub fn hide(&mut self) {
         if self.visible {
             self.visible = false;
-            hide_native_window("shortcut_hint_overlay", self.hwnd_raw);
+            crate::capture::live_window::shortcut_hint::hide_shortcut_hint_window();
         }
     }
 }

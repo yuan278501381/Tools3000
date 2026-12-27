@@ -20,24 +20,30 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, ID2D1Bitmap, ID2D1Brush,
     ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
+use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STYLE_ITALIC, DWRITE_TEXT_RANGE};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SRCCOPY, SelectObject,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, ShowWindowAsync, SystemParametersInfoW, ULW_ALPHA,
-    UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_CLOSE, WNDCLASSEXW, WNDPROC,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindowThreadProcessId, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW,
+    RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos,
+    ShowWindow, ShowWindowAsync, SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_CLOSE, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Interface, PCWSTR};
+use windows_numerics::Vector2;
 
 use crate::layered_presenter::LayeredPresenter;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f};
@@ -622,7 +628,33 @@ pub fn draw_themed_card_d2d(
     draw_themed_card_with_backdrop_d2d(rt, w, h, radius, palette, floating_style, None);
 }
 
-/// 绘制受 `TextScaleFactor` 与 `>= 11.8px` 底线保护的 DirectWrite 文本。
+/// 高级 DirectWrite 文本绘制选项（供 `draw_themed_text_with_options_d2d` 使用）。
+#[derive(Debug, Clone, Copy)]
+pub struct TextDrawOptions<'a> {
+    pub font_family: Option<&'a str>,
+    pub italic: bool,
+    pub underline: bool,
+    pub wrap: bool,
+    pub ellipsis: bool,
+    pub allow_rtl: bool,
+    pub respect_text_scale: bool,
+}
+
+impl Default for TextDrawOptions<'_> {
+    fn default() -> Self {
+        Self {
+            font_family: None,
+            italic: false,
+            underline: false,
+            wrap: true,
+            ellipsis: true,
+            allow_rtl: true,
+            respect_text_scale: true,
+        }
+    }
+}
+
+/// 绘制受 `TextScaleFactor`、`>= 11.8px` 底线与 16 语种字体/RTL 保护的 DirectWrite 文本。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_themed_text_d2d(
     gfx: &SharedGraphics,
@@ -635,23 +667,78 @@ pub fn draw_themed_text_d2d(
     align: TextAlign,
     para: TextParaAlign,
 ) {
-    if text.is_empty() || rect.width() <= 1.0 || rect.height() <= 1.0 {
-        return;
-    }
-    let scaled_px = OverlayThemeHub::global()
-        .scaled_font_px(base_font_px)
-        .max(MIN_ACCESSIBLE_FONT_PX);
-    let Ok(fmt) = gfx.create_text_format_styled_raw(
-        t3k_window_manager::core::constants::FONT_UI_FAMILY,
-        "en-US",
-        scaled_px,
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        text,
+        rect,
+        color,
+        base_font_px,
         weight,
         align,
         para,
-        false,
-        true,
-        true,
-    ) else {
+        &TextDrawOptions::default(),
+    );
+}
+
+/// 带显式字体族、斜体、下划线、折行/省略号与 RTL 控制的 DirectWrite 文本绘制。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_themed_text_with_options_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    text: &str,
+    rect: RectF,
+    color: ColorF,
+    base_font_px: f32,
+    weight: TextWeight,
+    align: TextAlign,
+    para: TextParaAlign,
+    opts: &TextDrawOptions<'_>,
+) {
+    if text.is_empty() || rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let scaled_px = if opts.respect_text_scale {
+        OverlayThemeHub::global()
+            .scaled_font_px(base_font_px)
+            .max(MIN_ACCESSIBLE_FONT_PX)
+    } else {
+        base_font_px.max(MIN_ACCESSIBLE_FONT_PX)
+    };
+    let i18n = crate::overlay_i18n::OverlayI18n::global();
+    let family = opts
+        .font_family
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| i18n.preferred_font_family());
+    let locale = i18n.dwrite_locale();
+    let rtl = opts.allow_rtl && i18n.is_rtl();
+
+    let Ok(fmt) = gfx
+        .create_text_format_styled_raw(
+            family,
+            locale,
+            scaled_px,
+            weight,
+            align,
+            para,
+            rtl,
+            opts.wrap,
+            opts.ellipsis,
+        )
+        .or_else(|_| {
+            gfx.create_text_format_styled_raw(
+                "Segoe UI",
+                locale,
+                scaled_px,
+                weight,
+                align,
+                para,
+                rtl,
+                opts.wrap,
+                opts.ellipsis,
+            )
+        })
+    else {
         return;
     };
     let Ok(brush): Result<ID2D1SolidColorBrush, _> =
@@ -661,15 +748,56 @@ pub fn draw_themed_text_d2d(
     };
     let wide: Vec<u16> = text.encode_utf16().collect();
     let d2d_rc = rect_f_to_d2d(rect);
+    if !opts.italic && !opts.underline {
+        unsafe {
+            rt.DrawText(
+                &wide,
+                &fmt,
+                &d2d_rc,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                Default::default(),
+            );
+        }
+        return;
+    }
+
     unsafe {
-        rt.DrawText(
+        if let Ok(layout) = gfx.dwrite_factory.CreateTextLayout(
             &wide,
             &fmt,
-            &d2d_rc,
-            &brush,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            Default::default(),
-        );
+            rect.width().max(1.0),
+            rect.height().max(1.0),
+        ) {
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: wide.len() as u32,
+            };
+            if opts.italic {
+                let _ = layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
+            }
+            if opts.underline {
+                let _ = layout.SetUnderline(true, range);
+            }
+            rt.DrawTextLayout(
+                Vector2 {
+                    x: rect.left,
+                    y: rect.top,
+                },
+                &layout,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            );
+        } else {
+            rt.DrawText(
+                &wide,
+                &fmt,
+                &d2d_rc,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                Default::default(),
+            );
+        }
     }
 }
 
@@ -841,97 +969,275 @@ pub fn def_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRE
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// 从 `ImageBuf` 裁剪指定相对矩形并确保有效 BGRA8 像素。
+/// 从 `ImageBuf` 安全裁剪指定相对矩形（防 0 尺寸下溢并支持全部 `PixelFormat` 字节步长）。
 pub fn crop_image_buf(src: &ImageBuf, rel_rect: RectI) -> Option<ImageBuf> {
-    let x0 = rel_rect.left.max(0).min(src.width() as i32 - 1);
-    let y0 = rel_rect.top.max(0).min(src.height() as i32 - 1);
-    let x1 = rel_rect.right.max(x0 + 1).min(src.width() as i32);
-    let y1 = rel_rect.bottom.max(y0 + 1).min(src.height() as i32);
+    if src.width() == 0 || src.height() == 0 {
+        return None;
+    }
+    let src_w = i32::try_from(src.width()).ok()?;
+    let src_h = i32::try_from(src.height()).ok()?;
+    let x0 = rel_rect.left.clamp(0, src_w - 1);
+    let y0 = rel_rect.top.clamp(0, src_h - 1);
+    let x1 = rel_rect.right.clamp(x0 + 1, src_w);
+    let y1 = rel_rect.bottom.clamp(y0 + 1, src_h);
     let cw = (x1 - x0).max(1) as u32;
     let ch = (y1 - y0).max(1) as u32;
+    let bpp = src.format().bytes_per_pixel();
     let mut dst = ImageBuf::new_zeroed(cw, ch, src.format())?;
-    let row_bytes = (cw as usize) * 4;
+    let row_bytes = (cw as usize).checked_mul(bpp)?;
+    let x0_bytes = (x0 as usize).checked_mul(bpp)?;
     let src_stride = src.stride();
     let dst_stride = dst.stride();
+    let src_bytes = src.as_bytes();
     for y in 0..(ch as usize) {
         let sy = (y0 as usize) + y;
-        let sx = (x0 as usize) * 4;
-        let srow = &src.as_bytes()[sy * src_stride + sx..sy * src_stride + sx + row_bytes];
-        let drow = &mut dst.as_bytes_mut()[y * dst_stride..y * dst_stride + row_bytes];
+        let s_start = sy.checked_mul(src_stride)?.checked_add(x0_bytes)?;
+        let s_end = s_start.checked_add(row_bytes)?;
+        let srow = src_bytes.get(s_start..s_end)?;
+        let d_start = y * dst_stride;
+        let drow = &mut dst.as_bytes_mut()[d_start..d_start + row_bytes];
         drow.copy_from_slice(srow);
     }
     Some(dst)
 }
 
-/// 读取当前隔离命名空间沙箱 `config.json`（失败时返回空对象）。
-pub fn load_sandbox_config() -> serde_json::Value {
-    let ns = t3k_isolation::RuntimeNamespace::from_env();
-    let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
-    let cfg_path = app_dir.join("config.json");
-    if let Ok(raw) = std::fs::read_to_string(&cfg_path)
-        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
-    {
-        return v;
+/// 从指定数据根目录按 `data_dir/config/config.json` -> `data_dir/config.json` 顺序读取沙箱配置。
+pub fn load_sandbox_config_from_dir(app_dir: &std::path::Path) -> serde_json::Value {
+    for cfg_path in [
+        app_dir.join("config").join("config.json"),
+        app_dir.join("config.json"),
+    ] {
+        if let Ok(raw) = std::fs::read_to_string(&cfg_path)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            return v;
+        }
     }
     serde_json::Value::Object(Default::default())
 }
 
-/// 解析截图输出目录（读取 `capture.savePath` / `general.savePath` / `savePath`）。
-pub fn resolve_capture_save_dir() -> std::path::PathBuf {
-    let cfg = load_sandbox_config();
-    let custom = cfg
-        .get("capture")
-        .and_then(|c| c.get("savePath"))
-        .and_then(|v| v.as_str())
-        .or_else(|| {
-            cfg.get("general")
-                .and_then(|g| g.get("savePath"))
-                .and_then(|v| v.as_str())
-        })
-        .or_else(|| cfg.get("savePath").and_then(|v| v.as_str()))
+/// 读取当前隔离命名空间沙箱 `config.json`（优先 `data_dir/config/config.json`，回退 `data_dir/config.json`）。
+pub fn load_sandbox_config() -> serde_json::Value {
+    let ns = t3k_isolation::RuntimeNamespace::from_env();
+    let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
+    load_sandbox_config_from_dir(&app_dir)
+}
+
+fn non_empty_str(v: Option<&serde_json::Value>) -> Option<&str> {
+    v.and_then(|x| x.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let dir = if let Some(p) = custom {
+        .filter(|s| !s.is_empty())
+}
+
+/// 从配置 JSON 解析截图输出目录（兼容 `saveDirectory` 与 `savePath`）。
+pub fn resolve_capture_save_dir_from_cfg(
+    cfg: &serde_json::Value,
+    app_dir: &std::path::Path,
+) -> std::path::PathBuf {
+    let capture_obj = cfg.get("capture");
+    let general_obj = cfg.get("general");
+    let custom = non_empty_str(capture_obj.and_then(|c| c.get("saveDirectory")))
+        .or_else(|| non_empty_str(capture_obj.and_then(|c| c.get("savePath"))))
+        .or_else(|| non_empty_str(general_obj.and_then(|g| g.get("saveDirectory"))))
+        .or_else(|| non_empty_str(general_obj.and_then(|g| g.get("savePath"))))
+        .or_else(|| non_empty_str(cfg.get("saveDirectory")))
+        .or_else(|| non_empty_str(cfg.get("savePath")));
+    if let Some(p) = custom {
         std::path::PathBuf::from(p)
     } else {
-        let ns = t3k_isolation::RuntimeNamespace::from_env();
-        t3k_system::resolve_app_data_directory(&ns)
-            .path
-            .join("Screenshots")
-    };
+        app_dir.join("Screenshots")
+    }
+}
+
+/// 解析截图输出目录（兼容 `capture.saveDirectory` / `capture.savePath` / `general.saveDirectory` / `general.savePath`）。
+pub fn resolve_capture_save_dir() -> std::path::PathBuf {
+    let ns = t3k_isolation::RuntimeNamespace::from_env();
+    let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
+    let cfg = load_sandbox_config_from_dir(&app_dir);
+    let dir = resolve_capture_save_dir_from_cfg(&cfg, &app_dir);
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
 
-/// 解析录屏输出目录（读取 `recording.savePath` / `capture.recordingSavePath` / `general.savePath`）。
-pub fn resolve_recording_save_dir() -> std::path::PathBuf {
-    let cfg = load_sandbox_config();
-    let custom = cfg
-        .get("recording")
-        .and_then(|r| r.get("savePath"))
-        .and_then(|v| v.as_str())
-        .or_else(|| {
-            cfg.get("capture")
-                .and_then(|c| c.get("recordingSavePath"))
-                .and_then(|v| v.as_str())
-        })
-        .or_else(|| {
-            cfg.get("general")
-                .and_then(|g| g.get("savePath"))
-                .and_then(|v| v.as_str())
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let dir = if let Some(p) = custom {
+/// 从配置 JSON 解析录屏输出目录（兼容 `saveDirectory` 与 `savePath`）。
+pub fn resolve_recording_save_dir_from_cfg(
+    cfg: &serde_json::Value,
+    app_dir: &std::path::Path,
+) -> std::path::PathBuf {
+    let rec_obj = cfg.get("recording");
+    let capture_obj = cfg.get("capture");
+    let general_obj = cfg.get("general");
+    let custom = non_empty_str(rec_obj.and_then(|r| r.get("saveDirectory")))
+        .or_else(|| non_empty_str(rec_obj.and_then(|r| r.get("savePath"))))
+        .or_else(|| non_empty_str(capture_obj.and_then(|c| c.get("recordingSaveDirectory"))))
+        .or_else(|| non_empty_str(capture_obj.and_then(|c| c.get("recordingSavePath"))))
+        .or_else(|| non_empty_str(general_obj.and_then(|g| g.get("saveDirectory"))))
+        .or_else(|| non_empty_str(general_obj.and_then(|g| g.get("savePath"))))
+        .or_else(|| non_empty_str(cfg.get("saveDirectory")))
+        .or_else(|| non_empty_str(cfg.get("savePath")));
+    if let Some(p) = custom {
         std::path::PathBuf::from(p)
     } else {
-        let ns = t3k_isolation::RuntimeNamespace::from_env();
-        t3k_system::resolve_app_data_directory(&ns)
-            .path
-            .join("Videos")
-    };
+        app_dir.join("Videos")
+    }
+}
+
+/// 解析录屏输出目录（兼容 `recording.saveDirectory` / `recording.savePath` / `capture.recordingSave*` / `general.save*`）。
+pub fn resolve_recording_save_dir() -> std::path::PathBuf {
+    let ns = t3k_isolation::RuntimeNamespace::from_env();
+    let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
+    let cfg = load_sandbox_config_from_dir(&app_dir);
+    let dir = resolve_recording_save_dir_from_cfg(&cfg, &app_dir);
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+fn parse_user_ui_scale_pref(raw: &str) -> Option<f32> {
+    let trimmed = raw.trim().trim_end_matches('%').trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.eq_ignore_ascii_case("system")
+        || trimmed.eq_ignore_ascii_case("default")
+    {
+        return None;
+    }
+    let parsed: f32 = trimmed.parse().ok()?;
+    if !parsed.is_finite() || parsed <= 0.0 {
+        return None;
+    }
+    let ratio = if parsed > 3.0 { parsed / 100.0 } else { parsed };
+    if (0.849..=1.501).contains(&ratio) {
+        Some(ratio.clamp(0.85, 1.50))
+    } else {
+        None
+    }
+}
+
+/// 纯函数：对齐 `DpiUtils.h::autoUiScaleForMonitorMetrics` 与 `test_capture_recording_e2e.ps1`
+/// 的全栈有效 UI 缩放计算（`dpiScale * max(displayAutoScale, textBoost)`）。
+pub fn compute_effective_ui_scale_from_metrics(
+    phys_w: i32,
+    phys_h: i32,
+    dpi: u32,
+    text_scale_factor: f32,
+    user_ui_scale_override: Option<&str>,
+) -> f32 {
+    let dpi_scale = if dpi > 0 {
+        (dpi as f32 / 96.0).clamp(1.0, 5.0)
+    } else {
+        1.0
+    };
+    if let Some(raw) = user_ui_scale_override
+        && let Some(fixed) = parse_user_ui_scale_pref(raw)
+    {
+        return (dpi_scale * fixed).clamp(0.85, 6.0);
+    }
+    let long_edge = phys_w.max(phys_h).max(1);
+    let short_edge = phys_w.min(phys_h).max(1);
+    let logical_long = long_edge as f32 / dpi_scale;
+    let logical_short = short_edge as f32 / dpi_scale;
+    let display_auto_scale: f32 = if logical_long >= 3400.0 && logical_short >= 1800.0 {
+        1.18
+    } else if logical_long >= 2400.0 && logical_short >= 1350.0 {
+        1.12
+    } else if (logical_long >= 2000.0 && logical_short >= 1120.0)
+        || (long_edge >= 2500 && short_edge >= 1400 && (1.49..1.99).contains(&dpi_scale))
+    {
+        1.08
+    } else {
+        1.0
+    };
+    let safe_text = if text_scale_factor.is_finite() {
+        text_scale_factor.clamp(1.0, 1.30)
+    } else {
+        1.0
+    };
+    let user_auto_scale = display_auto_scale.max(safe_text).clamp(0.85, 1.50);
+    (dpi_scale * user_auto_scale).clamp(0.85, 6.0)
+}
+
+/// 按显示器句柄计算全栈 `effectiveUiScale`（自动联动显示器逻辑分辨率、DPI 与系统 `TextScaleFactor`）。
+// dpi-ssot: P3 native_win::compute_effective_ui_scale_for_monitor SSOT
+pub fn compute_effective_ui_scale_for_monitor(monitor: HMONITOR) -> f32 {
+    let mut phys_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1);
+    let mut phys_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1);
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !monitor.is_invalid() && unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() } {
+        phys_w = (info.rcMonitor.right - info.rcMonitor.left).max(1);
+        phys_h = (info.rcMonitor.bottom - info.rcMonitor.top).max(1);
+    }
+
+    let mut dpi_x: u32 = 96;
+    let mut dpi_y: u32 = 96;
+    if monitor.is_invalid()
+        || unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_err()
+    {
+        dpi_x = unsafe { GetDpiForSystem() }.max(96);
+    }
+
+    let text_scale = OverlayThemeHub::global().capabilities().text_scale_factor;
+    let cfg = load_sandbox_config();
+    let ui_scale_pref = cfg
+        .get("general")
+        .and_then(|g| g.get("uiScale"))
+        .and_then(|v| v.as_str());
+    compute_effective_ui_scale_from_metrics(phys_w, phys_h, dpi_x, text_scale, ui_scale_pref)
+}
+
+/// 按窗口句柄计算全栈 `effectiveUiScale`（`None` 或无效句柄时回退主显示器）。
+// dpi-ssot: P3 native_win::compute_effective_ui_scale SSOT
+#[allow(dead_code)]
+pub fn compute_effective_ui_scale(hwnd: Option<HWND>) -> f32 {
+    if let Some(h) = hwnd
+        && !h.is_invalid()
+        && unsafe { IsWindow(Some(h)).as_bool() }
+    {
+        let mon = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
+        let mut dpi = unsafe { GetDpiForWindow(h) };
+        if dpi == 0 {
+            let mut dx = 96u32;
+            let mut dy = 96u32;
+            if unsafe { GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) }.is_ok() {
+                dpi = dx;
+            }
+        }
+        let mut phys_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1);
+        let mut phys_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !mon.is_invalid() && unsafe { GetMonitorInfoW(mon, &mut info).as_bool() } {
+            phys_w = (info.rcMonitor.right - info.rcMonitor.left).max(1);
+            phys_h = (info.rcMonitor.bottom - info.rcMonitor.top).max(1);
+        }
+        let text_scale = OverlayThemeHub::global().capabilities().text_scale_factor;
+        let cfg = load_sandbox_config();
+        let ui_scale_pref = cfg
+            .get("general")
+            .and_then(|g| g.get("uiScale"))
+            .and_then(|v| v.as_str());
+        return compute_effective_ui_scale_from_metrics(
+            phys_w,
+            phys_h,
+            dpi.max(96),
+            text_scale,
+            ui_scale_pref,
+        );
+    }
+    let primary_mon = unsafe { MonitorFromWindow(HWND::default(), MONITOR_DEFAULTTOPRIMARY) };
+    compute_effective_ui_scale_for_monitor(primary_mon)
+}
+
+/// 按物理屏幕坐标点所在显示器计算全栈 `effectiveUiScale`（供多屏 Mixed-DPI 选区 HUD 调用）。
+// dpi-ssot: P3 native_win::compute_effective_ui_scale_for_point SSOT
+#[allow(dead_code)]
+pub fn compute_effective_ui_scale_for_point(pt: (i32, i32)) -> f32 {
+    let mon = unsafe { MonitorFromPoint(POINT { x: pt.0, y: pt.1 }, MONITOR_DEFAULTTONEAREST) };
+    compute_effective_ui_scale_for_monitor(mon)
 }
 
 /// 解析录屏倒计时秒数（读取 `recording.countdownSeconds` / `recording.countdown`）。
@@ -1027,5 +1333,109 @@ pub fn write_image_to_clipboard_dib(img: &ImageBuf) -> bool {
             let _ = GlobalFree(Some(HGLOBAL(hmem.0)));
         }
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sandbox_config_prefers_config_subdir_and_resolves_save_directory_and_save_path() {
+        let root = std::env::temp_dir().join(format!("t3k_nw_cfg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cfg_dir = root.join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+
+        // 1. 仅存在 legacy root/config.json 时可回退读取
+        std::fs::write(
+            root.join("config.json"),
+            r#"{"capture":{"savePath":"D:\\LegacyShots"},"recording":{"savePath":"D:\\LegacyVideos"}}"#,
+        )
+        .unwrap();
+        let legacy_cfg = load_sandbox_config_from_dir(&root);
+        assert_eq!(
+            resolve_capture_save_dir_from_cfg(&legacy_cfg, &root),
+            std::path::PathBuf::from(r"D:\LegacyShots")
+        );
+        assert_eq!(
+            resolve_recording_save_dir_from_cfg(&legacy_cfg, &root),
+            std::path::PathBuf::from(r"D:\LegacyVideos")
+        );
+
+        // 2. 存在 config/config.json 且使用 saveDirectory 时优先覆盖
+        std::fs::write(
+            cfg_dir.join("config.json"),
+            r#"{"capture":{"saveDirectory":"D:\\ShotsV2"},"recording":{"saveDirectory":"D:\\VideosV2"}}"#,
+        )
+        .unwrap();
+        let v2_cfg = load_sandbox_config_from_dir(&root);
+        assert_eq!(
+            resolve_capture_save_dir_from_cfg(&v2_cfg, &root),
+            std::path::PathBuf::from(r"D:\ShotsV2")
+        );
+        assert_eq!(
+            resolve_recording_save_dir_from_cfg(&v2_cfg, &root),
+            std::path::PathBuf::from(r"D:\VideosV2")
+        );
+
+        // 3. 空配置安全回退默认 Screenshots / Videos
+        let empty = json!({});
+        assert_eq!(
+            resolve_capture_save_dir_from_cfg(&empty, &root),
+            root.join("Screenshots")
+        );
+        assert_eq!(
+            resolve_recording_save_dir_from_cfg(&empty, &root),
+            root.join("Videos")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn effective_ui_scale_matches_dpi_utils_and_e2e_contract() {
+        // 1080p @ 96 DPI (100%), textScale=1.0 -> 1.0
+        assert!((compute_effective_ui_scale_from_metrics(1920, 1080, 96, 1.0, None) - 1.0).abs() < 1e-4);
+        // 1080p @ 96 DPI, textScale=1.25 -> 1.25
+        assert!((compute_effective_ui_scale_from_metrics(1920, 1080, 96, 1.25, None) - 1.25).abs() < 1e-4);
+        // 1080p @ 96 DPI, textScale=1.75 -> textBoost 封顶 1.30
+        assert!((compute_effective_ui_scale_from_metrics(1920, 1080, 96, 1.75, None) - 1.30).abs() < 1e-4);
+        // 4K @ 96 DPI (100%) -> 1.18
+        assert!((compute_effective_ui_scale_from_metrics(3840, 2160, 96, 1.0, None) - 1.18).abs() < 1e-4);
+        // 4K @ 144 DPI (150%) -> 1.5 * 1.12 = 1.68
+        assert!((compute_effective_ui_scale_from_metrics(3840, 2160, 144, 1.0, None) - 1.68).abs() < 1e-4);
+        // 4K @ 192 DPI (200%) -> 2.0 * 1.0 = 2.0 (严防 224% 过度放大)
+        assert!((compute_effective_ui_scale_from_metrics(3840, 2160, 192, 1.0, None) - 2.0).abs() < 1e-4);
+        // 用户显式设置 125% @ 144 DPI -> 1.5 * 1.25 = 1.875
+        assert!((compute_effective_ui_scale_from_metrics(1920, 1080, 144, 1.0, Some("125")) - 1.875).abs() < 1e-4);
+    }
+
+    #[test]
+    fn crop_image_buf_handles_bgra_bgr_gray_and_clamped_bounds_without_panic() {
+        // 1. 4BPP BGRA8
+        let mut bgra = ImageBuf::new_zeroed(4, 4, PixelFormat::Bgra8Straight).unwrap();
+        bgra.as_bytes_mut()[24..28].copy_from_slice(&[10, 20, 30, 255]);
+        let cropped = crop_image_buf(&bgra, RectI::from_xywh(2, 1, 2, 2)).unwrap();
+        assert_eq!((cropped.width(), cropped.height()), (2, 2));
+        assert_eq!(&cropped.as_bytes()[0..4], &[10, 20, 30, 255]);
+
+        // 2. 3BPP BGR8 (防止旧代码按 *4 越界 panic)
+        let mut bgr = ImageBuf::new_zeroed(3, 3, PixelFormat::Bgr8).unwrap();
+        let idx = (2 * bgr.stride()) + 3;
+        bgr.as_bytes_mut()[idx..idx + 3].copy_from_slice(&[7, 8, 9]);
+        let cropped_bgr = crop_image_buf(&bgr, RectI::from_xywh(1, 2, 5, 5)).unwrap();
+        assert_eq!((cropped_bgr.width(), cropped_bgr.height()), (2, 1));
+        assert_eq!(cropped_bgr.format(), PixelFormat::Bgr8);
+        assert_eq!(&cropped_bgr.as_bytes()[0..3], &[7, 8, 9]);
+
+        // 3. 1BPP Gray8 与越界负矩形安全裁剪
+        let mut gray = ImageBuf::new_zeroed(3, 2, PixelFormat::Gray8).unwrap();
+        gray.as_bytes_mut()[0] = 42;
+        let cropped_gray = crop_image_buf(&gray, RectI::from_xywh(-10, -5, 2, 2)).unwrap();
+        assert_eq!((cropped_gray.width(), cropped_gray.height()), (1, 1));
+        assert_eq!(cropped_gray.format(), PixelFormat::Gray8);
+        assert_eq!(cropped_gray.as_bytes()[0], 42);
     }
 }

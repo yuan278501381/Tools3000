@@ -30,6 +30,9 @@ pub const WM_TOOLS3000_ACTIVATE: u32 = 0x8000 + 101;
 /// 隐藏宿主消息窗优雅退出指令消息号（`WM_APP + 102`）。
 pub const WM_TOOLS3000_QUIT: u32 = 0x8000 + 102;
 
+/// 后台 IPC 线程向主消息泵线程安全投递截图/录屏模态热键挂起同步消息号（`WM_APP + 103`）。
+pub const WM_TOOLS3000_SYNC_CAPTURE_MODAL: u32 = 0x8000 + 103;
+
 /// 宿主激活转发动作码（经 `WM_TOOLS3000_ACTIVATE` 的 `wParam` 传递）。
 pub const ACTIVATE_ACTION_SHOW_SETTINGS: usize = 1;
 pub const ACTIVATE_ACTION_SHOW_SEARCH: usize = 2;

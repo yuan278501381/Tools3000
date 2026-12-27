@@ -199,7 +199,12 @@ impl PinZoomPolicy {
         orig_w: i32,
         orig_h: i32,
     ) -> PinZoomStepResult {
-        let clamped_cur = current_scale.clamp(PIN_MIN_SCALE, PIN_MAX_SCALE);
+        let safe_cur = if current_scale.is_finite() {
+            current_scale
+        } else {
+            1.0
+        };
+        let clamped_cur = safe_cur.clamp(PIN_MIN_SCALE, PIN_MAX_SCALE);
         if wheel_delta == 0 {
             return PinZoomStepResult {
                 target_scale: clamped_cur,
@@ -257,7 +262,12 @@ impl PinZoomPolicy {
         wheel_delta: i32,
         fine_alt_mode: bool,
     ) -> f32 {
-        let cur = current_opacity.clamp(PIN_MIN_OPACITY, PIN_MAX_OPACITY);
+        let safe_op = if current_opacity.is_finite() {
+            current_opacity
+        } else {
+            1.0
+        };
+        let cur = safe_op.clamp(PIN_MIN_OPACITY, PIN_MAX_OPACITY);
         if wheel_delta == 0 {
             return cur;
         }
@@ -455,7 +465,11 @@ impl PinAutoFitPolicy {
         let scale_y = max_h as f32 / img_h as f32;
         let mut scale = scale_x.min(scale_y);
 
-        let safe_dpi = dpi_scale.clamp(1.0, 3.5);
+        let safe_dpi = if dpi_scale.is_finite() {
+            dpi_scale.clamp(1.0, 3.5)
+        } else {
+            1.0
+        };
         let min_readable_px = (PIN_AUTO_FIT_MIN_READABLE_DIP * safe_dpi).round() as i32;
 
         if img_h > max_h
@@ -531,7 +545,7 @@ impl PinSnapPolicy {
             return 0;
         }
         let clamped_dip = configured_dip.clamp(1, PIN_MAX_CONFIGURABLE_SNAP_DIP);
-        let safe_scale = if dpi_scale > 0.0 {
+        let safe_scale = if dpi_scale.is_finite() && dpi_scale > 0.0 {
             dpi_scale.clamp(1.0, 5.0)
         } else {
             1.0
@@ -696,7 +710,11 @@ impl PinSpawnCalculator {
         cascade_index: i32,
         dpi_scale: f32,
     ) -> PointI {
-        let safe_dpi = dpi_scale.clamp(1.0, 3.5);
+        let safe_dpi = if dpi_scale.is_finite() {
+            dpi_scale.clamp(1.0, 3.5)
+        } else {
+            1.0
+        };
         let work_w = work_area.width().max(1);
         let work_h = work_area.height().max(1);
         let safe_w = pin_w.max(1);
@@ -1043,6 +1061,29 @@ pub enum PinDoubleClickAction {
     ResetScale,
 }
 
+impl PinDoubleClickAction {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "edit" | "edit_markup" => Self::EditMarkup,
+            "fold" => Self::Fold,
+            "copy" => Self::Copy,
+            "reset_scale" => Self::ResetScale,
+            "close" => Self::Close,
+            _ => Self::EditMarkup,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Close => "close",
+            Self::Fold => "fold",
+            Self::Copy => "copy",
+            Self::EditMarkup => "edit",
+            Self::ResetScale => "reset_scale",
+        }
+    }
+}
+
 /// 贴图中键点击可配置动作。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1051,6 +1092,25 @@ pub enum PinMiddleClickAction {
     Close,
     ResetScale,
     Fold,
+}
+
+impl PinMiddleClickAction {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "close" => Self::Close,
+            "fold" => Self::Fold,
+            "reset_scale" | "reset" => Self::ResetScale,
+            _ => Self::ResetScale,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Close => "close",
+            Self::ResetScale => "reset_scale",
+            Self::Fold => "fold",
+        }
+    }
 }
 
 /// 悬停自动获焦判定输入（`#472`/`#473`/`#493` 核心焦点安全护栏）。
@@ -1171,4 +1231,395 @@ pub fn flip_image_axis(src: &ImageBuf, horizontal: bool) -> Option<ImageBuf> {
         }
     }
     Some(dst)
+}
+
+/// 贴图灰度黑白滤镜（BT.601 亮度，完整保留 Alpha 通道，100% 零 OpenCV）。
+pub fn apply_grayscale_bgra(src: &ImageBuf) -> Option<ImageBuf> {
+    let mut dst = src.convert_to(PixelFormat::Bgra8Straight);
+    let w = dst.width() as usize;
+    for y in 0..dst.height() {
+        let row = dst.row_mut(y);
+        for x in 0..w {
+            let o = x * 4;
+            let b = row[o] as u32;
+            let g = row[o + 1] as u32;
+            let r = row[o + 2] as u32;
+            let y_val = ((r * 77 + g * 150 + b * 29 + 128) >> 8).min(255) as u8;
+            row[o] = y_val;
+            row[o + 1] = y_val;
+            row[o + 2] = y_val;
+        }
+    }
+    Some(dst)
+}
+
+/// 贴图反色（负片）滤镜（完整保留 Alpha 通道，100% 零 OpenCV）。
+pub fn apply_invert_bgra(src: &ImageBuf) -> Option<ImageBuf> {
+    let mut dst = src.convert_to(PixelFormat::Bgra8Straight);
+    let w = dst.width() as usize;
+    for y in 0..dst.height() {
+        let row = dst.row_mut(y);
+        for x in 0..w {
+            let o = x * 4;
+            row[o] = 255 - row[o];
+            row[o + 1] = 255 - row[o + 1];
+            row[o + 2] = 255 - row[o + 2];
+        }
+    }
+    Some(dst)
+}
+
+/// 按变换状态（正交旋转 -> 水平/垂直翻转 -> 灰度 -> 反色）无损派生贴图显示像素。
+pub fn apply_image_transforms_bgra(
+    src: &ImageBuf,
+    rotation_deg: i32,
+    flip_h: bool,
+    flip_v: bool,
+    grayscale: bool,
+    inverted: bool,
+) -> Option<ImageBuf> {
+    let norm_rot = rotation_deg.rem_euclid(360);
+    if norm_rot == 0 && !flip_h && !flip_v && !grayscale && !inverted {
+        return Some(src.clone());
+    }
+    let mut cur = if norm_rot != 0 {
+        rotate_image_orthogonal(src, norm_rot)?
+    } else {
+        src.convert_to(PixelFormat::Bgra8Straight)
+    };
+    if flip_h {
+        cur = flip_image_axis(&cur, true)?;
+    }
+    if flip_v {
+        cur = flip_image_axis(&cur, false)?;
+    }
+    if grayscale {
+        cur = apply_grayscale_bgra(&cur)?;
+    }
+    if inverted {
+        cur = apply_invert_bgra(&cur)?;
+    }
+    Some(cur)
+}
+
+// ── 7. 贴图家族窗口纯几何智能布局与避让计算 (SSOT) ────────────────────────────
+
+/// 折叠悬停偷窥窗停靠方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PinFoldPeekSide {
+    Right,
+    Left,
+    Bottom,
+    Top,
+}
+
+/// 折叠悬停偷窥窗安全落位结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinFoldPeekPlacement {
+    pub card_rect: RectI,
+    pub image_draw_w: i32,
+    pub image_draw_h: i32,
+    pub frame_pad_px: i32,
+    pub side: PinFoldPeekSide,
+}
+
+/// 1:1 复刻 `PinFoldPeekWindow::computePlacement`：右 -> 左 -> 下 -> 上安全弹出高清局部偷窥窗。
+pub fn compute_fold_peek_placement(
+    thumb_rect: RectI,
+    work_area: RectI,
+    img_w: i32,
+    img_h: i32,
+    dpi_scale: f32,
+) -> PinFoldPeekPlacement {
+    let s = if dpi_scale.is_finite() {
+        dpi_scale.clamp(1.0, 4.0)
+    } else {
+        1.0
+    };
+    let safe_w = img_w.max(1);
+    let safe_h = img_h.max(1);
+    let frame_pad = ((8.0 * s).round() as i32).max(6);
+    let gap = ((10.0 * s).round() as i32).max(6);
+    let edge_pad = ((8.0 * s).round() as i32).max(6);
+
+    let wa_l = work_area.left + edge_pad;
+    let wa_t = work_area.top + edge_pad;
+    let wa_r = (wa_l + 64).max(work_area.right - edge_pad);
+    let wa_b = (wa_t + 64).max(work_area.bottom - edge_pad);
+    let avail_w = (wa_r - wa_l).max(64);
+    let avail_h = (wa_b - wa_t).max(64);
+
+    let max_long_px = ((280.0 * s).round() as i32).max(80);
+    let raw_long = safe_w.max(safe_h);
+    let max_upscale = s.clamp(1.0, 2.0);
+    let mut draw_scale = (max_long_px as f32 / raw_long as f32).min(max_upscale);
+    let max_img_w = (avail_w - frame_pad * 2).max(16);
+    let max_img_h = (avail_h - frame_pad * 2).max(16);
+    if (safe_w as f32) * draw_scale > max_img_w as f32 {
+        draw_scale = draw_scale.min(max_img_w as f32 / safe_w as f32);
+    }
+    if (safe_h as f32) * draw_scale > max_img_h as f32 {
+        draw_scale = draw_scale.min(max_img_h as f32 / safe_h as f32);
+    }
+
+    let draw_w = ((safe_w as f32 * draw_scale).round() as i32).clamp(16, max_img_w);
+    let draw_h = ((safe_h as f32 * draw_scale).round() as i32).clamp(16, max_img_h);
+    let card_w = draw_w + frame_pad * 2;
+    let card_h = draw_h + frame_pad * 2;
+
+    let thumb_cx = (thumb_rect.left + thumb_rect.right) / 2;
+    let thumb_cy = (thumb_rect.top + thumb_rect.bottom) / 2;
+
+    let try_side = |side: PinFoldPeekSide, w: i32, h: i32| -> Option<RectI> {
+        let (x, y) = match side {
+            PinFoldPeekSide::Right => (
+                thumb_rect.right + gap,
+                (thumb_cy - h / 2).clamp(wa_t, (wa_b - h).max(wa_t)),
+            ),
+            PinFoldPeekSide::Left => (
+                thumb_rect.left - gap - w,
+                (thumb_cy - h / 2).clamp(wa_t, (wa_b - h).max(wa_t)),
+            ),
+            PinFoldPeekSide::Bottom => (
+                (thumb_cx - w / 2).clamp(wa_l, (wa_r - w).max(wa_l)),
+                thumb_rect.bottom + gap,
+            ),
+            PinFoldPeekSide::Top => (
+                (thumb_cx - w / 2).clamp(wa_l, (wa_r - w).max(wa_l)),
+                thumb_rect.top - gap - h,
+            ),
+        };
+        let rc = RectI::from_xywh(x, y, w, h);
+        if rc.left >= wa_l
+            && rc.top >= wa_t
+            && rc.right <= wa_r
+            && rc.bottom <= wa_b
+            && !rc.intersects(thumb_rect)
+        {
+            Some(rc)
+        } else {
+            None
+        }
+    };
+
+    for side in [
+        PinFoldPeekSide::Right,
+        PinFoldPeekSide::Left,
+        PinFoldPeekSide::Bottom,
+        PinFoldPeekSide::Top,
+    ] {
+        if let Some(rc) = try_side(side, card_w, card_h) {
+            return PinFoldPeekPlacement {
+                card_rect: rc,
+                image_draw_w: draw_w,
+                image_draw_h: draw_h,
+                frame_pad_px: frame_pad,
+                side,
+            };
+        }
+    }
+
+    // 极端窄屏兜底：夹紧于工作区右/下方
+    let fx = (thumb_rect.right + gap).clamp(wa_l, (wa_r - card_w).max(wa_l));
+    let fy = (thumb_cy - card_h / 2).clamp(wa_t, (wa_b - card_h).max(wa_t));
+    PinFoldPeekPlacement {
+        card_rect: RectI::from_xywh(fx, fy, card_w, card_h),
+        image_draw_w: draw_w,
+        image_draw_h: draw_h,
+        frame_pad_px: frame_pad,
+        side: PinFoldPeekSide::Right,
+    }
+}
+
+/// 1:1 复刻 `PinNotePopup::computeSmartPlacement`：5 级智能避让（上方 -> 下方 -> 右侧 -> 左侧 -> 内部顶部）。
+pub fn compute_note_popup_smart_placement(
+    anchor_rect: RectI,
+    work_area: RectI,
+    avoid_rect: Option<RectI>,
+    pop_w: i32,
+    pop_h: i32,
+    gap: i32,
+) -> RectI {
+    let safe_w = pop_w.max(120);
+    let safe_h = pop_h.max(48);
+    let safe_gap = gap.max(4);
+    let edge_pad = 8;
+
+    let wa_l = work_area.left + edge_pad;
+    let wa_t = work_area.top + edge_pad;
+    let wa_r = (wa_l + safe_w).max(work_area.right - edge_pad);
+    let wa_b = (wa_t + safe_h).max(work_area.bottom - edge_pad);
+
+    let clamp_x = |raw_x: i32| raw_x.clamp(wa_l, (wa_r - safe_w).max(wa_l));
+    let clamp_y = |raw_y: i32| raw_y.clamp(wa_t, (wa_b - safe_h).max(wa_t));
+    let fits = |r: RectI| r.left >= wa_l && r.top >= wa_t && r.right <= wa_r && r.bottom <= wa_b;
+    let valid_avoid = avoid_rect.filter(|r| r.is_valid());
+
+    let anchor_cx = (anchor_rect.left + anchor_rect.right) / 2;
+    let centered_x = clamp_x(anchor_cx - safe_w / 2);
+
+    let candidates = [
+        // 1. 正上方
+        RectI::from_xywh(centered_x, anchor_rect.top - safe_h - safe_gap, safe_w, safe_h),
+        // 2. 正下方
+        RectI::from_xywh(centered_x, anchor_rect.bottom + safe_gap, safe_w, safe_h),
+        // 3. 右外侧
+        RectI::from_xywh(anchor_rect.right + safe_gap, clamp_y(anchor_rect.top), safe_w, safe_h),
+        // 4. 左外侧
+        RectI::from_xywh(anchor_rect.left - safe_w - safe_gap, clamp_y(anchor_rect.top), safe_w, safe_h),
+        // 5. 满屏贴图兜底：贴顶内嵌
+        RectI::from_xywh(centered_x, clamp_y(anchor_rect.top + safe_gap), safe_w, safe_h),
+    ];
+
+    for c in &candidates[..4] {
+        if fits(*c) && !c.intersects(anchor_rect) && valid_avoid.is_none_or(|av| !c.intersects(av)) {
+            return *c;
+        }
+    }
+    for c in &candidates[..4] {
+        if fits(*c) && !c.intersects(anchor_rect) {
+            return *c;
+        }
+    }
+    candidates[4]
+}
+
+/// 计算贴图正下方独立备注字幕条 (`Tools3000_PinNoteCaptionWindow`) 安全落位。
+pub fn compute_note_caption_placement(
+    pin_rect: RectI,
+    work_area: RectI,
+    avoid_rect: Option<RectI>,
+    cap_w: i32,
+    cap_h: i32,
+    gap: i32,
+) -> RectI {
+    let w = cap_w.max(80);
+    let h = cap_h.max(24);
+    let safe_gap = gap.max(4);
+    let edge_pad = 6;
+    let wa_l = work_area.left + edge_pad;
+    let wa_t = work_area.top + edge_pad;
+    let wa_r = (wa_l + w).max(work_area.right - edge_pad);
+    let wa_b = (wa_t + h).max(work_area.bottom - edge_pad);
+
+    let x = (pin_rect.left + (pin_rect.width() - w) / 2).clamp(wa_l, (wa_r - w).max(wa_l));
+    let mut y = pin_rect.bottom + safe_gap;
+    if let Some(av) = avoid_rect.filter(|r| r.is_valid()) {
+        let cand = RectI::from_xywh(x, y, w, h);
+        if cand.intersects(av) {
+            y = av.bottom + safe_gap;
+        }
+    }
+    if y + h > wa_b {
+        y = (pin_rect.bottom + safe_gap).min(wa_b - h).max(wa_t);
+    }
+    RectI::from_xywh(x, y, w, h)
+}
+
+/// 1:1 复刻 `PinContextMenuLayoutEngine::placeRootWindow`：多屏工作区边缘自动翻转。
+pub fn compute_pin_context_menu_root_pos(
+    cursor_x: i32,
+    cursor_y: i32,
+    win_w: i32,
+    win_h: i32,
+    work_area: RectI,
+    shadow_margin_px: i32,
+) -> PointI {
+    let mut x = cursor_x - shadow_margin_px;
+    let mut y = cursor_y - shadow_margin_px;
+    if x + win_w - shadow_margin_px > work_area.right - 4 {
+        x = cursor_x - win_w + shadow_margin_px;
+    }
+    if y + win_h - shadow_margin_px > work_area.bottom - 4 {
+        y = cursor_y - win_h + shadow_margin_px;
+    }
+    let min_x = work_area.left - shadow_margin_px + 4;
+    let max_x = (work_area.right - win_w + shadow_margin_px - 4).max(min_x);
+    let min_y = work_area.top - shadow_margin_px + 4;
+    let max_y = (work_area.bottom - win_h + shadow_margin_px - 4).max(min_y);
+    PointI::new(x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
+/// 1:1 复刻 `PinContextMenuLayoutEngine::placeSubmenuWindow`：支持 RTL 优先左侧展开及多屏工作区边缘自动翻转。
+pub fn compute_pin_context_menu_submenu_pos(
+    parent_panel_rect: RectI,
+    anchor_top_y: i32,
+    sub_w: i32,
+    sub_h: i32,
+    work_area: RectI,
+    shadow_margin_px: i32,
+    overlap_px: i32,
+) -> PointI {
+    compute_pin_context_menu_submenu_pos_dir(
+        parent_panel_rect,
+        anchor_top_y,
+        sub_w,
+        sub_h,
+        work_area,
+        shadow_margin_px,
+        overlap_px,
+        false,
+    )
+}
+
+/// 带方向偏好的子菜单落位求解：`prefer_left == true`（RTL）优先向父面板左侧展开，不足再翻转至右侧。
+#[allow(clippy::too_many_arguments)]
+pub fn compute_pin_context_menu_submenu_pos_dir(
+    parent_panel_rect: RectI,
+    anchor_top_y: i32,
+    sub_w: i32,
+    sub_h: i32,
+    work_area: RectI,
+    shadow_margin_px: i32,
+    overlap_px: i32,
+    prefer_left: bool,
+) -> PointI {
+    let panel_w = sub_w - shadow_margin_px * 2;
+    let right_cand = parent_panel_rect.right - overlap_px;
+    let left_cand = parent_panel_rect.left - panel_w + overlap_px;
+    let panel_x = if prefer_left {
+        if left_cand >= work_area.left + 4 {
+            left_cand
+        } else if right_cand + panel_w <= work_area.right - 4 {
+            right_cand
+        } else {
+            (work_area.left + 4).min((work_area.right - panel_w - 4).max(work_area.left + 4))
+        }
+    } else if right_cand + panel_w > work_area.right - 4 {
+        if left_cand >= work_area.left + 4 {
+            left_cand
+        } else {
+            (work_area.right - panel_w - 4).max(work_area.left + 4)
+        }
+    } else {
+        right_cand
+    };
+    let panel_h = sub_h - shadow_margin_px * 2;
+    let min_py = work_area.top + 4;
+    let max_py = (work_area.bottom - panel_h - 4).max(min_py);
+    let panel_y = anchor_top_y.clamp(min_py, max_py);
+    PointI::new(panel_x - shadow_margin_px, panel_y - shadow_margin_px)
+}
+
+/// 不透明度滑块 X -> `[0.10, 1.00]`（支持 `50%` / `75%` / `100%` 轻磁吸）。
+#[inline]
+pub fn opacity_from_slider_x(client_x: f32, track_left: f32, track_right: f32) -> f32 {
+    let span = (track_right - track_left).max(1.0);
+    let t = ((client_x - track_left) / span).clamp(0.0, 1.0);
+    let mut val = 0.10 + t * 0.90;
+    for snap in [0.50f32, 0.75, 1.00] {
+        if (val - snap).abs() <= 0.018 {
+            val = snap;
+            break;
+        }
+    }
+    val.clamp(PIN_MIN_OPACITY, PIN_MAX_OPACITY)
+}
+
+/// `[0.10, 1.00]` -> 不透明度滑块圆钮中心 X。
+#[inline]
+pub fn slider_x_from_opacity(opacity: f32, track_left: f32, track_right: f32) -> f32 {
+    let span = (track_right - track_left).max(1.0);
+    let t = ((opacity.clamp(PIN_MIN_OPACITY, PIN_MAX_OPACITY) - 0.10) / 0.90).clamp(0.0, 1.0);
+    track_left + t * span
 }

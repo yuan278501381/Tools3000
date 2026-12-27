@@ -33,12 +33,17 @@ pub use manager::{
 };
 pub use policy::{
     PinAutoFitPolicy, PinAutoFitResult, PinBorderStyle, PinCascadeTracker, PinDoubleClickAction,
-    PinEscapeAction, PinFileNamingPolicy, PinHistorySnapshot, PinHoverFocusInput,
-    PinMiddleClickAction, PinResolvedAnchor, PinSnapPolicy, PinSpawnCalculator, PinSpawnInput,
-    PinSpawnOrigin, PinToolbarTriggerMode, PinWheelAccumulator, PinZoomAnchorMode,
-    PinZoomAnchorSession, PinZoomPolicy, PinZoomStepResult, flip_image_axis,
-    has_exceeded_pin_drag_threshold, requires_pin_drag_start_threshold, resolve_pin_escape_action,
-    rotate_image_orthogonal, should_auto_focus_on_hover,
+    PinEscapeAction, PinFileNamingPolicy, PinFoldPeekPlacement, PinFoldPeekSide,
+    PinHistorySnapshot, PinHoverFocusInput, PinMiddleClickAction, PinResolvedAnchor, PinSnapPolicy,
+    PinSpawnCalculator, PinSpawnInput, PinSpawnOrigin, PinToolbarTriggerMode, PinWheelAccumulator,
+    PinZoomAnchorMode, PinZoomAnchorSession, PinZoomPolicy, PinZoomStepResult,
+    apply_grayscale_bgra, apply_image_transforms_bgra, apply_invert_bgra,
+    compute_fold_peek_placement, compute_note_caption_placement,
+    compute_note_popup_smart_placement, compute_pin_context_menu_root_pos,
+    compute_pin_context_menu_submenu_pos, compute_pin_context_menu_submenu_pos_dir,
+    flip_image_axis, has_exceeded_pin_drag_threshold,
+    opacity_from_slider_x, requires_pin_drag_start_threshold, resolve_pin_escape_action,
+    rotate_image_orthogonal, should_auto_focus_on_hover, slider_x_from_opacity,
 };
 
 #[cfg(test)]
@@ -588,5 +593,56 @@ mod tests {
         let mut list = vec![pin, p2];
         PinGroupManager::align_visible_pins(&mut list, PinAlignKind::Left);
         assert_eq!(list[0].rect.left, list[1].rect.left);
+    }
+
+    #[test]
+    fn image_filters_smart_placements_and_opacity_slider_math() {
+        // 1. 灰度 / 反色 / 组合变换保留 Alpha
+        let mut img = ImageBuf::new_zeroed(2, 2, PixelFormat::Bgra8Straight).unwrap();
+        img.row_mut(0)[0..4].copy_from_slice(&[30, 120, 210, 180]); // B=30, G=120, R=210, A=180
+        let gray = apply_grayscale_bgra(&img).unwrap();
+        let gpx = &gray.row(0)[0..4];
+        assert_eq!(gpx[0], gpx[1]);
+        assert_eq!(gpx[1], gpx[2]);
+        assert_eq!(gpx[3], 180);
+
+        let inv = apply_invert_bgra(&img).unwrap();
+        assert_eq!(&inv.row(0)[0..4], &[225, 135, 45, 180]);
+
+        let combined = apply_image_transforms_bgra(&img, 90, true, false, true, false).unwrap();
+        assert_eq!(combined.width(), 2);
+        assert_eq!(combined.height(), 2);
+
+        // 2. 折叠偷窥窗与 5 级备注弹窗避让
+        let wa = RectI::new(0, 0, 1920, 1040);
+        let thumb = RectI::new(1820, 400, 1900, 460);
+        let peek = compute_fold_peek_placement(thumb, wa, 400, 300, 1.0);
+        // 靠右边缘时自动翻转到折叠胶囊左侧且不重叠
+        assert_eq!(peek.side, PinFoldPeekSide::Left);
+        assert!(!peek.card_rect.intersects(thumb));
+
+        let anchor = RectI::new(400, 200, 720, 420);
+        let avoid = RectI::new(400, 150, 720, 192);
+        let pop = compute_note_popup_smart_placement(anchor, wa, Some(avoid), 360, 112, 10);
+        // 上方被 avoid 占据时自动降落至正下方
+        assert_eq!(pop.top, anchor.bottom + 10);
+        assert!(!pop.intersects(anchor));
+        assert!(!pop.intersects(avoid));
+
+        // 3. 右键菜单级联多屏翻转与不透明度滑块 50%/75%/100% 磁吸
+        let sub_pos = compute_pin_context_menu_submenu_pos(
+            RectI::new(1650, 100, 1910, 460),
+            120,
+            240,
+            220,
+            wa,
+            10,
+            3,
+        );
+        assert!(sub_pos.x < 1650);
+        assert!((opacity_from_slider_x(100.0, 100.0, 200.0) - 0.10).abs() < 1e-4);
+        assert!((opacity_from_slider_x(200.0, 100.0, 200.0) - 1.00).abs() < 1e-4);
+        let x75 = slider_x_from_opacity(0.75, 100.0, 200.0);
+        assert!((opacity_from_slider_x(x75 + 1.0, 100.0, 200.0) - 0.75).abs() < 1e-4);
     }
 }

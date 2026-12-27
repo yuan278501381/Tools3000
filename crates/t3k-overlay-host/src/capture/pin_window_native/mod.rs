@@ -1,0 +1,1261 @@
+//! 贴图家族 9 类原生 Win32 窗体过程与 D2D 绘制引擎 (`capture/pin_window_native/mod.rs`)。
+//!
+//! 类名清单：
+//! 1. `Tools3000_PinWindow`
+//! 2. `Tools3000_PinBorderChromeWindow`
+//! 3. `Tools3000_PinFloatingBarWindow`
+//! 4. `Tools3000_PinContextMenu`
+//! 5. `Tools3000_PinGroupBarOverlay`
+//! 6. `Tools3000_PinFoldPeekWindow`
+//! 7. `Tools3000_PinNoteCaptionWindow`
+//! 8. `Tools3000_PinNotePopup` (含真实 Win32 `"EDIT"` 子控件，无 `ULW_ALPHA`)
+//! 9. `Tools3000_PinTranslateBarWindow`
+
+pub mod chrome_and_bar;
+pub mod context_menu;
+pub mod note_and_group;
+pub mod translate_bar;
+
+pub use chrome_and_bar::{sync_pin_border_chrome, sync_pin_floating_bar, sync_pin_fold_peek_window};
+pub use context_menu::{hide_pin_context_menu_window, sync_pin_context_menu};
+pub use note_and_group::{
+    mark_pin_note_popup_closed, refresh_global_group_bar_window, refresh_global_group_bar_window_ex,
+    show_pin_note_popup_window, sync_pin_group_bar_window, sync_pin_note_caption_window,
+    sync_pin_note_caption_window_fast,
+};
+pub use translate_bar::{sync_pin_translate_bar_window, sync_pin_translate_bar_window_fast};
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::sync::{Mutex, OnceLock};
+
+use t3k_capture_pin::{PinEscapeAction, resolve_pin_escape_action};
+use t3k_graphics::{
+    ColorF, ImageBuf, PixelFormat, RectF, RectI, VectorIconId, resize_area, resize_bilinear,
+};
+use windows::Win32::Foundation::{
+    GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, ID2D1Bitmap, ID2D1DeviceContext, ID2D1RenderTarget,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    SetClipboardData,
+};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::Ime::{
+    CPS_CANCEL, HIMC, IACE_DEFAULT, ISC_SHOWUIALLCANDIDATEWINDOW, ISC_SHOWUICOMPOSITIONWINDOW,
+    ImmAssociateContextEx, ImmGetContext, ImmGetVirtualKey, ImmNotifyIME, ImmReleaseContext,
+    NI_COMPOSITIONSTR,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_KEYUP, MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, SendInput,
+    SetActiveWindow, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY,
+    VK_CONTROL, VK_ESCAPE, VK_F2, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_PROCESSKEY,
+    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, DefWindowProcW, GetCursorPos, GetForegroundWindow, GetWindowRect,
+    GetWindowThreadProcessId, IDC_IBEAM, IDC_SIZEALL, IsWindow, KillTimer, LoadCursorW,
+    MA_ACTIVATE, SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE, SetCursor, SetForegroundWindow, SetTimer,
+    ShowWindow, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_IME_CHAR, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETFOCUS, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER,
+};
+use windows::core::Interface;
+
+use crate::capture::pin_windows::{
+    PinHostInstance, WM_APP_PIN_OCR_DONE, WM_APP_PIN_TRANSLATE_DONE, close_pin_window,
+    consume_pending_pin_ocr, consume_pending_pin_translate, copy_pin_ocr_or_image,
+    flip_pin_horizontal, flip_pin_vertical, handle_pin_click_action, handle_pin_double_click,
+    handle_pin_drag_end, handle_pin_drag_move_with_mods, handle_pin_edit_shortcut,
+    handle_pin_f2_shortcut, handle_pin_middle_click, handle_pin_opacity_wheel_fine,
+    handle_pin_zoom_wheel_at, open_pin_context_menu, pin_registry, reset_pin_scale, rotate_pin_cw,
+    save_pin_image_to_disk, toggle_pin_fold, toggle_pin_grayscale, toggle_pin_invert,
+    toggle_pin_lock, toggle_pin_ocr_mode, toggle_pin_translate_bar, update_pin_fold_peek_hover,
+    update_pin_ocr_drag_selection,
+};
+use crate::native_win::{
+    color_to_d2d, crop_image_buf, destroy_native_window, draw_themed_text_d2d,
+    ensure_layered_popup_window, hide_native_window, now_epoch_ms, present_bgra_layered_fast,
+    present_layered_d2d_window, rect_f_to_d2d, render_vector_icon_d2d,
+};
+use crate::render::d2d::{TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
+
+pub const CLASS_PIN_WINDOW: &str = "Tools3000_PinWindow";
+pub const CLASS_PIN_BORDER_CHROME: &str = "Tools3000_PinBorderChromeWindow";
+pub const CLASS_PIN_FLOATING_BAR: &str = "Tools3000_PinFloatingBarWindow";
+pub const CLASS_PIN_CONTEXT_MENU: &str = "Tools3000_PinContextMenu";
+pub const CLASS_PIN_GROUP_BAR: &str = "Tools3000_PinGroupBarOverlay";
+pub const CLASS_PIN_FOLD_PEEK: &str = "Tools3000_PinFoldPeekWindow";
+pub const CLASS_PIN_NOTE_CAPTION: &str = "Tools3000_PinNoteCaptionWindow";
+pub const CLASS_PIN_NOTE_POPUP: &str = "Tools3000_PinNotePopup";
+pub const CLASS_PIN_TRANSLATE_BAR: &str = "Tools3000_PinTranslateBarWindow";
+
+const CF_DIB_FMT: u32 = 8;
+const CF_UNICODETEXT_FMT: u32 = 13;
+const TIMER_FOLD_PEEK_ID: usize = 0x5A01;
+pub const ALT_MENU_SUPPRESS_MASK_VK: u16 = 0xFC; // VK_NONAME
+pub const INTERNAL_KEYBOARD_EXTRA_TAG: usize = 0x5433_4B42; // "T3KB"
+
+/// 构造 `0xFC` (`VK_NONAME`) 菜单中和脉冲（KeyDown + KeyUp + `T3KB` 内部标签），阻断松开 Alt 触发外部前台窗口（含 WinForms `MenuStrip`）菜单栏。
+pub fn build_alt_menu_neutralize_inputs() -> [INPUT; 2] {
+    [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(ALT_MENU_SUPPRESS_MASK_VK),
+                    wScan: 0,
+                    dwFlags: KEYBD_EVENT_FLAGS(0),
+                    time: 0,
+                    dwExtraInfo: INTERNAL_KEYBOARD_EXTRA_TAG,
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(ALT_MENU_SUPPRESS_MASK_VK),
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: INTERNAL_KEYBOARD_EXTRA_TAG,
+                },
+            },
+        },
+    ]
+}
+
+/// 在消费 `Alt+滚轮` 后注入无害 `0xFC` (`VK_NONAME`) 菜单中和脉冲（被 P1 钩子与 Keycast 100% 忽略）：
+/// - 处于 IPC 管道会话时由高权限侧 P1 统一执行 `pin.neutralizeAltMenu`（100% 穿透 UIPI 且无重复脉冲）；
+/// - 无管道独立运行态则在本地通过 `SendInput` 注入。
+pub fn emit_alt_menu_neutralize_pulse() {
+    if crate::ipc_client::OverlayIpcClient::global().has_pipe_session() {
+        let _ = crate::ipc_client::OverlayIpcClient::global()
+            .notify_host("pin.neutralizeAltMenu", serde_json::json!({}));
+    } else {
+        let inputs = build_alt_menu_neutralize_inputs();
+        unsafe {
+            let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+        }
+    }
+}
+
+fn pin_ime_state_cache() -> &'static Mutex<HashMap<isize, bool>> {
+    static CACHE: OnceLock<Mutex<HashMap<isize, bool>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[inline]
+fn normalize_modifier_vk(vk: u16) -> u16 {
+    if vk == VK_LSHIFT.0 || vk == VK_RSHIFT.0 {
+        VK_SHIFT.0
+    } else if vk == VK_LCONTROL.0 || vk == VK_RCONTROL.0 {
+        VK_CONTROL.0
+    } else if vk == VK_LMENU.0 || vk == VK_RMENU.0 {
+        VK_MENU.0
+    } else {
+        vk
+    }
+}
+
+fn cancel_active_ime_composition(hwnd: HWND) {
+    if hwnd.is_invalid() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return;
+    }
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if !himc.is_invalid() && !himc.0.is_null() {
+            let _ = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            let _ = ImmReleaseContext(hwnd, himc);
+        }
+    }
+}
+
+fn sync_pin_ime_state(hwnd: HWND, allow_text_input: bool, force: bool) {
+    if hwnd.is_invalid() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        if let Ok(mut c) = pin_ime_state_cache().lock() {
+            c.remove(&(hwnd.0 as isize));
+        }
+        return;
+    }
+    if !force
+        && let Ok(c) = pin_ime_state_cache().lock()
+        && c.get(&(hwnd.0 as isize)).copied() == Some(allow_text_input)
+    {
+        return;
+    }
+    if !allow_text_input {
+        cancel_active_ime_composition(hwnd);
+        unsafe {
+            let _ = ImmAssociateContextEx(hwnd, HIMC::default(), 0);
+        }
+    } else {
+        unsafe {
+            let _ = ImmAssociateContextEx(hwnd, HIMC::default(), IACE_DEFAULT);
+        }
+    }
+    if let Ok(mut c) = pin_ime_state_cache().lock() {
+        c.insert(hwnd.0 as isize, allow_text_input);
+    }
+}
+
+/// 解析中文 IME 吞键产生的 `VK_PROCESSKEY (0xE5)` 为真实快捷键虚键（对齐 `WindowImeGuard::resolveVirtualKeyFromProcessKey`）。
+pub fn resolve_pin_shortcut_vk_from_process_key(
+    vk: u16,
+    lparam: isize,
+    imm_vk: u16,
+    allow_text_input: bool,
+) -> u16 {
+    if allow_text_input || vk != VK_PROCESSKEY.0 {
+        return vk;
+    }
+    if imm_vk != 0 && imm_vk != VK_PROCESSKEY.0 {
+        return normalize_modifier_vk(imm_vk);
+    }
+    let scan_code = ((lparam as usize >> 16) & 0xFF) as u32;
+    if scan_code == 0 {
+        return vk;
+    }
+    let is_extended = ((lparam as usize) & (1usize << 24)) != 0;
+    let mut mapped = 0u32;
+    if is_extended {
+        mapped = unsafe { MapVirtualKeyW(0xE000 | scan_code, MAPVK_VSC_TO_VK_EX) };
+    }
+    if mapped == 0 {
+        mapped = unsafe { MapVirtualKeyW(scan_code, MAPVK_VSC_TO_VK_EX) };
+    }
+    if mapped == 0 {
+        mapped = unsafe { MapVirtualKeyW(scan_code, MAPVK_VSC_TO_VK) };
+    }
+    if mapped != 0 && mapped as u16 != VK_PROCESSKEY.0 {
+        return normalize_modifier_vk(mapped as u16);
+    }
+    vk
+}
+
+fn resolve_pin_shortcut_vk(hwnd: HWND, vk: u16, lparam: isize, allow_text_input: bool) -> u16 {
+    if allow_text_input || vk != VK_PROCESSKEY.0 {
+        return vk;
+    }
+    let imm_vk = if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        unsafe { ImmGetVirtualKey(hwnd) as u16 }
+    } else {
+        0
+    };
+    resolve_pin_shortcut_vk_from_process_key(vk, lparam, imm_vk, allow_text_input)
+}
+
+fn is_pin_text_input_active(hwnd: HWND) -> bool {
+    let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) else {
+        return false;
+    };
+    pin_registry()
+        .try_lock()
+        .ok()
+        .and_then(|r| r.instances.get(&pin_id).map(|i| i.text_replace_mode))
+        .unwrap_or(false)
+}
+
+pub(crate) fn focus_pin_window(hwnd: HWND) {
+    if hwnd.is_invalid() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return;
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.is_invalid() && !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let self_tid = GetCurrentThreadId();
+        let attached = fg_tid != 0
+            && fg_tid != self_tid
+            && AttachThreadInput(fg_tid, self_tid, true).as_bool();
+        let _ = SetForegroundWindow(hwnd);
+        let _ = BringWindowToTop(hwnd);
+        if attached {
+            let _ = AttachThreadInput(fg_tid, self_tid, false);
+        }
+        let _ = SetActiveWindow(hwnd);
+        let _ = SetFocus(Some(hwnd));
+    }
+}
+
+#[derive(Default)]
+struct PinDragState {
+    dragging_pin_id: u64,
+    selecting_ocr_pin_id: u64,
+    start_cursor: (i32, i32),
+    start_client: (i32, i32),
+    start_rect: RectI,
+}
+
+fn drag_state() -> &'static Mutex<PinDragState> {
+    static DRAG: OnceLock<Mutex<PinDragState>> = OnceLock::new();
+    DRAG.get_or_init(|| Mutex::new(PinDragState::default()))
+}
+
+fn hwnd_to_pin_map() -> &'static Mutex<HashMap<isize, u64>> {
+    static MAP: OnceLock<Mutex<HashMap<isize, u64>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn register_hwnd_pin_id(hwnd: HWND, pin_id: u64) {
+    if !hwnd.is_invalid()
+        && !hwnd.0.is_null()
+        && let Ok(mut g) = hwnd_to_pin_map().lock()
+    {
+        g.insert(hwnd.0 as isize, pin_id);
+    }
+}
+
+pub fn lookup_pin_id_by_hwnd(hwnd: HWND) -> Option<u64> {
+    if hwnd.is_invalid() || hwnd.0.is_null() {
+        return None;
+    }
+    hwnd_to_pin_map()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&(hwnd.0 as isize)).copied())
+}
+
+pub fn unregister_hwnd_pin_id(hwnd: HWND) {
+    if !hwnd.is_invalid()
+        && !hwnd.0.is_null()
+        && let Ok(mut g) = hwnd_to_pin_map().lock()
+    {
+        g.remove(&(hwnd.0 as isize));
+    }
+}
+
+/// 将 UTF-8 文本写入 Windows 剪贴板 `CF_UNICODETEXT`。
+pub fn write_unicode_text_to_clipboard(text: &str) -> bool {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+            return false;
+        };
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        let _ = GlobalUnlock(hmem);
+
+        let mut opened = false;
+        for attempt in 0..6u8 {
+            if OpenClipboard(None).is_ok() {
+                opened = true;
+                break;
+            }
+            if attempt < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        if !opened {
+            let _ = GlobalFree(Some(HGLOBAL(hmem.0)));
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = SetClipboardData(CF_UNICODETEXT_FMT, Some(HANDLE(hmem.0))).is_ok();
+        let _ = CloseClipboard();
+        if !ok {
+            let _ = GlobalFree(Some(HGLOBAL(hmem.0)));
+        }
+        ok
+    }
+}
+
+/// 从 Windows 剪贴板读取 `CF_DIB` 并解码为 BGRA8 `ImageBuf`。
+pub fn read_clipboard_dib_as_image_buf() -> Option<ImageBuf> {
+    unsafe {
+        if IsClipboardFormatAvailable(CF_DIB_FMT).is_err() {
+            return None;
+        }
+        let mut opened = false;
+        for attempt in 0..6u8 {
+            if OpenClipboard(None).is_ok() {
+                opened = true;
+                break;
+            }
+            if attempt < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        if !opened {
+            return None;
+        }
+        struct ClipGuard;
+        impl Drop for ClipGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = CloseClipboard();
+                }
+            }
+        }
+        let _cg = ClipGuard;
+
+        let handle = GetClipboardData(CF_DIB_FMT).ok()?;
+        let hmem = HGLOBAL(handle.0);
+        let size = GlobalSize(hmem);
+        if size < size_of::<BITMAPINFOHEADER>() {
+            return None;
+        }
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            return None;
+        }
+        struct LockGuard(HGLOBAL);
+        impl Drop for LockGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = GlobalUnlock(self.0);
+                }
+            }
+        }
+        let _lg = LockGuard(hmem);
+
+        let hdr = &*(ptr as *const BITMAPINFOHEADER);
+        let w = hdr.biWidth.unsigned_abs();
+        let h_raw = hdr.biHeight;
+        let top_down = h_raw < 0;
+        let h = h_raw.unsigned_abs();
+        let bpp = hdr.biBitCount;
+        if w == 0 || h == 0 || (bpp != 24 && bpp != 32) {
+            return None;
+        }
+
+        let hdr_bytes = (hdr.biSize as usize).max(size_of::<BITMAPINFOHEADER>());
+        let mask_bytes = if hdr.biCompression == 3 && hdr_bytes == 40 {
+            12
+        } else {
+            0
+        };
+        let px_offset = hdr_bytes + mask_bytes;
+        let src_stride = ((w as usize) * (bpp as usize)).div_ceil(32) * 4;
+        if px_offset + src_stride * (h as usize) > size {
+            return None;
+        }
+        let px_base = (ptr as *const u8).add(px_offset);
+        let mut out = ImageBuf::new_zeroed(w, h, PixelFormat::Bgra8Straight)?;
+        let dst_stride = out.stride();
+        let dst_bytes = out.as_bytes_mut();
+
+        for y in 0..(h as usize) {
+            let src_y = if top_down { y } else { (h as usize) - 1 - y };
+            let srow = std::slice::from_raw_parts(px_base.add(src_y * src_stride), src_stride);
+            let drow = &mut dst_bytes[y * dst_stride..y * dst_stride + (w as usize) * 4];
+            if bpp == 32 {
+                drow.copy_from_slice(&srow[..(w as usize) * 4]);
+                let any_alpha = drow.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
+                if !any_alpha {
+                    for p in drow.as_chunks_mut::<4>().0 {
+                        p[3] = 255;
+                    }
+                }
+            } else {
+                for x in 0..(w as usize) {
+                    drow[x * 4] = srow[x * 3];
+                    drow[x * 4 + 1] = srow[x * 3 + 1];
+                    drow[x * 4 + 2] = srow[x * 3 + 2];
+                    drow[x * 4 + 3] = 255;
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+/// 高清缩放渲染（优先 `ID2D1DeviceContext::DrawBitmap(HIGH_QUALITY_CUBIC)`，否则面积/双线性重采样）。
+pub(crate) fn draw_image_buf_high_quality_d2d(
+    rt: &ID2D1RenderTarget,
+    img: &ImageBuf,
+    dst: RectF,
+    opacity: f32,
+) {
+    if img.width() == 0 || img.height() == 0 || dst.width() <= 0.0 || dst.height() <= 0.0 {
+        return;
+    }
+    let dw = dst.width().round().max(1.0) as u32;
+    let dh = dst.height().round().max(1.0) as u32;
+    let dc_opt = rt.cast::<ID2D1DeviceContext>().ok();
+
+    let upload_img: ImageBuf = if dc_opt.is_none() && (dw != img.width() || dh != img.height()) {
+        let straight = img.convert_to(PixelFormat::Bgra8Straight);
+        let resampled = if dw < img.width() && dh < img.height() {
+            resize_area(&straight, dw, dh)
+        } else {
+            resize_bilinear(&straight, dw, dh)
+        };
+        resampled
+            .unwrap_or(straight)
+            .convert_to(PixelFormat::Bgra8Premul)
+    } else {
+        img.convert_to(PixelFormat::Bgra8Premul)
+    };
+
+    let props = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+    };
+    let size = D2D_SIZE_U {
+        width: upload_img.width(),
+        height: upload_img.height(),
+    };
+    let Ok(bmp): Result<ID2D1Bitmap, _> = (unsafe {
+        rt.CreateBitmap(
+            size,
+            Some(upload_img.as_bytes().as_ptr().cast()),
+            upload_img.stride() as u32,
+            &props,
+        )
+    }) else {
+        return;
+    };
+    let dst_rc = rect_f_to_d2d(dst);
+    let safe_op = if opacity.is_finite() {
+        opacity.clamp(0.05, 1.0)
+    } else {
+        1.0
+    };
+    if let Some(dc) = dc_opt {
+        unsafe {
+            dc.DrawBitmap(
+                &bmp,
+                Some(&dst_rc),
+                safe_op,
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                None,
+                None,
+            );
+        }
+    } else {
+        unsafe {
+            rt.DrawBitmap(
+                &bmp,
+                Some(&dst_rc),
+                safe_op,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+    }
+}
+
+/// 50ms 账本重建专用的高速 BGRA SHM 贴图上屏（零 D2D/DWrite COM 阻塞，`SWP_NOACTIVATE` 保焦）。
+pub fn sync_pin_main_window_fast(inst: &mut PinHostInstance) -> Result<(), String> {
+    let rect = inst.rect;
+    let hwnd = ensure_layered_popup_window(
+        &mut inst.hwnd_raw,
+        CLASS_PIN_WINDOW,
+        "Tools3000 Pin",
+        Some(pin_window_wnd_proc),
+        IDC_SIZEALL,
+        rect,
+        inst.click_through,
+        true,
+        false,
+        inst.pin_id as isize,
+    )?;
+    register_hwnd_pin_id(hwnd, inst.pin_id);
+    sync_pin_ime_state(hwnd, inst.text_replace_mode, false);
+
+    if inst.all_hidden {
+        hide_native_window(&format!("pin_{}", inst.pin_id), inst.hwnd_raw);
+        return Ok(());
+    }
+    let alpha = (inst.opacity.clamp(0.1, 1.0) * 255.0).round() as u8;
+    let img = inst.active_render_image();
+    present_bgra_layered_fast(
+        &format!("pin_{}", inst.pin_id),
+        hwnd,
+        rect,
+        8,
+        alpha,
+        true,
+        &img,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_pin_collapsed_scene_d2d(
+    gfx: &crate::render::d2d::SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    palette: &t3k_graphics::ThemePalette,
+    w: f32,
+    h: f32,
+    thumb_img: &ImageBuf,
+) {
+    draw_image_buf_high_quality_d2d(rt, thumb_img, RectF::new(0.0, 0.0, w, h), 1.0);
+    if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) } {
+        let rr = rounded_rect(rect_f(0.75, 0.75, w - 0.75, h - 0.75), 10.0);
+        unsafe {
+            rt.DrawRoundedRectangle(&rr, &br, 1.5, None);
+        }
+    }
+    let badge = RectF::new(w - 22.0, 4.0, w - 4.0, 22.0);
+    if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_bg), None) } {
+        let rr = rounded_rect(rect_f(badge.left, badge.top, badge.right, badge.bottom), 5.0);
+        unsafe {
+            rt.FillRoundedRectangle(&rr, &bg);
+        }
+    }
+    render_vector_icon_d2d(
+        gfx,
+        rt,
+        VectorIconId::ActionPin,
+        badge.inset(3.0, 3.0),
+        palette.accent,
+        Some(1.4),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_pin_main_window_scene_d2d(
+    gfx: &crate::render::d2d::SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    palette: &t3k_graphics::ThemePalette,
+    w: f32,
+    h: f32,
+    full_img: &ImageBuf,
+    zoom_scale: f32,
+    locked: bool,
+    ocr_mode: bool,
+    ocr_rects: &[RectI],
+    tr_lines: &[crate::capture::inplace_translate_flow::OcrLineBox],
+    hud_text: Option<&str>,
+) {
+    draw_image_buf_high_quality_d2d(rt, full_img, RectF::new(0.0, 0.0, w, h), 1.0);
+
+    // OCR 划选半透明蓝色高亮
+    if !ocr_rects.is_empty()
+        && let Ok(sel_br) = unsafe {
+            rt.CreateSolidColorBrush(
+                &color_to_d2d(ColorF::rgba(0.23, 0.51, 0.96, 0.36)),
+                None,
+            )
+        }
+    {
+        for r in ocr_rects {
+            let rc = rect_f(
+                (r.left as f32) * zoom_scale,
+                (r.top as f32) * zoom_scale,
+                (r.right as f32) * zoom_scale,
+                (r.bottom as f32) * zoom_scale,
+            );
+            unsafe {
+                rt.FillRectangle(&rc, &sel_br);
+            }
+        }
+    }
+
+    // 文字替换模式：高亮可选文字行边框
+    if !tr_lines.is_empty()
+        && let Ok(tr_br) = unsafe {
+            rt.CreateSolidColorBrush(
+                &color_to_d2d(ColorF::rgba(0.06, 0.72, 0.50, 0.72)),
+                None,
+            )
+        }
+    {
+        for line in tr_lines {
+            let rc = rect_f(
+                (line.rect.left as f32) * zoom_scale,
+                (line.rect.top as f32) * zoom_scale,
+                (line.rect.right as f32) * zoom_scale,
+                (line.rect.bottom as f32) * zoom_scale,
+            );
+            unsafe {
+                rt.DrawRectangle(&rc, &tr_br, 1.5, None);
+            }
+        }
+    }
+
+    // 外框发丝线（锁定态强调色，选字态虚实提示）
+    let border_col = if locked || ocr_mode {
+        palette.accent
+    } else {
+        palette.panel_border
+    };
+    if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(border_col), None) } {
+        let rr = rounded_rect(rect_f(0.5, 0.5, w - 0.5, h - 0.5), 8.0);
+        unsafe {
+            rt.DrawRoundedRectangle(
+                &rr,
+                &br,
+                if locked || ocr_mode { 2.0 } else { 1.0 },
+                None,
+            );
+        }
+    }
+
+    // 缩放比例瞬态微晶 HUD
+    if let Some(hud) = hud_text
+        && w >= 72.0
+        && h >= 44.0
+    {
+        let pill_w = (hud.chars().count() as f32 * 8.0 + 18.0).clamp(54.0, w - 12.0);
+        let pill_h = 24.0;
+        let pill_rc = RectF::new(8.0, 8.0, 8.0 + pill_w, 8.0 + pill_h);
+        if let Ok(bg) = unsafe {
+            rt.CreateSolidColorBrush(
+                &color_to_d2d(ColorF::rgba(0.08, 0.09, 0.12, 0.82)),
+                None,
+            )
+        } {
+            let rr = rounded_rect(
+                rect_f(pill_rc.left, pill_rc.top, pill_rc.right, pill_rc.bottom),
+                6.0,
+            );
+            unsafe {
+                rt.FillRoundedRectangle(&rr, &bg);
+            }
+        }
+        draw_themed_text_d2d(
+            gfx,
+            rt,
+            hud,
+            pill_rc,
+            ColorF::WHITE,
+            11.8,
+            TextWeight::SemiBold,
+            TextAlign::Center,
+            TextParaAlign::Center,
+        );
+    }
+}
+
+/// 创建/更新并绘制 `Tools3000_PinWindow` 原生窗口（支持高清重采样、折叠显著性缩略胶囊、OCR 高亮与译图切换）。
+pub fn sync_pin_main_window(inst: &mut PinHostInstance, no_activate: bool) -> Result<(), String> {
+    let rect = inst.rect;
+    let hwnd = ensure_layered_popup_window(
+        &mut inst.hwnd_raw,
+        CLASS_PIN_WINDOW,
+        "Tools3000 Pin",
+        Some(pin_window_wnd_proc),
+        IDC_SIZEALL,
+        rect,
+        inst.click_through,
+        no_activate,
+        false,
+        inst.pin_id as isize,
+    )?;
+    register_hwnd_pin_id(hwnd, inst.pin_id);
+    sync_pin_ime_state(hwnd, inst.text_replace_mode, false);
+
+    if inst.all_hidden {
+        hide_native_window(&format!("pin_{}", inst.pin_id), inst.hwnd_raw);
+        return Ok(());
+    }
+
+    let alpha = (inst.opacity.clamp(0.1, 1.0) * 255.0).round() as u8;
+    let full_img = inst.active_render_image();
+    let collapsed = inst.collapsed;
+    let fold_crop = inst.fold_crop_plan;
+    let locked = inst.locked;
+    let zoom_scale = inst.zoom_scale;
+    let ocr_rects = inst.ocr_selected_rects.clone();
+    let ocr_mode = inst.ocr_selection_mode;
+    let tr_lines = if inst.text_replace_mode {
+        inst.text_replace_state.line_boxes.clone()
+    } else {
+        Vec::new()
+    };
+    let hud_text = if inst.zoom_hud_until_ms > now_epoch_ms() && !inst.zoom_hud_text.is_empty() {
+        Some(inst.zoom_hud_text.clone())
+    } else {
+        None
+    };
+
+    if collapsed {
+        // 折叠态：使用显著性裁剪计划将主窗口渲染为紧凑圆角缩略胶囊（非隐藏，供悬停 >120ms 弹出 FoldPeekWindow）
+        let thumb_img = fold_crop
+            .and_then(|plan| crop_image_buf(&full_img, plan.src_rect))
+            .unwrap_or_else(|| full_img.clone());
+        present_layered_d2d_window(
+            &format!("pin_{}", inst.pin_id),
+            hwnd,
+            rect,
+            10,
+            alpha,
+            no_activate,
+            None,
+            |gfx, rt, palette, _style| {
+                let w = rect.width().max(1) as f32;
+                let h = rect.height().max(1) as f32;
+                draw_pin_collapsed_scene_d2d(gfx, rt, palette, w, h, &thumb_img);
+            },
+        )?;
+        return Ok(());
+    }
+
+    present_layered_d2d_window(
+        &format!("pin_{}", inst.pin_id),
+        hwnd,
+        rect,
+        8,
+        alpha,
+        no_activate,
+        None,
+        |gfx, rt, palette, _style| {
+            let w = rect.width().max(1) as f32;
+            let h = rect.height().max(1) as f32;
+            draw_pin_main_window_scene_d2d(
+                gfx,
+                rt,
+                palette,
+                w,
+                h,
+                &full_img,
+                zoom_scale,
+                locked,
+                ocr_mode,
+                &ocr_rects,
+                &tr_lines,
+                hud_text.as_deref(),
+            );
+        },
+    )?;
+
+    sync_pin_note_caption_window(inst)?;
+    Ok(())
+}
+
+/// 销毁贴图实例关联的全部 Win32 句柄（跨线程安全，绝不死锁）。
+pub fn destroy_pin_host_windows(inst: &PinHostInstance) {
+    let mut raw_list = [
+        inst.hwnd_raw,
+        inst.border_chrome.hwnd_raw,
+        inst.floating_bar.hwnd_raw,
+        inst.context_menu.hwnd_raw,
+        inst.context_menu.submenu_hwnd_raw,
+        inst.fold_peek.hwnd_raw,
+        inst.note_caption.hwnd_raw,
+        inst.note_popup.hwnd_raw,
+        inst.translate_bar.hwnd_raw,
+    ];
+    for raw in &mut raw_list {
+        if *raw != 0 {
+            let hw = HWND(*raw as *mut c_void);
+            unregister_hwnd_pin_id(hw);
+            destroy_native_window("pin_host_child", raw);
+        }
+    }
+}
+
+unsafe extern "system" fn pin_window_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let allow_text = is_pin_text_input_active(hwnd);
+    if !allow_text {
+        match msg {
+            WM_IME_SETCONTEXT => {
+                let mask = (ISC_SHOWUICOMPOSITIONWINDOW | ISC_SHOWUIALLCANDIDATEWINDOW) as isize;
+                let filtered = LPARAM(lparam.0 & !mask);
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, filtered) };
+            }
+            WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
+                cancel_active_ime_composition(hwnd);
+                return LRESULT(0);
+            }
+            WM_IME_ENDCOMPOSITION | WM_IME_CHAR => {
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+    }
+
+    match msg {
+        WM_CREATE => {
+            sync_pin_ime_state(hwnd, allow_text, true);
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            sync_pin_ime_state(hwnd, allow_text, true);
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => {
+            focus_pin_window(hwnd);
+            LRESULT(MA_ACTIVATE as isize)
+        }
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_SYSCHAR => LRESULT(0),
+        WM_SYSKEYUP => {
+            let vk = wparam.0 as u16;
+            if vk == VK_MENU.0 || vk == VK_LMENU.0 || vk == VK_RMENU.0 {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_LBUTTONDOWN => {
+            sync_pin_ime_state(hwnd, allow_text, true);
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                let mut pt = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut pt) };
+                let client_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let client_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+                let is_ocr = {
+                    let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                    reg.instances
+                        .get(&pin_id)
+                        .is_some_and(|i| i.ocr_selection_mode && !i.collapsed)
+                };
+
+                if is_ocr {
+                    if let Ok(mut d) = drag_state().lock() {
+                        d.selecting_ocr_pin_id = pin_id;
+                        d.start_client = (client_x, client_y);
+                    }
+                    update_pin_ocr_drag_selection(pin_id, (client_x, client_y), (client_x, client_y));
+                    return LRESULT(0);
+                }
+
+                if let Ok(mut d) = drag_state().lock() {
+                    let mut rc = RECT::default();
+                    let _ = unsafe { GetWindowRect(hwnd, &mut rc) };
+                    d.dragging_pin_id = pin_id;
+                    d.start_cursor = (pt.x, pt.y);
+                    d.start_rect = RectI::new(rc.left, rc.top, rc.right, rc.bottom);
+                }
+                focus_pin_window(hwnd);
+                handle_pin_click_action(pin_id);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            unsafe {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            let (dragging_id, ocr_sel_id, start_cursor, start_client, start_rect) = {
+                if let Ok(d) = drag_state().lock() {
+                    (
+                        d.dragging_pin_id,
+                        d.selecting_ocr_pin_id,
+                        d.start_cursor,
+                        d.start_client,
+                        d.start_rect,
+                    )
+                } else {
+                    (0, 0, (0, 0), (0, 0), RectI::default())
+                }
+            };
+
+            if ocr_sel_id != 0 {
+                let cx = (lparam.0 & 0xFFFF) as i16 as i32;
+                let cy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                update_pin_ocr_drag_selection(ocr_sel_id, start_client, (cx, cy));
+                return LRESULT(0);
+            }
+
+            if dragging_id != 0 {
+                let mut pt = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut pt) };
+                let alt_held = unsafe {
+                    GetKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0
+                };
+                handle_pin_drag_move_with_mods(
+                    dragging_id,
+                    start_rect,
+                    pt.x - start_cursor.0,
+                    pt.y - start_cursor.1,
+                    alt_held,
+                );
+                return LRESULT(0);
+            }
+
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                let (collapsed, ocr_mode) = {
+                    let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                    reg.instances
+                        .get(&pin_id)
+                        .map(|i| (i.collapsed, i.ocr_selection_mode))
+                        .unwrap_or((false, false))
+                };
+                if ocr_mode {
+                    if let Ok(cur) = unsafe { LoadCursorW(None, IDC_IBEAM) } {
+                        unsafe {
+                            let _ = SetCursor(Some(cur));
+                        }
+                    }
+                } else if collapsed {
+                    update_pin_fold_peek_hover(pin_id, true);
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_FOLD_PEEK_ID, 130, None);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_FOLD_PEEK_ID
+                && let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd)
+            {
+                let mut pt = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut pt) };
+                let mut rc = RECT::default();
+                let inside = unsafe { GetWindowRect(hwnd, &mut rc).is_ok() }
+                    && pt.x >= rc.left
+                    && pt.x <= rc.right
+                    && pt.y >= rc.top
+                    && pt.y <= rc.bottom;
+                update_pin_fold_peek_hover(pin_id, inside);
+                if !inside {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_FOLD_PEEK_ID);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_FOLD_PEEK_ID);
+                }
+                update_pin_fold_peek_hover(pin_id, false);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let mut ended_drag = 0u64;
+            if let Ok(mut d) = drag_state().lock() {
+                ended_drag = d.dragging_pin_id;
+                d.dragging_pin_id = 0;
+                d.selecting_ocr_pin_id = 0;
+            }
+            if ended_drag != 0 {
+                handle_pin_drag_end(ended_drag);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                handle_pin_double_click(pin_id);
+            }
+            LRESULT(0)
+        }
+        WM_MBUTTONUP => {
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                handle_pin_middle_click(pin_id);
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                let mut pt = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut pt) };
+                open_pin_context_menu(pin_id, pt.x, pt.y);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                let delta = ((wparam.0 >> 16) as u16) as i16;
+                let mut pt = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut pt) };
+                let alt_down = unsafe {
+                    GetKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0
+                };
+                let ctrl_or_shift = unsafe {
+                    GetKeyState(VK_CONTROL.0 as i32) < 0
+                        || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0
+                        || GetKeyState(VK_SHIFT.0 as i32) < 0
+                        || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0
+                };
+                if ctrl_or_shift {
+                    handle_pin_opacity_wheel_fine(pin_id, delta, alt_down);
+                } else {
+                    handle_pin_zoom_wheel_at(
+                        pin_id,
+                        delta,
+                        alt_down,
+                        Some((pt.x as f64, pt.y as f64)),
+                    );
+                }
+                if alt_down {
+                    emit_alt_menu_neutralize_pulse();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            sync_pin_ime_state(hwnd, allow_text, false);
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                let vk = resolve_pin_shortcut_vk(hwnd, wparam.0 as u16, lparam.0, allow_text);
+                let ctrl = unsafe {
+                    GetKeyState(VK_CONTROL.0 as i32) < 0
+                        || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0
+                };
+                if vk == VK_ESCAPE.0 {
+                    let esc_action = {
+                        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                        reg.instances.get(&pin_id).map(|inst| {
+                            resolve_pin_escape_action(
+                                !inst.ocr_selected_text.is_empty(),
+                                inst.ocr_selection_mode,
+                                false,
+                            )
+                        })
+                    };
+                    match esc_action {
+                        Some(PinEscapeAction::ClearTextSelection) => {
+                            let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                            if let Some(inst) = reg.instances.get_mut(&pin_id) {
+                                inst.ocr_selected_rects.clear();
+                                inst.ocr_selected_text.clear();
+                                let _ = sync_pin_main_window(inst, false);
+                            }
+                        }
+                        Some(PinEscapeAction::ExitTextSelectionMode) => {
+                            toggle_pin_ocr_mode(pin_id);
+                        }
+                        _ => {
+                            let _ = close_pin_window(pin_id);
+                        }
+                    }
+                } else if vk == VK_F2.0 {
+                    handle_pin_f2_shortcut(pin_id);
+                } else if vk == b'E' as u16 && !ctrl {
+                    handle_pin_edit_shortcut(pin_id);
+                } else if vk == b'C' as u16 && ctrl {
+                    let _ = copy_pin_ocr_or_image(pin_id);
+                } else if vk == b'S' as u16 && ctrl {
+                    let _ = save_pin_image_to_disk(pin_id);
+                } else if vk == b'R' as u16 && !ctrl {
+                    rotate_pin_cw(pin_id);
+                } else if vk == b'H' as u16 && !ctrl {
+                    flip_pin_horizontal(pin_id);
+                } else if vk == b'V' as u16 && !ctrl {
+                    flip_pin_vertical(pin_id);
+                } else if vk == b'G' as u16 && !ctrl {
+                    toggle_pin_grayscale(pin_id);
+                } else if vk == b'I' as u16 && !ctrl {
+                    toggle_pin_invert(pin_id);
+                } else if vk == b'M' as u16 && !ctrl {
+                    toggle_pin_fold(pin_id);
+                } else if vk == b'L' as u16 && !ctrl {
+                    toggle_pin_lock(pin_id);
+                } else if vk == b'T' as u16 && !ctrl {
+                    toggle_pin_translate_bar(pin_id);
+                } else if vk == b'0' as u16 && !ctrl {
+                    reset_pin_scale(pin_id);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_PIN_OCR_DONE => {
+            let pin_id = wparam.0 as u64;
+            consume_pending_pin_ocr(pin_id);
+            LRESULT(0)
+        }
+        WM_APP_PIN_TRANSLATE_DONE => {
+            let pin_id = wparam.0 as u64;
+            consume_pending_pin_translate(pin_id);
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                let _ = close_pin_window(pin_id);
+            } else {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            if let Ok(mut c) = pin_ime_state_cache().lock() {
+                c.remove(&(hwnd.0 as isize));
+            }
+            unregister_hwnd_pin_id(hwnd);
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alt_menu_neutralize_inputs_emit_0xfc_down_up_with_internal_tag() {
+        let inputs = build_alt_menu_neutralize_inputs();
+        assert_eq!(inputs[0].r#type, INPUT_KEYBOARD);
+        assert_eq!(inputs[1].r#type, INPUT_KEYBOARD);
+        unsafe {
+            assert_eq!(inputs[0].Anonymous.ki.wVk, VIRTUAL_KEY(0xFC));
+            assert_eq!(inputs[0].Anonymous.ki.dwFlags, KEYBD_EVENT_FLAGS(0));
+            assert_eq!(inputs[0].Anonymous.ki.dwExtraInfo, 0x5433_4B42);
+            assert_eq!(inputs[1].Anonymous.ki.wVk, VIRTUAL_KEY(0xFC));
+            assert_eq!(inputs[1].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(inputs[1].Anonymous.ki.dwExtraInfo, 0x5433_4B42);
+        }
+    }
+
+    #[test]
+    fn process_key_resolves_e_shortcut_and_respects_allow_text() {
+        // 1) ImmGetVirtualKey 返回 'E' 时，直接解析出 b'E'
+        let resolved_imm = resolve_pin_shortcut_vk_from_process_key(
+            VK_PROCESSKEY.0,
+            0x0012_0001,
+            b'E' as u16,
+            false,
+        );
+        assert_eq!(resolved_imm, b'E' as u16);
+
+        // 2) 允许文本输入时透传 VK_PROCESSKEY，不剥夺 IME 组词
+        let passthrough = resolve_pin_shortcut_vk_from_process_key(
+            VK_PROCESSKEY.0,
+            0x0012_0001,
+            b'E' as u16,
+            true,
+        );
+        assert_eq!(passthrough, VK_PROCESSKEY.0);
+
+        // 3) imm_vk == 0 时通过扫描码 0x12 回退解析出 'E'
+        let resolved_scan =
+            resolve_pin_shortcut_vk_from_process_key(VK_PROCESSKEY.0, 0x0012_0001, 0, false);
+        assert_eq!(resolved_scan, b'E' as u16);
+    }
+}

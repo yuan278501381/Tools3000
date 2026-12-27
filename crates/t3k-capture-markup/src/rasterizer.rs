@@ -22,8 +22,9 @@ use crate::inpaint::apply_inpaint_element_to_canvas;
 use crate::text_replace::{TextReplaceEngine, TextReplaceRenderSpec};
 use crate::types::{
     ArrowStyle, LineCapStyle, LineStyle, MagnifierCalloutStyle, MarkupColor, MarkupElement,
-    MarkupTool, NumberBadgeShape, PointI, TextMarkupMode,
+    MarkupTool, NumberBadgeShape, PointI, TextAlign, TextMarkupMode,
 };
+use tiny_skia::{GradientStop, LinearGradient, Point, SpreadMode};
 
 /// 将直通 `Bgra8Straight` `ImageBuf` 转换为 `tiny_skia::Pixmap`（预乘 RGBA）。
 pub fn image_buf_to_pixmap(img: &ImageBuf) -> Option<Pixmap> {
@@ -146,25 +147,629 @@ pub fn build_ellipse_path(cx: f32, cy: f32, rx: f32, ry: f32) -> Option<Path> {
     pb.finish()
 }
 
-fn build_wavy_path(p0: (f32, f32), p1: (f32, f32), amplitude: f32, wavelength: f32) -> Option<Path> {
+/// 6 顶点渐变锥形尖尾箭头几何网格（D2D 预览与 tiny-skia 导出 SSOT）。
+#[derive(Debug, Clone, Copy)]
+pub struct TaperedArrowMesh {
+    pub vertices: [(f32, f32); 6],
+    pub valid: bool,
+}
+
+/// 构造 6 顶点锥形尖尾箭头精确闭合轮廓（1:1 对齐 C++ `MarkupArrowGeometry.h`）。
+pub fn build_tapered_arrow_mesh(
+    tail: (f32, f32),
+    tip: (f32, f32),
+    stroke_width: f32,
+) -> TaperedArrowMesh {
+    if !tail.0.is_finite() || !tail.1.is_finite() || !tip.0.is_finite() || !tip.1.is_finite() {
+        return TaperedArrowMesh {
+            vertices: [(0.0, 0.0); 6],
+            valid: false,
+        };
+    }
+    let sw = if stroke_width.is_finite() {
+        stroke_width.clamp(1.0, 128.0)
+    } else {
+        2.0
+    };
+    let dx = tip.0 - tail.0;
+    let dy = tip.1 - tail.1;
+    let dist = dx.hypot(dy);
+    if !dist.is_finite() || dist < 1.5 {
+        return TaperedArrowMesh {
+            vertices: [tail; 6],
+            valid: false,
+        };
+    }
+    let ux = dx / dist;
+    let uy = dy / dist;
+    let nx = -uy;
+    let ny = ux;
+
+    let raw_head_len = (sw * 4.8 + 14.0).max(24.0);
+    let min_head_len = (dist * 0.48).min(10.0);
+    let max_head_len = dist * 0.56;
+    let head_len = if max_head_len > min_head_len {
+        raw_head_len.clamp(min_head_len, max_head_len)
+    } else {
+        dist * 0.52
+    };
+
+    let raw_wing_half_w = (head_len * 0.56).max(sw * 2.5 + 6.0);
+    let wing_half_w = raw_wing_half_w.min((head_len * 0.58).max(dist * 0.42));
+
+    let min_neck_half_w = (wing_half_w * 0.46).min(sw * 0.85 + 2.0);
+    let max_neck_half_w = wing_half_w * 0.52;
+    let raw_neck_half_w = (wing_half_w * 0.44).max(sw * 1.35 + 3.2);
+    let neck_half_w = if max_neck_half_w > min_neck_half_w {
+        raw_neck_half_w.clamp(min_neck_half_w, max_neck_half_w)
+    } else {
+        wing_half_w * 0.44
+    };
+
+    let wing_back = head_len.min(dist * 0.88);
+    let neck_back = wing_back * 0.78;
+    let neck_base = (tip.0 - ux * neck_back, tip.1 - uy * neck_back);
+    let wing_base = (tip.0 - ux * wing_back, tip.1 - uy * wing_back);
+
+    TaperedArrowMesh {
+        vertices: [
+            tail,
+            (
+                neck_base.0 + nx * neck_half_w,
+                neck_base.1 + ny * neck_half_w,
+            ),
+            (
+                wing_base.0 + nx * wing_half_w,
+                wing_base.1 + ny * wing_half_w,
+            ),
+            tip,
+            (
+                wing_base.0 - nx * wing_half_w,
+                wing_base.1 - ny * wing_half_w,
+            ),
+            (
+                neck_base.0 - nx * neck_half_w,
+                neck_base.1 - ny * neck_half_w,
+            ),
+        ],
+        valid: true,
+    }
+}
+
+/// 弧形渐隐扫掠箭头网格（`ArrowStyle::SweepFade`）。
+#[derive(Debug, Clone)]
+pub struct SweepFadeArrowMesh {
+    pub outline: Vec<(f32, f32)>,
+    pub spine: Vec<(f32, f32)>,
+    pub fade_start: (f32, f32),
+    pub fade_end: (f32, f32),
+    pub opaque_stop: f32,
+    pub valid: bool,
+}
+
+/// 三次贝塞尔丝带燕尾箭头网格（`ArrowStyle::CubicRibbon`）。
+#[derive(Debug, Clone)]
+pub struct CubicRibbonArrowMesh {
+    pub outline: Vec<(f32, f32)>,
+    pub spine: Vec<(f32, f32)>,
+    pub valid: bool,
+}
+
+/// 解析 `SweepFade` 默认 3 控制点 `[P0, Ctrl, P2]`。
+pub fn resolve_sweep_fade_points(elem: &MarkupElement) -> [(f32, f32); 3] {
+    let p0 = (elem.start_pt.x as f32, elem.start_pt.y as f32);
+    let p2 = (elem.end_pt.x as f32, elem.end_pt.y as f32);
+    if elem.pen_points.len() == 3 {
+        let c = elem.pen_points[1];
+        return [p0, (c.x as f32, c.y as f32), p2];
+    }
+    let dx = p2.0 - p0.0;
+    let dy = p2.1 - p0.1;
+    let dist = dx.hypot(dy);
+    if dist < 4.0 {
+        return [p0, ((p0.0 + p2.0) * 0.5, (p0.1 + p2.1) * 0.5), p2];
+    }
+    let mut nx = -dy / dist;
+    let mut ny = dx / dist;
+    if ny > 0.0 {
+        nx = -nx;
+        ny = -ny;
+    }
+    let arch = (dist * 0.24).clamp(12.0, 76.0);
+    let mx = (p0.0 + p2.0) * 0.5;
+    let my = (p0.1 + p2.1) * 0.5;
+    [p0, (mx + nx * arch * 2.0, my + ny * arch * 2.0), p2]
+}
+
+/// 解析 `CubicRibbon` 默认 4 控制点 `[P0, C1, C2, P3]`。
+pub fn resolve_cubic_ribbon_points(elem: &MarkupElement) -> [(f32, f32); 4] {
+    let p0 = (elem.start_pt.x as f32, elem.start_pt.y as f32);
+    let p3 = (elem.end_pt.x as f32, elem.end_pt.y as f32);
+    if elem.pen_points.len() >= 4 {
+        let c1 = elem.pen_points[1];
+        let c2 = elem.pen_points[2];
+        return [p0, (c1.x as f32, c1.y as f32), (c2.x as f32, c2.y as f32), p3];
+    }
+    let dx = p3.0 - p0.0;
+    let dy = p3.1 - p0.1;
+    let dist = dx.hypot(dy);
+    if dist < 4.0 {
+        return [
+            p0,
+            (p0.0 + dx * 0.33, p0.1 + dy * 0.33),
+            (p0.0 + dx * 0.67, p0.1 + dy * 0.67),
+            p3,
+        ];
+    }
+    let ux = dx / dist;
+    let uy = dy / dist;
+    let nx = -uy;
+    let ny = ux;
+    let sway = (dist * 0.32).clamp(18.0, 96.0);
+    [
+        p0,
+        (p0.0 + dx * 0.36 + nx * sway, p0.1 + dy * 0.36 + ny * sway),
+        (p0.0 + dx * 0.64 - nx * sway, p0.1 + dy * 0.64 - ny * sway),
+        p3,
+    ]
+}
+
+fn compute_arc_lengths(pts: &[(f32, f32)]) -> Vec<f32> {
+    let mut cum = vec![0.0f32; pts.len()];
+    for i in 1..pts.len() {
+        cum[i] = cum[i - 1] + (pts[i].0 - pts[i - 1].0).hypot(pts[i].1 - pts[i - 1].1);
+    }
+    cum
+}
+
+fn interp_spine(pts: &[(f32, f32)], cum: &[f32], dist: f32) -> (f32, f32) {
+    if pts.is_empty() {
+        return (0.0, 0.0);
+    }
+    let total = *cum.last().unwrap_or(&0.0);
+    if total <= 1e-5 {
+        return pts[0];
+    }
+    let d = dist.clamp(0.0, total);
+    let idx = cum.partition_point(|&v| v < d);
+    if idx == 0 {
+        return pts[0];
+    }
+    if idx >= pts.len() {
+        return *pts.last().unwrap();
+    }
+    let seg = cum[idx] - cum[idx - 1];
+    let r = if seg > 1e-5 {
+        ((d - cum[idx - 1]) / seg).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (
+        pts[idx - 1].0 + (pts[idx].0 - pts[idx - 1].0) * r,
+        pts[idx - 1].1 + (pts[idx].1 - pts[idx - 1].1) * r,
+    )
+}
+
+struct SpineFrame {
+    pos: (f32, f32),
+    tan: (f32, f32),
+    norm: (f32, f32),
+    kappa: f32,
+}
+
+fn sample_spine_frame(pts: &[(f32, f32)], cum: &[f32], s: f32) -> SpineFrame {
+    let total = *cum.last().unwrap_or(&0.0);
+    if pts.len() < 2 || total <= 1e-4 {
+        return SpineFrame {
+            pos: (0.0, 0.0),
+            tan: (1.0, 0.0),
+            norm: (0.0, 1.0),
+            kappa: 0.0,
+        };
+    }
+    let ds = (total * 0.06).min(3.5);
+    let sc = s.clamp(0.0, total);
+    let s_prev = (sc - ds).max(0.0);
+    let s_next = (sc + ds).min(total);
+    let p_prev = interp_spine(pts, cum, s_prev);
+    let p_cur = interp_spine(pts, cum, sc);
+    let p_next = interp_spine(pts, cum, s_next);
+
+    let mut tx = p_next.0 - p_prev.0;
+    let mut ty = p_next.1 - p_prev.1;
+    let tn = tx.hypot(ty);
+    if tn > 1e-5 {
+        tx /= tn;
+        ty /= tn;
+    } else {
+        tx = 1.0;
+        ty = 0.0;
+    }
+    let norm = (-ty, tx);
+    let mut kappa = 0.0f32;
+    if sc > ds * 0.5 && sc < total - ds * 0.5 {
+        let v1x = p_cur.0 - p_prev.0;
+        let v1y = p_cur.1 - p_prev.1;
+        let v2x = p_next.0 - p_cur.0;
+        let v2y = p_next.1 - p_cur.1;
+        let l1 = v1x.hypot(v1y);
+        let l2 = v2x.hypot(v2y);
+        if l1 > 1e-4 && l2 > 1e-4 {
+            let u1x = v1x / l1;
+            let u1y = v1y / l1;
+            let u2x = v2x / l2;
+            let u2y = v2y / l2;
+            let cross = u1x * u2y - u1y * u2x;
+            let dot = (u1x * u2x + u1y * u2y).clamp(-1.0, 1.0);
+            kappa = cross.atan2(dot) / (0.5 * (l1 + l2));
+        }
+    }
+    SpineFrame {
+        pos: p_cur,
+        tan: (tx, ty),
+        norm,
+        kappa,
+    }
+}
+
+fn sanitize_offset_track(track: &mut [(f32, f32)]) {
+    if track.len() < 4 {
+        return;
+    }
+    for _ in 0..2 {
+        for i in 1..track.len() - 1 {
+            let ax = track[i].0 - track[i - 1].0;
+            let ay = track[i].1 - track[i - 1].1;
+            let bx = track[i + 1].0 - track[i].0;
+            let by = track[i + 1].1 - track[i].1;
+            let la = ax.hypot(ay);
+            let lb = bx.hypot(by);
+            if la > 1e-4 && lb > 1e-4 {
+                let cos_ang = (ax * bx + ay * by) / (la * lb);
+                if cos_ang < -0.55 {
+                    track[i].0 = 0.5 * (track[i - 1].0 + track[i + 1].0);
+                    track[i].1 = 0.5 * (track[i - 1].1 + track[i + 1].1);
+                }
+            }
+        }
+    }
+}
+
+/// 构造 `ArrowStyle::SweepFade` 弧形渐隐扫掠箭头精确闭合轮廓。
+pub fn build_sweep_fade_arrow_mesh(
+    p0: (f32, f32),
+    ctrl: (f32, f32),
+    p2: (f32, f32),
+    thickness: f32,
+) -> SweepFadeArrowMesh {
+    let steps_spine = 44usize;
+    let mut spine = Vec::with_capacity(steps_spine + 1);
+    for i in 0..=steps_spine {
+        let t = i as f32 / steps_spine as f32;
+        let u = 1.0 - t;
+        spine.push((
+            u * u * p0.0 + 2.0 * u * t * ctrl.0 + t * t * p2.0,
+            u * u * p0.1 + 2.0 * u * t * ctrl.1 + t * t * p2.1,
+        ));
+    }
+    let cum = compute_arc_lengths(&spine);
+    let total_len = *cum.last().unwrap_or(&0.0);
+    if total_len < 6.0 {
+        return SweepFadeArrowMesh {
+            outline: Vec::new(),
+            spine,
+            fade_start: p0,
+            fade_end: p2,
+            opaque_stop: 0.68,
+            valid: false,
+        };
+    }
+
+    let t = thickness.max(2.0);
+    let head_len = (t * 5.2).max(22.0).clamp(14.0, total_len * 0.44);
+    let head_wing_half_w = head_len * 0.56;
+    let neck_back_dist = head_len * 0.64;
+    let shaft_end_dist = (total_len - neck_back_dist).max(2.0);
+    let tail_half_w = (t * 2.75).max(11.0).clamp(8.0, total_len * 0.20);
+    let neck_half_w = (t * 0.62).max(2.2).clamp(1.8, head_wing_half_w * 0.34);
+
+    let steps = 32usize;
+    let mut left_track = Vec::with_capacity(steps + 1);
+    let mut right_track = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let u = i as f32 / steps as f32;
+        let s = u * shaft_end_dist;
+        let SpineFrame {
+            pos,
+            tan: _tan,
+            norm,
+            kappa,
+        } = sample_spine_frame(&spine, &cum, s);
+        let ease = u.powf(0.72);
+        let base_half_w = tail_half_w * (1.0 - ease) + neck_half_w * ease;
+        let mut lw = base_half_w;
+        let mut rw = base_half_w;
+        let k_abs = kappa.abs();
+        if k_abs > 1e-4 {
+            let max_inner = 0.82 / k_abs;
+            if kappa > 0.0 {
+                lw = lw.min(max_inner);
+            } else {
+                rw = rw.min(max_inner);
+            }
+        }
+        left_track.push((pos.0 + norm.0 * lw, pos.1 + norm.1 * lw));
+        right_track.push((pos.0 - norm.0 * rw, pos.1 - norm.1 * rw));
+    }
+    sanitize_offset_track(&mut left_track);
+    sanitize_offset_track(&mut right_track);
+
+    let tip = *spine.last().unwrap();
+    let SpineFrame {
+        pos: ref_pos,
+        tan: ref_tan,
+        ..
+    } = sample_spine_frame(
+        &spine,
+        &cum,
+        (total_len - (head_len * 0.55).min(total_len * 0.26)).max(0.0),
+    );
+    let mut etx = tip.0 - ref_pos.0;
+    let mut ety = tip.1 - ref_pos.1;
+    let etn = etx.hypot(ety);
+    if etn > 1e-4 {
+        etx /= etn;
+        ety /= etn;
+    } else {
+        etx = ref_tan.0;
+        ety = ref_tan.1;
+    }
+    let enx = -ety;
+    let eny = etx;
+    let wing_base = (tip.0 - etx * head_len, tip.1 - ety * head_len);
+    let left_wing = (
+        wing_base.0 + enx * head_wing_half_w,
+        wing_base.1 + eny * head_wing_half_w,
+    );
+    let right_wing = (
+        wing_base.0 - enx * head_wing_half_w,
+        wing_base.1 - eny * head_wing_half_w,
+    );
+
+    let mut outline = Vec::with_capacity(left_track.len() + right_track.len() + 3);
+    outline.extend_from_slice(&left_track);
+    outline.push(left_wing);
+    outline.push(tip);
+    outline.push(right_wing);
+    for p in right_track.iter().rev() {
+        outline.push(*p);
+    }
+
+    SweepFadeArrowMesh {
+        valid: outline.len() >= 6,
+        outline,
+        spine,
+        fade_start: p0,
+        fade_end: tip,
+        opaque_stop: 0.66,
+    }
+}
+
+/// 构造 `ArrowStyle::CubicRibbon` 三次贝塞尔 S 形丝带燕尾箭头精确闭合轮廓。
+pub fn build_cubic_ribbon_arrow_mesh(
+    p0: (f32, f32),
+    c1: (f32, f32),
+    c2: (f32, f32),
+    p3: (f32, f32),
+    thickness: f32,
+) -> CubicRibbonArrowMesh {
+    let steps_spine = 56usize;
+    let mut spine = Vec::with_capacity(steps_spine + 1);
+    for i in 0..=steps_spine {
+        let t = i as f32 / steps_spine as f32;
+        let u = 1.0 - t;
+        let u2 = u * u;
+        let t2 = t * t;
+        spine.push((
+            u2 * u * p0.0 + 3.0 * u2 * t * c1.0 + 3.0 * u * t2 * c2.0 + t2 * t * p3.0,
+            u2 * u * p0.1 + 3.0 * u2 * t * c1.1 + 3.0 * u * t2 * c2.1 + t2 * t * p3.1,
+        ));
+    }
+    let cum = compute_arc_lengths(&spine);
+    let total_len = *cum.last().unwrap_or(&0.0);
+    if total_len < 6.0 {
+        return CubicRibbonArrowMesh {
+            outline: Vec::new(),
+            spine,
+            valid: false,
+        };
+    }
+
+    let t = thickness.max(2.0);
+    let head_len = (t * 5.6).max(24.0).clamp(14.0, total_len * 0.42);
+    let head_wing_half_w = head_len * 0.56;
+    let neck_back_dist = head_len * 0.66;
+    let shaft_end_dist = (total_len - neck_back_dist).max(2.0);
+    let tail_half_w = (t * 2.55).max(10.0).clamp(6.5, total_len * 0.16);
+    let neck_half_w = (t * 1.05).max(3.6).clamp(2.6, head_wing_half_w * 0.42);
+
+    let steps = 40usize;
+    let mut left_track = Vec::with_capacity(steps + 1);
+    let mut right_track = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let u = i as f32 / steps as f32;
+        let s = u * shaft_end_dist;
+        let SpineFrame {
+            pos,
+            tan: _tan,
+            norm,
+            kappa,
+        } = sample_spine_frame(&spine, &cum, s);
+        let smooth_u = u * u * (3.0 - 2.0 * u);
+        let base_half_w = tail_half_w * (1.0 - smooth_u) + neck_half_w * smooth_u;
+        let mut lw = base_half_w;
+        let mut rw = base_half_w;
+        let k_abs = kappa.abs();
+        if k_abs > 1e-4 {
+            let max_inner = 0.80 / k_abs;
+            if kappa > 0.0 {
+                lw = lw.min(max_inner);
+            } else {
+                rw = rw.min(max_inner);
+            }
+        }
+        left_track.push((pos.0 + norm.0 * lw, pos.1 + norm.1 * lw));
+        right_track.push((pos.0 - norm.0 * rw, pos.1 - norm.1 * rw));
+    }
+    sanitize_offset_track(&mut left_track);
+    sanitize_offset_track(&mut right_track);
+
+    let SpineFrame {
+        pos: start_pos,
+        tan: start_tan,
+        ..
+    } = sample_spine_frame(&spine, &cum, 0.0);
+    let notch_depth = (shaft_end_dist * 0.24).min((tail_half_w * 1.25).max(6.5));
+    let tail_notch = (
+        start_pos.0 + start_tan.0 * notch_depth,
+        start_pos.1 + start_tan.1 * notch_depth,
+    );
+    let tail_flare = notch_depth * 0.35;
+    if !left_track.is_empty() && !right_track.is_empty() {
+        left_track[0].0 -= start_tan.0 * tail_flare;
+        left_track[0].1 -= start_tan.1 * tail_flare;
+        right_track[0].0 -= start_tan.0 * tail_flare;
+        right_track[0].1 -= start_tan.1 * tail_flare;
+    }
+
+    let tip = *spine.last().unwrap();
+    let SpineFrame {
+        pos: ref_pos,
+        tan: ref_tan,
+        ..
+    } = sample_spine_frame(
+        &spine,
+        &cum,
+        (total_len - (head_len * 0.50).min(total_len * 0.24)).max(0.0),
+    );
+    let mut etx = tip.0 - ref_pos.0;
+    let mut ety = tip.1 - ref_pos.1;
+    let etn = etx.hypot(ety);
+    if etn > 1e-4 {
+        etx /= etn;
+        ety /= etn;
+    } else {
+        etx = ref_tan.0;
+        ety = ref_tan.1;
+    }
+    let enx = -ety;
+    let eny = etx;
+    let wing_base = (tip.0 - etx * head_len, tip.1 - ety * head_len);
+    let left_wing = (
+        wing_base.0 + enx * head_wing_half_w,
+        wing_base.1 + eny * head_wing_half_w,
+    );
+    let right_wing = (
+        wing_base.0 - enx * head_wing_half_w,
+        wing_base.1 - eny * head_wing_half_w,
+    );
+
+    let mut outline = Vec::with_capacity(left_track.len() + right_track.len() + 4);
+    outline.extend_from_slice(&left_track);
+    outline.push(left_wing);
+    outline.push(tip);
+    outline.push(right_wing);
+    for p in right_track.iter().rev() {
+        outline.push(*p);
+    }
+    outline.push(tail_notch);
+
+    CubicRibbonArrowMesh {
+        valid: outline.len() >= 7,
+        outline,
+        spine,
+    }
+}
+
+/// 生成波浪线采样点序列（供 `tiny-skia` 与 Direct2D 共享）。
+pub fn eval_wavy_points(
+    p0: (f32, f32),
+    p1: (f32, f32),
+    amplitude: f32,
+    wavelength: f32,
+) -> Vec<(f32, f32)> {
     let dx = p1.0 - p0.0;
     let dy = p1.1 - p0.1;
     let len = (dx * dx + dy * dy).sqrt();
     if len < 1.0 {
-        return None;
+        return Vec::new();
     }
     let ux = dx / len;
     let uy = dy / len;
     let nx = -uy;
     let ny = ux;
     let steps = ((len / 2.0).ceil() as usize).clamp(8, 512);
-    let mut pb = PathBuilder::new();
+    let mut pts = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
         let dist = t * len;
         let wave = (dist * 2.0 * PI / wavelength.max(4.0)).sin() * amplitude;
-        let x = p0.0 + ux * dist + nx * wave;
-        let y = p0.1 + uy * dist + ny * wave;
+        pts.push((p0.0 + ux * dist + nx * wave, p0.1 + uy * dist + ny * wave));
+    }
+    pts
+}
+
+/// 解析曲面文字的三次贝塞尔控制点 `[P0, C1, C2, P3]`。
+pub fn eval_curved_text_points(elem: &MarkupElement) -> [PointI; 4] {
+    if elem.pen_points.len() >= 4 {
+        [
+            elem.pen_points[0],
+            elem.pen_points[1],
+            elem.pen_points[2],
+            elem.pen_points[3],
+        ]
+    } else {
+        let p0 = elem.start_pt;
+        let p3 = elem.end_pt;
+        let mid_x = (p0.x + p3.x) / 2;
+        let mid_y = (p0.y + p3.y) / 2 - 40;
+        [
+            p0,
+            PointI::new((p0.x + mid_x) / 2, mid_y),
+            PointI::new((p3.x + mid_x) / 2, mid_y),
+            p3,
+        ]
+    }
+}
+
+/// 计算三次贝塞尔曲线在参数 `t in [0, 1]` 处的坐标与切线角度（度）。
+#[inline]
+pub fn eval_cubic_bezier_frame(pts: &[PointI; 4], t: f32) -> (f32, f32, f32) {
+    let u = 1.0 - t;
+    let x = u * u * u * pts[0].x as f32
+        + 3.0 * u * u * t * pts[1].x as f32
+        + 3.0 * u * t * t * pts[2].x as f32
+        + t * t * t * pts[3].x as f32;
+    let y = u * u * u * pts[0].y as f32
+        + 3.0 * u * u * t * pts[1].y as f32
+        + 3.0 * u * t * t * pts[2].y as f32
+        + t * t * t * pts[3].y as f32;
+    let dx = 3.0 * u * u * (pts[1].x - pts[0].x) as f32
+        + 6.0 * u * t * (pts[2].x - pts[1].x) as f32
+        + 3.0 * t * t * (pts[3].x - pts[2].x) as f32;
+    let dy = 3.0 * u * u * (pts[1].y - pts[0].y) as f32
+        + 6.0 * u * t * (pts[2].y - pts[1].y) as f32
+        + 3.0 * t * t * (pts[3].y - pts[2].y) as f32;
+    (x, y, dy.atan2(dx).to_degrees())
+}
+
+fn build_wavy_path(p0: (f32, f32), p1: (f32, f32), amplitude: f32, wavelength: f32) -> Option<Path> {
+    let pts = eval_wavy_points(p0, p1, amplitude, wavelength);
+    if pts.is_empty() {
+        return None;
+    }
+    let mut pb = PathBuilder::new();
+    for (i, &(x, y)) in pts.iter().enumerate() {
         if i == 0 {
             pb.move_to(x, y);
         } else {
@@ -308,15 +913,18 @@ pub fn apply_mosaic_effect(canvas: &mut ImageBuf, elem: &MarkupElement) {
     if w <= 0 || h <= 0 {
         return;
     }
+    let bbox = elem.bounding_box();
+    let x0 = bbox.left.max(0);
+    let y0 = bbox.top.max(0);
+    let x1 = bbox.right.min(w);
+    let y1 = bbox.bottom.min(h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let block = elem.mosaic_block_size.clamp(2, 64);
     let mut bgra = canvas.convert_to(PixelFormat::Bgra8Straight);
 
     let mask = build_effect_region_mask(w as u32, h as u32, elem);
-    let bbox = elem.bounding_box();
-    let x0 = bbox.left.clamp(0, w - 1);
-    let y0 = bbox.top.clamp(0, h - 1);
-    let x1 = bbox.right.clamp(x0 + 1, w);
-    let y1 = bbox.bottom.clamp(y0 + 1, h);
 
     let mut by = (y0 / block) * block;
     while by < y1 {
@@ -377,13 +985,23 @@ pub fn apply_blur_effect(canvas: &mut ImageBuf, elem: &MarkupElement) {
     if w <= 0 || h <= 0 {
         return;
     }
+    let bbox = elem.bounding_box();
+    let ix0 = bbox.left.max(0);
+    let iy0 = bbox.top.max(0);
+    let ix1 = bbox.right.min(w);
+    let iy1 = bbox.bottom.min(h);
+    if ix0 >= ix1 || iy0 >= iy1 {
+        return;
+    }
     let sigma = elem.blur_radius.clamp(1.0, 48.0) * 0.55;
     let pad = (sigma * 3.0).ceil() as i32 + 2;
-    let bbox = elem.bounding_box();
-    let rx0 = (bbox.left - pad).clamp(0, w - 1);
-    let ry0 = (bbox.top - pad).clamp(0, h - 1);
-    let rx1 = (bbox.right + pad).clamp(rx0 + 1, w);
-    let ry1 = (bbox.bottom + pad).clamp(ry0 + 1, h);
+    let rx0 = (ix0 - pad).max(0);
+    let ry0 = (iy0 - pad).max(0);
+    let rx1 = (ix1 + pad).min(w);
+    let ry1 = (iy1 + pad).min(h);
+    if rx0 >= rx1 || ry0 >= ry1 {
+        return;
+    }
     let rw = (rx1 - rx0) as u32;
     let rh = (ry1 - ry0) as u32;
 
@@ -422,14 +1040,22 @@ pub fn apply_blur_effect(canvas: &mut ImageBuf, elem: &MarkupElement) {
 
 fn build_effect_region_mask(w: u32, h: u32, elem: &MarkupElement) -> ImageBuf {
     let mut mask = ImageBuf::new_zeroed(w, h, PixelFormat::Gray8).expect("valid canvas");
+    let wi = w as i32;
+    let hi = h as i32;
+    if wi <= 0 || hi <= 0 {
+        return mask;
+    }
     if elem.effect_freehand_mode && !elem.pen_points.is_empty() {
         let r = (elem.effect_brush_width.max(4) / 2).max(2);
         let r2 = r * r;
         for pt in &elem.pen_points {
-            let y0 = (pt.y - r).clamp(0, h as i32 - 1);
-            let y1 = (pt.y + r).clamp(0, h as i32 - 1);
-            let x0 = (pt.x - r).clamp(0, w as i32 - 1);
-            let x1 = (pt.x + r).clamp(0, w as i32 - 1);
+            let y0 = (pt.y - r).max(0);
+            let y1 = (pt.y + r).min(hi - 1);
+            let x0 = (pt.x - r).max(0);
+            let x1 = (pt.x + r).min(wi - 1);
+            if x0 > x1 || y0 > y1 {
+                continue;
+            }
             for y in y0..=y1 {
                 let row = mask.row_mut(y as u32);
                 let dy = y - pt.y;
@@ -443,14 +1069,16 @@ fn build_effect_region_mask(w: u32, h: u32, elem: &MarkupElement) -> ImageBuf {
         }
     } else {
         let bbox = elem.bounding_box();
-        let x0 = bbox.left.clamp(0, w as i32 - 1);
-        let y0 = bbox.top.clamp(0, h as i32 - 1);
-        let x1 = bbox.right.clamp(x0 + 1, w as i32);
-        let y1 = bbox.bottom.clamp(y0 + 1, h as i32);
-        for y in y0..y1 {
-            let row = mask.row_mut(y as u32);
-            for x in x0..x1 {
-                row[x as usize] = 255;
+        let x0 = bbox.left.max(0);
+        let y0 = bbox.top.max(0);
+        let x1 = bbox.right.min(wi);
+        let y1 = bbox.bottom.min(hi);
+        if x0 < x1 && y0 < y1 {
+            for y in y0..y1 {
+                let row = mask.row_mut(y as u32);
+                for x in x0..x1 {
+                    row[x as usize] = 255;
+                }
             }
         }
     }
@@ -721,6 +1349,21 @@ impl MarkupRasterizer {
         let Some(path) = build_rounded_rect_path(rect, radius) else {
             return;
         };
+        let border_w = if elem.shape_border_width > 0.0 {
+            elem.shape_border_width
+        } else {
+            elem.thickness
+        } * elem.dpi_scale.clamp(1.0, 4.0);
+        if elem.arrow_shadow || elem.text_shadow {
+            let sh_tf = tf.post_translate(2.0, 3.0);
+            let sh_paint = make_paint(MarkupColor::rgba(12, 18, 30, 68), BlendMode::SourceOver);
+            if elem.fill {
+                pixmap.fill_path(&path, &sh_paint, FillRule::Winding, sh_tf, None);
+            } else {
+                let sh_stroke = make_stroke(border_w, LineStyle::Solid);
+                pixmap.stroke_path(&path, &sh_paint, &sh_stroke, sh_tf, None);
+            }
+        }
         if elem.fill {
             let fill_color = if elem.shape_fill_color.is_auto() {
                 elem.color
@@ -736,13 +1379,8 @@ impl MarkupRasterizer {
             } else {
                 elem.shape_border_color
             };
-            let border_w = if elem.shape_border_width > 0.0 {
-                elem.shape_border_width
-            } else {
-                elem.thickness
-            };
             let paint = make_paint(border_color, BlendMode::SourceOver);
-            let stroke = make_stroke(border_w * elem.dpi_scale.clamp(1.0, 4.0), elem.line_style);
+            let stroke = make_stroke(border_w, elem.line_style);
             pixmap.stroke_path(&path, &paint, &stroke, tf, None);
         }
     }
@@ -756,6 +1394,21 @@ impl MarkupRasterizer {
         let Some(path) = build_ellipse_path(cx, cy, rx, ry) else {
             return;
         };
+        let border_w = if elem.shape_border_width > 0.0 {
+            elem.shape_border_width
+        } else {
+            elem.thickness
+        } * elem.dpi_scale.clamp(1.0, 4.0);
+        if elem.arrow_shadow || elem.text_shadow {
+            let sh_tf = tf.post_translate(2.0, 3.0);
+            let sh_paint = make_paint(MarkupColor::rgba(12, 18, 30, 68), BlendMode::SourceOver);
+            if elem.fill {
+                pixmap.fill_path(&path, &sh_paint, FillRule::Winding, sh_tf, None);
+            } else {
+                let sh_stroke = make_stroke(border_w, LineStyle::Solid);
+                pixmap.stroke_path(&path, &sh_paint, &sh_stroke, sh_tf, None);
+            }
+        }
         if elem.fill {
             let fill_color = if elem.shape_fill_color.is_auto() {
                 elem.color
@@ -771,13 +1424,8 @@ impl MarkupRasterizer {
             } else {
                 elem.shape_border_color
             };
-            let border_w = if elem.shape_border_width > 0.0 {
-                elem.shape_border_width
-            } else {
-                elem.thickness
-            };
             let paint = make_paint(border_color, BlendMode::SourceOver);
-            let stroke = make_stroke(border_w * elem.dpi_scale.clamp(1.0, 4.0), elem.line_style);
+            let stroke = make_stroke(border_w, elem.line_style);
             pixmap.stroke_path(&path, &paint, &stroke, tf, None);
         }
     }
@@ -827,71 +1475,157 @@ impl MarkupRasterizer {
     fn render_arrow(pixmap: &mut Pixmap, elem: &MarkupElement, tf: Transform) {
         let p0 = (elem.start_pt.x as f32, elem.start_pt.y as f32);
         let p1 = (elem.end_pt.x as f32, elem.end_pt.y as f32);
-        let w = elem.thickness * elem.dpi_scale.clamp(1.0, 4.0);
-        let paint = make_paint(elem.color, BlendMode::SourceOver);
-        let stroke = make_stroke(w, elem.line_style);
+        let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
+        let w = (elem.thickness * eff_dpi).max(2.0 * eff_dpi);
+        let border_w = if elem.arrow_outline_width > 0.05 {
+            elem.arrow_outline_width.clamp(0.0, 12.0) * eff_dpi
+        } else {
+            0.0
+        };
+        let has_shadow = elem.arrow_shadow || elem.text_shadow;
 
-        let is_curved = elem.tool == MarkupTool::CurvedArrow
-            || elem.smooth_curve
-            || matches!(
-                elem.arrow_style,
-                ArrowStyle::SweepFade | ArrowStyle::CubicRibbon
-            );
-
-        let (end_dir, start_dir) = if is_curved {
-            let (ctrl_x, ctrl_y) = if elem.pen_points.len() >= 3 {
-                let mid = elem.pen_points[elem.pen_points.len() / 2];
-                (mid.x as f32, mid.y as f32)
-            } else {
-                let mx = (p0.0 + p1.0) * 0.5;
-                let my = (p0.1 + p1.1) * 0.5;
-                let dx = p1.0 - p0.0;
-                let dy = p1.1 - p0.1;
-                (mx - dy * 0.25, my + dx * 0.25)
-            };
-            let mut pb = PathBuilder::new();
-            pb.move_to(p0.0, p0.1);
-            pb.quad_to(ctrl_x, ctrl_y, p1.0, p1.1);
-            if let Some(p) = pb.finish() {
-                pixmap.stroke_path(&p, &paint, &stroke, tf, None);
+        let build_poly_path = |pts: &[(f32, f32)]| -> Option<Path> {
+            if pts.len() < 3 {
+                return None;
             }
-            ((p1.0 - ctrl_x, p1.1 - ctrl_y), (p0.0 - ctrl_x, p0.1 - ctrl_y))
-        } else if elem.arrow_style.is_tapered() {
-            // 6 顶点渐变锥形尖尾箭头（空心/实心）
-            let dx = p1.0 - p0.0;
-            let dy = p1.1 - p0.1;
-            let len = (dx * dx + dy * dy).sqrt().max(1.0);
-            let ux = dx / len;
-            let uy = dy / len;
-            let nx = -uy;
-            let ny = ux;
-            let head_len = (w * 3.8).clamp(12.0, len * 0.45);
-            let neck_w = (w * 1.15).max(3.0);
-            let barb_w = (w * 2.5).max(8.0);
-            let neck_x = p1.0 - ux * head_len;
-            let neck_y = p1.1 - uy * head_len;
             let mut pb = PathBuilder::new();
-            pb.move_to(p0.0, p0.1);
-            pb.line_to(neck_x + nx * neck_w, neck_y + ny * neck_w);
-            pb.line_to(neck_x + nx * barb_w, neck_y + ny * barb_w);
-            pb.line_to(p1.0, p1.1);
-            pb.line_to(neck_x - nx * barb_w, neck_y - ny * barb_w);
-            pb.line_to(neck_x - nx * neck_w, neck_y - ny * neck_w);
+            pb.move_to(pts[0].0, pts[0].1);
+            for &pt in &pts[1..] {
+                pb.line_to(pt.0, pt.1);
+            }
             pb.close();
-            if let Some(p) = pb.finish() {
-                if elem.arrow_style == ArrowStyle::SolidTapered {
-                    pixmap.fill_path(&p, &paint, FillRule::Winding, tf, None);
+            pb.finish()
+        };
+
+        if elem.arrow_style == ArrowStyle::SweepFade {
+            let pts = resolve_sweep_fade_points(elem);
+            let mesh = build_sweep_fade_arrow_mesh(pts[0], pts[1], pts[2], w);
+            if let Some(path) = build_poly_path(&mesh.outline)
+                && mesh.valid
+            {
+                let base_a = if elem.color.a > 0 { elem.color.a } else { 255 };
+                let mid_a = ((base_a as f32) * 0.65).round() as u8;
+                let shader = LinearGradient::new(
+                    Point::from_xy(mesh.fade_start.0, mesh.fade_start.1),
+                    Point::from_xy(mesh.fade_end.0, mesh.fade_end.1),
+                    vec![
+                        GradientStop::new(0.0, Color::from_rgba8(elem.color.r, elem.color.g, elem.color.b, 0)),
+                        GradientStop::new(0.32, Color::from_rgba8(elem.color.r, elem.color.g, elem.color.b, mid_a)),
+                        GradientStop::new(mesh.opaque_stop, Color::from_rgba8(elem.color.r, elem.color.g, elem.color.b, base_a)),
+                        GradientStop::new(1.0, Color::from_rgba8(elem.color.r, elem.color.g, elem.color.b, base_a)),
+                    ],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                );
+                if has_shadow {
+                    let sh_paint = make_paint(MarkupColor::rgba(12, 18, 30, 56), BlendMode::SourceOver);
+                    pixmap.fill_path(&path, &sh_paint, FillRule::Winding, tf.post_translate(2.0 * eff_dpi, 3.0 * eff_dpi), None);
+                }
+                if border_w > 0.05 {
+                    let bp = make_paint(elem.arrow_outline_color, BlendMode::SourceOver);
+                    let bs = make_stroke(border_w * 2.0, LineStyle::Solid);
+                    pixmap.stroke_path(&path, &bp, &bs, tf, None);
+                }
+                if let Some(sh) = shader {
+                    let paint = Paint {
+                        shader: sh,
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    pixmap.fill_path(&path, &paint, FillRule::Winding, tf, None);
                 } else {
-                    let s = make_stroke(w.max(2.0), LineStyle::Solid);
-                    pixmap.stroke_path(&p, &paint, &s, tf, None);
+                    let paint = make_paint(elem.color, BlendMode::SourceOver);
+                    pixmap.fill_path(&path, &paint, FillRule::Winding, tf, None);
                 }
             }
             return;
+        }
+
+        if elem.arrow_style == ArrowStyle::CubicRibbon {
+            let pts = resolve_cubic_ribbon_points(elem);
+            let mesh = build_cubic_ribbon_arrow_mesh(pts[0], pts[1], pts[2], pts[3], w);
+            if let Some(path) = build_poly_path(&mesh.outline)
+                && mesh.valid
+            {
+                if has_shadow {
+                    let sh_paint = make_paint(MarkupColor::rgba(12, 18, 30, 68), BlendMode::SourceOver);
+                    pixmap.fill_path(&path, &sh_paint, FillRule::Winding, tf.post_translate(2.0 * eff_dpi, 3.2 * eff_dpi), None);
+                }
+                if border_w > 0.05 {
+                    let bp = make_paint(elem.arrow_outline_color, BlendMode::SourceOver);
+                    let bs = make_stroke(border_w * 2.0, LineStyle::Solid);
+                    pixmap.stroke_path(&path, &bp, &bs, tf, None);
+                }
+                let paint = make_paint(elem.color, BlendMode::SourceOver);
+                pixmap.fill_path(&path, &paint, FillRule::Winding, tf, None);
+            }
+            return;
+        }
+
+        if elem.arrow_style.is_tapered() {
+            let mesh = build_tapered_arrow_mesh(p0, p1, w);
+            if let Some(path) = build_poly_path(&mesh.vertices)
+                && mesh.valid
+            {
+                let paint = make_paint(elem.color, BlendMode::SourceOver);
+                let stroke_w = w.clamp(1.6 * eff_dpi, 7.0 * eff_dpi);
+                if elem.arrow_style == ArrowStyle::SolidTapered {
+                    if has_shadow {
+                        let sh = make_paint(MarkupColor::rgba(12, 18, 30, 66), BlendMode::SourceOver);
+                        pixmap.fill_path(&path, &sh, FillRule::Winding, tf.post_translate(1.8 * eff_dpi, 2.8 * eff_dpi), None);
+                    }
+                    if border_w > 0.05 {
+                        let bp = make_paint(elem.arrow_outline_color, BlendMode::SourceOver);
+                        let bs = make_stroke(border_w * 2.0, LineStyle::Solid);
+                        pixmap.stroke_path(&path, &bp, &bs, tf, None);
+                    }
+                    pixmap.fill_path(&path, &paint, FillRule::Winding, tf, None);
+                } else {
+                    if has_shadow {
+                        let sh = make_paint(MarkupColor::rgba(12, 18, 30, 66), BlendMode::SourceOver);
+                        let sh_s = make_stroke(stroke_w + border_w * 2.0, LineStyle::Solid);
+                        pixmap.stroke_path(&path, &sh, &sh_s, tf.post_translate(2.0 * eff_dpi, 3.0 * eff_dpi), None);
+                    }
+                    if border_w > 0.05 {
+                        let bp = make_paint(elem.arrow_outline_color, BlendMode::SourceOver);
+                        let bs = make_stroke(stroke_w + border_w * 2.0, LineStyle::Solid);
+                        pixmap.stroke_path(&path, &bp, &bs, tf, None);
+                    }
+                    let s = make_stroke(stroke_w, LineStyle::Solid);
+                    pixmap.stroke_path(&path, &paint, &s, tf, None);
+                }
+            }
+            return;
+        }
+
+        let paint = make_paint(elem.color, BlendMode::SourceOver);
+        let stroke = make_stroke(w, elem.line_style);
+        let is_curved = elem.tool == MarkupTool::CurvedArrow
+            || elem.smooth_curve
+            || elem.pen_points.len() >= 3;
+
+        let (end_dir, start_dir) = if is_curved {
+            let [_, ctrl, _] = resolve_sweep_fade_points(elem);
+            let mut pb = PathBuilder::new();
+            pb.move_to(p0.0, p0.1);
+            pb.quad_to(ctrl.0, ctrl.1, p1.0, p1.1);
+            if let Some(p) = pb.finish() {
+                if has_shadow {
+                    let sh = make_paint(MarkupColor::rgba(12, 18, 30, 64), BlendMode::SourceOver);
+                    pixmap.stroke_path(&p, &sh, &stroke, tf.post_translate(2.0 * eff_dpi, 3.0 * eff_dpi), None);
+                }
+                pixmap.stroke_path(&p, &paint, &stroke, tf, None);
+            }
+            ((p1.0 - ctrl.0, p1.1 - ctrl.1), (p0.0 - ctrl.0, p0.1 - ctrl.1))
         } else {
             let mut pb = PathBuilder::new();
             pb.move_to(p0.0, p0.1);
             pb.line_to(p1.0, p1.1);
             if let Some(p) = pb.finish() {
+                if has_shadow {
+                    let sh = make_paint(MarkupColor::rgba(12, 18, 30, 64), BlendMode::SourceOver);
+                    pixmap.stroke_path(&p, &sh, &stroke, tf.post_translate(2.0 * eff_dpi, 3.0 * eff_dpi), None);
+                }
                 pixmap.stroke_path(&p, &paint, &stroke, tf, None);
             }
             ((p1.0 - p0.0, p1.1 - p0.1), (p0.0 - p1.0, p0.1 - p1.1))
@@ -1167,6 +1901,8 @@ impl MarkupRasterizer {
 
         let font_sz = elem.font_size * elem.dpi_scale.clamp(1.0, 4.0);
         let line_h = font_sz * 1.3;
+        let cell = (font_sz / 7.5).clamp(1.2, 24.0);
+        let box_w = bbox.width().max(24) as f32;
         let outline_color = if elem.text_outline_color.is_auto() {
             compute_adaptive_text_outline_color(elem.color, bg_luma)
         } else {
@@ -1174,7 +1910,12 @@ impl MarkupRasterizer {
         };
 
         for (line_idx, line) in elem.text.lines().enumerate() {
-            let x = bbox.left as f32;
+            let line_w = (line.chars().count() as f32 * cell * 6.0 - cell).max(0.0);
+            let x = match elem.text_align {
+                TextAlign::Left => bbox.left as f32,
+                TextAlign::Center => bbox.left as f32 + ((box_w - line_w) * 0.5).max(0.0),
+                TextAlign::Right => bbox.left as f32 + (box_w - line_w).max(0.0),
+            };
             let y = bbox.top as f32 + line_idx as f32 * line_h;
             if elem.text_shadow {
                 draw_vector_text_line(
@@ -1188,7 +1929,8 @@ impl MarkupRasterizer {
                 );
             }
             if elem.text_outline {
-                for &(ox, oy) in &[(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                let ot = elem.outline_thickness.clamp(1.0, 4.0);
+                for &(ox, oy) in &[(-ot, 0.0), (ot, 0.0), (0.0, -ot), (0.0, ot)] {
                     draw_vector_text_line(pixmap, line, x + ox, y + oy, font_sz, outline_color, tf);
                 }
             }
@@ -1197,25 +1939,7 @@ impl MarkupRasterizer {
     }
 
     fn render_curved_text(pixmap: &mut Pixmap, elem: &MarkupElement, bg_luma: f32, tf: Transform) {
-        let pts = if elem.pen_points.len() >= 4 {
-            [
-                elem.pen_points[0],
-                elem.pen_points[1],
-                elem.pen_points[2],
-                elem.pen_points[3],
-            ]
-        } else {
-            let p0 = elem.start_pt;
-            let p3 = elem.end_pt;
-            let mid_x = (p0.x + p3.x) / 2;
-            let mid_y = (p0.y + p3.y) / 2 - 40;
-            [
-                p0,
-                PointI::new((p0.x + mid_x) / 2, mid_y),
-                PointI::new((p3.x + mid_x) / 2, mid_y),
-                p3,
-            ]
-        };
+        let pts = eval_curved_text_points(elem);
 
         if elem.curved_text_show_path {
             let mut pb = PathBuilder::new();
@@ -1254,25 +1978,6 @@ impl MarkupRasterizer {
             elem.text_outline_color
         };
 
-        let eval_cubic = |t: f32| -> (f32, f32, f32) {
-            let u = 1.0 - t;
-            let x = u * u * u * pts[0].x as f32
-                + 3.0 * u * u * t * pts[1].x as f32
-                + 3.0 * u * t * t * pts[2].x as f32
-                + t * t * t * pts[3].x as f32;
-            let y = u * u * u * pts[0].y as f32
-                + 3.0 * u * u * t * pts[1].y as f32
-                + 3.0 * u * t * t * pts[2].y as f32
-                + t * t * t * pts[3].y as f32;
-            let dx = 3.0 * u * u * (pts[1].x - pts[0].x) as f32
-                + 6.0 * u * t * (pts[2].x - pts[1].x) as f32
-                + 3.0 * t * t * (pts[3].x - pts[2].x) as f32;
-            let dy = 3.0 * u * u * (pts[1].y - pts[0].y) as f32
-                + 6.0 * u * t * (pts[2].y - pts[1].y) as f32
-                + 3.0 * t * t * (pts[3].y - pts[2].y) as f32;
-            (x, y, dy.atan2(dx).to_degrees())
-        };
-
         let n = chars.len();
         for (i, ch) in chars.into_iter().enumerate() {
             let t = if n == 1 {
@@ -1280,7 +1985,7 @@ impl MarkupRasterizer {
             } else {
                 0.08 + 0.84 * (i as f32 / (n - 1) as f32)
             };
-            let (px, py, angle_deg) = eval_cubic(t);
+            let (px, py, angle_deg) = eval_cubic_bezier_frame(&pts, t);
             let char_tf = tf.post_concat(Transform::from_rotate_at(angle_deg, px, py));
             let s = ch.to_string();
             if elem.text_outline {
@@ -1305,16 +2010,11 @@ impl MarkupRasterizer {
         };
         let src_cx = elem.start_pt.x;
         let src_cy = elem.start_pt.y;
-        let dst_cx = if elem.magnifier_callout_mode && elem.end_pt != elem.start_pt {
-            elem.end_pt.x
-        } else {
-            src_cx
-        };
-        let dst_cy = if elem.magnifier_callout_mode && elem.end_pt != elem.start_pt {
-            elem.end_pt.y
-        } else {
-            src_cy
-        };
+        let dst_c = elem.magnifier_lens_center();
+        let dst_cx = dst_c.x;
+        let dst_cy = dst_c.y;
+        let is_square = elem.number_shape == NumberBadgeShape::RoundedSquare;
+        let sq_corner = (rx.min(ry) as f32 * 0.24).clamp(6.0, 20.0);
 
         let orig = canvas.convert_to(PixelFormat::Bgra8Straight);
         let mut out = orig.clone();
@@ -1329,9 +2029,16 @@ impl MarkupRasterizer {
                 if gx < 0 || gx >= w {
                     continue;
                 }
-                let nx = dx as f32 / rx as f32;
-                let ny = dy as f32 / ry as f32;
-                if nx * nx + ny * ny > 1.0 {
+                let inside = if is_square {
+                    let qx = dx.abs() as f32 - (rx as f32 - sq_corner);
+                    let qy = dy.abs() as f32 - (ry as f32 - sq_corner);
+                    qx <= 0.0 || qy <= 0.0 || qx.hypot(qy) <= sq_corner
+                } else {
+                    let nx = dx as f32 / rx as f32;
+                    let ny = dy as f32 / ry as f32;
+                    nx * nx + ny * ny <= 1.0
+                };
+                if !inside {
                     continue;
                 }
                 let sx = (src_cx as f32 + dx as f32 / scale).round() as i32;
@@ -1349,21 +2056,101 @@ impl MarkupRasterizer {
             let paint = make_paint(elem.color, BlendMode::SourceOver);
             let stroke = make_stroke(elem.thickness.clamp(1.5, 8.0), LineStyle::Solid);
             if elem.magnifier_callout_mode && (dst_cx != src_cx || dst_cy != src_cy) {
-                let line_style = match elem.magnifier_callout_style {
-                    MagnifierCalloutStyle::DashedDirect => LineStyle::Dashed,
-                    _ => LineStyle::Solid,
-                };
-                let mut pb = PathBuilder::new();
-                pb.move_to(src_cx as f32, src_cy as f32);
-                pb.line_to(dst_cx as f32, dst_cy as f32);
-                if let Some(line) = pb.finish() {
-                    let ls = make_stroke(1.8, line_style);
-                    pixmap.stroke_path(&line, &paint, &ls, Transform::identity(), None);
+                let dx = (dst_cx - src_cx) as f32;
+                let dy = (dst_cy - src_cy) as f32;
+                let dist = dx.hypot(dy).max(1.0);
+                let ux = dx / dist;
+                let uy = dy / dist;
+                let nx = -uy;
+                let ny = ux;
+                let src_r = (rx.min(ry) as f32 / scale).clamp(8.0, 48.0);
+                let ls = make_stroke(
+                    1.8,
+                    match elem.magnifier_callout_style {
+                        MagnifierCalloutStyle::DashedDirect => LineStyle::Dashed,
+                        _ => LineStyle::Solid,
+                    },
+                );
+                let callout_paint = make_paint(
+                    MarkupColor::rgba(elem.color.r, elem.color.g, elem.color.b, 210),
+                    BlendMode::SourceOver,
+                );
+                match elem.magnifier_callout_style {
+                    MagnifierCalloutStyle::TangentFrustum => {
+                        let lens_r = rx.min(ry) as f32;
+                        for side in [-1.0f32, 1.0f32] {
+                            let mut pb = PathBuilder::new();
+                            pb.move_to(src_cx as f32 + nx * src_r * side, src_cy as f32 + ny * src_r * side);
+                            pb.line_to(dst_cx as f32 + nx * lens_r * side, dst_cy as f32 + ny * lens_r * side);
+                            if let Some(l) = pb.finish() {
+                                pixmap.stroke_path(&l, &callout_paint, &ls, Transform::identity(), None);
+                            }
+                        }
+                        if let Some(src_ring) = build_ellipse_path(src_cx as f32, src_cy as f32, src_r, src_r) {
+                            pixmap.stroke_path(&src_ring, &callout_paint, &ls, Transform::identity(), None);
+                        }
+                    }
+                    MagnifierCalloutStyle::ElbowLeader => {
+                        let mid_x = (src_cx + dst_cx) as f32 * 0.5;
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(src_cx as f32, src_cy as f32);
+                        pb.line_to(mid_x, src_cy as f32);
+                        pb.line_to(mid_x, dst_cy as f32);
+                        pb.line_to(dst_cx as f32, dst_cy as f32);
+                        if let Some(l) = pb.finish() {
+                            pixmap.stroke_path(&l, &callout_paint, &ls, Transform::identity(), None);
+                        }
+                    }
+                    MagnifierCalloutStyle::DashedDirect | MagnifierCalloutStyle::CenterPointer => {
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(src_cx as f32, src_cy as f32);
+                        pb.line_to(dst_cx as f32, dst_cy as f32);
+                        if let Some(l) = pb.finish() {
+                            pixmap.stroke_path(&l, &callout_paint, &ls, Transform::identity(), None);
+                        }
+                        if elem.magnifier_callout_style == MagnifierCalloutStyle::CenterPointer
+                            && let Some(dot) = build_ellipse_path(src_cx as f32, src_cy as f32, 4.0, 4.0)
+                        {
+                            pixmap.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
+                        }
+                    }
                 }
             }
-            if let Some(ring) = build_ellipse_path(dst_cx as f32, dst_cy as f32, rx as f32, ry as f32)
-            {
+            let ring_path = if is_square {
+                Rect::from_ltrb(
+                    (dst_cx - rx) as f32,
+                    (dst_cy - ry) as f32,
+                    (dst_cx + rx) as f32,
+                    (dst_cy + ry) as f32,
+                )
+                .and_then(|r| build_rounded_rect_path(r, sq_corner))
+            } else {
+                build_ellipse_path(dst_cx as f32, dst_cy as f32, rx as f32, ry as f32)
+            };
+            if let Some(ring) = ring_path {
                 pixmap.stroke_path(&ring, &paint, &stroke, Transform::identity(), None);
+            }
+            if elem.magnifier_show_badge {
+                let badge_text = format!("{:.1}x", scale);
+                let bw = 40.0f32;
+                let bh = 18.0f32;
+                let bx = dst_cx as f32 - bw * 0.5;
+                let by = (dst_cy + ry) as f32 - bh * 0.5;
+                if let Some(br) = Rect::from_xywh(bx, by, bw, bh)
+                    && let Some(bp) = build_rounded_rect_path(br, bh * 0.5)
+                {
+                    let bg = make_paint(MarkupColor::rgba(15, 23, 42, 220), BlendMode::SourceOver);
+                    pixmap.fill_path(&bp, &bg, FillRule::Winding, Transform::identity(), None);
+                    draw_vector_text_line(
+                        &mut pixmap,
+                        &badge_text,
+                        bx + 7.0,
+                        by + 4.0,
+                        10.5,
+                        MarkupColor::WHITE,
+                        Transform::identity(),
+                    );
+                }
             }
             out = pixmap_to_image_buf(&pixmap);
         }
