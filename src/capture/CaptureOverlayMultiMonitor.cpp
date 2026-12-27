@@ -60,6 +60,16 @@ const CaptureMonitorViewportSpec* CaptureOverlay::findViewportSpecByHwnd(HWND hw
     return nullptr;
 }
 
+HWND CaptureOverlay::visibleViewportForMonitor(HMONITOR monitor) const noexcept {
+    if (!m_monitorPlan.usePerMonitorWindows) return isOverlayVisible() ? m_hwnd : nullptr;
+    for (const auto& [hwnd, spec] : m_viewportBindings) {
+        if (IsWindowVisible(hwnd) && MonitorFromRect(&spec.screenRect, MONITOR_DEFAULTTONULL) == monitor) {
+            return hwnd;
+        }
+    }
+    return nullptr;
+}
+
 bool CaptureOverlay::isOwnedOverlayHwnd(HWND hwnd) const noexcept {
     if (!hwnd) return false;
     if (hwnd == m_hwnd) return true;

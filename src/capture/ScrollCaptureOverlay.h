@@ -17,11 +17,14 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
 
 namespace tools3000::capture {
+
+class CaptureOverlay;
 
 namespace ScrollCaptureHotkeyIds {
     inline constexpr int kTogglePause     = 0x7A01;
@@ -78,7 +81,9 @@ public:
     }
 
     bool initialize();
-    void show(RECT captureRect);
+    static constexpr BYTE kDimBandAlpha = 82;
+    static std::array<RECT, 4> dimBandRects(const RECT& monitor, const RECT& selection, bool highContrast) noexcept;
+    void show(RECT captureRect, const CaptureOverlay* previousOverlay = nullptr, const std::function<void()>& dismissPrevious = {});
     void hide();
     void reloadTheme();
 
@@ -239,6 +244,8 @@ private:
     ScrollCaptureOverlay() = default;
     ~ScrollCaptureOverlay() { hide(); }
 
+    void showDimBands(const CaptureOverlay* previousOverlay);
+    void destroyDimBands() noexcept;
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK controlWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK dockWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -302,6 +309,7 @@ private:
     void destroyTooltip() noexcept;
     void renderTooltip();
     void ensureTopmostZOrder() noexcept;
+    void syncDimBandZOrder() noexcept;
 
     // ── 4 边全景预览胶片舱 (ScrollCaptureOverlayDock.cpp) ────────────────────
     void syncFilmstripFromEngine();
@@ -326,6 +334,7 @@ private:
     void destroyCutLoupe() noexcept;
 
     HWND m_hwnd = nullptr;
+    std::vector<HWND> m_dimBands;
     HWND m_controlHwnd = nullptr;
     HWND m_dockHwnd = nullptr;
     HWND m_loupeHwnd = nullptr;

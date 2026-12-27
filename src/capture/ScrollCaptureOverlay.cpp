@@ -1,4 +1,5 @@
 #include "capture/ScrollCaptureOverlay.h"
+#include "capture/CaptureOverlay.h"
 #include "core/utils/SharedGpuContext.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/FloatingGlassBar.h"
@@ -11,6 +12,7 @@
 #include "core/utils/DxgiMemoryTrim.h"
 #include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/RuntimeCapabilities.h"
 #include <dwmapi.h>
 #include <imm.h>
 #include <opencv2/imgproc.hpp>
@@ -28,6 +30,7 @@ namespace tools3000::capture {
 namespace {
 
 constexpr const wchar_t* kOverlayClassName = L"Tools3000_ScrollCaptureOverlay";
+constexpr const wchar_t* kDimBandClassName = L"Tools3000_ScrollCaptureDimBand";
 constexpr const wchar_t* kControlClassName = L"Tools3000_ScrollCaptureControlBar";
 constexpr const wchar_t* kDockClassName    = L"Tools3000_ScrollCaptureDock";
 constexpr const wchar_t* kBannerClassName  = L"Tools3000_ScrollStatusBanner";
@@ -557,6 +560,7 @@ void ScrollCaptureOverlay::hide() {
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
+    destroyDimBands();
     m_controlScreenRect.store(RECT{});
     m_dockScreenRect.store(RECT{});
     m_popoverScreenRect.store(RECT{});
@@ -640,6 +644,7 @@ void ScrollCaptureOverlay::hide() {
 
 void ScrollCaptureOverlay::reloadTheme() {
     if (!m_hwnd && !m_controlHwnd && !m_dockHwnd) return;
+    if (core::RuntimeCapabilities::current().highContrast) destroyDimBands();
     if (!createResources()) return;
     m_controlBarDirty = true;
     m_dockDirty = true;
@@ -991,7 +996,87 @@ float ScrollCaptureOverlay::measureTextWidth(const std::wstring& text, IDWriteTe
     return std::ceil(metrics.widthIncludingTrailingWhitespace);
 }
 
-void ScrollCaptureOverlay::show(RECT captureRect) {
+void ScrollCaptureOverlay::showDimBands(const CaptureOverlay* previousOverlay) {
+    if (!core::WinUtils::canSafelyExcludeWindowFromCapture() ||
+        core::RuntimeCapabilities::current().highContrast) return;
+    struct MonitorSlice {
+        HMONITOR monitor;
+        RECT bounds;
+    };
+    std::vector<MonitorSlice> monitors;
+    const auto collect = [](HMONITOR monitor, HDC, LPRECT, LPARAM param) -> BOOL {
+        return core::invokeWinCallbackNoThrow<BOOL>("ScrollCaptureOverlay::showDimBands", FALSE, [&] {
+            MONITORINFO info{sizeof(info)};
+            if (!GetMonitorInfoW(monitor, &info)) return FALSE;
+            auto& slices = *reinterpret_cast<std::vector<MonitorSlice>*>(param);
+            if (std::none_of(slices.begin(), slices.end(), [&](const MonitorSlice& slice) {
+                    return EqualRect(&slice.bounds, &info.rcMonitor);
+                })) {
+                slices.push_back({monitor, info.rcMonitor});
+            }
+            return TRUE;
+        });
+    };
+    if (!EnumDisplayMonitors(nullptr, &m_captureRect, collect, reinterpret_cast<LPARAM>(&monitors)) || monitors.empty()) return;
+    WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    wc.lpszClassName = kDimBandClassName;
+    if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+
+    m_dimBands.reserve(monitors.size() * 4);
+    auto createBand = [&](const RECT& rect, HWND insertAfter) {
+        HWND band = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            kDimBandClassName, nullptr, WS_POPUP, rect.left, rect.top,
+            rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, wc.hInstance, nullptr);
+        if (!band) return false;
+        m_dimBands.push_back(band);
+        SetPropW(band, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
+        if (!core::WinUtils::applyCaptureExclusionIfSafe(band, true) ||
+            !SetLayeredWindowAttributes(band, 0, kDimBandAlpha, LWA_ALPHA) ||
+            !SetWindowPos(band, insertAfter, 0, 0, 0, 0,
+                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW)) {
+            return false;
+        }
+        UpdateWindow(band);
+        return true;
+    };
+    for (const auto& slice : monitors) {
+        const HWND viewport = previousOverlay ? previousOverlay->visibleViewportForMonitor(slice.monitor) : nullptr;
+        const auto bands = dimBandRects(slice.bounds, m_captureRect, false);
+        for (const RECT& rect : bands) {
+            if (!IsRectEmpty(&rect) && !createBand(rect, viewport ? viewport : HWND_TOPMOST)) {
+                destroyDimBands();
+                return;
+            }
+        }
+    }
+}
+
+std::array<RECT, 4> ScrollCaptureOverlay::dimBandRects(const RECT& monitor, const RECT& selection, bool highContrast) noexcept {
+    std::array<RECT, 4> bands{};
+    RECT hole{};
+    if (highContrast || !IntersectRect(&hole, &monitor, &selection) || EqualRect(&hole, &monitor)) return bands;
+    constexpr int64_t minSelectionPercent = 5;
+    if (100LL * (selection.right - selection.left) < minSelectionPercent * (monitor.right - monitor.left) ||
+        100LL * (selection.bottom - selection.top) < minSelectionPercent * (monitor.bottom - monitor.top)) return bands;
+    bands = {{{monitor.left, monitor.top, monitor.right, hole.top},
+              {monitor.left, hole.bottom, monitor.right, monitor.bottom},
+              {monitor.left, hole.top, hole.left, hole.bottom},
+              {hole.right, hole.top, monitor.right, hole.bottom}}};
+    return bands;
+}
+
+void ScrollCaptureOverlay::destroyDimBands() noexcept {
+    for (HWND band : m_dimBands) {
+        if (band) DestroyWindow(band);
+    }
+    m_dimBands.clear();
+}
+
+void ScrollCaptureOverlay::show(RECT captureRect, const CaptureOverlay* previousOverlay, const std::function<void()>& dismissPrevious) {
     m_captureRect = captureRect;
     m_dpiScale = scrollOverlayDpiScale(captureRect);
     m_isChinese = tools3000::core::isUiLanguageChinese();
@@ -999,7 +1084,12 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
     if (m_hwnd || m_controlHwnd || m_dockHwnd) {
         hide();
     }
-    if (!initialize()) return;
+    showDimBands(previousOverlay);
+    if (dismissPrevious) dismissPrevious();
+    if (!initialize()) {
+        hide();
+        return;
+    }
     m_controlBackdropCache.reset();
     m_popoverBackdropCache.reset();
     m_tooltipBackdropCache.reset();
@@ -1569,6 +1659,23 @@ void ScrollCaptureOverlay::render() {
     ensureTopmostZOrder();
 }
 
+void ScrollCaptureOverlay::syncDimBandZOrder() noexcept {
+    if (m_dimBands.empty()) return;
+    const HWND windows[] = {m_hwnd, m_controlHwnd, m_dockHwnd, m_bannerHwnd, m_popoverHwnd, m_loupeHwnd, m_tooltipHwnd};
+    constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    for (HWND target : windows) {
+        if (!target || !IsWindowVisible(target)) continue;
+        HWND above = GetWindow(target, GW_HWNDPREV);
+        for (int hops = 0; above && hops < 64; ++hops) {
+            const HWND next = GetWindow(above, GW_HWNDPREV);
+            if (std::find(m_dimBands.begin(), m_dimBands.end(), above) != m_dimBands.end()) {
+                SetWindowPos(above, target, 0, 0, 0, 0, flags);
+            }
+            above = next;
+        }
+    }
+}
+
 void ScrollCaptureOverlay::ensureTopmostZOrder() noexcept {
     // 120ms 轻量巡检（无遮挡时零 SetWindowPos 开销）：
     // - 普通 Always-on-Top 目标窗在焦点回归时 120ms 内自动把控制栏拉回顶层，确保随时可点；
@@ -1580,6 +1687,7 @@ void ScrollCaptureOverlay::ensureTopmostZOrder() noexcept {
         return;
     }
     m_lastTopmostCheckTickMs = nowMs;
+    syncDimBandZOrder();
 
     auto isOwnOverlayHwnd = [this](HWND h) noexcept -> bool {
         return h == m_hwnd || h == m_controlHwnd || h == m_dockHwnd ||

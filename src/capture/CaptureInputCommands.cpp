@@ -2404,14 +2404,13 @@ void CaptureInput::launchScrollCaptureWithMode(ScrollMode mode, std::optional<bo
     RECT capRect = {x1 + offsetX, y1 + offsetY, x1 + offsetX + w, y1 + offsetY + h};
     if (!m_state->isLongImageMode() && !CaptureOverlay::instance().isEditingPinned()) CaptureRegionHistory::instance().record(capRect);
     ShortcutHintOverlay::instance().hide();
-    if (m_cancelCb) m_cancelCb();
     ScrollCaptureOptions opts;
     opts.captureRect = capRect;
     opts.mode = mode;
     opts.startAutoScroll = startAutoScrollOverride;
     opts.interactiveHoldAtBottom = true;
     opts.isUiHotZone = [](POINT pt) { return ScrollCaptureOverlay::instance().isPointInControlZone(pt); };
-    ScrollCaptureOverlay::instance().show(capRect);
+    ScrollCaptureOverlay::instance().show(capRect, &CaptureOverlay::instance(), m_cancelCb);
     ScrollCapture::instance().start(opts);
     if (!ScrollCapture::instance().isRunning()) ScrollCaptureOverlay::instance().hide();
 }
