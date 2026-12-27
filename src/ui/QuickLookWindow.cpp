@@ -323,7 +323,9 @@ std::string detectFileTypeByExtension(const std::filesystem::path& p, bool isDir
     if (ext == "psd" || ext == "psb") return "psd";
     if (ext == "cdr") return "cdr";
     if (ext == "ai" || ext == "eps") return "vector_design";
-    if (ext == "dwg" || ext == "sldprt" || ext == "sldasm" || ext == "skp") return "cad_snapshot";
+    if (ext == "dwg" || ext == "dwt" || ext == "dws" ||
+        ext == "dwf" || ext == "dwfx" ||
+        ext == "sldprt" || ext == "sldasm" || ext == "slddrw" || ext == "skp") return "cad_snapshot";
     if (ext == "dxf") return "cad_dxf";
     if (ext == "stl" || ext == "obj") return "model_3d";
     if (ext == "mp4" || ext == "m4v" || ext == "webm" || ext == "mkv" || ext == "mov" ||
@@ -951,8 +953,8 @@ json generateFilePreviewPayload(const std::wstring& rawFilePath) {
         }
     }
 
-    // Office 系列格式探测本机是否注册了 Shell IPreviewHandler（供隔离 STA 子进程按需启动原生排版视图）
-    if (!isDir && isNativeOfficePreviewExtension(ext) && !payload.value("encrypted", false)) {
+    // Office / CAD 系列格式探测本机是否注册了 Shell IPreviewHandler（供隔离 STA 子进程按需启动原生视图）
+    if (!isDir && isNativeShellPreviewExtension(ext) && !payload.value("encrypted", false)) {
         const std::wstring clsid = queryShellPreviewHandlerClsid(L"." + tools3000::core::WinUtils::utf8ToWstring(ext));
         if (!clsid.empty()) {
             payload["nativePreviewAvailable"] = true;
@@ -1818,6 +1820,11 @@ void QuickLookWindow::setOfficeNativeViewModeForHwnd(HWND hostHwnd, bool enabled
     }
     const std::wstring norm = probe.resolvedPath;
     const std::string ext = extractLowerExtUtf8(std::filesystem::path(norm), false);
+    if (!isNativeShellPreviewExtension(ext)) {
+        m_gpuiNativeHostHwnd = nullptr;
+        stopNativePreviewHost();
+        return;
+    }
     const std::wstring clsid = queryShellPreviewHandlerClsid(L"." + tools3000::core::WinUtils::utf8ToWstring(ext));
     if (clsid.empty()) {
         m_gpuiNativeHostHwnd = nullptr;

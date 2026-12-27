@@ -2700,6 +2700,73 @@ TEST(StatsManagerTest, KeyboardHookRepeatFilterAndSettingsIpcEndToEnd) {
     EXPECT_EQ(stats.getTotalStats().value("totalKeystrokes", 999ULL), 0ULL);
 }
 
+TEST(StatsManagerTest, RemappedSourceKeyCountedOnceAndT3roOutputNotDoubleCountedIssue578) {
+    StatsDataRootSandbox sandbox;
+    auto& stats = tools3000::core::StatsManager::instance();
+    auto& kh = tools3000::core::KeyboardHook::instance();
+
+    struct ScopedRestore {
+        tools3000::core::StatsManager& s;
+        tools3000::core::KeyboardHook& k;
+        ~ScopedRestore() {
+            k.setLowLevelKeyInterceptor(nullptr);
+            k.setCaptureOverlayVisible(false);
+            k.resetStatsRepeatFilter();
+            s.clearAll();
+            s.setCollectionEnabled(tools3000::core::StatsManager::kDefaultCollectionEnabled);
+            s.setCountKeyRepeat(tools3000::core::StatsManager::kDefaultCountKeyRepeat);
+        }
+    } guard{stats, kh};
+
+    stats.shutdown();
+    stats.initialize();
+    stats.setCollectionEnabled(true);
+    stats.setCountKeyRepeat(false);
+    stats.clearAll();
+    kh.setCaptureOverlayVisible(false);
+    kh.resetStatsRepeatFilter();
+
+    // 模拟 KeyboardRemapper 拦截消费源键 'A'（返回 true 提前终止钩子链），并将逻辑输出作为 T3RO 注入目标键 'B'
+    std::atomic<int> remappedHits{0};
+    kh.setLowLevelKeyInterceptor([&](const KBDLLHOOKSTRUCT& data, WPARAM wParam) -> bool {
+        if (data.vkCode == 'A') {
+            if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
+                remappedHits.fetch_add(1, std::memory_order_relaxed);
+            }
+            return true;
+        }
+        return false;
+    });
+
+    // 1. 物理按下源键 'A'（含长按连发 3 次），随后释放并紧接收到映射产物 'B' (T3RO)
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_TRUE(kh.dispatchRawKeyEventForTesting('A', 0x1E, /*isKeyUp=*/false, /*flags=*/0, /*extraInfo=*/0));
+    }
+    EXPECT_TRUE(kh.dispatchRawKeyEventForTesting('A', 0x1E, /*isKeyUp=*/true, /*flags=*/0, /*extraInfo=*/0));
+    (void)kh.dispatchRawKeyEventForTesting(
+        'B', 0x30, /*isKeyUp=*/false, LLKHF_INJECTED, tools3000::core::KeyboardHook::kRemapperOutputExtraInfoTag);
+    (void)kh.dispatchRawKeyEventForTesting(
+        'B', 0x30, /*isKeyUp=*/true, LLKHF_INJECTED, tools3000::core::KeyboardHook::kRemapperOutputExtraInfoTag);
+
+    EXPECT_EQ(remappedHits.load(), 3);
+    const auto today1 = stats.getTodayStats();
+    EXPECT_EQ(today1.totalKeys, 1u) << "Remapped physical source key must be counted once (not dropped by early return)";
+    EXPECT_EQ(today1.keyMap.count('A') ? today1.keyMap.at('A') : 0u, 1u);
+    EXPECT_EQ(today1.keyMap.count('B') ? today1.keyMap.at('B') : 0u, 0u)
+        << "T3RO remapper output must never double-count into key statistics";
+
+    // 2. 再次物理点按源键 'A' -> 精准递增至 2
+    EXPECT_TRUE(kh.dispatchRawKeyEventForTesting('A', 0x1E, /*isKeyUp=*/false, /*flags=*/0, /*extraInfo=*/0));
+    EXPECT_TRUE(kh.dispatchRawKeyEventForTesting('A', 0x1E, /*isKeyUp=*/true, /*flags=*/0, /*extraInfo=*/0));
+    EXPECT_EQ(stats.getTodayStats().totalKeys, 2u);
+
+    // 3. 截图覆盖层激活期间，即使映射拦截生效也不污染日常打字统计
+    kh.setCaptureOverlayVisible(true);
+    EXPECT_TRUE(kh.dispatchRawKeyEventForTesting('A', 0x1E, /*isKeyUp=*/false, /*flags=*/0, /*extraInfo=*/0));
+    EXPECT_TRUE(kh.dispatchRawKeyEventForTesting('A', 0x1E, /*isKeyUp=*/true, /*flags=*/0, /*extraInfo=*/0));
+    EXPECT_EQ(stats.getTodayStats().totalKeys, 2u);
+}
+
 // -----------------------------------------------------------------------------
 // 34. 运行历史 (Run History) 与 Frecency 权重计算测试套件
 // -----------------------------------------------------------------------------
@@ -10523,6 +10590,64 @@ TEST(SharedInputCoherenceAndDoubleAltConflictTest, CrossProcessBlockAbortsDouble
     UnmapViewOfFile(clientView);
     CloseHandle(hClient);
     coherence.clearQuickSwitchFlags();
+}
+
+TEST(SharedInputCoherenceAndDoubleAltConflictTest, HostCaptureActiveFlagIsIsolatedFromSidecarQuickSwitchFlags) {
+    using namespace tools3000::core;
+
+    static_assert(sizeof(SharedInputCoherenceBlock) == 64);
+    static_assert(offsetof(SharedInputCoherenceBlock, flags) == 8);
+    static_assert(offsetof(SharedInputCoherenceBlock, hostFlags) == 12);
+
+    auto& coherence = SharedInputCoherence::instance();
+
+    // 1. 魔法数无效的未初始化共享块：读返回 false、写静默忽略不崩溃
+    SharedInputCoherenceBlock invalidBlk{};
+    invalidBlk.magic.store(0u, std::memory_order_relaxed);
+    invalidBlk.hostFlags.store(kHostCoherenceFlagCaptureActive, std::memory_order_relaxed);
+    coherence.bindExternalBlockForTesting(&invalidBlk);
+    EXPECT_FALSE(coherence.isCaptureActive());
+    coherence.setCaptureActive(false);
+    EXPECT_EQ(invalidBlk.hostFlags.load(std::memory_order_acquire), kHostCoherenceFlagCaptureActive);
+
+    // 2. 合法共享块：验证 hostFlags 与 WindowKit flags / altComboSeq 完全物理隔离、互不覆盖 (#580)
+    SharedInputCoherenceBlock blk{};
+    blk.version.store(kSharedInputCoherenceVersion, std::memory_order_relaxed);
+    blk.flags.store(0u, std::memory_order_relaxed);
+    blk.hostFlags.store(0u, std::memory_order_relaxed);
+    blk.altComboSeq.store(0u, std::memory_order_relaxed);
+    blk.magic.store(kSharedInputCoherenceMagic, std::memory_order_release);
+    coherence.bindExternalBlockForTesting(&blk);
+
+    EXPECT_FALSE(coherence.isCaptureActive());
+    EXPECT_FALSE(coherence.isQuickSwitchActive());
+
+    coherence.setCaptureActive(true);
+    EXPECT_TRUE(coherence.isCaptureActive());
+    EXPECT_EQ(blk.hostFlags.load(std::memory_order_acquire), kHostCoherenceFlagCaptureActive);
+    EXPECT_EQ(blk.flags.load(std::memory_order_acquire), 0u);
+    EXPECT_EQ(blk.altComboSeq.load(std::memory_order_acquire), 0u);
+
+    // 模拟 WindowKit 同步改写 flags 并递增 altComboSeq，宿主 captureActive 位绝不受扰
+    coherence.setQuickSwitchFlags(true, true);
+    coherence.notifyAltComboConsumed();
+    EXPECT_TRUE(coherence.isQuickSwitchActive());
+    EXPECT_TRUE(coherence.isQuickSwitchSearchLocked());
+    EXPECT_TRUE(coherence.isCaptureActive());
+    EXPECT_EQ(blk.altComboSeq.load(std::memory_order_acquire), 1u);
+
+    coherence.clearQuickSwitchFlags();
+    EXPECT_FALSE(coherence.isQuickSwitchActive());
+    EXPECT_TRUE(coherence.isCaptureActive());
+
+    // 宿主退场清零 captureActive 位，同时不干扰 WindowKit 重新写入的 flags
+    coherence.setQuickSwitchFlags(true, false);
+    coherence.setCaptureActive(false);
+    EXPECT_FALSE(coherence.isCaptureActive());
+    EXPECT_EQ(blk.hostFlags.load(std::memory_order_acquire), 0u);
+    EXPECT_TRUE(coherence.isQuickSwitchActive());
+
+    coherence.bindExternalBlockForTesting(nullptr);
 }
 
 TEST(FeedbackDiagnosticRegressionTest, FiltersMouseTraceNoiseAndBundlesScreenshotInsideZip) {
@@ -21695,6 +21820,65 @@ TEST(OutOfProcessShellWorkerTest, TestModeGuardAndWorkerEntrypointsFailClosedCle
         wrongForMenu.wstring(), serializeShellWorkerJobJson(execPayload)));
     EXPECT_EQ(OutOfProcessShellWorker::runShellMenuWorkerFromJobFile(wrongForMenu), 5);
     EXPECT_FALSE(std::filesystem::exists(wrongForMenu, ec));
+}
+
+TEST(OutOfProcessShellWorkerTest, ExecuteWorkerMaskDisablesAsyncAndRunsCommandSynchronouslyIssue579) {
+    using namespace tools3000::core;
+
+    // 1. 掩码策略防回退：短命 execute worker 绝禁止 SEE_MASK_ASYNCOK，必须显式启用 SEE_MASK_NOASYNC
+    const ULONG maskQuiet = resolveShellWorkerExecuteMask(true);
+    const ULONG maskUi = resolveShellWorkerExecuteMask(false);
+    EXPECT_EQ(maskQuiet & SEE_MASK_ASYNCOK, 0u);
+    EXPECT_EQ(maskUi & SEE_MASK_ASYNCOK, 0u);
+    EXPECT_NE(maskQuiet & SEE_MASK_NOASYNC, 0u);
+    EXPECT_NE(maskUi & SEE_MASK_NOASYNC, 0u);
+    EXPECT_NE(maskQuiet & SEE_MASK_FLAG_NO_UI, 0u);
+    EXPECT_EQ(maskUi & SEE_MASK_FLAG_NO_UI, 0u);
+
+    // 2. 真实同步执行闭环：runShellActionWorkerFromJobFile 执行 execute 载荷后，目标进程必须真实启动并产出结果
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"t3k_shw_issue579_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempDir, ec);
+    struct TempDirCleanup {
+        std::filesystem::path dir;
+        ~TempDirCleanup() {
+            std::error_code ignore;
+            std::filesystem::remove_all(dir, ignore);
+        }
+    } cleanup{tempDir};
+
+    const auto jobPath = tempDir / L"exec_job.json";
+    const auto outPath = tempDir / L"exec_out.json";
+    const auto probePath = tempDir / L"probe_ok.txt";
+
+    ShellWorkerJobPayload payload{};
+    payload.action = L"execute";
+    payload.file = L"C:\\Windows\\System32\\cmd.exe";
+    payload.args = L"/c echo issue579_ok > \"" + probePath.wstring() + L"\"";
+    payload.workingDir = tempDir.wstring();
+    payload.outputPath = outPath.wstring();
+    payload.suppressUiErrors = true;
+    ASSERT_TRUE(WinUtils::atomicWriteFileWithFlush(jobPath.wstring(), serializeShellWorkerJobJson(payload)));
+
+    EXPECT_EQ(OutOfProcessShellWorker::runShellActionWorkerFromJobFile(jobPath), 0);
+    ASSERT_TRUE(std::filesystem::exists(outPath, ec));
+
+    std::ifstream ifs(outPath);
+    ASSERT_TRUE(ifs.is_open());
+    const auto outJson = nlohmann::json::parse(ifs);
+    EXPECT_TRUE(outJson.value("success", false));
+    EXPECT_EQ(outJson.value("lastError", 1u), 0u);
+
+    bool probeCreated = false;
+    for (int i = 0; i < 40; ++i) {
+        if (std::filesystem::exists(probePath, ec) && std::filesystem::file_size(probePath, ec) > 0) {
+            probeCreated = true;
+            break;
+        }
+        Sleep(50);
+    }
+    EXPECT_TRUE(probeCreated) << "ShellExecuteExW with SEE_MASK_NOASYNC must actually launch target process";
 }
 
 // -----------------------------------------------------------------------------

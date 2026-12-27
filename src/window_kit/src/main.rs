@@ -1844,6 +1844,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                 && drag_mod_ok
                 && HOOK_ALT_DRAG_ENABLED.load(Ordering::Acquire)
                 && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)
+                && !crate::core::input_coherence::is_capture_active()
                 && !is_tools3000_interactive_overlay_at(ms.pt)
             {
                 if msg == WM_LBUTTONDOWN {
@@ -1878,7 +1879,8 @@ unsafe extern "system" fn low_level_mouse_proc(
             //    且同步武装 0xE8 菜单抑制掩码，防松开 Alt 时误触发外部前台窗口菜单栏或 WinUI3 KeyTips，#393）
             let opacity_wheel_enabled = HOOK_OPACITY_WHEEL_ENABLED.load(Ordering::Acquire);
             if alt_down && msg == WM_MOUSEWHEEL {
-                let over_overlay = is_tools3000_interactive_overlay_at(ms.pt);
+                let over_overlay = crate::core::input_coherence::is_capture_active()
+                    || is_tools3000_interactive_overlay_at(ms.pt);
                 if should_arm_alt_menu_mask_on_overlay_wheel(alt_down, msg, over_overlay) {
                     crate::core::input_coherence::notify_alt_combo_consumed();
                     HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(true, Ordering::Release);

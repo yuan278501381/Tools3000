@@ -4,11 +4,11 @@
 //
 // 架构特性:
 //   1. 通过 Tools3000.exe --worker=preview-host --job="<json>" 在独立 STA 进程内托管
-//      Microsoft Office / WPS 等第三方 COM IPreviewHandler；
+//      Microsoft Office / WPS / AutoCAD 等第三方 COM IPreviewHandler；
 //   2. 采用独立 WS_POPUP 屏幕坐标精准贴合 QuickLook 内容区，彻底避免跨进程 WS_CHILD
-//      输入队列挂死连坐与 WebView2 DirectComposition 合成层遮挡；
+//      输入队列挂死连坐与 DirectComposition 合成层遮挡；
 //   3. 优先通过内存 IStream (IInitializeWithStream) 喂入文件实现零磁盘文件锁；
-//   4. 3000ms 启动看门狗 + 崩溃检测：第三方 COM 卡死或异常退场时立即强杀并 0ms 回退自研视图。
+//   4. 5500ms 启动看门狗 + 崩溃检测：第三方 COM 卡死或异常退场时立即强杀并 0ms 回退自研视图。
 // ─────────────────────────────────────────────────────────────────────────────
 
 #ifndef TOOLS3000_UI_QUICKLOOKPREVIEWHOST_H
@@ -40,6 +40,12 @@ constexpr UINT WM_PREVIEW_HOST_CTRL_CLOSE = WM_APP + 43;
 
 /// 判断扩展名（小写无点号）是否纳入 Office 原生外壳预览支持范围
 bool isNativeOfficePreviewExtension(std::string_view lowerExtNoDot) noexcept;
+
+/// 判断扩展名（小写无点号）是否纳入 CAD 原生外壳预览支持范围
+bool isNativeCadPreviewExtension(std::string_view lowerExtNoDot) noexcept;
+
+/// 判断扩展名（小写无点号）是否纳入 Windows Shell IPreviewHandler 隔离原生预览支持范围（Office + CAD）
+bool isNativeShellPreviewExtension(std::string_view lowerExtNoDot) noexcept;
 
 /// 探测本机是否为指定扩展名（如 L".docx"）注册了有效的 Shell IPreviewHandler CLSID
 std::wstring queryShellPreviewHandlerClsid(const std::wstring& extWithDot);

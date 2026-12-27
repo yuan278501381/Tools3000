@@ -1,4 +1,5 @@
 #include "core/utils/DesignAndCadPreview.h"
+#include "core/utils/DwgPreviewDetail.h"
 #include "core/utils/OutOfProcessShellWorker.h"
 #include "core/utils/UiThreadJoin.h"
 #include "core/utils/WinUtils.h"
@@ -487,13 +488,22 @@ bool wrapDibAsBmpAndConvertToDataUri(
         }
     }
 
-    // Fallback: assemble valid 14-byte BITMAPFILEHEADER + DIB as data:image/bmp;base64
+    // Fallback: assemble valid 14-byte BITMAPFILEHEADER + DIB, prefer WIC -> PNG for GPUI stability
     std::vector<uint8_t> bmpFile(14u + dibLen, 0);
     bmpFile[0] = 'B';
     bmpFile[1] = 'M';
     writeLe32(bmpFile.data() + 2, static_cast<uint32_t>(bmpFile.size()));
     writeLe32(bmpFile.data() + 10, static_cast<uint32_t>(14u + dibPixelOffset));
     std::memcpy(bmpFile.data() + 14, dibPtr, dibLen);
+
+    uint32_t wicW = 0, wicH = 0;
+    if (dwg_detail::decodeMemoryImageViaWicToPngDataUri(
+            bmpFile.data(), bmpFile.size(), encodeRgbaToPngDataUri, outDataUri, wicW, wicH)) {
+        outW = wicW;
+        outH = wicH;
+        return true;
+    }
+
     outDataUri = encodeBase64DataUri("data:image/bmp;base64,", bmpFile.data(), bmpFile.size());
     return !outDataUri.empty();
 }
@@ -1156,8 +1166,17 @@ DesignImagePreviewResult DesignAndCadPreview::extractShellThumbnailPng(
             if (SUCCEEDED(pItem->QueryInterface(IID_PPV_ARGS(&pFactory))) && pFactory) {
                 HBITMAP hBmp = nullptr;
                 const SIZE sz = {static_cast<LONG>(clampedReq), static_cast<LONG>(clampedReq)};
-                const HRESULT hrImg = pFactory->GetImage(
+                HRESULT hrImg = pFactory->GetImage(
                     sz, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY, &hBmp);
+                if ((FAILED(hrImg) || !hBmp) && clampedReq > 256u) {
+                    if (hBmp) {
+                        DeleteObject(hBmp);
+                        hBmp = nullptr;
+                    }
+                    const SIZE fallbackSz = {256, 256};
+                    hrImg = pFactory->GetImage(
+                        fallbackSz, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, &hBmp);
+                }
                 if (SUCCEEDED(hrImg) && hBmp) {
                     BITMAP bm{};
                     if (GetObjectW(hBmp, sizeof(bm), &bm) != 0 &&
@@ -1646,134 +1665,86 @@ DesignImagePreviewResult DesignAndCadPreview::extractCdrPreview(
     return result;
 }
 
-// ── 4. AutoCAD / TArch (.dwg), SolidWorks (.sldprt/.sldasm), SketchUp (.skp) ─
+// ── 4. AutoCAD / TArch (.dwg/.dwt/.dws/.dwf/.dwfx), SolidWorks, SketchUp ────
 
 namespace {
 
-std::string resolveDwgVersionLabel(std::string_view ver6) {
-    if (ver6 == "AC1012") return "AutoCAD R13";
-    if (ver6 == "AC1014") return "AutoCAD R14";
-    if (ver6 == "AC1015") return "AutoCAD 2000";
-    if (ver6 == "AC1018") return "AutoCAD 2004";
-    if (ver6 == "AC1021") return "AutoCAD 2007";
-    if (ver6 == "AC1024") return "AutoCAD 2010";
-    if (ver6 == "AC1027") return "AutoCAD 2013";
-    if (ver6 == "AC1032") return "AutoCAD 2018+ / TArch";
-    if (ver6.size() == 6 && ver6.rfind("AC10", 0) == 0) {
-        return "AutoCAD (" + std::string(ver6) + ")";
+DesignImagePreviewResult extractDwgHeaderSnapshot(
+    const std::wstring& filePath,
+    std::string_view labelOverride = {}) {
+    auto raw = dwg_detail::extractDwgHeaderSnapshotImpl(
+        filePath,
+        labelOverride,
+        kDwgPreviewSentinel,
+        kPngSignature,
+        findValidEmbeddedPngSpan,
+        parsePngDimensions,
+        encodeBase64DataUri,
+        wrapDibAsBmpAndConvertToDataUri,
+        encodeRgbaToPngDataUri);
+    DesignImagePreviewResult res;
+    res.ok = raw.ok;
+    res.isSnapshot = true;
+    res.width = raw.width;
+    res.height = raw.height;
+    res.formatLabel = std::move(raw.formatLabel);
+    res.metaSummary = std::move(raw.metaSummary);
+    res.dataUri = std::move(raw.dataUri);
+    if (!res.dataUri.empty()) {
+        res.pageDataUris = {res.dataUri};
     }
-    return "AutoCAD DWG";
+    return res;
 }
 
-DesignImagePreviewResult extractDwgHeaderSnapshot(const std::wstring& filePath) {
+DesignImagePreviewResult extractDwfZipThumbnailSnapshot(
+    const std::wstring& filePath,
+    std::string_view formatLabel) {
     DesignImagePreviewResult res;
     res.isSnapshot = true;
-
-    HANDLE hFile = CreateFileW(
-        filePath.c_str(),
-        GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_FLAG_RANDOM_ACCESS,
-        nullptr);
-    if (hFile == INVALID_HANDLE_VALUE) {
-        return res;
-    }
-
-    LARGE_INTEGER fileSize{};
-    if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart < 32) {
-        CloseHandle(hFile);
-        return res;
-    }
-    const uint64_t totalFileSize = static_cast<uint64_t>(fileSize.QuadPart);
-
-    uint8_t header[64] = {};
-    DWORD headerRead = 0;
-    if (!ReadFile(hFile, header, static_cast<DWORD>((std::min<uint64_t>)(totalFileSize, sizeof(header))), &headerRead, nullptr) ||
-        headerRead < 24 || header[0] != 'A' || header[1] != 'C') {
-        CloseHandle(hFile);
-        return res;
-    }
-
-    std::string_view verTag(reinterpret_cast<const char*>(header), 6);
-    res.formatLabel = resolveDwgVersionLabel(verTag);
+    res.formatLabel = std::string(formatLabel);
     res.metaSummary = res.formatLabel;
 
-    const uint32_t imageSeeker = readLe32(header + 0x0D);
-    uint64_t readStart = 0;
-    size_t readLen = 0;
-    if (imageSeeker >= 0x14 && imageSeeker + 24ULL < totalFileSize) {
-        readStart = imageSeeker;
-        readLen = static_cast<size_t>((std::min<uint64_t>)(totalFileSize - imageSeeker, 4ULL * 1024ULL * 1024ULL));
-    } else {
-        readStart = 0;
-        readLen = static_cast<size_t>((std::min<uint64_t>)(totalFileSize, 1024ULL * 1024ULL));
-    }
-
-    std::vector<uint8_t> previewBuf(readLen);
-    LARGE_INTEGER seekPos{};
-    seekPos.QuadPart = static_cast<LONGLONG>(readStart);
-    DWORD bytesRead = 0;
-    const bool seekOk = SetFilePointerEx(hFile, seekPos, nullptr, FILE_BEGIN) != FALSE &&
-                        ReadFile(hFile, previewBuf.data(), static_cast<DWORD>(readLen), &bytesRead, nullptr);
-    CloseHandle(hFile); // Immediate zero-lock release!
-
-    if (!seekOk || bytesRead < 30) {
-        return res;
-    }
-    previewBuf.resize(bytesRead);
-
-    size_t sentinelLocal = std::string::npos;
-    if (previewBuf.size() >= 16 && std::memcmp(previewBuf.data(), kDwgPreviewSentinel, 16) == 0) {
-        sentinelLocal = 0;
-    } else {
-        auto it = std::search(
-            previewBuf.begin(), previewBuf.end(),
-            std::begin(kDwgPreviewSentinel), std::end(kDwgPreviewSentinel));
-        if (it != previewBuf.end()) {
-            sentinelLocal = static_cast<size_t>(std::distance(previewBuf.begin(), it));
-        }
-    }
-    if (sentinelLocal == std::string::npos || sentinelLocal + 21 > previewBuf.size()) {
+    std::vector<uint8_t> raw;
+    if (!readFileZeroLock(filePath, kMaxCdrArchiveBytes, 0, raw) ||
+        raw.size() < 22u || raw[0] != 'P' || raw[1] != 'K') {
         return res;
     }
 
-    const uint64_t sentinelAbsFileOffset = readStart + sentinelLocal;
-    const uint8_t numEntries = previewBuf[sentinelLocal + 20];
-    size_t dirPos = sentinelLocal + 21;
+    BinaryZipReader zip;
+    if (!zip.open(raw)) {
+        return res;
+    }
 
-    uint64_t bestPixels = 0;
-    for (uint8_t i = 0; i < numEntries; ++i) {
-        if (dirPos + 9 > previewBuf.size()) break;
-        const uint8_t code = previewBuf[dirPos];
-        const uint32_t entryStart = readLe32(previewBuf.data() + dirPos + 1);
-        const uint32_t entrySize = readLe32(previewBuf.data() + dirPos + 5);
-        dirPos += 9;
+    uint64_t bestScore = 0;
+    const auto& entries = zip.entries();
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const std::string& ln = entries[i].lowerName;
+        const bool isPng = ln.size() > 4 && ln.compare(ln.size() - 4, 4, ".png") == 0;
+        const bool isJpg = (ln.size() > 4 && ln.compare(ln.size() - 4, 4, ".jpg") == 0) ||
+                           (ln.size() > 5 && ln.compare(ln.size() - 5, 5, ".jpeg") == 0);
+        const bool isBmp = ln.size() > 4 && ln.compare(ln.size() - 4, 4, ".bmp") == 0;
+        if (!isPng && !isJpg && !isBmp) continue;
 
-        if (entrySize < 16 || entrySize > previewBuf.size()) continue;
+        std::vector<uint8_t> bytes;
+        if (!zip.extractBinary(i, bytes) || bytes.size() < 16u) continue;
 
-        size_t localOffset = std::string::npos;
-        if (entryStart >= readStart && (entryStart - readStart) + entrySize <= previewBuf.size()) {
-            localOffset = static_cast<size_t>(entryStart - readStart);
-        } else if (entryStart < sentinelAbsFileOffset && sentinelLocal + entryStart + entrySize <= previewBuf.size()) {
-            localOffset = sentinelLocal + entryStart;
-        }
-        if (localOffset == std::string::npos) continue;
-
-        const uint8_t* imgPtr = previewBuf.data() + localOffset;
         uint32_t w = 0, h = 0;
         std::string uri;
-
-        if (parsePngDimensions(imgPtr, entrySize, w, h)) {
-            uri = encodeBase64DataUri("data:image/png;base64,", imgPtr, entrySize);
-        } else if (code == 2 || code == 3 || code == 6) {
-            wrapDibAsBmpAndConvertToDataUri(imgPtr, entrySize, uri, w, h);
+        if (parsePngDimensions(bytes.data(), bytes.size(), w, h)) {
+            uri = encodeBase64DataUri("data:image/png;base64,", bytes.data(), bytes.size());
+        } else if (dwg_detail::parseJpegDimensions(bytes.data(), bytes.size(), w, h)) {
+            uri = encodeBase64DataUri("data:image/jpeg;base64,", bytes.data(), bytes.size());
+        } else if (isBmp) {
+            wrapDibAsBmpAndConvertToDataUri(bytes.data(), bytes.size(), uri, w, h);
         }
 
-        const uint64_t area = static_cast<uint64_t>(w) * h;
-        if (!uri.empty() && area >= bestPixels) {
-            bestPixels = area;
+        if (uri.empty() || w == 0 || h == 0) continue;
+        const bool isNamedPreview =
+            ln.find("thumbnail") != std::string::npos || ln.find("preview") != std::string::npos;
+        const uint64_t area = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+        const uint64_t score = area + (isNamedPreview ? 100000ULL : 0ULL);
+        if (score > bestScore) {
+            bestScore = score;
             res.ok = true;
             res.width = w;
             res.height = h;
@@ -1920,10 +1891,22 @@ DesignImagePreviewResult DesignAndCadPreview::extractCadOr3dSnapshotPreview(
 
     if (lowerExt == "dwg") {
         res = extractDwgHeaderSnapshot(filePath);
+    } else if (lowerExt == "dwt") {
+        res = extractDwgHeaderSnapshot(filePath, "AutoCAD Template");
+    } else if (lowerExt == "dws") {
+        res = extractDwgHeaderSnapshot(filePath, "AutoCAD Standards");
+    } else if (lowerExt == "dwf" || lowerExt == "dwfx") {
+        const std::string label = (lowerExt == "dwfx") ? "Autodesk DWFx" : "Autodesk DWF";
+        res = extractDwfZipThumbnailSnapshot(filePath, label);
+        if (!res.ok) {
+            res = scanBestEmbeddedPngSnapshot(filePath, label);
+        }
     } else if (lowerExt == "sldprt") {
         res = scanBestEmbeddedPngSnapshot(filePath, "SolidWorks Part");
     } else if (lowerExt == "sldasm") {
         res = scanBestEmbeddedPngSnapshot(filePath, "SolidWorks Assembly");
+    } else if (lowerExt == "slddrw") {
+        res = scanBestEmbeddedPngSnapshot(filePath, "SolidWorks Drawing");
     } else if (lowerExt == "skp") {
         res = scanBestEmbeddedPngSnapshot(filePath, "SketchUp Model");
     } else if (lowerExt == "eps" || lowerExt == "ai") {
@@ -1936,7 +1919,7 @@ DesignImagePreviewResult DesignAndCadPreview::extractCadOr3dSnapshotPreview(
     }
 
     if (allowShellFallback && (!res.ok || (std::max)(res.width, res.height) < 320)) {
-        auto shell = extractShellThumbnailPng(filePath, 1600);
+        auto shell = extractShellThumbnailPng(filePath, 1600, 5000);
         if (shell.ok &&
             (static_cast<uint64_t>(shell.width) * shell.height >
              static_cast<uint64_t>(res.width) * res.height)) {

@@ -24,7 +24,7 @@ namespace {
 
 constexpr wchar_t kPreviewHandlerIidStr[] = L"{8895b1c6-b41f-4c1c-a562-0d564250836f}";
 constexpr wchar_t kPreviewHostWndClass[] = L"Tools3000_QuickLookPreviewHost";
-constexpr uint64_t kPreviewHostLaunchTimeoutMs = 3500;
+constexpr uint64_t kPreviewHostLaunchTimeoutMs = 5500;
 constexpr uint64_t kMaxInMemoryStreamBytes = 64ULL * 1024ULL * 1024ULL;
 
 bool isValidGuidString(const std::wstring& value) noexcept {
@@ -220,6 +220,18 @@ bool isNativeOfficePreviewExtension(std::string_view lowerExtNoDot) noexcept {
            lowerExtNoDot == "ppt" || lowerExtNoDot == "pptx" || lowerExtNoDot == "pptm" ||
            lowerExtNoDot == "ppsx" || lowerExtNoDot == "rtf" ||
            lowerExtNoDot == "wps" || lowerExtNoDot == "et" || lowerExtNoDot == "dps";
+}
+
+bool isNativeCadPreviewExtension(std::string_view lowerExtNoDot) noexcept {
+    return lowerExtNoDot == "dwg" || lowerExtNoDot == "dwt" || lowerExtNoDot == "dws" ||
+           lowerExtNoDot == "dxf" || lowerExtNoDot == "dwf" || lowerExtNoDot == "dwfx" ||
+           lowerExtNoDot == "sldprt" || lowerExtNoDot == "sldasm" || lowerExtNoDot == "slddrw" ||
+           lowerExtNoDot == "skp";
+}
+
+bool isNativeShellPreviewExtension(std::string_view lowerExtNoDot) noexcept {
+    return isNativeOfficePreviewExtension(lowerExtNoDot) ||
+           isNativeCadPreviewExtension(lowerExtNoDot);
 }
 
 std::wstring queryShellPreviewHandlerClsid(const std::wstring& extWithDot) {

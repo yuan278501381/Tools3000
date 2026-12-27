@@ -1612,6 +1612,21 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     }
                 }
 
+                const bool captureOverlayActive = self.isAnyCaptureOverlayVisible();
+
+                // 截图/长截图选区微调期间（如 WASD/方向键）、Remapper 逻辑产物 (T3RO) 与外部注入按键不污染日常打字统计；
+                // 前置于 KeyboardRemapper / 热键 / QuickLook / TextExpander 消费拦截之前，确保添加了映射的物理源键
+                // 也能如实计入按键统计与热力图，同时 T3RO 映射产物受 allowConservativeInputLayer 阻拦绝不双计 (#578)。
+                // 默认经无锁 KeyPressRepeatFilter 过滤 OS HID 长按自动连发，仅计物理按压次数 (#533)。
+                if (allowConservativeInputLayer && !captureOverlayActive &&
+                    (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
+                    auto& stats = StatsManager::instance();
+                    if (stats.isCollectionEnabled() &&
+                        self.m_statsRepeatFilter.onKeyDown(statsVk, stats.isCountKeyRepeat())) {
+                        stats.recordKey(statsVk);
+                    }
+                }
+
                 // 优先执行底层原始按键拦截器（RemoteMaster / PasteQueue / KeyboardRemapper）：
                 // - Remapper 映射产物 (T3RO) 严禁再次进入，彻底杜绝 A->B->A / A->B->C 无限重映射死循环；
                 // - 保守层过滤普通外部注入防止误改键，但显式放行非自身标签的外部 F13~F24 扩展功能键，
@@ -2158,19 +2173,6 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                             }
                             return 1;
                         }
-                    }
-                }
-
-                const bool captureOverlayActive = self.isAnyCaptureOverlayVisible();
-
-                // 截图/长截图选区微调期间（如 WASD/方向键）与外部注入按键不污染日常打字统计；
-                // 默认经无锁 KeyPressRepeatFilter 过滤 OS HID 长按自动连发，仅计物理按压次数 (#533)。
-                if (allowConservativeInputLayer && !captureOverlayActive &&
-                    (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
-                    auto& stats = StatsManager::instance();
-                    if (stats.isCollectionEnabled() &&
-                        self.m_statsRepeatFilter.onKeyDown(statsVk, stats.isCountKeyRepeat())) {
-                        stats.recordKey(statsVk);
                     }
                 }
 

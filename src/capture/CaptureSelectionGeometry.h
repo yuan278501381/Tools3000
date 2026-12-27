@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 
 namespace tools3000::capture {
 
@@ -266,6 +267,23 @@ kAspectRatioPopupDisplayOrder = {
     return clampPointToCanvas(out, maxW, maxH);
 }
 
+/// 拖拽框选期间 Space 空格平移门禁单一事实源 (WM_MOUSEMOVE / WM_LBUTTONUP / 键盘微调 100% 共用，#580)：
+/// - 仅当实时物理空格键处于按下态，且「已经进入平移态」或「当前选区跨度 > 3px」时才允许平移；
+/// - 严禁在初始 0x0（或 <= 3px）空选区状态下切入 Space 平移，彻底杜绝陈旧/误触空格键态导致
+///   拖拽全程同步平移 0x0 空选区、松手后 w=0/h=0 框选失败的问题。
+[[nodiscard]] inline bool shouldPanSelectionDuringDrag(
+    bool liveSpaceDown,
+    POINT dragStart,
+    POINT dragEnd,
+    bool alreadyPanning) noexcept {
+    if (!liveSpaceDown) {
+        return false;
+    }
+    return alreadyPanning ||
+           std::abs(dragEnd.x - dragStart.x) > 3 ||
+           std::abs(dragEnd.y - dragStart.y) > 3;
+}
+
 /// 拖拽期间按住 Space 平移选区：整体移动并严格夹取到画布内，保持选区宽高 100% 不变。
 inline void panSelectionEndpointsClamped(
     POINT& dragStart,
@@ -305,6 +323,82 @@ inline void panSelectionEndpointsClamped(
     dragStart.y += shiftY;
     dragEnd.x += shiftX;
     dragEnd.y += shiftY;
+}
+
+/// 框选拖拽步进与松手收敛单一事实源（WM_MOUSEMOVE 与 WM_LBUTTONUP 100% 共用，#580）。
+inline void applySelectionDragCursorUpdate(
+    CaptureState& state,
+    POINT cursorPt,
+    bool liveSpaceDown,
+    float maxW,
+    float maxH,
+    bool isRelease) noexcept {
+    const bool panNow = shouldPanSelectionDuringDrag(
+        liveSpaceDown, state.dragStart, state.dragEnd, state.dragSpacePanActive);
+    if (panNow) {
+        panSelectionEndpointsClamped(
+            state.dragStart, state.dragEnd,
+            cursorPt.x - state.lastMousePos.x,
+            cursorPt.y - state.lastMousePos.y,
+            maxW, maxH);
+        if (!isRelease) {
+            state.dragSpacePanActive = true;
+        }
+        return;
+    }
+    const bool preserveSpacePannedRect =
+        isRelease && state.dragSpacePanActive &&
+        std::abs(cursorPt.x - state.lastMousePos.x) <= 2 &&
+        std::abs(cursorPt.y - state.lastMousePos.y) <= 2;
+    if (!isRelease) {
+        state.dragSpacePanActive = false;
+    }
+    if (!preserveSpacePannedRect) {
+        state.dragEnd = resolveConstrainedDragEnd(
+            state.dragStart, cursorPt, state.aspectRatio, maxW, maxH);
+    }
+}
+
+/// 意外丢失鼠标捕获 (WM_CAPTURECHANGED / WM_CANCELMODE) 时复位所有滞留拖拽态 (#580)。
+/// 正常 WM_LBUTTONUP 须先置 state.dragging = false 再调用 ReleaseCapture()，防止误清已提交选区。
+[[nodiscard]] inline bool resetCaptureTransientDragStatesOnCaptureLoss(CaptureState& state) noexcept {
+    bool resetAny = false;
+    if (state.dragging) {
+        state.dragging = false;
+        state.dragSpacePanActive = false;
+        if (state.state.load() == OverlayState::Selecting) {
+            state.dragStart = {0, 0};
+            state.dragEnd = {0, 0};
+        }
+        resetAny = true;
+    }
+    if (state.isDraggingToolbar) {
+        state.isDraggingToolbar = false;
+        resetAny = true;
+    }
+    if (state.isAdjustingSelection) {
+        state.isAdjustingSelection = false;
+        state.hasSelAdjustStart = false;
+        state.selAdjustHandle = HitArea::None;
+        resetAny = true;
+    }
+    if (state.isAdjustingCornerRadius) {
+        state.isAdjustingCornerRadius = false;
+        resetAny = true;
+    }
+    if (state.sliderPopup.isDragging) {
+        state.sliderPopup.isDragging = false;
+        resetAny = true;
+    }
+    if (state.stylePopover.isDraggingSlider) {
+        state.stylePopover.isDraggingSlider = false;
+        resetAny = true;
+    }
+    if (state.dropdownMenu.isDraggingSlider) {
+        state.dropdownMenu.isDraggingSlider = false;
+        resetAny = true;
+    }
+    return resetAny;
 }
 
 /// 选区 8 方向把手调整 / 整体移动的几何解算（含等比缩放防碰壁压扁保护）。
