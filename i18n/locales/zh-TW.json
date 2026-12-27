@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "已避讓 {{count}} 個應用程式：{{apps}}（點擊編輯）"
   },
   "search": {
+    "urlDirectOpenLabel": "直接開啟網址",
+    "urlDirectOpenAction": "直接開啟",
+    "urlDirectOpenedNotice": "已在預設瀏覽器開啟該網址",
+    "urlDirectEmptyHint": "按 Enter 直接在瀏覽器開啟該網址",
+    "urlDirectBannerHint": "按 Enter 直接在瀏覽器開啟該網址 · Shift+Enter 使用網頁搜尋",
     "batchTitle": "批次重新命名",
     "batchHint": "每行一個名稱，可從 Excel 貼上。自動保留原副檔名。",
     "batchInvalid": "請檢查空行、無效或重複的名稱。",

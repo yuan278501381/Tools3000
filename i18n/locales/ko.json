@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "{{count}}개 앱 제외됨: {{apps}} (클릭하여 편집)"
   },
   "search": {
+    "urlDirectOpenLabel": "URL 바로 열기",
+    "urlDirectOpenAction": "바로 열기",
+    "urlDirectOpenedNotice": "기본 브라우저에서 URL을 열었습니다",
+    "urlDirectEmptyHint": "Enter 키로 브라우저에서 바로 열기",
+    "urlDirectBannerHint": "Enter 키로 브라우저에서 이 URL 열기 · Shift+Enter로 웹 검색",
     "batchTitle": "일괄 이름 바꾸기",
     "batchHint": "한 줄에 이름 하나씩 입력하거나 Excel에서 붙여넣으세요. 원래 확장자는 유지됩니다.",
     "batchInvalid": "빈 줄이나 잘못된 이름, 중복을 확인하세요.",

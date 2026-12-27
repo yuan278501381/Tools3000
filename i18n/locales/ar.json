@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "مستثنى في {{count}} تطبيق: {{apps}} (انقر للتعديل)"
   },
   "search": {
+    "urlDirectOpenLabel": "فتح الرابط مباشرة",
+    "urlDirectOpenAction": "فتح",
+    "urlDirectOpenedNotice": "تم فتح الرابط في المتصفح الافتراضي",
+    "urlDirectEmptyHint": "اضغط Enter لفتح هذا الرابط في المتصفح",
+    "urlDirectBannerHint": "اضغط Enter لفتح هذا الرابط في المتصفح · Shift+Enter للبحث في الويب",
     "batchTitle": "إعادة تسمية جماعية",
     "batchHint": "اسم واحد في كل سطر. يمكنك اللصق من Excel. تُحفظ الامتدادات الأصلية.",
     "batchInvalid": "تحقق من الأسطر الفارغة والأسماء غير الصالحة أو المكررة.",

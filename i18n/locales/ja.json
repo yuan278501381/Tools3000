@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "{{count}} 件のアプリを除外中：{{apps}}（クリックして編集）"
   },
   "search": {
+    "urlDirectOpenLabel": "URLを直接開く",
+    "urlDirectOpenAction": "直接開く",
+    "urlDirectOpenedNotice": "既定のブラウザーでURLを開きました",
+    "urlDirectEmptyHint": "EnterキーでブラウザーがこのURLを直接開きます",
+    "urlDirectBannerHint": "EnterキーでこのURLをブラウザーで開く · Shift+EnterでWeb検索",
     "batchTitle": "一括名前変更",
     "batchHint": "1 行に 1 件ずつ入力するか Excel から貼り付けます。元の拡張子は維持されます。",
     "batchInvalid": "空行、無効な名前、重複を確認してください。",

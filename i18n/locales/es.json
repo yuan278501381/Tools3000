@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "Excluido en {{count}} app(s): {{apps}} (clic para editar)"
   },
   "search": {
+    "urlDirectOpenLabel": "Abrir URL directamente",
+    "urlDirectOpenAction": "Abrir",
+    "urlDirectOpenedNotice": "URL abierto en el navegador predeterminado",
+    "urlDirectEmptyHint": "Pulse Enter para abrir esta URL en el navegador",
+    "urlDirectBannerHint": "Pulse Enter para abrir esta URL en el navegador · Shift+Enter para búsqueda web",
     "batchTitle": "Cambiar nombres en lote",
     "batchHint": "Un nombre por línea. Puedes pegar desde Excel. Se conservan las extensiones.",
     "batchInvalid": "Revisa las líneas vacías y los nombres no válidos o duplicados.",

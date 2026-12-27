@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "Исключено в {{count}} прил.: {{apps}} (нажмите для изменения)"
   },
   "search": {
+    "urlDirectOpenLabel": "Открыть ссылку",
+    "urlDirectOpenAction": "Открыть",
+    "urlDirectOpenedNotice": "Ссылка открыта в браузере по умолчанию",
+    "urlDirectEmptyHint": "Enter — открыть ссылку в браузере",
+    "urlDirectBannerHint": "Enter — открыть ссылку в браузере · Shift+Enter — веб-поиск",
     "batchTitle": "Групповое переименование",
     "batchHint": "Одно имя на строку. Можно вставить из Excel. Расширения сохраняются.",
     "batchInvalid": "Проверьте пустые строки, недопустимые имена и повторы.",

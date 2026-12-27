@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "Exclu dans {{count}} application(s) : {{apps}} (cliquer pour modifier)"
   },
   "search": {
+    "urlDirectOpenLabel": "Ouvrir l'URL directement",
+    "urlDirectOpenAction": "Ouvrir",
+    "urlDirectOpenedNotice": "URL ouverte dans le navigateur par défaut",
+    "urlDirectEmptyHint": "Appuyez sur Entrée pour ouvrir cette URL dans le navigateur",
+    "urlDirectBannerHint": "Appuyez sur Entrée pour ouvrir cette URL dans le navigateur · Maj+Entrée pour la recherche web",
     "batchTitle": "Renommage par lot",
     "batchHint": "Un nom par ligne, y compris depuis Excel. Les extensions sont conservées.",
     "batchInvalid": "Vérifiez les lignes vides, les noms non valides et les doublons.",

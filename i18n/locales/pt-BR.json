@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "Excluído em {{count}} app(s): {{apps}} (clique para editar)"
   },
   "search": {
+    "urlDirectOpenLabel": "Abrir URL diretamente",
+    "urlDirectOpenAction": "Abrir",
+    "urlDirectOpenedNotice": "URL aberto no navegador padrão",
+    "urlDirectEmptyHint": "Pressione Enter para abrir este URL no navegador",
+    "urlDirectBannerHint": "Pressione Enter para abrir este URL no navegador · Shift+Enter para pesquisa na web",
     "batchTitle": "Renomear em lote",
     "batchHint": "Um nome por linha. Cole do Excel. As extensões são mantidas.",
     "batchInvalid": "Verifique linhas em branco e nomes inválidos ou duplicados.",

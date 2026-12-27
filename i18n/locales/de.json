@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "In {{count}} App(s) ausgenommen: {{apps}} (zum Bearbeiten klicken)"
   },
   "search": {
+    "urlDirectOpenLabel": "URL direkt öffnen",
+    "urlDirectOpenAction": "Öffnen",
+    "urlDirectOpenedNotice": "URL im Standardbrowser geöffnet",
+    "urlDirectEmptyHint": "Enter drücken, um diese URL im Browser zu öffnen",
+    "urlDirectBannerHint": "Enter drücken, um diese URL im Browser zu öffnen · Shift+Enter für Websuche",
     "batchTitle": "Mehrere Dateien umbenennen",
     "batchHint": "Ein Name pro Zeile. Einfügen aus Excel möglich. Dateiendungen bleiben erhalten.",
     "batchInvalid": "Auf Leerzeilen, ungültige oder doppelte Namen prüfen.",

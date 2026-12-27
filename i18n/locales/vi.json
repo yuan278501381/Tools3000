@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "Đã loại trừ {{count}} ứng dụng: {{apps}} (nhấn để chỉnh sửa)"
   },
   "search": {
+    "urlDirectOpenLabel": "Mở liên kết trực tiếp",
+    "urlDirectOpenAction": "Mở",
+    "urlDirectOpenedNotice": "Đã mở liên kết trong trình duyệt mặc định",
+    "urlDirectEmptyHint": "Nhấn Enter để mở liên kết này trong trình duyệt",
+    "urlDirectBannerHint": "Nhấn Enter để mở liên kết này trong trình duyệt · Shift+Enter để tìm kiếm web",
     "batchTitle": "Đổi tên hàng loạt",
     "batchHint": "Mỗi dòng một tên. Có thể dán từ Excel. Giữ nguyên phần mở rộng.",
     "batchInvalid": "Kiểm tra dòng trống, tên không hợp lệ hoặc trùng lặp.",
