@@ -823,6 +823,12 @@ if(BUILD_TESTING)
         if(MSVC AND SUITE_BIGOBJ)
             target_compile_options(${SUITE_TARGET} PRIVATE /bigobj)
         endif()
+        if(MSVC)
+            # MSVC 传统预处理器不把 raw string literal 视为宏参数单一 token（裸字符串内的括号会
+            # 提前截断 EXPECT_*/ASSERT_* 宏参数，见 test_ui_lifecycle.inc 的 R"({...})" 用例）。
+            # VS 18 (2026, CI) 的编译器已修复该行为；本地 VS 2022 需启用一致性预处理器对齐。
+            target_compile_options(${SUITE_TARGET} PRIVATE /Zc:preprocessor)
+        endif()
         target_link_libraries(${SUITE_TARGET} PRIVATE
             Tools3000Core
             GTest::gtest
